@@ -6869,7 +6869,13 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
 async def test_run_round_meeting_seat_fallbacks_and_t3_list_members(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import shutil
+
     from agentnave import provider_health
+    from agentnave.adapters import codex as codex_adapter
+
+    monkeypatch.setattr(codex_adapter, "_DESKTOP_CODEX_PATHS", ())
+    monkeypatch.setattr(codex_adapter, "_WINDOWS_DESKTOP_CODEX_PATHS", ())
 
     root = tmp_path / "data"
     root.mkdir()
@@ -6882,9 +6888,9 @@ async def test_run_round_meeting_seat_fallbacks_and_t3_list_members(
 
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
-    script = fake_bin / "claude"
-    script.write_text(
-        "#!/usr/bin/env python3\n"
+    write_fake_cli(
+        fake_bin,
+        "claude",
         "import json, os, sys\n"
         'if "--version" in sys.argv: print("1.0.0"); sys.exit(0)\n'
         'if "stream-json" in sys.argv:\n'
@@ -6892,22 +6898,39 @@ async def test_run_round_meeting_seat_fallbacks_and_t3_list_members(
         '                      "session_id": "sess-1", "result": os.environ["CLAUDE_CONFIG_DIR"]}))\n'
         "else:\n"
         '    print(os.environ["CLAUDE_CONFIG_DIR"])\n',
-        encoding="utf-8",
     )
-    script.chmod(0o755)
-    codex_script = fake_bin / "codex"
-    codex_script.write_text(
-        "#!/usr/bin/env python3\n"
+    write_fake_cli(
+        fake_bin,
+        "codex",
         "import json, sys\n"
         'if "--version" in sys.argv: print("1.0.0"); sys.exit(0)\n'
-        'print(json.dumps({"type": "thread.started", "thread_id": "thr-1"}))\n'
-        'print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "from-codex"}}))\n',
-        encoding="utf-8",
+        "def out(v):\n"
+        "    sys.stdout.write(json.dumps(v) + '\\n')\n"
+        "    sys.stdout.flush()\n"
+        'if len(sys.argv) > 1 and sys.argv[1] == "exec":\n'
+        '    out({"type": "thread.started", "thread_id": "thr-1"})\n'
+        '    out({"type": "item.completed", "item": {"type": "agent_message", "text": "from-codex"}})\n'
+        '    out({"type": "turn.completed"})\n'
+        "    sys.exit(0)\n"
+        "for line in sys.stdin:\n"
+        "    msg = json.loads(line)\n"
+        '    method = msg.get("method")\n'
+        '    if method == "initialize":\n'
+        '        out({"id": msg["id"], "result": {}})\n'
+        '    elif method == "thread/start":\n'
+        '        out({"method": "thread/started", "params": {"thread": {"id": "thr-1"}}})\n'
+        '        out({"id": msg["id"], "result": {"thread": {"id": "thr-1"}}})\n'
+        '    elif method == "turn/start":\n'
+        '        out({"id": msg["id"], "result": {"turn": {"id": "turn-1"}}})\n'
+        '        out({"method": "turn/started", "params": {"threadId": "thr-1", "turn": {"id": "turn-1"}}})\n'
+        '        out({"method": "item/completed", "params": {"threadId": "thr-1", "turnId": "turn-1", "item": {"type": "agentMessage", "id": "m1", "text": "from-codex"}}})\n'
+        '        out({"method": "turn/completed", "params": {"threadId": "thr-1", "turn": {"id": "turn-1", "status": "completed", "items": []}}})\n',
     )
-    codex_script.chmod(0o755)
+
+    real_which = shutil.which
 
     def _which(name: str, **_kw: object) -> str | None:
-        return str(fake_bin / name) if (fake_bin / name).exists() else None
+        return real_which(name, path=str(fake_bin))
 
     def _installed(adapter: AdapterHooks) -> bool:
         return adapter.name != "grok"
@@ -7145,6 +7168,7 @@ async def test_run_round_meeting_seat_fallbacks_and_t3_list_members(
     def _no_t3_mode(*_args: object) -> str:
         return "none"
 
+    monkeypatch.setattr(mcp_runtime, "HOST", Host())
     monkeypatch.setattr(t3, "current_t3_mode", _no_t3_mode)
     monkeypatch.setattr(t3_mcp, "current_t3_mode", _no_t3_mode)
     monkeypatch.setattr(t3_seats, "current_t3_mode", _no_t3_mode)
@@ -7170,9 +7194,10 @@ async def test_run_round_meeting_seat_fallbacks_and_t3_list_members(
             },
         )
         assert not mixed.is_error, mixed.content
+        mixed_payload = _payload(mixed.structured_content)
+        assert cast(dict[str, Any], mixed_payload["wait"])["all_finished"] is True
         mixed_members = [
-            cast(dict[str, Any], item)
-            for item in cast(list[object], _payload(mixed.structured_content)["members"])
+            cast(dict[str, Any], item) for item in cast(list[object], mixed_payload["members"])
         ]
         assert mixed_members[0]["provider"] == "codex"
         assert mixed_members[1]["provider"] == "claude"
