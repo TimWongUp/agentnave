@@ -24,7 +24,6 @@ from agentnave.adapters.base import (
     parse_json_lines,
     parse_json_object,
     resolve_executable,
-    restricted_options,
 )
 from agentnave.adapters.quota_reset import parse_reset
 from agentnave.adapters.usage_reset import claude_reset
@@ -115,14 +114,13 @@ def _result_capture() -> Callable[[bytes], bytes]:
 
 class ClaudeAdapter(AdapterHooks):
     name = "claude"
-    options_description = "permission_mode, permission_fallback (auto or bypassPermissions; set by the permission tier), agent, fallback_model, max_budget_usd, interactive (boolean; interactive Claude runtime), restricted_tools (boolean; restricted tools)"
+    options_description = "permission_mode, permission_fallback (auto or bypassPermissions; set by the permission tier), agent, fallback_model, max_budget_usd, interactive (boolean; interactive Claude runtime)"
     executable = "claude"
     account_env: str | None = "CLAUDE_CONFIG_DIR"
     account_home = "~/.claude"
     host_session_env: tuple[str, ...] = HOST_SESSION_ENV
     # Claude-only extras: the interactive runtime and the permission tier's fallback mode.
     _supports_interactive = True
-    restricted_extra_options = frozenset({"interactive"})
     _options = {
         "model": "--model",
         "effort": "--effort",
@@ -131,14 +129,6 @@ class ClaudeAdapter(AdapterHooks):
         "fallback_model": "--fallback-model",
         "max_budget_usd": "--max-budget-usd",
     }
-
-    _discussion_args = (
-        "--safe-mode",
-        "--tools",
-        "",
-        "--strict-mcp-config",
-        "--disable-slash-commands",
-    )
 
     def option_args(self, request: InvocationRequest) -> tuple[str, ...]:
         if self._supports_interactive:
@@ -161,14 +151,9 @@ class ClaudeAdapter(AdapterHooks):
         return resolve_executable(self.executable)
 
     def prepare(self, request: InvocationRequest) -> PreparedCommand:
-        request, discussion = restricted_options(request, self)
         options = self.option_args(request)
         fallback = request.provider_options.get("permission_fallback")
-        if (
-            self._supports_interactive
-            and request.provider_options.get("interactive") is True
-            and not discussion
-        ):
+        if self._supports_interactive and request.provider_options.get("interactive") is True:
             argv = [
                 sys.executable,
                 "-I",
@@ -203,9 +188,7 @@ class ClaudeAdapter(AdapterHooks):
         if request.session_id is not None:
             argv.append(f"--resume={request.session_id}")
         argv.extend(options)
-        if discussion:
-            argv.extend(self._discussion_args)
-        elif isinstance(fallback, str) and os.path.isabs(argv[0]):
+        if isinstance(fallback, str) and os.path.isabs(argv[0]):
             # A missing CLI keeps the direct command, so its launch error stays a launch error.
             claude = argv.pop(0)
             argv = [
@@ -230,11 +213,7 @@ class ClaudeAdapter(AdapterHooks):
         )
 
     def can_answer_questions(self, request: InvocationRequest) -> bool:
-        return (
-            self._supports_interactive
-            and request.provider_options.get("interactive") is True
-            and request.provider_options.get("restricted_tools") is not True
-        )
+        return self._supports_interactive and request.provider_options.get("interactive") is True
 
     def prompt_event(self, event: dict[str, object]) -> NativePrompt | None:
         return prompt_from_event(event)

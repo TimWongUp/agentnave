@@ -30,7 +30,6 @@ from agentnave.members import (
     apply_member,
     list_members,
     read_account_concurrencies,
-    read_antigravity_interactive,
     read_claude_interactive,
     read_max_running,
     read_members,
@@ -378,7 +377,6 @@ def test_app_file_samples_agree_with_the_tray(
             return (
                 read_max_running(),
                 read_claude_interactive(),
-                read_antigravity_interactive(),
                 read_account_concurrencies(),
                 days,
             )
@@ -591,7 +589,7 @@ def test_missing_members_apply_only_the_default_tier_and_ignore_legacy_profiles(
     assert list(root.iterdir()) == [root / "profiles.json"]
 
 
-def test_model_allowlist_requires_a_model_and_restricted_defaults_preserve_pi_backend() -> None:
+def test_model_allowlist_requires_a_model_and_discussion_defaults_keep_pi_backend() -> None:
     document = MemberFile.model_validate(
         {
             "version": 1,
@@ -614,17 +612,16 @@ def test_model_allowlist_requires_a_model_and_restricted_defaults_preserve_pi_ba
     for mode in ("task", "discussion"):
         with pytest.raises(ValueError, match="Model is required.*allowed models: chosen"):
             apply_member(document, mode, "pi", {}, frozenset())
+    assert apply_member(document, "discussion", "pi", {"model": "chosen"}, frozenset()) == (
+        {"model": "chosen", "effort": "high", "provider": "backend", "tools": "read"},
+        ["effort", "provider", "tools"],
+    )
     assert apply_member(
-        document, "discussion", "pi", {"model": "chosen"}, frozenset(), restricted=True
-    ) == ({"model": "chosen", "effort": "high", "provider": "backend"}, ["effort", "provider"])
-    assert apply_member(
-        document,
-        "discussion",
-        "pi",
-        {"model": "chosen", "provider": "explicit"},
-        frozenset(),
-        restricted=True,
-    ) == ({"model": "chosen", "provider": "explicit", "effort": "high"}, ["effort"])
+        document, "discussion", "pi", {"model": "chosen", "provider": "explicit"}, frozenset()
+    ) == (
+        {"model": "chosen", "provider": "explicit", "effort": "high", "tools": "read"},
+        ["effort", "tools"],
+    )
 
 
 def test_member_file_errors_are_typed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -851,15 +848,11 @@ def test_cached_native_model_does_not_transfer_execution_permissions(
         ["model", "effort", "dangerously_bypass_approvals_and_sandbox", "sandbox"],
     )
 
-    # false can enable slash commands; it is execution control, not a harmless default.
+    # false can turn the sandbox off; it is execution control, not a harmless default.
     document = MemberFile.model_validate(
         {
             "version": 1,
-            "clis": {
-                "antigravity": {
-                    "models": {"cached-A": {"options": {"disable_slash_commands": False}}}
-                }
-            },
+            "clis": {"antigravity": {"models": {"cached-A": {"options": {"sandbox": False}}}}},
             "modes": {},
         }
     )
@@ -921,15 +914,6 @@ def test_cli_permission_tier_applies_to_any_model_unless_the_caller_chose(
     assert apply_member(
         document, "task", "codex", {"model": "m", "sandbox": "read-only"}, frozenset()
     ) == ({"model": "m", "sandbox": "read-only"}, [])
-    # Restricted saved in model options keeps the tier out too.
-    document.clis["codex"].models["m"].options = {"restricted_tools": True}
-    assert apply_member(document, "task", "codex", {"model": "m"}, frozenset()) == (
-        {"model": "m", "restricted_tools": True},
-        ["restricted_tools"],
-    )
-    assert apply_member(
-        None, "discussion", "claude", {}, frozenset(), restricted=True, permissions=tiers
-    ) == ({}, [])
     assert apply_member(None, "discussion", "claude", {}, frozenset(), permissions=tiers) == (
         {"permission_mode": "bypassPermissions", "permission_fallback": "auto"},
         ["permission_mode", "permission_fallback"],
@@ -1223,43 +1207,13 @@ def test_claude_interactive_is_on_unless_turned_off_and_explicit_values_win(
     assert read_claude_interactive() is False
     assert "interactive" not in apply_member(None, "task", "claude", {}, frozenset())[0]
     (tmp_path / "settings.json").write_text('{"version": 1, "claude_interactive": true}')
-    cases: list[tuple[ProviderName, dict[str, ProviderOption], bool]] = [
-        ("claude", {"interactive": False}, False),
-        ("claude", {"restricted_tools": True}, False),
-        ("claude", {}, True),
-        ("pi", {}, False),
+    cases: list[tuple[ProviderName, dict[str, ProviderOption]]] = [
+        ("claude", {"interactive": False}),
+        ("pi", {}),
     ]
-    for provider, options, restricted in cases:
-        result, applied = apply_member(
-            None, "discussion", provider, options, frozenset(), restricted=restricted
-        )
+    for provider, options in cases:
+        result, applied = apply_member(None, "discussion", provider, options, frozenset())
         assert result.get("interactive") is not True and "interactive" not in applied
-
-
-def test_antigravity_interactive_applies_only_with_permissions_skipped(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
-    monkeypatch.setattr(
-        "agentnave.members.read_antigravity_interactive", read_antigravity_interactive
-    )
-
-    def no_effort(*_: object) -> None:
-        return None
-
-    monkeypatch.setattr("agentnave.members.cli_default_effort", no_effort)
-    yolo: dict[str, ProviderOption] = {"dangerously_skip_permissions": True}
-
-    def applied(options: dict[str, ProviderOption]) -> bool:
-        result, names = apply_member(None, "task", "antigravity", options, frozenset())
-        assert (result.get("interactive") is True) is ("interactive" in names)
-        return "interactive" in names
-
-    assert applied(yolo)
-    assert not applied({"dangerously_skip_permissions": False})
-    assert not applied({**yolo, "print_timeout": "5m"})
-    (tmp_path / "settings.json").write_text('{"version": 1, "antigravity_interactive": false}')
-    assert not applied(yolo)
 
 
 def test_cooling_clis_disable_seats_and_filter_replacements(

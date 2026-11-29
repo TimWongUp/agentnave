@@ -14,7 +14,7 @@ from agentnave.adapters.antigravity import AntigravityAdapter
 from agentnave.agy_tui import Run, Turn, settings
 from agentnave.agy_tui.screen import AgyScreen, busy_activity, input_box, state
 from agentnave.claude_tui.terminal import Terminal
-from agentnave.models import InvocationRequest, InvocationStatus
+from agentnave.models import InvocationRequest, InvocationStatus, ProviderOption
 
 FAKE_AGY = r"""
 import json, os, select, subprocess, sys, time, tty
@@ -134,7 +134,7 @@ def test_fake_agy_turn_through_the_standalone_helper(
         (old / "transcript_full.jsonl").write_text(json.dumps(reply) + "\n")
     adapter = AntigravityAdapter()
     monkeypatch.setattr(adapter, "executable_path", lambda: str(executable))
-    options = {"interactive": True, "dangerously_skip_permissions": True}
+    options = {"dangerously_skip_permissions": True}
     prompt = PROMPTS.get(case, "work")
     command = adapter.prepare(
         InvocationRequest("antigravity", prompt, tmp_path, session_id=sid, provider_options=options)
@@ -307,18 +307,6 @@ def test_trust_menu_is_only_the_bottom_dialog() -> None:
     # The same words quoted above another menu do not make that menu a trust dialog.
     quoted = real.rsplit("\n", 1)[0] + "\n> Allow always\n  Deny\n↑/↓ Navigate · enter Confirm"
     assert trust_menu(quoted) is None
-
-
-def test_interactive_needs_permissions_skipped_and_no_print_options(tmp_path: Path) -> None:
-    adapter = AntigravityAdapter()
-    for options in (
-        {"interactive": True},
-        {"interactive": True, "dangerously_skip_permissions": True, "print_timeout": "5m"},
-    ):
-        with pytest.raises(ValueError):
-            adapter.prepare(
-                InvocationRequest("antigravity", "w", tmp_path, provider_options=options)
-            )
 
 
 def test_screen_applies_agy_edits_and_reads_only_the_bottom_lines() -> None:
@@ -775,7 +763,9 @@ def test_native_done_can_finish_with_daemon(
     events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     events.append(turn.result())
     adapter = AntigravityAdapter()
-    capture = adapter.prepare(InvocationRequest("antigravity", "w", tmp_path)).capture_line
+    yolo: dict[str, ProviderOption] = {"dangerously_skip_permissions": True}
+    request = InvocationRequest("antigravity", "w", tmp_path, provider_options=yolo)
+    capture = adapter.prepare(request).capture_line
     assert capture is not None
     retained = b"".join(capture(json.dumps(e).encode()) for e in events)
     result = adapter.parse(0, retained, b"")
@@ -792,3 +782,137 @@ def test_events_are_utf8_without_escapes(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding="cp1252"))
     emit({"event": "result", "result": {"response": "中文"}})
     assert raw.getvalue() == '{"event": "result", "result": {"response": "中文"}}\n'.encode()
+
+
+# The Models & Quota panel agy 1.5.20 draws for /usage in a 200x50 terminal.
+USAGE_PANEL = """└ Models & Quota
+  Account: someone@example.com
+GEMINI MODELS
+  Models within this group: Gemini 4 Neon, Gemini 3.8 Flash
+  Weekly Limit Remaining
+    [░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░] 0.00%
+    Refreshes in 3d 15h 19m
+  Five Hour Limit Remaining
+    [████████████████████████████████████████████░░░░░░] 86.36%
+    Refreshes in 2h 16m
+CLAUDE AND GPT MODELS
+  Models within this group: Claude Opus 5.5, GPT-OSS 120B
+  Weekly Limit Remaining
+    [██████████████████████████████████████████████████] 99.63%
+    Refreshes in 3d 20h 54m
+  Five Hour Limit Remaining
+    [██████████████████████████████████████████████████] 100.00%
+    Quota available
+  │Within each group, models share the same quota.
+  ↑/↓ Scroll · pgup/pgdown Page · ctrl+end Bottom · ctrl+home Top · esc Close"""
+
+
+def test_usage_panel_reads_as_print_mode_rows() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from agentnave.adapters.usage_reset import antigravity_reset
+    from agentnave.agy_tui.usage import format_rows, panel_rows
+
+    now = datetime(2026, 11, 29, 12, 0, 30, 500, tzinfo=UTC)
+    screen = "Antigravity CLI\n> /usage\n" + USAGE_PANEL
+    text = format_rows(panel_rows(screen, now))
+    assert text.splitlines() == [
+        "Gemini Models\tWeekly Limit Remaining\t0.00%\t2026-12-03T03:19:30Z",
+        "Gemini Models\tFive Hour Limit Remaining\t86.36%\t2026-11-29T14:16:30Z",
+        "Claude and GPT models\tWeekly Limit Remaining\t99.63%\t2026-12-03T08:54:30Z",
+        "Claude and GPT models\tFive Hour Limit Remaining\t100.00%",
+    ]
+    # The same reset the service read from `agy -p /usage`, grouped as quota_group names them.
+    adapter = AntigravityAdapter()
+    assert adapter.quota_group("gemini-3.8-flash") == "Gemini Models"
+    assert antigravity_reset(text, "gemini-3.8-flash", now) == now.replace(
+        microsecond=0
+    ) + timedelta(days=3, hours=15, minutes=19)
+    assert antigravity_reset(text, "claude-opus-5-5", now) is None
+    # A screen without the panel reads as nothing, never as quota.
+    assert panel_rows("Antigravity CLI\n> /usage\n? for shortcuts", now) == {}
+
+
+FAKE_USAGE_AGY = r"""
+import json, os, select, sys, time, tty
+from pathlib import Path
+
+if "--version" in sys.argv:
+    print("1.5.20")
+    sys.exit(0)
+tty.setraw(0)
+args = sys.argv[1:]
+settings = json.loads(args[args.index("--settings") + 1])
+assert os.getcwd() in settings["trustedWorkspaces"]
+assert "--log-file" in args
+
+def output(text):
+    os.write(1, text.encode())
+
+def read_until(marker):
+    data = b""
+    deadline = time.monotonic() + 12
+    while marker not in data and time.monotonic() < deadline:
+        if select.select([0], [], [], 0.1)[0]:
+            data += os.read(0, 65536)
+    assert marker in data, (marker, data)
+    return data
+
+rule = "─" * 40
+output("\x1b[2J\x1b[H" + "\r\n".join(["Antigravity CLI", rule, ">", rule, "? for shortcuts"]))
+typed = read_until(b"/usage")
+assert b"\r" not in typed, typed
+read_until(b"\r")
+output("\x1b[2J\x1b[H" + "\r\n".join(["Antigravity CLI", "> /usage", *os.environ["FAKE_PANEL"].splitlines()]))
+read_until(b"\x1b")
+Path(os.environ["FAKE_CLOSED"]).write_text("closed")
+time.sleep(12)
+"""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX PTY runtime")
+def test_usage_query_reads_the_panel_through_the_helper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    import agentnave.agy_tui.usage as usage
+
+    executable = tmp_path / "agy"
+    executable.write_text(f"#!{sys.executable}\n" + FAKE_USAGE_AGY)
+    executable.chmod(0o755)
+    monkeypatch.setenv("FAKE_PANEL", USAGE_PANEL)
+    monkeypatch.setenv("FAKE_CLOSED", str(tmp_path / "closed"))
+    adapter = AntigravityAdapter()
+    monkeypatch.setattr(adapter, "executable_path", lambda: str(executable))
+    query = adapter.usage_query("gemini-3.8-flash")
+    assert query is not None and query.timeout is not None
+    assert query.timeout > usage.USAGE_TIMEOUT
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    before = datetime.now(UTC)
+    completed = subprocess.run(
+        query.argv, capture_output=True, cwd=workspace, timeout=query.timeout, check=False
+    )
+    assert completed.returncode == 0, completed.stderr.decode()
+    assert (tmp_path / "closed").exists()  # Esc closed the panel before agy was stopped
+    reset = query.parse(completed.stdout, before)
+    expected = before + timedelta(days=3, hours=15, minutes=19)
+    assert reset is not None and abs(reset - expected) < timedelta(minutes=1)
+    assert len(completed.stdout.decode().splitlines()) == 4
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX PTY runtime")
+def test_usage_without_a_panel_fails_within_its_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import agentnave.agy_tui.usage as usage
+
+    executable = tmp_path / "agy"
+    executable.write_text(f"#!{sys.executable}\n" + FAKE_USAGE_AGY)
+    executable.chmod(0o755)
+    monkeypatch.setenv("FAKE_PANEL", "Unknown command: /usage")
+    monkeypatch.setenv("FAKE_CLOSED", str(tmp_path / "closed"))
+    monkeypatch.setattr(usage, "PANEL_TIMEOUT", 2.0)
+    monkeypatch.chdir(tmp_path)
+    assert usage.usage_main(str(executable)) == 1

@@ -50,7 +50,9 @@ async def run_usage_query(
             asyncio.create_task(_discard(process.stderr)),
         ]
         try:
-            ok = await asyncio.wait_for(_ask(supervised, query, answered), QUERY_SECONDS)
+            ok = await asyncio.wait_for(
+                _ask(supervised, query, answered), query.timeout or QUERY_SECONDS
+            )
         except Exception:  # a timeout, a broken pipe, a supervisor that failed to report
             ok = False
         finally:

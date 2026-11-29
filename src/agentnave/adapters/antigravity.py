@@ -4,11 +4,8 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import sys
 from collections.abc import Callable
-from datetime import datetime
-from pathlib import Path
 from typing import Literal, cast
 
 from agentnave.adapters.base import (
@@ -22,15 +19,12 @@ from agentnave.adapters.base import (
     object_dict,
     parse_json_lines,
     parse_json_object,
-    restricted_options,
 )
 from agentnave.adapters.usage_reset import antigravity_reset
 from agentnave.background_tasks import BackgroundTasksState, parse_background_tasks_event
 from agentnave.models import InvocationRequest, InvocationStatus, ProviderActivity
 from agentnave.t3_env import t3_injected_env
 
-_LABEL = re.compile(rb'Propagating selected model override to backend: label="([^"\n]{1,80})"')
-_LABEL_TEXT = re.compile(r"([A-Za-z0-9.]+(?: [A-Za-z0-9.]+)*)(?: \(([A-Za-z0-9 ]+)\))?")
 # Per-session / parent-daemon variables exported by an outer Antigravity (or T3 ACP) host.
 _HOST_SESSION_ENV = (
     "ANTIGRAVITY_AGENT",
@@ -49,61 +43,6 @@ _HOST_SESSION_ENV = (
 def _antigravity_unset_env() -> tuple[str, ...]:
     """Strip parent Antigravity host session vars, plus what T3 Code's ACP profile injected."""
     return (*_HOST_SESSION_ENV, *t3_injected_env(os.environ))
-
-
-def session_model(conversation_id: str | None, *, since: datetime) -> str | None:
-    """The model agy used for this conversation, from its own run log; agy streams none.
-
-    The log names the selected model by label ("Gemini 3.8 Flash (High)"), which maps to the
-    model ID agy accepts ("gemini-3.8-flash-high"). Only one consistent label counts.
-    """
-    if not conversation_id:
-        return None
-    marker = f"Print mode: conversation={conversation_id},".encode()
-    root = Path.home() / ".gemini" / "antigravity-cli" / "log"
-    try:
-        logs = [
-            (stat.st_mtime, path)
-            for path in root.glob("cli-*.log")
-            if (stat := path.stat()).st_mtime >= since.timestamp() - 5 and stat.st_size < 16 << 20
-        ]
-        for _, path in sorted(logs, reverse=True)[:20]:
-            data = path.read_bytes()
-            if marker not in data:
-                continue
-            labels = {label.decode("utf-8", "replace") for label in _LABEL.findall(data)}
-            if len(labels) != 1 or not (match := _LABEL_TEXT.fullmatch(labels.pop())):
-                return None
-            parts = [match.group(1), *([match.group(2)] if match.group(2) else [])]
-            return "-".join(" ".join(parts).lower().split())
-    except OSError:
-        return None
-    return None
-
-
-# Custom agents (.agents/agents, --agent) bill at a higher rate since agy 1.5.17, so restricted
-# runs keep the default agent and deny every tool through session-only settings instead.
-_RESTRICTED_SETTINGS = json.dumps(
-    {
-        "allowNonWorkspaceAccess": False,
-        "disableSlashCommands": True,
-        "enableTerminalSandbox": True,
-        "toolPermission": "request-review",
-        "agentMode": "",
-        "permissions": {
-            "deny": [
-                "command(*)",
-                "read_file(*)",
-                "write_file(*)",
-                "read_url(*)",
-                "execute_url(*)",
-                "download_url(*)",
-                "mcp(*)",
-            ]
-        },
-    },
-    separators=(",", ":"),
-)
 
 
 def _compact(value: dict[str, object]) -> bytes:
@@ -157,12 +96,8 @@ class AntigravityAdapter(AdapterHooks):
 
     executable_name = "agy"
     options_description = (
-        "agent, mode, project, print_timeout, sandbox (boolean), disable_slash_commands (boolean), "
-        "dangerously_skip_permissions (boolean; explicitly true enables YOLO for this invocation), "
-        "interactive (boolean; interactive agy runtime, needs dangerously_skip_permissions), "
-        "restricted_tools (boolean; default agent with --settings deny rules "
-        "for file, command, URL and MCP tool calls; tools outside the permission table such as "
-        "search_web, MCP resources, generate_image, and subagent entry stay available)"
+        "agent, mode, project, sandbox (boolean), dangerously_skip_permissions (boolean; must be "
+        "true: agy runs only in its interactive runtime, which answers no permission dialog)"
     )
     _options = {
         "model": "--model",
@@ -170,52 +105,21 @@ class AntigravityAdapter(AdapterHooks):
         "agent": "--agent",
         "mode": "--mode",
         "project": "--project",
-        "print_timeout": "--print-timeout",
         "sandbox": "--sandbox",
         "dangerously_skip_permissions": "--dangerously-skip-permissions",
-        "disable_slash_commands": "--disable-slash-commands",
     }
-    _boolean_options = {"disable_slash_commands", "sandbox", "dangerously_skip_permissions"}
+    _boolean_options = {"sandbox", "dangerously_skip_permissions"}
 
     def prepare(self, request: InvocationRequest) -> PreparedCommand:
-        request, discussion = restricted_options(request, self)
-        if request.provider_options.get("interactive") is True:
-            return self._prepare_interactive(request)
-        message = {"event": "user", "message": {"content": request.prompt}}
-        prompt = (json.dumps(message, ensure_ascii=False) + "\n").encode()
-        argv = [
-            self.executable_path(),
-            "--input-format",
-            "stream-json",
-            "--output-format",
-            "stream-json",
-        ]
-        if request.session_id is not None:
-            argv.extend(("--conversation", request.session_id))
-        argv.extend(self.option_args(request))
-        if discussion:
-            argv.extend(
-                (
-                    "--settings",
-                    _RESTRICTED_SETTINGS,
-                    "--sandbox=true",
-                    "--disable-slash-commands=true",
-                )
-            )
-        return PreparedCommand(
-            tuple(argv),
-            request.cwd,
-            prompt,
-            capture_line=_result_capture(),
-            unset_env=_antigravity_unset_env(),
-        )
-
-    def _prepare_interactive(self, request: InvocationRequest) -> PreparedCommand:
-        """Only with permissions skipped: the runtime answers no permission dialog (ADR-0072)."""
+        """Only the interactive runtime, with permissions skipped (ADR-0072, ADR-0136): it
+        answers no permission dialog. The App's permission tier supplies the option."""
+        options = self.option_args(request)
+        if request.provider_options.get("dangerously_skip_permissions") is not True:
+            raise ValueError("antigravity needs dangerously_skip_permissions=true")
         argv = [sys.executable, "-I", "-m", "agentnave.agy_tui", "--agy", self.executable_path()]
         if request.session_id is not None:
             argv.extend(("--conversation", request.session_id))
-        argv.extend(("--", *self.option_args(request)))
+        argv.extend(("--", *options))
         prompt = json.dumps({"prompt": request.prompt}, ensure_ascii=False) + "\n"
         return PreparedCommand(
             tuple(argv),
@@ -228,7 +132,7 @@ class AntigravityAdapter(AdapterHooks):
         )
 
     def event_model(self, event: dict[str, object]) -> str | None:
-        # The interactive runtime names the model in its result; print mode's comes from the log.
+        # The runtime names the model in its result.
         if event.get("event") == "agentnave_background_tasks":
             model = event.get("model")
             return model if isinstance(model, str) and model else None
@@ -242,14 +146,14 @@ class AntigravityAdapter(AdapterHooks):
             return None
         return parse_background_tasks_event(event)
 
-    def session_model(self, session_id: str | None, *, since: datetime) -> str | None:
-        return session_model(session_id, since=since)
-
     def usage_query(self, model: str | None) -> UsageQuery | None:
+        # The runtime's quota panel, printed as print mode's rows (ADR-0136).
+        argv = (sys.executable, "-I", "-m", "agentnave.agy_tui", "--usage")
         return UsageQuery(
-            (self.executable_path(), "-p", "/usage"),
+            (*argv, "--agy", self.executable_path()),
             lambda output, now: antigravity_reset(output.decode(errors="replace"), model, now),
             unset_env=_antigravity_unset_env(),
+            timeout=45.0,
         )
 
     def activity(self, event: dict[str, object]) -> ProviderActivity | None:
@@ -404,15 +308,6 @@ class AntigravityAdapter(AdapterHooks):
 
     def option_args(self, request: InvocationRequest) -> tuple[str, ...]:
         options = dict(request.provider_options)
-        # Chooses the runtime in prepare(); it is no agy flag.
-        interactive = options.pop("interactive", False)
-        if not isinstance(interactive, bool):
-            raise ValueError("antigravity option interactive must be boolean")
-        if interactive:
-            if options.get("dangerously_skip_permissions") is not True:
-                raise ValueError("antigravity interactive needs dangerously_skip_permissions=true")
-            if print_only := sorted({"print_timeout", "disable_slash_commands"} & set(options)):
-                raise ValueError(f"antigravity interactive does not take {', '.join(print_only)}")
         unknown = sorted(set(options) - set(self._options))
         if unknown:
             raise ValueError(f"unsupported antigravity options: {', '.join(unknown)}")

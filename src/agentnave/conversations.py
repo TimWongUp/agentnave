@@ -63,10 +63,12 @@ from agentnave.member_names import seat_identity, task_identity
 from agentnave.members import (
     CapacityError,
     ProviderName,
+    apply_permission,
     read_max_running,
+    read_permissions,
     validate_provider_options,
 )
-from agentnave.models import InvocationRequest, InvocationStatus, RoundOrder
+from agentnave.models import InvocationRequest, InvocationStatus, ProviderOption, RoundOrder
 from agentnave.orchestration_roles import SeatChoice
 from agentnave.push_capability import TrayIdentity
 from agentnave.store import (
@@ -111,6 +113,15 @@ class _TaskStartup:
     slot: AccountSlotClaim | None = None
 
 
+def _saved_seat_options(seat: SeatRecord) -> dict[str, ProviderOption]:
+    """An isolated seat saved before ADR-0136 carries restricted_tools and no permission
+    options; it runs on with its CLI's App permission tier, as a new isolated seat does."""
+    options = dict(seat.provider_options)
+    if options.pop("restricted_tools", None) is not None:
+        apply_permission(read_permissions(), cast(ProviderName, seat.provider), {}, options, [])
+    return options
+
+
 class Conversations(ConversationStore):
     """Saved groups and private task history, with review and tray view snapshots.
 
@@ -136,16 +147,10 @@ class Conversations(ConversationStore):
         conversation_id = uuid4().hex
         directory = self._seats_directory(conversation_id)
         if isolated:
-            # Own seat directories keep seats apart.
+            # Own seat directories keep seats apart; the meeting prompt keeps them to answering
+            # (ADR-0136).
             cwd = directory
-            seats = [
-                replace(
-                    seat,
-                    provider_options={**seat.provider_options, "restricted_tools": True},
-                    cwd=directory / seat.id,
-                )
-                for seat in seats
-            ]
+            seats = [replace(seat, cwd=directory / seat.id) for seat in seats]
         elif cwd is None:
             raise ValueError("cwd is required unless isolated is true")
         try:
@@ -201,7 +206,7 @@ class Conversations(ConversationStore):
                     seat.id: GroupSeat(
                         seat.id,
                         seat.provider,
-                        dict(seat.provider_options),
+                        _saved_seat_options(seat),
                         Path(seat.cwd),
                         seat.role,
                         seat.access,

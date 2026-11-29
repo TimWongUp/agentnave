@@ -1377,14 +1377,6 @@ def test_adapter_can_answer_questions_declarations(tmp_path: Path) -> None:
         InvocationRequest("claude", "task", tmp_path, provider_options={"interactive": True})
     )
     assert not claude.can_answer_questions(InvocationRequest("claude", "task", tmp_path))
-    assert not claude.can_answer_questions(
-        InvocationRequest(
-            "claude",
-            "task",
-            tmp_path,
-            provider_options={"interactive": True, "restricted_tools": True},
-        )
-    )
     for provider in (
         "antigravity",
         "codebuddy",
@@ -1948,7 +1940,7 @@ async def test_codex_terminal_event_ends_sleeping_process(tmp_path: Path) -> Non
     script = f"import time; print({json.dumps(chr(10).join(map(json.dumps, events)))}, flush=True); time.sleep(60)"
     manager = InvocationManager()
     request = InvocationRequest("codex", "work", tmp_path)
-    # A run that is not kept (restricted runs stay on exec): the grace applies (ADR-0120).
+    # A run that is not kept (isolated runs stay on exec): the grace applies (ADR-0120).
     prepared = replace(
         manager.prepare(request), argv=(sys.executable, "-c", script), keep_alive=False
     )
@@ -2199,7 +2191,12 @@ async def test_background_reminder_and_cancel_when_only_background_remains(
             (sys.executable, str(agy_script)),
             tmp_path,
             capture_line=agy_adapter.prepare(
-                InvocationRequest("antigravity", "w", tmp_path)
+                InvocationRequest(
+                    "antigravity",
+                    "w",
+                    tmp_path,
+                    provider_options={"dangerously_skip_permissions": True},
+                )
             ).capture_line,
             model_from_result_only=True,
         )

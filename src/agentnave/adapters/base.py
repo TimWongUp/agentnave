@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Literal, Protocol
@@ -118,6 +118,8 @@ class UsageQuery:
     complete: Callable[[bytes], bool] | None = None
     # Inherited environment the command must not see, as for a dispatch.
     unset_env: tuple[str, ...] = ()
+    # Seconds the command may take; None takes the service's usual bound.
+    timeout: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,9 +134,7 @@ class ParsedProviderResult:
 class ProviderAdapter(Protocol):
     name: str
     options_description: str
-    supports_restricted_tools: bool
     default_host_cli_mode: Literal["subagent", "launch"]
-    restricted_extra_options: frozenset[str]
     paired_options: Mapping[str, frozenset[str]]
     # The environment variable holding a named account's configuration directory (ADR-0108),
     # and where the default account keeps it; None when the CLI takes no named account.
@@ -190,9 +190,7 @@ class AdapterHooks:
     name: str
     executable_name: str | None = None
     options_description = ""
-    supports_restricted_tools = True
     default_host_cli_mode: Literal["subagent", "launch"] = "subagent"
-    restricted_extra_options: frozenset[str] = frozenset()
     paired_options: Mapping[str, frozenset[str]] = {}
     account_env: str | None = None
     account_home = ""
@@ -314,20 +312,3 @@ def option_args(request: InvocationRequest, allowlist: dict[str, str]) -> tuple[
     for key, value in request.provider_options.items():
         args.extend((allowlist[key], str(value).lower() if isinstance(value, bool) else str(value)))
     return tuple(args)
-
-
-def restricted_options(
-    request: InvocationRequest, adapter: ProviderAdapter
-) -> tuple[InvocationRequest, bool]:
-    """Explicit opt-in only; restricted profiles cannot enable other tools."""
-    options = dict(request.provider_options)
-    enabled = options.pop("restricted_tools", False)
-    if not isinstance(enabled, bool):
-        raise ValueError("restricted_tools must be a boolean")
-    if enabled:
-        if not adapter.supports_restricted_tools:
-            raise ValueError("restricted_tools requires a registered provider")
-        allowed = {"model", "effort"} | adapter.restricted_extra_options
-        if set(options) - allowed:
-            raise ValueError("restricted_tools accepts only model and effort")
-    return replace(request, provider_options=options), enabled

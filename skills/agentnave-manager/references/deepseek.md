@@ -14,7 +14,6 @@ dsh 没有模型、effort 或权限的命令行参数；Adapter 把显式选项�
 
 - `permission_mode`：`read-only`、`workspace-write`、`danger-full-access`，与 dsh 的 `DSH_PERMISSION_MODE` 等效。省略时为原生默认 `workspace-write`。headless 没有审批通道，越权请求按原生规则失败关闭；`danger-full-access` 关闭沙箱与审批，只在用户授权时传。
 - `stored_credentials`（布尔）：headless 默认停用桌面 App 保存的登录与密钥，只读启动环境、cwd 下 `.env`、`$DSH_HOME/.env` 中的 `DEEPSEEK_API_KEY`。路由为 `deepseek-official` 且未传此项时，Adapter 自动恢复已保存的认证；网关路由不恢复。显式 `true`／`false` 优先，恢复时不读取或传递密钥本身。
-- `restricted_tools`（布尔）：停用 dsh 发行 profile 的全部工具插件与计划模式，沙箱改为只读；只接受 `model`、`effort`、`provider`、`stored_credentials`。依据 dsh 0.2.1 的插件清单，后续版本新增的工具插件不会自动停用。
 
 使用结果返回的 `session_id`（`session-<uuid>`）在相同 cwd 续接，Adapter 映射为 `--session-id`；dsh 拒绝不存在、属于其他 cwd 或子代理的会话。
 

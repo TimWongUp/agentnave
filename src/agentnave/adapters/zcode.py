@@ -30,8 +30,7 @@ def _capture_line(line: bytes) -> bytes:
 
 class ZcodeAdapter(AdapterHooks):
     name = "zcode"
-    options_description = "permission_mode (auto, build, edit, plan, yolo, guarded); model accepts providerId/modelId; effort is native thoughtLevel; restricted_tools is not supported"
-    supports_restricted_tools = False
+    options_description = "permission_mode (auto, build, edit, plan, yolo, guarded); model accepts providerId/modelId; effort is native thoughtLevel"
 
     def executable_path(self) -> str:
         return command()[0][0]

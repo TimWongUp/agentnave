@@ -441,9 +441,10 @@ async def test_invalid_rounds_and_groups_fail_before_launch(
 
     with pytest.raises(ValueError, match="unique"):
         groups.open(tmp_path, [GroupSeat("a", "claude", {}, tmp_path)] * 2)
-    restricted = GroupSeat("g", "antigravity", {"restricted_tools": True}, tmp_path)
-    groups.open(tmp_path, [restricted, GroupSeat("a", "claude", {}, tmp_path)])
-    assert not (tmp_path / ".agents").exists()  # restricted seats never write into the project
+    # Seats are kept to answering by the meeting prompt; no option disables tools (ADR-0136).
+    restricted = GroupSeat("g", "claude", {"restricted_tools": True}, tmp_path)
+    with pytest.raises(ValueError, match="restricted_tools"):
+        groups.open(tmp_path, [restricted, GroupSeat("a", "claude", {}, tmp_path)])
     # A chosen Codex install that is missing fails at launch, not when the meeting opens.
     monkeypatch.setattr(codex, "_source", lambda: "desktop")
     monkeypatch.setattr(codex, "_bundled_paths", lambda: ())

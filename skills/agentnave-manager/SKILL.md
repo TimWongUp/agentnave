@@ -92,7 +92,7 @@ description: 通过 AgentNave 开会、评审、转交、多个可写任务并�
 - 用户没点名模型或档位时不传 `model`、`effort`，不自己挑档次；由服务按工位或 App 设置补上。
 - 服务默认按用户在 App 为工位配置的备选顺位取第一个可用（「决策模型」档开启同档候选随机选后，自定义任务工位在可用候选中随机挑一个），`available=false` 只在全部顺位都不可用时出现。模型不可用、派发被拒绝或工位 `available=false` 时报告原错误，不静默替换；`list_members` 里该工位的 `reason` 和 `replacement` 给出可直接传的参数，连同原来的 `seat` 或 `role` 一起传，访问等级才不会丢，用不用由 boss 决定。工位绑定的模型失效时先报告并修复配置，不自动扩大允许名单或换模型。运行中遇配额阻断，先按[点名与冷却](references/models.md)试同 CLI 换模型续接原 `session_id`，再考虑跨 CLI 新开线程。
 - 权限类参数（如 `dangerously_*`、`permission_mode`、`sandbox`、`approve_for_me`）只能来自用户在 App 中设定的默认 `options`、服务按 CLI 套用的权限档位（缺省「完全放开」，用户可在 App 改为「自动」；见 `list_members` 的 `permissions`）或用户本轮明确要求，boss 不得自行追加；显式传任一权限参数会让该 CLI 的档位整档不套用。App 默认值和档位续接时也会套用。
-- 讨论、顾问和只看给定材料的任务用 prompt 约定范围，不因此自动启用 `restricted_tools`；仅在用户明确要求从工具层面限制访问时才设 `provider_options.restricted_tools=true`。
+- 讨论、顾问和只看给定材料的任务用 prompt 约定范围：服务不提供从工具层面禁用工具的选项，也不替 boss 往 prompt 里加约束，不许改文件、执行命令或联网等限制由 boss 写进 prompt。
 - 终态回执的 `warnings` 报告 CLI 报成功但有工具调用被拒时，按未完成处理，并告知用户可在 App 调整档位。
 
 仅在该 CLI 作宿主或要传它专有参数时才读其参考文件，普通派发不必先读，切换 CLI 再读新文件。

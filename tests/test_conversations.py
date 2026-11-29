@@ -27,7 +27,7 @@ from agentnave.group import ENTRIES_HEADER, PRIVATE_NOTE_HEADER, Groups, GroupSe
 from agentnave.mcp_server import mcp
 from agentnave.member_names import seat_identity
 from agentnave.members import CapacityError
-from agentnave.models import InvocationRequest
+from agentnave.models import InvocationRequest, ProviderOption
 from agentnave.store import (
     Conversation,
     EntryRecord,
@@ -922,7 +922,8 @@ async def test_review_receipt_reports_failed_final_commit(
 
 
 @pytest.mark.asyncio
-async def test_isolated_show_runs_restricted_seats_in_own_directories(
+@pytest.mark.usefixtures("agy_direct")
+async def test_isolated_show_runs_seats_in_own_directories(
     tmp_path: Path, data_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     bin_dir = tmp_path / "bin"
@@ -985,11 +986,19 @@ async def test_isolated_show_runs_restricted_seats_in_own_directories(
             },
         )
         assert invalid.is_error and "only model and effort" in str(invalid.content)
+        assert "permission_mode" in str(invalid.content)
         assert not (data_root / "agentnave.db").exists()  # a rejected show saves nothing
         show = await _open(client, {"title": "Isolated", "isolated": True, "seats": seats})
         receipt_seats = cast(list[dict[str, object]], show["members"])
-        assert receipt_seats[0]["defaults_applied"] == ["model", "effort"]
-        assert receipt_seats[1]["defaults_applied"] == ["model"]
+        assert receipt_seats[0]["defaults_applied"] == [
+            "model",
+            "effort",
+            "agent",
+            "permission_mode",
+            "permission_fallback",
+        ]
+        # The tier replaces agy's saved sandbox choice, as for any seat.
+        assert receipt_seats[1]["defaults_applied"] == ["model", "dangerously_skip_permissions"]
         assert receipt_seats[0]["model"] == "chosen" and receipt_seats[0]["effort"] == "high"
         group_id = str(show["group_id"])
         seat_dirs = {
@@ -1012,17 +1021,20 @@ async def test_isolated_show_runs_restricted_seats_in_own_directories(
             seat["id"]: seat["cwd"] for seat in _views(data_root, group_id)["director"]["seats"]
         }
         assert viewed == {seat_id: str(path) for seat_id, path in seat_dirs.items()}
+        # Isolated seats take the App's tier and defaults; only the prompt keeps them to
+        # answering, and no tool is disabled (ADR-0136).
         argv = cast(list[str], seen["argv"])
-        assert "--permission-mode" not in argv and "--agent" not in argv
+        assert argv[argv.index("--permission-mode") + 1] == "bypassPermissions"
+        assert argv[argv.index("--agent") + 1] == "reviewer"
         assert argv[argv.index("--model") + 1] == "chosen"
         assert argv[argv.index("--effort") + 1] == "high"
-        assert "--safe-mode" in cast(list[str], seen["argv"])
+        assert "--safe-mode" not in argv and "--tools" not in argv
         seen_g = _seen(done_seats["g"])
         assert Path(str(seen_g["cwd"])).resolve() == seat_dirs["g"].resolve()
         argv_g = cast(list[str], seen_g["argv"])
-        assert "--agent" not in argv_g and "--settings" in argv_g
+        assert "--settings" not in argv_g
+        assert "--dangerously-skip-permissions=true" in argv_g
         assert argv_g[argv_g.index("--model") + 1] == "chosen"
-        assert not (seat_dirs["g"] / ".agents").exists()
         # Host exclusions limit start_agent only; ordinary shows may seat the host CLI too.
         ordinary = await _open(client, {"title": "Open", "cwd": str(tmp_path), "seats": seats})
         started = await _run(
@@ -5931,3 +5943,22 @@ async def test_read_conversation_uses_saved_native_anchor_and_legacy_fallback(
         ]
         legacy = await _call(client, "read_conversation", {"conversation_id": "legacy-conv"})
         assert len(cast(list[dict[str, object]], legacy["tasks"])) == 4
+
+
+def test_isolated_seats_saved_before_adr_0136_run_on_with_the_permission_tier(
+    data_root: Path,
+) -> None:
+    from agentnave.conversations import _saved_seat_options  # pyright: ignore[reportPrivateUsage]
+
+    def saved(provider: str, options: dict[str, ProviderOption]) -> dict[str, ProviderOption]:
+        return _saved_seat_options(
+            SeatRecord(id="s", provider=provider, provider_options=options, cwd="/seat")
+        )
+
+    # restricted_tools is gone; the seat takes its CLI's tier as a new isolated seat does.
+    legacy: dict[str, ProviderOption] = {"model": "m", "restricted_tools": True}
+    assert saved("antigravity", legacy) == {"model": "m", "dangerously_skip_permissions": True}
+    assert saved("pi", legacy) == {"model": "m"}
+    # Other seats keep exactly what they saved.
+    kept: dict[str, ProviderOption] = {"model": "m", "permission_mode": "auto"}
+    assert saved("claude", kept) == kept

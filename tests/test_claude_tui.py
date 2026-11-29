@@ -262,11 +262,6 @@ def test_interactive_adapter_arguments_and_fallbacks(
     with monkeypatch.context() as platform:
         platform.setattr("agentnave.adapters.claude.os.name", "nt")
         assert adapter.prepare(request).argv[4] == "run"
-    restricted = InvocationRequest(
-        "claude", "work", tmp_path, provider_options={"interactive": True, "restricted_tools": True}
-    )
-    assert "--print" in adapter.prepare(restricted).argv
-    assert "--interactive" not in adapter.prepare(restricted).argv
     assert adapter.option_args(request) == ("--model", "sonnet")
     with pytest.raises(ValueError, match="boolean"):
         adapter.prepare(

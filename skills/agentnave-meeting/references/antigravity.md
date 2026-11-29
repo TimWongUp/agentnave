@@ -10,19 +10,17 @@ Antigravity 作宿主时按回执 `next` 选择等待方式（App 内外终端�
 {"model": "gemini-3.8-flash", "effort": "high"}
 ```
 
-对应 `agy` CLI。原生 `print_timeout` 由 CLI 执行，与 AgentNave 的单次等待时长是不同参数；仅在用户明确要求时设置。
+对应 `agy` CLI，只以交互模式运行，不用 `-p`；要求 agy 1.5.10 或更新版本。
 
-服务默认给 Antigravity 派发带上 `"dangerously_skip_permissions": true`（`--dangerously-skip-permissions`），自动批准全部原生工具权限请求，CLI 已存配置不变，回执 `defaults_applied` 会注明；App 不提供其他档位。要某次调用守原生权限，只能由用户本轮明确要求，boss 显式传任一权限键（`mode`、`sandbox` 或 `dangerously_skip_permissions: false`）时整档不套用。`mode` 与 `sandbox` 是独立选项，不代表 YOLO。
+服务默认给 Antigravity 派发带上 `"dangerously_skip_permissions": true`（`--dangerously-skip-permissions`），自动批准全部原生工具权限请求，CLI 已存配置不变，回执 `defaults_applied` 会注明；App 不提供其他档位。交互运行时不回答权限框，所以派发必须带 `dangerously_skip_permissions: true`；boss 显式传任一权限键（`mode`、`sandbox`、`dangerously_skip_permissions`）时整档不套用，须同时带 `dangerously_skip_permissions: true`，否则派发被拒。`mode` 与 `sandbox` 是独立选项，不代表 YOLO。
 
-权限放开时默认以交互模式运行（App 关掉「交互模式运行」或显式 `interactive=false` 时改用 `-p`），回执 `defaults_applied` 注明 `interactive`；不放开权限、受限工具路径，或传了 `print_timeout`、`disable_slash_commands` 时用 `-p`。交互模式要求 agy 1.5.10 或更新版本，通过原生终端事件判断进度。出现原生提问或需要用户输入的弹窗时，任务报受阻并保留会话；请按回执判断是否续接。需要用户决定的事项仍应写进最终回答。
+服务通过原生终端事件判断进度。出现原生提问或需要用户输入的弹窗时，任务报受阻并保留会话；请按回执判断是否续接。需要用户决定的事项仍应写进最终回答。
 
 准备阶段信任屏显示目录与派发 `cwd` 为同一目录时，服务自动确认；agy 会将选择永久写进 `~/.gemini/antigravity-cli/settings.json`，这是持久放行先问用户的限定例外。目录不符或未知屏受阻。
 
-## 显式受限工具
+## 项目规则
 
-`restricted_tools=true` 使用默认 Agent，不传 `--agent` 也不向目录写入 `.agents/agents/agentnave-discussion.md`（自 agy 1.5.17 起自定义 Agent 按高倍率扣额，默认 Agent 维持原价）。Adapter 通过本次会话的 `--settings` 传入不落盘的收紧配置：`permissions.deny` 拒绝 `command(*)`、`read_file(*)`、`write_file(*)`、`read_url(*)`、`execute_url(*)`、`download_url(*)`、`mcp(*)`，并关闭非工作区访问与 slash commands、开启终端沙箱、工具权限设为 `request-review`，同时保留 `--sandbox=true`、`--disable-slash-commands=true`。
-
-这是权限层拒绝执行，不是移除定义或操作系统沙箱：`read_file`、`write_file`、`edit_file`、`run_command`、MCP 工具调用（含派生子代理读文件）会被拒绝，不写 stderr 且回合正常返回；`--conversation` 续接持续生效且不改写 `settings.json`。但工具声明仍在默认 Agent 上下文中，未走权限表的内置工具（`search_web`、`list_resources`/`read_resource`、`generate_image`、`schedule`、`invoke_subagent` 等）不受该 deny 规则拦截；且默认 Agent 在非空 `cwd` 中仍会加载项目规则（含 `@[label](path)` 文件引用）、hooks，子代理入口也可发现目录内的 `.agents/agents/*.md`。单任务需要内容或规则隔离时，应使用独立空目录或 `isolated=true`，不要在不可信项目目录下仅依赖 `restricted_tools=true`。
+agy 在非空 `cwd` 中会加载项目规则（含 `@[label](path)` 文件引用）、hooks，子代理入口也会发现目录内的 `.agents/agents/*.md`。需要内容或规则隔离时用独立空目录或 `isolated=true`；服务不禁用工具，限制写进 prompt。
 
 ## 项目目录
 
