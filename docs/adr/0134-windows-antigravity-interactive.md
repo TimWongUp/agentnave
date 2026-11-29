@@ -10,9 +10,9 @@ Windows 此前只能以 `-p`（`--input-format stream-json --output-format strea
 
 ## 决定
 
-- **Windows 运行时**：`agentnave.agy_tui` 在 Windows 上通过系统 ConPTY（`WindowsTerminal`）启动 `agy.exe`/`.cmd`，并沿用现有 Windows supervisor 的 kill-on-close Job Object 管理 helper、ConPTY 子进程及其后代。事件输出按 UTF-8 字节原样写到 stdout；版本探测经 `popen_args` 兼容 `.cmd`/`.bat` 且不弹控制台窗口；括号粘贴中的非 ASCII 字符经 ConPTY `win32-input-mode`（`conpty_paste`）发送 UTF-16 码元，避免 ConPTY 将 `—`（U+2014）等标点转成 `KeyUp` 事件后被通过 `ReadConsoleInputW` 读取输入的 `agy.exe` 丢弃。
+- **Windows 运行时**：`agentnave.agy_tui` 在 Windows 上通过系统 ConPTY（`WindowsTerminal`）启动 `agy.exe`/`.cmd`，并沿用现有 Windows supervisor 的 kill-on-close Job Object 管理 helper、ConPTY 子进程及其后代。事件输出按 UTF-8 字节原样写到 stdout；版本探测经 `popen_args` 兼容 `.cmd`/`.bat` 且不弹控制台窗口；括号粘贴中的非 ASCII 字符经 ConPTY `win32-input-mode`（`conpty_paste`）发送 UTF-16 码元，避免 ConPTY 将 `—`（U+2014）等标点转成 `KeyUp` 事件后被通过 `ReadConsoleInputW` 读取输入的 `agy.exe` 丢弃。Windows 无 POSIX `SIGTERM`，`close()` 跳过 `terminate()` 与 5 秒信号等待，在 `OSC 7501 done` 与 transcript 落盘等待完成后直接由 `WindowsTerminal.close()` 关闭并终止进程树（同 `claude_tui`，[ADR-0086](0086-windows-claude-interactive.md)；修订 [ADR-0072](0072-antigravity-interactive-runtime.md) 在 Windows 上的 5 秒 `SIGTERM` 宽限）。
 - **私有临时目录与清理**：Windows 交互路径通过 `PreparedCommand.temp_dir_env="AGENTNAVE_AGY_TMP"` 在调用专属临时目录中放置 `agy.log`；helper 正常退出前先关闭 ConPTY 再尽力清理，正常结束或取消后由服务在进程树停止后兜底移除，避免文件句柄未释放覆盖已有结果或取消时泄漏目录。
-- **开关、适用条件与界面**：Windows 与 macOS／Linux 共用 `settings.json` 的 `antigravity_interactive`（缺省打开），并在托盘员工页显示 Antigravity 的「交互模式运行」开关。仍只在 `dangerously_skip_permissions=true` 且未传 `print_timeout`、`disable_slash_commands`、非受限工具席位时启用；不放开权限、受限工具席位、显式 `interactive=false` 以及版本低于 `agy 1.5.10` 的行为不变。
+- **开关、适用条件与界面**：Windows 与 macOS／Linux 共用 `settings.json` 的 `antigravity_interactive`（缺省打开），并在托盘员工页显示 Antigravity 的「交互模式运行」开关。仍只在 `dangerously_skip_permissions=true` 且未传 `print_timeout`、`disable_slash_commands`、非受限工具席位时启用；不放开权限、受限工具席位与显式 `interactive=false` 的行为不变；版本低于 `agy 1.5.10` 在开启交互模式时会因版本过低受阻（升级 `agy` 或在 App 中关闭「交互模式运行」／显式传 `interactive=false` 退回 `-p`）。
 
 ## 取舍
 

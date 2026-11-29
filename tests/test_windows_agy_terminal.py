@@ -69,7 +69,7 @@ assert os.environ.get("AGY_CLI_OSC7501_MESSAGES") == "brief"
 assert "AGENTNAVE_AGY_TMP" not in os.environ
 
 resumed = "--conversation" in args
-cid = args[args.index("--conversation") + 1] if resumed else "11111111-2222-3333-4444-555555555555"
+cid = args[args.index("--conversation") + 1] if resumed else "22222222-2222-3333-4444-555555555555"
 transcript = Path.home() / ".gemini/antigravity-cli/brain" / cid / ".system_generated/logs/transcript_full.jsonl"
 transcript.parent.mkdir(parents=True, exist_ok=True)
 log = Path(args[args.index("--log-file") + 1])
@@ -169,9 +169,10 @@ time.sleep(60)
     parsed = adapter.parse(process.returncode, retained, stderr)
     events = [cast(dict[str, object], json.loads(line)) for line in stdout.splitlines()]
 
+    expected_cid = _CID if resumed else "22222222-2222-3333-4444-555555555555"
     assert parsed.status is InvocationStatus.SUCCEEDED
     assert parsed.output == "完成中文回复"
-    assert parsed.session_id == _CID
+    assert parsed.session_id == expected_cid
     assert any(adapter.event_model(event) == "fake-model" for event in events)
     assert "earlier" not in stdout.decode(errors="replace")
     tools = [adapter.activity(event) for event in events]

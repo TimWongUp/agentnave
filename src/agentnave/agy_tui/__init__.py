@@ -29,6 +29,7 @@ from agentnave.agy_tui.screen import (
 )
 from agentnave.claude_tui.screen import ANSI, clean_paste, workspace_matches
 from agentnave.claude_tui.terminal import Terminal
+from agentnave.claude_tui.turn import emit
 from agentnave.temp_dir import usable_temp_dir
 from agentnave.windows_supervisor import popen_args
 
@@ -47,12 +48,6 @@ TASK_ENDED = re.compile(r'Task id "([^"]+)" (?:finished|was canceled|failed)\b')
 _EXPERIMENTS_READY = b"Experiments refreshed after login"
 _CREATED_CONVERSATION = re.compile(rb"Created conversation ([0-9a-fA-F-]{36})\b")
 _REQUEST_OPEN, _REQUEST_CLOSE = "<USER_REQUEST>", "</USER_REQUEST>"
-
-
-def emit(event: dict[str, object]) -> None:
-    # UTF-8 bytes whatever the console code page, without escaping, which would double CJK output.
-    sys.stdout.buffer.write((json.dumps(event, ensure_ascii=False) + "\n").encode())
-    sys.stdout.buffer.flush()
 
 
 def object_dict(value: object) -> dict[str, object]:
