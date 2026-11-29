@@ -636,9 +636,9 @@ def _output_limit_error(
 SUBAGENT_INSTRUCTIONS = (
     "Please handle this within your current permissions without bypassing them. Work on it "
     "yourself, without calling AgentNave tools or passing it on to someone else through "
-    "AgentNave. Keep to the scope I gave you; when you're looking something up and it isn't "
-    "where I said to look, stop and tell me what you ruled out and what's still missing instead "
-    "of searching further afield. In your final reply, let me know about any unmet requirements, "
+    "AgentNave. Keep to the scope I gave you; when something you're looking for isn't where I "
+    "said to look, stop searching further afield for it, note what you ruled out and what's "
+    "still missing, and carry on with the rest. In your final reply, let me know about any unmet requirements, "
     "unchecked scope, blockers, or additional permissions needed."
 )
 QUESTIONS_ALLOWED_INSTRUCTIONS = "If anything is unclear or needs my decision, feel free to ask me."

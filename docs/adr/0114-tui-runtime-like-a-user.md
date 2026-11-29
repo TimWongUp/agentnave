@@ -1,9 +1,10 @@
 # ADR-0114：Claude 与 agy 保持交互 TUI，boss 以用户身份驱动，结果靠宿主自己唤醒收取
 
-- 状态：已接受
+- 状态：部分修订
 - 日期：2026-11-23
 - 第 3 节收件方式表由 [ADR-0131](0131-wait-as-mcp-task.md) 补充：支持 MCP Tasks 的 Claude Code 连接上，`wait` 转为后台等待任务。
 - T3 主线程的后台等待与 T3 标识剥离由 [ADR-0121](0121-t3-code-orchestration.md) 修订。
+- 第 2 节「有不确定的写在最后」与「在权限内自己做完」改为越界、难撤回或权限受阻时停下回报，由 [ADR-0133](0133-dispatch-by-context-and-deliverable-granularity.md) 修订。
 - 修订：
   - [ADR-0003](0003-agent-only-stdio-mcp-server.md)：`agentnave-mcp` 之外，服务包内多一个 boss 可在后台运行的只读等待模块（第 3 节）。
   - [ADR-0043](0043-service-prompt-instructions.md)、[ADR-0107](0107-specialist-scope-closing-and-fallback-note.md)、[ADR-0057](0057-boss-answers-native-prompts.md)：派发说明改用户口吻、按「本次能否答题」选措辞（第 2 节）。
