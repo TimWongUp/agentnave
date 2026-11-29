@@ -529,6 +529,14 @@ fn a_relay_under_a_terminal_names_its_workspaces() {
     )
     .unwrap();
     // This test process stands in for the terminal's CLI and a child of it for the relay.
+    #[cfg(windows)]
+    let mut relay = std::process::Command::new("ping")
+        .args(["-n", "30", "127.0.0.1"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    #[cfg(not(windows))]
     let mut relay = std::process::Command::new("sleep")
         .arg("30")
         .spawn()

@@ -301,12 +301,18 @@
     maximize.addEventListener("click", () => act("/app/window/zoom"));
     close.addEventListener("click", () => act("/app/window/close"));
     // The maximize button reads as restore whenever the window is maximized, however it got there.
+    const setMaximized = (on) => {
+      document.documentElement.classList.toggle("maximized", on);
+      const label = on ? L("还原", "Restore") : L("最大化", "Maximize");
+      maximize.setAttribute("title", label);
+      maximize.setAttribute("aria-label", label);
+    };
     let timer = 0;
     const syncMaximized = () => {
       clearTimeout(timer);
       timer = setTimeout(() => {
         fetch("/app/window/state").then((r) => (r.ok ? r.json() : null))
-          .then((state) => { if (state) document.documentElement.classList.toggle("maximized", !!state.maximized); })
+          .then((state) => { if (state) setMaximized(!!state.maximized); })
           .catch(() => {});
       }, 120);
     };

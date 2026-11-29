@@ -1472,13 +1472,14 @@ All checks passed!
     if (path.split("?")[0] === "/settings/members") return structuredClone(mockMembersData);
     if (path === "/app/orchestration") return structuredClone(mockOrchestration);
     if (path === "/app/decision-seats") return { ...structuredClone(mockDecision), key_set: mockDecision.keys[mockDecision.document?.decision_provider || "gemini"] === true };
+    if (path === "/app/t3-seats") return { document: null, error: null, t3: { detected: false, instances: [] } };
     if (path.split("?")[0] === "/app/decision-models") {
       const provider = new URLSearchParams(path.split("?")[1]).get("provider");
       return { provider, models: (mockDecisionModels[provider] || []).map((id) => ({ id, name: id })) };
     }
     if (path === "/app/settings") return { settings: { version: 1, max_running: 8, history_retention_days: mockRetentionDays, claude_interactive: true, antigravity_interactive: true, account_concurrency: {} } };
     if (path === "/app/preferences") return preferencesView();
-    if (path === "/app/characters" || path === "/avatars/avatar-settings") return {};
+    if (path === "/app/characters" || path === "/avatars/avatar-settings" || path === "/app/video-packs") return {};
     if (path === "/app/storage") return { path: "/preview/.agentnave", bytes: 48234496, retention_days: mockRetentionDays };
     const storagePreview = /^\/app\/storage\/preview\?days=(\d+)$/.exec(path);
     if (storagePreview) {

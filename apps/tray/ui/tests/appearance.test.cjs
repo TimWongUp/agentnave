@@ -345,3 +345,72 @@ test("settings.html scripts load in declared order and language switch respects 
   assert.equal(context.window.AgentNaveVoiceSettings.discarded, true);
   assert.equal(navigated, "http://127.0.0.1/chat/");
 });
+
+test("Windows caption maximize button updates title and aria-label when maximized and restored", async () => {
+  const source = readFileSync(`${__dirname}/../common.js`, "utf8").replace(/\r\n/g, "\n");
+  const start = source.indexOf("function captionButtons(topBar, act) {");
+  const end = source.indexOf("\n  if (root.dataset.embedded !== \"true\")", start);
+  const fnSource = source.slice(start, end);
+
+  for (const [lang, expected] of [
+    ["zh-CN", { max: "最大化", restore: "还原" }],
+    ["en", { max: "Maximize", restore: "Restore" }],
+  ]) {
+    const classes = new Set();
+    let maximized = true;
+    const resizeListeners = [];
+    const created = [];
+    const makeEl = (tag) => ({
+      tag,
+      attrs: {},
+      children: [],
+      listeners: {},
+      classList: {
+        toggle(name, force) {
+          if (force) classes.add(name);
+          else classes.delete(name);
+          return force;
+        },
+      },
+      setAttribute(name, value) { this.attrs[name] = value; },
+      getAttribute(name) { return this.attrs[name]; },
+      append(...kids) { this.children.push(...kids); },
+      addEventListener(name, fn) { (this.listeners[name] ||= []).push(fn); },
+    });
+    const barEnd = makeEl("div");
+    const topBar = { querySelector: selector => (selector === ".bar-end" ? barEnd : null) };
+    const context = {
+      document: {
+        documentElement: makeEl("html"),
+        createElementNS: (_ns, tag) => makeEl(tag),
+      },
+      L: (zh, en) => (lang.startsWith("en") ? en : zh),
+      h: (tag, props, ...kids) => {
+        const el = makeEl(tag);
+        for (const [k, v] of Object.entries(props || {})) el.setAttribute(k, v);
+        el.append(...kids);
+        created.push(el);
+        return el;
+      },
+      fetch: async () => ({ ok: true, json: async () => ({ maximized }) }),
+      addEventListener: (name, fn) => { if (name === "resize") resizeListeners.push(fn); },
+      setTimeout: (fn) => { fn(); return 1; },
+      clearTimeout: () => {},
+    };
+    vm.runInNewContext(`${fnSource}; captionButtons(topBar, () => {});`, { ...context, topBar });
+
+    const maxBtn = created.find(el => el.tag.includes("win-max"));
+    assert.ok(maxBtn);
+    await new Promise(r => setImmediate(r));
+    assert.equal(classes.has("maximized"), true);
+    assert.equal(maxBtn.getAttribute("title"), expected.restore);
+    assert.equal(maxBtn.getAttribute("aria-label"), expected.restore);
+
+    maximized = false;
+    resizeListeners.forEach(fn => fn());
+    await new Promise(r => setImmediate(r));
+    assert.equal(classes.has("maximized"), false);
+    assert.equal(maxBtn.getAttribute("title"), expected.max);
+    assert.equal(maxBtn.getAttribute("aria-label"), expected.max);
+  }
+});
