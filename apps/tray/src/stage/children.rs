@@ -233,7 +233,6 @@ fn message_belongs_to_desk(
 pub(super) fn build_derived_origin(parent: &Group, desk_key: &str) -> Option<Value> {
     let desk = parent.desks.get(desk_key)?;
     let parent_header = parent.header();
-    let parent_host = parent_header["host"].as_str();
     let parent_title = parent_header["display_title"]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -265,7 +264,7 @@ pub(super) fn build_derived_origin(parent: &Group, desk_key: &str) -> Option<Val
         "parent_desk_key": desk_key,
         "parent_title": parent_title,
         "parent_label": parent_label,
-        "desk": desk.value(parent_host),
+        "desk": desk.value(),
         "messages": messages,
     }))
 }

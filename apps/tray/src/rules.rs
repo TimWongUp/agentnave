@@ -16,12 +16,14 @@ const START: &str = "<!-- AGENTNAVE:START -->";
 const END: &str = "<!-- AGENTNAVE:END -->";
 const CUSTOM_LIMIT: usize = 8000;
 
-/// The CLIs both T3 Code and AgentNave support, which T3 orchestration can be switched on for
-/// (ADR-0121): claudeAgent, codex, antigravity, acpRegistry's CodeBuddy, grok and pi. Mirrored by
-/// `T3_BOSS_IDS` in `src/agentnave/t3_seats.py`.
-pub const T3_BOSSES: [&str; 6] = ["claude", "codex", "antigravity", "codebuddy", "grok", "pi"];
-/// The ones AgentNave recognises inside T3 (`detect_t3_mode`); the rest follow T3's own rules.
-const T3_RECOGNIZED: [&str; 4] = ["claude", "codex", "antigravity", "codebuddy"];
+/// The CLIs T3 orchestration can be switched on for (ADR-0121): the ones both T3 Code and
+/// AgentNave support that AgentNave recognises inside T3 (`detect_t3_mode`) — claudeAgent, codex,
+/// antigravity and acpRegistry's CodeBuddy. Mirrored by `T3_BOSS_IDS` in
+/// `src/agentnave/t3_seats.py`.
+pub const T3_BOSSES: [&str; 4] = ["claude", "codex", "antigravity", "codebuddy"];
+/// Once listed, now only meeting seats and T3 child agents inside T3: still accepted in a saved
+/// choice, and ignored.
+pub const LEGACY_T3_BOSSES: [&str; 2] = ["grok", "pi"];
 
 /// Each preset's rules text, for the settings page and the custom editor's starting text.
 pub fn presets(document: &Value) -> Value {
@@ -307,6 +309,7 @@ fn t3_selected(connected: &[App], home: &Path, document: &Value, t3: &Value) -> 
         return list
             .iter()
             .filter_map(Value::as_str)
+            .filter(|id| T3_BOSSES.contains(id))
             .map(str::to_owned)
             .collect();
     }
@@ -324,6 +327,78 @@ fn t3_selected(connected: &[App], home: &Path, document: &Value, t3: &Value) -> 
     ids
 }
 
+/// The orchestration settings as the rules state them: a meeting seat whose account is no longer
+/// registered is left to boss, so no rule names an account `run_round` would reject.
+pub(crate) fn with_registered_meeting_accounts(document: &Value, data: &Path) -> Value {
+    let known: Vec<String> = crate::accounts::read(data)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|account| account.id)
+        .collect();
+    let mut document = document.clone();
+    if let Some(seats) = document
+        .pointer_mut("/meeting/seats")
+        .and_then(Value::as_array_mut)
+    {
+        for seat in seats {
+            let removed = seat
+                .get("account")
+                .and_then(Value::as_str)
+                .is_some_and(|account| {
+                    !account.is_empty() && !known.iter().any(|id| id == account)
+                });
+            if removed {
+                *seat = Value::Null;
+            }
+        }
+    }
+    document
+}
+
+fn app_account(app: &App) -> Option<&str> {
+    (app.id == crate::accounts::PROVIDER)
+        .then(|| {
+            app.key
+                .strip_prefix(crate::accounts::PROVIDER)
+                .and_then(|rest| rest.strip_prefix('@'))
+        })
+        .flatten()
+        .filter(|account| !account.is_empty())
+}
+
+fn is_own_image_choice(app: &App, choice: &Value) -> bool {
+    let cli = if app.id == "workbuddy" {
+        "codebuddy"
+    } else {
+        app.id
+    };
+    if choice.get("provider").and_then(Value::as_str) != Some(cli) {
+        return false;
+    }
+    let choice_account = choice
+        .get("account")
+        .and_then(Value::as_str)
+        .filter(|account| !account.is_empty());
+    match choice_account {
+        None => true,
+        Some(account) => app_account(app) == Some(account),
+    }
+}
+
+fn image_seat_is_own_for(app: &App, seat: &Value) -> bool {
+    if !seat.is_object() {
+        return false;
+    }
+    let fallbacks = seat
+        .get("fallbacks")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    std::iter::once(seat)
+        .chain(fallbacks.iter())
+        .all(|choice| is_own_image_choice(app, choice))
+}
+
 /// The text each file that carries the block should hold. `t3` is the T3 Code settings while T3
 /// orchestration is on: a file read by a selected CLI also carries the T3 sections.
 fn wanted(
@@ -338,42 +413,30 @@ fn wanted(
         let mode = mode_of(document, &group);
         for path in targets(&group, home) {
             let mut scoped = document.clone();
-            let provider = document["image_generation"]["provider"].as_str();
             // A shared rules file cannot give one of its readers a rule it must not see.
             let own_reader = group.iter().any(|app| {
-                let cli = if app.id == "workbuddy" {
-                    "codebuddy"
-                } else {
-                    app.id
-                };
-                provider == Some(cli) && would_read(app, home).contains(&path)
+                image_seat_is_own_for(app, &document["image_generation"])
+                    && would_read(app, home).contains(&path)
             });
             if own_reader {
                 scoped["image_generation"] = Value::Null;
             }
-            // The selected CLIs reading this file, by whether AgentNave recognises them in T3.
-            let (mut recognized, mut others): (Vec<&str>, Vec<&str>) = (Vec::new(), Vec::new());
+            // The selected CLIs reading this file.
+            let mut readers: Vec<&str> = Vec::new();
             for app in &group {
                 let on = selected.iter().any(|id| id == app.id);
-                if !on || !would_read(app, home).contains(&path) {
-                    continue;
-                }
-                if T3_RECOGNIZED.contains(&app.id) {
-                    if !recognized.contains(&app.id) {
-                        recognized.push(app.id);
-                    }
-                } else if T3_BOSSES.contains(&app.id) && !others.contains(&app.id) {
-                    others.push(app.id);
+                if on && would_read(app, home).contains(&path) && !readers.contains(&app.id) {
+                    readers.push(app.id);
                 }
             }
-            let text = match catalog::t3_additions(mode, !recognized.is_empty(), &others) {
+            let text = match catalog::t3_additions(mode, !readers.is_empty()) {
                 Some(suffix) => match catalog::preset_text_for_t3(&scoped, mode, &suffix) {
                     Some(text) => (!text.is_empty()).then_some(text),
                     None => text_of(&scoped, mode).map(|text| text + &suffix),
                 },
                 // On in T3 Code but off outside it: only the T3 rules.
-                None if mode == "off" && !(recognized.is_empty() && others.is_empty()) => {
-                    Some(catalog::t3_only_text(&scoped, &recognized, &others))
+                None if mode == "off" && !readers.is_empty() => {
+                    Some(catalog::t3_only_text(&scoped, &readers))
                 }
                 None => text_of(&scoped, mode),
             };

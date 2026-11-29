@@ -171,10 +171,9 @@ pub fn validate(document: &Value) -> Result<(), String> {
     if let Some(bosses) = top.get("bosses").filter(|bosses| !bosses.is_null()) {
         let list = bosses.as_array().ok_or("bosses 必须为数组")?;
         for (index, boss) in list.iter().enumerate() {
-            let Some(id) = boss
-                .as_str()
-                .filter(|id| crate::rules::T3_BOSSES.contains(id))
-            else {
+            let Some(id) = boss.as_str().filter(|id| {
+                crate::rules::T3_BOSSES.contains(id) || crate::rules::LEGACY_T3_BOSSES.contains(id)
+            }) else {
                 return Err(format!("bosses[{index}] 不是 T3 支持的 CLI"));
             };
             if list[..index]
@@ -246,11 +245,19 @@ pub fn validate_for_save(document: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// Trims seat roles and descriptions using the shared table before validation and saving.
+/// Trims seat roles and descriptions using the shared table before validation and saving, and
+/// drops the bosses T3 orchestration no longer lists (an explicit empty list stays empty).
 pub fn normalize(document: &mut Value) {
     let Some(top) = document.as_object_mut() else {
         return;
     };
+    if let Some(bosses) = top.get_mut("bosses").and_then(Value::as_array_mut) {
+        bosses.retain(|boss| {
+            !boss
+                .as_str()
+                .is_some_and(|id| crate::rules::LEGACY_T3_BOSSES.contains(&id))
+        });
+    }
     for seat in top
         .get_mut("seats")
         .and_then(Value::as_array_mut)

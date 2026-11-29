@@ -238,7 +238,6 @@ impl Group {
     /// messages always find their desk.
     pub(super) fn desks(
         &self,
-        host: Option<&str>,
         limit: usize,
         panel: bool,
         listed: usize,
@@ -269,14 +268,14 @@ impl Group {
             // Drawn desks put the newest first; the others keep their order as new ones arrive.
             desks.sort_by_key(|d| (Reverse(d.first.unwrap_or_default()), &d.key));
         }
-        let shown = desks.into_iter().map(|desk| desk.value(host)).collect();
+        let shown = desks.into_iter().map(|desk| desk.value()).collect();
         let optimized = json!({
             "count": rest.len(),
             "desks": rest
                 .iter()
                 .enumerate()
                 .filter(|(index, desk)| *index < listed || referenced.contains(&desk.key))
-                .map(|(_, desk)| desk.value(host))
+                .map(|(_, desk)| desk.value())
                 .collect::<Vec<_>>(),
         });
         (shown, optimized)

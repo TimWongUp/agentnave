@@ -181,7 +181,7 @@ impl Desk {
         })
     }
 
-    pub(super) fn value(&self, host: Option<&str>) -> Value {
+    pub(super) fn value(&self) -> Value {
         let status = self.status();
         let meeting = self
             .activities
@@ -209,7 +209,6 @@ impl Desk {
             "last_active": iso(self.last.unwrap_or_default()),
             "last_prompted": iso(self.prompted().unwrap_or_default()),
             "status": status,
-            "private_allowed": host_provider(host) != Some(self.provider.as_str()),
             "private": {"tasks": self.tasks, "running": self.running},
             "aliases": self.aliases,
             "meeting": meeting,

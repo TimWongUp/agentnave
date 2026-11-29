@@ -3,7 +3,7 @@ mod accounts;
 mod actions;
 mod request;
 mod uninstall;
-pub(crate) use accounts::{default_claude_dir, sync_account, unsync_account};
+pub(crate) use accounts::{default_claude_dir, resync_after_unbind, sync_account, unsync_account};
 pub(crate) use request::{orchestration_request, request, skill_request, sync_orchestration};
 mod config;
 mod decision;
@@ -503,11 +503,12 @@ impl Hosts {
         } else {
             self.connected_rule_apps()
         };
+        let document = crate::rules::with_registered_meeting_accounts(document, &self.context.data);
         crate::rules::sync(
             &self.all_rule_apps(),
             &connected,
             home,
-            document,
+            &document,
             t3,
             also,
             &self.rules_backup(),

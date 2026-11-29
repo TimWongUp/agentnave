@@ -147,15 +147,6 @@ fn seat_desk(conversation: &str, seat: &str) -> String {
     format!("seat:{conversation}:{seat}")
 }
 
-/// The core `Host.provider` mapping: which CLI a host is excluded from in private tasks.
-fn host_provider(host: Option<&str>) -> Option<&str> {
-    match host {
-        Some("workbuddy") => Some("codebuddy"),
-        Some("opencode") | Some("hermes") | None => None,
-        Some(name) => Some(name),
-    }
-}
-
 /// The desk of a seat identity, which carries its seat id under `seat`.
 fn desk_of(conversation: &str, identity: &Value) -> Option<String> {
     (!text(identity, "provider").is_empty())
@@ -604,7 +595,6 @@ pub(crate) fn respond_with(
                 return Response::error(404, "not found");
             }
             group.project(&snapshots, true);
-            let host = group.host.clone();
             let mut value = group.header();
             value.as_object_mut().unwrap().remove("updated");
             value["conversations"] = json!(group.conversations);
@@ -615,8 +605,7 @@ pub(crate) fn respond_with(
             let omitted =
                 (group.messages.len() + group.typing.len()).saturating_sub(messages.len());
             let referenced = referenced_desks(&rooms, &messages);
-            let (desks, optimized) =
-                group.desks(host.as_deref(), limit, false, OPTIMIZED_LISTED, &referenced);
+            let (desks, optimized) = group.desks(limit, false, OPTIMIZED_LISTED, &referenced);
             value["desks"] = json!(desks);
             value["optimized"] = optimized;
             value["rooms"] = json!(rooms);
@@ -854,8 +843,7 @@ fn panel_response(
             let rooms = g.rooms();
             // Running desks and the most recent others; the panel's cards show at most that many.
             let referenced = referenced_desks(&rooms, &[]);
-            let (desks, optimized) =
-                g.desks(g.host.as_deref(), PANEL_IDLE_DESKS, true, 0, &referenced);
+            let (desks, optimized) = g.desks(PANEL_IDLE_DESKS, true, 0, &referenced);
             value["desks"] = json!(desks);
             value["optimized"] = optimized;
             value["rooms"] = json!(rooms);

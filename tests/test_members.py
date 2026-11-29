@@ -139,11 +139,8 @@ def test_role_catalog_covers_wire_seats_and_top_level_bindings() -> None:
         assert "`list_members` 只用来选会议成员" in combined
     only = rules["t3_only"]
     assert only["base"] and set(only["base"]) <= known_steps
-    assert only["recognized"] and set(only["recognized"]) <= set(rules["sections"])
-    other = "".join(rules["sections"][step] for step in rules["t3_other"])
-    assert other.count("{names}") == 2
-    assert "`orchestrator_capabilities`" in other and "`delegate_task`" in other
-    assert "`run_round`" in other and "阻塞的 `wait`" in other
+    assert only["dispatch"] and set(only["dispatch"]) <= set(rules["sections"])
+    assert "t3_other" not in rules
     assert rules["sections"]["t3_non_t3_heading"] == "\n\n### 不在 T3 Code 里时这样派\n"
     assert "由决策模型选工位" in rules["sections"]["t3_pick_decision"]
     assert "不带任务先取 T3 工位" in rules["sections"]["t3_pick_boss"]
@@ -2199,7 +2196,7 @@ def test_t3_bosses_select_which_hosts_run_t3_orchestration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from agentnave import t3
-    from agentnave.t3_seats import T3_BOSS_IDS, effective_t3_seats, t3_host_mode
+    from agentnave.t3_seats import T3_BOSS_IDS, LegacyT3Boss, effective_t3_seats, t3_host_mode
 
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("T3CODE_THREAD_ID", "main-1")
@@ -2270,10 +2267,11 @@ def test_t3_bosses_select_which_hosts_run_t3_orchestration(
         return set(re.findall(r'"([^"]+)"', match.group(1)))
 
     rust_bosses = r"pub const T3_BOSSES:\s*\[&str;\s*\d+\]\s*=\s*\[([^\]]*)\];"
-    rust_recognized = r"const T3_RECOGNIZED:\s*\[&str;\s*\d+\]\s*=\s*\[([^\]]*)\];"
     js_bosses = r"const T3_BOSSES\s*=\s*\[([^\]]*)\];"
-    js_recognized = r"const T3_RECOGNIZED\s*=\s*\[([^\]]*)\];"
     assert strings("src/rules.rs", rust_bosses) == T3_BOSS_IDS
+    # The bosses a saved choice may still name are the same on both sides.
+    rust_legacy = r"pub const LEGACY_T3_BOSSES:\s*\[&str;\s*\d+\]\s*=\s*\[([^\]]*)\];"
+    assert strings("src/rules.rs", rust_legacy) == set(get_args(LegacyT3Boss.__value__))
     assert strings("ui/t3-seats.js", js_bosses) == T3_BOSS_IDS
     recognized = {
         boss
@@ -2285,9 +2283,8 @@ def test_t3_bosses_select_which_hosts_run_t3_orchestration(
         )
         == "main"
     }
-    assert recognized
-    assert strings("src/rules.rs", rust_recognized) == recognized
-    assert strings("ui/advanced.js", js_recognized) == recognized
+    # Only the CLIs AgentNave recognises inside T3 can have T3 orchestration switched on.
+    assert recognized == T3_BOSS_IDS
 
 
 def test_t3_cache_filtering_unknown_passthrough_path_safety_and_privacy(
@@ -2598,3 +2595,270 @@ def test_decision_base_url_security_boundaries(url: str, accepted: bool) -> None
     else:
         with pytest.raises(ValidationError):
             DecisionSeatsFile.model_validate(payload)
+
+
+def test_review_replacements_image_seat_and_listings_distinguish_claude_accounts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from agentnave import account_limits, provider_health
+    from agentnave.orchestration_roles import OrchestrationFile
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setattr(AdapterHooks, "is_installed", _installed_cli)
+    a1_dir, a2_dir = tmp_path / "claude-a1", tmp_path / "claude-a2"
+    (tmp_path / "accounts.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "accounts": [
+                    {
+                        "id": "a1",
+                        "provider": "claude",
+                        "label": "工作",
+                        "dir": str(a1_dir),
+                        "managed": True,
+                    },
+                    {
+                        "id": "a2",
+                        "provider": "claude",
+                        "label": "个人",
+                        "dir": str(a2_dir),
+                        "managed": False,
+                    },
+                ],
+            }
+        )
+    )
+    (tmp_path / "members.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "clis": {
+                    "claude": {"models": {"opus": {}}},
+                    "codex": {"models": {"gpt": {}}},
+                },
+                "modes": {
+                    "task": {
+                        "claude": {"models": ["opus"], "default": "opus"},
+                        "codex": {"models": ["gpt"], "default": "gpt"},
+                    },
+                    "discussion": {
+                        "claude": {"models": ["opus"], "default": "opus"},
+                        "codex": {"models": ["gpt"], "default": "gpt"},
+                    },
+                },
+            }
+        )
+    )
+    (tmp_path / "review.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "seats": {
+                    "correctness-reviewer": {"provider": "claude", "model": "opus"},
+                    "security-reviewer": {"provider": "codex", "model": "gpt"},
+                },
+            }
+        )
+    )
+    (tmp_path / "settings.json").write_text(
+        json.dumps({"version": 1, "account_concurrency": {"claude": 1}})
+    )
+
+    # Default Claude host excludes its own default account, but lists a1/a2 as full-mode members
+    # and offers a1 as a same-model replacement when the host's own account is skipped/excluded.
+    host = Host("claude", "env")
+    (tmp_path / "orchestration.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "preset": "off",
+                "host_cli": {"claude": "skip"},
+                "image_generation": {"provider": "claude", "account": "a1", "model": "opus"},
+            }
+        )
+    )
+    listed = list_members(frozenset({"claude"}), host)
+    claude_members = {m.account: m.modes for m in listed.members if m.provider == "claude"}
+    assert claude_members == {None: ["discussion"], "a1": None, "a2": None}
+    assert all(a.available is None and a.reason is None for a in listed.accounts)
+
+    correctness = listed.review["correctness-reviewer"]
+    assert correctness.available is False
+    assert correctness.replacement is not None
+    assert correctness.replacement.provider == "claude"
+    assert correctness.replacement.account == "a1"
+    assert correctness.replacement.provider_options == {"model": "opus"}
+
+    # Filling a1's concurrency slot and auth-failing a2 reflects in accounts listing and skips them.
+    claim = account_limits.acquire_slot("claude", "a1")
+    try:
+        provider_health.record(tmp_path, "claude", "auth", None, account="a2")
+        listed_busy = list_members(frozenset({"claude"}), host)
+        by_id = {a.id: a for a in listed_busy.accounts}
+        assert by_id["a1"].available is False and "concurrency limit" in (by_id["a1"].reason or "")
+        assert by_id["a2"].available is False and "auth" in (by_id["a2"].reason or "")
+        # Both a1 (full) and a2 (auth) are unavailable, so replacement falls back to codex.
+        rep = listed_busy.review["correctness-reviewer"].replacement
+        assert rep is not None and rep.provider == "codex" and rep.account is None
+    finally:
+        claim.release()
+
+    # Model-only cooldown on a1 keeps available=None but surfaces reason in accounts listing.
+    provider_health.clear(tmp_path, "claude", account="a2")
+    provider_health.record(
+        tmp_path, "claude", "quota", "opus", datetime.now(UTC) + timedelta(hours=1), account="a1"
+    )
+    by_id = {a.id: a for a in list_members(frozenset({"claude"}), host).accounts}
+    assert by_id["a1"].available is None and "quota" in (by_id["a1"].reason or "")
+    assert by_id["a2"].available is None and by_id["a2"].reason is None
+
+    # Image seat visibility checks is_host_account per choice.
+    orch_a1 = OrchestrationFile.model_validate(
+        {
+            "version": 1,
+            "image_generation": {"provider": "claude", "account": "a1", "model": "opus"},
+        }
+    )
+    orch_default = OrchestrationFile.model_validate(
+        {"version": 1, "image_generation": {"provider": "claude", "model": "opus"}}
+    )
+    assert orch_a1.image_seat(host) is not None
+    assert orch_default.image_seat(host) is None
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(a1_dir))
+    assert orch_a1.image_seat(host) is None
+    assert orch_default.image_seat(host) is None
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(a2_dir))
+    assert orch_a1.image_seat(host) is not None
+
+
+def test_recommend_describe_and_payload_include_provider_and_account(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.mcp_recommend import recommendation_payload
+    from agentnave.orchestration_roles import CustomSeatStatus
+    from agentnave.seat_recommendation import Candidate, Recommendation, describe
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    (tmp_path / "accounts.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "accounts": [
+                    {
+                        "id": "a1",
+                        "provider": "claude",
+                        "label": "工作",
+                        "dir": str(tmp_path / "claude-a1"),
+                        "managed": True,
+                    }
+                ],
+            }
+        )
+    )
+    seat = CustomSeatStatus(
+        provider="claude",
+        model="opus",
+        account="a1",
+        kind="custom",
+        role="后端",
+        description="后端",
+        access="write",
+        difficulty="hard",
+    )
+    described = describe(seat)
+    assert "cli: claude" in described
+    assert "account: a1 (工作)" in described
+    assert "model: opus" in described
+
+    rec = Recommendation(
+        seat="backend-hard",
+        role="后端",
+        confidence=0.9,
+        native=False,
+        decision_model_called=True,
+        candidates=[
+            Candidate("backend-hard", "后端", 0.9, False, "hard", "claude", "a1"),
+            Candidate("other", "其他", 0.1, False, "easy", "codex", None),
+        ],
+        difficulty="hard",
+        provider="claude",
+        account="a1",
+    )
+    payload = recommendation_payload(rec)
+    assert payload.get("provider") == "claude"
+    assert payload.get("account") == "a1"
+    assert payload["candidates"][0].get("provider") == "claude"
+    assert payload["candidates"][0].get("account") == "a1"
+    assert payload["candidates"][1].get("provider") == "codex"
+    assert "account" not in payload["candidates"][1]
+    # A fallback that started elsewhere moves the chosen candidate's target along with the top.
+    moved = recommendation_payload(rec, cast(Any, {"provider": "codex", "reason": "started"}))
+    assert moved.get("provider") == "codex" and "account" not in moved
+    assert moved["candidates"][0].get("provider") == "codex"
+    assert "account" not in moved["candidates"][0]
+
+
+def test_replacements_skip_the_same_login_and_the_hosts_account_for_images(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.members import (
+        _is_usable_replacement,  # pyright: ignore[reportPrivateUsage]
+    )
+    from agentnave.orchestration_roles import ReviewSeat
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    default_dir = tmp_path / "claude-default"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(default_dir))
+    (tmp_path / "accounts.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "accounts": [
+                    {
+                        "id": "a1",
+                        "provider": "claude",
+                        "label": "同目录",
+                        "dir": str(default_dir),
+                        "managed": False,
+                    },
+                    {
+                        "id": "a2",
+                        "provider": "claude",
+                        "label": "另一个",
+                        "dir": str(tmp_path / "a2"),
+                        "managed": False,
+                    },
+                ],
+            }
+        )
+    )
+
+    def usable(host: Host, seat: ReviewSeat, provider: str, account: str | None, **kw: Any) -> bool:
+        return _is_usable_replacement(
+            seat,
+            cast(Any, provider),
+            account,
+            "opus",
+            host=host,
+            excluded=frozenset(),
+            unhealthy={},
+            full={},
+            **kw,
+        )
+
+    codex_host = Host("codex", "env")
+    default_seat = ReviewSeat(provider="claude", model="opus")
+    # a1 keeps the default account's login, so it cannot stand in for it; a2 can.
+    assert not usable(codex_host, default_seat, "claude", "a1")
+    assert usable(codex_host, default_seat, "claude", "a2")
+
+    claude_host = Host("claude", "env")
+    codex_seat = ReviewSeat(provider="codex", model="opus")
+    # An image seat never falls back to the host's own account; a task seat may.
+    assert not usable(claude_host, codex_seat, "claude", None, image=True)
+    assert usable(claude_host, codex_seat, "claude", None)
+    assert usable(claude_host, codex_seat, "claude", "a2", image=True)

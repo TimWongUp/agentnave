@@ -185,6 +185,7 @@ fn remove(ctx: &Context, app: Option<&AppHandle>, payload: &Value) -> Response {
     if let Err(error) = super::unbind(ctx.root, &account.id) {
         return Response::error(500, &error);
     }
+    crate::hosts::resync_after_unbind(ctx.root, ctx.hosts);
     let deleted = delete.then(|| remove::delete(&account, &ctx.home));
     Response::json(&json!({
         "state": super::state(ctx.root),

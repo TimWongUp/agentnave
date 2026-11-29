@@ -619,6 +619,106 @@ fn image_rule_is_hidden_from_its_own_cli_and_shared_readers() {
 }
 
 #[test]
+fn image_rule_and_meeting_seats_distinguish_claude_accounts() {
+    let valid = crate::members::validate_orchestration;
+    assert!(
+        valid(&json!({
+            "version": 1, "preset": "meetings",
+            "meeting": {"count": 2, "seats": [{"provider": "claude", "account": "a1"}, {"provider": "claude"}]}
+        }))
+        .is_ok()
+    );
+    assert!(
+        valid(&json!({
+            "version": 1, "preset": "meetings",
+            "meeting": {"count": 2, "seats": [{"provider": "codex", "account": "a1"}]}
+        }))
+        .is_err()
+    );
+
+    let meeting_doc = json!({
+        "preset": "meetings",
+        "meeting": {"count": 2, "seats": [{"provider": "claude", "account": "a1"}, {"provider": "claude"}]}
+    });
+    let line = catalog::meeting_line(&meeting_doc).unwrap();
+    assert!(line.contains("Claude Code（provider=`claude`、account=`a1`）"));
+    assert!(line.contains("、Claude Code（provider=`claude`）"));
+    let legacy_doc = json!({
+        "preset": "meetings",
+        "meeting": {"count": 2, "seats": [{"provider": "claude"}, {"provider": "codex"}]}
+    });
+    assert!(
+        catalog::meeting_line(&legacy_doc)
+            .unwrap()
+            .contains("Claude Code（provider=`claude`）、Codex CLI（provider=`codex`）")
+    );
+
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let apps = [
+        App {
+            key: "claude",
+            id: "claude",
+            label: "Claude",
+            root: h.join(".claude"),
+        },
+        App {
+            key: "claude@a1",
+            id: "claude",
+            label: "Claude（工作）",
+            root: h.join(".claude-a1"),
+        },
+        App {
+            key: "claude@a2",
+            id: "claude",
+            label: "Claude（个人）",
+            root: h.join(".claude-a2"),
+        },
+    ];
+    let has_image = |rows: &[(PathBuf, String)], dir: &str| {
+        rows.iter()
+            .find(|(p, _)| p.starts_with(h.join(dir)))
+            .unwrap()
+            .1
+            .contains("image-generator")
+    };
+
+    // Named account a1: hidden from claude@a1, visible to default claude and claude@a2.
+    let doc = json!({
+        "preset": "split",
+        "image_generation": {"provider": "claude", "account": "a1", "model": "chat"}
+    });
+    let rows = wanted(&apps, h, &doc, None);
+    assert!(has_image(&rows, ".claude"));
+    assert!(!has_image(&rows, ".claude-a1"));
+    assert!(has_image(&rows, ".claude-a2"));
+
+    // Default account (no account): hidden from default claude and every named claude account.
+    let default_doc = json!({
+        "preset": "split",
+        "image_generation": {"provider": "claude", "model": "chat"}
+    });
+    let rows = wanted(&apps, h, &default_doc, None);
+    assert!(!has_image(&rows, ".claude"));
+    assert!(!has_image(&rows, ".claude-a1"));
+    assert!(!has_image(&rows, ".claude-a2"));
+
+    // Primary default + fallback a1: visible to default claude and claude@a2, hidden from claude@a1.
+    let fallback_doc = json!({
+        "preset": "split",
+        "image_generation": {
+            "provider": "claude",
+            "model": "chat",
+            "fallbacks": [{"provider": "claude", "account": "a1", "model": "chat"}]
+        }
+    });
+    let rows = wanted(&apps, h, &fallback_doc, None);
+    assert!(has_image(&rows, ".claude"));
+    assert!(!has_image(&rows, ".claude-a1"));
+    assert!(has_image(&rows, ".claude-a2"));
+}
+
+#[test]
 fn custom_copies_learn_that_no_worktree_means_serial_writes() {
     let shared = catalog::section("shared");
     let parallel = catalog::section("parallel_writes_by_boss");
@@ -649,8 +749,7 @@ fn custom_copies_learn_that_no_worktree_means_serial_writes() {
             "sections",
             "switches",
             "t3_only",
-            "t3_order",
-            "t3_other"
+            "t3_order"
         ]
     );
     assert_eq!(
@@ -1073,63 +1172,61 @@ fn t3_bosses_choose_who_gets_which_t3_section() {
     };
     let split = json!({"preset": "split"});
     let plain = text_of(&split, "split").unwrap();
-    let with = |recognized: bool, others: &[&str]| {
-        let suffix = catalog::t3_additions("split", recognized, others).unwrap();
+    let with_t3 = {
+        let suffix = catalog::t3_additions("split", true).unwrap();
         catalog::preset_text_for_t3(&split, "split", &suffix).unwrap()
     };
+    assert_eq!(catalog::t3_additions("split", false), None);
 
-    // Nothing saved: every supported CLI that is on follows; a CLI T3 does not support is left out.
+    // Nothing saved: every CLI T3 orchestration supports that is on follows; Grok and Pi, which
+    // AgentNave cannot tell apart inside T3, get no T3 rules.
     let rows = wanted(&apps, h, &split, Some(&json!({})));
-    assert_eq!(file(&rows, ".codex/AGENTS.md"), Some(with(true, &[])));
-    let grok = file(&rows, ".grok/AGENTS.md").unwrap();
-    assert_eq!(grok, with(false, &["grok"]));
-    assert!(grok.contains("### 不在 T3 Code 里时这样派"));
-    assert!(grok.contains("### 在 T3 Code 里，Grok CLI 按 T3 自己的规则派"));
-    assert!(grok.contains("`run_round`") && grok.contains("`delegate_task`"));
-    assert!(!grok.contains("### 在 T3 Code 里这样派"));
+    assert_eq!(file(&rows, ".codex/AGENTS.md"), Some(with_t3.clone()));
+    assert_eq!(file(&rows, ".grok/AGENTS.md"), Some(plain.clone()));
     assert_eq!(file(&rows, ".zcode/AGENTS.md"), Some(plain.clone()));
+    assert!(
+        rows.iter()
+            .all(|(_, text)| !text.contains("按 T3 自己的规则派"))
+    );
     // A CLI that is off outside T3 is not selected by default.
     let codex_only = json!({"preset": "off", "apps": {"codex": "split"}});
     let rows = wanted(&apps, h, &codex_only, Some(&json!({})));
     assert!(file(&rows, ".codex/AGENTS.md").is_some());
     assert!(file(&rows, ".grok/AGENTS.md").is_none());
 
-    // A saved choice replaces the default, however the general page is set.
+    // A saved choice replaces the default, however the general page is set; a saved grok from
+    // before is ignored.
     let rows = wanted(&apps, h, &split, Some(&json!({"bosses": ["grok"]})));
-    assert_eq!(file(&rows, ".codex/AGENTS.md"), Some(plain.clone()));
-    assert_eq!(file(&rows, ".grok/AGENTS.md"), Some(with(false, &["grok"])));
+    assert!(rows.iter().all(|(_, text)| text == &plain));
+    let rows = wanted(
+        &apps,
+        h,
+        &split,
+        Some(&json!({"bosses": ["codex", "grok"]})),
+    );
+    assert_eq!(file(&rows, ".codex/AGENTS.md"), Some(with_t3.clone()));
+    assert_eq!(file(&rows, ".grok/AGENTS.md"), Some(plain.clone()));
     let rows = wanted(&apps, h, &split, Some(&json!({"bosses": []})));
     assert!(rows.iter().all(|(_, text)| text == &plain));
     let meetings = json!({"preset": "meetings"});
     let meetings_text = text_of(&meetings, "meetings").unwrap();
-    let rows = wanted(
-        &apps,
-        h,
-        &meetings,
-        Some(&json!({"bosses": ["codex", "grok"]})),
-    );
+    let rows = wanted(&apps, h, &meetings, Some(&json!({"bosses": ["codex"]})));
     assert!(rows.iter().all(|(_, text)| text == &meetings_text));
 
     // On in T3 but off outside it: only the T3 rules, with the authorization limited to T3.
     let off = json!({"preset": "off"});
     let rows = wanted(&apps, h, &off, Some(&json!({"bosses": ["codex", "grok"]})));
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 1);
     let codex = file(&rows, ".codex/AGENTS.md").unwrap();
-    assert_eq!(codex, catalog::t3_only_text(&off, &["codex"], &[]));
+    assert_eq!(codex, catalog::t3_only_text(&off, &["codex"]));
     assert!(codex.contains("以上只对 T3 Code 里的 Codex CLI 适用"));
     assert!(codex.contains("\n\n### 在 T3 Code 里这样派\n\n- "));
     assert!(
         !codex.contains("不用上面的派法和工位") && !codex.contains("### 不在 T3 Code 里时这样派")
     );
-    assert!(!codex.contains("按 T3 自己的规则派"));
-    let grok = file(&rows, ".grok/AGENTS.md").unwrap();
-    assert_eq!(grok, catalog::t3_only_text(&off, &[], &["grok"]));
-    assert!(
-        grok.contains("以上只对 T3 Code 里的 Grok CLI 适用")
-            && !grok.contains("### 在 T3 Code 里这样派")
-    );
 
-    // One file read by both kinds: the T3 dispatch first, then the section naming the others.
+    // A shared file read by Claude and Grok: only Claude's choice puts T3 sections in it, and the
+    // T3-only authorization names the selected readers only.
     std::fs::create_dir_all(h.join(".claude")).unwrap();
     std::fs::write(h.join(".claude/CLAUDE.md"), "我的规则\n").unwrap();
     let shared = [
@@ -1138,31 +1235,18 @@ fn t3_bosses_choose_who_gets_which_t3_section() {
     ];
     let rows = wanted(&shared, h, &split, Some(&json!({})));
     assert_eq!(rows.len(), 1);
-    let both = file(&rows, ".claude/CLAUDE.md").unwrap();
-    assert_eq!(both, with(true, &["grok"]));
-    assert!(
-        both.find("### 在 T3 Code 里这样派").unwrap()
-            < both.find("### 在 T3 Code 里，Grok CLI 按").unwrap()
-    );
-
-    // A shared file with the general page off: the T3-only authorization names the selected
-    // readers only, so an unselected one (Claude here) cannot read it as its own.
+    assert_eq!(file(&rows, ".claude/CLAUDE.md"), Some(with_t3));
     let rows = wanted(&shared, h, &off, Some(&json!({"bosses": ["grok"]})));
-    let only_grok = file(&rows, ".claude/CLAUDE.md").unwrap();
-    assert_eq!(only_grok, catalog::t3_only_text(&off, &[], &["grok"]));
-    assert!(only_grok.contains("以上只对 T3 Code 里的 Grok CLI 适用；其他读到这里的 CLI"));
-    assert!(!only_grok.contains("Claude Code"));
+    assert!(rows.is_empty());
     let rows = wanted(
         &shared,
         h,
         &off,
         Some(&json!({"bosses": ["claude", "grok"]})),
     );
-    assert!(
-        file(&rows, ".claude/CLAUDE.md")
-            .unwrap()
-            .contains("以上只对 T3 Code 里的 Claude Code、Grok CLI 适用")
-    );
+    let claude = file(&rows, ".claude/CLAUDE.md").unwrap();
+    assert!(claude.contains("以上只对 T3 Code 里的 Claude Code 适用；"));
+    assert!(!claude.contains("Grok"));
 }
 
 #[cfg(unix)]
@@ -1210,4 +1294,59 @@ fn rules_linked_to_another_row_of_the_app_are_written_and_listed_once() {
         assert_eq!(row["readers"], json!(["Claude（个人）", "Claude"]));
         assert_eq!(listed["files"].as_array().unwrap().len(), 2);
     }
+}
+
+#[test]
+fn every_line_a_rule_refers_to_is_in_each_switch_combination() {
+    for preset in ["split", "decision"] {
+        for (parallel_writes, meetings, lead_only) in
+            (0..8).map(|n| (n & 1 == 1, n & 2 == 2, n & 4 == 4))
+        {
+            let document = json!({"preset": preset, "enabled_roles": [], "lead_only": lead_only,
+                format!("{preset}_options"): {"parallel_writes": parallel_writes, "meetings": meetings}});
+            let texts = [
+                text_of(&document, preset).unwrap(),
+                catalog::t3_only_text(&document, &["codex"]),
+            ];
+            for text in &texts {
+                let names: Vec<&str> = text
+                    .match_indices("」一条")
+                    .filter_map(|(at, _)| text[..at].rsplit_once('「').map(|(_, name)| name))
+                    .collect();
+                for name in ["谁来做", "并行写入", "开会"] {
+                    assert!(names.contains(&name), "{preset}: no reference to {name}");
+                }
+                for name in names {
+                    assert!(
+                        text.lines()
+                            .any(|line| line.starts_with(&format!("- {name}："))
+                                || line.starts_with(&format!("- {name}（"))),
+                        "{preset} {parallel_writes} {meetings} {lead_only}: no line labelled {name}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn rules_leave_a_meeting_seat_of_a_removed_account_to_boss() {
+    let data = tempfile::tempdir().unwrap();
+    std::fs::write(
+        data.path().join("accounts.json"),
+        json!({"version": 1, "accounts": [{"id": "a1", "provider": "claude", "label": "工作", "dir": "/tmp/a1", "managed": false}]}).to_string(),
+    )
+    .unwrap();
+    let document = json!({"version": 1, "preset": "meetings", "meeting": {"count": 3, "seats": [
+        {"provider": "claude", "account": "a1"}, {"provider": "claude", "account": "a2"}, {"provider": "codex"}]}});
+    let scoped = with_registered_meeting_accounts(&document, data.path());
+    assert_eq!(
+        scoped["meeting"]["seats"],
+        json!([{"provider": "claude", "account": "a1"}, null, {"provider": "codex"}])
+    );
+    let line = catalog::meeting_line(&scoped).unwrap();
+    assert!(
+        line.contains("account=`a1`") && !line.contains("a2"),
+        "{line}"
+    );
 }

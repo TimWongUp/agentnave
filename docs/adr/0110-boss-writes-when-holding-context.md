@@ -1,6 +1,6 @@
 # ADR-0110：写作所需的上下文已全在 boss 手里时，定稿由 boss 自己写
 
-- 状态：已接受
+- 状态：已被 ADR-0133 取代；定稿写作例外并入规则块「谁来做」一条，见 [ADR-0133](0133-dispatch-by-context-and-deliverable-granularity.md)
 - 日期：2026-11-22
 - 修订 [ADR-0073](0073-dispatch-by-default-with-small-task-boundary.md) 中「成篇文案……都派出」的条款；沿用 ADR-0068 的分工（派不派的边界写进规则块，Skill 不重复），沿用 ADR-0073 仅逐字迁移自定义档旧生成句的做法。
 

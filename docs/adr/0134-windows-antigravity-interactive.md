@@ -1,4 +1,4 @@
-# ADR-0133：Windows Antigravity CLI 使用交互模式
+# ADR-0134：Windows Antigravity CLI 使用交互模式
 
 - 状态：已接受
 - 日期：2026-11-29

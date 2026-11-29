@@ -32,7 +32,6 @@
   const ORCHESTRATION_NAMES = { off: AN.L("关闭", "Off"), meetings: AN.L("只开会", "Meetings only"), split: AN.L("分工协作", "Split"), decision: AN.L("决策模型", "Decision model"), custom: AN.L("自定义", "Custom") };
   let orchestration = null; // { document, error, presets, roles, files, bosses } from GET /app/orchestration: what is saved.
   let orchestrationDraft = null; // The document as picked, without the custom text, which the editor holds.
-  const T3_RECOGNIZED = ["claude", "codex", "antigravity", "codebuddy"]; // AgentNave tells these apart inside T3 Code
   let orchestrationView = "off"; // The mode being looked at; looking changes nothing.
   let ruleOpenError = null; // { path, message }: why a rules file did not open, shown on its row.
   let customTouched = false; // Typed into the editor, so its text is saved even with no boss on it yet.
@@ -53,15 +52,18 @@
   };
   const meetingOf = (doc) => ({
     count: doc?.meeting?.count ?? meetingDefaultCount(),
-    seats: trimSeats(doc?.meeting?.seats || []).map((seat) => (seat?.provider ? { provider: seat.provider } : null)),
+    seats: trimSeats(doc?.meeting?.seats || []).map((seat) => (seat?.provider ? { provider: seat.provider, ...(seat.account ? { account: seat.account } : {}) } : null)),
   });
   const meetingLive = (doc) => Boolean(doc) && [doc.preset, ...Object.values(doc.apps || {})].some((mode) => MEETING_MODES.includes(mode));
   function meetingLine(doc) {
     const parts = orchestration?.presets?.meeting_parts;
     if (!parts || !doc?.meeting) return "";
     const { count, seats } = meetingOf(doc);
-    const named = seats.slice(0, count).filter((seat) => seat && PROVIDER_NAMES[seat.provider])
-      .map((seat) => parts.seat_provider.replace("{name}", PROVIDER_NAMES[seat.provider]).replace("{provider}", seat.provider));
+    const named = seats.slice(0, count).filter((seat) => seat && PROVIDER_NAMES[seat.provider] && (!seat.account || accountLabel(seat.account)))
+      .map((seat) => {
+        const template = seat.account && parts.seat_provider_account ? parts.seat_provider_account : parts.seat_provider;
+        return template.replace("{name}", PROVIDER_NAMES[seat.provider]).replace("{provider}", seat.provider).replace("{account}", seat.account || "");
+      });
     const template = !named.length ? parts.none : named.length === count ? parts.all : parts.some;
     return template.replace("{count}", String(count)).replace("{seats}", named.join(parts.separator));
   }
@@ -172,16 +174,11 @@
     if (failed.length) throw new Error(AN.L(`已保存，但 ${failed.map((f) => `${f.path}（${f.error}）`).join("、")} 未能写入`, `Saved, but failed to write ${failed.map((f) => `${f.path} (${f.error})`).join(", ")}`));
   }
 
-  // The T3 sections the draft would add in a mode: the dispatch for the selected CLIs AgentNave
-  // recognises in T3 Code, then the section for the selected ones it does not.
+  // The T3 sections the draft would add in a mode while some CLI is selected for T3 Code.
   function t3Sections(presets, mode) {
     const t3 = window.AgentNaveT3Seats;
     if (!t3?.enabled?.() || !presets?.t3?.[mode]) return "";
-    const ids = t3.bosses?.() || [];
-    const { template = "", names = {}, separator = "、" } = presets.t3_other || {};
-    const others = ids.filter((id) => names[id] && !T3_RECOGNIZED.includes(id));
-    return (ids.some((id) => T3_RECOGNIZED.includes(id)) ? presets.t3[mode] : "")
-      + (others.length ? template.replaceAll("{names}", others.map((id) => names[id]).join(separator)) : "");
+    return (t3.bosses?.() || []).length ? presets.t3[mode] : "";
   }
 
   // The rules as the draft would write them: the mode's text, then the lines of the roles turned on
@@ -425,11 +422,11 @@
     box.replaceChildren(
       switchRow(`${preset}/parallel-writes`, dispatchOptionOn(shown, preset, "parallel_writes"), (on) => setDispatchOption(preset, "parallel_writes", on),
         AN.L("并行写入由 boss 判断", "Boss decides on parallel writes"),
-        AN.L("打开后，计划确认后互不依赖的写入步骤由 boss 并行派给多个可写工位；关闭时并行写入须你对当前任务指明。", "On: once the plan is confirmed, the boss sends independent write steps to several writable seats at once. Off: parallel writes need you to say so for the task.")),
+        AN.L("打开后，计划确认后互不依赖的写入任务（含 boss 自己改文件）由 boss 决定是否同时进行；关闭时须你对当前任务指明，否则一次只进行一个。", "On: once the plan is confirmed, the boss decides whether independent write tasks, its own edits included, run at the same time. Off: they run one at a time unless you say so for the task.")),
       switchRow(`${preset}/meetings`, dispatchOptionOn(shown, preset, "meetings"), (on) => setDispatchOption(preset, "meetings", on),
         AN.L("有分歧时主动开会", "Hold meetings on trade-offs"), meetingsTip),
       switchRow("lead-only", shown.lead_only === true, setLeadOnly, AN.L("boss 只负责编排", "Boss only orchestrates"),
-        AN.L("两个派活档共用。打开后小事也交给员工，boss 只拆分、写简报和验收；更慢，也更费员工额度。关闭时 boss 自己做小事，你也可以对某个任务说「这次只负责编排」。", "Shared by both dispatch presets. On: even small tasks go to employees, and the boss only splits work, writes briefs and checks results; slower and uses more employee quota. Off: the boss does small tasks itself, and you can still say \"only orchestrate this time\" for one task.")));
+        AN.L("两个派活档共用。打开后 boss 已掌握上下文的单块工作也交给员工，boss 只拆分、写简报和验收；更慢，也更费员工额度。关闭时这类工作 boss 自己做，你也可以对某个任务说「这次只负责编排」。", "Shared by both dispatch presets. On: even a single piece of work whose context the boss already holds goes to employees, and the boss only splits work, writes briefs and checks results; slower and uses more employee quota. Off: the boss does such work itself, and you can still say \"only orchestrate this time\" for one task.")));
   }
 
   // Count and seats are saved together; no seat picked at the default count leaves the key out, and
@@ -800,30 +797,30 @@
     const note = (p) => !usable(p) ? AN.L("（员工里已停用）", " (disabled in Employees)")
       : seatModels(p).length ? "" : AN.L("（没有可选模型）", " (no models available)");
     const free = (p, account) => seatModels(p).filter((m) => !taken.has(pairKey(p, m, account)));
-    // A meeting seat names only its CLI; a task seat also names the account of a CLI that has some.
-    const named = scene === "task";
-    const clis = PROVIDERS.filter((p) => usable(p) || p === provider).flatMap((p) => {
-      const accounts = named ? accountsOf(p) : [null];
-      return accounts.map((account) => {
-        const current = p === provider && (account || null) === (seat?.account || null);
-        const name = PROVIDER_NAMES[p] + (account ? AN.L(`（${accountLabel(account)}）`, ` (${accountLabel(account)})`) : "");
-        return [cliValue(p, account), name + note(p), (Boolean(note(p)) || !free(p, account).length) && !current];
-      });
-    });
+    const clis = PROVIDERS.filter((p) => usable(p) || p === provider).flatMap((p) => accountsOf(p).map((account) => {
+      const current = p === provider && (account || null) === (seat?.account || null);
+      const name = PROVIDER_NAMES[p] + (account ? AN.L(`（${accountLabel(account)}）`, ` (${accountLabel(account)})`) : "");
+      return [cliValue(p, account), name + note(p), (Boolean(note(p)) || !free(p, account).length) && !current];
+    }));
     // A seat that names an account since removed keeps showing it, so the file is never changed unseen.
-    if (named && seat?.account && !accountLabel(seat.account)) {
+    if (seat?.account && !accountLabel(seat.account)) {
       clis.push([cliValue(provider, seat.account), AN.L(`${PROVIDER_NAMES[provider]}（已移除的账号）`, `${PROVIDER_NAMES[provider]} (removed account)`), true]);
     }
     const shownCli = seat ? cliValue(provider, seat.account) : "";
-    // A meeting seat stores only its CLI and shows what Employees sets for it in that scene.
+    // A meeting seat stores its CLI and optional account, and shows what Employees sets for it in that scene.
     if (scene === "discussion") {
       // As the server runs it: nothing while 开会 has the CLI off, and a model list needs a default.
       const current = provider ? slot(scene, provider) : { enabled: false };
       const model = current.enabled ? current.model || (current.allowed ? "" : nativeDefault(provider).model) || "" : "";
       const effort = model ? current.effort || cliEffort(provider, model) || "" : "";
       const shown = (value) => [[value, value || "—"]];
+      const pickMeeting = (value) => {
+        if (!value) return onSet(null);
+        const { provider: next, account } = parseCli(value);
+        onSet(account ? { provider: next, account } : { provider: next });
+      };
       return [
-        reviewSelect(`${key}/cli`, AN.L(`${name}的 CLI`, `CLI for ${name}`), provider, [["", unset], ...clis], (next) => onSet(next ? { provider: next } : null)),
+        reviewSelect(`${key}/cli`, AN.L(`${name}的 CLI`, `CLI for ${name}`), shownCli, [["", unset], ...clis], pickMeeting),
         reviewSelect(`${key}/model`, modelLabel, model, shown(model), () => {}, true),
         reviewSelect(`${key}/effort`, AN.L(`${name}的思考档位`, `Effort for ${name}`), effort, shown(effort), () => {}, true),
       ];
