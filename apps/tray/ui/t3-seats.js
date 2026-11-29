@@ -16,8 +16,9 @@
   const MAX_SEATS = 255;
   const MAX_CANDIDATES = 4;
   const ROLE_MAX = 40;
-  // The CLIs both T3 Code and AgentNave support (mirrors T3_BOSSES in rules.rs).
-  const T3_BOSSES = ["claude", "codex", "antigravity", "codebuddy", "grok", "pi"];
+  // The CLIs T3 orchestration can be on for: supported by both and recognised inside T3 Code
+  // (mirrors T3_BOSSES in rules.rs). A saved grok or pi from before is dropped on load.
+  const T3_BOSSES = ["claude", "codex", "antigravity", "codebuddy"];
 
   let saved = null; // { document | null, error | null, t3: { detected, instances } }
   let baseline = null; // Normalized editor state of saved.document; blank while nothing was ever saved.
@@ -122,7 +123,7 @@
       enabled: doc?.enabled === true,
       random_candidates: doc?.random_candidates === true,
       // null: follows the orchestration page until the user picks.
-      bosses: Array.isArray(doc?.bosses) ? [...doc.bosses] : null,
+      bosses: Array.isArray(doc?.bosses) ? doc.bosses.filter((id) => T3_BOSSES.includes(id)) : null,
       cards,
       review,
     };

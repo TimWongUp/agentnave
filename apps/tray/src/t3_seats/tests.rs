@@ -57,11 +57,21 @@ fn validation_matches_server_schema_and_save_gate() {
     assert!(is_active(&valid));
 
     // The bosses T3 orchestration is on for: only CLIs both T3 and AgentNave support, each once.
-    // null reads as not saved, which the server schema accepts too.
+    // null reads as not saved, which the server schema accepts too. A grok or pi saved before is
+    // accepted and dropped on save, leaving an explicit empty list empty.
     for bosses in [json!(null), json!([]), json!(["claude", "grok", "pi"])] {
         let mut chosen = valid.clone();
         chosen["bosses"] = bosses;
         assert!(validate(&chosen).is_ok());
+    }
+    for (saved, kept) in [
+        (json!(["claude", "grok", "pi"]), json!(["claude"])),
+        (json!(["grok"]), json!([])),
+    ] {
+        let mut chosen = valid.clone();
+        chosen["bosses"] = saved;
+        normalize(&mut chosen);
+        assert_eq!(chosen["bosses"], kept);
     }
     for (bosses, message) in [
         (json!(["workbuddy"]), "bosses[0]"),

@@ -32,7 +32,6 @@
   const ORCHESTRATION_NAMES = { off: AN.L("关闭", "Off"), meetings: AN.L("只开会", "Meetings only"), split: AN.L("分工协作", "Split"), decision: AN.L("决策模型", "Decision model"), custom: AN.L("自定义", "Custom") };
   let orchestration = null; // { document, error, presets, roles, files, bosses } from GET /app/orchestration: what is saved.
   let orchestrationDraft = null; // The document as picked, without the custom text, which the editor holds.
-  const T3_RECOGNIZED = ["claude", "codex", "antigravity", "codebuddy"]; // AgentNave tells these apart inside T3 Code
   let orchestrationView = "off"; // The mode being looked at; looking changes nothing.
   let ruleOpenError = null; // { path, message }: why a rules file did not open, shown on its row.
   let customTouched = false; // Typed into the editor, so its text is saved even with no boss on it yet.
@@ -172,16 +171,11 @@
     if (failed.length) throw new Error(AN.L(`已保存，但 ${failed.map((f) => `${f.path}（${f.error}）`).join("、")} 未能写入`, `Saved, but failed to write ${failed.map((f) => `${f.path} (${f.error})`).join(", ")}`));
   }
 
-  // The T3 sections the draft would add in a mode: the dispatch for the selected CLIs AgentNave
-  // recognises in T3 Code, then the section for the selected ones it does not.
+  // The T3 sections the draft would add in a mode while some CLI is selected for T3 Code.
   function t3Sections(presets, mode) {
     const t3 = window.AgentNaveT3Seats;
     if (!t3?.enabled?.() || !presets?.t3?.[mode]) return "";
-    const ids = t3.bosses?.() || [];
-    const { template = "", names = {}, separator = "、" } = presets.t3_other || {};
-    const others = ids.filter((id) => names[id] && !T3_RECOGNIZED.includes(id));
-    return (ids.some((id) => T3_RECOGNIZED.includes(id)) ? presets.t3[mode] : "")
-      + (others.length ? template.replaceAll("{names}", others.map((id) => names[id]).join(separator)) : "");
+    return (t3.bosses?.() || []).length ? presets.t3[mode] : "";
   }
 
   // The rules as the draft would write them: the mode's text, then the lines of the roles turned on
