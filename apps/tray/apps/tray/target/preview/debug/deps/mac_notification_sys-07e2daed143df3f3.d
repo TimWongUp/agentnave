@@ -1,9 +1,0 @@
-/Users/tim/Code/agentnave-wt-only/apps/tray/apps/tray/target/preview/debug/deps/mac_notification_sys-07e2daed143df3f3.d: /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/mac-notification-sys-0.6.15/src/lib.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/mac-notification-sys-0.6.15/src/bridge.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/mac-notification-sys-0.6.15/src/error.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/mac-notification-sys-0.6.15/src/notification.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/mac-notification-sys-0.6.15/src/pending_guard.rs
-
-/Users/tim/Code/agentnave-wt-only/apps/tray/apps/tray/target/preview/debug/deps/libmac_notification_sys-07e2daed143df3f3.rmeta: /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/mac-notification-sys-0.6.15/src/lib.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/mac-notification-sys-0.6.15/src/bridge.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/mac-notification-sys-0.6.15/src/error.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/mac-notification-sys-0.6.15/src/notification.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/mac-notification-sys-0.6.15/src/pending_guard.rs
-
-/Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/mac-notification-sys-0.6.15/src/lib.rs:
-/Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/mac-notification-sys-0.6.15/src/bridge.rs:
-/Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/mac-notification-sys-0.6.15/src/error.rs:
-/Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/mac-notification-sys-0.6.15/src/notification.rs:
-/Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/mac-notification-sys-0.6.15/src/pending_guard.rs:
