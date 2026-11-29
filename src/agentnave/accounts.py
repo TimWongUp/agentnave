@@ -104,6 +104,8 @@ class AccountListing(BaseModel):
     id: str
     provider: str
     label: str
+    available: Literal[False] | None = Field(default=None, exclude_if=lambda v: v is None)
+    reason: str | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 def _check_unreserved(account: str) -> None:

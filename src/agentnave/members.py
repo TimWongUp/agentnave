@@ -815,6 +815,7 @@ class MemberStatus(MemberDetails):
 
 
 class ListedMember(MemberDetails):
+    account: str | None = Field(default=None, exclude_if=lambda v: v is None)
     # None means all modes; [] means configured but not permitted in any mode.
     modes: list[Mode] | None = None
     default: Literal[True] | list[Mode] | None = None
@@ -932,7 +933,12 @@ def _member_modes(
     return modes
 
 
-def _compact_members(modes: dict[Mode, ModeStatus], excluded: frozenset[str]) -> list[ListedMember]:
+def _compact_members(
+    modes: dict[Mode, ModeStatus],
+    excluded: frozenset[str],
+    host: Host,
+    registered_accounts: Mapping[str, list[str]],
+) -> list[ListedMember]:
     grouped: dict[tuple[ProviderName, str], list[tuple[Mode, MemberStatus]]] = {}
     for mode, status in modes.items():
         for member in status.members:
@@ -946,26 +952,75 @@ def _compact_members(modes: dict[Mode, ModeStatus], excluded: frozenset[str]) ->
         )
         for group in groups:
             member = group[0][1]
-            permitted = {mode for mode, item in group if item.permitted}
-            available: list[Mode] = [
-                mode
-                for mode, status in modes.items()
-                if mode in permitted
-                or (
-                    len(groups) == 1
-                    and mode not in entry_modes
-                    and not status.restricted
-                    and (mode == "discussion" or member.provider not in excluded)
+            group_modes = {mode for mode, _ in group}
+            defaults: list[Mode] = [mode for mode, item in group if item.default]
+            for account in (None, *registered_accounts.get(member.provider, ())):
+                effective_excluded = accounts.without_host_cli(
+                    excluded, host, member.provider, account
                 )
+                available: list[Mode] = [
+                    mode
+                    for mode, status in modes.items()
+                    if (
+                        mode in group_modes
+                        and (mode == "discussion" or member.provider not in effective_excluded)
+                    )
+                    or (
+                        len(groups) == 1
+                        and mode not in entry_modes
+                        and not status.restricted
+                        and (mode == "discussion" or member.provider not in effective_excluded)
+                    )
+                ]
+                result.append(
+                    ListedMember(
+                        **member.model_dump(exclude={"default", "permitted"}),
+                        account=account,
+                        modes=None if len(available) == len(modes) else available,
+                        default=True if len(defaults) == len(modes) else defaults or None,
+                    )
+                )
+    return result
+
+
+def _account_listings(
+    active_health: dict[provider_health.Key, provider_health.Health],
+    full: Mapping[tuple[str, str | None], int],
+) -> list[AccountListing]:
+    from agentnave.account_limits import full_reason
+
+    result: list[AccountListing] = []
+    for item in accounts.listing():
+        available: Literal[False] | None = None
+        reason: str | None = None
+        if match := provider_health.matching(active_health, item.provider, None, item.id):
+            available = False
+            reason = provider_health.reason(item.provider, match[1], match[0], account=item.id)
+        elif (limit := full.get((item.provider, item.id))) is not None:
+            available = False
+            reason = full_reason(item.provider, item.id, limit)
+        else:
+            cooling = [
+                provider_health.reason(
+                    item.provider,
+                    health,
+                    target.removeprefix("\0group:"),
+                    account=item.id,
+                )
+                for (provider, account, target), health in active_health.items()
+                if provider == item.provider and account == item.id and target is not None
             ]
-            defaults: list[Mode] = [mode for mode, member in group if member.default]
-            result.append(
-                ListedMember(
-                    **member.model_dump(exclude={"default", "permitted"}),
-                    modes=None if len(available) == len(modes) else available,
-                    default=True if len(defaults) == len(modes) else defaults or None,
-                )
+            if cooling:
+                reason = "; ".join(cooling)
+        result.append(
+            AccountListing(
+                id=item.id,
+                provider=item.provider,
+                label=item.label,
+                available=available,
+                reason=reason,
             )
+        )
     return result
 
 
@@ -1066,9 +1121,12 @@ def list_members(excluded: frozenset[str], host: Host) -> MemberList:
     listed: list[AccountListing] = []
     accounts_error = None
     try:
-        listed = accounts.listing()
+        listed = _account_listings(active_health, full)
     except accounts.AccountsFileError as exc:
         accounts_error = str(exc)
+    registered_accounts: dict[str, list[str]] = {}
+    for item in listed:
+        registered_accounts.setdefault(item.provider, []).append(item.id)
     if enabled:
         modes["task"] = ModeStatus(restricted=True, members=[])
     return MemberList(
@@ -1076,7 +1134,7 @@ def list_members(excluded: frozenset[str], host: Host) -> MemberList:
         host=host.name,
         host_source=host.source,
         restricted=[mode for mode, status in modes.items() if status.restricted],
-        members=_compact_members(modes, excluded),
+        members=_compact_members(modes, excluded, host, registered_accounts),
         review=review,
         review_error=review_error,
         orchestration=orchestration,
@@ -1095,6 +1153,48 @@ def _full_accounts() -> dict[tuple[str, str | None], int]:
     return full_accounts(known_targets())
 
 
+def _registered_accounts_by_provider() -> dict[str, list[str]]:
+    """Registered account ids grouped by provider; empty when accounts.json is absent or invalid."""
+    try:
+        document = accounts.read_accounts()
+    except accounts.AccountsFileError:
+        return {}
+    by_provider: dict[str, list[str]] = {}
+    for item in document.accounts if document is not None else ():
+        by_provider.setdefault(item.provider, []).append(item.id)
+    return by_provider
+
+
+def _same_login(provider: ProviderName, first: str | None, second: str | None) -> bool:
+    """Two accounts of one CLI that keep one login, as the default account can be a named one's."""
+    from agentnave.adapters import get_adapter
+
+    return accounts.same_home(get_adapter(provider), first, second)
+
+
+def _is_usable_replacement(
+    seat: ReviewSeat,
+    provider: ProviderName,
+    account: str | None,
+    model: str,
+    *,
+    host: Host,
+    excluded: frozenset[str],
+    unhealthy: dict[provider_health.Key, provider_health.Health],
+    full: Mapping[tuple[str, str | None], int],
+    image: bool = False,
+) -> bool:
+    if provider == seat.provider and _same_login(provider, seat.account, account):
+        return False
+    if image and accounts.is_host_account(host, provider, account):
+        return False
+    if provider in accounts.without_host_cli(excluded, host, provider, account):
+        return False
+    if (provider, account) in full:
+        return False
+    return provider_health.matching(unhealthy, provider, model, account) is None
+
+
 def single_review_status[Role: str](
     review: dict[Role, ReviewSeat],
     mode: ModeStatus,
@@ -1110,6 +1210,7 @@ def single_review_status[Role: str](
 
     task = mode.members
     full = full or {}
+    registered = _registered_accounts_by_provider()
     seats: dict[Role, ReviewSeatStatus] = {}
     for role, seat in review.items():
         member = next(
@@ -1157,16 +1258,26 @@ def single_review_status[Role: str](
             reason = full_reason(seat.provider, seat.account, limit)
         else:
             reason = None
-        alternatives: list[ProviderName] = [
-            m.provider
+        same_model: list[tuple[ProviderName, str | None, str]] = [
+            (m.provider, account, m.model)
             for m in task
-            if m.provider != seat.provider
-            and (m.provider, None) not in full
-            and provider_health.matching(active_health, m.provider, m.model) is None
-            and m.model == seat.model
-            and m.permitted
-            and m.error is None
+            if m.model == seat.model and m.error is None
+            for account in (None, *registered.get(m.provider, ()))
+            if _is_usable_replacement(
+                seat,
+                m.provider,
+                account,
+                m.model,
+                host=host,
+                excluded=excluded,
+                unhealthy=active_health,
+                full=full,
+                image=role == "image-generator",
+            )
         ]
+        alternatives: list[ProviderName] = list(
+            dict.fromkeys(provider for provider, _, _ in same_model)
+        )
         seats[role] = ReviewSeatStatus(
             provider=seat.provider,
             model=seat.model,
@@ -1175,14 +1286,17 @@ def single_review_status[Role: str](
             available=False if reason is not None else None,
             reason=reason,
             native=True if native else None,
-            alternatives=list(dict.fromkeys(alternatives)),
+            alternatives=alternatives,
             replacement=(
                 None
                 if reason is None
                 else _seat_replacement(
                     seat,
-                    alternatives,
+                    same_model,
                     task,
+                    host=host,
+                    excluded=excluded,
+                    registered=registered,
                     unhealthy=active_health,
                     full=full,
                     image=role == "image-generator",
@@ -1194,44 +1308,54 @@ def single_review_status[Role: str](
 
 def _seat_replacement(
     seat: ReviewSeat,
-    alternatives: list[ProviderName],
+    same_model: list[tuple[ProviderName, str | None, str]],
     task: list[MemberStatus],
     *,
+    host: Host,
+    excluded: frozenset[str],
+    registered: Mapping[str, list[str]],
     unhealthy: dict[provider_health.Key, provider_health.Health],
     full: Mapping[tuple[str, str | None], int],
     image: bool = False,
 ) -> SeatReplacement | None:
-    """The same model on another CLI, else another CLI's App default model."""
-    alternatives = [
-        provider
-        for provider in alternatives
-        if provider_health.matching(unhealthy, provider, seat.model) is None
-    ]
-    if alternatives:
+    """The same model on another CLI/account, else another CLI/account's App default model."""
+    if same_model:
+        provider, account, _ = same_model[0]
+        target = f"{provider} account {account!r}" if account is not None else provider
         return SeatReplacement(
-            provider=alternatives[0],
+            provider=provider,
+            account=account,
             provider_options={"model": seat.model},
-            reason=f"{alternatives[0]} offers the same model",
+            reason=f"{target} offers the same model",
         )
     if image:
         return None
-    fallback = next(
+    fallback: tuple[ProviderName, str | None] | None = next(
         (
-            m
+            (m.provider, account)
             for m in task
-            if m.default
-            and m.permitted
-            and m.error is None
-            and m.provider != seat.provider
-            and (m.provider, None) not in full
-            and provider_health.matching(unhealthy, m.provider, m.model) is None
+            if m.default and m.error is None
+            for account in (None, *registered.get(m.provider, ()))
+            if _is_usable_replacement(
+                seat,
+                m.provider,
+                account,
+                m.model,
+                host=host,
+                excluded=excluded,
+                unhealthy=unhealthy,
+                full=full,
+            )
         ),
         None,
     )
     if fallback is None:
         return None
+    provider, account = fallback
+    target = f"{provider} account {account!r}" if account is not None else provider
     return SeatReplacement(
-        provider=fallback.provider,
+        provider=provider,
+        account=account,
         provider_options={},
-        reason=f"no other CLI offers {seat.model}; {fallback.provider} uses its App default model",
+        reason=f"no other CLI offers {seat.model}; {target} uses its App default model",
     )

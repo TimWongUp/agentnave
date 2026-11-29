@@ -48,11 +48,20 @@ fn format_meeting_seat(seat: &Value) -> Option<String> {
     let md = &catalog()["meeting_defaults"];
     let provider = seat.get("provider")?.as_str()?;
     let name = md["provider_names"][provider].as_str()?;
-    Some(
-        str_at(md, "seat_provider")
+    let account = seat
+        .get("account")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty());
+    let text = match account {
+        Some(account) => str_at(md, "seat_provider_account")
+            .replace("{name}", name)
+            .replace("{provider}", provider)
+            .replace("{account}", account),
+        None => str_at(md, "seat_provider")
             .replace("{name}", name)
             .replace("{provider}", provider),
-    )
+    };
+    Some(text)
 }
 
 pub(super) fn meeting_line(document: &Value) -> Option<String> {
@@ -254,6 +263,7 @@ pub(super) fn presets_payload(document: &Value) -> Value {
         "meetings_parts": {"head": section("meetings_only_head"), "tail": section("meetings_only_tail"), "meetings_asked": section("meetings_when_asked"), "meetings_own": section("meetings_on_tradeoffs")},
         "meeting_parts": {"default_count": default_count, "separator": str_at(md, "separator"),
             "seat_provider": str_at(md, "seat_provider"),
+            "seat_provider_account": str_at(md, "seat_provider_account"),
             "all": str_at(md, "all_named"), "some": str_at(md, "some_named"), "none": str_at(md, "none_named")},
         "image_generation": section("image_generation"),
         "role_sections": super::roles::sections(false),

@@ -510,11 +510,6 @@ function createDesk(d) {
       hidden: true,
       title: L("boss 声明的访问等级，只是约定，不改变 CLI 的实际权限", "Access level declared by boss; advisory only, does not change actual CLI permissions"),
     }),
-    only: h(
-      "span.tag.tag-only",
-      { hidden: true, title: L("与 boss 的宿主同类，只参加会议，不接受私聊", "Same host CLI as boss; joins meetings only, no private tasks") },
-      L("仅开会", "Meetings only"),
-    ),
   };
   const idx = deskHash(d.key || "");
   rec.desk = img("l-desk", "desk");
@@ -533,7 +528,7 @@ function createDesk(d) {
     "button.desk",
     { type: "button" },
     // effort, access and status sit in the top-left corner; the role is the label's last line
-    h("span.desk-tags", {}, rec.effort, rec.access, rec.only),
+    h("span.desk-tags", {}, rec.effort, rec.access),
     rec.say,
     rec.scene,
     h("div.label", {}, rec.nm, h("div.cli", {}, rec.cliText), rec.role),
@@ -560,7 +555,7 @@ function updateDesk(rec, d, ctx) {
   const sel = activeSelection();
   setClass(
     rec.el,
-    `desk${s.away ? " away" : ""}${d.private_allowed === false ? " only" : ""}${sel?.kind === "desk" && sel.key === d.key ? " sel" : ""}`,
+    `desk${s.away ? " away" : ""}${sel?.kind === "desk" && sel.key === d.key ? " sel" : ""}`,
   );
   setSay(rec.say, s.say);
   const { name: bare, effort } = deskParts(d);
@@ -577,7 +572,6 @@ function updateDesk(rec, d, ctx) {
   );
   setAttr(rec.access, "data-access", d.access || null);
   rec.access.hidden = !d.access;
-  rec.only.hidden = d.private_allowed !== false;
   setAttr(
     rec.el,
     "title",

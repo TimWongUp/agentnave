@@ -619,6 +619,106 @@ fn image_rule_is_hidden_from_its_own_cli_and_shared_readers() {
 }
 
 #[test]
+fn image_rule_and_meeting_seats_distinguish_claude_accounts() {
+    let valid = crate::members::validate_orchestration;
+    assert!(
+        valid(&json!({
+            "version": 1, "preset": "meetings",
+            "meeting": {"count": 2, "seats": [{"provider": "claude", "account": "a1"}, {"provider": "claude"}]}
+        }))
+        .is_ok()
+    );
+    assert!(
+        valid(&json!({
+            "version": 1, "preset": "meetings",
+            "meeting": {"count": 2, "seats": [{"provider": "codex", "account": "a1"}]}
+        }))
+        .is_err()
+    );
+
+    let meeting_doc = json!({
+        "preset": "meetings",
+        "meeting": {"count": 2, "seats": [{"provider": "claude", "account": "a1"}, {"provider": "claude"}]}
+    });
+    let line = catalog::meeting_line(&meeting_doc).unwrap();
+    assert!(line.contains("Claude Code（provider=`claude`、account=`a1`）"));
+    assert!(line.contains("、Claude Code（provider=`claude`）"));
+    let legacy_doc = json!({
+        "preset": "meetings",
+        "meeting": {"count": 2, "seats": [{"provider": "claude"}, {"provider": "codex"}]}
+    });
+    assert!(
+        catalog::meeting_line(&legacy_doc)
+            .unwrap()
+            .contains("Claude Code（provider=`claude`）、Codex CLI（provider=`codex`）")
+    );
+
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let apps = [
+        App {
+            key: "claude",
+            id: "claude",
+            label: "Claude",
+            root: h.join(".claude"),
+        },
+        App {
+            key: "claude@a1",
+            id: "claude",
+            label: "Claude（工作）",
+            root: h.join(".claude-a1"),
+        },
+        App {
+            key: "claude@a2",
+            id: "claude",
+            label: "Claude（个人）",
+            root: h.join(".claude-a2"),
+        },
+    ];
+    let has_image = |rows: &[(PathBuf, String)], dir: &str| {
+        rows.iter()
+            .find(|(p, _)| p.starts_with(h.join(dir)))
+            .unwrap()
+            .1
+            .contains("image-generator")
+    };
+
+    // Named account a1: hidden from claude@a1, visible to default claude and claude@a2.
+    let doc = json!({
+        "preset": "split",
+        "image_generation": {"provider": "claude", "account": "a1", "model": "chat"}
+    });
+    let rows = wanted(&apps, h, &doc, None);
+    assert!(has_image(&rows, ".claude"));
+    assert!(!has_image(&rows, ".claude-a1"));
+    assert!(has_image(&rows, ".claude-a2"));
+
+    // Default account (no account): hidden from default claude and every named claude account.
+    let default_doc = json!({
+        "preset": "split",
+        "image_generation": {"provider": "claude", "model": "chat"}
+    });
+    let rows = wanted(&apps, h, &default_doc, None);
+    assert!(!has_image(&rows, ".claude"));
+    assert!(!has_image(&rows, ".claude-a1"));
+    assert!(!has_image(&rows, ".claude-a2"));
+
+    // Primary default + fallback a1: visible to default claude and claude@a2, hidden from claude@a1.
+    let fallback_doc = json!({
+        "preset": "split",
+        "image_generation": {
+            "provider": "claude",
+            "model": "chat",
+            "fallbacks": [{"provider": "claude", "account": "a1", "model": "chat"}]
+        }
+    });
+    let rows = wanted(&apps, h, &fallback_doc, None);
+    assert!(has_image(&rows, ".claude"));
+    assert!(!has_image(&rows, ".claude-a1"));
+    assert!(has_image(&rows, ".claude-a2"));
+}
+
+#[test]
 fn custom_copies_learn_that_no_worktree_means_serial_writes() {
     let shared = catalog::section("shared");
     let parallel = catalog::section("parallel_writes_by_boss");
@@ -1227,4 +1327,26 @@ fn every_line_a_rule_refers_to_is_in_each_switch_combination() {
             }
         }
     }
+}
+
+#[test]
+fn rules_leave_a_meeting_seat_of_a_removed_account_to_boss() {
+    let data = tempfile::tempdir().unwrap();
+    std::fs::write(
+        data.path().join("accounts.json"),
+        json!({"version": 1, "accounts": [{"id": "a1", "provider": "claude", "label": "工作", "dir": "/tmp/a1", "managed": false}]}).to_string(),
+    )
+    .unwrap();
+    let document = json!({"version": 1, "preset": "meetings", "meeting": {"count": 3, "seats": [
+        {"provider": "claude", "account": "a1"}, {"provider": "claude", "account": "a2"}, {"provider": "codex"}]}});
+    let scoped = with_registered_meeting_accounts(&document, data.path());
+    assert_eq!(
+        scoped["meeting"]["seats"],
+        json!([{"provider": "claude", "account": "a1"}, null, {"provider": "codex"}])
+    );
+    let line = catalog::meeting_line(&scoped).unwrap();
+    assert!(
+        line.contains("account=`a1`") && !line.contains("a2"),
+        "{line}"
+    );
 }

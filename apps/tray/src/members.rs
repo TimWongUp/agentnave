@@ -537,15 +537,19 @@ fn validate_meeting(meeting: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// A meeting seat names its CLI; the model and effort come from 员工 when the meeting runs, so a
-/// model or effort an older file still keeps is accepted and ignored.
+/// A meeting seat names its CLI and optional account; the model and effort come from 员工 when
+/// the meeting runs, so a model or effort an older file still keeps is accepted and ignored.
 fn validate_meeting_seat(seat: &Value, what: &str) -> Result<(), String> {
     let fields = object(seat, what)?;
-    only(fields, &["provider", "model", "effort"], what)?;
-    match fields.get("provider").and_then(Value::as_str) {
-        Some(provider) if PROVIDERS.contains(&provider) => Ok(()),
-        _ => Err(format!("{what} 的 CLI 不受支持")),
+    only(fields, &["provider", "account", "model", "effort"], what)?;
+    if !fields
+        .get("provider")
+        .and_then(Value::as_str)
+        .is_some_and(|provider| PROVIDERS.contains(&provider))
+    {
+        return Err(format!("{what} 的 CLI 不受支持"));
     }
+    validate_account(fields, what)
 }
 
 /// The saved orchestration settings, or "off" with no seats when none was written yet.

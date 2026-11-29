@@ -392,12 +392,17 @@ class OrchestrationFile(BaseModel):
         return roles
 
     def image_seat(self, host: Host) -> ReviewSeat | None:
-        """The optional image CLI is only advertised to a different provider's host."""
+        """The optional image CLI is advertised when at least one choice is not the host's account."""
+        from agentnave import accounts
+
         seat = self.image_generation
         return (
             seat
             if seat is not None
-            and any(choice.provider != host.provider for choice in [seat, *seat.fallbacks])
+            and any(
+                not accounts.is_host_account(host, choice.provider, choice.account)
+                for choice in [seat, *seat.fallbacks]
+            )
             else None
         )
 
@@ -441,6 +446,7 @@ class OrchestrationFile(BaseModel):
 
 class SeatReplacement(StrictModel):
     provider: ProviderName
+    account: str | None = Field(default=None, exclude_if=lambda v: v is None)
     provider_options: dict[str, ProviderOption] = Field(default_factory=dict[str, ProviderOption])
     reason: str
 

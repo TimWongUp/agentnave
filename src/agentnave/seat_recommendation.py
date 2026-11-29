@@ -10,6 +10,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Literal
 
+from agentnave import accounts
 from agentnave.decision_gemini import GeminiDecisionClient
 from agentnave.decision_model import (
     Decision,
@@ -42,6 +43,7 @@ from agentnave.orchestration_roles import (
     CustomSeatDifficulty,
     CustomSeatStatus,
     DecisionSeatsFile,
+    ProviderName,
     SeatMetadata,
 )
 
@@ -103,6 +105,8 @@ class Candidate:
     probability: float | None = None
     native: bool = False
     difficulty: CustomSeatDifficulty | None = None
+    provider: ProviderName | None = None
+    account: str | None = None
 
 
 @dataclass(frozen=True)
@@ -118,6 +122,8 @@ class Recommendation:
     # A native seat's saved model and effort: what the host's own subagent is asked to use.
     model: str | None = None
     effort: str | None = None
+    provider: ProviderName | None = None
+    account: str | None = None
 
 
 def _native_settings(seat: CustomSeatStatus) -> dict[str, str | None]:
@@ -161,13 +167,27 @@ _DIFFICULTY_MEANING: dict[CustomSeatDifficulty, str] = {
 }
 
 
+def _seat_target_suffix(seat: CustomSeatStatus) -> str:
+    parts = [f"cli: {seat.provider}"]
+    if seat.account:
+        label = accounts.label_of(seat.account)
+        account_text = (
+            f"{seat.account} ({label})" if label and label != seat.account else seat.account
+        )
+        parts.append(f"account: {account_text}")
+    if seat.model:
+        parts.append(f"model: {seat.model}")
+    return " | " + " | ".join(parts)
+
+
 def describe(seat: CustomSeatStatus | SeatMetadata) -> str:
-    """All the decision model learns about a seat: its specialty, difficulty and access."""
+    """All the decision model learns about a seat: specialty, difficulty, access, and target."""
     named = seat.role if seat.description == seat.role else f"{seat.role}: {seat.description}"
+    suffix = _seat_target_suffix(seat) if isinstance(seat, CustomSeatStatus) else ""
     if seat.kind == IMAGE_KIND:
-        return f"{named} (image generation) | access: {seat.access}"
+        return f"{named} (image generation) | access: {seat.access}{suffix}"
     meaning = f" ({_DIFFICULTY_MEANING[seat.difficulty]})" if seat.difficulty else ""
-    return f"{named} | difficulty: {seat.difficulty}{meaning} | access: {seat.access}"
+    return f"{named} | difficulty: {seat.difficulty}{meaning} | access: {seat.access}{suffix}"
 
 
 def clip_for_decision(text: str) -> str:
@@ -257,9 +277,21 @@ def _only(seat_id: str, seat: CustomSeatStatus) -> Recommendation:
         None,
         bool(seat.native),
         False,
-        [Candidate(seat_id, seat.role, None, bool(seat.native), seat.difficulty)],
+        [
+            Candidate(
+                seat_id,
+                seat.role,
+                None,
+                bool(seat.native),
+                seat.difficulty,
+                seat.provider,
+                seat.account,
+            )
+        ],
         seat.difficulty,
         "Only one dispatchable seat has this access; the decision model was not called.",
+        provider=seat.provider,
+        account=seat.account,
         **_native_settings(seat),
     )
 
@@ -389,10 +421,14 @@ def _chosen(decision: Decision, usable: Mapping[str, CustomSeatStatus]) -> Recom
                 decision.probabilities.get(seat_id),
                 bool(usable[seat_id].native),
                 usable[seat_id].difficulty,
+                usable[seat_id].provider,
+                usable[seat_id].account,
             )
             for seat_id in [decision.choice, *others][:MAX_CANDIDATES]
         ],
         chosen.difficulty,
+        provider=chosen.provider,
+        account=chosen.account,
         **_native_settings(chosen),
     )
 

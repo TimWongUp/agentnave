@@ -1681,13 +1681,11 @@ fn desks_stay_persistent_ordered_and_split_by_identity() {
     assert_eq!(desks[0]["private"]["tasks"], 2);
     assert_eq!(desks[0]["private"]["running"], 0);
     assert_eq!(desks[0]["status"], "idle");
-    assert_eq!(desks[0]["private_allowed"], true);
     assert_eq!(desks[1]["status"], "running");
     assert_eq!(desks[1]["private"]["running"], 1); // no session yet: its own desk
     // A thread desk names the task keys its calls had before the session was known.
     assert_eq!(desks[0]["aliases"], json!(["task:r1:t-r1", "task:r3:t-r3"]));
     assert_eq!(desks[1]["aliases"], json!([]));
-    assert_eq!(desks[3]["private_allowed"], false); // same as the workspace host's CLI
     assert_eq!(desks[3]["role"], Value::Null);
 }
 

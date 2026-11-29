@@ -196,6 +196,7 @@ function rolesEditor(document, roles = JSON.parse(readFileSync(`${__dirname}/../
     meetings_parts: { head: "H", tail: "\nT" },
     meeting_parts: {
       default_count: 3, separator: "、", seat_provider: "{name}<{provider}>",
+      seat_provider_account: "{name}<{provider}@{account}>",
       all: "\nA{count}:{seats}", some: "\nS{count}:{seats}", none: "\nN{count}",
     },
     role_base: { split: "base" },
@@ -371,6 +372,39 @@ test("an older meeting seat with a model is read and previewed as its CLI alone"
   await app.run("loadOrchestration()");
   assert.equal(app.run('orchestrationPresetText("meetings")'), `H\nS2:${app.run("PROVIDER_NAMES.codex")}<codex>\nT`);
   assert.equal(app.run("seatConflicts().length"), 0);
+});
+
+test("meeting seats pick named Claude accounts, keep removed accounts visible, and preview account in rules", async () => {
+  const { app } = rolesEditor({
+    version: 1, preset: "meetings", enabled_roles: [],
+    meeting: { count: 3, seats: [{ provider: "claude", account: "gone" }, null, null] },
+  });
+  app.run('AN.settings.accounts = [{ id: "a1", provider: "claude", label: "工作" }];');
+  app.run('currentDoc.clis.claude = { models: { opus: {} } }; currentDoc.modes.discussion.claude = { models: ["opus"], default: "opus" };');
+  await app.run("loadOrchestration()");
+  const rows = () => app.run('$("orchestration-meeting").children');
+  const cliSelect = (seat) => rows()[1 + seat].children[1].children[0];
+  const optionValues = (seat) => cliSelect(seat).children.map((opt) => opt.attrs.value);
+  const optionTexts = (seat) => cliSelect(seat).children.map((opt) => opt.children[0]);
+  const pick = (seat, value) => cliSelect(seat).listeners.change({ target: { value } });
+  const claudeName = app.run("PROVIDER_NAMES.claude");
+
+  assert.ok(optionValues(0).includes("claude"));
+  assert.ok(optionValues(0).includes("claude@a1"));
+  assert.ok(optionValues(0).includes("claude@gone"));
+  assert.ok(optionTexts(0).some((text) => text.includes("工作")));
+  assert.ok(optionTexts(0).some((text) => text.includes("已移除的账号")));
+
+  pick(0, "claude@a1");
+  pick(1, "claude");
+  assert.equal(
+    JSON.stringify(app.run("orchestrationWanted().meeting")),
+    JSON.stringify({ count: 3, seats: [{ provider: "claude", account: "a1" }, { provider: "claude" }] }),
+  );
+  assert.equal(
+    app.run('orchestrationPresetText("meetings")'),
+    `H\nS3:${claudeName}<claude@a1>、${claudeName}<claude>\nT`,
+  );
 });
 
 test("general and specialist roles are grouped, and no role borrows another role's seat", async () => {
@@ -1186,6 +1220,7 @@ test("JS preset preview matches orchestration_rules.json assembly verbatim for s
       default_count: rules.meeting_defaults.default_count,
       separator: rules.meeting_defaults.separator,
       seat_provider: rules.meeting_defaults.seat_provider,
+      seat_provider_account: rules.meeting_defaults.seat_provider_account,
       all: rules.meeting_defaults.all_named,
       some: rules.meeting_defaults.some_named,
       none: rules.meeting_defaults.none_named,

@@ -174,9 +174,9 @@ function updateCell(rec, group, d) {
     rec.face.replaceChildren(ART.head(deskChar(d), headOf(s.mood)));
   }
   setText(rec.cli, cliOf(d));
-  setClass(rec.el, `cell ${s.mood}${d.private_allowed === false ? " only" : ""}`);
+  setClass(rec.el, `cell ${s.mood}`);
   setAttr(rec.el, "href", href(`/chat/${group}#desk:${encodeURIComponent(d.key)}`));
-  setAttr(rec.el, "title", `${fullHandle(d)}\n${s.word}${d.access === "read" ? L(" · 声明只读", " · Read-only") : d.access === "write" ? L(" · 声明可写", " · Writable") : ""}${d.private_allowed === false ? L(" · 仅开会", " · Meetings only") : ""}\n${L(`最近 ${fullTime(d.last_active)}`, `Last active ${fullTime(d.last_active)}`)}`);
+  setAttr(rec.el, "title", `${fullHandle(d)}\n${s.word}${d.access === "read" ? L(" · 声明只读", " · Read-only") : d.access === "write" ? L(" · 声明可写", " · Writable") : ""}\n${L(`最近 ${fullTime(d.last_active)}`, `Last active ${fullTime(d.last_active)}`)}`);
   setText(rec.name, deskName(d));
   setText(rec.role, d.role ? `${clip(d.role, 6)} · ` : "");
   setText(rec.word, s.word);

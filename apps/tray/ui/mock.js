@@ -215,6 +215,7 @@
       meeting_parts: {
         default_count: 3, separator: "、",
         seat_provider: "{name}（provider=`{provider}`）",
+        seat_provider_account: "{name}（provider=`{provider}`、account=`{account}`）",
         all: "\n- 开会默认 {count} 席：{seats}。", some: "\n- 开会默认 {count} 席：{seats}，其余由 boss 选。", none: "\n- 开会默认 {count} 席，成员由 boss 选。",
       },
       split_parts: {
@@ -789,7 +790,6 @@ All checks passed!
     { key: "thread:drv-old", provider: "claude", model: "claude-3-7-sonnet", role: "清理旧配置", state: "idle" },
   ];
   function desksOf(g, w) {
-    const hostCli = g.host === "workbuddy" ? "codebuddy" : g.host;
     const map = new Map();
     for (const conv of g.convs)
       for (const sp of conv.specs) {
@@ -813,7 +813,6 @@ All checks passed!
         key: d.sp.desk, provider: d.sp.provider, model: d.sp.model, role: d.sp.role, access: d.sp.access ?? null, identity: d.sp.identity,
         first_seen: stamp(w, d.first), last_active: d.active ? nowIso() : stamp(w, d.last), last_prompted: stamp(w, d.prompted),
         status: d.active ? "running" : FAILED.includes(d.latest?.status) ? "failed" : "idle",
-        private_allowed: d.sp.provider !== hostCli,
         kind: d.threads ? "task" : "seat", room: d.threads ? null : d.meeting?.room || null,
         private: { tasks: d.threads, running: d.running },
         meeting: d.meeting ? { room: d.meeting.room, seat: d.meeting.seat, status: d.meeting.status } : { room: null, seat: null, status: null },
@@ -826,7 +825,7 @@ All checks passed!
           key: dd.key, provider: dd.provider, model: dd.model, role: dd.role, access: "write", identity: sp.identity,
           first_seen: stamp(w, -300), last_active: nowIso(), last_prompted: stamp(w, -120),
           status: dd.state === "running" || dd.state === "waiting" ? "running" : "idle",
-          private_allowed: true, kind: "task", room: null,
+          kind: "task", room: null,
           private: { tasks: 1, running: dd.state === "running" ? 1 : 0 },
           meeting: { room: null, seat: null, status: null },
           derived: true,

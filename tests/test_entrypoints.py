@@ -3653,18 +3653,25 @@ async def test_own_seats_publish_dispatch_and_recommend_end_to_end(
         assert decision.created == [("GeminiDecisionClient", ("test-key-123",), {})]
         (text, sent), *_ = decision.calls
         assert text == "Task:\n给设置页加一个开关\nRequired access: write"
+        assert picked["provider"] == "claude"
+        assert "account" not in picked
+        assert [c["provider"] for c in cast(list[dict[str, object]], picked["candidates"])] == [
+            "claude",
+            "claude",
+            "claude",
+        ]
         assert sent == {
             "write-a": "role write-a | difficulty: medium (goal and acceptance are clear; the "
             "worker investigates and makes local decisions on the way, e.g. a fix with a known "
-            "cause or an ordinary feature) | access: write",
+            "cause or an ordinary feature) | access: write | cli: claude | model: model-write-a",
             "write-b": "role write-b | difficulty: hard (the answer itself is still open: a root "
             "cause unknown after a first look, a lasting architecture trade-off, or unclear "
-            "module boundaries) | access: write",
+            "module boundaries) | access: write | cli: claude | model: model-write-b",
             "write-c": "写作: 写、改、翻译给人看的文章、文案和报告。 | difficulty: easy (what to do is "
             "already spelled out: locating, collecting evidence, applying a specified change, "
-            "however many files it touches) | access: write",
-            "draw-comic": "漫画风格 (image generation) | access: write",
-            "draw-real": "写实: 照片质感的写实人像 (image generation) | access: write",
+            "however many files it touches) | access: write | cli: claude | model: model-write-c",
+            "draw-comic": "漫画风格 (image generation) | access: write | cli: claude | model: model-draw-comic",
+            "draw-real": "写实: 照片质感的写实人像 (image generation) | access: write | cli: claude | model: model-draw-real",
         }
         decision.result = Decision("draw-comic", {"draw-comic": 0.6, "write-b": 0.4}, 0.6)
         image_picked = _payload((await _recommend(client)).structured_content)
@@ -3879,6 +3886,7 @@ async def test_start_agent_auto_asks_the_decision_model_and_starts_in_one_call(
         assert started["recommendation"] == {
             "seat": "write-b",
             "role": "role write-b",
+            "provider": "claude",
             "difficulty": "hard",
             "confidence": 0.9,
             "decision_model_called": True,
@@ -3886,12 +3894,14 @@ async def test_start_agent_auto_asks_the_decision_model_and_starts_in_one_call(
                 {
                     "seat": "write-b",
                     "role": "role write-b",
+                    "provider": "claude",
                     "difficulty": "hard",
                     "probability": 0.8,
                 },
                 {
                     "seat": "write-a",
                     "role": "role write-a",
+                    "provider": "claude",
                     "difficulty": "medium",
                     "probability": 0.2,
                 },
