@@ -2197,7 +2197,7 @@ def test_t3_bosses_select_which_hosts_run_t3_orchestration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from agentnave import t3
-    from agentnave.t3_seats import T3_BOSS_IDS, effective_t3_seats, t3_host_mode
+    from agentnave.t3_seats import T3_BOSS_IDS, LegacyT3Boss, effective_t3_seats, t3_host_mode
 
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("T3CODE_THREAD_ID", "main-1")
@@ -2270,6 +2270,9 @@ def test_t3_bosses_select_which_hosts_run_t3_orchestration(
     rust_bosses = r"pub const T3_BOSSES:\s*\[&str;\s*\d+\]\s*=\s*\[([^\]]*)\];"
     js_bosses = r"const T3_BOSSES\s*=\s*\[([^\]]*)\];"
     assert strings("src/rules.rs", rust_bosses) == T3_BOSS_IDS
+    # The bosses a saved choice may still name are the same on both sides.
+    rust_legacy = r"pub const LEGACY_T3_BOSSES:\s*\[&str;\s*\d+\]\s*=\s*\[([^\]]*)\];"
+    assert strings("src/rules.rs", rust_legacy) == set(get_args(LegacyT3Boss.__value__))
     assert strings("ui/t3-seats.js", js_bosses) == T3_BOSS_IDS
     recognized = {
         boss
