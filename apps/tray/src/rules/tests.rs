@@ -1328,3 +1328,25 @@ fn every_line_a_rule_refers_to_is_in_each_switch_combination() {
         }
     }
 }
+
+#[test]
+fn rules_leave_a_meeting_seat_of_a_removed_account_to_boss() {
+    let data = tempfile::tempdir().unwrap();
+    std::fs::write(
+        data.path().join("accounts.json"),
+        json!({"version": 1, "accounts": [{"id": "a1", "provider": "claude", "label": "工作", "dir": "/tmp/a1", "managed": false}]}).to_string(),
+    )
+    .unwrap();
+    let document = json!({"version": 1, "preset": "meetings", "meeting": {"count": 3, "seats": [
+        {"provider": "claude", "account": "a1"}, {"provider": "claude", "account": "a2"}, {"provider": "codex"}]}});
+    let scoped = with_registered_meeting_accounts(&document, data.path());
+    assert_eq!(
+        scoped["meeting"]["seats"],
+        json!([{"provider": "claude", "account": "a1"}, null, {"provider": "codex"}])
+    );
+    let line = catalog::meeting_line(&scoped).unwrap();
+    assert!(
+        line.contains("account=`a1`") && !line.contains("a2"),
+        "{line}"
+    );
+}

@@ -1165,6 +1165,13 @@ def _registered_accounts_by_provider() -> dict[str, list[str]]:
     return by_provider
 
 
+def _same_login(provider: ProviderName, first: str | None, second: str | None) -> bool:
+    """Two accounts of one CLI that keep one login, as the default account can be a named one's."""
+    from agentnave.adapters import get_adapter
+
+    return accounts.same_home(get_adapter(provider), first, second)
+
+
 def _is_usable_replacement(
     seat: ReviewSeat,
     provider: ProviderName,
@@ -1175,14 +1182,11 @@ def _is_usable_replacement(
     excluded: frozenset[str],
     unhealthy: dict[provider_health.Key, provider_health.Health],
     full: Mapping[tuple[str, str | None], int],
+    image: bool = False,
 ) -> bool:
-    if (provider, account) == (seat.provider, seat.account):
+    if provider == seat.provider and _same_login(provider, seat.account, account):
         return False
-    if (
-        provider == seat.provider
-        and accounts.is_host_account(host, seat.provider, seat.account)
-        and accounts.is_host_account(host, provider, account)
-    ):
+    if image and accounts.is_host_account(host, provider, account):
         return False
     if provider in accounts.without_host_cli(excluded, host, provider, account):
         return False
@@ -1268,6 +1272,7 @@ def single_review_status[Role: str](
                 excluded=excluded,
                 unhealthy=active_health,
                 full=full,
+                image=role == "image-generator",
             )
         ]
         alternatives: list[ProviderName] = list(

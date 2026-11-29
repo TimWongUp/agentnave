@@ -187,8 +187,10 @@ pub(super) fn rule_files(root: &Path, host_state: &Mutex<Option<Hosts>>) -> Valu
         .as_ref()
         .map(|hosts| (hosts.rule_apps(), hosts.connected_rule_apps()))
         .unwrap_or_default();
-    let document =
-        crate::members::read_orchestration(root).unwrap_or_else(|_| json!({"preset": "off"}));
+    let document = crate::rules::with_registered_meeting_accounts(
+        &crate::members::read_orchestration(root).unwrap_or_else(|_| json!({"preset": "off"})),
+        root,
+    );
     let t3 = crate::t3_seats::read(root)
         .ok()
         .flatten()

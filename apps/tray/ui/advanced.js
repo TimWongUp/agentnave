@@ -59,7 +59,7 @@
     const parts = orchestration?.presets?.meeting_parts;
     if (!parts || !doc?.meeting) return "";
     const { count, seats } = meetingOf(doc);
-    const named = seats.slice(0, count).filter((seat) => seat && PROVIDER_NAMES[seat.provider])
+    const named = seats.slice(0, count).filter((seat) => seat && PROVIDER_NAMES[seat.provider] && (!seat.account || accountLabel(seat.account)))
       .map((seat) => {
         const template = seat.account && parts.seat_provider_account ? parts.seat_provider_account : parts.seat_provider;
         return template.replace("{name}", PROVIDER_NAMES[seat.provider]).replace("{provider}", seat.provider).replace("{account}", seat.account || "");

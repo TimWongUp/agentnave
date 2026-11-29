@@ -2796,3 +2796,70 @@ def test_recommend_describe_and_payload_include_provider_and_account(
     assert payload["candidates"][0].get("account") == "a1"
     assert payload["candidates"][1].get("provider") == "codex"
     assert "account" not in payload["candidates"][1]
+    # A fallback that started elsewhere moves the chosen candidate's target along with the top.
+    moved = recommendation_payload(rec, cast(Any, {"provider": "codex", "reason": "started"}))
+    assert moved.get("provider") == "codex" and "account" not in moved
+    assert moved["candidates"][0].get("provider") == "codex"
+    assert "account" not in moved["candidates"][0]
+
+
+def test_replacements_skip_the_same_login_and_the_hosts_account_for_images(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.members import (
+        _is_usable_replacement,  # pyright: ignore[reportPrivateUsage]
+    )
+    from agentnave.orchestration_roles import ReviewSeat
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    default_dir = tmp_path / "claude-default"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(default_dir))
+    (tmp_path / "accounts.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "accounts": [
+                    {
+                        "id": "a1",
+                        "provider": "claude",
+                        "label": "同目录",
+                        "dir": str(default_dir),
+                        "managed": False,
+                    },
+                    {
+                        "id": "a2",
+                        "provider": "claude",
+                        "label": "另一个",
+                        "dir": str(tmp_path / "a2"),
+                        "managed": False,
+                    },
+                ],
+            }
+        )
+    )
+
+    def usable(host: Host, seat: ReviewSeat, provider: str, account: str | None, **kw: Any) -> bool:
+        return _is_usable_replacement(
+            seat,
+            cast(Any, provider),
+            account,
+            "opus",
+            host=host,
+            excluded=frozenset(),
+            unhealthy={},
+            full={},
+            **kw,
+        )
+
+    codex_host = Host("codex", "env")
+    default_seat = ReviewSeat(provider="claude", model="opus")
+    # a1 keeps the default account's login, so it cannot stand in for it; a2 can.
+    assert not usable(codex_host, default_seat, "claude", "a1")
+    assert usable(codex_host, default_seat, "claude", "a2")
+
+    claude_host = Host("claude", "env")
+    codex_seat = ReviewSeat(provider="codex", model="opus")
+    # An image seat never falls back to the host's own account; a task seat may.
+    assert not usable(claude_host, codex_seat, "claude", None, image=True)
+    assert usable(claude_host, codex_seat, "claude", None)
+    assert usable(claude_host, codex_seat, "claude", "a2", image=True)

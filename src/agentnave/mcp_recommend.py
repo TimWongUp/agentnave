@@ -112,6 +112,12 @@ def recommendation_payload(
         if isinstance(started_provider, str):
             provider = cast(ProviderName, started_provider)
             account = started.get("account")
+            if candidates and candidates[0]["seat"] == found.seat:
+                candidates[0]["provider"] = provider
+                if account is None:
+                    candidates[0].pop("account", None)
+                else:
+                    candidates[0]["account"] = account
     if provider is not None:
         payload["provider"] = provider
     if account is not None:

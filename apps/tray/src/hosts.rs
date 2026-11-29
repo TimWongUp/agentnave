@@ -503,11 +503,12 @@ impl Hosts {
         } else {
             self.connected_rule_apps()
         };
+        let document = crate::rules::with_registered_meeting_accounts(document, &self.context.data);
         crate::rules::sync(
             &self.all_rule_apps(),
             &connected,
             home,
-            document,
+            &document,
             t3,
             also,
             &self.rules_backup(),
