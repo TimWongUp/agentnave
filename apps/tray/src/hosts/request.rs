@@ -60,7 +60,7 @@ fn orchestration(root: &Path, host_state: &Mutex<Option<Hosts>>) -> Response {
     };
     let rules = rule_files(root, host_state);
     Response::json(&json!({"document": document, "error": error,
-        "presets": crate::rules::presets(&document), "roles": crate::orchestration_roles::catalog(),
+        "presets": crate::rules::presets(&crate::rules::with_registered_meeting_accounts(&document, root)), "roles": crate::orchestration_roles::catalog(),
         "files": rules["files"], "bosses": rules["bosses"]}))
 }
 /// One boss's choice for its own kind of CLI, set apart from the rest of the file so the boss page

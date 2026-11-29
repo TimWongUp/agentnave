@@ -52,6 +52,14 @@ pub(crate) fn sync_account(
     })
 }
 
+/// Rewrites the rules once the account is gone, so no meeting seat in them still names it.
+pub(crate) fn resync_after_unbind(root: &Path, host_state: &Mutex<Option<Hosts>>) {
+    let _ = locked(host_state, |hosts| {
+        let _ = super::sync_orchestration(root, hosts, &[]);
+        Ok(())
+    });
+}
+
 /// Takes the connection out of the account's folder, which stays otherwise as it is. Called
 /// while the account is still registered.
 pub(crate) fn unsync_account(
