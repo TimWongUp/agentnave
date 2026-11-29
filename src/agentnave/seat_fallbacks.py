@@ -330,7 +330,7 @@ def select_meeting_choice(
             )
             if (rem := remaining_slots.get(bucket)) is not None and rem > 0:
                 remaining_slots[bucket] = rem - 1
-        except ValueError:
+        except (OSError, ValueError):
             pass
         return primary, {}, [], None
 
@@ -349,11 +349,21 @@ def select_meeting_choice(
         )
         bucket: tuple[str, str] | None = None
         if reason is None:
-            bucket = (choice.provider, accounts.concurrency_bucket(choice.provider, choice.account))
-            if (rem := remaining_slots.get(bucket)) is not None and rem <= 0:
-                limit = limits.get(choice.provider)
-                assert limit is not None
-                reason = full_reason(choice.provider, choice.account, limit)
+            try:
+                bucket = (
+                    choice.provider,
+                    accounts.concurrency_bucket(choice.provider, choice.account),
+                )
+            except (OSError, ValueError) as exc:
+                reason = str(exc)
+            else:
+                if (rem := remaining_slots.get(bucket)) is not None and rem <= 0:
+                    limit = limits.get(choice.provider)
+                    reason = (
+                        full_reason(choice.provider, choice.account, limit)
+                        if limit is not None
+                        else "account concurrency limit reached"
+                    )
         if reason is None:
             if bucket is not None and (rem := remaining_slots.get(bucket)) is not None:
                 remaining_slots[bucket] = rem - 1

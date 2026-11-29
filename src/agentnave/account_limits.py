@@ -185,12 +185,14 @@ def known_targets() -> list[Target]:
     return targets + [(found.provider, found.id) for found in listed]
 
 
-def bucket_remaining_slots(candidates: Iterable[Target]) -> dict[tuple[str, str], int | None]:
-    """Remaining concurrent slots per (provider, bucket) right now; None means unlimited."""
+def bucket_remaining_slots(
+    candidates: Iterable[Target],
+) -> tuple[dict[tuple[str, str], int | None], dict[str, int | None]]:
+    """Remaining concurrent slots per (provider, bucket) right now and snapshot limits; None means unlimited."""
     try:
         limits = read_account_concurrencies()
     except ValueError:
-        return {}
+        return {}, {}
     remaining: dict[tuple[str, str], int | None] = {}
     for provider, account in dict.fromkeys(candidates):
         limit = limits.get(provider)
@@ -208,7 +210,7 @@ def bucket_remaining_slots(candidates: Iterable[Target]) -> dict[tuple[str, str]
         except (OSError, ValueError):
             continue
         remaining[key] = max(0, limit - running)
-    return remaining
+    return remaining, limits
 
 
 def full_accounts(candidates: Iterable[Target]) -> dict[Target, int]:
@@ -259,6 +261,7 @@ __all__ = [
     "account_name",
     "acquire_slot",
     "acquire_slots",
+    "bucket_remaining_slots",
     "check_account",
     "claim_known_slots",
     "full_accounts",

@@ -3002,7 +3002,18 @@ def test_meeting_seat_fallbacks_validation_and_list_members_status(
     assert seat1.provider == "claude" and seat1.account == "work" and seat1.available is False
     assert seat2 is None
 
-    # Mode "off" omits meeting status even when orchestration.json retains meeting config.
+    # Mode "off" omits meeting status even when orchestration.json retains meeting config;
+    # legacy non-string model/effort on a primary seat remain ignored matching Rust.
+    assert (
+        OrchestrationFile.model_validate(
+            {
+                "version": 1,
+                "preset": "off",
+                "meeting": {"count": 2, "seats": [{"provider": "codex", "model": 1, "effort": 5}]},
+            }
+        ).meeting
+        is not None
+    )
     (tmp_path / "orchestration.json").write_text(
         json.dumps(
             {

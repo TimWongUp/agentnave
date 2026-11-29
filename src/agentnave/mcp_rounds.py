@@ -42,14 +42,16 @@ from agentnave.mcp_tasks import waited_dispatch
 from agentnave.member_names import seat_identity
 from agentnave.members import (
     CapacityError,
+    MemberFile,
     MemberFileError,
+    PermissionFile,
     PermissionFileError,
     SettingsFileError,
     apply_member,
-    read_account_concurrencies,
     read_members,
     read_permissions,
 )
+from agentnave.models import ProviderOption
 from agentnave.orchestration_roles import MeetingSeatChoice
 from agentnave.seat_fallbacks import SeatFallback, select_meeting_choice
 from agentnave.task_start import (
@@ -132,6 +134,67 @@ async def _retry_seats(
     return payload, round_.id
 
 
+def _select_meeting_seats(
+    members: list[GroupSeatSpec],
+    *,
+    document: MemberFile | None,
+    permissions: PermissionFile | None,
+    isolated: bool,
+    root: Path,
+) -> list[tuple[MeetingSeatChoice, dict[str, ProviderOption], list[str], SeatFallback | None]]:
+    """Reserve fixed seats' concurrency slots before evaluating fallback seats, keeping order."""
+    has_fallbacks = any(seat.fallbacks for seat in members)
+    if not has_fallbacks:
+        return [
+            (MeetingSeatChoice(provider=seat.provider, account=seat.account), {}, [], None)
+            for seat in members
+        ]
+    remaining_slots, limits = account_limits.bucket_remaining_slots(
+        (choice.provider, choice.account)
+        for seat in members
+        for choice in [
+            MeetingSeatChoice(provider=seat.provider, account=seat.account),
+            *seat.fallbacks,
+        ]
+    )
+    health = provider_health.active(root)
+
+    def _installed(provider: str) -> bool:
+        return get_adapter(provider).is_installed()
+
+    selected: list[
+        tuple[MeetingSeatChoice, dict[str, ProviderOption], list[str], SeatFallback | None] | None
+    ] = [None] * len(members)
+    fixed_first = [
+        *[
+            i
+            for i, seat in enumerate(members)
+            if not seat.fallbacks or "model" in seat.provider_options
+        ],
+        *[
+            i
+            for i, seat in enumerate(members)
+            if seat.fallbacks and "model" not in seat.provider_options
+        ],
+    ]
+    for index in fixed_first:
+        seat = members[index]
+        selected[index] = select_meeting_choice(
+            MeetingSeatChoice(provider=seat.provider, account=seat.account),
+            seat.fallbacks,
+            seat.provider_options,
+            document=document,
+            permissions=permissions,
+            restricted=isolated,
+            excluded=runtime.EXCLUDED_PROVIDERS,
+            installed=_installed,
+            health=health,
+            remaining_slots=remaining_slots,
+            limits=limits,
+        )
+    return [item for item in selected if item is not None]
+
+
 def _open_show(
     conversations: Conversations,
     title: str,
@@ -144,43 +207,19 @@ def _open_show(
 ) -> tuple[str, list[GroupSeatPayload]]:
     document = read_members()
     permissions = read_permissions()
-    has_fallbacks = any(seat.fallbacks for seat in members)
-    remaining_slots = (
-        account_limits.bucket_remaining_slots(
-            (choice.provider, choice.account)
-            for seat in members
-            for choice in [
-                MeetingSeatChoice(provider=seat.provider, account=seat.account),
-                *seat.fallbacks,
-            ]
-        )
-        if has_fallbacks
-        else {}
+    chosen_seats = _select_meeting_seats(
+        members,
+        document=document,
+        permissions=permissions,
+        isolated=isolated,
+        root=conversations.root,
     )
-    limits = read_account_concurrencies() if remaining_slots else {}
-    health = provider_health.active(conversations.root) if has_fallbacks else {}
     prepared: list[GroupSeat] = []
     defaults: dict[str, list[str]] = {}
     receipts: dict[str, SeatFallback] = {}
-    for seat in members:
-        primary = MeetingSeatChoice(provider=seat.provider, account=seat.account)
-        chosen, chosen_options, chosen_applied, receipt = (
-            select_meeting_choice(
-                primary,
-                seat.fallbacks,
-                seat.provider_options,
-                document=document,
-                permissions=permissions,
-                restricted=isolated,
-                excluded=runtime.EXCLUDED_PROVIDERS,
-                installed=lambda provider: get_adapter(provider).is_installed(),
-                health=health,
-                remaining_slots=remaining_slots,
-                limits=limits,
-            )
-            if has_fallbacks
-            else (primary, {}, [], None)
-        )
+    for seat, (chosen, chosen_options, chosen_applied, receipt) in zip(
+        members, chosen_seats, strict=True
+    ):
         accounts.resolve(chosen.provider, chosen.account)
         if chosen_options or chosen_applied:
             options, defaults[seat.id] = chosen_options, chosen_applied

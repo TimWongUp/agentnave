@@ -7092,47 +7092,88 @@ async def test_run_round_meeting_seat_fallbacks_and_t3_list_members(
         assert "account" not in meeting_seats[1]
         assert meeting_seats[1]["fallback_position"] == 1
 
-    # 3. With T3 orchestration enabled on a T3 host, t3_list_members also exposes meeting status.
+    # 3. With T3 orchestration enabled on a T3 host, t3_list_members exposes meeting status
+    #    both for active presets and for t3_only (off outside T3, selected inside T3).
     (root / "t3-seats.json").write_text(
         json.dumps(
             {
                 "version": 1,
                 "enabled": True,
-                "provider_instances": [
-                    {
-                        "id": "inst-1",
-                        "label": "Codex",
-                        "provider": "codex",
-                        "provider_kind": "codex",
-                        "host_cli": "codex",
-                        "auth_status": "authenticated",
-                    }
-                ],
+                "bosses": ["codex"],
                 "seats": [
                     {
                         "id": "explorer-easy",
-                        "kind": "fixed",
+                        "kind": "explorer",
                         "role": "通用探索",
                         "description": "探索",
                         "access": "read",
                         "difficulty": "easy",
-                        "candidates": [{"providerInstanceId": "inst-1", "model": "gpt-6"}],
+                        "candidates": [{"instance": "inst-1", "model": "gpt-6", "options": []}],
                     }
                 ],
             }
         )
     )
-    from agentnave import t3, t3_mcp
+    from agentnave import mcp_runtime, t3, t3_mcp, t3_seats
 
     def _t3_mode(*_args: object) -> str:
         return "main"
 
+    monkeypatch.setattr(mcp_runtime, "HOST", Host("codex", "env"))
     monkeypatch.setattr(t3, "current_t3_mode", _t3_mode)
     monkeypatch.setattr(t3_mcp, "current_t3_mode", _t3_mode)
+    monkeypatch.setattr(t3_seats, "current_t3_mode", _t3_mode)
     monkeypatch.setenv("T3CODE_HOME", str(tmp_path / "t3-empty"))
     async with Client(mcp) as client:
         t3_listed = _payload((await client.call_tool("list_members", {})).structured_content)
         t3_meeting = cast(dict[str, Any], t3_listed["meeting"])
-        t3_seats = cast(list[dict[str, Any]], t3_meeting["seats"])
+        t3_seats_out = cast(list[dict[str, Any]], t3_meeting["seats"])
         assert t3_meeting["count"] == 2
-        assert t3_seats[0]["provider"] == "codex"
+        assert t3_seats_out[0]["provider"] == "codex"
+        assert "task" in cast(list[str], t3_listed["restricted"])
+
+        # t3_only: orchestration.json preset="off", still exposes meeting for selected T3 host.
+        orch_doc = json.loads((root / "orchestration.json").read_text())
+        orch_doc["preset"] = "off"
+        (root / "orchestration.json").write_text(json.dumps(orch_doc))
+        t3_only_listed = _payload((await client.call_tool("list_members", {})).structured_content)
+        assert "task" in cast(list[str], t3_only_listed["restricted"])
+        assert cast(dict[str, Any], t3_only_listed["meeting"])["count"] == 2
+
+    # 4. Fixed seats (no fallbacks / explicit model) before or after fallback seats reserve slots first:
+    #    seat 'a' (with fallback) comes BEFORE fixed seat 'b' while claude limit=1 -> 'a' switches to codex.
+    def _no_t3_mode(*_args: object) -> str:
+        return "none"
+
+    monkeypatch.setattr(t3, "current_t3_mode", _no_t3_mode)
+    monkeypatch.setattr(t3_mcp, "current_t3_mode", _no_t3_mode)
+    monkeypatch.setattr(t3_seats, "current_t3_mode", _no_t3_mode)
+    provider_health.clear(root, "claude", account="work")
+    async with Client(mcp) as client:
+        mixed = await client.call_tool(
+            "run_round",
+            {
+                "title": "Fixed Before Fallback",
+                "cwd": str(tmp_path),
+                "members": [
+                    {
+                        "id": "a",
+                        "provider": "claude",
+                        "account": "work",
+                        "fallbacks": [{"provider": "codex"}],
+                    },
+                    {"id": "b", "provider": "claude", "account": "work"},
+                ],
+                "seats": ["a", "b"],
+                "prompt": "both run",
+                "wait": True,
+            },
+        )
+        assert not mixed.is_error, mixed.content
+        mixed_members = [
+            cast(dict[str, Any], item)
+            for item in cast(list[object], _payload(mixed.structured_content)["members"])
+        ]
+        assert mixed_members[0]["provider"] == "codex"
+        assert mixed_members[1]["provider"] == "claude"
+        assert mixed_members[1].get("account") == "work"

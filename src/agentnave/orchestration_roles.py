@@ -376,8 +376,8 @@ class MeetingSeatChoice(StrictModel):
 
 class MeetingSeatConfig(MeetingSeatChoice):
     # ADR-0083 (2026-11-12): older files may still hold model/effort; accept and ignore them.
-    model: str | None = Field(default=None, exclude=True)
-    effort: str | None = Field(default=None, exclude=True)
+    model: Any = Field(default=None, exclude=True)
+    effort: Any = Field(default=None, exclude=True)
     fallbacks: list[MeetingSeatChoice] = Field(
         default_factory=list[MeetingSeatChoice], max_length=3, exclude_if=lambda value: not value
     )

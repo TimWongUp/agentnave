@@ -1148,7 +1148,9 @@ def list_members(excluded: frozenset[str], host: Host) -> MemberList:
             full=full,
             permissions=saved_permissions,
         )
-        if roles is not None and roles.meeting is not None and roles.meeting_active(host)
+        if roles is not None
+        and roles.meeting is not None
+        and (roles.meeting_active(host) or _t3_only_meeting_active(roles, host))
         else None
     )
     return MemberList(
@@ -1166,6 +1168,17 @@ def list_members(excluded: frozenset[str], host: Host) -> MemberList:
         permissions_error=permissions_error,
         accounts=listed,
         accounts_error=accounts_error,
+    )
+
+
+def _t3_only_meeting_active(roles: OrchestrationFile, host: Host) -> bool:
+    """When orchestration is off outside T3 Code but selected inside it, T3 rules include meetings."""
+    from agentnave import t3, t3_seats
+
+    return (
+        roles.mode(host) == "off"
+        and t3.current_t3_mode(host) == "main"
+        and t3_seats.t3_host_mode(host) is not None
     )
 
 

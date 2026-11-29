@@ -410,6 +410,26 @@ test("meeting seats pick named Claude accounts, keep removed accounts visible, a
   );
 });
 
+test("meetingLine promotes first valid fallback when primary account was removed", async () => {
+  const { app } = rolesEditor({
+    version: 1, preset: "meetings", enabled_roles: [],
+    meeting: {
+      count: 2,
+      seats: [
+        { provider: "claude", account: "gone", fallbacks: [{ provider: "codex" }, { provider: "claude" }] },
+        { provider: "claude", account: "gone" },
+      ],
+    },
+  });
+  await app.run("loadOrchestration()");
+  const claudeName = app.run("PROVIDER_NAMES.claude");
+  const codexName = app.run("PROVIDER_NAMES.codex");
+  assert.equal(
+    app.run('orchestrationPresetText("meetings")'),
+    `H\nS2:${codexName}<codex> [${claudeName}<claude>]\nT`,
+  );
+});
+
 test("meeting seats manage ordered fallbacks without duplicating CLI/account within a seat", async () => {
   const { app } = rolesEditor({
     version: 1, preset: "meetings", enabled_roles: [],

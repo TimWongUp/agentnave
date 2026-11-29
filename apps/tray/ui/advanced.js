@@ -72,9 +72,10 @@
     if (!parts || !doc?.meeting) return "";
     const { count, seats } = meetingOf(doc);
     const named = seats.slice(0, count).map((seat) => {
-      const primary = meetingChoiceText(seat, parts);
-      if (!primary) return "";
-      const fallbacks = (seat.fallbacks || []).map((choice) => meetingChoiceText(choice, parts)).filter(Boolean);
+      if (!seat) return "";
+      const choices = [seat, ...(seat.fallbacks || [])].map((choice) => meetingChoiceText(choice, parts)).filter(Boolean);
+      if (!choices.length) return "";
+      const [primary, ...fallbacks] = choices;
       if (!fallbacks.length || !parts.seat_fallbacks) return primary;
       return parts.seat_fallbacks.replace("{seat}", primary).replace("{fallbacks}", fallbacks.join(parts.fallback_separator ?? " → "));
     }).filter(Boolean);

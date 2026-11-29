@@ -347,34 +347,13 @@ pub(crate) fn with_registered_meeting_accounts(document: &Value, data: &Path) ->
         .and_then(Value::as_array_mut)
     {
         for seat in seats {
-            let Some(fields) = seat.as_object() else {
-                continue;
-            };
-            let mut picks = vec![seat.clone()];
-            if let Some(fallbacks) = fields.get("fallbacks").and_then(Value::as_array) {
-                picks.extend(fallbacks.iter().cloned());
-            }
-            let total = picks.len();
-            picks.retain(is_registered);
-            if picks.len() == total {
-                continue;
-            }
-            if picks.is_empty() {
+            if !crate::retired_providers::promote_seat(
+                seat,
+                &["provider", "account"],
+                true,
+                is_registered,
+            ) {
                 *seat = Value::Null;
-                continue;
-            }
-            let head = picks.remove(0);
-            let fields = seat.as_object_mut().expect("checked above");
-            for key in ["provider", "account"] {
-                match head.get(key) {
-                    Some(value) => fields.insert(key.into(), value.clone()),
-                    None => fields.remove(key),
-                };
-            }
-            if picks.is_empty() {
-                fields.remove("fallbacks");
-            } else {
-                fields.insert("fallbacks".into(), Value::Array(picks));
             }
         }
     }
