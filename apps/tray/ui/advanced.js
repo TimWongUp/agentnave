@@ -425,11 +425,11 @@
     box.replaceChildren(
       switchRow(`${preset}/parallel-writes`, dispatchOptionOn(shown, preset, "parallel_writes"), (on) => setDispatchOption(preset, "parallel_writes", on),
         AN.L("并行写入由 boss 判断", "Boss decides on parallel writes"),
-        AN.L("打开后，计划确认后互不依赖的写入步骤由 boss 并行派给多个可写工位；关闭时并行写入须你对当前任务指明。", "On: once the plan is confirmed, the boss sends independent write steps to several writable seats at once. Off: parallel writes need you to say so for the task.")),
+        AN.L("打开后，计划确认后互不依赖的写入任务（含 boss 自己改文件）由 boss 决定是否同时进行；关闭时须你对当前任务指明，否则一次只进行一个。", "On: once the plan is confirmed, the boss decides whether independent write tasks, its own edits included, run at the same time. Off: they run one at a time unless you say so for the task.")),
       switchRow(`${preset}/meetings`, dispatchOptionOn(shown, preset, "meetings"), (on) => setDispatchOption(preset, "meetings", on),
         AN.L("有分歧时主动开会", "Hold meetings on trade-offs"), meetingsTip),
       switchRow("lead-only", shown.lead_only === true, setLeadOnly, AN.L("boss 只负责编排", "Boss only orchestrates"),
-        AN.L("两个派活档共用。打开后小事也交给员工，boss 只拆分、写简报和验收；更慢，也更费员工额度。关闭时 boss 自己做小事，你也可以对某个任务说「这次只负责编排」。", "Shared by both dispatch presets. On: even small tasks go to employees, and the boss only splits work, writes briefs and checks results; slower and uses more employee quota. Off: the boss does small tasks itself, and you can still say \"only orchestrate this time\" for one task.")));
+        AN.L("两个派活档共用。打开后 boss 已掌握上下文的单块工作也交给员工，boss 只拆分、写简报和验收；更慢，也更费员工额度。关闭时这类工作 boss 自己做，你也可以对某个任务说「这次只负责编排」。", "Shared by both dispatch presets. On: even a single piece of work whose context the boss already holds goes to employees, and the boss only splits work, writes briefs and checks results; slower and uses more employee quota. Off: the boss does such work itself, and you can still say \"only orchestrate this time\" for one task.")));
   }
 
   // Count and seats are saved together; no seat picked at the default count leaves the key out, and
