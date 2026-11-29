@@ -227,7 +227,7 @@ async def test_terminal_schema_hidden_for_derived_connection(
     assert not mcp_runtime.terminal_available()
     tools = {tool.name: tool for tool in await mcp.list_tools()}
     assert "terminal" not in tools["start_agent"].input_schema["properties"]
-    with pytest.raises(ToolError, match="terminal is not supported"):
+    with pytest.raises(ToolError, match="terminal is not supported.*omit terminal"):
         await mcp.call_tool("start_agent", {"prompt": "x", "terminal": True})
 
 
@@ -459,6 +459,7 @@ async def test_mcp_terminal_dispatch_writes_run_request(
             "start_agent", {"session_id": "native", "prompt": "background", "terminal": False}
         )
         assert background.is_error and "background mode" in str(background.content)
+        assert "terminal=true" in str(background.content)
         resumed = await client.call_tool(
             "start_agent", {"session_id": "native", "prompt": "continue"}
         )
@@ -966,13 +967,18 @@ async def test_mcp_cancel_converts_not_safe_to_interrupt_to_tool_error(
                     "invocation_id": invocation,
                     "service_pid": os.getpid(),
                     "state": "finished",
-                    "terminal": {"status": "not_safe_to_interrupt"},
+                    "terminal": {
+                        "status": "not_safe_to_interrupt",
+                        "reason": "按下 Esc 后终端状态未变化，当前轮继续运行",
+                    },
                 },
             },
         )
         cancel_resp = await asyncio.wait_for(cancel_task, 2)
         assert cancel_resp.is_error
-        assert "could not safely" in str(cancel_resp.content)
+        text = str(cancel_resp.content)
+        assert "按下 Esc 后终端状态未变化" in text and "could not safely" not in text
+        assert "wait(wait_seconds=0)" in text and "may still be running" in text
 
 
 def test_terminal_unavailable_when_ancestor_is_derived_terminal(

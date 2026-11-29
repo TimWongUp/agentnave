@@ -258,6 +258,13 @@ def already_waiting_next() -> str:
     return TASK_ALREADY_WAITING if wait_tasks_active() else ALREADY_WAITING
 
 
+TERMINAL_UNSUPPORTED = (
+    "terminal is not supported by this connection; omit terminal (or pass terminal=false) to "
+    "run in the background, or start it from a desktop office terminal connection that "
+    "supports it"
+)
+
+
 def terminal_available() -> bool:
     if sys.platform != "darwin" or os.environ.get("AGENTNAVE_DERIVED_SESSION") == "1":
         return False
@@ -862,7 +869,7 @@ class _Server(MCPServer[Runtime]):
                 raise
         else:
             if name == "start_agent" and "terminal" in arguments and not terminal_available():
-                raise ToolError("terminal is not supported by this connection")
+                raise ToolError(TERMINAL_UNSUPPORTED)
             tool = self._tool_manager.get_tool(name)
             if tool is not None:
                 _check_arguments(name, arguments, tool.parameters)

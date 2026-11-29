@@ -89,6 +89,7 @@ class TerminalRun:
     stop: asyncio.Event = field(default_factory=asyncio.Event)
     cancel_requested: asyncio.Event = field(default_factory=asyncio.Event)
     cancel_result: asyncio.Future[str] | None = None
+    cancel_reason: str | None = None
     anchor: dict[str, object] = field(default_factory=dict[str, object])
     session_id: str | None = None
     blocked: dict[str, object] | None = None
@@ -148,6 +149,7 @@ class TerminalRun:
             return "already_finished"
         if self.cancel_result is None or self.cancel_result.done():
             self.cancel_result = asyncio.get_running_loop().create_future()
+            self.cancel_reason = None
             self.cancel_requested.set()
         return await asyncio.shield(self.cancel_result)
 
@@ -249,7 +251,10 @@ class TerminalRun:
             or item.get("state") != "finished"
         ):
             return
-        result = _object(item.get("terminal")).get("status")
+        terminal = _object(item.get("terminal"))
+        result = terminal.get("status")
+        reason = terminal.get("reason")
+        self.cancel_reason = (reason.strip()[:500] or None) if isinstance(reason, str) else None
         outcome = (
             result
             if result in ("interrupted", "already_finished", "not_safe_to_interrupt")

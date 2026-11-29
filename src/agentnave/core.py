@@ -1084,8 +1084,13 @@ class InvocationManager:
         ):
             outcome = await run.cancel()
             if outcome == "not_safe_to_interrupt":
+                reason = (
+                    run.cancel_reason or "Terminal could not safely identify the requested turn"
+                )
                 raise ValueError(
-                    "Terminal could not safely identify the requested turn; it was not interrupted"
+                    f"{reason}; it was not interrupted and the turn may still be running. "
+                    "Check its state with wait(wait_seconds=0) or read_conversation "
+                    "before retrying; do not re-dispatch blindly"
                 )
             result = await self.wait(invocation_id)
             if result is None:
