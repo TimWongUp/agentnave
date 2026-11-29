@@ -649,8 +649,7 @@ fn custom_copies_learn_that_no_worktree_means_serial_writes() {
             "sections",
             "switches",
             "t3_only",
-            "t3_order",
-            "t3_other"
+            "t3_order"
         ]
     );
     assert_eq!(
@@ -1073,63 +1072,61 @@ fn t3_bosses_choose_who_gets_which_t3_section() {
     };
     let split = json!({"preset": "split"});
     let plain = text_of(&split, "split").unwrap();
-    let with = |recognized: bool, others: &[&str]| {
-        let suffix = catalog::t3_additions("split", recognized, others).unwrap();
+    let with_t3 = {
+        let suffix = catalog::t3_additions("split", true).unwrap();
         catalog::preset_text_for_t3(&split, "split", &suffix).unwrap()
     };
+    assert_eq!(catalog::t3_additions("split", false), None);
 
-    // Nothing saved: every supported CLI that is on follows; a CLI T3 does not support is left out.
+    // Nothing saved: every CLI T3 orchestration supports that is on follows; Grok and Pi, which
+    // AgentNave cannot tell apart inside T3, get no T3 rules.
     let rows = wanted(&apps, h, &split, Some(&json!({})));
-    assert_eq!(file(&rows, ".codex/AGENTS.md"), Some(with(true, &[])));
-    let grok = file(&rows, ".grok/AGENTS.md").unwrap();
-    assert_eq!(grok, with(false, &["grok"]));
-    assert!(grok.contains("### 不在 T3 Code 里时这样派"));
-    assert!(grok.contains("### 在 T3 Code 里，Grok CLI 按 T3 自己的规则派"));
-    assert!(grok.contains("`run_round`") && grok.contains("`delegate_task`"));
-    assert!(!grok.contains("### 在 T3 Code 里这样派"));
+    assert_eq!(file(&rows, ".codex/AGENTS.md"), Some(with_t3.clone()));
+    assert_eq!(file(&rows, ".grok/AGENTS.md"), Some(plain.clone()));
     assert_eq!(file(&rows, ".zcode/AGENTS.md"), Some(plain.clone()));
+    assert!(
+        rows.iter()
+            .all(|(_, text)| !text.contains("按 T3 自己的规则派"))
+    );
     // A CLI that is off outside T3 is not selected by default.
     let codex_only = json!({"preset": "off", "apps": {"codex": "split"}});
     let rows = wanted(&apps, h, &codex_only, Some(&json!({})));
     assert!(file(&rows, ".codex/AGENTS.md").is_some());
     assert!(file(&rows, ".grok/AGENTS.md").is_none());
 
-    // A saved choice replaces the default, however the general page is set.
+    // A saved choice replaces the default, however the general page is set; a saved grok from
+    // before is ignored.
     let rows = wanted(&apps, h, &split, Some(&json!({"bosses": ["grok"]})));
-    assert_eq!(file(&rows, ".codex/AGENTS.md"), Some(plain.clone()));
-    assert_eq!(file(&rows, ".grok/AGENTS.md"), Some(with(false, &["grok"])));
+    assert!(rows.iter().all(|(_, text)| text == &plain));
+    let rows = wanted(
+        &apps,
+        h,
+        &split,
+        Some(&json!({"bosses": ["codex", "grok"]})),
+    );
+    assert_eq!(file(&rows, ".codex/AGENTS.md"), Some(with_t3.clone()));
+    assert_eq!(file(&rows, ".grok/AGENTS.md"), Some(plain.clone()));
     let rows = wanted(&apps, h, &split, Some(&json!({"bosses": []})));
     assert!(rows.iter().all(|(_, text)| text == &plain));
     let meetings = json!({"preset": "meetings"});
     let meetings_text = text_of(&meetings, "meetings").unwrap();
-    let rows = wanted(
-        &apps,
-        h,
-        &meetings,
-        Some(&json!({"bosses": ["codex", "grok"]})),
-    );
+    let rows = wanted(&apps, h, &meetings, Some(&json!({"bosses": ["codex"]})));
     assert!(rows.iter().all(|(_, text)| text == &meetings_text));
 
     // On in T3 but off outside it: only the T3 rules, with the authorization limited to T3.
     let off = json!({"preset": "off"});
     let rows = wanted(&apps, h, &off, Some(&json!({"bosses": ["codex", "grok"]})));
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 1);
     let codex = file(&rows, ".codex/AGENTS.md").unwrap();
-    assert_eq!(codex, catalog::t3_only_text(&off, &["codex"], &[]));
+    assert_eq!(codex, catalog::t3_only_text(&off, &["codex"]));
     assert!(codex.contains("以上只对 T3 Code 里的 Codex CLI 适用"));
     assert!(codex.contains("\n\n### 在 T3 Code 里这样派\n\n- "));
     assert!(
         !codex.contains("不用上面的派法和工位") && !codex.contains("### 不在 T3 Code 里时这样派")
     );
-    assert!(!codex.contains("按 T3 自己的规则派"));
-    let grok = file(&rows, ".grok/AGENTS.md").unwrap();
-    assert_eq!(grok, catalog::t3_only_text(&off, &[], &["grok"]));
-    assert!(
-        grok.contains("以上只对 T3 Code 里的 Grok CLI 适用")
-            && !grok.contains("### 在 T3 Code 里这样派")
-    );
 
-    // One file read by both kinds: the T3 dispatch first, then the section naming the others.
+    // A shared file read by Claude and Grok: only Claude's choice puts T3 sections in it, and the
+    // T3-only authorization names the selected readers only.
     std::fs::create_dir_all(h.join(".claude")).unwrap();
     std::fs::write(h.join(".claude/CLAUDE.md"), "我的规则\n").unwrap();
     let shared = [
@@ -1138,31 +1135,18 @@ fn t3_bosses_choose_who_gets_which_t3_section() {
     ];
     let rows = wanted(&shared, h, &split, Some(&json!({})));
     assert_eq!(rows.len(), 1);
-    let both = file(&rows, ".claude/CLAUDE.md").unwrap();
-    assert_eq!(both, with(true, &["grok"]));
-    assert!(
-        both.find("### 在 T3 Code 里这样派").unwrap()
-            < both.find("### 在 T3 Code 里，Grok CLI 按").unwrap()
-    );
-
-    // A shared file with the general page off: the T3-only authorization names the selected
-    // readers only, so an unselected one (Claude here) cannot read it as its own.
+    assert_eq!(file(&rows, ".claude/CLAUDE.md"), Some(with_t3));
     let rows = wanted(&shared, h, &off, Some(&json!({"bosses": ["grok"]})));
-    let only_grok = file(&rows, ".claude/CLAUDE.md").unwrap();
-    assert_eq!(only_grok, catalog::t3_only_text(&off, &[], &["grok"]));
-    assert!(only_grok.contains("以上只对 T3 Code 里的 Grok CLI 适用；其他读到这里的 CLI"));
-    assert!(!only_grok.contains("Claude Code"));
+    assert!(rows.is_empty());
     let rows = wanted(
         &shared,
         h,
         &off,
         Some(&json!({"bosses": ["claude", "grok"]})),
     );
-    assert!(
-        file(&rows, ".claude/CLAUDE.md")
-            .unwrap()
-            .contains("以上只对 T3 Code 里的 Claude Code、Grok CLI 适用")
-    );
+    let claude = file(&rows, ".claude/CLAUDE.md").unwrap();
+    assert!(claude.contains("以上只对 T3 Code 里的 Claude Code 适用；"));
+    assert!(!claude.contains("Grok"));
 }
 
 #[cfg(unix)]
@@ -1222,7 +1206,7 @@ fn every_line_a_rule_refers_to_is_in_each_switch_combination() {
                 format!("{preset}_options"): {"parallel_writes": parallel_writes, "meetings": meetings}});
             let texts = [
                 text_of(&document, preset).unwrap(),
-                catalog::t3_only_text(&document, &["codex"], &[]),
+                catalog::t3_only_text(&document, &["codex"]),
             ];
             for text in &texts {
                 let names: Vec<&str> = text

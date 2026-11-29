@@ -190,15 +190,14 @@ fn t3_seats_route_validates_reads_t3_cache_and_syncs_rules_on_save_disable_and_d
         }
     }
 
-    // Grok reads Claude's file, so with no saved boss choice its own T3 section lands there too;
-    // a saved choice replaces that default.
-    let grok_heading = "### 在 T3 Code 里，Grok CLI 按 T3 自己的规则派";
-    assert_eq!(claude_md.matches(grok_heading).count(), 1);
+    // Grok reads Claude's file but gets no T3 section of its own; a saved choice replaces the
+    // default, and a grok saved before is accepted and ignored.
+    assert!(!claude_md.contains("按 T3 自己的规则派"));
     let mut chosen = valid_doc(true);
-    chosen["bosses"] = json!(["claude"]);
+    chosen["bosses"] = json!(["claude", "grok"]);
     assert_eq!(post(&reader, "/app/t3-seats", &chosen).status, 200);
     let claude_only = fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap();
-    assert!(claude_only.contains(t3_heading) && !claude_only.contains(grok_heading));
+    assert!(claude_only.contains(t3_heading) && !claude_only.contains("Grok CLI"));
     chosen["bosses"] = json!([]);
     assert_eq!(post(&reader, "/app/t3-seats", &chosen).status, 200);
     let none = fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap();

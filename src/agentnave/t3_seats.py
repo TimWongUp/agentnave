@@ -31,9 +31,12 @@ from agentnave.t3 import current_t3_mode
 
 T3_SEATS_FILE = "t3-seats.json"
 type T3OrchestrationMode = Literal["split", "decision", "custom"]
-# The CLIs both T3 Code and AgentNave support (claudeAgent, codex, antigravity, acpRegistry's
-# CodeBuddy, grok, pi); mirrored by `T3_BOSSES` in apps/tray/src/rules.rs.
-type T3Boss = Literal["claude", "codex", "antigravity", "codebuddy", "grok", "pi"]
+# The CLIs T3 orchestration can be on for: supported by both T3 Code and AgentNave and recognised
+# inside T3 (claudeAgent, codex, antigravity, acpRegistry's CodeBuddy); mirrored by `T3_BOSSES` in
+# apps/tray/src/rules.rs. Grok and Pi were listed before; a saved choice may still name them and
+# they are ignored (ADR-0121).
+type T3Boss = Literal["claude", "codex", "antigravity", "codebuddy"]
+type LegacyT3Boss = Literal["grok", "pi"]
 T3_BOSS_IDS: frozenset[str] = frozenset(get_args(T3Boss.__value__))
 
 # Options that control permissions, sandbox, execution mode, or service tiers must never be stored
@@ -123,13 +126,15 @@ class T3SeatsFile(StrictModel):
     enabled: bool = False
     random_candidates: bool = False
     # None: follow the orchestration page (every supported CLI with any row that is not off).
-    bosses: list[T3Boss] | None = None
+    bosses: list[T3Boss | LegacyT3Boss] | None = None
     seats: list[T3Seat] = Field(default_factory=list[T3Seat], max_length=255)
     review: dict[ReviewRole, T3ReviewCandidates] = {}
 
     @field_validator("bosses")
     @classmethod
-    def unique_bosses(cls, bosses: list[T3Boss] | None) -> list[T3Boss] | None:
+    def unique_bosses(
+        cls, bosses: list[T3Boss | LegacyT3Boss] | None
+    ) -> list[T3Boss | LegacyT3Boss] | None:
         if bosses is not None and len(set(bosses)) != len(bosses):
             raise ValueError("bosses must be unique")
         return bosses
