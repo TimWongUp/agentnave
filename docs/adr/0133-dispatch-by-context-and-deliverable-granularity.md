@@ -4,7 +4,7 @@
 - 日期：2026-11-29
 - 修订 [ADR-0073](0073-dispatch-by-default-with-small-task-boundary.md) 的「派发是默认做法，boss 只自己做小事」及其小事边界，并取代 [ADR-0110](0110-boss-writes-when-holding-context.md)：定稿写作例外并入新判据。「boss 只负责编排」开关保留，打开时的替换句改为指向新判据。
 - 修订 [ADR-0122](0122-merge-split-and-parallel-presets.md)「不改变」中的派发默认与小事边界；三个开关仍由两个派活档共用，对应的规则行加上标签，供其他条引用。
-- 修订 [ADR-0043](0043-service-prompt-instructions.md) 的非交互说明与 [ADR-0114](0114-tui-runtime-like-a-user.md) 第 2 节「有不确定的写在最后」的措辞规则：执行者在越界、难撤回或权限受阻时停下回报；扩展 [ADR-0107](0107-specialist-scope-closing-and-fallback-note.md) 的共用汇报句与 [ADR-0121](0121-t3-code-orchestration.md) 第 4 节子线程身份后缀，加入范围与停点。
+- 修订 [ADR-0043](0043-service-prompt-instructions.md) 的非交互说明与 [ADR-0114](0114-tui-runtime-like-a-user.md) 第 2 节「有不确定的写在最后」「在权限内自己做完」的措辞规则：执行者在越界、难撤回或权限受阻时停下回报；扩展 [ADR-0107](0107-specialist-scope-closing-and-fallback-note.md) 的共用汇报句（加入范围与按项收口）与 [ADR-0121](0121-t3-code-orchestration.md) 第 4 节子线程身份后缀（加入范围、按项收口与停点）。
 - 扩展 [ADR-0068](0068-rules-hold-authorization-skill-holds-method.md) 的「归属」：ADR-0073 已把派不派的边界归进「决定派不派之前就必须知道的约束」，本篇沿这一类再放进每次派发都要用到的拆分单位、串行、简报底线与收口（执行者一侧的停点放进服务说明，见下）；收口写法、续接与新开线程的取舍、存档节点等方法仍放 Skill。
 - 沿用：规则只靠文字约束（[ADR-0031](0031-prompt-only-orchestration.md)）；普通私聊与 T3 派发不必先读 Skill（[ADR-0117](0117-private-dispatch-without-skill.md)、[ADR-0121](0121-t3-code-orchestration.md)）；自定义档只迁移逐字相同的旧生成句（ADR-0068、ADR-0073）；难度只看开工时还有什么没定（[ADR-0087](0087-decision-model-recommends-seats.md)）。
 

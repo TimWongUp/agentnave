@@ -638,8 +638,8 @@ SUBAGENT_INSTRUCTIONS = (
     "yourself, without calling AgentNave tools or passing it on to someone else through "
     "AgentNave. Keep to the scope I gave you; when something you're looking for isn't where I "
     "said to look, stop searching further afield for it, note what you ruled out and what's "
-    "still missing, and carry on with the rest. In your final reply, let me know about any unmet requirements, "
-    "unchecked scope, blockers, or additional permissions needed."
+    "still missing, and carry on with the rest. In your final reply, let me know about any "
+    "unmet requirements, unchecked scope, blockers, or additional permissions needed."
 )
 QUESTIONS_ALLOWED_INSTRUCTIONS = "If anything is unclear or needs my decision, feel free to ask me."
 NO_QUESTIONS_INSTRUCTIONS = (
