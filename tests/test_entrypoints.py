@@ -6785,31 +6785,51 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
             == "inst-ok-1"
         )
 
-        # 9. random_candidates=True shuffles and avoids repeating first-slot (instance, model).
-        _write_t3_seats({**seats_doc, "random_candidates": True})
+        # 9. random_candidates=True shuffles task seats and avoids repeating first-slot
+        # (instance, model); review roles keep their saved order.
+        two_usable: list[dict[str, Any]] = [
+            {"instance": "inst-ok-1", "model": "claude-opus", "options": []},
+            {"instance": "inst-ok-2", "model": "gpt-6", "options": []},
+        ]
+        task_seats = cast(list[dict[str, Any]], seats_doc["seats"])
+        random_doc: dict[str, Any] = {
+            **seats_doc,
+            "random_candidates": True,
+            "seats": [
+                {**seat, "candidates": two_usable} if seat["id"] == "read-only" else seat
+                for seat in task_seats
+            ],
+        }
+        _write_t3_seats(random_doc)
         monkeypatch.setattr(t3_recommend, "new_rng", lambda: random.Random(7))
         rand_res = await client.call_tool(
             "recommend_seat",
             {
                 "tasks": [
+                    {"task": "t1", "access": "read", "seat": "read-only"},
+                    {"task": "t2", "access": "read", "seat": "read-only"},
                     {"task": "r1", "access": "read", "seat": "correctness-reviewer"},
                     {"task": "r2", "access": "read", "seat": "correctness-reviewer"},
                 ]
             },
         )
-        assert rand_res.is_error is False
+        assert rand_res.is_error is False, rand_res.content
         rand_items = cast(
             list[dict[str, Any]], cast(dict[str, Any], rand_res.structured_content)["results"]
         )
-        first_pair = (
-            rand_items[0]["candidates"][0]["target"]["providerInstanceId"],
-            rand_items[0]["candidates"][0]["target"]["model"],
-        )
-        second_pair = (
-            rand_items[1]["candidates"][0]["target"]["providerInstanceId"],
-            rand_items[1]["candidates"][0]["target"]["model"],
-        )
-        assert first_pair != second_pair
+        firsts = [
+            (
+                item["candidates"][0]["target"]["providerInstanceId"],
+                item["candidates"][0]["target"]["model"],
+            )
+            for item in rand_items
+        ]
+        assert firsts[0] != firsts[1]
+        for item in rand_items[2:]:
+            assert [c["target"]["providerInstanceId"] for c in item["candidates"]] == [
+                "inst-ok-1",
+                "inst-ok-2",
+            ]
 
         # 10. Broken t3-seats.json on T3 main thread reports clear errors on recommend/start/list_members.
         (tmp_path / "agentnave" / "t3-seats.json").write_text("{broken", encoding="utf-8")
