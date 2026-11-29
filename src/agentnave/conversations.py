@@ -121,7 +121,10 @@ def _saved_seat_options(seat: SeatRecord) -> dict[str, ProviderOption]:
     also carries restricted_tools and none of the App's settings; it takes them now, as a new
     isolated seat does."""
     provider = cast(ProviderName, seat.provider)
-    retired = get_adapter(provider).retired_options
+    try:
+        retired = get_adapter(provider).retired_options
+    except ValueError:  # a retired CLI: only its own seat fails, when it is dispatched
+        return dict(seat.provider_options)
     options = {k: v for k, v in seat.provider_options.items() if k not in retired}
     if seat.provider_options.get("restricted_tools") is not True:
         return options

@@ -5968,3 +5968,5 @@ def test_isolated_seats_saved_before_adr_0136_run_on_with_the_permission_tier(
     retired: dict[str, ProviderOption] = {"interactive": True, "print_timeout": 30}
     assert saved("antigravity", {**agy, **retired}) == agy
     assert saved("claude", {**kept, "interactive": True}) == {**kept, "interactive": True}
+    # A retired CLI's seat loads as saved, so the meeting's other seats still run.
+    assert saved("devin", legacy) == legacy
