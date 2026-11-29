@@ -10,6 +10,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -29,6 +30,7 @@ from agentnave.agy_tui.screen import (
 from agentnave.claude_tui.screen import ANSI, clean_paste, workspace_matches
 from agentnave.claude_tui.terminal import Terminal
 from agentnave.temp_dir import usable_temp_dir
+from agentnave.windows_supervisor import popen_args
 
 STARTUP_TIMEOUT = 60.0
 # Give the post-login experiment refresh time to finish before sending the task.
@@ -48,7 +50,9 @@ _REQUEST_OPEN, _REQUEST_CLOSE = "<USER_REQUEST>", "</USER_REQUEST>"
 
 
 def emit(event: dict[str, object]) -> None:
-    print(json.dumps(event, ensure_ascii=False), flush=True)
+    # UTF-8 bytes whatever the console code page, without escaping, which would double CJK output.
+    sys.stdout.buffer.write((json.dumps(event, ensure_ascii=False) + "\n").encode())
+    sys.stdout.buffer.flush()
 
 
 def object_dict(value: object) -> dict[str, object]:
@@ -433,7 +437,13 @@ class Run:
 
     def deliver(self, prompt: str) -> bool:
         paste = clean_paste(prompt)
-        self.terminal.outgoing.extend(b"\x1b[200~" + paste.encode() + b"\x1b[201~")
+        if sys.platform == "win32":
+            from agentnave.claude_tui.windows_terminal import conpty_paste
+
+            payload = conpty_paste(paste)
+        else:
+            payload = b"\x1b[200~" + paste.encode() + b"\x1b[201~"
+        self.terminal.outgoing.extend(payload)
         # Unfolded, a paste taller than the box scrolls to its end, and wrapping adds spaces.
         tail = compact(paste)[-40:]
         started = time.monotonic()
@@ -530,7 +540,7 @@ def settings(cwd: str) -> str:
 
 def close(terminal: Terminal) -> None:
     # agy finishes its own conversation writes on SIGTERM; give it time before the kill.
-    if terminal.process.poll() is None:
+    if sys.platform != "win32" and terminal.process.poll() is None:
         terminal.process.terminate()
         deadline = time.monotonic() + 5
         while terminal.process.poll() is None and time.monotonic() < deadline:
@@ -549,33 +559,50 @@ def run_main(executable: str, conversation_id: str | None, extra: list[str], pro
             turn.start(conversation_id)
             transcript = cast(Path, turn.transcript)
             turn.offset = transcript.stat().st_size if transcript.exists() else 0
+        version_cmd, version_exe = popen_args([executable, "--version"])
         version = subprocess.run(
-            [executable, "--version"], capture_output=True, text=True, timeout=10, check=False
+            version_cmd,
+            executable=version_exe,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+            check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         match = re.search(r"\b(\d+)\.(\d+)\.(\d+)\b", version.stdout)
         if version.returncode or match is None or tuple(map(int, match.groups())) < (1, 5, 10):
             raise ValueError(
                 "Antigravity interactive mode requires agy 1.5.10 or later; update agy and retry"
             )
-        with tempfile.TemporaryDirectory(
-            prefix="agentnave-agy-", dir=str(usable_temp_dir())
-        ) as tmp:
-            logfile = Path(tmp) / "agy.log"
+        base_dir = os.environ.get("AGENTNAVE_AGY_TMP") or None
+        if not base_dir or not Path(base_dir).is_dir():
+            base_dir = str(usable_temp_dir())
+        directory = Path(tempfile.mkdtemp(prefix="agentnave-agy-", dir=base_dir))
+        terminal: Terminal | None = None
+        try:
+            logfile = directory / "agy.log"
             args = [*extra, "--settings", settings(os.getcwd()), "--log-file", str(logfile)]
             if conversation_id is not None:
                 args[:0] = ["--conversation", conversation_id]
-            terminal = Terminal(
-                executable,
-                args,
-                {"AGY_CLI_OSC7501": "on", "AGY_CLI_OSC7501_MESSAGES": "brief"},
-                AgyScreen,
-            )
+            extra_env = {"AGY_CLI_OSC7501": "on", "AGY_CLI_OSC7501_MESSAGES": "brief"}
+            if sys.platform == "win32":
+                from agentnave.claude_tui.windows_terminal import WindowsTerminal
+
+                terminal = cast(Terminal, WindowsTerminal(executable, args, extra_env, AgyScreen))
+            else:
+                terminal = Terminal(executable, args, extra_env, AgyScreen)
+            run = Run(terminal, turn, logfile)
+            if run.await_ready() and run.await_experiments() and run.deliver(prompt):
+                run.await_stop()
+        finally:
             try:
-                run = Run(terminal, turn, logfile)
-                if run.await_ready() and run.await_experiments() and run.deliver(prompt):
-                    run.await_stop()
+                if terminal is not None:
+                    close(terminal)
             finally:
-                close(terminal)
+                # Best effort: a file still held open on Windows must not turn the turn into a failure.
+                shutil.rmtree(directory, ignore_errors=True)
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         turn.block(str(exc))
     emit(turn.result())

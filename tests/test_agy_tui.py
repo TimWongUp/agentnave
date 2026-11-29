@@ -781,3 +781,13 @@ def test_native_done_can_finish_with_daemon(
     result = adapter.parse(0, retained, b"")
     assert result.status is InvocationStatus.SUCCEEDED and result.output == "reply"
     assert adapter.event_model(events[-1]) == "actual"
+
+
+def test_events_are_utf8_without_escapes(capsysbinary: pytest.CaptureFixture[bytes]) -> None:
+    from agentnave.agy_tui import emit
+
+    emit({"event": "result", "result": {"response": "中文"}})
+    assert (
+        capsysbinary.readouterr().out
+        == '{"event": "result", "result": {"response": "中文"}}\n'.encode()
+    )

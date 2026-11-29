@@ -606,7 +606,7 @@ test("runtime switches show only where each provider supports them", async () =>
   assert.equal(input.attrs.disabled, false);
   const windows = runtimeEditor(undefined, "windows");
   assert.equal(windows.run("renderInteractive('claude').attrs.className"), "s-row member-runtime");
-  assert.equal(windows.run("renderInteractive('antigravity')"), null);
+  assert.equal(windows.run("renderInteractive('antigravity').attrs.className"), "s-row member-runtime");
 });
 
 test("runtime saves immediately without changing other settings or the unsaved limit", async () => {

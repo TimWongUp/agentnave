@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 from pathlib import Path
 from typing import Any, cast, get_args
@@ -1259,7 +1258,7 @@ def test_antigravity_interactive_applies_only_with_permissions_skipped(
         assert (result.get("interactive") is True) is ("interactive" in names)
         return "interactive" in names
 
-    assert applied(yolo) is (os.name != "nt")
+    assert applied(yolo)
     assert not applied({"dangerously_skip_permissions": False})
     assert not applied({**yolo, "print_timeout": "5m"})
     (tmp_path / "settings.json").write_text('{"version": 1, "antigravity_interactive": false}')
