@@ -64,6 +64,7 @@ from agentnave.member_names import seat_identity, task_identity
 from agentnave.members import (
     CapacityError,
     ProviderName,
+    SettingsFileError,
     apply_member,
     apply_permission,
     read_max_running,
@@ -128,11 +129,13 @@ def _saved_seat_options(seat: SeatRecord) -> dict[str, ProviderOption]:
     options = {k: v for k, v in seat.provider_options.items() if k not in retired}
     if seat.provider_options.get("restricted_tools") is not True:
         return options
-    permissions = read_permissions()
+    permissions, document = read_permissions(), read_members()
     try:
         options, _ = apply_member(
-            read_members(), "discussion", provider, options, frozenset(), permissions=permissions
+            document, "discussion", provider, options, frozenset(), permissions=permissions
         )
+    except SettingsFileError:
+        raise
     except ValueError:  # the CLI left the App's lists: its permission tier still applies
         apply_permission(permissions, provider, {}, options, [])
     return options
