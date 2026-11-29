@@ -53,7 +53,7 @@
   };
   const meetingOf = (doc) => ({
     count: doc?.meeting?.count ?? meetingDefaultCount(),
-    seats: trimSeats(doc?.meeting?.seats || []).map((seat) => (seat?.provider ? { provider: seat.provider } : null)),
+    seats: trimSeats(doc?.meeting?.seats || []).map((seat) => (seat?.provider ? { provider: seat.provider, ...(seat.account ? { account: seat.account } : {}) } : null)),
   });
   const meetingLive = (doc) => Boolean(doc) && [doc.preset, ...Object.values(doc.apps || {})].some((mode) => MEETING_MODES.includes(mode));
   function meetingLine(doc) {
@@ -61,7 +61,10 @@
     if (!parts || !doc?.meeting) return "";
     const { count, seats } = meetingOf(doc);
     const named = seats.slice(0, count).filter((seat) => seat && PROVIDER_NAMES[seat.provider])
-      .map((seat) => parts.seat_provider.replace("{name}", PROVIDER_NAMES[seat.provider]).replace("{provider}", seat.provider));
+      .map((seat) => {
+        const template = seat.account && parts.seat_provider_account ? parts.seat_provider_account : parts.seat_provider;
+        return template.replace("{name}", PROVIDER_NAMES[seat.provider]).replace("{provider}", seat.provider).replace("{account}", seat.account || "");
+      });
     const template = !named.length ? parts.none : named.length === count ? parts.all : parts.some;
     return template.replace("{count}", String(count)).replace("{seats}", named.join(parts.separator));
   }
@@ -800,30 +803,30 @@
     const note = (p) => !usable(p) ? AN.L("（员工里已停用）", " (disabled in Employees)")
       : seatModels(p).length ? "" : AN.L("（没有可选模型）", " (no models available)");
     const free = (p, account) => seatModels(p).filter((m) => !taken.has(pairKey(p, m, account)));
-    // A meeting seat names only its CLI; a task seat also names the account of a CLI that has some.
-    const named = scene === "task";
-    const clis = PROVIDERS.filter((p) => usable(p) || p === provider).flatMap((p) => {
-      const accounts = named ? accountsOf(p) : [null];
-      return accounts.map((account) => {
-        const current = p === provider && (account || null) === (seat?.account || null);
-        const name = PROVIDER_NAMES[p] + (account ? AN.L(`（${accountLabel(account)}）`, ` (${accountLabel(account)})`) : "");
-        return [cliValue(p, account), name + note(p), (Boolean(note(p)) || !free(p, account).length) && !current];
-      });
-    });
+    const clis = PROVIDERS.filter((p) => usable(p) || p === provider).flatMap((p) => accountsOf(p).map((account) => {
+      const current = p === provider && (account || null) === (seat?.account || null);
+      const name = PROVIDER_NAMES[p] + (account ? AN.L(`（${accountLabel(account)}）`, ` (${accountLabel(account)})`) : "");
+      return [cliValue(p, account), name + note(p), (Boolean(note(p)) || !free(p, account).length) && !current];
+    }));
     // A seat that names an account since removed keeps showing it, so the file is never changed unseen.
-    if (named && seat?.account && !accountLabel(seat.account)) {
+    if (seat?.account && !accountLabel(seat.account)) {
       clis.push([cliValue(provider, seat.account), AN.L(`${PROVIDER_NAMES[provider]}（已移除的账号）`, `${PROVIDER_NAMES[provider]} (removed account)`), true]);
     }
     const shownCli = seat ? cliValue(provider, seat.account) : "";
-    // A meeting seat stores only its CLI and shows what Employees sets for it in that scene.
+    // A meeting seat stores its CLI and optional account, and shows what Employees sets for it in that scene.
     if (scene === "discussion") {
       // As the server runs it: nothing while 开会 has the CLI off, and a model list needs a default.
       const current = provider ? slot(scene, provider) : { enabled: false };
       const model = current.enabled ? current.model || (current.allowed ? "" : nativeDefault(provider).model) || "" : "";
       const effort = model ? current.effort || cliEffort(provider, model) || "" : "";
       const shown = (value) => [[value, value || "—"]];
+      const pickMeeting = (value) => {
+        if (!value) return onSet(null);
+        const { provider: next, account } = parseCli(value);
+        onSet(account ? { provider: next, account } : { provider: next });
+      };
       return [
-        reviewSelect(`${key}/cli`, AN.L(`${name}的 CLI`, `CLI for ${name}`), provider, [["", unset], ...clis], (next) => onSet(next ? { provider: next } : null)),
+        reviewSelect(`${key}/cli`, AN.L(`${name}的 CLI`, `CLI for ${name}`), shownCli, [["", unset], ...clis], pickMeeting),
         reviewSelect(`${key}/model`, modelLabel, model, shown(model), () => {}, true),
         reviewSelect(`${key}/effort`, AN.L(`${name}的思考档位`, `Effort for ${name}`), effort, shown(effort), () => {}, true),
       ];

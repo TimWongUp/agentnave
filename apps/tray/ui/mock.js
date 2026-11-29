@@ -215,6 +215,7 @@
       meeting_parts: {
         default_count: 3, separator: "、",
         seat_provider: "{name}（provider=`{provider}`）",
+        seat_provider_account: "{name}（provider=`{provider}`、account=`{account}`）",
         all: "\n- 开会默认 {count} 席：{seats}。", some: "\n- 开会默认 {count} 席：{seats}，其余由 boss 选。", none: "\n- 开会默认 {count} 席，成员由 boss 选。",
       },
       split_parts: {

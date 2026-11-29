@@ -324,6 +324,50 @@ fn t3_selected(connected: &[App], home: &Path, document: &Value, t3: &Value) -> 
     ids
 }
 
+fn app_account(app: &App) -> Option<&str> {
+    (app.id == crate::accounts::PROVIDER)
+        .then(|| {
+            app.key
+                .strip_prefix(crate::accounts::PROVIDER)
+                .and_then(|rest| rest.strip_prefix('@'))
+        })
+        .flatten()
+        .filter(|account| !account.is_empty())
+}
+
+fn is_own_image_choice(app: &App, choice: &Value) -> bool {
+    let cli = if app.id == "workbuddy" {
+        "codebuddy"
+    } else {
+        app.id
+    };
+    if choice.get("provider").and_then(Value::as_str) != Some(cli) {
+        return false;
+    }
+    let choice_account = choice
+        .get("account")
+        .and_then(Value::as_str)
+        .filter(|account| !account.is_empty());
+    match choice_account {
+        None => true,
+        Some(account) => app_account(app) == Some(account),
+    }
+}
+
+fn image_seat_is_own_for(app: &App, seat: &Value) -> bool {
+    if !seat.is_object() {
+        return false;
+    }
+    let fallbacks = seat
+        .get("fallbacks")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    std::iter::once(seat)
+        .chain(fallbacks.iter())
+        .all(|choice| is_own_image_choice(app, choice))
+}
+
 /// The text each file that carries the block should hold. `t3` is the T3 Code settings while T3
 /// orchestration is on: a file read by a selected CLI also carries the T3 sections.
 fn wanted(
@@ -338,15 +382,10 @@ fn wanted(
         let mode = mode_of(document, &group);
         for path in targets(&group, home) {
             let mut scoped = document.clone();
-            let provider = document["image_generation"]["provider"].as_str();
             // A shared rules file cannot give one of its readers a rule it must not see.
             let own_reader = group.iter().any(|app| {
-                let cli = if app.id == "workbuddy" {
-                    "codebuddy"
-                } else {
-                    app.id
-                };
-                provider == Some(cli) && would_read(app, home).contains(&path)
+                image_seat_is_own_for(app, &document["image_generation"])
+                    && would_read(app, home).contains(&path)
             });
             if own_reader {
                 scoped["image_generation"] = Value::Null;
