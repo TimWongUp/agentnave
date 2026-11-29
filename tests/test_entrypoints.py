@@ -6801,15 +6801,22 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
             ],
         }
         _write_t3_seats(random_doc)
-        monkeypatch.setattr(t3_recommend, "new_rng", lambda: random.Random(7))
+
+        class KeepOrder(random.Random):
+            """A shuffle that keeps the saved order, so only first-slot dedup can move a pick."""
+
+            def shuffle(self, x: Any) -> None:
+                pass
+
+        monkeypatch.setattr(t3_recommend, "new_rng", KeepOrder)
         rand_res = await client.call_tool(
             "recommend_seat",
             {
                 "tasks": [
-                    {"task": "t1", "access": "read", "seat": "read-only"},
-                    {"task": "t2", "access": "read", "seat": "read-only"},
                     {"task": "r1", "access": "read", "seat": "correctness-reviewer"},
                     {"task": "r2", "access": "read", "seat": "correctness-reviewer"},
+                    {"task": "t1", "access": "read", "seat": "read-only"},
+                    {"task": "t2", "access": "read", "seat": "read-only"},
                 ]
             },
         )
@@ -6817,19 +6824,16 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
         rand_items = cast(
             list[dict[str, Any]], cast(dict[str, Any], rand_res.structured_content)["results"]
         )
-        firsts = [
-            (
-                item["candidates"][0]["target"]["providerInstanceId"],
-                item["candidates"][0]["target"]["model"],
-            )
-            for item in rand_items
+        orders = [
+            [c["target"]["providerInstanceId"] for c in item["candidates"]] for item in rand_items
         ]
-        assert firsts[0] != firsts[1]
-        for item in rand_items[2:]:
-            assert [c["target"]["providerInstanceId"] for c in item["candidates"]] == [
-                "inst-ok-1",
-                "inst-ok-2",
-            ]
+        # Reviews hold no first slot, so t1 keeps inst-ok-1 and only t2 is moved by dedup.
+        assert orders == [
+            ["inst-ok-1", "inst-ok-2"],
+            ["inst-ok-1", "inst-ok-2"],
+            ["inst-ok-1", "inst-ok-2"],
+            ["inst-ok-2", "inst-ok-1"],
+        ]
 
         # 10. Broken t3-seats.json on T3 main thread reports clear errors on recommend/start/list_members.
         (tmp_path / "agentnave" / "t3-seats.json").write_text("{broken", encoding="utf-8")
