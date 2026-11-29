@@ -3,6 +3,7 @@
 - 状态：部分修订
 - 原生状态事件取代全局 hooks 与共享日志绑定，见 [ADR-0102](0102-agy-native-status.md)。
 - 日期：2026-11-09
+- `-p` 路径、「交互模式运行」开关与 `interactive`、`print_timeout`、`disable_slash_commands` 选项由 [ADR-0136](0136-agy-interactive-only-and-prompt-isolation.md) 取消，agy 只走交互运行时。
 - 60 秒空闲受阻不适用于回复已写出、仍在等后台命令的阶段，由 [ADR-0114](0114-tui-runtime-like-a-user.md) 修订。
 - Windows 上 Antigravity CLI 交互运行时由 [ADR-0134](0134-windows-antigravity-interactive.md) 修订。
 - 信任屏确认与用户配置持久化例外修订见 [ADR-0078](0078-startup-confirmations.md)。
