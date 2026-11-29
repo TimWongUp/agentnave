@@ -1,0 +1,13 @@
+/Users/tim/Code/agentnave-wt-only/apps/tray/apps/tray/target/preview/debug/deps/window_vibrancy-2ab724ef44e5a3e8.d: /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/window-vibrancy-0.8.1/src/lib.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/window-vibrancy-0.8.1/src/macos/mod.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/window-vibrancy-0.8.1/src/macos/vibrancy.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/window-vibrancy-0.8.1/src/macos/ns_visual_effect_view_tagged.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/window-vibrancy-0.8.1/src/macos/liquid_glass.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/window-vibrancy-0.8.1/src/macos/ns_glass_effect_view_tagged.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/window-vibrancy-0.8.1/src/windows.rs
+
+/Users/tim/Code/agentnave-wt-only/apps/tray/apps/tray/target/preview/debug/deps/libwindow_vibrancy-2ab724ef44e5a3e8.rmeta: /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/window-vibrancy-0.8.1/src/lib.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/window-vibrancy-0.8.1/src/macos/mod.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/window-vibrancy-0.8.1/src/macos/vibrancy.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/window-vibrancy-0.8.1/src/macos/ns_visual_effect_view_tagged.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/window-vibrancy-0.8.1/src/macos/liquid_glass.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/window-vibrancy-0.8.1/src/macos/ns_glass_effect_view_tagged.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/window-vibrancy-0.8.1/src/windows.rs
+
+/Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/window-vibrancy-0.8.1/src/lib.rs:
+/Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/window-vibrancy-0.8.1/src/macos/mod.rs:
+/Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/window-vibrancy-0.8.1/src/macos/vibrancy.rs:
+/Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/window-vibrancy-0.8.1/src/macos/ns_visual_effect_view_tagged.rs:
+/Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/window-vibrancy-0.8.1/src/macos/liquid_glass.rs:
+/Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/window-vibrancy-0.8.1/src/macos/ns_glass_effect_view_tagged.rs:
+/Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/window-vibrancy-0.8.1/src/windows.rs:
+
+# env-dep:CARGO_PKG_VERSION=0.8.1

@@ -1,0 +1,13 @@
+/Users/tim/Code/agentnave-wt-only/apps/tray/apps/tray/target/preview/debug/deps/os_info-9f6078fe53c0a1c0.d: /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/os_info-3.15.0/src/lib.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/os_info-3.15.0/src/macos/mod.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/os_info-3.15.0/src/architecture.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/os_info-3.15.0/src/bitness.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/os_info-3.15.0/src/info.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/os_info-3.15.0/src/matcher.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/os_info-3.15.0/src/os_type.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/os_info-3.15.0/src/uname.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/os_info-3.15.0/src/version.rs
+
+/Users/tim/Code/agentnave-wt-only/apps/tray/apps/tray/target/preview/debug/deps/libos_info-9f6078fe53c0a1c0.rmeta: /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/os_info-3.15.0/src/lib.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/os_info-3.15.0/src/macos/mod.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/os_info-3.15.0/src/architecture.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/os_info-3.15.0/src/bitness.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/os_info-3.15.0/src/info.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/os_info-3.15.0/src/matcher.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/os_info-3.15.0/src/os_type.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/os_info-3.15.0/src/uname.rs /Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/os_info-3.15.0/src/version.rs
+
+/Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/os_info-3.15.0/src/lib.rs:
+/Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/os_info-3.15.0/src/macos/mod.rs:
+/Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/os_info-3.15.0/src/architecture.rs:
+/Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/os_info-3.15.0/src/bitness.rs:
+/Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/os_info-3.15.0/src/info.rs:
+/Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/os_info-3.15.0/src/matcher.rs:
+/Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/os_info-3.15.0/src/os_type.rs:
+/Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/os_info-3.15.0/src/uname.rs:
+/Users/tim/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/os_info-3.15.0/src/version.rs:
