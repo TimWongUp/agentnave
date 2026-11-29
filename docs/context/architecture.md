@@ -13,7 +13,7 @@ AgentNave 是供 Manager（boss）通过本地 STDIO MCP 使用的薄进程边�
 | MCP Host | MCP 注册格式、作用域与加载行为 |
 
 - 统一核心始终保存历史，不再提供无历史模式（[ADR-0016](../adr/0016-single-core-and-mcp-entrypoint.md)）；AgentNave 不拥有 DAG、调度器、自动重规划或合入逻辑。
-- 宿主全局规则中的 AgentNave 标记块由 App 按服务包共享定义 `orchestration_rules.json` 写入，只放授权与派发前约束，服务不据此调度（[ADR-0037](../adr/0037-app-writes-orchestration-rules.md)、[ADR-0068](../adr/0068-rules-hold-authorization-skill-holds-method.md)）；普通私聊用法放在工具描述与回执，复杂编排放在 `agentnave-manager` Skill，「只开会」档互斥安装 `agentnave-meeting`（[ADR-0091](../adr/0091-meetings-only-skill-and-auto-meeting-switch.md)、[ADR-0117](../adr/0117-private-dispatch-without-skill.md)）。
+- 宿主全局规则中的 AgentNave 标记块由 App 按服务包共享定义 `orchestration_rules.json` 写入，只放授权、派发前约束及每次派发通用的拆分与简报底线，服务不据此调度（[ADR-0037](../adr/0037-app-writes-orchestration-rules.md)、[ADR-0068](../adr/0068-rules-hold-authorization-skill-holds-method.md)、[ADR-0133](../adr/0133-dispatch-by-context-and-deliverable-granularity.md)）；普通私聊用法放在工具描述与回执，复杂编排放在 `agentnave-manager` Skill，「只开会」档互斥安装 `agentnave-meeting`（[ADR-0091](../adr/0091-meetings-only-skill-and-auto-meeting-switch.md)、[ADR-0117](../adr/0117-private-dispatch-without-skill.md)）。
 
 ## 进程与模块
 

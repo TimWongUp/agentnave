@@ -1211,3 +1211,36 @@ fn rules_linked_to_another_row_of_the_app_are_written_and_listed_once() {
         assert_eq!(listed["files"].as_array().unwrap().len(), 2);
     }
 }
+
+#[test]
+fn every_line_a_rule_refers_to_is_in_each_switch_combination() {
+    for preset in ["split", "decision"] {
+        for (parallel_writes, meetings, lead_only) in
+            (0..8).map(|n| (n & 1 == 1, n & 2 == 2, n & 4 == 4))
+        {
+            let document = json!({"preset": preset, "enabled_roles": [], "lead_only": lead_only,
+                format!("{preset}_options"): {"parallel_writes": parallel_writes, "meetings": meetings}});
+            let texts = [
+                text_of(&document, preset).unwrap(),
+                catalog::t3_only_text(&document, &["codex"], &[]),
+            ];
+            for text in &texts {
+                let names: Vec<&str> = text
+                    .match_indices("」一条")
+                    .filter_map(|(at, _)| text[..at].rsplit_once('「').map(|(_, name)| name))
+                    .collect();
+                for name in ["谁来做", "并行写入", "开会"] {
+                    assert!(names.contains(&name), "{preset}: no reference to {name}");
+                }
+                for name in names {
+                    assert!(
+                        text.lines()
+                            .any(|line| line.starts_with(&format!("- {name}："))
+                                || line.starts_with(&format!("- {name}（"))),
+                        "{preset} {parallel_writes} {meetings} {lead_only}: no line labelled {name}"
+                    );
+                }
+            }
+        }
+    }
+}

@@ -1,6 +1,6 @@
 # ADR-0122：并行分工并入分工协作，两个派活档共用正文和三个开关；规则块删掉别处已有的用法
 
-- 状态：已接受
+- 状态：部分修订；「不改变」中的派发默认与小事边界由 [ADR-0133](0133-dispatch-by-context-and-deliverable-granularity.md) 修订，三个开关对应的规则行加上标签供正文引用
 - 日期：2026-11-24
 - 修订 [ADR-0037](0037-app-writes-orchestration-rules.md) 的档位集合；[ADR-0051](0051-parallel-preset-without-recheck.md)、[ADR-0068](0068-rules-hold-authorization-skill-holds-method.md) 中「并行分工」作为单独一档、两档按并行写入由谁拍板区分的条款；[ADR-0073](0073-dispatch-by-default-with-small-task-boundary.md) 中「boss 只负责编排」由分工协作、并行分工两档共用的条款；[ADR-0087](0087-decision-model-recommends-seats.md) 中决策模型档有自己的规则块正文的条款；[ADR-0117](0117-private-dispatch-without-skill.md) 中「何时加载 Skill」同时写进规则块的条款。
 - 不改变：派发是默认做法及小事边界（ADR-0073、[ADR-0110](0110-boss-writes-when-holding-context.md)）、按 boss 选档（[ADR-0041](0041-orchestration-mode-per-boss.md)）、只开会档（[ADR-0083](0083-meetings-only-preset.md)、[ADR-0091](0091-meetings-only-skill-and-auto-meeting-switch.md)）、规则只靠文字约束（[ADR-0031](0031-prompt-only-orchestration.md)）。
