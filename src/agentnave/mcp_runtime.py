@@ -259,7 +259,7 @@ def already_waiting_next() -> str:
 
 
 TERMINAL_UNSUPPORTED = (
-    "terminal is not supported by this connection; omit terminal (or pass terminal=false) to "
+    "terminal is not supported by this connection; omit terminal to "
     "run in the background, or start it from a desktop office terminal connection that "
     "supports it"
 )

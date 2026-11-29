@@ -99,7 +99,7 @@ ROWS: list[tuple[str, str, str | None, str, object]] = [
 
 
 def test_all_metrics_on_a_synthetic_db(metrics: ModuleType, tmp_path: Path) -> None:
-    db = _db(tmp_path / "a.db", ROWS)
+    db = _db(tmp_path / "a#1.db", ROWS)  # "#" must not cut the URI
     before = db.read_bytes()
     result = metrics.compute(metrics.load_tasks(db))
     assert db.read_bytes() == before
@@ -148,7 +148,7 @@ def test_date_range_and_json_output(
 
     assert metrics.main(["--db", str(db)]) == 0
     text = capsys.readouterr().out
-    assert "任务总数：7" in text and "滞留 running：1" in text and "c1" in text
+    assert "任务总数：7" in text and "running：1" in text and "c1" in text
 
 
 def test_empty_and_missing_db(

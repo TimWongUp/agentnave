@@ -45,7 +45,7 @@ class Task:
 
 def load_tasks(db: Path) -> list[Task]:
     """All task rows, oldest first; a body that is not a JSON object reads as empty."""
-    conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)
     try:
         rows = conn.execute(
             "SELECT id, provider, session_id, status, body FROM tasks ORDER BY rowid"
@@ -219,7 +219,7 @@ def render(metrics: dict[str, Any]) -> str:
     lines = [
         f"任务总数：{s['total']}",
         f"状态分布：{_counts(s['by_status'])}",
-        f"滞留 running：{s['running']}",
+        f"running：{s['running']}",
         *(f"  - {r['id']}  {r['provider']}  {r['time']}  {r['cwd']}" for r in s["running_tasks"]),
         f"简报：{b['briefs']} 条；验收（严格）{b['acceptance_strict']}（"
         f"{_pct(b['acceptance_strict_ratio'])}）、验收（宽松）{b['acceptance_loose']}（"
