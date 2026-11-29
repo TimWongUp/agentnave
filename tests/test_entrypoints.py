@@ -6220,6 +6220,10 @@ def test_t3_recommend_description_names_image_seats_only_when_one_has_a_model() 
         "candidates": [{"instance": "i", "model": "m", "options": []}],
     }
     without_image = T3SeatsFile.model_validate({"version": 1, "seats": [worker]})
+    # A grok or pi saved in the boss choice before still reads, and is never selected.
+    legacy = T3SeatsFile.model_validate({"version": 1, "bosses": ["codex", "grok", "pi"]})
+    assert legacy.selects("codex", frozenset())
+    assert not legacy.selects("grok", frozenset({"grok"}))
     image_without_model = T3SeatsFile.model_validate(
         {"version": 1, "seats": [worker, {**image, "candidates": []}]}
     )

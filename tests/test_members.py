@@ -140,11 +140,8 @@ def test_role_catalog_covers_wire_seats_and_top_level_bindings() -> None:
         assert "`list_members` 只用来选会议成员" in combined
     only = rules["t3_only"]
     assert only["base"] and set(only["base"]) <= known_steps
-    assert only["recognized"] and set(only["recognized"]) <= set(rules["sections"])
-    other = "".join(rules["sections"][step] for step in rules["t3_other"])
-    assert other.count("{names}") == 2
-    assert "`orchestrator_capabilities`" in other and "`delegate_task`" in other
-    assert "`run_round`" in other and "阻塞的 `wait`" in other
+    assert only["dispatch"] and set(only["dispatch"]) <= set(rules["sections"])
+    assert "t3_other" not in rules
     assert rules["sections"]["t3_non_t3_heading"] == "\n\n### 不在 T3 Code 里时这样派\n"
     assert "由决策模型选工位" in rules["sections"]["t3_pick_decision"]
     assert "不带任务先取 T3 工位" in rules["sections"]["t3_pick_boss"]
@@ -2200,7 +2197,7 @@ def test_t3_bosses_select_which_hosts_run_t3_orchestration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from agentnave import t3
-    from agentnave.t3_seats import T3_BOSS_IDS, effective_t3_seats, t3_host_mode
+    from agentnave.t3_seats import T3_BOSS_IDS, LegacyT3Boss, effective_t3_seats, t3_host_mode
 
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("T3CODE_THREAD_ID", "main-1")
@@ -2271,10 +2268,11 @@ def test_t3_bosses_select_which_hosts_run_t3_orchestration(
         return set(re.findall(r'"([^"]+)"', match.group(1)))
 
     rust_bosses = r"pub const T3_BOSSES:\s*\[&str;\s*\d+\]\s*=\s*\[([^\]]*)\];"
-    rust_recognized = r"const T3_RECOGNIZED:\s*\[&str;\s*\d+\]\s*=\s*\[([^\]]*)\];"
     js_bosses = r"const T3_BOSSES\s*=\s*\[([^\]]*)\];"
-    js_recognized = r"const T3_RECOGNIZED\s*=\s*\[([^\]]*)\];"
     assert strings("src/rules.rs", rust_bosses) == T3_BOSS_IDS
+    # The bosses a saved choice may still name are the same on both sides.
+    rust_legacy = r"pub const LEGACY_T3_BOSSES:\s*\[&str;\s*\d+\]\s*=\s*\[([^\]]*)\];"
+    assert strings("src/rules.rs", rust_legacy) == set(get_args(LegacyT3Boss.__value__))
     assert strings("ui/t3-seats.js", js_bosses) == T3_BOSS_IDS
     recognized = {
         boss
@@ -2286,9 +2284,8 @@ def test_t3_bosses_select_which_hosts_run_t3_orchestration(
         )
         == "main"
     }
-    assert recognized
-    assert strings("src/rules.rs", rust_recognized) == recognized
-    assert strings("ui/advanced.js", js_recognized) == recognized
+    # Only the CLIs AgentNave recognises inside T3 can have T3 orchestration switched on.
+    assert recognized == T3_BOSS_IDS
 
 
 def test_t3_cache_filtering_unknown_passthrough_path_safety_and_privacy(

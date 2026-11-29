@@ -636,13 +636,18 @@ def _output_limit_error(
 SUBAGENT_INSTRUCTIONS = (
     "Please handle this within your current permissions without bypassing them. Work on it "
     "yourself, without calling AgentNave tools or passing it on to someone else through "
-    "AgentNave. In your final reply, let me know about any unmet requirements, unchecked scope, "
-    "blockers, or additional permissions needed."
+    "AgentNave. Keep to the scope I gave you; when something you're looking for isn't where I "
+    "said to look, stop searching further afield for it, note what you ruled out and what's "
+    "still missing, and carry on with the rest. In your final reply, let me know about any "
+    "unmet requirements, unchecked scope, blockers, or additional permissions needed."
 )
 QUESTIONS_ALLOWED_INSTRUCTIONS = "If anything is unclear or needs my decision, feel free to ask me."
 NO_QUESTIONS_INSTRUCTIONS = (
-    "I won't be able to answer questions while you work, so don't use question tools or stop to "
-    "ask—note anything uncertain or needing a decision at the end of your reply."
+    "I won't be able to answer questions while you work, so don't use question tools. When the "
+    "task leaves a choice open, pick what best serves its goal and point it out in your reply. If "
+    "a choice would go beyond the task's scope or permissions or be hard to undo, or you can't go "
+    "further within your permissions, stop at that point and tell me where you got to and what "
+    "needs deciding."
 )
 DERIVED_INSTRUCTIONS = (
     "Please handle this within your current permissions without bypassing them. You can use "

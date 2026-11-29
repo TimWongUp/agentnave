@@ -164,52 +164,26 @@ pub(super) fn preset_text_for_t3(document: &Value, mode: &str, suffix: &str) -> 
     Some(text)
 }
 
-/// The T3 sections a file gets in `mode` when it is read by a selected CLI that AgentNave
-/// recognises inside T3 (`recognized`) and/or by selected ones it does not (`others`); None for the
-/// modes without a T3 mode.
-pub(super) fn t3_additions(mode: &str, recognized: bool, others: &[&str]) -> Option<String> {
-    let base = t3_suffix(mode)?;
-    let mut out = if recognized { base } else { String::new() };
-    out.push_str(&t3_others(others));
-    (!out.is_empty()).then_some(out)
-}
-
-/// The template of the section for CLIs AgentNave cannot recognise inside T3, `{names}` unfilled.
-fn t3_others_template() -> String {
-    catalog()["t3_other"]
-        .as_array()
-        .expect("t3_other array in orchestration_rules.json")
-        .iter()
-        .map(|step| section(step.as_str().expect("t3_other step string")))
-        .collect()
-}
-
-fn t3_others(ids: &[&str]) -> String {
-    if ids.is_empty() {
-        return String::new();
-    }
-    let md = &catalog()["meeting_defaults"];
-    let names: Vec<&str> = ids
-        .iter()
-        .filter_map(|id| md["provider_names"][*id].as_str())
-        .collect();
-    t3_others_template().replace("{names}", &names.join(str_at(md, "separator")))
+/// The T3 sections a file gets in `mode` when a selected CLI reads it; None for the modes without a
+/// T3 mode or a file no selected CLI reads.
+pub(super) fn t3_additions(mode: &str, selected_reader: bool) -> Option<String> {
+    selected_reader.then(|| t3_suffix(mode)).flatten()
 }
 
 /// The provider names of the CLIs T3 orchestration is on for, in `T3_BOSSES` order.
-fn t3_reader_names(recognized: &[&str], others: &[&str]) -> String {
+fn t3_reader_names(readers: &[&str]) -> String {
     let md = &catalog()["meeting_defaults"];
     let names: Vec<&str> = super::T3_BOSSES
         .iter()
-        .filter(|id| recognized.contains(id) || others.contains(id))
+        .filter(|id| readers.contains(id))
         .filter_map(|id| md["provider_names"][*id].as_str())
         .collect();
     names.join(str_at(md, "separator"))
 }
 
 /// The block of a boss that is on in T3 Code but off outside it: the shared rules limited to the
-/// selected readers (`recognized` and `others`) in T3 Code, then the T3 sections.
-pub(super) fn t3_only_text(document: &Value, recognized: &[&str], others: &[&str]) -> String {
+/// selected `readers` in T3 Code, then the T3 sections.
+pub(super) fn t3_only_text(document: &Value, readers: &[&str]) -> String {
     let only = &catalog()["t3_only"];
     let steps_of = |key: &str| -> Vec<Value> {
         only[key]
@@ -225,15 +199,12 @@ pub(super) fn t3_only_text(document: &Value, recognized: &[&str], others: &[&str
     for step in scope {
         text.push_str(
             &section(step.as_str().expect("t3_only step string"))
-                .replace("{names}", &t3_reader_names(recognized, others)),
+                .replace("{names}", &t3_reader_names(readers)),
         );
     }
-    if !recognized.is_empty() {
-        for step in steps_of("recognized") {
-            text.push_str(section(step.as_str().expect("t3_only step string")));
-        }
+    for step in steps_of("dispatch") {
+        text.push_str(section(step.as_str().expect("t3_only step string")));
     }
-    text.push_str(&t3_others(others));
     text
 }
 
@@ -301,8 +272,6 @@ pub(super) fn presets_payload(document: &Value) -> Value {
         "decision_parts": dispatch_parts("dispatch_decision"),
         "split_parts": dispatch_parts("dispatch_split"),
         "t3": Value::Object(t3),
-        "t3_other": {"template": t3_others_template(), "names": md["provider_names"],
-            "separator": str_at(md, "separator")},
         "non_t3_heading": section("t3_non_t3_heading"),
         "lead": {"asked": str_at(lead, "when_false"), "always": str_at(lead, "when_true")}})
 }
