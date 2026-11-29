@@ -541,7 +541,16 @@ fn validate_meeting(meeting: &Value) -> Result<(), String> {
 /// the meeting runs, so a model or effort an older file still keeps is accepted and ignored.
 fn validate_meeting_seat(seat: &Value, what: &str) -> Result<(), String> {
     let fields = object(seat, what)?;
-    only(fields, &["provider", "account", "model", "effort"], what)?;
+    only(
+        fields,
+        &["provider", "account", "model", "effort", "fallbacks"],
+        what,
+    )?;
+    validate_meeting_choice(fields, what)?;
+    validate_meeting_fallbacks(fields, what)
+}
+
+fn validate_meeting_choice(fields: &Map<String, Value>, what: &str) -> Result<(), String> {
     if !fields
         .get("provider")
         .and_then(Value::as_str)
@@ -550,6 +559,41 @@ fn validate_meeting_seat(seat: &Value, what: &str) -> Result<(), String> {
         return Err(format!("{what} 的 CLI 不受支持"));
     }
     validate_account(fields, what)
+}
+
+fn validate_meeting_fallbacks(fields: &Map<String, Value>, what: &str) -> Result<(), String> {
+    let Some(list) = fields.get("fallbacks") else {
+        return Ok(());
+    };
+    let list = list
+        .as_array()
+        .ok_or_else(|| format!("{what} 的 fallbacks 必须为数组"))?;
+    if list.len() > MAX_FALLBACKS {
+        return Err(format!("{what} 的备选最多 {MAX_FALLBACKS} 个"));
+    }
+    let pair = |item: &Map<String, Value>| {
+        let text = |key: &str| {
+            item.get(key)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_owned()
+        };
+        (text("provider"), text("account"))
+    };
+    let mut taken = vec![pair(fields)];
+    for (index, item) in list.iter().enumerate() {
+        let what = format!("{what}.fallbacks[{index}]");
+        let item = object(item, &what)?;
+        only(item, &["provider", "account"], &what)?;
+        validate_meeting_choice(item, &what)?;
+        let picked = pair(item);
+        if taken.contains(&picked) {
+            return Err(format!("{what} 与主选或其他备选重复"));
+        }
+        taken.push(picked);
+    }
+    Ok(())
 }
 
 /// The saved orchestration settings, or "off" with no seats when none was written yet.

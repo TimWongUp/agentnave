@@ -30,12 +30,20 @@ fn files_naming_a_retired_cli_read_without_it() {
     let mut orchestration = json!({
         "explorer": {"easy": devin},
         "image_generation": devin,
-        "meeting": {"count": 2, "seats": [devin, claude]},
+        "meeting": {"count": 3, "seats": [
+            devin,
+            {"provider": "devin", "fallbacks": [{"provider": "codex"}]},
+            {"provider": "claude", "fallbacks": [devin, {"provider": "grok"}]},
+        ]},
     });
     super::orchestration(&mut orchestration);
     assert_eq!(
         orchestration,
-        json!({"explorer": {}, "meeting": {"count": 2, "seats": [null, claude]}})
+        json!({"explorer": {}, "meeting": {"count": 3, "seats": [
+            null,
+            {"provider": "codex", "fallbacks": []},
+            {"provider": "claude", "fallbacks": [{"provider": "grok"}]},
+        ]}})
     );
 
     let mut decision = json!({"seats": [

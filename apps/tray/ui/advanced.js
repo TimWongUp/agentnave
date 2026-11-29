@@ -50,20 +50,35 @@
     while (list.length && !list.at(-1)) list.pop();
     return list;
   };
+  const meetingChoice = (choice) => (choice?.provider ? { provider: choice.provider, ...(choice.account ? { account: choice.account } : {}) } : null);
+  const meetingSeat = (seat) => {
+    const base = meetingChoice(seat);
+    if (!base) return null;
+    const fallbacks = (seat.fallbacks || []).map(meetingChoice).filter(Boolean);
+    return fallbacks.length ? { ...base, fallbacks } : base;
+  };
   const meetingOf = (doc) => ({
     count: doc?.meeting?.count ?? meetingDefaultCount(),
-    seats: trimSeats(doc?.meeting?.seats || []).map((seat) => (seat?.provider ? { provider: seat.provider, ...(seat.account ? { account: seat.account } : {}) } : null)),
+    seats: trimSeats(doc?.meeting?.seats || []).map(meetingSeat),
   });
   const meetingLive = (doc) => Boolean(doc) && [doc.preset, ...Object.values(doc.apps || {})].some((mode) => MEETING_MODES.includes(mode));
+  const meetingChoiceText = (choice, parts) => {
+    if (!choice || !PROVIDER_NAMES[choice.provider] || (choice.account && !accountLabel(choice.account))) return "";
+    const template = choice.account && parts.seat_provider_account ? parts.seat_provider_account : parts.seat_provider;
+    return template.replace("{name}", PROVIDER_NAMES[choice.provider]).replace("{provider}", choice.provider).replace("{account}", choice.account || "");
+  };
   function meetingLine(doc) {
     const parts = orchestration?.presets?.meeting_parts;
     if (!parts || !doc?.meeting) return "";
     const { count, seats } = meetingOf(doc);
-    const named = seats.slice(0, count).filter((seat) => seat && PROVIDER_NAMES[seat.provider] && (!seat.account || accountLabel(seat.account)))
-      .map((seat) => {
-        const template = seat.account && parts.seat_provider_account ? parts.seat_provider_account : parts.seat_provider;
-        return template.replace("{name}", PROVIDER_NAMES[seat.provider]).replace("{provider}", seat.provider).replace("{account}", seat.account || "");
-      });
+    const named = seats.slice(0, count).map((seat) => {
+      if (!seat) return "";
+      const choices = [seat, ...(seat.fallbacks || [])].map((choice) => meetingChoiceText(choice, parts)).filter(Boolean);
+      if (!choices.length) return "";
+      const [primary, ...fallbacks] = choices;
+      if (!fallbacks.length || !parts.seat_fallbacks) return primary;
+      return parts.seat_fallbacks.replace("{seat}", primary).replace("{fallbacks}", fallbacks.join(parts.fallback_separator ?? " → "));
+    }).filter(Boolean);
     const template = !named.length ? parts.none : named.length === count ? parts.all : parts.some;
     return template.replace("{count}", String(count)).replace("{seats}", named.join(parts.separator));
   }
@@ -462,7 +477,9 @@
         type: "button", className: `segment-btn${n === count ? " active" : ""}`, role: "radio", dataset: { focusKey: `meeting/count/${n}` },
         "aria-checked": String(n === count), onClick: () => setMeeting({ count: n }),
       }, String(n))));
-    box.replaceChildren(el("div", { className: "s-row" }, el("span", { className: "s-label" }, sizeLabel), sizes),
+    box.replaceChildren(el("div", { className: "s-row" }, el("span", { className: "s-label" }, sizeLabel),
+      el("div", { className: "s-control" }, sizes,
+        el("span", { className: "s-muted" }, AN.L("会议席位的模型从「员工」中选择", "Meeting seat models are chosen in Employees")))),
       ...Array.from({ length: count }, (_, i) => {
         const label = AN.L(`席位 ${i + 1}`, `Seat ${i + 1}`);
         return seatRow(`meeting/${i}`, label, label, seats[i] ?? null, (seat) => setMeetingSeat(i, seat),
@@ -729,9 +746,11 @@
     return { provider: next, ...(account ? { account } : {}), model, ...(effort ? { effort } : {}) };
   }
   const withFallbacks = (pick, list) => (list?.length ? { ...pick, fallbacks: list } : pick);
-  // What tells two picks apart: effort does not, an account does.
+  // What tells two picks apart: effort does not, an account does; meeting seats have no model of their own.
   const pairKey = (provider, model, account) => `${provider}\u0000${account || ""}\u0000${model}`;
+  const discussionPairKey = (provider, account) => `${provider}\u0000${account || ""}`;
   const pickKey = (pick) => pairKey(pick.provider, pick.model, pick.account);
+  const choiceKey = (pick, scene) => (scene === "discussion" ? discussionPairKey(pick.provider, pick.account) : pickKey(pick));
   // The accounts a CLI can run as, the default one (null) first; only Claude has named ones.
   const accountsOf = (provider) => [null, ...(provider === "claude" ? S.accounts.map((account) => account.id) : [])];
   const accountLabel = (id) => S.accounts.find((account) => account.id === id)?.label;
@@ -743,13 +762,19 @@
   };
   const MAX_FALLBACKS = 3;
 
-  // The first CLI, account and model no pick of the seat has taken, a CLI other than the seat's own
-  // first.
+  // The first CLI, account (and model for task seats) no pick of the seat has taken, a CLI other
+  // than the seat's own first.
   function freshPick(scene, taken, own) {
     const usable = cliUsable(scene);
     for (const provider of PROVIDERS.filter(usable).sort((a, b) => (a === own) - (b === own))) {
+      const models = seatModels(provider);
+      if (!models.length) continue;
       for (const account of accountsOf(provider)) {
-        const free = seatModels(provider).filter((model) => !taken.has(pairKey(provider, model, account)));
+        if (scene === "discussion") {
+          if (taken.has(discussionPairKey(provider, account))) continue;
+          return account ? { provider, account } : { provider };
+        }
+        const free = models.filter((model) => !taken.has(pairKey(provider, model, account)));
         if (!free.length) continue;
         const preferred = slot(scene, provider).model || nativeDefault(provider).model;
         return seatPick(provider, free.includes(preferred) ? preferred : free[0], scene, account);
@@ -758,17 +783,17 @@
     return null;
   }
 
-  // A task seat's row gets a button in its last column that adds a fallback while there are fewer than
+  // A seat's row gets a button in its last column that adds a fallback while there are fewer than
   // three; with fallbacks, the row comes with one line under it for each, in order: the same three
   // selects as the seat and a button to remove it.
   function seatBlock(row, key, name, seat, onSet, scene = "task") {
-    if (!seat?.provider || !seat?.model || scene !== "task") return row;
+    if (!seat?.provider || (scene === "task" ? !seat?.model : scene !== "discussion")) return row;
     const list = seat.fallbacks || [];
     const store = (next) => {
       const { fallbacks, ...rest } = seat;
       onSet(next.length ? { ...rest, fallbacks: next } : rest);
     };
-    const takenBy = (skip) => new Set([seat, ...list.filter((_, i) => i !== skip)].map(pickKey));
+    const takenBy = (skip) => new Set([seat, ...list.filter((_, i) => i !== skip)].map((pick) => choiceKey(pick, scene)));
     if (list.length < MAX_FALLBACKS) {
       const fresh = freshPick(scene, takenBy(-1), seat.provider);
       (row.querySelector?.(".s-seat") || row).appendChild(el("button", {
@@ -791,16 +816,19 @@
   }
 
   // A seat's CLI, then one of that CLI's models, then an effort or the member's default.
-  function seatSelects(key, name, seat, onSet, unset = AN.L("自动", "Auto"), modelLabel = AN.L(`${name}的模型`, `Model for ${name}`), scene = "task", taken = new Set((seat?.fallbacks || []).map(pickKey))) {
+  function seatSelects(key, name, seat, onSet, unset = AN.L("自动", "Auto"), modelLabel = AN.L(`${name}的模型`, `Model for ${name}`), scene = "task", taken = new Set((seat?.fallbacks || []).map((pick) => choiceKey(pick, scene)))) {
     const provider = seat?.provider || "";
     const usable = cliUsable(scene);
     const note = (p) => !usable(p) ? AN.L("（员工里已停用）", " (disabled in Employees)")
       : seatModels(p).length ? "" : AN.L("（没有可选模型）", " (no models available)");
     const free = (p, account) => seatModels(p).filter((m) => !taken.has(pairKey(p, m, account)));
+    const hasChoice = (p, account) => scene === "discussion"
+      ? Boolean(seatModels(p).length) && !taken.has(discussionPairKey(p, account))
+      : Boolean(free(p, account).length);
     const clis = PROVIDERS.filter((p) => usable(p) || p === provider).flatMap((p) => accountsOf(p).map((account) => {
       const current = p === provider && (account || null) === (seat?.account || null);
       const name = PROVIDER_NAMES[p] + (account ? AN.L(`（${accountLabel(account)}）`, ` (${accountLabel(account)})`) : "");
-      return [cliValue(p, account), name + note(p), (Boolean(note(p)) || !free(p, account).length) && !current];
+      return [cliValue(p, account), name + note(p), (Boolean(note(p)) || !hasChoice(p, account)) && !current];
     }));
     // A seat that names an account since removed keeps showing it, so the file is never changed unseen.
     if (seat?.account && !accountLabel(seat.account)) {
@@ -813,16 +841,19 @@
       const current = provider ? slot(scene, provider) : { enabled: false };
       const model = current.enabled ? current.model || (current.allowed ? "" : nativeDefault(provider).model) || "" : "";
       const effort = model ? current.effort || cliEffort(provider, model) || "" : "";
-      const shown = (value) => [[value, value || "—"]];
+      const readonlySeat = (focusKey, label, value) => el("span", {
+        className: "s-seat-readonly", dataset: { focusKey }, "aria-label": label, ...(value ? { title: value } : {}),
+      }, value || "—");
       const pickMeeting = (value) => {
         if (!value) return onSet(null);
         const { provider: next, account } = parseCli(value);
-        onSet(account ? { provider: next, account } : { provider: next });
+        const kept = (seat?.fallbacks || []).filter((pick) => discussionPairKey(pick.provider, pick.account) !== discussionPairKey(next, account));
+        onSet(withFallbacks(account ? { provider: next, account } : { provider: next }, kept));
       };
       return [
-        reviewSelect(`${key}/cli`, AN.L(`${name}的 CLI`, `CLI for ${name}`), shownCli, [["", unset], ...clis], pickMeeting),
-        reviewSelect(`${key}/model`, modelLabel, model, shown(model), () => {}, true),
-        reviewSelect(`${key}/effort`, AN.L(`${name}的思考档位`, `Effort for ${name}`), effort, shown(effort), () => {}, true),
+        reviewSelect(`${key}/cli`, AN.L(`${name}的 CLI`, `CLI for ${name}`), shownCli, [...(unset === null ? [] : [["", unset]]), ...clis], pickMeeting),
+        readonlySeat(`${key}/model`, modelLabel, model),
+        readonlySeat(`${key}/effort`, AN.L(`${name}的思考档位`, `Effort for ${name}`), effort),
       ];
     }
     const models = provider ? seatModels(provider) : [];

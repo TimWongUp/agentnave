@@ -643,6 +643,27 @@ fn image_rule_and_meeting_seats_distinguish_claude_accounts() {
     let line = catalog::meeting_line(&meeting_doc).unwrap();
     assert!(line.contains("Claude Code（provider=`claude`、account=`a1`）"));
     assert!(line.contains("、Claude Code（provider=`claude`）"));
+    let fallback_meeting_doc = json!({
+        "preset": "meetings",
+        "meeting": {
+            "count": 2,
+            "seats": [
+                {
+                    "provider": "claude",
+                    "account": "a1",
+                    "fallbacks": [{"provider": "codex"}, {"provider": "claude"}]
+                },
+                {"provider": "codex"}
+            ]
+        }
+    });
+    let fallback_line = catalog::meeting_line(&fallback_meeting_doc).unwrap();
+    assert!(
+        fallback_line.contains(
+            "Claude Code（provider=`claude`、account=`a1`）（备选：Codex CLI（provider=`codex`） → Claude Code（provider=`claude`））"
+        ),
+        "{fallback_line}"
+    );
     let legacy_doc = json!({
         "preset": "meetings",
         "meeting": {"count": 2, "seats": [{"provider": "claude"}, {"provider": "codex"}]}
@@ -1338,15 +1359,33 @@ fn rules_leave_a_meeting_seat_of_a_removed_account_to_boss() {
     )
     .unwrap();
     let document = json!({"version": 1, "preset": "meetings", "meeting": {"count": 3, "seats": [
-        {"provider": "claude", "account": "a1"}, {"provider": "claude", "account": "a2"}, {"provider": "codex"}]}});
+        {"provider": "claude", "account": "a1", "fallbacks": [{"provider": "claude", "account": "a2"}, {"provider": "grok"}]},
+        {"provider": "claude", "account": "a2", "fallbacks": [{"provider": "codex"}]},
+        {"provider": "claude", "account": "a3"}]}});
     let scoped = with_registered_meeting_accounts(&document, data.path());
     assert_eq!(
         scoped["meeting"]["seats"],
-        json!([{"provider": "claude", "account": "a1"}, null, {"provider": "codex"}])
+        json!([
+            {"provider": "claude", "account": "a1", "fallbacks": [{"provider": "grok"}]},
+            {"provider": "codex"},
+            null
+        ])
     );
     let line = catalog::meeting_line(&scoped).unwrap();
     assert!(
-        line.contains("account=`a1`") && !line.contains("a2"),
+        line.contains("account=`a1`")
+            && line.contains("（备选：Grok CLI（provider=`grok`））")
+            && line.contains("Codex CLI（provider=`codex`）")
+            && !line.contains("a2")
+            && !line.contains("a3"),
         "{line}"
+    );
+    let payload = catalog::presets_payload(&scoped);
+    let parts = payload["meeting_parts"].as_object().unwrap();
+    assert!(parts["fallback_separator"].is_string());
+    assert!(
+        parts["seat_fallbacks"]
+            .as_str()
+            .is_some_and(|s| s.contains("{fallbacks}"))
     );
 }

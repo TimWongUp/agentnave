@@ -1805,7 +1805,7 @@ def test_decision_random_candidates_flag_and_selection(
     assert seen_counts == [2, 2]
     assert first.model == "shared" and second.model == "c-2"
     assert first_receipt is not None and first_receipt.get("random") is True
-    assert first_receipt["position"] == 0 and first_receipt["skipped"][0]["model"] == "g-1"
+    assert first_receipt["position"] == 0 and first_receipt["skipped"][0].get("model") == "g-1"
     assert second_receipt is not None and second_receipt.get("random") is True
     assert second_receipt["position"] == 2
 
@@ -1878,6 +1878,10 @@ def test_app_files_naming_a_retired_cli_are_read_without_it(
             "version": 1,
             "explorer": {"easy": devin},
             "image_generation": devin,
+            "meeting": {
+                "count": 2,
+                "seats": [devin, {"provider": "devin", "fallbacks": [{"provider": "codex"}]}],
+            },
         },
         "decision-seats.json": {
             "version": 1,
@@ -1922,6 +1926,11 @@ def test_app_files_naming_a_retired_cli_are_read_without_it(
     orchestration = _read_app_file("orchestration.json", OrchestrationFile, MemberFileError)
     assert orchestration is not None
     assert orchestration.explorer == {} and orchestration.image_generation is None
+    assert orchestration.meeting is not None
+    assert orchestration.meeting.seats[0] is None
+    assert orchestration.meeting.seats[1] is not None
+    assert orchestration.meeting.seats[1].provider == "codex"
+    assert orchestration.meeting.seats[1].fallbacks == []
     decision = _read_app_file("decision-seats.json", DecisionSeatsFile, DecisionSeatsFileError)
     assert decision is not None and [(s.id, s.provider) for s in decision.seats] == [
         ("scout", "claude")
@@ -2862,3 +2871,156 @@ def test_replacements_skip_the_same_login_and_the_hosts_account_for_images(
     assert not usable(claude_host, codex_seat, "claude", None, image=True)
     assert usable(claude_host, codex_seat, "claude", None)
     assert usable(claude_host, codex_seat, "claude", "a2", image=True)
+
+
+def test_meeting_seat_fallbacks_validation_and_list_members_status(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pydantic import ValidationError
+
+    from agentnave import provider_health
+    from agentnave.members import read_members
+
+    def _which(cmd: str) -> str:
+        return f"/usr/bin/{cmd}"
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr("agentnave.adapters.base.shutil.which", _which)
+    (tmp_path / "accounts.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "accounts": [
+                    {
+                        "id": "work",
+                        "provider": "claude",
+                        "label": "工作",
+                        "dir": str(tmp_path / "claude-work"),
+                        "managed": False,
+                    }
+                ],
+            }
+        )
+    )
+    (tmp_path / "members.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "clis": {
+                    "claude": {"models": {"opus": {"efforts": ["high"]}}},
+                    "codex": {"models": {"gpt-6": {}}},
+                    "grok": {"models": {"grok-3": {}}},
+                },
+                "modes": {
+                    "discussion": {
+                        "claude": {"models": ["opus"], "default": "opus"},
+                        "codex": {"models": ["gpt-6"], "default": "gpt-6"},
+                    }
+                },
+            }
+        )
+    )
+    (tmp_path / "orchestration.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "preset": "meetings",
+                "meeting": {
+                    "count": 3,
+                    "seats": [
+                        {
+                            "provider": "claude",
+                            "account": "work",
+                            "model": "legacy-ignored",
+                            "effort": "low",
+                            "fallbacks": [{"provider": "codex"}, {"provider": "grok"}],
+                        },
+                        {"provider": "claude", "account": "work"},
+                        None,
+                    ],
+                },
+            }
+        )
+    )
+
+    with pytest.raises(ValidationError):
+        OrchestrationFile.model_validate(
+            {
+                "version": 1,
+                "preset": "meetings",
+                "meeting": {
+                    "count": 2,
+                    "seats": [
+                        {
+                            "provider": "claude",
+                            "account": "work",
+                            "fallbacks": [{"provider": "claude", "account": "work"}],
+                        }
+                    ],
+                },
+            }
+        )
+    with pytest.raises(ValidationError):
+        OrchestrationFile.model_validate(
+            {
+                "version": 1,
+                "preset": "meetings",
+                "meeting": {
+                    "count": 2,
+                    "seats": [
+                        {
+                            "provider": "codex",
+                            "fallbacks": [
+                                {"provider": "claude"},
+                                {"provider": "grok"},
+                                {"provider": "pi"},
+                                {"provider": "zcode"},
+                            ],
+                        }
+                    ],
+                },
+            }
+        )
+
+    assert read_members() is not None
+    # Active cooldown on claude@work promotes first usable fallback (codex) in meeting status,
+    # while seat[1] (no fallbacks) shows available=False.
+    provider_health.record(tmp_path, "claude", "quota", account="work")
+    listed = list_members(frozenset(), Host("codex", "env"))
+    assert listed.meeting is not None
+    assert listed.meeting.count == 3
+    seat0, seat1, seat2 = listed.meeting.seats
+    assert seat0 is not None
+    assert seat0.provider == "codex" and seat0.model == "gpt-6"
+    assert seat0.fallback_position == 1 and seat0.available is None
+    assert [(fb.provider, fb.available, fb.model) for fb in seat0.fallbacks] == [
+        ("codex", True, "gpt-6"),
+        ("grok", False, None),
+    ]
+    assert seat0.fallbacks[1].reason is not None
+    assert seat1 is not None
+    assert seat1.provider == "claude" and seat1.account == "work" and seat1.available is False
+    assert seat2 is None
+
+    # Mode "off" omits meeting status even when orchestration.json retains meeting config;
+    # legacy non-string model/effort on a primary seat remain ignored matching Rust.
+    assert (
+        OrchestrationFile.model_validate(
+            {
+                "version": 1,
+                "preset": "off",
+                "meeting": {"count": 2, "seats": [{"provider": "codex", "model": 1, "effort": 5}]},
+            }
+        ).meeting
+        is not None
+    )
+    (tmp_path / "orchestration.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "preset": "off",
+                "meeting": {"count": 2, "seats": [{"provider": "codex"}]},
+            }
+        )
+    )
+    assert list_members(frozenset(), Host("codex", "env")).meeting is None

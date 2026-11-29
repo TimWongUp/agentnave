@@ -519,6 +519,49 @@ fn the_decision_mode_and_its_options_are_checked_like_the_other_modes() {
 }
 
 #[test]
+fn meeting_seats_validate_fallbacks_and_reject_duplicates() {
+    let valid = json!({
+        "version": 1,
+        "preset": "meetings",
+        "meeting": {
+            "count": 3,
+            "seats": [
+                {
+                    "provider": "claude",
+                    "account": "a1",
+                    "fallbacks": [
+                        {"provider": "codex"},
+                        {"provider": "claude"},
+                        {"provider": "grok"}
+                    ]
+                },
+                null,
+                {"provider": "claude", "account": "a1"}
+            ]
+        }
+    });
+    assert_eq!(validate_orchestration(&valid), Ok(()));
+
+    for bad_seat in [
+        json!({"provider": "codex", "fallbacks": "no"}),
+        json!({"provider": "codex", "fallbacks": [
+            {"provider": "claude"},
+            {"provider": "grok"},
+            {"provider": "pi"},
+            {"provider": "zcode"}
+        ]}),
+        json!({"provider": "codex", "fallbacks": [{"provider": "codex"}]}),
+        json!({"provider": "claude", "account": "a1", "fallbacks": [{"provider": "claude", "account": "a1"}]}),
+        json!({"provider": "codex", "fallbacks": [{"provider": "claude"}, {"provider": "claude"}]}),
+        json!({"provider": "codex", "fallbacks": [{"provider": "claude", "model": "opus"}]}),
+        json!({"provider": "codex", "fallbacks": [{"provider": "grok", "account": "a1"}]}),
+    ] {
+        let doc = json!({"version": 1, "preset": "meetings", "meeting": {"count": 2, "seats": [bad_seat]}});
+        assert!(validate_orchestration(&doc).is_err(), "{bad_seat}");
+    }
+}
+
+#[test]
 fn legacy_parallel_preset_migrates_in_memory_and_round_trips_on_save() {
     let root = tempfile::tempdir().unwrap();
     let file = root.path().join(ORCHESTRATION_FILE);

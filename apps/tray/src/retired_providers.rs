@@ -17,9 +17,14 @@ fn drop_keys(value: &mut Value) {
     }
 }
 
-/// Removes the seat's retired picks, the next remaining pick taking the primary's place; false
-/// when none remains.
-fn keep_seat(seat: &mut Value) -> bool {
+/// Drops any choice where `keep` returns false and promotes the next remaining fallback into the
+/// primary `keys`, keeping `seat` untouched when nothing was dropped; false when none remains.
+pub(crate) fn promote_seat(
+    seat: &mut Value,
+    keys: &[&str],
+    drop_empty_fallbacks: bool,
+    mut keep: impl FnMut(&Value) -> bool,
+) -> bool {
     let Some(fields) = seat.as_object() else {
         return true;
     };
@@ -28,7 +33,7 @@ fn keep_seat(seat: &mut Value) -> bool {
         picks.extend(fallbacks.iter().cloned());
     }
     let total = picks.len();
-    picks.retain(|pick| !retired(pick));
+    picks.retain(|pick| keep(pick));
     if picks.len() == total {
         return true;
     }
@@ -37,14 +42,29 @@ fn keep_seat(seat: &mut Value) -> bool {
     }
     let head = picks.remove(0);
     let fields = seat.as_object_mut().expect("checked above");
-    for key in ["provider", "model", "effort", "account"] {
-        match head.get(key) {
-            Some(value) => fields.insert(key.into(), value.clone()),
-            None => fields.remove(key),
+    for key in keys {
+        match head.get(*key) {
+            Some(value) => fields.insert((*key).into(), value.clone()),
+            None => fields.remove(*key),
         };
     }
-    fields.insert("fallbacks".into(), Value::Array(picks));
+    if drop_empty_fallbacks && picks.is_empty() {
+        fields.remove("fallbacks");
+    } else {
+        fields.insert("fallbacks".into(), Value::Array(picks));
+    }
     true
+}
+
+/// Removes the seat's retired picks, the next remaining pick taking the primary's place; false
+/// when none remains.
+fn keep_seat(seat: &mut Value) -> bool {
+    promote_seat(
+        seat,
+        &["provider", "model", "effort", "account"],
+        false,
+        |pick| !retired(pick),
+    )
 }
 
 fn seat_map(value: &mut Value) {
@@ -89,17 +109,14 @@ pub fn orchestration(document: &mut Value) {
     {
         top.remove("image_generation");
     }
-    // A retired meeting seat leaves its place open, which the meeting fills when it runs.
+    // A retired meeting seat promotes a remaining fallback or leaves its place open for boss.
     let seats = document
         .get_mut("meeting")
         .and_then(|meeting| meeting.get_mut("seats"));
-    for seat in seats
-        .and_then(Value::as_array_mut)
-        .into_iter()
-        .flatten()
-        .filter(|seat| retired(seat))
-    {
-        *seat = Value::Null;
+    for seat in seats.and_then(Value::as_array_mut).into_iter().flatten() {
+        if !keep_seat(seat) {
+            *seat = Value::Null;
+        }
     }
 }
 

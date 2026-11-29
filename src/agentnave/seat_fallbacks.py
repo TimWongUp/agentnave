@@ -3,15 +3,26 @@
 from __future__ import annotations
 
 import random
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 
 from agentnave import accounts, provider_health
 from agentnave.host import Host
-from agentnave.orchestration_roles import FallbackStatus, ProviderName, ReviewSeat, ReviewSeatStatus
+from agentnave.models import ProviderOption
+from agentnave.orchestration_roles import (
+    FallbackStatus,
+    MeetingFallbackStatus,
+    MeetingFileConfig,
+    MeetingSeatChoice,
+    MeetingSeatStatus,
+    MeetingStatus,
+    ProviderName,
+    ReviewSeat,
+    ReviewSeatStatus,
+)
 
 if TYPE_CHECKING:
-    from agentnave.members import MemberFile, ModeStatus
+    from agentnave.members import MemberFile, ModeStatus, PermissionFile
 
 
 IMAGE_HOST_CLI_REASON = "Image CLI is the host's own CLI"
@@ -26,7 +37,7 @@ RANDOM_CANDIDATE_NOTE = (
 
 class SkippedChoice(TypedDict):
     provider: str
-    model: str
+    model: NotRequired[str]
     reason: str
     account: NotRequired[str]
 
@@ -163,3 +174,209 @@ def select(
     return choice, SeatFallback(
         position=index, skipped=skipped, random=True, note=RANDOM_CANDIDATE_NOTE
     )
+
+
+def _discussion_choice_state(
+    choice: MeetingSeatChoice,
+    options: Mapping[str, ProviderOption],
+    *,
+    document: MemberFile | None,
+    permissions: PermissionFile | None,
+    restricted: bool,
+    excluded: frozenset[str],
+    installed: Callable[[str], bool],
+    health: Mapping[provider_health.Key, provider_health.Health],
+    mode_members: Sequence[object] = (),
+) -> tuple[dict[str, ProviderOption], list[str], str | None, str | None, str | None]:
+    """Evaluate one meeting seat candidate; return (options, applied, model, effort, reason)."""
+    from agentnave.members import MemberStatus, apply_member
+
+    try:
+        accounts.resolve(choice.provider, choice.account)
+    except ValueError as exc:
+        return {}, [], None, None, str(exc)
+    try:
+        effective, applied = apply_member(
+            document,
+            "discussion",
+            choice.provider,
+            options,
+            excluded,
+            restricted=restricted,
+            permissions=permissions,
+        )
+    except ValueError as exc:
+        return {}, [], None, None, str(exc)
+    model = str(effective["model"]) if "model" in effective else None
+    effort = str(effective["effort"]) if "effort" in effective else None
+    if match := provider_health.matching(health, choice.provider, model, choice.account):
+        return (
+            effective,
+            applied,
+            model,
+            effort,
+            provider_health.reason(choice.provider, match[1], match[0], account=choice.account),
+        )
+    if not installed(choice.provider):
+        return effective, applied, model, effort, "CLI is not installed"
+    bad_member = next(
+        (
+            m
+            for m in mode_members
+            if isinstance(m, MemberStatus)
+            and m.provider == choice.provider
+            and m.model in (model, "*")
+            and m.error is not None
+        ),
+        None,
+    )
+    if bad_member is not None:
+        return effective, applied, model, effort, bad_member.error
+    return effective, applied, model, effort, None
+
+
+def meeting_statuses(
+    meeting: MeetingFileConfig,
+    mode: ModeStatus,
+    installed: Callable[[str], bool],
+    document: MemberFile | None,
+    health: Mapping[provider_health.Key, provider_health.Health],
+    *,
+    full: Mapping[tuple[str, str | None], int] | None = None,
+    permissions: PermissionFile | None = None,
+) -> MeetingStatus:
+    """Resolve current availability for every configured meeting seat and its fallbacks."""
+    from agentnave.account_limits import full_reason
+
+    full = full or {}
+    seats_out: list[MeetingSeatStatus | None] = []
+    padded = [*meeting.seats, *([None] * max(0, meeting.count - len(meeting.seats)))]
+    for seat in padded[: meeting.count]:
+        if seat is None:
+            seats_out.append(None)
+            continue
+        choices = [seat.alone(), *seat.fallbacks]
+        evaluated: list[tuple[str | None, str | None, str | None]] = []
+        for choice in choices:
+            _, _, model, effort, reason = _discussion_choice_state(
+                choice,
+                {},
+                document=document,
+                permissions=permissions,
+                restricted=False,
+                excluded=frozenset(),
+                installed=installed,
+                health=health,
+                mode_members=mode.members,
+            )
+            if (
+                reason is None
+                and (limit := full.get((choice.provider, choice.account))) is not None
+            ):
+                reason = full_reason(choice.provider, choice.account, limit)
+            evaluated.append((model, effort, reason))
+        position = next((i for i, item in enumerate(evaluated) if item[2] is None), 0)
+        picked = choices[position]
+        picked_model, picked_effort, picked_reason = evaluated[position]
+        seats_out.append(
+            MeetingSeatStatus(
+                provider=picked.provider,
+                account=picked.account,
+                model=picked_model,
+                effort=picked_effort,
+                available=False if picked_reason is not None else None,
+                reason=picked_reason,
+                fallback_position=position or None,
+                fallbacks=[
+                    MeetingFallbackStatus(
+                        provider=choice.provider,
+                        account=choice.account,
+                        model=model,
+                        effort=effort,
+                        available=reason is None,
+                        reason=reason,
+                    )
+                    for choice, (model, effort, reason) in zip(
+                        choices[1:], evaluated[1:], strict=True
+                    )
+                ],
+            )
+        )
+    return MeetingStatus(count=meeting.count, seats=seats_out)
+
+
+def select_meeting_choice(
+    primary: MeetingSeatChoice,
+    fallbacks: Sequence[MeetingSeatChoice],
+    options: Mapping[str, ProviderOption],
+    *,
+    document: MemberFile | None,
+    permissions: PermissionFile | None,
+    restricted: bool,
+    excluded: frozenset[str],
+    installed: Callable[[str], bool],
+    health: Mapping[provider_health.Key, provider_health.Health],
+    remaining_slots: dict[tuple[str, str], int | None],
+    limits: Mapping[str, int | None],
+) -> tuple[MeetingSeatChoice, dict[str, ProviderOption], list[str], SeatFallback | None]:
+    """Pick the first usable meeting seat candidate in order; record skipped choices."""
+    from agentnave.account_limits import full_reason
+
+    if "model" in options or not fallbacks:
+        try:
+            bucket = (
+                primary.provider,
+                accounts.concurrency_bucket(primary.provider, primary.account),
+            )
+            if (rem := remaining_slots.get(bucket)) is not None and rem > 0:
+                remaining_slots[bucket] = rem - 1
+        except (OSError, ValueError):
+            pass
+        return primary, {}, [], None
+
+    choices = [primary, *fallbacks]
+    skipped: list[SkippedChoice] = []
+    for index, choice in enumerate(choices):
+        effective, applied, model, _, reason = _discussion_choice_state(
+            choice,
+            options,
+            document=document,
+            permissions=permissions,
+            restricted=restricted,
+            excluded=excluded,
+            installed=installed,
+            health=health,
+        )
+        bucket: tuple[str, str] | None = None
+        if reason is None:
+            try:
+                bucket = (
+                    choice.provider,
+                    accounts.concurrency_bucket(choice.provider, choice.account),
+                )
+            except (OSError, ValueError) as exc:
+                reason = str(exc)
+            else:
+                if (rem := remaining_slots.get(bucket)) is not None and rem <= 0:
+                    limit = limits.get(choice.provider)
+                    reason = (
+                        full_reason(choice.provider, choice.account, limit)
+                        if limit is not None
+                        else "account concurrency limit reached"
+                    )
+        if reason is None:
+            if bucket is not None and (rem := remaining_slots.get(bucket)) is not None:
+                remaining_slots[bucket] = rem - 1
+            receipt = (
+                SeatFallback(position=index, skipped=skipped, note=ORDERED_FALLBACK_NOTE)
+                if index
+                else None
+            )
+            return choice, effective, applied, receipt
+        skip = SkippedChoice(provider=choice.provider, reason=reason)
+        if model is not None:
+            skip["model"] = model
+        if choice.account is not None:
+            skip["account"] = choice.account
+        skipped.append(skip)
+    return primary, {}, [], None

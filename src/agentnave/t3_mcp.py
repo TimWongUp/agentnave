@@ -25,7 +25,7 @@ from agentnave.members import (
     read_members,
 )
 from agentnave.members import list_members as read_member_list
-from agentnave.orchestration_roles import IMAGE_KIND
+from agentnave.orchestration_roles import IMAGE_KIND, MeetingStatus
 from agentnave.t3 import current_t3_mode
 from agentnave.t3_recommend import (
     MAX_T3_TASKS,
@@ -154,6 +154,7 @@ class T3MemberListPayload(BaseModel):
     restricted: list[Mode] = Field(default_factory=list[Mode])
     members: list[ListedMember]
     orchestration_error: str | None = None
+    meeting: MeetingStatus | None = None
     permissions: dict[ProviderName, PermissionTier] = {}
     permissions_error: str | None = None
     accounts: list[AccountListing] = Field(default_factory=list[AccountListing])
@@ -251,6 +252,8 @@ async def t3_list_members(
         host_source=base.host_source,
         restricted=restricted,
         members=_discussion_only_members(base.members),
+        orchestration_error=base.orchestration_error,
+        meeting=base.meeting,
         permissions=base.permissions,
         permissions_error=base.permissions_error,
         accounts=base.accounts,

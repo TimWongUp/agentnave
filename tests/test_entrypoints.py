@@ -6887,3 +6887,403 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
         assert ("-I -m agentnave.inbox_watch" in next_text) is waits_in_background
         assert ("background terminal" in next_text) is waits_in_background
         await client.call_tool("cancel", {"id": round_payload["round"]["round_id"]})
+
+
+@pytest.mark.asyncio
+async def test_run_round_meeting_seat_fallbacks_and_t3_list_members(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shutil
+
+    from agentnave import provider_health
+    from agentnave.adapters import codex as codex_adapter
+
+    monkeypatch.setattr(codex_adapter, "_DESKTOP_CODEX_PATHS", ())
+    monkeypatch.setattr(codex_adapter, "_WINDOWS_DESKTOP_CODEX_PATHS", ())
+
+    root = tmp_path / "data"
+    root.mkdir()
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(root))
+    claude_work = tmp_path / "claude-work"
+    claude_default = tmp_path / "claude-default"
+    claude_work.mkdir()
+    claude_default.mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude_default))
+
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    write_fake_cli(
+        fake_bin,
+        "claude",
+        "import json, os, sys\n"
+        'if "--version" in sys.argv: print("1.0.0"); sys.exit(0)\n'
+        'if "stream-json" in sys.argv:\n'
+        '    print(json.dumps({"type": "result", "subtype": "success", "is_error": False,\n'
+        '                      "session_id": "sess-1", "result": os.environ["CLAUDE_CONFIG_DIR"]}))\n'
+        "else:\n"
+        '    print(os.environ["CLAUDE_CONFIG_DIR"])\n',
+    )
+    write_fake_cli(
+        fake_bin,
+        "codex",
+        "import json, sys\n"
+        'if "--version" in sys.argv: print("1.0.0"); sys.exit(0)\n'
+        "def out(v):\n"
+        "    sys.stdout.write(json.dumps(v) + '\\n')\n"
+        "    sys.stdout.flush()\n"
+        'if len(sys.argv) > 1 and sys.argv[1] == "exec":\n'
+        '    out({"type": "thread.started", "thread_id": "thr-1"})\n'
+        '    out({"type": "item.completed", "item": {"type": "agent_message", "text": "from-codex"}})\n'
+        '    out({"type": "turn.completed"})\n'
+        "    sys.exit(0)\n"
+        "for line in sys.stdin:\n"
+        "    msg = json.loads(line)\n"
+        '    method = msg.get("method")\n'
+        '    if method == "initialize":\n'
+        '        out({"id": msg["id"], "result": {}})\n'
+        '    elif method == "thread/start":\n'
+        '        out({"method": "thread/started", "params": {"thread": {"id": "thr-1"}}})\n'
+        '        out({"id": msg["id"], "result": {"thread": {"id": "thr-1"}}})\n'
+        '    elif method == "turn/start":\n'
+        '        out({"id": msg["id"], "result": {"turn": {"id": "turn-1"}}})\n'
+        '        out({"method": "turn/started", "params": {"threadId": "thr-1", "turn": {"id": "turn-1"}}})\n'
+        '        out({"method": "item/completed", "params": {"threadId": "thr-1", "turnId": "turn-1", "item": {"type": "agentMessage", "id": "m1", "text": "from-codex"}}})\n'
+        '        out({"method": "turn/completed", "params": {"threadId": "thr-1", "turn": {"id": "turn-1", "status": "completed", "items": []}}})\n',
+    )
+
+    real_which = shutil.which
+
+    def _which(name: str, **_kw: object) -> str | None:
+        return real_which(name, path=str(fake_bin))
+
+    def _installed(adapter: AdapterHooks) -> bool:
+        return adapter.name != "grok"
+
+    monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr("agentnave.adapters.base.shutil.which", _which)
+    monkeypatch.setattr(AdapterHooks, "is_installed", _installed)
+
+    (root / "accounts.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "accounts": [
+                    {
+                        "id": "work",
+                        "provider": "claude",
+                        "label": "工作",
+                        "dir": str(claude_work),
+                        "managed": False,
+                    }
+                ],
+            }
+        )
+    )
+    (root / "members.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "clis": {
+                    "claude": {"models": {"opus": {"efforts": ["high"]}}},
+                    "codex": {"models": {"gpt-6": {}}},
+                    "grok": {"models": {"grok-3": {}}},
+                },
+                "modes": {
+                    "discussion": {
+                        "claude": {"models": ["opus"], "default": "opus"},
+                        "codex": {"models": ["gpt-6"], "default": "gpt-6"},
+                        "grok": {"models": ["grok-3"], "default": "grok-3"},
+                    }
+                },
+            }
+        )
+    )
+    (root / "settings.json").write_text(
+        json.dumps({"version": 1, "account_concurrency": {"claude": 1}})
+    )
+    (root / "orchestration.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "preset": "decision",
+                "meeting": {
+                    "count": 2,
+                    "seats": [
+                        {
+                            "provider": "grok",
+                            "fallbacks": [
+                                {"provider": "claude", "account": "work"},
+                                {"provider": "codex"},
+                            ],
+                        },
+                        {
+                            "provider": "claude",
+                            "account": "work",
+                            "fallbacks": [{"provider": "claude"}, {"provider": "codex"}],
+                        },
+                    ],
+                },
+            }
+        )
+    )
+    # T3 seats disabled initially; host is ordinary codex -> test run_round batch fallback + cooldown.
+    async with Client(mcp) as client:
+        # 1. Duplicate (provider, account) in fallbacks is rejected by input schema validator.
+        dup = await client.call_tool(
+            "run_round",
+            {
+                "title": "Dup",
+                "cwd": str(tmp_path),
+                "members": [
+                    {
+                        "id": "a",
+                        "provider": "claude",
+                        "account": "work",
+                        "fallbacks": [{"provider": "claude", "account": "work"}],
+                    },
+                    {"id": "b", "provider": "codex"},
+                ],
+            },
+        )
+        assert dup.is_error
+
+        # 2. Seat 'a': grok uninstalled -> claude@work (consumes its 1 concurrent slot!).
+        #    Seat 'b': claude@work (slot now taken by 'a' in the same batch!) -> claude (default).
+        #    Seat 'c': explicit model suppresses fallback even while codex is cooling down.
+        provider_health.record(root, "codex", "quota")
+        opened = await client.call_tool(
+            "run_round",
+            {
+                "title": "Meeting Fallback",
+                "cwd": str(tmp_path),
+                "members": [
+                    {
+                        "id": "a",
+                        "provider": "grok",
+                        "fallbacks": [
+                            {"provider": "claude", "account": "work"},
+                            {"provider": "codex"},
+                        ],
+                    },
+                    {
+                        "id": "b",
+                        "provider": "claude",
+                        "account": "work",
+                        "fallbacks": [{"provider": "claude"}, {"provider": "codex"}],
+                    },
+                    {
+                        "id": "c",
+                        "provider": "codex",
+                        "provider_options": {"model": "gpt-6"},
+                        "fallbacks": [{"provider": "claude"}],
+                    },
+                ],
+            },
+        )
+        provider_health.clear(root, "codex")
+        assert not opened.is_error, opened.content
+        content = _payload(opened.structured_content)
+        members = [cast(dict[str, Any], item) for item in cast(list[object], content["members"])]
+        assert (members[0]["provider"], members[0].get("account"), members[0]["model"]) == (
+            "claude",
+            "work",
+            "opus",
+        )
+        fb0 = cast(dict[str, Any], members[0]["seat_fallback"])
+        skipped0 = cast(list[dict[str, Any]], fb0["skipped"])
+        assert fb0["position"] == 1
+        assert skipped0[0]["provider"] == "grok"
+        assert (members[1]["provider"], members[1].get("account"), members[1]["model"]) == (
+            "claude",
+            None,
+            "opus",
+        )
+        fb1 = cast(dict[str, Any], members[1]["seat_fallback"])
+        skipped1 = cast(list[dict[str, Any]], fb1["skipped"])
+        assert fb1["position"] == 1
+        assert "concurrency limit" in str(skipped1[0]["reason"])
+        assert members[2]["provider"] == "codex" and "seat_fallback" not in members[2]
+
+        # Run a round on seat 'a' to verify it uses claude@work cleanly, then round 2 resumes same seat.
+        r1 = await client.call_tool(
+            "run_round",
+            {
+                "group_id": content["group_id"],
+                "seats": ["a"],
+                "prompt": "round 1",
+                "wait": True,
+            },
+        )
+        assert not r1.is_error, r1.content
+        r2 = await client.call_tool(
+            "run_round",
+            {
+                "group_id": content["group_id"],
+                "seats": ["a"],
+                "prompt": "round 2",
+                "wait": True,
+            },
+        )
+        assert not r2.is_error, r2.content
+
+        # Cooldown on claude@work shows up on list_members.meeting too:
+        # seat 0 skips grok (uninstalled) and claude@work (cooldown) -> picks codex (pos 2);
+        # seat 1 skips claude@work (cooldown) -> picks claude default (pos 1).
+        provider_health.record(root, "claude", "quota", account="work")
+        listed = _payload((await client.call_tool("list_members", {})).structured_content)
+        meeting_listed = cast(dict[str, Any], listed["meeting"])
+        meeting_seats = cast(list[dict[str, Any]], meeting_listed["seats"])
+        assert meeting_seats[0]["provider"] == "codex"
+        assert meeting_seats[0]["fallback_position"] == 2
+        assert meeting_seats[1]["provider"] == "claude"
+        assert "account" not in meeting_seats[1]
+        assert meeting_seats[1]["fallback_position"] == 1
+
+    # 3. With T3 orchestration enabled on a T3 host, t3_list_members exposes meeting status
+    #    both for active presets and for t3_only (off outside T3, selected inside T3).
+    (root / "t3-seats.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "enabled": True,
+                "bosses": ["codex"],
+                "seats": [
+                    {
+                        "id": "explorer-easy",
+                        "kind": "explorer",
+                        "role": "通用探索",
+                        "description": "探索",
+                        "access": "read",
+                        "difficulty": "easy",
+                        "candidates": [{"instance": "inst-1", "model": "gpt-6", "options": []}],
+                    }
+                ],
+            }
+        )
+    )
+    from agentnave import mcp_runtime, t3, t3_mcp, t3_seats
+
+    def _t3_mode(*_args: object) -> str:
+        return "main"
+
+    monkeypatch.setattr(mcp_runtime, "HOST", Host("codex", "env"))
+    monkeypatch.setattr(t3, "current_t3_mode", _t3_mode)
+    monkeypatch.setattr(t3_mcp, "current_t3_mode", _t3_mode)
+    monkeypatch.setattr(t3_seats, "current_t3_mode", _t3_mode)
+    monkeypatch.setenv("T3CODE_HOME", str(tmp_path / "t3-empty"))
+    async with Client(mcp) as client:
+        t3_listed = _payload((await client.call_tool("list_members", {})).structured_content)
+        t3_meeting = cast(dict[str, Any], t3_listed["meeting"])
+        t3_seats_out = cast(list[dict[str, Any]], t3_meeting["seats"])
+        assert t3_meeting["count"] == 2
+        assert t3_seats_out[0]["provider"] == "codex"
+        assert "task" in cast(list[str], t3_listed["restricted"])
+
+        # t3_only: orchestration.json preset="off", still exposes meeting for selected T3 host.
+        orch_doc = json.loads((root / "orchestration.json").read_text())
+        orch_doc["preset"] = "off"
+        (root / "orchestration.json").write_text(json.dumps(orch_doc))
+        t3_only_listed = _payload((await client.call_tool("list_members", {})).structured_content)
+        assert "task" in cast(list[str], t3_only_listed["restricted"])
+        assert cast(dict[str, Any], t3_only_listed["meeting"])["count"] == 2
+
+    # 4. Fixed seats (no fallbacks / explicit model) before or after fallback seats reserve slots first:
+    #    seat 'a' (with fallback) comes BEFORE fixed seat 'b' while claude limit=1 -> 'a' switches to codex.
+    def _no_t3_mode(*_args: object) -> str:
+        return "none"
+
+    monkeypatch.setattr(mcp_runtime, "HOST", Host())
+    monkeypatch.setattr(t3, "current_t3_mode", _no_t3_mode)
+    monkeypatch.setattr(t3_mcp, "current_t3_mode", _no_t3_mode)
+    monkeypatch.setattr(t3_seats, "current_t3_mode", _no_t3_mode)
+    provider_health.clear(root, "claude", account="work")
+    async with Client(mcp) as client:
+        mixed = await client.call_tool(
+            "run_round",
+            {
+                "title": "Fixed Before Fallback",
+                "cwd": str(tmp_path),
+                "members": [
+                    {
+                        "id": "a",
+                        "provider": "claude",
+                        "account": "work",
+                        "fallbacks": [{"provider": "codex"}],
+                    },
+                    {"id": "b", "provider": "claude", "account": "work"},
+                ],
+                "seats": ["a", "b"],
+                "prompt": "both run",
+                "wait": True,
+            },
+        )
+        assert not mixed.is_error, mixed.content
+        mixed_payload = _payload(mixed.structured_content)
+        assert cast(dict[str, Any], mixed_payload["wait"])["all_finished"] is True
+        mixed_members = [
+            cast(dict[str, Any], item) for item in cast(list[object], mixed_payload["members"])
+        ]
+        assert mixed_members[0]["provider"] == "codex"
+        assert mixed_members[1]["provider"] == "claude"
+        assert mixed_members[1].get("account") == "work"
+
+        # 5. list_members.meeting honors full account concurrency slots, and run_round skips
+        #    a cooling-down primary when no explicit model locks it.
+        from agentnave import account_limits, seat_fallbacks
+
+        orch_doc["preset"] = "decision"
+        (root / "orchestration.json").write_text(json.dumps(orch_doc))
+        claim = account_limits.acquire_slot("claude", "work")
+        try:
+            full_listed = _payload((await client.call_tool("list_members", {})).structured_content)
+        finally:
+            claim.release()
+        full_seats = cast(
+            list[dict[str, Any]], cast(dict[str, Any], full_listed["meeting"])["seats"]
+        )
+        assert full_seats[0]["provider"] == "codex"
+        assert full_seats[0]["fallback_position"] == 2
+        assert "concurrency limit" in str(full_seats[0]["fallbacks"][0]["reason"])
+        assert full_seats[1]["provider"] == "claude" and "account" not in full_seats[1]
+        assert full_seats[1]["fallback_position"] == 1
+
+        provider_health.record(root, "codex", "quota")
+        try:
+            cooled = await client.call_tool(
+                "run_round",
+                {
+                    "title": "Cooldown Fallback",
+                    "cwd": str(tmp_path),
+                    "members": [
+                        {"id": "a", "provider": "codex", "fallbacks": [{"provider": "claude"}]},
+                        {"id": "b", "provider": "claude", "account": "work"},
+                    ],
+                },
+            )
+            assert not cooled.is_error, cooled.content
+            cooled_member = cast(
+                dict[str, Any],
+                cast(list[object], _payload(cooled.structured_content)["members"])[0],
+            )
+            assert cooled_member["provider"] == "claude"
+            cooled_fb = cast(dict[str, Any], cooled_member["seat_fallback"])
+            assert "cooling down" in str(cooled_fb["skipped"][0]["reason"])
+
+            # All candidates unusable -> select_meeting_choice falls back to primary with no receipt.
+            picked, opts, applied, receipt = seat_fallbacks.select_meeting_choice(
+                seat_fallbacks.MeetingSeatChoice(provider="grok"),
+                [seat_fallbacks.MeetingSeatChoice(provider="codex")],
+                {},
+                document=None,
+                permissions=None,
+                restricted=False,
+                excluded=frozenset(),
+                installed=lambda name: name != "grok",
+                health=provider_health.active(root),
+                remaining_slots={},
+                limits={},
+            )
+            assert picked == seat_fallbacks.MeetingSeatChoice(provider="grok")
+            assert opts == {} and applied == [] and receipt is None
+        finally:
+            provider_health.clear(root, "codex")

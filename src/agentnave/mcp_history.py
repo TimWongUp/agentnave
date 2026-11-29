@@ -225,6 +225,8 @@ async def list_members(
     with clear_provider_cooldown. Unavailable seats may offer replacement parameters:
     pass with original seat/role; configured fallbacks are selected automatically for new threads
     (in order, or uniformly at random among usable choices on custom task seats when enabled).
+    When meeting rules are active, meeting lists the configured count and each seat's selected
+    CLI/account, discussion model/effort, fallbacks and current availability.
     A native seat starts nothing: start_agent returns status not_started with its
     provider/model/effort, and the boss runs it with the host's built-in subagent.
     Exclusions: see MCP instructions.

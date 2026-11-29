@@ -18,7 +18,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.context import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import CallToolResult, InputRequiredResult, TextContent
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from agentnave import __version__, provider_health
 from agentnave.adapters import get_adapter
@@ -71,7 +71,13 @@ from agentnave.models import (
 )
 from agentnave.naming import MemberIdentity
 from agentnave.native_prompts import NativePrompt
-from agentnave.orchestration_roles import AUTO_SEAT, IMAGE_KIND, role_catalog, seat_role
+from agentnave.orchestration_roles import (
+    AUTO_SEAT,
+    IMAGE_KIND,
+    MeetingSeatChoice,
+    role_catalog,
+    seat_role,
+)
 from agentnave.push_capability import PUSH_AGAIN, PUSH_NEXT, app_can_push
 from agentnave.retention import Retention
 from agentnave.store import Review
@@ -439,6 +445,15 @@ class GroupSeatSpec(BaseModel):
             "omitted is the default account. A seat keeps its account for the whole meeting."
         ),
     )
+    fallbacks: list[MeetingSeatChoice] = Field(
+        default_factory=list[MeetingSeatChoice],
+        max_length=3,
+        description=(
+            "Ordered fallback CLI/account choices used only when opening this meeting if the "
+            "primary choice is unavailable (disabled, uninstalled, cooling down, missing account "
+            "or at its concurrency limit); ignored when provider_options sets model."
+        ),
+    )
     provider_options: dict[str, ProviderOption] = Field(
         default_factory=lambda: {},
         description=("CLI options; omitted keys use discussion member defaults."),
@@ -454,6 +469,15 @@ class GroupSeatSpec(BaseModel):
         ),
     )
     access: Literal["read", "write"] | None = Field(default=None, description=ACCESS)
+
+    @model_validator(mode="after")
+    def unique_choices(self) -> GroupSeatSpec:
+        choices = [(self.provider, self.account), *(choice.key() for choice in self.fallbacks)]
+        if len(choices) != len(set(choices)):
+            raise ValueError(
+                "meeting seat choices must have unique provider and account combinations"
+            )
+        return self
 
 
 class Runtime:

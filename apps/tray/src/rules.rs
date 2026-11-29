@@ -327,27 +327,32 @@ fn t3_selected(connected: &[App], home: &Path, document: &Value, t3: &Value) -> 
     ids
 }
 
-/// The orchestration settings as the rules state them: a meeting seat whose account is no longer
-/// registered is left to boss, so no rule names an account `run_round` would reject.
+/// The orchestration settings as the rules state them: any meeting choice whose account is no
+/// longer registered is skipped; remaining fallbacks promote into primary, or the seat is left to boss.
 pub(crate) fn with_registered_meeting_accounts(document: &Value, data: &Path) -> Value {
     let known: Vec<String> = crate::accounts::read(data)
         .unwrap_or_default()
         .into_iter()
         .map(|account| account.id)
         .collect();
+    let is_registered = |choice: &Value| {
+        !choice
+            .get("account")
+            .and_then(Value::as_str)
+            .is_some_and(|account| !account.is_empty() && !known.iter().any(|id| id == account))
+    };
     let mut document = document.clone();
     if let Some(seats) = document
         .pointer_mut("/meeting/seats")
         .and_then(Value::as_array_mut)
     {
         for seat in seats {
-            let removed = seat
-                .get("account")
-                .and_then(Value::as_str)
-                .is_some_and(|account| {
-                    !account.is_empty() && !known.iter().any(|id| id == account)
-                });
-            if removed {
+            if !crate::retired_providers::promote_seat(
+                seat,
+                &["provider", "account"],
+                true,
+                is_registered,
+            ) {
                 *seat = Value::Null;
             }
         }

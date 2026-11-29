@@ -83,6 +83,12 @@ def _orchestration(document: dict[str, Any]) -> None:
             del document["image_generation"]
         else:
             document["image_generation"] = seat
+    meeting = document.get("meeting")
+    if isinstance(meeting, dict):
+        meeting_dict = cast(dict[str, object], meeting)
+        seats = meeting_dict.get("seats")
+        if isinstance(seats, list):
+            meeting_dict["seats"] = [_seat(seat) for seat in cast(list[object], seats)]
 
 
 def _decision_seats(document: dict[str, Any]) -> None:

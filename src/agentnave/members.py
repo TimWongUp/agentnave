@@ -30,6 +30,9 @@ from agentnave.orchestration_roles import (
     Difficulty as Difficulty,
 )
 from agentnave.orchestration_roles import (
+    MeetingStatus as MeetingStatus,
+)
+from agentnave.orchestration_roles import (
     OrchestrationFile as OrchestrationFile,
 )
 from agentnave.orchestration_roles import (
@@ -58,7 +61,12 @@ from agentnave.orchestration_roles import (
     SeatReplacement as SeatReplacement,
 )
 from agentnave.retired_providers import without_retired
-from agentnave.seat_fallbacks import statuses as _review_status
+from agentnave.seat_fallbacks import (
+    meeting_statuses as _meeting_statuses,
+)
+from agentnave.seat_fallbacks import (
+    statuses as _review_status,
+)
 
 type Mode = Literal["task", "discussion"]
 type ReviewRole = Literal[
@@ -836,6 +844,7 @@ class MemberList(StrictModel):
     review_error: str | None = None
     orchestration: OrchestrationStatus = Field(default_factory=OrchestrationStatus)
     orchestration_error: str | None = None
+    meeting: MeetingStatus | None = None
     # The App permission tier of each CLI that has one, "full" unless the user picked "auto".
     permissions: dict[ProviderName, PermissionTier] = {}
     permissions_error: str | None = None
@@ -1106,14 +1115,15 @@ def list_members(excluded: frozenset[str], host: Host) -> MemberList:
         )
     permissions: dict[ProviderName, PermissionTier] = {}
     permissions_error = None
+    saved_permissions: PermissionFile | None = None
     try:
-        saved = read_permissions()
+        saved_permissions = read_permissions()
     except PermissionFileError as exc:
         permissions_error = str(exc)
     else:
         for provider in cast(tuple[ProviderName, ...], get_args(ProviderName.__value__)):
             if provider in PERMISSION_TIERS:
-                tier = saved.clis.get(provider, "full") if saved else "full"
+                tier = saved_permissions.clis.get(provider, "full") if saved_permissions else "full"
                 # A CLI whose auto is full access runs full whatever is saved.
                 tiers = PERMISSION_TIERS[provider]
                 permissions[provider] = "full" if tiers["auto"] == tiers["full"] else tier
@@ -1128,6 +1138,16 @@ def list_members(excluded: frozenset[str], host: Host) -> MemberList:
         registered_accounts.setdefault(item.provider, []).append(item.id)
     if enabled:
         modes["task"] = ModeStatus(restricted=True, members=[])
+    meeting_status = _meeting_status(
+        roles,
+        host,
+        modes["discussion"],
+        installed,
+        document,
+        active_health,
+        full=full,
+        permissions=saved_permissions,
+    )
     return MemberList(
         configured=document is not None,
         host=host.name,
@@ -1138,10 +1158,50 @@ def list_members(excluded: frozenset[str], host: Host) -> MemberList:
         review_error=review_error,
         orchestration=orchestration,
         orchestration_error=orchestration_error,
+        meeting=meeting_status,
         permissions=permissions,
         permissions_error=permissions_error,
         accounts=listed,
         accounts_error=accounts_error,
+    )
+
+
+def _meeting_status(
+    roles: OrchestrationFile | None,
+    host: Host,
+    discussion: ModeStatus,
+    installed: Callable[[str], bool],
+    document: MemberFile | None,
+    health: dict[provider_health.Key, provider_health.Health],
+    *,
+    full: dict[tuple[str, str | None], int],
+    permissions: PermissionFile | None,
+) -> MeetingStatus | None:
+    if (
+        roles is None
+        or roles.meeting is None
+        or not (roles.meeting_active(host) or _t3_only_meeting_active(roles, host))
+    ):
+        return None
+    return _meeting_statuses(
+        roles.meeting,
+        discussion,
+        installed,
+        document,
+        health,
+        full=full,
+        permissions=permissions,
+    )
+
+
+def _t3_only_meeting_active(roles: OrchestrationFile, host: Host) -> bool:
+    """When orchestration is off outside T3 Code but selected inside it, T3 rules include meetings."""
+    from agentnave import t3, t3_seats
+
+    return (
+        roles.mode(host) == "off"
+        and t3.current_t3_mode(host) == "main"
+        and t3_seats.t3_host_mode(host) is not None
     )
 
 
