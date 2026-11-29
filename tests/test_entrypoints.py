@@ -3886,6 +3886,7 @@ async def test_start_agent_auto_asks_the_decision_model_and_starts_in_one_call(
         assert started["recommendation"] == {
             "seat": "write-b",
             "role": "role write-b",
+            "provider": "claude",
             "difficulty": "hard",
             "confidence": 0.9,
             "decision_model_called": True,
@@ -3893,12 +3894,14 @@ async def test_start_agent_auto_asks_the_decision_model_and_starts_in_one_call(
                 {
                     "seat": "write-b",
                     "role": "role write-b",
+                    "provider": "claude",
                     "difficulty": "hard",
                     "probability": 0.8,
                 },
                 {
                     "seat": "write-a",
                     "role": "role write-a",
+                    "provider": "claude",
                     "difficulty": "medium",
                     "probability": 0.2,
                 },
