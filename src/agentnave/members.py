@@ -684,7 +684,6 @@ def apply_member(
         if (
             provider == "antigravity"
             and "interactive" not in result
-            and os.name != "nt"
             # Only with permissions skipped, and without the options only print mode takes.
             and result.get("dangerously_skip_permissions") is True
             and not {"print_timeout", "disable_slash_commands"} & set(result)

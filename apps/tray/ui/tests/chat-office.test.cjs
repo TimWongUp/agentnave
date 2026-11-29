@@ -801,7 +801,7 @@ test("boss office keeps only the meetings list (including ended meetings) and om
 });
 
 test("crossing a breakpoint drops both peeks before the page is drawn again", () => {
-  const source = readFileSync(`${__dirname}/../chat-state.js`, "utf8");
+  const source = readFileSync(`${__dirname}/../chat-state.js`, "utf8").replace(/\r\n/g, "\n");
   const start = source.indexOf("for (const query of [narrow, overlay, rail])");
   const listeners = [], removed = [], order = [];
   const query = { addEventListener: (_name, fn) => listeners.push(fn) };

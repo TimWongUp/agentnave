@@ -17,15 +17,16 @@ from agentnave.claude_tui.hooks import (
     modes_unavailable,
     with_mode,
 )
-from agentnave.claude_tui.turn import Transcript, drop_empty_session, object_dict
+from agentnave.claude_tui.turn import (
+    Transcript,
+    drop_empty_session,
+    object_dict,
+)
+from agentnave.claude_tui.turn import (
+    emit as write_line,
+)
 from agentnave.temp_dir import usable_temp_dir
 from agentnave.windows_supervisor import popen_args
-
-
-def write_line(event: dict[str, object]) -> None:
-    # Bytes, so a Windows console encoding never fails on the CLI's UTF-8 output.
-    sys.stdout.buffer.write((json.dumps(event, ensure_ascii=False) + "\n").encode())
-    sys.stdout.buffer.flush()
 
 
 def print_attempt(

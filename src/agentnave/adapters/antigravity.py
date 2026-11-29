@@ -159,8 +159,8 @@ class AntigravityAdapter(AdapterHooks):
     options_description = (
         "agent, mode, project, print_timeout, sandbox (boolean), disable_slash_commands (boolean), "
         "dangerously_skip_permissions (boolean; explicitly true enables YOLO for this invocation), "
-        "interactive (boolean; interactive agy runtime, needs dangerously_skip_permissions; "
-        "not on Windows), restricted_tools (boolean; default agent with --settings deny rules "
+        "interactive (boolean; interactive agy runtime, needs dangerously_skip_permissions), "
+        "restricted_tools (boolean; default agent with --settings deny rules "
         "for file, command, URL and MCP tool calls; tools outside the permission table such as "
         "search_web, MCP resources, generate_image, and subagent entry stay available)"
     )
@@ -223,6 +223,7 @@ class AntigravityAdapter(AdapterHooks):
             prompt.encode(),
             capture_line=_result_capture(),
             unset_env=_antigravity_unset_env(),
+            temp_dir_env="AGENTNAVE_AGY_TMP" if os.name == "nt" else None,
             model_from_result_only=True,
         )
 
@@ -408,8 +409,6 @@ class AntigravityAdapter(AdapterHooks):
         if not isinstance(interactive, bool):
             raise ValueError("antigravity option interactive must be boolean")
         if interactive:
-            if os.name == "nt":
-                raise ValueError("antigravity interactive is not available on Windows")
             if options.get("dangerously_skip_permissions") is not True:
                 raise ValueError("antigravity interactive needs dangerously_skip_permissions=true")
             if print_only := sorted({"print_timeout", "disable_slash_commands"} & set(options)):

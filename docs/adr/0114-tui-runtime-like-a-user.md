@@ -2,6 +2,7 @@
 
 - 状态：部分修订
 - 日期：2026-11-23
+- 第 1 节 Windows 上 `agy` 交互例外由 [ADR-0134](0134-windows-antigravity-interactive.md) 修订。
 - 第 3 节收件方式表由 [ADR-0131](0131-wait-as-mcp-task.md) 补充：支持 MCP Tasks 的 Claude Code 连接上，`wait` 转为后台等待任务。
 - T3 主线程的后台等待与 T3 标识剥离由 [ADR-0121](0121-t3-code-orchestration.md) 修订。
 - 第 2 节「有不确定的写在最后」与「在权限内自己做完」改为越界、难撤回或权限受阻时停下回报，由 [ADR-0133](0133-dispatch-by-context-and-deliverable-granularity.md) 修订。

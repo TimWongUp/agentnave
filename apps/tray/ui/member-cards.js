@@ -217,7 +217,7 @@
 
   function renderInteractive(provider) {
     const runtime = INTERACTIVE[provider];
-    if (!runtime || (provider === "antigravity" && AN.shellOS?.() === "windows")) return null;
+    if (!runtime) return null;
     return el("div", { className: "s-row member-runtime" },
       el("label", { className: "s-label", htmlFor: `${provider}-interactive` }, textNode(L("交互模式运行", "Run interactively")), settingTip(runtime.tip())),
       el("input", {

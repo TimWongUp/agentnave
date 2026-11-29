@@ -166,6 +166,27 @@ def _spawn(
         kernel.DeleteProcThreadAttributeList(attributes)
 
 
+def conpty_paste(text: str) -> bytes:
+    """Bracketed paste for Windows ConPTY.
+
+    ConPTY encodes some non-ASCII characters (such as em dash U+2014) as Alt+Numpad
+    key-up records when fed raw UTF-8, which TUI apps reading ReadConsoleInputW drop.
+    Encoding non-ASCII UTF-16 code units with win32-input-mode delivers them as
+    key-down events while still translating back to UTF-8 for ReadFile.
+    """
+    out = bytearray(b"\x1b[200~")
+    for char in text:
+        if ord(char) < 128:
+            out.append(ord(char))
+        else:
+            encoded = char.encode("utf-16-le")
+            for offset in range(0, len(encoded), 2):
+                unit = int.from_bytes(encoded[offset : offset + 2], "little")
+                out.extend(f"\x1b[0;0;{unit};1;0;1_\x1b[0;0;{unit};0;0;1_".encode("ascii"))
+    out.extend(b"\x1b[201~")
+    return bytes(out)
+
+
 class WindowsTerminal:
     def __init__(
         self,
