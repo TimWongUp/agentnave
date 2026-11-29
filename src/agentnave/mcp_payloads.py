@@ -192,6 +192,7 @@ class GroupSeatPayload(TypedDict):
     role: NotRequired[str | None]
     access: NotRequired[str | None]
     defaults_applied: NotRequired[list[str]]
+    seat_fallback: NotRequired[SeatFallback]
 
 
 class SeatRunPayload(TypedDict):

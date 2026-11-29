@@ -10,8 +10,9 @@ from mcp.server.mcpserver.context import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import AfterValidator, Field
 
-from agentnave import accounts, provider_health
+from agentnave import account_limits, accounts, provider_health
 from agentnave import mcp_runtime as runtime
+from agentnave.adapters import get_adapter
 from agentnave.conversations import (
     Conversations,
     Decision,
@@ -45,9 +46,12 @@ from agentnave.members import (
     PermissionFileError,
     SettingsFileError,
     apply_member,
+    read_account_concurrencies,
     read_members,
     read_permissions,
 )
+from agentnave.orchestration_roles import MeetingSeatChoice
+from agentnave.seat_fallbacks import SeatFallback, select_meeting_choice
 from agentnave.task_start import (
     READ_ONLY_APPLIED,
 )
@@ -140,29 +144,68 @@ def _open_show(
 ) -> tuple[str, list[GroupSeatPayload]]:
     document = read_members()
     permissions = read_permissions()
+    has_fallbacks = any(seat.fallbacks for seat in members)
+    remaining_slots = (
+        account_limits.bucket_remaining_slots(
+            (choice.provider, choice.account)
+            for seat in members
+            for choice in [
+                MeetingSeatChoice(provider=seat.provider, account=seat.account),
+                *seat.fallbacks,
+            ]
+        )
+        if has_fallbacks
+        else {}
+    )
+    limits = read_account_concurrencies() if remaining_slots else {}
+    health = provider_health.active(conversations.root) if has_fallbacks else {}
     prepared: list[GroupSeat] = []
     defaults: dict[str, list[str]] = {}
+    receipts: dict[str, SeatFallback] = {}
     for seat in members:
-        accounts.resolve(seat.provider, seat.account)
-        options, defaults[seat.id] = apply_member(
-            document,
-            "discussion",
-            seat.provider,
-            seat.provider_options,
-            runtime.EXCLUDED_PROVIDERS,
-            restricted=isolated,
-            permissions=permissions,
+        primary = MeetingSeatChoice(provider=seat.provider, account=seat.account)
+        chosen, chosen_options, chosen_applied, receipt = (
+            select_meeting_choice(
+                primary,
+                seat.fallbacks,
+                seat.provider_options,
+                document=document,
+                permissions=permissions,
+                restricted=isolated,
+                excluded=runtime.EXCLUDED_PROVIDERS,
+                installed=lambda provider: get_adapter(provider).is_installed(),
+                health=health,
+                remaining_slots=remaining_slots,
+                limits=limits,
+            )
+            if has_fallbacks
+            else (primary, {}, [], None)
         )
+        accounts.resolve(chosen.provider, chosen.account)
+        if chosen_options or chosen_applied:
+            options, defaults[seat.id] = chosen_options, chosen_applied
+        else:
+            options, defaults[seat.id] = apply_member(
+                document,
+                "discussion",
+                chosen.provider,
+                seat.provider_options,
+                runtime.EXCLUDED_PROVIDERS,
+                restricted=isolated,
+                permissions=permissions,
+            )
+        if receipt is not None:
+            receipts[seat.id] = receipt
         prepared.append(
             GroupSeat(
                 seat.id,
-                seat.provider,
+                chosen.provider,
                 options,
                 Path(seat.cwd if seat.cwd is not None else cwd or "."),
                 seat.role,
                 seat.access,
-                seat.account,
-                accounts.label_of(seat.account),
+                chosen.account,
+                accounts.label_of(chosen.account),
             )
         )
     if dispatch_seats:
@@ -204,6 +247,8 @@ def _open_show(
         }
         if seat.account is not None:
             item["account"] = seat.account
+        if (receipt := receipts.get(seat.id)) is not None:
+            item["seat_fallback"] = receipt
         opened.append(item)
     return state.id, opened
 

@@ -89,17 +89,14 @@ pub fn orchestration(document: &mut Value) {
     {
         top.remove("image_generation");
     }
-    // A retired meeting seat leaves its place open, which the meeting fills when it runs.
+    // A retired meeting seat promotes a remaining fallback or leaves its place open for boss.
     let seats = document
         .get_mut("meeting")
         .and_then(|meeting| meeting.get_mut("seats"));
-    for seat in seats
-        .and_then(Value::as_array_mut)
-        .into_iter()
-        .flatten()
-        .filter(|seat| retired(seat))
-    {
-        *seat = Value::Null;
+    for seat in seats.and_then(Value::as_array_mut).into_iter().flatten() {
+        if !keep_seat(seat) {
+            *seat = Value::Null;
+        }
     }
 }
 

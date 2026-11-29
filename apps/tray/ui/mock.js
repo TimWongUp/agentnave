@@ -213,9 +213,10 @@
       meeting: null,
       meetings_parts: { head: "## AgentNave 编排偏好\n\n- （示例）只开会的规则", tail: "\n- （示例）开完会再收尾。" },
       meeting_parts: {
-        default_count: 3, separator: "、",
+        default_count: 3, separator: "、", fallback_separator: " → ",
         seat_provider: "{name}（provider=`{provider}`）",
         seat_provider_account: "{name}（provider=`{provider}`、account=`{account}`）",
+        seat_fallbacks: "{seat}（备选：{fallbacks}）",
         all: "\n- 开会默认 {count} 席：{seats}。", some: "\n- 开会默认 {count} 席：{seats}，其余由 boss 选。", none: "\n- 开会默认 {count} 席，成员由 boss 选。",
       },
       split_parts: {

@@ -44,11 +44,10 @@ fn switched_section(document: &Value, switch_name: &str) -> &'static str {
     section(str_at(switch, branch))
 }
 
-fn format_meeting_seat(seat: &Value) -> Option<String> {
-    let md = &catalog()["meeting_defaults"];
-    let provider = seat.get("provider")?.as_str()?;
+fn format_meeting_choice(choice: &Value, md: &'static Value) -> Option<String> {
+    let provider = choice.get("provider")?.as_str()?;
     let name = md["provider_names"][provider].as_str()?;
-    let account = seat
+    let account = choice
         .get("account")
         .and_then(Value::as_str)
         .filter(|id| !id.is_empty());
@@ -62,6 +61,31 @@ fn format_meeting_seat(seat: &Value) -> Option<String> {
             .replace("{provider}", provider),
     };
     Some(text)
+}
+
+fn format_meeting_seat(seat: &Value) -> Option<String> {
+    let md = &catalog()["meeting_defaults"];
+    let primary = format_meeting_choice(seat, md)?;
+    let fallbacks: Vec<String> = seat
+        .get("fallbacks")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|choice| format_meeting_choice(choice, md))
+                .collect()
+        })
+        .unwrap_or_default();
+    if fallbacks.is_empty() {
+        return Some(primary);
+    }
+    Some(
+        str_at(md, "seat_fallbacks")
+            .replace("{seat}", &primary)
+            .replace(
+                "{fallbacks}",
+                &fallbacks.join(str_at(md, "fallback_separator")),
+            ),
+    )
 }
 
 pub(super) fn meeting_line(document: &Value) -> Option<String> {
@@ -262,8 +286,10 @@ pub(super) fn presets_payload(document: &Value) -> Value {
         "meeting": meeting_line(document),
         "meetings_parts": {"head": section("meetings_only_head"), "tail": section("meetings_only_tail"), "meetings_asked": section("meetings_when_asked"), "meetings_own": section("meetings_on_tradeoffs")},
         "meeting_parts": {"default_count": default_count, "separator": str_at(md, "separator"),
+            "fallback_separator": str_at(md, "fallback_separator"),
             "seat_provider": str_at(md, "seat_provider"),
             "seat_provider_account": str_at(md, "seat_provider_account"),
+            "seat_fallbacks": str_at(md, "seat_fallbacks"),
             "all": str_at(md, "all_named"), "some": str_at(md, "some_named"), "none": str_at(md, "none_named")},
         "image_generation": section("image_generation"),
         "role_sections": super::roles::sections(false),

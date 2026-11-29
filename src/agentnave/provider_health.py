@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -159,7 +159,7 @@ def active(root: Path | None = None) -> dict[Key, Health]:
 
 
 def matching(
-    health: dict[Key, Health], provider: str, model: str | None, account: str | None = None
+    health: Mapping[Key, Health], provider: str, model: str | None, account: str | None = None
 ) -> tuple[str | None, Health] | None:
     """The record that cools this account's model down, and what it names (None: the account)."""
     if (entry := health.get((provider, account, None))) is not None:

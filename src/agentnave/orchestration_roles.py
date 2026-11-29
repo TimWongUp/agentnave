@@ -361,6 +361,51 @@ class DecisionSeatsFile(BaseModel):
         return seats
 
 
+class MeetingSeatChoice(StrictModel):
+    provider: ProviderName
+    account: str | None = Field(default=None, pattern=ACCOUNT_ID, exclude_if=lambda v: v is None)
+
+    @model_validator(mode="after")
+    def account_provider(self) -> MeetingSeatChoice:
+        check_choice(self.provider, self.account)
+        return self
+
+    def key(self) -> tuple[str, str | None]:
+        return self.provider, self.account
+
+
+class MeetingSeatConfig(MeetingSeatChoice):
+    # ADR-0083 (2026-11-12): older files may still hold model/effort; accept and ignore them.
+    model: str | None = Field(default=None, exclude=True)
+    effort: str | None = Field(default=None, exclude=True)
+    fallbacks: list[MeetingSeatChoice] = Field(
+        default_factory=list[MeetingSeatChoice], max_length=3, exclude_if=lambda value: not value
+    )
+
+    @model_validator(mode="after")
+    def unique_choices(self) -> MeetingSeatConfig:
+        choices = [choice.key() for choice in [self, *self.fallbacks]]
+        if len(choices) != len(set(choices)):
+            raise ValueError(
+                "meeting seat choices must have unique provider and account combinations"
+            )
+        return self
+
+    def alone(self) -> MeetingSeatChoice:
+        return MeetingSeatChoice(provider=self.provider, account=self.account)
+
+
+class MeetingFileConfig(StrictModel):
+    count: int = Field(ge=2, le=6)
+    seats: list[MeetingSeatConfig | None] = Field(default_factory=list[MeetingSeatConfig | None])
+
+    @model_validator(mode="after")
+    def seats_within_count(self) -> MeetingFileConfig:
+        if len(self.seats) > self.count:
+            raise ValueError("meeting.seats must not exceed meeting.count")
+        return self
+
+
 class OrchestrationFile(BaseModel):
     """App-owned rule modes and saved task seats; only enabled hosts use seats."""
 
@@ -381,6 +426,7 @@ class OrchestrationFile(BaseModel):
     worker_documents: dict[Difficulty, ReviewSeat] = {}
     enabled_roles: list[OrchestrationGroup] | None = None
     image_generation: ReviewSeat | None = None
+    meeting: MeetingFileConfig | None = None
 
     @field_validator("enabled_roles")
     @classmethod
@@ -430,6 +476,9 @@ class OrchestrationFile(BaseModel):
     def enabled(self, host: Host) -> bool:
         return self.mode(host) not in (None, "off", "meetings")
 
+    def meeting_active(self, host: Host) -> bool:
+        return self.mode(host) in ("meetings", "split", "parallel", "decision")
+
     def host_cli_mode(self, host: Host) -> Literal["subagent", "launch", "skip"]:
         from agentnave.host_choice import default_host_cli_mode
 
@@ -454,6 +503,27 @@ class SeatReplacement(StrictModel):
 class FallbackStatus(SeatChoice):
     available: bool
     reason: str | None = None
+
+
+class MeetingFallbackStatus(MeetingSeatChoice):
+    model: str | None = None
+    effort: str | None = None
+    available: bool
+    reason: str | None = None
+
+
+class MeetingSeatStatus(MeetingSeatChoice):
+    model: str | None = None
+    effort: str | None = None
+    available: Literal[False] | None = None
+    reason: str | None = None
+    fallback_position: int | None = None
+    fallbacks: list[MeetingFallbackStatus] = Field(default_factory=list[MeetingFallbackStatus])
+
+
+class MeetingStatus(StrictModel):
+    count: int
+    seats: list[MeetingSeatStatus | None] = Field(default_factory=list[MeetingSeatStatus | None])
 
 
 class ReviewSeatStatus(StrictModel):

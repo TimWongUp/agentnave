@@ -195,8 +195,10 @@ function rolesEditor(document, roles = JSON.parse(readFileSync(`${__dirname}/../
     split: "whole", decision: "whole-d", image_generation: "\nimage", meetings: "H\nT",
     meetings_parts: { head: "H", tail: "\nT" },
     meeting_parts: {
-      default_count: 3, separator: "、", seat_provider: "{name}<{provider}>",
+      default_count: 3, separator: "、", fallback_separator: " -> ",
+      seat_provider: "{name}<{provider}>",
       seat_provider_account: "{name}<{provider}@{account}>",
+      seat_fallbacks: "{seat} [{fallbacks}]",
       all: "\nA{count}:{seats}", some: "\nS{count}:{seats}", none: "\nN{count}",
     },
     role_base: { split: "base" },
@@ -318,7 +320,7 @@ test("meeting seats are picked one by one, shown in the three meeting presets, k
   const { app } = rolesEditor({ version: 1, preset: "meetings", enabled_roles: [] });
   await app.run("loadOrchestration()");
   const rows = () => app.run('$("orchestration-meeting").children');
-  const size = (n) => rows()[0].children[1].children[n - 2].listeners.click();
+  const size = (n) => rows()[0].children[1].children[0].children[n - 2].listeners.click();
   const pick = (seat, value) => rows()[1 + seat].children[1].children[0].listeners.change({ target: { value } });
   const wanted = () => JSON.stringify(app.run("orchestrationWanted().meeting"));
   const preview = (mode) => app.run(`orchestrationPresetText("${mode}")`);
@@ -327,14 +329,15 @@ test("meeting seats are picked one by one, shown in the three meeting presets, k
 
   assert.equal(app.run('$("orchestration-meeting").hidden'), false);
   assert.equal(rows().length, 4);
+  assert.equal(rows()[0].children[1].children[1].children[0], "会议席位的模型从「员工」中选择");
   assert.equal(rows()[1].children[0].children[0], "席位 1");
   assert.equal(rows()[1].children[1].children[0].children[0].children[0], "由 boss 选");
   assert.equal(preview("meetings"), "H\nT");
 
   pick(0, "codex");
   assert.equal(wanted(), JSON.stringify({ count: 3, seats: [{ provider: "codex" }] }));
-  assert.equal(rows()[1].children[1].children[1].attrs.disabled, "", "the model follows Employees and is read-only");
-  assert.equal(rows()[1].children[1].children[2].attrs.disabled, "", "so does the effort");
+  assert.equal(rows()[1].children[1].children[1].tagName, "span", "the model follows Employees without a dropdown");
+  assert.equal(rows()[1].children[1].children[2].tagName, "span", "so does the effort");
   assert.equal(preview("meetings"), `H\nS3:${one}\nT`);
   app.run('viewMode("split")');
   assert.equal(app.run('$("orchestration-meeting").hidden'), false);
@@ -405,6 +408,73 @@ test("meeting seats pick named Claude accounts, keep removed accounts visible, a
     app.run('orchestrationPresetText("meetings")'),
     `H\nS3:${claudeName}<claude@a1>、${claudeName}<claude>\nT`,
   );
+});
+
+test("meeting seats manage ordered fallbacks without duplicating CLI/account within a seat", async () => {
+  const { app } = rolesEditor({
+    version: 1, preset: "meetings", enabled_roles: [],
+    meeting: { count: 2, seats: [{ provider: "codex" }, { provider: "codex" }] },
+  });
+  app.run('AN.settings.accounts = [{ id: "a1", provider: "claude", label: "工作" }];');
+  app.run('currentDoc.clis.claude = { models: { opus: {} } }; currentDoc.modes.discussion.claude = { models: ["opus"], default: "opus" };');
+  app.run('currentDoc.clis.grok = { models: { "grok-3": {} } }; currentDoc.modes.discussion.grok = { models: ["grok-3"], default: "grok-3" };');
+  app.run(`function findMeetingKey(nodes, key) {
+    for (const node of [nodes].flat(Infinity)) {
+      if (!node || typeof node !== "object") continue;
+      if (node.dataset?.focusKey === key) return node;
+      const found = findMeetingKey(node.children, key);
+      if (found) return found;
+    }
+    return null;
+  }`);
+  await app.run("loadOrchestration()");
+  const find = (key) => app.run(`findMeetingKey($("orchestration-meeting").children, ${JSON.stringify(key)})`);
+
+  // Seat 1 is codex; clicking Add fallback adds claude (another CLI first), and Seat 2 may still reuse codex.
+  find("meeting/0/fb-add").listeners.click();
+  assert.equal(
+    JSON.stringify(app.run("orchestrationWanted().meeting")),
+    JSON.stringify({ count: 2, seats: [{ provider: "codex", fallbacks: [{ provider: "claude" }] }, { provider: "codex" }] }),
+  );
+  // Same CLI/account already used in fallback is disabled in primary dropdown, while claude@a1 stays enabled.
+  const primaryOpts = new Map(find("meeting/0/cli").children.flat().map((opt) => [opt.attrs.value, Boolean(opt.disabled)]));
+  assert.equal(primaryOpts.get("claude"), true);
+  assert.equal(primaryOpts.get("claude@a1"), false);
+  // Fallback dropdown has no blank "Chosen by boss" item and disables codex (used by primary).
+  assert.equal(find("meeting/0/fb0/cli").children.flat().some((opt) => opt.attrs.value === ""), false);
+  const subOpts = new Map(find("meeting/0/fb0/cli").children.flat().map((opt) => [opt.attrs.value, Boolean(opt.disabled)]));
+  assert.equal(subOpts.get("codex"), true);
+  assert.equal(subOpts.get("claude@a1"), false);
+  assert.equal(find("meeting/0/fb0/model").tagName, "span");
+  assert.equal(find("meeting/0/fb0/model").children[0], "opus");
+  assert.equal(find("meeting/0/fb0/effort").tagName, "span");
+
+  // Add 2 more fallbacks up to MAX_FALLBACKS (3); button disappears at 3.
+  find("meeting/0/fb-add").listeners.click();
+  find("meeting/0/fb-add").listeners.click();
+  assert.equal(app.run("orchestrationWanted().meeting.seats[0].fallbacks.length"), 3);
+  assert.equal(find("meeting/0/fb-add"), null);
+
+  // Switch primary CLI to an unused account (claude@a1 after removing it from fallbacks) keeps remaining fallbacks,
+  // or switching primary to grok drops any duplicate from fallbacks; test switching fb2 -> swap via fb1 removal then primary -> grok after adding pi.
+  find("meeting/0/fb1/remove").listeners.click(); // remaining fallbacks: [claude, grok]
+  assert.equal(new Map(find("meeting/0/cli").children.flat().map((opt) => [opt.attrs.value, Boolean(opt.disabled)])).get("grok"), true);
+  find("meeting/0/cli").listeners.change({ target: { value: "claude@a1" } });
+  assert.equal(app.run("orchestrationWanted().meeting.seats[0].provider"), "claude");
+  assert.equal(app.run("orchestrationWanted().meeting.seats[0].account"), "a1");
+  assert.equal(app.run("orchestrationWanted().meeting.seats[0].fallbacks.length"), 2);
+
+  // Preview formats fallbacks with fallback_separator and seat_fallbacks.
+  const claudeName = app.run("PROVIDER_NAMES.claude");
+  const grokName = app.run("PROVIDER_NAMES.grok");
+  assert.equal(
+    app.run('orchestrationPresetText("meetings")'),
+    `H\nA2:${claudeName}<claude@a1> [${claudeName}<claude> -> ${grokName}<grok>]、${app.run("PROVIDER_NAMES.codex")}<codex>\nT`,
+  );
+
+  // Clearing primary clears the whole seat including fallbacks.
+  find("meeting/0/cli").listeners.change({ target: { value: "" } });
+  assert.equal(app.run("orchestrationWanted().meeting.seats[0]"), null);
 });
 
 test("general and specialist roles are grouped, and no role borrows another role's seat", async () => {
@@ -1219,8 +1289,10 @@ test("JS preset preview matches orchestration_rules.json assembly verbatim for s
     meeting_parts: {
       default_count: rules.meeting_defaults.default_count,
       separator: rules.meeting_defaults.separator,
+      fallback_separator: rules.meeting_defaults.fallback_separator,
       seat_provider: rules.meeting_defaults.seat_provider,
       seat_provider_account: rules.meeting_defaults.seat_provider_account,
+      seat_fallbacks: rules.meeting_defaults.seat_fallbacks,
       all: rules.meeting_defaults.all_named,
       some: rules.meeting_defaults.some_named,
       none: rules.meeting_defaults.none_named,

@@ -6863,3 +6863,276 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
         assert ("-I -m agentnave.inbox_watch" in next_text) is waits_in_background
         assert ("background terminal" in next_text) is waits_in_background
         await client.call_tool("cancel", {"id": round_payload["round"]["round_id"]})
+
+
+@pytest.mark.asyncio
+async def test_run_round_meeting_seat_fallbacks_and_t3_list_members(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave import provider_health
+
+    root = tmp_path / "data"
+    root.mkdir()
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(root))
+    claude_work = tmp_path / "claude-work"
+    claude_default = tmp_path / "claude-default"
+    claude_work.mkdir()
+    claude_default.mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude_default))
+
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    script = fake_bin / "claude"
+    script.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys\n"
+        'if "--version" in sys.argv: print("1.0.0"); sys.exit(0)\n'
+        'if "stream-json" in sys.argv:\n'
+        '    print(json.dumps({"type": "result", "subtype": "success", "is_error": False,\n'
+        '                      "session_id": "sess-1", "result": os.environ["CLAUDE_CONFIG_DIR"]}))\n'
+        "else:\n"
+        '    print(os.environ["CLAUDE_CONFIG_DIR"])\n',
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    codex_script = fake_bin / "codex"
+    codex_script.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        'if "--version" in sys.argv: print("1.0.0"); sys.exit(0)\n'
+        'print(json.dumps({"type": "thread.started", "thread_id": "thr-1"}))\n'
+        'print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "from-codex"}}))\n',
+        encoding="utf-8",
+    )
+    codex_script.chmod(0o755)
+
+    def _which(name: str, **_kw: object) -> str | None:
+        return str(fake_bin / name) if (fake_bin / name).exists() else None
+
+    def _installed(adapter: AdapterHooks) -> bool:
+        return adapter.name != "grok"
+
+    monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr("agentnave.adapters.base.shutil.which", _which)
+    monkeypatch.setattr(AdapterHooks, "is_installed", _installed)
+
+    (root / "accounts.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "accounts": [
+                    {
+                        "id": "work",
+                        "provider": "claude",
+                        "label": "工作",
+                        "dir": str(claude_work),
+                        "managed": False,
+                    }
+                ],
+            }
+        )
+    )
+    (root / "members.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "clis": {
+                    "claude": {"models": {"opus": {"efforts": ["high"]}}},
+                    "codex": {"models": {"gpt-6": {}}},
+                    "grok": {"models": {"grok-3": {}}},
+                },
+                "modes": {
+                    "discussion": {
+                        "claude": {"models": ["opus"], "default": "opus"},
+                        "codex": {"models": ["gpt-6"], "default": "gpt-6"},
+                        "grok": {"models": ["grok-3"], "default": "grok-3"},
+                    }
+                },
+            }
+        )
+    )
+    (root / "settings.json").write_text(
+        json.dumps({"version": 1, "account_concurrency": {"claude": 1}})
+    )
+    (root / "orchestration.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "preset": "decision",
+                "meeting": {
+                    "count": 2,
+                    "seats": [
+                        {
+                            "provider": "grok",
+                            "fallbacks": [
+                                {"provider": "claude", "account": "work"},
+                                {"provider": "codex"},
+                            ],
+                        },
+                        {
+                            "provider": "claude",
+                            "account": "work",
+                            "fallbacks": [{"provider": "claude"}, {"provider": "codex"}],
+                        },
+                    ],
+                },
+            }
+        )
+    )
+    # T3 seats disabled initially; host is ordinary codex -> test run_round batch fallback + cooldown.
+    async with Client(mcp) as client:
+        # 1. Duplicate (provider, account) in fallbacks is rejected by input schema validator.
+        dup = await client.call_tool(
+            "run_round",
+            {
+                "title": "Dup",
+                "cwd": str(tmp_path),
+                "members": [
+                    {
+                        "id": "a",
+                        "provider": "claude",
+                        "account": "work",
+                        "fallbacks": [{"provider": "claude", "account": "work"}],
+                    },
+                    {"id": "b", "provider": "codex"},
+                ],
+            },
+        )
+        assert dup.is_error
+
+        # 2. Seat 'a': grok uninstalled -> claude@work (consumes its 1 concurrent slot!).
+        #    Seat 'b': claude@work (slot now taken by 'a' in the same batch!) -> claude (default).
+        #    Seat 'c': explicit model suppresses fallback even while codex is cooling down.
+        provider_health.record(root, "codex", "quota")
+        opened = await client.call_tool(
+            "run_round",
+            {
+                "title": "Meeting Fallback",
+                "cwd": str(tmp_path),
+                "members": [
+                    {
+                        "id": "a",
+                        "provider": "grok",
+                        "fallbacks": [
+                            {"provider": "claude", "account": "work"},
+                            {"provider": "codex"},
+                        ],
+                    },
+                    {
+                        "id": "b",
+                        "provider": "claude",
+                        "account": "work",
+                        "fallbacks": [{"provider": "claude"}, {"provider": "codex"}],
+                    },
+                    {
+                        "id": "c",
+                        "provider": "codex",
+                        "provider_options": {"model": "gpt-6"},
+                        "fallbacks": [{"provider": "claude"}],
+                    },
+                ],
+            },
+        )
+        provider_health.clear(root, "codex")
+        assert not opened.is_error, opened.content
+        content = _payload(opened.structured_content)
+        members = [cast(dict[str, Any], item) for item in cast(list[object], content["members"])]
+        assert (members[0]["provider"], members[0].get("account"), members[0]["model"]) == (
+            "claude",
+            "work",
+            "opus",
+        )
+        fb0 = cast(dict[str, Any], members[0]["seat_fallback"])
+        skipped0 = cast(list[dict[str, Any]], fb0["skipped"])
+        assert fb0["position"] == 1
+        assert skipped0[0]["provider"] == "grok"
+        assert (members[1]["provider"], members[1].get("account"), members[1]["model"]) == (
+            "claude",
+            None,
+            "opus",
+        )
+        fb1 = cast(dict[str, Any], members[1]["seat_fallback"])
+        skipped1 = cast(list[dict[str, Any]], fb1["skipped"])
+        assert fb1["position"] == 1
+        assert "concurrency limit" in str(skipped1[0]["reason"])
+        assert members[2]["provider"] == "codex" and "seat_fallback" not in members[2]
+
+        # Run a round on seat 'a' to verify it uses claude@work cleanly, then round 2 resumes same seat.
+        r1 = await client.call_tool(
+            "run_round",
+            {
+                "group_id": content["group_id"],
+                "seats": ["a"],
+                "prompt": "round 1",
+                "wait": True,
+            },
+        )
+        assert not r1.is_error, r1.content
+        r2 = await client.call_tool(
+            "run_round",
+            {
+                "group_id": content["group_id"],
+                "seats": ["a"],
+                "prompt": "round 2",
+                "wait": True,
+            },
+        )
+        assert not r2.is_error, r2.content
+
+        # Cooldown on claude@work shows up on list_members.meeting too:
+        # seat 0 skips grok (uninstalled) and claude@work (cooldown) -> picks codex (pos 2);
+        # seat 1 skips claude@work (cooldown) -> picks claude default (pos 1).
+        provider_health.record(root, "claude", "quota", account="work")
+        listed = _payload((await client.call_tool("list_members", {})).structured_content)
+        meeting_listed = cast(dict[str, Any], listed["meeting"])
+        meeting_seats = cast(list[dict[str, Any]], meeting_listed["seats"])
+        assert meeting_seats[0]["provider"] == "codex"
+        assert meeting_seats[0]["fallback_position"] == 2
+        assert meeting_seats[1]["provider"] == "claude"
+        assert "account" not in meeting_seats[1]
+        assert meeting_seats[1]["fallback_position"] == 1
+
+    # 3. With T3 orchestration enabled on a T3 host, t3_list_members also exposes meeting status.
+    (root / "t3-seats.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "enabled": True,
+                "provider_instances": [
+                    {
+                        "id": "inst-1",
+                        "label": "Codex",
+                        "provider": "codex",
+                        "provider_kind": "codex",
+                        "host_cli": "codex",
+                        "auth_status": "authenticated",
+                    }
+                ],
+                "seats": [
+                    {
+                        "id": "explorer-easy",
+                        "kind": "fixed",
+                        "role": "通用探索",
+                        "description": "探索",
+                        "access": "read",
+                        "difficulty": "easy",
+                        "candidates": [{"providerInstanceId": "inst-1", "model": "gpt-6"}],
+                    }
+                ],
+            }
+        )
+    )
+    from agentnave import t3, t3_mcp
+
+    def _t3_mode(*_args: object) -> str:
+        return "main"
+
+    monkeypatch.setattr(t3, "current_t3_mode", _t3_mode)
+    monkeypatch.setattr(t3_mcp, "current_t3_mode", _t3_mode)
+    monkeypatch.setenv("T3CODE_HOME", str(tmp_path / "t3-empty"))
+    async with Client(mcp) as client:
+        t3_listed = _payload((await client.call_tool("list_members", {})).structured_content)
+        t3_meeting = cast(dict[str, Any], t3_listed["meeting"])
+        t3_seats = cast(list[dict[str, Any]], t3_meeting["seats"])
+        assert t3_meeting["count"] == 2
+        assert t3_seats[0]["provider"] == "codex"
