@@ -1206,7 +1206,7 @@ fn every_line_a_rule_refers_to_is_in_each_switch_combination() {
                 format!("{preset}_options"): {"parallel_writes": parallel_writes, "meetings": meetings}});
             let texts = [
                 text_of(&document, preset).unwrap(),
-                catalog::t3_only_text(&document, &["codex"], &[]),
+                catalog::t3_only_text(&document, &["codex"]),
             ];
             for text in &texts {
                 let names: Vec<&str> = text
