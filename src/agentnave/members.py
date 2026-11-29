@@ -1138,20 +1138,15 @@ def list_members(excluded: frozenset[str], host: Host) -> MemberList:
         registered_accounts.setdefault(item.provider, []).append(item.id)
     if enabled:
         modes["task"] = ModeStatus(restricted=True, members=[])
-    meeting_status = (
-        _meeting_statuses(
-            roles.meeting,
-            modes["discussion"],
-            installed,
-            document,
-            active_health,
-            full=full,
-            permissions=saved_permissions,
-        )
-        if roles is not None
-        and roles.meeting is not None
-        and (roles.meeting_active(host) or _t3_only_meeting_active(roles, host))
-        else None
+    meeting_status = _meeting_status(
+        roles,
+        host,
+        modes["discussion"],
+        installed,
+        document,
+        active_health,
+        full=full,
+        permissions=saved_permissions,
     )
     return MemberList(
         configured=document is not None,
@@ -1168,6 +1163,34 @@ def list_members(excluded: frozenset[str], host: Host) -> MemberList:
         permissions_error=permissions_error,
         accounts=listed,
         accounts_error=accounts_error,
+    )
+
+
+def _meeting_status(
+    roles: OrchestrationFile | None,
+    host: Host,
+    discussion: ModeStatus,
+    installed: Callable[[str], bool],
+    document: MemberFile | None,
+    health: dict[provider_health.Key, provider_health.Health],
+    *,
+    full: dict[tuple[str, str | None], int],
+    permissions: PermissionFile | None,
+) -> MeetingStatus | None:
+    if (
+        roles is None
+        or roles.meeting is None
+        or not (roles.meeting_active(host) or _t3_only_meeting_active(roles, host))
+    ):
+        return None
+    return _meeting_statuses(
+        roles.meeting,
+        discussion,
+        installed,
+        document,
+        health,
+        full=full,
+        permissions=permissions,
     )
 
 

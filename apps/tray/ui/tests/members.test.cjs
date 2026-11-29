@@ -492,6 +492,13 @@ test("meeting seats manage ordered fallbacks without duplicating CLI/account wit
     `H\nA2:${claudeName}<claude@a1> [${claudeName}<claude> -> ${grokName}<grok>]、${app.run("PROVIDER_NAMES.codex")}<codex>\nT`,
   );
 
+  // Switching primary to an entry currently in fallbacks (grok) deduplicates it from fallbacks.
+  find("meeting/0/cli").listeners.change({ target: { value: "grok" } });
+  assert.equal(
+    JSON.stringify(app.run("orchestrationWanted().meeting.seats[0]")),
+    JSON.stringify({ provider: "grok", fallbacks: [{ provider: "claude" }] }),
+  );
+
   // Clearing primary clears the whole seat including fallbacks.
   find("meeting/0/cli").listeners.change({ target: { value: "" } });
   assert.equal(app.run("orchestrationWanted().meeting.seats[0]"), null);

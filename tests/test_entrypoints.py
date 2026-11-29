@@ -7177,3 +7177,64 @@ async def test_run_round_meeting_seat_fallbacks_and_t3_list_members(
         assert mixed_members[0]["provider"] == "codex"
         assert mixed_members[1]["provider"] == "claude"
         assert mixed_members[1].get("account") == "work"
+
+        # 5. list_members.meeting honors full account concurrency slots, and run_round skips
+        #    a cooling-down primary when no explicit model locks it.
+        from agentnave import account_limits, seat_fallbacks
+
+        orch_doc["preset"] = "decision"
+        (root / "orchestration.json").write_text(json.dumps(orch_doc))
+        claim = account_limits.acquire_slot("claude", "work")
+        try:
+            full_listed = _payload((await client.call_tool("list_members", {})).structured_content)
+        finally:
+            claim.release()
+        full_seats = cast(
+            list[dict[str, Any]], cast(dict[str, Any], full_listed["meeting"])["seats"]
+        )
+        assert full_seats[0]["provider"] == "codex"
+        assert full_seats[0]["fallback_position"] == 2
+        assert "concurrency limit" in str(full_seats[0]["fallbacks"][0]["reason"])
+        assert full_seats[1]["provider"] == "claude" and "account" not in full_seats[1]
+        assert full_seats[1]["fallback_position"] == 1
+
+        provider_health.record(root, "codex", "quota")
+        try:
+            cooled = await client.call_tool(
+                "run_round",
+                {
+                    "title": "Cooldown Fallback",
+                    "cwd": str(tmp_path),
+                    "members": [
+                        {"id": "a", "provider": "codex", "fallbacks": [{"provider": "claude"}]},
+                        {"id": "b", "provider": "claude", "account": "work"},
+                    ],
+                },
+            )
+            assert not cooled.is_error, cooled.content
+            cooled_member = cast(
+                dict[str, Any],
+                cast(list[object], _payload(cooled.structured_content)["members"])[0],
+            )
+            assert cooled_member["provider"] == "claude"
+            cooled_fb = cast(dict[str, Any], cooled_member["seat_fallback"])
+            assert "cooling down" in str(cooled_fb["skipped"][0]["reason"])
+
+            # All candidates unusable -> select_meeting_choice falls back to primary with no receipt.
+            picked, opts, applied, receipt = seat_fallbacks.select_meeting_choice(
+                seat_fallbacks.MeetingSeatChoice(provider="grok"),
+                [seat_fallbacks.MeetingSeatChoice(provider="codex")],
+                {},
+                document=None,
+                permissions=None,
+                restricted=False,
+                excluded=frozenset(),
+                installed=lambda name: name != "grok",
+                health=provider_health.active(root),
+                remaining_slots={},
+                limits={},
+            )
+            assert picked == seat_fallbacks.MeetingSeatChoice(provider="grok")
+            assert opts == {} and applied == [] and receipt is None
+        finally:
+            provider_health.clear(root, "codex")

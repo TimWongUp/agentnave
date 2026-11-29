@@ -1380,4 +1380,12 @@ fn rules_leave_a_meeting_seat_of_a_removed_account_to_boss() {
             && !line.contains("a3"),
         "{line}"
     );
+    let payload = catalog::presets_payload(&scoped);
+    let parts = payload["meeting_parts"].as_object().unwrap();
+    assert!(parts["fallback_separator"].is_string());
+    assert!(
+        parts["seat_fallbacks"]
+            .as_str()
+            .is_some_and(|s| s.contains("{fallbacks}"))
+    );
 }
