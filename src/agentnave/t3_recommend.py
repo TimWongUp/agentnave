@@ -626,10 +626,11 @@ def _build_item_payload(
             payload["earliest_reset_at"] = format_utc(resolved.earliest_reset)
         return payload
     image = resolved.kind == IMAGE_KIND
-    # An image seat keeps its saved order: it is never shuffled and never reserves a first slot.
+    # Image and review seats keep their saved order: a later candidate only stands in when an
+    # earlier one is unusable (ADR-0093), so they are never shuffled and never reserve a first slot.
     ordered = (
         list(resolved.filtered.usable)
-        if image
+        if image or resolved.kind == "review"
         else order_candidates(
             resolved.filtered.usable, randomize=randomize, used_first=used_first, rng=rng
         )
