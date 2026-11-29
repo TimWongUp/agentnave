@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, Literal, cast
 
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
@@ -14,6 +14,7 @@ from agentnave.mcp_payloads import (
     TaskStartPayload,
 )
 from agentnave.mcp_runtime import ManagerSessionId
+from agentnave.orchestration_roles import ProviderName
 from agentnave.seat_recommendation import (
     Candidate,
     Recommendation,
@@ -24,6 +25,10 @@ from agentnave.seat_recommendation import (
 
 def _candidate_payload(candidate: Candidate) -> SeatCandidatePayload:
     payload: SeatCandidatePayload = {"seat": candidate.seat, "role": candidate.role}
+    if candidate.provider is not None:
+        payload["provider"] = candidate.provider
+    if candidate.account is not None:
+        payload["account"] = candidate.account
     if candidate.difficulty is not None:
         payload["difficulty"] = candidate.difficulty
     if candidate.probability is not None:
@@ -100,6 +105,17 @@ def recommendation_payload(
         "decision_model_called": found.decision_model_called,
         "candidates": candidates,
     }
+    provider = found.provider
+    account = found.account
+    if started is not None:
+        started_provider = started.get("provider")
+        if isinstance(started_provider, str):
+            provider = cast(ProviderName, started_provider)
+            account = started.get("account")
+    if provider is not None:
+        payload["provider"] = provider
+    if account is not None:
+        payload["account"] = account
     if found.difficulty is not None:
         payload["difficulty"] = found.difficulty
     if found.confidence is not None:

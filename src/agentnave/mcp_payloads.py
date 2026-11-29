@@ -28,6 +28,8 @@ class MemberListPayload(MemberList):
 class SeatCandidatePayload(TypedDict):
     seat: str
     role: str
+    provider: NotRequired[ProviderName]
+    account: NotRequired[str]
     difficulty: NotRequired[CustomSeatDifficulty]
     probability: NotRequired[float]
     native: NotRequired[bool]
@@ -36,6 +38,8 @@ class SeatCandidatePayload(TypedDict):
 class SeatRecommendationPayload(TypedDict):
     seat: str
     role: str
+    provider: NotRequired[ProviderName]
+    account: NotRequired[str]
     difficulty: NotRequired[CustomSeatDifficulty]
     confidence: NotRequired[float]
     native: NotRequired[bool]  # the host's own CLI: dispatch with its built-in subagent
