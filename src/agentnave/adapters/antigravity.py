@@ -109,6 +109,9 @@ class AntigravityAdapter(AdapterHooks):
         "dangerously_skip_permissions": "--dangerously-skip-permissions",
     }
     _boolean_options = {"sandbox", "dangerously_skip_permissions"}
+    retired_options = frozenset(
+        {"restricted_tools", "interactive", "print_timeout", "disable_slash_commands"}
+    )
 
     def prepare(self, request: InvocationRequest) -> PreparedCommand:
         """Only the interactive runtime, with permissions skipped (ADR-0072, ADR-0136): it
@@ -311,6 +314,9 @@ class AntigravityAdapter(AdapterHooks):
         unknown = sorted(set(options) - set(self._options))
         if unknown:
             raise ValueError(f"unsupported antigravity options: {', '.join(unknown)}")
+        # A missing value is checked in prepare(), once the permission tier has been applied.
+        if options.get("dangerously_skip_permissions") is False:
+            raise ValueError("antigravity needs dangerously_skip_permissions=true")
         args: list[str] = []
         for key, value in options.items():
             flag = self._options[key]

@@ -18,6 +18,7 @@ from agentnave.account_limits import (
     check_account,
     claim_known_slots,
 )
+from agentnave.adapters import get_adapter
 from agentnave.adapters.base import PreparedCommand
 from agentnave.conversations_store import (
     _CONNECTION_ID,
@@ -63,8 +64,10 @@ from agentnave.member_names import seat_identity, task_identity
 from agentnave.members import (
     CapacityError,
     ProviderName,
+    apply_member,
     apply_permission,
     read_max_running,
+    read_members,
     read_permissions,
     validate_provider_options,
 )
@@ -114,11 +117,21 @@ class _TaskStartup:
 
 
 def _saved_seat_options(seat: SeatRecord) -> dict[str, ProviderOption]:
-    """An isolated seat saved before ADR-0136 carries restricted_tools and no permission
-    options; it runs on with its CLI's App permission tier, as a new isolated seat does."""
-    options = dict(seat.provider_options)
-    if options.pop("restricted_tools", None) is not None:
-        apply_permission(read_permissions(), cast(ProviderName, seat.provider), {}, options, [])
+    """A seat saved before ADR-0136 drops the options its CLI no longer takes. An isolated one
+    also carries restricted_tools and none of the App's settings; it takes them now, as a new
+    isolated seat does."""
+    provider = cast(ProviderName, seat.provider)
+    retired = get_adapter(provider).retired_options
+    options = {k: v for k, v in seat.provider_options.items() if k not in retired}
+    if seat.provider_options.get("restricted_tools") is not True:
+        return options
+    permissions = read_permissions()
+    try:
+        options, _ = apply_member(
+            read_members(), "discussion", provider, options, frozenset(), permissions=permissions
+        )
+    except ValueError:  # the CLI left the App's lists: its permission tier still applies
+        apply_permission(permissions, provider, {}, options, [])
     return options
 
 

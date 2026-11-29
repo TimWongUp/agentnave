@@ -5962,3 +5962,9 @@ def test_isolated_seats_saved_before_adr_0136_run_on_with_the_permission_tier(
     # Other seats keep exactly what they saved.
     kept: dict[str, ProviderOption] = {"model": "m", "permission_mode": "auto"}
     assert saved("claude", kept) == kept
+    assert saved("claude", {**kept, "restricted_tools": False}) == kept
+    # Ordinary agy seats drop the options of its retired print mode; Claude keeps interactive.
+    agy: dict[str, ProviderOption] = {"model": "m", "dangerously_skip_permissions": True}
+    retired: dict[str, ProviderOption] = {"interactive": True, "print_timeout": 30}
+    assert saved("antigravity", {**agy, **retired}) == agy
+    assert saved("claude", {**kept, "interactive": True}) == {**kept, "interactive": True}

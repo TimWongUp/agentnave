@@ -102,8 +102,15 @@ def _settled(run: Run, seconds: float) -> str:
     return screen
 
 
+def merge_page(rows: Rows, page: Rows) -> None:
+    """A window cut at the screen's edge reads without its reset time; keep the whole one."""
+    for key, value in page.items():
+        if value[1] is not None or key not in rows:
+            rows[key] = value
+
+
 def read_panel(run: Run, deadline: float) -> Rows:
-    """Asks for /usage, then pages down until a page adds no window."""
+    """Asks for /usage, then pages down until the screen stops moving."""
     run.terminal.outgoing.extend(b"/usage")
     _settled(run, COMMAND_SETTLE)
     run.terminal.outgoing.extend(b"\r")
@@ -116,16 +123,16 @@ def read_panel(run: Run, deadline: float) -> Rows:
     if not rows:
         return {}
     # A window cut at the bottom of the screen reads again whole on the next page.
-    rows = panel_rows(_settled(run, SCROLL_SETTLE), datetime.now(UTC)) or rows
+    screen = _settled(run, SCROLL_SETTLE)
+    merge_page(rows, panel_rows(screen, datetime.now(UTC)))
     for _ in range(_MAX_PAGES):
         if time.monotonic() >= deadline:
             break
         run.terminal.outgoing.extend(_PAGE_DOWN)
-        page = panel_rows(_settled(run, SCROLL_SETTLE), datetime.now(UTC))
-        added = {key: value for key, value in page.items() if key not in rows}
-        rows.update(page)
-        if not added:
+        previous, screen = screen, _settled(run, SCROLL_SETTLE)
+        if screen == previous:
             break
+        merge_page(rows, panel_rows(screen, datetime.now(UTC)))
     run.terminal.outgoing.extend(b"\x1b")
     return rows
 
@@ -136,13 +143,14 @@ def usage_main(executable: str) -> int:
     deadline = time.monotonic() + USAGE_TIMEOUT
     try:
         require_version(executable)
-        directory = private_dir()
+        # In the service's own scratch directory, removed with it if this run is killed.
+        directory = private_dir(os.getcwd())
         terminal: Terminal | None = None
         try:
             args = ["--settings", settings(os.getcwd()), "--log-file", str(directory / "agy.log")]
             terminal = open_terminal(executable, args, {})
             run = Run(terminal, turn, directory / "agy.log")
-            if run.await_ready():
+            if run.await_ready(max(0.0, deadline - time.monotonic())):
                 rows = read_panel(run, deadline)
         finally:
             try:

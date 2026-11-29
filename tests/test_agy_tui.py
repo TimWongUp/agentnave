@@ -811,7 +811,7 @@ def test_usage_panel_reads_as_print_mode_rows() -> None:
     from datetime import UTC, datetime, timedelta
 
     from agentnave.adapters.usage_reset import antigravity_reset
-    from agentnave.agy_tui.usage import format_rows, panel_rows
+    from agentnave.agy_tui.usage import format_rows, merge_page, panel_rows
 
     now = datetime(2026, 11, 29, 12, 0, 30, 500, tzinfo=UTC)
     screen = "Antigravity CLI\n> /usage\n" + USAGE_PANEL
@@ -831,6 +831,10 @@ def test_usage_panel_reads_as_print_mode_rows() -> None:
     assert antigravity_reset(text, "claude-opus-5-5", now) is None
     # A screen without the panel reads as nothing, never as quota.
     assert panel_rows("Antigravity CLI\n> /usage\n? for shortcuts", now) == {}
+    # A later page that cuts a window off before its reset time keeps the whole reading.
+    rows = panel_rows(screen, now)
+    merge_page(rows, {key: (percent, None) for key, (percent, _) in rows.items()})
+    assert rows == panel_rows(screen, now)
 
 
 FAKE_USAGE_AGY = r"""

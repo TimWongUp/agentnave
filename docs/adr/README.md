@@ -59,7 +59,7 @@
 | 0053 | [员工里停用的 CLI 不能当工位](0053-disabled-cli-runs-for-no-seat.md) | 部分取代 | [ADR-0054](0054-members-need-confirmation.md)、[ADR-0063](0063-cli-model-pool-and-orchestration-precedence.md)；2026-11-17 自身修订：App 工位下拉不再列出员工外的 boss CLI，服务的宿主原生工位例外不变 |
 | 0054 | [CLI 要在员工里确认后才能用，接入 boss 时自动确认](0054-members-need-confirmation.md) | 已接受 | — |
 | 0055 | [App 在员工页更新已装的 CLI，安装只给命令](0055-app-updates-member-clis.md) | 已接受 | — |
-| 0056 | [Claude Code 改用交互模式运行](0056-claude-interactive-runtime.md) | 部分修订 | [ADR-0078](0078-startup-confirmations.md)、[ADR-0108](0108-multi-account-isolation.md)；依据更正见 [ADR-0111](0111-self-drawn-conversation-view.md)；后台任务判定与等待提醒由 [ADR-0114](0114-tui-runtime-like-a-user.md) 修订 |
+| 0056 | [Claude Code 改用交互模式运行](0056-claude-interactive-runtime.md) | 部分修订 | [ADR-0078](0078-startup-confirmations.md)、[ADR-0108](0108-multi-account-isolation.md)；依据更正见 [ADR-0111](0111-self-drawn-conversation-view.md)；后台任务判定与等待提醒由 [ADR-0114](0114-tui-runtime-like-a-user.md) 修订；受限工具与隔离席位走 `-p` 由 [ADR-0136](0136-agy-interactive-only-and-prompt-isolation.md) 取消 |
 | 0057 | [运行中的原生弹框由 boss 代答](0057-boss-answers-native-prompts.md) | 部分修订 | [ADR-0070](0070-devin-runs-over-acp.md)、[ADR-0078](0078-startup-confirmations.md)；说明措辞由 [ADR-0114](0114-tui-runtime-like-a-user.md) 修订 |
 | 0058 | [Claude 子代理统一用 Claude Code 自己存的登录](0058-claude-stored-login.md) | 已接受 | — |
 | 0059 | [Claude 的两个权限档位互为退路](0059-claude-tier-fallback.md) | 部分修订 | 受限工具运行条款由 [ADR-0136](0136-agy-interactive-only-and-prompt-isolation.md) 取消 |
@@ -139,4 +139,4 @@
 | 0133 | [按上下文在谁手里决定谁做，一次派发交一个能单独验收的结果](0133-dispatch-by-context-and-deliverable-granularity.md) | 已接受 | 修订 ADR-0073、ADR-0122、ADR-0043、ADR-0114；取代 ADR-0110；扩展 ADR-0068 的「归属」、ADR-0107、ADR-0121；沿用 ADR-0031、0087、0117、0121 |
 | 0134 | [Windows Antigravity CLI 使用交互模式](0134-windows-antigravity-interactive.md) | 部分修订 | 修订 ADR-0072、ADR-0114 第 1 节的 Windows 例外；开关与 `-p` 退路由 [ADR-0136](0136-agy-interactive-only-and-prompt-isolation.md) 取消 |
 | 0135 | [开会席位支持按顺位配置备选，新建会议自动切换并在 `list_members` 同步报告](0135-meeting-seat-fallbacks.md) | 已接受 | 修订 ADR-0083；扩展 ADR-0089 到开会席位；沿用 ADR-0083 2026-11-12 修订、ADR-0108、ADR-0127 |
-| 0136 | [Antigravity 只用交互模式、额度查询走 TUI，取消受限工具，隔离改由 prompt 约束](0136-agy-interactive-only-and-prompt-isolation.md) | 已接受 | 修订 ADR-0072、0081、0134；取消 ADR-0006、0013、0032、0059、0086、0114 第 1 节中的受限工具条款 |
+| 0136 | [Antigravity 只用交互模式、额度查询走 TUI，取消受限工具，隔离改由 prompt 约束](0136-agy-interactive-only-and-prompt-isolation.md) | 已接受 | 修订 ADR-0072、0081、0134；取消 ADR-0006、0013、0056、0032、0059、0086、0114 第 1 节中的受限工具条款 |

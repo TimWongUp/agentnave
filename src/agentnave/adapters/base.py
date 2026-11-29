@@ -136,6 +136,9 @@ class ProviderAdapter(Protocol):
     options_description: str
     default_host_cli_mode: Literal["subagent", "launch"]
     paired_options: Mapping[str, frozenset[str]]
+    # Options earlier versions saved in meeting seat records and this one no longer takes;
+    # a resumed seat drops them (ADR-0136).
+    retired_options: frozenset[str]
     # The environment variable holding a named account's configuration directory (ADR-0108),
     # and where the default account keeps it; None when the CLI takes no named account.
     account_env: str | None
@@ -192,6 +195,7 @@ class AdapterHooks:
     options_description = ""
     default_host_cli_mode: Literal["subagent", "launch"] = "subagent"
     paired_options: Mapping[str, frozenset[str]] = {}
+    retired_options: frozenset[str] = frozenset({"restricted_tools"})
     account_env: str | None = None
     account_home = ""
 

@@ -389,8 +389,8 @@ class Run:
                 return False
         return True
 
-    def await_ready(self) -> bool:
-        deadline = time.monotonic() + STARTUP_TIMEOUT
+    def await_ready(self, timeout: float = STARTUP_TIMEOUT) -> bool:
+        deadline = time.monotonic() + timeout
         previous, since = "", time.monotonic()
         tries = 0
         while time.monotonic() < deadline:
@@ -565,9 +565,9 @@ def require_version(executable: str) -> None:
         raise ValueError("AgentNave requires agy 1.5.10 or later; update agy and retry")
 
 
-def private_dir() -> Path:
+def private_dir(base_dir: str | None = None) -> Path:
     """A directory of this run's own for agy's log, removed when the run ends."""
-    base_dir = os.environ.get("AGENTNAVE_AGY_TMP") or None
+    base_dir = base_dir or os.environ.get("AGENTNAVE_AGY_TMP") or None
     if not base_dir or not Path(base_dir).is_dir():
         base_dir = str(usable_temp_dir())
     return Path(tempfile.mkdtemp(prefix="agentnave-agy-", dir=base_dir))

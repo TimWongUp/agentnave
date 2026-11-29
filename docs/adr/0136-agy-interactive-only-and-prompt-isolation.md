@@ -4,7 +4,7 @@
 - 日期：2026-11-29
 - 修订 [ADR-0072](0072-antigravity-interactive-runtime.md)、[ADR-0134](0134-windows-antigravity-interactive.md)：Antigravity 不再有 `-p` 路径与「交互模式运行」开关。
 - 修订 [ADR-0081](0081-account-cooldown-duration.md)：Antigravity 的用量查询从 `agy -p /usage` 改为交互界面的 `/usage`。
-- 修订 [ADR-0006](0006-core-rounds-and-studio-split.md)、[ADR-0013](0013-members-defaults-and-host-identity.md)、[ADR-0032](0032-cli-permission-tiers.md)、[ADR-0059](0059-claude-tier-fallback.md)、[ADR-0086](0086-windows-claude-interactive.md)、[ADR-0114](0114-tui-runtime-like-a-user.md) 第 1 节中关于 `restricted_tools`、受限工具席位与隔离会议席位的条款。
+- 修订 [ADR-0006](0006-core-rounds-and-studio-split.md)、[ADR-0056](0056-claude-interactive-runtime.md)、[ADR-0013](0013-members-defaults-and-host-identity.md)、[ADR-0032](0032-cli-permission-tiers.md)、[ADR-0059](0059-claude-tier-fallback.md)、[ADR-0086](0086-windows-claude-interactive.md)、[ADR-0114](0114-tui-runtime-like-a-user.md) 第 1 节中关于 `restricted_tools`、受限工具席位与隔离会议席位的条款。
 
 ## 背景
 
@@ -21,7 +21,7 @@ Antigravity CLI（`agy`）的交互运行时已在 macOS、Linux、Windows 默�
 - **取消受限工具**。删除 `restricted_tools` 选项及各 Adapter 的受限路径，调用方再传按未知选项报错。所有隔离统一用 prompt 约束：
   - `isolated=true` 会议只负责为每席建独立空目录并忽略调用方 `cwd`，席位照常套用权限档位与 App 默认值。
   - 约束范围由 boss 写进会议 prompt；服务不往 prompt 里自动增补内容。
-  - 已存在的会议室记录里席位存有的 `restricted_tools` 在续开时剔除。
+  - 已存在的会议室续开时，席位记录里本版不再接受的选项（`restricted_tools`，以及 agy 的 `interactive`、`print_timeout`、`disable_slash_commands`）被剔除；原隔离席位按新开隔离席位的规则补套 App 设置。
 - Claude 的交互开关与 `claude -p /usage` 不在本决定范围内，保持不变。
 
 ## 取舍
