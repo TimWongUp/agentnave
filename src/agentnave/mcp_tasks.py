@@ -581,6 +581,12 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
                     "or pass terminal=true to continue in that derived terminal, or start a new "
                     "thread (no session_id) to run in the background"
                 )
+            if not runtime.terminal_available():
+                raise ToolError(
+                    "This thread runs in a derived terminal, which this connection does not "
+                    "support; continue it from a desktop office terminal connection, or start a "
+                    "new thread (no session_id) to run in the background"
+                )
             launch.terminal = True
     if launch.terminal and not runtime.terminal_available():
         raise ToolError(runtime.TERMINAL_UNSUPPORTED)

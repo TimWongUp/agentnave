@@ -103,6 +103,18 @@ def test_all_metrics_on_a_synthetic_db(metrics: ModuleType, tmp_path: Path) -> N
     before = db.read_bytes()
     result = metrics.compute(metrics.load_tasks(db))
     assert db.read_bytes() == before
+    # A closed WAL database in a read-only folder still reads.
+    folder = tmp_path / "ro"
+    folder.mkdir()
+    wal = _db(folder / "w.db", ROWS)
+    conn = sqlite3.connect(wal)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.close()
+    folder.chmod(0o500)
+    try:
+        assert metrics.compute(metrics.load_tasks(wal)) == result
+    finally:
+        folder.chmod(0o700)
 
     status = result["status"]
     assert status["total"] == 7 and status["running"] == 1

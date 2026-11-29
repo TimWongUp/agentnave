@@ -45,15 +45,24 @@ class Task:
 
 def load_tasks(db: Path) -> list[Task]:
     """All task rows, oldest first; a body that is not a JSON object reads as empty."""
-    conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)
+    uri = db.resolve().as_uri()
     try:
-        rows = conn.execute(
+        rows = _rows(f"{uri}?mode=ro")
+    except sqlite3.OperationalError:
+        # A closed WAL database in a read-only folder: read the file as it stands.
+        rows = _rows(f"{uri}?immutable=1")
+    tasks = [_task(*row) for row in rows]
+    return sorted(tasks, key=lambda t: t.time)
+
+
+def _rows(uri: str) -> list[tuple[str, str, str | None, str, str]]:
+    conn = sqlite3.connect(uri, uri=True)
+    try:
+        return conn.execute(
             "SELECT id, provider, session_id, status, body FROM tasks ORDER BY rowid"
         ).fetchall()
     finally:
         conn.close()
-    tasks = [_task(*row) for row in rows]
-    return sorted(tasks, key=lambda t: t.time)
 
 
 def _task(row_id: str, provider: str, session_id: str | None, status: str, raw: str) -> Task:
