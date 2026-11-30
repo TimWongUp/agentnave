@@ -31,15 +31,18 @@ fn remove_legacy_path(path: &Path) {
     }
 }
 
-pub(super) fn cleanup_legacy_artifacts(config_dir: &Path, data_root: &Path) {
+pub(super) fn cleanup_legacy_artifacts(config_dir: &Path, data_root: &Path, preview: bool) {
     remove_legacy_path(&config_dir.join("derived-launches.json"));
-    remove_legacy_path(&data_root.join("push"));
+    // A preview shares the installed app's data root and never writes it.
+    if !preview {
+        remove_legacy_path(&data_root.join("push"));
+    }
 }
 
 pub(super) fn start(app: AppHandle) {
     STOP.store(false, Ordering::SeqCst);
     let root = crate::data_files::data_root();
-    cleanup_legacy_artifacts(&crate::preferences::dir(), &root);
+    cleanup_legacy_artifacts(&crate::preferences::dir(), &root, crate::PREVIEW);
     let terminals = app.state::<Terminals>().inner().clone();
     thread::spawn(move || {
         let mut state = WakeupState::default();

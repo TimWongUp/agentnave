@@ -18,7 +18,10 @@ fn cleanup_legacy_artifacts_removes_derived_launches_and_push_without_following_
     fs::write(root.join("push").join("123.json"), "{}").unwrap();
     fs::write(target.join("keep.txt"), "safe").unwrap();
 
-    cleanup_legacy_artifacts(&config, &root);
+    cleanup_legacy_artifacts(&config, &root, true);
+    assert!(root.join("push").join("123.json").exists());
+
+    cleanup_legacy_artifacts(&config, &root, false);
     assert!(!config.join("derived-launches.json").exists());
     assert!(config.join("keep.json").exists());
     assert!(!root.join("push").exists());
@@ -26,7 +29,7 @@ fn cleanup_legacy_artifacts_removes_derived_launches_and_push_without_following_
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(&target, root.join("push")).unwrap();
-        cleanup_legacy_artifacts(&config, &root);
+        cleanup_legacy_artifacts(&config, &root, false);
         assert!(fs::symlink_metadata(root.join("push")).is_err());
         assert!(target.join("keep.txt").exists());
     }
