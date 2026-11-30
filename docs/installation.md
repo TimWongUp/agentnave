@@ -73,9 +73,9 @@ test -x "$AGENTNAVE_MCP"
 Register `agentnave-mcp` under the `agentnave` name. It is the only launcher and includes saved
 tasks, group rounds, optional review and viewing. History lives in `~/.agentnave/`, unless
 `AGENTNAVE_DATA_DIR` sets another absolute directory. Provider sessions remain provider-owned.
-The tray App reads `AGENTNAVE_DATA_DIR` from its own environment. Launched from Finder it does not
-inherit shell variables and always uses `~/.agentnave`; to use another directory, run the executable
-inside the App from a terminal.
+The tray App reads `AGENTNAVE_DATA_DIR` from its own environment and uses `~/.agentnave` when the
+variable is not set there. Launched from Finder it does not inherit shell variables; to use another
+directory set in the shell, run the executable inside the App from a terminal.
 
 高级编排的工位选择保存在同一数据根的 `orchestration.json`（默认
 `~/.agentnave/orchestration.json`）；CLI 可用模型与员工确认保存在 `members.json`，评审工位
