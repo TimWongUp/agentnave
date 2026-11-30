@@ -122,6 +122,7 @@ class TaskRecord(BaseModel):
     cwd: str
     prompt: str
     session_id: str | None = None
+    # Records from before ADR-0139 may say "terminal"; new tasks never set it and nothing reads it.
     execution_mode: Literal["background", "terminal"] = "background"
     status: str = "running"
     output: str = ""
@@ -147,7 +148,6 @@ class TaskRecord(BaseModel):
     # Message ids this task had injected into its prompt; the saved prompt stays the manager's.
     forward: list[str] = Field(default_factory=lambda: [])
     prompts: list[dict[str, object]] = Field(default_factory=list[dict[str, object]])
-    native_anchor: dict[str, object] | None = None
 
 
 class Conversation(BaseModel):

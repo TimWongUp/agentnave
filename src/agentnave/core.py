@@ -25,7 +25,6 @@ from agentnave import accounts, provider_health
 from agentnave.adapters import ProviderAdapter, get_adapter
 from agentnave.adapters.base import AdapterHooks, PreparedCommand, parse_json_object
 from agentnave.background_tasks import (
-    BACKGROUND_TASKS_PENDING,
     BACKGROUND_WAIT_REMINDER_SECONDS,
     BackgroundTasksState,
     BackgroundWaitTracker,
@@ -56,9 +55,7 @@ from agentnave.progress_stall import (
     progress_stall_guard,
     progress_stalled_error,
 )
-from agentnave.push_capability import TrayIdentity
 from agentnave.temp_dir import usable_temp_dir
-from agentnave.terminal_execution import TerminalLaunch, TerminalRun, execute_run
 from agentnave.usage_probe import run_usage_query
 from agentnave.warm_pool import (
     KEEP_SECONDS,
@@ -649,13 +646,6 @@ NO_QUESTIONS_INSTRUCTIONS = (
     "further within your permissions, stop at that point and tell me where you got to and what "
     "needs deciding."
 )
-DERIVED_INSTRUCTIONS = (
-    "Please handle this within your current permissions without bypassing them. You can use "
-    "AgentNave to run background tasks or hold meetings if needed, but don't open another "
-    "terminal session through it. If anything is unclear, feel free to ask me here. In your "
-    "final reply, let me know about any unmet requirements, unchecked scope, blockers, "
-    "decisions, or additional permissions needed."
-)
 READ_ONLY_INSTRUCTIONS = (
     "This is a read-only task, so please leave files unchanged and don't commit, push, send "
     "messages, or post comments. Feel free to read files and run read-only commands and tests, "
@@ -688,9 +678,6 @@ class InvocationManager:
         self.health_root: Path | None = None
         self._spawn_locks: dict[str, asyncio.Lock] = {}
         self._last_spawn: dict[str, float] = {}
-        self.terminal_runs: dict[str, TerminalRun] = {}
-        self.terminal_reconcilers: set[asyncio.Task[None]] = set()
-        self.settled_requests: list[dict[str, object]] = []
 
     def _next_seq(self) -> int:
         self._seq += 1
@@ -729,7 +716,6 @@ class InvocationManager:
         prepared: PreparedCommand | None = None,
         claim: IO[bytes] | None = None,
         on_settled: Callable[[str, InvocationStatus], None] | None = None,
-        terminal: TerminalLaunch | None = None,
         isolated: bool = False,
     ) -> str:
         """Start one run; it owns claim (a reserve() result, taken here when omitted) from this
@@ -753,48 +739,9 @@ class InvocationManager:
                 record.prompts.encode = adapter.encode_prompt_answer
                 record.prompts.changed = lambda: self._prompts_changed(invocation_id)
             self._records[invocation_id] = record
-            if terminal is None:
-                record.task = asyncio.create_task(
-                    self._execute(record, adapter, prepared, invocation_id, on_settled)
-                )
-            else:
-
-                def started(item: dict[str, object]) -> None:
-                    record.phase = InvocationPhase.RUNNING
-                    session_id = item.get("session_id")
-                    if isinstance(session_id, str) and session_id:
-                        record.session_id = session_id
-
-                def blocked(code: str, message: str) -> None:
-                    if code == BACKGROUND_TASKS_PENDING:
-                        # Same once-per-dispatch guard as helpers; never in reported_errors.
-                        if record.background_reminder_sent:
-                            return
-                        record.background_reminder_sent = True
-                    elif code in record.reported_errors:
-                        return
-                    else:
-                        record.reported_errors.add(code)
-                    record.raise_attention(InvocationError(code, message))
-
-                instructions = DERIVED_INSTRUCTIONS
-                if request.read_only:
-                    instructions += f" {READ_ONLY_INSTRUCTIONS}"
-                if request.extra_instructions:
-                    instructions += f" {request.extra_instructions}"
-                run = TerminalRun(
-                    terminal,
-                    request,
-                    invocation_id,
-                    f"{instructions}{TASK_SEPARATOR}{request.prompt}",
-                    lambda _item: None,
-                    started,
-                    self.ack_terminal_request,
-                    on_blocked=blocked,
-                    session_id=request.session_id,
-                )
-                self.terminal_runs[invocation_id] = run
-                record.task = asyncio.create_task(self._execute_terminal(record, run, on_settled))
+            record.task = asyncio.create_task(
+                self._execute(record, adapter, prepared, invocation_id, on_settled)
+            )
         except BaseException:
             if claim is not None:
                 release_and_remove(claim, Path(claim.name))
@@ -982,9 +929,9 @@ class InvocationManager:
     ) -> bool:
         """Queue the one-shot background_tasks_pending execution_blocked alert (ADR-0114).
 
-        Shared by interactive helpers and derived-terminal push receipt bridges. Never feeds
-        account health classification or cooldown, never includes reply body, and leaves the
-        invocation running so a terminal outcome delivers directly if it arrives first.
+        Raised by interactive helpers. Never feeds account health classification or cooldown,
+        never includes reply body, and leaves the invocation running so a terminal outcome
+        delivers directly if it arrives first.
         """
         record = self._records.get(invocation_id)
         if record is None or record.background_reminder_sent or not record.accepts_reminders():
@@ -1077,26 +1024,6 @@ class InvocationManager:
 
     async def cancel(self, invocation_id: str) -> InvocationResult:
         record = self._record(invocation_id)
-        if (
-            (run := self.terminal_runs.get(invocation_id)) is not None
-            and record.task is not None
-            and not record.task.done()
-        ):
-            outcome = await run.cancel()
-            if outcome == "not_safe_to_interrupt":
-                reason = (
-                    run.cancel_reason or "Terminal could not safely identify the requested turn"
-                )
-                raise ValueError(
-                    f"{reason}; it was not interrupted and the turn may still be running. "
-                    "Check its state with wait(wait_seconds=0) or read_conversation "
-                    "before retrying; do not re-dispatch blindly"
-                )
-            result = await self.wait(invocation_id)
-            if result is None:
-                raise RuntimeError("terminal invocation did not terminate")
-            record.result_read = True
-            return result
         record.phase = InvocationPhase.STOPPING
         for prompt in record.prompts.pending():
             try:
@@ -1126,28 +1053,8 @@ class InvocationManager:
             for invocation_id, record in self._records.items()
             if record.task is not None and not record.task.done()
         ]
-        for run in self.terminal_runs.values():
-            run.stop.set()
-        await asyncio.gather(
-            *(
-                self.wait(item) if item in self.terminal_runs else self.cancel(item)
-                for item in active
-            ),
-            return_exceptions=True,
-        )
-        await asyncio.gather(*self.terminal_reconcilers, return_exceptions=True)
+        await asyncio.gather(*(self.cancel(item) for item in active), return_exceptions=True)
         await self._pool.close()
-
-    def ack_terminal_request(self, request_id: str, tray: TrayIdentity) -> None:
-        ack: dict[str, object] = {
-            "tray_pid": tray.pid,
-            "tray_started_at": tray.started_at,
-            "request_id": request_id,
-        }
-        if ack not in self.settled_requests:
-            self.settled_requests.append(ack)
-            if self.on_inbox_change:
-                self.on_inbox_change()
 
     def forget_finished(self, invocation_ids: set[str]) -> int:
         removed = 0
@@ -1157,8 +1064,6 @@ class InvocationManager:
                 if record.cleanup_handle is not None:
                     record.cleanup_handle.cancel()
                 del self._records[invocation_id]
-                if terminal_run := self.terminal_runs.pop(invocation_id, None):
-                    terminal_run.stop.set()
                 if self.on_forget is not None:
                     self.on_forget(invocation_id)
                 removed += 1
@@ -1401,23 +1306,6 @@ class InvocationManager:
                     record.process = None
                     record.tool_names.clear()
                     record.prompts.close()
-
-    async def _execute_terminal(
-        self,
-        record: _InvocationRecord,
-        run: TerminalRun,
-        on_settled: Callable[[str, InvocationStatus], None] | None,
-    ) -> InvocationResult:
-        request = record.request
-        if request.session_id is not None:
-            # The tray resumes the native session itself: no kept process may still serve it.
-            await self._pool.release(request.provider, request.session_id)
-        return await execute_run(
-            run,
-            lambda result: self._settle_session(record, result),
-            self.terminal_reconcilers,
-            on_settled,
-        )
 
     def _command_for(
         self, record: _InvocationRecord, prepared: PreparedCommand

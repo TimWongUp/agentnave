@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import shutil
 import sys
 import time
 from collections import Counter
@@ -78,7 +79,6 @@ from agentnave.orchestration_roles import (
     role_catalog,
     seat_role,
 )
-from agentnave.push_capability import PUSH_AGAIN, PUSH_NEXT, app_can_push
 from agentnave.retention import Retention
 from agentnave.store import Review
 from agentnave.t3 import (
@@ -199,35 +199,6 @@ def t3_active_mode() -> T3OrchestrationMode | None:
     return _t3_active_mode(HOST)
 
 
-def is_derived_session(root: Path | None = None) -> bool:
-    """Whether this process runs inside an App-managed derived terminal session."""
-    if os.environ.get("AGENTNAVE_DERIVED_SESSION") == "1":
-        return True
-    if sys.platform != "darwin":
-        return False
-    from agentnave.push_capability import find_tray, has_ancestor_in
-    from agentnave.terminal_requests import read_tray
-
-    resolved_root = data_root() if root is None else root
-    tray = find_tray(resolved_root, None)
-    snapshot = read_tray(resolved_root, tray) if tray else None
-    if not snapshot:
-        return False
-    derived_raw = snapshot.get("derived_pids")
-    if not isinstance(derived_raw, list):
-        return False
-    derived_pids = {
-        item
-        for item in cast(list[object], derived_raw)
-        if isinstance(item, int) and not isinstance(item, bool) and item > 1
-    }
-    return bool(derived_pids and has_ancestor_in(derived_pids, stop_pid=tray.pid if tray else None))
-
-
-def _push_disabled(_root: Path, _provider: str | None) -> bool:
-    return False
-
-
 def wait_guidance(
     *,
     again: bool = False,
@@ -237,7 +208,6 @@ def wait_guidance(
     started_at = (
         ctx.request_context.lifespan_context.inbox_snapshot.started_at if ctx is not None else 0.0
     )
-    can_push = _push_disabled if is_derived_session() else app_can_push
     return build_wait_guidance(
         HOST,
         root=data_root(),
@@ -245,7 +215,6 @@ def wait_guidance(
         started_at=started_at,
         boss_key=boss_key,
         again=again,
-        can_push=can_push,
         watch_supported=watch_host_cli_supported,
         # The command's quoting is only known to survive POSIX shells (ADR-0121).
         t3_main=current_t3_mode(HOST) == "main" and sys.platform != "win32",
@@ -256,32 +225,6 @@ def wait_guidance(
 def already_waiting_next() -> str:
     """next for a wait refused because an earlier blocking inbox wait holds the inbox."""
     return TASK_ALREADY_WAITING if wait_tasks_active() else ALREADY_WAITING
-
-
-TERMINAL_UNSUPPORTED = (
-    "terminal is not supported by this connection; omit terminal to "
-    "run in the background, or start it from a desktop office terminal connection that "
-    "supports it"
-)
-
-
-def terminal_available() -> bool:
-    if sys.platform != "darwin" or os.environ.get("AGENTNAVE_DERIVED_SESSION") == "1":
-        return False
-    from agentnave.push_capability import find_tray
-    from agentnave.terminal_requests import read_tray
-
-    root = data_root()
-    if is_derived_session(root):
-        return False
-    tray = find_tray(root, None)
-    snapshot = read_tray(root, tray) if tray else None
-    if not snapshot:
-        return False
-    providers = snapshot.get("terminal_providers")
-    return isinstance(providers, list) and any(
-        name in ("claude", "codex", "antigravity") for name in cast(list[object], providers)
-    )
 
 
 ALREADY_WAITING = (
@@ -526,10 +469,6 @@ class Runtime:
         if self._inbox_closed:
             return
         try:
-            from agentnave.terminal_requests import outstanding_acknowledgements
-
-            pending = outstanding_acknowledgements(data_root(), self.manager.settled_requests)
-            self.manager.settled_requests = pending
             states = collect_inbox_state(
                 self.conversations, self._waiting_workspaces(), self.cancelling
             )
@@ -538,11 +477,7 @@ class Runtime:
                 if delivered_bosses
                 else self.inbox_tracker.project(states)
             )
-            self.inbox_snapshot.publish(bosses, pending)
-            if pending:
-                self._inbox_scheduled = asyncio.get_running_loop().call_later(
-                    0.5, self.refresh_inbox
-                )
+            self.inbox_snapshot.publish(bosses)
         except (OSError, ValueError, KeyError):
             logging.getLogger(__name__).warning("Could not publish inbox state", exc_info=True)
 
@@ -565,6 +500,15 @@ class Runtime:
             logging.getLogger(__name__).warning("Could not remove inbox state", exc_info=True)
 
 
+def remove_spawn_requests(root: Path) -> None:
+    """Remove the App terminal task requests this service wrote before ADR-0139."""
+    directory = root / "spawn-requests"
+    if directory.is_symlink():
+        directory.unlink()
+    elif directory.exists():
+        shutil.rmtree(directory)
+
+
 @asynccontextmanager
 async def _lifespan(_server: MCPServer[Runtime]) -> AsyncGenerator[Runtime]:
     runtime = Runtime()
@@ -572,6 +516,10 @@ async def _lifespan(_server: MCPServer[Runtime]) -> AsyncGenerator[Runtime]:
         await asyncio.to_thread(runtime.conversations.isolated.recover)
     except (OSError, ValueError):
         logging.getLogger(__name__).warning("Isolated directory recovery failed", exc_info=True)
+    try:
+        await asyncio.to_thread(remove_spawn_requests, data_root())
+    except OSError:
+        logging.getLogger(__name__).warning("Could not remove spawn-requests", exc_info=True)
     try:
         yield runtime
     finally:
@@ -815,8 +763,6 @@ class _Server(MCPServer[Runtime]):
                     continue
             schema = json.loads(json.dumps(tool.input_schema))
             schema["additionalProperties"] = False
-            if tool.name == "start_agent" and not terminal_available():
-                schema.get("properties", {}).pop("terminal", None)
             output = json.loads(json.dumps(tool.output_schema))
             _filter_role_schema(schema, groups, image_enabled, input_ids, medium)
             if decision and tool.name == "start_agent":
@@ -868,8 +814,6 @@ class _Server(MCPServer[Runtime]):
                     raise ToolError(_validation_error(exc.__cause__)) from exc.__cause__
                 raise
         else:
-            if name == "start_agent" and "terminal" in arguments and not terminal_available():
-                raise ToolError(TERMINAL_UNSUPPORTED)
             tool = self._tool_manager.get_tool(name)
             if tool is not None:
                 _check_arguments(name, arguments, tool.parameters)
@@ -1374,8 +1318,6 @@ __all__ = [
     "CLAUDE_SHORT_WAIT_NEXT",
     "CLAUDE_SHORT_WAIT_AGAIN",
     "BLOCKING_WAIT_AGAIN",
-    "PUSH_NEXT",
-    "PUSH_AGAIN",
     "NATIVE_SEAT_NEXT",
     "native_seat_guidance",
     "build_mcp_instructions",

@@ -44,9 +44,7 @@ class InboxSnapshot:
         self.started_at = _default_started_at(pid) if started_at is None else float(started_at)
         self._last: dict[str, object] | None = None
 
-    def publish(
-        self, bosses: dict[str, BossInbox], settled_requests: list[dict[str, object]] | None = None
-    ) -> None:
+    def publish(self, bosses: dict[str, BossInbox]) -> None:
         live = {
             key: value
             for key, value in bosses.items()
@@ -58,11 +56,9 @@ class InboxSnapshot:
             "started_at": self.started_at,
             "bosses": live,
         }
-        if settled_requests:
-            document["settled_requests"] = settled_requests
         if document == self._last:
             return
-        if not live and not settled_requests:
+        if not live:
             self.path.unlink(missing_ok=True)
             self._last = document
             return
