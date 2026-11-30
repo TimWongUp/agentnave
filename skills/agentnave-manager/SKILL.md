@@ -19,7 +19,7 @@ description: 通过 AgentNave 开会、评审、转交、多个可写任务并�
 
 私聊用 `start_agent`（一个 CLI 做一项任务，结果只回给 boss），会议室用 `run_round`（答案在席位间共享），两者都用 `wait` 收结果。其余工具：`answer_prompt` 代答弹框，`cancel` 取消，`decide_answers` 审核会议答案，`list`、`read_conversation` 读历史，`list_members` 查工位和组员，`clear_provider_cooldown` 解除冷却，`handover` 转交和接手。
 
-在 T3 Code 主线程、当前编排档位支持 T3 模式（分工协作、决策模型、自定义）且开启 T3 编排时，单独任务与评审改由 `recommend_seat` 取候选后交 T3 的 `delegate_task` 执行（分工协作与自定义先不带任务调 `recommend_seat` 取 T3 工位再传 `seat`，决策模型可省略 `seat` 由决策模型选；先查后改的调查在 `access="read"` 时标 `may_implement=true` 或指定非生图可写工位，确认后对同一子线程用 `t3_thread_send(mode="queue")` 续接；工位的账号、模型和推理档是用户指定的设置，同 CLI 也用 `delegate_task`；用户点名 CLI、T3 账号或模型时按 T3 自己的模型列表直接按点名派；`list_members` 只用来选会议成员），T3 工作区与收尾见[多任务编排](references/workflows.md#t3-code-工作区与收尾)，本 Skill 其余部分仅用于开会、评审方法与跨 T3 的 `handover`（会议等待按回执 `next`）。
+在 T3 Code 主线程、当前编排档位支持 T3 模式（分工协作、决策模型、自定义）且开启 T3 编排时，单独任务与评审改由 `recommend_seat` 取候选后交 T3 的 `delegate_task` 执行（分工协作与自定义先不带任务调 `recommend_seat` 取 T3 工位再传 `seat`，决策模型可省略 `seat` 由决策模型选；先查后改的调查在 `access="read"` 时标 `may_implement=true` 或指定非生图可写工位，确认后对同一子线程用 `t3_thread_send(mode="queue")` 续接；工位的账号、模型和推理档是用户指定的设置，同 CLI 也用 `delegate_task`；用户点名 CLI、T3 账号或模型时按 T3 自己的模型列表直接按点名派；这些工位只对本机有效，派到其他机器（`target.environmentId`）时不调 `recommend_seat`，从 `orchestrator_capabilities(environmentId)` 依次取点名的、标为收藏的、按难度合用的模型，显式写出 `providerInstanceId` 和 `model`；`list_members` 只用来选会议成员），T3 工作区与收尾见[多任务编排](references/workflows.md#t3-code-工作区与收尾)，本 Skill 其余部分仅用于开会、评审方法与跨 T3 的 `handover`（会议等待按回执 `next`）。
 
 下面的情况按需再读对应参考，同一上下文只读一次：
 

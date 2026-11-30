@@ -49,7 +49,12 @@ T3_HIDDEN_DISPATCH_TOOLS = frozenset({"start_agent", "start_agents"})
 
 _T3_MAIN_TAIL = (
     "Call delegate_task per item with candidate[0].target and clientRequestId; switch only if "
-    "T3 creates no task and rejects target/option. No start_agent; run_round is for meetings "
+    "T3 creates no task and rejects target/option. Seats are this machine's: for a task on "
+    "another machine (target.environmentId), skip recommend_seat and set providerInstanceId and "
+    "model from orchestrator_capabilities(environmentId): the user's named model first, then one "
+    "marked favorite, then one fitting the task's difficulty; say which you used. Left out, they "
+    "are inherited from this thread, which can be a different backend there. No start_agent; "
+    "run_round is for meetings "
     "(list_members is for meeting members only). Use delegate_task isolation, not unsolicited "
     "t3_worktree_handoff; handover crosses T3. In a T3 delegated child thread, do only your task; "
     "dispatch/meetings/handover are refused. "
@@ -57,14 +62,14 @@ _T3_MAIN_TAIL = (
 
 T3_MAIN_INSTRUCTIONS_DECISION = (
     "T3 orchestration (decision mode): unless the user named a CLI, T3 account or model, call "
-    "recommend_seat(tasks) before any delegate_task or built-in subagent so the decision model "
-    "picks seats. " + _T3_MAIN_TAIL
+    "recommend_seat(tasks) before any delegate_task on this machine or built-in subagent so the "
+    "decision model picks seats. " + _T3_MAIN_TAIL
 )
 
 T3_MAIN_INSTRUCTIONS_BOSS = (
     "T3 orchestration (boss picks seats): unless the user named a CLI, T3 account or model, call "
-    "recommend_seat(tasks) with seat from recommend_seat() before any delegate_task or built-in "
-    "subagent. " + _T3_MAIN_TAIL
+    "recommend_seat(tasks) with seat from recommend_seat() before any delegate_task on this "
+    "machine or built-in subagent. " + _T3_MAIN_TAIL
 )
 
 T3_MAIN_SKILL = (
@@ -74,7 +79,8 @@ T3_MAIN_SKILL = (
 
 _RECOMMEND_DESC_DECISION = (
     "List the T3 Code seat catalog (when tasks is omitted or empty) or choose T3 seats and "
-    "ordered delegate_task targets for 1–8 tasks; never starts anything.\n\n"
+    "ordered delegate_task targets for 1–8 tasks; never starts anything. Seats are this "
+    "machine's T3 instances, not for target.environmentId.\n\n"
     "Omit tasks or pass [] to read configured T3 task seats, review roles, mode, and "
     "random_candidates without calling the decision model or creating a clientRequestId. "
     "With 1–8 tasks in decision mode, omit seat so the decision model picks among usable task "
@@ -92,7 +98,8 @@ _RECOMMEND_DESC_DECISION = (
 
 _RECOMMEND_DESC_BOSS = (
     "List the T3 Code seat catalog (when tasks is omitted or empty) or resolve explicit T3 "
-    "seats into ordered delegate_task targets for 1–8 tasks; never starts anything.\n\n"
+    "seats into ordered delegate_task targets for 1–8 tasks; never starts anything. Seats are "
+    "this machine's T3 instances, not for target.environmentId.\n\n"
     "Omit tasks or pass [] to read configured T3 task seats, review roles, mode, and "
     "random_candidates without creating a clientRequestId. With 1–8 tasks in this mode the "
     "boss chooses seats: pass seat on every item using a fixed role name (such as worker-easy "

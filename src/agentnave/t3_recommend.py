@@ -66,7 +66,8 @@ T3_IMAGE_BRIEF_SUFFIX = (
 )
 
 T3_RECOMMEND_NEXT = (
-    "Nothing was started. Before your first delegate_task in this thread, call T3's "
+    "Nothing was started. These targets are this machine's: never add target.environmentId. "
+    "Before your first delegate_task in this thread, call T3's "
     "orchestrator_capabilities as T3 requires (a target not listed there may still be usable). "
     "For each selected item, call T3's delegate_task once copying target (including options: [] "
     "when empty) and clientRequestId verbatim; each seat's account, model, and reasoning options "
