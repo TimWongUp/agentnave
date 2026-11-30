@@ -1,7 +1,8 @@
 # ADR-0059：Claude 的两个权限档位互为退路
 
-- 状态：已接受
+- 状态：部分修订
 - 日期：2026-11-05
+- 受限工具运行条款由 [ADR-0136](0136-agy-interactive-only-and-prompt-isolation.md) 取消。
 - 修订 [ADR-0032](0032-cli-permission-tiers.md)：Claude Code 两档所选的权限模式不可用时，改用另一档的模式重跑一次。
 
 ## 背景

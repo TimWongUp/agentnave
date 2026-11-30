@@ -1,7 +1,8 @@
 # ADR-0086：Windows Claude Code 使用交互模式
 
-- 状态：已接受
+- 状态：部分修订
 - 日期：2026-11-12
+- 受限工具使用 `-p` 的条款由 [ADR-0136](0136-agy-interactive-only-and-prompt-isolation.md) 取消。
 - 修订 [ADR-0056](0056-claude-interactive-runtime.md) 的 Windows 运行方式。
 
 ## 背景

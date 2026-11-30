@@ -28,7 +28,6 @@ from agentnave.adapters.base import (
     parse_json_object,
     provider_bin_dirs,
     resolve_executable,
-    restricted_options,
 )
 from agentnave.adapters.quota_reset import parse_reset
 from agentnave.adapters.usage_reset import CODEX_REQUESTS, codex_answered, codex_output_reset
@@ -288,8 +287,7 @@ class CodexAdapter(AdapterHooks):
         "dangerously_bypass_approvals_and_sandbox), "
         "sandbox (read-only, workspace-write or danger-full-access), "
         "dangerously_bypass_approvals_and_sandbox "
-        "(boolean; true skips approvals and disables sandboxing; false or omitted adds no flag), "
-        "restricted_tools (boolean; native read/tool restrictions)"
+        "(boolean; true skips approvals and disables sandboxing; false or omitted adds no flag)"
     )
     _options = {
         "skip_git_repo_check",
@@ -348,7 +346,6 @@ class CodexAdapter(AdapterHooks):
         return tuple(argv)
 
     def prepare(self, request: InvocationRequest) -> PreparedCommand:
-        request, discussion = restricted_options(request, self)
         # Options are checked first, so a missing install never hides an invalid request.
         options = self.option_args(request)
         source = _source()
@@ -356,9 +353,9 @@ class CodexAdapter(AdapterHooks):
         if source is not None and executable == "codex":
             name = "桌面端内置" if source == "desktop" else "独立"
             raise FileNotFoundError(f"指定的 Codex {name} CLI 不可用；请在员工设置中更换来源")
-        exec_command = self._exec_command(request, executable, options, discussion)
+        exec_command = self._exec_command(request, executable, options)
         mode = _fixed_permissions(request.provider_options)
-        if mode is None or discussion:
+        if mode is None:
             return exec_command
         # A kept process serves the next turns of the thread it started; a run that would not
         # be kept, and any other resume, runs exec, which resolves its permissions itself.
@@ -411,7 +408,6 @@ class CodexAdapter(AdapterHooks):
         request: InvocationRequest,
         executable: str,
         options: tuple[str, ...],
-        discussion: bool,
     ) -> PreparedCommand:
         argv = [executable, "exec"]
         if request.session_id is not None:
@@ -420,18 +416,6 @@ class CodexAdapter(AdapterHooks):
         # Always allowed outside a Git repository: a dispatched task's cwd is chosen by the boss
         # and may not be a repo, and Codex otherwise refuses to run at all.
         argv.append("--skip-git-repo-check")
-        if discussion:
-            # Keep native auth and persistence, but omit user MCP/config and local read tools.
-            argv.append("--ignore-user-config")
-            for feature in ("shell_tool", "unified_exec", "view_image", "apps", "multi_agent"):
-                argv.extend(("--disable", feature))
-            for setting in (
-                'web_search="disabled"',
-                'sandbox_mode="read-only"',
-                'approval_policy="never"',
-            ):
-                argv.extend(("--config", setting))
-
         argv.extend(options)
 
         if request.session_id is not None:

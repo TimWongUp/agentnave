@@ -209,10 +209,6 @@
       key: "claude_interactive",
       tip: () => L("用终端界面驱动 Claude Code，代替 -p。子任务会出现在 Claude 的 /resume 列表和历史记录里，不想留这些痕迹就关掉。", "Drives Claude Code through its terminal UI instead of -p. Subtasks then appear in Claude’s /resume list and history; turn this off if you don’t want those traces."),
     },
-    antigravity: {
-      key: "antigravity_interactive",
-      tip: () => L("用终端界面驱动 Antigravity CLI，代替 -p；需要 agy 1.5.10 或更新版本。", "Drives Antigravity CLI through its terminal UI instead of -p; requires agy 1.5.10 or later."),
-    },
   };
 
   function renderInteractive(provider) {

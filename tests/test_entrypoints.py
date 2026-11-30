@@ -1787,12 +1787,12 @@ async def test_members_read_missing_and_fresh_files_without_preparing_commands(
             "modes": {},
             "defaults": {"discussion": {"codex": "chosen"}},
         }
-        clis["antigravity"]["models"]["chosen"] = {"options": {"restricted_tools": True}}
+        clis["antigravity"]["models"]["chosen"] = {"options": {"sandbox": True}}
         clis["codex"]["models"]["bad-option"] = {"options": {"unknown": True}}
         clis["codex"]["models"]["bad-type"] = {"options": {"approve_for_me": "true"}}
         clis["antigravity"]["models"]["bad-restricted"] = {
             "options": {"restricted_tools": True, "sandbox": True}
-        }
+        }  # restricted_tools is no option since ADR-0136
         seats = {
             "correctness-reviewer": {"provider": "grok", "model": "chosen", "effort": "high"},
             "security-reviewer": {"provider": "codex", "model": "chosen"},
@@ -5130,6 +5130,7 @@ async def test_decision_image_fallback_skips_host_cli(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("agy_direct")
 async def test_host_cli_modes_and_group_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -5206,9 +5207,6 @@ async def test_host_cli_modes_and_group_fallback(
         monkeypatch.setattr(mcp_runtime, "HOST", Host("antigravity", "parent"))
         monkeypatch.setattr(mcp_runtime, "EXCLUDED_PROVIDERS", frozenset({"antigravity"}))
         (root / "provider-health.json").unlink(missing_ok=True)
-        (root / "settings.json").write_text(
-            json.dumps({"version": 1, "antigravity_interactive": False})
-        )
         (root / "orchestration.json").write_text(json.dumps({"version": 1}))
         seat.clear()
         seat.update(provider="antigravity", model="gemini-4-carbon-low")
@@ -7277,7 +7275,6 @@ async def test_run_round_meeting_seat_fallbacks_and_t3_list_members(
                 {},
                 document=None,
                 permissions=None,
-                restricted=False,
                 excluded=frozenset(),
                 installed=lambda name: name != "grok",
                 health=provider_health.active(root),

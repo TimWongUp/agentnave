@@ -15,7 +15,6 @@ from pydantic import BaseModel, Field, model_validator
 from agentnave import accounts, provider_health
 from agentnave.accounts import AccountListing
 from agentnave.adapters import get_adapter
-from agentnave.adapters.base import restricted_options
 from agentnave.host import Host, HostName, HostSource
 from agentnave.host_choice import host_cli_mode
 from agentnave.member_policy import (
@@ -131,8 +130,6 @@ _MODEL_EXECUTION_OPTIONS = frozenset(
         "tools",
         "mode",
         "project",
-        "restricted_tools",
-        "disable_slash_commands",
         "interactive",
     }
 )
@@ -191,8 +188,7 @@ PERMISSION_KEYS: dict[str, frozenset[str]] = {
 def validate_provider_options(request: InvocationRequest) -> None:
     adapter = get_adapter(request.provider)
     try:
-        normalized, _ = restricted_options(request, adapter)
-        adapter.option_args(normalized)
+        adapter.option_args(request)
     except ValueError as exc:
         raise AdapterOptionsError(str(exc)) from exc
 
@@ -300,7 +296,6 @@ class MemberFile(StrictModel):
         options: Mapping[str, ProviderOption],
         excluded: frozenset[str],
         *,
-        restricted: bool = False,
         seat: frozenset[str] = frozenset(),
         scenario: bool = True,
         seat_selected: bool = False,
@@ -346,8 +341,6 @@ class MemberFile(StrictModel):
             if model is None and key in _MODEL_EXECUTION_OPTIONS:
                 continue
             if key in blocked:
-                continue
-            if restricted and key not in adapter.restricted_extra_options:
                 continue
             if key not in result:
                 result[key] = value
@@ -449,13 +442,11 @@ def _checked_settings(document: object) -> dict[str, object]:
         or version != 1
         or not _is_limit(settings.get("max_running", DEFAULT_MAX_RUNNING))
         or type(settings.get("claude_interactive", False)) is not bool
-        or type(settings.get("antigravity_interactive", False)) is not bool
         or not _is_account_concurrency(settings.get("account_concurrency", {}))
     ):
         raise ValueError(
-            "needs version 1, max_running between 1 and 32, optional booleans "
-            "claude_interactive and antigravity_interactive and optional account_concurrency "
-            "mapping a CLI to 1..10 or null"
+            "needs version 1, max_running between 1 and 32, optional boolean "
+            "claude_interactive and optional account_concurrency mapping a CLI to 1..10 or null"
         )
     return settings
 
@@ -499,11 +490,6 @@ def read_account_concurrency(provider: str) -> int | None:
 def read_claude_interactive() -> bool:
     """The interactive Claude runtime is on unless the App turned it off (ADR-0056)."""
     return cast(bool, _read_settings().get("claude_interactive", True))
-
-
-def read_antigravity_interactive() -> bool:
-    """The interactive agy runtime is on unless the App turned it off (ADR-0072)."""
-    return cast(bool, _read_settings().get("antigravity_interactive", True))
 
 
 def read_history_retention_days(root: Path | None = None) -> int | None:
@@ -663,7 +649,6 @@ def apply_member(
     options: Mapping[str, ProviderOption],
     excluded: frozenset[str],
     *,
-    restricted: bool = False,
     permissions: PermissionFile | None = None,
     seat: frozenset[str] = frozenset(),
     scenario: bool = True,
@@ -675,7 +660,6 @@ def apply_member(
             provider,
             options,
             excluded,
-            restricted=restricted,
             seat=seat,
             scenario=scenario,
             seat_selected=seat_selected,
@@ -683,22 +667,10 @@ def apply_member(
     else:
         check_excluded(mode, provider, excluded)
         result, applied = dict(options), []
-    # Restricted runs take no tools, so no permission tier either.
-    if not restricted and result.get("restricted_tools") is not True:
-        apply_permission(permissions, provider, options, result, applied)
-        if provider == "claude" and "interactive" not in result and read_claude_interactive():
-            result["interactive"] = True
-            applied.append("interactive")
-        if (
-            provider == "antigravity"
-            and "interactive" not in result
-            # Only with permissions skipped, and without the options only print mode takes.
-            and result.get("dangerously_skip_permissions") is True
-            and not {"print_timeout", "disable_slash_commands"} & set(result)
-            and read_antigravity_interactive()
-        ):
-            result["interactive"] = True
-            applied.append("interactive")
+    apply_permission(permissions, provider, options, result, applied)
+    if provider == "claude" and "interactive" not in result and read_claude_interactive():
+        result["interactive"] = True
+        applied.append("interactive")
     if "effort" not in result:
         add_cli_effort(
             document, mode, provider, result, applied, scenario=scenario and not seat_selected

@@ -4,6 +4,7 @@
 - 配额冷却按请求模型记录的条款由 [ADR-0090](0090-quota-group-cooldown-and-host-cli-choice.md) 修订为优先按 Adapter 声明的额度组记录；认证、计费规则不变。
 - 多账号冷却与清除粒度由 [ADR-0108](0108-multi-account-isolation.md) 修订：具名账号在 `provider-health.json` 的 `accounts.<id>` 下独立冷却与解冷，认证冷却按整账号记。
 - 日期：2026-11-11
+- Antigravity 的用量查询由 `agy -p /usage` 改为交互界面 `/usage`，见 [ADR-0136](0136-agy-interactive-only-and-prompt-isolation.md)。
 - 修订 [ADR-0024](0024-consolidated-tools-and-private-review.md) 的工具集合：新增 `clear_provider_cooldown`。
 - 2026-11-13 修订本篇「配额仅在有可靠重置时间时冷却」：先用 CLI 自带的用量查询取重置时间，取不到则冷却一小时，见文末「用量查询补充与固定一小时兜底」。
 

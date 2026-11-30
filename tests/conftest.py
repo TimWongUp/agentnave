@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +15,10 @@ from mcp_types import CallToolResult, InputRequiredResult, TextContent
 
 from agentnave import mcp_server, members, t3
 from agentnave.adapters import base, codex
+from agentnave.adapters.antigravity import AntigravityAdapter
+from agentnave.adapters.base import PreparedCommand
 from agentnave.core import InvocationManager
+from agentnave.models import InvocationRequest
 
 
 @pytest.fixture(autouse=True)
@@ -36,9 +40,22 @@ def codex_auto_source(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def claude_over_print(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Fake Claude and agy CLIs here speak print mode; a test of an interactive default restores it.
+    # Fake Claude CLIs here speak print mode; a test of the interactive default restores it.
     monkeypatch.setattr(members, "read_claude_interactive", lambda: False)
-    monkeypatch.setattr(members, "read_antigravity_interactive", lambda: False)
+
+
+@pytest.fixture
+def agy_direct(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Runs a fake agy that prints its stream-json result itself in place of the interactive
+    runtime, for tests about what dispatches agy rather than how agy runs."""
+    prepare = AntigravityAdapter.prepare
+
+    def direct(self: AntigravityAdapter, request: InvocationRequest) -> PreparedCommand:
+        prepared = prepare(self, request)
+        options = prepared.argv[prepared.argv.index("--") + 1 :]
+        return replace(prepared, argv=(self.executable_path(), *options))
+
+    monkeypatch.setattr(AntigravityAdapter, "prepare", direct)
 
 
 @pytest.fixture(autouse=True)

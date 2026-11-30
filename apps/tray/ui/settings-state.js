@@ -608,7 +608,7 @@
     const value = Number($("max-running").value);
     // A broken file is repaired by writing the other settings back at their defaults.
     const repaired = limitError
-      ? { history_retention_days: null, claude_interactive: true, antigravity_interactive: true, account_concurrency: {} }
+      ? { history_retention_days: null, claude_interactive: true, account_concurrency: {} }
       : {};
     await postSettings({ max_running: value, ...repaired },
       (status) => L(`同时工作的员工上限保存失败（${status}）`, `Failed to save max concurrent employees (${status})`));

@@ -12,13 +12,14 @@ import pytest
 
 from agentnave.adapters import base, codex, get_adapter
 from agentnave.adapters import deepseek as deepseek_adapter
-from agentnave.adapters.antigravity import AntigravityAdapter, session_model
+from agentnave.adapters.antigravity import AntigravityAdapter
 from agentnave.adapters.claude import ClaudeAdapter
 from agentnave.adapters.codebuddy import CodeBuddyAdapter
 from agentnave.adapters.codex import CodexAdapter
 from agentnave.adapters.deepseek import DeepSeekAdapter
 from agentnave.adapters.grok import GrokAdapter
 from agentnave.adapters.pi import PiAdapter
+from agentnave.members import validate_provider_options
 from agentnave.models import InvocationRequest, InvocationStatus, ProviderOption
 from agentnave.processes import provider_environment
 
@@ -128,6 +129,10 @@ def test_execution_blockers_are_distinct_from_recoverable_tool_errors(
     assert activity is not None
     assert activity.blocking_error == code
     assert activity.public_output is None
+
+
+# agy runs only in its interactive runtime, which needs permissions skipped (ADR-0136).
+AGY_YOLO: dict[str, str | int | float | bool] = {"dangerously_skip_permissions": True}
 
 
 def request(
@@ -1046,32 +1051,50 @@ def test_claude_refusal_is_blocked() -> None:
 
 
 def test_antigravity_adapter_passes_prompt_session_and_explicit_options(tmp_path: Path) -> None:
+    options: dict[str, str | int | float | bool] = {
+        "model": "gemini-3.7-flash-high",
+        "sandbox": True,
+        **AGY_YOLO,
+    }
     prepared = AntigravityAdapter().prepare(
-        request(
-            tmp_path,
-            "antigravity",
-            session_id="conversation-1",
-            provider_options={"model": "gemini-3.7-flash-high", "sandbox": True},
-        )
+        request(tmp_path, "antigravity", session_id="conversation-1", provider_options=options)
     )
 
     assert prepared.argv == (
+        sys.executable,
+        "-I",
+        "-m",
+        "agentnave.agy_tui",
+        "--agy",
         "agy",
-        "--input-format",
-        "stream-json",
-        "--output-format",
-        "stream-json",
         "--conversation",
         "conversation-1",
+        "--",
         "--model",
         "gemini-3.7-flash-high",
         "--sandbox=true",
+        "--dangerously-skip-permissions=true",
     )
     assert prepared.stdin is not None
-    assert json.loads(prepared.stdin) == {
-        "event": "user",
-        "message": {"content": "do the task"},
-    }
+    assert json.loads(prepared.stdin) == {"prompt": "do the task"}
+    assert prepared.model_from_result_only
+
+
+def test_antigravity_runs_only_with_permissions_skipped(tmp_path: Path) -> None:
+    refused: list[dict[str, str | int | float | bool]] = [
+        {},
+        {"dangerously_skip_permissions": False},
+        {"mode": "auto"},
+    ]
+    for options in refused:
+        with pytest.raises(ValueError, match="dangerously_skip_permissions=true"):
+            AntigravityAdapter().prepare(request(tmp_path, "antigravity", provider_options=options))
+    # The print mode's options are gone with it.
+    for option in ("interactive", "print_timeout", "disable_slash_commands"):
+        with pytest.raises(ValueError, match="unsupported antigravity options"):
+            AntigravityAdapter().prepare(
+                request(tmp_path, "antigravity", provider_options={option: True, **AGY_YOLO})
+            )
 
 
 def test_antigravity_adapter_parses_documented_json_contract() -> None:
@@ -1122,30 +1145,6 @@ def test_antigravity_authentication_error_is_blocked() -> None:
     assert result.error_message == "authentication required"
 
 
-def test_antigravity_model_comes_from_its_run_log_for_that_conversation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from datetime import UTC, datetime, timedelta
-
-    monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
-    logs = tmp_path / ".gemini" / "antigravity-cli" / "log"
-    logs.mkdir(parents=True)
-    label = 'Propagating selected model override to backend: label="{}"\n'
-    (logs / "cli-1.log").write_text(
-        label.format("Gemini 3.8 Flash (High)") + "Print mode: conversation=c1, sending message\n"
-    )
-    (logs / "cli-2.log").write_text(
-        label.format("Gemini 3.8 Flash (Low)")
-        + label.format("Gemini 3.8 Pro")
-        + "Print mode: conversation=c2, sending message\n"
-    )
-    since = datetime.now(UTC) - timedelta(minutes=1)
-    assert session_model("c1", since=since) == "gemini-3.8-flash-high"
-    assert session_model("c2", since=since) is None  # two models in one run is ambiguous
-    assert session_model("c3", since=since) is None
-    assert session_model("c1", since=datetime.now(UTC) + timedelta(hours=1)) is None
-
-
 def test_antigravity_adapter_strips_host_and_t3_acp_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1153,27 +1152,17 @@ def test_antigravity_adapter_strips_host_and_t3_acp_env(
     monkeypatch.delenv("AGY_ACP_FORCE_FILE_STORAGE", raising=False)
     monkeypatch.delenv("GEMINI_HOME", raising=False)
     adapter = AntigravityAdapter()
-    plain = adapter.prepare(InvocationRequest(provider="antigravity", prompt="hi", cwd=tmp_path))
+    plain = adapter.prepare(request(tmp_path, "antigravity", provider_options=AGY_YOLO))
     assert "ANTIGRAVITY_CONVERSATION_ID" in plain.unset_env
     assert "ANTIGRAVITY_LS_ADDRESS" in plain.unset_env
     assert "ANTIGRAVITY_APP_DATA_DIR" in plain.unset_env
     assert "GEMINI_HOME" not in plain.unset_env
 
     monkeypatch.setenv("ANTIGRAVITY_APP_DATA_DIR", str(tmp_path / "profile/antigravity-acp"))
-    from_t3 = adapter.prepare(InvocationRequest(provider="antigravity", prompt="hi", cwd=tmp_path))
+    from_t3 = adapter.prepare(request(tmp_path, "antigravity", provider_options=AGY_YOLO))
     usage = adapter.usage_query(None)
     assert "GEMINI_HOME" in from_t3.unset_env
     assert usage is not None and "GEMINI_HOME" in usage.unset_env
-    if os.name != "nt":
-        interactive = adapter.prepare(
-            InvocationRequest(
-                provider="antigravity",
-                prompt="hi",
-                cwd=tmp_path,
-                provider_options={"interactive": True, "dangerously_skip_permissions": True},
-            )
-        )
-        assert "GEMINI_HOME" in interactive.unset_env
 
 
 def test_antigravity_result_falls_back_to_stream_session_id() -> None:
@@ -1276,7 +1265,11 @@ def test_antigravity_recovered_error_succeeds_only_after_final_reply(
             }
         ).encode(),
     )
-    capture = AntigravityAdapter().prepare(request(tmp_path, "antigravity")).capture_line
+    capture = (
+        AntigravityAdapter()
+        .prepare(request(tmp_path, "antigravity", provider_options=AGY_YOLO))
+        .capture_line
+    )
     assert capture is not None
     stdout = b"".join(capture(line) for line in lines)
     assert b"hidden" not in stdout
@@ -1300,7 +1293,11 @@ def test_antigravity_capture_keeps_session_after_result(tmp_path: Path) -> None:
         {"event": "step_update", "conversation_id": "conversation-b", "step_update": {}},
     ]
     lines = [json.dumps(event).encode() for event in events]
-    capture = AntigravityAdapter().prepare(request(tmp_path, "antigravity")).capture_line
+    capture = (
+        AntigravityAdapter()
+        .prepare(request(tmp_path, "antigravity", provider_options=AGY_YOLO))
+        .capture_line
+    )
     assert capture is not None
 
     raw = AntigravityAdapter().parse(0, b"\n".join(lines), b"")
@@ -1329,22 +1326,8 @@ def test_antigravity_stream_without_result_is_failed() -> None:
 def test_antigravity_permission_option_requires_boolean(tmp_path: Path, option: str) -> None:
     with pytest.raises(ValueError, match=f"{option} must be boolean"):
         AntigravityAdapter().prepare(
-            request(tmp_path, "antigravity", provider_options={option: "true"})
+            request(tmp_path, "antigravity", provider_options={**AGY_YOLO, option: "true"})
         )
-
-
-@pytest.mark.parametrize("value", [None, False, True])
-def test_antigravity_yolo_requires_explicit_option(tmp_path: Path, value: bool | None) -> None:
-    options: dict[str, str | int | float | bool] = (
-        {} if value is None else {"dangerously_skip_permissions": value}
-    )
-    prepared = AntigravityAdapter().prepare(
-        request(tmp_path, "antigravity", provider_options=options)
-    )
-    flags = [arg for arg in prepared.argv if arg.startswith("--dangerously-skip-permissions")]
-    assert flags == (
-        [] if value is None else [f"--dangerously-skip-permissions={str(value).lower()}"]
-    )
 
 
 def test_grok_adapter_uses_private_prompt_file_and_explicit_options(tmp_path: Path) -> None:
@@ -1483,7 +1466,7 @@ def test_adapter_rejects_implicit_or_unknown_provider_overrides(tmp_path: Path) 
             request(
                 tmp_path,
                 "antigravity",
-                provider_options={"unsupported_permission_option": True},
+                provider_options={"unsupported_permission_option": True, **AGY_YOLO},
             )
         )
 
@@ -1836,102 +1819,15 @@ def test_pi_retryable_message_error_does_not_signal_execution_blocker() -> None:
 
 
 @pytest.mark.parametrize(
-    "provider", ["claude", "grok", "codebuddy", "codex", "antigravity", "pi", "deepseek"]
+    "provider", ["claude", "grok", "codebuddy", "codex", "antigravity", "pi", "deepseek", "zcode"]
 )
-def test_restricted_profiles_resume_without_enabling_tools(tmp_path: Path, provider: str) -> None:
-    adapter = get_adapter(provider)
-    restricted = InvocationRequest(
-        provider,
-        "speak",
-        tmp_path,
-        session_id="own-seat-session",
-        provider_options={"restricted_tools": True, "model": "explicit"},
-    )
-    command = adapter.prepare(restricted)
-    try:
-        argv = command.argv
-        if provider in ("claude", "grok", "codebuddy"):
-            assert "--resume=own-seat-session" in argv
-            assert argv[argv.index("--tools") + 1] == ""
-        assert "--no-session-persistence" not in argv
-        if provider == "claude":
-            assert {"--safe-mode", "--strict-mcp-config", "--disable-slash-commands"} <= set(argv)
-        elif provider == "grok":
-            assert argv[argv.index("--deny") + 1] == "*"
-            assert {"--no-subagents", "--disable-web-search"} <= set(argv)
-        elif provider == "codebuddy":
-            assert "--safe-mode" not in argv
-            assert "--strict-mcp-config" in argv
-            assert argv[argv.index("--mcp-config") + 1] == '{"mcpServers":{}}'
-            assert argv[argv.index("--disallowedTools") + 1] == "mcp__*"
-        elif provider == "codex":
-            assert "resume" in argv and "own-seat-session" in argv
-            assert {
-                "--ignore-user-config",
-                "--skip-git-repo-check",
-                "shell_tool",
-                "unified_exec",
-                "view_image",
-                "apps",
-                "multi_agent",
-            } <= set(argv)
-            assert "--ephemeral" not in argv
-        elif provider == "pi":
-            assert argv[argv.index("--session") + 1] == "own-seat-session"
-            assert {
-                "--no-tools",
-                "--no-extensions",
-                "--no-mcp",
-                "--no-skills",
-                "--no-prompt-templates",
-            } <= set(argv)
-        elif provider == "deepseek":
-            assert argv[argv.index("--session-id") + 1] == "own-seat-session"
-            patch = Path(argv[argv.index("--patch") + 1]).read_text()
-            assert "- id: tool-bash\n  disabled: true\n" in patch
-            assert "- id: plan-mode\n  disabled: true\n" in patch
-            assert "    mode: read-only\n" in patch
-        else:
-            assert argv[argv.index("--conversation") + 1] == "own-seat-session"
-            assert {"--sandbox=true", "--disable-slash-commands=true"} <= set(argv)
-            # Custom agents bill at a higher rate; the default agent denies tools by settings.
-            assert "--agent" not in argv
-            settings = json.loads(argv[argv.index("--settings") + 1])
-            assert settings["toolPermission"] == "request-review"
-            assert settings["allowNonWorkspaceAccess"] is False
-            assert {"command(*)", "read_file(*)", "write_file(*)", "mcp(*)"} <= set(
-                settings["permissions"]["deny"]
-            )
-            assert not (tmp_path / ".agents").exists()
-            with pytest.raises(ValueError, match="only model and effort"):
-                adapter.prepare(
-                    InvocationRequest(
-                        provider,
-                        "speak",
-                        tmp_path,
-                        provider_options={"restricted_tools": True, "interactive": True},
-                    )
-                )
-    finally:
-        for path in command.cleanup_paths:
-            path.unlink()
-    with pytest.raises(ValueError, match="only model and effort"):
-        adapter.prepare(
-            InvocationRequest(
-                provider,
-                "speak",
-                tmp_path,
-                provider_options={"restricted_tools": True, "permission_mode": "bypassPermissions"},
-            )
-        )
-
-
-def test_restricted_pi_keeps_only_its_model_backend(tmp_path: Path) -> None:
-    options: dict[str, ProviderOption] = {"restricted_tools": True, "model": "m", "provider": "p"}
-    argv = get_adapter("pi").prepare(InvocationRequest("pi", "speak", tmp_path, None, options)).argv
-    assert argv[argv.index("--provider") + 1] == "p" and "--no-tools" in argv
-    with pytest.raises(ValueError, match="only model and effort"):
-        get_adapter("codex").prepare(InvocationRequest("codex", "speak", tmp_path, None, options))
+def test_restricted_tools_is_no_longer_an_option(tmp_path: Path, provider: str) -> None:
+    # Seats are kept to answering by the meeting prompt (ADR-0136).
+    options: dict[str, str | int | float | bool] = {"restricted_tools": True, **AGY_YOLO}
+    if provider != "antigravity":
+        del options["dangerously_skip_permissions"]
+    with pytest.raises(ValueError, match="restricted_tools"):
+        validate_provider_options(InvocationRequest(provider, "x", tmp_path, None, options))
 
 
 def test_deepseek_options_become_a_temporary_patch_overlay(

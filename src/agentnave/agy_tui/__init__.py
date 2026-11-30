@@ -1,7 +1,8 @@
-"""One interactive Antigravity CLI turn, normalized to agy's print stream-json. Stdlib only.
+"""One interactive Antigravity CLI turn, normalized to agy's stream-json events. Stdlib only.
 
 Launched with ``python -I -m agentnave.agy_tui`` inside the invocation's supervisor group, only
-with permissions skipped (ADR-0072). No process here creates a session or process group.
+with permissions skipped (ADR-0072, ADR-0136); ``--usage`` reads the quota panel instead. No
+process here creates a session or process group.
 """
 
 from __future__ import annotations
@@ -388,8 +389,8 @@ class Run:
                 return False
         return True
 
-    def await_ready(self) -> bool:
-        deadline = time.monotonic() + STARTUP_TIMEOUT
+    def await_ready(self, timeout: float = STARTUP_TIMEOUT) -> bool:
+        deadline = time.monotonic() + timeout
         previous, since = "", time.monotonic()
         tries = 0
         while time.monotonic() < deadline:
@@ -543,38 +544,54 @@ def close(terminal: Terminal) -> None:
     terminal.close()
 
 
+def require_version(executable: str) -> None:
+    """agy's interactive runtime is the only one AgentNave drives (ADR-0136)."""
+    if not os.path.isabs(executable):
+        raise ValueError("agy executable must be an absolute path")
+    version_cmd, version_exe = popen_args([executable, "--version"])
+    version = subprocess.run(
+        version_cmd,
+        executable=version_exe,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=10,
+        check=False,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    match = re.search(r"\b(\d+)\.(\d+)\.(\d+)\b", version.stdout)
+    if version.returncode or match is None or tuple(map(int, match.groups())) < (1, 5, 10):
+        raise ValueError("AgentNave requires agy 1.5.10 or later; update agy and retry")
+
+
+def private_dir(base_dir: str | None = None) -> Path:
+    """A directory of this run's own for agy's log, removed when the run ends."""
+    base_dir = base_dir or os.environ.get("AGENTNAVE_AGY_TMP") or None
+    if not base_dir or not Path(base_dir).is_dir():
+        base_dir = str(usable_temp_dir())
+    return Path(tempfile.mkdtemp(prefix="agentnave-agy-", dir=base_dir))
+
+
+def open_terminal(executable: str, args: list[str], extra_env: dict[str, str]) -> Terminal:
+    if sys.platform == "win32":
+        from agentnave.claude_tui.windows_terminal import WindowsTerminal
+
+        return cast(Terminal, WindowsTerminal(executable, args, extra_env, AgyScreen))
+    return Terminal(executable, args, extra_env, AgyScreen)
+
+
 def run_main(executable: str, conversation_id: str | None, extra: list[str], prompt: str) -> int:
     turn = Turn(conversation_id)
     try:
-        if not os.path.isabs(executable):
-            raise ValueError("agy executable must be an absolute path")
         if conversation_id is not None:
             if not re.fullmatch(r"[A-Za-z0-9-]{1,80}", conversation_id):
                 raise ValueError("invalid conversation id")
             turn.start(conversation_id)
             transcript = cast(Path, turn.transcript)
             turn.offset = transcript.stat().st_size if transcript.exists() else 0
-        version_cmd, version_exe = popen_args([executable, "--version"])
-        version = subprocess.run(
-            version_cmd,
-            executable=version_exe,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=10,
-            check=False,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        match = re.search(r"\b(\d+)\.(\d+)\.(\d+)\b", version.stdout)
-        if version.returncode or match is None or tuple(map(int, match.groups())) < (1, 5, 10):
-            raise ValueError(
-                "Antigravity interactive mode requires agy 1.5.10 or later; update agy and retry"
-            )
-        base_dir = os.environ.get("AGENTNAVE_AGY_TMP") or None
-        if not base_dir or not Path(base_dir).is_dir():
-            base_dir = str(usable_temp_dir())
-        directory = Path(tempfile.mkdtemp(prefix="agentnave-agy-", dir=base_dir))
+        require_version(executable)
+        directory = private_dir()
         terminal: Terminal | None = None
         try:
             logfile = directory / "agy.log"
@@ -582,12 +599,7 @@ def run_main(executable: str, conversation_id: str | None, extra: list[str], pro
             if conversation_id is not None:
                 args[:0] = ["--conversation", conversation_id]
             extra_env = {"AGY_CLI_OSC7501": "on", "AGY_CLI_OSC7501_MESSAGES": "brief"}
-            if sys.platform == "win32":
-                from agentnave.claude_tui.windows_terminal import WindowsTerminal
-
-                terminal = cast(Terminal, WindowsTerminal(executable, args, extra_env, AgyScreen))
-            else:
-                terminal = Terminal(executable, args, extra_env, AgyScreen)
+            terminal = open_terminal(executable, args, extra_env)
             run = Run(terminal, turn, logfile)
             if run.await_ready() and run.await_experiments() and run.deliver(prompt):
                 run.await_stop()
@@ -621,9 +633,15 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--agy", required=True)
     parser.add_argument("--conversation")
+    # Reads the Models & Quota panel instead of running a turn (ADR-0136).
+    parser.add_argument("--usage", action="store_true")
     parser.add_argument("extra", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     signal.signal(signal.SIGTERM, terminate)
+    if args.usage:
+        from agentnave.agy_tui.usage import usage_main
+
+        return usage_main(args.agy)
     extra = cast(list[str], args.extra)
     extra = extra[1:] if extra[:1] == ["--"] else extra
     return run_main(args.agy, args.conversation, extra, read_prompt())

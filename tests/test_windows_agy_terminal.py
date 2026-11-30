@@ -133,7 +133,7 @@ time.sleep(60)
             "ask—note\n你好第一行\n第二行 hello",
             tmp_path,
             session_id=_CID if resumed else None,
-            provider_options={"interactive": True, "dangerously_skip_permissions": True},
+            provider_options={"dangerously_skip_permissions": True},
         )
     )
     assert command.temp_dir_env == "AGENTNAVE_AGY_TMP"
@@ -222,7 +222,7 @@ time.sleep(60)
         "antigravity",
         "hello",
         tmp_path,
-        provider_options={"interactive": True, "dangerously_skip_permissions": True},
+        provider_options={"dangerously_skip_permissions": True},
     )
     invocation = manager.start(request)
     child_handle = None
@@ -309,3 +309,83 @@ os.write(
         assert expected in text, text
     finally:
         terminal.close()
+
+
+_USAGE_PANEL = (
+    "└ Models & Quota\r\n"
+    "GEMINI MODELS\r\n"
+    "  Weekly Limit Remaining\r\n"
+    "    [░░░░░░░░░░] 0.00%\r\n"
+    "    Refreshes in 1d 2h 3m\r\n"
+    "CLAUDE AND GPT MODELS\r\n"
+    "  Five Hour Limit Remaining\r\n"
+    "    [██████████] 100.00%\r\n"
+    "    Quota available\r\n"
+    "  ↑/↓ Scroll · esc Close"
+)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows pseudoconsole")
+@pytest.mark.asyncio
+async def test_windows_agy_usage_query_reads_the_panel_over_conpty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from agentnave.usage_probe import run_usage_query
+
+    fake = tmp_path / "fake_agy.py"
+    fake.write_text(
+        r"""import ctypes, json, msvcrt, os, sys, time
+from ctypes import wintypes
+
+if "--version" in sys.argv:
+    print("1.5.20")
+    sys.exit(0)
+
+kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+kernel.SetConsoleOutputCP(65001)
+kernel.SetConsoleCP(65001)
+kernel.GetStdHandle.restype = wintypes.HANDLE
+handle = kernel.GetStdHandle(-10)
+mode = wintypes.DWORD()
+assert kernel.GetConsoleMode(handle, ctypes.byref(mode))
+assert kernel.SetConsoleMode(handle, (mode.value & ~6) | 0x200)
+msvcrt.setmode(0, os.O_BINARY)
+msvcrt.setmode(1, os.O_BINARY)
+args = sys.argv[1:]
+settings = json.loads(args[args.index("--settings") + 1])
+assert any(os.path.samefile(p, os.getcwd()) for p in settings["trustedWorkspaces"])
+
+def send(text):
+    os.write(1, text.encode("utf-8"))
+
+def receive(marker):
+    data = b""
+    while marker not in data:
+        chunk = os.read(0, 1)
+        if not chunk:
+            raise RuntimeError("input closed")
+        data += chunk
+    return data
+
+rule = "─" * 40
+send("\x1b[2J\x1b[H" + "\r\n".join(["Antigravity CLI", rule, ">", rule, "? for shortcuts"]))
+receive(b"/usage")
+receive(b"\r")
+send("\x1b[2J\x1b[H> /usage\r\n" + PANEL)
+receive(b"\x1b")
+time.sleep(60)
+""".replace("PANEL", json.dumps(_USAGE_PANEL)),
+        encoding="utf-8",
+    )
+    wrapper = tmp_path / "fake-agy.cmd"
+    wrapper.write_text(f'@"{sys.executable}" -u "{fake}" %*\r\n', encoding="utf-8")
+    adapter = AntigravityAdapter()
+    monkeypatch.setattr(adapter, "executable_path", lambda: str(wrapper))
+    query = adapter.usage_query("gemini-3.8-flash")
+    assert query is not None
+    now = datetime.now(UTC)
+    reset = await run_usage_query(query, now)
+    expected = now + timedelta(days=1, hours=2, minutes=3)
+    assert reset is not None and abs(reset - expected) < timedelta(minutes=1)

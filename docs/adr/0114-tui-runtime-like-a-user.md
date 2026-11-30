@@ -2,6 +2,7 @@
 
 - 状态：部分修订
 - 日期：2026-11-23
+- 第 1 节剩余的 `-p` 例外中，受限工具席位与隔离会议席位、未放开权限的 agy、agy 的 `interactive=false` 由 [ADR-0136](0136-agy-interactive-only-and-prompt-isolation.md) 取消。
 - 第 1 节 Windows 上 `agy` 交互例外由 [ADR-0134](0134-windows-antigravity-interactive.md) 修订。
 - 第 3 节收件方式表由 [ADR-0131](0131-wait-as-mcp-task.md) 补充：支持 MCP Tasks 的 Claude Code 连接上，`wait` 转为后台等待任务。
 - T3 主线程的后台等待与 T3 标识剥离由 [ADR-0121](0121-t3-code-orchestration.md) 修订。

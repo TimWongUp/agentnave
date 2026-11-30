@@ -727,7 +727,8 @@ test("runtime switches show only where each provider supports them", async () =>
   assert.equal(app.run("renderInteractive('claude').children[1].attrs.disabled"), true);
   await app.run("loadLimit()");
   assert.equal(app.run("renderInteractive('codex')"), null);
-  assert.equal(app.run("renderInteractive('antigravity').children[1].attrs.checked"), false);
+  // agy runs only interactively (ADR-0136), so its card has no switch.
+  assert.equal(app.run("renderInteractive('antigravity')"), null);
   const row = app.run("renderInteractive('claude')");
   assert.equal(row.attrs.className, "s-row member-runtime");
   const label = row.children[0], input = row.children[1];
@@ -737,7 +738,6 @@ test("runtime switches show only where each provider supports them", async () =>
   assert.equal(input.attrs.disabled, false);
   const windows = runtimeEditor(undefined, "windows");
   assert.equal(windows.run("renderInteractive('claude').attrs.className"), "s-row member-runtime");
-  assert.equal(windows.run("renderInteractive('antigravity').attrs.className"), "s-row member-runtime");
 });
 
 test("runtime saves immediately without changing other settings or the unsaved limit", async () => {
@@ -756,9 +756,6 @@ test("runtime saves immediately without changing other settings or the unsaved l
   app.run("$('max-running').value = '3'; refreshDirty()");
   await app.run("renderInteractive('claude').children[1].attrs.onChange({ target: { checked: false } })");
   assert.deepEqual(calls, [{ version: 1, claude_interactive: false }]);
-  await app.run("renderInteractive('antigravity').children[1].attrs.onChange({ target: { checked: true } })");
-  assert.deepEqual(calls[1], { version: 1, antigravity_interactive: true });
-  calls.pop();
   assert.equal(app.run("limitChanged()"), true);
   assert.equal(app.run("dirty"), true);
   assert.equal(app.run("limitDoc.history_retention_days"), 90);
@@ -3152,20 +3149,6 @@ test("decision key supports Enter-to-save and exposes hasKeyDraft/discardKeyDraf
   assert.equal(decision((d) => d.hasKeyDraft()), true);
   decision((d) => d.discardKeyDraft());
   assert.equal(decision((d) => d.hasKeyDraft()), false);
-});
-
-test("Antigravity interactive tooltip removes quota wording and keeps version requirement", () => {
-  const app = editor();
-  app.run(`
-    document.createElement = (tag) => ({ tag, attrs: {}, dataset: {}, setAttribute(k, v) { this.attrs[k] = v; }, addEventListener() {}, appendChild() {} });
-    AN.settings.el = (tag, attrs, ...children) => ({ tag, attrs, children });
-    AN.settings.textNode = (s) => s;
-  `);
-  app.load("member-cards.js");
-  const row = app.run('renderInteractive("antigravity")');
-  const tip = row.children[0].children[1].attrs["aria-label"];
-  assert.doesNotMatch(tip, /省额度/);
-  assert.match(tip, /1\.5\.10/);
 });
 
 test("model pool shows, counts, preserves, and allows unticking CLI-unlisted models", async () => {

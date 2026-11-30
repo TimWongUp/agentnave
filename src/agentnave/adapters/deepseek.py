@@ -22,7 +22,6 @@ from agentnave.adapters.base import (
     parse_json_lines,
     parse_json_object,
     resolve_executable,
-    restricted_options,
 )
 from agentnave.models import (
     InvocationRequest,
@@ -60,26 +59,6 @@ def _bundled_paths() -> tuple[str, ...]:
 _PERMISSION_MODES = ("read-only", "workspace-write", "danger-full-access")
 # Headless disables the GUI credential store; these rows are the documented restore.
 _STORED_CREDENTIAL_ROWS = ("credentials", "authorization", "deepseek-account")
-# Tool plugin rows of the shipped base profile, verified against dsh 0.2.1.
-_TOOL_ROWS = (
-    "tool-bash",
-    "tool-pwsh",
-    "tool-jobs",
-    "tool-fs",
-    "tool-fs-search",
-    "tool-skill",
-    "tool-subagent-control",
-    "tool-subagent-list-agents",
-    "tool-subagent",
-    "tool-subagent-fork",
-    "tool-workflow",
-    "tool-todo",
-    "tool-goal",
-    "tool-web",
-    "tool-working-directory",
-    "mcp-resources",
-    "plan-mode",
-)
 _BLOCKED_CODES = {"MISSING_CREDENTIAL", "INVALID_CREDENTIAL", "AUTH"}
 _OFFICIAL_ROUTE = "deepseek-official"
 _ACCOUNT_ROUTE = "deepseek-account"
@@ -190,10 +169,8 @@ class DeepSeekAdapter(AdapterHooks):
         "permission_mode (read-only, workspace-write or danger-full-access), "
         "stored_credentials (boolean; reuses the sign-in and keys saved by the DeepSeek "
         "Harness app; defaults to true on deepseek-official, else headless reads "
-        "DEEPSEEK_API_KEY), "
-        "restricted_tools (boolean; disables tool plugins, read-only sandbox)"
+        "DEEPSEEK_API_KEY)"
     )
-    restricted_extra_options = frozenset({"provider", "stored_credentials"})
     paired_options: Mapping[str, frozenset[str]] = {"provider": frozenset({"stored_credentials"})}
     _options = ("model", "effort", "provider", "permission_mode", "stored_credentials")
 
@@ -258,7 +235,6 @@ class DeepSeekAdapter(AdapterHooks):
         return tuple(rows)
 
     def prepare(self, request: InvocationRequest) -> PreparedCommand:
-        request, discussion = restricted_options(request, self)
         options = dict(request.provider_options)
         route = options.get("provider")
         if "model" not in options and route is not None:
@@ -292,12 +268,6 @@ class DeepSeekAdapter(AdapterHooks):
             options["stored_credentials"] = True
         request = replace(request, provider_options=options)
         rows = list(self.option_args(request))
-        if discussion:
-            rows.extend(f"- id: {row}\n  disabled: true\n" for row in _TOOL_ROWS)
-            rows.append(
-                "- id: sandbox-policy\n  config:\n"
-                "    mode: read-only\n    workspaceRoot: !!js process.cwd()\n"
-            )
         argv = [
             self.executable(),
             "--profile",

@@ -139,7 +139,6 @@ def _select_meeting_seats(
     *,
     document: MemberFile | None,
     permissions: PermissionFile | None,
-    isolated: bool,
     root: Path,
 ) -> list[tuple[MeetingSeatChoice, dict[str, ProviderOption], list[str], SeatFallback | None]]:
     """Reserve fixed seats' concurrency slots before evaluating fallback seats, keeping order."""
@@ -185,7 +184,6 @@ def _select_meeting_seats(
             seat.provider_options,
             document=document,
             permissions=permissions,
-            restricted=isolated,
             excluded=runtime.EXCLUDED_PROVIDERS,
             installed=_installed,
             health=health,
@@ -193,6 +191,20 @@ def _select_meeting_seats(
             limits=limits,
         )
     return [item for item in selected if item is not None]
+
+
+# What a caller may still choose for an isolated seat; the App's tier and defaults decide the
+# rest, and the meeting prompt, not the service, keeps the seats to answering (ADR-0136).
+_ISOLATED_SEAT_OPTIONS = frozenset({"model", "effort", "provider"})
+
+
+def _check_isolated_options(members: list[GroupSeatSpec]) -> None:
+    for seat in members:
+        if extra := sorted(set(seat.provider_options) - _ISOLATED_SEAT_OPTIONS):
+            raise ValueError(
+                f"isolated seat {seat.id} options may set only model and effort "
+                f"(and a model backend's provider), not {', '.join(extra)}"
+            )
 
 
 def _open_show(
@@ -205,13 +217,14 @@ def _open_show(
     manager_session_id: str | None,
     dispatch_seats: list[str] | None = None,
 ) -> tuple[str, list[GroupSeatPayload]]:
+    if isolated:
+        _check_isolated_options(members)
     document = read_members()
     permissions = read_permissions()
     chosen_seats = _select_meeting_seats(
         members,
         document=document,
         permissions=permissions,
-        isolated=isolated,
         root=conversations.root,
     )
     prepared: list[GroupSeat] = []
@@ -230,7 +243,6 @@ def _open_show(
                 chosen.provider,
                 seat.provider_options,
                 runtime.EXCLUDED_PROVIDERS,
-                restricted=isolated,
                 permissions=permissions,
             )
         if receipt is not None:
@@ -362,8 +374,10 @@ async def run_round(
         bool,
         Field(
             description=(
-                "New meeting only: each seat gets its own empty directory and restricted_tools; "
-                "seat options may only set model and effort (and Pi's provider)."
+                "New meeting only: each seat runs in its own empty directory, cwd is ignored, and "
+                "seat options may only set model and effort (and Pi's or DeepSeek's provider); "
+                "the App's permission tier and defaults apply as usual and no tool is "
+                "disabled, so the prompt must say what seats may not do."
             )
         ),
     ] = False,

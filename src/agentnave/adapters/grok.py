@@ -19,7 +19,6 @@ from agentnave.adapters.base import (
     option_args,
     parse_json_lines,
     parse_json_object,
-    restricted_options,
 )
 from agentnave.models import InvocationRequest, InvocationStatus, ProviderActivity
 from agentnave.temp_dir import usable_temp_dir
@@ -50,7 +49,7 @@ def _last_text_block(events: list[dict[str, object]]) -> str:
 
 class GrokAdapter(AdapterHooks):
     name = "grok"
-    options_description = "permission_mode, agent, max_turns, sandbox, restricted_tools (boolean; denies tool execution)"
+    options_description = "permission_mode, agent, max_turns, sandbox"
     _options = {
         "model": "--model",
         "effort": "--reasoning-effort",
@@ -64,7 +63,6 @@ class GrokAdapter(AdapterHooks):
         return option_args(request, self._options)
 
     def prepare(self, request: InvocationRequest) -> PreparedCommand:
-        request, discussion = restricted_options(request, self)
         options = self.option_args(request)
         prompt = request.prompt.encode()
         fd, raw_path = tempfile.mkstemp(
@@ -95,19 +93,6 @@ class GrokAdapter(AdapterHooks):
         else:
             argv.append(f"--session-id={session_id}")
         argv.extend(options)
-        if discussion:
-            argv.extend(
-                [
-                    "--tools",
-                    "",
-                    "--deny",
-                    "*",
-                    "--no-subagents",
-                    "--disable-web-search",
-                    "--permission-mode",
-                    "dontAsk",
-                ]
-            )
         return PreparedCommand(
             tuple(argv),
             request.cwd,

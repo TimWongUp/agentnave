@@ -17,7 +17,6 @@ from agentnave.adapters.base import (
     option_args,
     parse_json_lines,
     parse_json_object,
-    restricted_options,
 )
 from agentnave.models import InvocationRequest, InvocationStatus, ProviderActivity
 from agentnave.native_sessions import message_model
@@ -83,8 +82,7 @@ _RETRY_EVENTS = frozenset(
 
 class PiAdapter(AdapterHooks):
     name = "pi"
-    options_description = "provider (model backend; requires model), tools, restricted_tools (boolean; disables tools, extensions and MCP)"
-    restricted_extra_options = frozenset({"provider"})
+    options_description = "provider (model backend; requires model), tools"
     _options = {
         "model": "--model",
         "effort": "--thinking",
@@ -96,21 +94,10 @@ class PiAdapter(AdapterHooks):
         return option_args(request, self._options)
 
     def prepare(self, request: InvocationRequest) -> PreparedCommand:
-        request, discussion = restricted_options(request, self)
         argv = [self.executable_path(), "--print", "--mode", "json"]
         if request.session_id is not None:
             argv.extend(("--session", request.session_id))
         argv.extend(self.option_args(request))
-        if discussion:
-            argv.extend(
-                (
-                    "--no-tools",
-                    "--no-extensions",
-                    "--no-mcp",
-                    "--no-skills",
-                    "--no-prompt-templates",
-                )
-            )
         # Pi trims stdin, but answers its cross-project fork prompt with the first stdin line;
         # a leading blank line makes that prompt abort instead of consuming the user's prompt.
         stdin = request.prompt.encode()

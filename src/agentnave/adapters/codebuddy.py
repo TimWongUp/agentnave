@@ -13,16 +13,13 @@ class CodeBuddyAdapter(ClaudeAdapter):
     """Use CodeBuddy's documented Claude-compatible stream result contract."""
 
     name = "codebuddy"
-    options_description = (
-        "permission_mode, agent, fallback_model, restricted_tools (boolean; restricted tools)"
-    )
+    options_description = "permission_mode, agent, fallback_model"
     executable = "codebuddy"
     # Its own variables, none of Claude Code's.
     account_env: str | None = None
     account_home = ""
     host_session_env = ()
     _supports_interactive = False
-    restricted_extra_options = frozenset()
     _options = {
         "model": "--model",
         "effort": "--effort",
@@ -30,16 +27,6 @@ class CodeBuddyAdapter(ClaudeAdapter):
         "agent": "--agent",
         "fallback_model": "--fallback-model",
     }
-
-    _discussion_args = (
-        "--tools",
-        "",
-        "--strict-mcp-config",
-        "--mcp-config",
-        '{"mcpServers":{}}',
-        "--disallowedTools",
-        "mcp__*",
-    )
 
     def quota_reset(self, stdout: bytes, stderr: bytes, now: datetime) -> datetime | None:
         return None
