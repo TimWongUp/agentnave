@@ -7,6 +7,7 @@ from typing import Literal, NotRequired, TypedDict
 
 from pydantic import BaseModel
 
+from agentnave.member_summary import MemberRow
 from agentnave.members import MemberList, ProviderName
 from agentnave.native_prompts import PromptPayload
 from agentnave.orchestration_roles import CustomSeatDifficulty
@@ -22,6 +23,8 @@ class ProviderDetails(BaseModel):
 
 
 class MemberListPayload(MemberList):
+    # Summary rows per CLI; the expanded provider's model rows (member_summary).
+    members: list[MemberRow]  # pyright: ignore[reportIncompatibleVariableOverride]
     provider_details: ProviderDetails | None = None
 
 

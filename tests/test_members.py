@@ -2978,3 +2978,83 @@ def test_meeting_seat_fallbacks_validation_and_list_members_status(
         )
     )
     assert list_members(frozenset(), Host("codex", "env")).meeting is None
+
+
+def test_member_summary_stays_small_keeps_account_modes_and_expands_one_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.member_summary import project_members
+    from agentnave.t3_mcp import _discussion_only_members  # pyright: ignore[reportPrivateUsage]
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setattr(AdapterHooks, "is_installed", _installed_cli)
+    (tmp_path / "accounts.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "accounts": [
+                    {
+                        "id": "work",
+                        "provider": "claude",
+                        "label": "工作",
+                        "dir": str(tmp_path / "claude-work"),
+                        "managed": True,
+                    }
+                ],
+            }
+        )
+    )
+    claude = [f"claude-model-{index}" for index in range(13)]
+    antigravity = [f"agy-model-{index}" for index in range(20)]
+    (tmp_path / "members.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "clis": {
+                    "claude": {"models": {name: {"efforts": ["low", "high"]} for name in claude}},
+                    "antigravity": {"models": {name: {} for name in antigravity}},
+                },
+                "modes": {
+                    mode: {
+                        "claude": {"models": claude, "default": claude[0]},
+                        "antigravity": {"models": antigravity, "default": antigravity[0]},
+                    }
+                    for mode in ("task", "discussion")
+                },
+            }
+        )
+    )
+
+    def size(rows: list[Any]) -> int:
+        return len(json.dumps([row.model_dump(mode="json") for row in rows]))
+
+    # The host's own claude account is excluded from tasks while the work account is not.
+    listed = list_members(frozenset({"claude"}), Host("claude"))
+    assert len(listed.members) == 13 * 2 + 20
+    summary = project_members(listed.members)
+    assert [(row.provider, row.modes, row.accounts) for row in summary] == [
+        ("claude", ["discussion"], ["default"]),
+        ("claude", None, ["work"]),
+        ("antigravity", None, ["default"]),
+    ]
+    first = summary[0].model_dump(mode="json")
+    assert first["model_count"] == 13 and "any_model" not in first
+    assert first["defaults"] == {"discussion": {"model": claude[0]}}
+    assert summary[1].model_dump(mode="json")["defaults"].keys() == {"task", "discussion"}
+    assert size(summary) < 800 < size(listed.members) / 5
+    t3_summary = project_members(_discussion_only_members(listed.members))
+    assert [(row.provider, row.modes, row.accounts) for row in t3_summary] == [
+        ("claude", ["discussion"], ["default", "work"]),
+        ("antigravity", ["discussion"], ["default"]),
+    ]
+    assert size(t3_summary) < 600
+
+    # Expanding a CLI lists its model rows, merged where only the account differs.
+    same_modes = list_members(frozenset(), Host("codex"))
+    expanded = project_members(same_modes.members, "claude")
+    claude_rows = [row.model_dump(mode="json") for row in expanded if row.provider == "claude"]
+    assert [row["model"] for row in claude_rows] == claude
+    assert all(row["accounts"] == ["default", "work"] for row in claude_rows)
+    assert claude_rows[0]["default"] is True and claude_rows[1]["default"] is None
+    assert [row.provider for row in expanded[13:]] == ["antigravity"]

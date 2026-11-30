@@ -1845,16 +1845,35 @@ async def test_members_read_missing_and_fresh_files_without_preparing_commands(
         assert "alternatives" not in review["performance-reviewer"]
         payload = _payload(listed.structured_content)
         assert "modes" not in payload and payload["restricted"] == ["task"]
+        # One summary row per CLI by default; provider expands that CLI into its model rows.
         items = cast(list[dict[str, object]], payload["members"])
-        valid = [item for item in items if item["model"] == "chosen"]
-        assert len(valid) == 6
-        assert all("valid" not in item and "error" not in item for item in valid)
-        assert all(item["modes"] == ["discussion"] for item in valid)
-        invalid = [item for item in items if str(item["model"]).startswith("bad-")]
-        assert len(invalid) == 3 and all("valid" not in item and item["error"] for item in invalid)
-        assert [(item["provider"], item["default"]) for item in items if "default" in item] == [
-            ("codex", ["discussion"])
+        assert {str(item["provider"]): item["model_count"] for item in items} == {
+            "codex": 3,
+            "claude": 1,
+            "codebuddy": 1,
+            "grok": 1,
+            "antigravity": 2,
+            "pi": 1,
+        }
+        assert all(item["modes"] == ["discussion"] for item in items)
+        assert all(item["accounts"] == ["default"] and "model" not in item for item in items)
+        assert [item["provider"] for item in items if "error" in item] == ["codex", "antigravity"]
+        assert [(item["provider"], item["defaults"]) for item in items if "defaults" in item] == [
+            ("codex", {"discussion": {"model": "chosen", "effort": "high"}})
         ]
+        expanded = _payload(
+            (await client.call_tool("list_members", {"provider": "codex"})).structured_content
+        )
+        rows = [
+            item
+            for item in cast(list[dict[str, object]], expanded["members"])
+            if item["provider"] == "codex"
+        ]
+        assert [row["model"] for row in rows] == ["chosen", "bad-option", "bad-type"]
+        assert "error" not in rows[0] and all(row["error"] for row in rows[1:])
+        assert rows[0]["default"] == ["discussion"] and rows[0]["accounts"] == ["default"]
+        assert len(cast(list[object], expanded["members"])) == 3 + 5
+        assert _payload(expanded["provider_details"])["provider"] == "codex"
         assert path.read_text(encoding="utf-8") == content
         assert sorted(root.iterdir()) == [path, root / "orchestration.json", root / "review.json"]
 
@@ -1883,7 +1902,9 @@ async def test_members_read_missing_and_fresh_files_without_preparing_commands(
         path.write_text(
             json.dumps({"version": 1, "clis": {"claude": {"models": {"": {}}}}, "modes": {}})
         )
-        empty_model = _payload((await client.call_tool("list_members", {})).structured_content)
+        empty_model = _payload(
+            (await client.call_tool("list_members", {"provider": "claude"})).structured_content
+        )
         member = cast(list[dict[str, object]], empty_model["members"])[0]
         assert not {"model", "options", "notes"}.intersection(member)
         assert "cli_options" not in empty_model
@@ -2003,7 +2024,21 @@ async def test_members_apply_defaults_and_enforce_each_mode(
             return payload
 
         monkeypatch.setattr(mcp_runtime, "EXCLUDED_PROVIDERS", frozenset({"claude"}))
-        listed = _payload((await client.call_tool("list_members", {})).structured_content)
+        summary = _payload((await client.call_tool("list_members", {})).structured_content)
+        assert summary["members"] == [
+            {
+                "provider": "claude",
+                "model_count": 1,
+                "any_model": True,
+                # The task default is left out: tasks exclude the host's claude here.
+                "defaults": {"discussion": {"model": "chosen", "effort": "high"}},
+                "modes": ["discussion"],
+                "accounts": ["default"],
+            }
+        ]
+        listed = _payload(
+            (await client.call_tool("list_members", {"provider": "claude"})).structured_content
+        )
         assert listed["restricted"] == ["task", "discussion"]
         members = cast(list[dict[str, object]], listed["members"])
         task_member, discussion_member, wildcard = members
@@ -2016,6 +2051,7 @@ async def test_members_apply_defaults_and_enforce_each_mode(
             "options": {"agent": "reviewer"},
             "notes": "任务",
             "modes": [],
+            "accounts": ["default"],
         }
         assert discussion_member["effort"] == "high"
         assert discussion_member["default"] == ["discussion"]
@@ -2025,6 +2061,7 @@ async def test_members_apply_defaults_and_enforce_each_mode(
             "model": "*",
             "notes": "不限模型",
             "modes": ["discussion"],
+            "accounts": ["default"],
         }
         monkeypatch.setattr(mcp_runtime, "EXCLUDED_PROVIDERS", frozenset[str]())
         defaulted = await start({})
@@ -2548,7 +2585,9 @@ async def test_named_account_runs_apart_with_its_own_home_cooldown_and_sessions(
         assert "cannot be resumed as account 'a2'" in await refused(
             client, prompt="again", session_id="session-work-home", account="a2"
         )
-        assert "not registered" in await refused(client, account="ghost")
+        ghost = await refused(client, account="ghost")
+        assert "not registered for claude in accounts.json; registered: work, a2." in ghost
+        assert "omit account" not in ghost
         assert "does not take an account" in await refused(client, provider="codex", account="work")
 
         # A failed login cools only that account, whatever model it asked for.
@@ -7124,6 +7163,115 @@ async def test_run_round_meeting_seat_fallbacks_and_t3_list_members(
             },
         )
         assert not r2.is_error, r2.content
+
+        # Omitting members and seats opens the App's meeting seats and runs every seat at once;
+        # ids follow each configured primary CLI even when a fallback runs the seat.
+        app_opened = await client.call_tool(
+            "run_round",
+            {"title": "App Seats", "cwd": str(tmp_path), "prompt": "everyone", "wait": True},
+        )
+        assert not app_opened.is_error, app_opened.content
+        app_payload = _payload(app_opened.structured_content)
+        app_members = [
+            cast(dict[str, Any], item) for item in cast(list[object], app_payload["members"])
+        ]
+        assert [(m["id"], m["provider"], m.get("account")) for m in app_members] == [
+            ("grok", "claude", "work"),
+            ("claude", "claude", None),
+        ]
+        assert all(m["defaults_applied"][0] == "members (App meeting seats)" for m in app_members)
+        assert cast(dict[str, Any], app_payload["wait"])["all_finished"] is True
+        assert [run["seat_id"] for run in cast(dict[str, Any], app_payload["round"])["seats"]] == [
+            "grok",
+            "claude",
+        ]
+        # Explicit members, an existing meeting and seats=[] keep posting a remark.
+        remark_members = [{"id": "x", "provider": "codex"}, {"id": "y", "provider": "claude"}]
+        remark = _payload(
+            (
+                await client.call_tool(
+                    "run_round",
+                    {
+                        "title": "Remark",
+                        "cwd": str(tmp_path),
+                        "members": remark_members,
+                        "prompt": "note",
+                    },
+                )
+            ).structured_content
+        )
+        assert "round" not in remark
+        assert cast(list[dict[str, Any]], remark["entries"])[0]["kind"] == "host"
+        continue_calls: list[dict[str, Any]] = [
+            {"group_id": app_payload["group_id"], "prompt": "note"},
+            {"group_id": app_payload["group_id"], "prompt": "note", "seats": []},
+        ]
+        for arguments in continue_calls:
+            continued = _payload(
+                (await client.call_tool("run_round", arguments)).structured_content
+            )
+            assert "round" not in continued
+            assert cast(list[dict[str, Any]], continued["entries"])[0]["kind"] == "host"
+        no_members = await client.call_tool(
+            "run_round", {"title": "Empty", "cwd": str(tmp_path), "prompt": "x", "seats": []}
+        )
+        assert no_members.is_error and "needs title and members" in str(no_members.content)
+
+        # Ids number repeated primary CLIs; unset seats are refused with the set ones as specs.
+        saved_roles = (root / "orchestration.json").read_text()
+        roles_doc = json.loads(saved_roles)
+        roles_doc["meeting"] = {
+            "count": 4,
+            "seats": [
+                {"provider": "claude", "fallbacks": [{"provider": "codex"}]},
+                None,
+                {"provider": "claude", "account": "ghost"},
+                {
+                    "provider": "claude",
+                    "account": "ghost",
+                    "fallbacks": [{"provider": "claude", "account": "work"}],
+                },
+            ],
+        }
+        (root / "orchestration.json").write_text(json.dumps(roles_doc))
+        partial = await client.call_tool(
+            "run_round", {"title": "Partial", "cwd": str(tmp_path), "prompt": "x"}
+        )
+        assert partial.is_error
+        partial_text = str(cast(Any, partial.content[0]).text)
+        assert (
+            "members was omitted but 2 of the App's 4 meeting seats are unset. Pass members with "
+            "these complete seat specs plus 2 seats of your choice: "
+        ) in partial_text
+        specs = json.loads(partial_text[partial_text.index("[") :])
+        assert specs == [
+            {"id": "claude", "provider": "claude", "fallbacks": [{"provider": "codex"}]},
+            {
+                "id": "claude-2",
+                "provider": "claude",
+                "account": "ghost",
+                "fallbacks": [{"provider": "claude", "account": "work"}],
+            },
+        ]
+        passed = await client.call_tool(
+            "run_round",
+            {
+                "title": "Passed",
+                "cwd": str(tmp_path),
+                "members": [*specs, {"id": "codex", "provider": "codex"}],
+            },
+        )
+        assert not passed.is_error, passed.content
+        for meeting in (None, {"count": 2, "seats": [None, None]}):
+            roles_doc["meeting"] = meeting
+            (root / "orchestration.json").write_text(json.dumps(roles_doc))
+            refused = await client.call_tool(
+                "run_round", {"title": "None", "cwd": str(tmp_path), "prompt": "x"}
+            )
+            assert refused.is_error and (
+                "members was omitted but the App has no meeting seats for this host; pass members."
+            ) in str(refused.content)
+        (root / "orchestration.json").write_text(saved_roles)
 
         # Cooldown on claude@work shows up on list_members.meeting too:
         # seat 0 skips grok (uninstalled) and claude@work (cooldown) -> picks codex (pos 2);
