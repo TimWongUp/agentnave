@@ -25,7 +25,8 @@ fn remove_legacy_path(path: &Path) {
         return;
     };
     if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-        let _ = fs::remove_file(path);
+        // Windows removes a directory symlink only as a directory, never following it.
+        let _ = fs::remove_file(path).or_else(|_| fs::remove_dir(path));
     } else {
         let _ = fs::remove_dir_all(path);
     }
