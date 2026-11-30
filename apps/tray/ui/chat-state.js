@@ -98,7 +98,6 @@ const el = {
   drTitle: $("dr-title"),
   drSub: $("dr-sub"),
   drAll: $("dr-all"),
-  drDerived: $("dr-derived"),
   tl: $("timeline"),
   inner: $("tl-inner"),
   blank: $("blank"),
@@ -147,7 +146,6 @@ const state = {
   opener: null,
   scopeKey: "",
   nodes: new Map(),
-  derivedTurns: { cache: new Map(), pending: new Map() },
   expanded: new Set(),
   seenIds: new Set(),
   unseen: 0,
@@ -267,10 +265,7 @@ function createItem(g) {
   rec.el.addEventListener("click", (e) => {
     if (e.button) return;
     e.preventDefault();
-    if (!Actions.pick(rec.id, e)) {
-      if (ChatTerminal.openDerived?.(rec.id)) return;
-      go(`/chat/${rec.id}`);
-    }
+    if (!Actions.pick(rec.id, e)) go(`/chat/${rec.id}`);
   });
   const openIsolated = (e) => {
     e.preventDefault();
@@ -288,7 +283,6 @@ function createItem(g) {
   rec.el.addEventListener("contextmenu", (e) => ChatTerminal.menu(rec.id, e) || Actions.workspaceMenu(rec.id, e));
   return rec;
 }
-const isDerivedItem = (g) => g?.derived === true;
 // Sidebar highlight strictly tracks the office currently shown in the center canvas (ADR-0130).
 function isItemOn(g) {
   return g.group === state.selected;
@@ -302,30 +296,24 @@ function syncListSelection() {
     setAttr(rec.el, "aria-current", on ? "true" : null);
   }
 }
-function updateItem(rec, g, flat = false, tree = null) {
+function updateItem(rec, g, flat = false) {
   rec.g = g;
-  const isChild = isDerivedItem(g);
   // A failure asks nothing of the user, so the list does not call it out.
-  const dMeta = isChild ? ChatTerminal.derivedMeta(g) : null;
   const shown = g.status === "failed" ? "idle" : AN.ongoing(g.status);
-  const [word, groupTone] = pick(GROUP, shown);
-  const tone = dMeta ? dMeta.tone : groupTone;
+  const [word, tone] = pick(GROUP, shown);
   const on = isItemOn(g);
   const pinned = isGroupPinned(g.group);
   const name = shownName(g);
-  const childTree = isChild ? `${tree?.first ? " gi-child-first" : ""}${tree?.last ? " gi-child-last" : ""}` : "";
   setClass(
     rec.el,
-    `gi ${colorClass(g.color)} tone-${tone}${isChild ? " gi-child" : ""}${childTree}${on ? " on" : ""}${urgent(g.status) ? " hot" : ""}${pinned ? " pinned" : ""}${Actions.picked.has(g.group) ? " picked" : ""}`,
+    `gi ${colorClass(g.color)} tone-${tone}${on ? " on" : ""}${urgent(g.status) ? " hot" : ""}${pinned ? " pinned" : ""}${Actions.picked.has(g.group) ? " picked" : ""}`,
   );
-  setAttr(rec.el, "href", href(isChild ? ChatTerminal.rowPath(g) : `/chat/${g.group}`));
+  setAttr(rec.el, "href", href(`/chat/${g.group}`));
   setAttr(rec.el, "aria-current", on ? "true" : null);
   setAttr(
     rec.el,
     "aria-label",
-    isChild
-      ? L(`${name}，派生终端 ${g.label}，${dMeta.text}`, `${name}, derived terminal in ${g.label}, ${dMeta.text}`)
-      : L(`${name}，${handoverWord(g)}boss 在 ${g.label}，${word}`, `${name}, ${handoverWord(g)}boss in ${g.label}, ${word}`),
+    L(`${name}，${handoverWord(g)}boss 在 ${g.label}，${word}`, `${name}, ${handoverWord(g)}boss in ${g.label}, ${word}`),
   );
   const place = itemPlace(g);
   setAttr(rec.el, "title", `${name} · ${place}`);
@@ -342,35 +330,22 @@ function updateItem(rec, g, flat = false, tree = null) {
   rec.pin.hidden = !pinned;
   setAttr(rec.pin, "title", pinned ? L("已置顶", "Pinned") : null);
   // In flat view, .gi-meta also displays the owning project name when not "other".
-  if (isChild) {
-    const project = flat ? projectTitleOf(g) : "";
-    const metaText = [dMeta.text, project].filter(Boolean).join(" · ");
-    rec.meta.hidden = false;
-    setClass(rec.meta, `gi-meta tone-${tone}`);
+  const handover = g.handover === "pending" || g.handover === "changed";
+  setClass(rec.meta, "gi-meta");
+  if (flat) {
+    const project = projectTitleOf(g);
+    const parts = [];
+    if (g.handover === "pending") parts.push(L("待接手", "Awaiting handover"));
+    else if (g.handover === "changed") parts.push(L("boss 已更换", "boss changed"));
+    if (handover) parts.push(g.label);
+    if (project) parts.push(project);
+    const metaText = parts.filter(Boolean).join(" · ");
+    rec.meta.hidden = !metaText;
     setText(rec.meta, metaText);
   } else {
-    const handover = g.handover === "pending" || g.handover === "changed";
-    const summary = ChatTerminal.derivedSummary?.(g.group);
-    setClass(rec.meta, "gi-meta");
-    if (flat) {
-      const project = projectTitleOf(g);
-      const parts = [];
-      if (g.handover === "pending") parts.push(L("待接手", "Awaiting handover"));
-      else if (g.handover === "changed") parts.push(L("boss 已更换", "boss changed"));
-      if (handover) parts.push(g.label);
-      if (summary) parts.push(summary.text);
-      if (project) parts.push(project);
-      const metaText = parts.filter(Boolean).join(" · ");
-      rec.meta.hidden = !metaText;
-      setText(rec.meta, metaText);
-    } else {
-      const parts = [];
-      if (handover) parts.push(`${handoverWord(g)}${place}`);
-      if (summary) parts.push(summary.text);
-      const metaText = parts.join(" · ");
-      rec.meta.hidden = !metaText;
-      setText(rec.meta, metaText);
-    }
+    const metaText = handover ? `${handoverWord(g)}${place}` : "";
+    rec.meta.hidden = !metaText;
+    setText(rec.meta, metaText);
   }
   const cleaned = typeof ChatIsolatedCleanup !== "undefined" ? ChatIsolatedCleanup.doneCount(g.group) : 0;
   rec.bottom.hidden = rec.iso.hidden = !g.isolated_count && !cleaned;
@@ -399,8 +374,7 @@ function sidebarQuery() {
 }
 function renderList() {
   const groups = state.groupsData;
-  // derived terminals have rows here without being groups of their own
-  const listed = new Set([...groups, ...(ChatTerminal.derivedAll?.() || [])].map((g) => g.group));
+  const listed = new Set(groups.map((g) => g.group));
   for (const id of state.items.keys()) if (!listed.has(id)) state.items.delete(id);
   state.liveMore.clear();
   const prefs = sidebarPrefs();
@@ -419,9 +393,8 @@ function renderList() {
     ChatSidebar.syncActiveHighlight?.();
   }
 }
-// The cap may never hide a pending handover, work waiting on the reader, a pinned agent, the agent
-// already open, or an agent with a derived terminal still open under it.
-function mustShowOwn(g) {
+// The cap may never hide a pending handover, work waiting on the reader, a pinned agent, or the agent already open.
+function mustShow(g) {
   return (
     g.handover === "pending" ||
     urgent(g.status) ||
@@ -429,43 +402,16 @@ function mustShowOwn(g) {
     isGroupPinned(g.group)
   );
 }
-function derivedStaysVisible(d) {
-  return Boolean(
-    d.terminal != null ||
-    d.live ||
-    isItemOn(d) ||
-    d.child_status === "running" ||
-    d.child_status === "review",
-  );
-}
-function mustShow(g) {
-  if (mustShowOwn(g)) return true;
-  const derived = ChatTerminal.derivedOf?.(g.group) || [];
-  return derived.some(derivedStaysVisible);
-}
 // A folded project keeps only pending handovers, urgent work, and the open agent visible.
 function stayVisibleWhenFolded(g) {
   return g.handover === "pending" || urgent(g.status) || g.group === state.selected;
 }
-function itemNode(g, folded, flat = false, tree = null) {
+function itemNode(g, folded, flat = false) {
   let rec = state.items.get(g.group);
   if (!rec) state.items.set(g.group, (rec = createItem(g)));
-  updateItem(rec, g, flat, tree);
+  updateItem(rec, g, flat);
   setAttr(rec.el, "data-folded", folded ? "true" : null);
   return rec.el;
-}
-function partitionNested(groups) {
-  const present = new Set(groups.map((g) => g.group));
-  const nestedIds = new Set();
-  for (const parent of groups) {
-    if (parent.parent_workspace_id) continue;
-    for (const d of ChatTerminal.derivedOf?.(parent.group) || []) {
-      if (d.child_workspace_id && present.has(d.child_workspace_id)) nestedIds.add(d.child_workspace_id);
-    }
-  }
-  return {
-    topGroups: nestedIds.size ? groups.filter((g) => !nestedIds.has(g.group)) : groups,
-  };
 }
 function isFolded(id) {
   if (!state.folded.has(id)) state.folded.set(id, stored(`${FOLD_KEY}.${id}`) === "1");
@@ -570,18 +516,12 @@ function flatNodes(groups, { prefs, query }) {
   const nodes = [];
   const order = [];
   const searching = Boolean(query && query.trim());
-  const { topGroups } = partitionNested(groups);
-  const items = ChatGroups.arrangeFlat(topGroups, { projects: state.projects, urgent, L, sidebar: sidebarData(), prefs, query });
+  const items = ChatGroups.arrangeFlat(groups, { projects: state.projects, urgent, L, sidebar: sidebarData(), prefs, query });
   const limit = searching ? Infinity : ChatGroups.caps.groups * ChatGroups.caps.items + state.moreFlat;
   const shown = ChatGroups.capped ? ChatGroups.capped(items, limit, mustShow) : items;
   for (const g of shown) {
     nodes.push(itemNode(g, false, true));
     order.push(g.group);
-    const children = ChatTerminal.derivedOf?.(g.group) || [];
-    children.forEach((child, idx) => {
-      nodes.push(itemNode(child, false, true, { first: idx === 0, last: idx === children.length - 1 }));
-      order.push(child.group);
-    });
   }
   if (items.length > shown.length) {
     nodes.push(
@@ -602,8 +542,7 @@ function groupedNodes(groups, { prefs, query } = {}) {
   const order = [];
   const live = new Set();
   const searching = Boolean(query && query.trim());
-  const { topGroups } = partitionNested(groups);
-  const sections = ChatGroups.arrange(topGroups, { projects: state.projects, urgent, L, sidebar: sidebarData(), prefs, query });
+  const sections = ChatGroups.arrange(groups, { projects: state.projects, urgent, L, sidebar: sidebarData(), prefs, query });
   const { sections: kept, hiddenGroups } = ChatGroups.capSections(sections, {
     groupLimit: searching ? Infinity : ChatGroups.caps.groups + state.moreGroups,
     itemLimit: (s) => (searching ? Infinity : ChatGroups.caps.items + (state.moreItems.get(`project:${s.key}`) || 0)),
@@ -615,21 +554,9 @@ function groupedNodes(groups, { prefs, query } = {}) {
     const folded = searching ? false : isFolded(id);
     nodes.push(headNode(section, folded));
     for (const g of section.shown) {
-      const children = ChatTerminal.derivedOf?.(g.group) || [];
-      const hasVisibleChild = children.some(derivedStaysVisible);
-      // A folded group still shows what needs the reader, is open, or has an active/live derived session.
-      const hidden = folded && !(stayVisibleWhenFolded(g) || hasVisibleChild);
+      const hidden = folded && !stayVisibleWhenFolded(g);
       nodes.push(itemNode(g, hidden, false));
       if (!hidden) order.push(g.group);
-      const visibleChildren = children.filter((child) => !(folded && !derivedStaysVisible(child)));
-      const firstVisible = visibleChildren[0] || null;
-      const lastVisible = visibleChildren.at(-1) || null;
-      for (const child of children) {
-        const childHidden = folded && !derivedStaysVisible(child);
-        const tree = childHidden ? null : { first: child === firstVisible, last: child === lastVisible };
-        nodes.push(itemNode(child, childHidden, false, tree));
-        if (!childHidden) order.push(child.group);
-      }
     }
     if (section.hidden)
       nodes.push(

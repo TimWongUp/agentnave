@@ -1,5 +1,4 @@
 //! Read-only projections of Studio snapshots for the stage and manager chats.
-mod children;
 mod group;
 mod links;
 mod origin;
@@ -511,45 +510,16 @@ pub(crate) struct Places<'a> {
     pub renamed: &'a BTreeSet<String>,
 }
 
-pub(crate) use children::{DerivedHierarchy, read_hierarchy, requested_derived};
 pub(crate) use origin::origin_cwds;
 
-/// Single workspace ID whose snapshots determine the answer for `/app/chats/:id` or `/app/derived`.
+/// Single workspace ID whose snapshots determine the answer for `/app/chats/:id`.
 pub(crate) fn watched_group(path: &str) -> Option<String> {
-    if let Some(group) = requested_group(path) {
-        return Some(group.to_owned());
-    }
-    match requested_derived(path) {
-        Some(Ok((parent_ws, _))) => Some(parent_ws),
-        _ => None,
-    }
+    requested_group(path).map(str::to_owned)
 }
 
 /// `limit` is the App's running limit (`settings.json`), which also caps the desks drawn.
-#[cfg(test)]
-pub(crate) fn respond(
-    path: &str,
-    snapshots: Vec<Snapshot>,
-    data_exists: bool,
-    limit: usize,
-    handovers: &HashMap<String, Handover>,
-    apps: &HashMap<String, &'static str>,
-    places: &Places,
-) -> Response {
-    respond_with(
-        path,
-        snapshots,
-        data_exists,
-        limit,
-        handovers,
-        apps,
-        places,
-        None,
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn respond_with(
+pub(crate) fn respond(
     path: &str,
     mut snapshots: Vec<Snapshot>,
     data_exists: bool,
@@ -557,20 +527,7 @@ pub(crate) fn respond_with(
     handovers: &HashMap<String, Handover>,
     apps: &HashMap<String, &'static str>,
     places: &Places,
-    hierarchy: Option<&DerivedHierarchy>,
 ) -> Response {
-    if let Some(derived_req) = requested_derived(path) {
-        let (parent_ws, desk_key) = match derived_req {
-            Ok(pair) => pair,
-            Err(message) => return Response::error(400, message),
-        };
-        let (mut groups, _) = unprojected_groups(&mut snapshots, handovers, apps, places);
-        let Some(parent) = groups.iter_mut().find(|g| g.id == parent_ws) else {
-            return Response::error(404, "not found");
-        };
-        parent.project(&snapshots, true);
-        return children::derived_office_response(parent, &desk_key, hierarchy);
-    }
     let requested = path.strip_prefix("/app/chats/");
     let complete = requested.is_some_and(|path| path.ends_with("/history"));
     let requested = requested.map(|path| path.strip_suffix("/history").unwrap_or(path));
@@ -589,7 +546,7 @@ pub(crate) fn respond_with(
         let Some(index) = groups.iter().position(|g| g.id == id) else {
             return Response::error(404, "not found");
         };
-        let mut value = {
+        let value = {
             let group = &mut groups[index];
             if focus.is_some_and(|id| !group.conversations.iter().any(|c| c["id"] == id)) {
                 return Response::error(404, "not found");
@@ -615,31 +572,12 @@ pub(crate) fn respond_with(
             value["threads"] = json!(group.threads());
             value
         };
-        if let Some(hierarchy) = hierarchy {
-            children::enrich_requested_group(&mut value, id, hierarchy);
-            if let (Some(parent_ws), Some(parent_desk)) = (
-                value["parent_workspace_id"].as_str().map(str::to_owned),
-                value["parent_desk_key"].as_str().map(str::to_owned),
-            ) && let Some(parent) = groups.iter_mut().find(|g| g.id == parent_ws)
-            {
-                parent.project(&snapshots, true);
-                if let Some(origin) = children::build_derived_origin(parent, &parent_desk) {
-                    value["derived_origin"] = origin;
-                }
-            }
-        }
         return Response::json(&value);
     }
     if path == "/app/stage" {
         panel_response(groups, &snapshots, &stage_ids, data_exists)
     } else {
-        list_response(
-            groups,
-            &snapshots,
-            places.manual_projects,
-            places.sidebar,
-            hierarchy,
-        )
+        list_response(groups, &snapshots, places.manual_projects, places.sidebar)
     }
 }
 
@@ -875,12 +813,11 @@ fn list_response(
     snapshots: &[Snapshot],
     manual_projects: &[ManualProject],
     sidebar: &SidebarState,
-    hierarchy: Option<&DerivedHierarchy>,
 ) -> Response {
     let mut previews = PREVIEWS.lock().unwrap_or_else(|p| p.into_inner());
     let mut kept = HashMap::new();
     let mut other_count = 0;
-    let mut groups: Vec<_> = groups
+    let groups: Vec<_> = groups
         .into_iter()
         .filter(|g| {
             if g.handover.pending {
@@ -928,7 +865,6 @@ fn list_response(
             value["created"] = json!(g.created_time());
             value["conversations"] = json!(g.conversations.len());
             value["desks_count"] = json!(g.desks.len());
-            value["derived"] = json!(g.derived_list());
             value["rooms_count"] = json!(g.rooms.len());
             value["preview"] = json!(preview.2);
             kept.insert(g.id.clone(), preview);
@@ -936,9 +872,6 @@ fn list_response(
         })
         .collect();
     *previews = kept;
-    if let Some(hierarchy) = hierarchy {
-        children::enrich_groups_value(&mut groups, hierarchy);
-    }
     let projects = crate::projects::manual::values(manual_projects);
     Response::json(&json!({
         "groups": groups,

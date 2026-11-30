@@ -263,10 +263,7 @@ fn register_protocol(
             // These routes read their query.
             path if matches!(
                 path,
-                "/app/storage/preview"
-                    | "/app/accounts/status"
-                    | "/app/decision-models"
-                    | "/app/derived"
+                "/app/storage/preview" | "/app/accounts/status" | "/app/decision-models"
             ) || path.starts_with("/app/terminal/") =>
             {
                 request
@@ -620,12 +617,7 @@ mod tests {
         assert!(!preview_refuses(true, "POST", "/app/terminal/start"));
         assert!(preview_refuses(true, "POST", "/app/terminal/handover"));
         assert!(!preview_refuses(true, "POST", "/app/terminal/input"));
-        assert!(!preview_refuses(true, "POST", "/app/terminal/wake"));
-        assert!(!preview_refuses(
-            true,
-            "POST",
-            "/app/terminal/close-derived"
-        ));
+        assert!(!preview_refuses(true, "POST", "/app/terminal/close"));
         assert!(!preview_refuses(true, "POST", "/app/projects/pick"));
         assert!(!preview_refuses(true, "POST", "/app/projects/add"));
         assert!(!preview_refuses(true, "POST", "/app/projects/remove"));

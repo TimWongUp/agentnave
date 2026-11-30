@@ -1,7 +1,7 @@
 //! Read-only Git & GitHub PR status for CLI sessions and isolated directories (ADR-0115).
 //!
 //! Strictly read-only, in-memory only (nothing written to the data root), and scoped strictly to
-//! CLI sessions (embedded terminals, derived sessions, terminal-CLI boss workspaces, and isolated
+//! CLI sessions (embedded terminals, terminal-CLI boss workspaces, and isolated
 //! directories). Desktop host workspaces are excluded; unknown hosts default to desktop.
 
 mod cache;
@@ -354,17 +354,12 @@ impl GitPr {
         bypass_git_ttl: bool,
         gh_ready: bool,
     ) -> Map<String, Value> {
-        let isolated_paths: Vec<PathBuf> = input
-            .isolated
-            .iter()
-            .map(|i| PathBuf::from(&i.path))
-            .collect();
         let mut workspace_map = Map::new();
         for ws in &input.workspaces {
             let own_term = input
                 .terminals
                 .iter()
-                .find(|t| !t.derived && t.workspaces.last().map(String::as_str) == Some(&ws.id));
+                .find(|t| t.workspaces.last().map(String::as_str) == Some(&ws.id));
             let cwd = own_term.map(|t| t.cwd.as_path()).or(ws.cwd.as_deref());
             let git_status = cwd
                 .and_then(|p| self.read_git_cached(git_runner, git_cache, p, now, bypass_git_ttl));
@@ -388,29 +383,12 @@ impl GitPr {
                 Vec::new()
             };
             if gh_ready {
-                for child in input
-                    .terminals
-                    .iter()
-                    .filter(|t| t.derived && t.parent_workspace_id.as_deref() == Some(&ws.id))
-                {
-                    if let Some(child_prs) = terminal_prs.get(&child.id) {
-                        prs.extend(child_prs.iter().cloned());
-                    }
-                }
                 if let Some(iso_prs) = isolated_prs_by_workspace.get(&ws.id) {
                     prs.extend(iso_prs.iter().cloned());
                 }
                 dedupe_and_sort_prs(&mut prs);
             }
-            let derived_working = cwd.is_some_and(|dir| {
-                input.terminals.iter().any(|t| {
-                    t.derived
-                        && t.working
-                        && t.isolation_id.is_none()
-                        && crate::data::is_non_isolated_in_dir(&t.cwd, dir, &isolated_paths)
-                })
-            });
-            let ws_working = own_term.is_some_and(|t| t.working) || ws.working || derived_working;
+            let ws_working = own_term.is_some_and(|t| t.working) || ws.working;
             workspace_map.insert(
                 ws.id.clone(),
                 json!({ "git": git_status, "prs": prs, "working": ws_working }),
@@ -605,9 +583,6 @@ pub(crate) struct TerminalTarget {
     pub native: Option<String>,
     pub account_dir: Option<PathBuf>,
     pub workspaces: Vec<String>,
-    pub derived: bool,
-    pub parent_workspace_id: Option<String>,
-    pub isolation_id: Option<String>,
     pub working: bool,
 }
 
@@ -659,7 +634,6 @@ pub(crate) fn request(
             let mut terminals = app.state::<Terminals>().git_pr_targets();
             let terminal_ws: HashSet<String> = terminals
                 .iter()
-                .filter(|t| !t.derived)
                 .filter_map(|t| t.workspaces.last().cloned())
                 .collect();
             let (homes, workspaces, isolated) =
