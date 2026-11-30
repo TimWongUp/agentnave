@@ -1,6 +1,6 @@
 # ADR-0135：开会席位支持按顺位配置备选，新建会议自动切换并在 `list_members` 同步报告
 
-- 状态：已接受
+- 状态：部分修订；规则块不再逐席列出开会席位，`run_round` 省略 `members` 时由服务按 App 席位开会，见 [ADR-0137](0137-rule-block-budget-and-on-demand-members.md)
 - 日期：2026-11-29
 - 修订 [ADR-0083](0083-meetings-only-preset.md) 第 4 条与 2026-11-12 修订中「服务忽略 `orchestration.json` 的 `meeting` 字段」「开会席位不配备选」：服务在 `list_members` 读取并报告开会席位及备选的当前可用状态，退库清单同样清理其中已撤掉的 CLI。
 - 扩展 [ADR-0089](0089-seat-fallback-order.md) 的备选顺位模型到开会席位（撤销其中「开会席位不在范围内」的例外）。

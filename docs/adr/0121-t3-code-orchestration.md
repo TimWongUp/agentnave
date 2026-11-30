@@ -1,6 +1,6 @@
 # ADR-0121：接入 T3 Code：T3 里由 T3 执行单独指派，AgentNave 只选工位、开会和转交
 
-- 状态：部分修订
+- 状态：部分修订；第 5 节 T3 规则句中的参数与隔离细则移到 `recommend_seat` 描述与回执，见 [ADR-0137](0137-rule-block-budget-and-on-demand-members.md)
 - 日期：2026-11-24
 - 第 4 节子线程身份后缀加入范围、按项收口与执行者停点，由 [ADR-0133](0133-dispatch-by-context-and-deliverable-granularity.md) 扩展。
 - 2026-11-25 自身修订：T3 工位目录支持生图工位（第 3、4 节），原条款「没有生图工位，T3 里不派生图」作废。Codex 与 Antigravity 在 T3 子线程里实测能出图并存到指定路径；Antigravity 经自带的生图子代理出图，所以简报附言要放行它。生图候选不限定哪家 CLI，能不能出图由 T3 里的 CLI 决定。
