@@ -19,8 +19,6 @@ _MAX_BG_REPLY_CHARS = 512 * 1024
 
 # Background task types reported by Claude Code's Stop.background_tasks that wake the main turn.
 # session_crons and internal tasks (dream, auto-mode scan) do not wake the main turn.
-# Keep in sync with `WAKING_TASK_TYPES` and ID fallback order (`id` -> `task_id` -> `tool_use_id` ->
-# `<kind>:<index>`) in `apps/tray/src/terminal/derived/claude/turn_state.rs`.
 _WAKING_TASK_TYPES = frozenset(
     {
         "shell",

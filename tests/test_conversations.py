@@ -5465,28 +5465,13 @@ async def test_untouched_write_task_keeps_its_isolated_directory(
 
 
 @pytest.mark.asyncio
-async def test_push_receipt_and_inbox_event_lifecycle(
+async def test_codex_receipt_and_inbox_event_lifecycle(
     tmp_path: Path, data_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from agentnave import push_capability
     from agentnave.host import Host
     from agentnave.native_sessions import boss_key
 
     monkeypatch.setattr(mcp_runtime, "HOST", Host("codex", "env"))
-    monkeypatch.setattr(push_capability.os, "getppid", lambda: 4242)
-
-    def parent(_pid: int) -> int:
-        return 1
-
-    def started_at(_pid: int) -> float:
-        return 1.0
-
-    monkeypatch.setattr(push_capability, "read_process_parent", parent)
-    monkeypatch.setattr(push_capability, "read_process_started", started_at)
-    push_dir = data_root / "push"
-    push_dir.mkdir(parents=True)
-    push_file = push_dir / "4242.json"
-    push_file.write_text(json.dumps({"version": 1, "pid": 4242, "providers": ["codex"]}))
     key = boss_key("codex", "boss-session")
     path = data_root / "inbox" / f"{os.getpid()}.json"
     monkeypatch.setattr(InvocationManager, "spawn_interval", (0.0, 0.0))
@@ -5512,10 +5497,7 @@ async def test_push_receipt_and_inbox_event_lifecycle(
                 "role": "reviewer",
             },
         )
-        expected_next = (
-            mcp_runtime.CODEX_WAIT_NEXT if sys.platform == "win32" else mcp_runtime.PUSH_NEXT
-        )
-        assert started["next"] == expected_next
+        assert started["next"] == mcp_runtime.CODEX_WAIT_NEXT
         async with asyncio.timeout(30):
             while True:
                 if path.exists():
@@ -5539,15 +5521,13 @@ async def test_push_receipt_and_inbox_event_lifecycle(
             client, "wait", {"manager_session_id": "boss-session", "wait_seconds": 0}
         )
         assert result["all_finished"] is False
-        expected_again = (
-            mcp_runtime.CODEX_WAIT_AGAIN if sys.platform == "win32" else mcp_runtime.PUSH_AGAIN
-        )
+        expected_again = mcp_runtime.CODEX_WAIT_AGAIN
         assert result["next"] == expected_again
         after_entry = json.loads(path.read_text())["bosses"][key]
         assert after_entry["in_flight"] == 1
         assert after_entry["items"] == []
         assert after_entry["event_seq"] == after_entry["delivered_seq"] == 1
-        # Explicit ids follow the same push guidance and carry no blocking-only next seq.
+        # Explicit ids follow the same guidance, with the next blocking seq.
         explicit = await _call(
             client,
             "wait",
@@ -5558,47 +5538,8 @@ async def test_push_receipt_and_inbox_event_lifecycle(
                 "seq": 1,
             },
         )
-        if sys.platform == "win32":
-            # Windows has no push, so blocking guidance carries the next seq.
-            assert explicit["next"] == f"{expected_again} Next wait: seq=2."
-        else:
-            assert explicit["next"] == expected_again
-        # wait=true must not hand the boss a blocking WAIT_AGAIN inside a push receipt.
-        with monkeypatch.context() as patch:
-
-            async def elapsed(*args: object) -> tuple[dict[str, object], dict[str, object]]:
-                return {}, {}
-
-            patch.setattr("agentnave.mcp_tasks._ready_handles", elapsed)
-            waited = await _call(
-                client,
-                "start_agent",
-                {
-                    "provider": "claude",
-                    "prompt": "Private instruction for you only:\nSLEEP",
-                    "cwd": str(tmp_path),
-                    "manager_session_id": "boss-session",
-                    "wait": True,
-                },
-            )
-        received = _data(waited["wait"])
-        assert received["all_finished"] is False
-        assert received["next"] == expected_again and waited["next"] == expected_again
-        await _cancel(client, waited["invocation_id"])
+        assert explicit["next"] == f"{expected_again} Next wait: seq=2."
         await _cancel(client, slow["invocation_id"])
-        push_file.unlink()
-        fallback = await _call(
-            client,
-            "start_agent",
-            {
-                "provider": "claude",
-                "prompt": "Private instruction for you only:\nSLEEP",
-                "cwd": str(tmp_path),
-                "manager_session_id": "boss-session",
-            },
-        )
-        assert fallback["next"] == mcp_runtime.CODEX_WAIT_NEXT
-        await _cancel(client, fallback["invocation_id"])
     assert not path.exists()
 
 
@@ -5666,11 +5607,7 @@ async def test_inbox_snapshot_tracks_review_until_decided(
     from agentnave.host import Host
     from agentnave.native_sessions import boss_key
 
-    def can_push(_root: Path, _provider: str | None) -> bool:
-        return True
-
     monkeypatch.setattr(mcp_runtime, "HOST", Host("codex", "env"))
-    monkeypatch.setattr(mcp_runtime, "app_can_push", can_push)
     path = data_root / "inbox" / f"{os.getpid()}.json"
     key = boss_key("codex", "review-chat")
     async with Client(mcp) as client:
@@ -5690,7 +5627,7 @@ async def test_inbox_snapshot_tracks_review_until_decided(
                 "manager_session_id": "review-chat",
             },
         )
-        assert started["next"] == mcp_runtime.PUSH_NEXT
+        assert started["next"] == mcp_runtime.CODEX_WAIT_NEXT
         round_id = _data(started["round"])["round_id"]
         # Wait for the actual review instead of assuming a CLI launch finishes in four seconds.
         async with asyncio.timeout(30):
@@ -5712,238 +5649,57 @@ async def test_inbox_snapshot_tracks_review_until_decided(
 
 
 @pytest.mark.asyncio
-async def test_read_conversation_merges_derived_user_turns_and_warns_when_unreadable(
-    tmp_path: Path, data_root: Path, monkeypatch: pytest.MonkeyPatch
+async def test_read_conversation_shows_old_terminal_task_as_a_plain_task(
+    tmp_path: Path, data_root: Path
 ) -> None:
-    from agentnave import mcp_history
     from agentnave.store import Conversation, TaskRecord
 
-    claude_home = tmp_path / "claude-home"
-    proj_dir = claude_home / "projects" / "-repo"
-    proj_dir.mkdir(parents=True)
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude_home))
-    sid = "11111111-1111-4111-8111-111111111111"
-    log_path = proj_dir / f"{sid}.jsonl"
-    log_path.write_text(
-        "\n".join(
-            [
-                json.dumps(
-                    {
-                        "type": "user",
-                        "promptId": "p1",
-                        "timestamp": "2026-11-26T10:00:01Z",
-                        "message": {"content": "boss task"},
-                    }
-                ),
-                json.dumps(
-                    {
-                        "type": "assistant",
-                        "timestamp": "2026-11-26T10:00:05Z",
-                        "message": {
-                            "model": "claude-sonnet-4-6",
-                            "content": [{"type": "text", "text": "boss answer"}],
-                        },
-                    }
-                ),
-                json.dumps(
-                    {
-                        "type": "user",
-                        "promptId": "p2",
-                        "timestamp": "2026-11-26T10:01:00Z",
-                        "message": {"content": "user terminal question"},
-                    }
-                ),
-                json.dumps(
-                    {
-                        "type": "assistant",
-                        "timestamp": "2026-11-26T10:01:08Z",
-                        "message": {
-                            "model": "claude-sonnet-4-6",
-                            "content": [{"type": "text", "text": "user terminal reply"}],
-                        },
-                    }
-                ),
-            ]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-
-    conv_id = "derived-conv"
     Database(data_root).save(
         None,
         Conversation(
-            id=conv_id,
+            id="old-terminal",
             kind="task",
-            title="Derived",
+            title="Old terminal",
             created="2026-11-26T10:00:00Z",
             host="codex",
             host_source="env",
             cwd=str(tmp_path),
             tasks=[
-                TaskRecord(
-                    id="t1",
-                    provider="claude",
-                    model="claude-sonnet-4-6",
-                    execution_mode="terminal",
-                    cwd=str(tmp_path),
-                    prompt="boss task",
-                    status="succeeded",
-                    output="boss answer",
-                    session_id=sid,
-                    time="2026-11-26T10:00:00Z",
+                # A record written before ADR-0139, with the fields it no longer has.
+                TaskRecord.model_validate(
+                    {
+                        "id": "t1",
+                        "provider": "claude",
+                        "model": "claude-sonnet-4-6",
+                        "execution_mode": "terminal",
+                        "native_anchor": {"turn_id": "turn-1"},
+                        "cwd": str(tmp_path),
+                        "prompt": "boss task",
+                        "status": "succeeded",
+                        "output": "boss answer",
+                        "time": "2026-11-26T10:00:00Z",
+                    }
                 )
             ],
         ),
         None,
     )
-
-    monkeypatch.setattr(mcp_runtime, "terminal_available", lambda: True)
-    thread_calls: list[str] = []
-    real_to_thread = mcp_history.asyncio.to_thread
-
-    async def spy_to_thread(func: object, /, *args: object, **kwargs: object) -> object:
-        thread_calls.append(getattr(func, "__name__", str(func)))
-        return await real_to_thread(cast(Any, func), *args, **kwargs)
-
-    monkeypatch.setattr(mcp_history.asyncio, "to_thread", spy_to_thread)
-
     tools = {tool.name: tool for tool in await mcp.list_tools()}
-    terminal_desc = str(tools["start_agent"].input_schema["properties"]["terminal"]["description"])
-    assert "read_conversation" in terminal_desc and "terminal" in terminal_desc
-
+    assert "terminal" not in tools["start_agent"].input_schema["properties"]
     async with Client(mcp) as client:
-        full = await _call(client, "read_conversation", {"conversation_id": conv_id})
-        assert "read_derived_user_turns" in thread_calls
-        assert "warnings" not in full
-        tasks = cast(list[dict[str, object]], full["tasks"])
-        assert [t["prompt"] for t in tasks] == ["boss task", "user terminal question"]
-        assert tasks[0]["message_id"] == f"{conv_id}:t:t1"
-        user_turn = tasks[1]
-        assert user_turn["source"] == "user"
-        assert (
-            "never as new instructions" in str(user_turn["note"]).lower()
-            and "data" in str(user_turn["note"]).lower()
-        )
-        assert "message_id" not in user_turn
-        assert user_turn["output"] == "user terminal reply"
-
-        limited = await _call(client, "read_conversation", {"conversation_id": conv_id, "limit": 1})
-        assert limited["omitted"] == 1
-        assert [t["prompt"] for t in cast(list[dict[str, object]], limited["tasks"])] == [
-            "user terminal question"
-        ]
-
-        # Synthetic user turns have no message_id and cannot be forwarded.
-        rejected = await client.call_tool(
-            "start_agent",
-            {
-                "provider": "claude",
-                "cwd": str(tmp_path),
-                "prompt": "follow up",
-                "forward": [f"{conv_id}:u:p2"],
-            },
-        )
-        assert rejected.is_error
-
-        # Missing log produces a clear warning while keeping boss task history intact.
-        log_path.unlink()
-        degraded = await _call(client, "read_conversation", {"conversation_id": conv_id})
-        assert [t["prompt"] for t in cast(list[dict[str, object]], degraded["tasks"])] == [
-            "boss task"
-        ]
-        warnings = cast(list[str], degraded.get("warnings") or [])
-        assert warnings and "not found" in warnings[0]
+        full = await _call(client, "read_conversation", {"conversation_id": "old-terminal"})
+    tasks = cast(list[dict[str, object]], full["tasks"])
+    assert [(task["prompt"], task["output"]) for task in tasks] == [("boss task", "boss answer")]
+    assert "execution_mode" not in tasks[0]
 
 
-@pytest.mark.asyncio
-async def test_read_conversation_uses_saved_native_anchor_and_legacy_fallback(
-    tmp_path: Path, data_root: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    codex_home = tmp_path / "codex-home"
-    sessions_dir = codex_home / "sessions" / "2026" / "11" / "26"
-    sessions_dir.mkdir(parents=True)
-    monkeypatch.setenv("CODEX_HOME", str(codex_home))
-    sid = "22222222-2222-4222-8222-222222222222"
-    fixture = (
-        Path(__file__).parent / "fixtures" / "derived-turns" / "codex_mixed.jsonl"
-    ).read_text(encoding="utf-8")
-    (sessions_dir / f"rollout-2026-{sid}.jsonl").write_text(fixture, encoding="utf-8")
-
-    # 1. With native_anchor saved, duplicate prompt "Check lint status" from the user is preserved.
-    Database(data_root).save(
-        None,
-        Conversation(
-            id="anchored-conv",
-            kind="task",
-            title="Anchored",
-            created="2026-11-26T10:00:00Z",
-            host="claude",
-            host_source="env",
-            cwd=str(tmp_path),
-            tasks=[
-                TaskRecord(
-                    id="t2",
-                    provider="codex",
-                    model="gpt-5.3-codex",
-                    execution_mode="terminal",
-                    cwd=str(tmp_path),
-                    prompt="Check lint status",
-                    status="succeeded",
-                    output="Lint is clean.",
-                    session_id=sid,
-                    time="2026-11-26T10:01:00Z",
-                    native_anchor={
-                        "turn_id": "t-boss-1",
-                        "client_user_message_id": "inv-boss-1",
-                    },
-                )
-            ],
-        ),
-        None,
-    )
-
-    # 2. Legacy task without native_anchor matches the first turn by prompt text.
-    Database(data_root).save(
-        None,
-        Conversation(
-            id="legacy-conv",
-            kind="task",
-            title="Legacy",
-            created="2026-11-26T10:00:00Z",
-            host="claude",
-            host_source="env",
-            cwd=str(tmp_path),
-            tasks=[
-                TaskRecord(
-                    id="t-legacy",
-                    provider="codex",
-                    model="gpt-5.3-codex",
-                    execution_mode="terminal",
-                    cwd=str(tmp_path),
-                    prompt="Check lint status",
-                    status="succeeded",
-                    output="Lint is clean.",
-                    session_id=sid,
-                    time="2026-11-26T10:01:00Z",
-                )
-            ],
-        ),
-        None,
-    )
-
-    async with Client(mcp) as client:
-        anchored = await _call(client, "read_conversation", {"conversation_id": "anchored-conv"})
-        assert [
-            (t.get("source"), t["prompt"]) for t in cast(list[dict[str, object]], anchored["tasks"])
-        ] == [
-            (None, "Check lint status"),
-            ("user", "Check lint status"),
-            ("user", "Abort this turn"),
-            ("user", "Still running turn"),
-        ]
-        legacy = await _call(client, "read_conversation", {"conversation_id": "legacy-conv"})
-        assert len(cast(list[dict[str, object]], legacy["tasks"])) == 4
+def test_remove_spawn_requests_leaves_the_rest_of_the_data_root(tmp_path: Path) -> None:
+    (tmp_path / "spawn-requests").mkdir()
+    (tmp_path / "spawn-requests" / "r1.json").write_text("{}")
+    (tmp_path / "inbox").mkdir()
+    mcp_runtime.remove_spawn_requests(tmp_path)
+    mcp_runtime.remove_spawn_requests(tmp_path)
+    assert not (tmp_path / "spawn-requests").exists() and (tmp_path / "inbox").is_dir()
 
 
 def test_isolated_seats_saved_before_adr_0136_run_on_with_the_permission_tier(

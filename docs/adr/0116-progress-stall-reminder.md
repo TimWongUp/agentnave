@@ -1,6 +1,7 @@
 # ADR-0116：运行中任务长时间无实质进展时提醒 boss 一次
 
-- 状态：已接受
+- 状态：部分修订
+- 「派生会话不在服务监督之内」由 [ADR-0139](0139-remove-derived-sessions-plain-terminal.md) 随派生会话一并撤掉。
 - 日期：2026-11-23
 - 补充 [ADR-0049](0049-service-initiated-termination.md)：故障判定之外，服务对「疑似卡住」只提醒、不终止。
 - 沿用 [ADR-0114](0114-tui-runtime-like-a-user.md) 的到限提醒方式（一次性 `execution_blocked`、任务继续运行、不计账号冷却），以及 [ADR-0028](0028-follow-cli-default-model.md)、[ADR-0032](0032-cli-permission-tiers.md)：不为防卡死替 CLI 加参数。

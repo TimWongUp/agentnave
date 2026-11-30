@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
-use super::{input_gate, modes, status};
+use super::{modes, status};
 
 /// The output kept for a page that attaches later: enough for a full screen and some scrollback.
 pub(super) const KEPT: usize = 1 << 20;
@@ -24,13 +24,12 @@ pub(crate) struct Launch {
     pub cwd: PathBuf,
     pub cols: u16,
     pub rows: u16,
-    pub derived: bool,
 }
 
-/// The CLI's arguments, each its own argv entry (ADR-0103): Windows Codex runs without the
-/// shared daemon (Unix Codex launches via `codex_server`), and `resume` names the chat to
-/// continue, for the CLIs that can. A new Claude or Grok chat may be given the ID it will have
-/// (`fresh`), so its session record can be found before the chat has a workspace.
+/// The CLI's arguments, each its own argv entry (ADR-0103): Codex runs without the shared daemon,
+/// and `resume` names the chat to continue, for the CLIs that can. A new Claude or Grok chat may
+/// be given the ID it will have (`fresh`), so its session record can be found before the chat has
+/// a workspace.
 pub(super) fn cli_args(provider: &str, resume: Option<&str>, fresh: Option<&str>) -> Vec<String> {
     let args: Vec<&str> = match (provider, resume, fresh) {
         ("codex", Some(id), _) => vec!["resume", "--no-daemon", id],
@@ -172,7 +171,6 @@ pub(crate) struct Session {
     pid: Option<u32>,
     output: Mutex<Output>,
     changed: Condvar,
-    gate: Mutex<input_gate::Gate>,
     #[cfg(test)]
     writes: Mutex<Option<Vec<Vec<u8>>>>,
 }
@@ -180,10 +178,6 @@ pub(crate) struct Session {
 impl Session {
     pub(crate) fn spawn(launch: &Launch) -> Result<Arc<Self>, String> {
         let mut command = command(&launch.program, &launch.args, &launch.cwd);
-        if launch.derived {
-            // Added after `command()` strips parent-session variables so derived status survives.
-            command.env("AGENTNAVE_DERIVED_SESSION", "1");
-        }
         for (name, value) in &launch.env {
             command.env(name, value);
         }
@@ -216,7 +210,6 @@ impl Session {
             writer: Mutex::new(writer),
             output: Mutex::default(),
             changed: Condvar::new(),
-            gate: Mutex::default(),
             #[cfg(test)]
             writes: Mutex::default(),
         });
@@ -298,14 +291,6 @@ impl Session {
         Ok(())
     }
 
-    pub(crate) fn user_input(&self, bytes: &[u8], paste: bool) -> Result<(), String> {
-        self.gate
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .input(bytes, paste);
-        self.write(bytes)
-    }
-
     pub(crate) fn osc_snapshot(&self) -> (u64, Option<String>, Option<String>) {
         let output = self.output();
         (
@@ -315,41 +300,7 @@ impl Session {
         )
     }
 
-    pub(crate) fn osc_activity_seqs(&self) -> (u64, u64, u64) {
-        let output = self.output();
-        (
-            output.status.last_working_seq,
-            output.status.last_done_seq,
-            output.status.last_blocked_seq,
-        )
-    }
-
-    pub(crate) fn has_draft(&self) -> bool {
-        let gate = self.gate.lock().unwrap_or_else(|p| p.into_inner());
-        gate.has_draft()
-    }
-
-    pub(crate) fn bracketed_paste_enabled(&self) -> bool {
-        self.output().modes.paste()
-    }
-
-    pub(crate) fn send_paste(&self, text: &str) -> Result<String, String> {
-        let clean = sanitize_paste_text(text);
-        let use_paste = self.output().modes.paste();
-        if !use_paste && clean.contains('\n') {
-            return Err(
-                "终端未进入可粘贴状态（未启用括号粘贴模式），无法安全提交多行任务".to_owned(),
-            );
-        }
-        let payload = if use_paste {
-            format!("\x1b[200~{clean}\x1b[201~")
-        } else {
-            clean.clone()
-        };
-        self.write(payload.as_bytes())?;
-        Ok(clean)
-    }
-
+    #[cfg(all(test, unix))]
     pub(crate) fn recent_screen_text(&self, max_bytes: usize) -> String {
         let raw: Vec<u8> = {
             let output = self.output();
@@ -357,15 +308,6 @@ impl Session {
             output.kept.iter().skip(skip).copied().collect()
         };
         strip_ansi(&raw)
-    }
-
-    /// Read raw PTY bytes appended since `from` without moving UI replay watermarks.
-    pub(crate) fn raw_output_from(&self, from: u64) -> (u64, Vec<u8>) {
-        let output = self.output();
-        let start = from.clamp(output.start, output.end());
-        let skip = usize::try_from(start - output.start).unwrap_or(usize::MAX);
-        let bytes: Vec<u8> = output.kept.iter().skip(skip).copied().collect();
-        (output.end(), bytes)
     }
 
     #[cfg(all(test, unix))]
@@ -404,14 +346,6 @@ impl Session {
         }
         let _ = self.killer.lock().unwrap_or_else(|p| p.into_inner()).kill();
     }
-}
-
-pub(crate) fn sanitize_paste_text(text: &str) -> String {
-    text.replace("\x1b[200~", "")
-        .replace("\x1b[201~", "")
-        .chars()
-        .filter(|&c| c == '\t' || c == '\n' || !('\u{0000}'..='\u{001f}').contains(&c))
-        .collect()
 }
 
 fn size(cols: u16, rows: u16) -> PtySize {
@@ -505,6 +439,7 @@ pub(super) fn command(program: &Path, args: &[String], cwd: &Path) -> CommandBui
     command
 }
 
+#[cfg(all(test, unix))]
 fn strip_ansi(bytes: &[u8]) -> String {
     let text = String::from_utf8_lossy(bytes);
     let mut out = String::with_capacity(text.len());

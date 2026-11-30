@@ -1,6 +1,6 @@
 # ADR-0105：Codex 内嵌终端改用私有 app-server 与结构化推送
 
-- 状态：已接受
+- 状态：已被 [ADR-0139](0139-remove-derived-sessions-plain-terminal.md) 取代（Codex 各平台回到 `--no-daemon`，托盘不再经 app-server 投递）
 - 日期：2026-11-20
 - 修订：[ADR-0103](0103-tray-embedded-terminal.md) 的 Codex `--no-daemon` 运行方式与 [ADR-0104](0104-in-app-boss-push.md) 的 Codex 推送排除。
 - 修订：托盘 `app-server` 客户端在派生会话中须先 `thread/resume` 订阅线程回合、以 `turn/interrupt` 按轮中断、投递带 `clientUserMessageId` 以区分用户亲自提交的回合，由 [ADR-0109](0109-in-app-derived-sessions.md) 扩展。

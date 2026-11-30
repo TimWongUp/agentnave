@@ -61,7 +61,7 @@ _Avoid_: 模型系列、整个 CLI
 _Avoid_: 群聊（App 层面）、项目
 
 **agent**:
-**Tray App** 界面中对 **工作区** 及新开未派活对话的统称：一段 **Manager** 聊天在所属 **项目** 下占一行，首次派活后由对应工作区接替，最多挂载一个属于自己的活终端（其派出的 **派生会话** 终端独立计数）。
+**Tray App** 界面中对 **工作区** 及新开未派活对话的统称：一段 **Manager** 聊天在所属 **项目** 下占一行，首次派活后由对应工作区接替，最多挂载一个属于自己的活终端。
 _Avoid_: 工位／组员（子代理）、终端进程本身
 
 **项目（Project）**:
@@ -71,10 +71,6 @@ _Avoid_: 工作区
 **交接（Handover）**:
 在两个 **工作区** 之间建立有方向的接手关联而不转移原归属：原 **Manager** 或用户标为待接手，新 **Manager** 认领后在自己的工作区继续，并可通过 **转发** 引用直接来源工作区里已成功任务与已提交条目。
 _Avoid_: 迁移、合并工作区
-
-**派生会话（Derived Session）**:
-**Manager** 以终端模式派出的子代理，在 **Tray App** 中挂在所属 **agent** 下方并拥有独立的派生办公室与内嵌终端，用户可直接旁观、插话或批准权限；在父办公室中列于 boss 旁供快速回看上游整段对话（boss 派的回合与用户自己发起的回合）；可再派后台子代理和开会并展示在自己的派生办公室中，但不能再开派生会话（[ADR-0109](docs/adr/0109-in-app-derived-sessions.md)、[ADR-0124](docs/adr/0124-derived-session-lifecycle.md)、[ADR-0128](docs/adr/0128-derived-session-full-conversation.md)、[ADR-0130](docs/adr/0130-derived-office-and-boss-side-list.md)）。
-_Avoid_: 侧边会话、fork（不复制 boss 的对话上下文）
 
 **Conversation**:
 **AgentNave** 持久保存的记录单位，分为会议与任务两类；**工作区**、**工位** 与时间线是对它的投影。会话没有结束状态，仅由用户在 **Tray App** 中清理空闲记录。
@@ -115,7 +111,7 @@ _Avoid_: 沙箱、席位目录（隔离会议为每席准备的空目录）
 _Avoid_: 按 `(provider, model, role)` 合并的工位
 
 **同时运行上限**:
-单个 **AgentNave** 服务允许并发执行的 CLI 进程数上限（私聊、活跃会议席位与 **Manager** 派发轮中的 **派生会话** 合计），在接纳时检查并决定办公室默认画出的工位名额。App 员工页称「同时工作的员工上限」。
+单个 **AgentNave** 服务允许并发执行的 CLI 进程数上限（私聊与活跃会议席位合计），在接纳时检查并决定办公室默认画出的工位名额。App 员工页称「同时工作的员工上限」。
 
 **单账号并发上限**:
 在全部 **AgentNave** 服务进程之间，单个 **Provider** 的单个 **账号** 允许同时运行的活跃回合上限（按 CLI 配置，可设为具体上限或不限）；新线程选位遇满额按 **备选顺位** 跳过，显式点名、续接与会议席位直接拒绝。
@@ -200,7 +196,7 @@ _Avoid_: Review（专指会议答案的审核）
 ## 托盘与界面
 
 **Tray App**:
-按「**项目** → **agent** → 办公室与终端/消息」展示 **AgentNave** 会话、管理配置与多 **账号**、托管内嵌终端与 **派生会话**、并汇总本机用量统计的桌面应用；会话视图只读，仅在锁保护下执行改名、清理与隔离目录维护（[ADR-0103](docs/adr/0103-tray-embedded-terminal.md)、[ADR-0106](docs/adr/0106-tray-usage-panel.md)、[ADR-0108](docs/adr/0108-multi-account-isolation.md)、[ADR-0109](docs/adr/0109-in-app-derived-sessions.md)）。
+按「**项目** → **agent** → 办公室与终端/消息」展示 **AgentNave** 会话、管理配置与多 **账号**、托管内嵌终端、并汇总本机用量统计的桌面应用；会话视图只读，仅在锁保护下执行改名、清理与隔离目录维护（[ADR-0103](docs/adr/0103-tray-embedded-terminal.md)、[ADR-0106](docs/adr/0106-tray-usage-panel.md)、[ADR-0108](docs/adr/0108-multi-account-isolation.md)、[ADR-0139](docs/adr/0139-remove-derived-sessions-plain-terminal.md)）。
 _Avoid_: 控制台（指操作 AgentNave 会话的界面）、桌面客户端
 
 **已优化**:

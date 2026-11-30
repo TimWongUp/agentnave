@@ -765,30 +765,20 @@ All checks passed!
     return [...out, ...typing].slice(-300);
   }
 
-  // The running limit caps drawn regular desks (?limit=N previews "已优化"); busy and derived desks always show.
+  // The running limit caps drawn desks (?limit=N previews "已优化"); busy desks always show.
   function limited(all, countOnly = false) {
     const limit = Number(q.get("limit") || 8);
-    const derived = all.filter((d) => d.derived);
-    const regular = all.filter((d) => !d.derived);
     const busy = (d) => d.status === "running";
     const stampOf = (d) => Date.parse(countOnly ? d.last_prompted || d.last_active : d.last_active);
-    const order = [...regular].sort((a, b) => Number(busy(b)) - Number(busy(a)) || stampOf(b) - stampOf(a));
-    const cap = countOnly ? regular.filter(busy).length + limit : Math.max(limit, regular.filter(busy).length);
+    const order = [...all].sort((a, b) => Number(busy(b)) - Number(busy(a)) || stampOf(b) - stampOf(a));
+    const cap = countOnly ? all.filter(busy).length + limit : Math.max(limit, all.filter(busy).length);
     const keep = new Set(order.slice(0, cap).map((d) => d.key));
     const rest = order.filter((d) => !keep.has(d.key));
     return {
-      desks: [...(countOnly ? order : regular).filter((d) => keep.has(d.key)), ...derived],
+      desks: (countOnly ? order : all).filter((d) => keep.has(d.key)),
       optimized: countOnly ? { count: rest.length } : { count: rest.length, desks: rest },
     };
   }
-  const MOCK_DERIVED_DESKS = [
-    { key: "thread:drv-run", provider: "claude", model: "claude-opus-5-5", role: "修登录竞态", state: "running" },
-    { key: "thread:drv-wait", provider: "codex", model: "gpt-6.1-sol", role: "确认迁移脚本", state: "waiting" },
-    { key: "thread:drv-pick", provider: "antigravity", model: "gemini-3.5-pro", role: "整理接口文档", state: "uncollected" },
-    { key: "thread:drv-idle", provider: "claude", model: "claude-3-7-sonnet", role: "补单测覆盖", state: "idle" },
-    { key: "thread:drv-dormant", provider: "codex", model: "gpt-6-mini", role: "重构缓存层", state: "dormant" },
-    { key: "thread:drv-old", provider: "claude", model: "claude-3-7-sonnet", role: "清理旧配置", state: "idle" },
-  ];
   function desksOf(g, w) {
     const map = new Map();
     for (const conv of g.convs)
@@ -807,7 +797,7 @@ All checks passed!
           if (e.status === "running") d.running++;
         } else if (isActive(e.status) && (!d.meeting || e.at >= d.meeting.at)) d.meeting = { at: e.at, room: conv.id, seat: seatOf(conv, sp), status: e.status };
       }
-    const baseDesks = [...map.values()]
+    return [...map.values()]
       .sort((a, b) => b.first - a.first || (a.sp.desk < b.sp.desk ? -1 : 1))
       .map((d) => ({
         key: d.sp.desk, provider: d.sp.provider, model: d.sp.model, role: d.sp.role, access: d.sp.access ?? null, identity: d.sp.identity,
@@ -816,23 +806,7 @@ All checks passed!
         kind: d.threads ? "task" : "seat", room: d.threads ? null : d.meeting?.room || null,
         private: { tasks: d.threads, running: d.running },
         meeting: d.meeting ? { room: d.meeting.room, seat: d.meeting.seat, status: d.meeting.status } : { room: null, seat: null, status: null },
-        derived: false,
       }));
-    if (g.group === "s-3f9c1d7a5b2e4c808f6d9a1b7e2c4d50") {
-      for (const dd of MOCK_DERIVED_DESKS) {
-        const sp = spec(dd.provider, dd.model, { role: dd.role });
-        baseDesks.push({
-          key: dd.key, provider: dd.provider, model: dd.model, role: dd.role, access: "write", identity: sp.identity,
-          first_seen: stamp(w, -300), last_active: nowIso(), last_prompted: stamp(w, -120),
-          status: dd.state === "running" || dd.state === "waiting" ? "running" : "idle",
-          kind: "task", room: null,
-          private: { tasks: 1, running: dd.state === "running" ? 1 : 0 },
-          meeting: { room: null, seat: null, status: null },
-          derived: true,
-        });
-      }
-    }
-    return baseDesks;
   }
 
   function roomsOf(g, w) {
@@ -921,7 +895,6 @@ All checks passed!
           cli_session: !g.app || !String(g.app).endsWith("-desktop"),
           handover: handoverOf(g), title: conv.title, display_title, title_id: conv.id, conversations: g.convs.length, preview,
           desks_count: desks.length,
-          derived: desks.filter((d) => d.derived).map(({ key, provider, model, effort, role, identity, art_model, first_seen, last_active, status }) => ({ key, provider, model, effort, role, identity, art_model, first_seen, last_active, status })),
           rooms_count: roomsOf(g, w).length,
           isolated_count: isolatedOf(g, w).length,
           ...placeOf(g, w), boss_key: `${g.host}|${label(g)}`,
@@ -1164,45 +1137,9 @@ All checks passed!
     custom: ["decider-large", "decider-small"],
   };
   // Terminals the office started (ADR-0103): the first one's CLI is the boss of the first workspace.
-  const nowSec = () => Math.floor(Date.now() / 1000);
   const mockTerminals = [
     { id: 1, provider: "claude", cwd: "/work/app", exit: null, active: true, workspaces: ["s-3f9c1d7a5b2e4c808f6d9a1b7e2c4d50"], project_key: "/work/app", project_label: "app", project_path: "/work/app", display_title: null },
     { id: 2, provider: "codex", cwd: "/work/docs", exit: null, active: false, workspaces: [], project_key: "/work/docs", project_label: "docs", project_path: "/work/docs", display_title: "整理迁移文档" },
-    {
-      id: 3, provider: "claude", cwd: "/work/app/.agentnave-worktrees/wt-3f9a1c2b4d5e", exit: null, active: true,
-      derived: true, derived_state: "running", derived_since: nowSec() - 95, derived_busy: true,
-      has_draft: false, resumable: true, parent_terminal_id: 1, parent_workspace_id: "s-3f9c1d7a5b2e4c808f6d9a1b7e2c4d50",
-      desk_key: "thread:drv-run", native: "drv-run", isolation_id: "wt-3f9a1c2b4d5e", workspaces: [],
-      project_key: "/work/app", project_label: "app", project_path: "/work/app", display_title: "修登录竞态",
-    },
-    {
-      id: 4, provider: "codex", cwd: "/work/app", exit: null, active: false,
-      derived: true, derived_state: "waiting", derived_since: nowSec() - 42, derived_busy: false, blocked_kind: "permission",
-      has_draft: false, resumable: true, parent_terminal_id: 1, parent_workspace_id: "s-3f9c1d7a5b2e4c808f6d9a1b7e2c4d50",
-      desk_key: "thread:drv-wait", native: "drv-wait", workspaces: [],
-      project_key: "/work/app", project_label: "app", project_path: "/work/app", display_title: "确认迁移脚本",
-    },
-    {
-      id: 5, provider: "antigravity", cwd: "/work/app", exit: null, active: false,
-      derived: true, derived_state: "uncollected", derived_since: nowSec() - 180, derived_busy: false, pending_results: 2,
-      has_draft: false, resumable: true, parent_terminal_id: 1, parent_workspace_id: "s-3f9c1d7a5b2e4c808f6d9a1b7e2c4d50",
-      desk_key: "thread:drv-pick", native: "drv-pick", workspaces: [],
-      project_key: "/work/app", project_label: "app", project_path: "/work/app", display_title: "整理接口文档",
-    },
-    {
-      id: 6, provider: "claude", cwd: "/work/app", exit: null, active: false,
-      derived: true, derived_state: "idle", derived_since: nowSec() - 65, derived_busy: false,
-      has_draft: false, resumable: true, parent_terminal_id: 1, parent_workspace_id: "s-3f9c1d7a5b2e4c808f6d9a1b7e2c4d50",
-      desk_key: "thread:drv-idle", native: "drv-idle", workspaces: [],
-      project_key: "/work/app", project_label: "app", project_path: "/work/app", display_title: "补单测覆盖",
-    },
-    {
-      id: 7, provider: "codex", cwd: "/work/app", exit: 0, active: false,
-      derived: true, derived_state: "dormant", derived_since: nowSec() - 320, derived_busy: false,
-      has_draft: false, resumable: true, parent_terminal_id: 1, parent_workspace_id: "s-3f9c1d7a5b2e4c808f6d9a1b7e2c4d50",
-      desk_key: "thread:drv-dormant", native: "drv-dormant", workspaces: [],
-      project_key: "/work/app", project_label: "app", project_path: "/work/app", display_title: "重构缓存层",
-    },
   ];
   const mockGitPr = () => {
     const ghStatus = q.get("gh") === "off" ? "not_installed" : "ready";
@@ -1290,52 +1227,8 @@ All checks passed!
       return { session };
     }
     const at = mockTerminals.findIndex((t) => t.id === id);
-    if (route === "/app/terminal/wake") {
-      if (at < 0 || !mockTerminals[at].resumable) {
-        throw Object.assign(new Error("该派生会话不可恢复"), { status: 409 });
-      }
-      const target = mockTerminals[at];
-      target.exit = null;
-      target.derived_state = "idle";
-      target.derived_busy = false;
-      target.blocked_kind = null;
-      target.derived_since = nowSec();
-      return { session: structuredClone(target) };
-    }
-    if (route === "/app/terminal/open-derived") {
-      const parent = mockTerminals.find((t) => !t.derived && t.workspaces?.includes(query.get("workspace")));
-      const desk = query.get("desk");
-      const session = {
-        id: Math.max(0, ...mockTerminals.map((t) => t.id)) + 1, provider: "claude", cwd: parent?.cwd || "/work/app", exit: null, active: false,
-        derived: true, derived_state: "idle", derived_since: nowSec(), derived_busy: false, has_draft: false, resumable: false,
-        parent_terminal_id: parent?.id ?? null, parent_workspace_id: query.get("workspace"), desk_key: desk, native: desk.replace(/^thread:/, ""), workspaces: [],
-        project_key: "/work/app", project_label: "app", project_path: "/work/app", display_title: "清理旧配置",
-      };
-      mockTerminals.push(session);
-      return { session };
-    }
     if (route === "/app/terminal/close" && at >= 0) {
-      const [removed] = mockTerminals.splice(at, 1);
-      if (removed && !removed.derived) {
-        const wsSet = new Set(removed.workspaces || []);
-        for (let i = mockTerminals.length - 1; i >= 0; i--) {
-          const s = mockTerminals[i];
-          if (s.derived && (s.parent_terminal_id === removed.id || wsSet.has(s.parent_workspace_id))) {
-            mockTerminals.splice(i, 1);
-          }
-        }
-      }
-    }
-    if (route === "/app/terminal/close-derived") {
-      const workspace = query.get("workspace");
-      let closed = 0;
-      for (let i = mockTerminals.length - 1; i >= 0; i--) {
-        if (mockTerminals[i].derived && mockTerminals[i].parent_workspace_id === workspace) {
-          mockTerminals.splice(i, 1);
-          closed += 1;
-        }
-      }
-      return { closed };
+      mockTerminals.splice(at, 1);
     }
     if (route === "/app/terminal/resume") {
       if (q.has("elsewhere") && query.get("confirm") !== "1") {
@@ -1388,75 +1281,9 @@ All checks passed!
     if (path === "/app/git-pr/state") return mockGitPr();
     if (path === "/app/isolated/cleanup" && q.has("isolated")) return mockCleanup();
     if (path === "/app/isolated/cleanup") return { running: false, report: null, recent: [] };
-    if (path.split("?")[0] === "/app/derived") {
-      const params = new URLSearchParams(path.split("?")[1] || "");
-      const ws = params.get("workspace") || "";
-      const deskKey = params.get("desk") || "";
-      const parent = chat(ws);
-      const desk = parent?.desks?.find((d) => d.key === deskKey && d.derived);
-      if (!parent || !desk) throw Object.assign(new Error("404"), { status: 404 });
-      const messages = (parent.messages || []).filter((m) => m.desk === deskKey || (m.thread?.kind === "desk" && m.thread?.key === deskKey));
-      const enc = (s) => encodeURIComponent(String(s)).replace(/[_!~*'().-]|%([0-9A-F]{2})/gi, (m, hex) => `_${hex || m.charCodeAt(0).toString(16).padStart(2, "0")}`);
-      const derivedId = typeof ChatTerminal !== "undefined" && ChatTerminal.derivedRowId
-        ? ChatTerminal.derivedRowId(ws, deskKey)
-        : typeof ChatDerived !== "undefined" && ChatDerived.derivedRowId
-          ? ChatDerived.derivedRowId(ws, deskKey)
-          : `drv-${enc(ws)}-${enc(deskKey)}`;
-      return {
-        group: derivedId,
-        derived: true,
-        host: desk.provider,
-        app: null,
-        label: desk.provider,
-        cli_session: true,
-        title: desk.model || desk.provider,
-        display_title: null,
-        cli_title: null,
-        cli_title_custom: false,
-        boss_art_model: desk.art_model || desk.model || "",
-        project: parent.project,
-        project_key: parent.project_key,
-        project_label: parent.project_label,
-        project_path: parent.project_path,
-        color: 0,
-        live: desk.status === "running",
-        status: desk.status || "idle",
-        updated: desk.last_active || parent.updated || "",
-        isolated_count: 0,
-        boss_key: `${desk.provider}|${desk.provider}`,
-        parent_workspace_id: ws,
-        parent_desk_key: deskKey,
-        derived_origin: {
-          parent_workspace_id: ws,
-          parent_desk_key: deskKey,
-          parent_title: parent.display_title || parent.title,
-          parent_label: parent.label,
-          desk,
-          messages,
-        },
-        conversations: [],
-        members: [],
-        isolated: [],
-        desks: [],
-        optimized: { count: 0, desks: [] },
-        rooms: [],
-        messages: [],
-        boss_messages: [],
-        omitted: 0,
-        threads: [],
-      };
-    }
     if (path.split("?")[0] === "/app/terminal/state") return {
       sessions: structuredClone(mockTerminals),
       cwd: "/work/app",
-      derived_titles: {
-        "thread:drv-run": "修登录竞态",
-        "thread:drv-wait": "确认迁移脚本",
-        "thread:drv-pick": "整理接口文档",
-        "thread:drv-idle": "补单测覆盖",
-        "thread:drv-dormant": "重构缓存层",
-        "thread:drv-old": "清理旧配置",
-      },
     };
     if (path === "/app/terminal/clis") return { clis: ["claude", "codex", "antigravity", "grok"].map((provider) => ({ provider, accounts: provider === "claude" ? mockAccounts.map(({ id, label }) => ({ id, label })) : [] })) };
     if (path === "/app/accounts") return { accounts: structuredClone(mockAccounts), error: null };

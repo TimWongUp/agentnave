@@ -6,31 +6,19 @@
 const ChatTerminal = (() => {
   const { h, L } = AN;
   const PREFIX = "term-";
-  const derivedRowId = (parentGroup, deskKey) => ChatDerived.derivedRowId(parentGroup, deskKey);
-  const isDerivedRowId = (id) => ChatDerived.isDerivedRowId(id);
-  const parseDerivedRowId = (id) => ChatDerived.parseDerivedRowId(id);
-  // Every derived row navigates directly to its own derived office (ADR-0130).
-  const rowPath = (g) => `/chat/${g.group}`;
   // CLIs whose ended terminal can continue its chat (the App's cli_args).
   const RESUMES = new Set(["claude", "codex", "grok", "antigravity"]);
   const t = {
     list: [],
-    derivedTitles: {},
     listGen: 0,
     clis: null,
     cwd: null,
     since: new Map(), // terminal id -> when the office first saw it, to order the list
     terminal: new Map(), // workspace -> whether its column shows the terminal
     frames: new Map(), // terminal id -> its frame, kept so the screen survives switching
-    waking: new Map(), // derived sessions being brought back: terminal id (or parent|desk) -> { open: show the terminal when done }
     shown: null,
     openOnce: null,
-    derivedRevive: null,
-    away: false, // the window was hidden since the list was last read
   };
-  AN.onVisibility?.(() => {
-    if (AN.isHidden()) t.away = true;
-  });
   const TERM_FONT = '13px "SF Mono", Menlo, Monaco, Consolas, "Noto Sans Mono CJK SC", monospace';
   const CELL_HEIGHT = Math.ceil(13 * 1.3);
   const PAD_X = 24;
@@ -92,84 +80,21 @@ const ChatTerminal = (() => {
     return /^\d+$/.test(raw) ? Number(raw) : null;
   };
   // The terminal whose CLI is currently in this workspace (the latest confirmed one).
-  const ofWorkspace = (group) => t.list.find((x) => !x.derived && x.workspaces.at(-1) === group);
-  // A derived terminal's desk in its parent's office is the thread of its native session.
-  const ofDesk = (group, key) =>
-    key?.startsWith("thread:")
-      ? t.list.find(
-          (x) =>
-            x.derived &&
-            x.parent_workspace_id === group &&
-            ((x.desk_key && x.desk_key === key) || (x.native && `thread:${x.native}` === key)),
-        )
-      : undefined;
-  function findDerivedRow(id) {
-    if (!id) return null;
-    const found = derivedAll().find((g) => g.group === id);
-    if (found) return found;
-    const x = byId(pendingId(id));
-    return x?.derived ? toItemRow(x, { rowId: id }) : null;
-  }
+  const ofWorkspace = (group) => t.list.find((x) => x.workspaces.at(-1) === group);
+  const terminalOf = (group) => byId(pendingId(group)) || ofWorkspace(group);
 
-  const derivedContextOf = (group) =>
-    typeof ChatDerived !== "undefined"
-      ? ChatDerived.derivedContextOf(group, { pendingId, byId, derivedAll, ofDesk })
-      : null;
-
-  // In a derived office, returns that derived session's terminal; in a boss office, only the boss's own terminal.
-  const terminalOf = (group) => {
-    const dctx = derivedContextOf(group);
-    if (dctx) return dctx.terminal;
-    const pending = byId(pendingId(group));
-    if (pending) return pending;
-    return ofWorkspace(group);
-  };
-
-  function activeShownId() {
-    const hidden = typeof AN.isHidden === "function" ? AN.isHidden() : Boolean(typeof document !== "undefined" && document.hidden);
-    if (hidden) return null;
-    if (t.shown == null) return null;
-    if (!el.drawer?.classList?.contains?.("term-mode")) return null;
-    if (el.drawer?.hidden) return null;
-    if (el.drawer?.classList?.contains?.("folded") && typeof state !== "undefined" && !state?.convPeek) return null;
-    const f = t.frames.get(t.shown);
-    if (!f || f.hidden) return null;
-    return t.shown;
-  }
-
-  // A derived terminal left on screen while the window was hidden continues by itself if its
-  // process ended meanwhile; one the reader ended while looking stays ended.
-  function continueShown(before) {
-    const away = t.away;
-    t.away = false;
-    const x = away && before?.derived && derivedStateOf(before) !== "dormant" ? byId(before.id) : null;
-    if (x && derivedStateOf(x) === "dormant") {
-      const dctx = derivedContextOf(state.loaded);
-      void revive({
-        id: x.id,
-        group: state.loaded,
-        parentGroup: dctx?.parentGroup || x.parent_workspace_id || null,
-        deskKey: dctx?.deskKey || x.desk_key || null,
-      });
-    }
-  }
   async function refresh() {
     const gen = ++t.listGen;
     let current;
-    const shownId = activeShownId();
-    const url = shownId != null ? `/app/terminal/state?shown=${encodeURIComponent(shownId)}` : "/app/terminal/state";
     try {
-      current = await AN.load(url);
+      current = await AN.load("/app/terminal/state");
     } catch {
       return; // keep what is shown
     }
     if (gen !== t.listGen) return;
-    const before = shownId != null && byId(shownId);
     const processes = new Map(t.list.map((x) => [x.id, x.started]));
     t.list = current.sessions;
-    t.derivedTitles = current.derived_titles || {};
     t.cwd = current.cwd;
-    continueShown(before);
     const now = new Date().toISOString();
     for (const x of t.list) if (!t.since.has(x.id)) t.since.set(x.id, now);
     // a frame stops reading once its process has ended, so one started in the same row needs its own
@@ -182,86 +107,9 @@ const ChatTerminal = (() => {
   // The CLI's name, with the named account it runs as after it.
   const cliLabel = (x) => AN.cliName(x.provider) + (x.account_label ? L(`（${x.account_label}）`, ` (${x.account_label})`) : "");
 
-  const DERIVED_STATES = new Set(["starting", "running", "waiting", "uncollected", "idle", "dormant", "exited"]);
-  function derivedStateOf(x) {
-    if (!x) return "idle";
-    if (x.exit != null) {
-      if (x.derived_state === "dormant" || x.derived_state === "exited") return x.derived_state;
-      return x.resumable ? "dormant" : "exited";
-    }
-    if (x.derived_state && DERIVED_STATES.has(x.derived_state)) return x.derived_state;
-    if (x.blocked_kind) return "waiting";
-    if (x.derived_busy) return "running";
-    return "idle";
-  }
-  function formatElapsed(sinceSec) {
-    if (typeof sinceSec !== "number" || !Number.isFinite(sinceSec) || sinceSec <= 0) return "";
-    const sec = Math.max(0, Math.floor(Date.now() / 1000 - sinceSec));
-    if (sec < 60) return `${sec}s`;
-    const min = Math.floor(sec / 60);
-    if (min < 60) return `${min}m`;
-    const hr = Math.floor(min / 60);
-    return `${hr}h${String(min % 60).padStart(2, "0")}m`;
-  }
-  // "dormant" (its process ended after idling) is not a state to the reader: it reads as idle.
-  function derivedMeta(g, { withElapsed = true } = {}) {
-    if (g.waking || (g.terminal != null && t.waking.has(g.terminal))) {
-      return { text: L("正在恢复", "Resuming"), tone: "run" };
-    }
-    const ds = g.derived_state || derivedStateOf(g);
-    switch (ds) {
-      case "starting":
-        return { text: L("启动中", "Starting"), tone: "run" };
-      case "running": {
-        const elapsed = withElapsed ? formatElapsed(g.derived_since) : "";
-        const base = L("运行中", "Running");
-        return { text: elapsed ? `${base} · ${elapsed}` : base, tone: "run" };
-      }
-      case "waiting":
-        return { text: L("等待确认", "Needs attention"), tone: "review" };
-      case "uncollected":
-        return { text: L("待 boss 收取", "Awaiting boss"), tone: "review" };
-      default:
-        if (g.child_status === "review") return { text: L("待审核", "Review"), tone: "review" };
-        if (g.child_status === "running") return { text: L("运行中", "Running"), tone: "run" };
-        if (ds === "exited") return { text: L("已结束", "Exited"), tone: "idle" };
-        return { text: L("空闲", "Idle"), tone: "idle" };
-    }
-  }
-
-  const deskDisplayName = (d) => (d ? (AN.deskName?.(d) || AN.handleOf?.(d) || d.role || d.model || "") : "");
-  function derivedTitleFor(deskKey, cliTitle, desk) {
-    return cliTitle || (deskKey && t.derivedTitles?.[deskKey]) || deskDisplayName(desk) || L("派生终端", "Derived terminal");
-  }
-
-  function toItemRow(x, opts = {}) {
-    const derived = Boolean(x.derived);
-    const ds = derived ? derivedStateOf(x) : null;
-    const waking = derived && t.waking.has(x.id);
-    const deskKey = x.desk_key ?? opts.desk?.key ?? null;
-    const parentGroup = x.parent_workspace_id ?? null;
-    const rowId = opts.rowId || (derived && deskKey && parentGroup ? derivedRowId(parentGroup, deskKey) : PREFIX + x.id);
-    const status = derived
-      ? (waking || ds === "starting" || ds === "running")
-        ? "running"
-        : (ds === "waiting" || ds === "uncollected")
-          ? "waiting"
-          : "idle"
-      : x.exit == null
-        ? "running"
-        : "idle";
-    const live = derived
-      ? (waking || ds === "starting" || ds === "running" || ds === "waiting")
-      : x.exit == null;
-    const preview = derived
-      ? derivedMeta({ ...x, derived_state: ds, waking }, { withElapsed: false }).text
-      : x.exit == null
-        ? folder(x.cwd)
-        : L("已结束", "Exited");
-    const displayTitle = x.display_title ?? (derived && deskKey ? (t.derivedTitles?.[deskKey] ?? null) : null);
-    const title = derived
-      ? derivedTitleFor(deskKey, x.display_title, opts.desk)
-      : (x.display_title || L("新 agent", "New agent"));
+  function toItemRow(x) {
+    const rowId = PREFIX + x.id;
+    const live = x.exit == null;
     return {
       group: rowId,
       terminal: x.id,
@@ -270,190 +118,36 @@ const ChatTerminal = (() => {
       app: x.provider,
       boss_art_model: x.art_model || "",
       label: cliLabel(x),
-      display_title: displayTitle,
-      title,
-      status,
+      display_title: x.display_title ?? null,
+      title: x.display_title || L("新 agent", "New agent"),
+      status: live ? "running" : "idle",
       live,
       created: t.since.get(x.id),
       updated: t.since.get(x.id),
       project_key: x.project_key,
       project_label: x.project_label || folder(x.cwd),
       project_path: x.project_path || x.cwd,
-      preview,
+      preview: live ? folder(x.cwd) : L("已结束", "Exited"),
       color: 0,
       desks_count: 0,
       rooms_count: 0,
       isolated_count: 0,
-      derived,
-      derived_state: ds,
-      derived_since: x.derived_since ?? null,
-      has_draft: Boolean(x.has_draft),
-      resumable: Boolean(x.resumable),
-      parent_terminal_id: x.parent_terminal_id ?? null,
-      parent_workspace_id: parentGroup,
-      desk_key: deskKey,
-      native: x.native ?? null,
-      boss_key: x.boss_key ?? opts.desk?.boss_key ?? null,
-      derived_own_busy: Boolean(x.derived_own_busy),
       exit: x.exit ?? null,
       pending_results: x.pending_results ?? 0,
-      waking,
-      isolation_id: x.isolation_id ?? null,
       cwd: x.cwd || "",
-      blocked_kind: x.blocked_kind ?? null,
-    };
-  }
-
-  function historyItemRow(parent, d) {
-    const parentGroup = parent.group;
-    const deskKey = d.key;
-    const waking = t.waking.has(`${parentGroup}|${deskKey}`);
-    const ds = "idle";
-    const displayTitle = t.derivedTitles?.[deskKey] ?? null;
-    return {
-      group: derivedRowId(parentGroup, deskKey),
-      terminal: null,
-      has_terminal: false,
-      host: d.provider,
-      app: d.provider,
-      boss_art_model: d.art_model || "",
-      label: AN.cliName(d.provider),
-      display_title: displayTitle,
-      title: derivedTitleFor(deskKey, null, d),
-      status: waking ? "running" : "idle",
-      live: waking,
-      created: d.first_seen || parent.created || parent.updated,
-      updated: d.last_active || d.first_seen || parent.updated,
-      project_key: parent.project_key,
-      project_label: parent.project_label || "",
-      project_path: parent.project_path || "",
-      preview: derivedMeta({ derived_state: ds, waking }, { withElapsed: false }).text,
-      color: 0,
-      desks_count: 0,
-      rooms_count: 0,
-      isolated_count: 0,
-      derived: true,
-      derived_state: ds,
-      derived_since: null,
-      has_draft: false,
-      resumable: false,
-      parent_terminal_id: null,
-      parent_workspace_id: parentGroup,
-      desk_key: deskKey,
-      native: null,
-      boss_key: d.boss_key ?? null,
-      derived_own_busy: false,
-      exit: null,
-      pending_results: 0,
-      waking,
-      isolation_id: null,
-      cwd: "",
-      blocked_kind: null,
     };
   }
 
   // Agents that have never confirmed a workspace, shaped like workspaces so the list places them.
   function pending() {
     return t.list
-      .filter((x) => !x.derived && !x.workspaces?.length)
+      .filter((x) => !x.workspaces?.length)
       .map((x) => toItemRow(x));
   }
 
-  function matchesParent(x, parentGroup, tid) {
-    return (
-      x.derived &&
-      (x.parent_workspace_id === parentGroup || (!x.parent_workspace_id && tid != null && x.parent_terminal_id === tid))
-    );
-  }
-
-  const mergeChildIntoDerivedRow = (row, childGroup) =>
-    ChatDerived.mergeChildIntoDerivedRow(row, childGroup, { derivedTitles: t.derivedTitles, derivedMeta });
-  const derivedChildrenOf = (parentGroup, deskKey) => ChatDerived.derivedChildrenOf(parentGroup, deskKey, ofDesk);
-
-  function derivedOf(parentGroup) {
-    if (!parentGroup) return [];
-    const tid = pendingId(parentGroup);
-    const parent = typeof state !== "undefined" && Array.isArray(state?.groupsData)
-      ? state.groupsData.find((g) => g.group === parentGroup)
-      : null;
-    if (parent?.parent_workspace_id) return []; // one-level nesting only
-    const history = Array.isArray(parent?.derived) ? parent.derived : [];
-    const terms = t.list.filter((x) => matchesParent(x, parentGroup, tid));
-    const used = new Set();
-    const rows = [];
-    const matchFor = (key) => {
-      const idx = terms.findIndex(
-        (x, i) => !used.has(i) && ((x.desk_key && x.desk_key === key) || (x.native && `thread:${x.native}` === key)),
-      );
-      if (idx < 0) return null;
-      used.add(idx);
-      return terms[idx];
-    };
-    const pickChild = (deskKey, preferredId = null) => {
-      if (!deskKey) return null;
-      const matched = derivedChildrenOf(parentGroup, deskKey);
-      if (!matched.length) return null;
-      return (preferredId && matched.find((g) => g.group === preferredId)) || matched[0];
-    };
-    for (const d of history) {
-      const x = matchFor(d.key);
-      const base = x ? toItemRow(x, { rowId: derivedRowId(parentGroup, d.key), desk: d }) : historyItemRow(parent, d);
-      rows.push(mergeChildIntoDerivedRow(base, pickChild(d.key, d.child_workspace_id)));
-    }
-    terms.forEach((x, i) => {
-      if (used.has(i)) return;
-      const rowId = x.desk_key && x.parent_workspace_id ? derivedRowId(x.parent_workspace_id, x.desk_key) : PREFIX + x.id;
-      const base = toItemRow(x, { rowId });
-      rows.push(mergeChildIntoDerivedRow(base, pickChild(x.desk_key)));
-    });
-    return rows;
-  }
-
-  const liveDerivedOwnerOf = (group) => ChatDerived.liveDerivedOwnerOf(group, { list: t.list, isDerivedLive });
-  const derivedSummary = (parentGroup) => ChatDerived.derivedSummary(parentGroup, derivedOf);
-
-  function derivedAll() {
-    const parents = new Set(
-      typeof state !== "undefined" && Array.isArray(state?.groupsData)
-        ? state.groupsData.map((g) => g.group)
-        : [],
-    );
-    const orphans = [];
-    for (const x of t.list) {
-      if (!x.derived) continue;
-      if (x.parent_workspace_id) parents.add(x.parent_workspace_id);
-      else if (x.parent_terminal_id != null) parents.add(`${PREFIX}${x.parent_terminal_id}`);
-      else orphans.push(toItemRow(x));
-    }
-    const all = [];
-    for (const p of parents) all.push(...derivedOf(p));
-    all.push(...orphans);
-    return all;
-  }
-
-  function isDerivedLive(x) {
-    if (!x?.derived) return false;
-    const ds = derivedStateOf(x);
-    return ds !== "dormant" && ds !== "exited";
-  }
-
-  function liveDerivedCount(workspace) {
-    if (!workspace) return 0;
-    const tid = pendingId(workspace);
-    const resolved = tid != null ? (byId(tid)?.workspaces?.at(-1) || workspace) : workspace;
-    const resolvedTid = pendingId(resolved);
-    return t.list.filter((x) => matchesParent(x, resolved, resolvedTid) && isDerivedLive(x)).length;
-  }
-
-  const decorateDerivedOffice = (chat) =>
-    ChatDerived.decorateDerivedOffice(chat, { ofDesk, derivedTitles: t.derivedTitles });
-
-  // The office of an agent that has not dispatched (or a derived terminal): its boss and nothing else yet.
+  // The office of an agent that has not dispatched: its boss and nothing else yet.
   function office(group) {
-    const x = byId(pendingId(group));
-    const row = pending().find((g) => g.group === group)
-      || derivedAll().find((g) => g.group === group)
-      || (x?.derived ? toItemRow(x, { rowId: group }) : null);
+    const row = pending().find((g) => g.group === group);
     if (!row) throw Object.assign(new Error("404"), { status: 404 });
     return {
       ...row,
@@ -461,8 +155,6 @@ const ChatTerminal = (() => {
       title_id: null,
       project: row.project_label,
       handover: null,
-      parent_workspace_id: row.parent_workspace_id ?? null,
-      parent_desk_key: row.desk_key ?? null,
       conversations: [],
       members: [],
       desks: [],
@@ -473,45 +165,11 @@ const ChatTerminal = (() => {
     };
   }
 
-  // Seamless follow across route upgrades:
-  // - plain term-N -> workspace when it dispatches;
-  // - derived term-N -> child_workspace_id or drv-{parent}-{desk} once it has parent+desk;
-  // - drv-{parent}-{desk} -> child_workspace_id once it dispatches its first subagent/meeting.
-  function drawerOpenForFollow() {
-    if (typeof state === "undefined" || el.drawer?.hidden) return false;
-    if (el.drawer?.classList?.contains?.("folded") && !state.convPeek) return false;
-    if (typeof overlay !== "undefined" && overlay?.matches) return Boolean(state.convOpen);
-    return !state.convCollapsed && (showing() || t.shown != null || Boolean(state.convOpen));
-  }
+  // Once a fresh agent has dispatched and confirmed its workspace, follow it cleanly.
   function follow(selected) {
     if (!selected) return selected;
     const id = pendingId(selected);
     const x = id != null ? byId(id) : null;
-    if (x?.derived) {
-      if (!x.parent_workspace_id || !x.desk_key) return selected;
-      const row = derivedOf(x.parent_workspace_id).find((d) => d.desk_key === x.desk_key);
-      const parent = state.groupsData?.find((g) => g.group === x.parent_workspace_id);
-      const inHistory = Boolean(parent?.derived?.some((d) => d.key === x.desk_key));
-      if (!row?.child_workspace_id && !inHistory) return selected;
-      const target = row?.child_workspace_id || derivedRowId(x.parent_workspace_id, x.desk_key);
-      if (target !== selected) {
-        t.terminal.set(target, t.terminal.get(selected) ?? true);
-        if (drawerOpenForFollow()) t.openOnce = target;
-      }
-      return target;
-    }
-    if (isDerivedRowId(selected)) {
-      const parsed = parseDerivedRowId(selected);
-      if (!parsed) return selected;
-      const row = derivedOf(parsed.parentGroup).find((d) => d.desk_key === parsed.deskKey);
-      if (row?.child_workspace_id && row.child_workspace_id !== selected) {
-        const prev = t.terminal.has(selected) ? t.terminal.get(selected) : (t.shown != null ? true : undefined);
-        if (prev !== undefined) t.terminal.set(row.child_workspace_id, prev);
-        if (drawerOpenForFollow()) t.openOnce = row.child_workspace_id;
-        return row.child_workspace_id;
-      }
-      return selected;
-    }
     if (!x || !x.workspaces.length) return selected;
     const group = x.workspaces.at(-1);
     t.terminal.set(group, true);
@@ -609,48 +267,20 @@ const ChatTerminal = (() => {
       rec.label.after(rec.term);
     }
     const x = g.terminal != null ? byId(g.terminal) : ofWorkspace(g.group);
-    rec.term.hidden = !x || x.exit != null || g.derived === true;
+    rec.term.hidden = !x || x.exit != null;
     rec.term.title = L("boss 在终端里运行", "boss runs in a terminal");
   }
   function menu(id, e) {
-    const derivedItems = typeof ChatDerived !== "undefined"
-      ? ChatDerived.derivedMenuItems(id, { findDerivedRow, byId, isDerivedLive, openDerived, resumeRow: resumeDerivedRow, close })
-      : null;
-    if (derivedItems) {
-      Actions.openMenu(e, derivedItems);
-      return true;
-    }
     const x = byId(pendingId(id));
     if (!x) return false;
-    const derivedCount = liveDerivedCount(id);
     Actions.openMenu(e, [
       { label: L("打开", "Open"), run: () => go(`/chat/${id}`) },
-      derivedCount > 0 && {
-        label: L(`结束全部派生终端（${derivedCount}）`, `End all derived terminals (${derivedCount})`),
-        danger: true,
-        run: () => closeDerived(id),
-      },
       { label: L("结束终端", "End terminal"), danger: true, run: () => close(x.id) },
-    ].filter(Boolean));
+    ]);
     return true;
   }
   const canResume = (x) => Boolean(x?.workspaces?.length && RESUMES.has(x.provider));
   function hasRunningMembers(x) {
-    if (x?.derived) {
-      if (x.derived_own_busy) return true;
-      const bossKey = x.boss_key || null;
-      const groups = typeof state !== "undefined" && Array.isArray(state?.groupsData) ? state.groupsData : [];
-      if (
-        groups.some(
-          (g) =>
-            (g.status === "running" || g.status === "review") &&
-            ((bossKey && g.owner === bossKey) ||
-              (x.parent_workspace_id && x.desk_key && g.parent_workspace_id === x.parent_workspace_id && g.parent_desk_key === x.desk_key)),
-        )
-      ) {
-        return true;
-      }
-    }
     const ws = x?.workspaces?.at(-1);
     if (!ws) return false;
     if (state.chat?.group === ws && Array.isArray(state.chat.desks)) {
@@ -658,117 +288,43 @@ const ChatTerminal = (() => {
     }
     return state.groupsData?.find((g) => g.group === ws)?.status === "running";
   }
-  function affectedDerivedOf(target) {
-    if (Array.isArray(target?.derivedSessions)) return target.derivedSessions;
-    if (target?.derived) return [target];
-    if (!target) return [];
-    const wsSet = new Set(target.workspaces || []);
-    return t.list.filter((s) => {
-      if (!s.derived) return false;
-      if (s.parent_terminal_id != null) return s.parent_terminal_id === target.id;
-      return Boolean(s.parent_workspace_id && wsSet.has(s.parent_workspace_id));
-    });
-  }
-  function isDerivedActive(s) {
-    const ds = derivedStateOf(s);
-    return ds === "running" || ds === "starting" || ds === "waiting";
-  }
-  async function confirmStop(target) {
-    const isBatch = Array.isArray(target?.derivedSessions);
-    const x = isBatch ? null : target;
-    const derivedList = affectedDerivedOf(target);
-    const activeDerived = derivedList.filter(isDerivedActive).length;
-    const ownBusyDerived = derivedList.filter((s) => Boolean(s.derived_own_busy) || (s.derived && hasRunningMembers(s))).length;
-    // Only a turn the boss dispatched is reported back to it; one the user started is not.
-    const dispatchedDerived = derivedList.filter((s) => isDerivedActive(s) && s.derived_busy).length;
-    const draftDerived = derivedList.filter((s) => Boolean(s.has_draft)).length;
-
+  async function confirmStop(x) {
     // Ending skips the question only for a terminal whose CLI has already exited; a live new agent
     // that has dispatched nothing cannot be reconnected afterwards.
-    if (x && !x.derived && x.exit != null && !activeDerived && !ownBusyDerived && !draftDerived) return true;
+    if (x && x.exit != null) return true;
 
     const running = x ? hasRunningMembers(x) : false;
-    const resumable = x && !x.derived && canResume(x);
+    const resumable = x && canResume(x);
 
     const reasons = [];
-    if (x?.derived) {
-      if (activeDerived) {
-        reasons.push(h("p.act-note", {}, dispatchedDerived
-          ? L("这一轮还没做完，结束后会向 boss 回报未完成。", "This turn has not finished yet; ending will report it to the boss as unfinished.")
-          : L("这一轮还没做完。", "This turn has not finished yet.")));
-      }
-      if (draftDerived) {
-        reasons.push(h("p.act-note.warn", {}, L(
-          "1 个有未发出的草稿。",
-          "1 derived session has an unsent draft.",
+    if (x) {
+      if (!x.workspaces?.length) {
+        reasons.push(h("p.act-note", {}, L(
+          "这个新 agent 还没有派过活，结束终端后不能在 App 里续接这段对话。",
+          "This new agent has not dispatched any work yet; ending the terminal means it cannot be resumed from the App.",
+        )));
+      } else if (!resumable) {
+        reasons.push(h("p.act-note", {}, L(
+          `App 暂不支持在终端里续接 ${AN.cliName(x.provider)} 的对话，结束后无法从这里接回。`,
+          `The App cannot resume ${AN.cliName(x.provider)} conversations yet; once ended, it cannot be resumed here.`,
         )));
       }
       if (running) {
         reasons.push(h("p.act-note.warn", {}, L(
-          "这个 agent 目前仍有组员在运行或待收取的任务。",
-          "This agent still has members running or awaiting collection.",
-        )));
-      }
-    } else {
-      if (x) {
-        if (!x.workspaces?.length) {
-          reasons.push(h("p.act-note", {}, L(
-            "这个新 agent 还没有派过活，结束终端后不能在 App 里续接这段对话。",
-            "This new agent has not dispatched any work yet; ending the terminal means it cannot be resumed from the App.",
-          )));
-        } else if (!resumable) {
-          reasons.push(h("p.act-note", {}, L(
-            `App 暂不支持在终端里续接 ${AN.cliName(x.provider)} 的对话，结束后无法从这里接回。`,
-            `The App cannot resume ${AN.cliName(x.provider)} conversations yet; once ended, it cannot be resumed here.`,
-          )));
-        }
-        if (running) {
-          reasons.push(h("p.act-note.warn", {}, L(
-            "这个 agent 目前仍有组员在运行任务。",
-            "This agent still has members running tasks.",
-          )));
-        }
-      }
-      if (activeDerived > 0) {
-        reasons.push(h("p.act-note.warn", {}, dispatchedDerived === activeDerived
-          ? L(`有 ${activeDerived} 个派生会话还没做完，结束后会向 boss 回报未完成。`, `${activeDerived} derived session(s) have not finished yet; ending will report them to the boss as unfinished.`)
-          : dispatchedDerived
-            ? L(`有 ${activeDerived} 个派生会话还没做完，其中 ${dispatchedDerived} 个结束后会向 boss 回报未完成。`, `${activeDerived} derived session(s) have not finished yet; ending will report ${dispatchedDerived} of them to the boss as unfinished.`)
-            : L(`有 ${activeDerived} 个派生会话还没做完。`, `${activeDerived} derived session(s) have not finished yet.`)));
-      }
-      if (ownBusyDerived > 0) {
-        reasons.push(h("p.act-note.warn", {}, L(
-          `有 ${ownBusyDerived} 个派生会话自己派出的任务尚未结束或待收取。`,
-          `${ownBusyDerived} derived session(s) still have dispatched tasks running or awaiting collection.`,
-        )));
-      }
-      if (draftDerived > 0) {
-        reasons.push(h("p.act-note.warn", {}, L(
-          `${draftDerived} 个有未发出的草稿。`,
-          `${draftDerived} derived session(s) have unsent drafts.`,
+          "这个 agent 目前仍有组员在运行任务。",
+          "This agent still has members running tasks.",
         )));
       }
     }
 
     if (!reasons.length) return true;
 
-    const title = isBatch
-      ? L("结束全部派生终端？", "End all derived terminals?")
-      : x?.derived
-        ? L("结束派生终端？", "End derived terminal?")
-        : L("结束终端？", "End terminal?");
-    const confirmLabel = isBatch
-      ? L("结束全部", "End all")
-      : x?.derived
-        ? L("结束派生终端", "End derived terminal")
-        : L("结束终端", "End terminal");
-
     const answer = await Actions.ask({
-      title,
+      title: L("结束终端？", "End terminal?"),
       body: reasons,
       buttons: [
         { label: L("取消", "Cancel"), focus: true },
-        { label: confirmLabel, danger: true, value: "stop" },
+        { label: L("结束终端", "End terminal"), danger: true, value: "stop" },
       ],
     });
     return answer?.value === "stop";
@@ -798,12 +354,6 @@ const ChatTerminal = (() => {
       if (data.elsewhere) {
         if (!(await confirmElsewhere(data.elsewhere))) return null;
         response = await act(`${url}&confirm=1`, "");
-      } else if (data.derived_terminal) {
-        const dt = data.derived_terminal;
-        const rowId = dt.child_workspace_id
-          || (dt.parent_workspace_id && dt.desk_key ? derivedRowId(dt.parent_workspace_id, dt.desk_key) : PREFIX + dt.id);
-        void openDerived(rowId);
-        return null;
       } else {
         Actions.say(data.error || L("操作失败", "Failed"), true);
         return null;
@@ -816,152 +366,10 @@ const ChatTerminal = (() => {
     if (closing && !(await confirmStop(closing))) return;
     if (!(await reply(await act(`/app/terminal/close?session=${id}`, "")))) return;
     const shownPending = pendingId(state.selected) === id;
-    const dctx = derivedContextOf(state.selected);
-    const inDerivedOffice = Boolean(
-      closing?.derived &&
-      !shownPending &&
-      dctx &&
-      (dctx.terminal?.id === id ||
-        (closing.parent_workspace_id && closing.desk_key && dctx.parentGroup === closing.parent_workspace_id && dctx.deskKey === closing.desk_key)),
-    );
     await refresh();
-    // Temporary term-N derived terminals return to their parent agent when closed; standalone agents return to /chat/.
-    if (shownPending) {
-      const back = closing?.derived && closing.parent_workspace_id ? closing.parent_workspace_id : "";
-      return go(back ? `/chat/${back}` : "/chat/", true);
-    }
-    // Historical derived offices stay open on their messages with a "Resume" action.
-    if (inDerivedOffice && state.selected) t.terminal.set(state.selected, false);
+    if (shownPending) return go("/chat/", true);
     refreshOffice();
   }
-  async function closeDerived(workspace) {
-    const tid = pendingId(workspace);
-    const affected = t.list.filter(
-      (s) =>
-        s.derived &&
-        (s.parent_workspace_id === workspace || (!s.parent_workspace_id && tid != null && s.parent_terminal_id === tid)),
-    );
-    if (!affected.length) return null;
-    if (!(await confirmStop({ workspace, derivedSessions: affected }))) return null;
-    const apiWs = tid != null ? (byId(tid)?.workspaces?.at(-1) || workspace) : workspace;
-    const result = await reply(await act(`/app/terminal/close-derived?workspace=${encodeURIComponent(apiWs)}`, ""));
-    if (!result) return null;
-    const affectedIds = new Set(affected.map((s) => s.id));
-    const selectedId = pendingId(state.selected);
-    const selectedDctx = derivedContextOf(state.selected);
-    await refresh();
-    if (selectedId != null && affectedIds.has(selectedId)) {
-      return go(workspace.startsWith(PREFIX) ? "/chat/" : `/chat/${workspace}`, true);
-    }
-    if (selectedDctx && selectedDctx.parentGroup === apiWs) {
-      t.terminal.set(state.selected, false);
-    }
-    refreshOffice();
-    return result;
-  }
-  function redrawWaking() {
-    if (typeof state !== "undefined") {
-      state.listKey = null;
-      state.chatKey = null;
-    }
-    if (typeof renderList === "function") renderList();
-    if (typeof state !== "undefined" && state?.chat && typeof renderAll === "function") renderAll(state.chat);
-  }
-  // Whether a derived session is being brought back (ADR-0124): by terminal row, or by parent+desk when it has none.
-  const reviving = (group, deskKey = null) => {
-    if (deskKey) {
-      const x = ofDesk(group, deskKey);
-      return t.waking.has(x ? x.id : `${group}|${deskKey}`);
-    }
-    const dctx = derivedContextOf(group);
-    if (dctx) {
-      if (dctx.terminal && t.waking.has(dctx.terminal.id)) return true;
-      if (dctx.parentGroup && dctx.deskKey) return t.waking.has(`${dctx.parentGroup}|${dctx.deskKey}`);
-    }
-    const x = byId(pendingId(group));
-    return Boolean(x && t.waking.has(x.id));
-  };
-  // Starts a derived session's process again from its native session: `wake` for a terminal row,
-  // `open-derived` for a desk that has none. The messages stay up meanwhile; the terminal replaces
-  // them only if the reader is still in this derived office and has not asked for the messages since.
-  async function revive({ id, group, parentGroup = null, deskKey = null }) {
-    const apiWorkspace = parentGroup || group;
-    const key = id ?? `${apiWorkspace}|${deskKey}`;
-    if (t.waking.has(key)) {
-      t.waking.get(key).open = true;
-      return false;
-    }
-    const job = { open: true };
-    t.waking.set(key, job);
-    redrawWaking();
-    const base = id != null
-      ? `/app/terminal/wake?session=${id}`
-      : `/app/terminal/open-derived?workspace=${encodeURIComponent(apiWorkspace)}&desk=${encodeURIComponent(deskKey)}`;
-    let session = null;
-    try {
-      session = (await postAttach(base))?.session ?? null;
-    } catch (error) {
-      Actions.say(String(error?.message || error), true);
-    }
-    t.waking.delete(key);
-    if (session) {
-      const at = t.list.findIndex((s) => s.id === session.id);
-      if (at >= 0) t.list[at] = session;
-      else t.list.push(session);
-      dropFrame(session.id);
-      const currentDctx = derivedContextOf(state.selected);
-      const stillHere =
-        state.selected === group ||
-        Boolean(currentDctx && apiWorkspace && deskKey && currentDctx.parentGroup === apiWorkspace && currentDctx.deskKey === deskKey);
-      if (job.open && stillHere && state.selected) {
-        t.terminal.set(state.selected, true);
-        if (state.loaded !== state.selected) t.openOnce = state.selected;
-      }
-    }
-    refreshOffice();
-    return Boolean(session);
-  }
-  // The reader asked for this derived session's messages while it is being brought back: stay on them.
-  function stayOnMessages(parentGroup, deskKey) {
-    const job = t.waking.get(ofDesk(parentGroup, deskKey)?.id) || t.waking.get(`${parentGroup}|${deskKey}`);
-    if (job) job.open = false;
-  }
-  // Clicking a derived row opens its own derived office (ADR-0130):
-  // when its terminal is alive, show the terminal by default; otherwise show messages without launching a process.
-  function openDerived(id) {
-    const row = findDerivedRow(id);
-    if (!row?.derived) return false;
-    const target = row.group;
-    const x = row.terminal != null
-      ? byId(row.terminal)
-      : (row.parent_workspace_id && row.desk_key ? ofDesk(row.parent_workspace_id, row.desk_key) : null);
-    const live = isDerivedLive(x);
-    t.terminal.set(target, live);
-    if (state?.loaded !== target) {
-      t.openOnce = target;
-      if (state?.selected !== target) go(`/chat/${target}`);
-    } else {
-      state.convOpen = true;
-      if (!state.convPeek && typeof setCollapsed === "function") setCollapsed(false);
-      if (state.chat && typeof renderAll === "function") renderAll(state.chat);
-      else refreshOffice();
-      if (live && x) focusFrame(x.id);
-    }
-    return true;
-  }
-  const openDerivedOffice = (parentGroup, deskKey, fallbackGroup = null) =>
-    ChatDerived.openDerivedOffice(parentGroup, deskKey, fallbackGroup, {
-      derivedOf,
-      openDerived,
-      ofDesk,
-      isDerivedLive,
-      setTerminal: (k, v) => t.terminal.set(k, v),
-      setOpenOnce: (k) => { t.openOnce = k; },
-    });
-  const resumeDerivedRow = (row, x) =>
-    ChatDerived.resumeDerivedRow(row, x, { setOpenOnce: (k) => { t.openOnce = k; }, revive, prefix: PREFIX });
-  const resumeDerived = (opts) =>
-    ChatDerived.resumeDerived(opts, { derivedOf, ofDesk, setOpenOnce: (k) => { t.openOnce = k; }, revive, prefix: PREFIX });
   // Continues the chat an ended terminal was the boss of, or starts its CLI afresh, in its place.
   async function restart(id) {
     const result = await postAttach(`/app/terminal/restart?session=${id}`);
@@ -1002,27 +410,10 @@ const ChatTerminal = (() => {
   // Right of 「‹ 全部」, which comes and goes: the header is right-aligned, so these stay put.
   el.drAll.after(modes, stopButton);
   modes.before(bossTag);
-  if (el.drDerived && typeof bossTag.before === "function") bossTag.before(el.drDerived);
   el.tl.after(box);
   const switchTo = (on) => () => {
     if (!state.loaded) return;
-    // A derived session whose process is gone (or coming back) shows the terminal once it is up.
-    const dctx = derivedContextOf(state.loaded);
-    const x = byId(t.owned);
-    const job = x?.derived
-      ? t.waking.get(x.id)
-      : (dctx?.parentGroup && dctx?.deskKey ? t.waking.get(`${dctx.parentGroup}|${dctx.deskKey}`) : null);
-    if (job) job.open = on;
-    if (on && x?.derived && (job || derivedStateOf(x) === "dormant")) {
-      if (!job) void revive({ id: x.id, group: state.loaded, parentGroup: dctx?.parentGroup || x.parent_workspace_id, deskKey: dctx?.deskKey || x.desk_key });
-      return;
-    }
     t.terminal.set(state.loaded, on);
-    // Turns typed in the terminal meanwhile show once the messages are back.
-    if (!on && typeof refreshDerivedTurns === "function") {
-      if (dctx?.parentGroup && dctx?.deskKey) refreshDerivedTurns(dctx.parentGroup, dctx.deskKey);
-      else if (state.drawer?.kind === "desk") refreshDerivedTurns(state.loaded, state.drawer.key);
-    }
     if (state.chat && typeof renderAll === "function") {
       renderAll(state.chat);
       if (on && t.shown != null) focusFrame(t.shown);
@@ -1034,9 +425,7 @@ const ChatTerminal = (() => {
   toTerminal.addEventListener("click", switchTo(true));
   stopButton.addEventListener("click", (event) => {
     const x = byId(t.owned);
-    if (t.derivedRevive) void revive(t.derivedRevive);
-    else if (t.handover) void newAgent(event, null, t.handover);
-    else if (x?.derived) void close(x.id);
+    if (t.handover) void newAgent(event, null, t.handover);
     else if (x) void (x.exit == null ? close(x.id) : restart(x.id));
     else if (t.resumable) void resume(t.resumable);
   });
@@ -1066,29 +455,21 @@ const ChatTerminal = (() => {
     if (f.dataset.loaded) requestAnimationFrame(notify);
     else f.addEventListener("load", () => { f.dataset.loaded = "1"; notify(); }, { once: true });
   }
-  // Derived offices always keep terminal width; parent boss offices use terminal width only when the boss itself has a terminal (ADR-0130).
   function usesTermWidth(group) {
     if (!group) return false;
-    if (derivedContextOf(group)) return true;
     return Boolean(byId(pendingId(group)) || ofWorkspace(group));
   }
   function stateFor(group) {
-    const dctx = derivedContextOf(group);
-    const isDerived = Boolean(dctx);
     const x = terminalOf(group);
-    const ds = x ? derivedStateOf(x) : "dormant";
-    const live = Boolean(x && ds !== "dormant" && ds !== "exited");
-    const on = t.terminal.get(group) ?? (isDerived ? live : true);
-    // Keep the screen and mode switch while an active viewer watches the terminal exit on its own.
-    const watchingEnded = Boolean(isDerived && !live && x && t.shown === x.id && on);
-    const term = x && on && (!isDerived || live || watchingEnded) ? x : null;
-    return { x, dctx, isDerived, ds, live, on, watchingEnded, term, hasWidth: usesTermWidth(group) };
+    const on = t.terminal.get(group) ?? true;
+    const term = x && on ? x : null;
+    return { x, on, term, hasWidth: usesTermWidth(group) };
   }
   // The stop button names whose terminal it acts on, and the boss's mark stands before the controls
   // whenever the drawer is about something else than the boss.
-  function describeControls(x, isDerived, action) {
-    const name = isDerived ? (x?.display_title || L("派生终端", "derived terminal")) : "boss";
-    const bossHost = x?.provider || (!isDerived && (t.resumable || t.handover) ? state?.chat?.host : null);
+  function describeControls(x, action) {
+    const name = "boss";
+    const bossHost = x?.provider || (t.resumable || t.handover ? state?.chat?.host : null);
     const cliText = x ? cliLabel(x) : (bossHost ? AN.cliName(bossHost) : "");
     const who = cliText ? L(`${name}（${cliText}）`, `${name} (${cliText})`) : name;
     const label = action ? L(`${action[0]} ${who}的终端`, `${action[1]} ${who} terminal`) : stopButton.textContent;
@@ -1110,49 +491,23 @@ const ChatTerminal = (() => {
   // button depend only on the terminal, never on which side is showing, so neither moves.
   function show(x, on, group = state?.loaded, view = null) {
     const wasTerm = Boolean(el.drawer?.classList?.contains?.("term-mode"));
-    const dctx = view ? view.dctx : derivedContextOf(group);
-    const isDerived = view ? view.isDerived : Boolean(dctx || x?.derived);
-    const live = view ? view.live : Boolean(x && (!isDerived || isDerivedLive(x)));
-    const watchingEnded = view ? view.watchingEnded : Boolean(isDerived && !live && x && t.shown === x.id && on);
-    const term = view ? view.term : (x && on && (!isDerived || live || watchingEnded) ? x : null);
+    const term = view ? view.term : (x && on ? x : null);
     const hasWidth = view ? view.hasWidth : (group ? usesTermWidth(group) : Boolean(x));
     el.drawer.classList.toggle("has-term", hasWidth);
     if (el.app?.dataset) el.app.dataset.hasTerm = hasWidth ? "1" : "0";
     el.drawer.classList.toggle("term-mode", !!term);
-    modes.hidden = isDerived ? !(live || watchingEnded) : !x;
+    modes.hidden = !x;
     // One place for the terminal's action: end it while it runs, start/resume it once it ended.
     const ended = x?.exit != null;
-    const isReviving = Boolean(isDerived && group && reviving(group));
-    let action = null; // [中文, English] of what the button does to the terminal
-    if (isDerived) {
-      if (live) {
-        t.derivedRevive = null;
-        stopButton.hidden = false;
-        stopButton.disabled = false;
-        stopButton.classList.toggle("start", false);
-        setText(stopButton, L("结束派生终端", "End derived terminal"));
-        action = ["结束", "End"];
-      } else {
-        const canRevive = Boolean(x || (dctx?.parentGroup && dctx?.deskKey?.startsWith("thread:")));
-        t.derivedRevive = canRevive ? { id: x?.id, group, parentGroup: dctx?.parentGroup, deskKey: dctx?.deskKey } : null;
-        stopButton.hidden = !canRevive;
-        stopButton.disabled = isReviving;
-        stopButton.classList.toggle("start", true);
-        setText(stopButton, L("续接", "Resume"));
-        action = ["续接", "Resume"];
-      }
-    } else {
-      t.derivedRevive = null;
-      stopButton.hidden = Boolean(!x && !t.resumable && !t.handover);
-      stopButton.disabled = false;
-      stopButton.classList.toggle("start", !x || ended);
-      const resuming = !x || (ended && x.workspaces.length && RESUMES.has(x.provider));
-      const btnLabel = t.handover ? L("转交到终端", "Hand over to terminal") : resuming ? L("续接", "Resume") : ended ? L("启动", "Start") : L("结束终端", "End terminal");
-      setText(stopButton, btnLabel);
-      action = t.handover ? null : resuming ? ["续接", "Resume"] : ended ? ["启动", "Start"] : ["结束", "End"];
-    }
-    describeControls(x, isDerived, action);
     t.owned = x?.id ?? null;
+    stopButton.hidden = Boolean(!x && !t.resumable && !t.handover);
+    stopButton.disabled = false;
+    stopButton.classList.toggle("start", !x || ended);
+    const resuming = !x || (ended && x.workspaces.length && RESUMES.has(x.provider));
+    const btnLabel = t.handover ? L("转交到终端", "Hand over to terminal") : resuming ? L("续接", "Resume") : ended ? L("启动", "Start") : L("结束终端", "End terminal");
+    setText(stopButton, btnLabel);
+    const action = t.handover ? null : resuming ? ["续接", "Resume"] : ended ? ["启动", "Start"] : ["结束", "End"];
+    describeControls(x, action);
     setAttr(toMessages, "aria-pressed", term ? "false" : "true");
     setAttr(toTerminal, "aria-pressed", term ? "true" : "false");
     modeThumb?.sync(false);
@@ -1169,31 +524,17 @@ const ChatTerminal = (() => {
     frame(term.id);
     el.drIco.dataset.key = `term:${term.provider}`;
     el.drIco.replaceChildren(AN.hostTile(term.provider));
-    setText(el.drTitle, term.derived ? (term.display_title || L("派生终端", "Derived terminal")) : "boss");
+    setText(el.drTitle, "boss");
     const cli = cliLabel(term);
-    let subText;
-    if (term.derived) {
-      const termDs = derivedStateOf(term);
-      if (isReviving || t.waking.has(term.id)) subText = L("正在恢复", "Resuming");
-      else if (termDs === "waiting") subText = L(`${cli} · 等待确认`, `${cli} · Needs attention`);
-      else if (termDs === "uncollected") subText = term.pending_results ? L(`${term.pending_results} 项结果待 boss 收取`, `${term.pending_results} results waiting for boss`) : L(`${cli} · 待 boss 收取`, `${cli} · Awaiting boss`);
-      else if (termDs === "starting") subText = L(`${cli} · 启动中`, `${cli} · Starting`);
-      else if (termDs === "exited" || termDs === "dormant") subText = L(`${cli} · 已结束`, `${cli} · Exited`);
-      else subText = cli;
-    } else {
-      subText = term.blocked_kind
-        ? L(`${cli} · 等待确认`, `${cli} · Needs attention`)
-        : term.pending_results
-          ? L(`${term.pending_results} 项结果待 boss 收取`, `${term.pending_results} results waiting for boss`)
-          : term.exit == null
-            ? cli
-            : L(`${cli} · 已结束`, `${cli} · Exited`);
-    }
+    const subText = term.pending_results
+      ? L(`${term.pending_results} 项结果待 boss 收取`, `${term.pending_results} results waiting for boss`)
+      : term.exit == null
+        ? cli
+        : L(`${cli} · 已结束`, `${cli} · Exited`);
     setText(el.drSub, subText);
     setAttr(el.drSub, "title", term.cwd || null);
     el.drAll.hidden = true;
-    if (el.drDerived) el.drDerived.hidden = true;
-    setAttr(el.drawer, "aria-label", term.derived ? L("派生终端", "derived terminal") : L("boss 终端", "boss terminal"));
+    setAttr(el.drawer, "aria-label", L("boss 终端", "boss terminal"));
     if (t.shown !== term.id) {
       t.shown = term.id;
       focusFrame(term.id);
@@ -1209,35 +550,27 @@ const ChatTerminal = (() => {
   // were asked for.
   function column(group, host, app) {
     const view = stateFor(group);
-    t.handover = !view.isDerived && (!view.x || view.x.exit != null) && ["claude-desktop", "antigravity-desktop"].includes(app) ? group : null;
-    t.resumable = !view.isDerived && !view.x && !t.handover && RESUMES.has(host) ? group : null;
+    t.handover = (!view.x || view.x.exit != null) && ["claude-desktop", "antigravity-desktop"].includes(app) ? group : null;
+    t.resumable = !view.x && !t.handover && RESUMES.has(host) ? group : null;
     show(view.x, view.on, group, view);
-    if (t.shown == null && view.isDerived && reviving(group)) setText(el.drSub, L("正在恢复", "Resuming"));
   }
   function consumeOpen(group) {
     if (t.openOnce !== group) return false;
     t.openOnce = null;
     return true;
   }
-  const hasTerminal = (group) => {
-    const dctx = derivedContextOf(group);
-    if (dctx) return Boolean(dctx.terminal);
-    return Boolean(byId(pendingId(group)) || ofWorkspace(group));
-  };
+  const hasTerminal = (group) => Boolean(byId(pendingId(group)) || ofWorkspace(group));
   const bossActivity = (group) => {
     const x = byId(pendingId(group)) || ofWorkspace(group);
-    if (!x || x.exit != null || x.derived) return null;
+    if (!x || x.exit != null) return null;
     const a = x.activity;
     return a === "blocked" || a === "working" || a === "idle" ? a : "unknown";
   };
   const displayState = (group) => {
     const x = terminalOf(group);
-    const derived = derivedOf(group).map((d) => [d.group, d.terminal, byId(d.terminal)?.started, d.derived_state, d.child_status, d.waking, d.resumable, d.pending_results, d.display_title]);
-    return [x ? [x.id, x.started, x.exit != null, x.derived_state, x.activity, t.waking.has(x.id)] : null, bossActivity(group), derived, reviving(group)];
+    return [x ? [x.id, x.started, x.exit != null, x.activity] : null, bossActivity(group)];
   };
   const bossOpensTerminal = (group) => {
-    const dctx = derivedContextOf(group);
-    if (dctx) return isDerivedLive(dctx.terminal);
     const agent = byId(pendingId(group));
     const workspace = ofWorkspace(group);
     return Boolean(agent || (workspace && workspace.exit == null));
@@ -1248,7 +581,6 @@ const ChatTerminal = (() => {
     return Boolean(x && x.exit == null);
   };
   const showing = () => Boolean(t.shown != null && el.drawer?.classList?.contains?.("term-mode"));
-  const showingDerived = () => showing() && Boolean(byId(t.shown)?.derived);
   // The workspace's own terminal, running or ended (ADR-0132: either way the row offers to end it).
   const workspaceTerminalOf = (group) => ofWorkspace(group) || null;
   function openBoss() {
@@ -1281,9 +613,6 @@ const ChatTerminal = (() => {
     const x = byId(msg.session);
     if (x) {
       if (x.exit == null) x.exit = msg.code ?? 0;
-      if (x.derived && x.derived_state !== "dormant" && x.derived_state !== "exited") {
-        x.derived_state = x.resumable ? "dormant" : "exited";
-      }
       const current = state.loaded && terminalOf(state.loaded)?.id === x.id;
       if (current) column(state.loaded, state.chat?.host, state.chat?.app);
     }
@@ -1291,13 +620,9 @@ const ChatTerminal = (() => {
   });
 
   return {
-    refresh, all: () => t.list, pending, derivedOf, derivedAll, derivedChildrenOf, findDerivedRow,
-    derivedContextOf, terminalOf, liveDerivedOwnerOf, liveDerivedCount, derivedStateOf, derivedMeta,
-    derivedSummary, derivedRowId, parseDerivedRowId, decorateDerivedOffice, rowPath, isDerivedRowId,
-    isWaking: (id) => t.waking.has(id), reviving, ofDesk, follow, pendingId, headAction, decorate,
+    refresh, all: () => t.list, pending, terminalOf, follow, pendingId, headAction, decorate,
     menu, prepare, column, office, readMessages, newAgent, clis, start, consumeOpen, hasTerminal,
-    displayState, bossOpensTerminal, bossActivity, running, showing, showingDerived, workspaceTerminalOf,
-    openBoss, openDerived, openDerivedOffice, resumeDerived, stayOnMessages, revive, closeDerived,
-    focusFrame, close,
+    displayState, bossOpensTerminal, bossActivity, running, showing, workspaceTerminalOf,
+    openBoss, focusFrame, close,
   };
 })();

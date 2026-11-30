@@ -9,7 +9,6 @@ fn running_terminal(
     id: u64,
     provider: &str,
     session: std::sync::Arc<super::super::session::Session>,
-    derived: Option<super::super::DerivedInfo>,
 ) -> super::super::Running {
     super::super::Running {
         id,
@@ -23,8 +22,6 @@ fn running_terminal(
         started: SystemTime::now(),
         pending: 0,
         account: None,
-        codex: None,
-        derived,
     }
 }
 
@@ -40,11 +37,15 @@ fn sleep_session() -> std::sync::Arc<super::super::session::Session> {
 fn sample_item(key: &str) -> Item {
     Item {
         key: key.to_owned(),
-        kind: "task_end".to_owned(),
-        role: Some("实现".to_owned()),
-        status: Some("succeeded".to_owned()),
         delivered: false,
     }
+}
+
+fn current_process_started_at() -> f64 {
+    let pid = std::process::id();
+    links::snapshot(&[pid])
+        .process(Pid::from_u32(pid))
+        .map_or(0.0, |process| process.start_time() as f64)
 }
 
 #[test]
@@ -53,7 +54,7 @@ fn ignores_stale_mtime_mismatched_started_at_and_symlinked_inbox_files() {
     let dir = temp.path().join("inbox");
     fs::create_dir(&dir).unwrap();
     let pid = std::process::id();
-    let started_at = super::super::spawn_requests::current_process_started_at();
+    let started_at = current_process_started_at();
     let path = dir.join(format!("{pid}.json"));
 
     // New snapshot with matching started_at is accepted.
@@ -157,7 +158,7 @@ fn new_and_legacy_snapshot_unread_semantics() {
     let dir = temp.path().join("inbox");
     fs::create_dir(&dir).unwrap();
     let pid = std::process::id();
-    let started_at = super::super::spawn_requests::current_process_started_at();
+    let started_at = current_process_started_at();
     let path = dir.join(format!("{pid}.json"));
 
     let doc = json!({
@@ -247,7 +248,7 @@ fn badge_dwells_30s_suppresses_while_waiting_deduplicates_and_revokes_on_collect
     terminals
         .lock()
         .open
-        .push(running_terminal(1, "claude", session.clone(), None));
+        .push(running_terminal(1, "claude", session.clone()));
 
     let boss_key = "s-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned();
     let links = HashMap::from([(1u64, boss_key.clone())]);
@@ -297,7 +298,6 @@ fn badge_dwells_30s_suppresses_while_waiting_deduplicates_and_revokes_on_collect
         vec![UnreadNotice {
             boss_key: boss_key.clone(),
             count: 1,
-            derived: false,
         }]
     );
 
@@ -419,29 +419,14 @@ fn badge_dwells_30s_suppresses_while_waiting_deduplicates_and_revokes_on_collect
 
 #[cfg(unix)]
 #[test]
-fn derived_terminal_acting_as_boss_gets_badge_and_notice_without_pty_writes() {
+fn plain_terminal_acting_as_boss_gets_badge_and_notice_without_pty_writes() {
     let session = sleep_session();
     session.record_writes();
     let terminals = Terminals::default();
-    terminals.lock().open.push(running_terminal(
-        7,
-        "antigravity",
-        session.clone(),
-        Some(super::super::DerivedInfo {
-            parent_boss_key: "s-00000000000000000000000000000000".to_owned(),
-            parent_workspace_id: Some("ws-parent".to_owned()),
-            busy: false,
-            blocked_kind: None,
-            isolation_id: None,
-            _lease: None,
-            _log_dir: None,
-            _hook_dir: None,
-            codex_ready_file: None,
-            life: Default::default(),
-            active_invocation_id: None,
-            launch_config: None,
-        }),
-    ));
+    terminals
+        .lock()
+        .open
+        .push(running_terminal(7, "codex", session.clone()));
 
     let boss_key = "s-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned();
     let links = HashMap::from([(7u64, boss_key.clone())]);
@@ -449,7 +434,7 @@ fn derived_terminal_acting_as_boss_gets_badge_and_notice_without_pty_writes() {
         boss_key.clone(),
         RawBoss {
             waiting: false,
-            items: vec![sample_item("evt-derived")],
+            items: vec![sample_item("evt-boss")],
             in_flight: 0,
             has_unread: true,
             unread_count: 1,
@@ -470,14 +455,7 @@ fn derived_terminal_acting_as_boss_gets_badge_and_notice_without_pty_writes() {
         |n| notices.push(n),
     );
     assert_eq!(terminals.lock().open[0].pending, 1);
-    assert_eq!(
-        notices,
-        vec![UnreadNotice {
-            boss_key,
-            count: 1,
-            derived: true,
-        }]
-    );
+    assert_eq!(notices, vec![UnreadNotice { boss_key, count: 1 }]);
     assert!(
         session.recorded_writes().is_empty(),
         "unread scan must never type into a terminal PTY"

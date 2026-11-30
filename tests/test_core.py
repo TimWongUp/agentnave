@@ -26,7 +26,6 @@ from agentnave.core import (
     _MAX_STDOUT_BYTES,  # pyright: ignore[reportPrivateUsage]
     _RETRY_STALL_QUIET_SECONDS,  # pyright: ignore[reportPrivateUsage]
     _RETRY_STALL_SECONDS,  # pyright: ignore[reportPrivateUsage]
-    DERIVED_INSTRUCTIONS,
     NO_QUESTIONS_INSTRUCTIONS,
     QUESTIONS_ALLOWED_INSTRUCTIONS,
     READ_ONLY_INSTRUCTIONS,
@@ -1365,8 +1364,6 @@ def test_read_only_tasks_get_the_read_only_instruction(
     assert QUESTIONS_ALLOWED_INSTRUCTIONS not in prompts[1]
     assert QUESTIONS_ALLOWED_INSTRUCTIONS in prompts[2]
     assert NO_QUESTIONS_INSTRUCTIONS not in prompts[2]
-    assert "AgentNave" in DERIVED_INSTRUCTIONS and "hold meetings" in DERIVED_INSTRUCTIONS
-    assert "another terminal" in DERIVED_INSTRUCTIONS and "manager" not in DERIVED_INSTRUCTIONS
 
 
 def test_adapter_can_answer_questions_declarations(tmp_path: Path) -> None:

@@ -1525,3 +1525,15 @@ fn legacy_generated_sentences_migrate_verbatim_to_current_wording() {
         .join("\n")
     );
 }
+
+#[test]
+fn derived_terminal_clause_in_shared_intro_migrates_to_current_intro() {
+    let expected_intro = catalog::section("shared")
+        .lines()
+        .find(|line| line.starts_with("- 仅供直接"))
+        .unwrap();
+    let old_shared = "- 仅供直接与用户对话的主会话（含派生终端会话）使用；被派发的任务、会议席位和子代理只做自己的任务，不再派发或开会。与本文件其他规则冲突时以其他规则为准。";
+    let old_meetings = "- 仅供直接与用户对话的主会话（含派生终端会话）使用；被派发的任务、会议席位和各类子代理只完成自己的任务，不再派发或开会。与本文件其他规则冲突时，以其他规则为准。";
+    assert_eq!(roles::migrate_legacy(old_shared), expected_intro);
+    assert_eq!(roles::migrate_legacy(old_meetings), expected_intro);
+}

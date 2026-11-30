@@ -9,18 +9,10 @@
 
 mod account;
 mod activity;
-#[cfg(unix)]
-mod codex_server;
-mod derived;
-mod derived_children;
-mod derived_turns;
 mod elsewhere;
-mod input_gate;
-mod lifecycle;
 mod links;
 mod modes;
 mod session;
-mod spawn_requests;
 mod status;
 #[cfg(test)]
 mod tests;
@@ -55,8 +47,6 @@ const LINKS_TTL: Duration = Duration::from_secs(5);
 #[derive(Clone, Default)]
 pub(crate) struct Terminals {
     state: Arc<Mutex<State>>,
-    /// What each derived session was started with, kept across restarts.
-    saved: Arc<Mutex<lifecycle::Store>>,
 }
 
 #[derive(Default)]
@@ -68,94 +58,6 @@ struct State {
     cwd: Option<PathBuf>,
     started: u64,
     links_checked: Option<(Instant, PathBuf)>,
-    /// When a page last reported that the user is looking at a terminal.
-    shown: HashMap<u64, Instant>,
-    /// Derived sessions `(provider, native)` without a row whose process is being started.
-    opening: HashSet<(String, String)>,
-}
-
-pub(in crate::terminal) fn normalize_cwd(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct DerivedLaunchConfig {
-    pub cwd: PathBuf,
-    pub model: Option<String>,
-    pub effort: Option<String>,
-    pub permissions: Value,
-}
-
-impl DerivedLaunchConfig {
-    pub(in crate::terminal) fn from_run_config(cfg: &spawn_requests::RunConfig) -> Self {
-        let permissions = match &cfg.permissions {
-            Value::Null => json!({}),
-            other => other.clone(),
-        };
-        Self {
-            cwd: normalize_cwd(Path::new(&cfg.cwd)),
-            model: cfg
-                .model
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned),
-            effort: cfg
-                .effort
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned),
-            permissions,
-        }
-    }
-}
-
-pub(super) struct DerivedInfo {
-    pub parent_boss_key: String,
-    pub parent_workspace_id: Option<String>,
-    pub busy: bool,
-    pub blocked_kind: Option<String>,
-    pub isolation_id: Option<String>,
-    pub _lease: Option<crate::isolated::leases::HeldLease>,
-    pub _log_dir: Option<tempfile::TempDir>,
-    pub _hook_dir: Option<tempfile::TempDir>,
-    pub codex_ready_file: Option<PathBuf>,
-    pub active_invocation_id: Option<String>,
-    pub launch_config: Option<DerivedLaunchConfig>,
-    pub(in crate::terminal) life: lifecycle::Life,
-}
-
-impl Drop for DerivedInfo {
-    fn drop(&mut self) {
-        if let Some(path) = self.codex_ready_file.take() {
-            let _ = std::fs::remove_file(path);
-        }
-    }
-}
-
-#[derive(Clone)]
-pub(super) struct DerivedHandle {
-    pub(in crate::terminal) id: u64,
-    pub(in crate::terminal) provider: String,
-    #[cfg(unix)]
-    pub(in crate::terminal) cwd: PathBuf,
-    pub(in crate::terminal) session: Arc<Session>,
-    pub(in crate::terminal) native: Option<String>,
-    pub(in crate::terminal) account: Option<Active>,
-    pub(in crate::terminal) launch_config: Option<DerivedLaunchConfig>,
-    pub(in crate::terminal) hook_dir: Option<PathBuf>,
-    #[cfg(unix)]
-    pub(in crate::terminal) codex: Option<Arc<codex_server::Client>>,
-}
-
-pub(super) struct NewDerived {
-    pub(in crate::terminal) provider: String,
-    pub(in crate::terminal) cwd: PathBuf,
-    pub(in crate::terminal) session: Arc<Session>,
-    pub(in crate::terminal) native: Option<String>,
-    pub(in crate::terminal) account: Option<Active>,
-    #[cfg(unix)]
-    pub(in crate::terminal) codex: Option<Arc<codex_server::Client>>,
-    pub(in crate::terminal) info: DerivedInfo,
 }
 
 struct Running {
@@ -174,70 +76,9 @@ struct Running {
     pending: usize,
     /// The named account it runs as; None for the default account.
     account: Option<Active>,
-    #[cfg(unix)]
-    codex: Option<Arc<codex_server::Client>>,
-    derived: Option<DerivedInfo>,
 }
 
 impl Running {
-    fn to_derived_handle(&self) -> DerivedHandle {
-        DerivedHandle {
-            id: self.id,
-            provider: self.provider.clone(),
-            #[cfg(unix)]
-            cwd: self.cwd.clone(),
-            session: self.session.clone(),
-            native: self.native.clone(),
-            account: self.account.clone(),
-            launch_config: self.derived.as_ref().and_then(|d| d.launch_config.clone()),
-            hook_dir: self
-                .derived
-                .as_ref()
-                .and_then(|d| d._hook_dir.as_ref().map(|t| t.path().to_path_buf())),
-            #[cfg(unix)]
-            codex: self.codex.clone(),
-        }
-    }
-
-    fn is_working(&self) -> bool {
-        if self.session.exit().is_some() {
-            return false;
-        }
-        if self.derived.as_ref().is_some_and(|d| d.busy) {
-            return true;
-        }
-        let osc = self.session.osc_snapshot().1;
-        // A resumed Codex screen reports working while it loads the thread; once the app-server
-        // reports the thread, that report alone tells whether a turn runs.
-        #[cfg(unix)]
-        let (thread_known, thread_active) = {
-            let status = self
-                .codex
-                .as_ref()
-                .zip(self.native.as_deref())
-                .and_then(|(c, sid)| c.thread_status(sid));
-            (
-                self.derived.is_some()
-                    && !matches!(
-                        status,
-                        None | Some(
-                            codex_server::ThreadStatus::Unknown
-                                | codex_server::ThreadStatus::NotLoaded
-                        )
-                    ),
-                matches!(status, Some(codex_server::ThreadStatus::Active { .. })),
-            )
-        };
-        #[cfg(not(unix))]
-        let (thread_known, thread_active) = (false, false);
-        thread_active
-            || match osc.as_deref() {
-                Some("blocked") => true,
-                Some("working") => !thread_known,
-                _ => false,
-            }
-    }
-
     fn describe(&self, root: &Path) -> Value {
         // Dresses the boss figure of a terminal that has dispatched nothing yet; never a name.
         let art_model = crate::detect::default_model(
@@ -245,64 +86,17 @@ impl Running {
             self.account.as_ref().map(|account| account.dir.as_path()),
             root,
         );
-        let is_derived = self.derived.is_some();
-        let busy = self.derived.as_ref().is_some_and(|d| d.busy);
-        let active = if is_derived {
-            busy && self.session.exit().is_none()
-        } else {
-            self.session.wrote_within(ACTIVE)
-        };
-        let desk_key = self
-            .native
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .map(|sid| thread_desk_key(&self.provider, sid));
-        let boss_key = is_derived
-            .then(|| {
-                self.native
-                    .as_deref()
-                    .filter(|s| !s.is_empty())
-                    .map(|sid| crate::data::boss_app::boss_key(&self.provider, sid))
-            })
-            .flatten();
+        let active = self.session.wrote_within(ACTIVE);
         json!({"id": self.id, "provider": self.provider, "art_model": art_model, "cwd": self.cwd.display().to_string(),
             "exit": self.session.exit(), "active": active,
-            "activity": (!is_derived && self.session.exit().is_none()).then(|| self.boss_activity()),
+            "activity": (self.session.exit().is_none()).then(|| self.boss_activity()),
             // Tells the processes apart that ran in this row.
             "started": self.started.duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()),
             "workspaces": self.workspaces, "project_key": crate::projects::OTHER,
             "account": self.account.as_ref().map(|account| &account.id),
             "account_label": self.account.as_ref().map(|account| &account.label),
-            "title": null, "title_custom": false, "display_title": null, "pending_results": self.pending,
-            "derived": is_derived,
-            "parent_boss_key": self.derived.as_ref().map(|d| &d.parent_boss_key),
-            "parent_workspace_id": self.derived.as_ref().and_then(|d| d.parent_workspace_id.as_deref()),
-            "derived_busy": busy,
-            "derived_own_busy": self.derived.as_ref().is_some_and(|d| d.life.own_busy),
-            "native": self.native,
-            "boss_key": boss_key,
-            "isolation_id": self.derived.as_ref().and_then(|d| d.isolation_id.as_deref()),
-            "desk_key": desk_key,
-            "blocked_kind": self.derived.as_ref().and_then(|d| d.blocked_kind.as_deref())})
+            "title": null, "title_custom": false, "display_title": null, "pending_results": self.pending})
     }
-}
-
-/// Computes the service's private-thread desk key (`thread:<sha256(provider\0session_id)[:16]>`),
-/// matching `src/agentnave/naming.py::thread` and `stage.rs::task_desk`.
-pub(crate) fn thread_desk_key(provider: &str, session_id: &str) -> String {
-    use sha2::{Digest, Sha256};
-    use std::fmt::Write;
-
-    let mut hasher = Sha256::new();
-    hasher.update(provider.as_bytes());
-    hasher.update(b"\0");
-    hasher.update(session_id.as_bytes());
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(16);
-    for byte in &digest[..8] {
-        let _ = write!(&mut hex, "{byte:02x}");
-    }
-    format!("thread:{hex}")
 }
 
 pub(crate) fn request(
@@ -316,22 +110,11 @@ pub(crate) fn request(
     let (route, query) = path.split_once('?').unwrap_or((path, ""));
     let id = number(query, "session");
     match (method, route) {
-        ("GET", "/app/terminal/state") => {
-            if let Some(shown) = number(query, "shown") {
-                terminals.mark_shown(shown);
-            }
-            Response::json(&terminals.describe())
-        }
+        ("GET", "/app/terminal/state") => Response::json(&terminals.describe()),
         ("GET", "/app/terminal/clis") => Response::json(&installed()),
         ("GET", "/app/terminal/output") => {
             terminals.output(id, number(query, "from"), param(query, "view"))
         }
-        ("GET", "/app/terminal/derived-turns") => terminals.derived_turns(
-            param(query, "workspace").unwrap_or_default(),
-            &param(query, "desk")
-                .and_then(crate::usage::percent_decode)
-                .unwrap_or_default(),
-        ),
         (_, "/app/terminal/pick") => response::action(method, action, || terminals.pick(app)),
         (_, "/app/terminal/start") => {
             response::post(method, action, body, |payload| terminals.start(&payload))
@@ -340,34 +123,13 @@ pub(crate) fn request(
             response::post(method, action, body, |payload| terminals.handover(&payload))
         }
         (_, "/app/terminal/input") => response::action(method, action, || {
-            terminals.with_session(id, |session| {
-                if param(query, "source") == Some("auto") {
-                    session.write(body)
-                } else {
-                    session.user_input(body, param(query, "source") == Some("paste"))
-                }
-            })
+            terminals.with_session(id, |session| session.write(body))
         }),
         (_, "/app/terminal/resize") => response::post(method, action, body, |payload| {
             let (cols, rows) = cells(&payload);
             terminals.with_session(id, |session| session.resize(cols, rows))
         }),
         (_, "/app/terminal/close") => response::action(method, action, || terminals.close(id)),
-        (_, "/app/terminal/close-derived") => response::action(method, action, || {
-            terminals.close_derived(param(query, "workspace").unwrap_or_default())
-        }),
-        (_, "/app/terminal/wake") => {
-            response::action(method, action, || terminals.wake(id, &Attach::of(query)))
-        }
-        (_, "/app/terminal/open-derived") => response::action(method, action, || {
-            terminals.open_derived(
-                param(query, "workspace").unwrap_or_default(),
-                &param(query, "desk")
-                    .and_then(crate::usage::percent_decode)
-                    .unwrap_or_default(),
-                &Attach::of(query),
-            )
-        }),
         (_, "/app/terminal/restart") => {
             response::action(method, action, || terminals.restart(id, &Attach::of(query)))
         }
@@ -397,13 +159,19 @@ pub(crate) fn shutdown(app: &AppHandle) {
         let mut state = terminals.lock();
         std::mem::take(&mut state.open)
     };
-    lifecycle::end_removed(drained);
+    end_removed(drained);
     let logins: Vec<_> = {
         let mut state = terminals.lock();
         std::mem::take(&mut state.logins)
     };
     for login in logins {
         login.session.stop();
+    }
+}
+
+fn end_removed(removed: Vec<Running>) {
+    for running in removed {
+        running.session.stop();
     }
 }
 
@@ -449,241 +217,22 @@ struct Start<'a> {
 }
 
 impl Terminals {
-    pub(super) fn reserve_id(&self) -> u64 {
-        let mut state = self.lock();
-        state.started += 1;
-        state.started
-    }
-
-    pub(super) fn register_derived(&self, spec: NewDerived) -> u64 {
-        let id = self.reserve_id();
-        self.insert_reserved_derived(id, spec)
-    }
-
-    /// Adds a derived terminal under `id`, or puts it into the collapsed row held for its session;
-    /// returns the ID it has.
-    pub(super) fn insert_reserved_derived(&self, id: u64, spec: NewDerived) -> u64 {
-        let mut spec = match self.fill_held_row(spec) {
-            Ok(row) => return row,
-            Err(spec) => spec,
-        };
-        if let Some(invocation) = spec.info.active_invocation_id.as_deref() {
-            spec.info.life.claimed_by(invocation);
-        }
-        let mut state = self.lock();
-        state.cwd = Some(spec.cwd.clone());
-        state.open.push(Running {
-            id,
-            provider: spec.provider,
-            cwd: spec.cwd,
-            session: spec.session,
-            workspaces: Vec::new(),
-            native: spec.native,
-            title_located: false,
-            title_searched: None,
-            started: SystemTime::now(),
-            pending: 0,
-            account: spec.account,
-            #[cfg(unix)]
-            codex: spec.codex,
-            derived: Some(spec.info),
-        });
-        id
-    }
-
-    pub(super) fn derived_by_invocation(&self, invocation_id: &str) -> Option<DerivedHandle> {
-        let state = self.lock();
-        state
-            .open
-            .iter()
-            .find(|r| {
-                r.derived
-                    .as_ref()
-                    .is_some_and(|d| d.active_invocation_id.as_deref() == Some(invocation_id))
-            })
-            .map(Running::to_derived_handle)
-    }
-
-    pub(super) fn has_lease_for_isolation(&self, isolation_id: &str) -> bool {
-        let state = self.lock();
-        state.open.iter().any(|r| {
-            r.session.exit().is_none()
-                && r.derived.as_ref().is_some_and(|d| {
-                    d.isolation_id.as_deref() == Some(isolation_id) && d._lease.is_some()
-                })
-        })
-    }
-
-    #[cfg(unix)]
-    pub(super) fn is_working(&self, terminal_id: u64) -> bool {
-        self.lock()
-            .open
-            .iter()
-            .any(|r| r.id == terminal_id && r.is_working())
-    }
-
-    pub(super) fn try_claim_derived_turn(
-        &self,
-        terminal_id: u64,
-        invocation_id: &str,
-        expected_account: Option<&str>,
-    ) -> Result<DerivedHandle, String> {
-        let mut state = self.lock();
-        let Some(running) = state.open.iter_mut().find(|r| r.id == terminal_id) else {
-            return Err("派生终端已关闭".to_owned());
-        };
-        if running.session.exit().is_some() {
-            return Err("派生终端已退出".to_owned());
-        }
-        if running.account.as_ref().map(|a| a.id.as_str()) != expected_account {
-            return Err("派生会话原账号与请求账号不一致".to_owned());
-        }
-        let Some(derived) = running.derived.as_ref() else {
-            return Err("目标不是派生终端".to_owned());
-        };
-        if derived.life.stopping() {
-            return Err(lifecycle::RESUME_PENDING_ERR.to_owned());
-        }
-        if derived.busy || derived.active_invocation_id.is_some() {
-            return Err("派生终端正忙，无法同时续派".to_owned());
-        }
-        // The user may have started to type since the dispatch last looked.
-        if running.session.has_draft() || running.is_working() {
-            return Err(derived::LIVE_BUSY_ERR.to_owned());
-        }
-        let Some(derived) = running.derived.as_mut() else {
-            return Err("目标不是派生终端".to_owned());
-        };
-        derived.busy = true;
-        derived.blocked_kind = None;
-        derived.active_invocation_id = Some(invocation_id.to_owned());
-        derived.life.claimed_by(invocation_id);
-        Ok(running.to_derived_handle())
-    }
-
-    pub(super) fn set_derived_blocker(
-        &self,
-        terminal_id: u64,
-        native: Option<&str>,
-        blocked_kind: Option<&str>,
-    ) {
-        let mut state = self.lock();
-        let Some(running) = state.open.iter_mut().find(|r| r.id == terminal_id) else {
-            return;
-        };
-        if let Some(sid) = native
-            && running.native.as_deref() != Some(sid)
-        {
-            running.native = Some(sid.to_owned());
-            running.title_located = false;
-            running.title_searched = None;
-        }
-        if let Some(derived) = running.derived.as_mut() {
-            derived.busy = true;
-            derived.blocked_kind = blocked_kind.map(str::to_owned);
-        }
-    }
-
-    pub(super) fn clear_derived_turn(&self, terminal_id: u64, native: Option<&str>) {
-        let mut state = self.lock();
-        let Some(running) = state.open.iter_mut().find(|r| r.id == terminal_id) else {
-            return;
-        };
-        if let Some(sid) = native
-            && running.native.as_deref() != Some(sid)
-        {
-            running.native = Some(sid.to_owned());
-            running.title_located = false;
-            running.title_searched = None;
-        }
-        if let Some(derived) = running.derived.as_mut() {
-            derived.busy = false;
-            derived.blocked_kind = None;
-            derived.active_invocation_id = None;
-        }
-    }
-
-    pub(super) fn attach_derived_lease(
-        &self,
-        terminal_id: u64,
-        isolation_id: Option<&str>,
-        lease: crate::isolated::leases::HeldLease,
-    ) {
-        let mut state = self.lock();
-        if let Some(running) = state.open.iter_mut().find(|r| r.id == terminal_id)
-            && let Some(derived) = running.derived.as_mut()
-            && derived._lease.is_none()
-        {
-            if derived.isolation_id.is_none() {
-                derived.isolation_id = isolation_id.map(str::to_owned);
-            }
-            derived._lease = Some(lease);
-        }
-    }
-
-    pub(super) fn release_derived_lease(&self, terminal_id: u64) {
-        let lease = {
-            let mut state = self.lock();
-            state
-                .open
-                .iter_mut()
-                .find(|r| r.id == terminal_id)
-                .and_then(|r| r.derived.as_mut())
-                .and_then(|d| d._lease.take())
-        };
-        drop(lease);
-    }
-
-    pub(super) fn remove_derived_terminal(&self, terminal_id: u64) {
+    fn close(&self, id: Option<u64>) -> Response {
         let removed = {
             let mut state = self.lock();
-            state
-                .open
-                .iter()
-                .position(|r| r.id == terminal_id && r.derived.is_some())
-                .map(|idx| state.open.remove(idx))
+            if let Some(at) = state.logins.iter().position(|login| Some(login.id) == id) {
+                let login = state.logins.remove(at);
+                drop(state);
+                login.session.stop();
+                return Response::json(&json!({"ok": true}));
+            }
+            let Some(at) = state.open.iter().position(|r| Some(r.id) == id) else {
+                return Response::error(404, "找不到这个终端");
+            };
+            state.open.remove(at)
         };
-        if let Some(running) = removed {
-            #[cfg(unix)]
-            if let Some(codex) = running.codex.as_ref() {
-                codex.close();
-            }
-            running.session.stop();
-            drop(running);
-        }
-    }
-
-    pub(super) fn replace_derived_session(
-        &self,
-        terminal_id: u64,
-        session: Arc<Session>,
-        native: Option<&str>,
-        hook_dir: Option<tempfile::TempDir>,
-        mode: Option<&str>,
-    ) {
-        let mut state = self.lock();
-        if let Some(running) = state.open.iter_mut().find(|r| r.id == terminal_id) {
-            running.session = session;
-            running.started = SystemTime::now();
-            if let Some(sid) = native {
-                running.native = Some(sid.to_owned());
-                running.title_located = false;
-                running.title_searched = None;
-            }
-            if let Some(derived) = running.derived.as_mut() {
-                derived.life.relaunched_in(mode);
-                if let Some(dir) = hook_dir {
-                    derived._hook_dir = Some(dir);
-                }
-            }
-        }
-    }
-
-    #[cfg(unix)]
-    pub(super) fn take_codex_ready_file(&self, terminal_id: u64) -> Option<PathBuf> {
-        let mut state = self.lock();
-        let running = state.open.iter_mut().find(|r| r.id == terminal_id)?;
-        running.derived.as_mut()?.codex_ready_file.take()
+        end_removed(vec![removed]);
+        Response::json(&json!({"ok": true}))
     }
 
     pub(crate) fn cwds(&self) -> Vec<String> {
@@ -703,22 +252,10 @@ impl Terminals {
             .collect()
     }
 
-    pub(crate) fn has_active_terminal_for_isolated(
-        &self,
-        isolation_id: &str,
-        dir_path: &Path,
-    ) -> bool {
+    pub(crate) fn has_active_terminal_for_isolated(&self, dir_path: &Path) -> bool {
         self.lock().open.iter().any(|r| {
-            if r.session.exit().is_some() {
-                return false;
-            }
-            if r.derived.as_ref().is_some_and(|d| {
-                d.isolation_id.as_deref() == Some(isolation_id)
-                    || (d._lease.is_some() && d.isolation_id.as_deref() == Some(isolation_id))
-            }) {
-                return true;
-            }
-            crate::isolated::leases::is_same_or_subpath(&r.cwd, dir_path)
+            r.session.exit().is_none()
+                && crate::isolated::leases::is_same_or_subpath(&r.cwd, dir_path)
         })
     }
 
@@ -730,16 +267,8 @@ impl Terminals {
             native: running.native.clone(),
             account_dir: running.account.as_ref().map(|a| a.dir.clone()),
             workspaces: running.workspaces.clone(),
-            derived: running.derived.is_some(),
-            parent_workspace_id: running
-                .derived
-                .as_ref()
-                .and_then(|d| d.parent_workspace_id.clone()),
-            isolation_id: running
-                .derived
-                .as_ref()
-                .and_then(|d| d.isolation_id.clone()),
-            working: running.is_working(),
+            working: running.session.exit().is_none()
+                && matches!(running.boss_activity(), "working" | "blocked"),
         }
     }
 
@@ -768,7 +297,7 @@ impl Terminals {
                     label: String::new(),
                     dir: dir.to_owned(),
                 };
-                account::launch_as(&active, program.to_owned(), args, false)
+                account::launch_as(&active, program.to_owned(), args)
             }
             None => (program.to_owned(), args, Vec::new()),
         };
@@ -779,7 +308,6 @@ impl Terminals {
             cwd: home.to_owned(),
             cols,
             rows,
-            derived: false,
         })?;
         let mut state = self.lock();
         // One sign-in per account: an earlier terminal of it gives way.
@@ -810,20 +338,6 @@ impl Terminals {
             .filter(|running| running.session.exit().is_none())
             .filter_map(|running| Some((running.id, running.session.pid()?)))
             .collect()
-    }
-
-    /// The CLI pid of every still-running derived terminal, sorted and deduplicated.
-    pub(super) fn live_derived_pids(&self) -> Vec<u32> {
-        let state = self.lock();
-        let mut pids: Vec<u32> = state
-            .open
-            .iter()
-            .filter(|running| running.derived.is_some() && running.session.exit().is_none())
-            .filter_map(|running| running.session.pid())
-            .collect();
-        pids.sort_unstable();
-        pids.dedup();
-        pids
     }
 
     /// What each terminal's chat is called in its CLI, read from the CLI's session record. A
@@ -902,13 +416,12 @@ impl Terminals {
                 native.is_none().then_some(found).flatten(),
                 located,
                 checked,
-                title.as_ref().map(|t| t.text.clone()),
             ));
             titles.extend(title.map(|title| (id, title)));
         }
         if !updates.is_empty() {
             let mut state = self.lock();
-            for (id, found, located, checked, title_text) in updates {
+            for (id, found, located, checked) in updates {
                 if let Some(running) = state.open.iter_mut().find(|running| running.id == id) {
                     running.title_searched = Some(checked);
                     if running.native.is_none() && found.is_some() {
@@ -916,11 +429,6 @@ impl Terminals {
                     }
                     if located {
                         running.title_located = true;
-                    }
-                    if let (Some(derived), Some(text)) = (running.derived.as_mut(), title_text)
-                        && !text.is_empty()
-                    {
-                        derived.life.title = Some(text);
                     }
                 }
             }
@@ -948,7 +456,7 @@ impl Terminals {
             let pids = state
                 .open
                 .iter()
-                .filter(|running| running.session.exit().is_none() && running.derived.is_none())
+                .filter(|running| running.session.exit().is_none())
                 .filter_map(|running| Some((running.id, running.session.pid()?)))
                 .collect();
             (fresh, pids)
@@ -967,12 +475,11 @@ impl Terminals {
                 links::remember(&mut running.workspaces, found);
             }
         }
-        state.observe_derived(root);
         let open = state
             .open
             .iter()
             .map(|running| {
-                let value = state.describe_one(running, root);
+                let value = running.describe(root);
                 (running.id, running.cwd.clone(), value)
             })
             .collect();
@@ -1000,23 +507,8 @@ impl Terminals {
                 value["project_path"] = json!(project.path);
             }
         }
-        self.keep_launches();
-        let derived_titles = self.derived_titles(&open);
         let open: Vec<Value> = open.into_iter().map(|(_, _, value)| value).collect();
-        json!({"sessions": open, "cwd": cwd.map(|cwd| cwd.display().to_string()), "derived_titles": derived_titles})
-    }
-
-    fn derived_titles(&self, open: &[(u64, PathBuf, Value)]) -> BTreeMap<String, String> {
-        let mut map = self.saved_titles();
-        for (_, _, value) in open {
-            if value["derived"].as_bool() == Some(true)
-                && let Some(key) = value["desk_key"].as_str().filter(|s| !s.is_empty())
-                && let Some(title) = value["display_title"].as_str().filter(|s| !s.is_empty())
-            {
-                map.insert(key.to_owned(), title.to_owned());
-            }
-        }
-        map
+        json!({"sessions": open, "cwd": cwd.map(|cwd| cwd.display().to_string())})
     }
 
     fn pick(&self, app: &AppHandle) -> Response {
@@ -1118,16 +610,7 @@ impl Terminals {
             return Response::error(409, marked["message"].as_str().unwrap_or("转交失败"));
         }
         let prompt = format!("接手工作区 {workspace}");
-        let args = if provider == "claude" || !cfg!(unix) {
-            vec![prompt.clone()]
-        } else {
-            Vec::new()
-        };
-        let env = if provider == "codex" && cfg!(unix) {
-            vec![("AGENTNAVE_HANDOVER_PROMPT", prompt.as_str())]
-        } else {
-            Vec::new()
-        };
+        let args = vec![prompt];
         let reply = launch(
             Start {
                 provider,
@@ -1139,7 +622,7 @@ impl Terminals {
                 account,
             },
             &args,
-            &env,
+            &[],
         );
         if reply.status != 200 {
             let error: Value = serde_json::from_slice(&reply.body).unwrap_or_default();
@@ -1157,9 +640,6 @@ impl Terminals {
             let Some(running) = state.open.iter().find(|running| Some(running.id) == id) else {
                 return Response::error(404, "找不到这个终端");
             };
-            if running.derived.is_some() {
-                return Response::error(409, "派生终端不能从侧栏重启");
-            }
             if running.session.exit().is_none() {
                 return Response::error(409, "终端还在运行");
             }
@@ -1225,7 +705,6 @@ impl Terminals {
             let state = self.lock();
             let open = state.open.iter().find(|running| {
                 running.session.exit().is_none()
-                    && running.derived.is_none()
                     && running.workspaces.last().map(String::as_str) == Some(workspace)
             });
             if let Some(running) = open {
@@ -1298,26 +777,6 @@ impl Terminals {
         Self::refuse_elsewhere(elsewhere::find(&root, key, &self.live_pids())?)
     }
 
-    /// The same for a derived session.
-    fn unless_derived_elsewhere(
-        &self,
-        provider: &str,
-        native: &str,
-        attach: &Attach,
-    ) -> Option<Response> {
-        if self.has_live_plain_holder(provider, native) {
-            return Some(Response::error(409, derived_children::PLAIN_HOLDER_ERR));
-        }
-        let key = crate::data::boss_app::boss_key(provider, native);
-        if let Some(refusal) = self.unless_elsewhere(&key, attach) {
-            return Some(refusal);
-        }
-        if attach.confirm {
-            return None;
-        }
-        Self::refuse_elsewhere(elsewhere::started_on(native, &self.live_pids())?)
-    }
-
     fn refuse_elsewhere(found: elsewhere::Elsewhere) -> Option<Response> {
         let place = found.app.as_deref().unwrap_or("别的程序");
         let state = if found.paused {
@@ -1376,19 +835,6 @@ impl Terminals {
             "pi" => theme.env.push(("PI_PROGRAM_STATUS", "1")),
             _ => {}
         }
-        #[cfg(unix)]
-        let codex_sock = (provider == "codex").then(|| codex_server::socket_path(id));
-        #[cfg(unix)]
-        let (launch_program, launch_args) = if let Some(sock) = &codex_sock {
-            let (prog, args) = codex_server::launch_args(&program, sock, &cwd, resume, extra_args);
-            (prog, [args, theme.args].concat())
-        } else {
-            let mut args = session::cli_args(provider, resume, chosen.as_deref());
-            args.extend(extra_args.iter().cloned());
-            args.extend(theme.args);
-            (program, args)
-        };
-        #[cfg(not(unix))]
         let (launch_program, launch_args) = {
             let mut args = session::cli_args(provider, resume, chosen.as_deref());
             args.extend(extra_args.iter().cloned());
@@ -1404,7 +850,7 @@ impl Terminals {
         let (launch_program, launch_args) = match &account {
             Some(account) => {
                 let (program, args, more) =
-                    account::launch_as(account, launch_program, launch_args, false);
+                    account::launch_as(account, launch_program, launch_args);
                 env.extend(more);
                 (program, args)
             }
@@ -1417,15 +863,11 @@ impl Terminals {
             cwd: cwd.clone(),
             cols,
             rows,
-            derived: false,
         };
         let session = match Session::spawn(&launch) {
             Ok(session) => session,
             Err(error) => return Response::error(500, &error),
         };
-        #[cfg(unix)]
-        let codex = codex_sock
-            .map(|sock| codex_server::Client::connect_in_background(sock, session.clone()));
         let mut state = self.lock();
         state.cwd = Some(cwd.clone());
         state.links_checked = None;
@@ -1441,9 +883,6 @@ impl Terminals {
             started: SystemTime::now(),
             pending: 0,
             account,
-            #[cfg(unix)]
-            codex,
-            derived: None,
         };
         let described = running.describe(&crate::data_files::data_root());
         state.open.push(running);
@@ -1511,8 +950,7 @@ struct Chat {
 }
 
 impl Terminals {
-    /// The chat of a workspace to continue in a terminal of its own: never one a live derived
-    /// session holds, as a second process on it would fight the first.
+    /// The chat of a workspace to continue in a terminal of its own.
     fn continuable_chat(
         &self,
         workspace: &str,
@@ -1520,9 +958,6 @@ impl Terminals {
         account: Option<&Active>,
     ) -> Result<Chat, Response> {
         let root = crate::data_files::data_root();
-        if let Some(refusal) = self.reject_if_live_derived_owner(&root, workspace) {
-            return Err(refusal);
-        }
         chat_session_in(&root, workspace, provider, account)
             .map_err(|error| Response::error(409, error))
     }

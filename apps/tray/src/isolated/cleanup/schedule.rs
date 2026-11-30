@@ -75,7 +75,7 @@ fn pass(app: &AppHandle, reader: &Reader, trigger: Trigger) -> Option<Report> {
     let inputs = reader.isolated_cleanup_inputs();
     let terminals = app.state::<Terminals>();
     let terminal_busy = |record: &super::Record| {
-        terminals.has_active_terminal_for_isolated(&record.id, Path::new(&record.worktree_path))
+        terminals.has_active_terminal_for_isolated(Path::new(&record.worktree_path))
     };
     let gh = GhClient::system();
     let env = Env {

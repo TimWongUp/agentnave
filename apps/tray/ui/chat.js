@@ -266,13 +266,6 @@ for (const slot of ["side", "conv"]) {
   });
 }
 el.drAll.addEventListener("click", () => openScope({ kind: "all" }));
-if (el.drDerived) {
-  el.drDerived.addEventListener("click", () => {
-    if (state.chat?.group && state.drawer?.kind === "desk" && state.drawer.key) {
-      ChatTerminal.openDerivedOffice?.(state.chat.group, state.drawer.key);
-    }
-  });
-}
 // A collapsed peer opens from anywhere on its bubble, as its button says.
 el.inner.addEventListener("click", (event) => {
   if (event.target.closest(".more")) return;
@@ -372,42 +365,6 @@ function applyConvHead(head, L) {
   el.drAll.hidden = state.drawer.kind === "all";
   setAttr(el.drawer, "aria-label", L(`${head.title} 的对话`, `${head.title} conversation`));
 }
-function renderOriginConv(c, ctx, origin, reset, becameVisible, L) {
-  state.peers = new Set();
-  const renderCtx = {
-    ...ctx,
-    desks: new Map([...ctx.desks, [origin.deskKey, origin.desk]]),
-  };
-  let combined = origin.messages || [];
-  let derivedNotice = "";
-  if (typeof requestDerivedTurns === "function") {
-    const fetched = requestDerivedTurns(c, renderCtx, origin.deskKey, {
-      workspace: origin.parentGroup,
-      desk: origin.desk,
-      origin: true,
-    });
-    if (fetched?.error) derivedNotice = fetched.error;
-    if (fetched?.turns?.length) {
-      combined = mergeDerivedMessages(
-        combined,
-        buildDerivedUserMessages(c, origin.desk, origin.deskKey, fetched.turns),
-      );
-    }
-  }
-  if (typeof syncDerivedNotice === "function") syncDerivedNotice(derivedNotice);
-  const shown = threaded(combined);
-  const realCount = shown.filter((m) => m.kind !== "typing").length;
-  applyConvHead(
-    {
-      key: `origin|${origin.parentGroup}|${origin.deskKey}|${deskChar(origin.desk)}`,
-      ico: () => ART.head(deskChar(origin.desk)),
-      title: L("派生对话", "Derived conversation"),
-      sub: L(`来自 ${origin.parentTitle} · ${realCount} 条消息`, `From ${origin.parentTitle} · ${realCount} messages`),
-    },
-    L,
-  );
-  renderConversationMessages(shown, renderCtx, reset, becameVisible);
-}
 function renderConv(c, ctx, forceMeasure = false) {
   const L = AN.L || ((zh) => zh);
   // Beside the floor a folded drawer stays in the page, out to the right, so it can slide; only the overlay hides it.
@@ -428,49 +385,34 @@ function renderConv(c, ctx, forceMeasure = false) {
   setAttr(el.convToggle, "aria-label", hint);
   setAttr(el.convToggle, "title", hint);
   if (!visible) {
-    if (typeof syncDerivedNotice === "function") syncDerivedNotice("");
     AN.voice?.controls(false, null, ctx);
     // a drawer that is only folded keeps its conversation, scroll position and unread count included
     if (overlay.matches) state.scopeKey = "";
     return;
   }
   // a selection that no longer exists falls back to the whole workspace
-  const origin = typeof ChatDerived !== "undefined" ? ChatDerived.originOf?.(c) : null;
   const d = state.drawer;
   if (
     (d.kind === "desk" && !ctx.desks.has(d.key)) ||
     (d.kind === "room" && !ctx.rooms.has(d.id)) ||
-    (d.kind === "origin" && !origin) ||
     (d.kind === "isolated" && !c.isolated?.length && !(typeof ChatIsolatedCleanup !== "undefined" && ChatIsolatedCleanup.doneCount(c.group)))
   )
     state.drawer = { kind: "all" };
   el.drawer.classList.toggle("tp-room", state.drawer.kind === "room");
   const desk = state.drawer.kind === "desk" ? state.drawer.key : null;
-  const parentDerivedDesk = Boolean(
-    !origin &&
-    desk &&
-    (ctx.desks.get(desk)?.derived || (typeof ChatTerminal !== "undefined" && ChatTerminal?.ofDesk?.(c.group, desk))),
-  );
-  if (el.drDerived) el.drDerived.hidden = !parentDerivedDesk;
   // Listening to a seat excludes the folded replies from its peers.
   AN.voice?.controls(true, state.drawer.kind === "room" ? { group: c.group, id: state.drawer.id } : null, ctx,
     desk, desk ? chat => deskStream(chat.messages, contextOf(chat), desk).shown : null,
     desk ? chat => { const next = contextOf(chat); return chat.messages.filter(m => inDesk(m, desk, next)); } : null);
-  const directOrigin = Boolean(
-    origin &&
-    (state.drawer.kind === "origin" || (state.drawer.kind === "all" && !ChatDerived.hasDownstream(c))),
-  );
-  if (state.drawer.kind === "all" && !directOrigin) {
-    if (typeof syncDerivedNotice === "function") syncDerivedNotice("");
+  if (state.drawer.kind === "all") {
     renderDirectory(c, ctx);
     return;
   }
   if (state.drawer.kind === "isolated") {
-    if (typeof syncDerivedNotice === "function") syncDerivedNotice("");
     renderIsolatedDrawer(c, ctx);
     return;
   }
-  const scopeKey = c.group + JSON.stringify(state.drawer) + (directOrigin ? ":origin" : "");
+  const scopeKey = c.group + JSON.stringify(state.drawer);
   const reset = state.scopeKey !== scopeKey;
   if (reset) {
     state.scopeKey = scopeKey;
@@ -480,26 +422,11 @@ function renderConv(c, ctx, forceMeasure = false) {
     state.expanded.clear();
     el.inner.replaceChildren();
     el.tl.scrollTop = 0;
-    if (directOrigin && typeof refreshDerivedTurns === "function") refreshDerivedTurns(origin.parentGroup, origin.deskKey);
-    else if (state.drawer.kind === "desk" && typeof refreshDerivedTurns === "function") refreshDerivedTurns(c.group, state.drawer.key);
   }
   const becameVisible = forceMeasure || (wasHidden && !el.drawer.hidden) || (wasFolded && !folded) || !wasVisible;
-  if (directOrigin) return renderOriginConv(c, ctx, origin, reset, becameVisible, L);
   const stream = state.drawer.kind === "desk" ? deskStream(c.messages, ctx, state.drawer.key) : null;
   state.peers = stream?.peers || new Set();
-  let combined = stream ? stream.shown : c.messages.filter((m) => inScope(m, ctx));
-  let derivedNotice = "";
-  if (stream && typeof isDerivedDeskView === "function" && isDerivedDeskView(c, ctx, state.drawer.key)) {
-    const fetched = requestDerivedTurns(c, ctx, state.drawer.key);
-    if (fetched?.error) derivedNotice = fetched.error;
-    if (fetched?.turns?.length) {
-      combined = mergeDerivedMessages(
-        combined,
-        buildDerivedUserMessages(c, ctx.desks.get(state.drawer.key), state.drawer.key, fetched.turns),
-      );
-    }
-  }
-  if (typeof syncDerivedNotice === "function") syncDerivedNotice(derivedNotice);
+  const combined = stream ? stream.shown : c.messages.filter((m) => inScope(m, ctx));
   const shown = threaded(combined);
   applyConvHead(scopeHead(c, ctx, shown), L);
   renderConversationMessages(shown, ctx, reset, becameVisible);
@@ -790,25 +717,9 @@ function applyHash(ctx) {
 
 async function loadOffice(selected, focus) {
   if (ChatTerminal.pendingId(selected) != null) return ChatTerminal.office(selected);
-  const parsedDerived = ChatTerminal.parseDerivedRowId?.(selected) || null;
-  if (parsedDerived) {
-    try {
-      const chat = await load(
-        `/app/derived?workspace=${encodeURIComponent(parsedDerived.parentGroup)}&desk=${encodeURIComponent(parsedDerived.deskKey)}`,
-      );
-      return ChatTerminal.decorateDerivedOffice?.(chat) || chat;
-    } catch (derivedErr) {
-      if (derivedErr?.status === 404) return ChatTerminal.office(selected);
-      throw derivedErr;
-    }
-  }
-  const chat = await load(
+  return await load(
     `/app/chats/${encodeURIComponent(selected)}${focus ? `/focus/${encodeURIComponent(focus)}` : ""}`,
   );
-  if (typeof ChatDerived !== "undefined" && ChatDerived.isOffice?.(chat)) {
-    return ChatTerminal.decorateDerivedOffice?.(chat) || chat;
-  }
-  return chat;
 }
 
 async function refresh() {
@@ -836,14 +747,6 @@ async function refresh() {
       ? ChatGroups.normalizeSidebar(chats.sidebar)
       : (chats.sidebar || null);
     state.groupsData = [...chats.groups, ...ChatTerminal.pending()];
-    const derived = ChatTerminal.derivedAll?.() || [];
-    // A workspace is found and counts as active through its derived sessions too.
-    for (const g of state.groupsData) {
-      const own = ChatTerminal.derivedOf?.(g.group) || [];
-      g.derived_live = own.some((d) => d.live);
-      g.derived_titles = own.flatMap((d) => [d.title, d.group, d.desk_key]).filter(Boolean).join("\n");
-    }
-    const selectable = [...state.groupsData, ...derived];
     const followed = ChatTerminal.follow(state.selected);
     if (followed !== state.selected) {
       state.selected = followed;
@@ -852,11 +755,11 @@ async function refresh() {
     if (
       state.auto &&
       !narrow.matches &&
-      !selectable.some((g) => g.group === state.selected)
+      !state.groupsData.some((g) => g.group === state.selected)
     )
       state.selected = state.groupsData[0]?.group ?? null;
     if (!narrow.matches && state.selected) el.app.dataset.view = "chat";
-    const listKey = JSON.stringify([state.groupsData, derived, state.projects, state.sidebar, state.selected, tickOf(), document.documentElement.lang]);
+    const listKey = JSON.stringify([state.groupsData, state.projects, state.sidebar, state.selected, tickOf(), document.documentElement.lang]);
     if (listKey !== state.listKey) {
       state.listKey = listKey;
       renderList();

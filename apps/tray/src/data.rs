@@ -66,7 +66,6 @@ type RouteKey = (
     (
         Vec<crate::projects::ManualProject>,
         crate::projects::SidebarState,
-        Option<crate::stage::DerivedHierarchy>,
     ),
 );
 
@@ -409,16 +408,14 @@ impl Reader {
             .as_secs()
             / ROUTE_REUSE.as_secs();
         let limit = crate::settings::max_running(&self.root) as usize;
-        let (handovers, links, apps, titles, hierarchy) = match &database {
+        let (handovers, links, apps, titles) = match &database {
             Ok(Some(connection)) => (
                 handovers(connection),
                 links(connection),
                 self.boss_apps.of(connection, || self.boss_homes()),
                 self.boss_apps.titles(connection, || self.boss_homes()),
-                (path == "/app/chats" || crate::stage::watched_group(path).is_some())
-                    .then(|| crate::stage::read_hierarchy(Some(connection))),
             ),
-            _ => (None, None, Vec::new(), Vec::new(), None),
+            _ => (None, None, Vec::new(), Vec::new()),
         };
         // Records of directories are only forgotten when every workspace was read.
         let complete = !overview.missing
@@ -466,9 +463,6 @@ impl Reader {
                 .cloned()
                 .collect();
             let mut watched = HashSet::from([group_id.to_owned()]);
-            if let Some((parent_ws, _)) = hierarchy.as_ref().and_then(|h| h.parent_of(group_id)) {
-                watched.insert(parent_ws.to_owned());
-            }
             for l in &rel_links {
                 watched.insert(l.source.clone());
                 if let Some(target) = &l.target {
@@ -533,7 +527,7 @@ impl Reader {
             dirs.clone(),
             (key_origins, projects.clone().into_iter().collect()),
             key_links,
-            (manual_projects.clone(), sidebar.clone(), hierarchy.clone()),
+            (manual_projects.clone(), sidebar.clone()),
         );
         let mut routes = self.routes.lock().unwrap_or_else(|p| p.into_inner());
         if let Some((saved, _, response)) = routes.get(path)
@@ -541,7 +535,7 @@ impl Reader {
         {
             return response.clone();
         }
-        let response = crate::stage::respond_with(
+        let response = crate::stage::respond(
             path,
             snapshots,
             data_exists,
@@ -558,7 +552,6 @@ impl Reader {
                 titles: &title_map,
                 renamed: &renamed,
             },
-            hierarchy.as_ref(),
         );
         // Focus routes vary; keep the few most recently asked for, not every group ever opened.
         if routes.len() >= 8 && !routes.contains_key(path) {

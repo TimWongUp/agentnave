@@ -19,7 +19,6 @@ from agentnave.process_info import (
     read_process_executable,
     read_process_parent,
 )
-from agentnave.push_capability import PUSH_AGAIN, PUSH_NEXT, app_can_push
 
 WAIT_SECONDS = 270
 LONG_WAIT_SECONDS = 1500
@@ -443,7 +442,6 @@ def build_wait_guidance(
     started_at: float,
     boss_key: str | None = None,
     again: bool = False,
-    can_push: Callable[[Path, str | None], bool] = app_can_push,
     watch_supported: Callable[[str], bool] = watch_host_cli_supported,
     t3_main: bool = False,
     t3_watch_supported: Callable[[str], bool] = t3_watch_host_cli_supported,
@@ -475,7 +473,5 @@ def build_wait_guidance(
             return watch_guidance(cmd, cli=rule.host_name, again=again)
         return WAIT_AGAIN if again else WAIT_NEXT
     if host.name == "codex":
-        if can_push(root, "codex"):
-            return PUSH_AGAIN if again else PUSH_NEXT
         return CODEX_WAIT_AGAIN if again else CODEX_WAIT_NEXT
     return WAIT_AGAIN if again else WAIT_NEXT

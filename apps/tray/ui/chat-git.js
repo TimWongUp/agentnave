@@ -110,7 +110,7 @@ const ChatGit = (() => {
   // ---- eligibility, targets & status priority ---------------------------------------------
   function isCliSession(g) {
     if (!g) return false;
-    if (g.terminal != null || g.derived === true) return true;
+    if (g.terminal != null) return true;
     if (typeof ChatTerminal !== "undefined" && ChatTerminal?.hasTerminal?.(g.group)) return true;
     return g.cli_session === true;
   }
@@ -122,16 +122,12 @@ const ChatGit = (() => {
       const tid = Number(g.group.slice(5));
       if (Number.isFinite(tid)) return { kind: "terminal", id: tid };
     }
-    if (g.derived === true) {
-      return g.child_workspace_id ? { kind: "workspace", id: g.child_workspace_id } : null;
-    }
     return g.group ? { kind: "workspace", id: g.group } : null;
   }
 
   function isWorking(g, entry) {
     if (entry?.working) return true;
     if (!g) return false;
-    if (g.derived === true && g.status === "running") return true;
     if (g.terminal != null && store.prevTermBusy.get(g.terminal) === true) return true;
     return false;
   }
@@ -177,9 +173,6 @@ const ChatGit = (() => {
     if (g.terminal != null) return store.snap.terminals?.[String(g.terminal)] || null;
     if (typeof g.group === "string" && g.group.startsWith("term-")) {
       return store.snap.terminals?.[g.group.slice(5)] || null;
-    }
-    if (g.derived === true) {
-      return g.child_workspace_id ? (store.snap.workspaces?.[g.child_workspace_id] || null) : null;
     }
     return store.snap.workspaces?.[g.group] || null;
   }
@@ -562,21 +555,21 @@ const ChatGit = (() => {
 
   function findIsolatedUser(d, ctx) {
     const dirPath = normalizePath(d.path);
-    const derived = typeof ChatTerminal !== "undefined" ? (ChatTerminal?.derivedAll?.() || []) : [];
-    const term = derived.find(
+    const terms = typeof ChatTerminal !== "undefined" ? (ChatTerminal?.all?.() || []) : [];
+    const term = terms.find(
       (x) =>
-        (x.terminal != null || String(x.group || "").startsWith("term-")) &&
-        ((x.isolation_id && x.isolation_id === d.id) ||
-          (dirPath && x.cwd && (normalizePath(x.cwd) === dirPath || normalizePath(x.cwd).startsWith(`${dirPath}/`)))),
+        x.exit == null &&
+        dirPath &&
+        x.cwd &&
+        (normalizePath(x.cwd) === dirPath || normalizePath(x.cwd).startsWith(`${dirPath}/`)),
     );
     if (term) {
-      const active = term.status === "running" || term.status === "waiting" || term.live;
       return {
         kind: "terminal",
-        group: term.group,
-        label: term.display_title || term.label,
-        active,
-        open: term.exit == null,
+        group: term.workspaces?.at(-1) || `term-${term.id}`,
+        label: term.display_title || AN.cliName?.(term.provider) || term.provider,
+        active: Boolean(term.active),
+        open: true,
       };
     }
     const desk = d.task?.desk && ctx?.desks?.get?.(d.task.desk);
@@ -651,7 +644,7 @@ const ChatGit = (() => {
 
     if (user) {
       const userLabel = user.kind === "terminal"
-        ? L(`派生终端：${user.label || ""}`, `Derived terminal: ${user.label || ""}`)
+        ? L(`终端：${user.label || ""}`, `Terminal: ${user.label || ""}`)
         : L(`会话：${user.label || ""}`, `Session: ${user.label || ""}`);
       const btn = h(
         "button.iso-user-btn",
@@ -660,7 +653,6 @@ const ChatGit = (() => {
       );
       btn.addEventListener("click", () => {
         if (user.kind === "terminal") {
-          if (typeof ChatTerminal !== "undefined" && ChatTerminal?.openDerived?.(user.group)) return;
           if (typeof go === "function") go(`/chat/${user.group}`);
         } else if (user.kind === "desk" && typeof openScope === "function") openScope({ kind: "desk", key: user.key }, btn);
       });
@@ -764,7 +756,7 @@ const ChatGit = (() => {
 
     const nextTerm = new Map();
     for (const t of terminals || []) {
-      const busy = Boolean(t.derived ? t.derived_busy && t.exit == null : t.active && t.exit == null);
+      const busy = Boolean(t.active && t.exit == null);
       if (store.prevTermBusy.get(t.id) === true && !busy) turnEnded = true;
       nextTerm.set(t.id, busy);
     }

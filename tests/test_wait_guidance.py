@@ -11,7 +11,6 @@ from agentnave import mcp_runtime, wait_guidance
 from agentnave.host import Host
 from agentnave.mcp_server import mcp
 from agentnave.process_info import read_process_executable
-from agentnave.push_capability import PUSH_AGAIN, PUSH_NEXT
 
 
 def _clear_claude_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -22,14 +21,6 @@ def _clear_claude_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS",
     ):
         monkeypatch.delenv(name, raising=False)
-
-
-def _always_push(_root: Path, _provider: str | None) -> bool:
-    return True
-
-
-def _never_push(_root: Path, _provider: str | None) -> bool:
-    return False
 
 
 def _watch_none(_host: str) -> bool:
@@ -302,25 +293,19 @@ def test_watch_host_cli_supported_is_cached_and_ignores_agentnave_host_env(
     assert calls == ["antigravity", "grok"]
 
 
-def test_claude_guidance_branches_and_never_uses_push(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_claude_guidance_branches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _clear_claude_env(monkeypatch)
     host = Host("claude", "env")
 
-    # cli entrypoint with background enabled -> long wait, even when App push reports True.
+    # cli entrypoint with background enabled -> long wait.
     monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
     assert wait_guidance.long_wait_enabled_for_host(host)
     assert (
-        wait_guidance.build_wait_guidance(
-            host, root=tmp_path, pid=1, started_at=10.0, can_push=_always_push
-        )
+        wait_guidance.build_wait_guidance(host, root=tmp_path, pid=1, started_at=10.0)
         == wait_guidance.CLAUDE_LONG_WAIT_NEXT
     )
     assert (
-        wait_guidance.build_wait_guidance(
-            host, root=tmp_path, pid=1, started_at=10.0, again=True, can_push=_always_push
-        )
+        wait_guidance.build_wait_guidance(host, root=tmp_path, pid=1, started_at=10.0, again=True)
         == wait_guidance.CLAUDE_LONG_WAIT_AGAIN
     )
 
@@ -336,13 +321,11 @@ def test_claude_guidance_branches_and_never_uses_push(
         monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
         monkeypatch.setenv(var, value)
         assert not wait_guidance.long_wait_enabled_for_host(host)
-        next_text = wait_guidance.build_wait_guidance(
-            host, root=tmp_path, pid=1, started_at=10.0, can_push=_always_push
-        )
+        next_text = wait_guidance.build_wait_guidance(host, root=tmp_path, pid=1, started_at=10.0)
         assert next_text == wait_guidance.CLAUDE_SHORT_WAIT_NEXT
         assert "wait_seconds=270" in next_text
         again_text = wait_guidance.build_wait_guidance(
-            host, root=tmp_path, pid=1, started_at=10.0, again=True, can_push=_always_push
+            host, root=tmp_path, pid=1, started_at=10.0, again=True
         )
         assert again_text == wait_guidance.CLAUDE_SHORT_WAIT_AGAIN
         assert "wait_seconds=270" in again_text
@@ -352,9 +335,7 @@ def test_claude_guidance_branches_and_never_uses_push(
     monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "claude-desktop")
     assert not wait_guidance.long_wait_enabled_for_host(host)
     assert (
-        wait_guidance.build_wait_guidance(
-            host, root=tmp_path, pid=1, started_at=10.0, can_push=_always_push
-        )
+        wait_guidance.build_wait_guidance(host, root=tmp_path, pid=1, started_at=10.0)
         == wait_guidance.WAIT_NEXT
     )
 
@@ -363,7 +344,7 @@ def test_agy_and_grok_watch_guidance_wording_and_fallback(tmp_path: Path) -> Non
     agy = Host("antigravity", "env")
     grok = Host("grok", "env")
 
-    # When probe returns False, both fall back to foreground wait (never PUSH_NEXT).
+    # When probe returns False, both fall back to foreground wait.
     assert (
         wait_guidance.build_wait_guidance(
             agy,
@@ -371,7 +352,6 @@ def test_agy_and_grok_watch_guidance_wording_and_fallback(tmp_path: Path) -> Non
             pid=42,
             started_at=1700000000.25,
             boss_key="s-boss",
-            can_push=_always_push,
             watch_supported=_watch_none,
         )
         == wait_guidance.WAIT_NEXT
@@ -383,7 +363,6 @@ def test_agy_and_grok_watch_guidance_wording_and_fallback(tmp_path: Path) -> Non
             pid=42,
             started_at=1700000000.25,
             boss_key="s-boss",
-            can_push=_always_push,
             watch_supported=_watch_none,
         )
         == wait_guidance.WAIT_NEXT
@@ -396,7 +375,6 @@ def test_agy_and_grok_watch_guidance_wording_and_fallback(tmp_path: Path) -> Non
         pid=42,
         started_at=1700000000.25,
         boss_key="s-boss",
-        can_push=_always_push,
         watch_supported=_watch_all,
     )
     assert "-I -m agentnave.inbox_watch" in agy_text
@@ -414,7 +392,6 @@ def test_agy_and_grok_watch_guidance_wording_and_fallback(tmp_path: Path) -> Non
         pid=42,
         started_at=1700000000.25,
         boss_key="s-boss",
-        can_push=_always_push,
         watch_supported=_watch_all,
     )
     assert "-I -m agentnave.inbox_watch" in grok_text
@@ -433,38 +410,20 @@ def test_agy_and_grok_watch_guidance_wording_and_fallback(tmp_path: Path) -> Non
         started_at=1700000000.25,
         boss_key="s-boss",
         again=True,
-        can_push=_always_push,
         watch_supported=_watch_all,
     )
     assert grok_again.startswith("Still pending:")
     assert "block_until_ms: 0" in grok_again
 
 
-def test_codex_push_and_pi_and_other_hosts_foreground_wait(tmp_path: Path) -> None:
-    # Codex keeps PUSH_NEXT/PUSH_AGAIN when inside push-capable App.
+def test_codex_and_pi_and_other_hosts_foreground_wait(tmp_path: Path) -> None:
     codex = Host("codex", "env")
     assert (
-        wait_guidance.build_wait_guidance(
-            codex, root=tmp_path, pid=1, started_at=1.0, can_push=_always_push
-        )
-        == PUSH_NEXT
-    )
-    assert (
-        wait_guidance.build_wait_guidance(
-            codex, root=tmp_path, pid=1, started_at=1.0, again=True, can_push=_always_push
-        )
-        == PUSH_AGAIN
-    )
-    assert (
-        wait_guidance.build_wait_guidance(
-            codex, root=tmp_path, pid=1, started_at=1.0, can_push=_never_push
-        )
+        wait_guidance.build_wait_guidance(codex, root=tmp_path, pid=1, started_at=1.0)
         == wait_guidance.CODEX_WAIT_NEXT
     )
     assert (
-        wait_guidance.build_wait_guidance(
-            codex, root=tmp_path, pid=1, started_at=1.0, again=True, can_push=_never_push
-        )
+        wait_guidance.build_wait_guidance(codex, root=tmp_path, pid=1, started_at=1.0, again=True)
         == wait_guidance.CODEX_WAIT_AGAIN
     )
     assert wait_guidance.CODEX_WAIT_AGAIN in wait_guidance.BLOCKING_WAIT_AGAIN
@@ -479,7 +438,7 @@ def test_codex_push_and_pi_and_other_hosts_foreground_wait(tmp_path: Path) -> No
         assert token in wait_guidance.CODEX_WAIT_NEXT
         assert token in wait_guidance.CODEX_WAIT_AGAIN
 
-    # Pi and other hosts never use PUSH_NEXT or watch command even if can_push/watch_supported are True.
+    # Pi and other hosts never use the watch command even if watch_supported is True.
     for name in ("pi", "codebuddy", "deepseek", "zcode", None):
         host = Host(name, "env") if name else Host()
         assert (
@@ -489,7 +448,6 @@ def test_codex_push_and_pi_and_other_hosts_foreground_wait(tmp_path: Path) -> No
                 pid=1,
                 started_at=1.0,
                 boss_key="s-boss",
-                can_push=_always_push,
                 watch_supported=_watch_all,
             )
             == wait_guidance.WAIT_NEXT
@@ -502,7 +460,6 @@ def test_codex_push_and_pi_and_other_hosts_foreground_wait(tmp_path: Path) -> No
                 started_at=1.0,
                 boss_key="s-boss",
                 again=True,
-                can_push=_always_push,
                 watch_supported=_watch_all,
             )
             == wait_guidance.WAIT_AGAIN
@@ -532,13 +489,9 @@ async def test_mcp_wait_hides_1500_when_claude_disables_background_tasks(
 async def test_mcp_codex_blocking_wait_includes_exec_yield_and_seq_increment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from agentnave import push_capability
-
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
     monkeypatch.setattr(mcp_runtime, "HOST", Host("codex", "env"))
     monkeypatch.setattr(mcp_runtime, "EXCLUDED_PROVIDERS", frozenset[str]())
-    monkeypatch.setattr(push_capability, "app_can_push", _never_push)
-    monkeypatch.setattr(mcp_runtime, "app_can_push", _never_push)
     async with Client(mcp) as client:
         started = await client.call_tool(
             "start_agent",
@@ -576,7 +529,6 @@ def test_t3_main_wait_guidance_for_claude_and_codex_ignores_cli_probe(
         pid=42,
         started_at=1700000000.5,
         boss_key="s-boss",
-        can_push=_always_push,
         watch_supported=_watch_none,
         t3_main=True,
     )
@@ -599,21 +551,19 @@ def test_t3_main_wait_guidance_for_claude_and_codex_ignores_cli_probe(
         started_at=1700000000.5,
         boss_key="s-boss",
         again=True,
-        can_push=_always_push,
         watch_supported=_watch_none,
         t3_main=True,
     )
     assert claude_again.startswith("Still pending:")
     assert "t3_background_wait" in claude_again
 
-    # T3 main thread + Codex: background terminal without polling, ignores can_push and watch_supported.
+    # T3 main thread + Codex: background terminal without polling, ignores watch_supported.
     codex_next = wait_guidance.build_wait_guidance(
         codex,
         root=tmp_path,
         pid=42,
         started_at=1700000000.5,
         boss_key="s-boss",
-        can_push=_always_push,
         watch_supported=_watch_none,
         t3_main=True,
     )
@@ -633,7 +583,6 @@ def test_t3_main_wait_guidance_for_claude_and_codex_ignores_cli_probe(
         started_at=1700000000.5,
         boss_key="s-boss",
         again=True,
-        can_push=_always_push,
         watch_supported=_watch_none,
         t3_main=True,
     )
@@ -648,7 +597,6 @@ def test_t3_main_wait_guidance_for_claude_and_codex_ignores_cli_probe(
             pid=42,
             started_at=1700000000.5,
             boss_key=None,
-            can_push=_never_push,
             t3_main=True,
         )
         == wait_guidance.CODEX_WAIT_NEXT
@@ -660,7 +608,6 @@ def test_t3_main_wait_guidance_for_claude_and_codex_ignores_cli_probe(
             pid=42,
             started_at=1700000000.5,
             boss_key="s-boss",
-            can_push=_always_push,
             t3_main=False,
         )
         == wait_guidance.CLAUDE_LONG_WAIT_NEXT
@@ -673,7 +620,6 @@ def test_t3_main_wait_guidance_for_claude_and_codex_ignores_cli_probe(
         "pid": 42,
         "started_at": 1700000000.5,
         "boss_key": "s-boss",
-        "can_push": _never_push,
         "watch_supported": _watch_none,
         "t3_main": True,
     }

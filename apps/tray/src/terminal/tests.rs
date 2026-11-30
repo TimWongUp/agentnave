@@ -53,11 +53,8 @@ fn desktop_chat_is_refused_for_resume_and_handed_over_with_selected_cli() {
                     (provider == "claude").then_some("work")
                 );
                 let prompt = format!("接手工作区 {workspace}");
-                if provider == "claude" || !cfg!(unix) {
-                    assert_eq!(args, [prompt]);
-                } else {
-                    assert_eq!(env, [("AGENTNAVE_HANDOVER_PROMPT", prompt.as_str())]);
-                }
+                assert_eq!(args, [prompt]);
+                assert!(env.is_empty());
                 crate::response::Response::json(&json!({"ok":true}))
             },
         );
@@ -290,9 +287,6 @@ fn the_output_route_marks_replays_and_the_appearance_subscription() {
         started: std::time::SystemTime::now(),
         pending: 0,
         account: None,
-        #[cfg(unix)]
-        codex: None,
-        derived: None,
     });
     let header = |reply: &crate::response::Response, name: &str| {
         reply
@@ -657,9 +651,6 @@ fn terminal_remembers_confirmed_workspaces_until_closed() {
         started: std::time::SystemTime::now(),
         pending: 0,
         account: None,
-        #[cfg(unix)]
-        codex: None,
-        derived: None,
     });
     let connections = root.path().join("connections");
     std::fs::create_dir_all(&connections).unwrap();
@@ -729,31 +720,17 @@ fn codex_terminal_passes_no_daemon_for_cli_args_and_other_clis_do_not() {
         ["--conversation", "id"]
     );
 
-    #[cfg(unix)]
-    {
-        let sock = super::codex_server::socket_path(42);
-        let (program, args) = super::codex_server::launch_args(
-            Path::new("/usr/local/bin/codex"),
-            &sock,
-            Path::new("/tmp"),
-            None,
-            &[],
-        );
-        let codex = command(&program, &args, Path::new("/tmp"));
-        let argv: Vec<String> = codex
-            .get_argv()
-            .iter()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect();
-        assert!(
-            argv.iter()
-                .any(|arg| arg == sock.to_string_lossy().as_ref())
-        );
-        assert!(
-            argv.iter()
-                .any(|arg| arg.contains("app-server") && arg.contains("--remote"))
-        );
-    }
+    let codex = command(
+        Path::new("/usr/local/bin/codex"),
+        &cli_args("codex", None, None),
+        Path::new("/tmp"),
+    );
+    let codex_argv: Vec<String> = codex
+        .get_argv()
+        .iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    assert!(codex_argv.iter().any(|arg| arg == "--no-daemon"));
 
     let claude = command(
         Path::new("/usr/local/bin/claude"),
@@ -895,9 +872,6 @@ fn unlocated_terminal_title_lookups_are_throttled_per_terminal() {
             started: std::time::SystemTime::now(),
             pending: 0,
             account: None,
-            #[cfg(unix)]
-            codex: None,
-            derived: None,
         });
         state.open.push(Running {
             id: 2,
@@ -911,9 +885,6 @@ fn unlocated_terminal_title_lookups_are_throttled_per_terminal() {
             started: std::time::SystemTime::now(),
             pending: 0,
             account: None,
-            #[cfg(unix)]
-            codex: None,
-            derived: None,
         });
     }
 
@@ -988,9 +959,6 @@ fn claimed_native_session_ids_are_excluded_for_other_terminals() {
             started: now - Duration::from_secs(20),
             pending: 0,
             account: None,
-            #[cfg(unix)]
-            codex: None,
-            derived: None,
         });
         state.open.push(Running {
             id: 2,
@@ -1004,9 +972,6 @@ fn claimed_native_session_ids_are_excluded_for_other_terminals() {
             started: now - Duration::from_secs(15),
             pending: 0,
             account: None,
-            #[cfg(unix)]
-            codex: None,
-            derived: None,
         });
         state.open.push(Running {
             id: 3,
@@ -1020,9 +985,6 @@ fn claimed_native_session_ids_are_excluded_for_other_terminals() {
             started: now,
             pending: 0,
             account: None,
-            #[cfg(unix)]
-            codex: None,
-            derived: None,
         });
     }
 
@@ -1084,9 +1046,6 @@ fn terminal_state_snapshot_throttles_connection_scans_while_elsewhere_stays_fres
         started: std::time::SystemTime::now(),
         pending: 0,
         account: None,
-        #[cfg(unix)]
-        codex: None,
-        derived: None,
     });
     let connections = root.path().join("connections");
     std::fs::create_dir_all(&connections).unwrap();
@@ -1134,14 +1093,6 @@ fn terminal_state_snapshot_throttles_connection_scans_while_elsewhere_stays_fres
     let _ = exit_of(&session);
 }
 
-#[test]
-fn thread_desk_key_matches_service_hash() {
-    assert_eq!(
-        super::thread_desk_key("antigravity", "680b3822-c887-4303-b482-4d3ed38279b1"),
-        "thread:1fd2c8006815717d"
-    );
-}
-
 #[cfg(unix)]
 #[test]
 fn status_probe_is_answered_once_even_when_output_is_replayed() {
@@ -1161,8 +1112,5 @@ fn status_probe_is_answered_once_even_when_output_is_replayed() {
     let (text, _) = output_until(&session, "done");
     assert!(text.contains("122"), "{text:?}");
 }
-
-#[cfg(unix)]
-mod live;
 
 mod accounts;

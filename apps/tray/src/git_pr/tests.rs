@@ -409,9 +409,6 @@ exit 1"#,
                 native: Some(sid.to_owned()),
                 account_dir: None,
                 workspaces: vec!["s-ws1".to_owned()],
-                derived: false,
-                parent_workspace_id: None,
-                isolation_id: None,
                 working: false,
             },
             TerminalTarget {
@@ -421,9 +418,6 @@ exit 1"#,
                 native: None,
                 account_dir: None,
                 workspaces: Vec::new(),
-                derived: true,
-                parent_workspace_id: Some("s-ws1".to_owned()),
-                isolation_id: Some("wt-abc".to_owned()),
                 working: false,
             },
         ],
@@ -906,7 +900,7 @@ fn non_isolated_dir_guard_matches_subpaths_and_excludes_isolated_worktrees() {
 
 #[cfg(unix)]
 #[test]
-fn concurrent_fresh_refresh_runs_followup_pass_and_tracks_non_isolated_derived_terminal() {
+fn concurrent_fresh_refresh_runs_followup_pass() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path().join("repo");
     fs::create_dir_all(&repo).unwrap();
@@ -945,7 +939,7 @@ exit 1"#,
     );
 
     let git_pr = GitPr::with_client(GhClient::with_program(fake_gh));
-    let mk_input = |reason: &str, derived_working: bool, iso_id: Option<&str>| RefreshInput {
+    let mk_input = |reason: &str, working: bool| RefreshInput {
         reason: reason.to_owned(),
         homes: Homes::default(),
         terminals: vec![TerminalTarget {
@@ -954,11 +948,8 @@ exit 1"#,
             cwd: repo.clone(),
             native: None,
             account_dir: None,
-            workspaces: Vec::new(),
-            derived: true,
-            parent_workspace_id: Some("s-ws".to_owned()),
-            isolation_id: iso_id.map(str::to_owned),
-            working: derived_working,
+            workspaces: vec!["s-ws".to_owned()],
+            working,
         }],
         workspaces: vec![WorkspaceTarget {
             id: "s-ws".to_owned(),
@@ -973,7 +964,7 @@ exit 1"#,
     };
 
     let bg = git_pr.clone();
-    let first_input = mk_input("focus", false, None);
+    let first_input = mk_input("focus", false);
     let handle = std::thread::spawn(move || bg.refresh(first_input));
     // Wait until the first refresh is inside fake_gh (active = true).
     for _ in 0..1000 {
@@ -987,7 +978,7 @@ exit 1"#,
     // Mutate the repo while the first refresh is in flight, then call a manual refresh.
     fs::write(repo.join("f.txt"), "v2\n").unwrap();
     let bg2 = git_pr.clone();
-    let second_input = mk_input("manual", true, None);
+    let second_input = mk_input("manual", true);
     let handle2 = std::thread::spawn(move || bg2.refresh(second_input));
     std::thread::sleep(Duration::from_millis(50));
     fs::write(&gate, "go").unwrap();
@@ -1006,10 +997,6 @@ exit 1"#,
         auth_calls, 2,
         "manual refresh must run its own follow-up pass"
     );
-
-    // An isolated derived terminal working does not mark the main workspace working.
-    let isolated_case = git_pr.refresh(mk_input("hover", true, Some("wt-1234567890ab")));
-    assert_eq!(isolated_case["workspaces"]["s-ws"]["working"], false);
 }
 
 #[cfg(unix)]

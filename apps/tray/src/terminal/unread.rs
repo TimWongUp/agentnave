@@ -1,9 +1,9 @@
 //! Independent inbox snapshot reader and unread-result badge/notification scanner (ADR-0114).
 //!
-//! Covers every bound in-app terminal (including derived terminals acting as a boss). Surfaces a
-//! badge and at most one system notification per unread episode only after events dwell for 30s
-//! while the boss has no active blocking `wait`, and revokes the badge as soon as `wait` starts
-//! or collects the results. Never writes to any terminal PTY.
+//! Covers every bound in-app terminal. Surfaces a badge and at most one system notification per
+//! unread episode only after events dwell for 30s while the boss has no active blocking `wait`,
+//! and revokes the badge as soon as `wait` starts or collects the results. Never writes to any
+//! terminal PTY.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -22,12 +22,6 @@ pub(super) const DWELL: Duration = Duration::from_secs(30);
 #[derive(Clone, Deserialize)]
 pub(super) struct Item {
     pub(super) key: String,
-    #[cfg_attr(not(any(unix, test)), allow(dead_code))]
-    pub(super) kind: String,
-    #[cfg_attr(not(any(unix, test)), allow(dead_code))]
-    pub(super) role: Option<String>,
-    #[cfg_attr(not(any(unix, test)), allow(dead_code))]
-    pub(super) status: Option<String>,
     /// Already reported by wait (a review awaiting decision), so not unread.
     #[serde(default)]
     pub(super) delivered: bool,
@@ -83,6 +77,7 @@ struct InboxFile {
 pub(super) struct RawBoss {
     pub(super) waiting: bool,
     pub(super) items: Vec<Item>,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) in_flight: u64,
     pub(super) has_unread: bool,
     pub(super) unread_count: usize,
@@ -93,7 +88,6 @@ pub(super) struct UnreadNotice {
     #[cfg_attr(not(test), allow(dead_code))]
     pub(super) boss_key: String,
     pub(super) count: usize,
-    pub(super) derived: bool,
 }
 
 #[derive(Default)]
@@ -216,32 +210,26 @@ impl Tracker {
         now: Instant,
         mut notify: impl FnMut(UnreadNotice),
     ) {
-        let bound: Vec<(u64, String, bool)> = {
+        let bound: Vec<(u64, String)> = {
             let state = terminals.lock();
             state
                 .open
                 .iter()
                 .filter(|r| r.session.exit().is_none())
-                .filter_map(|r| Some((r.id, links.get(&r.id)?.clone(), r.derived.is_some())))
+                .filter_map(|r| Some((r.id, links.get(&r.id)?.clone())))
                 .collect()
         };
 
-        let mut bound_bosses: HashMap<&str, bool> = HashMap::new();
-        for (_, boss_key, derived) in &bound {
-            bound_bosses
-                .entry(boss_key.as_str())
-                .and_modify(|d| *d &= *derived)
-                .or_insert(*derived);
-        }
+        let bound_bosses: HashSet<&str> = bound.iter().map(|(_, key)| key.as_str()).collect();
 
         // Drop dwell & notification state once a boss is unbound or has no unread events left.
         self.bosses.retain(|key, _| {
-            bound_bosses.contains_key(key.as_str())
+            bound_bosses.contains(key.as_str())
                 && raw.get(key.as_str()).is_some_and(|b| b.has_unread)
         });
 
         let mut overdue_by_boss: HashMap<&str, usize> = HashMap::new();
-        for (&boss_key, &derived) in &bound_bosses {
+        for &boss_key in &bound_bosses {
             let Some(boss) = raw.get(boss_key).filter(|b| b.has_unread) else {
                 continue;
             };
@@ -253,14 +241,13 @@ impl Tracker {
                 notify(UnreadNotice {
                     boss_key: boss_key.to_owned(),
                     count: overdue,
-                    derived,
                 });
             }
         }
 
         let pending_by_terminal: HashMap<u64, usize> = bound
             .iter()
-            .map(|(id, boss_key, _)| {
+            .map(|(id, boss_key)| {
                 (
                     *id,
                     overdue_by_boss.get(boss_key.as_str()).copied().unwrap_or(0),

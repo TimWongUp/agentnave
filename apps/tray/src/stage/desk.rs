@@ -32,8 +32,6 @@ pub(super) struct Desk {
     pub(super) reported: Option<(i64, String)>,
     // The latest declared access tier; the server records declarations without enforcing them.
     pub(super) access: Option<(i64, String)>,
-    // Whether the latest call ran as a derived session in an App terminal (ADR-0124).
-    pub(super) derived: Option<(i64, bool)>,
 }
 
 impl Desk {
@@ -66,13 +64,6 @@ impl Desk {
             && self.access.as_ref().is_none_or(|(old_at, _)| at >= *old_at)
         {
             self.access = Some((at, access));
-        }
-    }
-
-    /// Where the desk's latest call ran; one recorded before execution modes ran in the background.
-    pub(super) fn executed(&mut self, at: i64, mode: &str) {
-        if self.derived.is_none_or(|(old_at, _)| at >= old_at) {
-            self.derived = Some((at, mode == "terminal"));
         }
     }
 
@@ -159,28 +150,6 @@ impl Desk {
                 .is_some_and(|last| now - last > FAILURE_SETTLES_AFTER)
     }
 
-    /// A derived session with a native thread, the only kind that can be continued. One that has
-    /// none yet is listed by its terminal, and one that never got it is an ordinary settled call.
-    pub(super) fn is_derived_thread(&self) -> bool {
-        self.derived.is_some_and(|(_, derived)| derived) && self.key.starts_with("thread:")
-    }
-
-    /// Lightweight desk fields needed to name and order derived rows in `/app/chats`.
-    pub(super) fn derived_summary(&self) -> Value {
-        json!({
-            "key": self.key,
-            "provider": self.provider,
-            "model": self.model,
-            "effort": self.effort,
-            "role": self.role,
-            "identity": self.identity,
-            "art_model": self.art_model(),
-            "first_seen": iso(self.first.unwrap_or_default()),
-            "last_active": iso(self.last.unwrap_or_default()),
-            "status": self.status(),
-        })
-    }
-
     pub(super) fn value(&self) -> Value {
         let status = self.status();
         let meeting = self
@@ -201,7 +170,6 @@ impl Desk {
             "effort": self.effort,
             "role": self.role,
             "access": self.access.as_ref().map(|(_, access)| access),
-            "derived": self.derived.is_some_and(|(_, derived)| derived),
             "identity": self.identity,
             "art_model": self.art_model(),
             "activities": self.activities.iter().rev().collect::<Vec<_>>(),

@@ -66,10 +66,7 @@ const Actions = {};
     buttons[(i + step + buttons.length) % buttons.length].focus();
   });
 
-  const isDerivedRow = (id) =>
-    String(id).startsWith("term-") ||
-    (typeof ChatTerminal !== "undefined" &&
-      (Boolean(ChatTerminal?.isDerivedRowId?.(id)) || Boolean(ChatTerminal?.findDerivedRow?.(id))));
+  const isPendingRow = (id) => String(id).startsWith("term-");
 
   // ---- picking several workspaces ----------------------------------------------------------
   function clearPicks() {
@@ -84,9 +81,9 @@ const Actions = {};
       if (picked.size) clearPicks();
       return false;
     }
-    if (isDerivedRow(id)) return false;
+    if (isPendingRow(id)) return false;
     // The open workspace counts as picked when a selection starts, as in Finder.
-    if (!picked.size && state.selected && state.selected !== id && !isDerivedRow(state.selected)) picked.add(state.selected);
+    if (!picked.size && state.selected && state.selected !== id && !isPendingRow(state.selected)) picked.add(state.selected);
     if (e.metaKey || e.ctrlKey) {
       if (picked.has(id)) picked.delete(id); else picked.add(id);
       anchor = id;
@@ -95,7 +92,7 @@ const Actions = {};
       const to = state.order.indexOf(id);
       if (from < 0) picked.add(id);
       else for (const g of state.order.slice(Math.min(from, to), Math.max(from, to) + 1)) {
-        if (!isDerivedRow(g)) picked.add(g);
+        if (!isPendingRow(g)) picked.add(g);
       }
     }
     renderList();
@@ -687,7 +684,7 @@ const Actions = {};
     await postSidebar("/app/projects/pin", { key, pinned }, L("未能更新项目置顶状态", "Failed to update project pin"));
   }
   async function pinGroup(group, pinned) {
-    if (isDerivedRow(group)) return;
+    if (isPendingRow(group)) return;
     await postSidebar("/app/chats/pin", { group, pinned }, L("未能更新 agent 置顶状态", "Failed to update agent pin"));
   }
   async function reorderProjects(order) {
@@ -750,7 +747,7 @@ const Actions = {};
     return [workspaceRenameItem(g), ...workspaceLifecycleItems(id, g)].filter(Boolean);
   }
   function workspaceMenu(id, e) {
-    if (isDerivedRow(id)) return;
+    if (isPendingRow(id)) return;
     if (picked.size && !picked.has(id)) clearPicks();
     if (picked.size > 1) {
       const ids = [...picked];
@@ -764,19 +761,11 @@ const Actions = {};
     if (!g) return;
     const pinned = isGroupPinned(id);
     const term = typeof ChatTerminal !== "undefined" ? ChatTerminal?.workspaceTerminalOf?.(id) : null;
-    const derivedCount = typeof ChatTerminal !== "undefined"
-      ? (ChatTerminal?.liveDerivedCount?.(id) ?? (ChatTerminal?.derivedOf?.(id)?.filter((d) => d.terminal != null && d.derived_state !== "dormant" && d.derived_state !== "exited").length || 0))
-      : 0;
     openMenu(e, [
       { label: L("打开", "Open"), run: () => go(`/chat/${id}`) },
       { label: pinned ? L("取消置顶", "Unpin") : L("置顶", "Pin"), run: () => pinGroup(id, !pinned) },
       workspaceRenameItem(g),
       term && { label: L("结束终端", "End terminal"), danger: true, run: () => ChatTerminal.close(term.id) },
-      derivedCount > 0 && {
-        label: L(`结束全部派生终端（${derivedCount}）`, `End all derived terminals (${derivedCount})`),
-        danger: true,
-        run: () => ChatTerminal.closeDerived(id),
-      },
       ...workspaceLifecycleItems(id, g),
     ].filter(Boolean));
   }
