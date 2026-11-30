@@ -27,6 +27,7 @@ Update all of the following in sync inside one version PR:
 3. **Documentation**:
    - `docs/installation.md`: update version examples and replace the single current-version upgrade note (previous upgrade notes remain in `docs/releases/`).
    - `README.md` and `README.en.md`: update paired version examples.
+   - `docs/linux-headless.md`: update every version reference (the title, the applicability note, and the install tags).
    - `docs/releases/v<version>.md`: non-empty release notes with user-facing changes and a `## 升级` section (CI strips everything from `## 升级` onward when building the in-app updater manifest).
 
 ## CI automated release pipeline

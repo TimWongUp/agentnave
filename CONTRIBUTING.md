@@ -26,6 +26,14 @@ cd agentnave
 uv sync --locked --all-groups
 ```
 
+The tray App (`apps/tray`) also needs Rust and Node. On macOS, `scripts/preview_tray.sh` builds
+and opens a preview beside the installed App without touching its data; a release bundle is built
+with:
+
+```bash
+cd apps/tray && npx @tauri-apps/cli@2 build --bundles app
+```
+
 ## Make a change
 
 - Keep the change limited to one coherent behavior or documentation concern.

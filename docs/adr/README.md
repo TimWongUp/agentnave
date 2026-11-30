@@ -1,145 +1,152 @@
 # ADR 索引
 
-现行边界以 [docs/context/architecture.md](../context/architecture.md) 为准，ADR 记录取舍历史。
+现行边界以 [docs/context/architecture.md](../context/architecture.md) 为准，ADR 记录取舍历史。修订和取代的具体条款写在各篇头部。
 
-| 编号 | 标题（链接） | 状态 | 被谁修订/取代 |
+## 现行
+
+| 编号 | 标题 | 状态 | 后续修订或补充 |
 | --- | --- | --- | --- |
-| 0001 | [执行运行时边界](0001-execution-runtime-boundary.md) | 已被 ADR-0002 取代 | [ADR-0002](0002-lightweight-cli-subagent-adapter.md) |
-| 0002 | [AgentNave 收敛为轻量 CLI 子代理适配器](0002-lightweight-cli-subagent-adapter.md) | 部分取代 | [ADR-0003](0003-agent-only-stdio-mcp-server.md)、[ADR-0008](0008-tray-app-reads-studio-snapshots.md)、[ADR-0016](0016-single-core-and-mcp-entrypoint.md)、[ADR-0026](0026-sqlite-conversation-store.md)、[ADR-0027](0027-deepseek-official-route-stored-credentials.md)、[ADR-0049](0049-service-initiated-termination.md)、[ADR-0085](0085-service-managed-isolated-dirs.md) |
-| 0003 | [只提供面向 Agent 的 STDIO MCP 接口](0003-agent-only-stdio-mcp-server.md) | 部分取代 | [ADR-0024](0024-consolidated-tools-and-private-review.md)；等待模块由 [ADR-0114](0114-tui-runtime-like-a-user.md) 修订 |
+| 0002 | [AgentNave 收敛为轻量 CLI 子代理适配器](0002-lightweight-cli-subagent-adapter.md) | 部分取代 | 0003、0008、0016、0026、0027、0049、0085 |
+| 0003 | [只提供面向 Agent 的 STDIO MCP 接口](0003-agent-only-stdio-mcp-server.md) | 部分取代 | 0024、0114 |
 | 0004 | [Windows 使用 Job Object 监督 Provider 进程树](0004-windows-job-object-supervision.md) | 已接受 | — |
-| 0005 | [由主控 Agent 导演的公共发言区与独立工作台](0005-director-controlled-discussion-rooms.md) | 已被 ADR-0006 取代 | [ADR-0006](0006-core-rounds-and-studio-split.md)、[ADR-0008](0008-tray-app-reads-studio-snapshots.md) |
-| 0006 | [核心收敛为子代理与协作轮次，节目、历史与看板拆为工作室包](0006-core-rounds-and-studio-split.md) | 部分取代 | [ADR-0009](0009-single-package-two-entry-points.md)、[ADR-0013](0013-members-defaults-and-host-identity.md)、[ADR-0016](0016-single-core-and-mcp-entrypoint.md)、[ADR-0024](0024-consolidated-tools-and-private-review.md)、[ADR-0025](0025-session-desks-and-running-limit.md)、[ADR-0045](0045-remove-browser-dashboard.md)；2026-10-20 代码修订（席位上限 7）；`restricted_tools` 条款由 [ADR-0136](0136-agy-interactive-only-and-prompt-isolation.md) 取消 |
-| 0007 | [`wait_any` 返回就绪子集并只消费回复中的阻塞](0007-wait-any-ready-subset.md) | 部分取代 | [ADR-0024](0024-consolidated-tools-and-private-review.md)、[ADR-0039](0039-retry-lost-seat-within-round.md)、[ADR-0049](0049-service-initiated-termination.md)、[ADR-0057](0057-boss-answers-native-prompts.md)、[ADR-0066](0066-unified-wait-window-and-call-sequence.md)、[ADR-0067](0067-wait-270s-window-and-host-background-limits.md)；等待任务由 [ADR-0131](0131-wait-as-mcp-task.md) 补充 |
-| 0008 | [托盘应用只读展示工作室数据，工作室写出视图快照与运行文件](0008-tray-app-reads-studio-snapshots.md) | 部分取代 | [ADR-0010](0010-launcher-relay-swaps-upgraded-server.md)、[ADR-0012](0012-tray-conversation-cleanup.md)、[ADR-0018](0018-office-workspace-desks-and-meeting-rooms.md)、[ADR-0026](0026-sqlite-conversation-store.md)、[ADR-0044](0044-meeting-voice-cloud-and-key-input.md)、[ADR-0045](0045-remove-browser-dashboard.md)、[ADR-0050](0050-v1-compatibility-baseline.md)、[ADR-0060](0060-tray-detects-orphaned-running-work.md) |
-| 0009 | [核心与工作室合为一个发行包，保留两个入口](0009-single-package-two-entry-points.md) | 已被 ADR-0016 取代 | [ADR-0016](0016-single-core-and-mcp-entrypoint.md) |
-| 0010 | [入口经中继启动，升级后在空闲时自动换用新服务](0010-launcher-relay-swaps-upgraded-server.md) | 部分取代 | [ADR-0014](0014-tray-members-and-one-click-update.md)、[ADR-0016](0016-single-core-and-mcp-entrypoint.md)、[ADR-0045](0045-remove-browser-dashboard.md)、[ADR-0047](0047-versioned-service-install.md)；等待任务由 [ADR-0131](0131-wait-as-mcp-task.md) 补充 |
-| 0011 | [被派出的 CLI 只能使用零工具 AgentNave 服务](0011-disable-nested-orchestration.md) | 已被 ADR-0031 取代 | [ADR-0031](0031-prompt-only-orchestration.md) |
-| 0012 | [托盘在原生会话锁下清理记录](0012-tray-conversation-cleanup.md) | 部分取代 | [ADR-0013](0013-members-defaults-and-host-identity.md)、[ADR-0014](0014-tray-members-and-one-click-update.md)、[ADR-0024](0024-consolidated-tools-and-private-review.md)、[ADR-0026](0026-sqlite-conversation-store.md)、[ADR-0045](0045-remove-browser-dashboard.md)、[ADR-0046](0046-service-history-retention.md)、[ADR-0088](0088-relay-records-service-exit-fault.md)、[ADR-0096](0096-auto-heal-legacy-self-exclusion-and-recovered-faults.md)、[ADR-0098](0098-tray-deletes-isolated-dirs.md)、[ADR-0106](0106-tray-usage-panel.md) |
-| 0013 | [App 组员默认值、模式强制与宿主归属](0013-members-defaults-and-host-identity.md) | 部分取代 | [ADR-0016](0016-single-core-and-mcp-entrypoint.md)、[ADR-0017](0017-manager-chat-session-identity.md)、[ADR-0018](0018-office-workspace-desks-and-meeting-rooms.md)、[ADR-0020](0020-prefill-main-model-defaults.md)、[ADR-0021](0021-keep-default-models-when-unrestricted.md)、[ADR-0024](0024-consolidated-tools-and-private-review.md)、[ADR-0028](0028-follow-cli-default-model.md)、[ADR-0032](0032-cli-permission-tiers.md)、[ADR-0038](0038-role-applies-app-seat.md)；单任务同类排除由 [ADR-0090](0090-quota-group-cooldown-and-host-cli-choice.md) 修订；隔离节目的受限工具由 [ADR-0136](0136-agy-interactive-only-and-prompt-isolation.md) 取消 |
-| 0014 | [托盘维护组员配置、探测 CLI 模型，并一键全部更新](0014-tray-members-and-one-click-update.md) | 部分取代 | [ADR-0029](0029-settings-without-free-text.md)、[ADR-0034](0034-models-and-efforts-from-each-cli.md)、[ADR-0047](0047-versioned-service-install.md)、[ADR-0050](0050-v1-compatibility-baseline.md)；2026-11-12 修订（Codex 优先读配置指向的 `model_catalog_json`，缓存兜底） |
-| 0015 | [App 定点编辑宿主配置，保留外部 Skill 所有权](0015-app-host-integration.md) | 部分取代 | [ADR-0029](0029-settings-without-free-text.md)、[ADR-0036](0036-app-owns-service-skills.md)、[ADR-0040](0040-boss-app-from-session-records.md)、[ADR-0066](0066-unified-wait-window-and-call-sequence.md)、[ADR-0067](0067-wait-270s-window-and-host-background-limits.md)；保留用户环境不含宿主自身排除项由 [ADR-0096](0096-auto-heal-legacy-self-exclusion-and-recovered-faults.md) 修订 |
-| 0016 | [统一核心与 MCP 入口](0016-single-core-and-mcp-entrypoint.md) | 部分取代 | [ADR-0024](0024-consolidated-tools-and-private-review.md)、[ADR-0031](0031-prompt-only-orchestration.md)、[ADR-0033](0033-boss-workspace-handover.md)、[ADR-0045](0045-remove-browser-dashboard.md) |
-| 0017 | [按主控聊天归集 App 群聊](0017-manager-chat-session-identity.md) | 部分取代 | [ADR-0018](0018-office-workspace-desks-and-meeting-rooms.md)、[ADR-0033](0033-boss-workspace-handover.md)、[ADR-0050](0050-v1-compatibility-baseline.md)；跨 boss 显式续接由 [ADR-0099](0099-handover-links-workspaces.md) 修订 |
-| 0018 | [主控工作区、工位与会议室](0018-office-workspace-desks-and-meeting-rooms.md) | 部分取代 | [ADR-0023](0023-explicit-desk-continuation.md)、[ADR-0024](0024-consolidated-tools-and-private-review.md)、[ADR-0025](0025-session-desks-and-running-limit.md)、[ADR-0038](0038-role-applies-app-seat.md)、[ADR-0050](0050-v1-compatibility-baseline.md) |
-| 0019 | [不提供运行中消息](0019-no-running-messages.md) | 部分取代 | [ADR-0024](0024-consolidated-tools-and-private-review.md)、[ADR-0056](0056-claude-interactive-runtime.md)、[ADR-0057](0057-boss-answers-native-prompts.md) |
-| 0020 | [首次预填各 CLI 的主力模型](0020-prefill-main-model-defaults.md) | 已被 ADR-0028 取代 | [ADR-0028](0028-follow-cli-default-model.md) |
-| 0021 | [关闭自选时保留各 CLI 的默认模型](0021-keep-default-models-when-unrestricted.md) | 部分取代 | [ADR-0028](0028-follow-cli-default-model.md)、[ADR-0035](0035-member-cards-one-row-per-cli.md)、[ADR-0054](0054-members-need-confirmation.md) |
-| 0022 | [新会话自动消除宿主重新加载提醒](0022-auto-clear-host-reload.md) | 部分修订 | 含服务升级工具变化修订；仅接受带结束时间回执、不把无结束标记的已退出回执作为加载证据由 [ADR-0097](0097-relay-termination-signal-and-exited-tool-receipts.md) 修订；具名账号接入行不显示「待确认生效」由 [ADR-0118](0118-link-existing-claude-account-dirs.md) 修订 |
-| 0023 | [私聊续接改为显式开启](0023-explicit-desk-continuation.md) | 已被 ADR-0025 取代 | [ADR-0024](0024-consolidated-tools-and-private-review.md)、[ADR-0025](0025-session-desks-and-running-limit.md) |
-| 0024 | [工具收敛为 8 个，审核改为公开／不公开](0024-consolidated-tools-and-private-review.md) | 部分取代 | [ADR-0033](0033-boss-workspace-handover.md)、[ADR-0037](0037-app-writes-orchestration-rules.md)、[ADR-0038](0038-role-applies-app-seat.md)、[ADR-0045](0045-remove-browser-dashboard.md)、[ADR-0057](0057-boss-answers-native-prompts.md)、[ADR-0081](0081-account-cooldown-duration.md) |
-| 0025 | [工位即原生线程，并发上限决定显示上限](0025-session-desks-and-running-limit.md) | 部分取代 | [ADR-0038](0038-role-applies-app-seat.md)、[ADR-0062](0062-service-owned-member-names.md)；终端模式下的上限口径由 [ADR-0109](0109-in-app-derived-sessions.md) 修订；按账号跨进程并发上限由 [ADR-0127](0127-per-account-concurrency-limit.md) 补充；派生会话计数由 [ADR-0139](0139-remove-derived-sessions-plain-terminal.md) 撤掉 |
-| 0026 | [会话存储改为 SQLite](0026-sqlite-conversation-store.md) | 部分取代 | [ADR-0033](0033-boss-workspace-handover.md)、[ADR-0048](0048-sqlite-schema-evolution.md)、[ADR-0060](0060-tray-detects-orphaned-running-work.md) |
+| 0006 | [核心收敛为子代理与协作轮次，节目、历史与看板拆为工作室包](0006-core-rounds-and-studio-split.md) | 部分取代 | 0009、0013、0016、0024、0025、0045、0136 |
+| 0007 | [`wait_any` 返回就绪子集并只消费回复中的阻塞](0007-wait-any-ready-subset.md) | 部分取代 | 0024、0039、0049、0057、0064、0066、0067、0104、0131 |
+| 0008 | [托盘应用只读展示工作室数据，工作室写出视图快照与运行文件](0008-tray-app-reads-studio-snapshots.md) | 部分取代 | 0010、0012、0018、0026、0044、0045、0050、0060 |
+| 0010 | [入口经中继启动，升级后在空闲时自动换用新服务](0010-launcher-relay-swaps-upgraded-server.md) | 部分取代 | 0014、0016、0045、0047、0131 |
+| 0012 | [托盘在原生会话锁下清理记录](0012-tray-conversation-cleanup.md) | 部分取代 | 0013、0014、0024、0026、0045、0046、0088、0096、0098、0100、0106 |
+| 0013 | [App 组员默认值、模式强制与宿主归属](0013-members-defaults-and-host-identity.md) | 部分取代 | 0016、0017、0018、0020、0021、0024、0028、0032、0038、0090、0136 |
+| 0014 | [托盘维护组员配置、探测 CLI 模型，并一键全部更新](0014-tray-members-and-one-click-update.md) | 部分取代 | 0029、0034、0047、0050 |
+| 0015 | [App 定点编辑宿主配置，保留外部 Skill 所有权](0015-app-host-integration.md) | 部分取代 | 0029、0036、0040、0066、0067、0096 |
+| 0016 | [统一核心与 MCP 入口](0016-single-core-and-mcp-entrypoint.md) | 部分取代 | 0024、0031、0033、0045 |
+| 0017 | [按主控聊天归集 App 群聊](0017-manager-chat-session-identity.md) | 部分取代 | 0018、0033、0050、0099 |
+| 0018 | [主控工作区、工位与会议室](0018-office-workspace-desks-and-meeting-rooms.md) | 部分取代 | 0023、0024、0025、0038、0050 |
+| 0019 | [不提供运行中消息](0019-no-running-messages.md) | 部分取代 | 0024、0056、0057 |
+| 0021 | [关闭自选时保留各 CLI 的默认模型](0021-keep-default-models-when-unrestricted.md) | 部分取代 | 0028、0035、0054 |
+| 0022 | [新会话自动消除宿主重新加载提醒](0022-auto-clear-host-reload.md) | 部分修订 | 0097、0118 |
+| 0024 | [工具收敛为 8 个，审核改为公开／不公开](0024-consolidated-tools-and-private-review.md) | 部分取代 | 0033、0037、0038、0045、0057、0081 |
+| 0025 | [工位即原生线程，并发上限决定显示上限](0025-session-desks-and-running-limit.md) | 部分取代 | 0038、0062、0109、0127、0139 |
+| 0026 | [会话存储改为 SQLite](0026-sqlite-conversation-store.md) | 部分取代 | 0033、0048、0060 |
 | 0027 | [DeepSeek 官方路由自动恢复已存认证](0027-deepseek-official-route-stored-credentials.md) | 已接受 | — |
-| 0028 | [默认模型与档位跟随 CLI 自身设置](0028-follow-cli-default-model.md) | 部分取代 | [ADR-0035](0035-member-cards-one-row-per-cli.md)、[ADR-0042](0042-pass-cli-default-effort.md)、[ADR-0062](0062-service-owned-member-names.md) |
-| 0029 | [设置页只提供选择，不提供手填输入](0029-settings-without-free-text.md) | 部分取代 | [ADR-0032](0032-cli-permission-tiers.md)、[ADR-0035](0035-member-cards-one-row-per-cli.md)、[ADR-0037](0037-app-writes-orchestration-rules.md)、[ADR-0044](0044-meeting-voice-cloud-and-key-input.md)、[ADR-0108](0108-multi-account-isolation.md)、[ADR-0118](0118-link-existing-claude-account-dirs.md)、[ADR-0123](0123-multi-decision-model-providers.md)；提交说明与 PR 内容可手填由 [ADR-0115](0115-tray-git-status-and-basic-ops.md) 补充（已由 [ADR-0126](0126-tray-git-status-read-only.md) 撤掉） |
-| 0030 | [App「技能」页提供可选 Skill，评审门控为首个，评审工位在 App 设置](0030-optional-review-gate-skill.md) | 部分取代 | [ADR-0036](0036-app-owns-service-skills.md)、[ADR-0037](0037-app-writes-orchestration-rules.md)、[ADR-0038](0038-role-applies-app-seat.md)；T3 主线程的适用范围由 [ADR-0121](0121-t3-code-orchestration.md) 修订 |
-| 0031 | [单向编排使用派发指令约束](0031-prompt-only-orchestration.md) | 已接受 | [ADR-0043](0043-service-prompt-instructions.md) |
-| 0032 | [App 按 CLI 设权限档位](0032-cli-permission-tiers.md) | 部分取代 | [ADR-0057](0057-boss-answers-native-prompts.md)、[ADR-0059](0059-claude-tier-fallback.md)、[ADR-0076](0076-full-permission-default.md)；受限工具运行不套档位的条款由 [ADR-0136](0136-agy-interactive-only-and-prompt-isolation.md) 取消 |
-| 0033 | [boss 工作区交接](0033-boss-workspace-handover.md) | 部分取代 | [ADR-0048](0048-sqlite-schema-evolution.md)；归属转移由 [ADR-0099](0099-handover-links-workspaces.md) 取代 |
-| 0034 | [模型与档位以 CLI 自己给出的为准](0034-models-and-efforts-from-each-cli.md) | 部分修订 | [ADR-0075](0075-model-lists-only-what-the-cli-lists.md)；2026-11-12 修订（Codex 档位随 `model_catalog_json` 目录；Pi 经登录 shell 探测） |
-| 0035 | [员工卡片一行设好一个 CLI，需要时再分开两个场景](0035-member-cards-one-row-per-cli.md) | 部分取代 | [ADR-0042](0042-pass-cli-default-effort.md)、[ADR-0050](0050-v1-compatibility-baseline.md) |
-| 0036 | [本服务的 Skill 只由 App 管理](0036-app-owns-service-skills.md) | 已接受 | [ADR-0091](0091-meetings-only-skill-and-auto-meeting-switch.md) |
-| 0037 | [App 写入编排规则，Explorer 与 Worker 分简单、困难两档](0037-app-writes-orchestration-rules.md) | 部分取代 | [ADR-0038](0038-role-applies-app-seat.md)、[ADR-0041](0041-orchestration-mode-per-boss.md)、[ADR-0044](0044-meeting-voice-cloud-and-key-input.md)、[ADR-0051](0051-parallel-preset-without-recheck.md)、[ADR-0052](0052-orchestration-specialty-seats.md)、[ADR-0068](0068-rules-hold-authorization-skill-holds-method.md)、[ADR-0083](0083-meetings-only-preset.md)、[ADR-0087](0087-decision-model-recommends-seats.md)；T3 主线程的适用范围由 [ADR-0121](0121-t3-code-orchestration.md) 修订、[ADR-0122](0122-merge-split-and-parallel-presets.md) |
-| 0038 | [私聊的 role 指明工位时，服务套用 App 里的工位设置](0038-role-applies-app-seat.md) | 部分取代 | [ADR-0043](0043-service-prompt-instructions.md)、[ADR-0050](0050-v1-compatibility-baseline.md)、[ADR-0052](0052-orchestration-specialty-seats.md)、[ADR-0053](0053-disabled-cli-runs-for-no-seat.md)、[ADR-0063](0063-cli-model-pool-and-orchestration-precedence.md)、[ADR-0087](0087-decision-model-recommends-seats.md)、[ADR-0089](0089-seat-fallback-order.md)、[ADR-0093](0093-decision-seat-random-candidates.md)；2026-11-15 自身修订：工位推断的访问等级改为默认值，不再拒绝不一致的声明；2026-11-16 自身修订：`session_id` 续接时显式改换到其他 CLI 的工位直接拒绝，不再记录新工位名却沿用历史模型；T3 主线程的适用范围由 [ADR-0121](0121-t3-code-orchestration.md) 修订 |
-| 0039 | [单席失败提醒一次，并联轮内可补跑](0039-retry-lost-seat-within-round.md) | 部分修订 | 终态事件携带的执行阻断不先报 `execution_blocked`，由 [ADR-0104](0104-in-app-boss-push.md) 2026-11-22 修订 |
-| 0040 | [工作区按会话记录显示 boss 的入口，接入按配置文件划分](0040-boss-app-from-session-records.md) | 部分修订 | [ADR-0071](0071-cross-platform-host-readers-and-receipts.md) |
-| 0041 | [编排档位按 boss 选择，读同一文件的 boss 共用一档](0041-orchestration-mode-per-boss.md) | 已接受 | [ADR-0083](0083-meetings-only-preset.md)、[ADR-0087](0087-decision-model-recommends-seats.md)；T3 主线程的适用范围由 [ADR-0121](0121-t3-code-orchestration.md) 修订 |
+| 0028 | [默认模型与档位跟随 CLI 自身设置](0028-follow-cli-default-model.md) | 部分取代 | 0035、0042、0062 |
+| 0029 | [设置页只提供选择，不提供手填输入](0029-settings-without-free-text.md) | 部分取代 | 0032、0035、0037、0044、0108、0115、0118、0123、0126 |
+| 0030 | [App「技能」页提供可选 Skill，评审门控为首个，评审工位在 App 设置](0030-optional-review-gate-skill.md) | 部分取代 | 0036、0037、0038、0121 |
+| 0031 | [单向编排使用派发指令约束](0031-prompt-only-orchestration.md) | 已接受 | 0043 |
+| 0032 | [App 按 CLI 设权限档位](0032-cli-permission-tiers.md) | 部分取代 | 0057、0059、0076、0136 |
+| 0033 | [boss 工作区交接](0033-boss-workspace-handover.md) | 部分取代 | 0048、0099 |
+| 0034 | [模型与档位以 CLI 自己给出的为准](0034-models-and-efforts-from-each-cli.md) | 部分修订 | 0075 |
+| 0035 | [员工卡片一行设好一个 CLI，需要时再分开两个场景](0035-member-cards-one-row-per-cli.md) | 部分取代 | 0042、0050 |
+| 0036 | [本服务的 Skill 只由 App 管理](0036-app-owns-service-skills.md) | 已接受 | 0091 |
+| 0037 | [App 写入编排规则，Explorer 与 Worker 分简单、困难两档](0037-app-writes-orchestration-rules.md) | 部分取代 | 0038、0041、0044、0051、0052、0068、0083、0087、0121、0122 |
+| 0038 | [私聊的 role 指明工位时，服务套用 App 里的工位设置](0038-role-applies-app-seat.md) | 部分取代 | 0043、0050、0052、0053、0063、0087、0089、0093、0121 |
+| 0039 | [单席失败提醒一次，并联轮内可补跑](0039-retry-lost-seat-within-round.md) | 部分修订 | 0104 |
+| 0040 | [工作区按会话记录显示 boss 的入口，接入按配置文件划分](0040-boss-app-from-session-records.md) | 部分修订 | 0071 |
+| 0041 | [编排档位按 boss 选择，读同一文件的 boss 共用一档](0041-orchestration-mode-per-boss.md) | 已接受 | 0083、0087、0121 |
 | 0042 | [组员模型带档位，服务每次传模型与档位](0042-pass-cli-default-effort.md) | 已接受 | — |
-| 0043 | [服务统一追加非交互与只读说明](0043-service-prompt-instructions.md) | 部分修订 | [ADR-0062](0062-service-owned-member-names.md)、[ADR-0107](0107-specialist-scope-closing-and-fallback-note.md)；派发说明口吻由 [ADR-0114](0114-tui-runtime-like-a-user.md) 修订；非交互说明由 [ADR-0133](0133-dispatch-by-context-and-deliverable-granularity.md) 修订 |
-| 0044 | [会议语音使用云端引擎并允许配置摘要接口](0044-meeting-voice-cloud-and-key-input.md) | 部分修订 | 2026-11-25 自身修订：允许返回脱敏密钥预览字符（见 [ADR-0123](0123-multi-decision-model-providers.md)） |
-| 0045 | [去掉浏览器看板](0045-remove-browser-dashboard.md) | 已接受 | [ADR-0046](0046-service-history-retention.md) |
-| 0046 | [历史自动清理由服务执行](0046-service-history-retention.md) | 部分修订 | 清理计时起点由 [ADR-0099](0099-handover-links-workspaces.md) 修订 |
-| 0047 | [App 按版本安装服务并在启动时跟进](0047-versioned-service-install.md) | 部分取代 | [ADR-0061](0061-fixed-service-launcher.md) |
+| 0043 | [服务统一追加非交互与只读说明](0043-service-prompt-instructions.md) | 部分修订 | 0062、0107、0114、0133 |
+| 0044 | [会议语音使用云端引擎并允许配置摘要接口](0044-meeting-voice-cloud-and-key-input.md) | 部分修订 | 0123 |
+| 0045 | [去掉浏览器看板](0045-remove-browser-dashboard.md) | 已接受 | 0046 |
+| 0046 | [历史自动清理由服务执行](0046-service-history-retention.md) | 部分修订 | 0099 |
+| 0047 | [App 按版本安装服务并在启动时跟进](0047-versioned-service-install.md) | 部分取代 | 0061 |
 | 0048 | [SQLite schema 演进与迁移归属](0048-sqlite-schema-evolution.md) | 已接受 | — |
-| 0049 | [服务主动终止任务的情形](0049-service-initiated-termination.md) | 已接受 | [ADR-0095](0095-provider-terminal-grace.md) 补充；「疑似卡住」只提醒由 [ADR-0116](0116-progress-stall-reminder.md) 补充 |
+| 0049 | [服务主动终止任务的情形](0049-service-initiated-termination.md) | 已接受 | 0095、0116 |
 | 0050 | [1.0 兼容基线](0050-v1-compatibility-baseline.md) | 已接受 | — |
-| 0051 | [并行档不再逐次复核，评审时机交给用户](0051-parallel-preset-without-recheck.md) | 部分修订 | [ADR-0068](0068-rules-hold-authorization-skill-holds-method.md)、[ADR-0122](0122-merge-split-and-parallel-presets.md) |
-| 0052 | [Worker 增加界面两档](0052-orchestration-specialty-seats.md) | 部分取代 | [ADR-0065](0065-predefined-specialist-roles.md)、[ADR-0069](0069-interface-seat-as-specialist-and-single-model-specialists.md)、[ADR-0087](0087-decision-model-recommends-seats.md)；2026-11-15 自身修订：各分组可加可选的中等档 `<前缀>-medium`，只公布绑定了的 |
-| 0053 | [员工里停用的 CLI 不能当工位](0053-disabled-cli-runs-for-no-seat.md) | 部分取代 | [ADR-0054](0054-members-need-confirmation.md)、[ADR-0063](0063-cli-model-pool-and-orchestration-precedence.md)；2026-11-17 自身修订：App 工位下拉不再列出员工外的 boss CLI，服务的宿主原生工位例外不变 |
+| 0051 | [并行档不再逐次复核，评审时机交给用户](0051-parallel-preset-without-recheck.md) | 部分修订 | 0068、0122 |
+| 0052 | [Worker 增加界面两档](0052-orchestration-specialty-seats.md) | 部分取代 | 0065、0069、0087 |
+| 0053 | [员工里停用的 CLI 不能当工位](0053-disabled-cli-runs-for-no-seat.md) | 部分取代 | 0054、0063 |
 | 0054 | [CLI 要在员工里确认后才能用，接入 boss 时自动确认](0054-members-need-confirmation.md) | 已接受 | — |
 | 0055 | [App 在员工页更新已装的 CLI，安装只给命令](0055-app-updates-member-clis.md) | 已接受 | — |
-| 0056 | [Claude Code 改用交互模式运行](0056-claude-interactive-runtime.md) | 部分修订 | [ADR-0078](0078-startup-confirmations.md)、[ADR-0108](0108-multi-account-isolation.md)；依据更正见 [ADR-0111](0111-self-drawn-conversation-view.md)；后台任务判定与等待提醒由 [ADR-0114](0114-tui-runtime-like-a-user.md) 修订；受限工具与隔离席位走 `-p` 由 [ADR-0136](0136-agy-interactive-only-and-prompt-isolation.md) 取消 |
-| 0057 | [运行中的原生弹框由 boss 代答](0057-boss-answers-native-prompts.md) | 部分修订 | [ADR-0070](0070-devin-runs-over-acp.md)、[ADR-0078](0078-startup-confirmations.md)；说明措辞由 [ADR-0114](0114-tui-runtime-like-a-user.md) 修订 |
+| 0056 | [Claude Code 改用交互模式运行](0056-claude-interactive-runtime.md) | 部分修订 | 0057、0078、0086、0108、0111、0114、0136 |
+| 0057 | [运行中的原生弹框由 boss 代答](0057-boss-answers-native-prompts.md) | 部分修订 | 0070、0078、0114 |
 | 0058 | [Claude 子代理统一用 Claude Code 自己存的登录](0058-claude-stored-login.md) | 已接受 | — |
-| 0059 | [Claude 的两个权限档位互为退路](0059-claude-tier-fallback.md) | 部分修订 | 受限工具运行条款由 [ADR-0136](0136-agy-interactive-only-and-prompt-isolation.md) 取消 |
+| 0059 | [Claude 的两个权限档位互为退路](0059-claude-tier-fallback.md) | 部分修订 | 0136 |
 | 0060 | [托盘识别无人持有的运行记录](0060-tray-detects-orphaned-running-work.md) | 已接受 | — |
 | 0061 | [宿主配置指向固定启动器，升级不再改写宿主配置](0061-fixed-service-launcher.md) | 已接受 | — |
-| 0062 | [服务统一生成成员称呼](0062-service-owned-member-names.md) | 部分修订 | [ADR-0108](0108-multi-account-isolation.md)；会议身份行由 [ADR-0114](0114-tui-runtime-like-a-user.md) 修订 |
-| 0063 | [CLI 共用模型池，编排替代普通任务目录](0063-cli-model-pool-and-orchestration-precedence.md) | 已接受 | 修订 ADR-0038、ADR-0053；[ADR-0083](0083-meetings-only-preset.md) |
-| 0064 | [派发回执引导收取，可选派发后先等](0064-dispatch-receipts-steer-to-wait.md) | 部分修订 | 修订 ADR-0007；收件方式由 [ADR-0114](0114-tui-runtime-like-a-user.md) 修订；等待任务由 [ADR-0131](0131-wait-as-mcp-task.md) 修订 |
-| 0065 | [预置专项角色、独立开关与同难度兜底](0065-predefined-specialist-roles.md) | 已接受 | 扩展 ADR-0037、ADR-0038、ADR-0052；[ADR-0068](0068-rules-hold-authorization-skill-holds-method.md)、[ADR-0069](0069-interface-seat-as-specialist-and-single-model-specialists.md) |
-| 0066 | [统一十分钟等待窗口，用序号区分连续等待](0066-unified-wait-window-and-call-sequence.md) | 部分取代 | 修订 ADR-0007、ADR-0015；[ADR-0067](0067-wait-270s-window-and-host-background-limits.md) |
-| 0067 | [按宿主后台与插话边界将等待窗口定为 270 秒](0067-wait-270s-window-and-host-background-limits.md) | 部分修订 | 修订 ADR-0007、ADR-0015、ADR-0066；[ADR-0077](0077-claude-long-wait.md)；agy 等待方式由 [ADR-0114](0114-tui-runtime-like-a-user.md) 修订；等待任务由 [ADR-0131](0131-wait-as-mcp-task.md) 修订 |
-| 0068 | [规则块只放授权，编排方法进 Skill；两档按并行写入由谁拍板区分](0068-rules-hold-authorization-skill-holds-method.md) | 部分修订 | 修订 ADR-0037、ADR-0051、ADR-0065；[ADR-0073](0073-dispatch-by-default-with-small-task-boundary.md)、[ADR-0074](0074-app-seat-model-source-and-claude-family-aliases.md)、[ADR-0083](0083-meetings-only-preset.md)、[ADR-0087](0087-decision-model-recommends-seats.md)、[ADR-0091](0091-meetings-only-skill-and-auto-meeting-switch.md)、[ADR-0117](0117-private-dispatch-without-skill.md)、[ADR-0133](0133-dispatch-by-context-and-deliverable-granularity.md)；T3 主线程的适用范围由 [ADR-0121](0121-t3-code-orchestration.md) 修订、[ADR-0122](0122-merge-split-and-parallel-presets.md)；「归属」中 ADR-0133 扩展的拆分单位与简报底线压回判据各一句、规则块设字节上限由 [ADR-0137](0137-rule-block-budget-and-on-demand-members.md) 修订 |
-| 0069 | [专项收敛为五个并带范围，界面制作改为普通专项，专项默认一个模型](0069-interface-seat-as-specialist-and-single-model-specialists.md) | 已接受 | 修订 ADR-0052、ADR-0065 |
-| 0070 | [Devin 改用 ACP 运行](0070-devin-runs-over-acp.md) | 已撤销 | [ADR-0119](0119-remove-devin.md) |
-| 0071 | [跨平台按配置行归属连接并展示读取者](0071-cross-platform-host-readers-and-receipts.md) | 已接受 | 修订 ADR-0040 |
-| 0072 | [Antigravity CLI 在权限放开时改用交互模式运行](0072-antigravity-interactive-runtime.md) | 部分修订 | [ADR-0078](0078-startup-confirmations.md)、[ADR-0079](0079-agy-screen-activity.md)、[ADR-0102](0102-agy-native-status.md)；省额度前提更正见 [ADR-0111](0111-self-drawn-conversation-view.md)；空闲受阻适用阶段由 [ADR-0114](0114-tui-runtime-like-a-user.md) 修订；Windows 交互运行时由 [ADR-0134](0134-windows-antigravity-interactive.md) 修订；`-p` 路径与「交互模式运行」开关由 [ADR-0136](0136-agy-interactive-only-and-prompt-isolation.md) 取消 |
-| 0073 | [开启编排后派发是默认做法，「小事」写成可判断的边界；「只负责编排」是默认关的开关](0073-dispatch-by-default-with-small-task-boundary.md) | 部分修订 | 扩展并修订 ADR-0068；固定档专项不再排除在小事外由 [ADR-0107](0107-specialist-scope-closing-and-fallback-note.md) 修订；上下文已全在 boss 手里的定稿写作例外由 [ADR-0110](0110-boss-writes-when-holding-context.md) 修订；2026-11-21 对照实测复核确认维持默认派发边界不变、[ADR-0122](0122-merge-split-and-parallel-presets.md)；派发默认与小事边界改为按上下文在谁手里决定谁做，由 [ADR-0133](0133-dispatch-by-context-and-deliverable-granularity.md) 修订 |
-| 0074 | [App 工位模型作为选择来源，Claude 原生子代理使用同系列别名](0074-app-seat-model-source-and-claude-family-aliases.md) | 已接受 | 修订 ADR-0068 的「归属」与「退化」，仅限工位模型选择来源及 Claude 同系列映射、[ADR-0087](0087-decision-model-recommends-seats.md)；「不可用边界」的兜底顺序由 [ADR-0089](0089-seat-fallback-order.md) 修订；执行边界由 [ADR-0090](0090-quota-group-cooldown-and-host-cli-choice.md) 补充；2026-11-24 自身修订：`opus[1m]`／`sonnet[1m]`／`haiku[1m]`／`fable[1m]` 等同对应系列别名，仅写明具体版本且带 `[1m]` 仍按不可用处理；T3 主线程的适用范围由 [ADR-0121](0121-t3-code-orchestration.md) 修订 |
-| 0075 | [模型列表只用 CLI 当前列出的，与工位共用同一套名字](0075-model-lists-only-what-the-cli-lists.md) | 已接受 | 修订 ADR-0034 |
-| 0076 | [权限档位缺省为完全放开](0076-full-permission-default.md) | 已接受 | 修订 ADR-0032 |
-| 0077 | [Claude Code 宿主增加长等待档](0077-claude-long-wait.md) | 部分修订 | 修订 ADR-0067 的 Claude Code 等待窗口与超时下限；[ADR-0082](0082-claude-long-wait-terminal-only.md)、[ADR-0084](0084-claude-terminal-default-long-wait.md)；等待任务由 [ADR-0131](0131-wait-as-mcp-task.md) 修订 |
-| 0078 | [启动确认屏由服务自动处理](0078-startup-confirmations.md) | 部分修订 | 修订 ADR-0056、ADR-0057、ADR-0072；具名 Claude 账号写入位置由 [ADR-0108](0108-multi-account-isolation.md) 修订 |
-| 0079 | [Antigravity 交互活动从屏幕状态行补充](0079-agy-screen-activity.md) | 部分修订 | 修订 ADR-0072 的活动来源；结束判定见 [ADR-0102](0102-agy-native-status.md) |
-| 0080 | [macOS 视频小人经回环 HTTP 加载](0080-tray-video-loopback-http.md) | 已接受 | 监听边界曾由 ADR-0112 扩展，已随 ADR-0112 被 [ADR-0113](0113-chat-desktop-split-out.md) 取代而作废 |
-| 0081 | [按 CLI 和模型冷却账户阻断](0081-account-cooldown-duration.md) | 部分修订 | 修订 ADR-0024 的工具集合；自身的配额冷却规则于 2026-11-13 改为用量查询加一小时兜底；配额冷却粒度由 [ADR-0090](0090-quota-group-cooldown-and-host-cli-choice.md) 修订；按账号嵌套冷却与认证整账号冷却由 [ADR-0108](0108-multi-account-isolation.md) 修订；Antigravity 用量查询改走交互界面由 [ADR-0136](0136-agy-interactive-only-and-prompt-isolation.md) 修订 |
-| 0082 | [长等待档只给 Claude Code 终端交互会话](0082-claude-long-wait-terminal-only.md) | 部分修订 | 修订 ADR-0077 的适用范围；长等待判据由 [ADR-0114](0114-tui-runtime-like-a-user.md) 修订；等待任务由 [ADR-0131](0131-wait-as-mcp-task.md) 修订 |
-| 0083 | [新增「只开会」编排档位，对服务按未开启任务编排处理](0083-meetings-only-preset.md) | 部分修订 | 扩展 ADR-0037、ADR-0068；补充 ADR-0041、ADR-0063；2026-11-12 修订（开会席位只存 CLI，模型与档位随员工「开会」设置）、[ADR-0091](0091-meetings-only-skill-and-auto-meeting-switch.md)；开会席位备选顺位与服务状态／切换由 [ADR-0135](0135-meeting-seat-fallbacks.md) 修订；规则块不再列开会席位、省略 `members` 时服务按 App 席位开会由 [ADR-0137](0137-rule-block-budget-and-on-demand-members.md) 修订 |
-| 0084 | [Claude Code 终端交互会话省略等待窗口时用 1500 秒](0084-claude-terminal-default-long-wait.md) | 部分修订 | 修订 ADR-0077 的默认窗口；长等待判据由 [ADR-0114](0114-tui-runtime-like-a-user.md) 修订；等待任务由 [ADR-0131](0131-wait-as-mcp-task.md) 修订 |
-| 0085 | [隔离目录由服务创建、登记和回收，是否隔离仍由 boss 决定](0085-service-managed-isolated-dirs.md) | 部分修订 | 修订 ADR-0002 的 worktree 归属；扩展 ADR-0043；「只显式释放」与「不自动回收未释放的目录」由 [ADR-0092](0092-auto-release-untouched-isolated-dirs.md) 修订；「App 也不提供清理入口」由 [ADR-0098](0098-tray-deletes-isolated-dirs.md) 修订；派生会话租约由托盘持有到终端关闭由 [ADR-0109](0109-in-app-derived-sessions.md) 修订；建目录跳过 hooks 与 LFS、拒绝子模块与自定义 filter 由 [ADR-0125](0125-isolated-dirs-follow-git-worktree.md) 修订；托盘为派生终端持有的租约由 [ADR-0139](0139-remove-derived-sessions-plain-terminal.md) 撤掉 |
-| 0086 | [Windows Claude Code 使用交互模式](0086-windows-claude-interactive.md) | 部分修订 | 修订 ADR-0056 的 Windows 运行方式；受限工具走 `-p` 的条款由 [ADR-0136](0136-agy-interactive-only-and-prompt-isolation.md) 取消 |
-| 0087 | [新增「决策模型」档：服务请决策模型在用户自定义的工位里选，派发仍由 boss 发起](0087-decision-model-recommends-seats.md) | 部分修订 | 修订 ADR-0037、ADR-0038、ADR-0052、ADR-0068、ADR-0074 在「决策模型」档下的适用范围；扩展 ADR-0041；「候选只含真正能派的工位」的可用判断由 [ADR-0089](0089-seat-fallback-order.md) 扩展；候选可用性由 [ADR-0090](0090-quota-group-cooldown-and-host-cli-choice.md) 补充；自定义任务工位同档候选随机选由 [ADR-0093](0093-decision-seat-random-candidates.md) 扩展；2026-11-15 自身修订：只读且带隔离的派发在可写工位里选（2026-11-27 补充：排除生图工位），三档含义改为按开工时还有什么没定；2026-11-17 自身修订：超时 20 秒，网络失败重试一次；2026-11-21 路由实测复核确认保留外置决策模型，并补充 `decision.md` 低置信度改派判据；T3 主线程的适用范围由 [ADR-0121](0121-t3-code-orchestration.md) 修订、[ADR-0122](0122-merge-split-and-parallel-presets.md)、[ADR-0123](0123-multi-decision-model-providers.md) |
-| 0088 | [中继记录服务子进程的非预期退出，托盘据此提示宿主连接中断](0088-relay-records-service-exit-fault.md) | 部分修订 | 扩展 ADR-0012 的托盘写入范围；沿用 ADR-0022 的观测读取约束；「消除」由 [ADR-0096](0096-auto-heal-legacy-self-exclusion-and-recovered-faults.md) 修订 |
-| 0089 | [App 工位可配备选顺位，服务派发时按顺位取第一个可用](0089-seat-fallback-order.md) | 部分修订 | 修订 ADR-0074「不可用边界」的兜底顺序、ADR-0087「候选只含真正能派的工位」的可用判断；扩展 ADR-0038 的工位设置套用；同类顺位与配额冷却判断由 [ADR-0090](0090-quota-group-cooldown-and-host-cli-choice.md) 修订；「决策模型」档自定义任务工位同档候选随机选由 [ADR-0093](0093-decision-seat-random-candidates.md) 修订；2026-11-18 自身补充：`session_id` 续接遇冷却时 boss 可显式换同 CLI 其他模型原位续接；账号维度顺位与 `(provider, account, model)` 判重由 [ADR-0108](0108-multi-account-isolation.md) 修订；回执 `note` 由 [ADR-0107](0107-specialist-scope-closing-and-fallback-note.md) 补充；T3 主线程的适用范围由 [ADR-0121](0121-t3-code-orchestration.md) 修订；账号满并发按顺位跳过由 [ADR-0127](0127-per-account-concurrency-limit.md) 补充；开会席位备选由 [ADR-0135](0135-meeting-seat-fallbacks.md) 扩展 |
-| 0090 | [配额按额度组冷却，宿主同类 CLI 按 boss 选择处理](0090-quota-group-cooldown-and-host-cli-choice.md) | 部分修订 | 修订 ADR-0081、ADR-0013、ADR-0089；补充 ADR-0087、ADR-0074；私聊同类默认方式由 [ADR-0094](0094-antigravity-host-cli-defaults-to-launch.md) 修订；三选一不再被环境变量排除项压过由 [ADR-0096](0096-auto-heal-legacy-self-exclusion-and-recovered-faults.md) 修订；同 CLI 同账号判定与按账号冷却由 [ADR-0108](0108-multi-account-isolation.md) 修订；T3 主线程的适用范围由 [ADR-0121](0121-t3-code-orchestration.md) 修订 |
-| 0091 | [「只开会」档只用会议室，按档位互斥安装 Skill，主动开会改为默认关的开关](0091-meetings-only-skill-and-auto-meeting-switch.md) | 已接受 | 修订 ADR-0083、ADR-0068；扩展 ADR-0036 |
-| 0092 | [无改动的隔离目录在成功结算时自动释放，续接时原位重建](0092-auto-release-untouched-isolated-dirs.md) | 已接受 | 修订 ADR-0085 的「只显式释放」与「不自动回收未释放的目录」；自动清理收起的目录按保留分支重建由 [ADR-0115](0115-tray-git-status-and-basic-ops.md) 补充；重建时不执行 hooks 由 [ADR-0125](0125-isolated-dirs-follow-git-worktree.md) 修订 |
-| 0093 | [「决策模型」档自定义任务工位支持同档可用候选随机选](0093-decision-seat-random-candidates.md) | 部分修订 | 修订 ADR-0089 在「决策模型」档自定义任务工位上的顺位挑选与回执含义、ADR-0038 在该类工位开启随机选时的续接模型优先级；扩展 ADR-0087；2026-11-20 自身修订：优先避开本进程该工位运行中的候选模型；在用候选按账号维度追踪由 [ADR-0108](0108-multi-account-isolation.md) 修订；回执 `note` 由 [ADR-0107](0107-specialist-scope-closing-and-fallback-note.md) 补充；T3 主线程的适用范围由 [ADR-0121](0121-t3-code-orchestration.md) 修订 |
-| 0094 | [Antigravity 宿主的同类 CLI 私聊任务默认由 AgentNave 启动](0094-antigravity-host-cli-defaults-to-launch.md) | 已接受 | 修订 [ADR-0090](0090-quota-group-cooldown-and-host-cli-choice.md) 的私聊同类默认值 |
-| 0095 | [Provider 终态后的进程退出宽限](0095-provider-terminal-grace.md) | 已接受 | 补充 ADR-0049；终态事件不再先报运行中阻断由 [ADR-0104](0104-in-app-boss-push.md) 2026-11-22 补充；2026-11-23 自身修订：宽限缩短为 0.5 秒；保留期内的运行不适用，见 [ADR-0120](0120-idle-keep-for-resume.md) |
-| 0096 | [清除宿主自身的遗留排除项，重连后消除连接中断提示](0096-auto-heal-legacy-self-exclusion-and-recovered-faults.md) | 已接受 | 修订 ADR-0015、ADR-0088、ADR-0090；扩展 ADR-0012；已结束连接的范围由 [ADR-0097](0097-relay-termination-signal-and-exited-tool-receipts.md) 补充 |
-| 0097 | [中继收到终止信号视为宿主关闭，已退出的加载回执仍作证据](0097-relay-termination-signal-and-exited-tool-receipts.md) | 已接受 | 修订 ADR-0022；补充 ADR-0096 |
-| 0098 | [托盘可在仓库锁与租约协议下手动删除隔离目录](0098-tray-deletes-isolated-dirs.md) | 部分修订 | 修订 ADR-0085 的 App 清理边界；扩展 ADR-0012；「不做自动回收」由 [ADR-0115](0115-tray-git-status-and-basic-ops.md) 修订 |
-| 0099 | [接手改为建立关联，工作区不再转移](0099-handover-links-workspaces.md) | 已接受 | 取代 ADR-0033 的归属转移部分；修订 ADR-0017 的跨 boss 显式续接、ADR-0046 的清理计时起点 |
-| 0100 | [由 App 卸载并默认保留任务和会议记录](0100-app-uninstall.md) | 部分修订 | 扩展 ADR-0012 的托盘写入边界；保留 ADR-0078 的工作区信任标记；托管账号目录卸载边界由 [ADR-0108](0108-multi-account-isolation.md) 修订 |
-| 0101 | [托盘逐条展示并在校验后向旧终端宿主进程发送 SIGTERM](0101-tray-stops-old-cli-copies.md) | 已接受 | 扩展 ADR-0022 的重新加载引导边界 |
-| 0102 | [Antigravity 交互运行采用原生状态事件](0102-agy-native-status.md) | 已接受 | 修订 ADR-0072、ADR-0079 |
-| 0103 | [办公室里开 agent，终端与它的工作区对应](0103-tray-embedded-terminal.md) | 部分修订 | 修订 CONTEXT「工作区」「项目」「Tray App」并新增「agent」；扩展 ADR-0012 的托盘写入边界与 ADR-0071 的连接回执；2026-11-18 自身修订（项目→agent→办公室模型、右栏三格、中继与托盘对应修复、Codex `--no-daemon`、Claude/Codex 续接与托盘内防重）；2026-11-19 自身修订（别处打开时先确认再续接、agent 显示名取 CLI 会话名、启动主题参数、重放不应答、「结束终端」按条件确认）；Unix Codex `--no-daemon` 由 [ADR-0105](0105-codex-app-server-terminal-push.md) 修订；多账号终端选择、续接与独立登录终端由 [ADR-0108](0108-multi-account-isolation.md) 修订；「终端只由用户在办公室里开」由 [ADR-0109](0109-in-app-derived-sessions.md) 修订；终端皮肤边界由 [ADR-0111](0111-self-drawn-conversation-view.md) 修订（已随 ADR-0111 被 [ADR-0113](0113-chat-desktop-split-out.md) 取代而作废）；右栏「结束终端」改为结束后拿掉终端，由 [ADR-0132](0132-single-end-terminal-action.md) 修订；「终端只由用户在办公室里开」与各平台 Codex `--no-daemon` 由 [ADR-0139](0139-remove-derived-sessions-plain-terminal.md) 恢复 |
-| 0104 | [App 内 boss 由 App 提示收件](0104-in-app-boss-push.md) | 部分修订 | 修订 ADR-0007、ADR-0064 的推送边界；Codex 排除由 [ADR-0105](0105-codex-app-server-terminal-push.md) 修订；自定义档旧生成等待句迁移由 [ADR-0107](0107-specialist-scope-closing-and-fallback-note.md) 修订；2026-11-21 自身修订（显式 `ids` 阻塞等待纳入等待状态，PTY 提交前复查并在已读时退格撤回）；2026-11-22 自身修订（PTY 仅在空闲／完成／出错时投递，终态事件携带阻断不再先报运行中阻断，连带修订 [ADR-0039](0039-retry-lost-seat-within-round.md) 并补充 [ADR-0095](0095-provider-terminal-grace.md)）；PTY 键入投递作废由 [ADR-0114](0114-tui-runtime-like-a-user.md) 修订；`push/` 进程级文件与按 App 进程祖先判断推送能力由 [ADR-0139](0139-remove-derived-sessions-plain-terminal.md) 撤掉，`inbox/` 保留 |
-| 0105 | [Codex 内嵌终端改用私有 app-server 与结构化推送](0105-codex-app-server-terminal-push.md) | 已被 ADR-0139 取代 | 修订 ADR-0103、ADR-0104；2026-11-21 自身修订（投递前复查 `inbox`，按 `queuedSubmission.id` 用 `thread/queue/delete`／`update` 撤回或缩容已读排队唤醒）；派生会话的线程订阅、按轮中断与来源标记由 [ADR-0109](0109-in-app-derived-sessions.md) 扩展；[ADR-0139](0139-remove-derived-sessions-plain-terminal.md) |
-| 0106 | [托盘拥有本机 CLI 用量统计与折算花费面板](0106-tray-usage-panel.md) | 部分修订 | 扩展 ADR-0012 的托盘数据根写入边界；保持 ADR-0026、ADR-0048 的服务与会话库隔离；遵守 ADR-0029；复用 ADR-0100 卸载开关与 ADR-0103 预览版及内嵌页约定；同步更新 CONTEXT「Tray App」；覆盖范围、90 天小时桶预聚合与本机全项目归因由 [ADR-0129](0129-usage-90d-all-agents-and-projects.md) 修订 |
-| 0107 | [固定档专项不再排除在小事边界外，收尾改为服务语义汇报，顺位回执自带说明](0107-specialist-scope-closing-and-fallback-note.md) | 部分修订 | 修订 ADR-0073、ADR-0104；扩展 ADR-0043；补充 ADR-0089、ADR-0093；收尾句口吻由 [ADR-0114](0114-tui-runtime-like-a-user.md) 修订；2026-11-21 后续复核见 ADR-0073；共用汇报句加入范围与按项收口，由 [ADR-0133](0133-dispatch-by-context-and-deliverable-granularity.md) 扩展 |
-| 0108 | [支持按账号隔离运行，第一期开放 Claude](0108-multi-account-isolation.md) | 部分修订 | 关联已有目录由 [ADR-0118](0118-link-existing-claude-account-dirs.md) 恢复；修订 ADR-0029、ADR-0056、ADR-0062、ADR-0078、ADR-0081、ADR-0089、ADR-0090、ADR-0093、ADR-0100、ADR-0103；扩展 ADR-0048；T3 主线程的适用范围由 [ADR-0121](0121-t3-code-orchestration.md) 修订 |
-| 0109 | [派生会话是开在 App 终端里的子代理](0109-in-app-derived-sessions.md) | 已被 ADR-0139 取代 | 修订 ADR-0025、ADR-0085、ADR-0103、ADR-0105；扩展 ADR-0043、ADR-0104；沿用 ADR-0028、ADR-0032、ADR-0080、ADR-0098、ADR-0108；展示与驱动方式由 [ADR-0111](0111-self-drawn-conversation-view.md) 修订（已随 ADR-0111 被 [ADR-0113](0113-chat-desktop-split-out.md) 取代而作废）；第 1、3、5、6、7、8 节由 [ADR-0114](0114-tui-runtime-like-a-user.md) 修订；第 1、2、4、6、7、9 节与「终端的关闭交给用户」由 [ADR-0124](0124-derived-session-lifecycle.md) 修订；[ADR-0139](0139-remove-derived-sessions-plain-terminal.md) |
-| 0110 | [写作所需的上下文已全在 boss 手里时，定稿由 boss 自己写](0110-boss-writes-when-holding-context.md) | 已被 ADR-0133 取代 | 修订 ADR-0073；[ADR-0133](0133-dispatch-by-context-and-deliverable-granularity.md) |
-| 0111 | [托盘为 CLI 会话自绘对话视图，按 CLI 选驱动协议](0111-self-drawn-conversation-view.md) | 已被 ADR-0113 取代 | [ADR-0113](0113-chat-desktop-split-out.md)（对 ADR-0056、ADR-0072 依据的更正保留） |
-| 0112 | [手机经 Tailscale 访问托盘的远程入口](0112-mobile-remote-via-tailscale.md) | 已被 ADR-0113 取代 | [ADR-0113](0113-chat-desktop-split-out.md) |
-| 0113 | [多 agent 聊天桌面端另立项目，AgentNave 保持以 MCP 编排为主](0113-chat-desktop-split-out.md) | 部分修订 | 「Git 与 PR 归新项目」由 [ADR-0115](0115-tray-git-status-and-basic-ops.md) 修订（只读状态与基础操作回到托盘）；取代 ADR-0111、ADR-0112；恢复 ADR-0103、ADR-0109 的原条款；保留 ADR-0111 对 ADR-0056、ADR-0072 依据的更正；另立的聊天桌面端由 [ADR-0139](0139-remove-derived-sessions-plain-terminal.md) 暂缓，对话界面用现有宿主 |
-| 0114 | [Claude 与 agy 保持交互 TUI，boss 以用户身份驱动，结果靠宿主自己唤醒收取](0114-tui-runtime-like-a-user.md) | 部分修订 | 修订 ADR-0003、0043、0056、0057、0062、0064、0067、0072、0082、0084、0104（作废 PTY 键入投递）、0107、0109；沿用 ADR-0031、0018、0049、0102、0105、0113；T3 主线程的适用范围由 [ADR-0121](0121-t3-code-orchestration.md) 修订；等待任务由 [ADR-0131](0131-wait-as-mcp-task.md) 修订；第 2 节非交互措辞由 [ADR-0133](0133-dispatch-by-context-and-deliverable-granularity.md) 修订；Windows `agy` 交互运行时由 [ADR-0134](0134-windows-antigravity-interactive.md) 修订；第 1 节剩余 `-p` 例外（受限工具与隔离会议席位、未放开权限的 agy、agy `interactive=false`）由 [ADR-0136](0136-agy-interactive-only-and-prompt-isolation.md) 修订；第 1 节派生覆盖范围、第 3 节「App 内」派生入口与 Codex 推送行、第 4 节派生条款由 [ADR-0139](0139-remove-derived-sessions-plain-terminal.md) 撤掉 |
-| 0115 | [托盘显示 Git 与 PR 状态，并提供基础 Git 操作](0115-tray-git-status-and-basic-ops.md) | 部分修订 | 修订 ADR-0113（Git 与 PR 的只读状态与基础操作回到托盘）、ADR-0098（用户打开规则后自动清理隔离目录）；补充 ADR-0029、ADR-0092；基础操作与对 ADR-0029 的补充由 [ADR-0126](0126-tray-git-status-read-only.md) 撤掉；派生会话行的 PR 角标与派生租约保留条款由 [ADR-0139](0139-remove-derived-sessions-plain-terminal.md) 撤掉 |
-| 0116 | [运行中任务长时间无实质进展时提醒 boss 一次](0116-progress-stall-reminder.md) | 部分修订 | 补充 ADR-0049；沿用 ADR-0114 的到限提醒方式；「派生会话不在服务监督之内」由 [ADR-0139](0139-remove-derived-sessions-plain-terminal.md) 随派生会话一并撤掉 |
-| 0117 | [普通私聊派发不必先读 Skill，用法放进工具描述与回执](0117-private-dispatch-without-skill.md) | 部分修订 | 修订 ADR-0068 的「归属」；沿用 ADR-0028、0032、0043、0056、0074、0114；T3 主线程的适用范围由 [ADR-0121](0121-t3-code-orchestration.md) 修订、[ADR-0122](0122-merge-split-and-parallel-presets.md) |
-| 0118 | [App 添加 Claude 账号可关联已有配置目录](0118-link-existing-claude-account-dirs.md) | 已接受 | 修订 ADR-0108（恢复关联已有目录）、ADR-0029（允许手填账号配置目录）、ADR-0022（具名账号接入行不显示「待确认生效」）；沿用 ADR-0108 外部目录账号边界 |
-| 0119 | [撤掉 Devin CLI 支持](0119-remove-devin.md) | 已接受 | 撤销 ADR-0070 |
-| 0120 | [Provider 进程答完后保留一段时间，供续接复用](0120-idle-keep-for-resume.md) | 已接受 | 修订架构基线的进程组清理；补充 ADR-0095、ADR-0025、ADR-0010 |
-| 0121 | [接入 T3 Code：T3 里由 T3 执行单独指派，AgentNave 只选工位、开会和转交](0121-t3-code-orchestration.md) | 部分修订 | 修订 ADR-0030、0037、0038、0041、0068、0074、0087、0089、0090、0093、0108、0114、0117（仅 T3 主线程且开启时）；2026-11-25 自身修订：支持生图工位、独立 boss 勾选、取消首次预填；2026-11-27 自身修订：排除内置终端、全宿主主子同文同 schema、先查后改、条件直调与 stdin 桥接、worktree 边界与中立收尾；2026-11-29 自身修订：T3 勾选只列认得出的四家，Grok、Pi 不再有单独一节；评审角色不参与同档候选随机，按保存的顺位；子线程身份后缀由 [ADR-0133](0133-dispatch-by-context-and-deliverable-granularity.md) 扩展；第 5 节 T3 规则句的参数与隔离细则移出规则块由 [ADR-0137](0137-rule-block-budget-and-on-demand-members.md) 修订；工位只对本机有效、派到其他机器按那台的模型列表选由 [ADR-0138](0138-t3-seats-are-per-machine.md) 修订；内置终端条款中的派生会话由 [ADR-0139](0139-remove-derived-sessions-plain-terminal.md) 撤掉 |
-| 0122 | [并行分工并入分工协作，两个派活档共用正文和三个开关](0122-merge-split-and-parallel-presets.md) | 部分修订 | 修订 ADR-0037、ADR-0051、ADR-0068、ADR-0073、ADR-0087、ADR-0117；派发默认与小事边界由 [ADR-0133](0133-dispatch-by-context-and-deliverable-granularity.md) 修订；规则块适用范围中的派生终端会话由 [ADR-0139](0139-remove-derived-sessions-plain-terminal.md) 撤掉 |
-| 0123 | [决策模型支持多平台与本机 System One 端点](0123-multi-decision-model-providers.md) | 已接受 | 修订 ADR-0029、ADR-0044、ADR-0087；沿用 ADR-0093、ADR-0121 |
-| 0124 | [派生会话空闲时结束进程、随时可续，随 boss 关闭，在办公室单独成区](0124-derived-session-lifecycle.md) | 已被 ADR-0139 取代 | 修订 ADR-0109；沿用 ADR-0114、ADR-0120；第 4 节按会话读取的推迟由 [ADR-0128](0128-derived-session-full-conversation.md) 作废；第 1 节办公室分区、左栏停留在父办公室与父工作区终端宽由 [ADR-0130](0130-derived-office-and-boss-side-list.md) 修订；第 3 节「关闭」派生终端改称「结束」由 [ADR-0132](0132-single-end-terminal-action.md) 修订；[ADR-0139](0139-remove-derived-sessions-plain-terminal.md) |
-| 0125 | [建隔离目录和 git worktree add 一样执行仓库的 hooks、filter 与 LFS](0125-isolated-dirs-follow-git-worktree.md) | 已接受 | 修订 ADR-0085、ADR-0092；沿用 ADR-0098 |
-| 0126 | [托盘的 Git 与 PR 只显示状态，不再提供提交、推送、开 PR 等操作](0126-tray-git-status-read-only.md) | 已接受 | 修订 ADR-0115 第 3、5 节与对 ADR-0029 的补充 |
-| 0127 | [按 CLI 配置单账号并发上限，跨服务进程计数并在选位时按顺位回退](0127-per-account-concurrency-limit.md) | 部分修订 | 补充 ADR-0025、ADR-0089；沿用 ADR-0029、ADR-0108、ADR-0109、ADR-0120、ADR-0121；计数口径中的派生会话由 [ADR-0139](0139-remove-derived-sessions-plain-terminal.md) 撤掉 |
-| 0128 | [派生会话显示整段对话、boss 按需读取，boss 工位按真实活动显示，派生派出的子代理挂在它下面](0128-derived-session-full-conversation.md) | 部分修订 | 修订 ADR-0109 第 6 节、ADR-0124 第 4 节；第 5 节第三层左栏挂靠与「打开派生会话」跳回父办公室由 [ADR-0130](0130-derived-office-and-boss-side-list.md) 修订；第 1、2、3、5 节由 [ADR-0139](0139-remove-derived-sessions-plain-terminal.md) 取代（去掉派生会话），第 4 节「boss 工位按真实活动显示」保留 |
-| 0129 | [用量统计扩至 90 天预聚合小时桶、本机全项目归因与常用本机 Agent 自动发现](0129-usage-90d-all-agents-and-projects.md) | 已接受 | 修订 ADR-0106 的覆盖范围、90 天小时预聚合存储与本机全项目归因边界；沿用 ADR-0106 其余边界、ADR-0119、ADR-0121 |
-| 0130 | [派生会话拥有独立派生办公室，左栏收敛为两层，父办公室改在 boss 旁列出派生](0130-derived-office-and-boss-side-list.md) | 已被 ADR-0139 取代 | 修订 ADR-0124 第 1 节、ADR-0128 第 5 节；沿用 ADR-0109、ADR-0124 其余条款、ADR-0128 其余条款；[ADR-0139](0139-remove-derived-sessions-plain-terminal.md) |
-| 0131 | [支持 MCP Tasks 的连接上，`wait` 以懒收取的等待任务运行](0131-wait-as-mcp-task.md) | 已接受 | 修订 ADR-0064、0067、0077、0082、0084、0114 第 3 节；补充 ADR-0007、0010；沿用 ADR-0116、0117、0121 |
-| 0132 | [托盘只保留「结束终端」一个操作，不再区分结束与关闭](0132-single-end-terminal-action.md) | 部分修订 | 修订 ADR-0103 右栏主操作、ADR-0124 第 3 节；沿用 ADR-0103 续接与未派活不保留、ADR-0124 其余条款；派生终端的「结束派生终端」「结束全部派生终端」由 [ADR-0139](0139-remove-derived-sessions-plain-terminal.md) 撤掉 |
-| 0133 | [按上下文在谁手里决定谁做，一次派发交一个能单独验收的结果](0133-dispatch-by-context-and-deliverable-granularity.md) | 部分修订 | 修订 ADR-0073、ADR-0122、ADR-0043、ADR-0114；取代 ADR-0110；扩展 ADR-0068 的「归属」、ADR-0107、ADR-0121；沿用 ADR-0031、0087、0117、0121；规则块里的简报底线与收口压为一句、细则移到工具描述与 Skill 由 [ADR-0137](0137-rule-block-budget-and-on-demand-members.md) 修订；派生终端会话的派发说明例外由 [ADR-0139](0139-remove-derived-sessions-plain-terminal.md) 撤掉 |
-| 0134 | [Windows Antigravity CLI 使用交互模式](0134-windows-antigravity-interactive.md) | 部分修订 | 修订 ADR-0072、ADR-0114 第 1 节的 Windows 例外；开关与 `-p` 退路由 [ADR-0136](0136-agy-interactive-only-and-prompt-isolation.md) 取消 |
-| 0135 | [开会席位支持按顺位配置备选，新建会议自动切换并在 `list_members` 同步报告](0135-meeting-seat-fallbacks.md) | 部分修订 | 修订 ADR-0083；扩展 ADR-0089 到开会席位；沿用 ADR-0083 2026-11-12 修订、ADR-0108、ADR-0127；规则块不再逐席列出开会席位、`run_round` 省略 `members` 时按 App 席位开会由 [ADR-0137](0137-rule-block-budget-and-on-demand-members.md) 修订 |
-| 0136 | [Antigravity 只用交互模式、额度查询走 TUI，取消受限工具，隔离改由 prompt 约束](0136-agy-interactive-only-and-prompt-isolation.md) | 已接受 | 修订 ADR-0072、0081、0134；取消 ADR-0006、0013、0056、0032、0059、0086、0114 第 1 节中的受限工具条款 |
-| 0137 | [规则块设字节上限，开会席位与成员目录改为按需取得](0137-rule-block-budget-and-on-demand-members.md) | 部分修订 | 修订 ADR-0133 对 ADR-0068「归属」的扩展、ADR-0121 第 5 节规则句、ADR-0135 与 ADR-0083 的席位条；沿用 ADR-0068、0117、0121、0133；规则块上限放宽到 4.2 KB 由 [ADR-0138](0138-t3-seats-are-per-machine.md) 修订 |
-| 0138 | [T3 工位只对本机有效，派到其他机器时按那台的模型列表选](0138-t3-seats-are-per-machine.md) | 已接受 | 修订 ADR-0121 第 4 节与第 5 节先选位句、ADR-0137 第 1 节规则块上限；沿用 ADR-0068、0117、0121 |
-| 0139 | [去掉派生会话，内嵌终端只当终端，对话界面交给宿主](0139-remove-derived-sessions-plain-terminal.md) | 已接受 | 取代 ADR-0105、0109、0124、0130 与 ADR-0128 第 1、2、3、5 节；修订 ADR-0025、0085、0103、0104、0113、0114、0115、0116、0121、0122、0127、0132、0133；沿用 ADR-0108、0121、0131 |
+| 0062 | [服务统一生成成员称呼](0062-service-owned-member-names.md) | 部分修订 | 0108、0114 |
+| 0063 | [CLI 共用模型池，编排替代普通任务目录](0063-cli-model-pool-and-orchestration-precedence.md) | 已接受 | 0083 |
+| 0064 | [派发回执引导收取，可选派发后先等](0064-dispatch-receipts-steer-to-wait.md) | 部分修订 | 0104、0114、0131 |
+| 0065 | [预置专项角色、独立开关与同难度兜底](0065-predefined-specialist-roles.md) | 已接受 | 0068、0069 |
+| 0066 | [统一十分钟等待窗口，用序号区分连续等待](0066-unified-wait-window-and-call-sequence.md) | 部分取代 | 0067 |
+| 0067 | [按宿主后台与插话边界将等待窗口定为 270 秒](0067-wait-270s-window-and-host-background-limits.md) | 部分修订 | 0077、0114、0131 |
+| 0068 | [规则块只放授权，编排方法进 Skill；两档按并行写入由谁拍板区分](0068-rules-hold-authorization-skill-holds-method.md) | 部分修订 | 0073、0074、0083、0087、0091、0117、0121、0122、0133、0137 |
+| 0069 | [专项收敛为五个并带范围，界面制作改为普通专项，专项默认一个模型](0069-interface-seat-as-specialist-and-single-model-specialists.md) | 已接受 | — |
+| 0071 | [跨平台按配置行归属连接并展示读取者](0071-cross-platform-host-readers-and-receipts.md) | 部分修订 | 0103 |
+| 0072 | [Antigravity CLI 在权限放开时改用交互模式运行](0072-antigravity-interactive-runtime.md) | 部分修订 | 0078、0079、0102、0111、0114、0134、0136 |
+| 0073 | [开启编排后派发是默认做法，「小事」写成可判断的边界；「只负责编排」是默认关的开关](0073-dispatch-by-default-with-small-task-boundary.md) | 部分修订 | 0107、0110、0122、0133 |
+| 0074 | [App 工位模型作为选择来源，Claude 原生子代理使用同系列别名](0074-app-seat-model-source-and-claude-family-aliases.md) | 已接受 | 0087、0089、0090、0121 |
+| 0075 | [模型列表只用 CLI 当前列出的，与工位共用同一套名字](0075-model-lists-only-what-the-cli-lists.md) | 已接受 | — |
+| 0076 | [权限档位缺省为完全放开](0076-full-permission-default.md) | 已接受 | — |
+| 0077 | [Claude Code 宿主增加长等待档](0077-claude-long-wait.md) | 部分修订 | 0082、0084、0131 |
+| 0078 | [启动确认屏由服务自动处理](0078-startup-confirmations.md) | 部分修订 | 0108 |
+| 0079 | [Antigravity 交互活动从屏幕状态行补充](0079-agy-screen-activity.md) | 部分修订 | 0102 |
+| 0080 | [macOS 视频小人经回环 HTTP 加载](0080-tray-video-loopback-http.md) | 已接受 | 0112、0113 |
+| 0081 | [按 CLI 和模型冷却账户阻断](0081-account-cooldown-duration.md) | 部分修订 | 0090、0108、0136 |
+| 0082 | [长等待档只给 Claude Code 终端交互会话](0082-claude-long-wait-terminal-only.md) | 部分修订 | 0114、0131 |
+| 0083 | [新增「只开会」编排档位，对服务按未开启任务编排处理](0083-meetings-only-preset.md) | 部分修订 | 0091、0135、0137 |
+| 0084 | [Claude Code 终端交互会话省略等待窗口时用 1500 秒](0084-claude-terminal-default-long-wait.md) | 部分修订 | 0114、0131 |
+| 0085 | [隔离目录由服务创建、登记和回收，是否隔离仍由 boss 决定](0085-service-managed-isolated-dirs.md) | 部分修订 | 0092、0098、0109、0125、0139 |
+| 0086 | [Windows Claude Code 使用交互模式](0086-windows-claude-interactive.md) | 部分修订 | 0136 |
+| 0087 | [新增「决策模型」档：服务请决策模型在用户自定义的工位里选，派发仍由 boss 发起](0087-decision-model-recommends-seats.md) | 部分修订 | 0089、0090、0093、0121、0122、0123 |
+| 0088 | [中继记录服务子进程的非预期退出，托盘据此提示宿主连接中断](0088-relay-records-service-exit-fault.md) | 部分修订 | 0096 |
+| 0089 | [App 工位可配备选顺位，服务派发时按顺位取第一个可用](0089-seat-fallback-order.md) | 部分修订 | 0090、0093、0107、0108、0121、0127、0135 |
+| 0090 | [配额按额度组冷却，宿主同类 CLI 按 boss 选择处理](0090-quota-group-cooldown-and-host-cli-choice.md) | 部分修订 | 0094、0096、0108、0121 |
+| 0091 | [「只开会」档只用会议室，按档位互斥安装 Skill，主动开会改为默认关的开关](0091-meetings-only-skill-and-auto-meeting-switch.md) | 已接受 | — |
+| 0092 | [无改动的隔离目录在成功结算时自动释放，续接时原位重建](0092-auto-release-untouched-isolated-dirs.md) | 已接受 | 0115、0125 |
+| 0093 | [「决策模型」档自定义任务工位支持同档可用候选随机选](0093-decision-seat-random-candidates.md) | 部分修订 | 0107、0108、0121 |
+| 0094 | [Antigravity 宿主的同类 CLI 私聊任务默认由 AgentNave 启动](0094-antigravity-host-cli-defaults-to-launch.md) | 已接受 | — |
+| 0095 | [Provider 终态后的进程退出宽限](0095-provider-terminal-grace.md) | 已接受 | 0104、0120 |
+| 0096 | [清除宿主自身的遗留排除项，重连后消除连接中断提示](0096-auto-heal-legacy-self-exclusion-and-recovered-faults.md) | 已接受 | 0097 |
+| 0097 | [中继收到终止信号视为宿主关闭，已退出的加载回执仍作证据](0097-relay-termination-signal-and-exited-tool-receipts.md) | 已接受 | — |
+| 0098 | [托盘可在仓库锁与租约协议下手动删除隔离目录](0098-tray-deletes-isolated-dirs.md) | 部分修订 | 0115 |
+| 0099 | [接手改为建立关联，工作区不再转移](0099-handover-links-workspaces.md) | 已接受 | — |
+| 0100 | [由 App 卸载并默认保留任务和会议记录](0100-app-uninstall.md) | 部分修订 | 0108 |
+| 0101 | [托盘逐条展示并在校验后向旧终端宿主进程发送 SIGTERM](0101-tray-stops-old-cli-copies.md) | 已接受 | — |
+| 0102 | [Antigravity 交互运行采用原生状态事件](0102-agy-native-status.md) | 已接受 | — |
+| 0103 | [办公室里开 agent，终端与它的工作区对应](0103-tray-embedded-terminal.md) | 部分修订 | 0105、0108、0109、0111、0113、0132、0139 |
+| 0104 | [App 内 boss 由 App 提示收件](0104-in-app-boss-push.md) | 部分修订 | 0105、0107、0114、0139 |
+| 0106 | [托盘拥有本机 CLI 用量统计与折算花费面板](0106-tray-usage-panel.md) | 部分修订 | 0129 |
+| 0107 | [固定档专项不再排除在小事边界外，收尾改为服务语义汇报，顺位回执自带说明](0107-specialist-scope-closing-and-fallback-note.md) | 部分修订 | 0114、0133 |
+| 0108 | [支持按账号隔离运行，第一期开放 Claude](0108-multi-account-isolation.md) | 部分修订 | 0118、0121 |
+| 0113 | [多 agent 聊天桌面端另立项目，AgentNave 保持以 MCP 编排为主](0113-chat-desktop-split-out.md) | 部分修订 | 0115、0139 |
+| 0114 | [Claude 与 agy 保持交互 TUI，boss 以用户身份驱动，结果靠宿主自己唤醒收取](0114-tui-runtime-like-a-user.md) | 部分修订 | 0121、0131、0133、0134、0136、0139 |
+| 0115 | [托盘显示 Git 与 PR 状态，并提供基础 Git 操作](0115-tray-git-status-and-basic-ops.md) | 部分修订 | 0126、0139 |
+| 0116 | [运行中任务长时间无实质进展时提醒 boss 一次](0116-progress-stall-reminder.md) | 部分修订 | 0139 |
+| 0117 | [普通私聊派发不必先读 Skill，用法放进工具描述与回执](0117-private-dispatch-without-skill.md) | 部分修订 | 0121、0122 |
+| 0118 | [App 添加 Claude 账号可关联已有配置目录](0118-link-existing-claude-account-dirs.md) | 已接受 | — |
+| 0119 | [撤掉 Devin CLI 支持](0119-remove-devin.md) | 已接受 | — |
+| 0120 | [Provider 进程答完后保留一段时间，供续接复用](0120-idle-keep-for-resume.md) | 已接受 | — |
+| 0121 | [接入 T3 Code：T3 里由 T3 执行单独指派，AgentNave 只选工位、开会和转交](0121-t3-code-orchestration.md) | 部分修订 | 0133、0137、0138、0139 |
+| 0122 | [并行分工并入分工协作，两个派活档共用正文和三个开关](0122-merge-split-and-parallel-presets.md) | 部分修订 | 0133、0139 |
+| 0123 | [决策模型支持多平台与本机 System One 端点](0123-multi-decision-model-providers.md) | 已接受 | — |
+| 0125 | [建隔离目录和 git worktree add 一样执行仓库的 hooks、filter 与 LFS](0125-isolated-dirs-follow-git-worktree.md) | 已接受 | — |
+| 0126 | [托盘的 Git 与 PR 只显示状态，不再提供提交、推送、开 PR 等操作](0126-tray-git-status-read-only.md) | 已接受 | — |
+| 0127 | [按 CLI 配置单账号并发上限，跨服务进程计数并在选位时按顺位回退](0127-per-account-concurrency-limit.md) | 部分修订 | 0139 |
+| 0128 | [派生会话显示整段对话、boss 按需读取，boss 工位按真实活动显示，派生派出的子代理挂在它下面](0128-derived-session-full-conversation.md) | 部分修订 | 0130、0139 |
+| 0129 | [用量统计扩至 90 天预聚合小时桶、本机全项目归因与常用本机 Agent 自动发现](0129-usage-90d-all-agents-and-projects.md) | 已接受 | — |
+| 0131 | [支持 MCP Tasks 的连接上，`wait` 以懒收取的等待任务运行](0131-wait-as-mcp-task.md) | 已接受 | — |
+| 0132 | [托盘只保留「结束终端」一个操作，不再区分结束与关闭](0132-single-end-terminal-action.md) | 部分修订 | 0139 |
+| 0133 | [按上下文在谁手里决定谁做，一次派发交一个能单独验收的结果](0133-dispatch-by-context-and-deliverable-granularity.md) | 部分修订 | 0137、0139 |
+| 0134 | [Windows Antigravity CLI 使用交互模式](0134-windows-antigravity-interactive.md) | 部分修订 | 0136 |
+| 0135 | [开会席位支持按顺位配置备选，新建会议自动切换并在 `list_members` 同步报告](0135-meeting-seat-fallbacks.md) | 部分修订 | 0137 |
+| 0136 | [Antigravity 只用交互模式、额度查询走 TUI，取消受限工具，隔离改由 prompt 约束](0136-agy-interactive-only-and-prompt-isolation.md) | 已接受 | — |
+| 0137 | [规则块设字节上限，开会席位与成员目录改为按需取得](0137-rule-block-budget-and-on-demand-members.md) | 部分修订 | 0138 |
+| 0138 | [T3 工位只对本机有效，派到其他机器时按那台的模型列表选](0138-t3-seats-are-per-machine.md) | 已接受 | — |
+| 0139 | [去掉派生会话，内嵌终端只当终端，对话界面交给宿主](0139-remove-derived-sessions-plain-terminal.md) | 已接受 | — |
+
+## 已取代或撤销
+
+| 编号 | 标题 | 取代或撤销它的 |
+| --- | --- | --- |
+| 0001 | [执行运行时边界](0001-execution-runtime-boundary.md) | 0002 |
+| 0005 | [由主控 Agent 导演的公共发言区与独立工作台](0005-director-controlled-discussion-rooms.md) | 0006 |
+| 0009 | [核心与工作室合为一个发行包，保留两个入口](0009-single-package-two-entry-points.md) | 0016 |
+| 0011 | [被派出的 CLI 只能使用零工具 AgentNave 服务](0011-disable-nested-orchestration.md) | 0031 |
+| 0020 | [首次预填各 CLI 的主力模型](0020-prefill-main-model-defaults.md) | 0028 |
+| 0023 | [私聊续接改为显式开启](0023-explicit-desk-continuation.md) | 0025 |
+| 0070 | [Devin 改用 ACP 运行](0070-devin-runs-over-acp.md) | 0119 |
+| 0105 | [Codex 内嵌终端改用私有 app-server 与结构化推送](0105-codex-app-server-terminal-push.md) | 0139 |
+| 0109 | [派生会话是开在 App 终端里的子代理](0109-in-app-derived-sessions.md) | 0139 |
+| 0110 | [写作所需的上下文已全在 boss 手里时，定稿由 boss 自己写](0110-boss-writes-when-holding-context.md) | 0133 |
+| 0111 | [托盘为 CLI 会话自绘对话视图，按 CLI 选驱动协议](0111-self-drawn-conversation-view.md) | 0113 |
+| 0112 | [手机经 Tailscale 访问托盘的远程入口](0112-mobile-remote-via-tailscale.md) | 0113 |
+| 0124 | [派生会话空闲时结束进程、随时可续，随 boss 关闭，在办公室单独成区](0124-derived-session-lifecycle.md) | 0139 |
+| 0130 | [派生会话拥有独立派生办公室，左栏收敛为两层，父办公室改在 boss 旁列出派生](0130-derived-office-and-boss-side-list.md) | 0139 |
