@@ -34,6 +34,8 @@ Send one employee a task and the result goes back only to the boss, or bring 2â€
 
 Desks, the meeting room and every conversation at a glance, and the menu bar shows who is working at any time. Characters follow the model family, or upload your own set. When a host exits, the tasks it started are cancelled and its meeting seats are marked absent for that round; if the service itself is killed before it can clean up, they show as interrupted the next time you open the app. Orphaned tasks never stay running forever.
 
+When Antigravity is the boss, every dispatch or meeting adds a card to the chat: it shows how many employees are working and the latest activity, and opens to each employee's task, model and latest reply.
+
 ### ðŸŽ§ An office you can hear
 
 Click Listen and the App reads a meeting, a private chat or a whole workspace aloud, for 1 hour by default, then stops on its own. Each meeting or private chat is an album, and clicking the speaker jumps to the message being read. Voice uses your own ElevenLabs or MiniMax key, and message text is sent to the cloud engine you choose.
