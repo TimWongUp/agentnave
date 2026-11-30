@@ -155,6 +155,7 @@ async def test_work_card_reads_running_ended_foreign_and_restarted_tasks(
                 "start_agent",
                 {
                     "provider": "claude",
+                    "provider_options": {"model": "claude-haiku-5-5", "effort": "high"},
                     "cwd": str(tmp_path),
                     "prompt": f"## 修复登录页\nWAIT:{flag}",
                     "manager_session_id": BOSS,
@@ -176,7 +177,16 @@ async def test_work_card_reads_running_ended_foreign_and_restarted_tasks(
         assert running["kind"] == "work" and running["done"] is False
         (member,) = running["members"]
         assert member["visible"] is True and member["status"] in ("queued", "running")
-        assert member["provider"] == "claude" and member["cli"] == "Claude Code"
+        assert member["provider"] == "claude" and member["character"] == "claude"
+        assert member["name"] == "claude-haiku-5-5 · high · Claude Code"
+        # The avatar mode is read from settings.json on every refresh.
+        assert running["avatar"] == "logo"
+        settings = tmp_path / "data" / "settings.json"
+        settings.write_text('{"version": 1, "card_avatar": "character"}')
+        assert (await read())["avatar"] == "character"
+        settings.write_text('{"version": 1, "card_avatar": "photo"}')
+        assert (await read())["avatar"] == "logo"
+        settings.unlink()
         assert member["task"] == "修复登录页" and member["started"]
 
         # Another workspace, or an id never seen, reads as not visible without an error.
@@ -255,6 +265,9 @@ async def test_meeting_card_reads_topic_and_seats(
         assert running["topic"].startswith("要不要换 OAuth？")
         assert [m["ref"] for m in running["members"]] == ["a", "b"]
         assert all(m["status"] in ("queued", "running") for m in running["members"])
+        # No model recorded and no effort: the unknown placeholder and the CLI only.
+        assert running["members"][0]["name"] == "未记录模型 · Claude Code"
+        assert running["members"][0]["character"] == "default"
 
         flag.touch()
 
@@ -271,4 +284,10 @@ async def test_meeting_card_reads_topic_and_seats(
                 dispatch_card.STATE_TOOL, {**arguments, "manager_session_id": "boss-b"}
             )
         )
-        assert hidden == {"kind": "meeting", "visible": False, "done": True, "members": []}
+        assert hidden == {
+            "kind": "meeting",
+            "avatar": "logo",
+            "visible": False,
+            "done": True,
+            "members": [],
+        }

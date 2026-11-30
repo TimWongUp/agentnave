@@ -435,6 +435,9 @@ def _is_account_concurrency(value: object) -> bool:
     )
 
 
+CARD_AVATARS = ("logo", "character")
+
+
 def _checked_settings(document: object) -> dict[str, object]:
     """The content of settings.json as every reader accepts it; raises ValueError otherwise."""
     settings = cast(dict[str, object], document) if isinstance(document, dict) else {}
@@ -445,10 +448,12 @@ def _checked_settings(document: object) -> dict[str, object]:
         or not _is_limit(settings.get("max_running", DEFAULT_MAX_RUNNING))
         or type(settings.get("claude_interactive", False)) is not bool
         or not _is_account_concurrency(settings.get("account_concurrency", {}))
+        or settings.get("card_avatar", "logo") not in CARD_AVATARS
     ):
         raise ValueError(
             "needs version 1, max_running between 1 and 32, optional boolean "
-            "claude_interactive and optional account_concurrency mapping a CLI to 1..10 or null"
+            "claude_interactive, optional account_concurrency mapping a CLI to 1..10 or null "
+            "and optional card_avatar logo or character"
         )
     return settings
 
@@ -487,6 +492,14 @@ def read_account_concurrencies() -> dict[str, int | None]:
 
 def read_account_concurrency(provider: str) -> int | None:
     return read_account_concurrencies().get(provider, default_account_concurrency(provider))
+
+
+def read_card_avatar() -> str:
+    """How dispatch cards draw employees (ADR-0140); a broken file keeps the logos."""
+    try:
+        return cast(str, _read_settings().get("card_avatar", "logo"))
+    except SettingsFileError:
+        return "logo"
 
 
 def read_claude_interactive() -> bool:

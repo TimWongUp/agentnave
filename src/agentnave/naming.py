@@ -51,6 +51,25 @@ _FAMILY = {
 }
 
 
+_FAMILY_PATTERNS = (
+    (r"^(o[134](?:-|$)|chatgpt|codex)", "gpt"),
+    (r"^(opus|sonnet|haiku)(?:-|$)", "claude"),
+    (r"^hy\d", "hunyuan"),
+    (r"^seed(?:-|$)", "doubao"),
+)
+
+
+def model_family(model: str | None) -> str | None:
+    """The model's family key (claude, gpt, …), as the tray's Avatars.family finds it."""
+    name = (model or "").rsplit("/", 1)[-1].lower()
+    if not name:
+        return None
+    for key in _FAMILY:
+        if key in name:
+            return key
+    return next((key for pattern, key in _FAMILY_PATTERNS if re.match(pattern, name)), None)
+
+
 def cli_label(provider: str) -> str:
     """The CLI's display name, as identities spell it."""
     return _CLI.get(provider, provider)
@@ -125,16 +144,5 @@ class MemberName:
 
     def _spoken(self) -> str:
         model = (self.reported or self.requested or "").rsplit("/", 1)[-1]
-        name = model.lower()
-        for key, family in _FAMILY.items():
-            if key in name:
-                return family
-        if re.match(r"^(o[134](?:-|$)|chatgpt|codex)", name):
-            return "GPT"
-        if re.match(r"^(opus|sonnet|haiku)(?:-|$)", name):
-            return "Claude"
-        if re.match(r"^hy\d", name):
-            return "Hunyuan"
-        if re.match(r"^seed(?:-|$)", name):
-            return "Doubao"
-        return model or UNKNOWN_MODEL
+        family = model_family(model)
+        return _FAMILY[family] if family is not None else model or UNKNOWN_MODEL

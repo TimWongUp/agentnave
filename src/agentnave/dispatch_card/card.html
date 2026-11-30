@@ -54,6 +54,9 @@
   .mark img { width: 76%; height: 76%; display: block; }
   .mark.mono, .mark.dark-tile { background: #111; }
   .mark.mono img { filter: invert(1); }
+  /* character mode: the model's built-in head in a circle */
+  .mark.face, .faces > .mark.face, .r2 .mark.face { border-radius: 50%; overflow: hidden; background: var(--sunk); }
+  .mark.face img { width: 100%; height: 100%; }
   .title { min-width: 0; font-weight: 650; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .counts { min-width: 0; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
   .counts:empty { display: none; }
@@ -100,7 +103,7 @@
   .r2 { margin-top: 5px; font-size: 12px; color: var(--muted); }
   .r2 .mark { width: 16px; height: 16px; border-radius: 4px; }
   .r2 .who { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .r2 .who b { color: var(--soft); font-weight: 600; margin-right: 6px; }
+  .r2 .who { color: var(--soft); font-weight: 500; }
   .r2 time { flex: none; color: var(--faint); font-variant-numeric: tabular-nums; }
   .r3 { margin: 5px 0 0 24px; font-size: 12.5px; color: var(--soft); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
   .r3.quiet { color: var(--faint); }
@@ -128,6 +131,7 @@
 <script>
 "use strict";
 const LOGOS = /*__LOGOS__*/{};
+const CHARACTERS = /*__CHARACTERS__*/{};
 const POLL_MS = 3000;
 const STATE_TOOL = "dispatch_card_state";
 const TEXT = {
@@ -143,7 +147,6 @@ const TEXT = {
       succeeded: (w, m) => [w, m ? " 回复了议题" : " 回复了任务"], failed: (w) => [w, " 失败了"],
       blocked: (w) => [w, " 被阻塞，等 boss 处理"], cancelled: (w) => [w, " 已取消"],
     },
-    sep: " · ",
   },
   en: {
     work: "Work", meeting: "Meeting", open: "Open", close: "Close", ticker: "Live", task: "Task", seat: "Seat", topic: "Topic",
@@ -157,7 +160,6 @@ const TEXT = {
       succeeded: (w, m) => [w, m ? " replied to the topic" : " replied to the task"], failed: (w) => [w, " failed"],
       blocked: (w) => [w, " is blocked, waiting for the boss"], cancelled: (w) => [w, " was cancelled"],
     },
-    sep: " · ",
   },
 };
 const ORDER = ["running", "queued", "blocked", "failed", "succeeded", "cancelled"];
@@ -173,8 +175,14 @@ function h(tag, cls, text) {
 // The tray's tiles (common.js CLI_MARK): mono marks go white on a dark tile.
 const TILE = { grok: "mono", pi: "mono", zcode: "mono", antigravity: "dark-tile" };
 function mark(m) {
+  if (ui.state && ui.state.avatar === "character") {
+    const face = h("span", "mark face");
+    face.title = memberName(m);
+    const img = h("img"); img.src = CHARACTERS[m.character] || CHARACTERS.default; img.alt = ""; face.append(img);
+    return face;
+  }
   const tile = h("span", "mark" + (TILE[m.provider] ? " " + TILE[m.provider] : ""));
-  tile.title = m.cli || m.provider;
+  tile.title = memberName(m);
   if (LOGOS[m.provider]) { const img = h("img"); img.src = LOGOS[m.provider]; img.alt = ""; tile.append(img); }
   return tile;
 }
@@ -287,7 +295,7 @@ function title(list) {
   if (list.length === 1) return list[0].task || list[0].name || t.task;
   return t.tasks(list.length);
 }
-function memberName(m) { return m.name || m.cli || "—"; }
+function memberName(m) { return m.name || "—"; }
 function stamp(m) { return m.updated || m.started || ""; }
 function clock(iso) {
   const d = new Date(iso);
@@ -375,10 +383,8 @@ function memberRow(m) {
   row.append(r1);
   const r2 = h("div", "r2");
   if (m.provider) r2.append(mark(m));
-  const who = h("span", "who");
-  who.append(h("b", null, memberName(m)));
-  const detail = [m.model, m.effort].filter(Boolean).join(t.sep);
-  if (detail) who.append(document.createTextNode(detail));
+  const who = h("span", "who", memberName(m));
+  who.title = memberName(m);
   r2.append(who);
   const when = clock(stamp(m));
   if (when) r2.append(h("time", null, when));

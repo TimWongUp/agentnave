@@ -12,8 +12,11 @@ from typing import TYPE_CHECKING, Annotated, Literal, NotRequired, TypedDict
 from mcp.server.mcpserver.context import Context
 from pydantic import BaseModel, Field
 
+from agentnave.dispatch_card import character
 from agentnave.mcp_runtime import Runtime
-from agentnave.member_names import seat_identity, task_identity
+from agentnave.member_names import seat_identity
+from agentnave.members import read_card_avatar
+from agentnave.naming import UNKNOWN_MODEL, cli_label
 from agentnave.store import Conversation, EntryRecord, RoundRecord, SeatRunRecord, TaskRecord
 
 if TYPE_CHECKING:
@@ -49,10 +52,8 @@ class CardMemberPayload(TypedDict):
     ref: str  # the invocation id of a task, the seat id of a meeting seat
     visible: bool
     provider: NotRequired[str]
-    cli: NotRequired[str]
-    name: NotRequired[str]
-    model: NotRequired[str]
-    effort: NotRequired[str]
+    name: NotRequired[str]  # model · effort · CLI
+    character: NotRequired[str]  # the built-in head drawn in character mode
     task: NotRequired[str]
     status: NotRequired[CardStatus]
     started: NotRequired[str]
@@ -63,6 +64,7 @@ class CardMemberPayload(TypedDict):
 
 class CardStatePayload(TypedDict):
     kind: Literal["work", "meeting"]
+    avatar: NotRequired[Literal["logo", "character"]]  # settings.json card_avatar
     visible: bool
     done: bool  # every member ended: the card stops refreshing
     members: list[CardMemberPayload]
@@ -188,6 +190,19 @@ def _workspaces(
     return {named, *runtime.card_workspaces}
 
 
+def _who(provider: str, model: str | None, effort: object) -> CardMemberPayload:
+    """Who a member is: provider, the name as model · effort · CLI, and its head."""
+    short = (model or "").rsplit("/", 1)[-1] or UNKNOWN_MODEL
+    parts = [short, str(effort) if effort else "", cli_label(provider)]
+    return {
+        "ref": "",
+        "visible": True,
+        "provider": provider,
+        "name": " · ".join(part for part in parts if part),
+        "character": character(provider, model),
+    }
+
+
 # Work cards
 
 
@@ -211,23 +226,14 @@ def task_member(reader: _Reader, ref: CardTaskRef) -> CardMemberPayload:
     located = _locate(reader, ref)
     if located is None:
         return {"ref": ref.invocation_id, "visible": False}
-    state, task = located
-    identity = task_identity(state, task)
-    status = reader.live_status(ref.invocation_id, _SAVED_STATUS.get(task.status, "failed"))
-    member: CardMemberPayload = {
-        "ref": ref.invocation_id,
-        "visible": True,
-        "provider": task.provider,
-        "cli": identity["cli"],
-        "name": identity["spoken_name"],
-        "model": task.reported_model
-        or reader.manager.reported_model(ref.invocation_id)
-        or task.model,
-        "status": status,
-        "started": task.time,
-    }
-    if task.effort:
-        member["effort"] = task.effort
+    _state, task = located
+    model = task.reported_model or reader.manager.reported_model(ref.invocation_id) or task.model
+    member = _who(task.provider, model, task.effort)
+    member["ref"] = ref.invocation_id
+    member["status"] = reader.live_status(
+        ref.invocation_id, _SAVED_STATUS.get(task.status, "failed")
+    )
+    member["started"] = task.time
     if title := first_line(task.prompt):
         member["task"] = title
     if task.status == "running":
@@ -273,18 +279,11 @@ def seat_member(
 ) -> CardMemberPayload:
     seat = next((item for item in state.seats if item.id == run.seat_id), None)
     identity = seat_identity(state, run.seat_id, reported=run.reported_model, number=round_.number)
-    status = reader.live_status(invocation_id, _SAVED_STATUS.get(run.status, "failed"))
-    member: CardMemberPayload = {
-        "ref": run.seat_id,
-        "visible": True,
-        "provider": seat.provider if seat is not None else identity["provider"],
-        "cli": identity["cli"],
-        "name": identity["spoken_name"],
-        "model": identity["model"],
-        "status": status,
-    }
-    if seat is not None and (effort := seat.provider_options.get("effort")):
-        member["effort"] = str(effort)
+    provider = seat.provider if seat is not None else identity["provider"]
+    effort = seat.provider_options.get("effort") if seat is not None else None
+    member = _who(provider, identity["model"], effort)
+    member["ref"] = run.seat_id
+    member["status"] = reader.live_status(invocation_id, _SAVED_STATUS.get(run.status, "failed"))
     if title := first_line(run.instruction) or (seat.role if seat is not None else None):
         member["task"] = title
     if started is not None:
@@ -356,5 +355,9 @@ async def dispatch_card_state(
     """App-only: what the employees of one dispatch card are doing. Read-only."""
     reader = _Reader(ctx, manager_session_id)
     if meeting_id is not None:
-        return meeting_state(reader, meeting_id, round)
-    return work_state(reader, tasks or [])
+        state = meeting_state(reader, meeting_id, round)
+    else:
+        state = work_state(reader, tasks or [])
+    # Read on every refresh, so open cards follow a change in the App.
+    state["avatar"] = "character" if read_card_avatar() == "character" else "logo"
+    return state

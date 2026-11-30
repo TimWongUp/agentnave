@@ -17,6 +17,7 @@ from typing import Any
 from mcp_types import ClientCapabilities
 
 from agentnave.models import Host
+from agentnave.naming import model_family
 
 EXTENSION_ID = "io.modelcontextprotocol/ui"
 MIME_TYPE = "text/html;profile=mcp-app"
@@ -38,15 +39,36 @@ def cards_enabled(host: Host, t3_mode: str, capabilities: ClientCapabilities | N
     return isinstance(mime_types, list) and MIME_TYPE in mime_types
 
 
+def _inlined(folder: str, pattern: str, mime: str) -> str:
+    images = {
+        path.stem: f"data:{mime};base64," + base64.b64encode(path.read_bytes()).decode()
+        for path in sorted((_DIR / folder).glob(pattern))
+    }
+    return json.dumps(images, separators=(",", ":"))
+
+
 @cache
 def card_html() -> str:
-    """The single-file card page with the CLI logos inlined as data URIs."""
-    logos = {
-        path.stem: "data:image/svg+xml;base64," + base64.b64encode(path.read_bytes()).decode()
-        for path in sorted((_DIR / "logos").glob("*.svg"))
-    }
+    """The single-file card page with the CLI logos and character heads as data URIs."""
     page = (_DIR / "card.html").read_text(encoding="utf-8")
-    return page.replace("/*__LOGOS__*/{}", json.dumps(logos, separators=(",", ":")))
+    page = page.replace("/*__LOGOS__*/{}", _inlined("logos", "*.svg", "image/svg+xml"))
+    return page.replace("/*__CHARACTERS__*/{}", _inlined("characters", "*.webp", "image/webp"))
+
+
+@cache
+def _characters() -> frozenset[str]:
+    return frozenset(path.stem for path in (_DIR / "characters").glob("*.webp"))
+
+
+# Family keys whose built-in character has another name (the tray's FAMILY_ART).
+_ART = {"gpt": "codex"}
+
+
+def character(provider: str, model: str | None) -> str:
+    """The built-in head for a model, as the tray's art.character picks it; default otherwise."""
+    family = model_family(model) or ("deepseek" if provider == "deepseek" else None)
+    art = _ART.get(family or "", family)
+    return art if art is not None and art in _characters() else "default"
 
 
 @cache

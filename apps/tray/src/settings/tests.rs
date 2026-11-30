@@ -30,7 +30,7 @@ fn settings_default_validate_and_save_atomically() {
     assert_eq!(max_running(root.path()), 2);
     assert_eq!(
         state(root.path())["settings"],
-        json!({"version": 1, "max_running": 2, "history_retention_days": null, "claude_interactive": true, "account_concurrency": {}})
+        json!({"version": 1, "max_running": 2, "history_retention_days": null, "claude_interactive": true, "account_concurrency": {}, "card_avatar": "logo"})
     );
     save(
         root.path(),
@@ -40,7 +40,7 @@ fn settings_default_validate_and_save_atomically() {
     let saved: Value = serde_json::from_slice(&fs::read(root.path().join(FILE)).unwrap()).unwrap();
     assert_eq!(
         saved,
-        json!({"version": 1, "max_running": 5, "future": true, "x": 1, "history_retention_days": null, "claude_interactive": true, "account_concurrency": {}})
+        json!({"version": 1, "max_running": 5, "future": true, "x": 1, "history_retention_days": null, "claude_interactive": true, "account_concurrency": {}, "card_avatar": "logo"})
     );
     // Saving one other key keeps the saved limit, and a broken saved limit falls back.
     save(root.path(), &json!({"version": 1, "y": 2})).unwrap();
@@ -239,5 +239,30 @@ fn account_concurrency_is_strict_and_a_broken_saved_map_does_not_block_saving() 
         assert_eq!(healed["settings"]["account_concurrency"], json!({}));
         assert_eq!(healed["settings"]["max_running"], 3);
         fs::remove_file(root.path().join(FILE)).unwrap();
+    }
+}
+
+#[test]
+fn card_avatar_defaults_to_logo_and_a_broken_saved_mode_does_not_block_saving() {
+    let root = tempfile::tempdir().unwrap();
+    assert_eq!(state(root.path())["settings"]["card_avatar"], "logo");
+    for mode in ["character", "logo"] {
+        save(root.path(), &json!({"version": 1, "card_avatar": mode})).unwrap();
+        assert_eq!(state(root.path())["settings"]["card_avatar"], mode);
+    }
+    for bad in [json!("photo"), json!(null), json!(1)] {
+        let document = json!({"version": 1, "card_avatar": bad});
+        let error = save(root.path(), &document).unwrap_err();
+        assert!(error.contains("card_avatar"), "{bad}: {error}");
+        fs::write(
+            root.path().join(FILE),
+            serde_json::to_vec(&document).unwrap(),
+        )
+        .unwrap();
+        assert!(state(root.path())["error"].is_string(), "{bad}");
+        save(root.path(), &json!({"version": 1, "max_running": 4})).unwrap();
+        let healed = state(root.path());
+        assert_eq!(healed["error"], Value::Null, "{bad}");
+        assert_eq!(healed["settings"]["card_avatar"], "logo");
     }
 }

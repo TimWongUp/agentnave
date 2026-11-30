@@ -203,6 +203,37 @@ print("Done ->", out_dir)`;
     videoBox.replaceChildren(...rows);
   }
 
+  // How dispatch cards in a host's chat draw employees: settings.json card_avatar (ADR-0140).
+  let cardAvatar = "logo";
+  const cardBox = h("div.s-card");
+  async function saveCardAvatar(choice) {
+    if (busy || choice === cardAvatar) return;
+    const previous = cardAvatar;
+    busy = true; cardAvatar = choice; renderCardAvatar();
+    try {
+      await AN.post("/app/settings", { version: 1, card_avatar: choice });
+      status.textContent = L("已保存", "Saved");
+    } catch (error) {
+      cardAvatar = previous;
+      status.textContent = error.message;
+    } finally {
+      busy = false; renderCardAvatar();
+    }
+  }
+  function renderCardAvatar() {
+    const label = L("头像", "Avatar");
+    const control = h("div.segment-control", { role: "radiogroup", "aria-label": label });
+    for (const [choice, text] of [["logo", "Logo"], ["character", L("小人头像", "Character")]]) {
+      const active = cardAvatar === choice;
+      const btn = h(`button.segment-btn${active ? ".active" : ""}`, {
+        type: "button", role: "radio", "aria-checked": String(active), disabled: busy,
+      }, text);
+      btn.addEventListener("click", () => void saveCardAvatar(choice));
+      control.append(btn);
+    }
+    cardBox.replaceChildren(h("div.s-row", {}, h("span.s-label", {}, label), control));
+  }
+
   window.addEventListener("agentnave:preferences", ({ detail }) => {
     if (["static", "video-272", "video-544"].includes(detail?.character_style)) {
       styleChoice = detail.character_style;
@@ -340,9 +371,17 @@ print("Done ->", out_dir)`;
   const motionGroup = document.getElementById("avatar-motion-group");
   root.append(h("div.s-group", {}, h("h2.s-title", {}, L("角色动画", "Character animation")), videoBox),
     ...(motionGroup ? [motionGroup] : []),
+    h("div.s-group", {}, h("h2.s-title", {}, L("派发卡片", "Dispatch cards")), cardBox),
     h("div.s-group", {}, h("h2.s-title", {}, L("自定义 CSS 形象（按模型家族）", "Custom CSS characters (per model family)"), h("span.s-title-aside", {}, guideBtn)), cssModeNote, grid), guideDialog);
   renderVideoPacks();
+  renderCardAvatar();
   void loadPacks();
+  fetch("/app/settings", { cache: "no-store" }).then((r) => (r.ok ? r.json() : {})).then((data) => {
+    if (["logo", "character"].includes(data?.settings?.card_avatar)) {
+      cardAvatar = data.settings.card_avatar;
+      renderCardAvatar();
+    }
+  }).catch(() => {});
   fetch("/app/preferences", { cache: "no-store" }).then((r) => (r.ok ? r.json() : {})).then((data) => {
     const saved = data?.effective?.general?.character_style || data?.preferences?.general?.character_style;
     if (["static", "video-272", "video-544"].includes(saved)) {

@@ -34,7 +34,7 @@ Send one employee a task and the result goes back only to the boss, or bring 2�
 
 Desks, the meeting room and every conversation at a glance, and the menu bar shows who is working at any time. Characters follow the model family, or upload your own set. When a host exits, the tasks it started are cancelled and its meeting seats are marked absent for that round; if the service itself is killed before it can clean up, they show as interrupted the next time you open the app. Orphaned tasks never stay running forever.
 
-When Antigravity is the boss, every dispatch or meeting adds a card to the chat: it shows how many employees are working and the latest activity, and opens to each employee's task, model and latest reply.
+When Antigravity is the boss, every dispatch or meeting adds a card to the chat: it shows how many employees are working and the latest activity, and opens to each employee's task, model and latest reply. In the App, Settings → Characters chooses whether employees show their CLI logo or their model's character head.
 
 ### 🎧 An office you can hear
 

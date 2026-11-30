@@ -1,7 +1,7 @@
 //! App settings shared with the service: `settings.json` in the data root.
 //!
-//! The service reads `max_running` and `account_concurrency` before each start and retention
-//! before each cleanup pass. The App also caps how many desks an office draws. Only the App writes
+//! The service reads `max_running` and `account_concurrency` before each start, retention
+//! before each cleanup pass and `card_avatar` on each dispatch card refresh (ADR-0140). The App also caps how many desks an office draws. Only the App writes
 //! the file.
 
 use std::fs;
@@ -20,7 +20,7 @@ const ACCOUNT_CONCURRENCY: std::ops::RangeInclusive<u64> = 1..=10;
 pub const DEFAULT_ACCOUNT_CONCURRENCY: u64 = 5;
 
 pub fn defaults() -> Value {
-    json!({"version": 1, "max_running": DEFAULT_MAX_RUNNING, "history_retention_days": null, "claude_interactive": true, "account_concurrency": {}})
+    json!({"version": 1, "max_running": DEFAULT_MAX_RUNNING, "history_retention_days": null, "claude_interactive": true, "account_concurrency": {}, "card_avatar": "logo"})
 }
 
 /// Each CLI's per-account limit: a missing map is empty and `null` means no limit. Unknown CLIs
@@ -72,12 +72,20 @@ pub fn validate(document: &Value) -> Result<Value, String> {
         Some(value) => value.as_bool().ok_or("claude_interactive 必须为布尔值")?,
     };
     let account_concurrency = account_limits(object.get("account_concurrency"))?;
+    let card_avatar = match object.get("card_avatar") {
+        None => "logo",
+        Some(value) => value
+            .as_str()
+            .filter(|mode| matches!(*mode, "logo" | "character"))
+            .ok_or("card_avatar 必须为 logo 或 character")?,
+    };
     Ok(json!({
         "version": 1,
         "max_running": max_running,
         "history_retention_days": retention,
         "claude_interactive": claude_interactive,
         "account_concurrency": account_concurrency,
+        "card_avatar": card_avatar,
     }))
 }
 
@@ -151,6 +159,13 @@ pub fn save(root: &Path, document: &Value) -> Result<(), String> {
     // The same for a broken saved account map.
     if account_limits(merged.get("account_concurrency")).is_err() {
         merged.remove("account_concurrency");
+    }
+    // And for a card avatar mode this build does not know.
+    if merged
+        .get("card_avatar")
+        .is_some_and(|mode| !matches!(mode.as_str(), Some("logo" | "character")))
+    {
+        merged.remove("card_avatar");
     }
     merged.extend(given.clone());
     let known = validate(&Value::Object(merged.clone()))?;

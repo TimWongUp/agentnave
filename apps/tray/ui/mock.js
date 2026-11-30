@@ -1075,6 +1075,7 @@ All checks passed!
     error: null,
   });
   let mockRetentionDays = null;
+  let mockCardAvatar = "logo";
   let mockVoiceCacheBytes = 14820352, mockPlayer = null;
   const mockVoice = {
     enabled: true,
@@ -1303,7 +1304,7 @@ All checks passed!
       const provider = new URLSearchParams(path.split("?")[1]).get("provider");
       return { provider, models: (mockDecisionModels[provider] || []).map((id) => ({ id, name: id })) };
     }
-    if (path === "/app/settings") return { settings: { version: 1, max_running: 8, history_retention_days: mockRetentionDays, claude_interactive: true, account_concurrency: {} } };
+    if (path === "/app/settings") return { settings: { version: 1, max_running: 8, history_retention_days: mockRetentionDays, claude_interactive: true, account_concurrency: {}, card_avatar: mockCardAvatar } };
     if (path === "/app/preferences") return preferencesView();
     if (path === "/app/characters" || path === "/avatars/avatar-settings" || path === "/app/video-packs") return {};
     if (path === "/app/storage") return { path: "/preview/.agentnave", bytes: 48234496, retention_days: mockRetentionDays };
@@ -1463,7 +1464,8 @@ All checks passed!
     if (path === "/app/settings") {
       if (q.has("preview")) throw Object.assign(new Error("预览版不修改正式数据"), { status: 403 });
       if (Object.hasOwn(body, "history_retention_days")) mockRetentionDays = body.history_retention_days;
-      return { settings: { version: 1, max_running: 8, history_retention_days: mockRetentionDays, claude_interactive: true, account_concurrency: {} } };
+      if (Object.hasOwn(body, "card_avatar")) mockCardAvatar = body.card_avatar;
+      return { settings: { version: 1, max_running: 8, history_retention_days: mockRetentionDays, claude_interactive: true, account_concurrency: {}, card_avatar: mockCardAvatar } };
     }
     if (path === "/app/voice") {
       Object.assign(mockVoice, body);
