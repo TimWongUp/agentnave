@@ -2,6 +2,7 @@
 
 - 状态：部分取代
 - 日期：2026-10-24
+- [ADR-0115](0115-tray-git-status-and-basic-ops.md) 对提交说明与 PR 内容可手填的补充，已随其 Git 写操作由 [ADR-0126](0126-tray-git-status-read-only.md) 撤掉。
 - 权限参数不能在 App 编辑的取舍由 [ADR-0032](0032-cli-permission-tiers.md) 修订
 - 档位条与默认模型交互由 [ADR-0035](0035-member-cards-one-row-per-cli.md) 取代
 - 不手填约束由 [ADR-0037](0037-app-writes-orchestration-rules.md) 修订：允许自定义编排规则。

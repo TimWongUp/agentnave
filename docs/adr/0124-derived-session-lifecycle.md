@@ -2,6 +2,7 @@
 
 - 状态：已被 [ADR-0139](0139-remove-derived-sessions-plain-terminal.md) 取代（去掉派生会话）
 - 日期：2026-11-25
+- 取代前：第 4 节按会话读取的推迟由 [ADR-0128](0128-derived-session-full-conversation.md) 作废；第 1 节办公室分区、左栏停留在父办公室与父工作区终端宽由 [ADR-0130](0130-derived-office-and-boss-side-list.md) 修订；第 3 节「关闭」派生终端改称「结束」由 [ADR-0132](0132-single-end-terminal-action.md) 修订。
 - 修订：[ADR-0109](0109-in-app-derived-sessions.md)
   - 第 1 节「派生终端在 App 左栏挂在派发它的 agent 下方」：补上状态与办公室分区（本篇第 1 节）。
   - 第 2 节「这条只写在 Manager Skill 里」：改写进工具参数描述（第 4 节）。
