@@ -20,7 +20,7 @@
 
 ## 一场会议怎么跑
 
-1. `run_round(title, members, cwd, review=true)` 开会；用户在 App 中观看，参会 CLI 只接收公开条目。
+1. `run_round(title, members, cwd, review=true)` 开会（省略 `members` 时按 App 的开会席位开会）；用户在 App 中观看，参会 CLI 只接收公开条目。
 2. 需要时 `run_round(group_id, prompt)` 以主持人身份开场；`run_round(group_id, seats, order, prompt, instructions)` 出题。并联轮里所有人同时独立作答；串联轮按名单依次作答、后者看得到前者。私密指令只发给对应席位。
 3. `wait` 对轮次返回 `review_needed` 时，用 `read_conversation` 或返回的 `output` 查看待审回答，再 `decide_answers`。并联轮全员结束后一起审，全部决定后按名单一次公开；串联轮逐席审，决定后才轮到下一席。
 4. 选择 `private` 的回答不进入会议室，也不会进入任何其他席位的输入；它留在 boss 与该席之间，App 显示为该工位给 boss 的「🔒 未公开」回复。该席自己的原生会话仍记得它，下一次轮到它时会被告知这一回答未公开。失败、受阻、取消自动记为缺席，不需审核。

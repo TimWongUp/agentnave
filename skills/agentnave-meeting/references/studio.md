@@ -14,12 +14,12 @@ AgentNave 把私聊任务和会议室都保存到数据目录（默认 `~/.agent
 
 ## 开会议室
 
-`run_round(title, members, cwd, prompt, seats, manager_session_id, order?, review?, isolated?)` 一次新建会议室并启动第 1 轮，返回的 `group_id` 也是会话 ID；只准备会议室时省略 `prompt` 和 `seats`。之后用 `run_round(group_id, seats, order, prompt, manager_session_id)` 继续，重启后仍可用同一 ID，各席续接自己的原生会话；只能继续本聊天 `manager_session_id` 建的会议室，无归属的旧会议室只读，需新建。
+`run_round(title, cwd, prompt, manager_session_id, members?, seats?, order?, review?, isolated?)` 一次新建会议室并启动第 1 轮，返回的 `group_id` 也是会话 ID；只准备会议室时传 `members`、省略 `prompt` 和 `seats`。省略 `members` 和 `seats` 时服务按 App 的开会席位和备选开会、全体答第 1 轮，席位 id 按 App 席位主选 CLI 依次命名（codex、claude、claude-2…），用了备选也不变，续会和 `instructions` 按这些 id 写；App 未配席位或有空位时被拒。之后用 `run_round(group_id, seats, order, prompt, manager_session_id)` 继续，重启后仍可用同一 ID，各席续接自己的原生会话；只能继续本聊天 `manager_session_id` 建的会议室，无归属的旧会议室只读，需新建。
 
 - **席位**：每席沿用原生权限和工具、各自 `cwd` 与显式 `provider_options`；席位只共享已提交条目，私密指令只给对应席位。席位参数只能在新建会议时给，可选传有序备选 `fallbacks`（每项 `provider` 与可选 `account`，最多 3 项，开会创建且未显式指定 `model` 时由服务按顺序挑第一个可用候选，实际改用备选时回执附 `seat_fallback`）。并联写代码的席位各用 boss 事先准备好的独立 worktree（席位不能用 `isolation` 新建）。
 - **轮次**：同组同时一轮；`run_round` 保持默认 `wait=false`，先返回 `round_id`，再按回执 `next` 收结果；不自动重试，不设每席截止时间。串联轮只占一个运行名额，但到最后一席启动前（包括等待审核时）一直占着。会议室可跨服务重启继续，运行中的进程和句柄不恢复。
 - **委员会**：两轮 `parallel`，先各自给根因与方案，再看过上一轮公开的答案后补充或修正；boss 汇报结论、共识、保留的异议及如何收敛。用户要求最终收束时再加一轮 `serial`，后发言者在前者基础上回应、收束。
-- **boss 主动开会**（全局规则的档位允许时）：人数和成员按规则块里的「开会默认」一行（或在开启会议规则时从 `list_members` 的 `meeting` 读取实时可用席位与备选），指定了席位的传主选及该席列出的 `fallbacks`、不传 `model` 和 `effort`，由服务按员工「开会」的设置补上，派发后核对 `defaults_applied` 与 `seat_fallback`；其余由 boss 从会议默认组员里选；规则块没写时默认 3 席，从会议默认组员里选，不要求不同 CLI 或不同模型；两轮 `parallel` 后由 boss 综合，仍有实质分歧就在总结里列出分歧和各方理由交用户决定，不另加轮次，也不另派模型裁决。用户点名的人数、成员、轮数优先。
+- **boss 主动开会**（全局规则的档位允许时）：成员和人数都没指定、且 App 席位配齐时省略 `members` 和 `seats`；人数另有指定或席位未配齐时传完整 `members`，保留适用的已配席位与备选（从 `list_members` 的 `meeting` 取），其余由 boss 从会议默认组员里选，App 未配时默认 3 席，不要求不同 CLI 或不同模型。不传 `model` 和 `effort`，派发后核对 `defaults_applied` 与 `seat_fallback`。两轮 `parallel` 后由 boss 综合，仍有实质分歧就在总结里列出分歧和各方理由交用户决定，不另加轮次，也不另派模型裁决。用户点名的人数、成员、轮数优先。
 - **主持人**：`run_round(group_id, prompt, manager_session_id)` 不带 `seats` 时，在轮次之间发一条公开发言，不启动组员，也不增加轮次，所有席位下一轮作为数据收到。私密信息放 `instructions`，不要写进公开任务或主持人发言。
 - **会议总结**：收齐本场轮次终态并处理完审核后，boss 综合各轮写总结，汇报结论、共识与保留的异议；席位列出的待决定项写进总结，随总结交给用户，需要席位补做时下一轮点名。把准备发给用户的总结正文原样写入同一会议：`run_round(group_id, prompt="会议总结\n\n" + 总结正文, manager_session_id=...)`，省略 `seats`。收到保存成功的 `message_id` 后，把同一份总结回复用户；写入失败时如实说明总结未保存到会议。
 

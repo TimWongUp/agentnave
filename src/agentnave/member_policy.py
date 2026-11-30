@@ -77,7 +77,7 @@ def select_model(
             result["model"] = default
             applied.append("model")
     pool = model_pool(cli, selection)
-    pool_hint = f"; allowed models: {', '.join(pool)}" if scenario and pool else ""
+    pool_hint = f"; allowed models: {', '.join(pool)}" if pool else ""
     if "model" not in result and pool:
         raise ValueError(f"Model is required in {mode}.{provider}{pool_hint}")
     if "model" in result:

@@ -71,7 +71,8 @@ T3_RECOMMEND_NEXT = (
     "For each selected item, call T3's delegate_task once copying target (including options: [] "
     "when empty) and clientRequestId verbatim; each seat's account, model, and reasoning options "
     "are user-chosen settings, so use delegate_task even for the same CLI instead of built-in "
-    "subagents or start_agent. Put the full self-contained brief in delegate_task and append "
+    "subagents or start_agent. Put the full self-contained brief (deliverable, done criteria, "
+    "editable scope, and for investigations when to stop) in delegate_task and append "
     "brief_suffix verbatim when present. Only if T3 creates no task and explicitly rejects the "
     "instance, model, or option, retry once with the next candidate using the same "
     "clientRequestId (never drop a rejected option silently) and tell the user which candidate "
@@ -90,6 +91,9 @@ T3_STAGED_NEXT = (
 )
 
 T3_WRITE_NEXT = (
+    ' Start each write item with isolation: "worktree" unless outside a git repo, depending on '
+    "uncommitted edits, asked to edit in place, or already in its target worktree as the only "
+    'writer (then "shared").'
     " Write/worktree wrap-up: do not call t3_worktree_handoff proactively; after a worktree "
     "child finishes, call t3_thread_read(childThreadId) for its authoritative worktreePath and "
     "branch, inspect commits and working-tree changes, and integrate them. Then clean up or keep "

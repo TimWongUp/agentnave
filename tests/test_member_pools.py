@@ -294,7 +294,8 @@ async def test_seats_and_meetings_reject_the_cli_pool_without_rebinding(
         apply_task_defaults("pi", None, {"model": "new"}, [], frozenset(), Host("claude", "env"))
     with pytest.raises(ValueError, match="Model is required") as missing:
         apply_task_defaults("pi", None, {}, [], frozenset(), Host("claude", "env"))
-    assert "old" not in str(missing.value)
+    # The error names the models the boss may pass, here the discussion pool tasks fall back to.
+    assert str(missing.value).endswith("allowed models: old")
 
 
 @pytest.mark.asyncio

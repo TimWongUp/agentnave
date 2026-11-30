@@ -148,9 +148,12 @@ def resolve(provider: str, account: str | None) -> Account | None:
     for found in document.accounts if document is not None else ():
         if found.id == account and found.provider == provider:
             return found
+    ids = (
+        [found.id for found in document.accounts if found.provider == provider] if document else []
+    )
     raise ValueError(
-        f"Account {account!r} is not registered for {provider} in accounts.json; add it in the "
-        "AgentNave App or choose another account, or omit account for the default one"
+        f"Account {account!r} is not registered for {provider} in accounts.json; registered: "
+        f"{', '.join(ids) or 'none'}. Add it in the AgentNave App or pick a registered account."
     )
 
 
