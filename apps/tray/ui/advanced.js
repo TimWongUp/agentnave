@@ -62,25 +62,16 @@
     seats: trimSeats(doc?.meeting?.seats || []).map(meetingSeat),
   });
   const meetingLive = (doc) => Boolean(doc) && [doc.preset, ...Object.values(doc.apps || {})].some((mode) => MEETING_MODES.includes(mode));
-  const meetingChoiceText = (choice, parts) => {
-    if (!choice || !PROVIDER_NAMES[choice.provider] || (choice.account && !accountLabel(choice.account))) return "";
-    const template = choice.account && parts.seat_provider_account ? parts.seat_provider_account : parts.seat_provider;
-    return template.replace("{name}", PROVIDER_NAMES[choice.provider]).replace("{provider}", choice.provider).replace("{account}", choice.account || "");
-  };
+  const meetingChoiceKnown = (choice) => Boolean(choice && PROVIDER_NAMES[choice.provider] && (!choice.account || accountLabel(choice.account)));
   function meetingLine(doc) {
     const parts = orchestration?.presets?.meeting_parts;
     if (!parts || !doc?.meeting) return "";
     const { count, seats } = meetingOf(doc);
-    const named = seats.slice(0, count).map((seat) => {
-      if (!seat) return "";
-      const choices = [seat, ...(seat.fallbacks || [])].map((choice) => meetingChoiceText(choice, parts)).filter(Boolean);
-      if (!choices.length) return "";
-      const [primary, ...fallbacks] = choices;
-      if (!fallbacks.length || !parts.seat_fallbacks) return primary;
-      return parts.seat_fallbacks.replace("{seat}", primary).replace("{fallbacks}", fallbacks.join(parts.fallback_separator ?? " → "));
-    }).filter(Boolean);
-    const template = !named.length ? parts.none : named.length === count ? parts.all : parts.some;
-    return template.replace("{count}", String(count)).replace("{seats}", named.join(parts.separator));
+    const configured = seats.slice(0, count).filter((seat) =>
+      Boolean(seat) && [seat, ...(seat.fallbacks || [])].some(meetingChoiceKnown)
+    ).length;
+    const template = !configured ? parts.none : configured === count ? parts.all : parts.some;
+    return template.replace("{count}", String(count));
   }
   const usesCustom = (doc) => doc?.preset === "custom" || Object.values(doc?.apps || {}).includes("custom");
   // The fixed catalog, or nothing from a page that was not given one: its roles are then left as saved.

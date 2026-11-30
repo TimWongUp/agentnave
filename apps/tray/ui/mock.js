@@ -213,11 +213,10 @@
       meeting: null,
       meetings_parts: { head: "## AgentNave 编排偏好\n\n- （示例）只开会的规则", tail: "\n- （示例）开完会再收尾。" },
       meeting_parts: {
-        default_count: 3, separator: "、", fallback_separator: " → ",
-        seat_provider: "{name}（provider=`{provider}`）",
-        seat_provider_account: "{name}（provider=`{provider}`、account=`{account}`）",
-        seat_fallbacks: "{seat}（备选：{fallbacks}）",
-        all: "\n- 开会默认 {count} 席：{seats}。", some: "\n- 开会默认 {count} 席：{seats}，其余由 boss 选。", none: "\n- 开会默认 {count} 席，成员由 boss 选。",
+        default_count: 3, separator: "、",
+        all: "\n- 开会成员和人数以用户点名为准，超过 6 席须用户指定；两者都没点名时省略 `members` 和 `seats`，按 App 配好的 {count} 席开会，否则传完整的 `members`。",
+        some: "\n- 开会默认 {count} 席，App 只配了部分席位：从 `list_members` 的 `meeting` 取已配席位（含备选）补齐后传 `members`；成员和人数以用户点名为准，超过 6 席须用户指定。",
+        none: "\n- 开会默认 {count} 席，成员由 boss 选；成员和人数以用户点名为准，超过 6 席须用户指定。",
       },
       split_parts: {
         base: "## AgentNave 编排偏好\n\n- （示例）分工协作的规则", parallel_writes_asked: "\n- 并行写入须用户本人指明。", parallel_writes_own: "\n- 并行写入由 boss 判断。",

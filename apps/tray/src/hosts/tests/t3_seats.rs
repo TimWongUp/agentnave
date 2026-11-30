@@ -162,7 +162,7 @@ fn t3_seats_route_validates_reads_t3_cache_and_syncs_rules_on_save_disable_and_d
     assert_eq!(saved_res["saved"], true);
     assert_eq!(saved_res["failures"], json!([]));
 
-    let t3_heading = "### 在 T3 Code 里这样派，不用上面的派法和工位";
+    let t3_heading = "### 在 T3 Code 里：不用上面的派法和工位";
     let claude_md = fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap();
     assert!(claude_md.contains("# 我的规则"));
     assert!(claude_md.contains("### 不在 T3 Code 里时这样派"));
@@ -262,7 +262,7 @@ fn broken_t3_seats_file_leaves_rules_alone_and_uninstall_still_cleans_up() {
         200
     );
     assert_eq!(post(&reader, "/app/t3-seats", &valid_doc(true)).status, 200);
-    let t3_heading = "### 在 T3 Code 里这样派，不用上面的派法和工位";
+    let t3_heading = "### 在 T3 Code 里：不用上面的派法和工位";
     let before = fs::read_to_string(home.join(".codex/AGENTS.md")).unwrap();
     assert!(before.contains(t3_heading));
 

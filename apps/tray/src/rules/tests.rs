@@ -190,7 +190,7 @@ fn the_block_goes_once_into_each_connected_app_and_leaves_the_rest_untouched() {
                 .contains("开会默认")
         );
     }
-    let partial_seats = "\n- 开会默认 4 席：Codex CLI（provider=`codex`）、Antigravity CLI（provider=`antigravity`），其余由 boss 选；同一个 CLI 或模型可以占多席。用户点名的成员和人数优先，超过 6 席须用户指定。";
+    let partial_seats = "\n- 开会默认 4 席，App 只配了部分席位：从 `list_members` 的 `meeting` 取已配席位（含备选）补齐后传 `members`；成员和人数以用户点名为准，超过 6 席须用户指定。";
     let doc_partial = json!({
         "preset": "meetings",
         "custom": "用户自写规则",
@@ -225,7 +225,7 @@ fn the_block_goes_once_into_each_connected_app_and_leaves_the_rest_untouched() {
             .unwrap()
             .contains("开会默认")
     );
-    let all_seats = "\n- 开会默认 2 席：Codex CLI（provider=`codex`）、Codex CLI（provider=`codex`）；同一个 CLI 或模型可以占多席。用户点名的成员和人数优先，超过 6 席须用户指定。";
+    let all_seats = "\n- 开会成员和人数以用户点名为准，超过 6 席须用户指定；两者都没点名时省略 `members` 和 `seats`，按 App 配好的 2 席开会，否则传完整的 `members`。";
     let doc_all = json!({
         "meeting": {
             "count": 2,
@@ -237,9 +237,10 @@ fn the_block_goes_once_into_each_connected_app_and_leaves_the_rest_untouched() {
     });
     for mode in ["meetings", "split", "decision"] {
         let generated = text_of(&doc_all, mode).unwrap();
-        assert!(generated.contains(all_seats) && !generated.contains("其余由 boss 选"));
+        assert!(generated.contains(all_seats) && !generated.contains("App 只配了部分席位"));
     }
-    let no_seats = "\n- 开会默认 5 席，成员由 boss 选；同一个 CLI 或模型可以占多席。用户点名的成员和人数优先，超过 6 席须用户指定。";
+    let no_seats =
+        "\n- 开会默认 5 席，成员由 boss 选；成员和人数以用户点名为准，超过 6 席须用户指定。";
     for doc_none in [
         json!({"meeting": {"count": 5}}),
         json!({"meeting": {"count": 5, "seats": [null, null]}}),
@@ -493,29 +494,25 @@ fn role_switches_remove_generated_seats_without_losing_bindings_or_custom_text()
         "worker_writing":{"easy":{"provider":"claude","model":"haiku"}},
         "worker":{"hard":{"provider":"codex","model":"gpt"}}});
     let generated = text_of(&document, "split").unwrap();
-    assert!(generated.contains("worker-writing-easy"));
-    assert!(generated.contains("worker-writing-hard"));
+    assert!(generated.contains("worker-writing-easy/-hard"));
     assert!(!generated.contains("`worker-hard`"));
     assert!(!generated.contains("worker-frontend"));
     assert!(!generated.contains("explorer-web"));
     assert!(generated.contains("同难度专项优先"));
     assert!(!generated.contains("-medium"));
     // A bound medium seat changes its group's line only; the custom text drops it with the seat.
-    let line = "简单用 `worker-writing-easy`，中等用 `worker-writing-medium`，困难用 `worker-writing-hard`。";
+    let line = "- 写作（可写，`worker-writing-easy/-medium/-hard`）：写、改、翻译给人看的文章、文案和报告；代码里的注释和说明归通用执行。";
     document["worker_writing"]["medium"] = json!({"provider":"codex","model":"gpt"});
     let with_medium = text_of(&document, "split").unwrap();
     assert!(with_medium.contains(line));
-    assert_eq!(
-        with_medium.replace("，中等用 `worker-writing-medium`", ""),
-        generated
-    );
+    assert_eq!(with_medium.replace("/-medium", ""), generated);
     document["custom"] = json!(format!("{with_medium}\n用户正文"));
     document["worker_writing"]
         .as_object_mut()
         .unwrap()
         .remove("medium");
     let dropped = text_of(&document, "custom").unwrap();
-    assert!(!dropped.contains("-medium") && dropped.contains("worker-writing-hard"));
+    assert!(!dropped.contains("-medium") && dropped.contains("worker-writing-easy/-hard"));
     assert!(dropped.contains("用户正文"));
     document["custom"] = json!(format!(
         "{generated}\n- 本偏好不决定何时评审，用户要求或其规则要求时才评审。评审时有 agentnave-review Skill 就按它定级、选工位，不另派 Explorer；没有时派 Explorer，不交给写这段代码的 Worker，尽量换模型。\n用户自写要求：保留引用来源。"
@@ -525,7 +522,7 @@ fn role_switches_remove_generated_seats_without_losing_bindings_or_custom_text()
     assert!(!custom.contains("worker-writing"));
     assert!(!custom.contains("Explorer"));
     assert!(!custom.contains("Worker"));
-    assert!(custom.contains("再不行由 boss 评审"));
+    assert!(custom.contains("再不行 boss 评审"));
     assert!(custom.contains("用户自写要求：保留引用来源。"));
     assert_eq!(document["worker_writing"]["easy"]["model"], "haiku");
     document["image_generation"] = json!({"provider":"codex","model":"chat"});
@@ -641,16 +638,14 @@ fn image_rule_and_meeting_seats_distinguish_claude_accounts() {
         "meeting": {"count": 2, "seats": [{"provider": "claude", "account": "a1"}, {"provider": "claude"}]}
     });
     let line = catalog::meeting_line(&meeting_doc).unwrap();
-    assert!(line.contains("Claude Code（provider=`claude`、account=`a1`）"));
-    assert!(line.contains("、Claude Code（provider=`claude`）"));
+    assert!(line.contains("按 App 配好的 2 席开会"));
     let fallback_meeting_doc = json!({
         "preset": "meetings",
         "meeting": {
             "count": 2,
             "seats": [
                 {
-                    "provider": "claude",
-                    "account": "a1",
+                    "provider": "unknown",
                     "fallbacks": [{"provider": "codex"}, {"provider": "claude"}]
                 },
                 {"provider": "codex"}
@@ -659,19 +654,17 @@ fn image_rule_and_meeting_seats_distinguish_claude_accounts() {
     });
     let fallback_line = catalog::meeting_line(&fallback_meeting_doc).unwrap();
     assert!(
-        fallback_line.contains(
-            "Claude Code（provider=`claude`、account=`a1`）（备选：Codex CLI（provider=`codex`） → Claude Code（provider=`claude`））"
-        ),
+        fallback_line.contains("按 App 配好的 2 席开会"),
         "{fallback_line}"
     );
-    let legacy_doc = json!({
+    let partial_meeting_doc = json!({
         "preset": "meetings",
-        "meeting": {"count": 2, "seats": [{"provider": "claude"}, {"provider": "codex"}]}
+        "meeting": {"count": 2, "seats": [{"provider": "unknown"}, {"provider": "codex"}]}
     });
     assert!(
-        catalog::meeting_line(&legacy_doc)
+        catalog::meeting_line(&partial_meeting_doc)
             .unwrap()
-            .contains("Claude Code（provider=`claude`）、Codex CLI（provider=`codex`）")
+            .contains("开会默认 2 席，App 只配了部分席位")
     );
 
     let home = tempfile::tempdir().unwrap();
@@ -902,7 +895,7 @@ fn split_and_decision_share_body_and_switches_with_distinct_dispatch_tails() {
     assert!(text_of(&meeting, "decision").unwrap().contains(&format!(
         "{}{}{}",
         section("meetings_when_asked"),
-        "\n- 开会默认 4 席，成员由 boss 选；同一个 CLI 或模型可以占多席。用户点名的成员和人数优先，超过 6 席须用户指定。",
+        "\n- 开会默认 4 席，成员由 boss 选；成员和人数以用户点名为准，超过 6 席须用户指定。",
         section("dispatch_decision"),
     )));
     // Payload drops parallel keys and gives split and decision matching part shapes.
@@ -998,7 +991,7 @@ fn t3_rule_follows_mode_for_claude_codex_antigravity_and_codebuddy_only_and_rest
     let non_t3_heading = catalog::section("t3_non_t3_heading");
     assert_eq!(non_t3_heading, "\n\n### 不在 T3 Code 里时这样派\n");
     assert_eq!(boss_suffix, custom_suffix);
-    assert!(boss_suffix.starts_with("\n\n### 在 T3 Code 里这样派，不用上面的派法和工位\n\n"));
+    assert!(boss_suffix.starts_with("\n\n### 在 T3 Code 里：不用上面的派法和工位\n\n"));
     assert!(boss_suffix.contains("不带任务先取 T3 工位"));
     assert!(decision_suffix.contains("由决策模型选工位"));
     assert!(boss_suffix.contains("用户点名 CLI、T3 账号或模型时"));
@@ -1043,14 +1036,14 @@ fn t3_rule_follows_mode_for_claude_codex_antigravity_and_codebuddy_only_and_rest
     let meetings = json!({"preset": "meetings"});
     for (_, text) in wanted(&apps, h, &meetings, Some(&t3)) {
         assert!(!text.contains("### 不在 T3 Code 里时这样派"));
-        assert!(!text.contains("### 在 T3 Code 里这样派"));
+        assert!(!text.contains("### 在 T3 Code 里"));
     }
 
     // 3. Grok alone (Claude not connected) is not selected, so it gets no T3 sectioning in split mode.
     let only_grok = [app("grok", "grok", "Grok", ".grok")];
     let grok_wanted = wanted(&only_grok, h, &json!({"preset": "split"}), Some(&t3));
     assert!(grok_wanted.iter().all(|(_, text)| {
-        !text.contains("### 不在 T3 Code 里时这样派") && !text.contains("### 在 T3 Code 里这样派")
+        !text.contains("### 不在 T3 Code 里时这样派") && !text.contains("### 在 T3 Code 里")
     }));
 
     // 4. Split and decision modes split dispatch into two h3 sections for Claude/Codex/Antigravity/CodeBuddy only;
@@ -1077,7 +1070,7 @@ fn t3_rule_follows_mode_for_claude_codex_antigravity_and_codebuddy_only_and_rest
         );
         assert!(!expected_t3.contains("\n\n\n"), "{mode} has triple newline");
         assert!(expected_t3.contains("\n\n### 不在 T3 Code 里时这样派\n\n- "));
-        assert!(expected_t3.contains("\n\n### 在 T3 Code 里这样派，不用上面的派法和工位\n\n- "));
+        assert!(expected_t3.contains("\n\n### 在 T3 Code 里：不用上面的派法和工位\n\n- "));
         for (_, text) in wanted(&apps, h, &doc, None) {
             assert_eq!(text, plain, "{mode} with T3 off must match plain");
         }
@@ -1107,7 +1100,12 @@ fn t3_rule_follows_mode_for_claude_codex_antigravity_and_codebuddy_only_and_rest
     assert!(claude_split.contains(own_claude));
     assert!(claude_split.contains("### 不在 T3 Code 里时这样派"));
     assert!(claude_split.contains(boss_suffix.as_str()));
-    assert_eq!(claude_split.matches("### 在 T3 Code 里这样派").count(), 1);
+    assert_eq!(
+        claude_split
+            .matches("### 在 T3 Code 里：不用上面的派法和工位")
+            .count(),
+        1
+    );
     assert!(
         std::fs::read_to_string(h.join(".agentnave-accounts/claude/a1/CLAUDE.md"))
             .unwrap()
@@ -1137,7 +1135,7 @@ fn t3_rule_follows_mode_for_claude_codex_antigravity_and_codebuddy_only_and_rest
     assert!(
         !text_of(&custom_doc, "custom")
             .unwrap()
-            .contains("### 在 T3 Code 里这样派")
+            .contains("### 在 T3 Code 里")
     );
     assert_eq!(
         presets(&custom_doc)["t3"]["custom"].as_str(),
@@ -1160,7 +1158,7 @@ fn t3_rule_follows_mode_for_claude_codex_antigravity_and_codebuddy_only_and_rest
     for file in [".claude/CLAUDE.md", ".codex/AGENTS.md"] {
         let content = std::fs::read_to_string(h.join(file)).unwrap();
         assert!(!content.contains("### 不在 T3 Code 里时这样派"));
-        assert!(!content.contains("### 在 T3 Code 里这样派"));
+        assert!(!content.contains("### 在 T3 Code 里"));
     }
     assert!(sync(&apps, &apps, h, &off, None, &[], &backup, false).is_empty());
     assert_eq!(
@@ -1334,7 +1332,7 @@ fn every_line_a_rule_refers_to_is_in_each_switch_combination() {
                     .match_indices("」一条")
                     .filter_map(|(at, _)| text[..at].rsplit_once('「').map(|(_, name)| name))
                     .collect();
-                for name in ["谁来做", "并行写入", "开会"] {
+                for name in ["并行写入", "开会"] {
                     assert!(names.contains(&name), "{preset}: no reference to {name}");
                 }
                 for name in names {
@@ -1372,20 +1370,151 @@ fn rules_leave_a_meeting_seat_of_a_removed_account_to_boss() {
         ])
     );
     let line = catalog::meeting_line(&scoped).unwrap();
-    assert!(
-        line.contains("account=`a1`")
-            && line.contains("（备选：Grok CLI（provider=`grok`））")
-            && line.contains("Codex CLI（provider=`codex`）")
-            && !line.contains("a2")
-            && !line.contains("a3"),
-        "{line}"
-    );
+    assert!(line.contains("开会默认 3 席，App 只配了部分席位"), "{line}");
     let payload = catalog::presets_payload(&scoped);
     let parts = payload["meeting_parts"].as_object().unwrap();
-    assert!(parts["fallback_separator"].is_string());
-    assert!(
-        parts["seat_fallbacks"]
-            .as_str()
-            .is_some_and(|s| s.contains("{fallbacks}"))
+    let mut keys: Vec<&str> = parts.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["all", "default_count", "none", "separator", "some"]);
+}
+
+const RULE_BLOCK_BYTE_LIMIT: usize = 4000;
+const ROLE_LINE_BYTE_LIMIT: usize = 170;
+
+#[test]
+fn rule_block_fixed_text_and_role_lines_stay_within_byte_budget() {
+    let meetings = [
+        None,
+        Some(json!({"count": 3})),
+        Some(json!({"count": 3, "seats": [{"provider": "codex"}]})),
+        Some(
+            json!({"count": 3, "seats": [{"provider": "codex"}, {"provider": "claude"}, {"provider": "grok"}]}),
+        ),
+    ];
+    let image = json!({"provider": "codex", "model": "chat"});
+    for preset in ["split", "decision"] {
+        for (parallel_writes, meet_switch, lead_only) in
+            (0..8).map(|n| (n & 1 == 1, n & 2 == 2, n & 4 == 4))
+        {
+            for meeting in &meetings {
+                let mut document = json!({
+                    "preset": preset,
+                    "enabled_roles": [],
+                    "lead_only": lead_only,
+                    "image_generation": image,
+                    format!("{preset}_options"): {
+                        "parallel_writes": parallel_writes,
+                        "meetings": meet_switch,
+                    },
+                });
+                if let Some(meeting) = meeting {
+                    document["meeting"] = meeting.clone();
+                }
+                let plain = text_of(&document, preset).unwrap();
+                assert!(
+                    plain.len() <= RULE_BLOCK_BYTE_LIMIT,
+                    "{preset} plain len {} > {RULE_BLOCK_BYTE_LIMIT}",
+                    plain.len()
+                );
+                let suffix = catalog::t3_additions(preset, true).unwrap();
+                let with_t3 = catalog::preset_text_for_t3(&document, preset, &suffix).unwrap();
+                assert!(
+                    with_t3.len() <= RULE_BLOCK_BYTE_LIMIT,
+                    "{preset} +t3 len {} > {RULE_BLOCK_BYTE_LIMIT}",
+                    with_t3.len()
+                );
+                let t3_only = catalog::t3_only_text(&document, &T3_BOSSES);
+                assert!(
+                    t3_only.len() <= RULE_BLOCK_BYTE_LIMIT,
+                    "{preset} t3_only len {} > {RULE_BLOCK_BYTE_LIMIT}",
+                    t3_only.len()
+                );
+            }
+        }
+    }
+    for medium in [false, true] {
+        let sections = roles::sections(medium);
+        for (group, line) in sections.as_object().unwrap() {
+            let line = line.as_str().unwrap().trim_start_matches('\n');
+            assert!(
+                line.len() <= ROLE_LINE_BYTE_LIMIT,
+                "role {group} (medium={medium}) len {} > {ROLE_LINE_BYTE_LIMIT}: {line}",
+                line.len()
+            );
+        }
+    }
+}
+
+#[test]
+fn legacy_generated_sentences_migrate_verbatim_to_current_wording() {
+    let old_split = [
+        "## AgentNave 编排偏好",
+        "",
+        "- 仅供直接与用户对话的主会话（含派生终端会话）使用；被派发的任务、会议席位和各类子代理只完成自己的任务，不再派发或开会。与本文件其他规则冲突时，以其他规则为准。",
+        "- 用户已授权在已确认的任务内主动派发，包括实现；不新增推送、合并 PR、发布、发送的授权，不追加权限参数。",
+        "- 谁来做：按上下文在谁手里决定，不看任务大小。互相独立、能并行、不卡下一步的工作优先派出，不因冷启动或要写简报留给自己。只读任务（调查、调研、评审）可以同时派出；同时进行几个可写任务（含 boss 自己改文件）按「并行写入」一条，不能同时进行时先做卡着下一步的那块（都不卡时任选一块），其余等它完成后逐个进行。每一块由谁做：要改的内容 boss 自己读过、或读一两个文件就能弄清的，卡着下一步或只剩这一块时 boss 自己做，包括把刚收敛的讨论写成定稿；只有某个子代理读过时续接它（含先查后改的调查线程）；要读很多文件才能弄清的先派调查；其余派出；过程输出大、boss 之后只要结论的工作（长时间构建、全量测试、界面实测、大批量机械修改）不论上下文在谁手里都派出，验收时的定向检查除外。",
+        "- boss 只负责编排：用户对某个任务这样说时，这个任务读到能写出简报为止，调查、实现和写作全部派出。",
+        "- 一次派发交一个能单独验收的结果：实现连同证明它的测试和文档、必须合起来才能验证的几处改动算一个；各自能验收、boss 可以只收其一再定另一个的拆开；后一步要看前一步结论的（如先查后改、方案未定），先只做到能做决定的那一步；「开会」一条允许 boss 开会时，这一步也可以是一次会议。",
+        "- 有先后依赖的步骤串行；下一步取决于上一步结论时，boss 看过结果再定，遇到实质取舍时要不要开会按「开会」一条，谁来做按「谁来做」一条。",
+        "- 首次派发的简报写给刚进门的同事：开头写清要交付什么、为什么、已知和已排除的、哪些已定、哪些要它判断、完成标准和可改范围（含不能碰的地方），不放密钥和个人信息；写出已定的改法（文件、位置），不写「根据你的发现去做」；查具体东西给命令，原因未定的把原因当问题交给它查，已知的取证入口、命令和止损照写（组员比 boss 弱时写到步骤）；独立核查只给问题、原始证据和范围，不写被核查的推断和排除结论。续接只补新增的决定和本步的验收、范围变化。",
+        "- 调查、调研和评审另写何时停：答到什么就回报、在哪些范围和证据来源里找；评审按工位约定的全部范围收口，单个假设查完只结束该项。",
+        "- 并行写入：只读任务可自行决定并行。同时有两个及以上可写任务（含 boss 自己改文件）算并行写入，须用户本人对当前任务指明，同意 boss 的建议也算；前提是互不依赖、不改同一组文件、各用独立隔离目录，做不到或项目不许建 worktree 就串行。",
+        "- 用户或其规则要求时才评审，按 agentnave-review Skill，不交给实现者，尽量换模型；没有这个 Skill 就选只读工位，再不行由 boss 评审，但 boss 自己实现的改动不由 boss 评审，这时告诉用户。不为每次实现另派复核。",
+        "- `succeeded` 不等于完成：boss 核对结论与产物，隔离目录的改动核对后合入当前任务分支，最后统一验收；高风险改动针对具体出错方式补做检查。",
+        "- 开会：只在用户要求时开会。",
+        "- 用 AgentNave 派发，用户点名 CLI 时也一样，不在终端直接运行。按任务类型和难度选下列工位；同难度专项优先，没有或不可用时用同难度的通用工位，再不行就自己完成或报告；不跨难度、不静默换模型。",
+        "- App 里保存的工位模型和推理档视同用户明确选择，宿主自带子代理也须遵从；Claude 宿主只提供系列别名时，选择工位即授权使用同系列别名。满足不了就按工位不可用处理，替代须用户授权。",
+        "- 通用探索（只读）：读代码和材料，查问题、找原因、出计划；没有对应专项的只读任务都归它。简单用 `explorer-easy`，困难用 `explorer-hard`。",
+        "- 生成图片派生图工位，`seat` 用 `image-generator`，prompt 写清图像需求和产物路径，由它的对话模型自行调用生图服务。",
+        "",
+        "### 在 T3 Code 里这样派，不用上面的派法和工位",
+        "",
+        "- 任何派出的任务（含只读调查和评审）先调 AgentNave `recommend_seat`：不带任务先取 T3 工位，按任务类型和难度选一个填进 `seat`，再按回执用 `delegate_task`；工位是用户指定的设置，同 CLI 也这样派，不用 `start_agent`、`start_agents`。先查后改的调查在 `access=\"read\"` 时标 `may_implement=true`（或指定非生图可写工位），确认后对同一子线程用 `t3_thread_send(mode=\"queue\")` 续接。评审把角色名填进 `seat`，只把允许同时执行的独立任务一次交出。",
+        "- 选位工具没列出就先加载或稍等，仍不可用就告诉用户，不跳过选位，也不因此自己做完。",
+        "- 用户点名 CLI、T3 账号或模型时，按 T3 的模型列表直接派，说明用了哪个模型；用不了就告诉用户，不换别的。",
+        "- 开会仍用 AgentNave 并按会议回执收件，`list_members` 只用来选会议成员；其余等待、隔离和收件按 T3，不主动调用 `t3_worktree_handoff`（需隔离的写任务或先查后改给子任务开 `isolation:\"worktree\"`；非 git 仓库、依赖未提交改动、要求原地改，或已在目标任务 worktree 且单人写时用 `shared`）。",
+        "- 用户自己写的自定义规则。",
+    ]
+    .join("\n");
+    let migrated = roles::migrate_legacy(&old_split);
+    let expected = [
+        catalog::section("shared"),
+        catalog::section("parallel_writes_when_asked"),
+        catalog::section("shared_checks"),
+        catalog::section("meetings_when_asked"),
+        catalog::section("dispatch_split"),
+        roles::sections(false)["explorer"].as_str().unwrap(),
+        catalog::section("image_generation"),
+        catalog::section("t3_head"),
+        catalog::section("t3_pick_boss"),
+        catalog::section("t3_tail"),
+        "\n- 用户自己写的自定义规则。",
+    ]
+    .concat();
+    assert_eq!(migrated, expected);
+    assert_eq!(roles::migrate_legacy(&migrated), migrated);
+
+    let old_extras = [
+        "- boss 只负责编排（已开启）：「谁来做」一条里 boss 自己做的那块也派出，boss 只拆分、写简报、验收和合入；读到能写出简报为止，调查、实现和写作全部派出。",
+        "- 并行写入：只读任务可自行决定并行。同时有两个及以上可写任务（含 boss 自己改文件）算并行写入，由 boss 在计划确认后决定；前提是互不依赖、不改同一组文件、各用独立隔离目录，做不到或项目不许建 worktree 就串行。",
+        "- 用 AgentNave 派发，`seat` 用 `auto` 并传 `access`，由决策模型选工位；允许同时执行的独立任务用 `start_agents` 一次交出。用户点名 CLI 时也通过 AgentNave，不在终端直接运行。明显选错或选不出时从 `list_members` 目录改选并说明，再不行就自己完成或报告；不静默换模型，没有生图工位不拿别的顶替。",
+        "- 任何派出的任务（含只读调查和评审）先调 AgentNave `recommend_seat` 由决策模型选工位，再按回执用 `delegate_task`；工位是用户指定的设置，同 CLI 也这样派，不用 `start_agent`、`start_agents`。先查后改的调查在 `access=\"read\"` 时标 `may_implement=true`（或指定非生图可写工位），确认后对同一子线程用 `t3_thread_send(mode=\"queue\")` 续接。评审把角色名填进 `seat`，只把允许同时执行的独立任务一次交出。",
+    ]
+    .join("\n");
+    let migrated_extras = roles::migrate_legacy(&old_extras);
+    assert_eq!(
+        migrated_extras,
+        [
+            catalog::catalog()["switches"]["lead_only"]["when_true"]
+                .as_str()
+                .unwrap(),
+            catalog::section("parallel_writes_by_boss").trim_start(),
+            catalog::section("dispatch_decision")
+                .lines()
+                .find(|line| line.contains("`seat` 用 `auto`"))
+                .unwrap(),
+            catalog::section("t3_pick_decision").trim_start(),
+        ]
+        .join("\n")
     );
 }

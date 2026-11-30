@@ -62,12 +62,21 @@ fn text_of(document: &Value, mode: &str) -> Option<String> {
         return None;
     }
     let image = catalog::section("image_generation");
-    // Strip our generated line if it was copied into a custom preset before being cleared.
-    let mut text = roles::apply(document, text.replace(image, ""));
+    let image_line = image.trim_start_matches('\n');
+    // Strip our generated line (including migrated legacy wording) if copied into custom before clearing.
+    let without_image: String = roles::migrate_legacy(&text)
+        .split_inclusive('\n')
+        .filter(|line| line.trim_end_matches(['\r', '\n']) != image_line)
+        .collect();
+    let mut text = roles::apply(document, without_image);
     if document["image_generation"].is_object() {
-        text.push_str(image);
+        if text.is_empty() {
+            text.push_str(image_line);
+        } else {
+            text.push_str(image);
+        }
     }
-    Some(text)
+    (!text.is_empty()).then_some(text)
 }
 
 /// Custom text goes into every boss app's rules each turn, so it stays short and cannot end the
