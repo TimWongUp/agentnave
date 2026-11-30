@@ -1,6 +1,7 @@
 # ADR-0104：App 内 boss 由 App 提示收件
 
 - 状态：部分修订
+- `push/` 进程级文件与按 App 进程祖先判断推送能力由 [ADR-0139](0139-remove-derived-sessions-plain-terminal.md) 撤掉，`inbox/` 保留。
 - 日期：2026-11-20
 - PTY 键入投递条款与「不改变 App 外等待行为」由 [ADR-0114](0114-tui-runtime-like-a-user.md) 作废；`inbox/`、`push/` 进程级文件合同保留。
 - 修订：[ADR-0007](0007-wait-any-ready-subset.md)、[ADR-0064](0064-dispatch-receipts-steer-to-wait.md) 的推送边界，以及 [ADR-0039](0039-retry-lost-seat-within-round.md) 中终态阻断的双报取舍（2026-11-22）。

@@ -1,6 +1,7 @@
 # ADR-0114：Claude 与 agy 保持交互 TUI，boss 以用户身份驱动，结果靠宿主自己唤醒收取
 
 - 状态：部分修订
+- 第 1 节派生覆盖范围、第 3 节「App 内」派生入口与 Codex 推送行、第 4 节派生条款由 [ADR-0139](0139-remove-derived-sessions-plain-terminal.md) 撤掉。
 - 日期：2026-11-23
 - 第 1 节剩余的 `-p` 例外中，受限工具席位与隔离会议席位、未放开权限的 agy、agy 的 `interactive=false` 由 [ADR-0136](0136-agy-interactive-only-and-prompt-isolation.md) 取消。
 - 第 1 节 Windows 上 `agy` 交互例外由 [ADR-0134](0134-windows-antigravity-interactive.md) 修订。

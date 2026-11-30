@@ -1,6 +1,7 @@
 # ADR-0025：工位即原生线程，并发上限决定显示上限
 
 - 状态：部分取代
+- 派生会话计数由 [ADR-0139](0139-remove-derived-sessions-plain-terminal.md) 撤掉。
 - 称呼生成、重名消歧与历史署名由 [ADR-0062](0062-service-owned-member-names.md) 修订。
 - 日期：2026-10-24
 - 同时运行上限在终端模式下的口径由 [ADR-0109](0109-in-app-derived-sessions.md) 修订：派生终端只在 boss 派发的那一轮计入，空闲的派生终端与用户自己发起的回合不占名额。

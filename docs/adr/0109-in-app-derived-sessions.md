@@ -1,6 +1,6 @@
 # ADR-0109：派生会话是开在 App 终端里的子代理
 
-- 状态：部分修订
+- 状态：已被 [ADR-0139](0139-remove-derived-sessions-plain-terminal.md) 取代（去掉派生会话）
 - 日期：2026-11-22
 - 第 1、3、5、6、7、8 节由 [ADR-0114](0114-tui-runtime-like-a-user.md) 修订：派生入口只看 `terminal_providers`；说明改用户口吻；一轮等本轮后台任务结束并按起止锚点拼接结果；有未结算派发时续派返回忙；`inbox/`／`push/` 新增字段。
 - 第 1、2、4、6、7、9 节与取舍「终端的关闭交给用户」由 [ADR-0124](0124-derived-session-lifecycle.md) 修订：派生会话空闲时结束进程、随时可续，随 boss 关闭、办公室单独成区；`terminal_notes` 与 `read_conversation` 按会话读取暂不做。
