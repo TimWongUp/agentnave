@@ -132,10 +132,10 @@ def test_role_catalog_covers_wire_seats_and_top_level_bindings() -> None:
     for mode, steps in rules["t3_order"].items():
         assert steps and set(steps) <= set(rules["sections"]), mode
         combined = "".join(rules["sections"][step] for step in steps)
-        assert combined.startswith("\n\n### 在 T3 Code 里这样派，不用上面的派法和工位\n\n")
+        assert combined.startswith("\n\n### 在 T3 Code 里：不用上面的派法和工位\n\n")
         assert "`recommend_seat`" in combined and "`delegate_task`" in combined
         assert "用户点名 CLI、T3 账号或模型时" in combined
-        assert "`list_members` 只用来选会议成员" in combined
+        assert "开会仍用 AgentNave" in combined
     only = rules["t3_only"]
     assert only["base"] and set(only["base"]) <= known_steps
     assert only["dispatch"] and set(only["dispatch"]) <= set(rules["sections"])
@@ -144,11 +144,9 @@ def test_role_catalog_covers_wire_seats_and_top_level_bindings() -> None:
     assert "由决策模型选工位" in rules["sections"]["t3_pick_decision"]
     assert "不带任务先取 T3 工位" in rules["sections"]["t3_pick_boss"]
     for key in ("t3_pick_decision", "t3_pick_boss"):
-        assert "may_implement=true" in rules["sections"][key]
-        assert 't3_thread_send(mode="queue")' in rules["sections"][key]
+        assert "`recommend_seat`" in rules["sections"][key]
+        assert "`delegate_task`" in rules["sections"][key]
     assert "t3_worktree_handoff" in rules["sections"]["t3_tail"]
-    assert 'isolation:"worktree"' in rules["sections"]["t3_tail"]
-    assert "`shared`" in rules["sections"]["t3_tail"]
     assert all(not step.startswith("t3_") for steps in rules["order"].values() for step in steps)
     assert set(rules["meeting_defaults"]["provider_names"]) == set(get_args(ProviderName.__value__))
 

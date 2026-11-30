@@ -195,11 +195,8 @@ function rolesEditor(document, roles = JSON.parse(readFileSync(`${__dirname}/../
     split: "whole", decision: "whole-d", image_generation: "\nimage", meetings: "H\nT",
     meetings_parts: { head: "H", tail: "\nT" },
     meeting_parts: {
-      default_count: 3, separator: "、", fallback_separator: " -> ",
-      seat_provider: "{name}<{provider}>",
-      seat_provider_account: "{name}<{provider}@{account}>",
-      seat_fallbacks: "{seat} [{fallbacks}]",
-      all: "\nA{count}:{seats}", some: "\nS{count}:{seats}", none: "\nN{count}",
+      default_count: 3, separator: "、",
+      all: "\nA{count}", some: "\nS{count}", none: "\nN{count}",
     },
     role_base: { split: "base" },
     split_parts: {
@@ -338,12 +335,12 @@ test("meeting seats are picked one by one, shown in the three meeting presets, k
   assert.equal(wanted(), JSON.stringify({ count: 3, seats: [{ provider: "codex" }] }));
   assert.equal(rows()[1].children[1].children[1].tagName, "span", "the model follows Employees without a dropdown");
   assert.equal(rows()[1].children[1].children[2].tagName, "span", "so does the effort");
-  assert.equal(preview("meetings"), `H\nS3:${one}\nT`);
+  assert.equal(preview("meetings"), "H\nS3\nT");
   app.run('viewMode("split")');
   assert.equal(app.run('$("orchestration-meeting").hidden'), false);
-  assert.equal(preview("split"), `base\npw-asked\nasked\nS3:${one}\ntail-s`);
+  assert.equal(preview("split"), "base\npw-asked\nasked\nS3\ntail-s");
   app.run('viewMode("decision")');
-  assert.equal(preview("decision"), `base\npw-asked\nasked\nS3:${one}\ntail-d`);
+  assert.equal(preview("decision"), "base\npw-asked\nasked\nS3\ntail-d");
   app.run('viewMode("custom")');
   assert.equal(app.run('$("orchestration-meeting").hidden'), true);
   app.run('viewMode("meetings")');
@@ -351,10 +348,10 @@ test("meeting seats are picked one by one, shown in the three meeting presets, k
   pick(1, "codex");
   size(2);
   assert.equal(rows().length, 3);
-  assert.equal(preview("meetings"), `H\nA2:${one}、${one}\nT`);
+  assert.equal(preview("meetings"), "H\nA2\nT");
   size(5);
   assert.equal(rows().length, 6);
-  assert.equal(preview("meetings"), `H\nS5:${one}、${one}\nT`);
+  assert.equal(preview("meetings"), "H\nS5\nT");
   pick(3, "codex");
   size(3);
   size(5);
@@ -373,7 +370,7 @@ test("meeting seats are picked one by one, shown in the three meeting presets, k
 test("an older meeting seat with a model is read and previewed as its CLI alone", async () => {
   const { app } = rolesEditor({ version: 1, preset: "meetings", enabled_roles: [], meeting: { count: 2, seats: [{ provider: "codex", model: "gone", effort: "high" }, null] } });
   await app.run("loadOrchestration()");
-  assert.equal(app.run('orchestrationPresetText("meetings")'), `H\nS2:${app.run("PROVIDER_NAMES.codex")}<codex>\nT`);
+  assert.equal(app.run('orchestrationPresetText("meetings")'), "H\nS2\nT");
   assert.equal(app.run("seatConflicts().length"), 0);
 });
 
@@ -406,7 +403,7 @@ test("meeting seats pick named Claude accounts, keep removed accounts visible, a
   );
   assert.equal(
     app.run('orchestrationPresetText("meetings")'),
-    `H\nS3:${claudeName}<claude@a1>、${claudeName}<claude>\nT`,
+    "H\nS3\nT",
   );
 });
 
@@ -422,11 +419,9 @@ test("meetingLine promotes first valid fallback when primary account was removed
     },
   });
   await app.run("loadOrchestration()");
-  const claudeName = app.run("PROVIDER_NAMES.claude");
-  const codexName = app.run("PROVIDER_NAMES.codex");
   assert.equal(
     app.run('orchestrationPresetText("meetings")'),
-    `H\nS2:${codexName}<codex> [${claudeName}<claude>]\nT`,
+    "H\nS2\nT",
   );
 });
 
@@ -484,12 +479,10 @@ test("meeting seats manage ordered fallbacks without duplicating CLI/account wit
   assert.equal(app.run("orchestrationWanted().meeting.seats[0].account"), "a1");
   assert.equal(app.run("orchestrationWanted().meeting.seats[0].fallbacks.length"), 2);
 
-  // Preview formats fallbacks with fallback_separator and seat_fallbacks.
-  const claudeName = app.run("PROVIDER_NAMES.claude");
-  const grokName = app.run("PROVIDER_NAMES.grok");
+  // Preview counts configured seats without formatting member names.
   assert.equal(
     app.run('orchestrationPresetText("meetings")'),
-    `H\nA2:${claudeName}<claude@a1> [${claudeName}<claude> -> ${grokName}<grok>]、${app.run("PROVIDER_NAMES.codex")}<codex>\nT`,
+    "H\nA2\nT",
   );
 
   // Switching primary to an entry currently in fallbacks (grok) deduplicates it from fallbacks.
@@ -1313,10 +1306,6 @@ test("JS preset preview matches orchestration_rules.json assembly verbatim for s
     meeting_parts: {
       default_count: rules.meeting_defaults.default_count,
       separator: rules.meeting_defaults.separator,
-      fallback_separator: rules.meeting_defaults.fallback_separator,
-      seat_provider: rules.meeting_defaults.seat_provider,
-      seat_provider_account: rules.meeting_defaults.seat_provider_account,
-      seat_fallbacks: rules.meeting_defaults.seat_fallbacks,
       all: rules.meeting_defaults.all_named,
       some: rules.meeting_defaults.some_named,
       none: rules.meeting_defaults.none_named,
@@ -1331,8 +1320,7 @@ test("JS preset preview matches orchestration_rules.json assembly verbatim for s
   })};`);
   const assemble = (mode, withT3 = false) => rules.order[mode].map((step) => {
     if (step === "meeting_defaults") {
-      const names = ["Codex CLI（provider=`codex`）", "Claude Code（provider=`claude`）"].join(rules.meeting_defaults.separator);
-      return rules.meeting_defaults.some_named.replace("{count}", "4").replace("{seats}", names);
+      return rules.meeting_defaults.some_named.replace("{count}", "4");
     }
     if (step === "enabled_roles") {
       return roles.filter((r) => doc.enabled_roles.includes(r.group))

@@ -16,6 +16,30 @@ const LEGACY_LEAD_ONLY_ON_VERBOSE: &str = "- 已开启「boss 只负责编排」
 const LEGACY_LEAD_ONLY_OFF: &str =
     "- 用户说 boss 只负责编排时，读到能写出简报为止，调查、实现和写作全部派出。";
 const LEGACY_BRIEF: &str = "- 简报开头写清要交付什么、哪些已定、哪些要它判断，不放密钥和个人信息。";
+const LEGACY_SHARED_INTRO: &str = "- 仅供直接与用户对话的主会话（含派生终端会话）使用；被派发的任务、会议席位和各类子代理只完成自己的任务，不再派发或开会。与本文件其他规则冲突时，以其他规则为准。";
+const LEGACY_WHO_DOES_IT: &str = "- 谁来做：按上下文在谁手里决定，不看任务大小。互相独立、能并行、不卡下一步的工作优先派出，不因冷启动或要写简报留给自己。只读任务（调查、调研、评审）可以同时派出；同时进行几个可写任务（含 boss 自己改文件）按「并行写入」一条，不能同时进行时先做卡着下一步的那块（都不卡时任选一块），其余等它完成后逐个进行。每一块由谁做：要改的内容 boss 自己读过、或读一两个文件就能弄清的，卡着下一步或只剩这一块时 boss 自己做，包括把刚收敛的讨论写成定稿；只有某个子代理读过时续接它（含先查后改的调查线程）；要读很多文件才能弄清的先派调查；其余派出；过程输出大、boss 之后只要结论的工作（长时间构建、全量测试、界面实测、大批量机械修改）不论上下文在谁手里都派出，验收时的定向检查除外。";
+const LEGACY_DELIVERABLE_PREV: &str = "- 一次派发交一个能单独验收的结果：实现连同证明它的测试和文档、必须合起来才能验证的几处改动算一个；各自能验收、boss 可以只收其一再定另一个的拆开；后一步要看前一步结论的（如先查后改、方案未定），先只做到能做决定的那一步；「开会」一条允许 boss 开会时，这一步也可以是一次会议。";
+const LEGACY_SERIAL_PREV: &str = "- 有先后依赖的步骤串行；下一步取决于上一步结论时，boss 看过结果再定，遇到实质取舍时要不要开会按「开会」一条，谁来做按「谁来做」一条。";
+const LEGACY_BRIEF_PREV: &str = "- 首次派发的简报写给刚进门的同事：开头写清要交付什么、为什么、已知和已排除的、哪些已定、哪些要它判断、完成标准和可改范围（含不能碰的地方），不放密钥和个人信息；写出已定的改法（文件、位置），不写「根据你的发现去做」；查具体东西给命令，原因未定的把原因当问题交给它查，已知的取证入口、命令和止损照写（组员比 boss 弱时写到步骤）；独立核查只给问题、原始证据和范围，不写被核查的推断和排除结论。续接只补新增的决定和本步的验收、范围变化。";
+const LEGACY_INVESTIGATION_STOP_PREV: &str = "- 调查、调研和评审另写何时停：答到什么就回报、在哪些范围和证据来源里找；评审按工位约定的全部范围收口，单个假设查完只结束该项。";
+const LEGACY_LEAD_ONLY_ON_PREV: &str = "- boss 只负责编排（已开启）：「谁来做」一条里 boss 自己做的那块也派出，boss 只拆分、写简报、验收和合入；读到能写出简报为止，调查、实现和写作全部派出。";
+const LEGACY_LEAD_ONLY_OFF_PREV: &str = "- boss 只负责编排：用户对某个任务这样说时，这个任务读到能写出简报为止，调查、实现和写作全部派出。";
+const LEGACY_SHARED_REVIEW_NO_EXEMPT: &str = "- 用户或其规则要求时才评审，按 agentnave-review Skill，不交给实现者，尽量换模型；没有这个 Skill 就选只读工位，再不行由 boss 评审。不为每次实现另派复核。";
+const LEGACY_SHARED_REVIEW_PREV: &str = "- 用户或其规则要求时才评审，按 agentnave-review Skill，不交给实现者，尽量换模型；没有这个 Skill 就选只读工位，再不行由 boss 评审，但 boss 自己实现的改动不由 boss 评审，这时告诉用户。不为每次实现另派复核。";
+const LEGACY_SUCCEEDED_VERIFY_PREV: &str = "- `succeeded` 不等于完成：boss 核对结论与产物，隔离目录的改动核对后合入当前任务分支，最后统一验收；高风险改动针对具体出错方式补做检查。";
+const LEGACY_PARALLEL_WRITES_WHEN_ASKED: &str = "- 并行写入：只读任务可自行决定并行。同时有两个及以上可写任务（含 boss 自己改文件）算并行写入，须用户本人对当前任务指明，同意 boss 的建议也算；前提是互不依赖、不改同一组文件、各用独立隔离目录，做不到或项目不许建 worktree 就串行。";
+const LEGACY_PARALLEL_WRITES_BY_BOSS: &str = "- 并行写入：只读任务可自行决定并行。同时有两个及以上可写任务（含 boss 自己改文件）算并行写入，由 boss 在计划确认后决定；前提是互不依赖、不改同一组文件、各用独立隔离目录，做不到或项目不许建 worktree 就串行。";
+const LEGACY_IMAGE_GENERATION: &str = "- 生成图片派生图工位，`seat` 用 `image-generator`，prompt 写清图像需求和产物路径，由它的对话模型自行调用生图服务。";
+const LEGACY_DISPATCH_DECISION_LINE1: &str = "- 用 AgentNave 派发，`seat` 用 `auto` 并传 `access`，由决策模型选工位；允许同时执行的独立任务用 `start_agents` 一次交出。用户点名 CLI 时也通过 AgentNave，不在终端直接运行。明显选错或选不出时从 `list_members` 目录改选并说明，再不行就自己完成或报告；不静默换模型，没有生图工位不拿别的顶替。";
+const LEGACY_DISPATCH_SPLIT_LINE1: &str = "- 用 AgentNave 派发，用户点名 CLI 时也一样，不在终端直接运行。按任务类型和难度选下列工位；同难度专项优先，没有或不可用时用同难度的通用工位，再不行就自己完成或报告；不跨难度、不静默换模型。";
+const LEGACY_DISPATCH_MODEL_LINE: &str = "- App 里保存的工位模型和推理档视同用户明确选择，宿主自带子代理也须遵从；Claude 宿主只提供系列别名时，选择工位即授权使用同系列别名。满足不了就按工位不可用处理，替代须用户授权。";
+const LEGACY_T3_HEAD: &str = "### 在 T3 Code 里这样派，不用上面的派法和工位";
+const LEGACY_T3_PICK_DECISION: &str = "- 任何派出的任务（含只读调查和评审）先调 AgentNave `recommend_seat` 由决策模型选工位，再按回执用 `delegate_task`；工位是用户指定的设置，同 CLI 也这样派，不用 `start_agent`、`start_agents`。先查后改的调查在 `access=\"read\"` 时标 `may_implement=true`（或指定非生图可写工位），确认后对同一子线程用 `t3_thread_send(mode=\"queue\")` 续接。评审把角色名填进 `seat`，只把允许同时执行的独立任务一次交出。";
+const LEGACY_T3_PICK_BOSS: &str = "- 任何派出的任务（含只读调查和评审）先调 AgentNave `recommend_seat`：不带任务先取 T3 工位，按任务类型和难度选一个填进 `seat`，再按回执用 `delegate_task`；工位是用户指定的设置，同 CLI 也这样派，不用 `start_agent`、`start_agents`。先查后改的调查在 `access=\"read\"` 时标 `may_implement=true`（或指定非生图可写工位），确认后对同一子线程用 `t3_thread_send(mode=\"queue\")` 续接。评审把角色名填进 `seat`，只把允许同时执行的独立任务一次交出。";
+const LEGACY_T3_TAIL_MODEL: &str = "- 用户点名 CLI、T3 账号或模型时，按 T3 的模型列表直接派，说明用了哪个模型；用不了就告诉用户，不换别的。";
+const LEGACY_T3_TAIL_MEETING: &str = "- 开会仍用 AgentNave 并按会议回执收件，`list_members` 只用来选会议成员；其余等待、隔离和收件按 T3，不主动调用 `t3_worktree_handoff`（需隔离的写任务或先查后改给子任务开 `isolation:\"worktree\"`；非 git 仓库、依赖未提交改动、要求原地改，或已在目标任务 worktree 且单人写时用 `shared`）。";
+const LEGACY_ROLE_LINE: &str = "- {name_zh}（{access_zh}）：{scope_zh}简单用 `{seat_prefix}-easy`，困难用 `{seat_prefix}-hard`。";
+const LEGACY_ROLE_LINE_MEDIUM: &str = "- {name_zh}（{access_zh}）：{scope_zh}简单用 `{seat_prefix}-easy`，中等用 `{seat_prefix}-medium`，困难用 `{seat_prefix}-hard`。";
 const LEGACY_BOSS_REVIEW: &str = "再不行由 boss 评审。不为每次实现另派复核。";
 /// The long "orchestration only" sentence, for its off state, before ADR-0122.
 const LEGACY_LEAD_ONLY_OFF_VERBOSE: &str = "用户对当前任务说明 boss 只负责编排时，boss 读到能写出简报为止，调查、实现和写作全部派出，自己只拆分、写简报、验收、合入和收尾。";
@@ -43,7 +67,7 @@ const LEGACY_AUTH_LOAD: &str = "- 本偏好不新增推送、合并 PR、发布�
 const CURRENT_AUTH: &str = "- 本偏好不新增推送、合并 PR、发布、发送的授权，也不追加权限参数。";
 
 const DISPATCH_LINE_START: &str = "- 谁来做：";
-const BRIEF_LINE_START: &str = "- 首次派发的简报";
+const BRIEF_LINE_START: &str = "- 简报写清";
 
 /// The current "who does it" sentence of `shared`, without its list marker.
 fn current_dispatch() -> String {
@@ -74,8 +98,9 @@ fn small_tasks() -> String {
     let start = shared.find(DISPATCH_LINE_START).expect("dispatch line");
     let rest = &shared[start..];
     let end = rest
-        .find("调查、实现和写作全部派出")
-        .expect("orchestration-only line");
+        .find("其余全部派出。")
+        .expect("orchestration-only line")
+        + "其余全部派出。".len();
     let end = end + rest[end..].find('\n').unwrap_or(rest.len() - end);
     format!(
         "用户点名 CLI 时也通过 AgentNave 派发，不在终端直接运行它。\n{}",
@@ -84,23 +109,29 @@ fn small_tasks() -> String {
 }
 
 /// A group's directory line; with its optional medium seat bound, the line names that seat too.
-fn directory_line(role: &Value, medium: bool) -> String {
-    let template = &super::catalog::catalog()["enabled_roles"];
-    let key = if medium { "line_medium" } else { "line" };
+fn format_role_line(template: &str, role: &Value) -> String {
+    let access_map = &super::catalog::catalog()["enabled_roles"]["access_zh"];
     let prefix = role["seat_prefix"].as_str().expect("seat prefix");
     let name = role["name_zh"].as_str().expect("role name");
     let scope = role["scope_zh"].as_str().expect("role scope");
     let access_key = role["access"].as_str().expect("role access");
-    let access = template["access_zh"][access_key]
+    let access = access_map[access_key]
         .as_str()
         .unwrap_or_else(|| panic!("missing access label {access_key}"));
-    template[key]
-        .as_str()
-        .unwrap_or_else(|| panic!("missing enabled_roles {key} template"))
+    template
         .replace("{name_zh}", name)
         .replace("{access_zh}", access)
         .replace("{scope_zh}", scope)
         .replace("{seat_prefix}", prefix)
+}
+
+fn directory_line(role: &Value, medium: bool) -> String {
+    let template = &super::catalog::catalog()["enabled_roles"];
+    let key = if medium { "line_medium" } else { "line" };
+    let pattern = template[key]
+        .as_str()
+        .unwrap_or_else(|| panic!("missing enabled_roles {key} template"));
+    format_role_line(pattern, role)
 }
 
 /// Each group's line, without or with its medium seat.
@@ -130,6 +161,118 @@ pub(super) fn enabled_lines(document: &Value) -> String {
     out
 }
 
+fn section_line(section_name: &str, start: &str) -> &'static str {
+    super::catalog::section(section_name)
+        .lines()
+        .find(|line| line.starts_with(start))
+        .unwrap_or_else(|| panic!("{section_name} line {start}"))
+}
+
+fn migrate_current_generation(mut text: String) -> String {
+    let shared_checks = super::catalog::section("shared_checks");
+    let dispatch_split = super::catalog::section("dispatch_split");
+    let dispatch_decision = super::catalog::section("dispatch_decision");
+    let t3_tail = super::catalog::section("t3_tail");
+    let dispatch = dispatch_split
+        .lines()
+        .find(|line| line.contains("同难度专项优先"))
+        .expect("split dispatch instruction");
+    let decision = dispatch_decision
+        .lines()
+        .find(|line| line.contains("`seat` 用 `auto`"))
+        .expect("decision dispatch instruction");
+    let model_line = dispatch_split
+        .lines()
+        .find(|line| line.starts_with("- App 保存的工位模型"))
+        .expect("dispatch model instruction");
+    let review = shared_checks
+        .lines()
+        .find(|line| line.contains("再不行 boss 评审"))
+        .expect("shared review instruction");
+    let wait_verify = shared_checks
+        .lines()
+        .find(|line| line.starts_with("- boss 核对子任务"))
+        .expect("shared verify instruction");
+    let brief_line = format!("- {}", shared_line(BRIEF_LINE_START));
+    let deliverable_line = section_line("shared", "- 一次派发");
+    let intro_line = section_line("shared", "- 仅供直接");
+    let t3_model = t3_tail
+        .lines()
+        .find(|line| line.starts_with("- 用户点名 CLI"))
+        .expect("t3 model instruction");
+    let t3_meeting = t3_tail
+        .lines()
+        .find(|line| line.starts_with("- 开会仍用 AgentNave"))
+        .expect("t3 meeting instruction");
+    let pairs: [(&str, &str); 20] = [
+        (LEGACY_SHARED_INTRO, intro_line),
+        (LEGACY_WHO_DOES_IT, &format!("- {}", current_dispatch())),
+        (LEGACY_LEAD_ONLY_ON_PREV, lead_line("when_true")),
+        (LEGACY_LEAD_ONLY_OFF_PREV, lead_line("when_false")),
+        (
+            &format!("{LEGACY_DELIVERABLE_PREV}\n{LEGACY_SERIAL_PREV}"),
+            deliverable_line,
+        ),
+        (LEGACY_DELIVERABLE_PREV, deliverable_line),
+        (&format!("\n{LEGACY_SERIAL_PREV}"), ""),
+        (LEGACY_SERIAL_PREV, ""),
+        (
+            &format!("{LEGACY_BRIEF_PREV}\n{LEGACY_INVESTIGATION_STOP_PREV}"),
+            &brief_line,
+        ),
+        (LEGACY_BRIEF_PREV, &brief_line),
+        (&format!("\n{LEGACY_INVESTIGATION_STOP_PREV}"), ""),
+        (LEGACY_INVESTIGATION_STOP_PREV, ""),
+        (LEGACY_SHARED_REVIEW_NO_EXEMPT, review),
+        (LEGACY_SHARED_REVIEW_PREV, review),
+        (LEGACY_SUCCEEDED_VERIFY_PREV, wait_verify),
+        (
+            LEGACY_PARALLEL_WRITES_WHEN_ASKED,
+            super::catalog::section("parallel_writes_when_asked").trim_start(),
+        ),
+        (
+            LEGACY_PARALLEL_WRITES_BY_BOSS,
+            super::catalog::section("parallel_writes_by_boss").trim_start(),
+        ),
+        (
+            LEGACY_IMAGE_GENERATION,
+            super::catalog::section("image_generation").trim_start(),
+        ),
+        (LEGACY_DISPATCH_DECISION_LINE1, decision),
+        (LEGACY_DISPATCH_SPLIT_LINE1, dispatch),
+    ];
+    for (old, new) in pairs {
+        text = text.replace(old, new);
+    }
+    let tail_pairs: [(&str, &str); 6] = [
+        (LEGACY_DISPATCH_MODEL_LINE, model_line),
+        (LEGACY_T3_HEAD, super::catalog::section("t3_head").trim()),
+        (
+            LEGACY_T3_PICK_DECISION,
+            super::catalog::section("t3_pick_decision").trim_start(),
+        ),
+        (
+            LEGACY_T3_PICK_BOSS,
+            super::catalog::section("t3_pick_boss").trim_start(),
+        ),
+        (LEGACY_T3_TAIL_MODEL, t3_model),
+        (LEGACY_T3_TAIL_MEETING, t3_meeting),
+    ];
+    for (old, new) in tail_pairs {
+        text = text.replace(old, new);
+    }
+    if let Some(catalog) = crate::orchestration_roles::catalog().as_array() {
+        for role in catalog {
+            for (old_tmpl, medium) in [(LEGACY_ROLE_LINE, false), (LEGACY_ROLE_LINE_MEDIUM, true)] {
+                let old_line = format_role_line(old_tmpl, role);
+                let new_line = directory_line(role, medium);
+                text = text.replace(&old_line, new_line.trim_start_matches('\n'));
+            }
+        }
+    }
+    text
+}
+
 /// The exact sentences of our older generated presets, including copies in Custom, replaced by
 /// their current wording; anything else the user wrote stays as it is.
 pub(super) fn migrate_legacy(text: &str) -> String {
@@ -140,11 +283,11 @@ pub(super) fn migrate_legacy(text: &str) -> String {
         .expect("split dispatch instruction");
     let review = shared_checks
         .lines()
-        .find(|line| line.contains("再不行由 boss 评审"))
+        .find(|line| line.contains("再不行 boss 评审"))
         .expect("shared review instruction");
     let wait_verify = shared_checks
         .lines()
-        .find(|line| line.starts_with("- `succeeded` 不等于完成"))
+        .find(|line| line.starts_with("- boss 核对子任务"))
         .expect("shared verify instruction");
     let meetings_wait = super::catalog::section("meetings_only_tail").trim();
     let text = text
@@ -203,11 +346,12 @@ pub(super) fn migrate_legacy(text: &str) -> String {
         .replace(LEGACY_WAIT_VERIFY, wait_verify)
         .replace(LEGACY_MEETINGS_WAIT, meetings_wait)
         .replace(LEGACY_AUTH_LOAD, CURRENT_AUTH);
+    let text = migrate_current_generation(text);
     let text = text.replace(
         LEGACY_BOSS_REVIEW,
         review
-            .split_once("再不行由 boss 评审")
-            .map(|(_, rest)| format!("再不行由 boss 评审{rest}"))
+            .split_once("再不行 boss 评审")
+            .map(|(_, rest)| format!("再不行 boss 评审{rest}"))
             .expect("boss review clause")
             .as_str(),
     );
@@ -321,14 +465,11 @@ fn custom_migration_keeps_dispatch_and_cleans_generated_first_lines() {
         apply(&document, format!("- {LEGACY_LEAD_ONLY_OFF_VERBOSE}")),
         lead_line("when_false")
     );
-    let old_checks = checks.replace(
-        "再不行由 boss 评审，但 boss 自己实现的改动不由 boss 评审，这时告诉用户。",
-        "再不行由 boss 评审。",
-    );
+    let old_checks = format!("{LEGACY_SHARED_REVIEW_NO_EXEMPT}\n{LEGACY_SUCCEEDED_VERIFY_PREV}");
     assert_ne!(old_checks, checks);
     assert_eq!(apply(&document, old_checks), checks);
     assert!(!specialist_and_wait.contains("wait(wait_seconds=0)"));
-    assert!(specialist_and_wait.contains("boss 核对结论与产物，隔离目录的改动核对后合入"));
+    assert!(specialist_and_wait.contains("boss 核对子任务的结论与产物后统一验收"));
     let migrated_auth = apply(
         &document,
         format!("{LEGACY_AUTH_LOAD}\n用户自定义：保留这行。"),
