@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from functools import cache
 from pathlib import Path
 from typing import Any, Literal, cast, get_args
@@ -29,17 +29,19 @@ from agentnave.orchestration_roles import (
     Difficulty as Difficulty,
 )
 from agentnave.orchestration_roles import (
-    MeetingStatus as MeetingStatus,
-)
-from agentnave.orchestration_roles import (
-    OrchestrationFile as OrchestrationFile,
-)
-from agentnave.orchestration_roles import (
+    MeetingFileConfig,
+    MeetingSeatConfig,
     OrchestrationGroup,
     OrchestrationPreset,
     StrictModel,
     role_catalog,
     seat_role,
+)
+from agentnave.orchestration_roles import (
+    MeetingStatus as MeetingStatus,
+)
+from agentnave.orchestration_roles import (
+    OrchestrationFile as OrchestrationFile,
 )
 from agentnave.orchestration_roles import (
     OrchestrationRole as OrchestrationRole,
@@ -1105,9 +1107,7 @@ def list_members(excluded: frozenset[str], host: Host) -> MemberList:
         listed = _account_listings(active_health, full)
     except accounts.AccountsFileError as exc:
         accounts_error = str(exc)
-    registered_accounts: dict[str, list[str]] = {}
-    for item in listed:
-        registered_accounts.setdefault(item.provider, []).append(item.id)
+    registered_accounts = accounts.ids_by_provider(listed)
     if enabled:
         modes["task"] = ModeStatus(restricted=True, members=[])
     meeting_status = _meeting_status(
@@ -1149,20 +1149,47 @@ def _meeting_status(
     full: dict[tuple[str, str | None], int],
     permissions: PermissionFile | None,
 ) -> MeetingStatus | None:
-    if (
-        roles is None
-        or roles.meeting is None
-        or not (roles.meeting_active(host) or _t3_only_meeting_active(roles, host))
-    ):
+    meeting = _active_meeting(roles, host)
+    if meeting is None:
         return None
     return _meeting_statuses(
-        roles.meeting,
+        meeting,
         discussion,
         installed,
         document,
         health,
         full=full,
         permissions=permissions,
+    )
+
+
+def _active_meeting(roles: OrchestrationFile | None, host: Host) -> MeetingFileConfig | None:
+    """The App's meeting seats where its rules for this host include meetings (ADR-0135)."""
+    if (
+        roles is None
+        or roles.meeting is None
+        or not (roles.meeting_active(host) or _t3_only_meeting_active(roles, host))
+    ):
+        return None
+    return roles.meeting
+
+
+def app_meeting(host: Host) -> MeetingFileConfig | None:
+    """The App meeting seats run_round uses when members is omitted: the ones list_members
+    reports as meeting; None when orchestration.json is missing or its rules have no meeting."""
+    return _active_meeting(
+        _read_app_file("orchestration.json", OrchestrationFile, MemberFileError), host
+    )
+
+
+def meeting_seat_set(
+    seat: MeetingSeatConfig | None, registered: Mapping[str, Collection[str]]
+) -> bool:
+    """A configured seat counts when its primary or any fallback names a known CLI with the
+    default account or a registered one; the App counts its meeting seats by the same rule."""
+    return seat is not None and any(
+        choice.account is None or choice.account in registered.get(choice.provider, ())
+        for choice in [seat, *seat.fallbacks]
     )
 
 
@@ -1190,10 +1217,7 @@ def _registered_accounts_by_provider() -> dict[str, list[str]]:
         document = accounts.read_accounts()
     except accounts.AccountsFileError:
         return {}
-    by_provider: dict[str, list[str]] = {}
-    for item in document.accounts if document is not None else ():
-        by_provider.setdefault(item.provider, []).append(item.id)
-    return by_provider
+    return accounts.ids_by_provider(document.accounts if document is not None else ())
 
 
 def _same_login(provider: ProviderName, first: str | None, second: str | None) -> bool:

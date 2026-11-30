@@ -54,7 +54,11 @@ class StartTask(BaseModel):
         Field(
             min_length=1,
             description=(
-                "Self-contained brief (task, context, constraints, expected output); this chat is "
+                "Self-contained brief: the deliverable and why; what is known, ruled out, and "
+                "already decided (spell out decided edits: files and places) vs. left to its "
+                "judgment; done criteria; editable scope and what not to touch. For "
+                "investigations, where to look and when to stop, with the commands and stop-loss "
+                "you know, posing an undetermined cause as a question. This chat is "
                 "not inherited. Sent to an external decision model (head/tail only when long): "
                 "omit secrets."
             ),

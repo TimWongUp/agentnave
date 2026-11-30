@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from agentnave.accounts import AccountListing
 from agentnave.host import Host, HostName, HostSource
 from agentnave.mcp_payloads import ProviderDetails
+from agentnave.member_summary import MemberRow, project_members
 from agentnave.members import (
     ListedMember,
     MemberFileError,
@@ -110,7 +111,8 @@ _LIST_MEMBERS_DESC = (
     "Read AgentNave meeting members, accounts, and permissions afresh.\n\n"
     "In T3 Code main threads, members lists meeting (discussion) CLIs only—use it for "
     "meetings, not for dispatching tasks or reviews. To inspect T3 task seats and review "
-    "roles, call recommend_seat() without tasks."
+    "roles, call recommend_seat() without tasks. members is summarized per CLI; pass provider "
+    "for its model rows."
 )
 
 # The recommendation description names image seats only once the catalog holds one with a model.
@@ -152,7 +154,7 @@ class T3MemberListPayload(BaseModel):
     host: HostName | None = None
     host_source: HostSource
     restricted: list[Mode] = Field(default_factory=list[Mode])
-    members: list[ListedMember]
+    members: list[MemberRow]
     orchestration_error: str | None = None
     meeting: MeetingStatus | None = None
     permissions: dict[ProviderName, PermissionTier] = {}
@@ -215,7 +217,12 @@ def _discussion_only_members(members: Sequence[ListedMember]) -> list[ListedMemb
 async def t3_list_members(
     provider: Annotated[
         ProviderName | None,
-        Field(description="Also return this CLI's meeting status and supported options."),
+        Field(
+            description=(
+                "Expand this CLI's meeting model rows and return its meeting status and "
+                "supported options."
+            )
+        ),
     ] = None,
 ) -> T3MemberListPayload:
     """Read AgentNave meeting members, accounts, and permissions afresh."""
@@ -251,7 +258,7 @@ async def t3_list_members(
         host=base.host,
         host_source=base.host_source,
         restricted=restricted,
-        members=_discussion_only_members(base.members),
+        members=project_members(_discussion_only_members(base.members), provider),
         orchestration_error=base.orchestration_error,
         meeting=base.meeting,
         permissions=base.permissions,

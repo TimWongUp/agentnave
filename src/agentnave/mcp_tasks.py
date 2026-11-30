@@ -126,8 +126,14 @@ async def start_agent(
         Field(
             min_length=1,
             description=(
-                "Self-contained brief (task, context, constraints, expected output, paths); "
-                "this chat is not inherited."
+                "Self-contained brief: the deliverable and why; what is known, ruled out, and "
+                "already decided (spell out decided edits: files and places) vs. left to its "
+                "judgment; done criteria; editable scope and what not to touch; paths. For "
+                "investigations, where to look and when to stop; give the entry points, commands and "
+                "stop-loss you know, and "
+                "pose an undetermined cause as a question rather than a conclusion. On "
+                "resume, send only new decisions and this step's checks. This chat is not "
+                "inherited."
             ),
         ),
     ],
@@ -169,8 +175,9 @@ async def start_agent(
                 "CLI options; omit model, effort, and permission keys unless the user named them "
                 "(App/seat defaults apply; if rejected, retry with an allowed value from the "
                 "error or list_members(provider=...)). With orchestration on and no matching "
-                "seat/role supplying a model, pass an explicit model listed by list_members; a * "
-                "row allows omitting model or passing a concrete unlisted model, never literal *."
+                "seat/role supplying a model, pass an explicit model listed by list_members; "
+                "any_model (a * row under list_members(provider=...)) allows omitting model or "
+                "passing a concrete unlisted model, never literal *."
             )
         ),
     ] = None,

@@ -44,74 +44,45 @@ fn switched_section(document: &Value, switch_name: &str) -> &'static str {
     section(str_at(switch, branch))
 }
 
-fn format_meeting_choice(choice: &Value, md: &'static Value) -> Option<String> {
-    let provider = choice.get("provider")?.as_str()?;
-    let name = md["provider_names"][provider].as_str()?;
-    let account = choice
-        .get("account")
+fn choice_known(choice: &Value, md: &'static Value) -> bool {
+    choice
+        .get("provider")
         .and_then(Value::as_str)
-        .filter(|id| !id.is_empty());
-    let text = match account {
-        Some(account) => str_at(md, "seat_provider_account")
-            .replace("{name}", name)
-            .replace("{provider}", provider)
-            .replace("{account}", account),
-        None => str_at(md, "seat_provider")
-            .replace("{name}", name)
-            .replace("{provider}", provider),
-    };
-    Some(text)
+        .is_some_and(|provider| md["provider_names"][provider].is_string())
 }
 
-fn format_meeting_seat(seat: &Value) -> Option<String> {
-    let md = &catalog()["meeting_defaults"];
-    let primary = format_meeting_choice(seat, md)?;
-    let fallbacks: Vec<String> = seat
+fn seat_configured(seat: &Value, md: &'static Value) -> bool {
+    let Some(fields) = seat.as_object() else {
+        return false;
+    };
+    let fallbacks = fields
         .get("fallbacks")
         .and_then(Value::as_array)
-        .map(|list| {
-            list.iter()
-                .filter_map(|choice| format_meeting_choice(choice, md))
-                .collect()
-        })
-        .unwrap_or_default();
-    if fallbacks.is_empty() {
-        return Some(primary);
-    }
-    Some(
-        str_at(md, "seat_fallbacks")
-            .replace("{seat}", &primary)
-            .replace(
-                "{fallbacks}",
-                &fallbacks.join(str_at(md, "fallback_separator")),
-            ),
-    )
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    choice_known(seat, md) || fallbacks.iter().any(|choice| choice_known(choice, md))
 }
 
 pub(super) fn meeting_line(document: &Value) -> Option<String> {
     let md = &catalog()["meeting_defaults"];
     let meeting = document.get("meeting")?.as_object()?;
     let count = meeting.get("count")?.as_u64()?;
-    let seats: Vec<String> = meeting
+    let configured = meeting
         .get("seats")
         .and_then(Value::as_array)
         .map(|list| {
             list.iter()
                 .take(count as usize)
-                .filter_map(format_meeting_seat)
-                .collect()
+                .filter(|seat| seat_configured(seat, md))
+                .count()
         })
-        .unwrap_or_default();
-    let key = match seats.len() {
+        .unwrap_or(0);
+    let key = match configured {
         0 => "none_named",
         len if len == count as usize => "all_named",
         _ => "some_named",
     };
-    Some(
-        str_at(md, key)
-            .replace("{count}", &count.to_string())
-            .replace("{seats}", &seats.join(str_at(md, "separator"))),
-    )
+    Some(str_at(md, key).replace("{count}", &count.to_string()))
 }
 
 /// Whether the lead-only line is swapped in the section `name`.
@@ -286,10 +257,6 @@ pub(super) fn presets_payload(document: &Value) -> Value {
         "meeting": meeting_line(document),
         "meetings_parts": {"head": section("meetings_only_head"), "tail": section("meetings_only_tail"), "meetings_asked": section("meetings_when_asked"), "meetings_own": section("meetings_on_tradeoffs")},
         "meeting_parts": {"default_count": default_count, "separator": str_at(md, "separator"),
-            "fallback_separator": str_at(md, "fallback_separator"),
-            "seat_provider": str_at(md, "seat_provider"),
-            "seat_provider_account": str_at(md, "seat_provider_account"),
-            "seat_fallbacks": str_at(md, "seat_fallbacks"),
             "all": str_at(md, "all_named"), "some": str_at(md, "some_named"), "none": str_at(md, "none_named")},
         "image_generation": section("image_generation"),
         "role_sections": super::roles::sections(false),

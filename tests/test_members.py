@@ -132,10 +132,10 @@ def test_role_catalog_covers_wire_seats_and_top_level_bindings() -> None:
     for mode, steps in rules["t3_order"].items():
         assert steps and set(steps) <= set(rules["sections"]), mode
         combined = "".join(rules["sections"][step] for step in steps)
-        assert combined.startswith("\n\n### 在 T3 Code 里这样派，不用上面的派法和工位\n\n")
+        assert combined.startswith("\n\n### 在 T3 Code 里：不用上面的派法和工位\n\n")
         assert "`recommend_seat`" in combined and "`delegate_task`" in combined
         assert "用户点名 CLI、T3 账号或模型时" in combined
-        assert "`list_members` 只用来选会议成员" in combined
+        assert "开会仍用 AgentNave" in combined
     only = rules["t3_only"]
     assert only["base"] and set(only["base"]) <= known_steps
     assert only["dispatch"] and set(only["dispatch"]) <= set(rules["sections"])
@@ -144,11 +144,9 @@ def test_role_catalog_covers_wire_seats_and_top_level_bindings() -> None:
     assert "由决策模型选工位" in rules["sections"]["t3_pick_decision"]
     assert "不带任务先取 T3 工位" in rules["sections"]["t3_pick_boss"]
     for key in ("t3_pick_decision", "t3_pick_boss"):
-        assert "may_implement=true" in rules["sections"][key]
-        assert 't3_thread_send(mode="queue")' in rules["sections"][key]
+        assert "`recommend_seat`" in rules["sections"][key]
+        assert "`delegate_task`" in rules["sections"][key]
     assert "t3_worktree_handoff" in rules["sections"]["t3_tail"]
-    assert 'isolation:"worktree"' in rules["sections"]["t3_tail"]
-    assert "`shared`" in rules["sections"]["t3_tail"]
     assert all(not step.startswith("t3_") for steps in rules["order"].values() for step in steps)
     assert set(rules["meeting_defaults"]["provider_names"]) == set(get_args(ProviderName.__value__))
 
@@ -2978,3 +2976,83 @@ def test_meeting_seat_fallbacks_validation_and_list_members_status(
         )
     )
     assert list_members(frozenset(), Host("codex", "env")).meeting is None
+
+
+def test_member_summary_stays_small_keeps_account_modes_and_expands_one_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.member_summary import project_members
+    from agentnave.t3_mcp import _discussion_only_members  # pyright: ignore[reportPrivateUsage]
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setattr(AdapterHooks, "is_installed", _installed_cli)
+    (tmp_path / "accounts.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "accounts": [
+                    {
+                        "id": "work",
+                        "provider": "claude",
+                        "label": "工作",
+                        "dir": str(tmp_path / "claude-work"),
+                        "managed": True,
+                    }
+                ],
+            }
+        )
+    )
+    claude = [f"claude-model-{index}" for index in range(13)]
+    antigravity = [f"agy-model-{index}" for index in range(20)]
+    (tmp_path / "members.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "clis": {
+                    "claude": {"models": {name: {"efforts": ["low", "high"]} for name in claude}},
+                    "antigravity": {"models": {name: {} for name in antigravity}},
+                },
+                "modes": {
+                    mode: {
+                        "claude": {"models": claude, "default": claude[0]},
+                        "antigravity": {"models": antigravity, "default": antigravity[0]},
+                    }
+                    for mode in ("task", "discussion")
+                },
+            }
+        )
+    )
+
+    def size(rows: list[Any]) -> int:
+        return len(json.dumps([row.model_dump(mode="json") for row in rows]))
+
+    # The host's own claude account is excluded from tasks while the work account is not.
+    listed = list_members(frozenset({"claude"}), Host("claude"))
+    assert len(listed.members) == 13 * 2 + 20
+    summary = project_members(listed.members)
+    assert [(row.provider, row.modes, row.accounts) for row in summary] == [
+        ("claude", ["discussion"], ["default"]),
+        ("claude", None, ["work"]),
+        ("antigravity", None, ["default"]),
+    ]
+    first = summary[0].model_dump(mode="json")
+    assert first["model_count"] == 13 and "any_model" not in first
+    assert first["defaults"] == {"discussion": {"model": claude[0]}}
+    assert summary[1].model_dump(mode="json")["defaults"].keys() == {"task", "discussion"}
+    assert size(summary) < 800 < size(listed.members) / 5
+    t3_summary = project_members(_discussion_only_members(listed.members))
+    assert [(row.provider, row.modes, row.accounts) for row in t3_summary] == [
+        ("claude", ["discussion"], ["default", "work"]),
+        ("antigravity", ["discussion"], ["default"]),
+    ]
+    assert size(t3_summary) < 600
+
+    # Expanding a CLI lists its model rows, merged where only the account differs.
+    same_modes = list_members(frozenset(), Host("codex"))
+    expanded = project_members(same_modes.members, "claude")
+    claude_rows = [row.model_dump(mode="json") for row in expanded if row.provider == "claude"]
+    assert [row["model"] for row in claude_rows] == claude
+    assert all(row["accounts"] == ["default", "work"] for row in claude_rows)
+    assert claude_rows[0]["default"] is True and claude_rows[1]["default"] is None
+    assert [row.provider for row in expanded[13:]] == ["antigravity"]

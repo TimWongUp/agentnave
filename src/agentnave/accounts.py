@@ -13,7 +13,7 @@ import os
 import unicodedata
 from collections.abc import Iterable
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -123,6 +123,21 @@ def check_choice(provider: str, account: str | None) -> None:
     _check_unreserved(account)
 
 
+class _ProviderAccount(Protocol):
+    @property
+    def provider(self) -> str: ...
+    @property
+    def id(self) -> str: ...
+
+
+def ids_by_provider(items: Iterable[_ProviderAccount]) -> dict[str, list[str]]:
+    """Account ids grouped by their CLI, in listing order."""
+    grouped: dict[str, list[str]] = {}
+    for item in items:
+        grouped.setdefault(item.provider, []).append(item.id)
+    return grouped
+
+
 def read_accounts() -> AccountsFile | None:
     """accounts.json; None when missing, which means no named account."""
     from agentnave.members import _read_app_file  # pyright: ignore[reportPrivateUsage]
@@ -148,9 +163,12 @@ def resolve(provider: str, account: str | None) -> Account | None:
     for found in document.accounts if document is not None else ():
         if found.id == account and found.provider == provider:
             return found
+    ids = (
+        [found.id for found in document.accounts if found.provider == provider] if document else []
+    )
     raise ValueError(
-        f"Account {account!r} is not registered for {provider} in accounts.json; add it in the "
-        "AgentNave App or choose another account, or omit account for the default one"
+        f"Account {account!r} is not registered for {provider} in accounts.json; registered: "
+        f"{', '.join(ids) or 'none'}. Add it in the AgentNave App or pick a registered account."
     )
 
 

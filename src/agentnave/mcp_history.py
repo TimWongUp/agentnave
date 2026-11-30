@@ -40,6 +40,7 @@ from agentnave.mcp_runtime import (
 from agentnave.mcp_tasks import (
     _invocation_items,
 )
+from agentnave.member_summary import project_members
 from agentnave.members import (
     MemberFileError,
     ProviderName,
@@ -208,12 +209,21 @@ def _boss_invocations(
 async def list_members(
     provider: Annotated[
         ProviderName | None,
-        Field(description="Also return this CLI's permitted status and supported options."),
+        Field(
+            description=(
+                "Expand this CLI's model rows and return its permitted status and supported "
+                "options."
+            )
+        ),
     ] = None,
 ) -> MemberListPayload:
     """Read App members, defaults, review/orchestration seats and mode limits afresh.
-    members merges provider/model rows: omitted modes means all modes, [] means none;
-    default is true or a list of default modes. error checks Adapter options and installation,
+    members gives one summary row per CLI, split when accounts have different modes:
+    model_count, any_model when unrestricted, defaults (per-mode model/effort), accounts
+    ("default" is the default account; omit account for it). Pass provider to expand that CLI
+    into model rows (rows differing only by account merged, with accounts) plus
+    provider_details; other CLIs stay summarized. Omitted modes means all modes, [] means none;
+    on model rows default is true or a list of default modes. error checks Adapter options and installation,
     not authentication or model availability; install the CLI or pick another for "CLI is not
     installed", otherwise repair invalid files in App or by hand.
     accounts lists the registered named accounts (id, label) that start_agent, run_round seats
@@ -235,7 +245,12 @@ async def list_members(
         members = read_member_list(runtime.task_excluded_providers(), runtime.HOST)
     except (OSError, ValueError) as exc:
         raise ToolError(str(exc)) from exc
-    payload = MemberListPayload.model_validate(members.model_dump())
+    payload = MemberListPayload.model_validate(
+        {
+            **members.model_dump(),
+            "members": project_members(members.members, provider),
+        }
+    )
     from agentnave.t3_mcp import t3_state_for_host
 
     _, _, t3_error = t3_state_for_host(runtime.HOST)

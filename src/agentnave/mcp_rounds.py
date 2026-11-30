@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from collections import Counter
 from pathlib import Path
 from typing import Annotated, Literal, NotRequired, TypedDict
 
@@ -20,6 +22,7 @@ from agentnave.conversations import (
 )
 from agentnave.group import GroupSeat, Round
 from agentnave.handover import handover_dispatch_warning
+from agentnave.host import Host
 from agentnave.manager_identity import model_warnings
 from agentnave.mcp_payloads import (
     CommittedEntryPayload,
@@ -47,7 +50,9 @@ from agentnave.members import (
     PermissionFile,
     PermissionFileError,
     SettingsFileError,
+    app_meeting,
     apply_member,
+    meeting_seat_set,
     read_members,
     read_permissions,
 )
@@ -207,6 +212,54 @@ def _check_isolated_options(members: list[GroupSeatSpec]) -> None:
             )
 
 
+APP_MEETING_APPLIED = "members (App meeting seats)"
+_NO_APP_MEETING = (
+    "members was omitted but the App has no meeting seats for this host; pass members."
+)
+
+
+def _app_members(host: Host) -> list[GroupSeatSpec]:
+    """The App's meeting seats as seat specs, ids from each configured primary CLI in order."""
+    try:
+        meeting = app_meeting(host)
+        saved = accounts.read_accounts()
+    except (MemberFileError, accounts.AccountsFileError) as exc:
+        raise ToolError(str(exc)) from exc
+    if meeting is None:
+        raise ToolError(_NO_APP_MEETING)
+    registered = accounts.ids_by_provider(saved.accounts if saved is not None else ())
+    configured = [
+        seat for seat in meeting.seats if seat is not None and meeting_seat_set(seat, registered)
+    ]
+    if not configured:
+        raise ToolError(_NO_APP_MEETING)
+    used: Counter[str] = Counter()
+    specs: list[GroupSeatSpec] = []
+    for seat in configured:
+        used[seat.provider] += 1
+        number = used[seat.provider]
+        specs.append(
+            GroupSeatSpec(
+                id=seat.provider if number == 1 else f"{seat.provider}-{number}",
+                provider=seat.provider,
+                account=seat.account,
+                fallbacks=list(seat.fallbacks),
+            )
+        )
+    if unset := meeting.count - len(specs):
+        listed = json.dumps(
+            [spec.model_dump(exclude_defaults=True) for spec in specs],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        raise ToolError(
+            f"members was omitted but {unset} of the App's {meeting.count} meeting seats are "
+            f"unset. Pass members with these complete seat specs plus {unset} seats of your "
+            f"choice: {listed}"
+        )
+    return specs
+
+
 def _open_show(
     conversations: Conversations,
     title: str,
@@ -216,6 +269,8 @@ def _open_show(
     isolated: bool,
     manager_session_id: str | None,
     dispatch_seats: list[str] | None = None,
+    *,
+    app_members: bool = False,
 ) -> tuple[str, list[GroupSeatPayload]]:
     if isolated:
         _check_isolated_options(members)
@@ -292,6 +347,7 @@ def _open_show(
             "role": seat.role,
             "access": seat.access,
             "defaults_applied": [
+                *([APP_MEETING_APPLIED] if app_members else []),
                 *defaults[seat.id],
                 *([READ_ONLY_APPLIED] if seat.access == "read" else []),
             ],
@@ -322,9 +378,14 @@ async def run_round(
         ),
     ] = None,
     seats: Annotated[
-        list[str],
-        Field(description=("Ordered seat ids to answer once; empty posts a remark.")),
-    ] = [],  # noqa: B006 - pydantic copies defaults
+        list[str] | None,
+        Field(
+            description=(
+                "Ordered seat ids to answer once; omitted or [] posts a remark, except that on "
+                "creation with a prompt and no members every App seat answers."
+            )
+        ),
+    ] = None,
     order: Annotated[
         Literal["parallel", "serial"],
         Field(
@@ -358,7 +419,11 @@ async def run_round(
     ] = None,
     members: Annotated[
         list[GroupSeatSpec] | None,
-        Field(min_length=2, max_length=7, description="New meeting only: its 2–7 seats."),
+        Field(
+            min_length=2,
+            max_length=7,
+            description="New meeting only: its 2–7 seats; omit to use the App's meeting seats.",
+        ),
     ] = None,
     cwd: Annotated[
         str | None,
@@ -397,7 +462,12 @@ async def run_round(
 ) -> ShowRunPayload:
     """Create/continue a saved meeting; group_id equals conversation_id. Seats keep native
     sessions across rounds/restarts and automatically share committed entries.
-    New: title/members required; add prompt/seats to run round 1, omit prompt to only create.
+    New: title required. Omit members to use the App's meeting seats and fallbacks; seat ids come
+    from each seat's configured primary CLI in order (codex, claude, claude-2…), even when a
+    fallback runs it. Refused when the App has no meeting seats or leaves one unset. On creation
+    with a prompt, omitting both members and seats starts round 1 with every App seat; with
+    explicit members or on an existing meeting, omitted seats posts a remark; explicit [] posts a
+    remark; omit prompt to only create.
     Existing: omit creation-only arguments. One active round per meeting; wait on round_id.
     entries contains committed message_ids; unreceived flags ends/blockers/reviews for wait.
     At meeting close, post the summary you give the user as a prompt with no seats.
@@ -413,10 +483,16 @@ async def run_round(
         ctx.request_context.lifespan_context.refresh_inbox()
         return await waited_dispatch(payload, round_id, wait, manager_session_id, ctx)
     new = group_id is None
+    app_members = new and members is None and seats is None and prompt is not None
+    if app_members and title and title.strip():
+        members = _app_members(conversations.host)
+        seats = [seat.id for seat in members]
+    seats = seats or []
     if new:
         if not title or not title.strip() or not members:
             raise ToolError(
-                "A new meeting needs title and members. Correct the arguments and retry."
+                "A new meeting needs title and members (or a prompt with members and seats both omitted, "
+                "to use the App's meeting seats). Correct the arguments and retry."
             )
         unknown = sorted(set(seats) - {seat.id for seat in members})
         if unknown:
@@ -437,7 +513,15 @@ async def run_round(
         assert title is not None and members is not None
         try:
             group_id, opened = _open_show(
-                conversations, title, members, cwd, review, isolated, manager_session_id, seats
+                conversations,
+                title,
+                members,
+                cwd,
+                review,
+                isolated,
+                manager_session_id,
+                seats,
+                app_members=app_members,
             )
         except (MemberFileError, PermissionFileError) as exc:
             raise ToolError(str(exc)) from exc

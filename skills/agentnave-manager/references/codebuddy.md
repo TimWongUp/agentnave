@@ -1,6 +1,6 @@
 # CodeBuddy Code
 
-通常省略 `model`、`effort`，由服务按 App 里的组员设置传入；用户点名模型或档位时才传，并按 `list_members` 核对，超出模式范围会被拒绝。
+通常省略 `model`、`effort`，由服务按 App 里的组员设置传入；用户点名模型或档位时才传，直接派；被拒时把报错里的候选告诉用户，换模型或账号须用户授权。
 
 `provider: "codebuddy"`；用户点名时的写法示例：
 
