@@ -36,7 +36,12 @@ const LEGACY_DISPATCH_MODEL_LINE: &str = "- App 里保存的工位模型和推�
 const LEGACY_T3_HEAD: &str = "### 在 T3 Code 里这样派，不用上面的派法和工位";
 const LEGACY_T3_PICK_DECISION: &str = "- 任何派出的任务（含只读调查和评审）先调 AgentNave `recommend_seat` 由决策模型选工位，再按回执用 `delegate_task`；工位是用户指定的设置，同 CLI 也这样派，不用 `start_agent`、`start_agents`。先查后改的调查在 `access=\"read\"` 时标 `may_implement=true`（或指定非生图可写工位），确认后对同一子线程用 `t3_thread_send(mode=\"queue\")` 续接。评审把角色名填进 `seat`，只把允许同时执行的独立任务一次交出。";
 const LEGACY_T3_PICK_BOSS: &str = "- 任何派出的任务（含只读调查和评审）先调 AgentNave `recommend_seat`：不带任务先取 T3 工位，按任务类型和难度选一个填进 `seat`，再按回执用 `delegate_task`；工位是用户指定的设置，同 CLI 也这样派，不用 `start_agent`、`start_agents`。先查后改的调查在 `access=\"read\"` 时标 `may_implement=true`（或指定非生图可写工位），确认后对同一子线程用 `t3_thread_send(mode=\"queue\")` 续接。评审把角色名填进 `seat`，只把允许同时执行的独立任务一次交出。";
+/// The T3 seat-picking lines before they were limited to this machine (ADR-0138).
+const LEGACY_T3_PICK_DECISION_PREV: &str = "- 任何派出的任务（含只读调查和评审）先调 AgentNave `recommend_seat` 由决策模型选工位，再按回执用 `delegate_task`；工位是用户指定的设置，同 CLI 也这样派，不用 `start_agent`、`start_agents`。";
+const LEGACY_T3_PICK_BOSS_PREV: &str = "- 任何派出的任务（含只读调查和评审）先调 AgentNave `recommend_seat`：不带任务先取 T3 工位，按任务类型和难度选一个填进 `seat`，再按回执用 `delegate_task`；工位是用户指定的设置，同 CLI 也这样派，不用 `start_agent`、`start_agents`。";
 const LEGACY_T3_TAIL_MODEL: &str = "- 用户点名 CLI、T3 账号或模型时，按 T3 的模型列表直接派，说明用了哪个模型；用不了就告诉用户，不换别的。";
+/// The T3 named-model line before it covered dispatch to another machine (ADR-0138).
+const LEGACY_T3_TAIL_MODEL_PREV: &str = "- 用户点名 CLI、T3 账号或模型时按 T3 的模型列表直接派，说明用了哪个；用不了就告诉用户，不换别的。";
 const LEGACY_T3_TAIL_MEETING: &str = "- 开会仍用 AgentNave 并按会议回执收件，`list_members` 只用来选会议成员；其余等待、隔离和收件按 T3，不主动调用 `t3_worktree_handoff`（需隔离的写任务或先查后改给子任务开 `isolation:\"worktree\"`；非 git 仓库、依赖未提交改动、要求原地改，或已在目标任务 worktree 且单人写时用 `shared`）。";
 const LEGACY_ROLE_LINE: &str = "- {name_zh}（{access_zh}）：{scope_zh}简单用 `{seat_prefix}-easy`，困难用 `{seat_prefix}-hard`。";
 const LEGACY_ROLE_LINE_MEDIUM: &str = "- {name_zh}（{access_zh}）：{scope_zh}简单用 `{seat_prefix}-easy`，中等用 `{seat_prefix}-medium`，困难用 `{seat_prefix}-hard`。";
@@ -244,7 +249,7 @@ fn migrate_current_generation(mut text: String) -> String {
     for (old, new) in pairs {
         text = text.replace(old, new);
     }
-    let tail_pairs: [(&str, &str); 6] = [
+    let tail_pairs: [(&str, &str); 9] = [
         (LEGACY_DISPATCH_MODEL_LINE, model_line),
         (LEGACY_T3_HEAD, super::catalog::section("t3_head").trim()),
         (
@@ -255,7 +260,16 @@ fn migrate_current_generation(mut text: String) -> String {
             LEGACY_T3_PICK_BOSS,
             super::catalog::section("t3_pick_boss").trim_start(),
         ),
+        (
+            LEGACY_T3_PICK_DECISION_PREV,
+            super::catalog::section("t3_pick_decision").trim_start(),
+        ),
+        (
+            LEGACY_T3_PICK_BOSS_PREV,
+            super::catalog::section("t3_pick_boss").trim_start(),
+        ),
         (LEGACY_T3_TAIL_MODEL, t3_model),
+        (LEGACY_T3_TAIL_MODEL_PREV, t3_model),
         (LEGACY_T3_TAIL_MEETING, t3_meeting),
     ];
     for (old, new) in tail_pairs {

@@ -5823,7 +5823,7 @@ def test_mcp_instructions_stay_within_byte_limit_and_scope() -> None:
     )
     for preset_mode, expected_picker in t3_cases:
         prefix = t3_mcp.t3_main_instructions(preset_mode)
-        assert len(prefix) <= 600
+        assert len(prefix) <= 1000
         first_sentence = prefix.split(". ", 1)[0] + "."
         assert len(first_sentence) <= 210
         assert "recommend_seat(tasks)" in first_sentence and "delegate_task" in first_sentence
@@ -5833,6 +5833,7 @@ def test_mcp_instructions_stay_within_byte_limit_and_scope() -> None:
         assert "t3_worktree_handoff" in prefix
         assert "in-T3 thread handoff belong to T3" not in prefix
         assert "delegated child thread" in prefix
+        assert "skip recommend_seat" in prefix and "favorite" in prefix
         for host_name in t3_hosts:
             host = Host(host_name, "env")
             t3_main = mcp_runtime.build_mcp_instructions(

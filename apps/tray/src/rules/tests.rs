@@ -1378,7 +1378,7 @@ fn rules_leave_a_meeting_seat_of_a_removed_account_to_boss() {
     assert_eq!(keys, ["all", "default_count", "none", "separator", "some"]);
 }
 
-const RULE_BLOCK_BYTE_LIMIT: usize = 4000;
+const RULE_BLOCK_BYTE_LIMIT: usize = 4200;
 const ROLE_LINE_BYTE_LIMIT: usize = 170;
 
 #[test]
@@ -1499,6 +1499,8 @@ fn legacy_generated_sentences_migrate_verbatim_to_current_wording() {
         "- 并行写入：只读任务可自行决定并行。同时有两个及以上可写任务（含 boss 自己改文件）算并行写入，由 boss 在计划确认后决定；前提是互不依赖、不改同一组文件、各用独立隔离目录，做不到或项目不许建 worktree 就串行。",
         "- 用 AgentNave 派发，`seat` 用 `auto` 并传 `access`，由决策模型选工位；允许同时执行的独立任务用 `start_agents` 一次交出。用户点名 CLI 时也通过 AgentNave，不在终端直接运行。明显选错或选不出时从 `list_members` 目录改选并说明，再不行就自己完成或报告；不静默换模型，没有生图工位不拿别的顶替。",
         "- 任何派出的任务（含只读调查和评审）先调 AgentNave `recommend_seat` 由决策模型选工位，再按回执用 `delegate_task`；工位是用户指定的设置，同 CLI 也这样派，不用 `start_agent`、`start_agents`。先查后改的调查在 `access=\"read\"` 时标 `may_implement=true`（或指定非生图可写工位），确认后对同一子线程用 `t3_thread_send(mode=\"queue\")` 续接。评审把角色名填进 `seat`，只把允许同时执行的独立任务一次交出。",
+        "- 任何派出的任务（含只读调查和评审）先调 AgentNave `recommend_seat`：不带任务先取 T3 工位，按任务类型和难度选一个填进 `seat`，再按回执用 `delegate_task`；工位是用户指定的设置，同 CLI 也这样派，不用 `start_agent`、`start_agents`。",
+        "- 用户点名 CLI、T3 账号或模型时按 T3 的模型列表直接派，说明用了哪个；用不了就告诉用户，不换别的。",
     ]
     .join("\n");
     let migrated_extras = roles::migrate_legacy(&old_extras);
@@ -1514,6 +1516,11 @@ fn legacy_generated_sentences_migrate_verbatim_to_current_wording() {
                 .find(|line| line.contains("`seat` 用 `auto`"))
                 .unwrap(),
             catalog::section("t3_pick_decision").trim_start(),
+            catalog::section("t3_pick_boss").trim_start(),
+            catalog::section("t3_tail")
+                .lines()
+                .find(|line| line.starts_with("- 用户点名 CLI"))
+                .unwrap(),
         ]
         .join("\n")
     );
