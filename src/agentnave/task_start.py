@@ -509,8 +509,12 @@ def add_write_warning(
                 isolation.id,
                 exclude_paths=own_lease_paths,
             )
-        except (OSError, ValueError):
-            external = 0
+        except (OSError, ValueError) as exc:
+            warnings.append(
+                f"Could not check other processes' active leases in isolated directory "
+                f"{isolation.id}: {exc}; parallel writers need separate worktrees."
+            )
+            return
         if external > 0:
             warnings.append(
                 f"{external} active lease(s) held by another process in isolated directory "

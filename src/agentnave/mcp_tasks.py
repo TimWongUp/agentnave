@@ -272,7 +272,7 @@ async def start_agent(
     unreceived flags undelivered items.
     """
     if terminal is not None and not runtime.terminal_available():
-        raise ToolError("terminal is not supported by this connection")
+        raise ToolError(runtime.TERMINAL_UNSUPPORTED)
     if isolation is not None and session_id is not None:
         raise ToolError(
             "isolation cannot be combined with session_id; omit isolation when resuming a thread."
@@ -576,10 +576,20 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
             raise ToolError(str(exc)) from exc
         if previous is not None and previous.execution_mode == "terminal":
             if launch.terminal is False:
-                raise ToolError("Cannot resume an open derived terminal in background mode")
+                raise ToolError(
+                    "Cannot resume an open derived terminal in background mode; omit terminal "
+                    "or pass terminal=true to continue in that derived terminal, or start a new "
+                    "thread (no session_id) to run in the background"
+                )
+            if not runtime.terminal_available():
+                raise ToolError(
+                    "This thread runs in a derived terminal, which this connection does not "
+                    "support; continue it from a desktop office terminal connection, or start a "
+                    "new thread (no session_id) to run in the background"
+                )
             launch.terminal = True
     if launch.terminal and not runtime.terminal_available():
-        raise ToolError("terminal is not supported by this connection")
+        raise ToolError(runtime.TERMINAL_UNSUPPORTED)
     claim: tuple[str, str, str | None, str] | None = None
     try:
         try:
@@ -679,7 +689,11 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
                 ) from exc
             raise error from exc
         except OSError as exc:
-            raise ToolError(f"Unable to prepare or save the task: {exc}.") from exc
+            raise ToolError(
+                f"Unable to prepare or save the task: {exc}. Check permissions and free disk "
+                "space for the cwd and the AgentNave data directory, then retry; call list "
+                "first to confirm the task was not started before dispatching it again."
+            ) from exc
     finally:
         conversations.release_seat_model(claim)
     payload = await _task_start_payload(

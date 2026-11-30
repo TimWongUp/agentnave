@@ -15,7 +15,7 @@ import time
 from contextlib import AbstractContextManager, closing
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -2317,3 +2317,35 @@ def test_git_heals_a_temp_dir_the_host_deleted(
     env = json.loads(run_git(["e"], cwd=repo, config_overrides=[f"alias.e={dump}"]).stdout)
     assert "TMPDIR" not in env or Path(env["TMPDIR"]).is_dir()
     assert Path(env["TEMP"]).samefile(tmp_path)
+
+
+@pytest.mark.parametrize("error", [OSError("lease dir unreadable"), ValueError("bad lease")])
+def test_write_warning_reports_unreadable_external_leases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    from agentnave import task_start
+    from agentnave.core import InvocationManager
+    from agentnave.isolated.prompts import TaskIsolationInfo
+
+    def unreadable(*_args: object, **_kwargs: object) -> int:
+        raise error
+
+    class NoListings:
+        def list_invocations(self) -> list[object]:
+            return []
+
+    monkeypatch.setattr(task_start, "other_active_leases", unreadable)
+    info = TaskIsolationInfo(
+        id="wt-1", path=str(tmp_path), cwd=str(tmp_path), branch="b", repo_common_dir=tmp_path
+    )
+    warnings: list[str] = []
+    task_start.add_write_warning(
+        warnings,
+        cast(InvocationManager, NoListings()),
+        InvocationRequest("claude", "p", tmp_path),
+        "run-1",
+        "write",
+        isolation=info,
+    )
+    assert len(warnings) == 1
+    assert "Could not check" in warnings[0] and "wt-1" in warnings[0] and str(error) in warnings[0]
