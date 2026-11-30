@@ -62,14 +62,14 @@ _T3_MAIN_TAIL = (
 
 T3_MAIN_INSTRUCTIONS_DECISION = (
     "T3 orchestration (decision mode): unless the user named a CLI, T3 account or model, call "
-    "recommend_seat(tasks) before any delegate_task or built-in subagent so the decision model "
-    "picks seats. " + _T3_MAIN_TAIL
+    "recommend_seat(tasks) before any delegate_task on this machine or built-in subagent so the "
+    "decision model picks seats. " + _T3_MAIN_TAIL
 )
 
 T3_MAIN_INSTRUCTIONS_BOSS = (
     "T3 orchestration (boss picks seats): unless the user named a CLI, T3 account or model, call "
-    "recommend_seat(tasks) with seat from recommend_seat() before any delegate_task or built-in "
-    "subagent. " + _T3_MAIN_TAIL
+    "recommend_seat(tasks) with seat from recommend_seat() before any delegate_task on this "
+    "machine or built-in subagent. " + _T3_MAIN_TAIL
 )
 
 T3_MAIN_SKILL = (
