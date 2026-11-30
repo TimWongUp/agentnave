@@ -223,7 +223,7 @@ print("Done ->", out_dir)`;
   function renderCardAvatar() {
     const label = L("头像", "Avatar");
     const control = h("div.segment-control", { role: "radiogroup", "aria-label": label });
-    for (const [choice, text] of [["logo", "Logo"], ["character", L("小人头像", "Character")]]) {
+    for (const [choice, text] of [["logo", "Logo"], ["character", L("角色头像", "Character")]]) {
       const active = cardAvatar === choice;
       const btn = h(`button.segment-btn${active ? ".active" : ""}`, {
         type: "button", role: "radio", "aria-checked": String(active), disabled: busy,

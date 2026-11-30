@@ -115,8 +115,7 @@ test("#18-A & #08 avatar-settings removes 小人 wording, shows video mode note,
   const avatarSrc = readFileSync(`${__dirname}/../avatar-settings.js`, "utf8");
   const generalSrc = readFileSync(`${__dirname}/../general-settings.js`, "utf8");
   const settingsHtml = readFileSync(`${__dirname}/../settings.html`, "utf8");
-  // The dispatch card's avatar option (ADR-0140) is the one place that says 小人头像.
-  assert.doesNotMatch(avatarSrc.replace('L("小人头像", "Character")', ""), /小人/);
+  assert.doesNotMatch(avatarSrc, /小人/);
   assert.doesNotMatch(generalSrc, /小人/);
   assert.doesNotMatch(settingsHtml, /小人/);
 
