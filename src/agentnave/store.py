@@ -122,6 +122,8 @@ class TaskRecord(BaseModel):
     cwd: str
     prompt: str
     session_id: str | None = None
+    # This server's run handle, so a dispatch card finds the task after a restart (ADR-0140).
+    invocation_id: str | None = None
     status: str = "running"
     output: str = ""
     error: str | None = None

@@ -2,6 +2,7 @@
 
 from mcp_types import ToolAnnotations
 
+from agentnave.dispatch_card.state import dispatch_card_state
 from agentnave.mcp_history import (
     _handover_conversations,
     _workspace_label,
@@ -249,3 +250,11 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+# Published only to connections that show dispatch cards (ADR-0140).
+mcp.tool(
+    title="Read a dispatch card",
+    annotations=ToolAnnotations(
+        read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False
+    ),
+)(dispatch_card_state)

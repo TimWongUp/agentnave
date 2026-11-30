@@ -16,12 +16,21 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, cast, get_args
 
 from mcp.server import MCPServer
+from mcp.server.context import ServerRequestContext
 from mcp.server.mcpserver.context import Context
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp_types import CallToolResult, InputRequiredResult, TextContent
+from mcp_types import (
+    CallToolResult,
+    ClientCapabilities,
+    InputRequiredResult,
+    ListResourcesResult,
+    ListToolsResult,
+    PaginatedRequestParams,
+    TextContent,
+)
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from agentnave import __version__, provider_health
+from agentnave import __version__, dispatch_card, provider_health
 from agentnave.adapters import get_adapter
 from agentnave.conversations import (
     CommittedEntry,
@@ -30,6 +39,7 @@ from agentnave.conversations import (
 )
 from agentnave.core import InvocationManager
 from agentnave.decision_seats import custom_seats
+from agentnave.dispatch_card import hooks as card_hooks
 from agentnave.group import Round
 from agentnave.host import detect_host, host_session_id
 from agentnave.inbox_events import InboxTracker, collect_inbox_state
@@ -441,6 +451,9 @@ class Runtime:
         self.inbox_snapshot = InboxSnapshot(data_root(), os.getpid())
         self.inbox_tracker = InboxTracker()
         self.wait_tasks = WaitTaskStore()
+        # Workspaces this connection dispatched carded work for; a card read without a boss
+        # chat ID may read these (ADR-0140).
+        self.card_workspaces: set[str | None] = set()
         self._inbox_scheduled: asyncio.Handle | None = None
         self._inbox_closed = False
         self.manager.on_inbox_change = self.schedule_inbox
@@ -731,8 +744,37 @@ def _validation_error(exc: ValidationError) -> str:
     return " ".join(messages)
 
 
+def _cards_enabled(capabilities: ClientCapabilities | None) -> bool:
+    return dispatch_card.cards_enabled(HOST, current_t3_mode(HOST), capabilities)
+
+
 class _Server(MCPServer[Runtime]):
-    async def list_tools(self) -> list[Any]:
+    async def _handle_list_tools(
+        self, ctx: ServerRequestContext[Runtime], params: PaginatedRequestParams | None
+    ) -> ListToolsResult:
+        cards = _cards_enabled(ctx.session.client_capabilities)
+        return ListToolsResult(tools=await self.list_tools(cards=cards))
+
+    async def _handle_list_resources(
+        self, ctx: ServerRequestContext[Runtime], params: PaginatedRequestParams | None
+    ) -> ListResourcesResult:
+        resources = await self.list_resources()
+        if _cards_enabled(ctx.session.client_capabilities):
+            resources.append(card_hooks.card_resource())
+        return ListResourcesResult(resources=resources)
+
+    async def read_resource(self, uri: Any, context: Context[Runtime, Any] | None = None) -> Any:
+        if dispatch_card.is_card_uri(str(uri)):
+            return card_hooks.card_contents()
+        return await super().read_resource(uri, context)
+
+    async def list_tools(self, *, cards: bool = False) -> list[Any]:
+        published = await self._list_tools()
+        if not cards:
+            return published
+        return card_hooks.carded_tools(published, await super().list_tools())
+
+    async def _list_tools(self) -> list[Any]:
         t3_doc, t3_preset, t3_error = t3_state_for_host(HOST)
         image_enabled = role_seat("image-generator", HOST) is not None
         groups = visible_role_groups(HOST)
@@ -747,7 +789,7 @@ class _Server(MCPServer[Runtime]):
         input_ids = None if custom_ids is None else [*custom_ids, AUTO_SEAT]
         published: list[Any] = []
         for tool in await super().list_tools():
-            if tool.name in _HIDDEN_TOOLS:
+            if tool.name in _HIDDEN_TOOLS or tool.name == dispatch_card.STATE_TOOL:
                 continue
             if t3_doc is not None and t3_preset is not None:
                 if tool.name in T3_HIDDEN_DISPATCH_TOOLS:
@@ -792,6 +834,9 @@ class _Server(MCPServer[Runtime]):
     ) -> CallToolResult | InputRequiredResult:
         if current_t3_mode(HOST) == "child" and name in T3_CHILD_REFUSED_TOOLS:
             raise ToolError(t3_child_refusal(name))
+        cards = _cards_enabled(card_hooks.context_capabilities(context))
+        if name == dispatch_card.STATE_TOOL and not cards:
+            raise ToolError(f"Unknown tool: {name}")
         t3_doc, _t3_preset, t3_error = t3_state_for_host(HOST)
         if t3_error is not None:
             if name == "recommend_seat":
@@ -836,6 +881,8 @@ class _Server(MCPServer[Runtime]):
                     "content": [TextContent(type="text", text=text)],
                 }
             )
+            if cards and name in dispatch_card.CARD_TOOLS and context is not None:
+                card_hooks.remember_workspace(context.request_context.lifespan_context, arguments)
         return result
 
 

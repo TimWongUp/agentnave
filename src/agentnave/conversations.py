@@ -819,6 +819,12 @@ class Conversations(ConversationStore):
             startup.hold.consumed = True
             self.running_tasks[task.id] = invocation_id
             self.task_invocations[invocation_id] = (record.state.id, task.id)
+            task.invocation_id = invocation_id
+            try:
+                self._persist(record)
+            except OSError:
+                # Only a dispatch card after a restart misses it; the run itself is unaffected.
+                logging.getLogger(__name__).warning("Could not save the task's invocation id")
             self._ensure_live_writer(record)
             collector = asyncio.create_task(self._collect(record, task.id, invocation_id))
             self.collectors.add(collector)

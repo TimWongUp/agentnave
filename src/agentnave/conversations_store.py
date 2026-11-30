@@ -389,6 +389,13 @@ class ConversationStore(Groups):
                     "Could not refresh private names for %s", state.id
                 )
 
+    def live_seat_invocations(self, round_id: str) -> dict[str, str]:
+        """Seat id -> invocation id of a round this server runs or ran."""
+        round_ = self._rounds.get(round_id) or self._completed_rounds.get(round_id)
+        if round_ is None:
+            return {}
+        return {run.seat_id: run.invocation_id for run in round_.runs if run.invocation_id}
+
     def task_identity(
         self, invocation_id: str, result: InvocationResult | None = None
     ) -> MemberIdentity | None:
