@@ -3,7 +3,7 @@
 - 状态：已接受
 - 日期：2026-11-30
 - 修订 [ADR-0133](0133-dispatch-by-context-and-deliverable-granularity.md) 对 [ADR-0068](0068-rules-hold-authorization-skill-holds-method.md)「归属」的扩展：拆分单位、串行与简报底线仍留在规则块，但只留判据各一句；简报写法、调查与评审收口细则回到工具描述与 Skill。
-- 修订 [ADR-0121](0121-t3-code-orchestration.md) 第 5 节逐字引用的 T3 规则句：`may_implement`、`t3_thread_send(mode="queue")`、评审填 `seat` 与写任务的隔离选择移出规则块，由 `recommend_seat` 参数描述与回执给出；「开会仍用 AgentNave」之后的「按会议回执收件」「`list_members` 只用来选会议成员」「其余等待、隔离和收件按 T3」合为「其余按回执」（前两者仍在 MCP instructions 与 T3 版 `list_members` 描述里）；规则块保留先选位、选位工具缺失时的停点、点名直派、开会入口与不主动 `t3_worktree_handoff`。
+- 修订 [ADR-0121](0121-t3-code-orchestration.md) 第 5 节逐字引用的 T3 规则句：`may_implement`、`t3_thread_send(mode="queue")`、评审填 `seat`、「只把允许同时执行的独立任务一次交出」与写任务的隔离选择移出规则块（同时写入仍由「并行写入」一条约束），由 `recommend_seat` 参数描述与回执给出；「开会仍用 AgentNave」之后的「按会议回执收件」「`list_members` 只用来选会议成员」「其余等待、隔离和收件按 T3」合为「其余按回执」（前两者仍在 MCP instructions 与 T3 版 `list_members` 描述里）；规则块保留先选位、选位工具缺失时的停点、点名直派、开会入口与不主动 `t3_worktree_handoff`。
 - 修订 [ADR-0135](0135-meeting-seat-fallbacks.md) 与 [ADR-0083](0083-meetings-only-preset.md) 的席位条：规则块不再逐席列出开会席位与备选，`run_round` 新建会议省略 `members` 时由服务按 App 开会席位及备选开会。显式传 `members` 时仍只按调用方给的 `fallbacks` 顺位切换。
 - 沿用：规则只放授权与边界、方法放 Skill（ADR-0068）；普通私聊与 T3 派发不必先读 Skill（[ADR-0117](0117-private-dispatch-without-skill.md)、ADR-0121）；自定义档只迁移逐字相同的旧生成句（ADR-0068、ADR-0133）。
 
