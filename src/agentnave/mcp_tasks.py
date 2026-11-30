@@ -127,8 +127,10 @@ async def start_agent(
             min_length=1,
             description=(
                 "Self-contained brief: the deliverable and why; what is known, ruled out, and "
-                "already decided vs. left to its judgment; done criteria; editable scope and what "
-                "not to touch; paths. For investigations, where to look and when to stop. On "
+                "already decided (spell out decided edits: files and places) vs. left to its "
+                "judgment; done criteria; editable scope and what not to touch; paths. For "
+                "investigations, where to look and when to stop; give the commands you know, and "
+                "pose an undetermined cause as a question rather than a conclusion. On "
                 "resume, send only new decisions and this step's checks. This chat is not "
                 "inherited."
             ),

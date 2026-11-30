@@ -227,9 +227,7 @@ def _app_members(host: Host) -> list[GroupSeatSpec]:
         raise ToolError(str(exc)) from exc
     if meeting is None:
         raise ToolError(_NO_APP_MEETING)
-    registered: dict[str, list[str]] = {}
-    for account in saved.accounts if saved is not None else ():
-        registered.setdefault(account.provider, []).append(account.id)
+    registered = accounts.ids_by_provider(saved.accounts if saved is not None else ())
     configured = [
         seat for seat in meeting.seats if seat is not None and meeting_seat_set(seat, registered)
     ]
@@ -493,7 +491,8 @@ async def run_round(
     if new:
         if not title or not title.strip() or not members:
             raise ToolError(
-                "A new meeting needs title and members. Correct the arguments and retry."
+                "A new meeting needs title and members (or a prompt with members and seats both omitted, "
+                "to use the App's meeting seats). Correct the arguments and retry."
             )
         unknown = sorted(set(seats) - {seat.id for seat in members})
         if unknown:

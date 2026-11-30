@@ -1107,9 +1107,7 @@ def list_members(excluded: frozenset[str], host: Host) -> MemberList:
         listed = _account_listings(active_health, full)
     except accounts.AccountsFileError as exc:
         accounts_error = str(exc)
-    registered_accounts: dict[str, list[str]] = {}
-    for item in listed:
-        registered_accounts.setdefault(item.provider, []).append(item.id)
+    registered_accounts = accounts.ids_by_provider(listed)
     if enabled:
         modes["task"] = ModeStatus(restricted=True, members=[])
     meeting_status = _meeting_status(
@@ -1219,10 +1217,7 @@ def _registered_accounts_by_provider() -> dict[str, list[str]]:
         document = accounts.read_accounts()
     except accounts.AccountsFileError:
         return {}
-    by_provider: dict[str, list[str]] = {}
-    for item in document.accounts if document is not None else ():
-        by_provider.setdefault(item.provider, []).append(item.id)
-    return by_provider
+    return accounts.ids_by_provider(document.accounts if document is not None else ())
 
 
 def _same_login(provider: ProviderName, first: str | None, second: str | None) -> bool:

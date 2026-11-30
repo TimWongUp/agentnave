@@ -13,7 +13,7 @@ import os
 import unicodedata
 from collections.abc import Iterable
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -121,6 +121,21 @@ def check_choice(provider: str, account: str | None) -> None:
     if provider not in ACCOUNT_PROVIDERS:
         raise ValueError(f"{provider} does not take an account")
     _check_unreserved(account)
+
+
+class _ProviderAccount(Protocol):
+    @property
+    def provider(self) -> str: ...
+    @property
+    def id(self) -> str: ...
+
+
+def ids_by_provider(items: Iterable[_ProviderAccount]) -> dict[str, list[str]]:
+    """Account ids grouped by their CLI, in listing order."""
+    grouped: dict[str, list[str]] = {}
+    for item in items:
+        grouped.setdefault(item.provider, []).append(item.id)
+    return grouped
 
 
 def read_accounts() -> AccountsFile | None:

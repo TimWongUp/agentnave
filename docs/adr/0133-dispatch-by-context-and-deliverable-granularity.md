@@ -1,6 +1,6 @@
 # ADR-0133：按上下文在谁手里决定谁做，一次派发交一个能单独验收的结果
 
-- 状态：已接受；规则块里的简报底线与收口压为一句、细则移到工具描述与 Skill，见 [ADR-0137](0137-rule-block-budget-and-on-demand-members.md)
+- 状态：部分修订；规则块里的简报底线与收口压为一句、细则移到工具描述与 Skill，见 [ADR-0137](0137-rule-block-budget-and-on-demand-members.md)
 - 日期：2026-11-29
 - 修订 [ADR-0073](0073-dispatch-by-default-with-small-task-boundary.md) 的「派发是默认做法，boss 只自己做小事」及其小事边界，并取代 [ADR-0110](0110-boss-writes-when-holding-context.md)：定稿写作例外并入新判据。「boss 只负责编排」开关保留，打开时的替换句改为指向新判据。
 - 修订 [ADR-0122](0122-merge-split-and-parallel-presets.md)「不改变」中的派发默认与小事边界；三个开关仍由两个派活档共用，对应的规则行加上标签，供其他条引用。
