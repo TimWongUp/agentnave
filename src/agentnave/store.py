@@ -122,8 +122,6 @@ class TaskRecord(BaseModel):
     cwd: str
     prompt: str
     session_id: str | None = None
-    # Records from before ADR-0139 may say "terminal"; new tasks never set it and nothing reads it.
-    execution_mode: Literal["background", "terminal"] = "background"
     status: str = "running"
     output: str = ""
     error: str | None = None

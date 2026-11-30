@@ -5665,16 +5665,20 @@ async def test_read_conversation_shows_old_terminal_task_as_a_plain_task(
             host_source="env",
             cwd=str(tmp_path),
             tasks=[
-                TaskRecord(
-                    id="t1",
-                    provider="claude",
-                    model="claude-sonnet-4-6",
-                    execution_mode="terminal",
-                    cwd=str(tmp_path),
-                    prompt="boss task",
-                    status="succeeded",
-                    output="boss answer",
-                    time="2026-11-26T10:00:00Z",
+                # A record written before ADR-0139, with the fields it no longer has.
+                TaskRecord.model_validate(
+                    {
+                        "id": "t1",
+                        "provider": "claude",
+                        "model": "claude-sonnet-4-6",
+                        "execution_mode": "terminal",
+                        "native_anchor": {"turn_id": "turn-1"},
+                        "cwd": str(tmp_path),
+                        "prompt": "boss task",
+                        "status": "succeeded",
+                        "output": "boss answer",
+                        "time": "2026-11-26T10:00:00Z",
+                    }
                 )
             ],
         ),

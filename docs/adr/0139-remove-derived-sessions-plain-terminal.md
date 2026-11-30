@@ -16,6 +16,8 @@
   - [ADR-0025](0025-session-desks-and-running-limit.md)、[ADR-0127](0127-per-account-concurrency-limit.md)：并发计数不再有派生会话这一项。
   - [ADR-0085](0085-service-managed-isolated-dirs.md)：隔离目录租约不再有托盘为派生终端持有这一种。
   - [ADR-0113](0113-chat-desktop-split-out.md)：另立的聊天桌面端暂缓，对话界面用现有宿主。
+  - [ADR-0122](0122-merge-split-and-parallel-presets.md)、[ADR-0133](0133-dispatch-by-context-and-deliverable-granularity.md)：规则块的适用范围不再含派生终端会话，派发说明不再有派生例外。
+  - [ADR-0115](0115-tray-git-status-and-basic-ops.md)、[ADR-0116](0116-progress-stall-reminder.md)、[ADR-0121](0121-t3-code-orchestration.md)：其中提到派生会话的条款（派生行的 PR 角标与租约保留、派生不在服务监督内、派生按普通连接处理）随之失效。
 - 沿用：[ADR-0103](0103-tray-embedded-terminal.md) 其余条款、[ADR-0108](0108-multi-account-isolation.md)、[ADR-0121](0121-t3-code-orchestration.md)、[ADR-0131](0131-wait-as-mcp-task.md)、[ADR-0132](0132-single-end-terminal-action.md) 对 boss 终端的条款。
 
 ## 背景
@@ -46,7 +48,8 @@
 
 ### 3. 旧数据
 
-- 历史里已有的终端模式任务照常显示为普通任务记录，服务读取时兼容这个旧字段，新任务不再写它。
+- 历史里已有的终端模式任务照常显示为普通任务记录；服务读取时忽略旧记录里的执行方式与轮次锚点字段，新记录不再有这两个字段。
+- boss 用原生 `session_id` 续接一个旧的终端模式线程时，按后台任务续接；该线程若是宿主自己的 CLI，按宿主自有 CLI 的现行规则处理。
 - 升级后，托盘删除自己配置目录里的派生启动配置；服务和托盘各自删掉自己写在数据根里的 `spawn-requests/`、`push/` 残留。用户仓库和会话记录都不动。
 - 派生终端原来持有的隔离目录不再有托盘租约，按现有规则由 boss 释放，或由托盘手动删除、按规则自动清理（ADR-0085、ADR-0098）。
 
