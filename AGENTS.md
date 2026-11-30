@@ -45,6 +45,12 @@ Python、Rust、JS 的生产代码按下列规定写。行数是触发检查的�
 
 - 术语变化更新 `GLOSSARY.md`；所有权、模块依赖方向、安全边界或跨进程／跨语言合同（中继与服务、服务与托盘、两端共用的数据根文件）变化时更新 `docs/context/architecture.md`，只写边界与合同要点，可以写数据根文件名及其写入方，不写参数、字段、路由或错误文本等能从代码、schema 和测试读到的细节；新增功能本身不是更新它的理由。难逆转且经过真实取舍的决定写 ADR。
 - 界面布局、命名、文案和默认值的调整不写 ADR。同一主题的后续调整直接改原 ADR 的条款，在头部注明修订，不追加按日期的「自身修订」段落。`docs/adr/README.md` 每篇一行，只写编号、标题、状态和后续修订的编号，修订内容写在各篇头部。
+- 改动在同一次修改里同步描述它的文档，各文档分工如下；文档只写用法、入口与边界，不写界面尺寸、轮询频率这类能从代码读到的细节。
+  - 术语 `GLOSSARY.md`，边界与合同 `docs/context/architecture.md`，取舍 `docs/adr/`（条件见上两条）。
+  - 用户可见功能与安装入口：`README.md` 与 `README.en.md`，两份成对修改。
+  - 宿主接入与手动安装 `docs/installation.md`；无头 Linux `docs/linux-headless.md`、`docs/linux-after-install.md`。
+  - 会议、审核与会话保存 `docs/studio.md`；新增 Provider `docs/provider-integration.md`；小人素材 `apps/tray/ART-SOURCES.md`、`docs/custom-characters.md`。
+  - Agent 用法：`skills/` 下各 Skill 及其 `references/`。
 - 精确实现、临时路线、分支、commit、测试输出和实时运行状态不写入长期上下文。
 
 ## Version releases
