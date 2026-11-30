@@ -4142,6 +4142,7 @@ async def test_native_prompt_inbox_validation_ownership_and_audit(
         assert receipt["status"] == "answered"
         duplicate = await client.call_tool("answer_prompt", {**base, **valid})
         assert duplicate.is_error and "already answered" in str(duplicate.content)
+        assert "wait(wait_seconds=0)" in str(duplicate.content)
         finished = await _wait_task(client, invocation)
         assert finished["status"] == "succeeded"
         wire = json.loads(str(finished["output"]))

@@ -237,7 +237,9 @@ class Startup:
             if (warning := cold_resume_warning(screen)) not in self.turn.warnings:
                 self.turn.warnings.append(warning)
             return None if self.press(kind, b"\x1b") else False
-        if kind == "ready" and now - self.stable_since >= 1:
+        # A menu's own cursor (an account picker with "Esc to cancel") reads as the prompt; a
+        # paste into it would pick a choice instead of reaching the input box.
+        if kind == "ready" and not dialog_open(screen) and now - self.stable_since >= 1:
             return True
         return None
 

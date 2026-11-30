@@ -1545,6 +1545,7 @@ async def test_mcp_reports_preparation_io_failure(
 
     assert result.is_error is True
     assert "Unable to prepare or save the task" in str(result.content)
+    assert "then retry" in str(result.content) and "call list" in str(result.content)
     assert "Invalid invocation request" not in str(result.content)
 
 

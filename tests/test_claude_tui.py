@@ -157,6 +157,19 @@ def test_startup_confirmation_reads_only_the_open_dialog(screen: str) -> None:
     assert not terminal.outgoing
 
 
+def test_startup_holds_the_first_paste_while_a_menu_cursor_looks_like_the_prompt() -> None:
+    menu = "─" * 40 + "\n Select an account\n ❯ Personal\n   Work\n\n Esc to cancel"
+    assert tui.classify_screen(menu) == "ready" and tui.dialog_open(menu)
+    terminal = SimpleNamespace(outgoing=bytearray())
+    turn = tui.Turn("sid")
+    startup = tui.Startup(cast(tui.Terminal, terminal), turn, previous=menu, stable_since=0)
+    assert startup.step(menu) is None
+    assert not terminal.outgoing and turn.error is None
+    prompt = "─" * 40 + "\n❯ \n" + "─" * 40 + "\n  ? for shortcuts"
+    startup.previous, startup.stable_since = prompt, 0
+    assert startup.step(prompt) is True
+
+
 def test_screen_erases_dismissed_dialog_and_handles_split_cursor_query() -> None:
     screen = tui.Screen()
     screen.feed("Resume this conversation?\r\n❯ 1. Resume".encode())
