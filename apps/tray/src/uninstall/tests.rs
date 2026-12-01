@@ -139,6 +139,9 @@ fn detached_cleanup_reclaims_read_only_history_without_following_links() {
     std::fs::set_permissions(&external, std::fs::Permissions::from_mode(0o555)).unwrap();
     symlink(&external, package.join("outside")).unwrap();
     std::fs::write(package.join("INDEX.md"), "history").unwrap();
+    std::fs::write(history.join("mail.db"), "mail").unwrap();
+    std::fs::write(history.join("mail.db-wal"), "wal").unwrap();
+    std::fs::write(history.join("mail.db-shm"), "shm").unwrap();
     std::fs::set_permissions(&package, std::fs::Permissions::from_mode(0o500)).unwrap();
     let plan =
         cleanup::Plan::new(vec![], &history, true, &home, &temp.path().join("tray")).unwrap();

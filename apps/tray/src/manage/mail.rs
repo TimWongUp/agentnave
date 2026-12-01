@@ -8,20 +8,21 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags};
 
 pub const MAIL_DB_NAME: &str = "mail.db";
+pub const SUPPORTED_MAIL_SCHEMA_VERSION: i64 = 1;
 
 pub fn cleanup_mail_db(
     root: &Path,
     conversation_ids: &[&str],
     workspace_id: Option<&str>,
     workspace_alive: bool,
-) {
+) -> Result<(), String> {
     cleanup_mail_db_with_preview(
         root,
         conversation_ids,
         workspace_id,
         workspace_alive,
         crate::PREVIEW,
-    );
+    )
 }
 
 pub(crate) fn cleanup_mail_db_with_preview(
@@ -30,31 +31,46 @@ pub(crate) fn cleanup_mail_db_with_preview(
     workspace_id: Option<&str>,
     workspace_alive: bool,
     preview: bool,
-) {
+) -> Result<(), String> {
     if preview {
-        return;
+        return Ok(());
     }
     let path = root.join(MAIL_DB_NAME);
     if !path.is_file() {
-        return;
+        return Ok(());
     }
-    let Ok(mut conn) = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE) else {
-        return;
-    };
-    let _ = conn.busy_timeout(Duration::from_secs(5));
-    let Ok(tx) = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate) else {
-        return;
-    };
+    let mut conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .map_err(|e| format!("打开 mail.db 失败：{e}"))?;
+    conn.busy_timeout(Duration::from_millis(1500))
+        .map_err(|e| format!("设置 mail.db busy_timeout 失败：{e}"))?;
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(|e| format!("读取 mail.db 版本失败：{e}"))?;
+    if version == 0 {
+        return Ok(());
+    }
+    if version > SUPPORTED_MAIL_SCHEMA_VERSION {
+        return Err(format!(
+            "mail.db 版本（v{version}）高于当前托盘支持范围（v{SUPPORTED_MAIL_SCHEMA_VERSION}），已跳过清理"
+        ));
+    }
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| format!("启动 mail.db 清理事务失败：{e}"))?;
     for id in conversation_ids {
-        let _ = tx.execute("DELETE FROM mail_messages WHERE conversation_id = ?1", [id]);
+        tx.execute("DELETE FROM mail_messages WHERE conversation_id = ?1", [id])
+            .map_err(|e| format!("清理 mail_messages 失败：{e}"))?;
     }
     if let Some(ws) = workspace_id
         && !workspace_alive
     {
-        let _ = tx.execute("DELETE FROM mail_messages WHERE workspace_id = ?1", [ws]);
-        let _ = tx.execute("DELETE FROM workspace_facts WHERE workspace_id = ?1", [ws]);
+        tx.execute("DELETE FROM mail_messages WHERE workspace_id = ?1", [ws])
+            .map_err(|e| format!("清理工作区 mail_messages 失败：{e}"))?;
+        tx.execute("DELETE FROM workspace_facts WHERE workspace_id = ?1", [ws])
+            .map_err(|e| format!("清理 workspace_facts 失败：{e}"))?;
     }
-    let _ = tx.commit();
+    tx.commit()
+        .map_err(|e| format!("提交 mail.db 清理事务失败：{e}"))
 }
 
 #[cfg(test)]
@@ -73,10 +89,11 @@ mod tests {
         dir
     }
 
-    fn seed_mail_db(root: &Path) {
+    fn seed_mail_db(root: &Path, version: i64) {
         let conn = Connection::open(root.join(MAIL_DB_NAME)).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE mail_messages (
+        conn.execute_batch(&format!(
+            "PRAGMA user_version = {version};
+            CREATE TABLE mail_messages (
                 id TEXT PRIMARY KEY,
                 workspace_id TEXT NOT NULL,
                 conversation_id TEXT NOT NULL,
@@ -104,20 +121,20 @@ mod tests {
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
-            INSERT INTO mail_messages VALUES ('m1','ws1','c1','i1','note','recorded','peer_data','{}',NULL,NULL,0,'t','t');
-            INSERT INTO mail_messages VALUES ('m2','ws1','c2','i2','note','recorded','peer_data','{}',NULL,NULL,0,'t','t');
-            INSERT INTO workspace_facts VALUES ('f1','ws1','k1','v1','ref1','confirmed','boss','boss',NULL,'t','t');",
-        )
+            INSERT INTO mail_messages VALUES ('m1','ws1','c1','i1','note','recorded','peer_data','{{}}',NULL,NULL,0,'t','t');
+            INSERT INTO mail_messages VALUES ('m2','ws1','c2','i2','note','recorded','peer_data','{{}}',NULL,NULL,0,'t','t');
+            INSERT INTO workspace_facts VALUES ('f1','ws1','k1','v1','ref1','confirmed','boss','boss',NULL,'t','t');"
+        ))
         .unwrap();
     }
 
     #[test]
     fn cleanup_removes_conversation_and_dead_workspace_but_skips_preview() {
         let root = temp_root("cleanup");
-        seed_mail_db(&root);
+        seed_mail_db(&root, 1);
 
         // Preview mode must never mutate mail.db.
-        cleanup_mail_db_with_preview(&root, &["c1"], Some("ws1"), false, true);
+        assert!(cleanup_mail_db_with_preview(&root, &["c1"], Some("ws1"), false, true).is_ok());
         let conn = Connection::open(root.join(MAIL_DB_NAME)).unwrap();
         let count: i64 = conn
             .query_row("SELECT COUNT(*) FROM mail_messages", [], |r| r.get(0))
@@ -125,7 +142,7 @@ mod tests {
         assert_eq!(count, 2);
 
         // Removing c1 while ws1 is still alive keeps c2 and ws1 facts.
-        cleanup_mail_db_with_preview(&root, &["c1"], Some("ws1"), true, false);
+        assert!(cleanup_mail_db_with_preview(&root, &["c1"], Some("ws1"), true, false).is_ok());
         let msg_count: i64 = conn
             .query_row("SELECT COUNT(*) FROM mail_messages", [], |r| r.get(0))
             .unwrap();
@@ -136,7 +153,7 @@ mod tests {
         assert_eq!(fact_count, 1);
 
         // Removing c2 when ws1 is no longer alive removes ws1 facts too.
-        cleanup_mail_db_with_preview(&root, &["c2"], Some("ws1"), false, false);
+        assert!(cleanup_mail_db_with_preview(&root, &["c2"], Some("ws1"), false, false).is_ok());
         let msg_count: i64 = conn
             .query_row("SELECT COUNT(*) FROM mail_messages", [], |r| r.get(0))
             .unwrap();
@@ -150,9 +167,24 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_refuses_newer_schema_version_without_mutating() {
+        let root = temp_root("newer-version");
+        seed_mail_db(&root, 2);
+        let err = cleanup_mail_db_with_preview(&root, &["c1"], Some("ws1"), false, false)
+            .expect_err("newer mail.db schema version must be refused");
+        assert!(err.contains("v2"));
+        let conn = Connection::open(root.join(MAIL_DB_NAME)).unwrap();
+        let msg_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM mail_messages", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(msg_count, 2);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn cleanup_skips_silently_when_mail_db_missing() {
         let root = temp_root("missing");
-        cleanup_mail_db_with_preview(&root, &["c1"], Some("ws1"), false, false);
+        assert!(cleanup_mail_db_with_preview(&root, &["c1"], Some("ws1"), false, false).is_ok());
         assert!(!root.join(MAIL_DB_NAME).exists());
         let _ = fs::remove_dir_all(&root);
     }
