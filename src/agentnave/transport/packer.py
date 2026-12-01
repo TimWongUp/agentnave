@@ -224,11 +224,13 @@ class Snapshots:
         self._prune()
         token, separator, offset = cursor.partition(".")
         found = self._items.get(token)
-        if (
-            found is None
-            or found[1] != owner
-            or (separator and (not offset.isdecimal() or len(offset) > 12))
-        ):
+        if found is None or (separator and (not offset.isdecimal() or len(offset) > 12)):
+            raise ValueError("Unknown or expired transport cursor; read by message reference.")
+        if found[1] != owner:
+            if owner.endswith(":") and found[1].startswith(owner):
+                raise ValueError(
+                    "This transport cursor requires the same manager_session_id used to create it."
+                )
             raise ValueError("Unknown or expired transport cursor; read by message reference.")
         # Offsets are stable and repeatable.
         start = int(offset) if separator else 0

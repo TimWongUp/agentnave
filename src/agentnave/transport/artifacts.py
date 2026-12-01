@@ -67,6 +67,16 @@ def file_conflicts(observations: list[IsolationObservation]) -> list[FileConflic
     ]
 
 
+_MAX_DECLARED_PATHS = 64
+
+
+def _is_remote_or_device_path(value: str, candidate: Path) -> bool:
+    if value.startswith(("\\\\", "//")):
+        return True
+    drive = candidate.drive
+    return drive.startswith(("\\\\", "//"))
+
+
 def artifact_row(
     source: Source,
     index: MessageIndex,
@@ -83,11 +93,11 @@ def artifact_row(
     if not declared and facts is None:
         return None
     artifacts: list[dict[str, object]] = []
-    for value in paths:
+    for value in list(paths)[:_MAX_DECLARED_PATHS]:
         path = Path(value)
         candidate = path if path.is_absolute() else Path(cwd) / path if cwd else None
         exists = None
-        if candidate is not None:
+        if candidate is not None and not _is_remote_or_device_path(value, candidate):
             with suppress(OSError, ValueError):
                 exists = candidate.exists()
         artifacts.append({"path": value, "exists": exists})

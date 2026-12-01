@@ -903,7 +903,15 @@ async def wait(
     ] = None,
     detail: Detail = "auto",
     max_output_chars: Annotated[int | None, Field(ge=1)] = None,
-    cursor: str | None = None,
+    cursor: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Continuation cursor from an earlier wait in this server; pass the same "
+                "manager_session_id if the earlier wait used one."
+            )
+        ),
+    ] = None,
     *,
     ctx: Context[Runtime],
 ) -> WaitPayload:
@@ -1319,7 +1327,7 @@ class _WaitResults:
 
 
 def _snapshot_owner(ctx: Context[Runtime], manager_session_id: str | None) -> str:
-    return f"wait:{_conversations(ctx).boss_key_of(manager_session_id)}"
+    return f"wait:{_conversations(ctx).boss_key_of(manager_session_id) or ''}"
 
 
 def _wait_payload(

@@ -501,17 +501,27 @@ async def read_conversation(
     manager_session_id: ManagerSessionId = None,
     max_chars_per_item: Annotated[int | None, Field(ge=1)] = None,
     regex: bool = False,
-    cursor: str | None = None,
+    cursor: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Continuation cursor from an earlier read_conversation in this server; pass the "
+                "same manager_session_id if the earlier call used one."
+            )
+        ),
+    ] = None,
     *,
     ctx: Context[Runtime],
 ) -> dict[str, Any]:
     """Read saved final messages/tasks, including native session_ids and forwardable message_ids.
     Meeting id equals group_id; pending_answer marks answers awaiting review.
+    Structured modes (index, artifacts, refs, search, scope='workspace') enforce workspace scope
+    and need manager_session_id unless host-injected.
     Private: never forward the whole result to seats.
     """
     conversations = _conversations(ctx)
     snapshots = ctx.request_context.lifespan_context.transport_snapshots
-    owner = f"history:{conversations.boss_key_of(manager_session_id)}:{conversation_id}"
+    owner = f"history:{conversations.boss_key_of(manager_session_id) or ''}"
     try:
         if cursor is not None:
             items, following = snapshots.page(owner, cursor)
@@ -522,6 +532,10 @@ async def read_conversation(
         if scope == "conversation" and conversation_id is None:
             raise ValueError("conversation_id is required unless using workspace scope")
         search = query is not None or file_filter is not None
+        if scope == "workspace" and mode == "timeline" and not search and refs is None:
+            raise ValueError(
+                "workspace scope requires mode='index', mode='artifacts', query, file_filter, or refs"
+            )
         structured = scope == "workspace" or mode != "timeline" or refs is not None or search
         if refs is not None and (search or mode != "timeline" or since_round or limit is not None):
             raise ValueError("refs cannot be combined with search, mode, since_round or limit")
@@ -564,7 +578,9 @@ async def read_conversation(
         ):
             raise ValueError("Unknown or inaccessible conversation_id")
         # Direct handover can read public history, never another workspace's review queue.
-        own = current == source
+        # Hosts without an injected session id keep the pre-v6 timeline contract when calling
+        # without manager_session_id; passing manager_session_id enforces workspace ownership.
+        own = current is None or source is None or current == source
         if include_private and not own:
             raise ValueError("Private timeline requires the conversation's manager workspace")
         data = views.timeline(

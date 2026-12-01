@@ -79,6 +79,7 @@ fn allow_removal(path: &Path, meta: &Metadata) -> io::Result<()> {
 }
 
 #[cfg(windows)]
+#[allow(clippy::permissions_set_readonly_false)]
 fn allow_removal(path: &Path, meta: &Metadata) -> io::Result<()> {
     let mut permissions = meta.permissions();
     if permissions.readonly() {

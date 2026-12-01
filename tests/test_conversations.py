@@ -5967,7 +5967,10 @@ async def test_forward_slices_and_managed_attachment_destinations(
         waited = _seats(await _wait(client, round_["round_id"]))[0]
         received_prompt = json.loads(str(waited["output"]))["prompt"]
         (package,) = (data_root / "seats" / group_id / "a" / "_attach").glob("*/INDEX.md")
-        assert str(package) in received_prompt and "pre-checkpoint" not in received_prompt
+        assert (
+            json.dumps(str(package))[1:-1] in received_prompt
+            and "pre-checkpoint" not in received_prompt
+        )
         assert "checkpoint note" in received_prompt
         assert not (data_root / "seats" / group_id / "b" / "_attach").exists()
 
@@ -6124,3 +6127,72 @@ async def test_wait_reports_parallel_worktree_conflict_and_saves_artifact_facts(
         assert item["isolation"]["changed_files_from_base"] == ["overlap.txt"]
         assert item["isolation"]["head_oid"] and item["isolation"]["branch"]
         assert item["isolation"]["uncommitted"] is True and item["content_sha"]
+
+
+@pytest.mark.asyncio
+async def test_read_conversation_cursor_omits_conversation_id_and_timeline_keeps_pending_without_host_session(
+    tmp_path: Path,
+    data_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from agentnave.native_sessions import boss_key
+
+    monkeypatch.delenv("AGENTNAVE_HOST_SESSION_ID", raising=False)
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    big_sections = "\n".join(f"## Sec {i}\n" + ("word " * 120) for i in range(450))
+    _seed_transport_show(data_root, tmp_path, "meet-1", "owner", big_sections, private=True)
+    with sqlite3.connect(data_root / "agentnave.db") as sql:
+        sql.execute(
+            "INSERT INTO workspace_links VALUES (?, ?, ?, NULL, '2026-12-01')",
+            (boss_key(None, "owner"), boss_key(None, "consumer"), boss_key(None, "consumer")),
+        )
+    async with Client(mcp) as client:
+        # V1: non-Claude host without manager_session_id keeps legacy timeline access.
+        legacy = await _call(client, "read_conversation", {"conversation_id": "meet-1"})
+        kinds = [row["kind"] for row in cast(list[dict[str, object]], legacy["messages"])]
+        assert "pending_answer" in kinds
+        priv = await _call(
+            client, "read_conversation", {"conversation_id": "meet-1", "include_private": True}
+        )
+        priv_kinds = [row["kind"] for row in cast(list[dict[str, object]], priv["messages"])]
+        assert "instruction" in priv_kinds
+        # Direct handover consumer still cannot see owner's pending_answer or private timeline.
+        handed = await _call(
+            client,
+            "read_conversation",
+            {"conversation_id": "meet-1", "manager_session_id": "consumer"},
+        )
+        handed_kinds = [row["kind"] for row in cast(list[dict[str, object]], handed["messages"])]
+        assert "pending_answer" not in handed_kinds
+        denied = await client.call_tool(
+            "read_conversation",
+            {
+                "conversation_id": "meet-1",
+                "manager_session_id": "consumer",
+                "include_private": True,
+            },
+        )
+        assert denied.is_error
+        # M1: cursor continuation works without repeating conversation_id.
+        first = await _call(
+            client,
+            "read_conversation",
+            {
+                "conversation_id": "meet-1",
+                "manager_session_id": "owner",
+                "max_chars_per_item": 200,
+            },
+        )
+        cursor = first.get("cursor")
+        assert isinstance(cursor, str)
+        missing_session = await client.call_tool("read_conversation", {"cursor": cursor})
+        assert missing_session.is_error
+        continued = await _call(
+            client, "read_conversation", {"cursor": cursor, "manager_session_id": "owner"}
+        )
+        assert continued["items"]
+        # Bare scope=workspace with mode=timeline is rejected explicitly.
+        bare_ws = await client.call_tool(
+            "read_conversation", {"scope": "workspace", "manager_session_id": "owner"}
+        )
+        assert bare_ws.is_error

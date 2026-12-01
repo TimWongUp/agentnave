@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import fnmatch
 import re
+import time
 from bisect import bisect_right
 from collections.abc import Callable, Iterable, Iterator
 from itertools import accumulate
 
 from agentnave.transport.history import Source
 from agentnave.transport.sections import MessageIndex
+
+_SEARCH_DEADLINE_SECONDS = 2.0
 
 
 def _path_matches(refs: list[str], file_filter: str | None) -> bool:
@@ -63,10 +66,14 @@ def search_sources(
     *,
     regex: bool,
     limit: int,
+    deadline_seconds: float = _SEARCH_DEADLINE_SECONDS,
 ) -> list[dict[str, object]]:
     pattern = re.compile(query if regex else re.escape(query), re.I) if query else None
+    deadline = time.monotonic() + deadline_seconds
     hits: list[dict[str, object]] = []
     for source in sources:
+        if time.monotonic() > deadline:
+            raise ValueError("Search timed out; narrow the query, regex, or scope.")
         if not source.text:
             continue
         if pattern is not None and not pattern.search(source.text):
@@ -81,4 +88,6 @@ def search_sources(
             hits.append(hit)
             if len(hits) >= limit:
                 return hits
+            if time.monotonic() > deadline:
+                raise ValueError("Search timed out; narrow the query, regex, or scope.")
     return hits

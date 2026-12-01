@@ -213,44 +213,50 @@ class Database:
     def artifact_context(
         self, conversation: str, message_id: str
     ) -> tuple[str | None, IsolationFacts | None]:
-        connection = self._read()
-        if connection is None:
-            return None, None
-        if ":t:" in message_id:
-            row = connection.execute(
-                "SELECT json_extract(body, '$.cwd'), json_extract(body, '$.isolation_facts') "
-                "FROM tasks WHERE conversation_id = ? AND id = ?",
-                (conversation, message_id.split(":", 2)[2]),
-            ).fetchone()
-        else:
-            row = connection.execute(
-                "SELECT cwd, NULL FROM conversations WHERE id = ?", (conversation,)
-            ).fetchone()
-        return (row[0], json.loads(row[1]) if row[1] else None) if row else (None, None)
+        try:
+            connection = self._read()
+            if connection is None:
+                return None, None
+            if ":t:" in message_id:
+                row = connection.execute(
+                    "SELECT json_extract(body, '$.cwd'), json_extract(body, '$.isolation_facts') "
+                    "FROM tasks WHERE conversation_id = ? AND id = ?",
+                    (conversation, message_id.split(":", 2)[2]),
+                ).fetchone()
+            else:
+                row = connection.execute(
+                    "SELECT cwd, NULL FROM conversations WHERE id = ?", (conversation,)
+                ).fetchone()
+            return (row[0], json.loads(row[1]) if row[1] else None) if row else (None, None)
+        except sqlite3.Error as exc:
+            raise OSError(str(exc)) from exc
 
     def forward_head(self, conversation: str, message_id: str) -> tuple[str, dict[str, str]] | None:
         """Projected delivery head for a known public forward candidate, with v5 fallback."""
-        connection = self._read()
-        if connection is None:
-            return None
-        kind, local = message_id.split(":", 2)[1:]
-        if kind == "t":
-            allowed = connection.execute(
-                "SELECT status = 'succeeded' FROM tasks WHERE conversation_id = ? AND id = ?",
-                (conversation, local),
-            ).fetchone()
-            if not allowed or not allowed[0]:
+        try:
+            connection = self._read()
+            if connection is None:
                 return None
-        row = connection.execute(
-            "SELECT content_sha, card_json FROM message_sections WHERE conversation_id = ? AND message_id = ?",
-            (conversation, message_id),
-        ).fetchone()
-        if row is not None:
-            return row[0], json.loads(row[1])
-        if source := next(self.public_sources(conversation, message_id), None):
-            index = self.message_index(*source[:3])
-            return index.content_sha, index.card
-        return None
+            kind, local = message_id.split(":", 2)[1:]
+            if kind == "t":
+                allowed = connection.execute(
+                    "SELECT status = 'succeeded' FROM tasks WHERE conversation_id = ? AND id = ?",
+                    (conversation, local),
+                ).fetchone()
+                if not allowed or not allowed[0]:
+                    return None
+            row = connection.execute(
+                "SELECT content_sha, card_json FROM message_sections WHERE conversation_id = ? AND message_id = ?",
+                (conversation, message_id),
+            ).fetchone()
+            if row is not None:
+                return row[0], json.loads(row[1])
+            if source := next(self.public_sources(conversation, message_id), None):
+                index = self.message_index(*source[:3])
+                return index.content_sha, index.card
+            return None
+        except sqlite3.Error as exc:
+            raise OSError(str(exc)) from exc
 
     def message_index(self, key: str, body: str, partial: bool = False) -> MessageIndex:
         try:

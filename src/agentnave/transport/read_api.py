@@ -57,10 +57,13 @@ def _allowed(
     if args.conversation_id is None:
         return owners, scope, sorted(key for key, owner in owners.items() if owner in scope)
     key = args.conversation_id
-    if key not in owners or (
-        owners[key] not in scope
-        and not (args.scope == "conversation" and own is None and owners[key] is None)
-    ):
+    if key not in owners:
+        raise ValueError("Unknown or inaccessible conversation_id")
+    if owners[key] not in scope:
+        if args.scope == "conversation" and own is None and owners[key] is None:
+            return owners, scope, [key]
+        if own is None and owners[key] is not None:
+            raise ValueError("This conversation belongs to a workspace; pass manager_session_id")
         raise ValueError("Unknown or inaccessible conversation_id")
     return owners, scope, [key]
 
@@ -81,6 +84,10 @@ def _references(
             owners[key] not in scope
             and not (owners[key] is None and key == args.conversation_id and not scope)
         ):
+            if not scope and key in owners and owners[key] is not None:
+                raise ValueError(
+                    "This conversation belongs to a workspace; pass manager_session_id"
+                )
             raise ValueError("Unknown or inaccessible message reference")
         source = next(conversations.db.public_sources(key, ref.message_id), None)
         if source is None:

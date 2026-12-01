@@ -18,9 +18,16 @@ from agentnave.store import (
     SeatRunRecord,
     TaskRecord,
 )
-from agentnave.transport.artifacts import IsolationFacts, IsolationObservation, file_conflicts
+from agentnave.transport.artifacts import (
+    IsolationFacts,
+    IsolationObservation,
+    artifact_row,
+    file_conflicts,
+)
+from agentnave.transport.history import Source
 from agentnave.transport.packer import Body, Snapshots, measure, pack
 from agentnave.transport.references import check_version, extract, parse_reference
+from agentnave.transport.search import search_sources
 from agentnave.transport.sections import index_message
 from agentnave.views import snapshot
 
@@ -212,3 +219,56 @@ def test_conflicts_are_scoped_to_parallel_isolation_and_repository() -> None:
         IsolationObservation("other-repo", "ws", "another", "4", facts),
     ]
     assert file_conflicts(observed) == [{"path": "a.py", "invocation_ids": ["first", "second"]}]
+
+
+def test_snapshots_report_missing_manager_session_id_without_leaking_across_bosses() -> None:
+    snapshots = Snapshots()
+    token = snapshots.put("wait:s-boss-a", [{"message_id": "c:e:0"}])
+    with pytest.raises(ValueError, match="manager_session_id"):
+        snapshots.page("wait:", token)
+    with pytest.raises(ValueError, match="Unknown or expired"):
+        snapshots.page("wait:s-boss-b", token)
+    with pytest.raises(ValueError, match="Unknown or expired"):
+        snapshots.page("history:", token)
+    assert snapshots.page("wait:s-boss-a", token)[0] == [{"message_id": "c:e:0"}]
+
+
+def test_artifact_row_skips_unc_paths_and_search_respects_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    local = tmp_path / "ok.txt"
+    local.write_text("ok", encoding="utf-8")
+    body = "## 交付头\n- **产物**：`\\\\attacker\\share\\secret.txt`, `//remote/share/x.py`, `ok.txt`\n"
+    index = index_message(body)
+    checked: list[str] = []
+    real_exists = Path.exists
+
+    def tracked_exists(self: Path) -> bool:
+        checked.append(str(self))
+        return real_exists(self)
+
+    monkeypatch.setattr(Path, "exists", tracked_exists)
+    row = artifact_row(
+        Source("c:e:0", body, False, "answer", "succeeded", 1), index, str(tmp_path), None
+    )
+    assert row is not None
+    by_path = {
+        str(item["path"]): item["exists"]
+        for item in cast(list[dict[str, object]], row["artifacts"])
+    }
+    assert by_path["ok.txt"] is True
+    assert by_path["\\\\attacker\\share\\secret.txt"] is None
+    assert by_path["//remote/share/x.py"] is None
+    assert all("attacker" not in path and "remote" not in path for path in checked)
+
+    sources = [Source("c:e:0", "match here\n", False, "answer", "succeeded", 1)]
+    with pytest.raises(ValueError, match="timed out"):
+        search_sources(
+            sources,
+            lambda _k, text, _p: index_message(text),
+            "match",
+            None,
+            regex=False,
+            limit=5,
+            deadline_seconds=-1.0,
+        )
