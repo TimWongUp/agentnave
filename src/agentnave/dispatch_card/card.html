@@ -448,13 +448,14 @@ function memberRow(m) {
   const t = T(), meeting = ui.dispatch && ui.dispatch.kind === "meeting";
   const row = h("div", "member");
   const r1 = h("div", "r1");
-  r1.append(h("span", "tag", meeting ? t.seat : t.task), h("span", "task", m.task || (meeting ? memberName(m) : t.task)));
+  const nameAsTitle = meeting && !m.task;
+  r1.append(h("span", "tag", meeting ? t.seat : t.task), h("span", "task", m.task || (nameAsTitle ? memberName(m) : t.task)));
   if (m.status) r1.append(h("span", "st " + m.status, m.local ? t.notStarted : t.status[m.status]));
   row.append(r1);
   const r2 = h("div", "r2");
   if (m.provider) r2.append(mark(m));
-  const who = h("span", "who", memberName(m));
-  who.title = memberName(m);
+  const who = h("span", "who", nameAsTitle ? "" : memberName(m));
+  if (!nameAsTitle) who.title = memberName(m);
   r2.append(who);
   const when = clock(stamp(m));
   if (when) r2.append(h("time", null, when));
