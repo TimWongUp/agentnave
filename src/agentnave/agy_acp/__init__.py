@@ -148,7 +148,7 @@ class Turn:
         }
 
 
-def _run_turn(turn: Turn, prompt: str) -> Message:
+def run_turn(turn: Turn, prompt: str) -> Message:
     conn = turn.connection
     # Discard any stray frames queued from the previous turn before starting this one.
     conn.drain_agy(conn.reject)
@@ -186,6 +186,7 @@ def _run_turn(turn: Turn, prompt: str) -> Message:
                     wake_grace_until = None
                 elif stopped is not None and kind in ("agent_thought_chunk", "agent_message_chunk"):
                     waking_reply = True
+                    queued_reply = False
                     wake_grace_until = None
         if stopped is None and not turn.work.at_boundary and not turn.waiting:
             continue
@@ -269,7 +270,7 @@ def serve(command: list[str], allowed: frozenset[str], keep_alive: bool) -> int:
             emit({"event": "init", "conversation_id": sid})
             configure(connection, sid, session, data)
             turn = Turn(sid, connection, NativeTurn.before(sid), current_model(session))
-            result = _run_turn(turn, data["prompt"])
+            result = run_turn(turn, data["prompt"])
             turn.prompts.close()
             okay = obj(result["result"])["status"] == "SUCCESS"
             has_daemon = any(

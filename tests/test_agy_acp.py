@@ -556,6 +556,96 @@ def test_steps_before_reads_closed_wal_db_without_creating_sidecars(tmp_path: Pa
     assert not wal.exists() and not shm.exists()
 
 
+def test_steps_before_skips_hot_rollback_journal(tmp_path: Path) -> None:
+    import shutil
+
+    live = tmp_path / "live.db"
+    crashed = tmp_path / "crashed.db"
+    with closing(sqlite3.connect(live)) as db:
+        db.execute("PRAGMA journal_mode=DELETE")
+        db.execute("CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type, step_payload)")
+        db.execute("INSERT INTO steps VALUES (1, 15, 'committed')")
+        db.commit()
+        db.execute("PRAGMA cache_size=1")
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("INSERT INTO steps VALUES (9, 15, ?)", ("x" * 20000,))
+        shutil.copy2(live, crashed)
+        shutil.copy2(tmp_path / "live.db-journal", tmp_path / "crashed.db-journal")
+        db.rollback()
+    assert (tmp_path / "crashed.db-journal").exists()
+    assert Steps.before(crashed) is None
+
+
+def test_native_inbox_wake_settles_without_usage_update(
+    acp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import queue
+
+    from agentnave import agy_acp
+    from agentnave.agy_acp.background import SPONTANEOUS_REPLY_SILENCE_SECONDS
+    from agentnave.agy_acp.connection import Connection, Frame
+
+    conn = object.__new__(Connection)
+    conn.inbox = queue.Queue()
+    conn.counter = 0
+    now = 100.0
+    inbox_dir = acp / "brain" / "agy-wake" / ".system_generated" / "messages"
+    inbox_dir.mkdir(parents=True)
+    msg_file = inbox_dir / "m1.json"
+
+    events: list[dict[str, object]] = []
+    monkeypatch.setattr(agy_acp, "emit", events.append)
+    monkeypatch.setattr(agy_acp.time, "monotonic", lambda: now)
+
+    frames: list[Frame | None] = [
+        ("agy", {"id": 1, "result": {"stopReason": "end_turn"}}),
+        None,  # unread high-priority message noticed -> queued_reply = True
+        (
+            "agy",
+            {
+                "method": "session/update",
+                "params": {
+                    "sessionId": "agy-wake",
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": "wake-done"},
+                    },
+                },
+            },
+        ),
+    ]
+    step = 0
+
+    def fake_request(_self: Connection, _method: str, _params: dict[str, object]) -> int:
+        return 1
+
+    def fake_frame(
+        _self: Connection, _timeout: float = 0.2
+    ) -> tuple[str, dict[str, object]] | None:
+        nonlocal now, step
+        step += 1
+        if step == 1:
+            msg_file.write_text(json.dumps({"priority": "MESSAGE_PRIORITY_HIGH"}), encoding="utf-8")
+        elif step == 3:
+            (inbox_dir / "read.json").write_text(json.dumps({"m1": True}), encoding="utf-8")
+        if step <= len(frames):
+            now += 0.3
+            item = frames[step - 1]
+            if item is None:
+                return None
+            return item[0], item[1]  # type: ignore[return-value]
+        now += SPONTANEOUS_REPLY_SILENCE_SECONDS + 1.0
+        assert step < 10, "turn stalled waiting on queued_reply"
+        return None
+
+    monkeypatch.setattr(Connection, "request", fake_request)
+    monkeypatch.setattr(Connection, "frame", fake_frame)
+    turn = agy_acp.Turn("agy-wake", conn, NativeTurn.before("agy-wake"), "gemini")
+    result = agy_acp.run_turn(turn, "go")
+    assert result["result"]["status"] == "SUCCESS"
+    assert result["result"]["response"] == "wake-done"
+
+
 def test_connection_fails_when_child_closes_stdin(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

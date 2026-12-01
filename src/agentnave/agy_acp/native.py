@@ -61,9 +61,10 @@ def _database(path: Path) -> sqlite3.Connection:
         except FileNotFoundError:
             pass
     has_wal, has_shm = "wal" in present, "shm" in present
-    # SQLite mode=ro creates missing -wal/-shm sidecars on WAL databases; never create them.
-    if has_wal != has_shm:
-        raise FileNotFoundError("incomplete WAL sidecar pair")
+    # SQLite mode=ro creates missing -wal/-shm sidecars on WAL databases, while immutable=1 skips
+    # rollback journals; decline unsettled journal states rather than writing or reading dirty pages.
+    if has_wal != has_shm or "journal" in present:
+        raise FileNotFoundError("unsettled SQLite journal state")
     query = "?mode=ro" if has_wal else "?mode=ro&immutable=1"
     return sqlite3.connect(path.as_uri() + query, uri=True, timeout=0.1)
 
