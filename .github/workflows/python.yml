@@ -42,9 +42,12 @@ jobs:
                       f"{skill}/references/studio.md"]
           required += [f"{skill}/references/{name}.md" for name in
                        ("claude", "codebuddy", "codex", "grok", "antigravity", "pi", "deepseek", "zcode")]
-          required += ["skills/agentnave-review/SKILL.md",
-                       "skills/agentnave-review/references/reviewers.md",
-                       "skills/agentnave-handover/SKILL.md",
+          review = {f"skills/agentnave-review/{name}" for name in
+                    ("SKILL.md", "references/lenses.md", "references/brief.md", "references/t3.md")}
+          review |= set(subprocess.check_output(
+              ["git", "ls-files", "skills/agentnave-review"], text=True).split())
+          required += sorted(review)
+          required += ["skills/agentnave-handover/SKILL.md",
                        "skills/agentnave-handover/references/sessions.md"]
           archive = subprocess.check_output(["git", "archive", "--format=tar", "HEAD", "--", *required])
           with tarfile.open(fileobj=io.BytesIO(archive)) as source:
@@ -122,8 +125,28 @@ jobs:
         run: uv run pyright
       - name: Test
         run: uv run pytest
+      - name: Review checks
+        run: uv run python scripts/review_checks.py
       - name: Build distributions
         run: uv build
+      - name: Verify review Skill in sdist
+        if: runner.os == 'Linux'
+        run: |
+          python - <<'PY'
+          import glob
+          import subprocess
+          import tarfile
+
+          files = subprocess.check_output(["git", "ls-files", "skills/agentnave-review"], text=True).split()
+          assert {"skills/agentnave-review/SKILL.md", "skills/agentnave-review/references/lenses.md",
+                  "skills/agentnave-review/references/brief.md",
+                  "skills/agentnave-review/references/t3.md"} <= set(files), files
+          (sdist,) = glob.glob("dist/agentnave-*.tar.gz")
+          with tarfile.open(sdist) as archive:
+              names = {name.split("/", 1)[1] for name in archive.getnames() if "/" in name}
+          missing = sorted(set(files) - names)
+          assert not missing, f"Missing from sdist: {missing}"
+          PY
       - name: Verify installed distributions
         if: runner.os != 'Windows'
         env:

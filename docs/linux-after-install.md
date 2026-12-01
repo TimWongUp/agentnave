@@ -1,6 +1,6 @@
 # Linux 装完 AgentNave 后：bot 带用户完成设置的脚本
 
-**读者是 bot**（例如 Grok Bot）。你刚按用户要求在 Linux 上装好了 AgentNave，现在按下面的步骤带用户一步步完成设置。**只问两类问题**：一是要接入哪些 CLI、要不要开编排、要不要装评审 skill；二是**所有跟模型有关的选择**（默认模型、思考档位、工位用哪个模型、评审角色用哪个模型），这些必须问用户，不能替用户定。另外只有 CLI 没登录时才问一次要不要登录。权限、清理、并发等其余设置直接用默认值，最后在第 10 步的总结里列出所有默认值，告诉用户以后想改随时说。字段细节见 [linux-headless.md](linux-headless.md)，下文的“§”都指这份文档。
+**读者是 bot**（例如 Grok Bot）。你刚按用户要求在 Linux 上装好了 AgentNave，现在按下面的步骤带用户一步步完成设置。**只问两类问题**：一是要接入哪些 CLI、要不要开编排、要不要装评审 skill；二是**所有跟模型有关的选择**（默认模型、思考档位、工位用哪个模型、评审槽位用哪个模型），这些必须问用户，不能替用户定。另外只有 CLI 没登录时才问一次要不要登录。权限、清理、并发等其余设置直接用默认值，最后在第 10 步的总结里列出所有默认值，告诉用户以后想改随时说。字段细节见 [linux-headless.md](linux-headless.md)，下文的“§”都指这份文档。
 
 ## 总规则
 
@@ -153,13 +153,13 @@ J
 
 ## 6. 要不要加评审功能（agentnave-review skill）
 
-先单独问用户：「要额外装上 agentnave-review 吗？装了以后，代码评审会拆成正确性、安全、性能等 8 个角色分头审，更细，但更费额度。①装（推荐写代码多的时候用）②不装」
+先单独问用户：「要额外装上 agentnave-review 吗？装了以后，代码评审按改动风险决定派几个只读评审员（小改动一个、高危改动两个），结论留作记录，但会多花额度。①装（推荐写代码多的时候用）②不装」
 
-用户选②：不写 `review.json`，第 9 步也不装 agentnave-review，跳过本步剩下的内容。
+用户选②：不写 `review-slots.json`，第 9 步也不装 agentnave-review，跳过本步剩下的内容。
 
-用户选①，再问：「评审角色用哪个模型？①全部用 <最便宜的组员>（<模型>，推荐，省额度）②正确性、安全用 <更强的组员>（<模型>），其余用 <最便宜的组员> ③自定义」只接入了一个 CLI 时，不给②。
+用户选①，再问：「评审用哪个模型？①主审、快审、独立验证都用 <最便宜的组员>（<模型>，推荐，省额度）②主审和快审用 <最便宜的组员>，独立验证用 <另一个组员>（<模型>，换个模型做第二意见）③自定义」只接入了一个 CLI 时，不给②。
 
-按回答写 `review.json`（示例值，换成用户选的），共 8 个角色，名字见 §3.3：
+按回答写 `review-slots.json`（示例值，换成用户选的），槽位名见 §3.3；只写 `review-main` 时另两个槽位跟它用同一个模型：
 ```bash
 python3 - <<'PY'
 import json
@@ -169,18 +169,12 @@ from pathlib import Path
 root = Path(os.environ.get("AGENTNAVE_DATA_DIR") or Path.home() / ".agentnave")
 root.mkdir(parents=True, exist_ok=True)
 seat = {"provider": "pi", "model": "opencode-go/deepseek-v4.1-flash"}
-roles = (
-    "correctness architecture security performance test-reliability simplicity specialist".split()
-)
-d = {
-    "version": 1,
-    "seats": {**{r + "-reviewer": seat for r in roles}, "adversarial-verifier": seat},
-}
-json.dump(d, open(root / "review.json.tmp", "w"), indent=2)
-(root / "review.json.tmp").replace(root / "review.json")
+d = {"version": 1, "local": {"review-main": seat}, "t3": {}}
+json.dump(d, open(root / "review-slots.json.tmp", "w"), indent=2)
+(root / "review-slots.json.tmp").replace(root / "review-slots.json")
 PY
 ```
-验证：`list_members.review` 有这些角色，`review_error` 为空。
+验证：`list_members.review` 列出写入的槽位，`review_error` 为空。
 
 ## 7. 权限档位
 

@@ -1,0 +1,152 @@
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts import review_checks  # noqa: E402
+
+INDEX = """# ADR 索引
+
+## 现行
+
+| 编号 | 标题 | 状态 | 后续修订或补充 |
+| --- | --- | --- | --- |
+| 0002 | [二](0002-two.md) | 部分修订 | 0003 |
+| 0003 | [三](0003-three.md) | 已接受 | — |
+
+## 已取代或撤销
+
+| 编号 | 标题 | 取代或撤销它的 |
+| --- | --- | --- |
+| 0001 | [一](0001-one.md) | 0002 |
+"""
+
+ADRS = {
+    "0001-one.md": "# ADR-0001：一\n\n- 状态：已被 ADR-0002 取代\n\n## 背景\n",
+    "0002-two.md": (
+        "# ADR-0002：二\n\n- 状态：部分修订\n- 取代 [ADR-0001](0001-one.md)。\n"
+        "- 某条由 [ADR-0003](0003-three.md) 修订\n\n## 决定\n\n- 修订 [ADR-0003] 不在头部\n"
+    ),
+    "0003-three.md": (
+        "# ADR-0003：三\n\n- 状态：已接受\n- 修订：\n  - [ADR-0002](0002-two.md) 的某条。\n"
+        "- 修订：2026-11-03 补记，提到 [ADR-0001](0001-one.md)。\n"
+        "- 补充见 [ADR-0001](0001-one.md)。\n\n## 背景\n"
+    ),
+}
+
+
+def write_repo(
+    root: Path, index: str = INDEX, overrides: dict[str, str | None] | None = None
+) -> None:
+    adr = root / "docs" / "adr"
+    adr.mkdir(parents=True)
+    (adr / "README.md").write_text(index, encoding="utf-8")
+    for name, text in {**ADRS, **(overrides or {})}.items():
+        if text is not None:
+            (adr / name).write_text(text, encoding="utf-8")
+
+
+def run(root: Path, capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str]:
+    code = review_checks.main(["--root", str(root), *args])
+    return code, capsys.readouterr().out
+
+
+def test_consistent_index_passes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    write_repo(tmp_path)
+    assert run(tmp_path, capsys) == (0, "ADR index: ok\n")
+
+
+def test_file_missing_from_index_and_broken_link_fail(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_repo(
+        tmp_path,
+        overrides={"0004-four.md": "# ADR-0004\n\n- 状态：已接受\n", "0003-three.md": None},
+    )
+    code, out = run(tmp_path, capsys)
+    assert code == 1
+    assert "0004-four.md: missing from docs/adr/README.md" in out
+    assert "ADR-0003 links missing 0003-three.md" in out
+
+
+def test_status_mismatch_fails(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    write_repo(tmp_path, index=INDEX.replace("| 已接受 |", "| 部分取代 |"))
+    code, out = run(tmp_path, capsys)
+    assert code == 1
+    assert "0003-three.md: status '已接受' but index says '部分取代'" in out
+
+
+def test_retired_status_must_name_the_retiring_adr(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_repo(tmp_path, overrides={"0001-one.md": "# ADR-0001\n\n- 状态：已被 ADR-0003 取代\n"})
+    code, out = run(tmp_path, capsys)
+    assert code == 1
+    assert "0001-one.md: retired by ADR-0003" in out
+
+
+def test_revised_adr_missing_from_index_row_fails(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # ADR-0003 lists ADR-0002 under a `修订：` header; drop 0003 from 0002's row.
+    write_repo(tmp_path, index=INDEX.replace("| 部分修订 | 0003 |", "| 部分修订 | — |"))
+    code, out = run(tmp_path, capsys)
+    assert code == 1
+    assert "0003-three.md: header changes ADR-0002" in out
+
+
+def git(root: Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+
+
+def function(name: str, lines: int) -> str:
+    return f"def {name}():\n" + "    x = 1\n" * (lines - 1)
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    write_repo(tmp_path)
+    git(tmp_path, "init", "-q", "-b", "main")
+    git(tmp_path, "config", "user.email", "test@example.invalid")
+    git(tmp_path, "config", "user.name", "test")
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "old.py").write_text(function("legacy", 120), encoding="utf-8")
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-q", "-m", "base")
+    return tmp_path
+
+
+def test_new_long_function_is_a_hint(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (repo / "src" / "new.py").write_text(function("fresh", 101), encoding="utf-8")
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_x.py").write_text(function("long_test", 150), encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "change")
+    code, out = run(repo, capsys, "--base", "main~1")
+    assert code == 0
+    assert "hint: src/new.py: function fresh is 101 lines" in out
+    assert "long_test" not in out
+    assert run(repo, capsys, "--base", "main~1", "--strict-length")[0] == 1
+
+
+def test_existing_long_function_is_not_reported(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (repo / "src" / "old.py").write_text(function("legacy", 130), encoding="utf-8")
+    git(repo, "commit", "-qam", "grow")
+    code, out = run(repo, capsys, "--base", "main~1", "--strict-length")
+    assert (code, "hint:" in out) == (0, False)
+
+
+def test_file_crossing_limit_is_a_hint(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (repo / "src" / "big.rs").write_text("fn x() {}\n" * 1001, encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "big")
+    _, out = run(repo, capsys, "--base", "main~1")
+    assert "hint: src/big.rs: file grows to 1001 lines" in out

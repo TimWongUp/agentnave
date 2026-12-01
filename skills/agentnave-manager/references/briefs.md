@@ -30,15 +30,7 @@
 返回：<要包含和不必包含的内容、格式>
 ```
 
-**评审**（工位和失败假设按 `agentnave-review`）
-
-```text
-候选：head <完整 SHA>，base <完整 SHA>，git diff <base>...<head>
-失败假设：<这个工位负责的假设>
-证据边界：<规格、ADR、PR 的路径或 URL>
-角色要点：<reviewers.md 对应段落>
-返回：每条 finding 写位置、缺陷、失败场景、严重度、证据类别；结尾说明有无实质 finding、未审范围与待决定事项；不复述代码和规格原文
-```
+**评审**：槽位、视角和简报按 `agentnave-review` 的 `references/brief.md` 与 `references/lenses.md`。
 
 **整改**（续接实现者；各评审结论用 `forward` 按顺序传入）
 

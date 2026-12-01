@@ -153,22 +153,24 @@ cp -a "${AGENTNAVE_DATA_DIR:-$HOME/.agentnave}" "$HOME/agentnave-backup-$(date +
 - 各档规则文字与拼装顺序随 Python 包发在 `agentnave/orchestration_rules.json`（用 `"$(uv tool dir)/agentnave/bin/python" -c 'from pathlib import Path; import agentnave; print(Path(agentnave.__file__).with_name("orchestration_rules.json"))'` 查看路径；角色目录数据在同目录 `orchestration_roles.json`）。有 App 时由 App 按其中的 `order.<档位>` 把正文写进宿主的全局规则文件；bot 宿主没有这一步：非只开会档安装 `agentnave-manager` 后，没有规则块时的默认行为见该 skill 的 [`references/headless.md`](../skills/agentnave-manager/references/headless.md)；只开会档安装 `agentnave-meeting`，它没有这个参考文件，须按下述方法手写规则。要用决策模型档、并行写入由 boss 判断、有分歧时主动开会、`lead_only`（boss 只负责编排）、「只开会」（`meetings`，对服务算 `orchestration.enabled=false`）或 `meeting`（`count` 为 2–6，`seats` 可选且长度不超过 `count`，每席为 `{"provider": ...}` 或 `null`，模型与档位由服务按开会场景的员工设置补上）默认席位时，须经用户确认后，按 `orchestration_rules.json` 的 `order.<档位>` 从 `sections`、`switches`、`meeting_defaults`、`enabled_roles` 拼出对应文字放进 bot 的指令入口；`orchestration.json` 里的开关字段和 `meeting` 只供 App 生成规则块，bot 不读这些字段，只按指令入口里的文字执行。旧配置里的 `preset: "parallel"` 服务仍可读，行为等同 `split`。只开会档的「boss 可主动开会」默认关闭，升级后不再主动开会；要恢复，在 `orchestration.json` 设 `"meetings_options": {"meetings": true}`，并按 `order.meetings` 将对应的开启文字写入 bot 指令入口。
 - 派发：`start_agent(seat="explorer-easy", role="具体职责", cwd=..., prompt=...)`，不传 `provider`、`access` 和模型，由服务补齐（Explorer 自动 `access=read`）。
 
-### 3.3 review.json：agentnave-review 评审工位（`members.py` `ReviewFile`/`ReviewRole`）
+### 3.3 review-slots.json：agentnave-review 评审槽位（ADR-0140）
 
 ```json
-{"version": 1, "seats": {
-  "correctness-reviewer":      {"provider": "pi", "model": "opencode-go/deepseek-v4.1-flash"},
-  "architecture-reviewer":     {"provider": "pi", "model": "opencode-go/deepseek-v4.1-flash"},
-  "security-reviewer":         {"provider": "pi", "model": "opencode-go/deepseek-v4.1-flash"},
-  "performance-reviewer":      {"provider": "pi", "model": "opencode-go/deepseek-v4.1-flash"},
-  "test-reliability-reviewer": {"provider": "pi", "model": "opencode-go/deepseek-v4.1-flash"},
-  "simplicity-reviewer":       {"provider": "pi", "model": "opencode-go/deepseek-v4.1-flash"},
-  "specialist-reviewer":       {"provider": "pi", "model": "opencode-go/deepseek-v4.1-flash"},
-  "adversarial-verifier":      {"provider": "pi", "model": "opencode-go/deepseek-v4.1-flash"}
-}}
+{"version": 1,
+ "local": {
+   "review-main":   {"provider": "pi", "model": "opencode-go/deepseek-v4.1-flash"},
+   "review-quick":  {"provider": "pi", "model": "opencode-go/deepseek-v4.1-flash"},
+   "review-verify": {"provider": "codebuddy", "model": "<另一个模型>",
+                     "fallbacks": [{"provider": "pi", "model": "opencode-go/deepseek-v4.1-flash"}]}
+ },
+ "t3": {}}
 ```
 
-只有这 8 个角色名有效；可以只写其中一部分。
+- 只有 3 个槽位：`review-main`（主审，完整 diff）、`review-quick`（快审，小型局部改动）、`review-verify`（独立验证，高危二意见与整改后反证）。槽位结构与编排工位相同（`provider`、可选 `account`、`model`、`effort`、最多 3 个 `fallbacks`），按顺位取第一个可用，不随机。
+- 可以只写 `review-main`：没写的 `review-quick`、`review-verify` 由服务继承 `review-main`（`review-verify` 继承时开独立新线程）。已写的槽位全部不可用时服务报错，不退到别的槽位。
+- `review-main` 也没写时，`agentnave-review` 会从可用组员里自动选一个与作者不同的模型，并在评审记录里注明。
+- `t3` 段只给 T3 Code 用，无头宿主留空对象即可。
+- 旧版的 `review.json`（9 个评审角色）不再写；`review-slots.json` 不存在时服务从旧文件只读推导：`correctness-reviewer` → `review-main`，`correctness-reviewer-easy` → `review-quick`，`adversarial-verifier`／`security-reviewer`／`architecture-reviewer` 中第一个已配的 → `review-verify`。`review-slots.json` 一旦存在就只认它，损坏时报错。
 
 ### 3.4 permissions.json：权限档位（`members.py` `PermissionFile`/`PERMISSION_TIERS`）
 
@@ -216,7 +218,7 @@ OTHER=agentnave-meeting; [ "$MAIN" = agentnave-meeting ] && OTHER=agentnave-mana
 
 - `configured: true`，`members` 里有 pi、codebuddy、deepseek
 - 分工档下 `orchestration.enabled: true`，开启的角色和工位都在，`orchestration.scopes` 列出它们的范围；只开会档为 `false`，决策档检查自建工位目录
-- `review` 有 8 个角色，`permissions` 符合预期
+- `review` 列出已写的评审槽位，`permissions` 符合预期
 - 各 `*_error` 字段为空
 
 ### 5.2 派一个小任务
@@ -373,7 +375,7 @@ mv members.json.tmp members.json                             # 3) 原子替换
 | 每个 CLI 的权限档位 | `permissions.json`：`clis.<cli>` = `auto`/`full` | `PermissionFile`、`PERMISSION_TIERS` | `list_members.permissions`（auto 本身就是全权限的 CLI 会显示为 full） | 不需要 |
 | 编排档位（关闭/只开会/分工协作/决策模型/自定义） | `orchestration.json`：`preset`（旧值 `parallel` 仍可读、等同 `split`）、`custom`（自定义正文）、`split_options`（分工协作的 `parallel_writes` 与 `meetings` 开关，默认都关）、`decision_options`（决策模型档的 `parallel_writes` 与 `meetings` 开关，默认都关）、`meetings_options.meetings`（只开会档下 boss 可主动开会，默认关）、`lead_only`（分工协作与决策模型共用，默认关；打开后 boss 自己做的那块单块工作也派出）、`meeting`（开会默认人数与席位）、`apps`/`effective_apps` | `OrchestrationFile`；`orchestration_rules.json`；`members.rs` 的 `validate_orchestration`；ADR-0041/0073/0083/0122/0133 | `list_members.orchestration.enabled`（`off` 与 `meetings` 为 `false`） | 不需要；**不要写 `apps` 和 `effective_apps`**（§3.2）；开关、`meeting` 和 `meetings` 正文只影响 App 写出的规则块，无头宿主按 `orchestration_rules.json` 与 `references/headless.md`（§3.2）写指令入口 |
 | 通用与专项工位、角色开关 | `orchestration.json`：`explorer`、`worker` 与五个专项键的 `.{easy,hard}`，可选 `.medium` → `{provider,model,effort?,fallbacks?}`；`enabled_roles` | `ReviewSeat`；`orchestration_roles.json` | `list_members.orchestration`（含 `scopes`） | 不需要 |
-| 评审工位（评审设置） | `review.json`：`seats.<role>` | `ReviewFile`；`ui/skills.js`、`ui/advanced.js` | `list_members.review`/`review_error` | 不需要 |
+| 评审槽位（评审设置） | `review-slots.json`：`local` 下的三个槽位（§3.3） | `review_seats.json`（槽位定义）；ADR-0140 | `list_members.review`/`review_error` | 不需要 |
 | 评审门（是否启用 agentnave-review） | **没有对应的服务配置文件**。App 会把这个 skill 按宿主开关（`ui/skills.js`，`/app/hosts/skill`），bot 这边就是装或卸 skill 目录（§6.5） | `apps/tray/src/hosts.rs` | 看 bot 的 skill 列表 | bot 下次读 skill 时生效 |
 | 同时运行上限（默认 8） | `settings.json`：`max_running`，1–32 | `settings.rs`；`members.py` 的 `read_max_running`；`conversations.py` 在每次启动前读取 | 超出时报 `CapacityError`；`version`、`max_running` 或 `account_concurrency` 非法时派发报 `SettingsFileError` 并给出文件路径。`list_members` 不显示这个值 | 不需要 |
 | 单账号并发上限（`codex`/`antigravity`/`claude` 默认 5，其余默认不限） | `settings.json`：`account_concurrency`，`<cli>` = 1–10 或 `null`（不限） | `settings.rs`；`members.py` 的 `read_account_concurrencies`；`account_limits.py`（跨服务进程按账号计数） | 新线程的工位与 `auto` 选位跳到备选；点名、续接和会议报 `AccountCapacityError` | 不需要 |
