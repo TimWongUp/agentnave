@@ -233,6 +233,7 @@ class ConversationStore(Groups):
         manager.on_forget = self._forget_invocation
         manager.on_prompt_change = self._save_prompts
         self.collectors: set[asyncio.Task[None]] = set()
+        self._settlement_events: dict[str, asyncio.Event] = {}
         # Workspace key -> (the boss key now writing it, that boss's own chat id as passed).
         self._bosses: dict[str, tuple[str, str]] = {}
         self._fresh: dict[str, str] = {}  # boss key -> newly allocated workspace
@@ -562,6 +563,16 @@ class ConversationStore(Groups):
         self.delivered_tasks.discard(invocation_id)
         self.isolation_summaries.pop(invocation_id, None)
         self.settlement_warnings.pop(invocation_id, None)
+        self._settlement_events.pop(invocation_id, None)
+
+    async def wait_settled(self, invocation_id: str) -> None:
+        """Wait until _collect (including collab.on_task_settled) completes for a finished task."""
+        event = self._settlement_events.get(invocation_id)
+        if event is None or event.is_set():
+            return
+        if invocation_id in self.manager.active_ids():
+            return
+        await event.wait()
 
     def _round(self, round_id: str) -> Round:
         if round_id in self._completed_rounds:

@@ -119,6 +119,10 @@ class TurnQueue:
         )
         self._queues[new_invocation_id] = moved
 
+    def record_voided(self, invocation_id: str, items: list[dict[str, object]]) -> None:
+        if items:
+            self._voided.setdefault(invocation_id, []).extend(items)
+
     def cancel_all(self, invocation_id: str, reason: str) -> list[dict[str, object]]:
         bucket = self._queues.pop(invocation_id, None)
         if not bucket:

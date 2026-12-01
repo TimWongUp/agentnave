@@ -413,7 +413,7 @@ def _sweep_mail_orphans(connection: sqlite3.Connection, root: Path) -> None:
                 "WHERE manager_session IS NOT NULL"
             ).fetchall()
         }
-        mail.delete_orphan_workspaces(live)
+        mail.delete_orphan_workspaces(live, min_age_seconds=float(_INTERVAL))
     except Exception:
         _LOG.exception("History retention skipped mail.db orphan sweep")
 

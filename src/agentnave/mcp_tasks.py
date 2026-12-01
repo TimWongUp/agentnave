@@ -488,6 +488,32 @@ def _select_fallback(
     )
 
 
+async def _register_task_channel(
+    conversations: Conversations,
+    launch: TaskLaunch,
+    manager_workspace: str | None,
+    manager_session_id: str | None,
+    isolated_root: Path | None,
+) -> tuple[str | None, dict[str, str] | None]:
+    if not (launch.enable_worker_channel or launch.authorized_refs):
+        return None, None
+    import uuid as _uuid
+
+    from agentnave.collab.sidecar import build_allowed_refs
+
+    reserved_id = str(_uuid.uuid4())
+    allowed_refs = build_allowed_refs(launch.authorized_refs or (), launch.forward or ())
+    ws_id = manager_workspace or conversations.new_manager_session(manager_session_id) or ""
+    worker_env = await conversations.collab.register_worker_channel(
+        invocation_id=reserved_id,
+        workspace_id=ws_id,
+        conversation_id=launch.conversation_id or "",
+        allowed_refs=allowed_refs,
+        isolated_root=isolated_root,
+    )
+    return reserved_id, worker_env
+
+
 async def _acquire_and_start_task(
     conversations: Conversations,
     launch: TaskLaunch,
@@ -552,24 +578,10 @@ async def _acquire_and_start_task(
                 raise ToolError(
                     f"automatic isolation failed (several write tasks in one call): {exc}"
                 ) from exc
-        worker_env: dict[str, str] | None = None
-        if launch.enable_worker_channel or launch.authorized_refs:
-            import uuid as _uuid
-
-            reserved_id = str(_uuid.uuid4())
-            refs = set(launch.authorized_refs or ()) | {
-                item if isinstance(item, str) else item.message_id
-                for item in (launch.forward or ())
-            }
-            ws_id = manager_workspace or conversations.inbox_key(manager_session_id) or ""
-            isolated_root = Path(hold.info.path) if hold.info is not None else None
-            worker_env = await conversations.collab.register_worker_channel(
-                invocation_id=reserved_id,
-                workspace_id=ws_id,
-                conversation_id=launch.conversation_id or "",
-                authorized_refs=refs,
-                isolated_root=isolated_root,
-            )
+        isolated_root = Path(hold.info.path) if hold.info is not None else None
+        reserved_id, worker_env = await _register_task_channel(
+            conversations, launch, manager_workspace, manager_session_id, isolated_root
+        )
         started = conversations.start_task(
             request,
             launch.title,
@@ -590,8 +602,9 @@ async def _acquire_and_start_task(
             worker_channel_env=worker_env,
         )
         if reserved_id is not None:
+            actual_ws = conversations.records[started.conversation_id].state.manager_session
             conversations.collab.sidecar.bind_conversation(
-                started.invocation_id, started.conversation_id
+                started.invocation_id, started.conversation_id, workspace_id=actual_ws
             )
     except BaseException:
         if reserved_id is not None:
@@ -1298,6 +1311,9 @@ async def _receive(
             invocation_ids, round_ids = conversations.inbox(manager_session_id)
             if not invocation_ids and not round_ids:
                 return _nothing_pending_payload()
+        for handle, update in ready_invocations.items():
+            if isinstance(update, InvocationResult):
+                await conversations.wait_settled(handle)
         wait_results = _WaitResults(invocation_ids, round_ids, ready_invocations, ready_rounds)
         payload, delivered_reviews = _wait_payload(
             manager,
@@ -1498,11 +1514,13 @@ async def cancel(
     state.refresh_inbox()
     try:
         if _known_invocation(manager, id):
+            conversations.collab.revoke_worker_channel(id)
             conversations.collab.queue.cancel_all(id, "cancelled")
             try:
                 result = await manager.cancel(id)
             except ValueError as exc:
                 raise ToolError(str(exc)) from exc
+            await conversations.wait_settled(id)
             conversations.delivered_tasks.add(id)
             delivered = True
             return {"invocation": update_payload(manager, conversations, id, result)}

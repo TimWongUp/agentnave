@@ -197,8 +197,8 @@ class MailDB:
             return None
         if create:
             self.root.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(self.path, timeout=5.0, isolation_level=None)
-        conn.execute("PRAGMA busy_timeout = 5000")
+        conn = sqlite3.connect(self.path, timeout=2.0, isolation_level=None)
+        conn.execute("PRAGMA busy_timeout = 1500")
         if create:
             conn.execute("PRAGMA journal_mode = WAL")
             conn.execute("PRAGMA synchronous = NORMAL")
@@ -587,16 +587,41 @@ class MailDB:
             )
             return cur1.rowcount + cur2.rowcount
 
-    def delete_orphan_workspaces(self, live_workspace_ids: Iterable[str]) -> int:
+    def delete_orphan_workspaces(
+        self,
+        live_workspace_ids: Iterable[str],
+        *,
+        min_age_seconds: float = 86400.0,
+        now_utc: datetime | None = None,
+    ) -> int:
+        """Remove mail/fact rows only for workspaces absent from live_workspace_ids AND stale."""
         if not self.exists():
             return 0
         live = set(live_workspace_ids)
+        cutoff_dt = (now_utc or datetime.now(UTC)).timestamp() - min_age_seconds
         with self._write_tx() as conn:
             rows = conn.execute(
-                "SELECT DISTINCT workspace_id FROM mail_messages "
-                "UNION SELECT DISTINCT workspace_id FROM workspace_facts"
+                "SELECT workspace_id, MAX(updated_at) FROM ("
+                "  SELECT workspace_id, updated_at FROM mail_messages "
+                "  UNION ALL "
+                "  SELECT workspace_id, updated_at FROM workspace_facts"
+                ") GROUP BY workspace_id"
             ).fetchall()
-            orphans = [str(row[0]) for row in rows if str(row[0]) not in live]
+            orphans: list[str] = []
+            for ws_id, latest_raw in rows:
+                ws = str(ws_id)
+                if ws in live:
+                    continue
+                if min_age_seconds > 0:
+                    try:
+                        parsed = datetime.fromisoformat(str(latest_raw))
+                        if parsed.tzinfo is None:
+                            parsed = parsed.replace(tzinfo=UTC)
+                        if parsed.timestamp() > cutoff_dt:
+                            continue
+                    except ValueError:
+                        continue
+                orphans.append(ws)
             if not orphans:
                 return 0
             placeholders = ",".join("?" for _ in orphans)

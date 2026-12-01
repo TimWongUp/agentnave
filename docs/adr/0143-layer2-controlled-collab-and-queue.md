@@ -33,12 +33,12 @@
 
 - 绝不把子代理接入主 AgentNave MCP。数据根新增独立 SQLite 库 `mail.db`（`user_version = 1`，WAL 短事务，`busy_timeout`），与 `agentnave.db` 分库，不争用会话 OS 锁，存放受控邮箱消息（`ask` / `milestone` / `note`）与工作区事实板（`workspace_facts`）。
 - 提供进程私有薄 Sidecar（本机 `127.0.0.1:0` loopback）与沙箱 File-Drop 双轨受控通道，配套极简客户端 `python -m agentnave.collab.worker_cli`，物理上仅暴露 4 个纯数据子命令：`ask`、`milestone`、`note`、`fetch-ref`，零派发/开会/选位/取消/交接代码导入。
-- 每个启用受控通道的 invocation 签发一次性高熵随机 token，仅通过子进程私有 `extra_env`（`AGENTNAVE_WORKER_ENDPOINT`、`AGENTNAVE_WORKER_TOKEN`、`AGENTNAVE_WORKER_DROPBOX`）注入；任务终态立即吊销；绝不写入 prompt、历史、日志或错误回执，并纳入 `mask_secrets` 遮蔽。
+- 每个启用受控通道的 invocation 签发一次性高熵随机 token，仅通过子进程私有 `extra_env`（`AGENTNAVE_WORKER_ENDPOINT`、`AGENTNAVE_WORKER_TOKEN`、`AGENTNAVE_WORKER_INVOCATION`、`AGENTNAVE_WORKER_DROPBOX`）注入；任务终态立即吊销；绝不写入 prompt、历史、日志或错误回执，并纳入 `mask_secrets` 与运行时输出/进度/错误遮蔽。
 - 当 loopback 不可达（如沙箱网络隔离）时，`worker_cli` 自动降级到受控 File-Drop 目录：隔离工作树内使用 Git 排除的 `.agentnave-mail/<invocation_id>/`（写入 `info/exclude`，被 `.worktreeinclude` 复制与嵌套仓库检查忽略，在 `auto_release` 脏树检查前回收）；无隔离目录时使用受管数据根下的临时隔离目录并在任务终态回收，绝不写入普通主工作树。服务端异步轮询消费请求并校验同样的 invocation/token 绑定与配额。
 - `ask` 与原生 CLI 权限弹框彻底物理隔离：`ask` 落盘 `mail.db` 并作为独立事件（`worker_asks` / `reason="worker_ask_pending"`）唤醒 boss `wait` / `inbox`，带 `content_source: "peer_data"` 与 `mask_secrets` 打码，只能由 `send_to_agent(mode="reply", ask_id=..., message=...)` 回复，绝不能通过 `answer_prompt` 审批原生权限，也不可互相伪造。
 - `milestone` 持久化阶段摘要与可选 commit/artifacts，在 `wait(wait_seconds=0)` 与运行快照中暴露最新里程碑，任务后续失败或取消时仍保留。
 - `note` 限制单条 ≤ 1024 UTF-8 字节、单次 invocation 最多 5 条，强制打码与 `content_source: "peer_data"`，仅限同工作区授权可见。
-- `fetch-ref` 复用一楼 `transport/read_api.py` 与 `transport/references.py`，仅允许拉取本次派发时 boss 显式授权的白名单引用（`authorized_refs` 或本次 `forward` 引用），任何越权、未授权、private/pending_review 或跨工作区引用一律拒绝。
+- `fetch-ref` 复用一楼 `transport/read_api.py` 与 `transport/references.py`，同时受「本次派发显式 allowlist（保留切片范围，不将切片转发扩大为整条消息授权）」与「一楼公开来源 + 本工作区及直接认领交接来源」双重约束，任何私密、待审、非直接交接、跨工作区或超出 allowlist 范围的引用一律拒绝。
 
 ### 3. 工作区事实板（Phase 2C：`workspace_board`）
 

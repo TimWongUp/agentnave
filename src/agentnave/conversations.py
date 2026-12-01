@@ -20,7 +20,7 @@ from agentnave.account_limits import (
 )
 from agentnave.adapters import get_adapter
 from agentnave.adapters.base import PreparedCommand
-from agentnave.collab.dropbox import remove_worktree_mail_dir
+from agentnave.collab.dropbox import cleanup_invocation_dropbox
 from agentnave.collab.service import WORKER_CHANNEL_INSTRUCTION
 from agentnave.conversations_store import (
     _CONNECTION_ID,
@@ -289,6 +289,7 @@ class Conversations(ConversationStore):
         manager_reported_model: str | None = None,
         forward: ForwardSpecs | None = None,
         forward_mode: ForwardMode = "auto",
+        board_context: str | None = None,
     ) -> Round:
         with self._writing(group_id):
             group = self._group(group_id)
@@ -341,6 +342,7 @@ class Conversations(ConversationStore):
                     manager_host=manager_host or self.host.name,
                     manager_model=manager_model,
                     manager_reported_model=manager_reported,
+                    board_context=board_context,
                 )
             except BaseException:
                 # An input rejection happens before the task entry is appended; keep the rollback
@@ -910,11 +912,17 @@ class Conversations(ConversationStore):
         assert hold is not None and slot is not None
         invocation_id = self._launch_prepared_task(startup, record, task, request, prepared)
         self.manager.on_run_end(invocation_id, slot.release)
+        if startup.worker_channel_env is not None:
+            self.manager.on_run_end(
+                invocation_id,
+                lambda: self.collab.revoke_worker_channel(invocation_id, retain_spec=True),
+            )
         startup.native_lock = None  # the run releases it when it ends
         startup.started = True
         hold.consumed = True
         self.running_tasks[task.id] = invocation_id
         self.task_invocations[invocation_id] = (record.state.id, task.id)
+        self._settlement_events[invocation_id] = asyncio.Event()
         self._ensure_live_writer(record)
         collector = asyncio.create_task(self._collect(record, task.id, invocation_id))
         self.collectors.add(collector)
@@ -1196,11 +1204,21 @@ class Conversations(ConversationStore):
         def settle(invocation_id: str, status: InvocationStatus) -> None:
             # Runs on a worker thread after the process tree ended; the lease goes last.
             # Only read-only rounds: a write task's deliverable may sit in an ignored path.
+            # Defer auto_release when queued follow-up turns are waiting for this worktree (M3).
             auto_release = (
-                owns_isolation and hold.request.read_only and status == InvocationStatus.SUCCEEDED
+                owns_isolation
+                and hold.request.read_only
+                and status == InvocationStatus.SUCCEEDED
+                and self.collab.queue.pending_count(invocation_id) == 0
             )
             try:
-                remove_worktree_mail_dir(Path(info.path))
+                registered_dropbox = (
+                    self.collab.sidecar.binding_dropbox(invocation_id)
+                    if startup.worker_channel_env is not None
+                    else None
+                )
+                if registered_dropbox is not None:
+                    cleanup_invocation_dropbox(*registered_dropbox)
                 attachment_cleaned = (
                     startup.attachment is None
                     or startup.attachment.parent.name != WORKTREE_ATTACH
@@ -1331,40 +1349,45 @@ class Conversations(ConversationStore):
         return startup.record
 
     async def _collect(self, record: Record, task_id: str, invocation_id: str) -> None:
-        result = await self.manager.wait(invocation_id)
-        assert result is not None
-
-        def finish(status: str, error: str | None) -> None:
-            task = next(item for item in record.state.tasks if item.id == task_id)
-            task.status = status
-            task.output = result.output
-            task.capture_incomplete = result.capture_incomplete
-            task.session_id = result.session_id or task.session_id
-            task.elapsed_ms = result.duration_ms
-            task.reported_model = result.reported_model or task.reported_model
-            task.error = error
-            task.prompts = self._prompt_audit(task.prompts, invocation_id)
-            summary = self.isolation_summaries.get(invocation_id)
-            if summary is not None:
-                task.isolation_facts = isolation_facts(summary)
-                if summary.auto_released:
-                    task.isolation_auto_released = True
-
-        error = result.error
-        # Keep the provider's own message like a seat does; older records hold only the code.
-        finish(result.status.value, f"{error.code}: {error.message}" if error else None)
+        event = self._settlement_events.get(invocation_id)
         try:
-            self._persist(record)
-        except OSError:
-            # The rollback dropped the result; keep it in memory, marked as not saved, so a
-            # resumed native session still joins this conversation.
-            finish("interrupted", "history_write_failed; use wait for the invocation result")
-            record.saved = record.state.model_copy(deep=True)
-        self.running_tasks.pop(task_id, None)
-        self._ensure_live_writer(record)
-        self._release_idle(record)
-        settled_task = next(item for item in record.state.tasks if item.id == task_id)
-        self.collab.on_task_settled(record, settled_task, invocation_id, result)
+            result = await self.manager.wait(invocation_id)
+            assert result is not None
+
+            def finish(status: str, error: str | None) -> None:
+                task = next(item for item in record.state.tasks if item.id == task_id)
+                task.status = status
+                task.output = result.output
+                task.capture_incomplete = result.capture_incomplete
+                task.session_id = result.session_id or task.session_id
+                task.elapsed_ms = result.duration_ms
+                task.reported_model = result.reported_model or task.reported_model
+                task.error = error
+                task.prompts = self._prompt_audit(task.prompts, invocation_id)
+                summary = self.isolation_summaries.get(invocation_id)
+                if summary is not None:
+                    task.isolation_facts = isolation_facts(summary)
+                    if summary.auto_released:
+                        task.isolation_auto_released = True
+
+            error = result.error
+            # Keep the provider's own message like a seat does; older records hold only the code.
+            finish(result.status.value, f"{error.code}: {error.message}" if error else None)
+            try:
+                self._persist(record)
+            except OSError:
+                # The rollback dropped the result; keep it in memory, marked as not saved, so a
+                # resumed native session still joins this conversation.
+                finish("interrupted", "history_write_failed; use wait for the invocation result")
+                record.saved = record.state.model_copy(deep=True)
+            self.running_tasks.pop(task_id, None)
+            self._ensure_live_writer(record)
+            self._release_idle(record)
+            settled_task = next(item for item in record.state.tasks if item.id == task_id)
+            await self.collab.on_task_settled(record, settled_task, invocation_id, result)
+        finally:
+            if event is not None:
+                event.set()
 
 
 __all__ = [

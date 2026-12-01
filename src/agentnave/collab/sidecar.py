@@ -6,28 +6,36 @@ import asyncio
 import hmac
 import json
 import logging
-import os
 import secrets
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
-from agentnave.collab.dropbox import cleanup_invocation_dropbox, ensure_dropbox_dir
+from agentnave.collab.dropbox import (
+    claim_dropbox_requests,
+    cleanup_invocation_dropbox,
+    ensure_dropbox_dir,
+    write_dropbox_response,
+)
 from agentnave.collab.mail_db import MailDB, MailRecord
 from agentnave.native_prompts import (
     mask_secrets,
     register_ephemeral_secret,
     unregister_ephemeral_secret,
 )
-from agentnave.transport.references import parse_reference
+from agentnave.transport.references import ForwardSliceSpec, Reference, parse_reference
 
 _LOG = logging.getLogger(__name__)
 
 MAX_REQUEST_BYTES = 32 * 1024
 MAX_NOTE_BYTES = 1024
 MAX_NOTES_PER_INVOCATION = 5
+MAX_ASKS_PER_INVOCATION = 10
+MAX_PENDING_ASKS_PER_INVOCATION = 3
+MAX_MILESTONES_PER_INVOCATION = 20
+MAX_INFLIGHT_DROPBOX_TASKS = 8
 MAX_ASK_BYTES = 4096
 MAX_MILESTONE_SUMMARY_BYTES = 2048
 MAX_MILESTONE_ARTIFACTS = 32
@@ -39,8 +47,125 @@ ENV_TOKEN = "AGENTNAVE_WORKER_TOKEN"
 ENV_INVOCATION = "AGENTNAVE_WORKER_INVOCATION"
 ENV_DROPBOX = "AGENTNAVE_WORKER_DROPBOX"
 
-type FetchRefCallback = Callable[[WorkerBinding, str], dict[str, object]]
+type FetchRefCallback = Callable[[WorkerBinding, str, AllowedRef], dict[str, object]]
 type AskNotifyCallback = Callable[[str, MailRecord], None]
+
+
+@dataclass(frozen=True, slots=True)
+class AllowedRef:
+    """Slice-scoped authorization entry for one message_id (ADR-0143 V1)."""
+
+    message_id: str
+    full: bool = False
+    sections: frozenset[str] = frozenset()
+    line_ranges: tuple[tuple[int, int], ...] = ()
+    max_chars: int | None = None
+
+    def allows(self, ref: Reference) -> bool:
+        if ref.message_id != self.message_id:
+            return False
+        if self.full:
+            return True
+        if ref.anchor is None:
+            return False
+        if ref.anchor.startswith("s"):
+            return ref.anchor in self.sections
+        if ref.anchor.startswith("L"):
+            first_s, _, last_s = ref.anchor[1:].partition("-")
+            first = int(first_s)
+            last = int(last_s or first_s)
+            return any(lo <= first <= last <= hi for lo, hi in self.line_ranges)
+        return False
+
+
+def _merge_allowed(existing: AllowedRef | None, incoming: AllowedRef) -> AllowedRef:
+    if existing is None:
+        return incoming
+    full = existing.full or incoming.full
+    max_chars: int | None
+    if full or existing.max_chars is None or incoming.max_chars is None:
+        max_chars = None
+    else:
+        max_chars = max(existing.max_chars, incoming.max_chars)
+    return AllowedRef(
+        message_id=existing.message_id,
+        full=full,
+        sections=existing.sections | incoming.sections,
+        line_ranges=tuple(dict.fromkeys((*existing.line_ranges, *incoming.line_ranges))),
+        max_chars=max_chars,
+    )
+
+
+def _allowed_from_string(raw: str) -> AllowedRef:
+    parsed = parse_reference(raw.strip())
+    if parsed.anchor is None:
+        return AllowedRef(message_id=parsed.message_id, full=True)
+    if parsed.anchor.startswith("s"):
+        return AllowedRef(message_id=parsed.message_id, sections=frozenset({parsed.anchor}))
+    first_s, _, last_s = parsed.anchor[1:].partition("-")
+    first = int(first_s)
+    last = int(last_s or first_s)
+    return AllowedRef(message_id=parsed.message_id, line_ranges=((first, last),))
+
+
+def _allowed_from_slice(spec: ForwardSliceSpec) -> AllowedRef:
+    parsed = parse_reference(spec.message_id.strip())
+    if (
+        spec.view == "full"
+        and parsed.anchor is None
+        and not spec.sections
+        and spec.line_range is None
+        and spec.max_chars is None
+    ):
+        return AllowedRef(message_id=parsed.message_id, full=True)
+    sections: set[str] = set()
+    ranges: list[tuple[int, int]] = []
+    if parsed.anchor is not None:
+        if parsed.anchor.startswith("s"):
+            sections.add(parsed.anchor)
+        elif parsed.anchor.startswith("L"):
+            f_s, _, l_s = parsed.anchor[1:].partition("-")
+            ranges.append((int(f_s), int(l_s or f_s)))
+    if spec.sections:
+        sections.update(spec.sections)
+    if spec.line_range is not None:
+        ranges.append(spec.line_range)
+    # A card/auto slice without explicit sections or line_range does not grant full-body access.
+    return AllowedRef(
+        message_id=parsed.message_id,
+        full=False,
+        sections=frozenset(sections),
+        line_ranges=tuple(ranges),
+        max_chars=spec.max_chars,
+    )
+
+
+def build_allowed_refs(
+    authorized_refs: Iterable[str] = (),
+    forwards: Iterable[str | ForwardSliceSpec] = (),
+) -> dict[str, AllowedRef]:
+    """Build per-message_id slice-preserving allowlist from explicit refs and forwards."""
+    result: dict[str, AllowedRef] = {}
+    for raw in authorized_refs:
+        cleaned = raw.strip()
+        if not cleaned:
+            continue
+        with suppress(ValueError):
+            entry = _allowed_from_string(cleaned)
+            result[entry.message_id] = _merge_allowed(result.get(entry.message_id), entry)
+    for item in forwards:
+        with suppress(ValueError):
+            entry = (
+                _allowed_from_string(item) if isinstance(item, str) else _allowed_from_slice(item)
+            )
+            result[entry.message_id] = _merge_allowed(result.get(entry.message_id), entry)
+    return result
+
+
+@dataclass(frozen=True, slots=True)
+class ChannelSpec:
+    allowed_refs: Mapping[str, AllowedRef]
+    isolated_root: Path | None
 
 
 @dataclass
@@ -49,13 +174,19 @@ class WorkerBinding:
     workspace_id: str
     conversation_id: str
     token: str
-    authorized_refs: frozenset[str]
+    allowed_refs: dict[str, AllowedRef]
     dropbox_dir: Path
     managed_parent: Path
+    isolated_root: Path | None = None
     note_count: int = 0
+    ask_count: int = 0
+    milestone_count: int = 0
     active: bool = True
     ask_waiters: dict[str, asyncio.Future[str]] = field(
         default_factory=lambda: dict[str, asyncio.Future[str]]()
+    )
+    inflight_tasks: set[asyncio.Task[None]] = field(
+        default_factory=lambda: set[asyncio.Task[None]]()
     )
 
 
@@ -94,6 +225,7 @@ class WorkerSidecar:
         self._fetch_ref = fetch_ref
         self._on_ask = on_ask
         self._bindings: dict[str, WorkerBinding] = {}
+        self._retained_specs: dict[str, ChannelSpec] = {}
         self._latest_milestones: dict[str, dict[str, object]] = {}
         self._server: asyncio.Server | None = None
         self._endpoint: str | None = None
@@ -102,6 +234,20 @@ class WorkerSidecar:
     @property
     def endpoint(self) -> str | None:
         return self._endpoint
+
+    def has_binding(self, invocation_id: str) -> bool:
+        return invocation_id in self._bindings or invocation_id in self._latest_milestones
+
+    def binding_dropbox(self, invocation_id: str) -> tuple[Path, Path] | None:
+        binding = self._bindings.get(invocation_id)
+        if binding is None:
+            return None
+        return (binding.dropbox_dir, binding.managed_parent)
+
+    def take_channel_spec(self, invocation_id: str) -> ChannelSpec | None:
+        if binding := self._bindings.get(invocation_id):
+            return ChannelSpec(dict(binding.allowed_refs), binding.isolated_root)
+        return self._retained_specs.pop(invocation_id, None)
 
     async def ensure_started(self) -> str:
         if self._server is None:
@@ -117,6 +263,7 @@ class WorkerSidecar:
     async def close(self) -> None:
         for inv_id in list(self._bindings):
             self.revoke(inv_id)
+        self._retained_specs.clear()
         if self._poll_task is not None:
             self._poll_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -135,6 +282,7 @@ class WorkerSidecar:
         workspace_id: str,
         conversation_id: str,
         authorized_refs: set[str] | frozenset[str] = frozenset(),
+        allowed_refs: Mapping[str, AllowedRef] | None = None,
         isolated_root: Path | None = None,
     ) -> dict[str, str]:
         endpoint = await self.ensure_started()
@@ -145,15 +293,18 @@ class WorkerSidecar:
             invocation_id=invocation_id,
             isolated_root=isolated_root,
         )
-        normalized_refs = frozenset(ref.strip() for ref in authorized_refs if ref and ref.strip())
+        resolved_refs = (
+            dict(allowed_refs) if allowed_refs is not None else build_allowed_refs(authorized_refs)
+        )
         self._bindings[invocation_id] = WorkerBinding(
             invocation_id=invocation_id,
             workspace_id=workspace_id,
             conversation_id=conversation_id,
             token=token,
-            authorized_refs=normalized_refs,
+            allowed_refs=resolved_refs,
             dropbox_dir=dropbox_dir,
             managed_parent=managed_parent,
+            isolated_root=isolated_root,
         )
         return {
             ENV_ENDPOINT: endpoint,
@@ -162,24 +313,51 @@ class WorkerSidecar:
             ENV_DROPBOX: str(dropbox_dir),
         }
 
-    def bind_conversation(self, invocation_id: str, conversation_id: str) -> None:
+    def bind_conversation(
+        self,
+        invocation_id: str,
+        conversation_id: str,
+        *,
+        workspace_id: str | None = None,
+    ) -> None:
         binding = self._bindings.get(invocation_id)
-        if binding is not None and conversation_id:
-            binding.conversation_id = conversation_id
-
-    def revoke(self, invocation_id: str) -> None:
-        binding = self._bindings.pop(invocation_id, None)
         if binding is None:
             return
+        if conversation_id:
+            binding.conversation_id = conversation_id
+        if workspace_id:
+            binding.workspace_id = workspace_id
+
+    def revoke(self, invocation_id: str, *, retain_spec: bool = False) -> None:
+        binding = self._bindings.pop(invocation_id, None)
+        if binding is None:
+            if not retain_spec:
+                self._retained_specs.pop(invocation_id, None)
+            return
+        if retain_spec:
+            self._retained_specs[invocation_id] = ChannelSpec(
+                dict(binding.allowed_refs), binding.isolated_root
+            )
+        else:
+            self._retained_specs.pop(invocation_id, None)
         binding.active = False
-        unregister_ephemeral_secret(binding.token)
+        for task in list(binding.inflight_tasks):
+            task.cancel()
+        binding.inflight_tasks.clear()
         for future in binding.ask_waiters.values():
             if not future.done():
                 future.set_result("")
         binding.ask_waiters.clear()
-        self.mail_db.close_pending_asks(invocation_id)
-        with suppress(OSError, ValueError):
-            cleanup_invocation_dropbox(binding.dropbox_dir, binding.managed_parent)
+        try:
+            self.mail_db.close_pending_asks(invocation_id)
+        except Exception:
+            _LOG.debug(
+                "Failed closing pending asks during revoke for %s", invocation_id, exc_info=True
+            )
+        finally:
+            unregister_ephemeral_secret(binding.token)
+            with suppress(OSError, ValueError):
+                cleanup_invocation_dropbox(binding.dropbox_dir, binding.managed_parent)
 
     def deliver_ask_reply(self, invocation_id: str, ask_id: str, reply_text: str) -> None:
         binding = self._bindings.get(invocation_id)
@@ -192,8 +370,21 @@ class WorkerSidecar:
     def latest_milestone(self, invocation_id: str) -> dict[str, object] | None:
         if cached := self._latest_milestones.get(invocation_id):
             return dict(cached)
-        record = self.mail_db.latest_milestone(invocation_id)
-        return dict(record.payload) if record is not None else None
+        if not self.mail_db.exists():
+            return None
+        try:
+            record = self.mail_db.latest_milestone(invocation_id)
+        except Exception:
+            _LOG.debug("Failed reading latest_milestone for %s", invocation_id, exc_info=True)
+            return None
+        if record is None:
+            return None
+        return {
+            **record.payload,
+            "milestone_id": record.id,
+            "recorded_at": record.created_at,
+            "content_source": record.content_source,
+        }
 
     def _authenticate(self, invocation_id: str, token: str) -> WorkerBinding:
         binding = self._bindings.get(invocation_id)
@@ -211,23 +402,36 @@ class WorkerSidecar:
         if action == "ask":
             return await self._handle_ask(binding, payload)
         if action == "milestone":
-            return self._handle_milestone(binding, payload)
+            return await self._handle_milestone(binding, payload)
         if action == "note":
-            return self._handle_note(binding, payload)
+            return await self._handle_note(binding, payload)
         if action == "fetch-ref":
-            return self._handle_fetch_ref(binding, payload)
+            return await self._handle_fetch_ref(binding, payload)
         raise SidecarError(400, "unsupported_action", f"Unsupported worker action: {action!r}")
 
     async def _handle_ask(
         self, binding: WorkerBinding, payload: dict[str, object]
     ) -> dict[str, object]:
+        if binding.ask_count >= MAX_ASKS_PER_INVOCATION:
+            raise SidecarError(
+                429,
+                "quota_exceeded",
+                f"Worker ask limit reached ({MAX_ASKS_PER_INVOCATION} per invocation)",
+            )
+        if len(binding.ask_waiters) >= MAX_PENDING_ASKS_PER_INVOCATION:
+            raise SidecarError(
+                429,
+                "quota_exceeded",
+                f"Too many concurrent pending asks (limit {MAX_PENDING_ASKS_PER_INVOCATION})",
+            )
         question = _check_utf8_bound(payload.get("question"), MAX_ASK_BYTES, "question")
         context = payload.get("context")
         ask_body: dict[str, object] = {"question": mask_secrets(question)}
         if isinstance(context, str) and context.strip():
             _check_utf8_bound(context, MAX_ASK_BYTES, "context")
             ask_body["context"] = mask_secrets(context)
-        record = self.mail_db.insert_mail(
+        record = await asyncio.to_thread(
+            self.mail_db.insert_mail,
             workspace_id=binding.workspace_id,
             conversation_id=binding.conversation_id,
             invocation_id=binding.invocation_id,
@@ -236,6 +440,7 @@ class WorkerSidecar:
             content_source="peer_data",
             payload=ask_body,
         )
+        binding.ask_count += 1
         loop = asyncio.get_running_loop()
         waiter: asyncio.Future[str] = loop.create_future()
         binding.ask_waiters[record.id] = waiter
@@ -261,9 +466,15 @@ class WorkerSidecar:
             return {"ok": True, "ask_id": record.id, "status": "closed"}
         return {"ok": True, "ask_id": record.id, "status": "replied", "reply": reply}
 
-    def _handle_milestone(
+    async def _handle_milestone(
         self, binding: WorkerBinding, payload: dict[str, object]
     ) -> dict[str, object]:
+        if binding.milestone_count >= MAX_MILESTONES_PER_INVOCATION:
+            raise SidecarError(
+                429,
+                "quota_exceeded",
+                f"Worker milestone limit reached ({MAX_MILESTONES_PER_INVOCATION} per invocation)",
+            )
         phase = _check_utf8_bound(payload.get("phase"), 120, "phase").strip()
         summary = _check_utf8_bound(
             payload.get("summary"), MAX_MILESTONE_SUMMARY_BYTES, "summary"
@@ -284,7 +495,8 @@ class WorkerSidecar:
             ]
             if cleaned:
                 body["artifacts"] = cleaned
-        record = self.mail_db.insert_mail(
+        record = await asyncio.to_thread(
+            self.mail_db.insert_mail,
             workspace_id=binding.workspace_id,
             conversation_id=binding.conversation_id,
             invocation_id=binding.invocation_id,
@@ -293,14 +505,18 @@ class WorkerSidecar:
             content_source="peer_data",
             payload=body,
         )
+        binding.milestone_count += 1
         self._latest_milestones[binding.invocation_id] = {
             **record.payload,
             "milestone_id": record.id,
             "recorded_at": record.created_at,
+            "content_source": "peer_data",
         }
         return {"ok": True, "milestone_id": record.id, "milestone": record.payload}
 
-    def _handle_note(self, binding: WorkerBinding, payload: dict[str, object]) -> dict[str, object]:
+    async def _handle_note(
+        self, binding: WorkerBinding, payload: dict[str, object]
+    ) -> dict[str, object]:
         if binding.note_count >= MAX_NOTES_PER_INVOCATION:
             raise SidecarError(
                 429,
@@ -308,7 +524,8 @@ class WorkerSidecar:
                 f"Worker note limit reached ({MAX_NOTES_PER_INVOCATION} per invocation)",
             )
         text = _check_utf8_bound(payload.get("body"), MAX_NOTE_BYTES, "body")
-        record = self.mail_db.insert_mail(
+        record = await asyncio.to_thread(
+            self.mail_db.insert_mail,
             workspace_id=binding.workspace_id,
             conversation_id=binding.conversation_id,
             invocation_id=binding.invocation_id,
@@ -324,7 +541,7 @@ class WorkerSidecar:
             "remaining": MAX_NOTES_PER_INVOCATION - binding.note_count,
         }
 
-    def _handle_fetch_ref(
+    async def _handle_fetch_ref(
         self, binding: WorkerBinding, payload: dict[str, object]
     ) -> dict[str, object]:
         raw_ref = _check_utf8_bound(payload.get("ref"), 300, "ref").strip()
@@ -332,17 +549,15 @@ class WorkerSidecar:
             parsed = parse_reference(raw_ref)
         except ValueError as exc:
             raise SidecarError(400, "invalid_ref", str(exc)) from exc
-        if (
-            raw_ref not in binding.authorized_refs
-            and parsed.message_id not in binding.authorized_refs
-        ):
+        allowed = binding.allowed_refs.get(parsed.message_id)
+        if allowed is None or not allowed.allows(parsed):
             raise SidecarError(
                 403,
                 "ref_not_authorized",
-                f"Reference {raw_ref} is not in this invocation's authorized_refs allowlist",
+                f"Reference {raw_ref} is not authorized by this invocation's allowlist",
             )
         try:
-            item = self._fetch_ref(binding, raw_ref)
+            item = await asyncio.to_thread(self._fetch_ref, binding, raw_ref, allowed)
         except ValueError as exc:
             raise SidecarError(403, "ref_denied", str(exc)) from exc
         return {"ok": True, "item": item}
@@ -423,34 +638,57 @@ class WorkerSidecar:
             for binding in list(self._bindings.values()):
                 if not binding.active:
                     continue
-                await self._drain_dropbox(binding)
+                claimed = await asyncio.to_thread(
+                    claim_dropbox_requests,
+                    binding.dropbox_dir,
+                    binding.managed_parent,
+                    max_bytes=MAX_REQUEST_BYTES,
+                )
+                for req_id, raw, err in claimed:
+                    if not binding.active:
+                        break
+                    if len(binding.inflight_tasks) >= MAX_INFLIGHT_DROPBOX_TASKS:
+                        resp = json.dumps(
+                            {
+                                "ok": False,
+                                "code": "busy",
+                                "error": "Too many concurrent dropbox requests",
+                            },
+                            ensure_ascii=False,
+                        ).encode("utf-8")
+                        await asyncio.to_thread(
+                            write_dropbox_response,
+                            binding.dropbox_dir,
+                            binding.managed_parent,
+                            req_id,
+                            resp,
+                        )
+                        continue
+                    task = asyncio.create_task(self._run_dropbox_request(binding, req_id, raw, err))
+                    binding.inflight_tasks.add(task)
+                    task.add_done_callback(binding.inflight_tasks.discard)
 
-    async def _drain_dropbox(self, binding: WorkerBinding) -> None:
-        inbox = binding.dropbox_dir / "inbox"
-        outbox = binding.dropbox_dir / "outbox"
-        if not inbox.is_dir():
-            return
-        for req_path in sorted(inbox.glob("*.json")):
-            if req_path.is_symlink():
-                with suppress(OSError):
-                    req_path.unlink()
-                continue
-            await self._process_dropbox_file(binding, req_path, outbox)
-
-    async def _process_dropbox_file(
-        self, binding: WorkerBinding, req_path: Path, outbox: Path
+    async def _run_dropbox_request(
+        self, binding: WorkerBinding, req_id: str, raw: bytes | None, err: str | None
     ) -> None:
-        req_id = req_path.stem
         try:
-            raw = req_path.read_bytes()
-            if len(raw) > MAX_REQUEST_BYTES:
+            if err == "too_large":
                 response: dict[str, object] = {
                     "ok": False,
                     "code": "too_large",
                     "error": "Dropbox request exceeds maximum size",
                 }
+            elif err is not None or raw is None:
+                response = {
+                    "ok": False,
+                    "code": "bad_request",
+                    "error": "Invalid dropbox request file",
+                }
             else:
-                envelope = cast(dict[str, object], json.loads(raw.decode("utf-8")))
+                parsed: object = json.loads(raw.decode("utf-8"))
+                if not isinstance(parsed, dict):
+                    raise SidecarError(400, "bad_json", "Dropbox envelope must be an object")
+                envelope = cast(dict[str, object], parsed)
                 inv_id = str(envelope.get("invocation_id", "")).strip()
                 token = str(envelope.get("token", "")).strip()
                 payload = envelope.get("payload")
@@ -465,17 +703,13 @@ class WorkerSidecar:
                 )
         except SidecarError as exc:
             response = {"ok": False, "code": exc.code, "error": exc.message}
+        except asyncio.CancelledError:
+            return
         except Exception:
             response = {"ok": False, "code": "bad_request", "error": "Malformed dropbox request"}
-        finally:
-            with suppress(OSError):
-                req_path.unlink()
-        outbox.mkdir(mode=0o700, parents=True, exist_ok=True)
-        tmp = outbox / f".{req_id}.{os.getpid()}.tmp"
-        final = outbox / f"{req_id}.json"
-        try:
-            tmp.write_text(json.dumps(response, ensure_ascii=False), encoding="utf-8")
-            tmp.replace(final)
-        except OSError:
-            with suppress(OSError):
-                tmp.unlink()
+        if not binding.active:
+            return
+        encoded = json.dumps(response, ensure_ascii=False).encode("utf-8")
+        await asyncio.to_thread(
+            write_dropbox_response, binding.dropbox_dir, binding.managed_parent, req_id, encoded
+        )

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Sequence
+import uuid
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
@@ -18,7 +19,7 @@ from agentnave.collab.board import (
 )
 from agentnave.collab.mail_db import FactStatus, MailDB, MailRecord
 from agentnave.collab.queue import TurnQueue
-from agentnave.collab.sidecar import WorkerBinding, WorkerSidecar
+from agentnave.collab.sidecar import AllowedRef, WorkerBinding, WorkerSidecar
 from agentnave.core import (
     SteerBlockedByPromptError,
     SteerUnsupportedError,
@@ -73,7 +74,9 @@ class CollabHub:
         )
         self._conversations.manager.notify_worker_ask(invocation_id, notice)
 
-    def _fetch_authorized_ref(self, binding: WorkerBinding, raw_ref: str) -> dict[str, object]:
+    def _fetch_authorized_ref(
+        self, binding: WorkerBinding, raw_ref: str, allowed: AllowedRef
+    ) -> dict[str, object]:
         ref = parse_reference(raw_ref)
         conv_id = ref.conversation_id
         owners = self._conversations.db.conversation_workspaces()
@@ -89,6 +92,10 @@ class CollabHub:
         index = self._conversations.db.message_index(*source[:3])
         check_version(ref, index)
         first, last, text = extract(source.text, index, ref.anchor)
+        truncated = False
+        if allowed.max_chars is not None and len(text) > allowed.max_chars:
+            text = text[: allowed.max_chars]
+            truncated = True
         return {
             "message_id": source.message_id,
             "conversation_id": conv_id,
@@ -99,6 +106,7 @@ class CollabHub:
             "content_sha": index.content_sha,
             "text": text,
             "content_source": "peer_data",
+            **({"truncated": True} if truncated else {}),
             **({"capture_incomplete": True} if source.capture_incomplete else {}),
         }
 
@@ -109,6 +117,7 @@ class CollabHub:
         workspace_id: str,
         conversation_id: str,
         authorized_refs: Iterable[str] = (),
+        allowed_refs: Mapping[str, AllowedRef] | None = None,
         isolated_root: Path | None = None,
     ) -> dict[str, str]:
         return await self.sidecar.register(
@@ -116,11 +125,12 @@ class CollabHub:
             workspace_id=workspace_id,
             conversation_id=conversation_id,
             authorized_refs=frozenset(authorized_refs),
+            allowed_refs=allowed_refs,
             isolated_root=isolated_root,
         )
 
-    def revoke_worker_channel(self, invocation_id: str) -> None:
-        self.sidecar.revoke(invocation_id)
+    def revoke_worker_channel(self, invocation_id: str, *, retain_spec: bool = False) -> None:
+        self.sidecar.revoke(invocation_id, retain_spec=retain_spec)
 
     def mount_board(
         self, workspace_id: str | None, board_keys: Sequence[str] | None
@@ -303,7 +313,7 @@ class CollabHub:
             self.mail_db, workspace_id=workspace_id, fact_id=fact_id, action=action, notes=notes
         )
 
-    def on_task_settled(
+    async def on_task_settled(
         self,
         record: Record,
         task: TaskRecord,
@@ -311,6 +321,7 @@ class CollabHub:
         result: InvocationResult,
     ) -> None:
         """Revoke worker channel and either auto-continue queued turns or void them explicitly."""
+        spec = self.sidecar.take_channel_spec(invocation_id)
         self.revoke_worker_channel(invocation_id)
         if self.queue.pending_count(invocation_id) == 0:
             return
@@ -322,13 +333,29 @@ class CollabHub:
             self.queue.cancel_all(invocation_id, "no_resumable_session_id")
             return
         self.queue.mark_transitioning(invocation_id)
+        queued = self.queue.pop_next(invocation_id)
+        if queued is None:
+            self.queue.clear_transitioning(invocation_id)
+            return
+        reserved_id: str | None = None
         try:
-            queued = self.queue.pop_next(invocation_id)
-            if queued is None:
-                return
             next_request = self._build_continuation_request(
                 record, task, session_id, queued.message
             )
+            worker_env: dict[str, str] | None = None
+            if spec is not None:
+                reserved_id = str(uuid.uuid4())
+                ws_id = record.state.manager_session or queued.workspace_id
+                iso_root = Path(task.isolation_path) if task.isolation_path else spec.isolated_root
+                if iso_root is not None and not iso_root.is_dir():
+                    iso_root = None
+                worker_env = await self.register_worker_channel(
+                    invocation_id=reserved_id,
+                    workspace_id=ws_id,
+                    conversation_id=record.state.id,
+                    allowed_refs=spec.allowed_refs,
+                    isolated_root=iso_root,
+                )
             started = self._conversations.start_task(
                 next_request,
                 None,
@@ -338,7 +365,15 @@ class CollabHub:
                 role=task.role,
                 seat=task.seat,
                 access=task.access,
+                reserved_id=reserved_id,
+                worker_channel_env=worker_env,
             )
+            if reserved_id is not None:
+                self.sidecar.bind_conversation(
+                    started.invocation_id,
+                    started.conversation_id,
+                    workspace_id=record.state.manager_session,
+                )
             self.queue.transfer(invocation_id, started.invocation_id)
             self.continuations[invocation_id] = {
                 "next_invocation_id": started.invocation_id,
@@ -347,8 +382,12 @@ class CollabHub:
                 "source": queued.source,
             }
         except Exception as exc:
+            if reserved_id is not None:
+                self.revoke_worker_channel(reserved_id)
             _LOG.warning("Auto-continuation of queued turn failed for %s: %s", invocation_id, exc)
-            self.queue.cancel_all(invocation_id, f"auto_resume_failed: {exc}")
+            reason = f"auto_resume_failed: {exc}"
+            self.queue.record_voided(invocation_id, [queued.summary(reason=reason)])
+            self.queue.cancel_all(invocation_id, reason)
         finally:
             self.queue.clear_transitioning(invocation_id)
 

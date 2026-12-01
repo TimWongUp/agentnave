@@ -1049,6 +1049,46 @@ def _isolation_summary_payload(summary: ChangeSummary) -> TaskIsolationSummaryPa
     return payload
 
 
+def _pending_worker_asks(
+    conversations: Conversations,
+    invocation_id: str,
+    *,
+    leading: WorkerAskNotice | None = None,
+    mark_notified: bool = False,
+) -> list[dict[str, object]]:
+    """Read pending worker asks without ever letting mail.db failures block wait() (V7)."""
+    asks: list[dict[str, object]] = [leading.payload()] if leading is not None else []
+    seen: set[str] = {leading.ask_id} if leading is not None else set()
+    if leading is None and not (
+        conversations.collab.sidecar.has_binding(invocation_id)
+        or conversations.collab.mail_db.exists()
+    ):
+        return asks
+    try:
+        pending = conversations.collab.mail_db.pending_asks(invocation_id)
+        for item in pending:
+            if item.id in seen:
+                continue
+            asks.append(
+                {
+                    "ask_id": item.id,
+                    "question": item.payload.get("question", ""),
+                    **({"context": item.payload["context"]} if "context" in item.payload else {}),
+                    "created_at": item.created_at,
+                    "content_source": item.content_source,
+                }
+            )
+        if mark_notified and asks:
+            conversations.collab.mail_db.mark_asks_notified([str(a["ask_id"]) for a in asks])
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "mail.db unavailable while reading pending asks for %s; continuing wait",
+            invocation_id,
+            exc_info=True,
+        )
+    return asks
+
+
 def update_payload(
     manager: InvocationManager,
     conversations: Conversations,
@@ -1115,7 +1155,6 @@ def update_payload(
             response["progress_heads"] = heads
         if age is not None:
             response["progress_age_ms"] = age
-        # Keep the previous output alias for a genuinely short public message.
         latest, _ = manager.recent_output(invocation_id)
         if include_running_output and heads and latest == heads[-1] and age is not None:
             response["output"] = latest
@@ -1126,38 +1165,16 @@ def update_payload(
             prompt.payload() for prompt in others if prompt.prompt_id != update.prompt_id
         ]
     elif isinstance(update, WorkerAskNotice):
-        pending_asks = conversations.collab.mail_db.pending_asks(invocation_id)
-        seen = {update.ask_id}
-        asks = [update.payload()] + [
-            {
-                "ask_id": item.id,
-                "question": item.payload.get("question", ""),
-                **({"context": item.payload["context"]} if "context" in item.payload else {}),
-                "created_at": item.created_at,
-                "content_source": item.content_source,
-            }
-            for item in pending_asks
-            if item.id not in seen
-        ]
-        conversations.collab.mail_db.mark_asks_notified([str(a["ask_id"]) for a in asks])
-        response["worker_asks"] = asks
+        response["worker_asks"] = _pending_worker_asks(
+            conversations, invocation_id, leading=update, mark_notified=True
+        )
     else:
         if update is not None:
             response["error"] = {"code": update.code, "message": update.message}
-        # A wake another caller consumed (inbox, former boss) must not hide what still waits.
         if pending := manager.pending_prompts(invocation_id):
             response["prompts"] = [prompt.payload() for prompt in pending]
-        if pending_asks := conversations.collab.mail_db.pending_asks(invocation_id):
-            response["worker_asks"] = [
-                {
-                    "ask_id": item.id,
-                    "question": item.payload.get("question", ""),
-                    **({"context": item.payload["context"]} if "context" in item.payload else {}),
-                    "created_at": item.created_at,
-                    "content_source": item.content_source,
-                }
-                for item in pending_asks
-            ]
+        if asks := _pending_worker_asks(conversations, invocation_id):
+            response["worker_asks"] = asks
     return response
 
 

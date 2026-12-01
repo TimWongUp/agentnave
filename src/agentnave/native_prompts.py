@@ -7,7 +7,7 @@ import json
 import logging
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Literal, NotRequired, TypedDict, cast
@@ -52,6 +52,15 @@ def register_ephemeral_secret(value: str) -> None:
 def unregister_ephemeral_secret(value: str) -> None:
     """Stop tracking a revoked invocation secret."""
     _EPHEMERAL_SECRETS.discard(value)
+
+
+def mask_values(text: str, values: Iterable[str]) -> str:
+    """Replace exact and JSON-escaped forms of explicit secret values with MASK."""
+    for value in values:
+        if len(value) >= 8:
+            for form in _encoded_forms(value):
+                text = text.replace(form, MASK)
+    return text
 
 
 def mask_secrets(text: str) -> str:

@@ -42,7 +42,7 @@ from agentnave.models import (
     InvocationStatus,
     ProviderActivity,
 )
-from agentnave.native_prompts import NativePrompt, PromptChannel, mask_secrets
+from agentnave.native_prompts import NativePrompt, PromptChannel, mask_secrets, mask_values
 from agentnave.processes import (
     ProviderCompletion,
     SupervisedProcess,
@@ -216,6 +216,7 @@ class _InvocationRecord:
     supports_steer: bool = False
     encode_steer: Callable[[str], bytes] | None = None
     steer_audit: list[dict[str, object]] = field(default_factory=lambda: [])
+    private_secrets: tuple[str, ...] = ()
 
     def raise_worker_ask(self, notice: WorkerAskNotice) -> None:
         """Queue a controlled worker ask for the next wait and wake the inbox."""
@@ -812,6 +813,12 @@ class InvocationManager:
             if supports_steer and not prepared.keep_stdin_open:
                 prepared = replace(prepared, keep_stdin_open=True)
             invocation_id = reserved_id or str(uuid.uuid4())
+            private_secrets = tuple(
+                value
+                for key, value in (extra_env or {}).items()
+                if len(value) >= 8
+                and re.search(r"TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIAL|AUTH", key, re.I)
+            )
             record = _InvocationRecord(
                 request,
                 health_root=self.health_root,
@@ -821,6 +828,7 @@ class InvocationManager:
                 isolated=isolated,
                 supports_steer=supports_steer,
                 encode_steer=adapter.encode_steer if supports_steer else None,
+                private_secrets=private_secrets,
             )
             if prepared.keep_stdin_open:
                 record.prompts.encode = adapter.encode_prompt_answer
@@ -1070,11 +1078,24 @@ class InvocationManager:
             if record.output_at is None
             else max(0, round((time.monotonic() - record.output_at) * 1000))
         )
-        return record.output_tail, age
+        tail = (
+            mask_values(record.output_tail, record.private_secrets)
+            if record.private_secrets
+            else record.output_tail
+        )
+        return tail, age
 
     def public_progress(self, invocation_id: str) -> tuple[list[str], int | None]:
+        record = self._record(invocation_id)
         _, age = self.recent_output(invocation_id)
-        return [opening(head, 200) for head in self._record(invocation_id).progress_heads], age
+        heads = [
+            opening(
+                mask_values(head, record.private_secrets) if record.private_secrets else head,
+                200,
+            )
+            for head in record.progress_heads
+        ]
+        return heads, age
 
     def reported_model(self, invocation_id: str) -> str | None:
         record = self._records.get(invocation_id)
@@ -1591,6 +1612,26 @@ class InvocationManager:
                 capture_incomplete=capture_incomplete,
             )
             return await self._observe(record, adapter, result, None, stdout.data, stderr.data)
+
+        def _scrub(res: InvocationResult) -> InvocationResult:
+            if not record.private_secrets:
+                return res
+            err = res.error
+            if err is not None:
+                err = InvocationError(
+                    err.code,
+                    mask_values(err.message, record.private_secrets),
+                    mask_values(err.details, record.private_secrets) if err.details else None,
+                )
+            return replace(
+                res,
+                output=mask_values(res.output, record.private_secrets),
+                error=err,
+                progress_heads=tuple(
+                    mask_values(h, record.private_secrets) for h in res.progress_heads
+                ),
+            )
+
         if terminal is not None:
             result = InvocationResult(
                 terminal,
@@ -1605,8 +1646,10 @@ class InvocationManager:
                 capture_incomplete=capture_incomplete,
                 progress_heads=tuple(record.progress_heads),
             )
-            return await self._observe(
-                record, adapter, result, parsed.error_message, stdout.data, stderr.data
+            return _scrub(
+                await self._observe(
+                    record, adapter, result, parsed.error_message, stdout.data, stderr.data
+                )
             )
 
         if provider_returncode is None:
@@ -1629,8 +1672,10 @@ class InvocationManager:
             if parsed.status is not InvocationStatus.SUCCEEDED
             else (),
         )
-        return await self._observe(
-            record, adapter, result, parsed.error_message, stdout.data, stderr.data
+        return _scrub(
+            await self._observe(
+                record, adapter, result, parsed.error_message, stdout.data, stderr.data
+            )
         )
 
     async def _wait_to_spawn(self, record: _InvocationRecord) -> bool:
