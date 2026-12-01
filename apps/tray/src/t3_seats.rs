@@ -121,7 +121,7 @@ fn validate_candidate(candidate: &Value, what: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_candidates(value: &Value, what: &str) -> Result<(), String> {
+pub(crate) fn validate_candidates(value: &Value, what: &str) -> Result<(), String> {
     let list = value
         .as_array()
         .ok_or_else(|| format!("{what} 必须为数组"))?;
@@ -144,7 +144,7 @@ fn validate_seat(seat: &Value, what: &str) -> Result<(), String> {
     }
     validate_seat_metadata(fields, what)?;
     if let Some(id) = fields.get("id").and_then(Value::as_str)
-        && crate::members::REVIEW_ROLES.contains(&id)
+        && crate::review_slots::is_reserved_id(id)
     {
         return Err(format!("{what} 的标识与评审角色重名"));
     }
@@ -198,7 +198,7 @@ pub fn validate(document: &Value) -> Result<(), String> {
     if let Some(review) = top.get("review") {
         let roles = object(review, "review")?;
         for (role, candidates) in roles {
-            if !crate::members::REVIEW_ROLES.contains(&role.as_str()) {
+            if !crate::review_slots::is_legacy_role(role) {
                 return Err(format!("review 含未知评审角色 {role}"));
             }
             validate_candidates(candidates, &format!("review.{role}"))?;
@@ -231,15 +231,31 @@ pub fn has_candidates(document: &Value) -> bool {
 }
 
 /// Whether a validated `t3-seats.json` activates T3 orchestration.
+#[cfg(test)]
 pub fn is_active(document: &Value) -> bool {
-    document.get("enabled").and_then(Value::as_bool) == Some(true) && has_candidates(document)
+    is_active_with_review(document, false)
+}
+
+/// Whether `t3-seats.json` activates T3 orchestration, also considering T3 review candidates
+/// stored in `review-slots.json`.
+pub fn is_active_with_review(document: &Value, review_has_t3: bool) -> bool {
+    document.get("enabled").and_then(Value::as_bool) == Some(true)
+        && (has_candidates(document) || review_has_t3)
 }
 
 /// Schema validation plus the App save gate: turning T3 orchestration on requires at least one
 /// candidate across task seats or review roles.
+#[cfg(test)]
 pub fn validate_for_save(document: &Value) -> Result<(), String> {
+    validate_for_save_with_review(document, false)
+}
+
+pub fn validate_for_save_with_review(document: &Value, review_has_t3: bool) -> Result<(), String> {
     validate(document)?;
-    if document.get("enabled").and_then(Value::as_bool) == Some(true) && !has_candidates(document) {
+    if document.get("enabled").and_then(Value::as_bool) == Some(true)
+        && !has_candidates(document)
+        && !review_has_t3
+    {
         return Err("开启 T3 编排前，至少要为一个任务工位或评审角色选定候选模型".into());
     }
     Ok(())
@@ -291,8 +307,13 @@ pub fn read(root: &Path) -> Result<Option<Value>, String> {
     Ok(Some(document))
 }
 
+#[cfg(test)]
 pub fn save(root: &Path, document: &Value) -> Result<(), String> {
-    validate_for_save(document)?;
+    save_with_review(root, document, false)
+}
+
+pub fn save_with_review(root: &Path, document: &Value, review_has_t3: bool) -> Result<(), String> {
+    validate_for_save_with_review(document, review_has_t3)?;
     write_atomic(root, FILE, document)
 }
 

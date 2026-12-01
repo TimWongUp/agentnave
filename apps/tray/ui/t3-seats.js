@@ -22,7 +22,8 @@
 
   let saved = null; // { document | null, error | null, t3: { detected, instances } }
   let baseline = null; // Normalized editor state of saved.document; blank while nothing was ever saved.
-  let draft = null; // Edited state; null while identical to baseline.
+  let draft = null; // Edited task seats state; null while identical to baseline.
+  let reviewDraft = null; // Edited T3 review slots (saved in review-slots.json); null while identical to S.t3ReviewSeats.
   let cardCount = 0;
   let rowCount = 0;
   const expanded = new Set(); // Expanded card cids, kept in memory across re-renders.
@@ -30,7 +31,7 @@
   const catalogEntry = (kind) => S.roleCatalog().find((entry) => entry.group === kind);
   // The image seats are the rows of the one image card; the other cards hold one seat per level.
   const seatsOfCard = (card) => (card.kind === IMAGE ? card.rows : Object.values(card.seats));
-  const reviewRoles = () => S.REVIEW_ROLES || [];
+  const reviewSlots = () => S.reviewSlots?.() || S.reviewSlotsMeta || [];
   const levelsOf = () => DIFFICULTIES.map(([difficulty]) => difficulty);
   const accessOf = (card) => catalogEntry(card.kind)?.access || card.access;
   const pairKey = (instance, model) => `${instance}\u0000${model}`;
@@ -52,8 +53,12 @@
     random_candidates: state.random_candidates,
     bosses: state.bosses ? [...state.bosses] : null,
     cards: state.cards.map(cloneCard),
-    review: Object.fromEntries(Object.entries(state.review).map(([r, list]) => [r, list.map(cloneCandidate)])),
   });
+  const cloneReviewMap = (map) => Object.fromEntries(
+    Object.entries(map || {})
+      .filter(([, list]) => Array.isArray(list) && list.length)
+      .map(([slot, list]) => [slot, list.map(cloneCandidate)]),
+  );
 
   function freshId(taken) {
     let id;
@@ -115,17 +120,12 @@
 
   function fromDocument(doc) {
     const cards = withFixedCards(toCards(doc?.seats || []));
-    const review = {};
-    for (const [role, list] of Object.entries(doc?.review || {})) {
-      if (Array.isArray(list) && list.length) review[role] = list.map(cloneCandidate);
-    }
     return {
       enabled: doc?.enabled === true,
       random_candidates: doc?.random_candidates === true,
       // null: follows the orchestration page until the user picks.
       bosses: Array.isArray(doc?.bosses) ? doc.bosses.filter((id) => T3_BOSSES.includes(id)) : null,
       cards,
-      review,
     };
   }
 
@@ -164,18 +164,18 @@
   }
 
   function toDocument(state) {
-    if (!state) return { version: 1, enabled: false, random_candidates: false, seats: [], review: {} };
-    const review = {};
-    for (const [role, list] of Object.entries(state.review || {})) {
-      if (list?.length) review[role] = list.map(cloneCandidate);
-    }
+    // Keep any existing legacy `review` section in t3-seats.json untouched (never write new slot ids here).
+    const legacyReview = saved?.document?.review && typeof saved.document.review === "object"
+      ? cloneReviewMap(saved.document.review)
+      : {};
+    if (!state) return { version: 1, enabled: false, random_candidates: false, seats: [], review: legacyReview };
     return {
       version: 1,
       enabled: Boolean(state.enabled),
       random_candidates: Boolean(state.random_candidates),
       ...(state.bosses ? { bosses: [...state.bosses] } : {}),
       seats: toSeats(state.cards),
-      review,
+      review: legacyReview,
     };
   }
 
@@ -184,6 +184,12 @@
     model: c.model,
     options: (c.options || []).map(({ id, value }) => ({ id, value })),
   });
+  const canonReview = (map) => Object.fromEntries(
+    Object.entries(map || {})
+      .filter(([, list]) => Array.isArray(list) && list.length)
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([slot, list]) => [slot, list.map(canonCandidate)]),
+  );
   function canon(doc) {
     const seats = [...(doc?.seats || [])]
       .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
@@ -192,14 +198,8 @@
         access: s.access, ...(s.difficulty ? { difficulty: s.difficulty } : {}),
         candidates: (s.candidates || []).map(canonCandidate),
       }));
-    const review = Object.fromEntries(
-      Object.entries(doc?.review || {})
-        .filter(([, list]) => Array.isArray(list) && list.length)
-        .sort(([a], [b]) => (a < b ? -1 : 1))
-        .map(([role, list]) => [role, list.map(canonCandidate)]),
-    );
     const bosses = Array.isArray(doc?.bosses) ? [...doc.bosses].sort() : null;
-    return { version: 1, enabled: doc?.enabled === true, random_candidates: doc?.random_candidates === true, bosses, seats, review };
+    return { version: 1, enabled: doc?.enabled === true, random_candidates: doc?.random_candidates === true, bosses, seats };
   }
 
   const canonCard = (card) => ({
@@ -256,16 +256,16 @@
   }
   const selectedBosses = (state) => state?.bosses ?? followedBosses();
   const bosses = () => (visible() && !locked() && shownState() ? selectedBosses(shownState()) : []);
-  const changed = () => Boolean(saved && !saved.error && draft && baseline)
+  const reviewShown = () => cloneReviewMap(reviewDraft || S.t3ReviewSeats || {});
+  const seatsChanged = () => Boolean(saved && !saved.error && draft && baseline)
     && !sameJson(canonState(draft), canonState(baseline));
-  // The two pages the settings sit on, so each can mark its own unsaved edits.
-  const reviewChanged = () => changed() && !sameJson(canon(toDocument(draft)).review, canon(toDocument(baseline)).review);
-  const seatsChanged = () => changed()
-    && !sameJson({ ...canonState(draft), doc: { ...canonState(draft).doc, review: {} } },
-      { ...canonState(baseline), doc: { ...canonState(baseline).doc, review: {} } });
+  const reviewChanged = () => !S.reviewError && Boolean(reviewDraft)
+    && !sameJson(canonReview(reviewDraft), canonReview(S.t3ReviewSeats || {}));
+  const changed = () => seatsChanged() || reviewChanged();
 
   function hasCandidates(doc = fileDocument()) {
     return (doc.seats || []).some((seat) => (seat.candidates || []).length > 0)
+      || Object.values(reviewShown()).some((list) => Array.isArray(list) && list.length > 0)
       || Object.values(doc.review || {}).some((list) => Array.isArray(list) && list.length > 0);
   }
 
@@ -273,7 +273,7 @@
     const refs = new Set();
     const doc = saved?.document;
     for (const seat of doc?.seats || []) for (const c of seat.candidates || []) refs.add(c.instance);
-    for (const list of Object.values(doc?.review || {})) for (const c of list || []) refs.add(c.instance);
+    for (const list of Object.values(S.t3ReviewSeats || {})) for (const c of list || []) refs.add(c.instance);
     return refs;
   }
 
@@ -349,11 +349,17 @@
     });
   }
 
-  function setReviewCandidates(role, nextList) {
-    mutate((state) => {
-      if (!nextList.length) delete state.review[role];
-      else state.review[role] = nextList.map(cloneCandidate);
-    });
+  function setReviewCandidates(slotId, nextList) {
+    if (S.reviewError) {
+      S.showNotice(L(`${S.reviewError}；请先修复或删除这个文件`, `${S.reviewError}; fix or delete this file first`), true);
+      return renderReview();
+    }
+    const next = cloneReviewMap(reviewShown());
+    if (!nextList.length) delete next[slotId];
+    else next[slotId] = nextList.map(cloneCandidate);
+    reviewDraft = sameJson(canonReview(next), canonReview(S.t3ReviewSeats || {})) ? null : next;
+    render();
+    S.advancedEdited?.();
   }
 
   function editImageRow(cid, rid, patch, rerender = true) {
@@ -430,7 +436,7 @@
       if (own) named.add(title);
       if (!isFixed(card) && !Object.keys(card.seats).length) return L(`T3 工位第 ${n} 张卡片（${title}）至少要绑定一档`, `T3 seat card ${n} (${title}) needs at least one level set`);
     }
-    if ([...doc.seats, ...Object.values(doc.review).map((candidates) => ({ candidates }))].some(hasBlank)) {
+    if ([...doc.seats, ...Object.values(reviewShown()).map((candidates) => ({ candidates }))].some(hasBlank)) {
       return L("有备选还没选模型", "A fallback has no model yet");
     }
     if (doc.enabled && !hasCandidates(doc)) {
@@ -446,7 +452,7 @@
       const response = await fetch("/app/t3-seats", { cache: "no-store" });
       if (!response.ok) throw new Error(L(`读取失败（${response.status}）`, `Load failed (${response.status})`));
       const loaded = await response.json();
-      const keep = changed();
+      const keep = seatsChanged();
       if (!(loaded.error && keep)) saved = loaded;
       if (loaded.error) S.showNotice(L(`${loaded.error}；请先修复或删除这个文件`, `${loaded.error}; fix or delete this file first`), true);
       if (!keep) {
@@ -516,6 +522,12 @@
   function discard() {
     expanded.clear();
     draft = null;
+    reviewDraft = null;
+    render();
+  }
+
+  function commitReview() {
+    reviewDraft = null;
     render();
   }
 
@@ -742,7 +754,7 @@
         el("p", {}, saved.error)));
   }
 
-  // The review roles sit on the review page, toggled by the shared General / T3 Code segment control.
+  // The review slots sit on the review page, toggled by the shared General / T3 Code segment control.
   function renderReview() {
     const box = $("t3-review-seats");
     if (!box) return;
@@ -753,6 +765,17 @@
       return;
     }
     const focusKey = document.activeElement?.dataset?.focusKey;
+    if (S.reviewError) {
+      box.replaceChildren(
+        el("h2", { className: "s-title" }, L("评审工位", "Review seats")),
+        el("div", { className: "s-alert is-bad" },
+          el("div", { className: "s-alert-body" },
+            el("strong", {}, L("review-slots.json 存在错误", "review-slots.json has errors")),
+            el("p", {}, S.reviewError))),
+      );
+      S.syncScopeViews?.();
+      return;
+    }
     if (saved.error) {
       box.replaceChildren(
         el("h2", { className: "s-title" }, L("评审工位", "Review seats")),
@@ -761,21 +784,19 @@
       S.syncScopeViews?.();
       return;
     }
-    const state = shownState();
-    if (!state) {
-      box.replaceChildren();
-      S.syncScopeViews?.();
-      return;
-    }
-    const rows = reviewRoles().map(([role, name, hint, unset]) => candidateBlock(
-      `t3/review/${role}`,
-      el("span", { className: "s-label" }, name, S.settingTip(hint)),
-      L(`T3 ${name}评审`, `T3 ${name} review`),
-      state.review[role] || [],
-      (nextList) => setReviewCandidates(role, nextList),
-      unset || L("未设置", "Not set"),
-      false,
-    ));
+    const shown = reviewShown();
+    const rows = reviewSlots().map((slot) => {
+      const name = L(slot.name_zh, slot.name_en);
+      return candidateBlock(
+        `t3/review/${slot.id}`,
+        el("span", { className: "s-label" }, name, S.settingTip(L(slot.hint_zh, slot.hint_en))),
+        L(`T3 ${name}评审`, `T3 ${name} review`),
+        shown[slot.id] || [],
+        (nextList) => setReviewCandidates(slot.id, nextList),
+        L(slot.unset_zh, slot.unset_en),
+        false,
+      );
+    });
     box.replaceChildren(
       el("h2", { className: "s-title" }, L("评审工位", "Review seats")),
       el("div", { className: "s-card" }, ...rows),
@@ -866,6 +887,6 @@
 
   window.AgentNaveT3Seats = {
     load, render, renderReview, changed, seatsChanged, reviewChanged, problem, save, discard, addCard,
-    document: fileDocument, hasCandidates, visible, enabled, bosses,
+    document: fileDocument, hasCandidates, visible, enabled, bosses, reviewShown, commitReview,
   };
 }

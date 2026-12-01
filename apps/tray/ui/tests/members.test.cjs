@@ -563,22 +563,21 @@ test("a specialist picks one seat for both difficulties until it is split", asyn
   assert.equal(app.run("orchestrationChanged()"), false);
 });
 
-test("one review model fills only the review roles left unset, and follows until saved", async () => {
+test("review seats render three slots without a uniform picker and show clear unset labels", async () => {
   const app = advancedEditor();
-  app.run('reviewSeats = { "security-reviewer": { provider: "codex", model: "own" } }; renderReviewSeats()');
+  app.run('reviewSeats = { "review-main": { provider: "codex", model: "own" } }; renderReviewSeats()');
   const shown = () => JSON.parse(app.run("JSON.stringify(seatsShown())"));
-  const pick = (value) => app.run('$("review-seats").children[0]').children[1].children[0].listeners.change({ target: { value } });
-  const uniform = { provider: "codex", model: "chat-model" };
+  const rows = app.run('$("review-seats").children');
 
-  assert.equal(app.run('$("review-seats").children[0].children[0].children[0]'), "统一评审模型");
-  pick("codex");
-  assert.deepEqual(shown()["security-reviewer"], { provider: "codex", model: "own" }, "a role set on its own is kept");
-  assert.deepEqual(shown()["correctness-reviewer"], uniform);
-  assert.equal(Object.hasOwn(shown(), "correctness-reviewer-easy"), false, "unset, it already follows correctness");
-  app.run('setReviewSeat("architecture-reviewer", { provider: "codex", model: "picked" })');
-  pick("");
-  assert.deepEqual(Object.keys(shown()).sort(), ["architecture-reviewer", "security-reviewer"]);
+  assert.equal(rows.length, 3);
+  assert.deepEqual(Array.from(rows, (r) => r.children[0].children[0]), ["主审", "快审", "独立验证"]);
+  const unsetLabels = Array.from(rows, (r) => r.children[1].children[0].children.flat()[0].children[0]);
+  assert.deepEqual(unsetLabels, ["未设（默认自动选）", "同主审", "同主审（新线程）"]);
+  app.run('setReviewSeat("review-quick", { provider: "codex", model: "fast" })');
+  assert.deepEqual(shown()["review-main"], { provider: "codex", model: "own" });
+  assert.deepEqual(shown()["review-quick"], { provider: "codex", model: "fast" });
   app.run("discardAdvanced()");
+  assert.deepEqual(Object.keys(shown()), ["review-main"]);
 });
 
 test("editing a full list keeps both scenes explicit and newly detected CLIs off", () => {
@@ -1039,7 +1038,7 @@ test("one CLI pool bounds solo tasks, meetings and seats and lets no left-out mo
   app.run(`
     currentDoc.clis.codex.models.b = {};
     currentDoc.modes.discussion.codex.default = "b";
-    reviewSeats = { "security-reviewer": { provider: "codex", model: "b" } };
+    reviewSeats = { "review-verify": { provider: "codex", model: "b" } };
     markSaved();
     pickerOpen = "codex/pool";
   `);
@@ -1066,7 +1065,7 @@ test("one CLI pool bounds solo tasks, meetings and seats and lets no left-out mo
   await app.run("saveMembers()");
   assert.equal(posts.length, postsBeforeFix, "invalid out-of-pool default blocks POST");
   app.run('changeSlot("codex", "discussion", { model: "a" })');
-  assert.match(app.run("seatConflictText(seatConflicts()[0])"), /安全评审 用的 b/);
+  assert.match(app.run("seatConflictText(seatConflicts()[0])"), /独立验证评审 用的 b/);
   assert.equal(app.run("memberSaveErrors().length"), 0);
   await new Promise(setImmediate);
   assert.equal(posts.length, postsBeforeFix + 1, "fixing the default auto-saves immediately before rebinding a conflicting seat");
@@ -1103,7 +1102,7 @@ test("a model the CLI no longer lists is marked but blocks no save, and nothing 
   const app = poolEditor();
   app.run(`
     currentDoc.modes.task.codex.default = "old";
-    reviewSeats = { "security-reviewer": { provider: "codex", model: "old" } };
+    reviewSeats = { "review-verify": { provider: "codex", model: "old" } };
     detected.codex.native = { model: "gone" };
     markSaved();
   `);
@@ -1180,7 +1179,7 @@ test("older scene lists keep working until the pool is edited, and then stop nar
     currentDoc.clis.codex.models = { a: {}, b: {} };
     currentDoc.modes.task.codex = { models: ["a"], overrides: {}, default: "a" };
     currentDoc.modes.discussion.codex = { models: ["a", "b"], overrides: {}, default: "b" };
-    reviewSeats = { "security-reviewer": { provider: "codex", model: "b" } };
+    reviewSeats = { "review-verify": { provider: "codex", model: "b" } };
     markSaved();
   `);
   assert.deepEqual(JSON.parse(app.run('JSON.stringify(slot("task", "codex").allowed)')), ["a"]);
@@ -2180,7 +2179,7 @@ test("a seat gains up to three ordered fallbacks that never repeat it, and keeps
   const app = advancedEditor();
   app.run(`
     detected.codex.models = [{ id: "chat-model" }, { id: "m2" }, { id: "m3" }, { id: "m4" }];
-    reviewSeats = { "security-reviewer": { provider: "codex", model: "chat-model" } };
+    reviewSeats = { "review-main": { provider: "codex", model: "chat-model" } };
     renderReviewSeats();
     function findKey(nodes, key) {
       for (const node of [nodes].flat(Infinity)) {
@@ -2192,29 +2191,29 @@ test("a seat gains up to three ordered fallbacks that never repeat it, and keeps
       return null;
     }
     const review = () => $("review-seats").children;
-    const seat = () => seatsShown()["security-reviewer"];
+    const seat = () => seatsShown()["review-main"];
   `);
   const seat = () => JSON.parse(app.run("JSON.stringify(seat())"));
   const find = (key) => app.run(`findKey(review(), ${JSON.stringify(key)})`);
   const offered = (key) => Array.from(find(key).children.flat().filter((option) => !option.disabled).map((option) => option.attrs.value));
 
-  find("security-reviewer/fb-add").listeners.click();
+  find("review-main/fb-add").listeners.click();
   assert.deepEqual(seat().fallbacks, [{ provider: "codex", model: "m2" }], "the first free pick, at its default level");
-  assert.deepEqual(offered("security-reviewer/fb0/model"), ["m2", "m3", "m4"], "never the seat's own model");
-  assert.deepEqual(offered("security-reviewer/model"), ["chat-model", "m3", "m4"], "nor a model a fallback took");
-  find("security-reviewer/fb0/model").listeners.change({ target: { value: "m4" } });
-  find("security-reviewer/fb-add").listeners.click();
-  find("security-reviewer/fb-add").listeners.click();
+  assert.deepEqual(offered("review-main/fb0/model"), ["m2", "m3", "m4"], "never the seat's own model");
+  assert.deepEqual(offered("review-main/model"), ["chat-model", "m3", "m4"], "nor a model a fallback took");
+  find("review-main/fb0/model").listeners.change({ target: { value: "m4" } });
+  find("review-main/fb-add").listeners.click();
+  find("review-main/fb-add").listeners.click();
   assert.deepEqual(seat().fallbacks.map((pick) => pick.model), ["m4", "m2", "m3"]);
-  assert.equal(find("security-reviewer/fb-add"), null, "no fourth fallback to add");
+  assert.equal(find("review-main/fb-add"), null, "no fourth fallback to add");
 
-  find("security-reviewer/model").listeners.change({ target: { value: "chat-model" } });
-  find("security-reviewer/cli").listeners.change({ target: { value: "codex" } });
+  find("review-main/model").listeners.change({ target: { value: "chat-model" } });
+  find("review-main/cli").listeners.change({ target: { value: "codex" } });
   assert.equal(seat().fallbacks.length, 3, "changing the seat's CLI or model keeps its fallbacks");
-  find("security-reviewer/fb1/remove").listeners.click();
+  find("review-main/fb1/remove").listeners.click();
   assert.deepEqual(seat().fallbacks.map((pick) => pick.model), ["m4", "m3"]);
-  find("security-reviewer/fb0/remove").listeners.click();
-  find("security-reviewer/fb0/remove").listeners.click();
+  find("review-main/fb0/remove").listeners.click();
+  find("review-main/fb0/remove").listeners.click();
   assert.deepEqual(seat(), { provider: "codex", model: "chat-model" }, "no fallback left, no field");
   app.run("discardAdvanced()");
 });
@@ -2224,7 +2223,7 @@ test("a Claude seat can run as a named account, which dedupes by CLI, account an
   app.run(`
     detected.claude = { installed: true, models: [{ id: "opus" }] };
     AN.settings.accounts = [{ id: "a1", label: "工作", dir: "/a1", managed: true }];
-    reviewSeats = { "security-reviewer": { provider: "claude", model: "opus", account: "a1" } };
+    reviewSeats = { "review-main": { provider: "claude", model: "opus", account: "a1" } };
     renderReviewSeats();
     function findKey(nodes, key) {
       for (const node of [nodes].flat(Infinity)) {
@@ -2236,18 +2235,18 @@ test("a Claude seat can run as a named account, which dedupes by CLI, account an
       return null;
     }
     const review = () => $("review-seats").children;
-    const seat = () => seatsShown()["security-reviewer"];
+    const seat = () => seatsShown()["review-main"];
   `);
   const seat = () => JSON.parse(app.run("JSON.stringify(seat())"));
   const find = (key) => app.run(`findKey(review(), ${JSON.stringify(key)})`);
-  const clis = find("security-reviewer/cli").children.flat().map((option) => option.attrs.value);
+  const clis = find("review-main/cli").children.flat().map((option) => option.attrs.value);
   assert.ok(clis.includes("claude") && clis.includes("claude@a1"));
-  find("security-reviewer/fb-add").listeners.click();
+  find("review-main/fb-add").listeners.click();
   const [fallback] = seat().fallbacks;
   assert.notDeepEqual([fallback.provider, fallback.account ?? null], ["claude", "a1"], "never the seat's own account and model");
-  find("security-reviewer/cli").listeners.change({ target: { value: "claude" } });
+  find("review-main/cli").listeners.change({ target: { value: "claude" } });
   assert.equal(seat().account, undefined, "the default account carries no field");
-  find("security-reviewer/cli").listeners.change({ target: { value: "claude@a1" } });
+  find("review-main/cli").listeners.change({ target: { value: "claude@a1" } });
   assert.equal(seat().account, "a1");
   assert.equal(seat().model, "opus", "the model stays when the account changes");
   app.run("discardAdvanced()");

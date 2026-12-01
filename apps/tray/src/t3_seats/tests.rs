@@ -162,6 +162,9 @@ fn validation_matches_server_schema_and_save_gate() {
             "access": "write", "difficulty": "medium", "candidates": []
         }]}),
         json!({"version": 1, "seats": [seat("correctness-reviewer")]}),
+        json!({"version": 1, "seats": [seat("review-main")]}),
+        json!({"version": 1, "seats": [seat("review-quick")]}),
+        json!({"version": 1, "seats": [seat("review-verify")]}),
         json!({"version": 1, "seats": [five_candidates]}),
         json!({"version": 1, "review": {"unknown": [candidate("a", "b")]}}),
         json!({"version": 1, "review": {"correctness-reviewer": (0..5).map(|i| candidate(&format!("i{i}"), "m")).collect::<Vec<_>>()}}),

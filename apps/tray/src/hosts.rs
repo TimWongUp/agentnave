@@ -4,7 +4,9 @@ mod actions;
 mod request;
 mod uninstall;
 pub(crate) use accounts::{default_claude_dir, resync_after_unbind, sync_account, unsync_account};
-pub(crate) use request::{orchestration_request, request, skill_request, sync_orchestration};
+pub(crate) use request::{
+    orchestration_request, request, rule_files, skill_request, sync_orchestration,
+};
 mod config;
 mod decision;
 mod faults;

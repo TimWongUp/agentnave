@@ -656,6 +656,7 @@
       markSaved();
       S.documentError = data.error || null;
       takeReview(data);
+      S.loadReviewSlots?.();
       S.renderErrorBanner();
 
       if (S.documentError) {

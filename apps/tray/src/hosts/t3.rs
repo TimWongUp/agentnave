@@ -58,11 +58,12 @@ fn state(root: &Path, host_state: &Mutex<Option<Hosts>>) -> Response {
 
 fn save_seats(root: &Path, host_state: &Mutex<Option<Hosts>>, mut document: Value) -> Response {
     t3_seats::normalize(&mut document);
-    if let Err(error) = t3_seats::validate_for_save(&document) {
+    let review_t3 = crate::review_slots::has_t3_candidates_in_root(root);
+    if let Err(error) = t3_seats::validate_for_save_with_review(&document, review_t3) {
         return Response::error(400, &error);
     }
     let guard = host_state.lock().unwrap_or_else(|p| p.into_inner());
-    if let Err(error) = t3_seats::save(root, &document) {
+    if let Err(error) = t3_seats::save_with_review(root, &document, review_t3) {
         return Response::error(500, &error);
     }
     let failures = guard
