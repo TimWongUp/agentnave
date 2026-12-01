@@ -1226,7 +1226,9 @@ def test_v4_posix_fifo_in_dropbox_skipped_without_blocking(tmp_path: Path) -> No
         data_root=tmp_path, invocation_id="inv-fifo", isolated_root=None
     )
     fifo_path = drop / "inbox" / "00-evil.json"
-    os.mkfifo(fifo_path)
+    mkfifo = getattr(os, "mkfifo", None)
+    assert callable(mkfifo)
+    mkfifo(fifo_path)
     ok_path = drop / "inbox" / "01-good.json"
     ok_path.write_text('{"ok": true}', encoding="utf-8")
 
@@ -1358,5 +1360,210 @@ async def test_v11_concurrent_quota_reservation_prevents_overshoot(tmp_path: Pat
         )
         assert sum(ask_results) == MAX_PENDING_ASKS_PER_INVOCATION
         assert len(db.pending_asks("inv-burst")) == MAX_PENDING_ASKS_PER_INVOCATION
+    finally:
+        await sidecar.close()
+
+
+def test_v8_retention_preserves_fresh_facts_for_empty_registered_workspace(tmp_path: Path) -> None:
+    """V8: Pruning an empty pending=0 workspace row must not wipe fresh workspace_facts."""
+    import sqlite3
+
+    from agentnave.db import Database
+    from agentnave.retention import cleanup
+
+    db = Database(tmp_path)
+    mail = MailDB(tmp_path)
+
+    # Case 1: Brand-new registered workspace (pending=0, 0 conversations) with fresh fact.
+    db.register("fresh-empty-ws", "boss-fresh", "claude", None, None)
+    mail.insert_fact(
+        workspace_id="fresh-empty-ws",
+        fact_key="api_port",
+        value="8080",
+        evidence_ref="manual:1",
+        proposed_by="boss",
+    )
+
+    # Case 2: Old registered empty workspace whose fact is years old.
+    db.register("stale-empty-ws", "boss-stale", "claude", None, None)
+    mail.insert_fact(
+        workspace_id="stale-empty-ws",
+        fact_key="legacy",
+        value="old",
+        evidence_ref="manual:2",
+        proposed_by="boss",
+    )
+    with sqlite3.connect(tmp_path / MAIL_DB_NAME) as conn:
+        conn.execute(
+            "UPDATE workspace_facts SET updated_at = '2020-01-01T00:00:00+00:00' "
+            "WHERE workspace_id = 'stale-empty-ws'"
+        )
+        conn.commit()
+
+    # With retention unset (keep forever), neither workspace's facts are deleted.
+    cleanup(tmp_path)
+    assert len(mail.list_facts("fresh-empty-ws")) == 1
+    assert len(mail.list_facts("stale-empty-ws")) == 1
+
+    # Re-register empty rows and configure 30-day retention: fresh stays, stale is pruned.
+    db.register("fresh-empty-ws", "boss-fresh", "claude", None, None)
+    db.register("stale-empty-ws", "boss-stale", "claude", None, None)
+    (tmp_path / "settings.json").write_text(
+        json.dumps({"version": 1, "history_retention_days": 30}), encoding="utf-8"
+    )
+    cleanup(tmp_path)
+    assert len(mail.list_facts("fresh-empty-ws")) == 1
+    assert mail.list_facts("stale-empty-ws") == []
+
+
+@pytest.mark.asyncio
+async def test_v5_revoke_cancels_inflight_dropbox_to_thread_without_zombie_ask(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """V5: Cancelling a File-Drop ask mid-to_thread during revoke leaves zero pending asks."""
+    import threading
+
+    db = MailDB(tmp_path)
+    sidecar = WorkerSidecar(db, data_root=tmp_path, fetch_ref=lambda _b, _r, _a: {})
+    entered = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    orig_insert = db.insert_mail
+
+    def _delayed_insert(**kwargs: object) -> object:
+        entered.set()
+        release.wait(timeout=5.0)
+        try:
+            return orig_insert(**kwargs)  # type: ignore[arg-type]
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(db, "insert_mail", _delayed_insert)
+    try:
+        env = await sidecar.register(
+            invocation_id="inv-cancel-race",
+            workspace_id="ws-cancel",
+            conversation_id="c-cancel",
+        )
+        drop = Path(env[ENV_DROPBOX])
+        (drop / "inbox" / "ask-race.json").write_text(
+            json.dumps(
+                {
+                    "invocation_id": "inv-cancel-race",
+                    "token": env[ENV_TOKEN],
+                    "payload": {"action": "ask", "question": "late?", "wait_reply": False},
+                }
+            ),
+            encoding="utf-8",
+        )
+        # Wait until the worker thread enters insert_mail (before acquiring _write_lock).
+        for _ in range(100):
+            if entered.is_set():
+                break
+            await asyncio.sleep(0.02)
+        assert entered.is_set()
+        # Revoke cancels the File-Drop task AND triggers close_pending_asks while thread is paused.
+        sidecar.revoke("inv-cancel-race")
+        await asyncio.sleep(0.05)
+        release.set()
+        assert await asyncio.to_thread(finished.wait, 5.0)
+        await sidecar.close()
+        assert db.pending_asks("inv-cancel-race") == []
+    finally:
+        release.set()
+        await sidecar.close()
+
+
+@pytest.mark.asyncio
+async def test_v6_two_chunk_streaming_progress_head_masks_straddling_secret(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """V6: A secret split across two streaming chunks spanning char 200 is scrubbed from progress_heads."""
+    from agentnave.models import ProviderActivity
+
+    secret = "tok_0123456789abcdef0123456789abcdef"
+    split_at = 10
+    first_half = secret[:split_at]
+    second_half = secret[split_at:]
+
+    script = tmp_path / "hang2.py"
+    script.write_text("import time; time.sleep(10)\n", encoding="utf-8")
+    fake = _SteerFakeAdapter(allow_steer=False, script=script)
+
+    def _get_fake(_name: str) -> _SteerFakeAdapter:
+        return fake
+
+    monkeypatch.setattr("agentnave.core.get_adapter", _get_fake)
+
+    manager = InvocationManager()
+    try:
+        inv_id = manager.start(
+            InvocationRequest(provider="claude", prompt="wait", cwd=tmp_path),
+            extra_env={ENV_TOKEN: secret},
+        )
+        record = manager._records[inv_id]  # pyright: ignore[reportPrivateUsage]
+        chunk1 = ProviderActivity(
+            kind="message",
+            event_type="assistant",
+            public_output=("a" * 190) + first_half,
+            message_delta=True,
+        )
+        record._note_output(chunk1)  # pyright: ignore[reportPrivateUsage]
+        record.last_activity = chunk1
+        chunk2 = ProviderActivity(
+            kind="message",
+            event_type="assistant",
+            public_output=second_half + " trailing",
+            message_delta=True,
+        )
+        record._note_output(chunk2)  # pyright: ignore[reportPrivateUsage]
+        assert len(record.progress_heads) == 1
+        assert first_half not in record.progress_heads[-1]
+        assert secret not in record.progress_heads[-1]
+        assert "****" in record.progress_heads[-1]
+        assert secret not in record.output_tail
+        assert first_half not in record.output_tail
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_v7_mark_asks_notified_retries_after_transient_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """V7: A transient DB failure in mark_asks_notified_async clears in-memory cache so retry persists."""
+    db = MailDB(tmp_path)
+    ask = db.insert_mail(
+        workspace_id="ws-retry",
+        conversation_id="c-retry",
+        invocation_id="inv-retry",
+        kind="ask",
+        status="pending",
+        payload={"question": "q?"},
+    )
+    sidecar = WorkerSidecar(db, data_root=tmp_path, fetch_ref=lambda _b, _r, _a: {})
+    orig_mark = db.mark_asks_notified
+    attempts = 0
+
+    def _flaky_mark(ask_ids: object) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("transient lock")
+        orig_mark(ask_ids)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(db, "mark_asks_notified", _flaky_mark)
+    try:
+        sidecar.mark_asks_notified_async([ask.id])
+        await asyncio.sleep(0.05)
+        first = db.get_mail(ask.id)
+        assert first is not None and first.notified is False
+
+        # Second attempt must not be suppressed by stale _notified_asks cache.
+        sidecar.mark_asks_notified_async([ask.id])
+        await asyncio.sleep(0.05)
+        second = db.get_mail(ask.id)
+        assert second is not None and second.notified is True
+        assert attempts == 2
     finally:
         await sidecar.close()

@@ -114,8 +114,9 @@ def _sweep_attachments(
     _sweep_directories(connection, root, now, stopped, "attachments", remove_attachment_dir)
 
 
-def _expire_handovers(connection: sqlite3.Connection, cutoff: int) -> list[str]:
-    deleted_workspaces: list[str] = []
+def _expire_handovers(connection: sqlite3.Connection, cutoff: int) -> tuple[list[str], list[str]]:
+    expired_handovers: list[str] = []
+    pruned_empty: list[str] = []
     connection.execute("BEGIN IMMEDIATE")
     try:
         # Read and delete under the same write transaction, excluding a concurrent claim.
@@ -126,7 +127,7 @@ def _expire_handovers(connection: sqlite3.Connection, cutoff: int) -> list[str]:
             timestamp = _timestamp(released)
             if timestamp is not None and timestamp < cutoff:
                 connection.execute("DELETE FROM workspaces WHERE id = ?", (id_,))
-                deleted_workspaces.append(str(id_))
+                expired_handovers.append(str(id_))
         for (id_,) in connection.execute(
             "SELECT id FROM workspaces WHERE pending = 0 AND NOT EXISTS "
             "(SELECT 1 FROM conversations WHERE manager_session = workspaces.id) "
@@ -135,7 +136,7 @@ def _expire_handovers(connection: sqlite3.Connection, cutoff: int) -> list[str]:
             "OR EXISTS (SELECT 1 FROM workspace_links WHERE source_workspace = workspaces.id)))"
         ).fetchall():
             connection.execute("DELETE FROM workspaces WHERE id = ?", (id_,))
-            deleted_workspaces.append(str(id_))
+            pruned_empty.append(str(id_))
         connection.execute(
             "DELETE FROM former_bosses WHERE workspace NOT IN (SELECT id FROM workspaces)"
         )
@@ -156,7 +157,7 @@ def _expire_handovers(connection: sqlite3.Connection, cutoff: int) -> list[str]:
     finally:
         if connection.in_transaction:
             connection.rollback()
-    return deleted_workspaces
+    return expired_handovers, pruned_empty
 
 
 def _workspace_ids(connection: sqlite3.Connection, anchor: str) -> list[str]:
@@ -374,11 +375,16 @@ def cleanup(
         _sweep_attachments(connection, root, current, stopped)
         if stopped():
             return 0
-        expired_ws = _expire_handovers(connection, int((current - 90 * _INTERVAL) * 1000))
-        _cleanup_mail_workspaces(root, expired_ws)
+        expired_handovers, pruned_empty = _expire_handovers(
+            connection, int((current - 90 * _INTERVAL) * 1000)
+        )
+        _cleanup_mail_workspaces(root, expired_handovers)
         if days is None:
             return 0
         cutoff = int(current * 1000) - days * _INTERVAL * 1000
+        _cleanup_mail_workspaces(
+            root, pruned_empty, older_than=datetime.fromtimestamp(cutoff / 1000, tz=UTC)
+        )
         seen: set[str] = set()
         removed = 0
         for (anchor,) in connection.execute("SELECT id FROM conversations ORDER BY id").fetchall():
@@ -406,7 +412,9 @@ def cleanup(
         return removed
 
 
-def _cleanup_mail_workspaces(root: Path, deleted_workspaces: list[str]) -> None:
+def _cleanup_mail_workspaces(
+    root: Path, deleted_workspaces: list[str], *, older_than: datetime | None = None
+) -> None:
     """Remove mail.db rows ONLY for workspaces actually deleted by retention (V8)."""
     if not deleted_workspaces:
         return
@@ -414,7 +422,7 @@ def _cleanup_mail_workspaces(root: Path, deleted_workspaces: list[str]) -> None:
     if not mail.exists():
         return
     try:
-        mail.delete_workspaces(deleted_workspaces)
+        mail.delete_workspaces(deleted_workspaces, older_than=older_than)
     except Exception:
         _LOG.exception("History retention skipped mail.db cleanup for %s", deleted_workspaces)
 

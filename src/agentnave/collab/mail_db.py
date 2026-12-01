@@ -6,7 +6,7 @@ import json
 import sqlite3
 import threading
 import uuid
-from collections.abc import Generator, Iterable
+from collections.abc import Callable, Generator, Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -261,12 +261,15 @@ class MailDB:
         payload: dict[str, object],
         status: MailStatus = "recorded",
         content_source: str = "peer_data",
+        cancel_check: Callable[[], bool] | None = None,
     ) -> MailRecord:
         record_id = uuid.uuid4().hex
         now = _now()
         masked = cast(dict[str, object], _mask_payload(payload))
         encoded = json.dumps(masked, ensure_ascii=False, separators=(",", ":"))
         with self._write_tx() as conn:
+            if cancel_check is not None and cancel_check():
+                raise RuntimeError("mail insert cancelled")
             conn.execute(
                 "INSERT INTO mail_messages "
                 "(id, workspace_id, conversation_id, invocation_id, kind, status, content_source, "
@@ -363,16 +366,27 @@ class MailDB:
             )
 
     def close_pending_asks(self, invocation_id: str) -> int:
-        if not self.exists():
-            return 0
         now = _now()
-        with self._write_tx() as conn:
-            cur = conn.execute(
-                "UPDATE mail_messages SET status = 'closed', updated_at = ? "
-                "WHERE invocation_id = ? AND kind = 'ask' AND status = 'pending'",
-                (now, invocation_id),
-            )
-            return cur.rowcount
+        with self._write_lock:
+            if not self.exists():
+                return 0
+            conn = self._connect(create=True)
+            assert conn is not None
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                cur = conn.execute(
+                    "UPDATE mail_messages SET status = 'closed', updated_at = ? "
+                    "WHERE invocation_id = ? AND kind = 'ask' AND status = 'pending'",
+                    (now, invocation_id),
+                )
+                conn.commit()
+                return cur.rowcount
+            except Exception:
+                if conn.in_transaction:
+                    conn.rollback()
+                raise
+            finally:
+                conn.close()
 
     def pending_asks(self, invocation_id: str) -> list[MailRecord]:
         with self._read_conn() as conn:
@@ -585,19 +599,49 @@ class MailDB:
             )
             return cur.rowcount
 
-    def delete_workspaces(self, workspace_ids: Iterable[str]) -> int:
+    def delete_workspaces(
+        self, workspace_ids: Iterable[str], *, older_than: datetime | None = None
+    ) -> int:
         ids = [item for item in workspace_ids if item]
         if not ids or not self.exists():
             return 0
-        placeholders = ",".join("?" for _ in ids)
         with self._write_tx() as conn:
+            target_ids = ids
+            if older_than is not None:
+                cutoff_ts = older_than.timestamp()
+                placeholders = ",".join("?" for _ in ids)
+                rows = conn.execute(
+                    "SELECT workspace_id, updated_at FROM ("
+                    f"  SELECT workspace_id, updated_at FROM mail_messages WHERE workspace_id IN ({placeholders}) "
+                    "  UNION ALL "
+                    f"  SELECT workspace_id, updated_at FROM workspace_facts WHERE workspace_id IN ({placeholders})"
+                    ")",
+                    tuple(ids) + tuple(ids),
+                ).fetchall()
+                protected: set[str] = set()
+                for ws_id, raw_ts in rows:
+                    ws = str(ws_id)
+                    if ws in protected:
+                        continue
+                    try:
+                        parsed = datetime.fromisoformat(str(raw_ts))
+                        if parsed.tzinfo is None:
+                            parsed = parsed.replace(tzinfo=UTC)
+                        if parsed.timestamp() >= cutoff_ts:
+                            protected.add(ws)
+                    except ValueError:
+                        protected.add(ws)
+                target_ids = [ws for ws in ids if ws not in protected]
+                if not target_ids:
+                    return 0
+            placeholders = ",".join("?" for _ in target_ids)
             cur1 = conn.execute(
                 f"DELETE FROM mail_messages WHERE workspace_id IN ({placeholders})",
-                tuple(ids),
+                tuple(target_ids),
             )
             cur2 = conn.execute(
                 f"DELETE FROM workspace_facts WHERE workspace_id IN ({placeholders})",
-                tuple(ids),
+                tuple(target_ids),
             )
             return cur1.rowcount + cur2.rowcount
 

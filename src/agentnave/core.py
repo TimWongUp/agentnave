@@ -189,6 +189,7 @@ class _InvocationRecord:
     reported_errors: set[str] = field(default_factory=lambda: set[str]())
     output_tail: str = ""
     progress_heads: deque[str] = field(default_factory=lambda: deque[str](maxlen=5))
+    raw_progress_head: str = ""
     output_at: float | None = None
     output_event_type: str | None = None
     # Whether a caller has received the final result; lets the relay restart only when no
@@ -319,6 +320,10 @@ class _InvocationRecord:
                 activity = replace(
                     activity, message=((previous.message or "") + (activity.message or ""))[-512:]
                 )
+            if self.private_secrets and activity.message:
+                activity = replace(
+                    activity, message=mask_values(activity.message, self.private_secrets)
+                )
             self.last_activity = activity
             self.last_activity_at = self.last_event_at
             self.update_doing(self.last_event_at)
@@ -332,10 +337,9 @@ class _InvocationRecord:
                 self.retry_at = None
 
     def _note_output(self, activity: ProviderActivity) -> None:
-        text = activity.public_output
-        assert text is not None
-        if self.private_secrets:
-            text = mask_values(text, self.private_secrets)
+        raw = activity.public_output
+        assert raw is not None
+        text = mask_values(raw, self.private_secrets) if self.private_secrets else raw
         append = (
             activity.message_delta
             and self.output_event_type == activity.event_type
@@ -346,11 +350,15 @@ class _InvocationRecord:
             if self.private_secrets:
                 combined_tail = mask_values(combined_tail, self.private_secrets)
             self.output_tail = combined_tail[-1000:]
-            if self.progress_heads and len(self.progress_heads[-1]) < 200:
-                combined_head = self.progress_heads[-1] + text
+            if self.progress_heads:
                 if self.private_secrets:
-                    combined_head = mask_values(combined_head, self.private_secrets)
-                self.progress_heads[-1] = combined_head[:200]
+                    if len(self.raw_progress_head) < 512:
+                        self.raw_progress_head = (self.raw_progress_head + raw)[:512]
+                        self.progress_heads[-1] = mask_values(
+                            self.raw_progress_head, self.private_secrets
+                        )[:200]
+                elif len(self.progress_heads[-1]) < 200:
+                    self.progress_heads[-1] = (self.progress_heads[-1] + text)[:200]
         else:
             self.output_tail = text[-1000:]
             if (
@@ -359,6 +367,7 @@ class _InvocationRecord:
                 or self.progress_heads[-1] != text[:200]
             ):
                 self.progress_heads.append(text[:200])
+            self.raw_progress_head = raw[:512] if self.private_secrets else ""
         self.output_at = self.last_event_at
         self.output_event_type = activity.event_type
 

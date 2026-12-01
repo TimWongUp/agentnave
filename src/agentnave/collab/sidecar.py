@@ -7,6 +7,7 @@ import hmac
 import json
 import logging
 import secrets
+import threading
 from collections.abc import Callable, Coroutine, Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -175,6 +176,7 @@ class WorkerBinding:
     pending_ask_slots: int = 0
     milestone_count: int = 0
     active: bool = True
+    revoked: threading.Event = field(default_factory=threading.Event)
     ask_waiters: dict[str, asyncio.Future[str]] = field(
         default_factory=lambda: dict[str, asyncio.Future[str]]()
     )
@@ -244,15 +246,16 @@ class WorkerSidecar:
             return ChannelSpec(dict(binding.allowed_refs), binding.isolated_root)
         return self._retained_specs.pop(invocation_id, None)
 
-    def _spawn_bg(self, coro: Coroutine[Any, Any, Any]) -> None:
+    def _spawn_bg(self, coro: Coroutine[Any, Any, Any]) -> bool:
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             coro.close()
-            return
+            return False
         task = loop.create_task(coro)
         self._bg_tasks.add(task)
         task.add_done_callback(self._bg_tasks.discard)
+        return True
 
     def mark_asks_notified_async(self, ask_ids: Iterable[str]) -> None:
         """Record ask notification in memory immediately and persist off the event loop (V7)."""
@@ -265,9 +268,11 @@ class WorkerSidecar:
             try:
                 await asyncio.to_thread(self.mail_db.mark_asks_notified, fresh)
             except Exception:
+                self._notified_asks.difference_update(fresh)
                 _LOG.debug("Background mark_asks_notified failed", exc_info=True)
 
-        self._spawn_bg(_persist())
+        if not self._spawn_bg(_persist()):
+            self._notified_asks.difference_update(fresh)
 
     async def ensure_started(self) -> str:
         if self._server is None:
@@ -366,6 +371,7 @@ class WorkerSidecar:
         else:
             self._retained_specs.pop(invocation_id, None)
         binding.active = False
+        binding.revoked.set()
         for task in list(binding.inflight_tasks):
             task.cancel()
         binding.inflight_tasks.clear()
@@ -481,13 +487,24 @@ class WorkerSidecar:
                 status="pending",
                 content_source="peer_data",
                 payload=ask_body,
+                cancel_check=binding.revoked.is_set,
             )
+        except RuntimeError as exc:
+            binding.ask_count = max(0, binding.ask_count - 1)
+            binding.pending_ask_slots = max(0, binding.pending_ask_slots - 1)
+            if binding.revoked.is_set():
+                raise SidecarError(401, "unauthorized", "Worker invocation revoked") from exc
+            raise
         except BaseException:
             binding.ask_count = max(0, binding.ask_count - 1)
             binding.pending_ask_slots = max(0, binding.pending_ask_slots - 1)
             raise
         # Re-check revocation after the async DB write (V5).
-        if not binding.active or binding.invocation_id not in self._bindings:
+        if (
+            not binding.active
+            or binding.revoked.is_set()
+            or binding.invocation_id not in self._bindings
+        ):
             binding.pending_ask_slots = max(0, binding.pending_ask_slots - 1)
             with suppress(Exception):
                 await asyncio.to_thread(self.mail_db.close_ask, record.id)
@@ -558,10 +575,22 @@ class WorkerSidecar:
                 status="recorded",
                 content_source="peer_data",
                 payload=body,
+                cancel_check=binding.revoked.is_set,
             )
+        except RuntimeError as exc:
+            binding.milestone_count = max(0, binding.milestone_count - 1)
+            if binding.revoked.is_set():
+                raise SidecarError(401, "unauthorized", "Worker invocation revoked") from exc
+            raise
         except BaseException:
             binding.milestone_count = max(0, binding.milestone_count - 1)
             raise
+        if (
+            not binding.active
+            or binding.revoked.is_set()
+            or binding.invocation_id not in self._bindings
+        ):
+            raise SidecarError(401, "unauthorized", "Worker invocation revoked")
         self._latest_milestones[binding.invocation_id] = {
             **record.payload,
             "milestone_id": record.id,
@@ -592,10 +621,22 @@ class WorkerSidecar:
                 status="recorded",
                 content_source="peer_data",
                 payload={"body": mask_secrets(text)},
+                cancel_check=binding.revoked.is_set,
             )
+        except RuntimeError as exc:
+            binding.note_count = max(0, binding.note_count - 1)
+            if binding.revoked.is_set():
+                raise SidecarError(401, "unauthorized", "Worker invocation revoked") from exc
+            raise
         except BaseException:
             binding.note_count = max(0, binding.note_count - 1)
             raise
+        if (
+            not binding.active
+            or binding.revoked.is_set()
+            or binding.invocation_id not in self._bindings
+        ):
+            raise SidecarError(401, "unauthorized", "Worker invocation revoked")
         return {
             "ok": True,
             "note_id": record.id,
