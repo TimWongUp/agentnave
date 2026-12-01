@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import random
 from collections.abc import Callable, Collection, Mapping, Sequence
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 
 from agentnave import accounts, provider_health
@@ -174,6 +175,113 @@ def select(
     return choice, SeatFallback(
         position=index, skipped=skipped, random=True, note=RANDOM_CANDIDATE_NOTE
     )
+
+
+def _earliest_health_reset(
+    choices: Sequence[ReviewSeat],
+    health: Mapping[provider_health.Key, provider_health.Health],
+) -> str | None:
+    earliest: datetime | None = None
+    for choice in choices:
+        match = provider_health.matching(health, choice.provider, choice.model, choice.account)
+        if match is None:
+            continue
+        raw = match[1].get("reset") or match[1].get("until")
+        if not raw:
+            continue
+        try:
+            parsed = datetime.fromisoformat(raw)
+        except ValueError:
+            continue
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        parsed = parsed.astimezone(UTC)
+        if earliest is None or parsed < earliest:
+            earliest = parsed
+    if earliest is None:
+        return None
+    return earliest.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def unavailable_review_message(
+    slot: str,
+    seat: ReviewSeat,
+    host: Host,
+    excluded: frozenset[str],
+    *,
+    inherited_from: str | None = None,
+) -> str | None:
+    """Return a diagnostic message when every candidate of a configured review slot is unusable."""
+    from agentnave.account_limits import full_accounts
+    from agentnave.adapters import get_adapter
+    from agentnave.members import (
+        _member_modes,  # pyright: ignore[reportPrivateUsage]
+        data_root,
+        orchestration_enabled,
+        read_members,
+    )
+
+    document = read_members()
+
+    def installed(name: str) -> bool:
+        return get_adapter(name).is_installed()
+
+    mode = _member_modes(document, excluded, installed, cli_only=orchestration_enabled(host))[
+        "task"
+    ]
+    health = provider_health.active(data_root())
+    choices = [c.alone() for c in [seat, *seat.fallbacks]]
+    full = full_accounts((c.provider, c.account) for c in choices)
+    slot_status = statuses(
+        {slot: seat},
+        mode,
+        excluded,
+        host,
+        installed,
+        document,
+        health,
+        full=full,
+    )[slot]
+    if slot_status.reason is None:
+        return None
+    primary_status = slot_status
+    reasons: list[str] = []
+    if slot_status.fallbacks:
+        # Evaluate primary directly when fallbacks exist so every candidate's own reason appears.
+        from agentnave.members import single_review_status
+
+        primary_status = single_review_status(
+            {slot: choices[0]}, mode, excluded, host, installed, document, health, full
+        )[slot]
+        items = [
+            (choices[0], primary_status.reason),
+            *(
+                (fb_choice, fb.reason)
+                for fb_choice, fb in zip(choices[1:], slot_status.fallbacks, strict=True)
+            ),
+        ]
+    else:
+        items = [(choices[0], primary_status.reason)]
+    for choice, reason in items:
+        label = f"{choice.provider}/{choice.model}"
+        if choice.account is not None:
+            label += f" (account {choice.account!r})"
+        reasons.append(f"{label}: {reason or 'unavailable'}")
+    scope = (
+        f"{slot} seat (inherited from {inherited_from})"
+        if inherited_from is not None
+        else f"{slot} seat (configured; no fallback to review-main)"
+        if slot in ("review-quick", "review-verify")
+        else f"{slot} seat"
+    )
+    parts = [f"All candidates for {scope} are unavailable: {'; '.join(reasons)}."]
+    if earliest := _earliest_health_reset(choices, health):
+        parts.append(f"Earliest reset: {earliest}.")
+    if rep := slot_status.replacement:
+        rep_target = f"{rep.provider} account {rep.account!r}" if rep.account else rep.provider
+        opts = f" with {rep.provider_options}" if rep.provider_options else ""
+        parts.append(f"Suggested replacement: {rep_target}{opts} ({rep.reason}).")
+    return " ".join(parts)
 
 
 def _discussion_choice_state(

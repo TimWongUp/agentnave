@@ -85,7 +85,8 @@ from agentnave.models import (
     validate_invocation_inputs,
 )
 from agentnave.native_prompts import NativePrompt
-from agentnave.orchestration_roles import AUTO_SEAT, ReviewSeat
+from agentnave.orchestration_roles import AUTO_SEAT, ReviewSeat, ReviewSlot
+from agentnave.review_slots import is_legacy_review_role, is_review_slot, resolve_local_slots
 from agentnave.seat_fallbacks import SeatFallback
 from agentnave.seat_recommendation import Recommendation
 from agentnave.task_isolation import check_resumed_cwd_not_redirected
@@ -96,6 +97,7 @@ from agentnave.task_start import (
     apply_task_defaults,
     effective_seat,
     is_image_seat,
+    resolve_requested_seat,
     resolve_start,
     review_role,
     uses_random_candidates,
@@ -104,14 +106,19 @@ from agentnave.task_start import (
 
 def _own_seat(value: Any, handler: ValidatorFunctionWrapHandler) -> Any:
     """While the user's own seats are effective, any identifier reaches the seat checks of
-    start_agent, which name unknown ones; otherwise the published enum decides alone.
+    start_agent, which name unknown ones; review slots and legacy review aliases also pass
+    directly; otherwise the published enum decides alone.
 
     The published schema is untouched: list_tools lists the effective seats in its enum.
     """
-    if isinstance(value, str) and orchestration_decision(runtime.HOST):
-        if not 1 <= len(value) <= 128:
-            raise ValueError("seat must be a seat identifier from list_members")
-        return value
+    if isinstance(value, str):
+        stripped = value.strip()
+        if is_review_slot(stripped) or is_legacy_review_role(stripped):
+            return stripped
+        if orchestration_decision(runtime.HOST):
+            if not 1 <= len(value) <= 128:
+                raise ValueError("seat must be a seat identifier from list_members")
+            return value
     return handler(value)
 
 
@@ -204,22 +211,25 @@ async def start_agent(
         str | None,
         Field(
             description=(
-                "Desk label: 1–40 trimmed characters, no controls/newlines; blank clears. Review roles select CLI if omitted and App defaults if CLI matches; explicit options win."
+                "Desk label: 1–40 trimmed characters, no controls/newlines; blank clears. "
+                "Display label only when seat is passed (use "
+                "seat='review-main'|'review-quick'|'review-verify' for review slots)."
             )
         ),
     ] = None,
     seat: Annotated[
-        OrchestrationRole | None,
+        OrchestrationRole | ReviewSlot | None,
         WrapValidator(_own_seat),
         Field(
             description=(
-                "App task seat from the visible list_members catalog: selects CLI if omitted, "
-                "ordered available choices for new threads (or a uniform random usable candidate "
-                "on custom task seats when enabled; seat_fallback sets random=true when drawn, "
-                "else earlier choices were skipped); explicit CLI or model wins; inherits on "
-                "resume, where another seat must use the resumed thread's CLI. Disabled ordinary "
-                "seats reject even with an explicit CLI. Not shown; "
-                "also pass role as the desk label."
+                "App task seat or review slot (review-main, review-quick, review-verify) from the "
+                "visible list_members catalog: selects CLI if omitted, ordered available choices "
+                "for new threads (or a uniform random usable candidate on custom task seats when "
+                "enabled; seat_fallback sets random=true when drawn, else earlier choices were "
+                "skipped); review slots default access='read' when omitted and keep role as a "
+                "display label; explicit CLI or model wins; inherits on resume, where another seat "
+                "must use the resumed thread's CLI. Disabled ordinary seats reject even with an "
+                "explicit CLI. Not shown; also pass role as the desk label."
             )
         ),
     ] = None,
@@ -353,6 +363,8 @@ def native_seat_payload(
     recommendation: Recommendation | None = None,
     fallback: SeatFallback | None = None,
     error: str | None = None,
+    defaults_applied: list[str] | None = None,
+    warnings: list[str] | None = None,
 ) -> TaskStartPayload:
     """Nothing started: the seat is this host's own CLI, so the boss runs it in its subagent."""
     payload: TaskStartPayload = {
@@ -370,6 +382,10 @@ def native_seat_payload(
         payload["model"] = model
     if effort:
         payload["effort"] = effort
+    if defaults_applied:
+        payload["defaults_applied"] = defaults_applied
+    if warnings:
+        payload["warnings"] = warnings
     if recommendation is not None:
         payload["recommendation"] = recommendation_payload(recommendation, payload)
     if fallback is not None:
@@ -386,6 +402,8 @@ def _select_fallback(
     provider_options: dict[str, ProviderOption] | None,
     conversations: Conversations | None = None,
     account: str | None = None,
+    *,
+    cwd: str | None = None,
 ) -> tuple[ReviewSeat | None, SeatFallback | None]:
     if (
         session_id is not None
@@ -395,11 +413,24 @@ def _select_fallback(
     ):
         return None, None
     configured = role_seat(seat_name, runtime.HOST)
-    if not configured or not configured.fallbacks:
+    if not configured:
         return None, None
     from agentnave.decision_seats import custom_seat
-    from agentnave.seat_fallbacks import select
+    from agentnave.seat_fallbacks import select, unavailable_review_message
 
+    if is_review_slot(seat_name) and cwd is not None:
+        slot = cast(ReviewSlot, seat_name)
+        slot_cfg = resolve_local_slots()[slot]
+        if problem := unavailable_review_message(
+            slot,
+            configured,
+            runtime.HOST,
+            runtime.task_excluded_providers(),
+            inherited_from=slot_cfg.inherited_from,
+        ):
+            raise ValueError(problem)
+    if not configured.fallbacks:
+        return None, None
     custom = custom_seat(seat_name or "", runtime.HOST)
     randomize = uses_random_candidates(seat_name, runtime.HOST)
     in_use = (
@@ -506,8 +537,9 @@ async def _acquire_and_start_task(
 
 async def launch_task(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPayload:
     """_launch_once, choosing again when the chosen account filled up meanwhile."""
+    seat_key, _legacy = resolve_requested_seat(launch.seat, launch.role)
     choices = selectable_choices(
-        launch.seat or review_role(launch.role),
+        seat_key or "",
         runtime.HOST,
         explicit=launch.session_id is not None
         or launch.provider is not None
@@ -547,7 +579,7 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
                 access,
                 account=launch.account,
             )
-            seat_key = requested or review_role(role)
+            seat_key, _legacy = resolve_requested_seat(requested, role)
             arguments.selected, fallback = _select_fallback(
                 seat_key,
                 session_id,
@@ -555,6 +587,7 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
                 provider_options,
                 conversations,
                 launch.account,
+                cwd=cwd,
             )
             if (
                 arguments.selected is not None
@@ -579,6 +612,8 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
                 exc.seat.effort,
                 account=exc.seat.account,
                 fallback=fallback,
+                defaults_applied=exc.defaults_applied,
+                warnings=exc.warnings,
             )
         except (ValueError, OSError) as exc:
             raise ToolError(str(exc)) from exc
@@ -630,7 +665,13 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
     finally:
         conversations.release_seat_model(claim)
     payload = await _task_start_payload(
-        ctx, manager, request, started, access, [*defaults_applied, *arguments.defaults]
+        ctx,
+        manager,
+        request,
+        started,
+        access,
+        [*defaults_applied, *arguments.defaults],
+        extra_warnings=arguments.warnings,
     )
     if fallback is not None:
         payload["seat_fallback"] = fallback
@@ -646,6 +687,8 @@ async def _task_start_payload(
     started: TaskStart,
     access: Literal["read", "write"] | None,
     defaults: list[str],
+    *,
+    extra_warnings: list[str] | None = None,
 ) -> TaskStartPayload:
     conversations = _conversations(ctx)
     if started.isolation is not None and started.isolation.instructions_applied:
@@ -672,6 +715,8 @@ async def _task_start_payload(
         )
     )
     warnings.extend(started.warnings)
+    if extra_warnings:
+        warnings.extend(extra_warnings)
     warnings.extend(
         accounts.dispatch_warnings(conversations.host, [(request.provider, request.account)])
     )

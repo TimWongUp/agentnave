@@ -8,7 +8,6 @@ Imports members at load; members reaches this module through a late import.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from typing import get_args
 
 from agentnave import accounts, provider_health
 from agentnave.host import Host
@@ -16,7 +15,6 @@ from agentnave.members import (
     MemberFile,
     MemberFileError,
     ModeStatus,
-    ReviewRole,
     _read_app_file,  # pyright: ignore[reportPrivateUsage]
     _repair,  # pyright: ignore[reportPrivateUsage]
     _review_status,  # pyright: ignore[reportPrivateUsage]
@@ -30,6 +28,7 @@ from agentnave.orchestration_roles import (
     OrchestrationStatus,
     ReviewSeatStatus,
 )
+from agentnave.review_slots import RESERVED_REVIEW_IDS
 
 
 class DecisionSeatsFileError(MemberFileError):
@@ -40,9 +39,9 @@ def read_decision_seats() -> DecisionSeatsFile | None:
     """decision-seats.json; None when missing."""
     document = _read_app_file("decision-seats.json", DecisionSeatsFile, DecisionSeatsFileError)
     for seat in document.seats if document is not None else ():
-        if seat.id in get_args(ReviewRole.__value__):
+        if seat.id in RESERVED_REVIEW_IDS:
             raise DecisionSeatsFileError(
-                f"Invalid decision-seats.json: seat id {seat.id!r} is reserved for a review role. "
+                f"Invalid decision-seats.json: seat id {seat.id!r} is reserved for a review slot or role. "
                 + _repair("decision-seats.json")
             )
     return document

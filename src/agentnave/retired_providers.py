@@ -73,6 +73,11 @@ def _review(document: dict[str, Any]) -> None:
         document["seats"] = _seat_map(document["seats"])
 
 
+def _review_slots(document: dict[str, Any]) -> None:
+    if "local" in document:
+        document["local"] = _seat_map(document["local"])
+
+
 def _orchestration(document: dict[str, Any]) -> None:
     for group in get_args(OrchestrationGroup.__value__):
         if group in document:
@@ -102,6 +107,7 @@ _FILES: dict[str, Callable[[dict[str, Any]], None]] = {
     "members.json": _members,
     "permissions.json": _permissions,
     "review.json": _review,
+    "review-slots.json": _review_slots,
     "orchestration.json": _orchestration,
     "decision-seats.json": _decision_seats,
 }

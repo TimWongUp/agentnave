@@ -456,3 +456,106 @@ def test_antigravity_delegate_next_is_conditional_and_platform_specific() -> Non
     assert "\\uXXXX" in win
     assert "ELECTRON_RUN_AS_NODE" not in win
     assert "<<'T3_JSON'" not in win
+
+
+@pytest.mark.asyncio
+async def test_t3_review_slots_inheritance_no_fallback_unconfigured_and_legacy_aliases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from agentnave.t3_recommend import catalog_t3_seats
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    doc = T3SeatsFile.model_validate({"version": 1, "enabled": True, "seats": [], "review": {}})
+
+    def ok(_inst: str, _model: str) -> InstanceAvailability:
+        return InstanceAvailability(available=True)
+
+    # 1. Completely unconfigured -> catalog reports all 3 as not_configured; dispatch raises not_configured.
+    empty_cat = catalog_t3_seats(doc, mode="split", probe_instance=ok)
+    rev_cat = empty_cat.get("review", {})
+    assert set(rev_cat) == {"review-main", "review-quick", "review-verify"}
+    assert all(not rev_cat[s].configured and rev_cat[s].source == "not_configured" for s in rev_cat)
+    for slot in ("review-main", "review-quick", "review-verify"):
+        with pytest.raises(ToolError, match="not_configured"):
+            await recommend_t3_seats(
+                [T3RecommendTask(task="review", access="read", seat=slot)],
+                doc,
+                mode="split",
+                probe_instance=ok,
+            )
+
+    # 2. review-slots.json configures review-main; review-quick (empty []) and review-verify (omitted)
+    #    explicitly inherit review-main with clear notes (fresh thread semantics for review-verify).
+    (tmp_path / "review-slots.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "t3": {
+                    "review-main": [{"instance": "inst-main", "model": "m-main", "options": []}],
+                    "review-quick": [],
+                },
+            }
+        )
+    )
+    inh_cat = catalog_t3_seats(doc, mode="split", probe_instance=ok).get("review", {})
+    assert inh_cat["review-main"].inherited_from is None
+    assert inh_cat["review-quick"].inherited_from == "review-main"
+    assert inh_cat["review-verify"].inherited_from == "review-main"
+    inh_res = await recommend_t3_seats(
+        [
+            T3RecommendTask(task="quick pass", access="read", seat="review-quick"),
+            T3RecommendTask(task="verify pass", access="read", seat="review-verify"),
+            T3RecommendTask(task="legacy sec", access="read", seat="security-reviewer"),
+        ],
+        doc,
+        mode="split",
+        probe_instance=ok,
+    )
+    r_quick, r_verify, r_legacy = inh_res.get("results", [])
+    assert r_quick["status"] == "selected" and r_quick.get("seat") == "review-quick"
+    assert "inherited review-main" in r_quick.get("note", "")
+    assert r_verify["status"] == "selected" and r_verify.get("seat") == "review-verify"
+    assert "inherited review-main" in r_verify.get("note", "")
+    assert "fresh independent thread" in r_verify.get("note", "")
+    assert r_legacy["status"] == "selected" and r_legacy.get("seat") == "review-verify"
+    assert "Deprecated review role" in r_legacy.get("note", "")
+
+    # 3. Explicitly configured review-quick/review-verify whose candidates are all unavailable
+    #    MUST NOT fall back to review-main!
+    reset_at = datetime.now(UTC) + timedelta(minutes=30)
+    (tmp_path / "review-slots.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "t3": {
+                    "review-main": [{"instance": "inst-main", "model": "m-main", "options": []}],
+                    "review-quick": [{"instance": "inst-dead", "model": "m-dead", "options": []}],
+                    "review-verify": [{"instance": "inst-dead", "model": "m-dead", "options": []}],
+                },
+            }
+        )
+    )
+
+    def probe_dead_quick(inst: str, _model: str) -> InstanceAvailability:
+        if inst == "inst-dead":
+            return InstanceAvailability(available=False, reason="cooldown", resets_at=reset_at)
+        return InstanceAvailability(available=True)
+
+    no_fb = await recommend_t3_seats(
+        [
+            T3RecommendTask(task="quick", access="read", seat="review-quick"),
+            T3RecommendTask(task="verify", access="read", seat="review-verify"),
+        ],
+        doc,
+        mode="split",
+        probe_instance=probe_dead_quick,
+    )
+    for item, expected_seat in zip(
+        no_fb.get("results", []), ("review-quick", "review-verify"), strict=True
+    ):
+        assert item["status"] == "unavailable"
+        assert item.get("seat") == expected_seat
+        assert "no fallback to 'review-main'" in item.get("reason", "")
+        assert item.get("earliest_reset_at") is not None

@@ -53,10 +53,19 @@ from agentnave.orchestration_roles import (
     ProviderName as ProviderName,
 )
 from agentnave.orchestration_roles import (
+    ReviewRole as ReviewRole,
+)
+from agentnave.orchestration_roles import (
     ReviewSeat as ReviewSeat,
 )
 from agentnave.orchestration_roles import (
     ReviewSeatStatus as ReviewSeatStatus,
+)
+from agentnave.orchestration_roles import (
+    ReviewSlot as ReviewSlot,
+)
+from agentnave.orchestration_roles import (
+    ReviewSlotStatus as ReviewSlotStatus,
 )
 from agentnave.orchestration_roles import (
     SeatReplacement as SeatReplacement,
@@ -70,17 +79,6 @@ from agentnave.seat_fallbacks import (
 )
 
 type Mode = Literal["task", "discussion"]
-type ReviewRole = Literal[
-    "correctness-reviewer",
-    "correctness-reviewer-easy",
-    "architecture-reviewer",
-    "security-reviewer",
-    "performance-reviewer",
-    "test-reliability-reviewer",
-    "simplicity-reviewer",
-    "specialist-reviewer",
-    "adversarial-verifier",
-]
 
 
 class MemberFileError(ValueError):
@@ -704,10 +702,16 @@ def add_cli_effort(
     applied.append(CLI_EFFORT_APPLIED)
 
 
+def _review_slots():
+    from agentnave import review_slots
+
+    return review_slots
+
+
 def role_seat(role: str | None, host: Host, *, required: bool = False) -> ReviewSeat | None:
-    """The App seat a task role names: an agentnave-review role from review.json, or a
-    task seat from orchestration.json. A missing or broken file names none;
-    list_members reports it. Provider inference requires a usable seat instead."""
+    """The App seat a task seat/role names: a Review 2.0 slot (or legacy review role alias) from
+    review-slots.json / review.json, a custom seat, or a task seat from orchestration.json.
+    A missing or broken file names none unless required=True; list_members reports it."""
     role = (role or "").strip()
     seat = None
     custom = _custom().custom_seats(host)
@@ -721,10 +725,15 @@ def role_seat(role: str | None, host: Host, *, required: bool = False) -> Review
             )
         return None
     try:
-        if role in get_args(ReviewRole.__value__):
-            review = _read_app_file("review.json", ReviewFile, MemberFileError)
-            seat = review.seats.get(cast(ReviewRole, role)) if review else None
-        elif role in get_args(OrchestrationRole.__value__):
+        slots_mod = _review_slots()
+        if resolved := slots_mod.resolve_review_slot_name(role):
+            canonical_slot, _legacy = resolved
+            slot_cfg = slots_mod.resolve_local_slots()[canonical_slot]
+            seat = slot_cfg.seat
+            if required and seat is None:
+                raise MemberFileError(slots_mod.not_configured_message(canonical_slot))
+            return seat
+        if role in get_args(OrchestrationRole.__value__):
             roles = _read_app_file("orchestration.json", OrchestrationFile, MemberFileError)
             if required and roles is not None and not roles.enabled(host):
                 raise MemberFileError(
@@ -756,7 +765,7 @@ def role_seat(role: str | None, host: Host, *, required: bool = False) -> Review
         return None
     if required and seat is None:
         raise MemberFileError(
-            f"{role or 'Requested'} seat is not configured in review.json or orchestration.json; "
+            f"{role or 'Requested'} seat is not configured in review-slots.json or orchestration.json; "
             "set it in the App or pass provider explicitly"
         )
     return seat
@@ -814,7 +823,7 @@ class MemberList(StrictModel):
     host_source: HostSource
     restricted: list[Mode] = Field(default_factory=list[Mode])
     members: list[ListedMember]
-    review: dict[ReviewRole, ReviewSeatStatus] = {}
+    review: dict[ReviewSlot, ReviewSlotStatus] = {}
     review_error: str | None = None
     orchestration: OrchestrationStatus = Field(default_factory=OrchestrationStatus)
     orchestration_error: str | None = None
@@ -1032,12 +1041,17 @@ def list_members(excluded: frozenset[str], host: Host) -> MemberList:
         if enabled
         else modes["task"]
     )
-    review: dict[ReviewRole, ReviewSeatStatus] = {}
+    review: dict[ReviewSlot, ReviewSlotStatus] = {}
     review_error = None
     try:
-        if saved_review := _read_app_file("review.json", ReviewFile, MemberFileError):
-            review = _review_status(
-                saved_review.seats,
+        slots_mod = _review_slots()
+        local_slots = slots_mod.resolve_local_slots()
+        configured_review = {
+            slot: cfg.seat for slot, cfg in local_slots.items() if cfg.seat is not None
+        }
+        seat_statuses = (
+            _review_status(
+                configured_review,
                 task_mode,
                 excluded,
                 host,
@@ -1046,6 +1060,28 @@ def list_members(excluded: frozenset[str], host: Host) -> MemberList:
                 active_health,
                 full=full,
             )
+            if configured_review
+            else {}
+        )
+        for slot in slots_mod.REVIEW_SLOTS:
+            cfg = local_slots[slot]
+            if cfg.seat is None:
+                review[slot] = ReviewSlotStatus(
+                    configured=False,
+                    source="not_configured",
+                    inherited_from=cfg.inherited_from,
+                    available=False,
+                    reason=slots_mod.not_configured_message(slot),
+                )
+            else:
+                seat_status = seat_statuses[slot]
+                review[slot] = ReviewSlotStatus(
+                    configured=True,
+                    source=cfg.source,
+                    inherited_from=cfg.inherited_from,
+                    derived_from=cfg.derived_from,
+                    **{name: getattr(seat_status, name) for name in ReviewSeatStatus.model_fields},
+                )
     except MemberFileError as exc:
         review_error = str(exc)
     orchestration = OrchestrationStatus()

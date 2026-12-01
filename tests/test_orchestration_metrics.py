@@ -82,6 +82,7 @@ ROWS: list[tuple[str, str, str | None, str, object]] = [
             "2026-11-25",
             prompt="只读调查",
             access="read",
+            role="correctness-reviewer",
             elapsed_ms=4_000,
             isolation_id="wt-2",
         ),
@@ -91,7 +92,15 @@ ROWS: list[tuple[str, str, str | None, str, object]] = [
         "claude",
         None,
         "running",
-        _body("running", "2026-11-28", prompt="x", cwd="/repo", elapsed_ms=0),
+        _body(
+            "running",
+            "2026-11-28",
+            prompt="x",
+            cwd="/repo",
+            seat="review-main",
+            role="主审",
+            elapsed_ms=0,
+        ),
     ),
     ("bad", "grok", "s3", "failed", "not json"),
     ("list", "grok", None, "cancelled", [1, 2]),
@@ -142,7 +151,9 @@ def test_all_metrics_on_a_synthetic_db(metrics: ModuleType, tmp_path: Path) -> N
     assert dispatch["isolated"] == 2 and dispatch["auto_released"] == 1
     assert dispatch["auto_released_ratio"] == 0.5
     assert dispatch["by_provider"] == {"codex": 3, "claude": 2, "grok": 2}
-    assert dispatch["by_seat"]["impl"] == 1 and dispatch["by_seat"]["(none)"] == 6
+    assert dispatch["by_seat"]["impl"] == 1 and dispatch["by_seat"]["review-main"] == 1
+    assert dispatch["by_seat"]["(none)"] == 5
+    assert dispatch["by_role"] == {"(none)": 5, "correctness-reviewer": 1, "主审": 1}
 
 
 def test_date_range_and_json_output(
@@ -161,6 +172,7 @@ def test_date_range_and_json_output(
     assert metrics.main(["--db", str(db)]) == 0
     text = capsys.readouterr().out
     assert "任务总数：7" in text and "running：1" in text and "c1" in text
+    assert "按 seat：" in text and "按 role：" in text and "correctness-reviewer 1" in text
 
 
 def test_empty_and_missing_db(

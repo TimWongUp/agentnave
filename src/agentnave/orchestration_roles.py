@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from functools import cache
 from pathlib import Path
-from typing import Any, Literal, cast, get_args
+from typing import Annotated, Any, Literal, cast, get_args
 
 from pydantic import (
     BaseModel,
@@ -81,6 +81,18 @@ type OrchestrationRole = Literal[
     "worker-documents-medium",
     "worker-documents-hard",
     "image-generator",
+]
+type ReviewSlot = Literal["review-main", "review-quick", "review-verify"]
+type ReviewRole = Literal[
+    "correctness-reviewer",
+    "correctness-reviewer-easy",
+    "architecture-reviewer",
+    "security-reviewer",
+    "performance-reviewer",
+    "test-reliability-reviewer",
+    "simplicity-reviewer",
+    "specialist-reviewer",
+    "adversarial-verifier",
 ]
 
 
@@ -541,6 +553,92 @@ class ReviewSeatStatus(StrictModel):
     alternatives: list[ProviderName] = Field(default_factory=list[ProviderName])
     # A ready start_agent choice for an unavailable seat; the boss decides whether to use it.
     replacement: SeatReplacement | None = None
+
+
+class ReviewSlotStatus(StrictModel):
+    configured: bool
+    source: Literal["review-slots.json", "review.json", "not_configured"]
+    inherited_from: ReviewSlot | None = None
+    derived_from: ReviewRole | None = None
+    provider: ProviderName | None = None
+    model: str | None = None
+    effort: str | None = None
+    account: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    available: Literal[False] | None = None
+    reason: str | None = None
+    fallback_position: int | None = None
+    fallbacks: list[FallbackStatus] = Field(default_factory=list[FallbackStatus])
+    native: Literal[True] | None = None
+    alternatives: list[ProviderName] = Field(default_factory=list[ProviderName])
+    replacement: SeatReplacement | None = None
+
+
+# Options that control permissions, sandbox, execution mode, or service tiers must never be stored
+# in T3 seat candidates (ADR-0121).
+FORBIDDEN_T3_OPTION_IDS = frozenset(
+    {
+        "mode",
+        "sandbox",
+        "multitask",
+        "permission",
+        "permissionmode",
+        "approvalpolicy",
+        "runtimemode",
+        "fastmode",
+        "ultracode",
+        "servicetier",
+        "cyberaccessprogram",
+    }
+)
+
+
+def non_empty_trimmed(value: str, what: str) -> str:
+    if not value or value != value.strip():
+        raise ValueError(f"{what} must be non-empty without leading or trailing whitespace")
+    return value
+
+
+class T3Option(StrictModel):
+    """One T3 reasoning option passed in delegate_task target.options."""
+
+    id: str
+    value: str
+
+    @field_validator("id")
+    @classmethod
+    def allowed_id(cls, value: str) -> str:
+        non_empty_trimmed(value, "option id")
+        if value.lower() in FORBIDDEN_T3_OPTION_IDS:
+            raise ValueError(f"option id {value!r} is not allowed in T3 seat candidates")
+        return value
+
+    @field_validator("value")
+    @classmethod
+    def non_empty_value(cls, value: str) -> str:
+        if not value or not value.strip():
+            raise ValueError("option value must be a non-empty string")
+        return value
+
+
+class T3Candidate(StrictModel):
+    """One ordered T3 target candidate: provider instance, model, and optional reasoning option."""
+
+    instance: str
+    model: str
+    options: list[T3Option] = Field(default_factory=list[T3Option], max_length=1)
+
+    @field_validator("instance")
+    @classmethod
+    def valid_instance(cls, value: str) -> str:
+        return non_empty_trimmed(value, "instance")
+
+    @field_validator("model")
+    @classmethod
+    def valid_model(cls, value: str) -> str:
+        return non_empty_trimmed(value, "model")
+
+
+type T3ReviewCandidates = Annotated[list[T3Candidate], Field(max_length=4)]
 
 
 class CustomSeatStatus(ReviewSeatStatus):
