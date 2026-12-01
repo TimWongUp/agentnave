@@ -5,7 +5,11 @@ from __future__ import annotations
 import json
 import os
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import replace
+from datetime import datetime
+from functools import partial
+from pathlib import Path
 from typing import Literal, cast
 
 from agentnave.adapters.base import (
@@ -21,8 +25,12 @@ from agentnave.adapters.base import (
     parse_json_object,
 )
 from agentnave.adapters.usage_reset import antigravity_reset
+from agentnave.agy_acp.native import profile_root
+from agentnave.agy_acp.outcome import reset_at
+from agentnave.agy_acp.protocol import TURN_OPTIONS
 from agentnave.background_tasks import BackgroundTasksState, parse_background_tasks_event
 from agentnave.models import InvocationRequest, InvocationStatus, ProviderActivity
+from agentnave.native_prompts import NativePrompt, encode_answer, prompt_from_event
 from agentnave.t3_env import t3_injected_env
 
 # Per-session / parent-daemon variables exported by an outer Antigravity (or T3 ACP) host.
@@ -82,6 +90,56 @@ def _result_capture() -> Callable[[bytes], bytes]:
     return capture
 
 
+def _fingerprint(path: Path) -> tuple[object, ...]:
+    try:
+        info = path.stat()
+        return (
+            str(path),
+            info.st_dev,
+            info.st_ino,
+            info.st_mode,
+            info.st_size,
+            info.st_mtime_ns,
+            info.st_ctime_ns,
+        )
+    except OSError as exc:
+        return (str(path), type(exc).__name__)
+
+
+def _launch_inputs(cwd: Path, executable: str, env: Mapping[str, str]) -> tuple[object, ...]:
+    root = profile_root()
+    config = root.parent / "config"
+    return tuple(
+        _fingerprint(path)
+        for path in (
+            Path(executable),
+            root / "settings.json",
+            config / "hooks.json",
+            config / "permissions.json",
+            cwd / ".agents" / "settings.json",
+            cwd / ".gemini" / "settings.json",
+        )
+    )
+
+
+def _session_state(env: Mapping[str, str], session_id: str) -> tuple[object, ...]:
+    if (
+        not session_id
+        or not session_id.isascii()
+        or not all(char.isalnum() or char in "_-" for char in session_id)
+    ):
+        return ()
+    root = profile_root()
+    return tuple(
+        _fingerprint(path)
+        for path in (
+            root / "conversations" / f"{session_id}.db",
+            root / "conversations" / f"{session_id}.db-wal",
+            root / "brain" / session_id / ".system_generated" / "logs" / "transcript.jsonl",
+        )
+    )
+
+
 class AntigravityAdapter(AdapterHooks):
     name = "antigravity"
     default_host_cli_mode: Literal["subagent", "launch"] = "launch"
@@ -96,43 +154,60 @@ class AntigravityAdapter(AdapterHooks):
 
     executable_name = "agy"
     options_description = (
-        "agent, mode, project, sandbox (boolean), dangerously_skip_permissions (boolean; must be "
-        "true: agy runs only in its interactive runtime, which answers no permission dialog)"
+        "agent, mode, sandbox (boolean), dangerously_skip_permissions (boolean; true bypasses "
+        "tool permission prompts; false lets agy review tools)"
     )
-    _options = {
-        "model": "--model",
-        "effort": "--effort",
-        "agent": "--agent",
-        "mode": "--mode",
-        "project": "--project",
-        "sandbox": "--sandbox",
-        "dangerously_skip_permissions": "--dangerously-skip-permissions",
-    }
-    _boolean_options = {"sandbox", "dangerously_skip_permissions"}
+    _options = frozenset({*TURN_OPTIONS, "agent", "sandbox", "dangerously_skip_permissions"})
     retired_options = frozenset(
-        {"restricted_tools", "interactive", "print_timeout", "disable_slash_commands"}
+        {"restricted_tools", "interactive", "print_timeout", "disable_slash_commands", "project"}
     )
 
     def prepare(self, request: InvocationRequest) -> PreparedCommand:
-        """Only the interactive runtime, with permissions skipped (ADR-0072, ADR-0136): it
-        answers no permission dialog. The App's permission tier supplies the option."""
         options = self.option_args(request)
-        if request.provider_options.get("dangerously_skip_permissions") is not True:
-            raise ValueError("antigravity needs dangerously_skip_permissions=true")
-        argv = [sys.executable, "-I", "-m", "agentnave.agy_tui", "--agy", self.executable_path()]
-        if request.session_id is not None:
-            argv.extend(("--conversation", request.session_id))
-        argv.extend(("--", *options))
-        prompt = json.dumps({"prompt": request.prompt}, ensure_ascii=False) + "\n"
-        return PreparedCommand(
-            tuple(argv),
+        selected = request.provider_options
+        flags = [
+            flag for name in TURN_OPTIONS if name in selected for flag in ("--turn-option", name)
+        ]
+        helper = (sys.executable, "-I", "-m", "agentnave.agy_acp")
+        executable = self.executable_path()
+        argv = (*flags, "--", executable, "acp", *options)
+        turn = {
+            "prompt": request.prompt,
+            "cwd": str(request.cwd),
+            "session_id": request.session_id,
+            **{name: selected[name] for name in TURN_OPTIONS if name in selected},
+        }
+        once = PreparedCommand(
+            (*helper, "--one-shot", *argv),
             request.cwd,
-            prompt.encode(),
+            (json.dumps(turn, ensure_ascii=False) + "\n").encode(),
             capture_line=_result_capture(),
+            keep_stdin_open=True,
             unset_env=_antigravity_unset_env(),
-            temp_dir_env="AGENTNAVE_AGY_TMP" if os.name == "nt" else None,
             model_from_result_only=True,
         )
+        if selected.get("dangerously_skip_permissions") is not True:
+            return once
+        return replace(
+            once,
+            argv=(*helper, "--keep-alive", *argv),
+            keep_alive=True,
+            launch_inputs=partial(_launch_inputs, request.cwd, executable),
+            session_state=_session_state,
+            unkept=once,
+        )
+
+    def can_answer_questions(self, request: InvocationRequest) -> bool:
+        return True
+
+    def prompt_event(self, event: dict[str, object]) -> NativePrompt | None:
+        return prompt_from_event(event)
+
+    def encode_prompt_answer(self, answer: dict[str, object]) -> bytes:
+        return encode_answer(answer)
+
+    def terminal_event(self, event: dict[str, object]) -> bool:
+        return event.get("event") == "result"
 
     def event_model(self, event: dict[str, object]) -> str | None:
         # The runtime names the model in its result.
@@ -149,14 +224,21 @@ class AntigravityAdapter(AdapterHooks):
             return None
         return parse_background_tasks_event(event)
 
+    def quota_reset(self, stdout: bytes, stderr: bytes, now: datetime) -> datetime | None:
+        text = stdout.decode(errors="replace")
+        errors = [
+            str(doc.get("error"))
+            for event in parse_json_lines(text)
+            if (doc := object_dict(event.get("result") or event.get("step_update")))
+            and isinstance(doc.get("error"), str)
+        ]
+        return reset_at("\n".join([*errors, stderr.decode(errors="replace"), text]), now)
+
     def usage_query(self, model: str | None) -> UsageQuery | None:
-        # The runtime's quota panel, printed as print mode's rows (ADR-0136).
-        argv = (sys.executable, "-I", "-m", "agentnave.agy_tui", "--usage")
         return UsageQuery(
-            (*argv, "--agy", self.executable_path()),
+            (self.executable_path(), "-p", "/usage"),
             lambda output, now: antigravity_reset(output.decode(errors="replace"), model, now),
             unset_env=_antigravity_unset_env(),
-            timeout=45.0,
         )
 
     def activity(self, event: dict[str, object]) -> ProviderActivity | None:
@@ -189,7 +271,7 @@ class AntigravityAdapter(AdapterHooks):
                 "step_update.tool",
                 state,
                 brief(step.get("tool_name")),
-                tool_call_id=str(index) if isinstance(index, int) else None,
+                tool_call_id=str(index) if isinstance(index, int | str) else None,
             )
         if step_type == "agent_response":
             return ProviderActivity(
@@ -303,27 +385,28 @@ class AntigravityAdapter(AdapterHooks):
         message = error_summary(raw_message, f"antigravity exited with status {returncode}")
         if normalized_status in {"CANCELED", "INTERRUPTED"}:
             status = InvocationStatus.CANCELLED
-        elif normalized_status == "WAITING" or blocked_by_stderr:
+        elif normalized_status in {"WAITING", "BLOCKED"} or blocked_by_stderr:
             status = InvocationStatus.BLOCKED
         else:
             status = failure_status(message)
         return ParsedProviderResult(status, output, session_id, message, warnings)
 
     def option_args(self, request: InvocationRequest) -> tuple[str, ...]:
-        options = dict(request.provider_options)
-        unknown = sorted(set(options) - set(self._options))
+        options = request.provider_options
+        unknown = sorted(set(options) - self._options)
         if unknown:
             raise ValueError(f"unsupported antigravity options: {', '.join(unknown)}")
-        # A missing value is checked in prepare(), once the permission tier has been applied.
-        if options.get("dangerously_skip_permissions") is False:
-            raise ValueError("antigravity needs dangerously_skip_permissions=true")
-        args: list[str] = []
         for key, value in options.items():
-            flag = self._options[key]
-            if key in self._boolean_options:
+            if key in ("sandbox", "dangerously_skip_permissions"):
                 if not isinstance(value, bool):
                     raise ValueError(f"antigravity option {key} must be boolean")
-                args.append(f"{flag}={str(value).lower()}")
-            else:
-                args.extend((flag, str(value).lower() if isinstance(value, bool) else str(value)))
+            elif not isinstance(value, str) or not value.strip():
+                raise ValueError(f"antigravity option {key} must be a non-empty string")
+        args: list[str] = []
+        if options.get("dangerously_skip_permissions") is True:
+            args.append("--dangerously-skip-permissions")
+        if "sandbox" in options:
+            args.append(f"--sandbox={str(options['sandbox']).lower()}")
+        if "agent" in options:
+            args.extend(("--agent", str(options["agent"])))
         return tuple(args)

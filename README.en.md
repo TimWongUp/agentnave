@@ -65,6 +65,8 @@ A host never sends a single task to its own CLI, though its CLI can take a seat 
 
 When both a desktop bundled and a standalone Codex CLI are detected, select the employee's CLI source on the Employees page. Automatic uses the bundled CLI first. If a selected installation is unavailable, dispatch fails instead of switching to the other one.
 
+Antigravity employees run over ACP with agy 1.5.1 or later. Full access is the default. Auto lets agy ask the boss for approval when needed, and both tiers relay native questions.
+
 Grok Bot connects only on Linux, not through the macOS or Windows App, and its model and sessions can't be read back. See the [headless Linux host guide](docs/linux-headless.md) (in Chinese).
 
 ## 🎀 Meet the team

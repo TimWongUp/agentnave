@@ -16,7 +16,7 @@ from mcp_types import CallToolResult, InputRequiredResult, TextContent
 from agentnave import mcp_server, members, t3
 from agentnave.adapters import base, codex
 from agentnave.adapters.antigravity import AntigravityAdapter
-from agentnave.adapters.base import PreparedCommand
+from agentnave.adapters.base import PreparedCommand, UsageQuery
 from agentnave.core import InvocationManager
 from agentnave.models import InvocationRequest
 
@@ -44,18 +44,185 @@ def claude_over_print(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(members, "read_claude_interactive", lambda: False)
 
 
+FAKE_AGY_ACP = r"""
+import json, os, sys
+
+def send(**message):
+    print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
+
+def update(update_type, **fields):
+    send(method="session/update", params={"sessionId": sid,
+         "update": {"sessionUpdate": update_type, **fields}})
+
+def text(message):
+    update("agent_message_chunk", content={"type": "text", "text": message})
+
+def ask(method, **params):
+    send(id="prompt", method=method, params={"sessionId": sid, **params})
+    reply = json.loads(sys.stdin.readline())
+    assert reply["id"] == "prompt"
+    return reply["result"]
+
+def config():
+    return [{"id": name, "category": name, "currentValue": value, "options": [
+        {"value": "gemini-example"} if name == "model" else {"value": value}
+    ]} for name, value in values.items()]
+
+if sys.argv[1:] == ["-p", "/usage"]:
+    print("Gemini Models\tDaily\t0%\t2099-01-01T00:00:03Z")
+    raise SystemExit(0)
+assert sys.argv[1] == "acp", sys.argv
+sid = os.environ.get("FAKE_AGY_SID", "agy-1")
+case = os.environ.get("FAKE_AGY_CASE", "")
+values = {"model": "gemini-example", "thought_level": "medium", "mode": "default"}
+turn = 0
+if trace := os.environ.get("FAKE_AGY_TRACE"):
+    with open(trace, "a", encoding="utf-8") as out:
+        out.write(f"{os.getpid()}\n")
+for line in sys.stdin:
+    req = json.loads(line)
+    method, params, rid = req["method"], req["params"], req["id"]
+    if method == "initialize":
+        assert params["clientInfo"]["name"] == "agentnave"
+        assert params["clientCapabilities"]["elicitation"] == {"form": {}}
+        send(id=rid, result={"protocolVersion": 1, "agentInfo": {
+            "version": "v1.5.0" if case == "old" else "agy_acp_server_1.5.21"}})
+    elif method in ("session/new", "session/resume"):
+        if case == "auth-stdout":
+            print("Open the following link to authenticate... (private)", flush=True)
+            continue
+        if case == "auth-error":
+            send(id=rid, error={"code": -32603, "message": "No browser is available here"})
+            continue
+        if method == "session/resume":
+            assert params["sessionId"] == sid
+            text("do not replay")
+        send(id=rid, result={"sessionId": sid, "configOptions": config(),
+             "models": {"availableModels": [{"modelId": "gemini-example-low"}]}})
+    elif method == "session/set_config_option":
+        key, value = params["configId"], params["value"]
+        if value == "unknown" or (key == "mode" and value not in ("auto", "default", "plan")):
+            send(id=rid, error={"code": -32602, "message": "Unknown selection"})
+            continue
+        if key == "model" and value.endswith("-low"):
+            values.update(model=value.removesuffix("-low"), thought_level="low")
+        else:
+            values[key] = value
+        send(id=rid, result={"configOptions": config()})
+    elif method == "session/prompt":
+        turn += 1
+        if case == "permissions":
+            send(id="unhandled", method="terminal/create", params={"sessionId": sid})
+            unsupported = json.loads(sys.stdin.readline())
+            assert unsupported["id"] == "unhandled" and unsupported["error"]["code"] == -32601
+            options = [{"kind": kind, "optionId": key} for kind, key in (
+                ("allow_once", "once"), ("allow_always", "always"), ("reject_once", "deny")
+            )]
+            permission = ask("session/request_permission", toolCall={
+                "toolCallId": "tool-1", "kind": "execute",
+                "rawInput": {"token": "safe-fake-secret"}
+            }, options=options)
+            question = ask("session/request_permission", toolCall={
+                "toolCallId": "interaction_1", "title": "Pick one"
+            }, options=[{"kind": "allow_once", "optionId": "2", "name": "Blue"}])
+            form = ask("elicitation/create", mode="form", requestedSchema={"properties": {
+              "q10": {"type": "array", "title": "Pick several", "items": {"oneOf": [
+                          {"title": "Red", "const": "r"}, {"title": "Blue", "const": "b"}]}},
+              "q10_other": {"type": "string", "title": "Other"},
+              "q2": {"title": "Pick color", "oneOf": [{"title": "Blue", "const": "2"}]},
+            }})
+            deny = ask("session/request_permission", toolCall={"toolCallId": "tool-2"},
+                       options=[{"kind": "allow_always", "optionId": "always"}])
+            text(json.dumps([permission, question, form, deny]))
+        elif case.startswith("background"):
+            import pathlib, time
+            has_tool = case != "background-wake"
+            if has_tool:
+                update("tool_call", toolCallId="bg", kind="execute", title="run_command",
+                       status="in_progress", rawInput={"IsDaemon": False})
+            else:
+                inbox = pathlib.Path.home() / ".gemini/antigravity-cli/brain" / sid / ".system_generated/messages"
+                inbox.mkdir(parents=True)
+                (inbox / "wake.json").write_text(json.dumps({"priority": "MESSAGE_PRIORITY_HIGH"}))
+            text("already written")
+            update("usage_update")
+            if case != "background-before":
+                send(id=rid, result={"stopReason": "end_turn"})
+            time.sleep(1.3)
+            if has_tool:
+                update("tool_call_update", toolCallId="bg", status="completed")
+            else:
+                (inbox / "read.json").write_text(json.dumps({"wake": True}))
+            text("woke up")
+            update("usage_update")
+            if case != "background-before":
+                continue
+        elif case == "sqlite-error":
+            import pathlib, sqlite3
+            database = pathlib.Path.home() / ".gemini/antigravity-cli/conversations" / f"{sid}.db"
+            database.parent.mkdir(parents=True, exist_ok=True)
+            with sqlite3.connect(database) as db:
+                db.execute("CREATE TABLE IF NOT EXISTS steps(idx INTEGER PRIMARY KEY, step_type, step_payload)")
+                db.execute("INSERT INTO steps VALUES (NULL, 17, ?)", (
+                    b"Error 429, Message: exhausted, Status: RESOURCE_EXHAUSTED quotaResetDelay:12m ]",
+                ))
+            text("upstream failure shown as text")
+        elif case != "no-reply":
+            text(json.dumps({"cwd": os.getcwd(), "argv": sys.argv[1:],
+                             "options": values, "turn": turn}))
+        send(id=rid, result={"stopReason": "end_turn"})
+    else:
+        send(id=rid, error={"code": -32601, "message": "Method not found"})
+"""
+
+
 @pytest.fixture
-def agy_direct(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Runs a fake agy that prints its stream-json result itself in place of the interactive
-    runtime, for tests about what dispatches agy rather than how agy runs."""
+def fake_agy() -> str:
+    return FAKE_AGY_ACP
+
+
+@pytest.fixture
+def agy_tui_adapter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Frozen PTY/ConPTY coverage explicitly launches the retired helper."""
+    import sys
+
     prepare = AntigravityAdapter.prepare
+    usage = AntigravityAdapter.usage_query
 
-    def direct(self: AntigravityAdapter, request: InvocationRequest) -> PreparedCommand:
-        prepared = prepare(self, request)
-        options = prepared.argv[prepared.argv.index("--") + 1 :]
-        return replace(prepared, argv=(self.executable_path(), *options))
+    def tui(self: AntigravityAdapter, request: InvocationRequest) -> PreparedCommand:
+        command = prepare(self, request)
+        argv = [sys.executable, "-I", "-m", "agentnave.agy_tui", "--agy", self.executable_path()]
+        if request.session_id:
+            argv.extend(("--conversation", request.session_id))
+        argv.extend(("--", "--dangerously-skip-permissions=true"))
+        return replace(
+            command,
+            argv=tuple(argv),
+            keep_stdin_open=False,
+            keep_alive=False,
+            temp_dir_env="AGENTNAVE_AGY_TMP" if os.name == "nt" else None,
+            unkept=None,
+        )
 
-    monkeypatch.setattr(AntigravityAdapter, "prepare", direct)
+    def quota(self: AntigravityAdapter, model: str | None) -> UsageQuery | None:
+        query = usage(self, model)
+        assert query is not None
+        return replace(
+            query,
+            argv=(
+                sys.executable,
+                "-I",
+                "-m",
+                "agentnave.agy_tui",
+                "--usage",
+                "--agy",
+                self.executable_path(),
+            ),
+            timeout=45.0,
+        )
+
+    monkeypatch.setattr(AntigravityAdapter, "prepare", tui)
+    monkeypatch.setattr(AntigravityAdapter, "usage_query", quota)
 
 
 @pytest.fixture(autouse=True)

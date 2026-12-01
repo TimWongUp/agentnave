@@ -2,7 +2,8 @@
 
 Launched with ``python -I -m agentnave.agy_tui`` inside the invocation's supervisor group, only
 with permissions skipped (ADR-0072, ADR-0136); ``--usage`` reads the quota panel instead. No
-process here creates a session or process group.
+process here creates a session or process group. Frozen by ADR-0141; dispatch and quota queries
+now use agy ACP and agy print mode respectively.
 """
 
 from __future__ import annotations

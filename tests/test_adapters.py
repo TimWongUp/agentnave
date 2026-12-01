@@ -131,7 +131,7 @@ def test_execution_blockers_are_distinct_from_recoverable_tool_errors(
     assert activity.public_output is None
 
 
-# agy runs only in its interactive runtime, which needs permissions skipped (ADR-0136).
+# agy uses a warm ACP connection for full-access turns (ADR-0141).
 AGY_YOLO: dict[str, str | int | float | bool] = {"dangerously_skip_permissions": True}
 
 
@@ -1064,35 +1064,45 @@ def test_antigravity_adapter_passes_prompt_session_and_explicit_options(tmp_path
         sys.executable,
         "-I",
         "-m",
-        "agentnave.agy_tui",
-        "--agy",
-        "agy",
-        "--conversation",
-        "conversation-1",
+        "agentnave.agy_acp",
+        "--keep-alive",
+        "--turn-option",
+        "model",
         "--",
-        "--model",
-        "gemini-3.7-flash-high",
+        "agy",
+        "acp",
+        "--dangerously-skip-permissions",
         "--sandbox=true",
-        "--dangerously-skip-permissions=true",
     )
     assert prepared.stdin is not None
-    assert json.loads(prepared.stdin) == {"prompt": "do the task"}
-    assert prepared.model_from_result_only
+    assert json.loads(prepared.stdin) == {
+        "prompt": "do the task",
+        "cwd": str(tmp_path),
+        "session_id": "conversation-1",
+        "model": "gemini-3.7-flash-high",
+    }
+    assert prepared.keep_stdin_open and prepared.keep_alive and prepared.model_from_result_only
+    assert prepared.unkept is not None and "--one-shot" in prepared.unkept.argv
 
 
-def test_antigravity_runs_only_with_permissions_skipped(tmp_path: Path) -> None:
-    refused: list[dict[str, str | int | float | bool]] = [
+def test_antigravity_auto_and_explicit_false_use_one_shot(tmp_path: Path) -> None:
+    native: list[dict[str, str | int | float | bool]] = [
         {},
         {"dangerously_skip_permissions": False},
         {"mode": "auto"},
     ]
-    for options in refused:
-        with pytest.raises(ValueError, match="dangerously_skip_permissions=true"):
-            AntigravityAdapter().prepare(request(tmp_path, "antigravity", provider_options=options))
-    # The print mode's options are gone with it.
-    for option in ("interactive", "print_timeout", "disable_slash_commands"):
+    adapter = AntigravityAdapter()
+    for options in native:
+        invocation = request(tmp_path, "antigravity", provider_options=options)
+        prepared = adapter.prepare(invocation)
+        assert prepared.keep_stdin_open and not prepared.keep_alive
+        assert (
+            "--one-shot" in prepared.argv and "--dangerously-skip-permissions" not in prepared.argv
+        )
+        assert adapter.can_answer_questions(invocation)
+    for option in ("interactive", "print_timeout", "disable_slash_commands", "project"):
         with pytest.raises(ValueError, match="unsupported antigravity options"):
-            AntigravityAdapter().prepare(
+            adapter.prepare(
                 request(tmp_path, "antigravity", provider_options={option: True, **AGY_YOLO})
             )
 

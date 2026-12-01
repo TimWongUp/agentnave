@@ -2,6 +2,7 @@
   "version": 1,
   "clis": {
     "codex": "full",
-    "claude": "auto"
+    "claude": "auto",
+    "antigravity": "auto"
   }
 }

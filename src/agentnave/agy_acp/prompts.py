@@ -1,0 +1,253 @@
+"""Relay agy's native permission and question requests through answer_prompt.
+
+Interaction and elicitation mapping adapted from T3 Code's AntigravityProtocol.ts.
+Copyright (c) 2026 T3 Tools Inc. Licensed under MIT (LICENSE-t3code.txt).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import cast
+from uuid import uuid4
+
+from agentnave.agy_acp.connection import Connection, Message, obj, objects
+from agentnave.native_prompts import mask_secrets
+
+_QUESTION_ID = re.compile(r"q\d{1,8}")
+type Emit = Callable[[Message], None]
+type Reply = Callable[[Message], Message]
+
+
+def _selected(value: object = None) -> Message:
+    outcome = (
+        {"outcome": "selected", "optionId": value}
+        if value is not None
+        else {"outcome": "cancelled"}
+    )
+    return {"outcome": outcome}
+
+
+def _value(answer: object, choices: list[Message]) -> object:
+    for choice in choices:
+        if choice["value"] == answer or str(choice["value"]) == answer:
+            return choice["value"]
+    matching = [choice["value"] for choice in choices if choice["label"] == answer]
+    return matching[0] if len(matching) == 1 else None
+
+
+def _choices(options: list[Message], id_key: str, label_key: str) -> list[Message]:
+    return [
+        {"value": option[id_key], "label": str(option.get(label_key) or option[id_key])[:512]}
+        for option in options
+        if isinstance(option.get(id_key), str | int | float | bool)
+    ]
+
+
+def _question(
+    text: str, choices: list[Message], *, many: bool = False, other: bool = False
+) -> Message:
+    return {
+        "question": text[:4000],
+        "options": choices,
+        "multiSelect": many,
+        "allowCustomAnswer": other,
+    }
+
+
+def _answers(answer: Message) -> Message:
+    return obj(answer.get("answers")) if answer.get("decision") == "allow" else {}
+
+
+@dataclass
+class FormField:
+    key: str
+    text: str
+    choices: list[Message]
+    many: bool
+    other: bool
+
+    def payload(self) -> Message:
+        return _question(self.text, self.choices, many=self.many, other=self.other)
+
+    def content(self, answer: object) -> Message:
+        if not isinstance(answer, str) or not answer.strip():
+            raise ValueError("Missing form answer")
+        if not self.choices:
+            return {self.key: answer}
+        values: list[object] = []
+        others: list[object] = []
+        for item in self.items(answer):
+            value = _value(item, self.choices)
+            if value is None:
+                others.append(item)
+            elif value not in values:
+                values.append(value)
+        if (others and not self.other) or (not values and not others):
+            raise ValueError("Unknown form choice")
+        data: Message = {}
+        if values:
+            data[self.key] = values if self.many else values[0]
+        if others:
+            data[f"{self.key}_other"] = "\n".join(map(str, others))
+        return data
+
+    def items(self, answer: str) -> list[object]:
+        if self.many and _value(answer, self.choices) is None:
+            if answer.startswith("["):
+                try:
+                    values: object = json.loads(answer)
+                    if isinstance(values, list):
+                        return cast(list[object], values)
+                except ValueError:
+                    pass
+            return [part.strip() for part in answer.split(",") if part.strip()]
+        return [answer]
+
+
+def _fields(params: Message) -> list[FormField]:
+    props = obj(obj(params.get("requestedSchema")).get("properties"))
+    keys = [key for key in props if not (key.endswith("_other") and key[:-6] in props)]
+    if keys and all(_QUESTION_ID.fullmatch(key) for key in keys):
+        keys.sort(key=lambda key: int(key[1:]))
+    result: list[FormField] = []
+    seen: set[str] = set()
+    for key in keys[:32]:
+        field = obj(props[key])
+        many = field.get("type") == "array"
+        choice_field = obj(field.get("items")) if many else field
+        choices = _choices(
+            objects(choice_field.get("oneOf") or choice_field.get("anyOf")), "const", "title"
+        )
+        if not choices and isinstance(enum := choice_field.get("enum"), list):
+            choices = _choices(
+                [{"const": value} for value in cast(list[object], enum)], "const", "title"
+            )
+        text = str(field.get("title") or field.get("description") or key)[:3900]
+        if text in seen:
+            text = f"{text} ({key[:80]})"
+        seen.add(text)
+        other = obj(props.get(f"{key}_other")).get("type") == "string"
+        result.append(FormField(key, text, choices[:64], many, other))
+    return result
+
+
+def _form_reply(fields: list[FormField], answer: Message) -> Message:
+    content: Message = {}
+    try:
+        answers = _answers(answer)
+        for field in fields:
+            content.update(field.content(answers.get(field.text)))
+    except ValueError:
+        return {"action": "cancel"}
+    return {"action": "accept", "content": content}
+
+
+@dataclass
+class Prompts:
+    connection: Connection
+    emit: Emit
+    pending: dict[str, tuple[object, Reply]] = field(
+        default_factory=dict[str, tuple[object, Reply]]
+    )
+
+    def ask(self, message: Message, sid: str, name: str, raw_input: object) -> None:
+        params = obj(message.get("params"))
+        if params.get("sessionId") not in (None, sid):
+            self.connection.reject(message)
+        elif message["method"] == "session/request_permission":
+            self._permission(message["id"], params, name, raw_input)
+        elif message["method"] == "elicitation/create":
+            fields = _fields(params) if params.get("mode") == "form" else []
+            if fields:
+                self._ask(
+                    message["id"],
+                    lambda reply: _form_reply(fields, reply),
+                    "question",
+                    "ask_question",
+                    [field.payload() for field in fields],
+                )
+            else:
+                self.connection.send(id=message["id"], result={"action": "cancel"})
+        else:
+            self.connection.reject(message)
+
+    def _permission(
+        self, request_id: object, params: Message, name: str, raw_input: object
+    ) -> None:
+        call = obj(params.get("toolCall"))
+        options = objects(params.get("options"))
+        if str(call.get("toolCallId", "")).startswith("interaction_"):
+            text = str(call.get("title") or "Choose an option.")[:4000]
+            choices = _choices(options, "optionId", "name")
+            if not choices:
+                self.connection.send(id=request_id, result=_selected())
+                return
+            self._ask(
+                request_id,
+                lambda reply: _selected(_value(_answers(reply).get(text), choices)),
+                "question",
+                "ask_question",
+                [_question(text, choices)],
+            )
+            return
+
+        def decide(answer: Message) -> Message:
+            kind = "allow_once" if answer.get("decision") == "allow" else "reject_once"
+            option = next(
+                (
+                    opt["optionId"]
+                    for opt in options
+                    if opt.get("kind") == kind
+                    and isinstance(opt.get("optionId"), str)
+                    and opt["optionId"].strip()
+                ),
+                None,
+            )
+            return _selected(option)
+
+        raw = call.get("rawInput", raw_input)
+        self._ask(
+            request_id,
+            decide,
+            "permission",
+            name,
+            tool_input=mask_secrets(json.dumps(raw, ensure_ascii=False))[:8000],
+        )
+
+    def _ask(
+        self,
+        request_id: object,
+        reply: Reply,
+        kind: str,
+        name: str,
+        questions: list[Message] | None = None,
+        *,
+        tool_input: str = "",
+    ) -> None:
+        prompt_id = uuid4().hex
+        self.pending[prompt_id] = (request_id, reply)
+        self.emit(
+            {
+                "type": "agentnave_prompt",
+                "prompt_id": prompt_id,
+                "kind": kind,
+                "tool_name": name,
+                "tool_input": tool_input,
+                "questions": questions or [],
+            }
+        )
+
+    def answer(self, message: Message) -> None:
+        if message.get("type") != "agentnave_answer":
+            return
+        if entry := self.pending.pop(str(message.get("prompt_id")), None):
+            request_id, reply = entry
+            self.connection.send(id=request_id, result=reply(message))
+
+    def close(self) -> None:
+        for prompt_id in self.pending:
+            self.emit({"type": "agentnave_prompt_closed", "prompt_id": prompt_id})
+        self.pending.clear()

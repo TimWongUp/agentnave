@@ -734,12 +734,22 @@ function runtimeEditor(fetch, os) {
   return app;
 }
 
+test("Antigravity offers auto and full access with full selected by default", () => {
+  const app = advancedEditor();
+  const select = app.run("AN.settings.renderPermission('antigravity').children[1].children[0]");
+  assert.equal(select.tagName, "select");
+  assert.deepEqual(Array.from(select.children, ({ attrs }) => [attrs.value, "selected" in attrs]), [
+    ["auto", false],
+    ["full", true],
+  ]);
+});
+
 test("runtime switches show only where each provider supports them", async () => {
   const app = runtimeEditor(async () => ({ ok: true, json: async () => ({ settings: { version: 1, max_running: 8 } }) }));
   assert.equal(app.run("renderInteractive('claude').children[1].attrs.disabled"), true);
   await app.run("loadLimit()");
   assert.equal(app.run("renderInteractive('codex')"), null);
-  // agy runs only interactively (ADR-0136), so its card has no switch.
+  // agy dispatch uses ACP (ADR-0141), so its card has no runtime switch.
   assert.equal(app.run("renderInteractive('antigravity')"), null);
   const row = app.run("renderInteractive('claude')");
   assert.equal(row.attrs.className, "s-row member-runtime");

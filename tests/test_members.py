@@ -873,7 +873,12 @@ def test_cli_permission_tier_applies_to_any_model_unless_the_caller_chose(
     with pytest.raises(PermissionFileError):
         read_permissions()
     (tmp_path / "permissions.json").write_text(
-        json.dumps({"version": 1, "clis": {"codex": "auto", "claude": "full", "pi": "auto"}})
+        json.dumps(
+            {
+                "version": 1,
+                "clis": {"codex": "auto", "claude": "full", "pi": "auto", "antigravity": "auto"},
+            }
+        )
     )
     tiers = read_permissions()
     assert tiers is not None
@@ -882,14 +887,14 @@ def test_cli_permission_tier_applies_to_any_model_unless_the_caller_chose(
         {"permission_mode": "yolo"},
         ["permission_mode"],
     )
-    # Antigravity has no automatic reviewer worth dispatching under: auto runs it unasked too.
+    # Antigravity ACP lets agy review automatically and send remaining requests to the boss.
     assert apply_member(None, "task", "antigravity", {}, frozenset(), permissions=tiers) == (
-        {"dangerously_skip_permissions": True},
-        ["dangerously_skip_permissions"],
+        {"mode": "auto"},
+        ["mode"],
     )
     # The App shows such a CLI as full whatever was saved; one with a real choice keeps its tier.
     listed = list_members(frozenset(), Host()).permissions
-    assert listed["antigravity"] == "full" and listed["zcode"] == "full"
+    assert listed["antigravity"] == "auto" and listed["zcode"] == "full"
     assert listed["grok"] == "full"
     document = MemberFile.model_validate(
         {

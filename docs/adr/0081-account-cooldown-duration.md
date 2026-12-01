@@ -1,6 +1,7 @@
 # ADR-0081：按 CLI 和模型冷却账户阻断
 
 - 状态：部分修订
+- [ADR-0141](0141-antigravity-runs-over-acp.md) 修订：Antigravity 先从本轮错误提取重置时间，再用无界面 `agy -p /usage` 查询。
 - 配额冷却按请求模型记录的条款由 [ADR-0090](0090-quota-group-cooldown-and-host-cli-choice.md) 修订为优先按 Adapter 声明的额度组记录；认证、计费规则不变。
 - 多账号冷却与清除粒度由 [ADR-0108](0108-multi-account-isolation.md) 修订：具名账号在 `provider-health.json` 的 `accounts.<id>` 下独立冷却与解冷，认证冷却按整账号记。
 - 日期：2026-11-11

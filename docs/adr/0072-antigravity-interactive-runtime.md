@@ -1,6 +1,7 @@
 # ADR-0072：Antigravity CLI 在权限放开时改用交互模式运行
 
 - 状态：部分修订
+- [ADR-0141](0141-antigravity-runs-over-acp.md) 修订：员工派发改用 ACP，交互 helper 冻结。
 - 原生状态事件取代全局 hooks 与共享日志绑定，见 [ADR-0102](0102-agy-native-status.md)。
 - 日期：2026-11-09
 - `-p` 路径、「交互模式运行」开关与 `interactive`、`print_timeout`、`disable_slash_commands` 选项由 [ADR-0136](0136-agy-interactive-only-and-prompt-isolation.md) 取消，agy 只走交互运行时。

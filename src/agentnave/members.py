@@ -140,7 +140,7 @@ type PermissionTier = Literal["auto", "full"]
 # The native options each App permission tier stands for, per CLI; a CLI without a saved tier
 # runs "full" until the user selects another tier.
 # "auto" lets the CLI's own reviewer or classifier approve tool calls; CodeBuddy's auto denies
-# shell under -p, and DeepSeek, ZCode and Antigravity have no usable reviewer, so their auto
+# shell under -p, and DeepSeek and ZCode have no usable reviewer, so their auto
 # grants full access and the App offers them no choice. Pi has no approval step.
 PERMISSION_TIERS: dict[str, dict[PermissionTier, dict[str, ProviderOption]]] = {
     # ZCode's "auto" is reserved and rejects every tool; it has no automatic reviewer yet.
@@ -160,7 +160,7 @@ PERMISSION_TIERS: dict[str, dict[PermissionTier, dict[str, ProviderOption]]] = {
         "full": {"permission_mode": "bypassPermissions"},
     },
     "antigravity": {
-        "auto": {"dangerously_skip_permissions": True},
+        "auto": {"mode": "auto"},
         "full": {"dangerously_skip_permissions": True},
     },
     "codex": {

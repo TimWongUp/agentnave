@@ -112,6 +112,7 @@ PROMPTS = {
 @pytest.mark.parametrize(
     "case", ["new", "resume", "scrolled", "dialog", "noreply", "trust", "trust_mismatch"]
 )
+@pytest.mark.usefixtures("agy_tui_adapter")
 def test_fake_agy_turn_through_the_standalone_helper(
     case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -875,6 +876,7 @@ time.sleep(12)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX PTY runtime")
+@pytest.mark.usefixtures("agy_tui_adapter")
 def test_usage_query_reads_the_panel_through_the_helper(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

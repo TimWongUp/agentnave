@@ -1,6 +1,7 @@
 # ADR-0134：Windows Antigravity CLI 使用交互模式
 
 - 状态：部分修订
+- [ADR-0141](0141-antigravity-runs-over-acp.md) 修订：Windows 员工派发改用 ACP stdio，继续由 Windows Job Object 监督。
 - 日期：2026-11-29
 - `antigravity_interactive` 开关与 `-p` 退路由 [ADR-0136](0136-agy-interactive-only-and-prompt-isolation.md) 取消。
 - 修订 [ADR-0072](0072-antigravity-interactive-runtime.md) 与 [ADR-0114](0114-tui-runtime-like-a-user.md) 第 1 节关于 Windows 不使用 `agy` 交互模式的例外。

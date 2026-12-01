@@ -1,0 +1,134 @@
+"""UTF-8 JSON-RPC stdio for agy, inside the existing Provider supervisor."""
+
+from __future__ import annotations
+
+import json
+import queue
+import subprocess
+import sys
+import threading
+from collections.abc import Callable
+from contextlib import suppress
+from typing import IO, Any, Literal, cast
+
+from agentnave.native_prompts import mask_secrets
+from agentnave.windows_supervisor import popen_args
+
+LINE_LIMIT = 64 * 1024 * 1024
+type Message = dict[str, Any]
+type Source = Literal["agy", "stdin"]
+type Frame = tuple[Source, Message | Exception | None]
+
+
+def obj(value: object) -> Message:
+    return cast(Message, value) if isinstance(value, dict) else {}
+
+
+def objects(value: object) -> list[Message]:
+    return [obj(item) for item in cast(list[object], value)] if isinstance(value, list) else []
+
+
+def _read(stream: IO[bytes], source: Source, inbox: queue.Queue[Frame]) -> None:
+    try:
+        while line := stream.readline(LINE_LIMIT + 1):
+            if len(line) > LINE_LIMIT:
+                raise ValueError("Antigravity ACP line exceeded 64 MiB")
+            try:
+                message = obj(json.loads(line))
+            except (UnicodeError, ValueError):
+                if source == "agy" and b"open the following link to authenticate" in line.lower():
+                    raise AuthenticationError("Antigravity login required in the agy CLI") from None
+                continue  # agy can print startup logs alongside protocol frames
+            if message:
+                inbox.put((source, message))
+    except (OSError, ValueError, RuntimeError) as exc:
+        inbox.put((source, exc))
+    finally:
+        inbox.put((source, None))
+
+
+class AuthenticationError(RuntimeError):
+    pass
+
+
+class RpcError(RuntimeError):
+    def __init__(self, method: str, error: Message) -> None:
+        self.code = error.get("code")
+        message = str(error.get("message") or f"{method} failed")
+        detail = error.get("data")
+        self.detail = mask_secrets(f"{message} {detail}" if detail else message)[:16000]
+        super().__init__(f"{method} ({self.code}): {self.detail}")
+
+
+class Connection:
+    def __init__(self, command: list[str], cwd: str) -> None:
+        argv, executable = popen_args(command)
+        self.process = subprocess.Popen(
+            argv, executable=executable, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE
+        )
+        assert self.process.stdout is not None
+        self.inbox: queue.Queue[Frame] = queue.Queue(maxsize=128)
+        self.counter = 0
+        for stream, source in ((self.process.stdout, "agy"), (sys.stdin.buffer, "stdin")):
+            threading.Thread(target=_read, args=(stream, source, self.inbox), daemon=True).start()
+
+    def frame(self, timeout: float = 0.2) -> tuple[Source, Message | None] | None:
+        try:
+            source, frame = self.inbox.get(timeout=timeout)
+        except queue.Empty:
+            if self.process.poll() is not None:
+                raise RuntimeError(
+                    "Antigravity ACP exited before completing the connection"
+                ) from None
+            return None
+        if isinstance(frame, Exception):
+            raise frame
+        if frame is None and source == "agy":
+            raise RuntimeError("Antigravity ACP closed before replying")
+        return source, frame
+
+    def send(self, **message: Any) -> None:
+        assert self.process.stdin is not None
+        self.process.stdin.write(
+            (json.dumps({"jsonrpc": "2.0", **message}, ensure_ascii=False) + "\n").encode()
+        )
+        self.process.stdin.flush()
+
+    def request(self, method: str, params: Message) -> int:
+        self.counter += 1
+        self.send(id=self.counter, method=method, params=params)
+        return self.counter
+
+    def call(self, method: str, params: Message, incoming: Callable[[Message], None]) -> Message:
+        request_id = self.request(method, params)
+        while (frame := self.frame()) is None or frame[1] is not None:
+            if frame is None or frame[0] != "agy":
+                continue
+            message = frame[1]
+            assert message is not None
+            if "method" not in message and message.get("id") == request_id:
+                return response(method, message)
+            incoming(message)
+        raise RuntimeError("Antigravity ACP input closed")
+
+    def reject(self, message: Message) -> None:
+        if "method" in message and "id" in message:
+            self.send(id=message["id"], error={"code": -32601, "message": "Method not found"})
+
+    def close(self) -> None:
+        if self.process.stdin is not None:
+            with suppress(OSError):
+                self.process.stdin.close()
+        try:
+            self.process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+
+
+def response(method: str, message: Message) -> Message:
+    if "error" in message:
+        raise RpcError(method, obj(message["error"]))
+    if not isinstance(message.get("result"), dict):
+        raise ValueError(f"{method} returned an invalid result")
+    return obj(message["result"])

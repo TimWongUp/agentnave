@@ -1,6 +1,7 @@
 # ADR-0102：Antigravity 交互运行采用原生状态事件
 
-- 状态：已接受
+- 状态：部分修订
+- [ADR-0141](0141-antigravity-runs-over-acp.md) 修订：员工派发的原生 OSC 状态判定随 TUI helper 冻结，ACP 使用协议事件与原生会话记录。
 - 日期：2026-11-18
 - 修订 [ADR-0072](0072-antigravity-interactive-runtime.md) 的 hooks、会话绑定和结束判定，以及 [ADR-0079](0079-agy-screen-activity.md) 的结束判定。
 

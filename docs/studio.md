@@ -37,7 +37,7 @@
 
 普通讨论默认保留原生环境，通过 prompt 约定资料范围和只读操作，具体见 [Skill 的讨论范围与回复](../skills/agentnave-manager/references/studio.md#讨论范围与回复)。AgentNave 不从工具层面禁用席位的工具，也不往会议 prompt 里自动加约束；席位不得做的事由 boss 写进 prompt（ADR-0136）。用户明确要求 AgentNave 准备独立席位目录时，才使用 `isolated`；不因“各自答”或“只看给定材料”自动隔离。
 
-`isolated=true` 时，AgentNave在会话目录下为每席创建独立空目录，调用方的 `cwd` 被忽略；席位照常套用 App 权限档位与默认 options。席位选项只接受 `model`、`effort`（Pi、DeepSeek 另可选 `provider`），其他选项拒绝。会议（隔离与否）都可包含被 `AGENTNAVE_EXCLUDED_PROVIDERS` 排除的 CLI，包括宿主自己的 CLI；排除项只约束 `start_agent`。ADR-0136 之前开的会议续开时，席位记录里本版不再接受的选项（`restricted_tools`，以及 agy 的 `interactive`、`print_timeout`、`disable_slash_commands`）被剔除；原隔离席位按新开隔离席位的规则补套 App 设置。
+`isolated=true` 时，AgentNave在会话目录下为每席创建独立空目录，调用方的 `cwd` 被忽略；席位照常套用 App 权限档位与默认 options。席位选项只接受 `model`、`effort`（Pi、DeepSeek 另可选 `provider`），其他选项拒绝。会议（隔离与否）都可包含被 `AGENTNAVE_EXCLUDED_PROVIDERS` 排除的 CLI，包括宿主自己的 CLI；排除项只约束 `start_agent`。旧会议续开时会剔除已退休的席位选项，包括 `restricted_tools` 与 agy 的 `interactive`、`print_timeout`、`disable_slash_commands`、`project`。原隔离席位按新开隔离席位的规则补套 App 设置。
 
 独立目录不清除旧会话历史，也不禁止 CLI 加载用户级的原生规则或上下文文件，不等于操作系统沙箱。需要排除旧历史时使用新会话。私密指令只保证不被直接转发，席位若在回答中复述，会随公开回答传播，审核时应留意。
 

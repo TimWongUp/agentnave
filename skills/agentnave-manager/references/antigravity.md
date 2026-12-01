@@ -10,13 +10,11 @@ Antigravity 作宿主时按回执 `next` 选择等待方式（App 内外终端�
 {"model": "gemini-3.8-flash", "effort": "high"}
 ```
 
-对应 `agy` CLI，只以交互模式运行，不用 `-p`；要求 agy 1.5.10 或更新版本。
+员工通过 `agy acp` 运行，要求 agy 1.5.1 或更新版本，沿用已有 CLI 登录。用同一原生 `session_id` 续接，可为本轮选择模型与推理档。
 
-服务默认给 Antigravity 派发带上 `"dangerously_skip_permissions": true`（`--dangerously-skip-permissions`），自动批准全部原生工具权限请求，CLI 已存配置不变，回执 `defaults_applied` 会注明；App 不提供其他档位。交互运行时不回答权限框，所以派发必须带 `dangerously_skip_permissions: true`；boss 显式传任一权限键（`mode`、`sandbox`、`dangerously_skip_permissions`）时整档不套用，须同时带 `dangerously_skip_permissions: true`，否则派发被拒。`mode` 与 `sandbox` 是独立选项，不代表 YOLO。
+缺省「完全放开」由服务传入 `dangerously_skip_permissions=true`。「自动」传 `mode=auto`，agy 自动放行常规改动和安全命令，需确认时交 boss 代答。两档都可处理原生提问。见到 `prompt_pending` 按回执调用 `answer_prompt`，权限只答本次请求。档位套用值记在 `defaults_applied`；调用方显式传 `mode`、`sandbox`、`dangerously_skip_permissions` 任一个时，服务不套整档。仅在用户明确要求时显式传这些权限键。
 
-服务通过原生终端事件判断进度。出现原生提问或需要用户输入的弹窗时，任务报受阻并保留会话；请按回执判断是否续接。需要用户决定的事项仍应写进最终回答。
-
-准备阶段信任屏显示目录与派发 `cwd` 为同一目录时，服务自动确认；agy 会将选择永久写进 `~/.gemini/antigravity-cli/settings.json`，这是持久放行先问用户的限定例外。目录不符或未知屏受阻。
+后台工作仍能唤醒本轮时，派发会等后续回复。长时间等待按回执处理；只剩后台工作时取消，可交回已有回复。配额重置时间优先从错误读取，缺失时用 agy 的无界面用量查询。
 
 ## 项目规则
 
@@ -26,6 +24,6 @@ agy 在非空 `cwd` 中会加载项目规则（含 `@[label](path)` 文件引用
 
 在项目内执行任务时，将项目绝对路径传给 `cwd`，并在交接 prompt 中明确同一路径。要求 CLI 将终端工具的 `Cwd` 显式设为该绝对路径，先执行只读 `pwd`，确认一致后再进行项目操作；后续项目命令沿用该目录。目录不符或无法设置时，停止项目操作并报告实际目录。临时交接文件的位置不改变目标目录。
 
-`cwd` 设置 CLI 进程启动目录，不限制内部 Agent 为终端另选 `Cwd`；上述交接要求是行为约束，不是目录隔离或强制保证。验收时核对实际执行证据，不能仅凭启动参数判定目录正确。
+`cwd` 设置 CLI 进程启动目录与原生会话工作目录，不限制内部 Agent 为终端另选 `Cwd`；上述交接要求是行为约束，不是目录隔离或强制保证。验收时核对实际执行证据，不能仅凭启动参数判定目录正确。
 
-`provider_options.project` 用于选择原生项目 ID 或名称，仅在已核对对应项目且调用方明确选择时传入。它不等同于文件系统工作目录；不要把项目路径自动填入该参数作为目录修复。会话续接保持已选择的原生项目，并明确本轮目标目录；不同目录的任务不沿用旧的目录核验结论。
+ACP 用 `cwd` 选择工作目录。`project` 已退休，旧会议续开时自动剔除。不同目录的任务应分别核验实际终端路径。
