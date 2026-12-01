@@ -187,3 +187,5 @@ class InvocationResult:
     reported_model: str | None = None
     # Problems in a run the CLI still reported as finished, such as denied tool calls.
     warnings: tuple[str, ...] = ()
+    capture_incomplete: bool = False
+    progress_heads: tuple[str, ...] = ()

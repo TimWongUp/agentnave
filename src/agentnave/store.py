@@ -16,6 +16,8 @@ from pydantic import BaseModel, Field
 from agentnave.host import HostName, HostSource, RetiredHostName
 from agentnave.locks import lock_file
 from agentnave.models import ProviderOption, RoundOrder
+from agentnave.transport.artifacts import IsolationFacts
+from agentnave.transport.references import ForwardMode
 
 if TYPE_CHECKING:
     from agentnave.db import Database
@@ -67,6 +69,10 @@ class EntryRecord(BaseModel):
     # Set only on forward entries: the referenced workspace message and its origin.
     forward_id: str | None = None
     forward_source: str | None = None
+    forward_mode: ForwardMode = "auto"
+    forward_max_chars: int | None = None
+    checkpoint: bool = False
+    capture_incomplete: bool = False
 
 
 class SessionRecord(BaseModel):
@@ -95,6 +101,7 @@ class SeatRunRecord(BaseModel):
     # Set only in review conversations, once the answer succeeded.
     review: Review | None = None
     committed: bool = False
+    capture_incomplete: bool = False
     prompts: list[dict[str, object]] = Field(default_factory=list[dict[str, object]])
 
 
@@ -140,11 +147,13 @@ class TaskRecord(BaseModel):
     isolation_main_root: str | None = None
     isolation_source_root: str | None = None
     isolation_auto_released: bool = False
+    isolation_facts: IsolationFacts | None = None
     # Set when this thread created or rebuilt the directory; inherited on resume, never from
     # merely running inside it (ADR-0092).
     isolation_owned: bool = False
     # Message ids this task had injected into its prompt; the saved prompt stays the manager's.
     forward: list[str] = Field(default_factory=lambda: [])
+    capture_incomplete: bool = False
     prompts: list[dict[str, object]] = Field(default_factory=list[dict[str, object]])
 
 
@@ -230,6 +239,7 @@ class Conversation(BaseModel):
                         kind="answer",
                         seat=seat.seat_id,
                         text=seat.output,
+                        capture_incomplete=seat.capture_incomplete,
                         reported_model=seat.reported_model,
                         time=seat.finished or unfinished or now(),
                     )

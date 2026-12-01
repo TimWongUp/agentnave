@@ -798,6 +798,7 @@ async def test_output_limit_terminates_provider_without_unbounded_capture(
     result = await asyncio.wait_for(manager.wait(invocation_id), 3)
 
     assert result is not None
+    assert result.capture_incomplete is True
     if exceeds:
         assert result.status is InvocationStatus.FAILED
         assert result.error is not None

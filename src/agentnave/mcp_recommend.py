@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal, cast
 
+from mcp.server.mcpserver.context import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
@@ -13,14 +14,17 @@ from agentnave.mcp_payloads import (
     SeatRecommendationPayload,
     TaskStartPayload,
 )
-from agentnave.mcp_runtime import ManagerSessionId
+from agentnave.mcp_runtime import ManagerSessionId, Runtime, _conversations
 from agentnave.orchestration_roles import ProviderName
 from agentnave.seat_recommendation import (
     Candidate,
     Recommendation,
     RecommendationError,
+    brief_with_forward_heads,
     recommend,
 )
+from agentnave.transport.read_api import reading_scope
+from agentnave.transport.references import ForwardSpecs, parse_reference
 
 
 def _candidate_payload(candidate: Candidate) -> SeatCandidatePayload:
@@ -136,6 +140,43 @@ def recommendation_payload(
     if found.note:
         payload["note"] = found.note
     return payload
+
+
+def forwarded_decision_brief(
+    ctx: Context[Runtime],
+    task: str,
+    forward: ForwardSpecs | None,
+    session: str | None,
+) -> str:
+    if not forward:
+        return task
+    try:
+        conversations = _conversations(ctx)
+        if len(forward) > 20:
+            raise ValueError("forward accepts at most 20 message ids")
+        scope = reading_scope(conversations, session)
+        if not scope:
+            raise ValueError("forwarding needs a known manager session")
+        owners = conversations.db.conversation_workspaces()
+        heads: list[dict[str, str]] = []
+        for item in forward:
+            ref = parse_reference(item if isinstance(item, str) else item.message_id)
+            if owners.get(ref.conversation_id) not in scope:
+                raise ValueError(f"forward id {ref.message_id} is not in this manager workspace")
+            found = conversations.db.forward_head(ref.conversation_id, ref.message_id)
+            if found is None:
+                raise ValueError(
+                    f"forward id {ref.message_id} is not a succeeded task or committed message"
+                )
+            sha, head = found
+            if ref.sha and not sha.startswith(ref.sha):
+                raise ValueError(
+                    f"Version mismatch for {ref.message_id}: current fingerprint is {sha[:8]}"
+                )
+            heads.append(head)
+        return brief_with_forward_heads(task, heads)
+    except (ValueError, OSError) as exc:
+        raise ToolError(str(exc)) from exc
 
 
 async def choose_auto_seat(

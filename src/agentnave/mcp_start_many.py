@@ -13,7 +13,7 @@ from agentnave import mcp_runtime as runtime
 from agentnave.conversations_store import normalize_role
 from agentnave.mcp_isolated import IsolationInput
 from agentnave.mcp_payloads import NotStartedPayload, StartAgentsPayload, TaskStartPayload
-from agentnave.mcp_recommend import recommendation_payload
+from agentnave.mcp_recommend import forwarded_decision_brief, recommendation_payload
 from agentnave.mcp_runtime import (
     ManagerModel,
     ManagerSessionId,
@@ -30,6 +30,7 @@ from agentnave.seat_recommendation import (
     RecommendationError,
     recommend_many,
 )
+from agentnave.transport.references import ForwardMode, ForwardSpecs
 
 MAX_TASKS = 8
 
@@ -79,9 +80,10 @@ class StartTask(BaseModel):
         ),
     ] = None
     forward: Annotated[
-        list[str] | None,
+        ForwardSpecs | None,
         Field(description="Message_ids to inject before this task, as in start_agent."),
     ] = None
+    forward_mode: ForwardMode = "auto"
 
 
 def _unusable(index: int, problem: str) -> ToolError:
@@ -196,19 +198,38 @@ async def start_agents(
         )
     _check_capacity(ctx, len(tasks))
     directories = _directories(tasks, cwd)
+    briefed: list[tuple[str, Literal["read", "write"], bool]] = []
+    by_index: dict[int, Recommendation | RecommendationError | ToolError] = {}
+    indices: list[int] = []
+    for index, one in enumerate(tasks):
+        try:
+            brief = forwarded_decision_brief(ctx, one.prompt, one.forward, manager_session_id)
+        except ToolError as exc:
+            by_index[index] = exc
+        else:
+            indices.append(index)
+            briefed.append((brief, one.access, one.isolation is not None))
     try:
-        found = await recommend_many(
-            [(one.prompt, one.access, one.isolation is not None) for one in tasks],
-            runtime.HOST,
-            runtime.task_excluded_providers(),
+        found = (
+            await recommend_many(
+                briefed,
+                runtime.HOST,
+                runtime.task_excluded_providers(),
+            )
+            if briefed
+            else []
         )
     except RecommendationError as exc:
         raise ToolError(f"{exc.code}: {exc.message}") from None
+    by_index.update(zip(indices, found, strict=True))
     # Writers started together get a directory each, unless the task asked for its own.
     isolate = sum(one.access == "write" for one in tasks) >= 2
     results: list[TaskStartPayload | NotStartedPayload] = []
-    for one, where, chosen in zip(tasks, directories, found, strict=True):
-        if isinstance(chosen, RecommendationError):
+    for index, (one, where) in enumerate(zip(tasks, directories, strict=True)):
+        chosen = by_index[index]
+        if isinstance(chosen, ToolError):
+            results.append(_not_started("invalid_forward", str(chosen)))
+        elif isinstance(chosen, RecommendationError):
             results.append(_not_started(chosen.code, chosen.message))
         else:
             results.append(
@@ -254,6 +275,7 @@ async def _started(
                 role=one.role,
                 seat=chosen.seat,
                 forward=one.forward,
+                forward_mode=one.forward_mode,
                 access=one.access,
                 isolation=IsolationInput() if automatic else one.isolation,
                 manager_model=manager_model,

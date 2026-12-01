@@ -2,6 +2,7 @@
 
 - 状态：已接受
 - 日期：2026-11-03
+- 由 [ADR-0142](0142-structured-context-transport-base.md) 修订：会话库 v6 增加索引表，旧正文在使用时计算索引。
 - 修订 [ADR-0026](0026-sqlite-conversation-store.md)：明确版本号规则与迁移由谁执行。
 - 修订 [ADR-0033](0033-boss-workspace-handover.md)：取代「加列不升 `user_version`，托盘与服务各自补表补列」的做法。
 

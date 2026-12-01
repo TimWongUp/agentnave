@@ -21,7 +21,6 @@ from agentnave.core import InvocationManager
 from agentnave.db import ClaimStatus, Database, Workspace
 from agentnave.follow_up import FollowUpLedger
 from agentnave.group import (
-    Forwarded,
     Group,
     Groups,
     Round,
@@ -52,6 +51,7 @@ from agentnave.store import (
     now,
     write_file,
 )
+from agentnave.transport.forward import Forwarded
 
 type Decision = Literal["publish", "private"]
 type Access = Literal["read", "write"]
@@ -814,6 +814,10 @@ class ConversationStore(Groups):
                 reported_model=item.reported_model,
                 forward_id=item.forward_id,
                 forward_source=item.forward_source,
+                forward_mode=item.forward_mode,
+                forward_max_chars=item.forward_max_chars,
+                capture_incomplete=item.capture_incomplete,
+                checkpoint=item.checkpoint,
             )
             for item in group.entries[len(state.entries) :]
         )
@@ -859,7 +863,9 @@ class ConversationStore(Groups):
                     )
                 elif run.invocation_id is None and run.status in ("pending", "running"):
                     seat.reported_model = None  # a retry has no native model fact yet
-                seat.output = run.result.output if run.result is not None else None
+                if not (run.output_returned and round_.outputs_persisted):
+                    seat.output = run.result.output if run.result is not None else None
+                seat.capture_incomplete = run.result is not None and run.result.capture_incomplete
                 if run.result is None:
                     seat.finished = None  # a retried seat starts over
                 elif seat.finished is None:

@@ -50,7 +50,6 @@ from agentnave.conversations_store import (
 )
 from agentnave.group import (
     Entry,
-    Forwarded,
     Group,
     GroupSeat,
     Round,
@@ -97,6 +96,15 @@ from agentnave.task_isolation import (
 )
 from agentnave.task_start import check_foreign_session, latest_session_task
 from agentnave.threaded import to_thread_keeping, to_thread_uninterrupted
+from agentnave.transport.artifacts import isolation_facts
+from agentnave.transport.attachments import (
+    WORKTREE_ATTACH,
+    drop_registered_package,
+    worktree_package,
+    write_package,
+)
+from agentnave.transport.forward import Forwarded, plan_forwards, slice_forward
+from agentnave.transport.references import ForwardMode, ForwardSpecs, parse_reference
 
 
 def _missing_forward(message_id: str) -> ForwardError:
@@ -112,6 +120,9 @@ class _TaskStartup:
     cleanup_paths: tuple[Path, ...] = ()
     started: bool = False
     slot: AccountSlotClaim | None = None
+    reserved_id: str | None = None
+    attachment: Path | None = None
+    transport_warnings: tuple[str, ...] = ()
 
 
 def _saved_seat_options(seat: SeatRecord) -> dict[str, ProviderOption]:
@@ -175,6 +186,7 @@ class Conversations(ConversationStore):
                 for seat in seats:
                     seat.cwd.mkdir(parents=True, mode=0o700)
             group = self.open(cwd, seats, conversation_id)
+            group.isolated = isolated
             state = Conversation(
                 id=conversation_id,
                 title=title,
@@ -243,6 +255,10 @@ class Conversations(ConversationStore):
                         manager_reported_model=item.manager_reported_model,
                         forward_id=item.forward_id,
                         forward_source=item.forward_source,
+                        checkpoint=item.checkpoint,
+                        capture_incomplete=item.capture_incomplete,
+                        forward_mode=item.forward_mode,
+                        forward_max_chars=item.forward_max_chars,
                     )
                     for item in state.entries
                 ],
@@ -251,6 +267,7 @@ class Conversations(ConversationStore):
                     for seat_id, saved in state.sessions.items()
                 },
                 max((round_.number for round_ in state.rounds), default=0),
+                isolated=state.isolated,
             )
             self.adopt(group)
         return super()._group(group_id)
@@ -267,7 +284,8 @@ class Conversations(ConversationStore):
         manager_model: str | None = None,
         manager_session_id: str | None = None,
         manager_reported_model: str | None = None,
-        forward: list[str] | None = None,
+        forward: ForwardSpecs | None = None,
+        forward_mode: ForwardMode = "auto",
     ) -> Round:
         with self._writing(group_id):
             group = self._group(group_id)
@@ -303,6 +321,9 @@ class Conversations(ConversationStore):
                     manager_reported_model=manager_reported,
                     forward_id=item.message_id,
                     forward_source=item.source,
+                    capture_incomplete=item.capture_incomplete,
+                    forward_mode=forward_mode,
+                    forward_max_chars=item.max_chars,
                 )
                 for item in self._resolve_forwards(forward, session)
             ]
@@ -358,6 +379,7 @@ class Conversations(ConversationStore):
         conversation_id: str,
         text: str,
         *,
+        checkpoint: bool = False,
         manager_model: str | None = None,
         manager_session_id: str | None = None,
     ) -> None:
@@ -374,6 +396,7 @@ class Conversations(ConversationStore):
                     group.rounds,
                     "host",
                     text=text,
+                    checkpoint=checkpoint,
                     manager_host=self.host.name,
                     manager_model=manager_model,
                     manager_reported_model=self._manager_model(state.manager_session),
@@ -451,6 +474,10 @@ class Conversations(ConversationStore):
                             manager_reported_model=item.manager_reported_model,
                             forward_id=item.forward_id,
                             forward_source=item.forward_source,
+                            checkpoint=item.checkpoint,
+                            capture_incomplete=item.capture_incomplete,
+                            forward_mode=item.forward_mode,
+                            forward_max_chars=item.forward_max_chars,
                         )
                         for item in added
                     )
@@ -575,14 +602,15 @@ class Conversations(ConversationStore):
     # Forwards
 
     def _resolve_forwards(
-        self, forward: list[str] | None, manager_session: str | None
+        self, forward: ForwardSpecs | None, manager_session: str | None
     ) -> list[Forwarded]:
         """Validate and read every referenced message; reject the whole batch on any problem."""
         if not forward:
             return []
         if len(forward) > _MAX_FORWARD:
             raise ForwardError(f"forward accepts at most {_MAX_FORWARD} message ids")
-        repeated = sorted({item for item in forward if forward.count(item) > 1})
+        keys = [item if isinstance(item, str) else item.model_dump_json() for item in forward]
+        repeated = sorted({item for item in keys if keys.count(item) > 1})
         if repeated:
             raise ForwardError("forward message ids must be unique: " + ", ".join(repeated))
         if manager_session is None:
@@ -593,7 +621,24 @@ class Conversations(ConversationStore):
         self.scan()  # Include records another server saved.
         boss = self._bosses.get(manager_session)
         linked = self.db.linked_sources(manager_session, boss[0] if boss else None)
-        return [self._resolve_forward(item, manager_session, linked) for item in forward]
+        try:
+            selected: list[Forwarded] = []
+            for item in forward:
+                value = item if isinstance(item, str) else item.message_id
+                ref = parse_reference(value)
+                source = self._resolve_forward(ref.message_id, manager_session, linked)
+                if isinstance(item, str) and not (ref.anchor or ref.sha):
+                    selected.append(source)
+                else:
+                    index = self.db.message_index(
+                        source.message_id, source.text, source.capture_incomplete
+                    )
+                    selected.append(slice_forward(source, item, index))
+            return selected
+        except ForwardError:
+            raise
+        except ValueError as exc:
+            raise ForwardError(f"Invalid forward: {exc}") from exc
 
     def _resolve_forward(
         self, message_id: str, manager_session: str, linked: set[str] | frozenset[str] = frozenset()
@@ -626,6 +671,7 @@ class Conversations(ConversationStore):
                 task.output,
                 prefix
                 + _task_source(task, task_identity(record.state, task, naming_peers(record))),
+                capture_incomplete=task.capture_incomplete,
             )
         if not local.isascii() or not local.isdigit():
             raise _missing_forward(message_id)
@@ -637,7 +683,12 @@ class Conversations(ConversationStore):
             raise ForwardError(f"forward id {message_id} is an absent entry, not a message")
         if entry.kind not in ("answer", "host", "task", "forward"):
             raise ForwardError(f"forward id {message_id} is not a committed message")
-        return Forwarded(message_id, entry.text or "", prefix + _entry_source(record.state, entry))
+        return Forwarded(
+            message_id,
+            entry.text or "",
+            prefix + _entry_source(record.state, entry),
+            capture_incomplete=entry.capture_incomplete,
+        )
 
     def task_message_id(self, invocation_id: str) -> str | None:
         """The saved task's message id, once it reached a terminal state."""
@@ -734,7 +785,8 @@ class Conversations(ConversationStore):
         manager_session_id: str | None = None,
         role: str | None = None,
         seat: str | None = None,
-        forward: list[str] | None = None,
+        forward: ForwardSpecs | None = None,
+        forward_mode: ForwardMode = "auto",
         access: str | None = None,
         isolation_requested: bool = False,
         isolation_ref: str | None = None,
@@ -789,11 +841,20 @@ class Conversations(ConversationStore):
                 )
             request = startup.hold.request
             if forwarded:
-                request = replace(request, prompt=forwarded_prompt(forwarded, prompt))
+                request = self._prepare_forward_delivery(
+                    startup,
+                    request,
+                    forwarded,
+                    forward_mode,
+                    conversation_id,
+                    manager_session,
+                    title,
+                )
             prepared = self.manager.prepare(request)
             startup.cleanup_paths = tuple(Path(path) for path in prepared.cleanup_paths)
             # Held by the run until it ends: no other server can resume this session meanwhile.
-            startup.native_lock = self.manager.reserve(request)
+            if startup.native_lock is None:
+                startup.native_lock = self.manager.reserve(request)
             record = self._bind_task_record(
                 startup, request, conversation_id, manager_session, title
             )
@@ -812,20 +873,79 @@ class Conversations(ConversationStore):
             task.isolation_owned = info is not None and startup.hold.owns_isolation
             record.state.tasks.append(task)
             self._persist(record)
-            invocation_id = self._launch_prepared_task(startup, record, task, request, prepared)
-            self.manager.on_run_end(invocation_id, startup.slot.release)
-            startup.native_lock = None  # the run releases it when it ends
-            startup.started = True
-            startup.hold.consumed = True
-            self.running_tasks[task.id] = invocation_id
-            self.task_invocations[invocation_id] = (record.state.id, task.id)
-            self._ensure_live_writer(record)
-            collector = asyncio.create_task(self._collect(record, task.id, invocation_id))
-            self.collectors.add(collector)
-            collector.add_done_callback(self.collectors.discard)
-            return TaskStart(invocation_id, record.state.id, declared, info, startup.hold.warnings)
+            return self._start_prepared_task(startup, record, task, request, prepared)
         finally:
             self._cleanup_task_startup(startup)
+
+    def _start_prepared_task(
+        self,
+        startup: _TaskStartup,
+        record: Record,
+        task: TaskRecord,
+        request: InvocationRequest,
+        prepared: PreparedCommand,
+    ) -> TaskStart:
+        hold, slot = startup.hold, startup.slot
+        assert hold is not None and slot is not None
+        invocation_id = self._launch_prepared_task(startup, record, task, request, prepared)
+        self.manager.on_run_end(invocation_id, slot.release)
+        startup.native_lock = None  # the run releases it when it ends
+        startup.started = True
+        hold.consumed = True
+        self.running_tasks[task.id] = invocation_id
+        self.task_invocations[invocation_id] = (record.state.id, task.id)
+        self._ensure_live_writer(record)
+        collector = asyncio.create_task(self._collect(record, task.id, invocation_id))
+        self.collectors.add(collector)
+        collector.add_done_callback(self.collectors.discard)
+        return TaskStart(
+            invocation_id,
+            record.state.id,
+            task.access,
+            hold.info,
+            (*hold.warnings, *startup.transport_warnings),
+        )
+
+    def _prepare_forward_delivery(
+        self,
+        startup: _TaskStartup,
+        request: InvocationRequest,
+        forwarded: list[Forwarded],
+        mode: ForwardMode,
+        conversation_id: str | None,
+        session: str | None,
+        title: str | None,
+    ) -> InvocationRequest:
+        inline, material = plan_forwards(forwarded, mode)
+        if not material or mode == "inline":
+            if material:
+                startup.transport_warnings = (
+                    "Forward exceeded the inline budget; delivered an overview.",
+                )
+            return replace(request, prompt=forwarded_prompt(inline, request.prompt))
+        hold = startup.hold
+        assert hold is not None
+        package = None
+        if hold.info is not None and hold.lease is not None:
+            reserved_id = str(uuid4())
+            package = worktree_package(Path(hold.info.path), material, reserved_id)
+            if package is not None:
+                startup.reserved_id = reserved_id
+        if package is None:
+            # Bind under the native lock before opening the receiving conversation's data root.
+            startup.native_lock = self.manager.reserve(request)
+            record = self._bind_task_record(startup, request, conversation_id, session, title)
+            try:
+                package = write_package(self.root, ("attachments", record.state.id), material)
+            except (OSError, ValueError):
+                startup.transport_warnings = (
+                    "Forward attachment unavailable; delivered the budgeted inline overview.",
+                )
+        startup.attachment = package
+        prompt = forwarded_prompt(inline, request.prompt)
+        if package is not None:
+            prompt = f"Forwarded data attachment index: {package / 'INDEX.md'}\n\n{prompt}"
+        return replace(request, prompt=prompt)
 
     def _new_task_record(
         self,
@@ -889,6 +1009,7 @@ class Conversations(ConversationStore):
                     on_settled=on_settled,
                     # Settlement exists only for a run in an isolated dir.
                     isolated=True,
+                    reserved_id=startup.reserved_id,
                 )
             return self.manager.start(
                 request,
@@ -1049,15 +1170,22 @@ class Conversations(ConversationStore):
                 owns_isolation and hold.request.read_only and status == InvocationStatus.SUCCEEDED
             )
             try:
+                attachment_cleaned = (
+                    startup.attachment is None
+                    or startup.attachment.parent.name != WORKTREE_ATTACH
+                    or drop_registered_package(startup.attachment)
+                )
                 summary, warnings = self.isolated.settle_task(
                     info.id,
                     workspace_id=workspace_id,
                     lease=lease,
-                    auto_release=auto_release,
+                    auto_release=auto_release and attachment_cleaned,
                     fallback_path=info.path,
                     fallback_branch=info.branch,
                 )
                 self.isolation_summaries[invocation_id] = summary
+                if not attachment_cleaned:
+                    warnings.append("Could not remove this invocation's worktree attachment.")
                 if warnings:
                     self.settlement_warnings[invocation_id] = warnings
             finally:
@@ -1089,11 +1217,13 @@ class Conversations(ConversationStore):
             if startup.native_lock is not None:
                 release_and_remove(startup.native_lock, Path(startup.native_lock.name))
 
-        steps: list[Callable[[], None]] = []
+        steps: list[Callable[[], object]] = []
         if not startup.started:
             if startup.slot is not None:
                 steps.append(startup.slot.release)
             steps.append(drop_files)
+            if (package := startup.attachment) is not None:
+                steps.append(lambda: drop_registered_package(package))
         steps.append(give_back)
         if (record := startup.record) is not None:
             steps.append(lambda: self._release_idle(record))
@@ -1174,14 +1304,17 @@ class Conversations(ConversationStore):
             task = next(item for item in record.state.tasks if item.id == task_id)
             task.status = status
             task.output = result.output
+            task.capture_incomplete = result.capture_incomplete
             task.session_id = result.session_id or task.session_id
             task.elapsed_ms = result.duration_ms
             task.reported_model = result.reported_model or task.reported_model
             task.error = error
             task.prompts = self._prompt_audit(task.prompts, invocation_id)
             summary = self.isolation_summaries.get(invocation_id)
-            if summary is not None and summary.auto_released:
-                task.isolation_auto_released = True
+            if summary is not None:
+                task.isolation_facts = isolation_facts(summary)
+                if summary.auto_released:
+                    task.isolation_auto_released = True
 
         error = result.error
         # Keep the provider's own message like a seat does; older records hold only the code.

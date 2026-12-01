@@ -23,6 +23,8 @@ from agentnave.locks import (
     lock_file,
     locked_conversations,
     release_and_remove,
+    remove_attachment_dir,
+    remove_attachments,
     remove_seat,
     remove_seats,
 )
@@ -68,20 +70,25 @@ def _sweep_locks(
             _LOG.exception("History retention skipped orphan lock %s", path)
 
 
-def _sweep_seats(
-    connection: sqlite3.Connection, root: Path, now: float, stopped: Callable[[], bool]
+def _sweep_directories(
+    connection: sqlite3.Connection,
+    root: Path,
+    now: float,
+    stopped: Callable[[], bool],
+    name: str,
+    remove: Callable[[Path, str], bool],
 ) -> None:
-    if not contained_directory(root / "seats") or not contained_directory(root / "locks"):
+    if not contained_directory(root / name) or not contained_directory(root / "locks"):
         return
-    for seat in (root / "seats").glob("*"):
+    for directory in (root / name).glob("*"):
         if stopped():
             break
         try:
-            id_ = seat.name
+            id_ = directory.name
             path = conversation_lock_path(root, id_)
             if path is None or _exists(connection, id_):
                 continue
-            info = seat.lstat()
+            info = directory.lstat()
             if (
                 not (stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode))
                 or now - info.st_mtime < _INTERVAL
@@ -89,12 +96,21 @@ def _sweep_seats(
                 continue
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             with lock_file(path, "Conversation is in use") as guard:
-                if not _exists(connection, id_) and remove_seat(root, id_):
+                if not _exists(connection, id_) and remove(root, id_):
                     release_and_remove(guard, path)
         except (FileNotFoundError, ValueError):
             continue
         except Exception:
-            _LOG.exception("History retention skipped orphan seat %s", seat)
+            _LOG.exception("History retention skipped orphan directory %s", directory)
+
+
+def _sweep_attachments(
+    connection: sqlite3.Connection,
+    root: Path,
+    now: float,
+    stopped: Callable[[], bool],
+) -> None:
+    _sweep_directories(connection, root, now, stopped, "attachments", remove_attachment_dir)
 
 
 def _expire_handovers(connection: sqlite3.Connection, cutoff: int) -> None:
@@ -208,7 +224,12 @@ def _eligible(connection: sqlite3.Connection, ids: list[str], cutoff: int) -> bo
         return False
     for id_ in ids:
         row = connection.execute(_CANDIDATE, (id_,)).fetchone()
-        if row is None or row[1] is None or row[2]:
+        if row is None or row[2]:
+            return False
+        if row[1] is None:
+            _LOG.warning(
+                "History retention skipped conversation %s: unreadable or missing view", id_
+            )
             return False
         try:
             view = cast(dict[str, object], json.loads(row[1]))
@@ -254,6 +275,7 @@ def _remove_locked(connection: sqlite3.Connection, root: Path, ids: list[str], c
             prune_workspace_links(connection)
             connection.commit()
             remove_seats(root, ids)
+            remove_attachments(root, ids)
             return True
         finally:
             if connection.in_transaction:
@@ -329,7 +351,8 @@ def cleanup(
             return 0
         current = time.time() if now is None else now
         _sweep_locks(connection, root, current, stopped)
-        _sweep_seats(connection, root, current, stopped)
+        _sweep_directories(connection, root, current, stopped, "seats", remove_seat)
+        _sweep_attachments(connection, root, current, stopped)
         if stopped():
             return 0
         _expire_handovers(connection, int((current - 90 * _INTERVAL) * 1000))

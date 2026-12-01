@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from contextlib import suppress
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -49,6 +50,14 @@ from agentnave.members import list_members as read_member_list
 from agentnave.models import ACCOUNT_ID
 from agentnave.native_sessions import shared_session_id
 from agentnave.store import Conversation, Record
+from agentnave.transport.read_api import (
+    HistoryMode,
+    HistoryQuery,
+    HistoryScope,
+    pack_timeline,
+    query_history,
+    reading_scope,
+)
 
 # Finished runs a list shows; running ones are always shown.
 _FINISHED_SHOWN = 10
@@ -460,7 +469,7 @@ async def handover(
 
 
 async def read_conversation(
-    conversation_id: str,
+    conversation_id: str | None = None,
     since_round: Annotated[
         int,
         Field(
@@ -484,6 +493,15 @@ async def read_conversation(
             )
         ),
     ] = False,
+    mode: HistoryMode = "timeline",
+    refs: Annotated[list[str] | None, Field(min_length=1, max_length=50)] = None,
+    query: Annotated[str | None, Field(min_length=1, max_length=500)] = None,
+    file_filter: str | None = None,
+    scope: HistoryScope = "conversation",
+    manager_session_id: ManagerSessionId = None,
+    max_chars_per_item: Annotated[int | None, Field(ge=1)] = None,
+    regex: bool = False,
+    cursor: str | None = None,
     *,
     ctx: Context[Runtime],
 ) -> dict[str, Any]:
@@ -492,20 +510,76 @@ async def read_conversation(
     Private: never forward the whole result to seats.
     """
     conversations = _conversations(ctx)
+    snapshots = ctx.request_context.lifespan_context.transport_snapshots
+    owner = f"history:{conversations.boss_key_of(manager_session_id)}:{conversation_id}"
     try:
+        if cursor is not None:
+            items, following = snapshots.page(owner, cursor)
+            return {
+                "items": items,
+                **({"cursor": following, "cursor_lifetime": "process"} if following else {}),
+            }
+        if scope == "conversation" and conversation_id is None:
+            raise ValueError("conversation_id is required unless using workspace scope")
+        search = query is not None or file_filter is not None
+        structured = scope == "workspace" or mode != "timeline" or refs is not None or search
+        if refs is not None and (search or mode != "timeline" or since_round or limit is not None):
+            raise ValueError("refs cannot be combined with search, mode, since_round or limit")
+        if structured and include_private:
+            raise ValueError("include_private applies only to the conversation timeline")
+        if max_chars_per_item is not None and structured:
+            raise ValueError("max_chars_per_item applies only to the conversation timeline")
+        if regex and query is None:
+            raise ValueError("regex requires query")
+        if search and mode != "timeline":
+            raise ValueError("search cannot be combined with index or artifacts mode")
+        if structured:
+            return query_history(
+                conversations,
+                HistoryQuery(
+                    conversation_id,
+                    mode,
+                    scope,
+                    manager_session_id,
+                    refs,
+                    query,
+                    file_filter,
+                    regex,
+                    since_round,
+                    limit,
+                ),
+                snapshots,
+                owner,
+            )
+        assert conversation_id is not None
         record = conversations.record(conversation_id)
         writable = record.refresh()
+        current = conversations.reading_workspace(manager_session_id)
+        source = record.state.manager_session
+        if (
+            manager_session_id is not None
+            and current is not None
+            and source is not None
+            and source not in reading_scope(conversations, manager_session_id)
+        ):
+            raise ValueError("Unknown or inaccessible conversation_id")
+        # Direct handover can read public history, never another workspace's review queue.
+        own = current == source
+        if include_private and not own:
+            raise ValueError("Private timeline requires the conversation's manager workspace")
+        data = views.timeline(
+            record.state,
+            since_round=since_round,
+            include_private=include_private,
+            include_pending=own,
+            limit=limit,
+            peers=naming_peers(record),
+        ) | {"writable": writable}
+        return pack_timeline(conversations, data, max_chars_per_item, snapshots, owner)
     except KeyError as exc:
         raise ToolError("Unknown conversation_id; use list.") from exc
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, re.error) as exc:
         raise _rejected(exc) from exc
-    return views.timeline(
-        record.state,
-        since_round=since_round,
-        include_private=include_private,
-        limit=limit,
-        peers=naming_peers(record),
-    ) | {"writable": writable}
 
 
 __all__ = [

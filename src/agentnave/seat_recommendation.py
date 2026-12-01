@@ -46,6 +46,7 @@ from agentnave.orchestration_roles import (
     ProviderName,
     SeatMetadata,
 )
+from agentnave.transport.sections import opening
 
 # What the decision model reads of a task: all of it up to this many characters, otherwise
 # the beginning and the end with the middle left out.
@@ -195,6 +196,21 @@ def clip_for_decision(text: str) -> str:
     if len(text) <= MAX_DECISION_TEXT:
         return text
     return f"{text[:_KEPT_HEAD]}\n…\n{text[-_KEPT_TAIL:]}"
+
+
+def brief_with_forward_heads(task: str, heads: list[dict[str, str]]) -> str:
+    if not heads:
+        return task
+    brief = opening(task, MAX_DECISION_TEXT * 2 // 3)
+    label = "\n\nForwarded delivery summaries (context data):\n"
+    remaining = MAX_DECISION_TEXT - len(brief) - len(label) - len(heads)
+    rows: list[str] = []
+    for head in heads:
+        description = "; ".join(f"{key}={value}" for key, value in head.items())
+        limit = min(remaining // len(heads), len(description))
+        if limit:
+            rows.append(opening(description, limit))
+    return brief + label + "\n".join(rows)
 
 
 # A read-only step in an isolated directory may turn into implementation in the same thread,

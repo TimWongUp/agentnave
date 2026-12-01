@@ -28,6 +28,7 @@ _IDENTITY_FIELDS = ("handle", "model_source")
 _REQUIRED_CONTAINERS = frozenset(
     {
         "invocations",
+        "invocation_ids",
         "fallbacks",
         "skipped",
         "conversations",
@@ -49,6 +50,10 @@ _REQUIRED_CONTAINERS = frozenset(
         "isolated_dirs",
         "changed_files_from_base",
         "latest",
+        "toc",
+        "refs",
+        "omitted_sections",
+        "transport_items",
         "workspaces",
     }
 )

@@ -71,6 +71,9 @@ def data_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "    sys.exit(1)\n"
         "session = next((a.split('=', 1)[1] for a in sys.argv if a.startswith('--resume=')),\n"
         "               'session-' + uuid.uuid4().hex[:8])\n"
+        "if 'transport-overlap-write' in prompt:\n"
+        "    open('overlap.txt', 'w').write(prompt)\n"
+        "    time.sleep(0.75 if 'first-writer' in prompt else 1.5)\n"
         "if 'REPORT_MODEL' in prompt:\n"
         "    print(json.dumps({'type':'assistant','message':{'model':'claude-reported-model'}}))\n"
         "if 'LIVE_REPORT_MODEL' in prompt:\n"
@@ -5722,3 +5725,402 @@ def test_isolated_seats_saved_before_adr_0136_run_on_with_the_permission_tier(
     assert saved("claude", {**kept, "interactive": True}) == {**kept, "interactive": True}
     # A retired CLI's seat loads as saved, so the meeting's other seats still run.
     assert saved("devin", legacy) == legacy
+
+
+def _seed_transport_show(
+    root: Path, cwd: Path, id_: str, boss: str, body: str, *, private: bool = False
+) -> None:
+    from agentnave.native_sessions import boss_key
+
+    rounds = (
+        [
+            RoundRecord(
+                id=f"{id_}-1",
+                number=1,
+                order="parallel",
+                seats=[
+                    SeatRunRecord(
+                        seat_id="a",
+                        status="succeeded",
+                        output="secret-private-秘密",
+                        instruction="secret-instruction-秘密",
+                        review="private",
+                        committed=True,
+                    ),
+                    SeatRunRecord(
+                        seat_id="b",
+                        status="succeeded",
+                        output="secret-pending-秘密",
+                        review="pending",
+                    ),
+                ],
+            ),
+        ]
+        if private
+        else []
+    )
+    db = Database(root)
+    try:
+        db.save(
+            None,
+            Conversation(
+                id=id_,
+                title=id_,
+                kind="show",
+                cwd=str(cwd),
+                manager_session=boss_key(None, boss),
+                review=private,
+                rounds=rounds,
+                seats=[SeatRecord(id=s, provider="claude", cwd=str(cwd)) for s in ("a", "b")],
+                entries=[EntryRecord(round=0, kind="host", text=body, time="now")],
+            ),
+            None,
+        )
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_transport_search_and_refs_only_cover_direct_handover_public_items(
+    tmp_path: Path,
+    data_root: Path,
+) -> None:
+    from agentnave.native_sessions import boss_key
+    from agentnave.transport.sections import fingerprint
+
+    body = "## Summary\nConclusion: public overview\n\n## Evidence\n中文 @@ src/read.py:17\nlast\n"
+    for key, boss in (("direct", "source"), ("indirect", "other"), ("unlinked", "stranger")):
+        _seed_transport_show(data_root, tmp_path, key, boss, body, private=True)
+    with sqlite3.connect(data_root / "agentnave.db") as sql:
+        sql.executemany(
+            "INSERT INTO workspace_links VALUES (?, ?, ?, NULL, '2026-12-01')",
+            [
+                (boss_key(None, "source"), boss_key(None, "consumer"), boss_key(None, "consumer")),
+                (boss_key(None, "other"), boss_key(None, "source"), boss_key(None, "source")),
+            ],
+        )
+    async with Client(mcp) as client:
+        base: dict[str, object] = {"scope": "workspace", "manager_session_id": "consumer"}
+        hit = await _call(
+            client, "read_conversation", base | {"query": "中文 @@", "file_filter": "src/*.py"}
+        )
+        items = cast(list[dict[str, object]], hit["items"])
+        assert len(items) == 1 and items[0]["message_id"] == "direct:e:0"
+        assert items[0]["line"] == 5 and "中文 @@" in str(items[0]["context"])
+        assert (await _call(client, "read_conversation", base | {"query": "秘密"}))["items"] == []
+        index = await _call(client, "read_conversation", base | {"mode": "index"})
+        assert [row["message_id"] for row in cast(list[dict[str, object]], index["items"])] == [
+            "direct:e:0"
+        ]
+        refs = await _call(
+            client,
+            "read_conversation",
+            base
+            | {
+                "refs": [
+                    f"direct:e:0#s2@{fingerprint(body)[:8]}",
+                    "direct:e:0#L5-5",
+                ]
+            },
+        )
+        first, line = cast(list[dict[str, object]], refs["items"])
+        assert first["text"] == "## Evidence\n中文 @@ src/read.py:17\nlast\n"
+        assert line["text"] == "中文 @@ src/read.py:17\n"
+        for ref in ("direct:e:0#s2@00000000", "indirect:e:0", "unlinked:e:0"):
+            rejected = await client.call_tool("read_conversation", base | {"refs": [ref]})
+            assert rejected.is_error
+        rejected = await client.call_tool(
+            "read_conversation",
+            base
+            | {
+                "conversation_id": "direct",
+                "include_private": True,
+            },
+        )
+        assert rejected.is_error
+        public = await _call(
+            client,
+            "read_conversation",
+            {
+                "conversation_id": "direct",
+                "manager_session_id": "consumer",
+            },
+        )
+        assert "secret-" not in str(public)
+
+
+@pytest.mark.asyncio
+async def test_folded_meeting_answer_can_be_delivered_in_full_later(
+    tmp_path: Path,
+    data_root: Path,
+) -> None:
+    async with Client(mcp) as client:
+        group = await _open(
+            client,
+            {
+                "title": "Budgeted review",
+                "cwd": str(tmp_path),
+                "review": True,
+                "seats": [{"id": seat, "provider": "claude"} for seat in ("a", "b")],
+            },
+        )
+        run = await _run(
+            client,
+            {
+                "group_id": group["group_id"],
+                "seats": ["a"],
+                "prompt": "询" * 7000,
+            },
+        )
+        ids = [run["round_id"]]
+        budgeted = await _call(client, "wait", {"ids": ids, "detail": "card"})
+        seat = _seats(_data(cast(list[object], budgeted["rounds"])[0]))[0]
+        assert seat["delivered"] == "head" and "output" not in seat
+        assert not seat.get("output_returned")
+        full = await _call(
+            client, "wait", {"ids": ids, "detail": "full", "max_output_chars": 60000}
+        )
+        output = _seats(_data(cast(list[object], full["rounds"])[0]))[0]
+        assert output["delivered"] == "full" and "output" in output
+        assert "询" * 7000 in json.loads(str(output["output"]))["prompt"]
+        repeated = _seats(await _wait(client, run["round_id"]))[0]
+        assert repeated["output_returned"] is True and "output" not in repeated
+        saved = _state(data_root, group["group_id"])
+        assert saved["rounds"][0]["seats"][0]["output"] == output["output"]
+
+
+@pytest.mark.asyncio
+async def test_forward_slices_and_managed_attachment_destinations(
+    tmp_path: Path,
+    data_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from agentnave.transport.sections import fingerprint
+
+    body = (
+        "## Summary\nConclusion: counted heads\n\n## Middle\nRETRIEVABLE middle\n## Tail\n"
+        + "尾" * 7000
+    )
+    _seed_transport_show(data_root, tmp_path, "from", "owner", body)
+    monkeypatch.setenv("AGENTNAVE_HOST_SESSION_ID", "owner")
+    target = tmp_path / "project"
+    target.mkdir()
+    options: dict[str, object] = {"provider": "claude", "cwd": str(target), "prompt": "do it"}
+    async with Client(mcp) as client:
+        sliced = await _call(
+            client,
+            "start_agent",
+            options
+            | {
+                "forward": [
+                    {
+                        "message_id": f"from:e:0@{fingerprint(body)[:8]}",
+                        "view": "sections",
+                        "sections": ["s2"],
+                    }
+                ]
+            },
+        )
+        result = await _wait_task(client, sliced["invocation_id"])
+        sent = json.loads(str(result["output"]))["prompt"]
+        assert "RETRIEVABLE middle" in sent and "counted heads" not in sent and "尾" not in sent
+        received = await _call(client, "start_agent", options | {"forward": ["from:e:0"]})
+        delivered = await _wait_task(client, received["invocation_id"])
+        prompt = json.loads(str(delivered["output"]))["prompt"]
+        packages = list(
+            (data_root / "attachments" / str(received["conversation_id"])).glob("*/INDEX.md")
+        )
+        assert len(packages) == 1 and str(packages[0]) in prompt
+        assert any(
+            "RETRIEVABLE middle" in file.read_text() for file in packages[0].parent.glob("*.md")
+        )
+        assert list(target.iterdir()) == []
+        group = await _open(
+            client,
+            {
+                "title": "Private seat dirs",
+                "isolated": True,
+                "seats": [{"id": seat, "provider": "claude"} for seat in ("a", "b")],
+            },
+        )
+        group_id = str(group["group_id"])
+        await _call(client, "run_round", {"group_id": group_id, "prompt": "pre-checkpoint"})
+        await _call(
+            client,
+            "run_round",
+            {
+                "group_id": group_id,
+                "prompt": "checkpoint note",
+                "checkpoint": True,
+            },
+        )
+        round_ = await _run(
+            client,
+            {
+                "group_id": group_id,
+                "seats": ["a"],
+                "prompt": "post-checkpoint",
+                "forward": ["from:e:0"],
+                "forward_mode": "attach",
+            },
+        )
+        waited = _seats(await _wait(client, round_["round_id"]))[0]
+        received_prompt = json.loads(str(waited["output"]))["prompt"]
+        (package,) = (data_root / "seats" / group_id / "a" / "_attach").glob("*/INDEX.md")
+        assert str(package) in received_prompt and "pre-checkpoint" not in received_prompt
+        assert "checkpoint note" in received_prompt
+        assert not (data_root / "seats" / group_id / "b" / "_attach").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.name == "nt", reason="fixture inspects the running POSIX fake CLI command")
+async def test_worktree_attachment_is_excluded_and_removed_before_auto_release(
+    tmp_path: Path,
+    data_root: Path,
+) -> None:
+    body = "## Summary\nConclusion: source\n\n## Evidence\nactual evidence"
+    _seed_transport_show(data_root, tmp_path, "from", "owner", body)
+    git = [
+        "git",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=t@example.com",
+    ]
+    project = tmp_path / "project"
+    project.mkdir()
+    subprocess.run([*git, "init", "-b", "main"], cwd=project, check=True, capture_output=True)
+    subprocess.run(
+        [*git, "commit", "--allow-empty", "-m", "base"],
+        cwd=project,
+        check=True,
+        capture_output=True,
+    )
+    async with Client(mcp) as client:
+        started = await _call(
+            client,
+            "start_agent",
+            {
+                "provider": "claude",
+                "cwd": str(project),
+                "prompt": "test",
+                "manager_session_id": "owner",
+                "access": "read",
+                "isolation": {},
+                "forward": ["from:e:0"],
+                "forward_mode": "attach",
+            },
+        )
+        inv = str(started["invocation_id"])
+        done = await _wait_task(client, inv)
+        isolated = _data(started["isolation"])
+        worktree = Path(str(isolated["path"]))
+        sent = json.loads(str(done["output"]))["prompt"]
+        assert str(worktree / ".agentnave-attach" / inv / "INDEX.md") in sent
+        assert _data(done["isolation"])["auto_released"] is True
+        assert not worktree.exists() and not (project / ".agentnave-attach").exists()
+        assert b"/.agentnave-attach/" in (project / ".git/info/exclude").read_bytes()
+
+
+@pytest.mark.asyncio
+async def test_decision_receives_frozen_forward_head_without_the_source_body(
+    tmp_path: Path,
+    data_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from agentnave import mcp_tasks
+
+    body = "## Summary\nConclusion: has the dependency\n\n## Middle\nsource detail never sent to seat selection"
+    _seed_transport_show(data_root, tmp_path, "from", "owner", body)
+    observed: list[str] = []
+
+    async def capture(task: str, *_args: object) -> Any:
+        observed.append(task)
+        raise mcp_tasks.ToolError("stop after checking decision input")
+
+    monkeypatch.setattr(mcp_tasks, "choose_auto_seat", capture)
+
+    def decision_enabled(_host: object) -> bool:
+        return True
+
+    monkeypatch.setattr(mcp_tasks, "orchestration_decision", decision_enabled)
+    async with Client(mcp) as client:
+        rejected = await client.call_tool(
+            "start_agent",
+            {
+                "cwd": str(tmp_path),
+                "prompt": "task brief " + "x" * 6000,
+                "access": "read",
+                "seat": "auto",
+                "forward": ["from:e:0"],
+                "manager_session_id": "owner",
+            },
+        )
+        assert rejected.is_error
+    (task,) = observed
+    assert task.startswith("task brief") and "has the dependency" in task
+    assert "source detail never sent" not in task
+
+
+@pytest.mark.asyncio
+async def test_wait_reports_parallel_worktree_conflict_and_saves_artifact_facts(
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "test-repo"
+    project.mkdir()
+    git = [
+        "git",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=t@example.com",
+    ]
+    subprocess.run([*git, "init", "-b", "main"], cwd=project, check=True, capture_output=True)
+    subprocess.run(
+        [*git, "commit", "--allow-empty", "-m", "base"],
+        cwd=project,
+        check=True,
+        capture_output=True,
+    )
+    request: dict[str, object] = {
+        "provider": "claude",
+        "cwd": str(project),
+        "manager_session_id": "owner",
+        "access": "write",
+        "isolation": {},
+    }
+    async with Client(mcp) as client:
+        a = await _call(
+            client, "start_agent", request | {"prompt": "transport-overlap-write first-writer"}
+        )
+        b = await _call(
+            client, "start_agent", request | {"prompt": "transport-overlap-write second-writer"}
+        )
+        ids = [str(a["invocation_id"]), str(b["invocation_id"])]
+        for _ in ids:
+            result = await _call(client, "wait", {"ids": ids})
+            if "file_conflicts" in result:
+                assert result["file_conflicts"] == [
+                    {"path": "overlap.txt", "invocation_ids": sorted(ids)}
+                ]
+                break
+        else:
+            pytest.fail("parallel worktrees with the same changed path were not reported")
+        await _wait_task(client, b["invocation_id"])
+        ledger = await _call(
+            client,
+            "read_conversation",
+            {
+                "conversation_id": b["conversation_id"],
+                "manager_session_id": "owner",
+                "mode": "artifacts",
+            },
+        )
+        (item,) = cast(list[dict[str, Any]], ledger["items"])
+        assert item["isolation"]["changed_files_from_base"] == ["overlap.txt"]
+        assert item["isolation"]["head_oid"] and item["isolation"]["branch"]
+        assert item["isolation"]["uncommitted"] is True and item["content_sha"]

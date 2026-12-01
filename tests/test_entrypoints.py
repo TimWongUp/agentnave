@@ -747,7 +747,8 @@ async def test_mcp_blocker_interrupts_default_wait_with_bounded_public_output(
         assert "DO_NOT_RETURN" not in str(payload)
         assert "provider_usage" not in payload
         peek = _first(await client.call_tool("wait", {"ids": [invocation_id], "wait_seconds": 0}))
-        assert peek["output"] == "旧" * 997 + "新进展"
+        assert peek["progress_heads"] == ["旧" * 200]
+        assert "output" not in peek
         assert "DO_NOT_RETURN" not in str(peek)
         hidden = _first(
             await client.call_tool(
@@ -762,8 +763,8 @@ async def test_mcp_blocker_interrupts_default_wait_with_bounded_public_output(
         later_peek = _first(
             await client.call_tool("wait", {"ids": [invocation_id], "wait_seconds": 0})
         )
-        assert later_peek["output"] == peek["output"]
-        assert cast(int, later_peek["output_age_ms"]) > cast(int, peek["output_age_ms"])
+        assert later_peek["progress_heads"] == peek["progress_heads"]
+        assert cast(int, later_peek["progress_age_ms"]) > cast(int, peek["progress_age_ms"])
         cancelled = await client.call_tool("cancel", {"id": invocation_id})
         assert _payload(_payload(cancelled.structured_content)["invocation"])["status"] == (
             "cancelled"
@@ -796,6 +797,9 @@ async def test_mcp_lists_lifecycle_and_discovery_tools_with_structured_contracts
         "wait_seconds",
         "manager_session_id",
         "seq",
+        "detail",
+        "max_output_chars",
+        "cursor",
     }
     assert mcp_server.WAIT_SECONDS == 270
     wait_modes = cast(list[dict[str, object]], _payload(wait_properties["wait_seconds"])["anyOf"])
@@ -1178,7 +1182,8 @@ async def test_mcp_blocked_round_keeps_finished_answers_and_hides_running_tails(
         )
         finished, blocked = cast(list[dict[str, object]], peek["seats"])
         assert finished["output_returned"] is True and "output" not in finished
-        assert blocked["output"] == "旧" * 997 + "新进展"
+        assert blocked["progress_heads"] == ["旧" * 200]
+        assert "output" not in blocked
         await client.call_tool("cancel", {"id": round_id})
 
 
@@ -4150,7 +4155,7 @@ def test_the_decision_model_reads_all_of_a_short_text_and_the_ends_of_a_long_one
 
 
 @pytest.mark.asyncio
-async def test_only_the_prompt_reaches_the_decision_model_clipped_when_long(
+async def test_decision_model_receives_the_brief_and_forwarded_head(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: _FakeDecisionClient
 ) -> None:
     _install_fake_claude(tmp_path, monkeypatch)
@@ -4174,13 +4179,14 @@ async def test_only_the_prompt_reaches_the_decision_model_clipped_when_long(
         )
         assert started["model"] == "model-write-a"
         [(text, sent)] = decision.calls
-        assert text == f"Task:\n{prompt[:3000]}\n…\n{prompt[-1000:]}\nRequired access: write"
-        assert text.startswith("Task:\nSTART") and text.endswith("END\nRequired access: write")
+        assert text.startswith("Task:\nSTART") and text.endswith("\nRequired access: write")
+        assert "Forwarded delivery summaries" in text
+        assert "conclusion=OK" in text
         assert "MIDDLE" not in text and "fake claude" not in text + json.dumps(sent)
-        # What the service adds to the prompt, and what is forwarded, is not sent.
-        for added in ("noninteractive", "Forwarded", forwarded, "read-only"):
+        # The decision request uses the head with no dispatch wrapper or source identifier.
+        for added in ("noninteractive", forwarded, "read-only"):
             assert added not in text + json.dumps(sent)
-        # A batch sends each prompt the same way, and nothing else of the task.
+        # A batch uses the same briefs as single-task dispatch.
         decision.calls.clear()
         decision.answers = [Decision("write-a", {"write-a": 1.0}, 1.0)] * 2
         batch = await client.call_tool(
@@ -4195,17 +4201,20 @@ async def test_only_the_prompt_reaches_the_decision_model_clipped_when_long(
         assert not batch.is_error, batch.content
         [sent_batch] = decision.batches
         assert [one for one, _ in sent_batch] == [
-            f"Task:\n{prompt[:3000]}\n…\n{prompt[-1000:]}\nRequired access: write",
+            text,
             "Task:\nshort\nRequired access: write",
         ]
         await _finish(
             client, cast(list[dict[str, object]], _payload(batch.structured_content)["results"])
         )
-        # recommend_seat clips a long task the same way instead of refusing it.
+        # An explicit recommendation with no forward keeps the original prompt clipping.
         decision.calls.clear()
         long = _payload((await _recommend(client, task=prompt)).structured_content)
         assert long["seat"] == "write-a"
-        assert decision.calls[0][0] == text
+        assert (
+            decision.calls[0][0]
+            == f"Task:\n{prompt[:3000]}\n…\n{prompt[-1000:]}\nRequired access: write"
+        )
 
 
 @pytest.mark.asyncio

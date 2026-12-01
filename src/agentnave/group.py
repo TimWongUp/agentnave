@@ -11,6 +11,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
+from uuid import uuid4
 
 from agentnave.adapters import get_adapter
 from agentnave.core import InvocationManager
@@ -27,6 +28,10 @@ from agentnave.models import (
 from agentnave.naming import MemberIdentity, MemberName
 from agentnave.native_prompts import NativePrompt
 from agentnave.threaded import to_thread_keeping
+from agentnave.transport.attachments import drop_registered_package, worktree_package, write_package
+from agentnave.transport.index_store import entry_id
+from agentnave.transport.packer import Body, pack
+from agentnave.transport.references import ForwardMode
 
 if TYPE_CHECKING:
     from agentnave.account_limits import AccountSlotClaim
@@ -68,15 +73,6 @@ class GroupSeat:
 
 
 @dataclass(frozen=True, slots=True)
-class Forwarded:
-    """One already-committed workspace message the manager forwards into a round."""
-
-    message_id: str
-    text: str
-    source: str
-
-
-@dataclass(frozen=True, slots=True)
 class Entry:
     round: int
     kind: Literal["task", "host", "answer", "absent", "forward"]
@@ -88,6 +84,10 @@ class Entry:
     manager_reported_model: str | None = None
     forward_id: str | None = None
     forward_source: str | None = None
+    checkpoint: bool = False
+    capture_incomplete: bool = False
+    forward_mode: ForwardMode = "auto"
+    forward_max_chars: int | None = None
 
     def to_dict(self) -> dict[str, object]:
         data: dict[str, object] = {"round": self.round, "kind": self.kind}
@@ -102,6 +102,10 @@ class Entry:
             data["reason"] = self.text
         elif self.text is not None:
             data["text"] = self.text
+        if self.checkpoint:
+            data["checkpoint"] = True
+        if self.capture_incomplete:
+            data["capture_incomplete"] = True
         return data
 
 
@@ -128,6 +132,8 @@ class SeatRun:
     reported_prompts: set[str] = field(default_factory=set[str])
     reported_lost: bool = False
     attempt: int = 0
+    worktree_attachment: Path | None = None
+    transport_warnings: list[str] = field(default_factory=list[str])
     output_returned: bool = False
 
 
@@ -140,6 +146,7 @@ class Group:
     states: dict[str, SeatState] = field(default_factory=lambda: {})
     rounds: int = 0
     active: Round | None = None
+    isolated: bool = False
 
 
 @dataclass(slots=True)
@@ -647,13 +654,21 @@ class Groups:
                 self.active_lease_paths.add(held.lease.path)
 
                 def release_seat(_inv_id: str, _status: InvocationStatus) -> None:
+                    if (path := run.worktree_attachment) is not None:
+                        if not drop_registered_package(path):
+                            run.transport_warnings.append(
+                                "Could not remove this seat's worktree attachment."
+                            )
+                        run.worktree_attachment = None
                     self.active_lease_paths.discard(held.lease.path)
                     held.lease.release()
 
                 on_settled = release_seat
             req = InvocationRequest(
                 seat.provider,
-                self._prompt(round_.group, run, snapshot),
+                self._prompt(
+                    round_.group, run, snapshot, claimed.worktree_path if claimed else None
+                ),
                 seat.cwd,
                 state.session_id,
                 seat.provider_options,
@@ -662,14 +677,23 @@ class Groups:
             )
             if slot is None:
                 slot = self._claim_accounts([seat])[0]
-            run.invocation_id = (
-                self.manager.start(req, on_settled=on_settled, isolated=True)
-                if on_settled is not None
-                else self.manager.start(req)
-            )
+            if run.worktree_attachment is not None:
+                run.invocation_id = self.manager.start(
+                    req,
+                    on_settled=on_settled,
+                    isolated=True,
+                    reserved_id=run.worktree_attachment.name,
+                )
+            elif on_settled is not None:
+                run.invocation_id = self.manager.start(req, on_settled=on_settled, isolated=True)
+            else:
+                run.invocation_id = self.manager.start(req)
             if slot is not None:
                 self.manager.on_run_end(run.invocation_id, slot.release)
         except BaseException as exc:
+            if (path := run.worktree_attachment) is not None:
+                drop_registered_package(path)
+                run.worktree_attachment = None
             if slot is not None:
                 slot.release()
             if claimed is not None:
@@ -681,9 +705,32 @@ class Groups:
             run.launch_error = InvocationError("launch_error", str(exc))
         return True
 
-    def _prompt(self, group: Group, run: SeatRun, snapshot: int) -> str:
+    def _prompt(
+        self,
+        group: Group,
+        run: SeatRun,
+        snapshot: int,
+        worktree: Path | None = None,
+    ) -> str:
         state = group.states[run.seat_id]
         fresh = state.session_id is None
+        start = (
+            next(
+                (
+                    i
+                    for i in range(snapshot - 1, -1, -1)
+                    if group.entries[i].kind == "host" and group.entries[i].checkpoint
+                ),
+                0,
+            )
+            if fresh
+            else state.cursor
+        )
+        selected = [
+            (i, entry)
+            for i, entry in enumerate(group.entries[start:snapshot], start)
+            if fresh or entry.seat_id != run.seat_id
+        ]
         entries = [
             entry.to_dict()
             | (
@@ -695,10 +742,9 @@ class Groups:
                 if entry.seat_id
                 else {}
             )
-            for entry in group.entries[(0 if fresh else state.cursor) : snapshot]
-            # A resumed native session already holds the seat's own answers.
-            if fresh or entry.seat_id != run.seat_id
+            for _, entry in selected
         ]
+        self._pack_entries(group, run, entries, selected, worktree)
         identity = (
             IDENTITY_PREFIX
             + json.dumps(
@@ -718,6 +764,67 @@ class Groups:
         if run.instruction:
             prompt += f"\n\n{PRIVATE_NOTE_HEADER}" + run.instruction
         return prompt
+
+    def _pack_entries(
+        self,
+        group: Group,
+        run: SeatRun,
+        rows: list[dict[str, object]],
+        sources: list[tuple[int, Entry]],
+        worktree: Path | None,
+    ) -> None:
+        if not rows:
+            return
+        bodies = [
+            Body(
+                row,
+                "text",
+                priority=i >= len(rows) - 2,
+                reference=entry_id(group.id, position),
+                detail="card" if entry.forward_mode == "attach" else None,
+                max_chars=entry.forward_max_chars,
+            )
+            for i, (row, (position, entry)) in enumerate(zip(rows, sources, strict=True))
+        ]
+        pack(rows, bodies)
+        material: list[tuple[str, str]] = []
+        folded: list[dict[str, object]] = []
+        for row, (position, entry) in zip(rows, sources, strict=True):
+            if (
+                entry.kind != "absent"
+                and entry.text
+                and "text" not in row
+                and entry.forward_mode != "inline"
+            ):
+                material.append((entry_id(group.id, position), entry.text))
+                folded.append(row)
+        if not material:
+            return
+        root = getattr(self, "root", None)
+        try:
+            if worktree is not None and not group.isolated:
+                package = worktree_package(worktree, material, str(uuid4()))
+                if package is not None:
+                    run.worktree_attachment = package
+                    folded[-1]["attachment_index"] = str(package / "INDEX.md")
+                    return
+            if group.isolated:
+                if isinstance(root, Path):
+                    seat_path = group.seats[run.seat_id].cwd
+                    relative = seat_path.relative_to(root)
+                    package = write_package(root, (*relative.parts, "_attach"), material)
+                else:
+                    package = write_package(group.seats[run.seat_id].cwd, ("_attach",), material)
+            elif isinstance(root, Path):
+                package = write_package(root, ("attachments", group.id), material)
+            else:
+                raise ValueError("No managed attachment destination")
+        except (OSError, ValueError):
+            message = "Attachment unavailable; use the delivered outline or ask the manager for a section."
+            folded[-1]["warning"] = message
+            run.transport_warnings.append(message)
+        else:
+            folded[-1]["attachment_index"] = str(package / "INDEX.md")
 
     def _member_identity(
         self, group: Group, seat_id: str, reported: str | None = None, number: int | None = None
@@ -797,6 +904,7 @@ class Groups:
                 run.seat_id,
                 run.result.output,
                 reported_model=run.result.reported_model,
+                capture_incomplete=run.result.capture_incomplete,
             )
         else:
             entry = Entry(

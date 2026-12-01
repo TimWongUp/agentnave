@@ -101,6 +101,7 @@ from agentnave.t3_mcp import (
 )
 from agentnave.t3_seats import T3OrchestrationMode
 from agentnave.t3_seats import t3_active_mode as _t3_active_mode
+from agentnave.transport.packer import Snapshots
 from agentnave.wait_guidance import (
     BLOCKING_WAIT_AGAIN,
     CLAUDE_LONG_WAIT_AGAIN,
@@ -432,6 +433,7 @@ class GroupSeatSpec(BaseModel):
 
 class Runtime:
     def __init__(self) -> None:
+        self.transport_snapshots = Snapshots()
         self.manager = InvocationManager()
         self.conversations = Conversations(self.manager, data_root(), host=HOST)
         self.retention = Retention(data_root())
@@ -587,7 +589,9 @@ def _check_arguments(name: str, arguments: dict[str, Any], schema: dict[str, Any
             f"Unknown argument(s) for {name}: {', '.join(unknown)}. "
             f"Accepted: {', '.join(accepted)}.{hint}"
         )
-    needs_chat = name in _CHAT_TOOLS or (name == "wait" and arguments.get("ids") is None)
+    needs_chat = name in _CHAT_TOOLS or (
+        name == "wait" and arguments.get("ids") is None and arguments.get("cursor") is None
+    )
     if (
         needs_chat
         and arguments.get("manager_session_id") is None
@@ -987,6 +991,10 @@ def finished_payload(invocation_id: str, result: InvocationResult) -> Invocation
     }
     if result.output:
         payload["output"] = result.output
+    if result.capture_incomplete:
+        payload["capture_incomplete"] = True
+    if result.progress_heads:
+        payload["progress_heads"] = list(result.progress_heads)
     if result.session_id:
         payload["session_id"] = result.session_id
     if result.reported_model:
@@ -1032,6 +1040,7 @@ def update_payload(
     update: InvocationResult | InvocationError | NativePrompt | None,
     *,
     include_running_output: bool = True,
+    include_progress: bool = True,
 ) -> InvocationPayload:
     """Final result, or a running snapshot that reports the given blocker."""
     if isinstance(update, InvocationResult):
@@ -1072,10 +1081,17 @@ def update_payload(
         if snapshot.last_activity_age_ms is not None:
             summary["age_ms"] = snapshot.last_activity_age_ms
         response["activity"] = summary
-    output, age = manager.recent_output(invocation_id) if include_running_output else ("", None)
-    if output and age is not None:
-        response["output"] = output
-        response["output_age_ms"] = age
+    if include_progress and (include_running_output or isinstance(update, InvocationError)):
+        heads, age = manager.public_progress(invocation_id)
+        if heads:
+            response["progress_heads"] = heads
+        if age is not None:
+            response["progress_age_ms"] = age
+        # Keep the previous output alias for a genuinely short public message.
+        latest, _ = manager.recent_output(invocation_id)
+        if include_running_output and heads and latest == heads[-1] and age is not None:
+            response["output"] = latest
+            response["output_age_ms"] = age
     if isinstance(update, NativePrompt):
         others = manager.pending_prompts(invocation_id)
         response["prompts"] = [update.payload()] + [
@@ -1189,6 +1205,7 @@ def round_payload(
     include_output: bool = True,
     include_running_output: bool = True,
     deliver: bool = True,
+    defer_output_return: bool = False,
     reviews: dict[str, Review | None] | None = None,
     entries: list[CommittedEntry] | None = None,
     identities: dict[str, MemberIdentity] | None = None,
@@ -1210,7 +1227,12 @@ def round_payload(
                 # Each answer reaches the boss once per round; later payloads only mark it.
                 # A wait_elapsed snapshot holds it back until the round is delivered.
                 seat["output"] = result.output
-                run.output_returned = True
+                if not defer_output_return:
+                    run.output_returned = True
+            if result.capture_incomplete:
+                seat["capture_incomplete"] = True
+            if include_output and result.progress_heads:
+                seat["progress_heads"] = list(result.progress_heads)
             if result.session_id:
                 seat["session_id"] = result.session_id
             if result.error:
@@ -1233,17 +1255,21 @@ def round_payload(
                 if snapshot.last_activity_age_ms is not None:
                     summary["age_ms"] = snapshot.last_activity_age_ms
                 seat["activity"] = summary
-            output, age = (
-                manager.recent_output(run.invocation_id)
-                if include_output and include_running_output
-                else ("", None)
-            )
-            if output and age is not None:
-                seat["output"] = output
-                seat["output_age_ms"] = age
+            if include_output and (include_running_output or run.blockers):
+                heads, age = manager.public_progress(run.invocation_id)
+                if heads:
+                    seat["progress_heads"] = heads
+                if age is not None:
+                    seat["progress_age_ms"] = age
+                latest, _ = manager.recent_output(run.invocation_id)
+                if include_running_output and heads and latest == heads[-1] and age is not None:
+                    seat["output"] = latest
+                    seat["output_age_ms"] = age
             if run.blockers:
                 latest = run.blockers[-1]
                 seat["error"] = {"code": latest.code, "message": latest.message}
+        if run.transport_warnings:
+            seat["warnings"] = [*seat.get("warnings", []), *run.transport_warnings]
         seats.append(seat)
     finished = round_.finished
     payload: RoundPayload = {
@@ -1274,7 +1300,8 @@ def round_payload(
                 seat["status"] = "pending_review"
             elif review == "private":
                 seat["status"] = "private"
-    round_.release_delivered_outputs()
+    if not defer_output_return:
+        round_.release_delivered_outputs()
     return payload
 
 

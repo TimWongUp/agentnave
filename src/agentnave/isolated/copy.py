@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from agentnave.isolated.repo import (
+    ATTACH_DIR_NAME,
     WORKTREES_DIR_NAME,
     IsolationError,
     decode_git_path,
@@ -62,7 +63,7 @@ def _matched_ignored_paths(source_root: Path, include_file: Path) -> list[PurePo
         rel = PurePosixPath(decoded)
         if not rel.parts or rel.is_absolute() or ".." in rel.parts or "." in rel.parts:
             continue
-        if ".git" in rel.parts or WORKTREES_DIR_NAME in rel.parts:
+        if any(name in rel.parts for name in (".git", WORKTREES_DIR_NAME, ATTACH_DIR_NAME)):
             continue
         result.append(rel)
     result.sort()

@@ -22,6 +22,7 @@ from agentnave.store import write_file
 from agentnave.temp_dir import sanitize_temp_env, usable_temp_dir
 
 WORKTREES_DIR_NAME = ".agentnave-worktrees"
+ATTACH_DIR_NAME = ".agentnave-attach"
 EXCLUDE_RULE = b"/.agentnave-worktrees/"
 DEFAULT_GIT_TIMEOUT = 30.0
 # Creating a worktree runs the repository's hooks and filters and may download LFS objects.
@@ -464,7 +465,7 @@ def _uncommitted_paths(source_root: Path) -> list[str]:
 
 
 def ensure_info_exclude_locked(main_root: Path) -> None:
-    """Idempotently append /.agentnave-worktrees/ to the repository's info/exclude."""
+    """Idempotently exclude service-owned directories from Git status."""
     exclude_out = run_git(
         ["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"],
         cwd=main_root,
@@ -479,10 +480,12 @@ def ensure_info_exclude_locked(main_root: Path) -> None:
         if not stat.S_ISREG(info.st_mode):
             raise IsolationError(f"info/exclude is not a regular file: {exclude_path}")
         existing = exclude_path.read_bytes()
-    if EXCLUDE_RULE in existing.splitlines():
+    rules = (EXCLUDE_RULE, f"/{ATTACH_DIR_NAME}/".encode())
+    missing = [rule for rule in rules if rule not in existing.splitlines()]
+    if not missing:
         return
     prefix = existing if (not existing or existing.endswith(b"\n")) else existing + b"\n"
-    write_file(exclude_path, prefix + EXCLUDE_RULE + b"\n")
+    write_file(exclude_path, prefix + b"\n".join(missing) + b"\n")
 
 
 def ref_exists(repo_dir: Path, full_ref: str) -> bool:

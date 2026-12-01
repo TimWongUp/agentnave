@@ -1,6 +1,7 @@
 -- Shared by service cleanup and App preview. Running ownership is determined by OS locks,
 -- not persisted statuses: an idle writer can have left running rows behind after a crash.
-SELECT conversations.created, views.body,
+SELECT conversations.created,
+       CASE WHEN json_valid(views.body) THEN views.body ELSE NULL END,
        EXISTS (
            SELECT 1 FROM rounds WHERE rounds.conversation_id = conversations.id
            AND CASE WHEN NOT json_valid(rounds.body) THEN 1
