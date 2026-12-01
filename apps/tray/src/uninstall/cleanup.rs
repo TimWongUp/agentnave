@@ -112,6 +112,10 @@ if [ -n "$bundle" ]; then
   /usr/bin/osascript -l JavaScript -e 'ObjC.import("Foundation"); function run(argv) { var resulting = Ref(); var error = Ref(); if (!$.NSFileManager.defaultManager.trashItemAtURLResultingItemURLError($.NSURL.fileURLWithPath(argv[0]), resulting, error)) throw Error("无法将 App 移入废纸篓"); }' "$bundle"
 fi
 for directory do
+  # Make ordinary directories traversable and writable before unlinking their children.
+  if [ -d "$directory" ] && [ ! -L "$directory" ]; then
+    /usr/bin/find -P "$directory" -type d -exec /bin/chmod u+rwx {} \; 2>/dev/null || :
+  fi
   /bin/rm -rf -- "$directory" 2>/dev/null || :
 done
 "#;
@@ -151,10 +155,15 @@ function Remove-AgentNaveTree([string]$path) {
     $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
       if ($item.PSIsContainer) { [IO.Directory]::Delete($path) } else { [IO.File]::Delete($path) }
-    } elseif ($item.PSIsContainer) {
-      foreach ($child in Get-ChildItem -LiteralPath $path -Force -ErrorAction Stop) { Remove-AgentNaveTree $child.FullName }
-      [IO.Directory]::Delete($path)
-    } else { [IO.File]::Delete($path) }
+    } else {
+      if ($item.Attributes -band [IO.FileAttributes]::ReadOnly) {
+        $item.Attributes = $item.Attributes -band (-bnot [IO.FileAttributes]::ReadOnly)
+      }
+      if ($item.PSIsContainer) {
+        foreach ($child in Get-ChildItem -LiteralPath $path -Force -ErrorAction Stop) { Remove-AgentNaveTree $child.FullName }
+        [IO.Directory]::Delete($path)
+      } else { [IO.File]::Delete($path) }
+    }
   } catch { }
 }
 "#,

@@ -565,6 +565,11 @@ mod tests {
             ("POST", "/app/update/apply"),
             ("POST", "/app/cli-updates/update"),
             ("POST", "/app/workspaces/handover"),
+            ("POST", "/app/conversations/delete"),
+            ("POST", "/app/conversations/rename"),
+            ("POST", "/app/workspaces/forget"),
+            ("POST", "/app/storage/cleanup"),
+            ("POST", "/app/conversations/c/body/entry/0"),
             ("POST", "/app/workspaces/cancel-handover"),
             ("POST", "/app/isolated/inspect"),
             ("POST", "/app/isolated/delete"),
@@ -594,6 +599,11 @@ mod tests {
             assert!(!preview_refuses(true, "POST", path));
         }
         assert!(preview_refuses(true, "POST", "/app/voice/unknown"));
+        assert!(!preview_refuses(
+            true,
+            "GET",
+            "/app/conversations/c/body/entry/0"
+        ));
         assert!(!preview_refuses(true, "GET", "/settings/members"));
         assert!(!preview_refuses(true, "GET", "/app/t3-seats"));
         assert!(!preview_refuses(true, "GET", "/app/review-slots"));

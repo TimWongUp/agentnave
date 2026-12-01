@@ -319,14 +319,7 @@ function createMessage(m) {
   rec.meta = h("div.m-meta", { hidden: true }, rec.metaFaces, rec.metaText);
   if (m.kind !== "typing") {
     rec.more = h("button.more", { type: "button", hidden: true }, L("展开全文", "Show more"));
-    rec.more.addEventListener("click", () => {
-      const id = rec.id;
-      if (state.expanded.has(id)) state.expanded.delete(id);
-      else state.expanded.add(id);
-      // A peer's or handover's collapsed bubble holds one line, not its answer: draw it again.
-      if (rec.el.dataset.peer !== undefined || rec.el.dataset.brief !== undefined) renderAll(state.chat);
-      applyFolds([rec]);
-    });
+    rec.more.addEventListener("click", () => toggleMessage(rec));
   }
   rec.el = h(
     "article.msg",
@@ -418,8 +411,70 @@ function showForwards(rec, m, ctx) {
     );
   });
 }
+function bodyKey(m) {
+  const path = AN.messageBody?.path(m);
+  return path ? JSON.stringify([path, m.full_chars, m.text]) : null;
+}
+
+function cachedMessage(rec) {
+  const found = state.messageBodies?.get(rec.id);
+  return found?.key === rec.bodyKey ? found?.text : undefined;
+}
+
+async function toggleMessage(rec) {
+  const id = rec.id;
+  const m = rec.message;
+  const render = () => {
+    renderMessageBody(rec, rec.message, state.peers?.has(id));
+    applyFolds([rec]);
+  };
+  if (rec.bodyLoading) return;
+  if (state.expanded.delete(id)) {
+    render();
+    return;
+  }
+  if (m?.truncated !== true || cachedMessage(rec) !== undefined) {
+    state.expanded.add(id);
+    render();
+    return;
+  }
+  const url = AN.messageBody?.path(m);
+  const key = rec.bodyKey;
+  const cache = state.messageBodies;
+  rec.bodyError = false;
+  rec.bodyLoading = true;
+  applyFolds([rec]);
+  try {
+    if (!url) throw new Error("Message locator unavailable");
+    const text = await AN.messageBody.fetchText(url);
+    if (state.messageBodies === cache && rec.bodyKey === key) {
+      cache.set(id, { key, text });
+      state.expanded.add(id);
+    }
+  } catch {
+    if (state.messageBodies === cache && rec.bodyKey === key) {
+      rec.bodyError = true;
+      const announce = document.getElementById("announce");
+      if (announce) announce.textContent = (AN.L || (zh => zh))("全文加载失败，可重试。", "Full text could not load. Try again.");
+    }
+  } finally {
+    if (state.messageBodies === cache && rec.bodyKey === key) {
+      rec.bodyLoading = false;
+      render();
+    }
+  }
+}
+
 function updateMessage(rec, m, ctx, id) {
   rec.id = id;
+  rec.message = m;
+  const key = bodyKey(m);
+  if (rec.bodyKey !== key) {
+    rec.bodyKey = key;
+    rec.bodyLoading = false;
+    rec.bodyError = false;
+    rec.dirty = true;
+  }
   const flashing = state.flashId === id ? " flash" : "";
   setAttr(rec.el, "data-id", id);
   setAttr(rec.el, "data-conv", m.conversation);
@@ -489,34 +544,39 @@ function updateMessage(rec, m, ctx, id) {
     }
     rec.dots.hidden = !!m.text || !!trail.length;
   }
-  const summary = peer && m.kind !== "typing" && !state.expanded.has(id);
-  // A handover note is long: it opens on request, below the one line saying who took over.
+  renderMessageBody(rec, m, peer);
+}
+
+function renderMessageBody(rec, m, peer) {
+  const id = rec.id;
+  const open = state.expanded.has(id);
+  const text = open ? cachedMessage(rec) ?? m.text : m.text;
+  const summary = peer && m.kind !== "typing" && !open;
+  // Keep the handover detail and peer summary in the same existing fold control.
   const brief = m.kind === "handover" && !!m.detail;
   rec.el.toggleAttribute("data-brief", brief);
-  const note = brief && state.expanded.has(id) ? m.detail : "";
-  const body = m.kind === "handover" ? [m.text, note].filter(Boolean).join("\n\n") : summary ? tpFirst(m.text) : m.text;
+  const note = brief && open ? m.detail : "";
+  const body = m.kind === "handover" ? [m.text, note].filter(Boolean).join("\n\n") : summary ? tpFirst(m.text) : text;
   if (rec.brief !== brief) {
     rec.brief = brief;
     rec.dirty = true;
   }
-  if (rec.text !== body) {
-    rec.text = body;
-    if (m.kind === "typing") {
-      setText(rec.tail, m.text);
-      rec.tail.hidden = !m.text;
-    } else if (m.kind === "handover") {
-      setClass(rec.md, "md handover-text");
-      setText(rec.md, body);
-      rec.dirty = true;
-    } else if (summary) {
-      setText(rec.md, body);
-      rec.dirty = true;
-    } else {
-      renderMarkdown(rec.md, m.text);
-      rec.dirty = true; // height changed: measure again
-    }
-    if (m.kind !== "typing") rec.bub?.classList?.toggle?.("fold", !state.expanded?.has?.(id));
+  if (rec.text === body && rec.summary === summary) return;
+  rec.text = body;
+  rec.summary = summary;
+  if (m.kind === "typing") {
+    setText(rec.tail, m.text);
+    rec.tail.hidden = !m.text;
+    return;
   }
+  if (m.kind === "handover") {
+    setClass(rec.md, "md handover-text");
+    setText(rec.md, body);
+  } else if (summary) {
+    setText(rec.md, body);
+  } else {
+    renderMarkdown(rec.md, body);
+  }
+  rec.dirty = true;
+  rec.bub?.classList?.toggle?.("fold", !open);
 }
-// Fold: clamp by CSS, show the button only when the content really overflows. Discarded answers
-// start folded whatever their length.

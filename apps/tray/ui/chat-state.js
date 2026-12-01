@@ -147,6 +147,7 @@ const state = {
   scopeKey: "",
   nodes: new Map(),
   expanded: new Set(),
+  messageBodies: new Map(),
   seenIds: new Set(),
   unseen: 0,
   flashId: null,

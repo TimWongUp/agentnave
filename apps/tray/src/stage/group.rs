@@ -1,5 +1,7 @@
 use super::*;
 
+mod tasks;
+
 impl Group {
     pub(super) fn new(id: String) -> Self {
         Self {
@@ -638,84 +640,6 @@ impl Group {
         threads.sort_by_key(|t| Reverse(timestamp(text(t, "last"))));
         threads
     }
-    pub(super) fn tasks(&mut self, snapshot: &Snapshot) {
-        let item = &snapshot.item;
-        for (index, task) in array(&snapshot.view["director"], "tasks").enumerate() {
-            let task_id = task["id"]
-                .as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| index.to_string());
-            let id = format!("{}:task:{task_id}", item.id);
-            let raw_start = text(task, "time");
-            let start = event_time(raw_start, &item.updated);
-            let time = timestamp(raw_start)
-                .map(|start| {
-                    iso(start.saturating_add(
-                        task["elapsed_ms"]
-                            .as_i64()
-                            .unwrap_or(0)
-                            .saturating_mul(1000),
-                    ))
-                })
-                .unwrap_or_else(|| start.clone());
-            let status = member_status(text(task, "status"));
-            let provider = text(task, "provider");
-            let desk = task_desk(&item.id, task, &task_id);
-            let desk_ref = (!provider.is_empty()).then_some(desk.as_str());
-            let message_id = opt_text(task, "message_id");
-            let message = TaskMessage {
-                id: &id,
-                desk: &desk,
-                time: &time,
-                status,
-                message_id: message_id.as_deref(),
-            };
-            self.observe_task_desk(item, task, &task_id, raw_start, &message);
-            self.task_approvals(item, task, &id, &desk, &time);
-            if self.include_messages
-                && let Some(prompt) = task["prompt"].as_str()
-            {
-                let mut msg = Self::message(
-                    format!("{id}:prompt"),
-                    &start,
-                    &item.id,
-                    "prompt",
-                    manager_speaker(task, item.host.as_deref(), self.manager_label()),
-                    prompt,
-                );
-                route_to(&mut msg, vec![recipient(&desk, task)]);
-                annotate(
-                    &mut msg,
-                    "private",
-                    desk_thread(&desk),
-                    desk_ref,
-                    message_id.as_deref(),
-                    None,
-                );
-                let forwards: Vec<_> = array(task, "forward")
-                    .filter_map(Value::as_str)
-                    .map(|id| json!({"message_id": id, "source": ""}))
-                    .collect();
-                if !forwards.is_empty() {
-                    msg["forwards"] = json!(forwards);
-                }
-                if let Some(branch) = opt_text(task, "isolation_branch") {
-                    msg["isolation_branch"] =
-                        json!(branch.strip_prefix("refs/heads/").unwrap_or(&branch));
-                }
-                self.messages.push(msg);
-            }
-            self.member(
-                snapshot,
-                (&desk, task),
-                status,
-                text(task, "output"),
-                text(task, "error"),
-                &time,
-            );
-            self.task_result(item, task, &message);
-        }
-    }
     fn typing_message(
         &self,
         snapshot: &Snapshot,
@@ -788,117 +712,6 @@ impl Group {
             None
         }
     }
-    fn observe_task_desk(
-        &mut self,
-        item: &Item,
-        task: &Value,
-        task_id: &str,
-        raw_start: &str,
-        message: &TaskMessage<'_>,
-    ) {
-        let TaskMessage {
-            desk, time, status, ..
-        } = *message;
-        let provider = text(task, "provider");
-        if !provider.is_empty() {
-            let entry = self.desks.entry(desk.to_owned()).or_insert_with(|| Desk {
-                key: desk.to_owned(),
-                provider: provider.to_owned(),
-                ..Desk::default()
-            });
-            let started = timestamp(raw_start);
-            let started_at = started.unwrap_or_default();
-            entry.label(
-                started_at,
-                text(task, "model"),
-                opt_text(task, "effort"),
-                desk_role(task),
-            );
-            entry.identify(started_at, &task["identity"]);
-            entry.seen(started_at);
-            entry.prompt(started);
-            entry.declare(started_at, opt_text(task, "access"));
-            entry.observe(timestamp(time).unwrap_or_default(), status);
-            entry.reported(timestamp(time).unwrap_or_default(), task);
-            if active(status) {
-                entry
-                    .activities
-                    .push(json!({"kind": "private", "status": status, "conversation": item.id}));
-            }
-            entry.tasks += 1;
-            if desk.starts_with("thread:") {
-                entry.aliases.push(format!("task:{}:{task_id}", item.id));
-            }
-            if status == "running" {
-                entry.running += 1;
-            }
-        }
-    }
-    fn task_result(&mut self, item: &Item, task: &Value, message: &TaskMessage<'_>) {
-        let TaskMessage {
-            id,
-            desk,
-            time,
-            status,
-            message_id,
-        } = *message;
-        let desk_ref = (!text(task, "provider").is_empty()).then_some(desk);
-        if self.include_messages && status != "running" && status != "pending" {
-            let who = member_speaker(task);
-            // Failed calls can still contain a useful native answer; keep it beside the
-            // failure notice now that chat is the App's only history reader.
-            if !matches!(status, "succeeded" | "review") && !text(task, "output").is_empty() {
-                let mut output = Self::message(
-                    format!("{id}:output"),
-                    time,
-                    &item.id,
-                    "reply",
-                    who.clone(),
-                    text(task, "output"),
-                );
-                output["status"] = json!(status);
-                annotate(
-                    &mut output,
-                    "private",
-                    desk_thread(desk),
-                    desk_ref,
-                    message_id,
-                    None,
-                );
-                self.messages.push(output);
-            }
-            let body = if status == "succeeded" {
-                text(task, "output").to_owned()
-            } else if status == "review" {
-                "待审核，请在 boss 中决定".into()
-            } else {
-                failure(status).into()
-            };
-            let mut msg = Self::message(
-                format!("{id}:result"),
-                time,
-                &item.id,
-                if status == "succeeded" {
-                    "reply"
-                } else {
-                    "notice"
-                },
-                who,
-                &body,
-            );
-            msg["status"] = json!(status);
-            msg["detail"] = json!(text(task, "error"));
-            annotate(
-                &mut msg,
-                "private",
-                desk_thread(desk),
-                desk_ref,
-                message_id,
-                None,
-            );
-            self.messages.push(msg);
-        }
-    }
 }
 
 fn finish_message(msg: &mut Value, prompts: &BTreeMap<(String, String), Value>) {
@@ -926,14 +739,6 @@ fn finish_message(msg: &mut Value, prompts: &BTreeMap<(String, String), Value>) 
             msg["reply_to"] = json!(format!("{prefix}:prompt"));
         }
     }
-}
-
-struct TaskMessage<'a> {
-    id: &'a str,
-    desk: &'a str,
-    time: &'a str,
-    status: &'a str,
-    message_id: Option<&'a str>,
 }
 
 fn handover_card(id: String, time: &str, text: &str, detail: Value, status: Option<&str>) -> Value {

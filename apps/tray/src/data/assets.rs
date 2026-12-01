@@ -65,6 +65,9 @@ impl Reader {
                 None => Response::not_found(),
             };
         }
+        if let Some(rest) = path.strip_prefix("/app/conversations/") {
+            return body::respond(&self.root, rest);
+        }
         if path == "/app/stage" || path == "/app/chats" || path.starts_with("/app/chats/") {
             return self.route(path);
         }
@@ -334,6 +337,10 @@ fn chat_asset(resource: &str) -> Response {
         "chat-office.js" => Response::ok(
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/chat-office.js").to_vec(),
+        ),
+        "message-body.js" => Response::ok(
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../ui/message-body.js").to_vec(),
         ),
         "chat-messages.js" => Response::ok(
             "text/javascript; charset=utf-8",

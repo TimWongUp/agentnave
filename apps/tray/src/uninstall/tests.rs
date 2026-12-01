@@ -123,3 +123,40 @@ fn detached_cleanup_preserves_history_and_does_not_follow_links_or_expand_paths(
     assert_eq!(std::fs::read(saved).unwrap(), b"keep");
     assert!(!temp.path().join("unexpected").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn detached_cleanup_reclaims_read_only_history_without_following_links() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let history = home.join(".agentnave");
+    let package = history.join("attachments/conversation/tag");
+    std::fs::create_dir_all(&package).unwrap();
+    let external = home.join("outside");
+    std::fs::create_dir(&external).unwrap();
+    std::fs::write(external.join("keep"), "safe").unwrap();
+    std::fs::set_permissions(&external, std::fs::Permissions::from_mode(0o555)).unwrap();
+    symlink(&external, package.join("outside")).unwrap();
+    std::fs::write(package.join("INDEX.md"), "history").unwrap();
+    std::fs::set_permissions(&package, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let plan =
+        cleanup::Plan::new(vec![], &history, true, &home, &temp.path().join("tray")).unwrap();
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "exit 0"])
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    child.wait().unwrap();
+    assert!(cleanup::command(&plan, pid).status().unwrap().success());
+    assert!(!history.exists());
+    assert_eq!(
+        std::fs::read_to_string(external.join("keep")).unwrap(),
+        "safe"
+    );
+    assert_eq!(
+        std::fs::metadata(&external).unwrap().permissions().mode() & 0o777,
+        0o555
+    );
+    std::fs::set_permissions(&external, std::fs::Permissions::from_mode(0o700)).unwrap();
+}

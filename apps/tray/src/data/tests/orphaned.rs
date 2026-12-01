@@ -248,16 +248,23 @@ fn orphaned_meeting_preserves_completed_failed_and_review_answers() {
     show["director"]["review"] = json!(true);
     show["director"]["private_messages"] = json!([]);
     show["director"]["round"] = json!({"number": 1, "status": "cancelled", "seats": [
-        {"seat_id": "f", "status": "succeeded", "output": "kept answer", "finished": at},
+        {"seat_id": "f", "status": "succeeded", "output": "kept answer", "finished": at,
+         "output_truncated": true, "output_chars": 8000,
+         "output_locator": {"kind": "seat", "round": 1, "seat_id": "f", "field": "output"}},
         {"seat_id": "c", "status": "running", "output": null}]});
     save(root, &show);
     let chat = state(&reader, &format!("/app/chats/{MANAGER}"));
-    assert!(
-        chat["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|m| m["text"] == "kept answer")
+    let kept = chat["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["text"] == "kept answer")
+        .unwrap();
+    assert_eq!(kept["truncated"], true);
+    assert_eq!(kept["full_chars"], 8000);
+    assert_eq!(
+        kept["body_locator"],
+        show["director"]["round"]["seats"][0]["output_locator"]
     );
 }
 

@@ -125,14 +125,16 @@ fn recover(view: &mut Value) {
                 {
                     seat["review"] = json!(if stopped { "private" } else { "pending" });
                     if stopped && !seat["output"].is_null() {
-                        kept.push(json!({
+                        let mut message = json!({
                             "round": number,
                             "seat_id": seat["seat_id"],
                             "text": seat["output"],
                             "reported_model": seat["reported_model"],
                             "time": seat["finished"],
                             "message_id": null,
-                        }));
+                        });
+                        super::body::project(&mut message, seat, super::body::Field::Output);
+                        kept.push(message);
                     }
                 }
             }

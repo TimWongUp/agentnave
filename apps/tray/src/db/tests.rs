@@ -54,7 +54,7 @@ fn old_database_displays_views_but_all_mutations_require_the_service_upgrade() {
 fn future_schema_is_rejected_for_reading_and_writing() {
     let dir = tempfile::tempdir().unwrap();
     let connection = create(dir.path());
-    connection.pragma_update(None, "user_version", 6).unwrap();
+    connection.pragma_update(None, "user_version", 7).unwrap();
     assert!(read(dir.path()).is_err());
     assert!(write(dir.path()).is_err());
 }
@@ -79,4 +79,38 @@ fn v2_and_v3_are_readable_but_require_service_upgrade_for_writes() {
         .unwrap();
     assert!(read(dir_v3.path()).is_ok());
     assert!(write(dir_v3.path()).is_err());
+}
+
+#[test]
+fn v5_stays_readable_including_the_full_body_route() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    put(
+        root,
+        "old",
+        &json!({"tasks": [{"status": "succeeded", "output": "旧版完整正文\n第二行"}]}),
+        &json!({"version": 1, "summary": {"id": "old", "title": "v5", "mode": "task"}}),
+    );
+    let connection = write(root).unwrap().unwrap();
+    connection
+        .execute_batch("DROP TABLE message_sections; PRAGMA user_version = 5;")
+        .unwrap();
+    let reader = crate::data::Reader::new(root.to_owned());
+    assert_eq!(reader.overview().items[0].title, "v5");
+    let readonly = read(root).unwrap().unwrap();
+    assert!(readonly.execute("DELETE FROM conversations", []).is_err());
+    assert!(write(root).is_err());
+    assert_eq!(
+        crate::manage::delete(root, "old")["message"],
+        crate::preferences::general::text(
+            "先重连宿主，让服务完成升级",
+            "Reconnect the host first so the service can finish upgrading",
+        ),
+    );
+    let response = reader.respond("/app/conversations/old/body/task/old-t0/output");
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&response.body).unwrap(),
+        json!({"text": "旧版完整正文\n第二行"})
+    );
 }
