@@ -107,7 +107,8 @@
   .r2 time { flex: none; color: var(--faint); font-variant-numeric: tabular-nums; }
   .r3 { margin: 5px 0 0 24px; font-size: 12.5px; color: var(--soft); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
   .r3.quiet { color: var(--faint); }
-  .member.hidden .r3 { margin-left: 0; }
+  /* a failed dispatch shows its title only */
+  .card.failed :is(.faces, .counts, .toggle, .ticker, .body) { display: none; }
   .empty { padding: 14px; color: var(--faint); font-size: 12px; }
 
   /* fullscreen: the list fills the host's panel and scrolls */
@@ -132,14 +133,17 @@
 "use strict";
 const LOGOS = /*__LOGOS__*/{};
 const CHARACTERS = /*__CHARACTERS__*/{};
+const CLI = /*__CLI__*/{}; // provider -> CLI display name, from the service's naming.py
+const PROVIDER_OF = Object.fromEntries(Object.entries(CLI).map(([p, label]) => [label, p]));
 const POLL_MS = 3000;
+const MAX_FAILURES = 5; // refreshing is an extra: after this many misses in a row, stop quietly
 const STATE_TOOL = "dispatch_card_state";
 const TEXT = {
   zh: {
     work: "工作", meeting: "会议", open: "打开", close: "收起", ticker: "动态", task: "任务", seat: "席位", topic: "议题",
     tasks: (n) => `${n} 个任务`, round: (t, n) => `${t} · 第 ${n} 轮`, dispatching: "正在派发…", failedDispatch: "派发没有成功",
-    nobody: "没有派出员工", waiting: "等待员工开始", noEvent: "暂无动态", hidden: "不在本工作区，无法显示",
-    notStarted: "未开始", refreshFailed: "刷新失败，稍后重试", using: (t) => `正在使用 ${t}`, noOutput: "还没有输出",
+    nobody: "没有派出员工", using: (t) => `正在使用 ${t}`, noOutput: "还没有输出", notStarted: "未开始",
+    assigned: (who) => ["boss", ` 给 ${who} 布置了任务`], assignedMany: (n) => ["boss", ` 布置了 ${n} 个任务`], raised: () => ["boss", " 提出了议题"],
     status: { queued: "排队中", running: "进行中", succeeded: "已完成", failed: "失败", blocked: "阻塞", cancelled: "已取消" },
     count: { running: (n) => `${n} 个在工作`, queued: (n) => `${n} 排队`, succeeded: (n) => `${n} 已完成`, failed: (n) => `${n} 失败`, blocked: (n) => `${n} 阻塞`, cancelled: (n) => `${n} 已取消` },
     event: {
@@ -151,8 +155,8 @@ const TEXT = {
   en: {
     work: "Work", meeting: "Meeting", open: "Open", close: "Close", ticker: "Live", task: "Task", seat: "Seat", topic: "Topic",
     tasks: (n) => `${n} tasks`, round: (t, n) => `${t} · Round ${n}`, dispatching: "Dispatching…", failedDispatch: "Dispatch failed",
-    nobody: "Nobody was dispatched", waiting: "Waiting for employees", noEvent: "No activity yet", hidden: "Not in this workspace",
-    notStarted: "Not started", refreshFailed: "Refresh failed, retrying", using: (t) => `Using ${t}`, noOutput: "No output yet",
+    nobody: "Nobody was dispatched", using: (t) => `Using ${t}`, noOutput: "No output yet", notStarted: "Not started",
+    assigned: (who) => ["boss", ` assigned a task to ${who}`], assignedMany: (n) => ["boss", ` assigned ${n} tasks`], raised: () => ["boss", " raised a topic"],
     status: { queued: "Queued", running: "Working", succeeded: "Done", failed: "Failed", blocked: "Blocked", cancelled: "Cancelled" },
     count: { running: (n) => `${n} working`, queued: (n) => `${n} queued`, succeeded: (n) => `${n} done`, failed: (n) => `${n} failed`, blocked: (n) => `${n} blocked`, cancelled: (n) => `${n} cancelled` },
     event: {
@@ -204,8 +208,8 @@ function request(method, params) {
 // ---------------------------------------------------------------- state
 const ui = {
   lang: pickLang(navigator.language), modes: ["inline"], mode: "inline", open: false,
-  dispatch: null, // {kind, refs | meeting, round, failed, fallback}
-  state: null, sessionId: null, timer: null, failures: 0, stopped: false, error: false, lastKey: "",
+  dispatch: null, // {kind, base, refs | meeting, round, title, topic, failed}
+  args: {}, state: null, sessionId: null, timer: null, failures: 0, stopped: false, lastKey: "",
 };
 function pickLang(locale) { return /^zh/i.test(locale || "") ? "zh" : "en"; }
 const T = () => TEXT[ui.lang];
@@ -227,71 +231,133 @@ function setMode(mode) {
   else if (wasFull) ui.open = false;
 }
 
-// What this card is about, from the dispatch tool's own result.
-function readDispatch(result) {
-  let data = result && result.structuredContent;
-  if (!data && result && Array.isArray(result.content)) {
-    try { data = JSON.parse(result.content[0].text); } catch { data = null; }
+// ---------------------------------------------------------------- what the dispatch itself says
+// A card draws from the dispatching call's arguments and result alone; a refresh only adds status,
+// activity and replies, so hosts that never let a card refresh still show who works on what.
+function firstLine(text) {
+  for (const raw of String(text || "").split("\n")) {
+    const line = raw.replace(/^\s*(#{1,6}\s+|[-*+>]\s+|\d+[.)]\s+)/, "").replace(/\*\*|__|`+/g, "").trim();
+    if (line && !line.startsWith("```")) return line.length > 120 ? line.slice(0, 119) + "…" : line;
   }
-  if (!data || result.isError) {
-    const text = result && Array.isArray(result.content) && result.content[0] ? result.content[0].text : "";
-    return { kind: "work", refs: [], failed: (text || "").split("\n")[0], fallback: [] };
-  }
-  if (data.group_id) return { kind: "meeting", meeting: data.group_id, round: data.round && data.round.round, refs: [], fallback: [] };
+  return "";
+}
+function opening(text, limit = 280) {
+  const joined = String(text || "").split("\n").filter((l) => !l.startsWith("```"))
+    .map((l) => l.replace(/^\s*(#{1,6}\s+|[-*+>]\s+|\d+[.)]\s+)/, "").replace(/\*\*|__|`+/g, "").trim()).filter(Boolean).join(" ");
+  return joined.length > limit ? joined.slice(0, limit - 1) + "…" : joined;
+}
+// "@model·CLI（account）·role" -> [model, provider]
+function fromHandle(identity) {
+  const handle = identity && typeof identity.handle === "string" ? identity.handle : "";
+  const [model, cli] = handle.replace(/^@/, "").split("·");
+  return [model || "", PROVIDER_OF[(cli || "").replace(/（.*）$/, "")] || ""];
+}
+// model · effort · CLI, as the service names members
+function nameOf(provider, model, effort) {
+  const short = String(model || "").split("/").pop();
+  return [short, effort, CLI[provider] || provider].filter(Boolean).join(" · ");
+}
+function resultData(result) {
+  if (!result || result.isError) return null;
+  if (result.structuredContent) return result.structuredContent;
+  try { return JSON.parse(result.content[0].text); } catch { return null; }
+}
+function readDispatch(args, result) {
+  const data = resultData(result);
+  if (!data) return { kind: "work", failed: true, base: [], refs: [] };
+  return data.group_id ? readMeeting(args, data) : readWork(args, data);
+}
+function readWork(args, data) {
   const items = Array.isArray(data.results) ? data.results : [data];
-  const refs = [], fallback = [];
-  items.forEach((item, i) => {
-    if (item.invocation_id) refs.push({ invocation_id: item.invocation_id, ...(item.conversation_id ? { conversation_id: item.conversation_id } : {}) });
-    else fallback.push({ ref: "local-" + i, visible: true, local: true, status: "cancelled", name: item.seat || (item.recommendation && item.recommendation.seat) || "—",
-      provider: item.provider || (item.recommendation && item.recommendation.provider), reply: (item.error && item.error.message) || item.message || "" });
+  const prompts = Array.isArray(args.tasks) ? args.tasks.map((task) => task && task.prompt) : [args.prompt];
+  const base = items.map((item, i) => {
+    const pick = item.recommendation || {};
+    const [handleModel, handleProvider] = fromHandle(item.identity);
+    const provider = item.provider || pick.provider || handleProvider;
+    const m = { ref: item.invocation_id || "local-" + i, visible: true, provider,
+      name: nameOf(provider, item.model || pick.model || handleModel, item.effort || pick.effort),
+      task: firstLine(prompts[i]) };
+    if (!item.invocation_id) { m.status = "cancelled"; m.local = true; }
+    else if (TERMINAL.has(item.status)) { m.status = item.status; m.reply = opening(item.output); }
+    return m;
   });
-  return { kind: "work", refs, fallback };
+  const refs = items.filter((item) => item.invocation_id).map((item) =>
+    ({ invocation_id: item.invocation_id, ...(item.conversation_id ? { conversation_id: item.conversation_id } : {}) }));
+  return { kind: "work", base, refs };
+}
+function readMeeting(args, data) {
+  const specs = {};
+  for (const spec of Array.isArray(args.members) ? args.members : []) if (spec && spec.id) specs[spec.id] = spec;
+  const opened = {};
+  for (const member of Array.isArray(data.members) ? data.members : []) opened[member.id] = member;
+  const round = data.round || null;
+  const runs = round && Array.isArray(round.seats) ? round.seats : Object.values(opened).map((m) => ({ seat_id: m.id, identity: m.identity }));
+  const instructions = args.instructions && typeof args.instructions === "object" ? args.instructions : {};
+  const base = runs.map((run) => {
+    const member = opened[run.seat_id] || {}, spec = specs[run.seat_id] || {};
+    const options = spec.provider_options || {};
+    const [handleModel, handleProvider] = fromHandle(run.identity || member.identity);
+    const provider = member.provider || spec.provider || handleProvider;
+    const m = { ref: run.seat_id, visible: true, provider,
+      name: nameOf(provider, member.model || options.model || handleModel, member.effort || options.effort),
+      task: firstLine(instructions[run.seat_id]) || member.role || spec.role || "" };
+    if (TERMINAL.has(run.status)) { m.status = run.status; m.reply = opening(run.output); }
+    return m;
+  });
+  return { kind: "meeting", base, refs: [], meeting: data.group_id, round: round && round.round,
+    title: args.title || "", topic: opening(args.prompt, 400) };
 }
 
-// ---------------------------------------------------------------- polling
+// ---------------------------------------------------------------- refreshing (an extra)
 async function refresh() {
   ui.timer = null;
   const d = ui.dispatch;
-  if (!d || ui.stopped) return;
+  if (!d || d.failed || ui.stopped) return;
   const args = d.kind === "meeting" ? { meeting_id: d.meeting, ...(d.round ? { round: d.round } : {}) } : { tasks: d.refs };
   if (ui.sessionId) args.manager_session_id = ui.sessionId;
   try {
     const r = await request("tools/call", { name: STATE_TOOL, arguments: args });
-    if (r && r.isError) throw new Error("tool error");
+    if (!r || r.isError) throw new Error("tool error");
     const state = r.structuredContent || JSON.parse(r.content[0].text);
-    ui.state = state; ui.failures = 0; ui.error = false;
+    if (!state || !Array.isArray(state.members)) throw new Error("no state");
+    ui.state = state; ui.failures = 0;
     render();
     if (!state.done) schedule(POLL_MS);
   } catch {
-    ui.failures += 1; ui.error = true;
-    render();
-    if (ui.failures < 6) schedule(POLL_MS * ui.failures);
+    // Silent: the card keeps what it shows; some hosts only answer while the boss's turn runs.
+    ui.failures += 1;
+    if (ui.failures < MAX_FAILURES) schedule(POLL_MS);
   }
 }
 function schedule(ms) { if (!ui.timer && !ui.stopped) ui.timer = setTimeout(refresh, ms); }
 function start(result) {
-  ui.dispatch = readDispatch(result);
+  ui.result = result;
+  ui.dispatch = readDispatch(ui.args, result);
   ui.state = null; ui.failures = 0;
   render();
   const d = ui.dispatch;
-  if (d.kind === "meeting" || d.refs.length) refresh();
+  if (!d.failed && (d.kind === "meeting" || d.refs.length)) refresh();
 }
 
 // ---------------------------------------------------------------- view model
+// The dispatch's own members, with what a refresh learned laid over them.
 function members() {
   const d = ui.dispatch;
-  const got = ui.state ? ui.state.members : [];
-  return d ? [...got, ...(d.kind === "work" ? d.fallback : [])] : [];
+  if (!d) return [];
+  const got = {};
+  for (const m of (ui.state && ui.state.members) || []) if (m.visible) got[m.ref] = m;
+  return d.base.map((m) => (got[m.ref] ? { ...m, ...got[m.ref] } : m));
 }
 function title(list) {
   const t = T(), d = ui.dispatch, s = ui.state;
   if (!d) return t.dispatching;
-  if (d.failed !== undefined) return t.failedDispatch;
+  if (d.failed) return t.failedDispatch;
   if (d.kind === "meeting") {
-    const name = (s && s.title) || t.meeting;
-    return s && s.round ? t.round(name, s.round) : name;
+    const name = (s && s.title) || d.title || t.meeting;
+    const round = (s && s.round) || d.round;
+    return round ? t.round(name, round) : name;
   }
-  if (!list.length) return d.refs.length ? t.dispatching : t.nobody;
+  if (!list.length) return t.nobody;
   if (list.length === 1) return list[0].task || list[0].name || t.task;
   return t.tasks(list.length);
 }
@@ -302,25 +368,31 @@ function clock(iso) {
   if (isNaN(d)) return "";
   return d.toLocaleTimeString(ui.lang === "zh" ? "zh-CN" : "en-US", { hour: "2-digit", minute: "2-digit", hour12: false });
 }
+// The newest thing a refresh saw, or else what the boss did when dispatching.
 function latestEvent(list) {
-  const shown = list.filter((m) => m.visible && m.status);
-  if (!shown.length) return null;
-  const at = (x) => Date.parse(stamp(x)) || 0;
-  const m = shown.reduce((a, b) => (at(b) >= at(a) ? b : a));
-  const meeting = ui.dispatch && ui.dispatch.kind === "meeting";
-  const [who, rest] = T().event[m.status](memberName(m), m.status === "running" ? m.reply : meeting);
-  return { time: clock(stamp(m)), who, rest };
+  const t = T(), meeting = ui.dispatch && ui.dispatch.kind === "meeting";
+  const shown = list.filter((m) => m.visible && m.status && !m.local);
+  if (shown.length) {
+    const at = (x) => Date.parse(stamp(x)) || 0;
+    const m = shown.reduce((a, b) => (at(b) >= at(a) ? b : a));
+    const [who, rest] = t.event[m.status](memberName(m), m.status === "running" ? m.reply : meeting);
+    return { time: clock(stamp(m)), who, rest };
+  }
+  if (!list.length) return null;
+  const [who, rest] = meeting ? t.raised() : list.length === 1 ? t.assigned(memberName(list[0])) : t.assignedMany(list.length);
+  return { time: "", who, rest };
 }
 
 // ---------------------------------------------------------------- render
 function render() {
   const t = T(), list = members(), d = ui.dispatch;
-  const key = JSON.stringify([ui.lang, ui.open, ui.error, d, ui.state]);
+  const key = JSON.stringify([ui.lang, ui.open, d, ui.state]);
   if (key === ui.lastKey) return;
   ui.lastKey = key;
   document.documentElement.lang = ui.lang === "zh" ? "zh-CN" : "en";
   document.body.classList.toggle("open", ui.open);
-  $("card").classList.toggle("open", ui.open);
+  $("card").classList.toggle("open", ui.open && !(d && d.failed));
+  $("card").classList.toggle("failed", Boolean(d && d.failed));
   $("kind").textContent = d && d.kind === "meeting" ? t.meeting : t.work;
   renderFaces(list);
   $("title").textContent = title(list);
@@ -352,10 +424,8 @@ function renderTicker(list) {
   $("tickLabel").textContent = t.ticker;
   tick.replaceChildren();
   const d = ui.dispatch;
-  if (ui.error && !ui.state) { tick.textContent = t.refreshFailed; return; }
-  if (d && d.failed !== undefined) { tick.textContent = d.failed || t.failedDispatch; return; }
   const e = latestEvent(list);
-  if (!e) { tick.textContent = d ? t.waiting : t.dispatching; return; }
+  if (!e) { tick.textContent = d ? "" : t.dispatching; return; }
   if (e.time) tick.append(h("time", null, e.time));
   tick.append(h("b", null, e.who), document.createTextNode(e.rest));
   tick.title = tick.textContent;
@@ -363,20 +433,20 @@ function renderTicker(list) {
 function renderBody(list) {
   const t = T(), body = $("body"), s = ui.state;
   body.replaceChildren();
-  if (s && s.topic) {
+  const topicText = (s && s.topic) || (ui.dispatch && ui.dispatch.topic);
+  if (topicText) {
     const topic = h("div", "topic");
-    topic.append(h("span", "lbl", t.topic), h("p", null, s.topic));
+    topic.append(h("span", "lbl", t.topic), h("p", null, topicText));
     body.append(topic);
   }
   const wrap = h("div", "list");
-  if (!list.length) wrap.append(h("div", "empty", ui.dispatch && ui.dispatch.failed !== undefined ? (ui.dispatch.failed || t.failedDispatch) : t.waiting));
+  if (!list.length) wrap.append(h("div", "empty", t.nobody));
   for (const m of list) wrap.append(memberRow(m));
   body.append(wrap);
 }
 function memberRow(m) {
   const t = T(), meeting = ui.dispatch && ui.dispatch.kind === "meeting";
-  const row = h("div", "member" + (m.visible ? "" : " hidden"));
-  if (!m.visible) { row.append(h("div", "r3 quiet", t.hidden)); return row; }
+  const row = h("div", "member");
   const r1 = h("div", "r1");
   r1.append(h("span", "tag", meeting ? t.seat : t.task), h("span", "task", m.task || (meeting ? memberName(m) : t.task)));
   if (m.status) r1.append(h("span", "st " + m.status, m.local ? t.notStarted : t.status[m.status]));
@@ -391,7 +461,7 @@ function memberRow(m) {
   row.append(r2);
   if (m.reply) row.append(h("div", "r3", m.reply));
   else if (m.activity) row.append(h("div", "r3 quiet", t.using(m.activity)));
-  else if (!TERMINAL.has(m.status)) row.append(h("div", "r3 quiet", t.noOutput));
+  else if (m.status && !TERMINAL.has(m.status)) row.append(h("div", "r3 quiet", t.noOutput));
   return row;
 }
 
@@ -441,8 +511,11 @@ window.addEventListener("message", (ev) => {
   const params = m.params || {};
   switch (m.method) {
     case "ui/notifications/tool-input": {
-      const id = params.arguments && params.arguments.manager_session_id;
+      ui.args = params.arguments && typeof params.arguments === "object" ? params.arguments : {};
+      const id = ui.args.manager_session_id;
       if (typeof id === "string" && id) ui.sessionId = id;
+      // A result that came first is read again with the arguments.
+      if (ui.result) { ui.dispatch = readDispatch(ui.args, ui.result); render(); }
       break;
     }
     case "ui/notifications/tool-result":

@@ -87,7 +87,7 @@ def _t3_main(_host: object) -> str:
 
 
 @pytest.mark.asyncio
-async def test_cards_only_for_antigravity_that_declared_the_extension(
+async def test_cards_only_for_tested_hosts_that_declared_the_extension(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(mcp_runtime, "current_t3_mode", _no_t3)
@@ -103,10 +103,10 @@ async def test_cards_only_for_antigravity_that_declared_the_extension(
     async with _client() as client:
         carded = await _definitions(client)
         resources = (await client.list_resources()).resources
-        page = (await client.read_resource(dispatch_card.card_uri())).contents[0]
+        page = (await client.read_resource(dispatch_card.CARD_URI)).contents[0]
         older = (await client.read_resource(f"{dispatch_card.URI_PREFIX}0123456789ab")).contents
     by_name = {tool["name"]: tool for tool in carded}
-    uri = dispatch_card.card_uri()
+    uri = dispatch_card.card_uri(mcp_runtime.HOST)
     for name in dispatch_card.CARD_TOOLS & set(by_name):
         assert by_name[name]["_meta"] == {"ui": {"resourceUri": uri}, "ui/resourceUri": uri}
     assert {"start_agent", "run_round"} <= set(by_name)
@@ -125,11 +125,29 @@ async def test_cards_only_for_antigravity_that_declared_the_extension(
     assert page.mime_type == dispatch_card.MIME_TYPE
     text = getattr(page, "text", "")
     assert text == dispatch_card.card_html() and "data:image/svg+xml;base64," in text
-    assert "/*__LOGOS__*/" not in text and "<script src" not in text
+    assert "/*__" not in text and "<script src" not in text
     assert getattr(older[0], "text", "") == text  # a card saved by an older version still loads
 
-    # Another host, or Antigravity inside T3, gets the plain definitions.
-    monkeypatch.setattr(mcp_runtime, "HOST", Host("codex", "env"))
+    # Codex desktop caches pages by address: its card and state tool follow the page version.
+    # WorkBuddy keeps the fixed address, as Antigravity does.
+    for host, expected in (
+        (Host("codex", "env"), dispatch_card.URI_PREFIX),
+        (Host("workbuddy", "env"), dispatch_card.CARD_URI),
+    ):
+        monkeypatch.setattr(mcp_runtime, "HOST", host)
+        async with _client() as client:
+            tools = {tool["name"]: tool for tool in await _definitions(client)}
+            listed = [str(item.uri) for item in (await client.list_resources()).resources]
+        card = tools["start_agent"]["_meta"]["ui"]["resourceUri"]
+        assert tools[dispatch_card.STATE_TOOL]["_meta"]["ui"]["resourceUri"] == card
+        assert listed == [card] and dispatch_card.is_card_uri(card)
+        if host.name == "codex":
+            assert card.startswith(expected) and len(card) == len(expected) + 12
+        else:
+            assert card == expected
+
+    # Another host, or a tested host inside T3, gets the plain definitions.
+    monkeypatch.setattr(mcp_runtime, "HOST", Host("claude", "env"))
     async with _client() as client:
         assert all("_meta" not in tool for tool in await _definitions(client))
         assert (await client.call_tool(dispatch_card.STATE_TOOL, {"tasks": []})).is_error

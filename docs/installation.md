@@ -578,7 +578,7 @@ change the setting in the App instead.
 `version` must be `1`. `max_running` is an integer from 1 to 32. `history_retention_days` is 30, 90
 or 180; omit it to keep history forever. `account_concurrency` is optional and maps a CLI to the
 number of runs one of its accounts may have at once across all AgentNave servers: 1 to 10, or
-`null` for no limit, as in `{"claude": 2, "codex": null}`; omitted CLIs default to 5 for `codex`, `antigravity` and `claude`, and no limit for the rest. `card_avatar` is optional: `logo` (the default) or `character`, how Antigravity dispatch cards draw employees. Running services read the file without a restart: the
+`null` for no limit, as in `{"claude": 2, "codex": null}`; omitted CLIs default to 5 for `codex`, `antigravity` and `claude`, and no limit for the rest. `card_avatar` is optional: `logo` (the default) or `character`, how dispatch cards draw employees. Running services read the file without a restart: the
 run limits on the next call, cleanup at its next daily pass or when a service starts. A
 cleanup deletes whole workspaces whose last activity is older than the limit and cannot be undone.
 Invalid `version`, `max_running`, `account_concurrency` or `card_avatar` makes calls fail with the file's path and disables history

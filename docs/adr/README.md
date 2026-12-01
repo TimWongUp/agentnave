@@ -131,7 +131,7 @@
 | 0137 | [规则块设字节上限，开会席位与成员目录改为按需取得](0137-rule-block-budget-and-on-demand-members.md) | 部分修订 | 0138 |
 | 0138 | [T3 工位只对本机有效，派到其他机器时按那台的模型列表选](0138-t3-seats-are-per-machine.md) | 已接受 | — |
 | 0139 | [去掉派生会话，内嵌终端只当终端，对话界面交给宿主](0139-remove-derived-sessions-plain-terminal.md) | 已接受 | — |
-| 0140 | [在宿主对话里用 MCP App 卡片显示派出的员工，先只给 Antigravity](0140-dispatch-cards-in-host.md) | 已接受 | — |
+| 0140 | [在宿主对话里用 MCP App 卡片显示派出的员工，按实测逐个放开宿主](0140-dispatch-cards-in-host.md) | 已接受 | — |
 
 ## 已取代或撤销
 

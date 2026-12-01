@@ -19,6 +19,7 @@ from agentnave.dispatch_card import (
     resource_meta,
     state_tool_meta,
 )
+from agentnave.models import Host
 
 
 def context_capabilities(context: Context[Any, Any] | None) -> ClientCapabilities | None:
@@ -33,22 +34,24 @@ def _with_meta(tool: Tool, meta: dict[str, Any]) -> Tool:
     return tool.model_copy(update={"meta": {**(tool.meta or {}), **meta}})
 
 
-def carded_tools(published: list[Tool], registered: list[Tool]) -> list[Tool]:
+def carded_tools(host: Host, published: list[Tool], registered: list[Tool]) -> list[Tool]:
     """The published tools with the card on dispatch tools, plus the app-only state tool."""
     carded = [
-        _with_meta(tool, card_tool_meta()) if tool.name in CARD_TOOLS else tool
+        _with_meta(tool, card_tool_meta(host)) if tool.name in CARD_TOOLS else tool
         for tool in published
     ]
     state = next(tool for tool in registered if tool.name == STATE_TOOL)
     schema = json.loads(json.dumps(state.input_schema))
     schema["additionalProperties"] = False
-    carded.append(_with_meta(state.model_copy(update={"input_schema": schema}), state_tool_meta()))
+    carded.append(
+        _with_meta(state.model_copy(update={"input_schema": schema}), state_tool_meta(host))
+    )
     return carded
 
 
-def card_resource() -> Resource:
+def card_resource(host: Host) -> Resource:
     return Resource(
-        uri=card_uri(),
+        uri=card_uri(host),
         name="dispatch-card",
         title="AgentNave dispatch card",
         mime_type=MIME_TYPE,

@@ -760,7 +760,7 @@ class _Server(MCPServer[Runtime]):
     ) -> ListResourcesResult:
         resources = await self.list_resources()
         if _cards_enabled(ctx.session.client_capabilities):
-            resources.append(card_hooks.card_resource())
+            resources.append(card_hooks.card_resource(HOST))
         return ListResourcesResult(resources=resources)
 
     async def read_resource(self, uri: Any, context: Context[Runtime, Any] | None = None) -> Any:
@@ -772,7 +772,7 @@ class _Server(MCPServer[Runtime]):
         published = await self._list_tools()
         if not cards:
             return published
-        return card_hooks.carded_tools(published, await super().list_tools())
+        return card_hooks.carded_tools(HOST, published, await super().list_tools())
 
     async def _list_tools(self) -> list[Any]:
         t3_doc, t3_preset, t3_error = t3_state_for_host(HOST)

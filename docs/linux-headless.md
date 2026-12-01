@@ -183,7 +183,7 @@ cp -a "${AGENTNAVE_DATA_DIR:-$HOME/.agentnave}" "$HOME/agentnave-backup-$(date +
 
 ### 3.5 其余可选文件
 
-- `settings.json`：`{"version":1,"max_running":8}`，同时运行的 CLI 数量上限，取值 1–32；`history_retention_days` 取 30、90 或 180，省略或写 `null` 表示永久保留（`read_max_running`、`read_history_retention_days`）；`account_concurrency` 可选，按 CLI 设单账号跨服务进程的并发上限（`{"claude":2,"codex":null}`），取 1–10 或 `null`（不限），未写时 `codex`/`antigravity`/`claude` 默认 5、其余默认不限（`read_account_concurrency`）；`card_avatar` 可选，`logo`（默认）或 `character`，决定 Antigravity 派发卡片上员工用 CLI 标志还是模型小人头像（`read_card_avatar`）。
+- `settings.json`：`{"version":1,"max_running":8}`，同时运行的 CLI 数量上限，取值 1–32；`history_retention_days` 取 30、90 或 180，省略或写 `null` 表示永久保留（`read_max_running`、`read_history_retention_days`）；`account_concurrency` 可选，按 CLI 设单账号跨服务进程的并发上限（`{"claude":2,"codex":null}`），取 1–10 或 `null`（不限），未写时 `codex`/`antigravity`/`claude` 默认 5、其余默认不限（`read_account_concurrency`）；`card_avatar` 可选，`logo`（默认）或 `character`，决定派发卡片上员工用 CLI 标志还是模型小人头像（`read_card_avatar`）。
 - `cli-defaults.json`：App 检测到的各 CLI 默认模型，可以不写。
 
 Codex 在非 Git 目录也可直接派发，无需额外配置；1.0 忽略旧的 `cli-options.json`。

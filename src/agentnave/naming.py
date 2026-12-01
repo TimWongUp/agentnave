@@ -70,6 +70,10 @@ def model_family(model: str | None) -> str | None:
     return next((key for pattern, key in _FAMILY_PATTERNS if re.match(pattern, name)), None)
 
 
+# Read-only view for the dispatch card page, which spells names the same way (ADR-0140).
+CLI_LABELS: dict[str, str] = _CLI
+
+
 def cli_label(provider: str) -> str:
     """The CLI's display name, as identities spell it."""
     return _CLI.get(provider, provider)
