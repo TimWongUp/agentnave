@@ -15,6 +15,7 @@ from agentnave.decision_model import Decision
 from agentnave.t3_cache import InstanceAvailability
 from agentnave.t3_recommend import (
     T3_CHILD_IDENTITY_SUFFIX,
+    T3_RECOMMEND_NEXT,
     T3_STAGED_NEXT,
     T3_STAGED_NOTE,
     T3_STAGED_READ_ONLY_INSTRUCTIONS,
@@ -395,6 +396,15 @@ async def test_t3_staged_may_implement_validation_selection_and_receipts(
     assert "t3_worktree_handoff" in T3_WRITE_NEXT
     assert "t3_thread_read" in T3_WRITE_NEXT
     assert "--force" in T3_WRITE_NEXT
+
+
+def test_t3_next_switches_candidates_on_quota_failure_but_not_when_state_is_unclear() -> None:
+    rejected, quota = T3_RECOMMEND_NEXT.split("(2)")
+    assert "creates no task" in rejected and "same clientRequestId" in rejected
+    assert "quota or usage-limit exhaustion" in quota
+    assert "new clientRequestId" in quota and "worktree is clean" in quota
+    assert "timeout, disconnect, permission denial, or while the task may still be running" in quota
+    assert "only when all candidates fail" in quota
 
 
 def test_non_t3_staged_usable_excludes_image_seats() -> None:

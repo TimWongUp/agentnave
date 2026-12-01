@@ -43,6 +43,8 @@ const LEGACY_T3_PICK_BOSS_PREV: &str = "- 任何派出的任务（含只读调�
 const LEGACY_T3_TAIL_MODEL: &str = "- 用户点名 CLI、T3 账号或模型时，按 T3 的模型列表直接派，说明用了哪个模型；用不了就告诉用户，不换别的。";
 /// The T3 named-model line before it covered dispatch to another machine (ADR-0138).
 const LEGACY_T3_TAIL_MODEL_PREV: &str = "- 用户点名 CLI、T3 账号或模型时按 T3 的模型列表直接派，说明用了哪个；用不了就告诉用户，不换别的。";
+/// The T3 named-model line before a quota limit allowed switching to a backup.
+const LEGACY_T3_TAIL_MODEL_NO_FALLBACK: &str = "- 用户点名 CLI、T3 账号或模型时按 T3 的模型列表直接派；派到其他机器时工位不适用，不调 `recommend_seat`，从那台的模型列表依次取点名的、收藏的、按难度合用的，显式填 `providerInstanceId` 和 `model`。都说明用了哪个；点名的用不了就告诉用户，不换别的。";
 const LEGACY_T3_TAIL_MEETING: &str = "- 开会仍用 AgentNave 并按会议回执收件，`list_members` 只用来选会议成员；其余等待、隔离和收件按 T3，不主动调用 `t3_worktree_handoff`（需隔离的写任务或先查后改给子任务开 `isolation:\"worktree\"`；非 git 仓库、依赖未提交改动、要求原地改，或已在目标任务 worktree 且单人写时用 `shared`）。";
 const LEGACY_ROLE_LINE: &str = "- {name_zh}（{access_zh}）：{scope_zh}简单用 `{seat_prefix}-easy`，困难用 `{seat_prefix}-hard`。";
 const LEGACY_ROLE_LINE_MEDIUM: &str = "- {name_zh}（{access_zh}）：{scope_zh}简单用 `{seat_prefix}-easy`，中等用 `{seat_prefix}-medium`，困难用 `{seat_prefix}-hard`。";
@@ -251,7 +253,7 @@ fn migrate_current_generation(mut text: String) -> String {
     for (old, new) in pairs {
         text = text.replace(old, new);
     }
-    let tail_pairs: [(&str, &str); 9] = [
+    let tail_pairs: [(&str, &str); 10] = [
         (LEGACY_DISPATCH_MODEL_LINE, model_line),
         (LEGACY_T3_HEAD, super::catalog::section("t3_head").trim()),
         (
@@ -272,6 +274,7 @@ fn migrate_current_generation(mut text: String) -> String {
         ),
         (LEGACY_T3_TAIL_MODEL, t3_model),
         (LEGACY_T3_TAIL_MODEL_PREV, t3_model),
+        (LEGACY_T3_TAIL_MODEL_NO_FALLBACK, t3_model),
         (LEGACY_T3_TAIL_MEETING, t3_meeting),
     ];
     for (old, new) in tail_pairs {

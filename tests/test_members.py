@@ -150,6 +150,10 @@ def test_role_catalog_covers_wire_seats_and_top_level_bindings() -> None:
         assert "`recommend_seat`" in rules["sections"][key]
         assert "`delegate_task`" in rules["sections"][key]
     assert "t3_worktree_handoff" in rules["sections"]["t3_tail"]
+    assert (
+        "点名的遇额度上限自动换备选，无备选或用户禁止替换才停下报告，其他用不了不换。"
+        in rules["sections"]["t3_tail"]
+    )
     assert all(not step.startswith("t3_") for steps in rules["order"].values() for step in steps)
     assert set(rules["meeting_defaults"]["provider_names"]) == set(get_args(ProviderName.__value__))
 

@@ -49,15 +49,15 @@ T3_HIDDEN_DISPATCH_TOOLS = frozenset({"start_agent", "start_agents"})
 
 _T3_MAIN_TAIL = (
     "Call delegate_task per item with candidate[0].target and clientRequestId; switch only if "
-    "T3 creates no task and rejects target/option. Seats are this machine's: for a task on "
-    "another machine (target.environmentId), skip recommend_seat and set providerInstanceId and "
-    "model from orchestrator_capabilities(environmentId): the user's named model first, then one "
-    "marked favorite, then one fitting the task's difficulty; say which you used. Left out, they "
-    "are inherited from this thread, which can be a different backend there. No start_agent; "
-    "run_round is for meetings "
-    "(list_members is for meeting members only). Use delegate_task isolation, not unsolicited "
-    "t3_worktree_handoff; handover crosses T3. In a T3 delegated child thread, do only your task; "
-    "dispatch/meetings/handover are refused. "
+    "T3 creates no task and rejects target/option, or the task fails on a quota/usage limit "
+    "(new clientRequestId). Seats are this machine's: for a task on another machine "
+    "(target.environmentId), skip recommend_seat and set providerInstanceId and model from "
+    "orchestrator_capabilities(environmentId): the user's named model, else a favorite, else "
+    "one fitting task difficulty; say which. Omitted, both inherit this thread's, maybe "
+    "another backend. No start_agent; run_round is for meetings (list_members is for meeting "
+    "members only). Use delegate_task isolation, not unasked t3_worktree_handoff; handover "
+    "crosses T3. In a T3 delegated child thread, do only your task; dispatch/meetings/handover "
+    "refused. "
 )
 
 T3_MAIN_INSTRUCTIONS_DECISION = (
