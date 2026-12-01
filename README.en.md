@@ -65,6 +65,8 @@ A host never sends a single task to its own CLI, though its CLI can take a seat 
 
 When both a desktop bundled and a standalone Codex CLI are detected, select the employee's CLI source on the Employees page. Automatic uses the bundled CLI first. If a selected installation is unavailable, dispatch fails instead of switching to the other one.
 
+Antigravity employees run over ACP with agy 1.5.1 or later. Full access is the default. Auto lets agy ask the boss for approval when needed, and both tiers relay native questions.
+
 Grok Bot connects only on Linux, not through the macOS or Windows App, and its model and sessions can't be read back. See the [headless Linux host guide](docs/linux-headless.md) (in Chinese).
 
 ## 🎀 Meet the team
@@ -123,7 +125,7 @@ whom to ask and whether to double-check stay with the boss, who already has the 
 | Keeps task and meeting records           | Decides whether to retry a failure     |
 | Runs the rounds of a meeting             | Who answers, in what order, how well   |
 
-By default AgentNave runs a dispatched CLI with full access. When Claude runs interactively, the boss answers the prompts
+By default AgentNave runs a dispatched CLI with full access. When Claude runs interactively or Antigravity runs over ACP, the boss answers the prompts
 that still need one. The App can switch a CLI to automatic approval. AgentNave has no
 command line for people: you just talk to the boss.
 

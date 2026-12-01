@@ -275,8 +275,9 @@ class PromptChannel:
         return prompt
 
     def close(self) -> None:
-        if self.writer is not None:
-            self.writer.close()
+        # The channel borrows stdin for one turn. Its supervisor or the warm pool
+        # owns the pipe and may use it again for another turn after this one ends.
+        self.writer = None
         for prompt in self.pending():
             prompt.status, prompt.closed_at = "closed", timestamp()
         if self.prompts:

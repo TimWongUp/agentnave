@@ -44,8 +44,7 @@ fn account_limits(value: Option<&Value>) -> Result<Map<String, Value>, String> {
 
 /// The normalized known settings; the same rules as the service:
 /// unknown keys are ignored and a missing `max_running` means the default. Older files may still
-/// hold `antigravity_interactive`; agy has only its interactive runtime now (ADR-0136), so that
-/// key is ignored like any unknown one.
+/// hold `antigravity_interactive` (retired in ADR-0136); it is ignored like any unknown key.
 pub fn validate(document: &Value) -> Result<Value, String> {
     let object = document.as_object().ok_or("设置必须为 JSON 对象")?;
     if object.get("version").and_then(Value::as_u64) != Some(1) {

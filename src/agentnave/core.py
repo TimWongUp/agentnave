@@ -42,7 +42,7 @@ from agentnave.models import (
     InvocationStatus,
     ProviderActivity,
 )
-from agentnave.native_prompts import NativePrompt, PromptChannel
+from agentnave.native_prompts import NativePrompt, PromptChannel, mask_secrets
 from agentnave.processes import (
     ProviderCompletion,
     SupervisedProcess,
@@ -1467,7 +1467,8 @@ class InvocationManager:
             raise RuntimeError("provider completion did not include an exit status")
         parsed_error = None
         if parsed.error_message is not None:
-            details = stderr.data.decode(errors="replace")[-_MAX_ERROR_DETAILS:] or None
+            raw_stderr = stderr.data.decode(errors="replace")
+            details = mask_secrets(raw_stderr)[-_MAX_ERROR_DETAILS:] or None
             parsed_error = InvocationError("provider_error", parsed.error_message, details)
         result = InvocationResult(
             parsed.status,

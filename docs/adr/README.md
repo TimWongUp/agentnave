@@ -31,7 +31,7 @@
 | 0029 | [设置页只提供选择，不提供手填输入](0029-settings-without-free-text.md) | 部分取代 | 0032、0035、0037、0044、0108、0115、0118、0123、0126 |
 | 0030 | [App「技能」页提供可选 Skill，评审门控为首个，评审工位在 App 设置](0030-optional-review-gate-skill.md) | 部分取代 | 0036、0037、0038、0121、0140 |
 | 0031 | [单向编排使用派发指令约束](0031-prompt-only-orchestration.md) | 已接受 | 0043 |
-| 0032 | [App 按 CLI 设权限档位](0032-cli-permission-tiers.md) | 部分取代 | 0057、0059、0076、0136 |
+| 0032 | [App 按 CLI 设权限档位](0032-cli-permission-tiers.md) | 部分取代 | 0057、0059、0076、0136、0141 |
 | 0033 | [boss 工作区交接](0033-boss-workspace-handover.md) | 部分取代 | 0048、0099 |
 | 0034 | [模型与档位以 CLI 自己给出的为准](0034-models-and-efforts-from-each-cli.md) | 部分修订 | 0075 |
 | 0035 | [员工卡片一行设好一个 CLI，需要时再分开两个场景](0035-member-cards-one-row-per-cli.md) | 部分取代 | 0042、0050 |
@@ -56,7 +56,7 @@
 | 0054 | [CLI 要在员工里确认后才能用，接入 boss 时自动确认](0054-members-need-confirmation.md) | 已接受 | — |
 | 0055 | [App 在员工页更新已装的 CLI，安装只给命令](0055-app-updates-member-clis.md) | 已接受 | — |
 | 0056 | [Claude Code 改用交互模式运行](0056-claude-interactive-runtime.md) | 部分修订 | 0057、0078、0086、0108、0111、0114、0136 |
-| 0057 | [运行中的原生弹框由 boss 代答](0057-boss-answers-native-prompts.md) | 部分修订 | 0070、0078、0114 |
+| 0057 | [运行中的原生弹框由 boss 代答](0057-boss-answers-native-prompts.md) | 部分修订 | 0070、0078、0114、0141 |
 | 0058 | [Claude 子代理统一用 Claude Code 自己存的登录](0058-claude-stored-login.md) | 已接受 | — |
 | 0059 | [Claude 的两个权限档位互为退路](0059-claude-tier-fallback.md) | 部分修订 | 0136 |
 | 0060 | [托盘识别无人持有的运行记录](0060-tray-detects-orphaned-running-work.md) | 已接受 | — |
@@ -70,16 +70,16 @@
 | 0068 | [规则块只放授权，编排方法进 Skill；两档按并行写入由谁拍板区分](0068-rules-hold-authorization-skill-holds-method.md) | 部分修订 | 0073、0074、0083、0087、0091、0117、0121、0122、0133、0137 |
 | 0069 | [专项收敛为五个并带范围，界面制作改为普通专项，专项默认一个模型](0069-interface-seat-as-specialist-and-single-model-specialists.md) | 部分取代 | 0140 |
 | 0071 | [跨平台按配置行归属连接并展示读取者](0071-cross-platform-host-readers-and-receipts.md) | 部分修订 | 0103 |
-| 0072 | [Antigravity CLI 在权限放开时改用交互模式运行](0072-antigravity-interactive-runtime.md) | 部分修订 | 0078、0079、0102、0111、0114、0134、0136 |
+| 0072 | [Antigravity CLI 在权限放开时改用交互模式运行](0072-antigravity-interactive-runtime.md) | 部分修订 | 0078、0079、0102、0111、0114、0134、0136、0141 |
 | 0073 | [开启编排后派发是默认做法，「小事」写成可判断的边界；「只负责编排」是默认关的开关](0073-dispatch-by-default-with-small-task-boundary.md) | 部分修订 | 0107、0110、0122、0133 |
 | 0074 | [App 工位模型作为选择来源，Claude 原生子代理使用同系列别名](0074-app-seat-model-source-and-claude-family-aliases.md) | 已接受 | 0087、0089、0090、0121 |
 | 0075 | [模型列表只用 CLI 当前列出的，与工位共用同一套名字](0075-model-lists-only-what-the-cli-lists.md) | 已接受 | — |
 | 0076 | [权限档位缺省为完全放开](0076-full-permission-default.md) | 已接受 | — |
 | 0077 | [Claude Code 宿主增加长等待档](0077-claude-long-wait.md) | 部分修订 | 0082、0084、0131 |
-| 0078 | [启动确认屏由服务自动处理](0078-startup-confirmations.md) | 部分修订 | 0108 |
-| 0079 | [Antigravity 交互活动从屏幕状态行补充](0079-agy-screen-activity.md) | 部分修订 | 0102 |
+| 0078 | [启动确认屏由服务自动处理](0078-startup-confirmations.md) | 部分修订 | 0108、0141 |
+| 0079 | [Antigravity 交互活动从屏幕状态行补充](0079-agy-screen-activity.md) | 部分修订 | 0102、0141 |
 | 0080 | [macOS 视频小人经回环 HTTP 加载](0080-tray-video-loopback-http.md) | 已接受 | 0112、0113 |
-| 0081 | [按 CLI 和模型冷却账户阻断](0081-account-cooldown-duration.md) | 部分修订 | 0090、0108、0136 |
+| 0081 | [按 CLI 和模型冷却账户阻断](0081-account-cooldown-duration.md) | 部分修订 | 0090、0108、0136、0141 |
 | 0082 | [长等待档只给 Claude Code 终端交互会话](0082-claude-long-wait-terminal-only.md) | 部分修订 | 0114、0131 |
 | 0083 | [新增「只开会」编排档位，对服务按未开启任务编排处理](0083-meetings-only-preset.md) | 部分修订 | 0091、0135、0137 |
 | 0084 | [Claude Code 终端交互会话省略等待窗口时用 1500 秒](0084-claude-terminal-default-long-wait.md) | 部分修订 | 0114、0131 |
@@ -100,20 +100,20 @@
 | 0099 | [接手改为建立关联，工作区不再转移](0099-handover-links-workspaces.md) | 已接受 | — |
 | 0100 | [由 App 卸载并默认保留任务和会议记录](0100-app-uninstall.md) | 部分修订 | 0108 |
 | 0101 | [托盘逐条展示并在校验后向旧终端宿主进程发送 SIGTERM](0101-tray-stops-old-cli-copies.md) | 已接受 | — |
-| 0102 | [Antigravity 交互运行采用原生状态事件](0102-agy-native-status.md) | 已接受 | — |
+| 0102 | [Antigravity 交互运行采用原生状态事件](0102-agy-native-status.md) | 部分修订 | 0141 |
 | 0103 | [办公室里开 agent，终端与它的工作区对应](0103-tray-embedded-terminal.md) | 部分修订 | 0105、0108、0109、0111、0113、0132、0139 |
 | 0104 | [App 内 boss 由 App 提示收件](0104-in-app-boss-push.md) | 部分修订 | 0105、0107、0114、0139 |
 | 0106 | [托盘拥有本机 CLI 用量统计与折算花费面板](0106-tray-usage-panel.md) | 部分修订 | 0129 |
 | 0107 | [固定档专项不再排除在小事边界外，收尾改为服务语义汇报，顺位回执自带说明](0107-specialist-scope-closing-and-fallback-note.md) | 部分修订 | 0114、0133 |
 | 0108 | [支持按账号隔离运行，第一期开放 Claude](0108-multi-account-isolation.md) | 部分修订 | 0118、0121 |
 | 0113 | [多 agent 聊天桌面端另立项目，AgentNave 保持以 MCP 编排为主](0113-chat-desktop-split-out.md) | 部分修订 | 0115、0139 |
-| 0114 | [Claude 与 agy 保持交互 TUI，boss 以用户身份驱动，结果靠宿主自己唤醒收取](0114-tui-runtime-like-a-user.md) | 部分修订 | 0121、0131、0133、0134、0136、0139 |
+| 0114 | [Claude 与 agy 保持交互 TUI，boss 以用户身份驱动，结果靠宿主自己唤醒收取](0114-tui-runtime-like-a-user.md) | 部分修订 | 0121、0131、0133、0134、0136、0139、0141 |
 | 0115 | [托盘显示 Git 与 PR 状态，并提供基础 Git 操作](0115-tray-git-status-and-basic-ops.md) | 部分修订 | 0126、0139 |
 | 0116 | [运行中任务长时间无实质进展时提醒 boss 一次](0116-progress-stall-reminder.md) | 部分修订 | 0139 |
 | 0117 | [普通私聊派发不必先读 Skill，用法放进工具描述与回执](0117-private-dispatch-without-skill.md) | 部分修订 | 0121、0122 |
 | 0118 | [App 添加 Claude 账号可关联已有配置目录](0118-link-existing-claude-account-dirs.md) | 已接受 | — |
 | 0119 | [撤掉 Devin CLI 支持](0119-remove-devin.md) | 已接受 | — |
-| 0120 | [Provider 进程答完后保留一段时间，供续接复用](0120-idle-keep-for-resume.md) | 已接受 | — |
+| 0120 | [Provider 进程答完后保留一段时间，供续接复用](0120-idle-keep-for-resume.md) | 部分修订 | 0141 |
 | 0121 | [接入 T3 Code：T3 里由 T3 执行单独指派，AgentNave 只选工位、开会和转交](0121-t3-code-orchestration.md) | 部分修订 | 0133、0137、0138、0139、0140 |
 | 0122 | [并行分工并入分工协作，两个派活档共用正文和三个开关](0122-merge-split-and-parallel-presets.md) | 部分修订 | 0133、0139 |
 | 0123 | [决策模型支持多平台与本机 System One 端点](0123-multi-decision-model-providers.md) | 已接受 | — |
@@ -125,13 +125,14 @@
 | 0131 | [支持 MCP Tasks 的连接上，`wait` 以懒收取的等待任务运行](0131-wait-as-mcp-task.md) | 已接受 | — |
 | 0132 | [托盘只保留「结束终端」一个操作，不再区分结束与关闭](0132-single-end-terminal-action.md) | 部分修订 | 0139 |
 | 0133 | [按上下文在谁手里决定谁做，一次派发交一个能单独验收的结果](0133-dispatch-by-context-and-deliverable-granularity.md) | 部分修订 | 0137、0139 |
-| 0134 | [Windows Antigravity CLI 使用交互模式](0134-windows-antigravity-interactive.md) | 部分修订 | 0136 |
+| 0134 | [Windows Antigravity CLI 使用交互模式](0134-windows-antigravity-interactive.md) | 部分修订 | 0136、0141 |
 | 0135 | [开会席位支持按顺位配置备选，新建会议自动切换并在 `list_members` 同步报告](0135-meeting-seat-fallbacks.md) | 部分修订 | 0137 |
-| 0136 | [Antigravity 只用交互模式、额度查询走 TUI，取消受限工具，隔离改由 prompt 约束](0136-agy-interactive-only-and-prompt-isolation.md) | 已接受 | — |
+| 0136 | [Antigravity 只用交互模式、额度查询走 TUI，取消受限工具，隔离改由 prompt 约束](0136-agy-interactive-only-and-prompt-isolation.md) | 部分修订 | 0141 |
 | 0137 | [规则块设字节上限，开会席位与成员目录改为按需取得](0137-rule-block-budget-and-on-demand-members.md) | 部分修订 | 0138 |
 | 0138 | [T3 工位只对本机有效，派到其他机器时按那台的模型列表选](0138-t3-seats-are-per-machine.md) | 已接受 | — |
 | 0139 | [去掉派生会话，内嵌终端只当终端，对话界面交给宿主](0139-remove-derived-sessions-plain-terminal.md) | 已接受 | — |
 | 0140 | [评审工位收敛为三槽位并解耦审查视角，统一落入 `review-slots.json`](0140-review-slots-and-lens-decoupling.md) | 已接受 | — |
+| 0141 | [Antigravity 员工派发改用 ACP](0141-antigravity-runs-over-acp.md) | 已接受 | — |
 
 ## 已取代或撤销
 

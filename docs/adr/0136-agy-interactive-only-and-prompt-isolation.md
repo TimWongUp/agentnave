@@ -1,6 +1,7 @@
 # ADR-0136：Antigravity 只用交互模式、额度查询走 TUI，取消受限工具，隔离改由 prompt 约束
 
-- 状态：已接受
+- 状态：部分修订
+- [ADR-0141](0141-antigravity-runs-over-acp.md) 修订：Antigravity 员工派发改用 ACP，额度查询改回 `agy -p /usage`；退休选项及隔离约束继续适用。
 - 日期：2026-11-29
 - 修订 [ADR-0072](0072-antigravity-interactive-runtime.md)、[ADR-0134](0134-windows-antigravity-interactive.md)：Antigravity 不再有 `-p` 路径与「交互模式运行」开关。
 - 修订 [ADR-0081](0081-account-cooldown-duration.md)：Antigravity 的用量查询从 `agy -p /usage` 改为交互界面的 `/usage`。
@@ -16,8 +17,8 @@ Antigravity CLI（`agy`）的交互运行时已在 macOS、Linux、Windows 默�
 
 ## 决定
 
-- **agy 只走交互运行时**（用户的决定）。去掉 `-p` 路径、App 的「交互模式运行」开关与 `interactive`、`print_timeout`、`disable_slash_commands` 选项；没放开权限（`dangerously_skip_permissions` 不为真）的 agy 调用直接报错，App 两个权限档位对 agy 都写放开，正常派发不受影响。数据根 `settings.json` 里遗留的 `antigravity_interactive` 键被服务与托盘忽略，不报错。低于 `agy 1.5.10` 时只提示升级。
-- **agy 额度查询走交互界面**。服务自带 helper 以与派发相同的伪终端／ConPTY 启动 agy，界面空闲后输入 `/usage`，读面板后退出，把相对重置时间换算成绝对时间交给现有冷却规则；精度为分钟。读不出面板或超时按 ADR-0081 的兜底冷却一小时。
+- **旧运行路径（已由 ADR-0141 修订）**。去掉 `-p` 路径、App 的「交互模式运行」开关与 `interactive`、`print_timeout`、`disable_slash_commands` 选项；没放开权限（`dangerously_skip_permissions` 不为真）的 agy 调用直接报错，App 两个权限档位对 agy 都写放开，正常派发不受影响。数据根 `settings.json` 里遗留的 `antigravity_interactive` 键被服务与托盘忽略，不报错。低于 `agy 1.5.10` 时只提示升级。
+- **旧额度查询路径（已由 ADR-0141 修订）**。服务自带 helper 以与派发相同的伪终端／ConPTY 启动 agy，界面空闲后输入 `/usage`，读面板后退出，把相对重置时间换算成绝对时间交给现有冷却规则；精度为分钟。读不出面板或超时按 ADR-0081 的兜底冷却一小时。
 - **取消受限工具**。删除 `restricted_tools` 选项及各 Adapter 的受限路径，调用方再传按未知选项报错。所有隔离统一用 prompt 约束：
   - `isolated=true` 会议只负责为每席建独立空目录并忽略调用方 `cwd`，席位照常套用权限档位与 App 默认值。
   - 约束范围由 boss 写进会议 prompt；服务不往 prompt 里自动增补内容。

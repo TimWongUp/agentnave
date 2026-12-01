@@ -65,6 +65,8 @@ Claude 默认以交互模式运行，会话可在 Claude Code 中续接；也可
 
 Codex 员工同时检测到桌面端内置 CLI 和独立 CLI 时，可在「员工」页选择运行来源。默认「自动」优先使用内置版；固定选择的安装不可用时，派发会报错，不会改用另一份。
 
+Antigravity 员工通过 agy 1.5.1 或更新版本的 ACP 运行。默认为「完全放开」。选择「自动」后，agy 会将需要确认的操作交给 boss，原生提问在两档都可代答。
+
 Grok Bot 只能在 Linux 上接入，不支持 macOS 和 Windows App，也看不到它的模型和会话记录，详见[无头 Linux 宿主指引](docs/linux-headless.md)。
 
 ## 🎀 员工图鉴
@@ -116,7 +118,7 @@ AgentNave 只负责把活派出去、管好进程、把结果原样带回来。�
 | 保存任务和会议记录       | 失败了要不要重试               |
 | 主持会议的轮次           | 谁来答、按什么顺序、答得行不行 |
 
-AgentNave 默认让派出去的 CLI 完全放开权限，也可以在 App 里选择自动审批。Claude 以交互模式运行时，仍要确认的弹框由 boss 代答。
+AgentNave 默认让派出去的 CLI 完全放开权限，也可以在 App 里选择自动审批。Claude 交互模式与 Antigravity ACP 运行时，仍要确认的弹框由 boss 代答。
 AgentNave 没有给人用的命令行，你只需要跟 boss 说话。
 
 <details>

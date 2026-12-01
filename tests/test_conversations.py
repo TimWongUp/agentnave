@@ -922,21 +922,12 @@ async def test_review_receipt_reports_failed_final_commit(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("agy_direct")
 async def test_isolated_show_runs_seats_in_own_directories(
-    tmp_path: Path, data_root: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, data_root: Path, monkeypatch: pytest.MonkeyPatch, fake_agy: str
 ) -> None:
     bin_dir = tmp_path / "bin"
     agy_script = bin_dir / ("agy.py" if os.name == "nt" else "agy")
-    agy_script.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, os, sys\n"
-        "sys.stdin.buffer.read()\n"
-        "seen = {'cwd': os.getcwd(), 'argv': sys.argv[1:]}\n"
-        "print(json.dumps({'event': 'result', 'result': {'status': 'SUCCESS',\n"
-        "                  'response': json.dumps(seen), 'conversation_id': 'agy-1'}}))\n",
-        encoding="utf-8",
-    )
+    agy_script.write_text(f"#!{sys.executable}\n" + fake_agy, encoding="utf-8")
     agy_script.chmod(0o755)
     if os.name == "nt":
         (bin_dir / "agy.cmd").write_text(
@@ -1033,8 +1024,8 @@ async def test_isolated_show_runs_seats_in_own_directories(
         assert Path(str(seen_g["cwd"])).resolve() == seat_dirs["g"].resolve()
         argv_g = cast(list[str], seen_g["argv"])
         assert "--settings" not in argv_g
-        assert "--dangerously-skip-permissions=true" in argv_g
-        assert argv_g[argv_g.index("--model") + 1] == "chosen"
+        assert "--dangerously-skip-permissions" in argv_g
+        assert cast(dict[str, object], seen_g["options"])["model"] == "chosen"
         # Host exclusions limit start_agent only; ordinary shows may seat the host CLI too.
         ordinary = await _open(client, {"title": "Open", "cwd": str(tmp_path), "seats": seats})
         started = await _run(
@@ -5722,7 +5713,11 @@ def test_isolated_seats_saved_before_adr_0136_run_on_with_the_permission_tier(
     assert saved("claude", {**kept, "restricted_tools": False}) == kept
     # Ordinary agy seats drop the options of its retired print mode; Claude keeps interactive.
     agy: dict[str, ProviderOption] = {"model": "m", "dangerously_skip_permissions": True}
-    retired: dict[str, ProviderOption] = {"interactive": True, "print_timeout": 30}
+    retired: dict[str, ProviderOption] = {
+        "interactive": True,
+        "print_timeout": 30,
+        "project": "old-id",
+    }
     assert saved("antigravity", {**agy, **retired}) == agy
     assert saved("claude", {**kept, "interactive": True}) == {**kept, "interactive": True}
     # A retired CLI's seat loads as saved, so the meeting's other seats still run.

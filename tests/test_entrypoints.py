@@ -5188,21 +5188,13 @@ async def test_decision_image_fallback_skips_host_cli(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("agy_direct")
 async def test_host_cli_modes_and_group_fallback(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_agy: str
 ) -> None:
     from agentnave import provider_health
 
     _install_fake_claude(tmp_path, monkeypatch)
-    write_fake_cli(
-        tmp_path,
-        "agy",
-        "import json, sys\n"
-        "sys.stdin.read()\n"
-        "print(json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', "
-        "'response': 'OK', 'conversation_id': 'agy-e2e'}}))\n",
-    )
+    write_fake_cli(tmp_path, "agy", fake_agy)
     root = tmp_path / "data"
     root.mkdir(exist_ok=True)
     monkeypatch.setattr(mcp_runtime, "HOST", Host("claude", "env"))

@@ -15,6 +15,7 @@ import pytest
 
 from agentnave import provider_health, usage_probe
 from agentnave.adapters import usage_reset as usage
+from agentnave.adapters.antigravity import AntigravityAdapter
 from agentnave.adapters.base import PreparedCommand, UsageQuery
 from agentnave.adapters.claude import ClaudeAdapter
 from agentnave.adapters.codex import CodexAdapter
@@ -45,6 +46,22 @@ def test_antigravity_reset_follows_the_models_group() -> None:
     assert usage.antigravity_reset(left, "gemini-4-argon-low", NOW) == gemini
     assert usage.antigravity_reset(both, "gemini-4-carbon-medium", gemini) is None
     assert usage.antigravity_reset("not a table", None, NOW) is None
+
+
+@pytest.mark.parametrize(
+    ("message", "seconds"),
+    [
+        ('quotaResetTimeStamp:"2099-01-01T00:00:30Z"', 30),
+        ("quotaResetTimeStamp:bad quotaResetDelay:1m5s ]", 65),
+        ('retryDelay: "2.5s"', 2.5),
+        ("Resets in 2m3s.", 123),
+    ],
+)
+def test_antigravity_reads_quota_reset_from_errors(message: str, seconds: float) -> None:
+    now = datetime(2099, 1, 1, tzinfo=UTC)
+    assert AntigravityAdapter().quota_reset(message.encode(), b"", now) == now + timedelta(
+        seconds=seconds
+    )
 
 
 def test_codex_reset_needs_a_spent_window_with_a_time() -> None:

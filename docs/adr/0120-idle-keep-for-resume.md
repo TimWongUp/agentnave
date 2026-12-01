@@ -1,6 +1,7 @@
 # ADR-0120：Provider 进程答完后保留一段时间，供续接复用
 
-- 状态：已接受
+- 状态：部分修订
+- [ADR-0141](0141-antigravity-runs-over-acp.md) 修订：Antigravity 在显式跳过权限的确定路径接入同一暖池。
 - 日期：2026-11-24
 - 修订：[docs/context/architecture.md](../context/architecture.md)「每次 Invocation 由专用 supervisor 持有进程组，正常结束也先清理整组」：支持保留的 Provider，回合正常结束后进程组留在保留期内，到期、被挤出或服务退出时再清理。
 - 补充：[ADR-0095](0095-provider-terminal-grace.md) 的终态宽限只适用于不保留的运行；[ADR-0025](0025-session-desks-and-running-limit.md) 的同时运行上限不计保留中的进程；[ADR-0010](0010-launcher-relay-swaps-upgraded-server.md) 的 `restart_safe` 不因保留中的进程拒绝换进程。
@@ -23,6 +24,7 @@ boss 拿到结果后常在几十秒到一两分钟内续接（追问、复核、
 - **权限与新起的一次性进程一致**。长连接协议允许续接时恢复会话里保存的权限，进程内也会沿用上一回合的设置。Adapter 的启动覆盖和发给长连接的请求，与 CLI 一次性命令发给同一协议的逐字段一致（Codex 照 `codex exec` 发给内嵌 app-server 的），由 CLI 按同样的配置层解析权限，使每回合的权限与新起一次性进程时一致，不沿用会话或进程里残留的值；一次性命令不传的权限字段，Adapter 也不传。
 - **只在权限完全确定时走长连接**。只有派发的权限参数本身就定死了审批策略、审核者与沙箱（Codex 的「自动」档 `approve_for_me` 与「完全放开」档 `dangerously_bypass_approvals_and_sandbox`），才走长连接并保留。其余情况（未给权限参数、只给 `sandbox`、受限工具、讨论模式）权限要由 CLI 结合用户配置、受管 requirements、目录信任和平台沙箱能力解析，照旧走一次性进程、不保留。Adapter 不复刻 CLI 的权限解析。
 - **首批接入 Codex**。Codex 满足上一条的首次派发改走 `codex app-server`：建线程，按回合发 `turn/start`，以 `turn/completed` 结束一轮；之后的续接由保留中的这个进程服务。没有可用的保留进程时，续接照旧走 `exec resume`：app-server 的 `thread/resume` 只有带上客户端自己解析出的权限才不恢复会话里保存的值，这份解析只有一次性的 `exec` 自己做得到。其他 CLI 按实测收益逐个接入，各自真实调用验收后再改。
+- **Antigravity 接入**。按 ADR-0141，显式跳过工具权限的 ACP 派发可保留连接。由 agy 原生权限规则决定的派发，以及未能复用的续接，均使用一次性 ACP 连接。
 
 ## 取舍
 

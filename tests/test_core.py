@@ -1374,8 +1374,12 @@ def test_adapter_can_answer_questions_declarations(tmp_path: Path) -> None:
         InvocationRequest("claude", "task", tmp_path, provider_options={"interactive": True})
     )
     assert not claude.can_answer_questions(InvocationRequest("claude", "task", tmp_path))
+    agy = get_adapter("antigravity")
+    for options in ({"mode": "auto"}, {"dangerously_skip_permissions": True}):
+        assert agy.can_answer_questions(
+            InvocationRequest("antigravity", "task", tmp_path, provider_options=options)
+        )
     for provider in (
-        "antigravity",
         "codebuddy",
         "codex",
         "deepseek",

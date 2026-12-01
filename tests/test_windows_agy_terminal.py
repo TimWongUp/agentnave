@@ -22,6 +22,7 @@ _CID = "11111111-2222-3333-4444-555555555555"
 @pytest.mark.skipif(os.name != "nt", reason="Windows pseudoconsole")
 @pytest.mark.parametrize("resumed", [False, True])
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("agy_tui_adapter")
 async def test_windows_agy_helper_runs_new_and_resumed_turn_over_conpty(
     resumed: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -182,6 +183,7 @@ time.sleep(60)
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows pseudoconsole")
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("agy_tui_adapter")
 async def test_cancelling_agy_invocation_stops_conpty_child_and_cleans_temp_dir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -327,6 +329,7 @@ _USAGE_PANEL = (
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows pseudoconsole")
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("agy_tui_adapter")
 async def test_windows_agy_usage_query_reads_the_panel_over_conpty(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -1,6 +1,7 @@
 # ADR-0032：App 按 CLI 设权限档位
 
 - 状态：部分取代
+- [ADR-0141](0141-antigravity-runs-over-acp.md) 修订：Antigravity 两档分别使用 ACP auto 模式及原生跳过权限开关。
 - 日期：2026-10-28
 - 受限工具运行不套用档位的条款由 [ADR-0136](0136-agy-interactive-only-and-prompt-isolation.md) 取消：不再有受限工具运行，隔离节目照常套用档位。
 - 由 [ADR-0076](0076-full-permission-default.md) 修订缺省档位为「完全放开」
@@ -22,7 +23,7 @@ AgentNave 以非交互方式派发 CLI，派发时没人能点确认。各 CLI �
   | ----------------- | ------------------------------------ | ----------------------------------------------- |
   | Claude Code、Grok | `permission_mode=auto`               | `permission_mode=bypassPermissions`             |
   | CodeBuddy         | `permission_mode=bypassPermissions`  | 同左                                            |
-  | Antigravity       | `dangerously_skip_permissions=true`  | 同左                                            |
+| Antigravity | `mode=auto` | `dangerously_skip_permissions=true` |
   | Codex             | `approve_for_me=true`                | `dangerously_bypass_approvals_and_sandbox=true` |
   | DeepSeek          | `permission_mode=danger-full-access` | 同左                                            |
 
