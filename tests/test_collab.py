@@ -568,42 +568,47 @@ def test_retention_cleans_orphan_mail_db_workspaces(tmp_path: Path) -> None:
         evidence_ref="live-conv:t:1",
         proposed_by="boss",
     )
-    # V8: Fresh conversation-less workspace facts must NOT be deleted by retention.
+    # V8: Conversation-less workspace_board workspace must NOT be deleted even when >24h old.
     mail.insert_fact(
-        workspace_id="fresh-board-ws",
+        workspace_id="board-only-ws",
         fact_key="draft",
         value="keep-me",
         evidence_ref="manual:1",
         proposed_by="boss",
     )
+    # Expired handover workspace in agentnave.db SHOULD be cleaned from both DBs.
+    db.register("expired-ws", "boss-exp", "claude", None, None)
+    db.release("expired-ws", "boss-exp", "claude", None, "old handover", "2020-01-01T00:00:00Z")
+    with sqlite3.connect(tmp_path / "agentnave.db") as conn:
+        conn.execute(
+            "UPDATE workspaces SET released = '2020-01-01T00:00:00Z' WHERE id = 'expired-ws'"
+        )
+        conn.commit()
     mail.insert_mail(
-        workspace_id="dead-ws",
-        conversation_id="dead-conv",
-        invocation_id="dead-inv",
+        workspace_id="expired-ws",
+        conversation_id="expired-conv",
+        invocation_id="expired-inv",
         kind="note",
         payload={"body": "old"},
     )
     mail.insert_fact(
-        workspace_id="dead-ws",
+        workspace_id="expired-ws",
         fact_key="k",
         value="v",
-        evidence_ref="dead-conv:t:1",
+        evidence_ref="expired-conv:t:1",
         proposed_by="boss",
     )
-    # Backdate dead-ws rows past the 24h protection window.
+    # Backdate board-only-ws past 24h too to prove retention never blind-scans mail.db.
     with sqlite3.connect(tmp_path / MAIL_DB_NAME) as conn:
         conn.execute(
-            "UPDATE mail_messages SET updated_at = '2020-01-01T00:00:00+00:00' WHERE workspace_id = 'dead-ws'"
-        )
-        conn.execute(
-            "UPDATE workspace_facts SET updated_at = '2020-01-01T00:00:00+00:00' WHERE workspace_id = 'dead-ws'"
+            "UPDATE workspace_facts SET updated_at = '2020-01-01T00:00:00+00:00' WHERE workspace_id = 'board-only-ws'"
         )
         conn.commit()
     cleanup(tmp_path)
-    assert mail.list_notes(workspace_id="dead-ws") == []
-    assert mail.list_facts("dead-ws") == []
+    assert mail.list_notes(workspace_id="expired-ws") == []
+    assert mail.list_facts("expired-ws") == []
     assert len(mail.list_facts("live-ws")) == 1
-    assert len(mail.list_facts("fresh-board-ws")) == 1
+    assert len(mail.list_facts("board-only-ws")) == 1
 
 
 def test_worker_cli_runs_pure_stdlib_with_dash_S() -> None:
@@ -979,5 +984,379 @@ async def test_m5_bind_conversation_updates_workspace_after_handover(tmp_path: P
         assert res["ok"] is True
         assert len(db.list_notes(workspace_id="ws-new")) == 1
         assert db.list_notes(workspace_id="ws-old") == []
+    finally:
+        await sidecar.close()
+
+
+@pytest.mark.asyncio
+async def test_real_e2e_fetch_ref_against_real_conversations_db(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Item 1: fetch-ref runs against real Conversations/agentnave.db without sqlite thread error."""
+    script = tmp_path / "emit_sections.py"
+    script.write_text(
+        "print('line1-aaaa\\nline2-bbbb\\nline3-cccc\\nline4-dddd', flush=True)\n",
+        encoding="utf-8",
+    )
+    fake = _SteerFakeAdapter(allow_steer=False, script=script)
+
+    def _get_fake(_name: str) -> _SteerFakeAdapter:
+        return fake
+
+    monkeypatch.setattr("agentnave.core.get_adapter", _get_fake)
+    monkeypatch.setattr("agentnave.conversations.get_adapter", _get_fake)
+    monkeypatch.setattr("agentnave.members.get_adapter", _get_fake)
+
+    manager = InvocationManager()
+    conv = Conversations(manager, tmp_path / "data")
+    try:
+        started = conv.start_task(
+            InvocationRequest(provider="claude", prompt="produce", cwd=tmp_path),
+            "producer",
+            None,
+            manager_session_id="boss-e2e",
+            access="read",
+        )
+        res = await manager.wait(started.invocation_id, timeout_seconds=5)
+        assert res is not None
+        await conv.wait_settled(started.invocation_id)
+        sources = list(conv.db.public_sources(started.conversation_id))
+        assert sources
+        msg_id = sources[-1].message_id
+        ws_id = conv.records[started.conversation_id].state.manager_session or "boss-e2e"
+        allowed = build_allowed_refs(authorized_refs=(msg_id,), forwards=())
+        env = await conv.collab.register_worker_channel(
+            invocation_id="inv-reader",
+            workspace_id=ws_id,
+            conversation_id=started.conversation_id,
+            allowed_refs=allowed,
+        )
+        # No mocked callback: goes through CollabService._fetch_authorized_ref -> real SQLite DB.
+        reply = await conv.collab.sidecar.dispatch_action(
+            "inv-reader",
+            env[ENV_TOKEN],
+            {"action": "fetch-ref", "ref": msg_id},
+        )
+        assert reply["ok"] is True
+        item = reply["item"]
+        assert isinstance(item, dict)
+        text = str(item["text"])  # type: ignore[index]
+        assert "line1-aaaa" in text
+        assert "line4-dddd" in text
+    finally:
+        await manager.shutdown()
+        await conv.close()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_wait_does_not_double_deliver_finished_task(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Item 3: Concurrent wait calls for the same task deliver it exactly once."""
+    from types import SimpleNamespace
+    from typing import Any, cast
+
+    from agentnave.mcp_runtime import Runtime
+    from agentnave.mcp_tasks import wait as mcp_wait
+
+    script = tmp_path / "quick.py"
+    script.write_text("import time; time.sleep(0.1); print('done', flush=True)\n", encoding="utf-8")
+    fake = _SteerFakeAdapter(allow_steer=False, script=script)
+
+    def _get_fake(_name: str) -> _SteerFakeAdapter:
+        return fake
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr("agentnave.core.get_adapter", _get_fake)
+    monkeypatch.setattr("agentnave.conversations.get_adapter", _get_fake)
+    monkeypatch.setattr("agentnave.members.get_adapter", _get_fake)
+
+    rt = Runtime()
+    ctx = cast(Any, SimpleNamespace(request_context=SimpleNamespace(lifespan_context=rt)))
+    try:
+        started = rt.conversations.start_task(
+            InvocationRequest(provider="claude", prompt="go", cwd=tmp_path),
+            "race-wait",
+            None,
+            manager_session_id="boss-race",
+            access="read",
+        )
+
+        # Concurrent inbox wait + non-blocking wait_seconds=0 poll as the task finishes.
+        async def _poll_when_ready() -> dict[str, Any]:
+            await rt.manager.wait(started.invocation_id, timeout_seconds=5)
+            return cast(
+                dict[str, Any],
+                await mcp_wait(
+                    ids=None,
+                    wait_seconds=0,
+                    manager_session_id="boss-race",
+                    ctx=ctx,
+                ),
+            )
+
+        r1, r2 = await asyncio.gather(
+            mcp_wait(ids=None, wait_seconds=None, manager_session_id="boss-race", ctx=ctx),
+            _poll_when_ready(),
+        )
+        seen_ids: list[str] = []
+        for resp in (cast(dict[str, Any], r1), r2):
+            entries = resp.get("updates")
+            if isinstance(entries, list):
+                for raw in cast(list[object], entries):
+                    if isinstance(raw, dict):
+                        entry = cast(dict[str, object], raw)
+                        if (
+                            entry.get("invocation_id") == started.invocation_id
+                            and entry.get("status") == "succeeded"
+                        ):
+                            seen_ids.append(str(entry["invocation_id"]))
+        assert seen_ids == [started.invocation_id]
+    finally:
+        rt.wait_tasks.close()
+        rt.close_inbox()
+        await rt.retention.close()
+        await rt.conversations.shutdown()
+        await rt.manager.shutdown()
+        await rt.conversations.close()
+
+
+@pytest.mark.asyncio
+async def test_v1_independent_slice_rules_and_line_range_max_chars(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Item 4: Distinct ForwardSliceSpec rules never merge/widen, and line_range enforces max_chars first."""
+    from agentnave.transport.references import ForwardSliceSpec
+
+    # Part A: Two rules on the same message_id keep independent max_chars.
+    allowed = build_allowed_refs(
+        authorized_refs=(),
+        forwards=[
+            ForwardSliceSpec(message_id="c1:t:1", sections=["s1"], max_chars=5),
+            ForwardSliceSpec(message_id="c1:t:1", sections=["s2"], max_chars=50),
+        ],
+    )
+    assert len(allowed["c1:t:1"]) == 2
+    db = MailDB(tmp_path / "mail_a")
+
+    def fetch_cb(_b: WorkerBinding, ref: str, rule: AllowedRef) -> dict[str, object]:
+        text = "0123456789abcdefghijklmnopqrstuvwxyz"
+        if rule.max_chars is not None:
+            text = text[: rule.max_chars]
+        return {"ref": ref, "text": text}
+
+    sidecar = WorkerSidecar(db, data_root=tmp_path / "mail_a", fetch_ref=fetch_cb)
+    try:
+        env = await sidecar.register(
+            invocation_id="inv-split",
+            workspace_id="ws1",
+            conversation_id="c1",
+            allowed_refs=allowed,
+        )
+        r_s1 = await sidecar.dispatch_action(
+            "inv-split", env[ENV_TOKEN], {"action": "fetch-ref", "ref": "c1:t:1#s1"}
+        )
+        r_s2 = await sidecar.dispatch_action(
+            "inv-split", env[ENV_TOKEN], {"action": "fetch-ref", "ref": "c1:t:1#s2"}
+        )
+        assert r_s1["item"]["text"] == "01234"  # type: ignore[index]
+        assert len(str(r_s2["item"]["text"])) == 36  # type: ignore[index]
+    finally:
+        await sidecar.close()
+
+    # Part B: line_range=(1, 4) with max_chars=12 must truncate before slicing sub-range #L3-4.
+    script = tmp_path / "lines.py"
+    script.write_text(
+        "print('line1-aaaa\\nline2-bbbb\\nline3-cccc\\nline4-dddd', flush=True)\n",
+        encoding="utf-8",
+    )
+    fake = _SteerFakeAdapter(allow_steer=False, script=script)
+
+    def _get_fake(_name: str) -> _SteerFakeAdapter:
+        return fake
+
+    monkeypatch.setattr("agentnave.core.get_adapter", _get_fake)
+    monkeypatch.setattr("agentnave.conversations.get_adapter", _get_fake)
+    monkeypatch.setattr("agentnave.members.get_adapter", _get_fake)
+
+    manager = InvocationManager()
+    conv = Conversations(manager, tmp_path / "data_b")
+    try:
+        started = conv.start_task(
+            InvocationRequest(provider="claude", prompt="lines", cwd=tmp_path),
+            "lines",
+            None,
+            manager_session_id="boss-lr",
+            access="read",
+        )
+        res = await manager.wait(started.invocation_id, timeout_seconds=5)
+        assert res is not None
+        await conv.wait_settled(started.invocation_id)
+        sources = list(conv.db.public_sources(started.conversation_id))
+        assert sources
+        msg_id = sources[-1].message_id
+        ws_id = conv.records[started.conversation_id].state.manager_session or "boss-lr"
+        lr_allowed = build_allowed_refs(
+            authorized_refs=(),
+            forwards=[ForwardSliceSpec(message_id=msg_id, line_range=(1, 4), max_chars=12)],
+        )
+        env2 = await conv.collab.register_worker_channel(
+            invocation_id="inv-lr",
+            workspace_id=ws_id,
+            conversation_id=started.conversation_id,
+            allowed_refs=lr_allowed,
+        )
+        sub = await conv.collab.sidecar.dispatch_action(
+            "inv-lr", env2[ENV_TOKEN], {"action": "fetch-ref", "ref": f"{msg_id}#L3-4"}
+        )
+        assert sub["ok"] is True
+        # First 12 chars of "line1-aaaa\nline2-bbbb\n..." end on line 2, so lines 3-4 are empty.
+        assert sub["item"]["text"] == ""  # type: ignore[index]
+    finally:
+        await manager.shutdown()
+        await conv.close()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX FIFO only")
+def test_v4_posix_fifo_in_dropbox_skipped_without_blocking(tmp_path: Path) -> None:
+    """Item 6: A POSIX FIFO placed in inbox/ is skipped non-blockingly while regular files proceed."""
+    from agentnave.collab.dropbox import claim_dropbox_requests
+
+    drop, parent = ensure_dropbox_dir(
+        data_root=tmp_path, invocation_id="inv-fifo", isolated_root=None
+    )
+    fifo_path = drop / "inbox" / "00-evil.json"
+    os.mkfifo(fifo_path)
+    ok_path = drop / "inbox" / "01-good.json"
+    ok_path.write_text('{"ok": true}', encoding="utf-8")
+
+    claimed = claim_dropbox_requests(drop, parent, max_bytes=1024)
+    assert len(claimed) == 1
+    assert claimed[0][0] == "01-good"
+    assert claimed[0][1] == b'{"ok": true}'
+
+
+@pytest.mark.asyncio
+async def test_v5_revoke_during_inflight_ask_closes_ask_and_rejects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Item 7: Revoking while insert_mail is in flight closes the inserted ask and raises 401."""
+    db = MailDB(tmp_path)
+    notified: list[str] = []
+    sidecar = WorkerSidecar(
+        db,
+        data_root=tmp_path,
+        fetch_ref=lambda _b, _r, _a: {},
+        on_ask=lambda inv_id, rec: notified.append(f"{inv_id}:{rec.id}"),
+    )
+    try:
+        env = await sidecar.register(
+            invocation_id="inv-race-ask",
+            workspace_id="ws-race",
+            conversation_id="c-race",
+        )
+        orig_insert = db.insert_mail
+
+        def _insert_and_revoke(**kwargs: object) -> object:
+            row = orig_insert(**kwargs)  # type: ignore[arg-type]
+            # Simulate boss revoking invocation right as insert_mail finishes.
+            sidecar.revoke("inv-race-ask")
+            return row
+
+        monkeypatch.setattr(db, "insert_mail", _insert_and_revoke)
+        with pytest.raises(SidecarError) as exc:
+            await sidecar.dispatch_action(
+                "inv-race-ask",
+                env[ENV_TOKEN],
+                {"action": "ask", "question": "late?", "wait_reply": False},
+            )
+        assert exc.value.status == 401
+        assert notified == []
+        assert db.pending_asks("inv-race-ask") == []
+    finally:
+        await sidecar.close()
+
+
+@pytest.mark.asyncio
+async def test_v6_bg_cancel_reply_and_cross_boundary_progress_masking(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Item 8: Mask private_secrets before 200-char progress truncation and on bg_cancel_reply."""
+    from agentnave.models import ProviderActivity
+
+    secret = "tok_0123456789abcdef0123456789abcdef"
+
+    script = tmp_path / "hang.py"
+    script.write_text("import time; time.sleep(10)\n", encoding="utf-8")
+    fake = _SteerFakeAdapter(allow_steer=False, script=script)
+
+    def _get_fake(_name: str) -> _SteerFakeAdapter:
+        return fake
+
+    monkeypatch.setattr("agentnave.core.get_adapter", _get_fake)
+
+    manager = InvocationManager()
+    try:
+        inv_id = manager.start(
+            InvocationRequest(provider="claude", prompt="wait", cwd=tmp_path),
+            extra_env={ENV_TOKEN: secret},
+        )
+        record = manager._records[inv_id]  # pyright: ignore[reportPrivateUsage]
+        # Place secret straddling the 200-char progress_heads boundary (starts at index 185).
+        chunk = ("a" * 185) + secret + ("b" * 40)
+        record._note_output(  # pyright: ignore[reportPrivateUsage]
+            ProviderActivity(kind="message", event_type="assistant", public_output=chunk)
+        )
+        assert record.progress_heads
+        assert "tok_01234567" not in record.progress_heads[-1]
+        assert secret not in record.progress_heads[-1]
+        assert secret not in record.output_tail
+        assert "****" in record.progress_heads[-1]
+
+        # Test bg_cancel_reply early return scrubs private_secrets before returning.
+        record.background_only = True
+        record.background_reply = f"cancelled with leaked {secret}"
+        await asyncio.sleep(0.1)
+        await manager.cancel(inv_id)
+        res = await manager.wait(inv_id, timeout_seconds=5)
+        assert res is not None
+        assert secret not in res.output
+        assert "****" in res.output
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_v11_concurrent_quota_reservation_prevents_overshoot(tmp_path: Path) -> None:
+    """Item 12 (V11): Concurrent note and ask bursts strictly obey quotas without race overshoot."""
+    db = MailDB(tmp_path)
+    sidecar = WorkerSidecar(db, data_root=tmp_path, fetch_ref=lambda _b, _r, _a: {})
+    try:
+        env = await sidecar.register(
+            invocation_id="inv-burst",
+            workspace_id="ws-burst",
+            conversation_id="c-burst",
+        )
+        token = env[ENV_TOKEN]
+
+        async def _try(payload: dict[str, object]) -> bool:
+            try:
+                await sidecar.dispatch_action("inv-burst", token, payload)
+                return True
+            except SidecarError as exc:
+                assert exc.code == "quota_exceeded"
+                return False
+
+        note_results = await asyncio.gather(
+            *[_try({"action": "note", "body": f"n{i}"}) for i in range(12)]
+        )
+        assert sum(note_results) == MAX_NOTES_PER_INVOCATION
+        assert len(db.list_notes(workspace_id="ws-burst")) == MAX_NOTES_PER_INVOCATION
+
+        ask_results = await asyncio.gather(
+            *[_try({"action": "ask", "question": f"q{i}", "wait_reply": False}) for i in range(8)]
+        )
+        assert sum(ask_results) == MAX_PENDING_ASKS_PER_INVOCATION
+        assert len(db.pending_asks("inv-burst")) == MAX_PENDING_ASKS_PER_INVOCATION
     finally:
         await sidecar.close()

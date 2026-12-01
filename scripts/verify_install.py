@@ -27,6 +27,8 @@ TOOLS = [
     "handover",
     "read_conversation",
     "isolated_dirs",
+    "send_to_agent",
+    "workspace_board",
 ]
 
 

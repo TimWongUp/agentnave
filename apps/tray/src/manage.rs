@@ -240,18 +240,24 @@ pub fn delete(root: &Path, id: &str) -> Value {
         });
     match deleted {
         Ok((group, ws_alive)) => {
-            let mail_ok = mail::cleanup_mail_db(root, &[id], group.as_deref(), ws_alive).is_ok();
+            let mail_res = mail::cleanup_mail_db(root, &[id], group.as_deref(), ws_alive);
             let dir_ok = directories::remove(root, id);
-            match (dir_ok, mail_ok) {
-                (true, true) => result(id, "deleted", "已删除会话记录"),
-                (false, true) => {
+            match (dir_ok, mail_res) {
+                (true, Ok(())) => result(id, "deleted", "已删除会话记录"),
+                (false, Ok(())) => {
                     result(id, "deleted", "已删除会话记录；部分席位文件或附件未能删除")
                 }
-                (true, false) => result(id, "deleted", "已删除会话记录；部分协作记录未能清理"),
-                (false, false) => result(
+                (true, Err(mail_err)) => result(
                     id,
-                    "deleted",
-                    "已删除会话记录；部分席位文件、附件或协作记录未能删除",
+                    "error",
+                    &format!("已删除会话记录，但协作记录清理失败：{mail_err}"),
+                ),
+                (false, Err(mail_err)) => result(
+                    id,
+                    "error",
+                    &format!(
+                        "已删除会话记录；部分席位文件或附件未能删除，且协作记录清理失败：{mail_err}"
+                    ),
                 ),
             }
         }
@@ -338,13 +344,14 @@ pub fn forget(root: &Path, group: &str) -> Value {
         });
     match deleted {
         Ok(0) => result(group, "missing", "工作区有会话或已不存在，刷新后再试"),
-        Ok(_) => {
-            if mail::cleanup_mail_db(root, &[], Some(group), false).is_ok() {
-                result(group, "deleted", "已删除工作区")
-            } else {
-                result(group, "deleted", "已删除工作区；部分协作记录未能清理")
-            }
-        }
+        Ok(_) => match mail::cleanup_mail_db(root, &[], Some(group), false) {
+            Ok(()) => result(group, "deleted", "已删除工作区"),
+            Err(mail_err) => result(
+                group,
+                "error",
+                &format!("工作区已删除，但协作记录清理失败：{mail_err}"),
+            ),
+        },
         Err(e) => result(group, "error", &format!("删除失败：{e}")),
     }
 }
@@ -389,13 +396,14 @@ pub fn forget_before(root: &Path, group: &str, cutoff: i64) -> Value {
         Ok("deleted")
     })();
     match outcome {
-        Ok("deleted") => {
-            if mail::cleanup_mail_db(root, &[], Some(group), false).is_ok() {
-                result(group, "deleted", "已清理工作区历史")
-            } else {
-                result(group, "deleted", "已清理工作区历史；部分协作记录未能清理")
-            }
-        }
+        Ok("deleted") => match mail::cleanup_mail_db(root, &[], Some(group), false) {
+            Ok(()) => result(group, "deleted", "已清理工作区历史"),
+            Err(mail_err) => result(
+                group,
+                "error",
+                &format!("工作区历史已清理，但协作记录清理失败：{mail_err}"),
+            ),
+        },
         Ok("changed") => result(group, "changed", "工作区已有新活动或时间无法确认，已保留"),
         Ok(_) => result(group, "missing", "工作区有会话或已不存在，刷新后再试"),
         Err(e) => result(group, "error", &format!("清理失败：{e}")),
@@ -591,19 +599,20 @@ pub fn cleanup(root: &Path, ids: &[String], cutoff: i64) -> Vec<Value> {
     match removed {
         Ok(Some((group, ws_alive))) => {
             let refs: Vec<&str> = expected.iter().map(String::as_str).collect();
-            let mail_ok = mail::cleanup_mail_db(root, &refs, group.as_deref(), ws_alive).is_ok();
+            let mail_res = mail::cleanup_mail_db(root, &refs, group.as_deref(), ws_alive);
             // Try every conversation directory: one failure must not leave the rest behind.
             let mut files_removed = true;
             for id in &expected {
                 files_removed = directories::remove(root, id) && files_removed;
             }
-            match (files_removed, mail_ok) {
-                (true, true) => report("deleted", "已清理工作区历史"),
-                (false, true) => report("deleted", "已清理工作区历史；部分席位文件或附件未能删除"),
-                (true, false) => report("deleted", "已清理工作区历史；部分协作记录未能清理"),
-                (false, false) => report(
-                    "deleted",
-                    "已清理工作区历史；部分席位文件、附件或协作记录未能删除",
+            match (files_removed, mail_res) {
+                (true, Ok(())) => report("deleted", "已清理工作区历史"),
+                (false, Ok(())) => {
+                    report("deleted", "已清理工作区历史；部分席位文件或附件未能删除")
+                }
+                (_, Err(mail_err)) => report(
+                    "error",
+                    &format!("工作区历史已清理，但协作记录清理失败：{mail_err}"),
                 ),
             }
         }

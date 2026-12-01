@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
@@ -19,7 +19,7 @@ from agentnave.collab.board import (
 )
 from agentnave.collab.mail_db import FactStatus, MailDB, MailRecord
 from agentnave.collab.queue import TurnQueue
-from agentnave.collab.sidecar import AllowedRef, WorkerBinding, WorkerSidecar
+from agentnave.collab.sidecar import AllowedRef, AllowedRefMap, WorkerBinding, WorkerSidecar
 from agentnave.core import (
     SteerBlockedByPromptError,
     SteerUnsupportedError,
@@ -91,11 +91,29 @@ class CollabHub:
             raise ValueError(f"Reference {ref.message_id} is not public or does not exist")
         index = self._conversations.db.message_index(*source[:3])
         check_version(ref, index)
-        first, last, text = extract(source.text, index, ref.anchor)
         truncated = False
-        if allowed.max_chars is not None and len(text) > allowed.max_chars:
-            text = text[: allowed.max_chars]
-            truncated = True
+        if allowed.max_chars is not None and ref.anchor is not None and ref.anchor.startswith("L"):
+            first_s, _, last_s = ref.anchor[1:].partition("-")
+            req_first = int(first_s)
+            req_last = int(last_s or first_s)
+            parent_range = allowed.matching_line_range(req_first, req_last)
+            if parent_range is None:
+                raise ValueError(f"Line range {ref.anchor} is outside authorized slice")
+            lo, hi = parent_range
+            _, _, parent_text = extract(source.text, index, f"L{lo}-{hi}")
+            if len(parent_text) > allowed.max_chars:
+                parent_text = parent_text[: allowed.max_chars]
+                truncated = True
+            parent_lines = parent_text.splitlines(keepends=True)
+            rel_start = req_first - lo
+            rel_end = req_last - lo + 1
+            text = "".join(parent_lines[rel_start:rel_end])
+            first, last = req_first, req_last
+        else:
+            first, last, text = extract(source.text, index, ref.anchor)
+            if allowed.max_chars is not None and len(text) > allowed.max_chars:
+                text = text[: allowed.max_chars]
+                truncated = True
         return {
             "message_id": source.message_id,
             "conversation_id": conv_id,
@@ -117,7 +135,7 @@ class CollabHub:
         workspace_id: str,
         conversation_id: str,
         authorized_refs: Iterable[str] = (),
-        allowed_refs: Mapping[str, AllowedRef] | None = None,
+        allowed_refs: AllowedRefMap | None = None,
         isolated_root: Path | None = None,
     ) -> dict[str, str]:
         return await self.sidecar.register(

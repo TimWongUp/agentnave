@@ -1293,9 +1293,15 @@ async def _receive(
                 timeout,
             )
             if ids is not None:
+                for handle, update in ready_invocations.items():
+                    if isinstance(update, InvocationResult):
+                        await conversations.wait_settled(handle)
                 break
-            # Another inbox wait may have delivered these ends while this one slept. From here to
-            # the return nothing awaits, so this wait's claim cannot be taken twice.
+            for handle, update in ready_invocations.items():
+                if isinstance(update, InvocationResult):
+                    await conversations.wait_settled(handle)
+            # Re-filter AFTER wait_settled so nothing awaits between filtering and marking
+            # delivered_tasks inside _wait_payload (prevents duplicate delivery across concurrent waits).
             ready_invocations = {
                 handle: update
                 for handle, update in ready_invocations.items()
@@ -1311,9 +1317,6 @@ async def _receive(
             invocation_ids, round_ids = conversations.inbox(manager_session_id)
             if not invocation_ids and not round_ids:
                 return _nothing_pending_payload()
-        for handle, update in ready_invocations.items():
-            if isinstance(update, InvocationResult):
-                await conversations.wait_settled(handle)
         wait_results = _WaitResults(invocation_ids, round_ids, ready_invocations, ready_rounds)
         payload, delivered_reviews = _wait_payload(
             manager,

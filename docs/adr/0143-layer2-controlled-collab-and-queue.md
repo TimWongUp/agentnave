@@ -38,7 +38,7 @@
 - `ask` 与原生 CLI 权限弹框彻底物理隔离：`ask` 落盘 `mail.db` 并作为独立事件（`worker_asks` / `reason="worker_ask_pending"`）唤醒 boss `wait` / `inbox`，带 `content_source: "peer_data"` 与 `mask_secrets` 打码，只能由 `send_to_agent(mode="reply", ask_id=..., message=...)` 回复，绝不能通过 `answer_prompt` 审批原生权限，也不可互相伪造。
 - `milestone` 持久化阶段摘要与可选 commit/artifacts，在 `wait(wait_seconds=0)` 与运行快照中暴露最新里程碑，任务后续失败或取消时仍保留。
 - `note` 限制单条 ≤ 1024 UTF-8 字节、单次 invocation 最多 5 条，强制打码与 `content_source: "peer_data"`，仅限同工作区授权可见。
-- `fetch-ref` 复用一楼 `transport/read_api.py` 与 `transport/references.py`，同时受「本次派发显式 allowlist（保留切片范围，不将切片转发扩大为整条消息授权）」与「一楼公开来源 + 本工作区及直接认领交接来源」双重约束，任何私密、待审、非直接交接、跨工作区或超出 allowlist 范围的引用一律拒绝。
+- `fetch-ref` 复用一楼 `transport/read_api.py` 与 `transport/references.py`，同时受「本次派发显式 allowlist（保留每条切片的独立范围与 `max_chars`，不将切片转发扩大为整条消息授权）」与「一楼公开来源 + 本工作区及直接认领交接来源」双重约束，任何私密、待审、未授权或非直接认领交接的跨工作区引用，以及超出 allowlist 范围的引用一律拒绝。轮间队列自动续接轮次继承同一任务链前序派发的授权切片白名单，不扩大范围。
 
 ### 3. 工作区事实板（Phase 2C：`workspace_board`）
 

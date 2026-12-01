@@ -1019,3 +1019,45 @@ fn an_app_rename_is_marked_in_the_tray_config_only_when_it_succeeds() {
     renamed::mark(config.path(), "named").unwrap();
     assert_eq!(renamed::list(config.path()).len(), 1);
 }
+
+#[test]
+fn delete_and_forget_report_error_when_mail_db_schema_is_unsupported() {
+    let root = tempfile::tempdir().unwrap();
+    fixture(root.path(), "future-del");
+    set(
+        root.path(),
+        "DELETE FROM tasks WHERE conversation_id = ?1",
+        "future-del",
+    );
+    let mail_db = Connection::open(root.path().join("mail.db")).unwrap();
+    mail_db.execute_batch("PRAGMA user_version = 2;").unwrap();
+    drop(mail_db);
+
+    let del_res = delete(root.path(), "future-del");
+    assert_eq!(del_res["status"], "error");
+    assert!(
+        del_res["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("协作记录清理失败")
+    );
+
+    let ws_id = "s-dddddddddddddddddddddddddddddddd";
+    crate::db::write(root.path())
+        .unwrap()
+        .unwrap()
+        .execute(
+            "INSERT INTO workspaces (id, owner, owner_host, pending, note, released, title, cwd) \
+             VALUES (?1, ?1, 'claude', 0, '', '', 'Future', '/tmp')",
+            [ws_id],
+        )
+        .unwrap();
+    let forget_res = forget(root.path(), ws_id);
+    assert_eq!(forget_res["status"], "error");
+    assert!(
+        forget_res["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("协作记录清理失败")
+    );
+}

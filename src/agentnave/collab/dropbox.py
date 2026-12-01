@@ -16,6 +16,7 @@ MAIL_DIR_NAME = ".agentnave-mail"
 MAIL_EXCLUDE_RULE = b"/.agentnave-mail/"
 DATA_DROP_DIR_NAME = "mail-drop"
 SAFE_DROP_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\Z")
+MAX_CLAIMS_PER_TICK = 16
 _RESERVED_DIR_NAMES = frozenset({MAIL_DIR_NAME, DATA_DROP_DIR_NAME, "inbox", "outbox"})
 
 
@@ -45,15 +46,18 @@ def _clear_readonly(path: Path) -> None:
 
 def safe_rmtree(target: Path, *, expected_parent: Path) -> None:
     """Remove a managed dropbox directory safely without following symlinks or junctions."""
+    # Validate managed parent BEFORE unlinking or removing anything (V2).
+    if not contained_directory(expected_parent) or not expected_parent.is_dir():
+        raise ValueError(f"Refusing to remove dropbox under unsafe parent: {expected_parent}")
     if not target.exists() and not is_link(target):
         return
+    if target.parent.resolve() != expected_parent.resolve():
+        raise ValueError(f"Refusing to remove dropbox outside managed parent: {target}")
     if is_link(target):
         target.unlink(missing_ok=True)
         return
-    if not contained_directory(expected_parent) or not contained_directory(target):
+    if not contained_directory(target) or not is_same_or_subpath(target, expected_parent):
         raise ValueError(f"Refusing to remove unsafe or symlinked dropbox: {target}")
-    if not is_same_or_subpath(target, expected_parent):
-        raise ValueError(f"Refusing to remove dropbox outside managed parent: {target}")
 
     def _on_error(func: object, p: str, _exc: BaseException) -> None:
         item = Path(p)
@@ -117,15 +121,100 @@ def validate_dropbox_tree(dropbox: Path, managed_parent: Path) -> bool:
     )
 
 
+def _open_posix_subdir_fd(dropbox: Path, managed_parent: Path, leaf: str) -> int | None:
+    """Open managed_parent/<invocation_id>/<leaf> via O_DIRECTORY|O_NOFOLLOW dir_fd chain (V2)."""
+    if not contained_directory(managed_parent) or dropbox.parent != managed_parent:
+        return None
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    parent_fd = -1
+    drop_fd = -1
+    try:
+        parent_fd = os.open(managed_parent, dir_flags)
+        drop_fd = os.open(dropbox.name, dir_flags, dir_fd=parent_fd)
+        return os.open(leaf, dir_flags, dir_fd=drop_fd)
+    except OSError:
+        return None
+    finally:
+        if drop_fd >= 0:
+            os.close(drop_fd)
+        if parent_fd >= 0:
+            os.close(parent_fd)
+
+
+def _claim_posix(
+    dropbox: Path, managed_parent: Path, *, max_bytes: int, max_claims: int
+) -> list[tuple[str, bytes | None, str | None]]:
+    inbox_fd = _open_posix_subdir_fd(dropbox, managed_parent, "inbox")
+    if inbox_fd is None:
+        return []
+    claimed: list[tuple[str, bytes | None, str | None]] = []
+    open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        names = sorted(name for name in os.listdir(inbox_fd) if name.endswith(".json"))
+        for name in names:
+            if len(claimed) >= max_claims:
+                break
+            req_id = name[:-5]
+            if not SAFE_DROP_ID.fullmatch(req_id):
+                continue
+            try:
+                st = os.lstat(name, dir_fd=inbox_fd)
+            except OSError:
+                continue
+            if stat.S_ISLNK(st.st_mode):
+                with suppress(OSError):
+                    os.unlink(name, dir_fd=inbox_fd)
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                # Skip FIFOs/sockets/directories without blocking or deleting them (V4).
+                continue
+            try:
+                fd = os.open(name, open_flags, dir_fd=inbox_fd)
+            except OSError:
+                continue
+            raw: bytes | None = None
+            err: str | None = None
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode):
+                    continue
+                if info.st_size > max_bytes:
+                    err = "too_large"
+                else:
+                    chunk = os.read(fd, max_bytes + 1)
+                    if len(chunk) > max_bytes:
+                        err = "too_large"
+                    else:
+                        raw = chunk
+            except OSError:
+                err = "read_error"
+            finally:
+                os.close(fd)
+                with suppress(OSError):
+                    os.unlink(name, dir_fd=inbox_fd)
+            claimed.append((req_id, raw, err))
+    finally:
+        os.close(inbox_fd)
+    return claimed
+
+
 def claim_dropbox_requests(
-    dropbox: Path, managed_parent: Path, *, max_bytes: int
+    dropbox: Path,
+    managed_parent: Path,
+    *,
+    max_bytes: int,
+    max_claims: int = MAX_CLAIMS_PER_TICK,
 ) -> list[tuple[str, bytes | None, str | None]]:
     """Safely claim and read pending regular-file requests from inbox/ (link-safe & bounded)."""
+    if os.name != "nt":
+        return _claim_posix(dropbox, managed_parent, max_bytes=max_bytes, max_claims=max_claims)
     if not validate_dropbox_tree(dropbox, managed_parent):
         return []
     inbox = dropbox / "inbox"
     claimed: list[tuple[str, bytes | None, str | None]] = []
     for req_path in sorted(inbox.glob("*.json")):
+        if len(claimed) >= max_claims:
+            break
         req_id = req_path.stem
         if not SAFE_DROP_ID.fullmatch(req_id):
             continue
@@ -143,8 +232,8 @@ def claim_dropbox_requests(
         try:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode):
-                err = "not_regular_file"
-            elif info.st_size > max_bytes:
+                continue
+            if info.st_size > max_bytes:
                 err = "too_large"
             else:
                 chunk = os.read(fd, max_bytes + 1)
@@ -162,10 +251,44 @@ def claim_dropbox_requests(
     return claimed
 
 
+def _write_posix_response(dropbox: Path, managed_parent: Path, req_id: str, data: bytes) -> bool:
+    outbox_fd = _open_posix_subdir_fd(dropbox, managed_parent, "outbox")
+    if outbox_fd is None:
+        return False
+    final_name = f"{req_id}.json"
+    tmp_name = f".{req_id}.{os.getpid()}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        try:
+            st = os.lstat(final_name, dir_fd=outbox_fd)
+            if stat.S_ISLNK(st.st_mode):
+                return False
+        except FileNotFoundError:
+            pass
+        fd = os.open(tmp_name, flags, 0o600, dir_fd=outbox_fd)
+        try:
+            view = memoryview(data)
+            written = 0
+            while written < len(view):
+                written += os.write(fd, view[written:])
+        finally:
+            os.close(fd)
+        os.replace(tmp_name, final_name, src_dir_fd=outbox_fd, dst_dir_fd=outbox_fd)
+        return True
+    except OSError:
+        with suppress(OSError):
+            os.unlink(tmp_name, dir_fd=outbox_fd)
+        return False
+    finally:
+        os.close(outbox_fd)
+
+
 def write_dropbox_response(dropbox: Path, managed_parent: Path, req_id: str, data: bytes) -> bool:
     """Atomically write a response into an existing link-free outbox/ without recreating it."""
     if not SAFE_DROP_ID.fullmatch(req_id):
         return False
+    if os.name != "nt":
+        return _write_posix_response(dropbox, managed_parent, req_id, data)
     if not validate_dropbox_tree(dropbox, managed_parent):
         return False
     outbox = dropbox / "outbox"

@@ -334,15 +334,23 @@ class _InvocationRecord:
     def _note_output(self, activity: ProviderActivity) -> None:
         text = activity.public_output
         assert text is not None
+        if self.private_secrets:
+            text = mask_values(text, self.private_secrets)
         append = (
             activity.message_delta
             and self.output_event_type == activity.event_type
             and bool(self.last_activity and self.last_activity.kind == "message")
         )
         if append:
-            self.output_tail = (self.output_tail + text)[-1000:]
+            combined_tail = self.output_tail + text
+            if self.private_secrets:
+                combined_tail = mask_values(combined_tail, self.private_secrets)
+            self.output_tail = combined_tail[-1000:]
             if self.progress_heads and len(self.progress_heads[-1]) < 200:
-                self.progress_heads[-1] = (self.progress_heads[-1] + text)[:200]
+                combined_head = self.progress_heads[-1] + text
+                if self.private_secrets:
+                    combined_head = mask_values(combined_head, self.private_secrets)
+                self.progress_heads[-1] = combined_head[:200]
         else:
             self.output_tail = text[-1000:]
             if (
@@ -1594,24 +1602,6 @@ class InvocationManager:
             or len(stdout.data) >= _MAX_STDOUT_BYTES
             or io.stdout_diagnostics.exceeded_reason is not None
         )
-        # Without a final answer, an interrupted run keeps the reply text seen so far.
-        partial = parsed.output or record.output_tail
-        if terminal is InvocationStatus.CANCELLED and bg_cancel_reply is not None:
-            # Only background tasks remained: settle directly with the reply already written,
-            # noting that the helper process group was terminated (ADR-0114 section 4).
-            result = InvocationResult(
-                InvocationStatus.SUCCEEDED,
-                record.request.provider,
-                bg_cancel_reply,
-                parsed.session_id
-                or record.session_id
-                or prepared.session_id
-                or record.request.session_id,
-                _duration_ms(started),
-                warnings=(*parsed.warnings, background_cancel_warning(bg_cancel_tasks)),
-                capture_incomplete=capture_incomplete,
-            )
-            return await self._observe(record, adapter, result, None, stdout.data, stderr.data)
 
         def _scrub(res: InvocationResult) -> InvocationResult:
             if not record.private_secrets:
@@ -1630,6 +1620,27 @@ class InvocationManager:
                 progress_heads=tuple(
                     mask_values(h, record.private_secrets) for h in res.progress_heads
                 ),
+            )
+
+        # Without a final answer, an interrupted run keeps the reply text seen so far.
+        partial = parsed.output or record.output_tail
+        if terminal is InvocationStatus.CANCELLED and bg_cancel_reply is not None:
+            # Only background tasks remained: settle directly with the reply already written,
+            # noting that the helper process group was terminated (ADR-0114 section 4).
+            result = InvocationResult(
+                InvocationStatus.SUCCEEDED,
+                record.request.provider,
+                bg_cancel_reply,
+                parsed.session_id
+                or record.session_id
+                or prepared.session_id
+                or record.request.session_id,
+                _duration_ms(started),
+                warnings=(*parsed.warnings, background_cancel_warning(bg_cancel_tasks)),
+                capture_incomplete=capture_incomplete,
+            )
+            return _scrub(
+                await self._observe(record, adapter, result, None, stdout.data, stderr.data)
             )
 
         if terminal is not None:

@@ -7,11 +7,11 @@ import hmac
 import json
 import logging
 import secrets
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Coroutine, Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 from agentnave.collab.dropbox import (
     claim_dropbox_requests,
@@ -47,13 +47,14 @@ ENV_TOKEN = "AGENTNAVE_WORKER_TOKEN"
 ENV_INVOCATION = "AGENTNAVE_WORKER_INVOCATION"
 ENV_DROPBOX = "AGENTNAVE_WORKER_DROPBOX"
 
+type AllowedRefMap = Mapping[str, tuple[AllowedRef, ...]]
 type FetchRefCallback = Callable[[WorkerBinding, str, AllowedRef], dict[str, object]]
 type AskNotifyCallback = Callable[[str, MailRecord], None]
 
 
 @dataclass(frozen=True, slots=True)
 class AllowedRef:
-    """Slice-scoped authorization entry for one message_id (ADR-0143 V1)."""
+    """Independent slice-scoped authorization rule for one message_id (ADR-0143 V1)."""
 
     message_id: str
     full: bool = False
@@ -77,23 +78,11 @@ class AllowedRef:
             return any(lo <= first <= last <= hi for lo, hi in self.line_ranges)
         return False
 
-
-def _merge_allowed(existing: AllowedRef | None, incoming: AllowedRef) -> AllowedRef:
-    if existing is None:
-        return incoming
-    full = existing.full or incoming.full
-    max_chars: int | None
-    if full or existing.max_chars is None or incoming.max_chars is None:
-        max_chars = None
-    else:
-        max_chars = max(existing.max_chars, incoming.max_chars)
-    return AllowedRef(
-        message_id=existing.message_id,
-        full=full,
-        sections=existing.sections | incoming.sections,
-        line_ranges=tuple(dict.fromkeys((*existing.line_ranges, *incoming.line_ranges))),
-        max_chars=max_chars,
-    )
+    def matching_line_range(self, first: int, last: int) -> tuple[int, int] | None:
+        for lo, hi in self.line_ranges:
+            if lo <= first <= last <= hi:
+                return (lo, hi)
+        return None
 
 
 def _allowed_from_string(raw: str) -> AllowedRef:
@@ -130,7 +119,6 @@ def _allowed_from_slice(spec: ForwardSliceSpec) -> AllowedRef:
         sections.update(spec.sections)
     if spec.line_range is not None:
         ranges.append(spec.line_range)
-    # A card/auto slice without explicit sections or line_range does not grant full-body access.
     return AllowedRef(
         message_id=parsed.message_id,
         full=False,
@@ -143,28 +131,32 @@ def _allowed_from_slice(spec: ForwardSliceSpec) -> AllowedRef:
 def build_allowed_refs(
     authorized_refs: Iterable[str] = (),
     forwards: Iterable[str | ForwardSliceSpec] = (),
-) -> dict[str, AllowedRef]:
-    """Build per-message_id slice-preserving allowlist from explicit refs and forwards."""
-    result: dict[str, AllowedRef] = {}
+) -> dict[str, tuple[AllowedRef, ...]]:
+    """Build per-message_id list of independent slice-preserving rules (never widening max_chars)."""
+    grouped: dict[str, list[AllowedRef]] = {}
     for raw in authorized_refs:
         cleaned = raw.strip()
         if not cleaned:
             continue
         with suppress(ValueError):
             entry = _allowed_from_string(cleaned)
-            result[entry.message_id] = _merge_allowed(result.get(entry.message_id), entry)
+            bucket = grouped.setdefault(entry.message_id, [])
+            if entry not in bucket:
+                bucket.append(entry)
     for item in forwards:
         with suppress(ValueError):
             entry = (
                 _allowed_from_string(item) if isinstance(item, str) else _allowed_from_slice(item)
             )
-            result[entry.message_id] = _merge_allowed(result.get(entry.message_id), entry)
-    return result
+            bucket = grouped.setdefault(entry.message_id, [])
+            if entry not in bucket:
+                bucket.append(entry)
+    return {msg_id: tuple(rules) for msg_id, rules in grouped.items()}
 
 
 @dataclass(frozen=True, slots=True)
 class ChannelSpec:
-    allowed_refs: Mapping[str, AllowedRef]
+    allowed_refs: dict[str, tuple[AllowedRef, ...]]
     isolated_root: Path | None
 
 
@@ -174,12 +166,13 @@ class WorkerBinding:
     workspace_id: str
     conversation_id: str
     token: str
-    allowed_refs: dict[str, AllowedRef]
+    allowed_refs: dict[str, tuple[AllowedRef, ...]]
     dropbox_dir: Path
     managed_parent: Path
     isolated_root: Path | None = None
     note_count: int = 0
     ask_count: int = 0
+    pending_ask_slots: int = 0
     milestone_count: int = 0
     active: bool = True
     ask_waiters: dict[str, asyncio.Future[str]] = field(
@@ -227,6 +220,8 @@ class WorkerSidecar:
         self._bindings: dict[str, WorkerBinding] = {}
         self._retained_specs: dict[str, ChannelSpec] = {}
         self._latest_milestones: dict[str, dict[str, object]] = {}
+        self._notified_asks: set[str] = set()
+        self._bg_tasks: set[asyncio.Task[None]] = set()
         self._server: asyncio.Server | None = None
         self._endpoint: str | None = None
         self._poll_task: asyncio.Task[None] | None = None
@@ -249,6 +244,31 @@ class WorkerSidecar:
             return ChannelSpec(dict(binding.allowed_refs), binding.isolated_root)
         return self._retained_specs.pop(invocation_id, None)
 
+    def _spawn_bg(self, coro: Coroutine[Any, Any, Any]) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            coro.close()
+            return
+        task = loop.create_task(coro)
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+
+    def mark_asks_notified_async(self, ask_ids: Iterable[str]) -> None:
+        """Record ask notification in memory immediately and persist off the event loop (V7)."""
+        fresh = [aid for aid in ask_ids if aid and aid not in self._notified_asks]
+        if not fresh:
+            return
+        self._notified_asks.update(fresh)
+
+        async def _persist() -> None:
+            try:
+                await asyncio.to_thread(self.mail_db.mark_asks_notified, fresh)
+            except Exception:
+                _LOG.debug("Background mark_asks_notified failed", exc_info=True)
+
+        self._spawn_bg(_persist())
+
     async def ensure_started(self) -> str:
         if self._server is None:
             self._server = await asyncio.start_server(self._handle_client, host="127.0.0.1", port=0)
@@ -269,6 +289,9 @@ class WorkerSidecar:
             with suppress(asyncio.CancelledError):
                 await self._poll_task
             self._poll_task = None
+        if self._bg_tasks:
+            await asyncio.gather(*list(self._bg_tasks), return_exceptions=True)
+            self._bg_tasks.clear()
         if self._server is not None:
             self._server.close()
             await self._server.wait_closed()
@@ -282,7 +305,7 @@ class WorkerSidecar:
         workspace_id: str,
         conversation_id: str,
         authorized_refs: set[str] | frozenset[str] = frozenset(),
-        allowed_refs: Mapping[str, AllowedRef] | None = None,
+        allowed_refs: AllowedRefMap | None = None,
         isolated_root: Path | None = None,
     ) -> dict[str, str]:
         endpoint = await self.ensure_started()
@@ -294,7 +317,9 @@ class WorkerSidecar:
             isolated_root=isolated_root,
         )
         resolved_refs = (
-            dict(allowed_refs) if allowed_refs is not None else build_allowed_refs(authorized_refs)
+            {k: tuple(v) for k, v in allowed_refs.items()}
+            if allowed_refs is not None
+            else build_allowed_refs(authorized_refs)
         )
         self._bindings[invocation_id] = WorkerBinding(
             invocation_id=invocation_id,
@@ -348,12 +373,23 @@ class WorkerSidecar:
             if not future.done():
                 future.set_result("")
         binding.ask_waiters.clear()
+        binding.pending_ask_slots = 0
         try:
-            self.mail_db.close_pending_asks(invocation_id)
-        except Exception:
-            _LOG.debug(
-                "Failed closing pending asks during revoke for %s", invocation_id, exc_info=True
-            )
+
+            async def _close_asks() -> None:
+                try:
+                    await asyncio.to_thread(self.mail_db.close_pending_asks, invocation_id)
+                except Exception:
+                    _LOG.debug(
+                        "Background close_pending_asks failed for %s", invocation_id, exc_info=True
+                    )
+
+            try:
+                asyncio.get_running_loop()
+                self._spawn_bg(_close_asks())
+            except RuntimeError:
+                with suppress(Exception):
+                    self.mail_db.close_pending_asks(invocation_id)
         finally:
             unregister_ephemeral_secret(binding.token)
             with suppress(OSError, ValueError):
@@ -364,8 +400,10 @@ class WorkerSidecar:
         if binding is None:
             return
         future = binding.ask_waiters.pop(ask_id, None)
-        if future is not None and not future.done():
-            future.set_result(reply_text)
+        if future is not None:
+            binding.pending_ask_slots = max(0, binding.pending_ask_slots - 1)
+            if not future.done():
+                future.set_result(reply_text)
 
     def latest_milestone(self, invocation_id: str) -> dict[str, object] | None:
         if cached := self._latest_milestones.get(invocation_id):
@@ -406,41 +444,54 @@ class WorkerSidecar:
         if action == "note":
             return await self._handle_note(binding, payload)
         if action == "fetch-ref":
-            return await self._handle_fetch_ref(binding, payload)
+            return self._handle_fetch_ref(binding, payload)
         raise SidecarError(400, "unsupported_action", f"Unsupported worker action: {action!r}")
 
     async def _handle_ask(
         self, binding: WorkerBinding, payload: dict[str, object]
     ) -> dict[str, object]:
-        if binding.ask_count >= MAX_ASKS_PER_INVOCATION:
-            raise SidecarError(
-                429,
-                "quota_exceeded",
-                f"Worker ask limit reached ({MAX_ASKS_PER_INVOCATION} per invocation)",
-            )
-        if len(binding.ask_waiters) >= MAX_PENDING_ASKS_PER_INVOCATION:
-            raise SidecarError(
-                429,
-                "quota_exceeded",
-                f"Too many concurrent pending asks (limit {MAX_PENDING_ASKS_PER_INVOCATION})",
-            )
         question = _check_utf8_bound(payload.get("question"), MAX_ASK_BYTES, "question")
         context = payload.get("context")
         ask_body: dict[str, object] = {"question": mask_secrets(question)}
         if isinstance(context, str) and context.strip():
             _check_utf8_bound(context, MAX_ASK_BYTES, "context")
             ask_body["context"] = mask_secrets(context)
-        record = await asyncio.to_thread(
-            self.mail_db.insert_mail,
-            workspace_id=binding.workspace_id,
-            conversation_id=binding.conversation_id,
-            invocation_id=binding.invocation_id,
-            kind="ask",
-            status="pending",
-            content_source="peer_data",
-            payload=ask_body,
-        )
+        # Reserve quota synchronously BEFORE any await (V11).
+        if binding.ask_count >= MAX_ASKS_PER_INVOCATION:
+            raise SidecarError(
+                429,
+                "quota_exceeded",
+                f"Worker ask limit reached ({MAX_ASKS_PER_INVOCATION} per invocation)",
+            )
+        if binding.pending_ask_slots >= MAX_PENDING_ASKS_PER_INVOCATION:
+            raise SidecarError(
+                429,
+                "quota_exceeded",
+                f"Too many concurrent pending asks (limit {MAX_PENDING_ASKS_PER_INVOCATION})",
+            )
         binding.ask_count += 1
+        binding.pending_ask_slots += 1
+        try:
+            record = await asyncio.to_thread(
+                self.mail_db.insert_mail,
+                workspace_id=binding.workspace_id,
+                conversation_id=binding.conversation_id,
+                invocation_id=binding.invocation_id,
+                kind="ask",
+                status="pending",
+                content_source="peer_data",
+                payload=ask_body,
+            )
+        except BaseException:
+            binding.ask_count = max(0, binding.ask_count - 1)
+            binding.pending_ask_slots = max(0, binding.pending_ask_slots - 1)
+            raise
+        # Re-check revocation after the async DB write (V5).
+        if not binding.active or binding.invocation_id not in self._bindings:
+            binding.pending_ask_slots = max(0, binding.pending_ask_slots - 1)
+            with suppress(Exception):
+                await asyncio.to_thread(self.mail_db.close_ask, record.id)
+            raise SidecarError(401, "unauthorized", "Worker invocation revoked")
         loop = asyncio.get_running_loop()
         waiter: asyncio.Future[str] = loop.create_future()
         binding.ask_waiters[record.id] = waiter
@@ -460,8 +511,8 @@ class WorkerSidecar:
         except TimeoutError:
             return {"ok": True, "ask_id": record.id, "status": "pending", "timed_out": True}
         finally:
-            if waiter.done():
-                binding.ask_waiters.pop(record.id, None)
+            if waiter.done() and binding.ask_waiters.pop(record.id, None) is not None:
+                binding.pending_ask_slots = max(0, binding.pending_ask_slots - 1)
         if not reply and not binding.active:
             return {"ok": True, "ask_id": record.id, "status": "closed"}
         return {"ok": True, "ask_id": record.id, "status": "replied", "reply": reply}
@@ -469,12 +520,6 @@ class WorkerSidecar:
     async def _handle_milestone(
         self, binding: WorkerBinding, payload: dict[str, object]
     ) -> dict[str, object]:
-        if binding.milestone_count >= MAX_MILESTONES_PER_INVOCATION:
-            raise SidecarError(
-                429,
-                "quota_exceeded",
-                f"Worker milestone limit reached ({MAX_MILESTONES_PER_INVOCATION} per invocation)",
-            )
         phase = _check_utf8_bound(payload.get("phase"), 120, "phase").strip()
         summary = _check_utf8_bound(
             payload.get("summary"), MAX_MILESTONE_SUMMARY_BYTES, "summary"
@@ -495,17 +540,28 @@ class WorkerSidecar:
             ]
             if cleaned:
                 body["artifacts"] = cleaned
-        record = await asyncio.to_thread(
-            self.mail_db.insert_mail,
-            workspace_id=binding.workspace_id,
-            conversation_id=binding.conversation_id,
-            invocation_id=binding.invocation_id,
-            kind="milestone",
-            status="recorded",
-            content_source="peer_data",
-            payload=body,
-        )
+        # Reserve quota synchronously BEFORE await (V11).
+        if binding.milestone_count >= MAX_MILESTONES_PER_INVOCATION:
+            raise SidecarError(
+                429,
+                "quota_exceeded",
+                f"Worker milestone limit reached ({MAX_MILESTONES_PER_INVOCATION} per invocation)",
+            )
         binding.milestone_count += 1
+        try:
+            record = await asyncio.to_thread(
+                self.mail_db.insert_mail,
+                workspace_id=binding.workspace_id,
+                conversation_id=binding.conversation_id,
+                invocation_id=binding.invocation_id,
+                kind="milestone",
+                status="recorded",
+                content_source="peer_data",
+                payload=body,
+            )
+        except BaseException:
+            binding.milestone_count = max(0, binding.milestone_count - 1)
+            raise
         self._latest_milestones[binding.invocation_id] = {
             **record.payload,
             "milestone_id": record.id,
@@ -517,31 +573,36 @@ class WorkerSidecar:
     async def _handle_note(
         self, binding: WorkerBinding, payload: dict[str, object]
     ) -> dict[str, object]:
+        text = _check_utf8_bound(payload.get("body"), MAX_NOTE_BYTES, "body")
+        # Reserve quota synchronously BEFORE await (V11).
         if binding.note_count >= MAX_NOTES_PER_INVOCATION:
             raise SidecarError(
                 429,
                 "quota_exceeded",
                 f"Worker note limit reached ({MAX_NOTES_PER_INVOCATION} per invocation)",
             )
-        text = _check_utf8_bound(payload.get("body"), MAX_NOTE_BYTES, "body")
-        record = await asyncio.to_thread(
-            self.mail_db.insert_mail,
-            workspace_id=binding.workspace_id,
-            conversation_id=binding.conversation_id,
-            invocation_id=binding.invocation_id,
-            kind="note",
-            status="recorded",
-            content_source="peer_data",
-            payload={"body": mask_secrets(text)},
-        )
         binding.note_count += 1
+        try:
+            record = await asyncio.to_thread(
+                self.mail_db.insert_mail,
+                workspace_id=binding.workspace_id,
+                conversation_id=binding.conversation_id,
+                invocation_id=binding.invocation_id,
+                kind="note",
+                status="recorded",
+                content_source="peer_data",
+                payload={"body": mask_secrets(text)},
+            )
+        except BaseException:
+            binding.note_count = max(0, binding.note_count - 1)
+            raise
         return {
             "ok": True,
             "note_id": record.id,
             "remaining": MAX_NOTES_PER_INVOCATION - binding.note_count,
         }
 
-    async def _handle_fetch_ref(
+    def _handle_fetch_ref(
         self, binding: WorkerBinding, payload: dict[str, object]
     ) -> dict[str, object]:
         raw_ref = _check_utf8_bound(payload.get("ref"), 300, "ref").strip()
@@ -549,15 +610,17 @@ class WorkerSidecar:
             parsed = parse_reference(raw_ref)
         except ValueError as exc:
             raise SidecarError(400, "invalid_ref", str(exc)) from exc
-        allowed = binding.allowed_refs.get(parsed.message_id)
-        if allowed is None or not allowed.allows(parsed):
+        rules = binding.allowed_refs.get(parsed.message_id, ())
+        matched = next((rule for rule in rules if rule.allows(parsed)), None)
+        if matched is None:
             raise SidecarError(
                 403,
                 "ref_not_authorized",
                 f"Reference {raw_ref} is not authorized by this invocation's allowlist",
             )
+        # Run on the event loop thread so conversations.db's single-threaded sqlite connection is safe.
         try:
-            item = await asyncio.to_thread(self._fetch_ref, binding, raw_ref, allowed)
+            item = self._fetch_ref(binding, raw_ref, matched)
         except ValueError as exc:
             raise SidecarError(403, "ref_denied", str(exc)) from exc
         return {"ok": True, "item": item}

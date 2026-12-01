@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import uuid
 from collections.abc import Generator, Iterable
 from contextlib import contextmanager
@@ -188,6 +189,7 @@ class MailDB:
         self.root = root
         self.path = root / MAIL_DB_NAME
         self._initialized = False
+        self._write_lock = threading.Lock()
 
     def exists(self) -> bool:
         return self.path.is_file()
@@ -226,18 +228,19 @@ class MailDB:
 
     @contextmanager
     def _write_tx(self) -> Generator[sqlite3.Connection]:
-        conn = self._connect(create=True)
-        assert conn is not None
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-            yield conn
-            conn.commit()
-        except Exception:
-            if conn.in_transaction:
-                conn.rollback()
-            raise
-        finally:
-            conn.close()
+        with self._write_lock:
+            conn = self._connect(create=True)
+            assert conn is not None
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                yield conn
+                conn.commit()
+            except Exception:
+                if conn.in_transaction:
+                    conn.rollback()
+                raise
+            finally:
+                conn.close()
 
     @contextmanager
     def _read_conn(self) -> Generator[sqlite3.Connection | None]:
@@ -346,6 +349,17 @@ class MailDB:
                 notified=True,
                 created_at=record.created_at,
                 updated_at=now,
+            )
+
+    def close_ask(self, ask_id: str) -> None:
+        if not self.exists():
+            return
+        now = _now()
+        with self._write_tx() as conn:
+            conn.execute(
+                "UPDATE mail_messages SET status = 'closed', updated_at = ? "
+                "WHERE id = ? AND kind = 'ask' AND status = 'pending'",
+                (now, ask_id),
             )
 
     def close_pending_asks(self, invocation_id: str) -> int:

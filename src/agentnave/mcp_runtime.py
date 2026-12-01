@@ -1079,7 +1079,7 @@ def _pending_worker_asks(
                 }
             )
         if mark_notified and asks:
-            conversations.collab.mail_db.mark_asks_notified([str(a["ask_id"]) for a in asks])
+            conversations.collab.sidecar.mark_asks_notified_async([str(a["ask_id"]) for a in asks])
     except Exception:
         logging.getLogger(__name__).warning(
             "mail.db unavailable while reading pending asks for %s; continuing wait",
