@@ -29,7 +29,7 @@
 | 0027 | [DeepSeek 官方路由自动恢复已存认证](0027-deepseek-official-route-stored-credentials.md) | 已接受 | — |
 | 0028 | [默认模型与档位跟随 CLI 自身设置](0028-follow-cli-default-model.md) | 部分取代 | 0035、0042、0062 |
 | 0029 | [设置页只提供选择，不提供手填输入](0029-settings-without-free-text.md) | 部分取代 | 0032、0035、0037、0044、0108、0115、0118、0123、0126 |
-| 0030 | [App「技能」页提供可选 Skill，评审门控为首个，评审工位在 App 设置](0030-optional-review-gate-skill.md) | 部分取代 | 0036、0037、0038、0121 |
+| 0030 | [App「技能」页提供可选 Skill，评审门控为首个，评审工位在 App 设置](0030-optional-review-gate-skill.md) | 部分取代 | 0036、0037、0038、0121、0140 |
 | 0031 | [单向编排使用派发指令约束](0031-prompt-only-orchestration.md) | 已接受 | 0043 |
 | 0032 | [App 按 CLI 设权限档位](0032-cli-permission-tiers.md) | 部分取代 | 0057、0059、0076、0136 |
 | 0033 | [boss 工作区交接](0033-boss-workspace-handover.md) | 部分取代 | 0048、0099 |
@@ -37,7 +37,7 @@
 | 0035 | [员工卡片一行设好一个 CLI，需要时再分开两个场景](0035-member-cards-one-row-per-cli.md) | 部分取代 | 0042、0050 |
 | 0036 | [本服务的 Skill 只由 App 管理](0036-app-owns-service-skills.md) | 已接受 | 0091 |
 | 0037 | [App 写入编排规则，Explorer 与 Worker 分简单、困难两档](0037-app-writes-orchestration-rules.md) | 部分取代 | 0038、0041、0044、0051、0052、0068、0083、0087、0121、0122 |
-| 0038 | [私聊的 role 指明工位时，服务套用 App 里的工位设置](0038-role-applies-app-seat.md) | 部分取代 | 0043、0050、0052、0053、0063、0087、0089、0093、0121 |
+| 0038 | [私聊的 role 指明工位时，服务套用 App 里的工位设置](0038-role-applies-app-seat.md) | 部分取代 | 0043、0050、0052、0053、0063、0087、0089、0093、0121、0140 |
 | 0039 | [单席失败提醒一次，并联轮内可补跑](0039-retry-lost-seat-within-round.md) | 部分修订 | 0104 |
 | 0040 | [工作区按会话记录显示 boss 的入口，接入按配置文件划分](0040-boss-app-from-session-records.md) | 部分修订 | 0071 |
 | 0041 | [编排档位按 boss 选择，读同一文件的 boss 共用一档](0041-orchestration-mode-per-boss.md) | 已接受 | 0083、0087、0121 |
@@ -68,7 +68,7 @@
 | 0066 | [统一十分钟等待窗口，用序号区分连续等待](0066-unified-wait-window-and-call-sequence.md) | 部分取代 | 0067 |
 | 0067 | [按宿主后台与插话边界将等待窗口定为 270 秒](0067-wait-270s-window-and-host-background-limits.md) | 部分修订 | 0077、0114、0131 |
 | 0068 | [规则块只放授权，编排方法进 Skill；两档按并行写入由谁拍板区分](0068-rules-hold-authorization-skill-holds-method.md) | 部分修订 | 0073、0074、0083、0087、0091、0117、0121、0122、0133、0137 |
-| 0069 | [专项收敛为五个并带范围，界面制作改为普通专项，专项默认一个模型](0069-interface-seat-as-specialist-and-single-model-specialists.md) | 已接受 | — |
+| 0069 | [专项收敛为五个并带范围，界面制作改为普通专项，专项默认一个模型](0069-interface-seat-as-specialist-and-single-model-specialists.md) | 部分取代 | 0140 |
 | 0071 | [跨平台按配置行归属连接并展示读取者](0071-cross-platform-host-readers-and-receipts.md) | 部分修订 | 0103 |
 | 0072 | [Antigravity CLI 在权限放开时改用交互模式运行](0072-antigravity-interactive-runtime.md) | 部分修订 | 0078、0079、0102、0111、0114、0134、0136 |
 | 0073 | [开启编排后派发是默认做法，「小事」写成可判断的边界；「只负责编排」是默认关的开关](0073-dispatch-by-default-with-small-task-boundary.md) | 部分修订 | 0107、0110、0122、0133 |
@@ -114,7 +114,7 @@
 | 0118 | [App 添加 Claude 账号可关联已有配置目录](0118-link-existing-claude-account-dirs.md) | 已接受 | — |
 | 0119 | [撤掉 Devin CLI 支持](0119-remove-devin.md) | 已接受 | — |
 | 0120 | [Provider 进程答完后保留一段时间，供续接复用](0120-idle-keep-for-resume.md) | 已接受 | — |
-| 0121 | [接入 T3 Code：T3 里由 T3 执行单独指派，AgentNave 只选工位、开会和转交](0121-t3-code-orchestration.md) | 部分修订 | 0133、0137、0138、0139 |
+| 0121 | [接入 T3 Code：T3 里由 T3 执行单独指派，AgentNave 只选工位、开会和转交](0121-t3-code-orchestration.md) | 部分修订 | 0133、0137、0138、0139、0140 |
 | 0122 | [并行分工并入分工协作，两个派活档共用正文和三个开关](0122-merge-split-and-parallel-presets.md) | 部分修订 | 0133、0139 |
 | 0123 | [决策模型支持多平台与本机 System One 端点](0123-multi-decision-model-providers.md) | 已接受 | — |
 | 0125 | [建隔离目录和 git worktree add 一样执行仓库的 hooks、filter 与 LFS](0125-isolated-dirs-follow-git-worktree.md) | 已接受 | — |
@@ -131,6 +131,7 @@
 | 0137 | [规则块设字节上限，开会席位与成员目录改为按需取得](0137-rule-block-budget-and-on-demand-members.md) | 部分修订 | 0138 |
 | 0138 | [T3 工位只对本机有效，派到其他机器时按那台的模型列表选](0138-t3-seats-are-per-machine.md) | 已接受 | — |
 | 0139 | [去掉派生会话，内嵌终端只当终端，对话界面交给宿主](0139-remove-derived-sessions-plain-terminal.md) | 已接受 | — |
+| 0140 | [评审工位收敛为三槽位并解耦审查视角，统一落入 `review-slots.json`](0140-review-slots-and-lens-decoupling.md) | 已接受 | — |
 
 ## 已取代或撤销
 

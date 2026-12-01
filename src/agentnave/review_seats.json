@@ -1,0 +1,50 @@
+{
+  "slots": [
+    {
+      "id": "review-main",
+      "name_zh": "主审",
+      "name_en": "Primary",
+      "hint_zh": "默认主力评审：完整 diff、行为缺陷与规格契约",
+      "hint_en": "Default reviewer: full diff, behavior defects, spec & contract",
+      "fallback_slot": null,
+      "unset_zh": "未设（默认自动选）",
+      "unset_en": "Unset (auto-pick)"
+    },
+    {
+      "id": "review-quick",
+      "name_zh": "快审",
+      "name_en": "Quick",
+      "hint_zh": "小型局部改动用；宜配快模型",
+      "hint_en": "For small local changes; prefer a fast model",
+      "fallback_slot": "review-main",
+      "unset_zh": "同主审",
+      "unset_en": "Same as Primary"
+    },
+    {
+      "id": "review-verify",
+      "name_zh": "独立验证",
+      "name_en": "Verify",
+      "hint_zh": "高危二意见、整改反证与争议阻断项核实",
+      "hint_en": "High-risk second pass, adversarial check, disputed blockers",
+      "fallback_slot": "review-main",
+      "unset_zh": "同主审（新线程）",
+      "unset_en": "Same as Primary (fresh thread)"
+    }
+  ],
+  "legacy_roles": {
+    "correctness-reviewer": "review-main",
+    "correctness-reviewer-easy": "review-quick",
+    "adversarial-verifier": "review-verify",
+    "security-reviewer": "review-verify",
+    "architecture-reviewer": "review-verify",
+    "performance-reviewer": "review-main",
+    "test-reliability-reviewer": "review-main",
+    "simplicity-reviewer": "review-main",
+    "specialist-reviewer": "review-main"
+  },
+  "legacy_verify_priority": [
+    "adversarial-verifier",
+    "security-reviewer",
+    "architecture-reviewer"
+  ]
+}

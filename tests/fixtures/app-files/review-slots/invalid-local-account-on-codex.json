@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "local": {
+    "review-main": {
+      "provider": "codex",
+      "account": "work",
+      "model": "gpt-6.2-sol"
+    }
+  },
+  "t3": {}
+}

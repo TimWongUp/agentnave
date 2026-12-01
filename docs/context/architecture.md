@@ -65,7 +65,7 @@ AgentNave 是供 Manager（boss）通过本地 STDIO MCP 使用的薄进程边�
 | 数据根 `account-slots/` | 服务 | 服务 | 只读不写 | 按 `(provider, bucket)` 存放永不删除的门控锁与每活跃回合一把 OS 槽位锁，回合结束删锁、进程退出内核自动释放（[ADR-0127](../adr/0127-per-account-concurrency-limit.md)） |
 | 数据根 `worktrees.db` | 服务；托盘（手动删除与自动清理） | 服务、托盘 | 只读不写 | 独立于会话库与历史清理；仅服务迁移 schema；损坏不影响普通派发；受仓库锁与租约保护 |
 | 数据根 `members.json`、`accounts.json`、`permissions.json`、`settings.json`、`cli-defaults.json` | 托盘（无 App 时前两者与 `settings.json` 可手写；`cli-defaults.json` 为探测缓存） | 服务（每次派发／清理现读）、托盘 | 只读不写 | 除 `cli-defaults.json` 与 `settings.json` 兜底外，损坏即返回 App 修复错误；默认账号不入 `accounts.json` |
-| 数据根 `review.json`、`orchestration.json` | 托盘 | 服务、托盘 | 只读不写 | 损坏时不套用并由 `list_members` 报告，普通工位调用拒绝（评审工位按自身配置校验）；有效档位由 App 计算保存 |
+| 数据根 `review-slots.json`、`review.json`、`orchestration.json` | 托盘 | 服务、托盘 | 只读不写 | `review-slots.json` 统一保存本地与 T3 三评审槽位（[ADR-0140](../adr/0140-review-slots-and-lens-decoupling.md)），缺失时从旧 `review.json`／`t3-seats.json.review` 只读推导；损坏时不套用并由 `list_members`／`recommend_seat` 报告，普通工位调用拒绝；有效档位由 App 计算保存 |
 | 数据根 `decision-seats.json`、`decision-keys.json`、`t3-seats.json` | 托盘（无 App 时配置可手写） | 服务、托盘 | 禁止写；**禁止读取正式 `decision-keys.json`** | `decision-keys.json` 仅当前用户可读；正式版仅在自定义端点与已保存地址一致时附带密钥 |
 | 数据根 `provider-health.json` | **服务与托盘同锁共写** | 服务、托盘 | 只读不写 | 固定 schema v1，具名账号嵌套在 `accounts.<id>` 下；认证按账号、配额按额度组冷却与同组成功解冷（旧版按整 CLI 解冷会连带清除账号记录，[ADR-0108](../adr/0108-multi-account-isolation.md)） |
 | 数据根 `inbox/` | 服务写 | 托盘（未收结果角标）、包内只读等待模块 | 只读不写 | 不含任务正文，进程退出清理 |
@@ -73,7 +73,7 @@ AgentNave 是供 Manager（boss）通过本地 STDIO MCP 使用的薄进程边�
 | 数据根 `preferences.json`、`usage.db`、`pricing-cache.json`、`voice.json`、`voice-keys.json`、`voice-cache/`、`video-packs/` | 托盘独写 | 托盘（服务不读） | 写预览独立应用数据目录（`video-packs/` 读时先查预览目录再回退正式目录） | `voice-keys.json` 仅当前用户可读、不暴露给页面；`usage.db` 卸载随数据根开关处理 |
 | `~/.agentnave-accounts/<provider>/<id>` | 托盘（建目录与同步接入／Skill） | 对应 CLI、托盘、服务 | 禁止建账号、登录、同步与删除 | 数据根外固定位置，不受 `AGENTNAVE_DATA_DIR` 或卸载删除影响；外部已登记目录永不删除 |
 | 托盘自有配置目录（`projects.json`、切换标记） | 托盘独写 | 托盘 | 写入预览独立目录 | `projects.json` 记目录与仓库归属，服务不感知 |
-| 服务包共享定义 `orchestration_rules.json`、`orchestration_roles.json` | 随服务包发布 | 服务、托盘 | 只读 | 规则正文与角色目录的跨端单一真源 |
+| 服务包共享定义 `orchestration_rules.json`、`orchestration_roles.json`、`review_seats.json` | 随服务包发布 | 服务、托盘 | 只读 | 规则正文、任务角色与三评审槽位目录的跨端单一真源 |
 | 外部只读数据根（`T3CODE_HOME`、Magpie 本机网关配置） | 外部应用 | 服务／托盘按需只读 | 只读 | 绝不写外部文件、绝不读取外部凭据；读不到时降级不阻断（[ADR-0121](../adr/0121-t3-code-orchestration.md)） |
 
 - **SQLite 锁与迁移**：每会话一把 OS 锁，持锁服务独写、其他服务只读、空闲可接手；托盘改名与删除受同一把锁保护，工作区级批量清理不取会话锁（[ADR-0012](../adr/0012-tray-conversation-cleanup.md)、[ADR-0026](../adr/0026-sqlite-conversation-store.md)）。`agentnave.db` 与 `worktrees.db` 每次 schema 变化均提升 `user_version`，**仅服务执行迁移**；托盘遇旧库只读展示并提示重连宿主（[ADR-0048](../adr/0048-sqlite-schema-evolution.md)）。

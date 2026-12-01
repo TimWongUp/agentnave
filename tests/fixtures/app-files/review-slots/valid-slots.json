@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "local": {
+    "review-main": {
+      "provider": "antigravity",
+      "model": "gemini-4-neon-medium",
+      "fallbacks": [
+        {
+          "provider": "codex",
+          "model": "gpt-6.2-sol",
+          "effort": "medium"
+        }
+      ]
+    },
+    "review-quick": {
+      "provider": "codex",
+      "model": "gpt-6.1-terra",
+      "effort": "medium"
+    },
+    "review-verify": {
+      "provider": "claude",
+      "account": "work",
+      "model": "opus",
+      "effort": "high"
+    }
+  },
+  "t3": {
+    "review-main": [
+      {
+        "instance": "antigravity",
+        "model": "gemini-4-neon",
+        "options": [
+          {
+            "id": "thought_level",
+            "value": "medium"
+          }
+        ]
+      },
+      {
+        "instance": "codex",
+        "model": "gpt-6.2-sol",
+        "options": []
+      }
+    ],
+    "review-quick": [
+      {
+        "instance": "codex",
+        "model": "gpt-6.1-terra",
+        "options": [
+          {
+            "id": "reasoningEffort",
+            "value": "medium"
+          }
+        ]
+      }
+    ],
+    "review-verify": []
+  }
+}

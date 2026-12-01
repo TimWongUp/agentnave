@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "local": {},
+  "t3": {
+    "review-main": [
+      {
+        "instance": "codex",
+        "model": "gpt-6.2-sol",
+        "options": [
+          {
+            "id": "mode",
+            "value": "auto"
+          }
+        ]
+      }
+    ]
+  }
+}
