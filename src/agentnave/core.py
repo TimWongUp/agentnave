@@ -125,6 +125,39 @@ def _doing(activity: ProviderActivity | None) -> str | None:
     return None
 
 
+@dataclass(frozen=True, slots=True)
+class WorkerAskNotice:
+    """Controlled worker ask notification (physically separate from NativePrompt, ADR-0143)."""
+
+    ask_id: str
+    question: str
+    context: str | None
+    created_at: str
+    content_source: str = "peer_data"
+
+    def payload(self) -> dict[str, object]:
+        data: dict[str, object] = {
+            "ask_id": self.ask_id,
+            "question": self.question,
+            "created_at": self.created_at,
+            "content_source": self.content_source,
+        }
+        if self.context:
+            data["context"] = self.context
+        return data
+
+
+class SteerUnsupportedError(ValueError):
+    """Raised when an invocation's adapter or runtime does not support live steer."""
+
+
+class SteerBlockedByPromptError(ValueError):
+    """Raised when a pending native prompt blocks live steer delivery."""
+
+
+type InvocationUpdate = InvocationResult | InvocationError | NativePrompt | WorkerAskNotice
+
+
 @dataclass(slots=True)
 class _InvocationRecord:
     request: InvocationRequest
@@ -177,6 +210,19 @@ class _InvocationRecord:
     kept: KeptProcess | None = None
     # Runs in an isolated dir, which is released after the run: its process is never kept.
     isolated: bool = False
+    pending_worker_asks: deque[WorkerAskNotice] = field(
+        default_factory=lambda: deque[WorkerAskNotice]()
+    )
+    supports_steer: bool = False
+    encode_steer: Callable[[str], bytes] | None = None
+    steer_audit: list[dict[str, object]] = field(default_factory=lambda: [])
+
+    def raise_worker_ask(self, notice: WorkerAskNotice) -> None:
+        """Queue a controlled worker ask for the next wait and wake the inbox."""
+        self.pending_worker_asks.append(notice)
+        self.attention_event.set()
+        if self.on_inbox_change is not None:
+            self.on_inbox_change()
 
     def raise_attention(self, error: InvocationError) -> None:
         """Queue a running-time blocker for the next wait and wake the inbox."""
@@ -330,18 +376,23 @@ class _InvocationRecord:
         if doing != self.doing:
             self.doing, self.doing_since = doing, now if doing is not None else None
 
-    def take_update(self) -> InvocationResult | InvocationError | NativePrompt | None:
-        """Return the final result, else consume the oldest unread blocker."""
+    def take_update(self) -> InvocationUpdate | None:
+        """Return the final result, else consume the oldest unread blocker, prompt, or worker ask."""
         if self.task is not None and self.task.done():
             return self.task.result()
         prompt = self.prompts.take()
         if prompt is not None:
             return prompt
+        if self.pending_worker_asks:
+            ask = self.pending_worker_asks.popleft()
+            if not self.pending_worker_asks and not self.pending_attention:
+                self.attention_event.clear()
+            return ask
         if not self.pending_attention:
             self.attention_event.clear()
             return None
         attention = self.pending_attention.popleft()
-        if not self.pending_attention:
+        if not self.pending_attention and not self.pending_worker_asks:
             self.attention_event.clear()
         return attention
 
@@ -740,6 +791,7 @@ class InvocationManager:
         on_settled: Callable[[str, InvocationStatus], None] | None = None,
         isolated: bool = False,
         reserved_id: str | None = None,
+        extra_env: dict[str, str] | None = None,
     ) -> str:
         """Start one run; it owns claim (a reserve() result, taken here when omitted) from this
         call on and releases it once its process tree has ended. An isolated run (in an
@@ -749,6 +801,16 @@ class InvocationManager:
         try:
             adapter = get_adapter(request.provider)
             prepared = prepared if prepared is not None else self.prepare(request)
+            if extra_env:
+                unkept = prepared.unkept
+                if unkept is not None:
+                    unkept = replace(unkept, extra_env={**unkept.extra_env, **extra_env})
+                prepared = replace(
+                    prepared, extra_env={**prepared.extra_env, **extra_env}, unkept=unkept
+                )
+            supports_steer = adapter.supports_steer(request)
+            if supports_steer and not prepared.keep_stdin_open:
+                prepared = replace(prepared, keep_stdin_open=True)
             invocation_id = reserved_id or str(uuid.uuid4())
             record = _InvocationRecord(
                 request,
@@ -757,6 +819,8 @@ class InvocationManager:
                 session_id=request.session_id or prepared.session_id,
                 on_inbox_change=self.on_inbox_change,
                 isolated=isolated,
+                supports_steer=supports_steer,
+                encode_steer=adapter.encode_steer if supports_steer else None,
             )
             if prepared.keep_stdin_open:
                 record.prompts.encode = adapter.encode_prompt_answer
@@ -844,13 +908,13 @@ class InvocationManager:
 
     async def wait_for_update(
         self, invocation_id: str, timeout_seconds: float
-    ) -> InvocationResult | InvocationError | NativePrompt | None:
+    ) -> InvocationUpdate | None:
         updates = await self.wait_for_any((invocation_id,), timeout_seconds)
         return updates.get(invocation_id)
 
     async def wait_for_any(
         self, invocation_ids: Sequence[str], timeout_seconds: float
-    ) -> dict[str, InvocationResult | InvocationError | NativePrompt]:
+    ) -> dict[str, InvocationUpdate]:
         """Return every listed invocation that has finished or has an unread blocker.
 
         Each scan runs without awaiting, so only blockers placed in the result are consumed.
@@ -869,7 +933,7 @@ class InvocationManager:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout_seconds
         while True:
-            updates: dict[str, InvocationResult | InvocationError | NativePrompt] = {}
+            updates: dict[str, InvocationUpdate] = {}
             for invocation_id, record in records.items():
                 update = record.take_update()
                 if update is not None:
@@ -1048,6 +1112,53 @@ class InvocationManager:
         if record.task is None or record.task.done() or record.phase == InvocationPhase.STOPPING:
             raise ValueError("invocation has ended or is stopping; its prompts are closed")
         return await record.prompts.answer(prompt_id, decision, reason, answers)
+
+    def notify_worker_ask(self, invocation_id: str, notice: WorkerAskNotice) -> None:
+        record = self._records.get(invocation_id)
+        if record is None or record.task is None or record.task.done():
+            return
+        record.raise_worker_ask(notice)
+
+    def has_unread_worker_asks(self, invocation_id: str) -> bool:
+        record = self._records.get(invocation_id)
+        return bool(record and record.pending_worker_asks)
+
+    def supports_steer(self, invocation_id: str) -> bool:
+        return self._record(invocation_id).supports_steer
+
+    def request_of(self, invocation_id: str) -> InvocationRequest | None:
+        record = self._records.get(invocation_id)
+        return record.request if record is not None else None
+
+    def steer_audit(self, invocation_id: str) -> list[dict[str, object]]:
+        return list(self._record(invocation_id).steer_audit)
+
+    async def steer(self, invocation_id: str, message: str) -> dict[str, object]:
+        """Deliver a live steer frame when the adapter supports it and no native prompt is pending."""
+        record = self._record(invocation_id)
+        if record.task is None or record.task.done() or record.phase == InvocationPhase.STOPPING:
+            raise ValueError("invocation has ended or is stopping")
+        if record.prompts.pending():
+            raise SteerBlockedByPromptError(
+                "A native CLI prompt is pending; answer it first instead of steering into the prompt channel"
+            )
+        if not record.supports_steer or record.encode_steer is None:
+            raise SteerUnsupportedError(
+                f"Provider {record.request.provider} does not declare live steer support"
+            )
+        process = record.process
+        if process is None or process.stdin is None or process.stdin.is_closing():
+            raise SteerUnsupportedError("Runtime stdin channel is not open for live steer")
+        encoded = record.encode_steer(message)
+        process.stdin.write(encoded)
+        await process.stdin.drain()
+        entry: dict[str, object] = {
+            "sent_at": datetime.now(UTC).isoformat(),
+            "message": mask_secrets(message)[:500],
+            "delivery_status": "delivered_to_runtime",
+        }
+        record.steer_audit.append(entry)
+        return entry
 
     async def cancel(self, invocation_id: str) -> InvocationResult:
         record = self._record(invocation_id)

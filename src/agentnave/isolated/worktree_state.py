@@ -13,6 +13,7 @@ from pathlib import Path
 
 from agentnave.isolated.repo import (
     ATTACH_DIR_NAME,
+    MAIL_DIR_NAME,
     WORKTREES_DIR_NAME,
     IsolationError,
     decode_git_path,
@@ -159,7 +160,7 @@ def _walk_nested(wt_path: Path) -> set[str]:
         has_dotgit = False
         for entry in entries:
             name = entry.name.lower()
-            if directory == wt_path and name == ATTACH_DIR_NAME:
+            if directory == wt_path and name in (ATTACH_DIR_NAME, MAIL_DIR_NAME):
                 continue
             if name == ".git":
                 has_dotgit = True

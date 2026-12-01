@@ -40,11 +40,26 @@ _SECRET_TOKENS = re.compile(
     re.DOTALL,
 )
 _SECRET_ENV_NAME = re.compile(r"TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIAL|AUTH", re.I)
+_EPHEMERAL_SECRETS: set[str] = set()
+
+
+def register_ephemeral_secret(value: str) -> None:
+    """Register an invocation-scoped secret so mask_secrets always hides it without touching os.environ."""
+    if len(value) >= 8:
+        _EPHEMERAL_SECRETS.add(value)
+
+
+def unregister_ephemeral_secret(value: str) -> None:
+    """Stop tracking a revoked invocation secret."""
+    _EPHEMERAL_SECRETS.discard(value)
 
 
 def mask_secrets(text: str) -> str:
     """Hide credentials in subagent-written prompt content before anyone sees or saves it; the
     CLI still runs the original input."""
+    for value in tuple(_EPHEMERAL_SECRETS):
+        for form in _encoded_forms(value):
+            text = text.replace(form, MASK)
     for name, value in os.environ.items():
         if len(value) >= 8 and _SECRET_ENV_NAME.search(name):
             for form in _encoded_forms(value):

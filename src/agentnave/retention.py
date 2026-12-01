@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
 
+from agentnave.collab.mail_db import MailDB
 from agentnave.db import NAME, SCHEMA_VERSION, prune_workspace_links, remove_conversations
 from agentnave.locks import (
     contained_directory,
@@ -276,6 +277,19 @@ def _remove_locked(connection: sqlite3.Connection, root: Path, ids: list[str], c
             connection.commit()
             remove_seats(root, ids)
             remove_attachments(root, ids)
+            mail = MailDB(root)
+            try:
+                mail.delete_conversations(ids)
+                if group is not None:
+                    still_live = connection.execute(
+                        "SELECT 1 FROM workspaces WHERE id = ? "
+                        "UNION SELECT 1 FROM conversations WHERE manager_session = ? LIMIT 1",
+                        (group, group),
+                    ).fetchone()
+                    if still_live is None:
+                        mail.delete_workspaces([group])
+            except Exception:
+                _LOG.exception("History retention skipped mail.db cleanup for %s", ids)
             return True
         finally:
             if connection.in_transaction:
@@ -356,6 +370,7 @@ def cleanup(
         if stopped():
             return 0
         _expire_handovers(connection, int((current - 90 * _INTERVAL) * 1000))
+        _sweep_mail_orphans(connection, root)
         if days is None:
             return 0
         cutoff = int(current * 1000) - days * _INTERVAL * 1000
@@ -381,7 +396,26 @@ def cleanup(
                 _LOG.exception("History retention skipped workspace anchored by %s", anchor)
         if not stopped():
             removed += _cleanup_claimed_empty_workspaces(connection, cutoff, stopped)
+            _sweep_mail_orphans(connection, root)
         return removed
+
+
+def _sweep_mail_orphans(connection: sqlite3.Connection, root: Path) -> None:
+    mail = MailDB(root)
+    if not mail.exists():
+        return
+    try:
+        live = {
+            str(row[0])
+            for row in connection.execute(
+                "SELECT id FROM workspaces "
+                "UNION SELECT DISTINCT manager_session FROM conversations "
+                "WHERE manager_session IS NOT NULL"
+            ).fetchall()
+        }
+        mail.delete_orphan_workspaces(live)
+    except Exception:
+        _LOG.exception("History retention skipped mail.db orphan sweep")
 
 
 class Retention:

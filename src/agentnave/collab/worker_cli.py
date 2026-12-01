@@ -1,0 +1,151 @@
+"""Minimal stdlib-only worker client for AgentNave's 4 controlled data primitives (ADR-0143).
+
+Physically exposes only: ask, milestone, note, fetch-ref.
+Imports zero orchestration, MCP, or management code.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+from pathlib import Path
+
+ENV_ENDPOINT = "AGENTNAVE_WORKER_ENDPOINT"
+ENV_TOKEN = "AGENTNAVE_WORKER_TOKEN"
+ENV_INVOCATION = "AGENTNAVE_WORKER_INVOCATION"
+ENV_DROPBOX = "AGENTNAVE_WORKER_DROPBOX"
+
+
+def _send_http(
+    endpoint: str, invocation_id: str, token: str, payload: dict[str, object], timeout: float
+) -> dict[str, object]:
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        endpoint,
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "Authorization": f"Bearer {token}",
+            "X-AgentNave-Invocation": invocation_id,
+        },
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _send_dropbox(
+    dropbox: Path, invocation_id: str, token: str, payload: dict[str, object], timeout: float
+) -> dict[str, object]:
+    inbox = dropbox / "inbox"
+    outbox = dropbox / "outbox"
+    inbox.mkdir(parents=True, exist_ok=True)
+    req_id = uuid.uuid4().hex
+    envelope = {"invocation_id": invocation_id, "token": token, "payload": payload}
+    tmp = inbox / f".{req_id}.tmp"
+    final = inbox / f"{req_id}.json"
+    tmp.write_text(json.dumps(envelope, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(final)
+    reply_path = outbox / f"{req_id}.json"
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if reply_path.is_file():
+            raw = reply_path.read_text(encoding="utf-8")
+            with contextlib.suppress(OSError):
+                reply_path.unlink()
+            return json.loads(raw)
+        time.sleep(0.15)
+    return {"ok": False, "code": "timeout", "error": "Timed out waiting for dropbox response"}
+
+
+def call_channel(payload: dict[str, object], *, timeout: float = 310.0) -> dict[str, object]:
+    endpoint = os.environ.get(ENV_ENDPOINT, "").strip()
+    token = os.environ.get(ENV_TOKEN, "").strip()
+    invocation_id = os.environ.get(ENV_INVOCATION, "").strip()
+    dropbox_raw = os.environ.get(ENV_DROPBOX, "").strip()
+    if not token or not invocation_id:
+        return {
+            "ok": False,
+            "code": "not_configured",
+            "error": "Worker channel environment variables are not set",
+        }
+    if endpoint:
+        try:
+            return _send_http(endpoint, invocation_id, token, payload, timeout=timeout)
+        except urllib.error.HTTPError as exc:
+            try:
+                return json.loads(exc.read().decode("utf-8"))
+            except Exception:
+                return {"ok": False, "code": f"http_{exc.code}", "error": str(exc)}
+        except (urllib.error.URLError, OSError, TimeoutError):
+            if not dropbox_raw:
+                return {"ok": False, "code": "unreachable", "error": "Worker endpoint unreachable"}
+    if dropbox_raw:
+        return _send_dropbox(Path(dropbox_raw), invocation_id, token, payload, timeout=timeout)
+    return {"ok": False, "code": "not_configured", "error": "No worker transport configured"}
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python -m agentnave.collab.worker_cli",
+        description="Controlled pure-data worker channel (ask, milestone, note, fetch-ref).",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    ask = sub.add_parser("ask", help="Ask the boss a non-permission clarification question")
+    ask.add_argument("question", help="Question text")
+    ask.add_argument("--context", default=None, help="Optional brief context")
+    ask.add_argument("--no-wait", action="store_true", help="Return immediately with ask_id")
+    ask.add_argument("--timeout", type=float, default=300.0, help="Wait timeout in seconds")
+
+    ms = sub.add_parser("milestone", help="Record a persistent progress milestone")
+    ms.add_argument("--phase", required=True, help="Short phase label")
+    ms.add_argument("--summary", required=True, help="Concise milestone summary")
+    ms.add_argument("--commit-oid", default=None, help="Optional commit OID")
+    ms.add_argument("--artifact", action="append", default=[], help="Optional artifact path/id")
+
+    note = sub.add_parser("note", help="Record a short workspace-scoped peer_data note")
+    note.add_argument("body", help="Short note text (<= 1024 UTF-8 bytes)")
+
+    fetch = sub.add_parser("fetch-ref", help="Fetch an authorized workspace message reference")
+    fetch.add_argument("ref", help="Authorized message_id or section/line reference")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+    if args.command == "ask":
+        payload: dict[str, object] = {
+            "action": "ask",
+            "question": args.question,
+            "wait_reply": not args.no_wait,
+            "timeout_seconds": args.timeout,
+        }
+        if args.context:
+            payload["context"] = args.context
+        response = call_channel(payload, timeout=max(10.0, args.timeout + 10.0))
+    elif args.command == "milestone":
+        payload = {"action": "milestone", "phase": args.phase, "summary": args.summary}
+        if args.commit_oid:
+            payload["commit_oid"] = args.commit_oid
+        if args.artifact:
+            payload["artifacts"] = list(args.artifact)
+        response = call_channel(payload, timeout=30.0)
+    elif args.command == "note":
+        response = call_channel({"action": "note", "body": args.body}, timeout=30.0)
+    else:
+        response = call_channel({"action": "fetch-ref", "ref": args.ref}, timeout=30.0)
+    sys.stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
+    return 0 if response.get("ok") is True else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

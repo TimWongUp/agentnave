@@ -2,6 +2,7 @@
 
 from mcp_types import ToolAnnotations
 
+from agentnave.mcp_collab import send_to_agent, workspace_board
 from agentnave.mcp_history import (
     _handover_conversations,
     _workspace_label,
@@ -123,11 +124,13 @@ __all__ = [
     "_ready_handles",
     "answer_prompt",
     "recommend_seat",
+    "send_to_agent",
     "cancel",
     "list_invocations",
     "start_agent",
     "start_agents",
     "wait",
+    "workspace_board",
 ]
 
 mcp.tool(
@@ -241,6 +244,20 @@ mcp.tool(
         read_only_hint=False, destructive_hint=True, idempotent_hint=False, open_world_hint=False
     ),
 )(isolated_dirs)
+
+mcp.tool(
+    title="Queue, steer, reply to worker ask, or cancel queue on a running task",
+    annotations=ToolAnnotations(
+        read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False
+    ),
+)(send_to_agent)
+
+mcp.tool(
+    title="Read or curate tiered workspace facts",
+    annotations=ToolAnnotations(
+        read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False
+    ),
+)(workspace_board)
 
 
 def main() -> None:

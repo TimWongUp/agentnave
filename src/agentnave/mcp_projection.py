@@ -55,6 +55,11 @@ _REQUIRED_CONTAINERS = frozenset(
         "omitted_sections",
         "transport_items",
         "workspaces",
+        "facts",
+        "conflicts",
+        "voided",
+        "voided_queue",
+        "worker_asks",
     }
 )
 

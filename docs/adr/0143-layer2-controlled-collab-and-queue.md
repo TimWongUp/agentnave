@@ -1,0 +1,74 @@
+# ADR-0143：二楼受控协作与高级编排层
+
+- 状态：已接受
+- 日期：2026-12-02
+- 修订 [ADR-0019](0019-no-running-messages.md)：新增受控的轮间授权队列与能力声明式实时 `steer`，不向单轮 stdin 硬塞字节。
+- 修订 [ADR-0024](0024-consolidated-tools-and-private-review.md)：新增 `send_to_agent` 与 `workspace_board` 两个 boss MCP 工具，净增工具数严格 ≤ 2。
+- 修订 [ADR-0031](0031-prompt-only-orchestration.md)：子代理仍绝不接入主 AgentNave MCP，但可通过进程私有薄 Sidecar 或沙箱 File-Drop 使用 4 个纯数据原语。
+- 修订 [ADR-0043](0043-service-prompt-instructions.md)：统一核心派发前缀按需附带受控纯数据通道的极简用法说明，不下沉到 Adapter。
+- 修订 [ADR-0057](0057-boss-answers-native-prompts.md)：子代理受控 `ask` 与原生 CLI 权限弹框物理隔离，互不可代答或伪造；存在待答原生弹框时禁止实时 `steer` 干扰弹框通道。
+- 修订 [ADR-0046](0046-service-history-retention.md)、[ADR-0012](0012-tray-conversation-cleanup.md)：服务自动清理与托盘手动清理删除会话或工作区时同步清理 `mail.db` 对应记录；预览版对 `mail.db` 严格只读隔离。
+- 修订 [ADR-0121](0121-t3-code-orchestration.md)：T3 编排模式隐藏并拒绝 `send_to_agent`，保留 `workspace_board` 给主线程使用，T3 子线程拒绝写入。
+
+## 背景
+
+一楼（[ADR-0142](0142-structured-context-transport-base.md)）解决了长文传输、章节引用、附件物化与客观产物账本，但 boss 与运行中子代理之间仍缺少四类受控协作能力：
+
+1. 运行中的长任务无法提前排队 boss 授权的后续指令，只能等结束后手动续接。
+2. 子代理在运行中无法汇报阶段里程碑、留存短笔记、提出非权限类澄清问题，或按授权拉取参考片段。
+3. 多任务/交接场景下缺少结构化的工作区事实板来区分未证实提案与 boss 已确认事实。
+4. 未来若某些 Provider 运行时协议支持安全的实时引导（`steer`），需要统一的能力声明与降级语义，同时守住单轮 CLI 与原生弹框的安全底线。
+
+## 决定
+
+### 1. 授权轮间队列（Phase 2A：`send_to_agent(mode="queue")`）
+
+- 新增 boss MCP 工具 `send_to_agent`，支持 `mode: "queue" | "steer" | "reply" | "cancel_queue"`。
+- `mode="queue"` 校验 `manager_session_id` 工作区所有权（交接后旧 boss 被拒），记录可追溯的 boss 授权元信息，队列仅存服务端进程内存并设条数与单条长度上限。
+- 存在待执行队列或自动续接过渡态时，`list_invocations` / 中继必须返回 `restart_safe: false`，防止热重启丢队。
+- 当前轮次以 `succeeded` 终态结束且拥有可续接 `session_id` 时，服务自动复用 `WarmPool`（若可用）或按 `session_id` 发起下一轮，并将排队消息记入会话历史链。若前序轮次为 `failed`、`cancelled`、`timed_out`、无可续接 `session_id` 或遇到未解阻断，自动作废剩余队列项并在 `wait` 回执中显式返回作废清单与原因，绝不静默续烧额度。
+- `cancel` 或 `send_to_agent(mode="cancel_queue")` 同步清空队列并回报作废项。
+
+### 2. 独立 `mail.db` 与受控 Worker 窄信箱（Phase 2B）
+
+- 绝不把子代理接入主 AgentNave MCP。数据根新增独立 SQLite 库 `mail.db`（`user_version = 1`，WAL 短事务，`busy_timeout`），与 `agentnave.db` 分库，不争用会话 OS 锁，存放受控邮箱消息（`ask` / `milestone` / `note`）与工作区事实板（`workspace_facts`）。
+- 提供进程私有薄 Sidecar（本机 `127.0.0.1:0` loopback）与沙箱 File-Drop 双轨受控通道，配套极简客户端 `python -m agentnave.collab.worker_cli`，物理上仅暴露 4 个纯数据子命令：`ask`、`milestone`、`note`、`fetch-ref`，零派发/开会/选位/取消/交接代码导入。
+- 每个启用受控通道的 invocation 签发一次性高熵随机 token，仅通过子进程私有 `extra_env`（`AGENTNAVE_WORKER_ENDPOINT`、`AGENTNAVE_WORKER_TOKEN`、`AGENTNAVE_WORKER_DROPBOX`）注入；任务终态立即吊销；绝不写入 prompt、历史、日志或错误回执，并纳入 `mask_secrets` 遮蔽。
+- 当 loopback 不可达（如沙箱网络隔离）时，`worker_cli` 自动降级到受控 File-Drop 目录：隔离工作树内使用 Git 排除的 `.agentnave-mail/<invocation_id>/`（写入 `info/exclude`，被 `.worktreeinclude` 复制与嵌套仓库检查忽略，在 `auto_release` 脏树检查前回收）；无隔离目录时使用受管数据根下的临时隔离目录并在任务终态回收，绝不写入普通主工作树。服务端异步轮询消费请求并校验同样的 invocation/token 绑定与配额。
+- `ask` 与原生 CLI 权限弹框彻底物理隔离：`ask` 落盘 `mail.db` 并作为独立事件（`worker_asks` / `reason="worker_ask_pending"`）唤醒 boss `wait` / `inbox`，带 `content_source: "peer_data"` 与 `mask_secrets` 打码，只能由 `send_to_agent(mode="reply", ask_id=..., message=...)` 回复，绝不能通过 `answer_prompt` 审批原生权限，也不可互相伪造。
+- `milestone` 持久化阶段摘要与可选 commit/artifacts，在 `wait(wait_seconds=0)` 与运行快照中暴露最新里程碑，任务后续失败或取消时仍保留。
+- `note` 限制单条 ≤ 1024 UTF-8 字节、单次 invocation 最多 5 条，强制打码与 `content_source: "peer_data"`，仅限同工作区授权可见。
+- `fetch-ref` 复用一楼 `transport/read_api.py` 与 `transport/references.py`，仅允许拉取本次派发时 boss 显式授权的白名单引用（`authorized_refs` 或本次 `forward` 引用），任何越权、未授权、private/pending_review 或跨工作区引用一律拒绝。
+
+### 3. 工作区事实板（Phase 2C：`workspace_board`）
+
+- 新增 boss MCP 工具 `workspace_board`，支持 `list` / `get` / `propose` / `confirm` / `reject` / `invalidate` / `delete`，写操作校验 `manager_session_id` 工作区所有权。
+- 严格区分 `proposed`（未证实提案）、`confirmed`（仅 boss 可确认）与 `superseded` / `invalidated`；每条必须带 `evidence_ref`，单条值 ≤ 2048 UTF-8 字节，单工作区设数量上限（64 条 `confirmed` / 128 条总计），写前执行 `mask_secrets`。
+- 同一 `fact_key` 出现不同值提案时不静默覆盖，并列保留冲突列表待 boss 裁决。
+- `start_agent` / `start_agents` / `run_round` 支持可选 `board_keys`（具体 key 列表或 `["*"]`，受预算上限约束），将已确认事实以 `content_source: "workspace_board"` 数据边界块挂载进派发上下文；`handover(action="claim")` 回执携带源工作区已确认事实与未解冲突的紧凑概览。
+
+### 4. 能力声明式实时 `steer` 与动态工具投影（Phase 2D）
+
+- 在 `ProviderAdapter` / `AdapterHooks` 新增 `supports_steer(request) -> bool`（默认 `False`）与 `encode_steer(message: str) -> bytes`。
+- 经核查当前全部内置 Provider Adapter 的实际协议：
+  - `claude`（`claude_tui` helper 与 `-p` 模式）、`antigravity`（`agy_acp` helper）、`codex`（`codex_app_server` 每轮单行 JSON）、`deepseek`、`grok`、`pi`、`zcode`、`codebuddy` 均未提供不破坏单轮/审批语义的运行中实时 steer 帧通道，因此当前全部内置 Adapter 均如实声明 `supports_steer=False`。
+- 当存在待答原生弹框（pending native prompt）时，禁止实时 `steer` 干扰弹框通道（显式报错或按 `fallback="queue"` 降级入队）。
+- `send_to_agent(mode="steer", fallback="error" | "queue")`：不支持实时 steer 且 `fallback="queue"` 时降级入队并返回 `delivery_status="queued"`、`fallback_used="queue"`；支持并已写入运行时 stdin 时返回 `delivery_status="delivered_to_runtime"`，写入打码审计记录。
+- 动态 `list_tools` 投影：T3 编排模式隐藏并拒绝 `send_to_agent`，保留 `workspace_board` 给主线程使用，T3 子线程拒绝写入；只开会/禁用派发场景按既有策略隐藏非会议工具。
+
+### 5. 明确不做
+
+- 不做服务端 LLM Compactor 或自动摘要器（保持服务除决策选位外不引入额外外部模型调用的边界）。
+- 不做写入前软路径锁 `claim`（一楼已提供基于 Git 状态的客观文件重叠告警）。
+
+## 考虑过的方案
+
+- 把子代理直接接入主 AgentNave MCP 会打破单向编排与权限边界，允许递归派发与越权读取；采用进程私有薄 Sidecar + File-Drop 从物理上限制为 4 个纯数据原语，风险可控。
+- 把受控邮箱和事实板写进 `agentnave.db` 会与会话 OS 锁及长事务产生竞争；分库到独立 `mail.db` 并使用短事务 WAL 可完全解耦，清理时同步按 `conversation_id` / `workspace_id` 联动删除。
+- 对所有 CLI 强行向 stdin 写入实时引导会破坏单轮 CLI 与原生弹框协议；改为 Adapter 显式能力声明 + 可选降级入队，保证安全边界。
+
+## 后果
+
+- 新增独立持久化文件 `mail.db` 与受管隔离目录内的 `.agentnave-mail/`，Python `retention.py` 与 Rust 托盘 `apps/tray` 同步负责删除与隔离，预览版对 `mail.db` 只读不写。
+- 队列项与 Sidecar token 仅存在于服务端进程内存，服务重启不恢复；有排队项时通过 `restart_safe: false` 阻止热切换丢队。
+- 净增 boss MCP 工具为 2 个（`send_to_agent`、`workspace_board`），未膨胀全局规则块预算。

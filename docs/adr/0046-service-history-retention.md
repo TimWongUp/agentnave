@@ -2,6 +2,7 @@
 
 - 状态：部分修订
 - 日期：2026-11-03
+- 由 [ADR-0143](0143-layer2-controlled-collab-and-queue.md) 修订：清理会话或工作区时同步清理 `mail.db` 对应记录。
 - 由 [ADR-0142](0142-structured-context-transport-base.md) 修订：删除会话后持锁回收附件，并扫孤儿附件。
 - 清理计时起点（加入交出时间与最近被接手时间）与被接手后无会话工作区的清理由 [ADR-0099](0099-handover-links-workspaces.md) 修订
 

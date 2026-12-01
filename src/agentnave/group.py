@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
 from agentnave.adapters import get_adapter
-from agentnave.core import InvocationManager
+from agentnave.core import InvocationManager, WorkerAskNotice
 from agentnave.isolated.manager import ClaimedIsolation, IsolatedDirs
 from agentnave.isolated.repo import WORKTREES_DIR_NAME
 from agentnave.models import (
@@ -874,6 +874,8 @@ class Groups:
             elif isinstance(update, InvocationError):
                 run.blockers.append(update)
                 round_.notify()
+            elif isinstance(update, WorkerAskNotice):
+                continue
             elif update is not None:
                 break
         self._accept_result(round_, run, update)

@@ -461,6 +461,10 @@ async def run_round(
     wait: Annotated[bool, Field(description=ROUND_WAIT)] = False,
     forward_mode: ForwardMode = "auto",
     checkpoint: bool = False,
+    board_keys: Annotated[
+        list[str] | None,
+        Field(max_length=64, description="Optional confirmed workspace_board keys (or ['*'])."),
+    ] = None,
     *,
     ctx: Context[Runtime],
 ) -> ShowRunPayload:
@@ -489,6 +493,7 @@ async def run_round(
             review,
             isolated,
             checkpoint,
+            board_keys,
             forward_mode != "auto",
         )
         if group_id is None or any(extras):
@@ -578,6 +583,11 @@ async def run_round(
             ]
             return payload
         # A serial round launches its first seat now and leases the others as it reaches them.
+        if board_keys:
+            ws_id = conversations.inbox_key(manager_session_id)
+            board_block, _board_warnings = conversations.collab.mount_board(ws_id, board_keys)
+            if board_block is not None:
+                prompt = f"{board_block}\n\n{prompt}"
         launching = seats if order == "parallel" else seats[:1]
         await conversations.claim_seats(group_id, launching)
         try:

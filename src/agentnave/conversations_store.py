@@ -13,8 +13,11 @@ from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal, NamedTuple
+from typing import TYPE_CHECKING, Literal, NamedTuple, cast
 from uuid import uuid4
+
+if TYPE_CHECKING:
+    from agentnave.conversations import Conversations
 
 from agentnave import accounts, views
 from agentnave.core import InvocationManager
@@ -209,6 +212,9 @@ class ConversationStore(Groups):
         self.manager_started_at = _MANAGER_STARTED_AT
         manager.health_root = self.root
         self.db = Database(self.root)
+        from agentnave.collab.service import CollabHub
+
+        self.collab = CollabHub(cast("Conversations", self), self.root)
         self.isolation_summaries: dict[str, ChangeSummary] = {}
         self.settlement_warnings: dict[str, list[str]] = {}
         self.locks = self.root / "locks"
@@ -628,6 +634,12 @@ class ConversationStore(Groups):
         boss = self._bosses.get(session or "")
         return session_model(self.host, boss[1] if boss else None)
 
+    def require_workspace(self, session_id: str | None) -> str | None:
+        return self._manager_session(session_id)
+
+    def not_yours_error(self, what: str, workspace: str | None) -> str:
+        return self._not_yours(what, workspace)
+
     def _not_yours(self, what: str, workspace: str | None) -> str:
         found = self.db.workspace(workspace) if workspace else None
         if found is not None and (
@@ -767,6 +779,7 @@ class ConversationStore(Groups):
         cutoff = time.monotonic() - _UNRECEIVED_ROUND_SECONDS
         return (
             not self._unsaved
+            and self.collab.restart_safe()
             and all(record.lock is None for record in self.records.values())
             and not any(
                 round_.finished_at is not None
@@ -1088,6 +1101,7 @@ class ConversationStore(Groups):
         try:
             await asyncio.gather(*self.collectors, return_exceptions=True)
         finally:
+            await self.collab.close()
             if self.live_writer is not None:
                 self.live_writer.cancel()
                 await asyncio.gather(self.live_writer, return_exceptions=True)

@@ -23,6 +23,7 @@ from agentnave.temp_dir import sanitize_temp_env, usable_temp_dir
 
 WORKTREES_DIR_NAME = ".agentnave-worktrees"
 ATTACH_DIR_NAME = ".agentnave-attach"
+MAIL_DIR_NAME = ".agentnave-mail"
 EXCLUDE_RULE = b"/.agentnave-worktrees/"
 DEFAULT_GIT_TIMEOUT = 30.0
 # Creating a worktree runs the repository's hooks and filters and may download LFS objects.
@@ -480,7 +481,7 @@ def ensure_info_exclude_locked(main_root: Path) -> None:
         if not stat.S_ISREG(info.st_mode):
             raise IsolationError(f"info/exclude is not a regular file: {exclude_path}")
         existing = exclude_path.read_bytes()
-    rules = (EXCLUDE_RULE, f"/{ATTACH_DIR_NAME}/".encode())
+    rules = (EXCLUDE_RULE, f"/{ATTACH_DIR_NAME}/".encode(), f"/{MAIL_DIR_NAME}/".encode())
     missing = [rule for rule in rules if rule not in existing.splitlines()]
     if not missing:
         return

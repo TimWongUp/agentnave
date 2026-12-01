@@ -84,6 +84,15 @@ class StartTask(BaseModel):
         Field(description="Message_ids to inject before this task, as in start_agent."),
     ] = None
     forward_mode: ForwardMode = "auto"
+    board_keys: Annotated[
+        list[str] | None,
+        Field(max_length=64, description="Optional confirmed workspace_board keys (or ['*'])."),
+    ] = None
+    authorized_refs: Annotated[
+        list[str] | None,
+        Field(max_length=32, description="Optional allowlist of refs for worker_cli fetch-ref."),
+    ] = None
+    enable_worker_channel: bool = False
 
 
 def _unusable(index: int, problem: str) -> ToolError:
@@ -281,6 +290,9 @@ async def _started(
                 manager_model=manager_model,
                 manager_session_id=manager_session_id,
                 isolation_auto=automatic,
+                board_keys=one.board_keys,
+                authorized_refs=one.authorized_refs,
+                enable_worker_channel=one.enable_worker_channel,
             ),
         )
     except (ToolError, ValueError, OSError) as exc:

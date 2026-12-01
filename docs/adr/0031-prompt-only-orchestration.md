@@ -1,7 +1,8 @@
 # ADR-0031：单向编排使用派发指令约束
 
-- 状态：已接受
+- 状态：部分修订
 - 日期：2026-10-25
+- 由 [ADR-0143](0143-layer2-controlled-collab-and-queue.md) 修订：子代理仍绝不接入主 AgentNave MCP，但可通过进程私有薄 Sidecar 或沙箱 File-Drop 使用 4 个纯数据原语。
 - 取代 ADR-0011，以及 ADR-0016 的嵌套检测与零工具条款。
 - 固定派发前缀由 [ADR-0043](0043-service-prompt-instructions.md) 补充：统一追加非交互与只读说明。
 

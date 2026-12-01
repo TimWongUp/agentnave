@@ -41,6 +41,8 @@ EXPECTED_TOOLS = [
     "handover",
     "read_conversation",
     "isolated_dirs",
+    "send_to_agent",
+    "workspace_board",
 ]
 
 
@@ -3602,7 +3604,12 @@ async def test_own_seats_stay_unpublished_and_recommend_refuses_while_off(
             if inactive is not None:
                 _write_own_seats([_own_seat("a", "claude", "write")], **inactive)
             tools = await client.list_tools(cache_mode="refresh")
-            assert [tool.name for tool in tools.tools] == EXPECTED_TOOLS
+            expected = (
+                [name for name in EXPECTED_TOOLS if name != "send_to_agent"]
+                if inactive == {"preset": "meetings"}
+                else EXPECTED_TOOLS
+            )
+            assert [tool.name for tool in tools.tools] == expected
             dumped = json.dumps([tool.model_dump() for tool in tools.tools])
             assert "CustomSeat" not in dumped and "recommendation" not in dumped
             start = next(tool for tool in tools.tools if tool.name == "start_agent")

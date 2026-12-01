@@ -28,7 +28,7 @@ from agentnave.conversations import (
     Conversations,
     ForwardError,
 )
-from agentnave.core import InvocationManager
+from agentnave.core import InvocationManager, InvocationUpdate, WorkerAskNotice
 from agentnave.decision_seats import custom_seats
 from agentnave.group import Round
 from agentnave.host import detect_host, host_session_id
@@ -58,6 +58,7 @@ from agentnave.members import (
     data_root,
     medium_role_groups,
     orchestration_decision,
+    orchestration_mode,
     role_seat,
     visible_role_groups,
 )
@@ -568,7 +569,16 @@ _CUSTOM_SEAT_DEFINITIONS = (
     "SeatCandidatePayload",
 )
 # Tools that save history or mutate workspace resources under the boss chat.
-_CHAT_TOOLS = frozenset({"start_agent", "start_agents", "run_round", "isolated_dirs"})
+_CHAT_TOOLS = frozenset(
+    {
+        "start_agent",
+        "start_agents",
+        "run_round",
+        "isolated_dirs",
+        "send_to_agent",
+        "workspace_board",
+    }
+)
 
 
 def _check_arguments(name: str, arguments: dict[str, Any], schema: dict[str, Any]) -> None:
@@ -744,6 +754,7 @@ class _Server(MCPServer[Runtime]):
         # The mode decides what is published, not whether the file can be read: with a broken file the
         # tools stay and answer config_error, as list_members reports the file.
         decision = orchestration_decision(HOST)
+        meetings_only = orchestration_mode(HOST) == "meetings"
         custom = custom_seats(HOST)
         custom_ids = list(custom) if custom is not None else [] if decision else None
         has_image = bool(custom and any(seat.kind == IMAGE_KIND for seat in custom.values()))
@@ -752,6 +763,8 @@ class _Server(MCPServer[Runtime]):
         published: list[Any] = []
         for tool in await super().list_tools():
             if tool.name in _HIDDEN_TOOLS:
+                continue
+            if meetings_only and tool.name == "send_to_agent":
                 continue
             if t3_doc is not None and t3_preset is not None:
                 if tool.name in T3_HIDDEN_DISPATCH_TOOLS:
@@ -805,7 +818,10 @@ class _Server(MCPServer[Runtime]):
     async def call_tool(
         self, name: str, arguments: dict[str, Any], context: Context[Runtime, Any] | None = None
     ) -> CallToolResult | InputRequiredResult:
-        if current_t3_mode(HOST) == "child" and name in T3_CHILD_REFUSED_TOOLS:
+        if current_t3_mode(HOST) == "child" and (
+            name in T3_CHILD_REFUSED_TOOLS
+            or (name == "workspace_board" and arguments.get("action") not in ("list", "get"))
+        ):
             raise ToolError(t3_child_refusal(name))
         t3_doc, _t3_preset, t3_error = t3_state_for_host(HOST)
         if t3_error is not None:
@@ -1037,7 +1053,7 @@ def update_payload(
     manager: InvocationManager,
     conversations: Conversations,
     invocation_id: str,
-    update: InvocationResult | InvocationError | NativePrompt | None,
+    update: InvocationUpdate | None,
     *,
     include_running_output: bool = True,
     include_progress: bool = True,
@@ -1057,6 +1073,12 @@ def update_payload(
             response["message_id"] = message_id
         if iso_summary := conversations.isolation_summaries.get(invocation_id):
             response["isolation"] = _isolation_summary_payload(iso_summary)
+        if milestone := conversations.collab.sidecar.latest_milestone(invocation_id):
+            response["latest_milestone"] = milestone
+        if voided := conversations.collab.queue.take_voided(invocation_id):
+            response["voided_queue"] = voided
+        if continuation := conversations.collab.continuations.pop(invocation_id, None):
+            response["queued_continuation"] = continuation
         return response
     snapshot = manager.snapshot(invocation_id)
     response: InvocationPayload = {
@@ -1064,6 +1086,8 @@ def update_payload(
         "status": "running",
         "reason": "prompt_pending"
         if isinstance(update, NativePrompt)
+        else "worker_ask_pending"
+        if isinstance(update, WorkerAskNotice)
         else "execution_blocked"
         if update is not None
         else "wait_elapsed",
@@ -1071,6 +1095,10 @@ def update_payload(
     }
     if identity := conversations.task_identity(invocation_id):
         response["identity"] = identity
+    if milestone := conversations.collab.sidecar.latest_milestone(invocation_id):
+        response["latest_milestone"] = milestone
+    if depth := conversations.collab.queue.pending_count(invocation_id):
+        response["queue_depth"] = depth
     activity = snapshot.last_activity
     if activity is not None:
         summary: ActivityPayload = {"kind": activity.kind}
@@ -1097,12 +1125,39 @@ def update_payload(
         response["prompts"] = [update.payload()] + [
             prompt.payload() for prompt in others if prompt.prompt_id != update.prompt_id
         ]
+    elif isinstance(update, WorkerAskNotice):
+        pending_asks = conversations.collab.mail_db.pending_asks(invocation_id)
+        seen = {update.ask_id}
+        asks = [update.payload()] + [
+            {
+                "ask_id": item.id,
+                "question": item.payload.get("question", ""),
+                **({"context": item.payload["context"]} if "context" in item.payload else {}),
+                "created_at": item.created_at,
+                "content_source": item.content_source,
+            }
+            for item in pending_asks
+            if item.id not in seen
+        ]
+        conversations.collab.mail_db.mark_asks_notified([str(a["ask_id"]) for a in asks])
+        response["worker_asks"] = asks
     else:
         if update is not None:
             response["error"] = {"code": update.code, "message": update.message}
         # A wake another caller consumed (inbox, former boss) must not hide what still waits.
         if pending := manager.pending_prompts(invocation_id):
             response["prompts"] = [prompt.payload() for prompt in pending]
+        if pending_asks := conversations.collab.mail_db.pending_asks(invocation_id):
+            response["worker_asks"] = [
+                {
+                    "ask_id": item.id,
+                    "question": item.payload.get("question", ""),
+                    **({"context": item.payload["context"]} if "context" in item.payload else {}),
+                    "created_at": item.created_at,
+                    "content_source": item.content_source,
+                }
+                for item in pending_asks
+            ]
     return response
 
 
@@ -1132,6 +1187,8 @@ def _unreceived(
             found.append({"id": handle, "kind": "task", "status": ended[handle]})
         elif any(not p.notified for p in conversations.manager.pending_prompts(handle)):
             found.append({"id": handle, "kind": "task", "status": "prompt_pending"})
+        elif conversations.manager.has_unread_worker_asks(handle):
+            found.append({"id": handle, "kind": "task", "status": "worker_ask_pending"})
         elif blockers := conversations.manager.unread_blockers(handle):
             found.append(
                 {

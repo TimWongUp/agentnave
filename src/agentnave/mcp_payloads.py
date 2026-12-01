@@ -125,6 +125,11 @@ class InvocationFields(DeliveryFields):
     error: NotRequired[InvocationErrorPayload]
     output: NotRequired[str]
     prompts: NotRequired[list[PromptPayload]]
+    worker_asks: NotRequired[list[dict[str, object]]]
+    latest_milestone: NotRequired[dict[str, object]]
+    voided_queue: NotRequired[list[dict[str, object]]]
+    queued_continuation: NotRequired[dict[str, object]]
+    queue_depth: NotRequired[int]
     output_age_ms: NotRequired[int]
     progress_heads: NotRequired[list[str]]
     progress_age_ms: NotRequired[int]
@@ -136,7 +141,14 @@ class InvocationFields(DeliveryFields):
 class InvocationPayload(InvocationFields):
     invocation_id: str
     status: Literal["running", "succeeded", "failed", "blocked", "cancelled"]
-    reason: Literal["started", "wait_elapsed", "execution_blocked", "prompt_pending", "finished"]
+    reason: Literal[
+        "started",
+        "wait_elapsed",
+        "execution_blocked",
+        "prompt_pending",
+        "worker_ask_pending",
+        "finished",
+    ]
 
 
 class UnreceivedPayload(TypedDict):
@@ -156,7 +168,13 @@ class TaskStartPayload(InvocationFields):
     invocation_id: NotRequired[str]  # absent when nothing started
     status: Literal["running", "succeeded", "failed", "blocked", "cancelled", "not_started"]
     reason: Literal[
-        "started", "wait_elapsed", "execution_blocked", "prompt_pending", "finished", "native_seat"
+        "started",
+        "wait_elapsed",
+        "execution_blocked",
+        "prompt_pending",
+        "worker_ask_pending",
+        "finished",
+        "native_seat",
     ]
     seat: NotRequired[str]  # the seat or review role that is native to this host
     message: NotRequired[str]  # what to do instead of waiting, for a native seat
