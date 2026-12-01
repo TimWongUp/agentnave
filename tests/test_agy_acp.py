@@ -649,16 +649,42 @@ def test_native_inbox_wake_settles_without_usage_update(
 def test_connection_fails_when_child_closes_stdin(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from agentnave.agy_acp.connection import Connection
+    import subprocess
+    from typing import Any
+
+    from agentnave.agy_acp import connection as agy_connection
 
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(b"")))
-    script = (
-        "import json, os, sys, time; "
-        "os.close(0); "
-        "print(json.dumps({'ready': True}), flush=True); "
-        "time.sleep(5)"
-    )
-    conn = Connection([sys.executable, "-c", script], str(tmp_path))
+    if os.name == "nt":
+        real_popen = subprocess.Popen
+
+        class _BrokenStdin:
+            def write(self, _data: bytes) -> int:
+                raise BrokenPipeError("pipe closed")
+
+            def flush(self) -> None:
+                pass
+
+            def close(self) -> None:
+                pass
+
+        def fake_popen(*args: Any, **kwargs: Any) -> Any:
+            proc: Any = real_popen(*args, **kwargs)
+            if proc.stdin is not None:
+                proc.stdin.close()
+            proc.stdin = _BrokenStdin()
+            return proc
+
+        monkeypatch.setattr(agy_connection.subprocess, "Popen", fake_popen)
+        script = "import json, time; print(json.dumps({'ready': True}), flush=True); time.sleep(5)"
+    else:
+        script = (
+            "import json, os, time; "
+            "os.close(0); "
+            "print(json.dumps({'ready': True}), flush=True); "
+            "time.sleep(5)"
+        )
+    conn = agy_connection.Connection([sys.executable, "-c", script], str(tmp_path))
     try:
         ready = conn.frame(timeout=3.0)
         while ready is not None and ready[0] == "stdin":
