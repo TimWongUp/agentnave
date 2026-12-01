@@ -60,18 +60,6 @@ class RpcError(RuntimeError):
         super().__init__(f"{method} ({self.code}): {self.detail}")
 
 
-def _write(stream: IO[bytes], outbox: queue.Queue[bytes | None]) -> None:
-    try:
-        while (payload := outbox.get()) is not None:
-            stream.write(payload)
-            stream.flush()
-    except OSError:
-        pass
-    finally:
-        with suppress(OSError):
-            stream.close()
-
-
 class Connection:
     def __init__(self, command: list[str], cwd: str) -> None:
         argv, executable = popen_args(command)
@@ -81,19 +69,34 @@ class Connection:
         assert self.process.stdout is not None and self.process.stdin is not None
         self.inbox: queue.Queue[Frame] = queue.Queue()
         self._outbox: queue.Queue[bytes | None] = queue.Queue()
-        self._closed = False
+        self._closing = threading.Event()
+        self._write_error: RuntimeError | None = None
         self.counter = 0
-        self._writer = threading.Thread(
-            target=_write, args=(self.process.stdin, self._outbox), daemon=True
-        )
+        self._writer = threading.Thread(target=self._write, args=(self.process.stdin,), daemon=True)
         self._writer.start()
         for stream, source in ((self.process.stdout, "agy"), (sys.stdin.buffer, "stdin")):
             threading.Thread(target=_read, args=(stream, source, self.inbox), daemon=True).start()
+
+    def _write(self, stream: IO[bytes]) -> None:
+        try:
+            while (payload := self._outbox.get()) is not None:
+                stream.write(payload)
+                stream.flush()
+        except OSError as exc:
+            if not self._closing.is_set():
+                err = RuntimeError(f"Antigravity ACP stdin failed: {exc}")
+                self._write_error = err
+                self.inbox.put(("agy", err))
+        finally:
+            with suppress(OSError):
+                stream.close()
 
     def frame(self, timeout: float = 0.2) -> tuple[Source, Message | None] | None:
         try:
             source, frame = self.inbox.get(timeout=timeout)
         except queue.Empty:
+            if self._write_error is not None:
+                raise self._write_error from None
             if self.process.poll() is not None:
                 raise RuntimeError(
                     "Antigravity ACP exited before completing the connection"
@@ -128,8 +131,10 @@ class Connection:
         return stdin_frames
 
     def send(self, **message: Any) -> None:
-        if self._closed:
+        if self._closing.is_set():
             return
+        if self._write_error is not None:
+            raise self._write_error
         payload = (json.dumps({"jsonrpc": "2.0", **message}, ensure_ascii=False) + "\n").encode()
         self._outbox.put(payload)
 
@@ -155,8 +160,8 @@ class Connection:
             self.send(id=message["id"], error={"code": -32601, "message": "Method not found"})
 
     def close(self) -> None:
-        if not self._closed:
-            self._closed = True
+        if not self._closing.is_set():
+            self._closing.set()
             self._outbox.put(None)
             self._writer.join(timeout=1)
         try:

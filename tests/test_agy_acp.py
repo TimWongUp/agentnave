@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import os
 import sqlite3
@@ -10,6 +11,7 @@ import sys
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -539,6 +541,50 @@ def test_steps_before_skips_wal_without_shm_without_creating_shm(tmp_path: Path)
     assert not shm.exists()
 
 
+def test_steps_before_reads_closed_wal_db_without_creating_sidecars(tmp_path: Path) -> None:
+    db_path = tmp_path / "closed-wal.db"
+    with closing(sqlite3.connect(db_path)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type, step_payload)")
+        db.execute("INSERT INTO steps VALUES (3, 15, 'ok')")
+        db.commit()
+    wal = tmp_path / "closed-wal.db-wal"
+    shm = tmp_path / "closed-wal.db-shm"
+    assert not wal.exists() and not shm.exists()
+    steps = Steps.before(db_path)
+    assert steps is not None and steps.index == 3
+    assert not wal.exists() and not shm.exists()
+
+
+def test_connection_fails_when_child_closes_stdin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.agy_acp.connection import Connection
+
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(b"")))
+    script = (
+        "import json, os, sys, time; "
+        "os.close(0); "
+        "print(json.dumps({'ready': True}), flush=True); "
+        "time.sleep(5)"
+    )
+    conn = Connection([sys.executable, "-c", script], str(tmp_path))
+    try:
+        ready = conn.frame(timeout=3.0)
+        while ready is not None and ready[0] == "stdin":
+            ready = conn.frame(timeout=3.0)
+        assert ready == ("agy", {"ready": True})
+        conn.send(id=1, method="ping", params={})
+        with pytest.raises(RuntimeError, match="Antigravity ACP stdin failed"):
+            while conn.frame(timeout=3.0) is not None:
+                pass
+        with pytest.raises(RuntimeError, match="Antigravity ACP stdin failed"):
+            conn.send(id=2, method="ping", params={})
+    finally:
+        conn.process.kill()
+        conn.close()
+
+
 def test_warm_pool_signature_tracks_env_and_gemini_home(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -555,15 +601,25 @@ def test_warm_pool_signature_tracks_env_and_gemini_home(
         )
     )
     assert prepared.launch_inputs is not None and prepared.session_state is not None
-    base_env = {"HOME": str(tmp_path / "h1"), "HTTPS_PROXY": "http://proxy-a:8080"}
+    home = tmp_path / "h1"
+    base_env = {"HOME": str(home), "HTTPS_PROXY": "http://proxy-a:8080"}
     same_env = dict(base_env)
     proxy_env = {**base_env, "HTTPS_PROXY": "http://proxy-b:8080"}
+    mixed_a = {"HOME": str(home), "HTTPS_PROXY": "http://a:8080", "https_proxy": "http://b:8080"}
+    mixed_b = {"HOME": str(home), "HTTPS_PROXY": "http://b:8080", "https_proxy": "http://a:8080"}
     gemini_home = tmp_path / "custom-gemini"
     custom_env = {**base_env, "GEMINI_HOME": str(gemini_home)}
 
     assert prepared.launch_inputs(base_env) == prepared.launch_inputs(same_env)
     assert prepared.launch_inputs(base_env) != prepared.launch_inputs(proxy_env)
+    assert prepared.launch_inputs(mixed_a) != prepared.launch_inputs(mixed_b)
     assert prepared.launch_inputs(base_env) != prepared.launch_inputs(custom_env)
+
+    mcp_config = home / ".gemini" / "config" / "mcp_config.json"
+    before_mcp = prepared.launch_inputs(base_env)
+    mcp_config.parent.mkdir(parents=True)
+    mcp_config.write_text("{}", encoding="utf-8")
+    assert prepared.launch_inputs(base_env) != before_mcp
 
     conv = gemini_home / "antigravity-cli" / "conversations"
     conv.mkdir(parents=True)

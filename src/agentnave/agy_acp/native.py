@@ -13,7 +13,7 @@ import re
 import sqlite3
 import stat
 from collections.abc import Mapping
-from contextlib import closing, suppress
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -53,13 +53,19 @@ def _database(path: Path) -> sqlite3.Connection:
     wal = path.with_name(path.name + "-wal")
     shm = path.with_name(path.name + "-shm")
     journal = path.with_name(path.name + "-journal")
-    for sidecar in (wal, shm, journal):
-        with suppress(FileNotFoundError):
+    present: set[str] = set()
+    for name, sidecar in (("wal", wal), ("shm", shm), ("journal", journal)):
+        try:
             _regular(sidecar)
-    # SQLite mode=ro creates -shm when opening a WAL file whose -shm is absent; skip instead of writing.
-    if wal.exists() and not shm.exists():
-        raise FileNotFoundError("WAL sidecar present without -shm")
-    return sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.1)
+            present.add(name)
+        except FileNotFoundError:
+            pass
+    has_wal, has_shm = "wal" in present, "shm" in present
+    # SQLite mode=ro creates missing -wal/-shm sidecars on WAL databases; never create them.
+    if has_wal != has_shm:
+        raise FileNotFoundError("incomplete WAL sidecar pair")
+    query = "?mode=ro" if has_wal else "?mode=ro&immutable=1"
+    return sqlite3.connect(path.as_uri() + query, uri=True, timeout=0.1)
 
 
 @dataclass(frozen=True)

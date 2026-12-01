@@ -9,7 +9,12 @@ import sys
 import time
 from dataclasses import dataclass, field
 
-from agentnave.agy_acp.background import QUIET_SECONDS, WAKE_GRACE_SECONDS, Work
+from agentnave.agy_acp.background import (
+    QUIET_SECONDS,
+    SPONTANEOUS_REPLY_SILENCE_SECONDS,
+    WAKE_GRACE_SECONDS,
+    Work,
+)
 from agentnave.agy_acp.connection import AuthenticationError, Connection, Message, obj, response
 from agentnave.agy_acp.native import NativeTurn
 from agentnave.agy_acp.outcome import failure
@@ -195,7 +200,12 @@ def _run_turn(turn: Turn, prompt: str) -> Message:
             elif had_post_tasks and not waking_reply and wake_grace_until is None:
                 had_post_tasks = False
                 wake_grace_until = now + WAKE_GRACE_SECONDS
-            if waking_reply and not tasks and now - quiet >= WAKE_GRACE_SECONDS:
+            if (
+                waking_reply
+                and not tasks
+                and not turn.prompts.pending
+                and now - quiet >= SPONTANEOUS_REPLY_SILENCE_SECONDS
+            ):
                 waking_reply = False
         awaiting_wake = wake_grace_until is not None and now < wake_grace_until
         turn.background(tasks, wake or queued_reply or awaiting_wake)

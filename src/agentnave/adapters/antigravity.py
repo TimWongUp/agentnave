@@ -135,19 +135,20 @@ def _launch_inputs(cwd: Path, executable: str, env: Mapping[str, str]) -> tuple[
         root / "settings.json",
         config / "settings.json",
         config / "hooks.json",
+        config / "mcp_config.json",
         config / "permissions.json",
         config / "rules.json",
         cwd / ".agents" / "settings.json",
         cwd / ".agents" / "hooks.json",
+        cwd / ".agents" / "mcp_config.json",
         cwd / ".agents" / "rules.json",
         cwd / ".gemini" / "settings.json",
         cwd / ".gemini" / "hooks.json",
+        cwd / ".gemini" / "mcp_config.json",
         cwd / ".gemini" / "rules.json",
     )
     env_state = tuple(
-        sorted(
-            (key.upper(), value) for key, value in env.items() if key.upper() in _LAUNCH_ENV_KEYS
-        )
+        sorted((key, value) for key, value in env.items() if key.upper() in _LAUNCH_ENV_KEYS)
     )
     return (*(_fingerprint(path) for path in paths), env_state)
 
