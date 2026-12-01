@@ -217,17 +217,26 @@ def is_production(path: str) -> bool:
 
 
 def length_hints(root: Path, base: str) -> list[str]:
-    changed = git(root, "diff", "--name-only", "--diff-filter=AMR", f"{base}...HEAD")
+    merge_base = (git(root, "merge-base", base, "HEAD") or base).strip()
+    changed = git(root, "diff", "--name-status", "-M", "--diff-filter=AMR", merge_base, "HEAD")
     if changed is None:
         return [f"length hints skipped: cannot diff against {base}"]
     hints: list[str] = []
-    for path in changed.splitlines():
+    for line in changed.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 2:
+            continue
+        status = parts[0]
+        if status.startswith("R") and len(parts) >= 3:
+            old_path, path = parts[1], parts[2]
+        else:
+            old_path, path = parts[1], parts[1]
         if not is_production(path):
             continue
         new = git(root, "show", f"HEAD:{path}")
         if new is None:
             continue
-        old = git(root, "show", f"{base}:{path}") or ""
+        old = git(root, "show", f"{merge_base}:{old_path}") or ""
         new_lines, old_lines = len(new.splitlines()), len(old.splitlines())
         if new_lines > MAX_FILE_LINES >= old_lines:
             hints.append(f"{path}: file grows to {new_lines} lines (limit {MAX_FILE_LINES})")

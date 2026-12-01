@@ -277,7 +277,7 @@ def has_t3_review_slot_candidates(legacy_review: Mapping[ReviewRole, T3ReviewCan
     slots_doc = read_review_slots()
     if slots_doc is not None:
         return any(bool(cands) for cands in slots_doc.t3.values())
-    return any(bool(cands) for cands in legacy_review.values())
+    return bool(_derive_t3_raw(legacy_review))
 
 
 def inheritance_note(

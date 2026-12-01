@@ -58,7 +58,7 @@ fn state(root: &Path, host_state: &Mutex<Option<Hosts>>) -> Response {
 
 fn save_seats(root: &Path, host_state: &Mutex<Option<Hosts>>, mut document: Value) -> Response {
     t3_seats::normalize(&mut document);
-    let review_t3 = crate::review_slots::has_t3_candidates_in_root(root);
+    let review_t3 = crate::review_slots::has_t3_candidates_for_t3_doc(root, &document);
     if let Err(error) = t3_seats::validate_for_save_with_review(&document, review_t3) {
         return Response::error(400, &error);
     }

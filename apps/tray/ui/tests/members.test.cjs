@@ -564,8 +564,28 @@ test("a specialist picks one seat for both difficulties until it is split", asyn
 });
 
 test("review seats render three slots without a uniform picker and show clear unset labels", async () => {
-  const app = advancedEditor();
-  app.run('reviewSeats = { "review-main": { provider: "codex", model: "own" } }; renderReviewSeats()');
+  const canonical = JSON.parse(readFileSync(`${__dirname}/../../../../src/agentnave/review_seats.json`, "utf8")).slots;
+  let cardsRendered = 0;
+  const app = advancedEditor(async (url) => {
+    if (url === "/app/review-slots") {
+      return {
+        ok: true,
+        json: async () => ({
+          slots: canonical,
+          document: { version: 1, local: { "review-main": { provider: "codex", model: "own" } }, t3: {} },
+          error: null,
+        }),
+      };
+    }
+    throw new Error(`unexpected ${url}`);
+  });
+  // Fallback metadata in settings-state.js must stay in exact parity with review_seats.json.
+  assert.deepEqual(JSON.parse(app.run("JSON.stringify(reviewSlotsMeta)")), canonical);
+  app.run("AN.settings.renderCards = () => { globalThis.__cardsRendered = (globalThis.__cardsRendered || 0) + 1; };");
+  await app.run("loadReviewSlots()");
+  cardsRendered = app.run("globalThis.__cardsRendered || 0");
+  assert.equal(cardsRendered, 1, "loadReviewSlots re-renders member cards so model-pool conflicts appear on initial load");
+
   const shown = () => JSON.parse(app.run("JSON.stringify(seatsShown())"));
   const rows = app.run('$("review-seats").children');
 

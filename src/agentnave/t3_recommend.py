@@ -270,6 +270,7 @@ class T3RecommendSeatPayload(TypedDict):
     random_candidates: NotRequired[bool]
     seats: NotRequired[dict[str, T3SeatStatus]]
     review: NotRequired[dict[ReviewSlot, T3ReviewRoleStatus]]
+    review_error: NotRequired[str]
     next: str
 
 
@@ -390,6 +391,13 @@ def _t3_review_slots(doc: T3SeatsFile) -> dict[ReviewSlot, T3SlotConfig]:
         raise ToolError(f"config_error: {exc}") from None
 
 
+def _t3_review_slots_or_empty(doc: T3SeatsFile) -> dict[ReviewSlot, T3SlotConfig]:
+    try:
+        return resolve_t3_slots(doc)
+    except MemberFileError:
+        return {}
+
+
 def _seat_required_error(
     missing: Sequence[T3RecommendTask],
     doc: T3SeatsFile,
@@ -409,7 +417,9 @@ def _seat_required_error(
                 if seat.access == access and seat.candidates
             ]
             if access == "read":
-                reviews = [slot for slot in REVIEW_SLOTS if t3_slots[slot].candidates]
+                reviews = [
+                    slot for slot in REVIEW_SLOTS if slot in t3_slots and t3_slots[slot].candidates
+                ]
                 if reviews:
                     entries.append(f"review slots: {', '.join(reviews)}")
             label = f"access={access}"
@@ -478,18 +488,21 @@ def _resolve_explicit_seat(
     doc: T3SeatsFile,
     seats_by_name: Mapping[str, T3Seat],
     seats_by_id: Mapping[str, T3Seat],
-    t3_slots: Mapping[ReviewSlot, T3SlotConfig],
+    load_t3_slots: Callable[[], dict[ReviewSlot, T3SlotConfig]],
     probe: Callable[[str, str], InstanceAvailability],
 ) -> _Selection | _Unavailable:
     assert item.seat is not None
     seat_name = item.seat
     if resolved_slot := resolve_review_slot_name(seat_name):
         canonical_slot, legacy_role = resolved_slot
-        return _resolve_review_slot(item, canonical_slot, legacy_role, t3_slots, probe)
+        return _resolve_review_slot(item, canonical_slot, legacy_role, load_t3_slots(), probe)
     seat_def = seats_by_name.get(seat_name) or seats_by_id.get(seat_name)
     if seat_def is None:
         task_ids = [_seat_label(seat) for seat in doc.seats if seat.candidates]
-        review_ids = [slot for slot in REVIEW_SLOTS if t3_slots[slot].candidates]
+        review_map = _t3_review_slots_or_empty(doc)
+        review_ids = [
+            slot for slot in REVIEW_SLOTS if slot in review_map and review_map[slot].candidates
+        ]
         raise ToolError(
             f"Unknown T3 seat {seat_name!r}. Configured task seats: {', '.join(task_ids) or 'none'}; "
             f"review slots: {', '.join(review_ids) or 'none'}."
@@ -753,11 +766,18 @@ async def recommend_t3_seats(
                 "may_implement=true is only valid with access='read' (use access='write' "
                 "directly for immediate edits)."
             )
-    t3_slots = _t3_review_slots(doc)
+    t3_slots_cache: dict[ReviewSlot, T3SlotConfig] | None = None
+
+    def load_t3_slots() -> dict[ReviewSlot, T3SlotConfig]:
+        nonlocal t3_slots_cache
+        if t3_slots_cache is None:
+            t3_slots_cache = _t3_review_slots(doc)
+        return t3_slots_cache
+
     if mode != "decision":
         missing = [item for item in tasks if item.seat is None]
         if missing:
-            raise _seat_required_error(missing, doc, mode, t3_slots)
+            raise _seat_required_error(missing, doc, mode, _t3_review_slots_or_empty(doc))
     cache: dict[tuple[str, str], InstanceAvailability] = {}
     base_probe = check_instance if probe_instance is None else probe_instance
 
@@ -773,7 +793,7 @@ async def recommend_t3_seats(
     for index, item in enumerate(tasks):
         if item.seat is not None:
             resolved[index] = _resolve_explicit_seat(
-                item, doc, seats_by_name, seats_by_id, t3_slots, probe
+                item, doc, seats_by_name, seats_by_id, load_t3_slots, probe
             )
             continue
         staged = item.access == "read" and item.may_implement
@@ -891,37 +911,45 @@ def catalog_t3_seats(
             available=avail,
             reason=reason,
         )
-    t3_slots = _t3_review_slots(doc)
     review_statuses: dict[ReviewSlot, T3ReviewRoleStatus] = {}
-    for slot in REVIEW_SLOTS:
-        slot_cfg = t3_slots[slot]
-        if not slot_cfg.candidates:
-            review_statuses[slot] = T3ReviewRoleStatus(
-                configured=False,
-                source="not_configured",
-                inherited_from=slot_cfg.inherited_from,
-                candidates=[],
-                available=False,
-                reason=not_configured_message(slot, t3=True),
-            )
-        else:
-            items, avail, reason = _candidate_statuses(slot_cfg.candidates, probe)
-            review_statuses[slot] = T3ReviewRoleStatus(
-                configured=True,
-                source=slot_cfg.source,
-                inherited_from=slot_cfg.inherited_from,
-                derived_from=slot_cfg.derived_from,
-                candidates=items,
-                available=avail,
-                reason=reason,
-            )
-    return {
+    review_error: str | None = None
+    try:
+        t3_slots = resolve_t3_slots(doc)
+    except MemberFileError as exc:
+        review_error = str(exc)
+    else:
+        for slot in REVIEW_SLOTS:
+            slot_cfg = t3_slots[slot]
+            if not slot_cfg.candidates:
+                review_statuses[slot] = T3ReviewRoleStatus(
+                    configured=False,
+                    source="not_configured",
+                    inherited_from=slot_cfg.inherited_from,
+                    candidates=[],
+                    available=False,
+                    reason=not_configured_message(slot, t3=True),
+                )
+            else:
+                items, avail, reason = _candidate_statuses(slot_cfg.candidates, probe)
+                review_statuses[slot] = T3ReviewRoleStatus(
+                    configured=True,
+                    source=slot_cfg.source,
+                    inherited_from=slot_cfg.inherited_from,
+                    derived_from=slot_cfg.derived_from,
+                    candidates=items,
+                    available=avail,
+                    reason=reason,
+                )
+    payload: T3RecommendSeatPayload = {
         "mode": mode,
         "random_candidates": doc.random_candidates,
         "seats": seat_statuses,
         "review": review_statuses,
         "next": T3_CATALOG_NEXT,
     }
+    if review_error is not None:
+        payload["review_error"] = review_error
+    return payload
 
 
 def normalize_t3_recommend_args(arguments: dict[str, Any]) -> dict[str, Any]:

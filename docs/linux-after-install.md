@@ -174,7 +174,7 @@ json.dump(d, open(root / "review-slots.json.tmp", "w"), indent=2)
 (root / "review-slots.json.tmp").replace(root / "review-slots.json")
 PY
 ```
-验证：`list_members.review` 列出写入的槽位，`review_error` 为空。
+验证：`list_members.review` 返回三个评审槽位（`review-main`、`review-quick`、`review-verify`），已写入的槽位 `configured: true`，`review_error` 为空。
 
 ## 7. 权限档位
 

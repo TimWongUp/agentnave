@@ -150,3 +150,19 @@ def test_file_crossing_limit_is_a_hint(repo: Path, capsys: pytest.CaptureFixture
     git(repo, "commit", "-q", "-m", "big")
     _, out = run(repo, capsys, "--base", "main~1")
     assert "hint: src/big.rs: file grows to 1001 lines" in out
+
+
+def test_renamed_existing_long_function_and_diverged_base_are_not_reported(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    git(repo, "checkout", "-q", "-b", "feature")
+    git(repo, "mv", "src/old.py", "src/moved.py")
+    git(repo, "commit", "-q", "-m", "rename")
+    # Advance main independently so base != merge-base.
+    git(repo, "checkout", "-q", "main")
+    (repo / "src" / "other.py").write_text("x = 1\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "main-advance")
+    git(repo, "checkout", "-q", "feature")
+    code, out = run(repo, capsys, "--base", "main", "--strict-length")
+    assert (code, "hint:" in out) == (0, False)

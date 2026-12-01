@@ -3171,9 +3171,18 @@ def test_review_slots_catalog_derivation_precedence_and_reserved_ids(
     (tmp_path / "t3-seats.json").write_text(
         json.dumps({"version": 1, "enabled": True, "seats": [], "review": {}})
     )
-    # Still broken review-slots.json -> T3 surfaces T3SeatsFileError.
+    # Still broken review-slots.json with empty task seats -> T3 surfaces T3SeatsFileError.
     with pytest.raises(T3SeatsFileError, match="review-slots.json"):
         effective_t3_seats(codex)
+    # Corrupt review-slots.json must NOT disable valid T3 task seats.
+    (tmp_path / "t3-seats.json").write_text(
+        json.dumps({"version": 1, "enabled": True, "seats": [_t3_seat_dict("s-1")], "review": {}})
+    )
+    active_with_corrupt_review = effective_t3_seats(codex)
+    assert active_with_corrupt_review is not None and active_with_corrupt_review.is_active()
+    (tmp_path / "t3-seats.json").write_text(
+        json.dumps({"version": 1, "enabled": True, "seats": [], "review": {}})
+    )
     (tmp_path / "review-slots.json").write_text(
         json.dumps(
             {
@@ -3200,6 +3209,20 @@ def test_review_slots_catalog_derivation_precedence_and_reserved_ids(
         )
     )
     (tmp_path / "review-slots.json").write_text(json.dumps({"version": 1, "t3": {}}))
+    assert effective_t3_seats(codex) is None
+
+    # Without review-slots.json, an unmapped legacy role alone does not activate T3 orchestration.
+    (tmp_path / "review-slots.json").unlink()
+    (tmp_path / "t3-seats.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "enabled": True,
+                "seats": [],
+                "review": {"performance-reviewer": [{"instance": "codex", "model": "legacy"}]},
+            }
+        )
+    )
     assert effective_t3_seats(codex) is None
 
     # Both decision-seats.json and t3-seats.json forbid the 3 new slot IDs and 9 legacy role names.

@@ -207,9 +207,9 @@ pub fn validate(document: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether at least one task seat or review role has a candidate configured.
-pub fn has_candidates(document: &Value) -> bool {
-    let task_has = document
+/// Whether at least one task seat has a candidate configured.
+pub fn has_task_candidates(document: &Value) -> bool {
+    document
         .get("seats")
         .and_then(Value::as_array)
         .is_some_and(|seats| {
@@ -218,45 +218,42 @@ pub fn has_candidates(document: &Value) -> bool {
                     .and_then(Value::as_array)
                     .is_some_and(|list| !list.is_empty())
             })
-        });
-    let review_has = document
-        .get("review")
-        .and_then(Value::as_object)
-        .is_some_and(|roles| {
-            roles
-                .values()
-                .any(|list| list.as_array().is_some_and(|items| !items.is_empty()))
-        });
-    task_has || review_has
+        })
 }
 
-/// Whether a validated `t3-seats.json` activates T3 orchestration.
+/// Whether a validated `t3-seats.json` activates T3 orchestration without a separate `review-slots.json`.
 #[cfg(test)]
 pub fn is_active(document: &Value) -> bool {
-    is_active_with_review(document, false)
+    is_active_with_review(
+        document,
+        crate::review_slots::has_derived_t3_candidates(document),
+    )
 }
 
-/// Whether `t3-seats.json` activates T3 orchestration, also considering T3 review candidates
-/// stored in `review-slots.json`.
+/// Whether `t3-seats.json` activates T3 orchestration given whether effective T3 review slots
+/// (from `review-slots.json` when present, else derived from legacy `review`) have candidates.
 pub fn is_active_with_review(document: &Value, review_has_t3: bool) -> bool {
     document.get("enabled").and_then(Value::as_bool) == Some(true)
-        && (has_candidates(document) || review_has_t3)
+        && (has_task_candidates(document) || review_has_t3)
 }
 
 /// Schema validation plus the App save gate: turning T3 orchestration on requires at least one
-/// candidate across task seats or review roles.
+/// candidate across task seats or effective review slots.
 #[cfg(test)]
 pub fn validate_for_save(document: &Value) -> Result<(), String> {
-    validate_for_save_with_review(document, false)
+    validate_for_save_with_review(
+        document,
+        crate::review_slots::has_derived_t3_candidates(document),
+    )
 }
 
 pub fn validate_for_save_with_review(document: &Value, review_has_t3: bool) -> Result<(), String> {
     validate(document)?;
     if document.get("enabled").and_then(Value::as_bool) == Some(true)
-        && !has_candidates(document)
+        && !has_task_candidates(document)
         && !review_has_t3
     {
-        return Err("开启 T3 编排前，至少要为一个任务工位或评审角色选定候选模型".into());
+        return Err("开启 T3 编排前，至少要为一个任务工位或评审槽位选定候选模型".into());
     }
     Ok(())
 }

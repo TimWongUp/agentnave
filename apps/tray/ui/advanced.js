@@ -611,6 +611,7 @@
     }
     renderReviewSeats();
     renderAdvancedBar();
+    S.renderCards?.();
   }
 
   // Every seat in use with a model its CLI's pool left out, which blocks saving its section, or one

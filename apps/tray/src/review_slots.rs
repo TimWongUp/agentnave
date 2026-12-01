@@ -153,11 +153,8 @@ fn non_empty_candidates(roles: &Map<String, Value>, role: &str) -> Option<Value>
         .map(|_| value.clone())
 }
 
-fn derive_t3(root: &Path) -> Map<String, Value> {
+fn derive_t3_from_doc(doc: &Value) -> Map<String, Value> {
     let mut t3 = Map::new();
-    let Ok(Some(doc)) = crate::t3_seats::read(root) else {
-        return t3;
-    };
     let Some(roles) = doc.get("review").and_then(Value::as_object) else {
         return t3;
     };
@@ -174,6 +171,28 @@ fn derive_t3(root: &Path) -> Map<String, Value> {
         }
     }
     t3
+}
+
+fn derive_t3(root: &Path) -> Map<String, Value> {
+    match crate::t3_seats::read(root) {
+        Ok(Some(doc)) => derive_t3_from_doc(&doc),
+        _ => Map::new(),
+    }
+}
+
+/// Whether a standalone legacy `t3-seats.json` document yields at least one derived T3 review slot.
+pub fn has_derived_t3_candidates(t3_doc: &Value) -> bool {
+    !derive_t3_from_doc(t3_doc).is_empty()
+}
+
+/// Whether effective T3 review slots have candidates for a candidate `t3-seats.json` being saved:
+/// uses `review-slots.json` when present (ignoring legacy `t3_doc.review`), else derives from `t3_doc`.
+pub fn has_t3_candidates_for_t3_doc(root: &Path, t3_doc: &Value) -> bool {
+    match read_raw(root) {
+        Ok(Some(document)) => has_t3_candidates(&document),
+        Ok(None) => has_derived_t3_candidates(t3_doc),
+        Err(_) => false,
+    }
 }
 
 /// Read-only derivation from legacy `review.json` and `t3-seats.json`, returning the derived

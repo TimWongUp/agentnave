@@ -951,3 +951,21 @@ test("a saved choice of grok alone stays an explicit empty choice, not following
   assert.equal(h.t3((t) => t.changed()), false);
   assert.deepEqual(h.doc().bosses, []);
 });
+
+test("hasCandidates ignores retained legacy t3-seats.json review entries when review-slots.json t3 is empty", async () => {
+  const legacyOnly = {
+    version: 1,
+    enabled: true,
+    seats: [],
+    review: { "correctness-reviewer": [{ instance: "codex", model: "gpt-6.2-astra", options: [] }] },
+  };
+  const h = makeHarness({
+    t3State: { document: legacyOnly, error: null, t3: SAMPLE_T3 },
+    reviewSlotsState: { document: { version: 1, local: {}, t3: {} }, error: null },
+  });
+  h.run("bindAdvanced()");
+  await h.run("loadReviewSlots()");
+  await h.t3((t) => t.load());
+  assert.equal(h.t3((t) => t.hasCandidates()), false);
+  assert.equal(h.t3((t) => t.enabled()), false);
+});

@@ -163,3 +163,56 @@ fn http_get_and_post_round_trip() {
     );
     assert_eq!(invalid.status, 400);
 }
+
+#[test]
+fn t3_activation_respects_sole_truth_and_derivable_legacy_roles() {
+    let dir = tempdir().unwrap();
+    let hosts = Mutex::new(None);
+
+    // Unmapped legacy role alone does not yield derived T3 candidates or activate T3.
+    let unmapped = json!({
+        "version": 1,
+        "enabled": true,
+        "seats": [],
+        "review": {"performance-reviewer": [candidate("codex", "gpt-6.2")]}
+    });
+    fs::write(dir.path().join("t3-seats.json"), unmapped.to_string()).unwrap();
+    assert!(!has_derived_t3_candidates(&unmapped));
+    assert!(!has_t3_candidates_for_t3_doc(dir.path(), &unmapped));
+    assert!(!t3_active_in_root(dir.path()));
+    assert!(!crate::t3_seats::is_active(&unmapped));
+
+    // Mapped legacy role activates T3 when review-slots.json is absent.
+    let mapped = json!({
+        "version": 1,
+        "enabled": true,
+        "seats": [],
+        "review": {"correctness-reviewer": [candidate("codex", "gpt-6.2")]}
+    });
+    fs::write(dir.path().join("t3-seats.json"), mapped.to_string()).unwrap();
+    assert!(has_derived_t3_candidates(&mapped));
+    assert!(has_t3_candidates_for_t3_doc(dir.path(), &mapped));
+    assert!(t3_active_in_root(dir.path()));
+
+    // Clearing T3 review slots via POST writes review-slots.json (sole truth), transitions
+    // active true -> false even though legacy t3-seats.json.review stays intact, and returns files.
+    let cleared = request(
+        dir.path(),
+        &hosts,
+        "POST",
+        Some("1"),
+        br#"{"version":1,"local":{},"t3":{}}"#,
+    );
+    assert_eq!(cleared.status, 200);
+    let body: Value = serde_json::from_slice(&cleared.body).unwrap();
+    assert!(body.get("files").is_some());
+    assert!(!t3_active_in_root(dir.path()));
+    assert!(!has_t3_candidates_for_t3_doc(dir.path(), &mapped));
+    assert!(
+        crate::t3_seats::validate_for_save_with_review(
+            &mapped,
+            has_t3_candidates_for_t3_doc(dir.path(), &mapped),
+        )
+        .is_err()
+    );
+}

@@ -559,3 +559,43 @@ async def test_t3_review_slots_inheritance_no_fallback_unconfigured_and_legacy_a
         assert item.get("seat") == expected_seat
         assert "no fallback to 'review-main'" in item.get("reason", "")
         assert item.get("earliest_reset_at") is not None
+
+    # 4. Corrupt review-slots.json must not block valid T3 task seats or catalog;
+    #    explicit review slot requests still raise config_error.
+    task_doc = T3SeatsFile.model_validate(
+        {
+            "version": 1,
+            "enabled": True,
+            "seats": [
+                {
+                    "id": "w1",
+                    "kind": "worker",
+                    "role": "通用执行",
+                    "description": "写代码",
+                    "access": "write",
+                    "difficulty": "medium",
+                    "candidates": [{"instance": "inst-main", "model": "m-main", "options": []}],
+                }
+            ],
+            "review": {},
+        }
+    )
+    (tmp_path / "review-slots.json").write_text("{broken")
+    cat = catalog_t3_seats(task_doc, mode="split", probe_instance=ok)
+    assert "worker-medium" in cat.get("seats", {})
+    assert cat.get("review") == {}
+    assert "review-slots.json" in cat.get("review_error", "")
+    task_res = await recommend_t3_seats(
+        [T3RecommendTask(task="edit file", access="write", seat="w1")],
+        task_doc,
+        mode="split",
+        probe_instance=ok,
+    )
+    assert task_res.get("results", [])[0]["status"] == "selected"
+    with pytest.raises(ToolError, match="config_error"):
+        await recommend_t3_seats(
+            [T3RecommendTask(task="review", access="read", seat="review-main")],
+            task_doc,
+            mode="split",
+            probe_instance=ok,
+        )

@@ -218,7 +218,7 @@ OTHER=agentnave-meeting; [ "$MAIN" = agentnave-meeting ] && OTHER=agentnave-mana
 
 - `configured: true`，`members` 里有 pi、codebuddy、deepseek
 - 分工档下 `orchestration.enabled: true`，开启的角色和工位都在，`orchestration.scopes` 列出它们的范围；只开会档为 `false`，决策档检查自建工位目录
-- `review` 列出已写的评审槽位，`permissions` 符合预期
+- `review` 返回三个评审槽位且已写入的槽位 `configured: true`，`permissions` 符合预期
 - 各 `*_error` 字段为空
 
 ### 5.2 派一个小任务

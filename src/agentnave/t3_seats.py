@@ -42,7 +42,6 @@ from agentnave.orchestration_roles import (
 from agentnave.review_slots import (
     RESERVED_REVIEW_IDS,
     has_t3_review_slot_candidates,
-    read_review_slots,
 )
 from agentnave.t3 import current_t3_mode
 
@@ -208,8 +207,6 @@ def effective_t3_seats(host: Host) -> T3SeatsFile | None:
     if document is None or _t3_mode(host, document) is None:
         return None
     try:
-        if document.enabled:
-            read_review_slots()
         if not document.is_active():
             return None
     except MemberFileError as exc:

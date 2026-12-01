@@ -265,8 +265,7 @@
 
   function hasCandidates(doc = fileDocument()) {
     return (doc.seats || []).some((seat) => (seat.candidates || []).length > 0)
-      || Object.values(reviewShown()).some((list) => Array.isArray(list) && list.length > 0)
-      || Object.values(doc.review || {}).some((list) => Array.isArray(list) && list.length > 0);
+      || Object.values(reviewShown()).some((list) => Array.isArray(list) && list.length > 0);
   }
 
   function savedReferencedInstances() {
