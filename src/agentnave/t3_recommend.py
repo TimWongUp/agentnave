@@ -95,9 +95,9 @@ T3_RECOMMEND_NEXT = (
     "rate_limited): use a new clientRequestId; for a write item first verify the failed "
     "worktree is clean, or continue cleanly from its state, so nothing is written twice. Never "
     "blindly retry or switch on timeout, disconnect, permission denial, or while the task may "
-    "still be running, nor on any other failure of a created task. Stop and report to the user "
-    "only when all candidates fail or an item is unavailable; never fall back to built-in "
-    "subagents or start_agent."
+    "still be running, nor on any other failure of a created task. When switching is disallowed, "
+    "all candidates fail, or an item is unavailable, stop and report to the user instead of "
+    "falling back to built-in subagents or start_agent."
 )
 
 T3_STAGED_NEXT = (

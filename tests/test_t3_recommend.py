@@ -404,7 +404,7 @@ def test_t3_next_switches_candidates_on_quota_failure_but_not_when_state_is_uncl
     assert "quota or usage-limit exhaustion" in quota
     assert "new clientRequestId" in quota and "worktree is clean" in quota
     assert "timeout, disconnect, permission denial, or while the task may still be running" in quota
-    assert "only when all candidates fail" in quota
+    assert "When switching is disallowed, all candidates fail, or an item is unavailable" in quota
 
 
 def test_non_t3_staged_usable_excludes_image_seats() -> None:
