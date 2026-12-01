@@ -181,7 +181,11 @@ class Prompts:
         options = objects(params.get("options"))
         if str(call.get("toolCallId", "")).startswith("interaction_"):
             text = str(call.get("title") or "Choose an option.")[:4000]
-            choices = _choices(options, "optionId", "name")
+            # ADR-0057 / ADR-0141: never forward or select persistent permission rules.
+            single_use = [
+                opt for opt in options if opt.get("kind") not in ("allow_always", "reject_always")
+            ]
+            choices = _choices(single_use, "optionId", "name")
             if not choices:
                 self.connection.send(id=request_id, result=_selected())
                 return
@@ -208,7 +212,9 @@ class Prompts:
             )
             return _selected(option)
 
-        raw = call.get("rawInput", raw_input)
+        raw = call.get("rawInput")
+        if raw is None:
+            raw = raw_input
         self._ask(
             request_id,
             decide,

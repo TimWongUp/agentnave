@@ -13,7 +13,7 @@ from agentnave.agy_acp.connection import Message, obj
 from agentnave.agy_acp.native import NativeTurn
 
 QUIET_SECONDS = 0.6
-POST_TURN_LIMIT = 30 * 60
+WAKE_GRACE_SECONDS = 5.0
 _DISK_POLL_SECONDS = 0.2
 _ACTIVE = {"pending", "in_progress"}
 _SCHEDULE_NAMES = {"schedule", "run schedule", "running schedule"}

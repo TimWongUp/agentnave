@@ -60,15 +60,33 @@ class RpcError(RuntimeError):
         super().__init__(f"{method} ({self.code}): {self.detail}")
 
 
+def _write(stream: IO[bytes], outbox: queue.Queue[bytes | None]) -> None:
+    try:
+        while (payload := outbox.get()) is not None:
+            stream.write(payload)
+            stream.flush()
+    except OSError:
+        pass
+    finally:
+        with suppress(OSError):
+            stream.close()
+
+
 class Connection:
     def __init__(self, command: list[str], cwd: str) -> None:
         argv, executable = popen_args(command)
         self.process = subprocess.Popen(
             argv, executable=executable, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE
         )
-        assert self.process.stdout is not None
-        self.inbox: queue.Queue[Frame] = queue.Queue(maxsize=128)
+        assert self.process.stdout is not None and self.process.stdin is not None
+        self.inbox: queue.Queue[Frame] = queue.Queue()
+        self._outbox: queue.Queue[bytes | None] = queue.Queue()
+        self._closed = False
         self.counter = 0
+        self._writer = threading.Thread(
+            target=_write, args=(self.process.stdin, self._outbox), daemon=True
+        )
+        self._writer.start()
         for stream, source in ((self.process.stdout, "agy"), (sys.stdin.buffer, "stdin")):
             threading.Thread(target=_read, args=(stream, source, self.inbox), daemon=True).start()
 
@@ -87,12 +105,33 @@ class Connection:
             raise RuntimeError("Antigravity ACP closed before replying")
         return source, frame
 
+    def drain_agy(self, incoming: Callable[[Message], None]) -> list[Message | None]:
+        """Drain queued agy frames without losing any buffered stdin turns/answers."""
+        deferred: list[Frame] = []
+        stdin_frames: list[Message | None] = []
+        while True:
+            try:
+                source, frame = self.inbox.get_nowait()
+            except queue.Empty:
+                break
+            if isinstance(frame, Exception):
+                raise frame
+            if source == "agy":
+                if frame is None:
+                    raise RuntimeError("Antigravity ACP closed before replying")
+                incoming(frame)
+            else:
+                deferred.append((source, frame))
+                stdin_frames.append(frame)
+        for item in deferred:
+            self.inbox.put(item)
+        return stdin_frames
+
     def send(self, **message: Any) -> None:
-        assert self.process.stdin is not None
-        self.process.stdin.write(
-            (json.dumps({"jsonrpc": "2.0", **message}, ensure_ascii=False) + "\n").encode()
-        )
-        self.process.stdin.flush()
+        if self._closed:
+            return
+        payload = (json.dumps({"jsonrpc": "2.0", **message}, ensure_ascii=False) + "\n").encode()
+        self._outbox.put(payload)
 
     def request(self, method: str, params: Message) -> int:
         self.counter += 1
@@ -116,9 +155,10 @@ class Connection:
             self.send(id=message["id"], error={"code": -32601, "message": "Method not found"})
 
     def close(self) -> None:
-        if self.process.stdin is not None:
-            with suppress(OSError):
-                self.process.stdin.close()
+        if not self._closed:
+            self._closed = True
+            self._outbox.put(None)
+            self._writer.join(timeout=1)
         try:
             self.process.wait(timeout=5)
         except subprocess.TimeoutExpired:

@@ -539,7 +539,7 @@ After registration or upgrade:
 For Antigravity project work, use the absolute project directory as `cwd` and follow the
 [directory handoff guidance](../skills/agentnave-manager/references/antigravity.md): require the
 terminal's explicit `Cwd`, verify it with `pwd`, and stop project operations on a mismatch.
-`provider_options.project` selects a native project, not a terminal working directory.
+ACP selects the workspace via `cwd`; the legacy `provider_options.project` option is retired.
 For CodeBuddy, `--print` cannot display permission prompts and its own `auto` mode still denies
 commands, so its permission tier passes `bypassPermissions`. A terminal result's `warnings` reports
 tool calls a CLI denied while still finishing successfully.

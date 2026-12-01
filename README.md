@@ -118,7 +118,7 @@ AgentNave 只负责把活派出去、管好进程、把结果原样带回来。�
 | 保存任务和会议记录       | 失败了要不要重试               |
 | 主持会议的轮次           | 谁来答、按什么顺序、答得行不行 |
 
-AgentNave 默认让派出去的 CLI 完全放开权限，也可以在 App 里选择自动审批。Claude 以交互模式运行时，仍要确认的弹框由 boss 代答。
+AgentNave 默认让派出去的 CLI 完全放开权限，也可以在 App 里选择自动审批。Claude 交互模式与 Antigravity ACP 运行时，仍要确认的弹框由 boss 代答。
 AgentNave 没有给人用的命令行，你只需要跟 boss 说话。
 
 <details>

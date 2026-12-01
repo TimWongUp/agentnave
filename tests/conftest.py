@@ -76,6 +76,7 @@ sid = os.environ.get("FAKE_AGY_SID", "agy-1")
 case = os.environ.get("FAKE_AGY_CASE", "")
 values = {"model": "gemini-example", "thought_level": "medium", "mode": "default"}
 turn = 0
+resumed = False
 if trace := os.environ.get("FAKE_AGY_TRACE"):
     with open(trace, "a", encoding="utf-8") as out:
         out.write(f"{os.getpid()}\n")
@@ -94,8 +95,12 @@ for line in sys.stdin:
         if case == "auth-error":
             send(id=rid, error={"code": -32603, "message": "No browser is available here"})
             continue
+        if case == "auth-32000":
+            send(id=rid, error={"code": -32000, "message": "Authentication required"})
+            continue
         if method == "session/resume":
             assert params["sessionId"] == sid
+            resumed = True
             text("do not replay")
         send(id=rid, result={"sessionId": sid, "configOptions": config(),
              "models": {"availableModels": [{"modelId": "gemini-example-low"}]}})
@@ -124,7 +129,10 @@ for line in sys.stdin:
             }, options=options)
             question = ask("session/request_permission", toolCall={
                 "toolCallId": "interaction_1", "title": "Pick one"
-            }, options=[{"kind": "allow_once", "optionId": "2", "name": "Blue"}])
+            }, options=[
+                {"kind": "allow_always", "optionId": "persist", "name": "Always"},
+                {"kind": "allow_once", "optionId": "2", "name": "Blue"},
+            ])
             form = ask("elicitation/create", mode="form", requestedSchema={"properties": {
               "q10": {"type": "array", "title": "Pick several", "items": {"oneOf": [
                           {"title": "Red", "const": "r"}, {"title": "Blue", "const": "b"}]}},
@@ -151,12 +159,40 @@ for line in sys.stdin:
             time.sleep(1.3)
             if has_tool:
                 update("tool_call_update", toolCallId="bg", status="completed")
+                if case == "background-delayed-wake":
+                    time.sleep(0.9)
             else:
                 (inbox / "read.json").write_text(json.dumps({"wake": True}))
             text("woke up")
             update("usage_update")
             if case != "background-before":
                 continue
+        elif case == "cancelled":
+            send(id=rid, result={"stopReason": "cancelled"})
+            continue
+        elif case == "stderr-secret":
+            print("Authorization: Bearer fake-secret-token-123456", file=sys.stderr, flush=True)
+            send(id=rid, result={"stopReason": "refusal"})
+            continue
+        elif case == "idle-leak":
+            if turn == 1 and not resumed:
+                text("turn-1-reply")
+                send(id=rid, result={"stopReason": "end_turn"})
+                import time
+                time.sleep(0.85)
+                text("stale-turn-1-wake")
+                continue
+            if resumed and turn == 1:
+                text("resumed-clean")
+            send(id=rid, result={"stopReason": "end_turn"})
+            continue
+        elif case == "request-burst":
+            for idx in range(150):
+                send(id=f"burst-{idx}", method="terminal/create", params={"sessionId": sid})
+            for _ in range(150):
+                reply = json.loads(sys.stdin.readline())
+                assert reply["error"]["code"] == -32601
+            text("burst-ok")
         elif case == "sqlite-error":
             import pathlib, sqlite3
             database = pathlib.Path.home() / ".gemini/antigravity-cli/conversations" / f"{sid}.db"

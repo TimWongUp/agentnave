@@ -12,11 +12,13 @@ import os
 import re
 import sqlite3
 import stat
+from collections.abc import Mapping
 from contextlib import closing, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
 from agentnave.agy_acp.connection import Message, obj
+from agentnave.t3_env import t3_injected_env
 
 _MAX_RECORD = 1 << 20
 _HIGH = "MESSAGE_PRIORITY_HIGH"
@@ -24,9 +26,16 @@ _LOW = "MESSAGE_PRIORITY_LOW"
 _NATIVE_ID = re.compile(r"[\w-]{1,128}", re.ASCII)
 
 
-def profile_root() -> Path:
-    # The agy CLI with no profile override stores its native trajectory here.
-    return Path.home().resolve() / ".gemini" / "antigravity-cli"
+def profile_root(env: Mapping[str, str] | None = None) -> Path:
+    # The agy CLI with no profile override stores its native trajectory under GEMINI_HOME or ~/.gemini.
+    source = os.environ if env is None else env
+    if (gemini_home := source.get("GEMINI_HOME", "").strip()) and (
+        "GEMINI_HOME" not in t3_injected_env(source)
+    ):
+        return Path(gemini_home).expanduser().resolve() / "antigravity-cli"
+    home = source.get("HOME") or source.get("USERPROFILE")
+    base = Path(home).expanduser() if home else Path.home()
+    return base.resolve() / ".gemini" / "antigravity-cli"
 
 
 def _regular(path: Path) -> os.stat_result:
@@ -41,9 +50,15 @@ def _identity(info: os.stat_result) -> tuple[int, int]:
 
 
 def _database(path: Path) -> sqlite3.Connection:
-    for suffix in ("-wal", "-shm", "-journal"):
+    wal = path.with_name(path.name + "-wal")
+    shm = path.with_name(path.name + "-shm")
+    journal = path.with_name(path.name + "-journal")
+    for sidecar in (wal, shm, journal):
         with suppress(FileNotFoundError):
-            _regular(path.with_name(path.name + suffix))
+            _regular(sidecar)
+    # SQLite mode=ro creates -shm when opening a WAL file whose -shm is absent; skip instead of writing.
+    if wal.exists() and not shm.exists():
+        raise FileNotFoundError("WAL sidecar present without -shm")
     return sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.1)
 
 
@@ -159,16 +174,26 @@ class NativeTurn:
     steps: Steps | None
     transcript: Path
     offset: int
+    initial_inbox: frozenset[str] = frozenset()
 
     @classmethod
     def before(cls, sid: str) -> NativeTurn:
         root = profile_root()
-        path = _system(root, sid) / "logs" / "transcript.jsonl"
+        system = _system(root, sid)
+        path = system / "logs" / "transcript.jsonl"
         try:
             offset = _regular(path).st_size
         except (OSError, RuntimeError, ValueError):
             offset = 0
-        return cls(sid, root, Steps.before(root / "conversations" / f"{sid}.db"), path, offset)
+        initial_inbox = frozenset(_inbox(system).keys())
+        return cls(
+            sid,
+            root,
+            Steps.before(root / "conversations" / f"{sid}.db"),
+            path,
+            offset,
+            initial_inbox,
+        )
 
     def model(self) -> str | None:
         for row in reversed(_transcript(self.transcript, self.offset)):
@@ -187,7 +212,8 @@ class NativeTurn:
         inbox = _inbox(system)
         receipts = _json(system / "messages" / "read.json")
         wake = any(
-            message.get("priority") == _HIGH
+            key not in self.initial_inbox
+            and message.get("priority") == _HIGH
             and receipts.get(key) is not True
             and receipts.get(str(message.get("id"))) is not True
             for key, message in inbox.items()

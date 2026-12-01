@@ -125,7 +125,7 @@ whom to ask and whether to double-check stay with the boss, who already has the 
 | Keeps task and meeting records           | Decides whether to retry a failure     |
 | Runs the rounds of a meeting             | Who answers, in what order, how well   |
 
-By default AgentNave runs a dispatched CLI with full access. When Claude runs interactively, the boss answers the prompts
+By default AgentNave runs a dispatched CLI with full access. When Claude runs interactively or Antigravity runs over ACP, the boss answers the prompts
 that still need one. The App can switch a CLI to automatic approval. AgentNave has no
 command line for people: you just talk to the boss.
 

@@ -36,6 +36,7 @@ def acp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_agy: str) -> Path:
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.delenv("GEMINI_HOME", raising=False)
 
     def resolve(_adapter: AntigravityAdapter) -> str:
         return str(executable)
@@ -137,6 +138,7 @@ async def test_permission_interaction_and_form_are_answered(
         await manager.answer_prompt(invocation, permission.prompt_id, decision="allow")
         choice = await manager.wait_for_update(invocation, 5)
         assert isinstance(choice, NativePrompt) and choice.kind == "question"
+        assert choice.questions[0]["options"] == [{"value": "2", "label": "Blue"}]
         await manager.answer_prompt(invocation, choice.prompt_id, answers={"Pick one": "Blue"})
         form = await manager.wait_for_update(invocation, 5)
         assert isinstance(form, NativePrompt) and form.kind == "question"
@@ -331,7 +333,7 @@ async def test_resume_auth_error_is_blocked(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    monkeypatch.setenv("FAKE_AGY_CASE", "auth-error")
+    monkeypatch.setenv("FAKE_AGY_CASE", "auth-32000")
     manager = InvocationManager()
     try:
         result = await finished(
@@ -364,3 +366,208 @@ def test_current_model_keeps_unleveled_slug_when_listed() -> None:
         {"id": "thought_level", "category": "thought_level", "currentValue": "low"},
     ]
     assert current_model(session) == "gemini-4-hydrogen-low"
+
+
+@pytest.mark.asyncio
+async def test_cancelled_stop_reason_maps_to_cancelled_status(
+    acp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("FAKE_AGY_CASE", "cancelled")
+    manager = InvocationManager()
+    try:
+        result = await finished(
+            manager, manager.start(InvocationRequest("antigravity", "go", tmp_path))
+        )
+        assert result.status is InvocationStatus.CANCELLED
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_delayed_post_end_turn_wakeup_is_not_truncated(
+    acp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    full_options: dict[str, str | bool],
+) -> None:
+    monkeypatch.setenv("FAKE_AGY_CASE", "background-delayed-wake")
+    manager = InvocationManager()
+    try:
+        result = await finished(
+            manager,
+            manager.start(
+                InvocationRequest("antigravity", "go", tmp_path, provider_options=full_options)
+            ),
+        )
+        assert result.status is InvocationStatus.SUCCEEDED
+        assert result.output == "woke up"
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_stderr_secret_is_masked_in_error_details(
+    acp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("FAKE_AGY_CASE", "stderr-secret")
+    manager = InvocationManager()
+    try:
+        result = await finished(
+            manager, manager.start(InvocationRequest("antigravity", "go", tmp_path))
+        )
+        assert result.status is InvocationStatus.BLOCKED
+        assert result.error and result.error.details
+        assert "fake-secret-token-123456" not in result.error.details
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_idle_stray_text_does_not_contaminate_next_warm_turn(
+    acp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    full_options: dict[str, str | bool],
+) -> None:
+    monkeypatch.setenv("FAKE_AGY_CASE", "idle-leak")
+    manager = InvocationManager()
+    try:
+        first = await finished(
+            manager,
+            manager.start(
+                InvocationRequest("antigravity", "first", tmp_path, provider_options=full_options)
+            ),
+        )
+        assert first.status is InvocationStatus.SUCCEEDED and first.output == "turn-1-reply"
+        await asyncio.sleep(0.45)
+        second = await finished(
+            manager,
+            manager.start(
+                InvocationRequest(
+                    "antigravity",
+                    "second",
+                    tmp_path,
+                    session_id=first.session_id,
+                    provider_options=full_options,
+                )
+            ),
+        )
+        assert second.output == "resumed-clean"
+        assert second.status is InvocationStatus.SUCCEEDED
+    finally:
+        await manager.shutdown()
+
+
+def test_drain_agy_discards_stale_frames_while_keeping_stdin() -> None:
+    import queue
+
+    from agentnave.agy_acp.connection import Connection, Frame
+
+    conn = object.__new__(Connection)
+    conn.inbox = queue.Queue()
+    stale: Frame = (
+        "agy",
+        {
+            "method": "session/update",
+            "params": {
+                "sessionId": "agy-1",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "stale"},
+                },
+            },
+        },
+    )
+    stdin_msg: Frame = ("stdin", {"type": "agentnave_answer", "prompt_id": "p1"})
+    conn.inbox.put(stale)
+    conn.inbox.put(stdin_msg)
+    seen: list[object] = []
+    conn.drain_agy(seen.append)
+    assert len(seen) == 1
+    assert conn.inbox.get_nowait() == stdin_msg
+    assert conn.inbox.empty()
+
+
+@pytest.mark.asyncio
+async def test_request_burst_does_not_deadlock_connection(
+    acp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("FAKE_AGY_CASE", "request-burst")
+    manager = InvocationManager()
+    try:
+        result = await finished(
+            manager, manager.start(InvocationRequest("antigravity", "go", tmp_path))
+        )
+        assert result.status is InvocationStatus.SUCCEEDED and result.output == "burst-ok"
+    finally:
+        await manager.shutdown()
+
+
+def test_preexisting_unread_inbox_message_does_not_trigger_wake(acp: Path) -> None:
+    inbox = acp / "brain" / "agy-old" / ".system_generated" / "messages"
+    inbox.mkdir(parents=True)
+    (inbox / "old.json").write_text(
+        json.dumps({"priority": "MESSAGE_PRIORITY_HIGH"}), encoding="utf-8"
+    )
+    native = NativeTurn.before("agy-old")
+    assert native.background(set()) == (set(), False)
+    (inbox / "new.json").write_text(
+        json.dumps({"priority": "MESSAGE_PRIORITY_HIGH"}), encoding="utf-8"
+    )
+    assert native.background(set()) == (set(), True)
+
+
+def test_steps_before_skips_wal_without_shm_without_creating_shm(tmp_path: Path) -> None:
+    db_path = tmp_path / "conv.db"
+    with closing(sqlite3.connect(db_path)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type, step_payload)")
+        db.execute("INSERT INTO steps VALUES (1, 15, 'ok')")
+        db.commit()
+    wal = tmp_path / "conv.db-wal"
+    shm = tmp_path / "conv.db-shm"
+    wal.write_bytes(b"fake-wal-present")
+    shm.unlink(missing_ok=True)
+    assert not shm.exists()
+    assert Steps.before(db_path) is None
+    assert not shm.exists()
+
+
+def test_warm_pool_signature_tracks_env_and_gemini_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exe = tmp_path / "agy"
+    exe.write_text("#!/bin/sh\n", encoding="utf-8")
+
+    def resolve(_self: AntigravityAdapter) -> str:
+        return str(exe)
+
+    monkeypatch.setattr(AntigravityAdapter, "executable_path", resolve)
+    prepared = AntigravityAdapter().prepare(
+        InvocationRequest(
+            "antigravity", "go", tmp_path, provider_options={"dangerously_skip_permissions": True}
+        )
+    )
+    assert prepared.launch_inputs is not None and prepared.session_state is not None
+    base_env = {"HOME": str(tmp_path / "h1"), "HTTPS_PROXY": "http://proxy-a:8080"}
+    same_env = dict(base_env)
+    proxy_env = {**base_env, "HTTPS_PROXY": "http://proxy-b:8080"}
+    gemini_home = tmp_path / "custom-gemini"
+    custom_env = {**base_env, "GEMINI_HOME": str(gemini_home)}
+
+    assert prepared.launch_inputs(base_env) == prepared.launch_inputs(same_env)
+    assert prepared.launch_inputs(base_env) != prepared.launch_inputs(proxy_env)
+    assert prepared.launch_inputs(base_env) != prepared.launch_inputs(custom_env)
+
+    conv = gemini_home / "antigravity-cli" / "conversations"
+    conv.mkdir(parents=True)
+    before = prepared.session_state(custom_env, "agy-9")
+    (conv / "agy-9.db").write_bytes(b"v1")
+    after = prepared.session_state(custom_env, "agy-9")
+    assert before != after

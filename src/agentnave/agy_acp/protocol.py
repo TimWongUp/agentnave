@@ -130,6 +130,13 @@ def _set_config(connection: Connection, sid: str, session: Message, key: str, wa
     invalid = f"Antigravity {key} {wanted!r} is unavailable. Available: {available}"
     try:
         if key == "mode" and not entry:
+            available_modes = {
+                str(item["id"])
+                for item in objects(obj(session.get("modes")).get("availableModes"))
+                if "id" in item
+            }
+            if available_modes and wanted not in available_modes:
+                raise ValueError(invalid)
             parameters = {"sessionId": sid, "modeId": wanted}
             result = connection.call("session/set_mode", parameters, connection.reject)
             current = obj(result.get("modes")).get("currentModeId", result.get("currentModeId"))

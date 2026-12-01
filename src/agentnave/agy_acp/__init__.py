@@ -9,7 +9,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 
-from agentnave.agy_acp.background import POST_TURN_LIMIT, QUIET_SECONDS, Work
+from agentnave.agy_acp.background import QUIET_SECONDS, WAKE_GRACE_SECONDS, Work
 from agentnave.agy_acp.connection import AuthenticationError, Connection, Message, obj, response
 from agentnave.agy_acp.native import NativeTurn
 from agentnave.agy_acp.outcome import failure
@@ -18,6 +18,9 @@ from agentnave.agy_acp.protocol import TURN_OPTIONS, configure, current_model, o
 from agentnave.native_prompts import mask_secrets
 
 _REPLY_LIMIT = 8 << 20
+_IDLE_LIVE_UPDATES = frozenset(
+    {"agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update"}
+)
 
 
 def emit(event: Message) -> None:
@@ -142,12 +145,16 @@ class Turn:
 
 def _run_turn(turn: Turn, prompt: str) -> Message:
     conn = turn.connection
+    # Discard any stray frames queued from the previous turn before starting this one.
+    conn.drain_agy(conn.reject)
     request_id = conn.request(
         "session/prompt", {"sessionId": turn.sid, "prompt": [{"type": "text", "text": prompt}]}
     )
     stopped: float | None = None
     quiet = time.monotonic()
     previous_wake = False
+    had_post_tasks = False
+    wake_grace_until: float | None = None
     queued_reply = False
     waking_reply = False
     while True:
@@ -171,24 +178,32 @@ def _run_turn(turn: Turn, prompt: str) -> Message:
                 kind = obj(obj(message.get("params")).get("update")).get("sessionUpdate")
                 if kind == "usage_update":
                     waking_reply = queued_reply = False
+                    wake_grace_until = None
                 elif stopped is not None and kind in ("agent_thought_chunk", "agent_message_chunk"):
                     waking_reply = True
+                    wake_grace_until = None
         if stopped is None and not turn.work.at_boundary and not turn.waiting:
             continue
         tasks, wake = turn.work.task_state(now)
         if wake and not previous_wake:
             queued_reply = True
         previous_wake = wake
-        turn.background(tasks, wake or queued_reply)
+        if stopped is not None:
+            if tasks:
+                had_post_tasks = True
+                wake_grace_until = None
+            elif had_post_tasks and not waking_reply and wake_grace_until is None:
+                had_post_tasks = False
+                wake_grace_until = now + WAKE_GRACE_SECONDS
+            if waking_reply and not tasks and now - quiet >= WAKE_GRACE_SECONDS:
+                waking_reply = False
+        awaiting_wake = wake_grace_until is not None and now < wake_grace_until
+        turn.background(tasks, wake or queued_reply or awaiting_wake)
         if stopped is None:
             continue
-        if tasks or wake or queued_reply or waking_reply or turn.prompts.pending:
+        if tasks or wake or queued_reply or awaiting_wake or turn.prompts.pending:
             quiet = now
-        if not turn.prompts.pending and now - stopped >= POST_TURN_LIMIT:
-            return turn.result(
-                "FAILED", "Antigravity did not confirm completion of background work"
-            )
-        if now - quiet >= QUIET_SECONDS:
+        if not waking_reply and now - quiet >= QUIET_SECONDS:
             error = turn.native.steps.last_error() if turn.native.steps is not None else None
             if outcome := failure("end_turn", error):
                 return turn.result(*outcome)
@@ -215,9 +230,15 @@ def _check_turn(turn: Message, allowed: frozenset[str]) -> None:
 def _next_turn(connection: Connection) -> Message | None:
     while (frame := connection.frame()) is None or frame[0] != "stdin":
         # Between turns, the bridge never writes events to its stdout. Unexpected requests
-        # still get a protocol reply so the agent cannot stall the next turn.
-        if frame is not None and frame[1] is not None:
-            connection.reject(frame[1])
+        # still get a protocol reply so the agent cannot stall; stray live updates mean
+        # leftover background work woke the session, so abandon the warm process.
+        if frame is None or frame[1] is None:
+            continue
+        message = frame[1]
+        update = obj(obj(message.get("params")).get("update")).get("sessionUpdate")
+        if message.get("method") == "session/update" and update in _IDLE_LIVE_UPDATES:
+            return None
+        connection.reject(message)
     return frame[1]
 
 
@@ -241,7 +262,11 @@ def serve(command: list[str], allowed: frozenset[str], keep_alive: bool) -> int:
             result = _run_turn(turn, data["prompt"])
             turn.prompts.close()
             okay = obj(result["result"])["status"] == "SUCCESS"
-            if not (keep_alive and okay):
+            has_daemon = any(
+                tool.kind == "execute" and obj(tool.raw_input).get("IsDaemon") is True
+                for tool in turn.work.tools.values()
+            )
+            if not (keep_alive and okay and not has_daemon):
                 connection.close()
                 emit(result)
                 return int(not okay)

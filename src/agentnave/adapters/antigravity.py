@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import replace
@@ -106,20 +107,49 @@ def _fingerprint(path: Path) -> tuple[object, ...]:
         return (str(path), type(exc).__name__)
 
 
+_LAUNCH_ENV_KEYS = frozenset(
+    {
+        "HOME",
+        "USERPROFILE",
+        "GEMINI_HOME",
+        "ANTIGRAVITY_CLI_HOME",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "GOOGLE_CLOUD_PROJECT",
+        "GOOGLE_CLOUD_LOCATION",
+    }
+)
+
+
 def _launch_inputs(cwd: Path, executable: str, env: Mapping[str, str]) -> tuple[object, ...]:
-    root = profile_root()
+    root = profile_root(env)
     config = root.parent / "config"
-    return tuple(
-        _fingerprint(path)
-        for path in (
-            Path(executable),
-            root / "settings.json",
-            config / "hooks.json",
-            config / "permissions.json",
-            cwd / ".agents" / "settings.json",
-            cwd / ".gemini" / "settings.json",
+    resolved = Path(os.path.realpath(shutil.which(executable, path=env.get("PATH")) or executable))
+    paths = (
+        resolved,
+        root / "settings.json",
+        config / "settings.json",
+        config / "hooks.json",
+        config / "permissions.json",
+        config / "rules.json",
+        cwd / ".agents" / "settings.json",
+        cwd / ".agents" / "hooks.json",
+        cwd / ".agents" / "rules.json",
+        cwd / ".gemini" / "settings.json",
+        cwd / ".gemini" / "hooks.json",
+        cwd / ".gemini" / "rules.json",
+    )
+    env_state = tuple(
+        sorted(
+            (key.upper(), value) for key, value in env.items() if key.upper() in _LAUNCH_ENV_KEYS
         )
     )
+    return (*(_fingerprint(path) for path in paths), env_state)
 
 
 def _session_state(env: Mapping[str, str], session_id: str) -> tuple[object, ...]:
@@ -129,7 +159,7 @@ def _session_state(env: Mapping[str, str], session_id: str) -> tuple[object, ...
         or not all(char.isalnum() or char in "_-" for char in session_id)
     ):
         return ()
-    root = profile_root()
+    root = profile_root(env)
     return tuple(
         _fingerprint(path)
         for path in (
@@ -383,7 +413,7 @@ class AntigravityAdapter(AdapterHooks):
             or f"antigravity exited with status {returncode}"
         )
         message = error_summary(raw_message, f"antigravity exited with status {returncode}")
-        if normalized_status in {"CANCELED", "INTERRUPTED"}:
+        if normalized_status in {"CANCELED", "CANCELLED", "INTERRUPTED"}:
             status = InvocationStatus.CANCELLED
         elif normalized_status in {"WAITING", "BLOCKED"} or blocked_by_stderr:
             status = InvocationStatus.BLOCKED
