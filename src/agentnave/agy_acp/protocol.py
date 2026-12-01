@@ -52,11 +52,7 @@ def open_session(connection: Connection, cwd: str, session_id: str | None) -> tu
                 "session/resume", {**params, "sessionId": session_id}, connection.reject
             )
     except RpcError as exc:
-        if (
-            exc.code == -32000
-            and not session_id
-            or "no browser is available here" in exc.detail.lower()
-        ):
+        if exc.code == -32000 or "no browser is available here" in exc.detail.lower():
             raise AuthenticationError("Antigravity login required in the agy CLI") from exc
         raise
     if not isinstance(session_id, str) or not re.fullmatch(r"[\w-]{1,128}", session_id, re.ASCII):
@@ -80,11 +76,22 @@ def _value(session: Message, key: str) -> str:
 
 def current_model(session: Message) -> str | None:
     family, effort = _value(session, "model"), _value(session, "thought_level")
-    native = obj(session.get("models")).get("currentModelId")
+    models = obj(session.get("models"))
+    native = models.get("currentModelId")
     if not family:
         return native if isinstance(native, str) else None
     if effort and not family.endswith("-" + effort):
         full = f"{family}-{effort}"
+        available = {
+            item["modelId"]
+            for item in objects(models.get("availableModels"))
+            if isinstance(item.get("modelId"), str)
+        }
+        if available:
+            if full in available:
+                return full
+            if family in available:
+                return family
         if not isinstance(native, str) or native != family:
             return full
     return family

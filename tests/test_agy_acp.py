@@ -16,6 +16,7 @@ import pytest
 from agentnave import provider_health
 from agentnave.adapters.antigravity import AntigravityAdapter
 from agentnave.agy_acp.native import NativeTurn, Steps
+from agentnave.agy_acp.protocol import current_model
 from agentnave.core import InvocationManager
 from agentnave.models import InvocationError, InvocationRequest, InvocationResult, InvocationStatus
 from agentnave.native_prompts import NativePrompt
@@ -322,3 +323,44 @@ def test_native_error_baseline_rejects_replaced_database(tmp_path: Path) -> None
     create(substitute, "unrelated error")
     substitute.replace(path)
     assert steps.last_error() is None
+
+
+@pytest.mark.asyncio
+async def test_resume_auth_error_is_blocked(
+    acp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("FAKE_AGY_CASE", "auth-error")
+    manager = InvocationManager()
+    try:
+        result = await finished(
+            manager,
+            manager.start(InvocationRequest("antigravity", "go", tmp_path, session_id="agy-1")),
+        )
+        assert result.status is InvocationStatus.BLOCKED
+        assert result.error and "login required" in result.error.message
+    finally:
+        await manager.shutdown()
+
+
+def test_current_model_keeps_unleveled_slug_when_listed() -> None:
+    session = {
+        "models": {
+            "currentModelId": "gemini-4-neon-high",
+            "availableModels": [
+                {"modelId": "gemini-pro-orchestrator-neon"},
+                {"modelId": "gemini-4-hydrogen-low"},
+            ],
+        },
+        "configOptions": [
+            {"id": "model", "category": "model", "currentValue": "gemini-pro-orchestrator-neon"},
+            {"id": "thought_level", "category": "thought_level", "currentValue": "high"},
+        ],
+    }
+    assert current_model(session) == "gemini-pro-orchestrator-neon"
+    session["configOptions"] = [
+        {"id": "model", "category": "model", "currentValue": "gemini-4-hydrogen"},
+        {"id": "thought_level", "category": "thought_level", "currentValue": "low"},
+    ]
+    assert current_model(session) == "gemini-4-hydrogen-low"
