@@ -8,7 +8,6 @@ declared the extension sees any of it; every other connection gets unchanged def
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
 from functools import cache
 from pathlib import Path
@@ -24,6 +23,7 @@ MIME_TYPE = "text/html;profile=mcp-app"
 CARD_TOOLS = frozenset({"start_agent", "start_agents", "run_round"})
 STATE_TOOL = "dispatch_card_state"
 URI_PREFIX = "ui://agentnave/dispatch-card/"
+CARD_URI = "ui://agentnave/dispatch-card"
 
 _DIR = Path(__file__).parent
 
@@ -71,16 +71,15 @@ def character(provider: str, model: str | None) -> str:
     return art if art is not None and art in _characters() else "default"
 
 
-@cache
 def card_uri() -> str:
-    """Changes with the page, so hosts that cache by URI load the new one."""
-    digest = hashlib.sha256(card_html().encode()).hexdigest()[:12]
-    return f"{URI_PREFIX}{digest}"
+    """Fixed (ADR-0140): Antigravity lets a card call only the tools listed under its own
+    address, so a new address would leave every card already in a chat unable to refresh."""
+    return CARD_URI
 
 
 def is_card_uri(uri: str) -> bool:
-    """Any card version: a card saved in an older chat loads the current page."""
-    return uri.startswith(URI_PREFIX)
+    """This address, or one a pre-release build gave with a version suffix."""
+    return uri == CARD_URI or uri.startswith(URI_PREFIX)
 
 
 def card_tool_meta() -> dict[str, Any]:

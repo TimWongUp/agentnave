@@ -118,9 +118,7 @@ async def test_cards_only_for_antigravity_that_declared_the_extension(
         tool.pop("_meta", None)
     assert list(by_name.values()) == plain
 
-    assert (
-        uri.startswith(dispatch_card.URI_PREFIX) and len(uri) == len(dispatch_card.URI_PREFIX) + 12
-    )
+    assert uri == dispatch_card.CARD_URI
     assert [(str(item.uri), item.mime_type) for item in resources] == [
         (uri, dispatch_card.MIME_TYPE)
     ]
