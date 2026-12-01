@@ -96,6 +96,12 @@ pub fn review(document: &mut Value) {
     }
 }
 
+pub fn review_slots(document: &mut Value) {
+    if let Some(local) = document.get_mut("local") {
+        seat_map(local);
+    }
+}
+
 pub fn orchestration(document: &mut Value) {
     for group in crate::orchestration_roles::groups() {
         if let Some(seats) = document.get_mut(group) {

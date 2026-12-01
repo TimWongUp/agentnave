@@ -13,18 +13,6 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 
 const MODES: [&str; 2] = ["task", "discussion"];
-/// The agentnave-review roles whose CLI and model the user may pick.
-pub const REVIEW_ROLES: [&str; 9] = [
-    "correctness-reviewer",
-    "correctness-reviewer-easy",
-    "architecture-reviewer",
-    "security-reviewer",
-    "performance-reviewer",
-    "test-reliability-reviewer",
-    "simplicity-reviewer",
-    "specialist-reviewer",
-    "adversarial-verifier",
-];
 const FILE: &str = "members.json";
 const REVIEW_FILE: &str = "review.json";
 const PERMISSIONS_FILE: &str = "permissions.json";
@@ -237,7 +225,7 @@ pub fn validate_review(document: &Value) -> Result<(), String> {
         return Err(format!("{REVIEW_FILE} 的 version 必须为 1"));
     }
     for (role, seat) in object(&document["seats"], "seats")? {
-        if !REVIEW_ROLES.contains(&role.as_str()) {
+        if !crate::review_slots::is_legacy_role(role) {
             return Err(format!("未知评审角色：{role}"));
         }
         validate_seat(seat, &format!("seats.{role}"))?;
@@ -247,7 +235,7 @@ pub fn validate_review(document: &Value) -> Result<(), String> {
 
 /// One picked CLI and model, with an optional account, effort and up to three fallbacks
 /// (ADR-0089, ADR-0108); shared by review and orchestration seats.
-fn validate_seat(seat: &Value, what: &str) -> Result<(), String> {
+pub(crate) fn validate_seat(seat: &Value, what: &str) -> Result<(), String> {
     let fields = object(seat, what)?;
     only(
         fields,

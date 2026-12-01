@@ -6,7 +6,7 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, cast, get_args
+from typing import TYPE_CHECKING, Literal, cast
 
 from agentnave import accounts, provider_health
 from agentnave.adapters import get_adapter
@@ -16,8 +16,10 @@ from agentnave.host_choice import host_cli_mode
 from agentnave.isolated import other_active_leases, shares_cwd_tree
 from agentnave.isolated.prompts import TaskIsolationInfo
 from agentnave.members import (
+    MemberFileError,
     ProviderName,
     ReviewRole,
+    ReviewSlot,
     apply_member,
     apply_seat,
     data_root,
@@ -34,6 +36,15 @@ from agentnave.models import (
     retired_provider_error,
 )
 from agentnave.orchestration_roles import IMAGE_KIND, CustomSeat, ReviewSeat, seat_role
+from agentnave.review_slots import (
+    inheritance_note,
+    is_legacy_review_role,
+    is_review_slot,
+    legacy_alias_default,
+    legacy_alias_warning,
+    resolve_local_slots,
+    resolve_review_slot_name,
+)
 from agentnave.seat_fallbacks import IMAGE_HOST_CLI_REASON
 from agentnave.store import Record, TaskRecord
 
@@ -210,10 +221,37 @@ def latest_session_task(
     )[2]
 
 
+def resolve_requested_seat(
+    seat: str | None, role: str | None
+) -> tuple[str | None, ReviewRole | None]:
+    """Resolve the requested seat name and any deprecated Review 1.0 role alias.
+
+    When `seat` is provided, `role` is purely a display label and is never resolved as a seat.
+    """
+    seat_name = (seat or "").strip()
+    if seat_name:
+        resolved = resolve_review_slot_name(seat_name)
+        if resolved is not None:
+            slot, legacy = resolved
+            return slot, legacy
+        return seat_name, None
+    role_name = (role or "").strip()
+    if role_name and is_legacy_review_role(role_name):
+        resolved = resolve_review_slot_name(role_name)
+        assert resolved is not None
+        slot, legacy = resolved
+        return slot, legacy
+    return None, None
+
+
 def review_role(role: str | None) -> str:
-    """Only review role labels select a seat; orchestration names require seat."""
+    """Only legacy review role labels select a seat; new slots and orchestration names require seat."""
     name = (role or "").strip()
-    return name if name in get_args(ReviewRole.__value__) else ""
+    if is_legacy_review_role(name):
+        resolved = resolve_review_slot_name(name)
+        assert resolved is not None
+        return resolved[0]
+    return ""
 
 
 def is_image_seat(name: str | None, custom: CustomSeat | None) -> bool:
@@ -237,16 +275,25 @@ def role_access(role: str | None) -> Literal["read", "write"] | None:
         return definition.access
     if name == "image-generator":
         return "write"
-    return "read" if name in get_args(ReviewRole.__value__) else None
+    return "read" if is_review_slot(name) or is_legacy_review_role(name) else None
 
 
 class NativeSeat(Exception):
     """The chosen seat belongs to this host's CLI, so the service can start nothing for it."""
 
-    def __init__(self, name: str, seat: ReviewSeat) -> None:
+    def __init__(
+        self,
+        name: str,
+        seat: ReviewSeat,
+        *,
+        defaults_applied: list[str] | None = None,
+        warnings: list[str] | None = None,
+    ) -> None:
         super().__init__(name, seat)
         self.name = name
         self.seat = seat
+        self.defaults_applied = defaults_applied or []
+        self.warnings = warnings or []
 
 
 @dataclass
@@ -254,9 +301,11 @@ class StartArguments:
     provider: ProviderName | None
     cwd: str | None
     role: str | None
-    seat: str | None  # a catalog seat, or one of the user's own seats
+    seat: str | None  # a catalog seat, review slot, or one of the user's own seats
     access: Literal["read", "write"] | None
     defaults: list[str] = field(default_factory=lambda: [])
+    warnings: list[str] = field(default_factory=lambda: [])
+    review_notes: list[str] = field(default_factory=lambda: [])
     # Model and effort the resumed thread last ran with; see apply_history.
     history: dict[str, str] = field(default_factory=lambda: {})
     selected: ReviewSeat | None = None
@@ -303,32 +352,60 @@ class StartArguments:
         self.defaults.append(f"{key} (session_id history)")
         return saved
 
+    def _record_review_inheritance(self, slot: ReviewSlot) -> None:
+        try:
+            slot_cfg = resolve_local_slots()[slot]
+        except MemberFileError:
+            return
+        if slot_cfg.seat is not None and (note := inheritance_note(slot, slot_cfg.inherited_from)):
+            self.defaults.append(note)
+            self.review_notes.append(note)
+
     def resolve_seat(
         self, host: Host, provider_options: Mapping[str, ProviderOption] | None = None
     ) -> None:
-        if self.seat is not None:
+        resolved_name, legacy_alias = resolve_requested_seat(self.seat, self.role)
+        if resolved_name is not None and not is_review_slot(resolved_name):
             validate_task_seat(
-                self.seat, host, inherited="seat (session_id history)" in self.defaults
+                resolved_name, host, inherited="seat (session_id history)" in self.defaults
             )
-        name = self.seat or review_role(self.role)
+        if legacy_alias is not None:
+            assert resolved_name is not None
+            canonical = cast(ReviewSlot, resolved_name)
+            alias_default = legacy_alias_default(legacy_alias, canonical)
+            self.defaults.append(alias_default)
+            self.review_notes.append(alias_default)
+            self.warnings.append(legacy_alias_warning(legacy_alias, canonical))
+            self.seat = canonical
+        elif self.seat is not None and is_review_slot(self.seat):
+            self.seat = resolved_name
+        name = resolved_name or ""
         seat: ReviewSeat | None = None
         if self.provider is None:
             if not name:
-                raise ValueError("Pass provider, or seat / a review role to select an App seat")
+                raise ValueError(
+                    "Pass provider, or seat (task seat or review-main/review-quick/review-verify) "
+                    "to select an App seat"
+                )
             seat = self.selected or role_seat(name, host, required=True)
             assert seat is not None
+            if is_review_slot(name):
+                self._record_review_inheritance(cast(ReviewSlot, name))
             self.provider = seat.provider
             self.defaults.append(f"provider ({name} seat)")
             if self.account is None and seat.account is not None:
                 self.account = seat.account
                 self.defaults.append(f"account ({name} seat)")
-        elif name and self.account is None and self.resumed_task is None:
-            # The seat's account goes with its CLI unless the caller named one; settled before
-            # telling whether the seat is the host's own account.
+        elif name:
             chosen = effective_seat(self, name, host)
-            if chosen is not None and chosen.provider == self.provider and chosen.account:
-                self.account = chosen.account
-                self.defaults.append(f"account ({name.strip()} seat)")
+            if chosen is not None and chosen.provider == self.provider:
+                if is_review_slot(name) and "model" not in (provider_options or {}):
+                    self._record_review_inheritance(cast(ReviewSlot, name))
+                if self.account is None and self.resumed_task is None and chosen.account:
+                    # The seat's account goes with its CLI unless the caller named one; settled
+                    # before telling whether the seat is the host's own account.
+                    self.account = chosen.account
+                    self.defaults.append(f"account ({name.strip()} seat)")
         custom = custom_seat(name, host)
         # The seat's access is only a default: a declared one stands, even when it differs.
         implied = custom.access if custom is not None else role_access(name)
@@ -362,6 +439,8 @@ class StartArguments:
                 ReviewSeat(
                     provider=seat.provider, model=model, effort=effort, account=self.account
                 ),
+                defaults_applied=self.review_notes,
+                warnings=self.warnings,
             )
         if own and choice == "skip":
             raise ValueError("CLI is the host's own CLI")
@@ -372,12 +451,15 @@ def reject_foreign_seat(
 ) -> None:
     """A resumed native session keeps its CLI, so another CLI's seat would be a false record."""
     name = (explicit_seat or "").strip()
+    if resolved := resolve_review_slot_name(name):
+        name = resolved[0]
     if not name or provider is None:
         return
     resumed_seat = (task.seat or "").strip() if task is not None else ""
     if name == resumed_seat:
         return
-    validate_task_seat(name, host)
+    if not is_review_slot(name):
+        validate_task_seat(name, host)
     seat = role_seat(name, host)
     if seat is None or seat.provider == provider:
         return

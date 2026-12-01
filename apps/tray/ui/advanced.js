@@ -6,7 +6,7 @@
 
   const S = AN.settings ||= {};
   const {
-    $, PROVIDERS, PROVIDER_NAMES, SCENE_IDS, apiPostMembers, apiPostReview, cliEffort, configurationErrors,
+    $, PROVIDERS, PROVIDER_NAMES, SCENE_IDS, apiGetReviewSlots, apiPostMembers, apiPostReviewSlots, cliEffort, configurationErrors,
     confirmScenes, effortLevels, el, getAllModelIds, isRestricted, known, listedPool, nativeDefault,
     outOfPool, sameJson, savedEffort, sceneEffort, settingTip, showNotice, slot, unlisted
   } = S;
@@ -588,32 +588,37 @@
     renderRuleFiles();
   }
 
-  // agentnave-review roles, in the order the Skill grades them; saved in review.json.
-  const REVIEW_ROLES = [
-    ["correctness-reviewer", AN.L("正确性", "Correctness"), AN.L("每次评审必派：行为、回归、边界", "Always dispatched: behavior, regressions, edge cases")],
-    ["correctness-reviewer-easy", AN.L("正确性（简单）", "Correctness (easy)"), AN.L("R1 低风险改动用", "For low-risk R1 changes"), AN.L("同正确性", "Same as Correctness")],
-    ["architecture-reviewer", AN.L("架构", "Architecture"), AN.L("职责、耦合、公开接口", "Responsibilities, coupling, public interfaces")],
-    ["security-reviewer", AN.L("安全", "Security"), AN.L("信任边界、授权、数据流", "Trust boundaries, authorization, data flow")],
-    ["performance-reviewer", AN.L("性能", "Performance"), AN.L("热路径、规模、资源", "Hot paths, scale, resources")],
-    ["test-reliability-reviewer", AN.L("测试可靠性", "Test reliability"), AN.L("测试能否护住行为", "Whether tests protect behavior")],
-    ["simplicity-reviewer", AN.L("简化", "Simplicity"), AN.L("多余的复杂度", "Unnecessary complexity")],
-    ["specialist-reviewer", AN.L("专项", "Specialist"), AN.L("其他明确的专业领域", "Other specific domain expertise")],
-    ["adversarial-verifier", AN.L("反证", "Adversarial"), AN.L("高风险改动修完后尝试推翻结论", "Attempts to disprove conclusions after high-risk fixes")],
-  ];
-  let seatsDraft = null; // Review seats as picked; `reviewSeats` holds what is saved.
-  // The one review model picked for every role left unset, and the roles it filled in this draft,
-  // which follow it until picked one by one. The easy correctness role stays as it is: unset, it
-  // already runs the correctness seat.
-  let uniformReview = null;
-  let uniformFilled = new Set();
+  // Three review slots from GET /app/review-slots (review-main, review-quick, review-verify), saved in review-slots.json.
+  const reviewSlots = () => S.reviewSlotsMeta || [];
+  const slotName = (item) => AN.L(item.name_zh, item.name_en);
+  const slotHint = (item) => AN.L(item.hint_zh, item.hint_en);
+  const slotUnset = (item) => AN.L(item.unset_zh, item.unset_en);
+  let seatsDraft = null; // Local review slots as picked; `reviewSeats` holds what is saved.
   const seatsShown = () => seatsDraft || S.reviewSeats;
   const seatsChanged = () => !sameJson(seatsShown(), S.reviewSeats);
+
+  async function loadReviewSlots() {
+    const keepLocal = seatsChanged();
+    const keepT3 = Boolean(window.AgentNaveT3Seats?.reviewChanged?.());
+    const prevLocal = S.reviewSeats;
+    const prevT3 = S.t3ReviewSeats;
+    try {
+      await apiGetReviewSlots();
+      if (keepLocal) S.reviewSeats = prevLocal;
+      if (keepT3) S.t3ReviewSeats = prevT3;
+    } catch (error) {
+      showNotice(AN.L(`无法读取评审工位：${error.message}`, `Failed to load review slots: ${error.message}`), true);
+    }
+    renderReviewSeats();
+    renderAdvancedBar();
+    S.renderCards?.();
+  }
 
   // Every seat in use with a model its CLI's pool left out, which blocks saving its section, or one
   // the CLI no longer lists, which is only shown. Orchestration seats wait unused while no boss runs
   // orchestration.
   function seatConflicts() {
-    const review = REVIEW_ROLES.map(([role, name]) => ({ section: "review", name: AN.L(`${name}评审`, `${name} review`), seat: seatsShown()[role] }));
+    const review = reviewSlots().map((item) => ({ section: "review", name: AN.L(`${slotName(item)}评审`, `${slotName(item)} review`), seat: seatsShown()[item.id] }));
     const doc = orchestrationShown();
     const live = Boolean(doc) && [doc.preset, ...Object.values(doc.apps || {})].some(usesSeats);
     const roles = !live ? [] : liveSeats(doc)
@@ -654,17 +659,28 @@
     S.refreshDirty();
   }
 
-  async function saveSeats() {
-    const seats = seatsShown();
-    for (const [role] of REVIEW_ROLES) {
-      if (seats[role] && !sameJson(seats[role], S.reviewSeats[role])) await listSeatModel(seats[role]);
+  async function saveReviewSlots() {
+    const local = seatsShown();
+    const t3 = window.AgentNaveT3Seats?.reviewShown?.() ?? S.t3ReviewSeats;
+    for (const item of reviewSlots()) {
+      if (local[item.id] && !sameJson(local[item.id], S.reviewSeats[item.id])) await listSeatModel(local[item.id]);
     }
-    await apiPostReview({ version: 1, seats });
-    S.reviewSeats = seats;
+    const data = await apiPostReviewSlots({ version: 1, local, t3 });
+    S.reviewSeats = local;
+    S.t3ReviewSeats = t3;
+    S.reviewError = null;
     seatsDraft = null;
-    uniformReview = null;
-    uniformFilled = new Set();
+    window.AgentNaveT3Seats?.commitReview?.(t3);
     S.reviewSaves += 1;
+    if (orchestration && data?.files) {
+      orchestration.files = data.files;
+      if (data.bosses) orchestration.bosses = data.bosses;
+      renderRuleFiles();
+    }
+    const failed = data?.failures || [];
+    if (failed.length) {
+      throw new Error(AN.L(`已保存，但 ${failed.map((f) => `${f.path}（${f.error}）`).join("、")} 未能写入`, `Saved, but failed to write ${failed.map((f) => `${f.path} (${f.error})`).join(", ")}`));
+    }
   }
 
   function setReviewSeat(role, seat) {
@@ -675,29 +691,6 @@
     const seats = { ...seatsShown() };
     if (seat) seats[role] = seat;
     else delete seats[role];
-    uniformFilled.delete(role);
-    seatsDraft = seats;
-    renderReviewSeats();
-    advancedEdited();
-  }
-
-  function setUniformReview(seat) {
-    if (S.reviewError) {
-      showNotice(AN.L(`${S.reviewError}；请先修复或删除这个文件`, `${S.reviewError}; fix or delete this file first`), true);
-      return renderReviewSeats();
-    }
-    const seats = { ...seatsShown() };
-    for (const [role] of REVIEW_ROLES) {
-      if (role === "correctness-reviewer-easy" || (seats[role] && !uniformFilled.has(role))) continue;
-      if (seat) {
-        seats[role] = seat;
-        uniformFilled.add(role);
-      } else {
-        delete seats[role];
-        uniformFilled.delete(role);
-      }
-    }
-    uniformReview = seat;
     seatsDraft = seats;
     renderReviewSeats();
     advancedEdited();
@@ -872,26 +865,31 @@
     ];
   }
 
-  // One row per role.
+  // One row per slot (review-main, review-quick, review-verify).
   function renderReviewSeats() {
     const box = $("review-seats");
     if (!box) return;
     const focusKey = document.activeElement?.dataset?.focusKey;
+    if (S.reviewError) {
+      box.replaceChildren(el("div", { className: "s-alert is-bad" },
+        el("div", { className: "s-alert-body" },
+          el("strong", {}, AN.L("review-slots.json 存在错误", "review-slots.json has errors")),
+          el("p", {}, S.reviewError))));
+      window.AgentNaveT3Seats?.renderReview();
+      S.syncScopeViews?.();
+      return;
+    }
     const shown = seatsShown();
-    const uniformName = AN.L("统一评审模型", "One review model");
-    const uniform = el("div", { className: "s-row" },
-      el("span", { className: "s-label" }, uniformName,
-        settingTip(AN.L("给还没选模型的评审角色一次填上这个模型；已经单独选过的角色和「正确性（简单）」不变。", "Fills this model into every review role that has none yet; roles you already picked and Correctness (easy) stay as they are."))),
-      el("div", { className: "s-seat" }, ...seatSelects("review/uniform", uniformName, uniformReview, setUniformReview, AN.L("未选择", "Not chosen"))));
-    const rows = REVIEW_ROLES.map(([role, name, hint, unset]) => {
-      const seat = shown[role];
+    const rows = reviewSlots().map((item) => {
+      const name = slotName(item);
+      const seat = shown[item.id];
       const label = AN.L(`${name}评审`, `${name} review`);
-      const set = (next) => setReviewSeat(role, next);
+      const set = (next) => setReviewSeat(item.id, next);
       return seatBlock(el("div", { className: "s-row" },
-        el("span", { className: "s-label" }, name, settingTip(hint)),
-        el("div", { className: "s-seat" }, ...seatSelects(role, label, seat, set, unset))), role, label, seat, set);
+        el("span", { className: "s-label" }, name, settingTip(slotHint(item))),
+        el("div", { className: "s-seat" }, ...seatSelects(item.id, label, seat, set, slotUnset(item)))), item.id, label, seat, set);
     });
-    box.replaceChildren(uniform, ...rows);
+    box.replaceChildren(...rows);
     window.AgentNaveT3Seats?.renderReview();
     S.syncScopeViews?.();
     if (focusKey) box.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
@@ -950,8 +948,6 @@
 
   function discardAdvanced() {
     seatsDraft = null;
-    uniformReview = null;
-    uniformFilled = new Set();
     orchestrationDraft = null;
     customTouched = false;
     splitOpened = new Set();
@@ -987,13 +983,17 @@
         return false;
       }
     };
-    await attempt(seatsChanged, AN.L("评审工位", "Review seats"), saveSeats);
+    await attempt(
+      () => seatsChanged() || Boolean(window.AgentNaveT3Seats?.reviewChanged?.()),
+      AN.L("评审工位", "Review seats"),
+      saveReviewSlots,
+    );
     // The seat catalog first: a boss in the decision mode must not find it empty, so the modes are
     // saved only once the catalog is, or when it had no change to save.
     const catalogSaved = await attempt(() => window.AgentNaveDecisionSeats?.changed(), AN.L("决策模型推荐工位", "Decision-model seats"), window.AgentNaveDecisionSeats?.save);
     if (catalogSaved) await attempt(orchestrationChanged, AN.L("编排", "Orchestration"), saveOrchestration);
     else if (orchestrationChanged()) failures.push(AN.L("编排：档位未保存，因为决策模型推荐工位没有保存成功", "Orchestration: modes not saved, because the decision-model seats were not saved"));
-    await attempt(() => window.AgentNaveT3Seats?.changed(), AN.L("T3 Code", "T3 Code"), window.AgentNaveT3Seats?.save);
+    await attempt(() => window.AgentNaveT3Seats?.seatsChanged?.(), AN.L("T3 Code", "T3 Code"), window.AgentNaveT3Seats?.save);
     failures.push(...await window.AgentNaveSkills.save());
     S.busy = false;
     $("pane-advanced").inert = $("pane-orchestration").inert = false;
@@ -1024,7 +1024,8 @@
     viewingDecision: () => orchestrationView === "decision" && !$("pane-orchestration")?.hidden && document.documentElement?.dataset?.windowHidden !== "true",
     viewMode, setOrchestrationSeat, taskScopeNote, renderOrchestration, renderRuleFiles, seatsShown, seatConflicts,
     seatConflictText, memberSaveErrors, listSeatModel, setReviewSeat, seatSelects, seatBlock, renderReviewSeats,
-    advancedChanges, renderAdvancedBar, advancedEdited, discardAdvanced, bindAdvanced, REVIEW_ROLES,
+    loadReviewSlots, reviewSlots,
+    advancedChanges, renderAdvancedBar, advancedEdited, discardAdvanced, bindAdvanced,
     orchestrationShown, bossMode, setBossMode, liveSeats, roleCatalog, roleName, orchestrationSeat, seatModels,
     reviewSeatsChanged: seatsChanged,
   });

@@ -55,4 +55,22 @@ fn files_naming_a_retired_cli_read_without_it() {
         decision,
         json!({"seats": [{"id": "a", "provider": "claude", "model": "opus", "fallbacks": []}]})
     );
+
+    let mut slots = json!({
+        "version": 1,
+        "local": {
+            "review-main": {"provider": "devin", "model": "swe", "fallbacks": [claude]},
+            "review-quick": {"provider": "devin", "model": "swe"}
+        },
+        "t3": {"review-main": [{"instance": "codex", "model": "gpt-6.2", "options": []}]}
+    });
+    super::review_slots(&mut slots);
+    assert_eq!(
+        slots,
+        json!({
+            "version": 1,
+            "local": {"review-main": {"provider": "claude", "model": "opus", "fallbacks": []}},
+            "t3": {"review-main": [{"instance": "codex", "model": "gpt-6.2", "options": []}]}
+        })
+    );
 }

@@ -105,7 +105,41 @@
   let probing = false; // A CLI re-probe is running; it never blocks saving.
   let probedAt = 0;
   let documentError = null;
-  let reviewSeats = {}; // review.json seats; saved on their own, apart from members.json.
+  const DEFAULT_REVIEW_SLOTS = [
+    {
+      id: "review-main",
+      name_zh: "主审",
+      name_en: "Primary",
+      hint_zh: "默认主力评审：完整 diff、行为缺陷与规格契约",
+      hint_en: "Default reviewer: full diff, behavior defects, spec & contract",
+      fallback_slot: null,
+      unset_zh: "未设（默认自动选）",
+      unset_en: "Unset (auto-pick)",
+    },
+    {
+      id: "review-quick",
+      name_zh: "快审",
+      name_en: "Quick",
+      hint_zh: "小型局部改动用；宜配快模型",
+      hint_en: "For small local changes; prefer a fast model",
+      fallback_slot: "review-main",
+      unset_zh: "同主审",
+      unset_en: "Same as Primary",
+    },
+    {
+      id: "review-verify",
+      name_zh: "独立验证",
+      name_en: "Verify",
+      hint_zh: "高危二意见、整改反证与争议阻断项核实",
+      hint_en: "High-risk second pass, adversarial check, disputed blockers",
+      fallback_slot: "review-main",
+      unset_zh: "同主审（新线程）",
+      unset_en: "Same as Primary (fresh thread)",
+    },
+  ];
+  let reviewSlotsMeta = DEFAULT_REVIEW_SLOTS;
+  let reviewSeats = {}; // review-slots.json local slots.
+  let t3ReviewSeats = {}; // review-slots.json t3 slots.
   let reviewError = null;
   let permissionTiers = null; // permissions.json tiers by CLI; a CLI not in it runs "full".
   let permissionsError = null;
@@ -154,19 +188,29 @@
       el("button", { type: "button", onClick: () => resume(row) }, L("立即恢复", "Resume now")))));
   }
 
-  async function apiPostReview(doc) {
-    const res = await fetch("/app/review", {
+  async function apiGetReviewSlots() {
+    const res = await fetch("/app/review-slots", { cache: "no-store" });
+    if (!res.ok) throw new Error(L(`获取评审工位失败（${res.status}）`, `Failed to load review slots (${res.status})`));
+    const data = await res.json();
+    if (Array.isArray(data.slots) && data.slots.length) reviewSlotsMeta = data.slots;
+    reviewSeats = data.document?.local || {};
+    t3ReviewSeats = data.document?.t3 || {};
+    reviewError = data.error || null;
+    return data;
+  }
+
+  async function apiPostReviewSlots(doc) {
+    const res = await fetch("/app/review-slots", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-AgentNave-Action": "1" },
       body: JSON.stringify(doc),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.error) throw new Error(data.error || L(`保存失败（${res.status}）`, `Save failed (${res.status})`));
+    return data;
   }
 
   function takeReview(data) {
-    reviewSeats = data.review?.seats || {};
-    reviewError = data.review_error || null;
     permissionTiers = data.permissions?.clis || null;
     permissionsError = data.permissions_error || null;
   }
@@ -711,6 +755,7 @@
     $("advanced-bar").hidden = !advanced;
     if (advanced) {
       if (tab === "advanced") window.AgentNaveSkills?.load();
+      S.loadReviewSlots?.();
       S.loadOrchestration();
       loadLimit();
     }
@@ -731,7 +776,7 @@
   };
   Object.assign(S, {
     $, L, el, textNode, settingTip, PROVIDERS, PROVIDER_NAMES, apiGetMembers,
-    apiPostReview, takeReview, renderPermission, apiPostMembers, apiGetStatus, apiCheckUpdate, SCENES,
+    apiGetReviewSlots, apiPostReviewSlots, takeReview, renderPermission, apiPostMembers, apiGetStatus, apiCheckUpdate, SCENES,
     showNotice, markSaved, discardMembersDraft, sameJson, refreshDirty, incDocVersion, emptyScene, configurationErrors,
     updateControls, countPermissionOptions, grantsPermission, limitChanged, loadLimit, saveLimit, saveLimitImmediate, setInteractive, setAccountConcurrency, unsaved, setTab, SCENE_IDS, OFF
   });
@@ -747,8 +792,10 @@
     probing: [() => probing, (v) => { probing = v; }],
     probedAt: [() => probedAt, (v) => { probedAt = v; }],
     documentError: [() => documentError, (v) => { documentError = v; }],
+    reviewSlotsMeta: [() => reviewSlotsMeta, (v) => { reviewSlotsMeta = v; }],
     reviewSeats: [() => reviewSeats, (v) => { reviewSeats = v; }],
-    reviewError: [() => reviewError],
+    t3ReviewSeats: [() => t3ReviewSeats, (v) => { t3ReviewSeats = v; }],
+    reviewError: [() => reviewError, (v) => { reviewError = v; }],
     permissionTiers: [() => permissionTiers],
     permissionsError: [() => permissionsError],
     accounts: [() => accounts, (v) => { accounts = v; }],

@@ -52,6 +52,7 @@ Python、Rust、JS 的生产代码按下列规定写。行数是触发检查的�
   - 会议、审核与会话保存 `docs/studio.md`；新增 Provider `docs/provider-integration.md`；小人素材 `apps/tray/ART-SOURCES.md`、`docs/custom-characters.md`。
   - Agent 用法：`skills/` 下各 Skill 及其 `references/`；Agent 工作流 `docs/agents/`。
   - 开发与测试 `CONTRIBUTING.md`、`docs/testing/`；安全 `SECURITY.md`。
+  - 评审要点（失败定义、敏感行为与最低深度、不报清单、确定性检查）：根目录 `REVIEW.md`。
 - 精确实现、临时路线、分支、commit、测试输出和实时运行状态不写入长期上下文。
 
 ## Version releases

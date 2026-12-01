@@ -777,7 +777,18 @@ class _Server(MCPServer[Runtime]):
                 and not custom_ids
                 and not (decision and custom is None)
             ):
-                schema.get("properties", {}).pop("seat", None)
+                seat_prop = schema.get("properties", {}).get("seat")
+                if tool.name == "start_agent" and isinstance(seat_prop, dict):
+                    branches = cast(dict[str, Any], seat_prop).get("anyOf")
+                    if isinstance(branches, list):
+                        cast(dict[str, Any], seat_prop)["anyOf"] = [
+                            b
+                            for b in cast(list[Any], branches)
+                            if b != {"$ref": "#/$defs/OrchestrationRole"}
+                        ]
+                    schema.get("$defs", {}).pop("OrchestrationRole", None)
+                else:
+                    schema.get("properties", {}).pop("seat", None)
             if output:
                 _filter_role_schema(output, groups, image_enabled, custom_ids, medium)
                 if custom_ids is None:

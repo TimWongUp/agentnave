@@ -45,6 +45,7 @@ from agentnave.orchestration_roles import (
     OrchestrationStatus,
     role_catalog,
 )
+from agentnave.review_slots import ReviewSlotsFile
 from agentnave.t3_seats import T3SeatsFile
 from agentnave.task_start import role_access
 
@@ -54,6 +55,7 @@ APP_MODELS: dict[
     type[
         MemberFile
         | ReviewFile
+        | ReviewSlotsFile
         | OrchestrationFile
         | PermissionFile
         | DecisionSeatsFile
@@ -65,6 +67,7 @@ APP_MODELS: dict[
     "members": MemberFile,
     "decision-seats": DecisionSeatsFile,
     "review": ReviewFile,
+    "review-slots": ReviewSlotsFile,
     "orchestration": OrchestrationFile,
     "permissions": PermissionFile,
     "t3-seats": T3SeatsFile,
@@ -437,7 +440,8 @@ def test_named_accounts_are_chosen_cooled_and_hosted_apart(
     # Only an id and a display name are listed; never the directory.
     assert [(a.id, a.label) for a in listed.accounts] == [("work", "工作"), ("a2", "个人")]
     assert "dir" not in listed.model_dump_json() and str(work) not in listed.model_dump_json()
-    status = listed.review["security-reviewer"]
+    status = listed.review["review-verify"]
+    assert status.derived_from == "security-reviewer" and status.source == "review.json"
     assert status.fallback_position == 1 and status.account == "work"
     assert [(c.account, c.available) for c in status.fallbacks] == [
         ("work", True),
@@ -470,13 +474,13 @@ def test_named_accounts_are_chosen_cooled_and_hosted_apart(
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(work))
     claude = Host("claude", "env")
     provider_health.clear(tmp_path, "claude", account="work")
-    mine = list_members(frozenset(), claude).review["security-reviewer"]
+    mine = list_members(frozenset(), claude).review["review-verify"]
     assert mine.account == "work" and mine.native is True
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(personal))
-    other = list_members(frozenset(), claude).review["security-reviewer"]
+    other = list_members(frozenset(), claude).review["review-verify"]
     assert other.account == "work" and other.native is None
     # The host's exclusion of its own CLI does not reach another account of it.
-    excluded = list_members(frozenset({"claude"}), claude).review["security-reviewer"]
+    excluded = list_members(frozenset({"claude"}), claude).review["review-verify"]
     assert excluded.account == "work" and excluded.reason is None
     # An image seat of another account of the same CLI is not the host drawing for itself.
     (tmp_path / "orchestration.json").write_text(json.dumps({"version": 1, "preset": "decision"}))
@@ -959,24 +963,31 @@ def test_unavailable_seat_offers_a_replacement_the_boss_can_use(
                 "seats": {
                     "correctness-reviewer": {"provider": "grok", "model": "shared"},
                     "security-reviewer": {"provider": "grok", "model": "only-here"},
-                    "simplicity-reviewer": {"provider": "pi", "model": "shared"},
-                    "performance-reviewer": {"provider": "codex", "model": "chosen"},
+                    "correctness-reviewer-easy": {"provider": "pi", "model": "shared"},
                 },
             }
         )
     )
     seats = list_members(frozenset({"grok"}), Host("claude")).review
 
-    same_model = seats["correctness-reviewer"].replacement
+    same_model = seats["review-main"].replacement
     assert same_model is not None
     assert same_model.provider == "pi" and same_model.provider_options == {"model": "shared"}
-    other_model = seats["security-reviewer"].replacement
+    other_model = seats["review-verify"].replacement
     assert other_model is not None
     assert other_model.provider == "pi" and other_model.provider_options == {}
-    assert seats["simplicity-reviewer"].available is None
-    assert seats["simplicity-reviewer"].replacement is None
+    assert seats["review-quick"].available is None
+    assert seats["review-quick"].replacement is None
     # A CLI disabled for private tasks runs for no seat, though seats may pick unlisted models.
-    disabled = seats["performance-reviewer"]
+    (tmp_path / "review-slots.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "local": {"review-main": {"provider": "codex", "model": "chosen"}},
+            }
+        )
+    )
+    disabled = list_members(frozenset({"grok"}), Host("claude")).review["review-main"]
     assert disabled.available is False and disabled.reason == "CLI is disabled in the App"
     assert disabled.replacement is not None and disabled.replacement.provider == "pi"
     document = read_members()
@@ -1026,7 +1037,7 @@ def test_missing_clis_mark_members_and_seats_without_replacing_native_seats(
                 "seats": {
                     "correctness-reviewer": unlisted,
                     "security-reviewer": shared,
-                    "simplicity-reviewer": native,
+                    "correctness-reviewer-easy": native,
                 },
             }
         )
@@ -1049,8 +1060,8 @@ def test_missing_clis_mark_members_and_seats_without_replacing_native_seats(
     for member in result.members:
         assert member.error == ("CLI is not installed" if member.provider in missing else None)
     unavailable = [
-        result.review["correctness-reviewer"],
-        result.review["security-reviewer"],
+        result.review["review-main"],
+        result.review["review-verify"],
         result.orchestration.explorer["easy"],
         result.orchestration.worker["hard"],
         result.orchestration.worker_frontend["easy"],
@@ -1064,7 +1075,7 @@ def test_missing_clis_mark_members_and_seats_without_replacing_native_seats(
         else:
             assert seat.replacement is None
         assert not missing.intersection(seat.alternatives)
-    for seat in (result.review["simplicity-reviewer"], result.orchestration.explorer["hard"]):
+    for seat in (result.review["review-quick"], result.orchestration.explorer["hard"]):
         assert seat.native is True and seat.available is None and seat.reason is None
         assert seat.replacement is None
     # A later call resolves afresh, so installing a CLI repairs members and seats immediately.
@@ -1241,7 +1252,7 @@ def test_cooling_clis_disable_seats_and_filter_replacements(
                 "version": 1,
                 "seats": {
                     "correctness-reviewer": {"provider": "grok", "model": "shared"},
-                    "simplicity-reviewer": {"provider": "claude", "model": "shared"},
+                    "security-reviewer": {"provider": "claude", "model": "shared"},
                 },
             }
         )
@@ -1254,14 +1265,14 @@ def test_cooling_clis_disable_seats_and_filter_replacements(
         )
     host = Host("claude")
     result = list_members(frozenset(), host)
-    cooled = result.review["correctness-reviewer"]
+    cooled = result.review["review-main"]
     assert cooled.available is False and "quota" in (cooled.reason or "")
     until = provider_health.active(tmp_path)[("grok", None, "shared")]["until"]
     assert until is not None and until in (cooled.reason or "")
     assert cooled.alternatives == []
     assert cooled.replacement is not None and cooled.replacement.provider == "codebuddy"
-    assert result.review["simplicity-reviewer"].native is True
-    assert result.review["simplicity-reviewer"].available is False
+    assert result.review["review-verify"].native is True
+    assert result.review["review-verify"].available is False
 
     (tmp_path / "orchestration.json").write_text(
         json.dumps(
@@ -1677,7 +1688,7 @@ def test_native_seat_respects_model_pool_before_fallback(
             }
         )
     )
-    status = list_members(frozenset(), Host("codex", "env")).review["correctness-reviewer"]
+    status = list_members(frozenset(), Host("codex", "env")).review["review-main"]
     assert status.model == "allowed" and status.fallback_position == 1 and status.native
     from agentnave.members import role_seat
     from agentnave.seat_fallbacks import select
@@ -1826,6 +1837,16 @@ def test_app_files_naming_a_retired_cli_are_read_without_it(
                 "performance-reviewer": {**devin, "fallbacks": [devin | {"model": "x"}]},
             },
         },
+        "review-slots.json": {
+            "version": 1,
+            "local": {
+                "review-main": {**devin, "fallbacks": [claude]},
+                "review-quick": {**devin, "fallbacks": [devin | {"model": "x"}]},
+            },
+            "t3": {
+                "review-main": [{"instance": "claudeAgent", "model": "claude-opus-4-6"}],
+            },
+        },
         "orchestration.json": {
             "version": 1,
             "explorer": {"easy": devin},
@@ -1875,6 +1896,12 @@ def test_app_files_naming_a_retired_cli_are_read_without_it(
     assert set(review.seats) == {"security-reviewer"}
     assert review.seats["security-reviewer"].provider == "claude"
     assert review.seats["security-reviewer"].fallbacks == []
+    review_slots = _read_app_file("review-slots.json", ReviewSlotsFile, MemberFileError)
+    assert review_slots is not None
+    assert set(review_slots.local) == {"review-main"}
+    assert review_slots.local["review-main"].provider == "claude"
+    assert review_slots.local["review-main"].fallbacks == []
+    assert list(review_slots.t3) == ["review-main"]
     orchestration = _read_app_file("orchestration.json", OrchestrationFile, MemberFileError)
     assert orchestration is not None
     assert orchestration.explorer == {} and orchestration.image_generation is None
@@ -2647,7 +2674,7 @@ def test_review_replacements_image_seat_and_listings_distinguish_claude_accounts
     assert claude_members == {None: ["discussion"], "a1": None, "a2": None}
     assert all(a.available is None and a.reason is None for a in listed.accounts)
 
-    correctness = listed.review["correctness-reviewer"]
+    correctness = listed.review["review-main"]
     assert correctness.available is False
     assert correctness.replacement is not None
     assert correctness.replacement.provider == "claude"
@@ -2663,7 +2690,7 @@ def test_review_replacements_image_seat_and_listings_distinguish_claude_accounts
         assert by_id["a1"].available is False and "concurrency limit" in (by_id["a1"].reason or "")
         assert by_id["a2"].available is False and "auth" in (by_id["a2"].reason or "")
         # Both a1 (full) and a2 (auth) are unavailable, so replacement falls back to codex.
-        rep = listed_busy.review["correctness-reviewer"].replacement
+        rep = listed_busy.review["review-main"].replacement
         assert rep is not None and rep.provider == "codex" and rep.account is None
     finally:
         claim.release()
@@ -3056,3 +3083,152 @@ def test_member_summary_stays_small_keeps_account_modes_and_expands_one_cli(
     assert all(row["accounts"] == ["default", "work"] for row in claude_rows)
     assert claude_rows[0]["default"] is True and claude_rows[1]["default"] is None
     assert [row.provider for row in expanded[13:]] == ["antigravity"]
+
+
+def test_review_slots_catalog_derivation_precedence_and_reserved_ids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave import t3
+    from agentnave.decision_seats import read_decision_seats
+    from agentnave.review_slots import (
+        LEGACY_REVIEW_ROLES,
+        REVIEW_SLOTS,
+        read_review_slots,
+        resolve_local_slots,
+        resolve_t3_slots,
+        review_seats_catalog,
+    )
+    from agentnave.t3_seats import T3SeatsFileError, effective_t3_seats
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(AdapterHooks, "is_installed", _installed_cli)
+
+    catalog = review_seats_catalog()
+    assert [slot.id for slot in catalog.slots] == list(REVIEW_SLOTS)
+    assert set(catalog.legacy_roles) == LEGACY_REVIEW_ROLES
+    assert catalog.legacy_verify_priority == (
+        "adversarial-verifier",
+        "security-reviewer",
+        "architecture-reviewer",
+    )
+
+    # Missing review-slots.json and review.json -> all 3 slots unconfigured.
+    empty_local = resolve_local_slots()
+    assert all(
+        empty_local[s].seat is None and empty_local[s].source == "not_configured"
+        for s in REVIEW_SLOTS
+    )
+
+    # Read-only derivation from review.json respects legacy_verify_priority and ignores non-derived roles.
+    (tmp_path / "review.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "seats": {
+                    "correctness-reviewer": {"provider": "codex", "model": "m-main"},
+                    "architecture-reviewer": {"provider": "claude", "model": "m-arch"},
+                    "security-reviewer": {"provider": "claude", "model": "m-sec"},
+                    "adversarial-verifier": {"provider": "claude", "model": "m-adv"},
+                    "performance-reviewer": {"provider": "pi", "model": "m-perf"},
+                },
+            }
+        )
+    )
+    derived = resolve_local_slots()
+    assert derived["review-main"].seat is not None
+    assert derived["review-main"].seat.model == "m-main"
+    assert derived["review-main"].source == "review.json"
+    assert derived["review-main"].derived_from == "correctness-reviewer"
+    # review-quick is absent in review.json, so it explicitly inherits review-main.
+    assert derived["review-quick"].seat is not None
+    assert derived["review-quick"].seat.model == "m-main"
+    assert derived["review-quick"].inherited_from == "review-main"
+    # adversarial-verifier beats security-reviewer and architecture-reviewer.
+    assert derived["review-verify"].seat is not None
+    assert derived["review-verify"].seat.model == "m-adv"
+    assert derived["review-verify"].derived_from == "adversarial-verifier"
+    assert derived["review-verify"].inherited_from is None
+
+    # When review-slots.json exists, it is the sole truth (never falls back to review.json).
+    (tmp_path / "review-slots.json").write_text(json.dumps({"version": 1, "local": {}, "t3": {}}))
+    sole = resolve_local_slots()
+    assert all(sole[s].seat is None and sole[s].source == "not_configured" for s in REVIEW_SLOTS)
+
+    # Broken review-slots.json raises MemberFileError (never falls back) and sets review_error.
+    (tmp_path / "review-slots.json").write_text("{broken")
+    with pytest.raises(MemberFileError, match="review-slots.json"):
+        read_review_slots()
+    with pytest.raises(MemberFileError, match="review-slots.json"):
+        resolve_local_slots()
+    listed = list_members(frozenset(), Host("codex", "env"))
+    assert listed.review == {} and "review-slots.json" in (listed.review_error or "")
+
+    # T3 activation counts review-slots.json.t3 even when t3-seats.json has no seats or legacy review.
+    monkeypatch.setenv("T3CODE_THREAD_ID", "main-1")
+    t3.reset_t3_mode_cache()
+    codex = Host("codex", "env", "codex")
+    (tmp_path / "orchestration.json").write_text(json.dumps({"version": 1, "preset": "split"}))
+    (tmp_path / "t3-seats.json").write_text(
+        json.dumps({"version": 1, "enabled": True, "seats": [], "review": {}})
+    )
+    # Still broken review-slots.json with empty task seats -> T3 surfaces T3SeatsFileError.
+    with pytest.raises(T3SeatsFileError, match="review-slots.json"):
+        effective_t3_seats(codex)
+    # Corrupt review-slots.json must NOT disable valid T3 task seats.
+    (tmp_path / "t3-seats.json").write_text(
+        json.dumps({"version": 1, "enabled": True, "seats": [_t3_seat_dict("s-1")], "review": {}})
+    )
+    active_with_corrupt_review = effective_t3_seats(codex)
+    assert active_with_corrupt_review is not None and active_with_corrupt_review.is_active()
+    (tmp_path / "t3-seats.json").write_text(
+        json.dumps({"version": 1, "enabled": True, "seats": [], "review": {}})
+    )
+    (tmp_path / "review-slots.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "t3": {"review-main": [{"instance": "codex", "model": "gpt-6", "options": []}]},
+            }
+        )
+    )
+    active_doc = effective_t3_seats(codex)
+    assert active_doc is not None and active_doc.is_active()
+    t3_slots = resolve_t3_slots(active_doc)
+    assert t3_slots["review-main"].candidates[0].model == "gpt-6"
+    assert t3_slots["review-quick"].inherited_from == "review-main"
+    assert t3_slots["review-verify"].inherited_from == "review-main"
+    # Existing review-slots.json with empty t3 suppresses legacy t3-seats.json.review.
+    (tmp_path / "t3-seats.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "enabled": True,
+                "seats": [],
+                "review": {"correctness-reviewer": [{"instance": "codex", "model": "legacy"}]},
+            }
+        )
+    )
+    (tmp_path / "review-slots.json").write_text(json.dumps({"version": 1, "t3": {}}))
+    assert effective_t3_seats(codex) is None
+
+    # Without review-slots.json, an unmapped legacy role alone does not activate T3 orchestration.
+    (tmp_path / "review-slots.json").unlink()
+    (tmp_path / "t3-seats.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "enabled": True,
+                "seats": [],
+                "review": {"performance-reviewer": [{"instance": "codex", "model": "legacy"}]},
+            }
+        )
+    )
+    assert effective_t3_seats(codex) is None
+
+    # Both decision-seats.json and t3-seats.json forbid the 3 new slot IDs and 9 legacy role names.
+    for reserved in (*REVIEW_SLOTS, *sorted(LEGACY_REVIEW_ROLES)):
+        _write_decision_seats(tmp_path, [_custom_seat(reserved, "grok", "read")])
+        with pytest.raises(DecisionSeatsFileError, match="reserved"):
+            read_decision_seats()
+        with pytest.raises(ValidationError, match="reserved"):
+            T3SeatsFile.model_validate({"version": 1, "seats": [_t3_seat_dict(reserved)]})

@@ -292,7 +292,7 @@ test("opens blank the first time: the general and image seats with nothing set, 
       version: 1, preset: "split", explorer: { easy: { provider: "codex", model: "gpt-6.2-astra" } },
       image_generation: { provider: "codex", model: "gpt-6.2-astra" },
     },
-    reviewSeats: { "correctness-reviewer": { provider: "codex", model: "gpt-6.2-astra" } },
+    reviewSeats: { "review-main": { provider: "codex", model: "gpt-6.2-astra" } },
   });
   h.run("bindAdvanced()");
   await h.run("window.AgentNaveDecisionSeats.load()");
@@ -356,9 +356,9 @@ test("an added fallback starts unset and blocks saving until the user picks it o
   h.find(`t3/${cid}/easy/c2/remove`).listeners.click();
   assert.equal(h.t3((t) => t.problem()), null);
 
-  // A review role's blank fallback blocks saving too.
-  h.find("t3/review/security-reviewer/c0/instance").listeners.change({ target: { value: "codex" } });
-  h.find("t3/review/security-reviewer/add").listeners.click();
+  // A review slot's blank fallback blocks saving too.
+  h.find("t3/review/review-verify/c0/instance").listeners.change({ target: { value: "codex" } });
+  h.find("t3/review/review-verify/add").listeners.click();
   assert.match(h.t3((t) => t.problem()), /备选还没选模型/);
 });
 
@@ -619,7 +619,7 @@ test("surfaces save errors without losing draft edits", async () => {
   assert.equal(h.t3((t) => t.changed()), true);
 });
 
-test("supports adding/removing up to 4 candidates, reasoning selection to default, custom card validation, and 9 review roles on the review page", async () => {
+test("supports adding/removing up to 4 candidates, reasoning selection to default, custom card validation, and 3 review slots on the review page", async () => {
   const h = makeHarness({
     t3State: { document: { version: 1, enabled: false, random_candidates: false, seats: [], review: {} }, error: null, t3: SAMPLE_T3 },
   });
@@ -654,16 +654,22 @@ test("supports adding/removing up to 4 candidates, reasoning selection to defaul
   h.find(`t3/${cid}/medium/c1/remove`).listeners.click();
   assert.equal(h.doc().seats[0].candidates.length, 3);
 
-  // The 9 review roles sit on the review page under the shared "评审工位" heading; an edit there marks only that page.
+  // The 3 review slots sit on the review page under the shared "评审工位" heading; an edit there marks only that page and saves to /app/review-slots without writing new slot ids into t3-seats.json.
   assert.equal(h.run('$("t3-review-seats")').children[0].children[0], "评审工位");
-  assert.equal(h.run('$("t3-review-seats")').children[1].children.length, 9);
+  assert.equal(h.run('$("t3-review-seats")').children[1].children.length, 3);
   assert.equal(h.t3((t) => t.reviewChanged()), false);
-  h.find("t3/review/security-reviewer/c0/instance").listeners.change({ target: { value: "codex" } });
-  assert.equal(h.doc().review["security-reviewer"].length, 1);
+  h.find("t3/review/review-verify/c0/instance").listeners.change({ target: { value: "codex" } });
+  assert.equal(h.t3((t) => t.reviewShown())["review-verify"].length, 1);
+  assert.equal(Object.hasOwn(h.doc().review, "review-verify"), false, "new slot ids are never written into t3-seats.json");
   assert.equal(h.t3((t) => t.reviewChanged()), true);
   h.t3((t) => t.discard());
-  h.find("t3/review/security-reviewer/c0/instance").listeners.change({ target: { value: "codex" } });
+  h.find("t3/review/review-verify/c0/instance").listeners.change({ target: { value: "codex" } });
   assert.equal(h.t3((t) => t.seatsChanged()), false);
+  await h.run('$("advanced-save").listeners.click()');
+  const reviewPost = h.calls.find((c) => c.url === "/app/review-slots" && c.method === "POST");
+  assert.ok(reviewPost, "saving T3 review slots posts to /app/review-slots");
+  assert.equal(reviewPost.body.t3["review-verify"].length, 1);
+  assert.equal(h.calls.some((c) => c.url === "/app/t3-seats" && c.method === "POST"), false, "saving only T3 review slots does not post t3-seats.json");
   h.t3((t) => t.addCard("custom"));
   assert.equal(h.t3((t) => t.seatsChanged()), true);
   const readded = h.ownRows()[0].dataset.cid;
@@ -673,7 +679,7 @@ test("supports adding/removing up to 4 candidates, reasoning selection to defaul
   // Turning enabled on then clearing all candidates blocks save with Chinese reason.
   h.find("t3/enabled").listeners.change({ target: { checked: true } });
   h.find(`t3/${readded}/medium/c0/instance`).listeners.change({ target: { value: "" } });
-  h.find("t3/review/security-reviewer/c0/instance").listeners.change({ target: { value: "" } });
+  h.find("t3/review/review-verify/c0/instance").listeners.change({ target: { value: "" } });
   h.find(`t3/${readded}/remove`).listeners.click();
   assert.equal(h.doc().enabled, true);
   assert.equal(h.t3((t) => t.hasCandidates()), false);
@@ -761,7 +767,7 @@ test("shared General / T3 Code segment follows orchestration mode (hidden on mee
 
   // Edit General orchestration and General review seats while viewing T3 -> General dots appear on both pages.
   h.run('setBossMode(orchestration.bosses[0], "split")');
-  h.run('setReviewSeat("security-reviewer", { provider: "codex", model: "gpt-6.2-astra" })');
+  h.run('setReviewSeat("review-verify", { provider: "codex", model: "gpt-6.2-astra" })');
   assert.equal(dotHidden("scope/orchestration/general"), false);
   assert.equal(dotHidden("scope/review/general"), false);
 
@@ -771,7 +777,7 @@ test("shared General / T3 Code segment follows orchestration mode (hidden on mee
   assert.equal(h.run('$("review-seats-group").hidden'), false);
   assert.equal(dotHidden("scope/orchestration/t3"), false);
   assert.equal(dotHidden("scope/orchestration/general"), true);
-  h.find("t3/review/security-reviewer/c0/instance").listeners.change({ target: { value: "codex" } });
+  h.find("t3/review/review-verify/c0/instance").listeners.change({ target: { value: "codex" } });
   assert.equal(dotHidden("scope/review/t3"), false);
 
   // Discard clears every badge-dot and restores the T3 Code button label.
@@ -944,4 +950,22 @@ test("a saved choice of grok alone stays an explicit empty choice, not following
   assert.deepEqual([...h.t3((t) => t.bosses())], []);
   assert.equal(h.t3((t) => t.changed()), false);
   assert.deepEqual(h.doc().bosses, []);
+});
+
+test("hasCandidates ignores retained legacy t3-seats.json review entries when review-slots.json t3 is empty", async () => {
+  const legacyOnly = {
+    version: 1,
+    enabled: true,
+    seats: [],
+    review: { "correctness-reviewer": [{ instance: "codex", model: "gpt-6.2-astra", options: [] }] },
+  };
+  const h = makeHarness({
+    t3State: { document: legacyOnly, error: null, t3: SAMPLE_T3 },
+    reviewSlotsState: { document: { version: 1, local: {}, t3: {} }, error: null },
+  });
+  h.run("bindAdvanced()");
+  await h.run("loadReviewSlots()");
+  await h.t3((t) => t.load());
+  assert.equal(h.t3((t) => t.hasCandidates()), false);
+  assert.equal(h.t3((t) => t.enabled()), false);
 });

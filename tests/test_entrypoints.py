@@ -233,7 +233,13 @@ async def test_role_switches_filter_complete_published_schemas_and_member_fields
             if seats:
                 assert set(start.input_schema["$defs"]["OrchestrationRole"]["enum"]) == seats
             else:
-                assert "seat" not in start.input_schema["properties"]
+                assert "OrchestrationRole" not in start.input_schema.get("$defs", {})
+                assert "seat" in start.input_schema["properties"]
+                assert set(start.input_schema["$defs"]["ReviewSlot"]["enum"]) == {
+                    "review-main",
+                    "review-quick",
+                    "review-verify",
+                }
             for tool in tools.tools:
                 Draft202012Validator.check_schema(tool.input_schema)
                 if tool.output_schema is not None:
@@ -1795,9 +1801,8 @@ async def test_members_read_missing_and_fresh_files_without_preparing_commands(
         }  # restricted_tools is no option since ADR-0136
         seats = {
             "correctness-reviewer": {"provider": "grok", "model": "chosen", "effort": "high"},
+            "correctness-reviewer-easy": {"provider": "grok", "model": "gone"},
             "security-reviewer": {"provider": "codex", "model": "chosen"},
-            "performance-reviewer": {"provider": "grok", "model": "gone"},
-            "simplicity-reviewer": {"provider": "claude", "model": "chosen"},
         }
         roles = {
             "version": 1,
@@ -1817,23 +1822,23 @@ async def test_members_read_missing_and_fresh_files_without_preparing_commands(
         (root / "review.json").write_text(json.dumps({"version": 1, "seats": seats}))
         listed = await client.call_tool("list_members", {})
         review = cast(dict[str, dict[str, object]], _payload(listed.structured_content)["review"])
-        assert "available" not in review["correctness-reviewer"]
-        assert review["correctness-reviewer"]["effort"] == "high"
-        assert "native" not in review["correctness-reviewer"]
-        assert review["security-reviewer"]["available"] is False
-        assert _payload(review["security-reviewer"]["replacement"])["provider"] == "claude"
-        assert review["security-reviewer"]["reason"] == "CLI is excluded by this host"
-        # The host's own CLI goes to its built-in subagent rather than being unavailable.
-        assert "available" not in review["simplicity-reviewer"]
-        assert review["simplicity-reviewer"]["native"] is True
+        assert set(review) == {"review-main", "review-quick", "review-verify"}
+        assert "available" not in review["review-main"]
+        assert review["review-main"]["effort"] == "high"
+        assert "native" not in review["review-main"]
+        assert review["review-verify"]["available"] is False
+        assert _payload(review["review-verify"]["replacement"])["provider"] == "claude"
+        assert review["review-verify"]["reason"] == "CLI is excluded by this host"
         orchestration = cast(
             dict[str, dict[str, dict[str, object]]],
             _payload(listed.structured_content)["orchestration"],
         )
+        # The host's own CLI goes to its built-in subagent rather than being unavailable.
+        assert "available" not in orchestration["explorer"]["easy"]
         assert orchestration["explorer"]["easy"]["native"] is True
         assert orchestration["worker"]["hard"]["available"] is False
         assert orchestration["worker"]["hard"]["effort"] == "high"
-        assert review["security-reviewer"]["alternatives"] == [
+        assert review["review-verify"]["alternatives"] == [
             "claude",
             "codebuddy",
             "grok",
@@ -1841,8 +1846,8 @@ async def test_members_read_missing_and_fresh_files_without_preparing_commands(
             "pi",
         ]
         # An unrestricted task mode accepts any model.
-        assert "available" not in review["performance-reviewer"]
-        assert "alternatives" not in review["performance-reviewer"]
+        assert "available" not in review["review-quick"]
+        assert "alternatives" not in review["review-quick"]
         payload = _payload(listed.structured_content)
         assert "modes" not in payload and payload["restricted"] == ["task"]
         # One summary row per CLI by default; provider expands that CLI into its model rows.
@@ -1888,10 +1893,12 @@ async def test_members_read_missing_and_fresh_files_without_preparing_commands(
             if item["provider"] == "claude"
         )
         assert claude_member["error"] == "CLI is not installed"
-        native_review = _payload(_payload(uninstalled["review"])["simplicity-reviewer"])
+        native_review = _payload(
+            _payload(_payload(uninstalled["orchestration"])["explorer"])["easy"]
+        )
         assert native_review["native"] is True and "available" not in native_review
         replacement = _payload(
-            _payload(_payload(uninstalled["review"])["security-reviewer"])["replacement"]
+            _payload(_payload(uninstalled["review"])["review-verify"])["replacement"]
         )
         assert replacement["provider"] == "codebuddy"
         path.write_text('{"version": 1, "clis": {}, "modes": {"discussion": {}}}', encoding="utf-8")
@@ -2109,15 +2116,29 @@ async def test_members_apply_defaults_and_enforce_each_mode(
         seated = await start({}, role="correctness-reviewer")
         assert seated["effort"] == "high"
         assert seated["defaults_applied"] == [
-            "correctness-reviewer seat",
+            "review-main seat",
             "model",
             "effort",
             "permission_mode",
             "permission_fallback",
-            "access (correctness-reviewer seat)",
+            "seat (legacy alias 'correctness-reviewer' -> 'review-main')",
+            "access (review-main seat)",
             "read-only instruction (access=read)",
         ]
+        assert "Deprecated review role" in str(seated.get("warnings"))
         assert seated["access"] == "read"
+        # Passing seat="review-main" keeps role strictly as a display label (no legacy warning).
+        direct_review = await start({}, seat="review-main", role="security-reviewer")
+        assert direct_review["defaults_applied"] == [
+            "review-main seat",
+            "model",
+            "effort",
+            "permission_mode",
+            "permission_fallback",
+            "access (review-main seat)",
+            "read-only instruction (access=read)",
+        ]
+        assert "warnings" not in direct_review
         # An Explorer/Worker name in role is only a label, even with a configured seat.
         missing_model = await client.call_tool(
             "start_agent",
@@ -2161,7 +2182,7 @@ async def test_members_apply_defaults_and_enforce_each_mode(
         assert "provider (worker-easy seat)" in cast(list[str], inferred["defaults_applied"])
         review = await start({}, role="correctness-reviewer", provider=None)
         assert review["access"] == "read"
-        assert "access (correctness-reviewer seat)" in cast(list[str], review["defaults_applied"])
+        assert "access (review-main seat)" in cast(list[str], review["defaults_applied"])
         # A seat's access is only a default. A Worker investigating read-only gets the
         # read-only instruction, and an Explorer thread may turn to writing when resumed.
         investigating = await start({}, seat="worker-easy", access="read")
@@ -2208,7 +2229,8 @@ async def test_members_apply_defaults_and_enforce_each_mode(
         )
         assert (await start({}, role="correctness-reviewer"))["defaults_applied"] == [
             *applied,
-            "access (correctness-reviewer seat)",
+            "seat (legacy alias 'correctness-reviewer' -> 'review-main')",
+            "access (review-main seat)",
             "read-only instruction (access=read)",
         ]
         (tmp_path / "review.json").write_text(
@@ -4818,7 +4840,7 @@ async def test_review_seat_fallback_dispatch_and_resume(
     )
     async with Client(mcp) as client:
         listed = _payload((await client.call_tool("list_members", {})).structured_content)
-        seat = _payload(_payload(listed["review"])["correctness-reviewer"])
+        seat = _payload(_payload(listed["review"])["review-main"])
         assert seat["model"] == "second" and seat["fallback_position"] == 1
         assert _payload(cast(list[object], seat["fallbacks"])[0])["available"] is True
         started = await _start_and_wait(client, cwd=str(tmp_path), role="correctness-reviewer")
@@ -5032,12 +5054,13 @@ async def test_native_review_role_receipt_names_the_seat_model_and_effort(
         path.write_text(json.dumps({"version": 1, "seats": {"correctness-reviewer": seat}}))
         native = _payload((await client.call_tool("start_agent", args)).structured_content)
         assert native["status"] == "not_started" and native["reason"] == "native_seat"
-        assert native["seat"] == "correctness-reviewer" and native["provider"] == "codex"
+        assert native["seat"] == "review-main" and native["provider"] == "codex"
         assert native["model"] == "native-model" and native["effort"] == "high"
         assert native["message"] == mcp_runtime.native_seat_guidance(
             Host("codex", "env"), "native-model", "high"
         )
         assert "seat_fallback" not in native and "error" not in native
+        assert "Deprecated review role" in str(native.get("warnings"))
         # A declared access that differs from the review seat's default is not refused.
         declared = _payload(
             (await client.call_tool("start_agent", {**args, "access": "write"})).structured_content
@@ -5219,7 +5242,7 @@ async def test_host_cli_modes_and_group_fallback(
             json.dumps({"version": 1, "host_cli": {"claude": "skip"}})
         )
         listed = _payload((await client.call_tool("list_members", {})).structured_content)
-        status = _payload(_payload(listed["review"])["correctness-reviewer"])
+        status = _payload(_payload(listed["review"])["review-main"])
         assert status["available"] is False
         assert "host's own CLI" in str(status["fallbacks"])
         monkeypatch.setattr(mcp_runtime, "HOST", Host("codex", "env"))
@@ -5249,7 +5272,7 @@ async def test_host_cli_modes_and_group_fallback(
             json.dumps({"version": 1, "seats": {"correctness-reviewer": seat}})
         )
         listed = _payload((await client.call_tool("list_members", {})).structured_content)
-        agy_status = _payload(_payload(listed["review"])["correctness-reviewer"])
+        agy_status = _payload(_payload(listed["review"])["review-main"])
         assert agy_status.get("available", True) is True
         assert "native" not in agy_status
         started = await _start_and_wait(client, **args)
@@ -5258,7 +5281,7 @@ async def test_host_cli_modes_and_group_fallback(
             json.dumps({"version": 1, "host_cli": {"antigravity": "subagent"}})
         )
         listed = _payload((await client.call_tool("list_members", {})).structured_content)
-        agy_status = _payload(_payload(listed["review"])["correctness-reviewer"])
+        agy_status = _payload(_payload(listed["review"])["review-main"])
         assert agy_status["native"] is True
         native = _payload((await client.call_tool("start_agent", args)).structured_content)
         assert native["reason"] == "native_seat"
@@ -6536,8 +6559,9 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
                     "write-dead",
                 }
                 assert set(catalog_payload["review"]) == {
-                    "correctness-reviewer",
-                    "security-reviewer",
+                    "review-main",
+                    "review-quick",
+                    "review-verify",
                 }
                 assert "results" not in catalog_payload
                 assert "Nothing was started" in str(catalog_payload["next"])
@@ -6672,7 +6696,9 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
             "write-dead",
         }
         assert t3_cat["seats"]["write-dead"]["available"] is False
-        assert set(t3_cat["review"]) == {"correctness-reviewer", "security-reviewer"}
+        assert set(t3_cat["review"]) == {"review-main", "review-quick", "review-verify"}
+        assert t3_cat["review"]["review-quick"]["inherited_from"] == "review-main"
+        assert t3_cat["review"]["review-verify"]["available"] is False
         assert "clientRequestId" not in catalog_raw
         assert decision.batches == [] and decision.calls == []
 
@@ -6755,28 +6781,29 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
         r0, r1, r2 = cast(list[dict[str, Any]], batch_payload["results"])
         assert r0["status"] == "selected" and r0["seat"] == "worker-hard"
         assert r0["brief_suffix"] == t3_recommend.T3_CHILD_IDENTITY_SUFFIX
-        assert r1["status"] == "selected" and r1["seat"] == "correctness-reviewer"
+        assert r1["status"] == "selected" and r1["seat"] == "review-main"
+        assert "Deprecated review role" in str(r1.get("note"))
         assert r1["brief_suffix"] == (
             f"{t3_recommend.T3_CHILD_IDENTITY_SUFFIX} {READ_ONLY_INSTRUCTIONS}"
         )
         assert r1["candidates"][0]["target"]["options"] == []
-        assert r2["status"] == "unavailable" and r2["seat"] == "security-reviewer"
+        assert r2["status"] == "unavailable" and r2["seat"] == "review-verify"
         assert r2["earliest_reset_at"] == future_a  # earliest of future_a and future_b
         # Decision model saw only usable write seats (write-dead excluded).
         assert len(decision.batches) == 1
         assert set(decision.batches[0][0][1]) == {"worker-easy", "worker-hard"}
 
-        # 7. Unconfigured review role -> error listing configured roles (no auto-swap); access mismatch.
+        # 7. Unconfigured review slot -> not_configured error; access mismatch.
+        _write_t3_seats({**seats_doc, "review": {}})
         unconf_rev = await client.call_tool(
             "recommend_seat",
-            {"tasks": [{"task": "check perf", "access": "read", "seat": "performance-reviewer"}]},
+            {"tasks": [{"task": "check perf", "access": "read", "seat": "review-verify"}]},
         )
-        assert unconf_rev.is_error is True
-        assert "correctness-reviewer" in str(unconf_rev.content)
-        assert "security-reviewer" in str(unconf_rev.content)
+        assert unconf_rev.is_error is True and "not_configured" in str(unconf_rev.content)
+        _write_t3_seats(seats_doc)
         bad_access = await client.call_tool(
             "recommend_seat",
-            {"tasks": [{"task": "edit", "access": "write", "seat": "correctness-reviewer"}]},
+            {"tasks": [{"task": "edit", "access": "write", "seat": "review-main"}]},
         )
         assert bad_access.is_error is True and "read-only" in str(bad_access.content)
         bad_seat_access = await client.call_tool(
@@ -7430,3 +7457,131 @@ async def test_run_round_meeting_seat_fallbacks_and_t3_list_members(
             assert opts == {} and applied == [] and receipt is None
         finally:
             provider_health.clear(root, "codex")
+
+
+@pytest.mark.asyncio
+async def test_review_slots_v2_dispatch_inheritance_aliases_and_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from agentnave import provider_health
+
+    _install_fake_claude(tmp_path, monkeypatch)
+    root = tmp_path / "data"
+    root.mkdir(exist_ok=True)
+    async with Client(mcp) as client:
+        # 1. Unconfigured review-main -> distinct not_configured error; explicit provider+model works.
+        unconfigured = await client.call_tool(
+            "start_agent",
+            {"cwd": str(tmp_path), "seat": "review-main", "role": "主审", "prompt": "ok"},
+        )
+        assert unconfigured.is_error and "not_configured" in str(unconfigured.content)
+        skill_fallback = await _start_and_wait(
+            client,
+            cwd=str(tmp_path),
+            seat="review-main",
+            role="主审",
+            provider="claude",
+            provider_options={"model": "skill-picked"},
+        )
+        assert skill_fallback["model"] == "skill-picked" and skill_fallback["access"] == "read"
+
+        # 2. review-slots.json configures review-main; review-verify inherits it with fresh-thread note.
+        (root / "review-slots.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "local": {
+                        "review-main": {
+                            "provider": "claude",
+                            "model": "main-model",
+                            "effort": "high",
+                        }
+                    },
+                }
+            )
+        )
+        listed = _payload((await client.call_tool("list_members", {})).structured_content)
+        review_map = _payload(listed["review"])
+        assert set(review_map) == {"review-main", "review-quick", "review-verify"}
+        assert _payload(review_map["review-main"])["configured"] is True
+        assert _payload(review_map["review-main"])["source"] == "review-slots.json"
+        assert _payload(review_map["review-verify"])["inherited_from"] == "review-main"
+
+        verified = await _start_and_wait(
+            client, cwd=str(tmp_path), seat="review-verify", role="独立验证"
+        )
+        assert verified["model"] == "main-model" and verified["access"] == "read"
+        assert any(
+            "fresh independent thread" in d for d in cast(list[str], verified["defaults_applied"])
+        )
+        assert "warnings" not in verified
+
+        # 3. Decoupling: seat="review-main" + role="security-reviewer" treats role as label only.
+        decoupled = await _start_and_wait(
+            client, cwd=str(tmp_path), seat="review-main", role="security-reviewer"
+        )
+        assert decoupled["model"] == "main-model"
+        assert "warnings" not in decoupled
+
+        # 4. Legacy alias in seat="adversarial-verifier" maps to review-verify with warning.
+        aliased = await _start_and_wait(
+            client, cwd=str(tmp_path), seat="adversarial-verifier", role="反证"
+        )
+        assert aliased["model"] == "main-model"
+        assert any("legacy alias" in d for d in cast(list[str], aliased["defaults_applied"]))
+        assert any("Deprecated review role" in w for w in cast(list[str], aliased["warnings"]))
+
+        # 5. Explicitly configured review-quick whose candidates are all cooling MUST NOT fall back to review-main.
+        reset_time = datetime.now(UTC) + timedelta(minutes=20)
+
+        def _which(cmd: str) -> str:
+            return f"/usr/bin/{cmd}"
+
+        monkeypatch.setattr("agentnave.adapters.base.shutil.which", _which)
+        (root / "members.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "clis": {
+                        "claude": {"models": {"main-model": {}, "quick-dead": {}}},
+                        "pi": {"models": {"pi-fast": {}}},
+                    },
+                    "modes": {
+                        "task": {
+                            "claude": {
+                                "models": ["main-model", "quick-dead"],
+                                "default": "main-model",
+                            },
+                            "pi": {"models": ["pi-fast"], "default": "pi-fast"},
+                        }
+                    },
+                }
+            )
+        )
+        (root / "review-slots.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "local": {
+                        "review-main": {"provider": "claude", "model": "main-model"},
+                        "review-quick": {"provider": "claude", "model": "quick-dead"},
+                    },
+                }
+            )
+        )
+        provider_health.record(root, "claude", "quota", "quick-dead", reset_time)
+        try:
+            blocked = await client.call_tool(
+                "start_agent",
+                {"cwd": str(tmp_path), "seat": "review-quick", "role": "快审", "prompt": "ok"},
+            )
+            assert blocked.is_error
+            msg = str(blocked.content)
+            assert "quick-dead" in msg
+            assert "no fallback to review-main" in msg
+            assert "Earliest reset:" in msg
+            assert "Suggested replacement:" in msg
+        finally:
+            provider_health.clear(root, "claude")

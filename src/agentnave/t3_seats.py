@@ -10,7 +10,7 @@ has no T3 mode.
 
 from __future__ import annotations
 
-from typing import Annotated, Literal, get_args
+from typing import Literal, get_args
 
 from pydantic import Field, field_validator
 
@@ -21,11 +21,27 @@ from agentnave.members import (
     _read_app_file,  # pyright: ignore[reportPrivateUsage]
 )
 from agentnave.orchestration_roles import (
+    FORBIDDEN_T3_OPTION_IDS as FORBIDDEN_T3_OPTION_IDS,
+)
+from agentnave.orchestration_roles import (
     OrchestrationFile,
     SeatMetadata,
     StrictModel,
     role_catalog,
     validate_seat_cards,
+)
+from agentnave.orchestration_roles import (
+    T3Candidate as T3Candidate,
+)
+from agentnave.orchestration_roles import (
+    T3Option as T3Option,
+)
+from agentnave.orchestration_roles import (
+    T3ReviewCandidates as T3ReviewCandidates,
+)
+from agentnave.review_slots import (
+    RESERVED_REVIEW_IDS,
+    has_t3_review_slot_candidates,
 )
 from agentnave.t3 import current_t3_mode
 
@@ -39,24 +55,6 @@ type T3Boss = Literal["claude", "codex", "antigravity", "codebuddy"]
 type LegacyT3Boss = Literal["grok", "pi"]
 T3_BOSS_IDS: frozenset[str] = frozenset(get_args(T3Boss.__value__))
 
-# Options that control permissions, sandbox, execution mode, or service tiers must never be stored
-# in T3 seat candidates (ADR-0121).
-FORBIDDEN_T3_OPTION_IDS = frozenset(
-    {
-        "mode",
-        "sandbox",
-        "multitask",
-        "permission",
-        "permissionmode",
-        "approvalpolicy",
-        "runtimemode",
-        "fastmode",
-        "ultracode",
-        "servicetier",
-        "cyberaccessprogram",
-    }
-)
-
 REVIEW_ROLES: frozenset[str] = frozenset(get_args(ReviewRole.__value__))
 
 
@@ -64,59 +62,10 @@ class T3SeatsFileError(MemberFileError):
     """t3-seats.json cannot be read or validated."""
 
 
-def _non_empty_trimmed(value: str, what: str) -> str:
-    if not value or value != value.strip():
-        raise ValueError(f"{what} must be non-empty without leading or trailing whitespace")
-    return value
-
-
-class T3Option(StrictModel):
-    """One T3 reasoning option passed in delegate_task target.options."""
-
-    id: str
-    value: str
-
-    @field_validator("id")
-    @classmethod
-    def allowed_id(cls, value: str) -> str:
-        _non_empty_trimmed(value, "option id")
-        if value.lower() in FORBIDDEN_T3_OPTION_IDS:
-            raise ValueError(f"option id {value!r} is not allowed in T3 seat candidates")
-        return value
-
-    @field_validator("value")
-    @classmethod
-    def non_empty_value(cls, value: str) -> str:
-        if not value or not value.strip():
-            raise ValueError("option value must be a non-empty string")
-        return value
-
-
-class T3Candidate(StrictModel):
-    """One ordered T3 target candidate: provider instance, model, and optional reasoning option."""
-
-    instance: str
-    model: str
-    options: list[T3Option] = Field(default_factory=list[T3Option], max_length=1)
-
-    @field_validator("instance")
-    @classmethod
-    def valid_instance(cls, value: str) -> str:
-        return _non_empty_trimmed(value, "instance")
-
-    @field_validator("model")
-    @classmethod
-    def valid_model(cls, value: str) -> str:
-        return _non_empty_trimmed(value, "model")
-
-
 class T3Seat(SeatMetadata):
     """One T3 task seat; 0 candidates means saved without models yet and excluded from selection."""
 
     candidates: list[T3Candidate] = Field(default_factory=list[T3Candidate], max_length=4)
-
-
-type T3ReviewCandidates = Annotated[list[T3Candidate], Field(max_length=4)]
 
 
 class T3SeatsFile(StrictModel):
@@ -144,13 +93,13 @@ class T3SeatsFile(StrictModel):
     def valid_seats(cls, seats: list[T3Seat]) -> list[T3Seat]:
         validate_seat_cards(seats)
         for seat in seats:
-            if seat.id in REVIEW_ROLES:
-                raise ValueError(f"seat id {seat.id!r} is reserved for a review role")
+            if seat.id in RESERVED_REVIEW_IDS:
+                raise ValueError(f"seat id {seat.id!r} is reserved for a review slot or role")
         return seats
 
     def has_candidates(self) -> bool:
-        return any(seat.candidates for seat in self.seats) or any(
-            candidates for candidates in self.review.values()
+        return any(seat.candidates for seat in self.seats) or has_t3_review_slot_candidates(
+            self.review
         )
 
     def is_active(self) -> bool:
@@ -255,8 +204,13 @@ def effective_t3_seats(host: Host) -> T3SeatsFile | None:
         if general == "off":
             return None
         raise
-    if document is None or not document.is_active() or _t3_mode(host, document) is None:
+    if document is None or _t3_mode(host, document) is None:
         return None
+    try:
+        if not document.is_active():
+            return None
+    except MemberFileError as exc:
+        raise T3SeatsFileError(str(exc)) from exc
     return document
 
 

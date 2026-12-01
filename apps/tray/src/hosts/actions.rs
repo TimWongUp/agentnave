@@ -172,7 +172,8 @@ impl Hosts {
         for (name, embedded) in skill::OPTIONAL {
             if let Some(path) = host.optional(name) {
                 let wanted = install_missing && self.skill_wanted(host.id, name);
-                changed |= self.ensure_one(host, &path, embedded, wanted)?;
+                let defer_update = *name == "agentnave-review" && self.service_behind();
+                changed |= self.ensure_one_with(host, &path, embedded, wanted, defer_update)?;
             }
         }
         Ok(changed)
@@ -211,6 +212,16 @@ impl Hosts {
         embedded: skill::Files,
         install_missing: bool,
     ) -> Result<bool, String> {
+        self.ensure_one_with(host, path, embedded, install_missing, false)
+    }
+    fn ensure_one_with(
+        &self,
+        host: &Host,
+        path: &Path,
+        embedded: skill::Files,
+        install_missing: bool,
+        defer_update: bool,
+    ) -> Result<bool, String> {
         let state = skill::state(path, &self.context.home, embedded);
         // Another copy is the App's to replace, like a missing one.
         let missing = state["state"] == "missing" || state["state"] == "external";
@@ -219,7 +230,7 @@ impl Hosts {
         let outdated = state["state"] == "app"
             && crate::update::parse(state["version"].as_str().unwrap_or_default())
                 < crate::update::parse(VERSION);
-        if (missing && install_missing) || outdated {
+        if (missing && install_missing) || (outdated && !defer_update) {
             skill::install(
                 path,
                 &self.context.app,

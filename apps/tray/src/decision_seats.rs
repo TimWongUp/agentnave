@@ -50,7 +50,7 @@ fn reserved(id: &str) -> bool {
             id.strip_prefix(prefix)
                 .is_some_and(|rest| matches!(rest, "-easy" | "-medium" | "-hard"))
         });
-    fixed || id == "image-generator" || id == "auto" || crate::members::REVIEW_ROLES.contains(&id)
+    fixed || id == "image-generator" || id == "auto" || crate::review_slots::is_reserved_id(id)
 }
 
 fn validate_seat(seat: &Value, what: &str) -> Result<(), String> {

@@ -170,14 +170,15 @@ pub(crate) fn sync_orchestration(
         }
     }
     if let Ok(t3) = crate::t3_seats::read(root) {
-        let t3 = t3.filter(crate::t3_seats::is_active);
+        let review_t3 = crate::review_slots::has_t3_candidates_in_root(root);
+        let t3 = t3.filter(|doc| crate::t3_seats::is_active_with_review(doc, review_t3));
         failures.extend(hosts.sync_rules(&document, t3.as_ref(), also));
     }
     failures.extend(hosts.sync_main_skills());
     failures
 }
 /// The global rules files with whether each carries the current orchestration block.
-pub(super) fn rule_files(root: &Path, host_state: &Mutex<Option<Hosts>>) -> Value {
+pub(crate) fn rule_files(root: &Path, host_state: &Mutex<Option<Hosts>>) -> Value {
     let guard = host_state.lock().unwrap_or_else(|p| p.into_inner());
     let home = guard
         .as_ref()
@@ -191,10 +192,11 @@ pub(super) fn rule_files(root: &Path, host_state: &Mutex<Option<Hosts>>) -> Valu
         &crate::members::read_orchestration(root).unwrap_or_else(|_| json!({"preset": "off"})),
         root,
     );
+    let review_t3 = crate::review_slots::has_t3_candidates_in_root(root);
     let t3 = crate::t3_seats::read(root)
         .ok()
         .flatten()
-        .filter(crate::t3_seats::is_active);
+        .filter(|doc| crate::t3_seats::is_active_with_review(doc, review_t3));
     crate::rules::list(&installed, &connected, &home, &document, t3.as_ref())
 }
 pub(crate) fn skill_request(method: &str) -> Response {

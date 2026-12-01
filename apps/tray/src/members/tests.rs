@@ -687,6 +687,7 @@ fn app_file_samples_agree_with_the_server() {
         let check: fn(&Value) -> Result<(), String> = match name.as_str() {
             "members" => validate,
             "review" => validate_review,
+            "review-slots" => crate::review_slots::validate,
             "orchestration" => |document| {
                 let mut document = document.clone();
                 normalize_orchestration(&mut document)?;

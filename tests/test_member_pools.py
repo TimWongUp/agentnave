@@ -133,7 +133,7 @@ def test_orchestration_hides_task_catalogue_and_resolves_seats_from_clis(
     assert not listed.orchestration.worker_writing.get("easy")
     native = list_members(frozenset({"pi"}), Host("pi", "env")).orchestration.worker_writing["hard"]
     assert native.native and native.available is None and native.replacement is None
-    assert listed.review["correctness-reviewer"].available is None
+    assert listed.review["review-main"].available is None
     assert all(member.modes == ["discussion"] for member in listed.members)
     default = next(member for member in listed.members if member.default)
     assert default.model == "shared" and default.default == ["discussion"]
@@ -233,12 +233,12 @@ async def test_seats_and_meetings_reject_the_cli_pool_without_rebinding(
         listed.orchestration.worker["easy"],
         listed.orchestration.worker_writing["hard"],
         listed.orchestration.image_generation,
-        listed.review["correctness-reviewer"],
+        listed.review["review-main"],
     ):
         assert status.model == "old" and status.available is False
         assert status.reason is not None and "not allowed in CLI" in status.reason
     # An invalid native binding also reports the CLI boundary.
-    native = list_members(frozenset({"pi"}), Host("pi", "env")).review["correctness-reviewer"]
+    native = list_members(frozenset({"pi"}), Host("pi", "env")).review["review-main"]
     assert native.native and native.available is False
     native_specialist = list_members(frozenset({"pi"}), Host("pi", "env")).orchestration
     assert native_specialist.worker_writing["hard"].native
@@ -249,6 +249,7 @@ async def test_seats_and_meetings_reject_the_cli_pool_without_rebinding(
             {"seat": "worker-easy"},
             {"seat": "worker-writing-hard"},
             {"seat": "image-generator"},
+            {"seat": "review-main"},
             {"role": "correctness-reviewer"},
         ):
             result = await client.call_tool(

@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "local": {},
+  "t3": {
+    "security-reviewer": [
+      {
+        "instance": "codex",
+        "model": "gpt-6.2-sol",
+        "options": []
+      }
+    ]
+  }
+}

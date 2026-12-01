@@ -81,18 +81,20 @@ _RECOMMEND_DESC_DECISION = (
     "List the T3 Code seat catalog (when tasks is omitted or empty) or choose T3 seats and "
     "ordered delegate_task targets for 1–8 tasks; never starts anything. Seats are this "
     "machine's T3 instances, not for target.environmentId.\n\n"
-    "Omit tasks or pass [] to read configured T3 task seats, review roles, mode, and "
+    "Omit tasks or pass [] to read configured T3 task seats, review slots "
+    "(review-main, review-quick, review-verify), mode, and "
     "random_candidates without calling the decision model or creating a clientRequestId. "
     "With 1–8 tasks in decision mode, omit seat so the decision model picks among usable task "
     "seats with matching access (skipped when only one fits), or pass explicit seat (fixed role "
-    "name such as worker-easy, custom T3 seat id from the catalog, or review role name) to skip "
+    "name such as worker-easy, custom T3 seat id from the catalog, or review slot "
+    "review-main/review-quick/review-verify) to skip "
     "the decision model. For an access='read' investigation that may continue into edits in the "
     "same child thread, pass may_implement=true (or an explicit non-image writable seat) to pick "
     "a writable seat while keeping the first turn read-only. {image} Returns ordered "
     "T3 targets (options always included, [] when none), a uuid4 clientRequestId, and "
     "brief_suffix (child identity plus read-only/staged/image guidance when applicable). "
-    "Errors start with a code: seat_required, not_enabled, config_error, no_key, network, "
-    "rate_limited, auth, rejected, or bad_response. Follow receipt next to call T3's "
+    "Errors start with a code: seat_required, not_enabled, not_configured, config_error, no_key, "
+    "network, rate_limited, auth, rejected, or bad_response. Follow receipt next to call T3's "
     "delegate_task once per selected item."
 )
 
@@ -100,26 +102,28 @@ _RECOMMEND_DESC_BOSS = (
     "List the T3 Code seat catalog (when tasks is omitted or empty) or resolve explicit T3 "
     "seats into ordered delegate_task targets for 1–8 tasks; never starts anything. Seats are "
     "this machine's T3 instances, not for target.environmentId.\n\n"
-    "Omit tasks or pass [] to read configured T3 task seats, review roles, mode, and "
+    "Omit tasks or pass [] to read configured T3 task seats, review slots "
+    "(review-main, review-quick, review-verify), mode, and "
     "random_candidates without creating a clientRequestId. With 1–8 tasks in this mode the "
     "boss chooses seats: pass seat on every item using a fixed role name (such as worker-easy "
     "or explorer-web-hard), a custom T3 seat id from the catalog returned by recommend_seat(), "
-    "or a review role name; omitting seat fails with seat_required and lists available seats "
+    "or a review slot (review-main, review-quick, review-verify); omitting seat fails with "
+    "seat_required and lists available seats "
     "without calling any decision model. For an access='read' investigation that may continue into "
     "edits in the same child thread, pass may_implement=true and/or an explicit non-image "
     "writable seat to keep the first turn read-only on a writable seat. {image} "
     "Returns ordered T3 targets (options always included, [] when none), a uuid4 "
     "clientRequestId, and brief_suffix (child identity plus read-only/staged/image guidance "
-    "when applicable). Errors start with a code: seat_required, not_enabled, config_error. "
-    "Follow receipt next to call T3's delegate_task once per selected item."
+    "when applicable). Errors start with a code: seat_required, not_enabled, not_configured, "
+    "config_error. Follow receipt next to call T3's delegate_task once per selected item."
 )
 
 _LIST_MEMBERS_DESC = (
     "Read AgentNave meeting members, accounts, and permissions afresh.\n\n"
     "In T3 Code main threads, members lists meeting (discussion) CLIs only—use it for "
     "meetings, not for dispatching tasks or reviews. To inspect T3 task seats and review "
-    "roles, call recommend_seat() without tasks. members is summarized per CLI; pass provider "
-    "for its model rows."
+    "slots (review-main, review-quick, review-verify), call recommend_seat() without tasks. "
+    "members is summarized per CLI; pass provider for its model rows."
 )
 
 # The recommendation description names image seats only once the catalog holds one with a model.
@@ -176,11 +180,12 @@ async def t3_recommend_seat(
         Annotated[list[T3RecommendTask], Field(max_length=MAX_T3_TASKS)] | None,
         Field(
             description=(
-                "Omit or pass [] to list the T3 seat and review role catalog without calling the "
+                "Omit or pass [] to list the T3 seat and review slot catalog without calling the "
                 "decision model; or pass 1–8 tasks to resolve T3 seats and ordered delegate_task "
                 "targets (each item specifies task, access read/write, optional may_implement for "
                 "staged access='read' investigations, and seat—fixed role name such as worker-easy, "
-                "custom T3 seat id from recommend_seat(), or review role name; required in "
+                "custom T3 seat id from recommend_seat(), or review slot "
+                "review-main/review-quick/review-verify; required in "
                 "split/custom, optional in decision mode)."
             ),
         ),
@@ -191,7 +196,7 @@ async def t3_recommend_seat(
 
     try:
         doc = effective_t3_seats(runtime.HOST)
-    except T3SeatsFileError as exc:
+    except (T3SeatsFileError, MemberFileError) as exc:
         raise ToolError(f"config_error: {exc}") from None
     mode = t3_host_mode(runtime.HOST)
     if doc is None or mode is None:

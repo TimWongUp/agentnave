@@ -1530,7 +1530,9 @@ fn optional_skill_switch_installs_when_on_and_removes_any_copy_when_off() {
     assert_eq!(on["ok"], true);
     assert_eq!(state(&hosts)["state"], "app");
     assert_eq!(on["host"]["skills"]["agentnave-review"]["enabled"], true);
-    assert!(review.join("references/reviewers.md").is_file());
+    for (rel, _) in skill::OPTIONAL[0].1 {
+        assert!(review.join(rel).is_file(), "missing embedded file {rel}");
+    }
 
     hosts.action("skill", &switch(false)).unwrap();
     assert_eq!(state(&hosts)["state"], "missing");
@@ -1556,6 +1558,61 @@ fn optional_skill_switch_installs_when_on_and_removes_any_copy_when_off() {
             .unwrap()
             .contains("评审")
     );
+}
+
+#[test]
+fn review_skill_update_waits_while_service_is_behind() {
+    let (_temp, mut hosts) = fixture();
+    let h = host(&hosts, "pi");
+    let review = h.optional("agentnave-review").unwrap();
+    executable_file(&hosts.context.search[0].join("pi"), "#!/bin/sh\nexit 99\n");
+    save(
+        &h.config,
+        &json!({"mcpServers":{"agentnave":{
+            "command":hosts.launcher(),
+            "env":{"AGENTNAVE_HOST":"pi"}
+        }}})
+        .to_string(),
+    );
+    // Install the skill explicitly first (user toggle is unaffected by service_behind),
+    // then downgrade its version marker to simulate an older app-managed copy on disk.
+    let on = hosts
+        .action(
+            "skill",
+            &json!({"id":"pi","skill":"agentnave-review","enabled":true}),
+        )
+        .unwrap();
+    assert_eq!(on["ok"], true);
+    save(&review.join(".agentnave-app"), "0.1.0\n");
+    let manifest_path = review.join(".agentnave-app-manifest.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    manifest["version"] = json!("0.1.0");
+    save(&manifest_path, &manifest.to_string());
+    let state = |hosts: &Hosts| skill::state(&review, &hosts.context.home, skill::OPTIONAL[0].1);
+    assert_eq!(state(&hosts)["state"], "app");
+    assert_eq!(state(&hosts)["version"], "0.1.0");
+
+    assert!(hosts.service_behind());
+    hosts.refresh();
+    assert_eq!(
+        state(&hosts)["version"],
+        "0.1.0",
+        "auto refresh must defer overwriting outdated agentnave-review while service is behind"
+    );
+
+    // Once the service catches up, refresh updates the outdated copy.
+    let site = hosts
+        .context
+        .home
+        .join(".local/share/uv/tools/agentnave/lib/python3.12/site-packages");
+    fs::remove_dir_all(site.join("agentnave-0.22.0.dist-info")).unwrap();
+    save(
+        &site.join(format!("agentnave-{VERSION}.dist-info/entry_points.txt")),
+        "[console_scripts]\nagentnave-mcp = agentnave.relay:main\n",
+    );
+    assert!(!hosts.service_behind());
+    hosts.refresh();
+    assert_eq!(state(&hosts)["version"], VERSION);
 }
 
 #[test]

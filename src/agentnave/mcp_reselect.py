@@ -18,7 +18,9 @@ from agentnave.members import role_seat
 
 def selectable_choices(seat_name: str, host: Host, *, explicit: bool) -> int:
     """How many configured choices a start may go through; 1 when nothing may be switched."""
-    configured = None if explicit else role_seat(seat_name, host)
+    if explicit or not seat_name:
+        return 1
+    configured = role_seat(seat_name, host)
     return 1 + len(configured.fallbacks) if configured else 1
 
 

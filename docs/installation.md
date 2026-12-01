@@ -78,8 +78,8 @@ variable is not set there. Launched from Finder it does not inherit shell variab
 directory set in the shell, run the executable inside the App from a terminal.
 
 高级编排的工位选择保存在同一数据根的 `orchestration.json`（默认
-`~/.agentnave/orchestration.json`）；CLI 可用模型与员工确认保存在 `members.json`，评审工位
-保存在 `review.json`。App 的「设置 → 编排」负责保存编排配置，并按已接入的 boss
+`~/.agentnave/orchestration.json`）；CLI 可用模型与员工确认保存在 `members.json`，评审槽位
+保存在 `review-slots.json`（旧版 `review.json` 只在新文件不存在时只读推导，见 ADR-0140）。App 的「设置 → 编排」负责保存编排配置，并按已接入的 boss
 更新其全局规则中的 AgentNave 块。修改后用 `list_members.orchestration` 核对当前宿主的
 有效档位和工位；直接改 JSON 不会替 App 更新宿主规则。
 
@@ -585,7 +585,7 @@ Invalid `version`, `max_running` or `account_concurrency` makes calls fail with 
 cleanup until fixed. Invalid `history_retention_days` only disables history cleanup and logs a
 service warning; calls still work. Orphan resource cleanup and expiration of empty pending
 handovers after 90 days run independently of the history retention setting. For hand-written
-`members.json`, `orchestration.json`, `review.json` and `permissions.json` on a headless host
+`members.json`, `orchestration.json`, `review-slots.json` and `permissions.json` on a headless host
 without the App, see [linux-headless.md](linux-headless.md).
 
 ## Upgrade, repair, and rollback

@@ -200,7 +200,12 @@ def dispatch_metrics(tasks: Sequence[Task]) -> dict[str, Any]:
         "auto_released": released,
         "auto_released_ratio": ratio(released, len(isolated)),
         "by_provider": dict(Counter(t.provider for t in tasks).most_common()),
-        "by_seat": dict(Counter(str(t.body.get("seat") or "(none)") for t in tasks).most_common()),
+        "by_seat": dict(
+            Counter(_text(t.body.get("seat")) or "(none)" for t in tasks).most_common()
+        ),
+        "by_role": dict(
+            Counter(_text(t.body.get("role")) or "(none)" for t in tasks).most_common()
+        ),
     }
 
 
@@ -246,6 +251,7 @@ def render(metrics: dict[str, Any]) -> str:
         f"自动释放 {x['auto_released']}（{_pct(x['auto_released_ratio'])}）",
         f"按 provider：{_counts(x['by_provider'])}",
         f"按 seat：{_counts(x['by_seat'])}",
+        f"按 role：{_counts(x['by_role'])}",
     ]
     return "\n".join(lines)
 

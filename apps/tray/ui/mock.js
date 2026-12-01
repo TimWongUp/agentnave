@@ -73,10 +73,25 @@
     });
     window.postMessage({ type: "agentnave:terminal", action: "exited", session: event.data.session, code: 0 }, "*");
   });
+  const mockReviewSlots = {
+    slots: [
+      { id: "review-main", name_zh: "主审", name_en: "Primary", hint_zh: "默认主力评审：完整 diff、行为缺陷与规格契约", hint_en: "Default reviewer: full diff, behavior defects, spec & contract", fallback_slot: null, unset_zh: "未设（默认自动选）", unset_en: "Unset (auto-pick)" },
+      { id: "review-quick", name_zh: "快审", name_en: "Quick", hint_zh: "小型局部改动用；宜配快模型", hint_en: "For small local changes; prefer a fast model", fallback_slot: "review-main", unset_zh: "同主审", unset_en: "Same as Primary" },
+      { id: "review-verify", name_zh: "独立验证", name_en: "Verify", hint_zh: "高危二意见、整改反证与争议阻断项核实", hint_en: "High-risk second pass, adversarial check, disputed blockers", fallback_slot: "review-main", unset_zh: "同主审（新线程）", unset_en: "Same as Primary (fresh thread)" },
+    ],
+    document: {
+      version: 1,
+      local: {
+        "review-main": { provider: "codex", model: "gpt-6.1-sol", effort: "high", fallbacks: [{ provider: "claude", model: "claude-3-7-sonnet" }, { provider: "codex", model: "gpt-5.4-turbo", effort: "low" }] },
+      },
+      t3: {},
+    },
+    error: null,
+  };
   const mockMembersData = {
     accounts: { accounts: mockAccounts, error: null },
     provider_health: mockHealth,
-    review: { version: 1, seats: { "security-reviewer": { provider: "codex", model: "gpt-6.1-sol", effort: "high", fallbacks: [{ provider: "claude", model: "claude-3-7-sonnet" }, { provider: "codex", model: "gpt-5.4-turbo", effort: "low" }] } } },
+    review: { version: 1, seats: {} },
     permissions: { version: 1, clis: { codex: "auto", claude: "full" } },
     document: {
       version: 1,
@@ -1299,6 +1314,7 @@ All checks passed!
     if (path === "/app/orchestration") return structuredClone(mockOrchestration);
     if (path === "/app/decision-seats") return { ...structuredClone(mockDecision), key_set: mockDecision.keys[mockDecision.document?.decision_provider || "gemini"] === true };
     if (path === "/app/t3-seats") return { document: null, error: null, t3: { detected: false, instances: [] } };
+    if (path === "/app/review-slots") return structuredClone(mockReviewSlots);
     if (path.split("?")[0] === "/app/decision-models") {
       const provider = new URLSearchParams(path.split("?")[1]).get("provider");
       return { provider, models: (mockDecisionModels[provider] || []).map((id) => ({ id, name: id })) };
@@ -1394,6 +1410,7 @@ All checks passed!
     if (path === "/app/provider-health/clear") { const entry = mockHealth[body.provider]; if (entry) { if (body.model) delete entry.models?.[body.model]; else if (body.group) delete entry.groups?.[body.group]; else delete entry.default; } return { cleared: true }; }
     if (path === "/app/members") { mockMembersData.document = structuredClone(body); return { saved: true }; }
     if (path === "/app/review") { mockMembersData.review = structuredClone(body); return { saved: true }; }
+    if (path === "/app/review-slots") { mockReviewSlots.document = structuredClone(body); return { saved: true }; }
     if (path === "/app/permissions") { mockMembersData.permissions = structuredClone(body); return { saved: true }; }
     if (path === "/app/decision-seats") { mockDecision.document = structuredClone(body); return { saved: true }; }
     if (path === "/app/decision-key") {
