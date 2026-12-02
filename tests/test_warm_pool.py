@@ -667,3 +667,134 @@ async def test_close_waits_for_inflight_admit_and_ends_its_process(tmp_path: Pat
     await close_task
     assert len(pool) == 0
     assert not proc.alive()
+
+
+@pytest.mark.asyncio
+async def test_ending_tree_still_counted_after_root_reports_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pool = WarmPool(keep_seconds=60, limit=6, max_memory_bytes=1000)
+    p1 = KeptProcess.adopt(
+        await spawn_process((sys.executable, "-c", "import time; time.sleep(60)"), tmp_path),
+        (),
+        _turn(tmp_path, "work", None),
+    )
+    p2 = KeptProcess.adopt(
+        await spawn_process((sys.executable, "-c", "import time; time.sleep(60)"), tmp_path),
+        (),
+        _turn(tmp_path, "work", None),
+    )
+    p3 = KeptProcess.adopt(
+        await spawn_process((sys.executable, "-c", "import time; time.sleep(60)"), tmp_path),
+        (),
+        _turn(tmp_path, "work", None),
+    )
+    try:
+        assert p1.pid and p2.pid and p3.pid
+        assert pool.keep("codex", "s1", p1, memory_snapshot={p1.pid: 600})
+        # Evict p1 into _ending, then simulate the root reporting completion while descendants remain.
+        assert pool.keep("codex", "s2", p2, memory_snapshot={p1.pid: 600, p2.pid: 600})
+        orig_alive = KeptProcess.alive
+
+        def root_exited(self: KeptProcess) -> bool:
+            return False if self is p1 else orig_alive(self)
+
+        monkeypatch.setattr(KeptProcess, "alive", root_exited)
+        assert p1.pid in pool._tracked_pids(p3)  # pyright: ignore[reportPrivateUsage]
+        assert not pool.keep(
+            "codex", "s3", p3, memory_snapshot={p1.pid: 600, p2.pid: 600, p3.pid: 500}
+        )
+        assert len(pool) == 1 and pool.serves("codex", "s2", ())
+    finally:
+        await pool.close()
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_admit_sampling_ends_process_without_keeping(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_sampler(pids: Iterable[int]) -> dict[int, int]:
+        entered.set()
+        release.wait(timeout=5)
+        return {pid: 100 for pid in pids}
+
+    monkeypatch.setattr(warm_pool, "sample_process_trees_bytes", slow_sampler)
+    manager = InvocationManager()
+    try:
+        request = InvocationRequest("codex", "work", tmp_path)
+        invocation_id = manager.start(request, prepared=_turn(tmp_path, "work", None))
+        assert await asyncio.to_thread(entered.wait, 10)
+        cancel_task = asyncio.create_task(manager.cancel(invocation_id))
+        await asyncio.sleep(0.05)
+        release.set()
+        first = await cancel_task
+        assert first.status is InvocationStatus.SUCCEEDED
+        assert first.session_id is not None
+        if os.name == "posix":
+            assert await _gone(_pid(first))
+        second = await _run(manager, tmp_path, "again", first.session_id)
+        assert _pid(second) != _pid(first)
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_wall_clock_advance_expires_entry_when_monotonic_pauses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mono = 1000.0
+    wall = 2000.0
+    monkeypatch.setattr(
+        warm_pool, "time", SimpleNamespace(monotonic=lambda: mono, time=lambda: wall)
+    )
+    pool = WarmPool(keep_seconds=5)
+    kept = KeptProcess.adopt(
+        await spawn_process((sys.executable, "-c", "import time; time.sleep(60)"), tmp_path),
+        (),
+        _turn(tmp_path, "work", None),
+    )
+    try:
+        assert kept.pid is not None
+        assert pool.keep("codex", "s1", kept, memory_snapshot={kept.pid: 1024})
+        assert pool.serves("codex", "s1", ())
+        # Simulate macOS/Linux host sleep: monotonic pauses while wall clock advances past TTL.
+        wall += 6.0
+        assert not pool.serves("codex", "s1", ())
+        assert pool.take("codex", "s1") is None
+        await pool.ended("codex", "s1")
+        assert not kept.alive()
+    finally:
+        await pool.close()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_admit_task_ends_its_process(tmp_path: Path) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_sampler(pids: Iterable[int]) -> dict[int, int]:
+        entered.set()
+        release.wait(timeout=5)
+        return {pid: 100 for pid in pids}
+
+    pool = WarmPool(keep_seconds=60, limit=6, max_memory_bytes=1000, memory_sampler=slow_sampler)
+    proc = KeptProcess.adopt(
+        await spawn_process((sys.executable, "-c", "import time; time.sleep(60)"), tmp_path),
+        (),
+        _turn(tmp_path, "work", None),
+    )
+    try:
+        admit_task = asyncio.create_task(pool.admit("codex", "s1", proc))
+        assert await asyncio.to_thread(entered.wait, 5)
+        admit_task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await admit_task
+        await pool.ended("codex", "s1")
+        assert len(pool) == 0
+        assert not proc.alive()
+    finally:
+        await pool.close()

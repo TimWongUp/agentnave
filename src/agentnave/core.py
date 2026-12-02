@@ -1353,7 +1353,14 @@ class InvocationManager:
         ):
             try:
                 kept.settle(result.session_id)
-                await self._pool.admit(record.request.provider, result.session_id, kept)
+                admitted = await self._pool.admit(
+                    record.request.provider,
+                    result.session_id,
+                    kept,
+                    should_keep=lambda: not record.cancel_event.is_set() and not self._closed,
+                )
+                if not admitted and (record.cancel_event.is_set() or self._closed):
+                    await self._pool.ended(record.request.provider, result.session_id)
                 return
             except Exception:
                 logging.getLogger(__name__).exception(

@@ -242,10 +242,26 @@ class _Entry:
     timer: asyncio.TimerHandle
     on_exit: Callable[[asyncio.Task[ProviderCompletion]], None]
     keep_until: float
+    keep_until_wall: float | None = None
 
     def release(self) -> None:
         self.timer.cancel()
         self.kept.supervised.completion.remove_done_callback(self.on_exit)
+
+
+def _wall_now() -> float | None:
+    wall = getattr(time, "time", None)
+    if callable(wall):
+        value = wall()
+        if isinstance(value, (int, float)):
+            return float(value)
+    return None
+
+
+def _is_expired(entry: _Entry, now: float, wall: float | None) -> bool:
+    return now >= entry.keep_until or (
+        wall is not None and entry.keep_until_wall is not None and wall >= entry.keep_until_wall
+    )
 
 
 class WarmPool:
@@ -281,7 +297,7 @@ class WarmPool:
         if entry is None:
             return None
         entry.release()
-        if time.monotonic() >= entry.keep_until or not entry.kept.alive():
+        if _is_expired(entry, time.monotonic(), _wall_now()) or not entry.kept.alive():
             self._end(key, entry.kept)
             return None
         return entry.kept
@@ -294,7 +310,7 @@ class WarmPool:
         return (
             entry is not None
             and entry.kept.signature == signature
-            and time.monotonic() < entry.keep_until
+            and not _is_expired(entry, time.monotonic(), _wall_now())
             and entry.kept.alive()
         )
 
@@ -308,12 +324,20 @@ class WarmPool:
 
     async def release(self, provider: str, session_id: str) -> None:
         """End the session's kept process, if any, for a run that resumes it elsewhere."""
-        kept = self.take(provider, session_id)
+        async with self._admit_lock:
+            kept = self.take(provider, session_id)
         if kept is not None:
             await kept.end()
         await self.ended(provider, session_id)
 
-    async def admit(self, provider: str, session_id: str, kept: KeptProcess) -> bool:
+    async def admit(
+        self,
+        provider: str,
+        session_id: str,
+        kept: KeptProcess,
+        *,
+        should_keep: Callable[[], bool] | None = None,
+    ) -> bool:
         """Sample process-tree memory off the event loop and admit `kept` under the pool lock."""
         key = (provider, session_id)
         settled = False
@@ -321,6 +345,7 @@ class WarmPool:
             async with self._admit_lock:
                 if (
                     self._closed
+                    or (should_keep is not None and not should_keep())
                     or not kept.alive()
                     or self.limit <= 0
                     or self.max_memory_bytes <= 0
@@ -330,7 +355,11 @@ class WarmPool:
                     return False
                 pids = self._tracked_pids(kept)
                 snapshot = await asyncio.to_thread(self._safe_sample, pids)
-                if self._closed or not kept.alive():
+                if (
+                    self._closed
+                    or (should_keep is not None and not should_keep())
+                    or not kept.alive()
+                ):
                     settled = True
                     self._end(key, kept)
                     return False
@@ -349,7 +378,9 @@ class WarmPool:
             if entry.kept.alive() and entry.kept.pid is not None and entry.kept.pid > 0:
                 pids.add(entry.kept.pid)
         for _owner, ending in self._ending.values():
-            if ending.alive() and ending.pid is not None and ending.pid > 0:
+            # Include all trees still tearing down: descendants in the process group may remain
+            # alive during supervisor cleanup even after the root process reports exit.
+            if ending.pid is not None and ending.pid > 0:
                 pids.add(ending.pid)
         return pids
 
@@ -366,11 +397,11 @@ class WarmPool:
             )
         return snapshot
 
-    def _prune_stale(self, now: float) -> None:
+    def _prune_stale(self, now: float, wall: float | None) -> None:
         stale = [
             key
             for key, entry in self._entries.items()
-            if now >= entry.keep_until or not entry.kept.alive()
+            if _is_expired(entry, now, wall) or not entry.kept.alive()
         ]
         for key in stale:
             entry = self._entries.pop(key)
@@ -388,9 +419,7 @@ class WarmPool:
             cand_bytes = fallback
             existing = {k: fallback for k in self._entries}
             ending_bytes = sum(
-                fallback
-                for _owner, proc in self._ending.values()
-                if proc.alive() and proc is not kept
+                fallback for _owner, proc in self._ending.values() if proc is not kept
             )
             return cand_bytes, existing, ending_bytes
 
@@ -407,11 +436,14 @@ class WarmPool:
 
         ending_bytes = 0
         for _owner, proc in self._ending.values():
-            if proc is kept or not proc.alive():
+            if proc is kept:
                 continue
             pid = proc.pid
             measured = snapshot.get(pid) if pid is not None else None
-            ending_bytes += fallback if measured is None else measured
+            if measured is not None:
+                ending_bytes += measured
+            elif proc.alive():
+                ending_bytes += fallback
         return cand_read, existing, ending_bytes
 
     def keep(
@@ -430,12 +462,13 @@ class WarmPool:
             return False
 
         now = time.monotonic()
+        wall = _wall_now()
         previous = self._entries.pop(key, None)
         if previous is not None:
             previous.release()
             if previous.kept is not kept:
                 self._end(key, previous.kept)
-        self._prune_stale(now)
+        self._prune_stale(now, wall)
 
         fallback = fallback_memory_bytes(self.max_memory_bytes)
         accounting = self._resolve_memory(kept, memory_snapshot, fallback)
@@ -461,9 +494,10 @@ class WarmPool:
             self._expire(key, kept)
 
         keep_until = now + self.keep_seconds
+        keep_until_wall = (wall + self.keep_seconds) if wall is not None else None
         timer = asyncio.get_running_loop().call_later(self.keep_seconds, self._expire, key, kept)
         kept.supervised.completion.add_done_callback(on_exit)
-        self._entries[key] = _Entry(kept, timer, on_exit, keep_until)
+        self._entries[key] = _Entry(kept, timer, on_exit, keep_until, keep_until_wall)
         return True
 
     def _drain_entries(self) -> None:
