@@ -1527,6 +1527,19 @@ fn legacy_generated_sentences_migrate_verbatim_to_current_wording() {
 }
 
 #[test]
+fn t3_named_model_line_without_quota_fallback_migrates_to_current_wording() {
+    let current = catalog::section("t3_tail")
+        .lines()
+        .find(|line| line.starts_with("- 用户点名 CLI"))
+        .unwrap();
+    assert!(current.contains("本机遇额度上限经 `recommend_seat` 换备选"));
+    let old = "- 用户点名 CLI、T3 账号或模型时按 T3 的模型列表直接派；派到其他机器时工位不适用，不调 `recommend_seat`，从那台的模型列表依次取点名的、收藏的、按难度合用的，显式填 `providerInstanceId` 和 `model`。都说明用了哪个；点名的用不了就告诉用户，不换别的。";
+    let migrated = roles::migrate_legacy(&format!("{old}\n用户正文"));
+    assert_eq!(migrated, format!("{current}\n用户正文"));
+    assert_eq!(roles::migrate_legacy(&migrated), migrated);
+}
+
+#[test]
 fn derived_terminal_clause_in_shared_intro_migrates_to_current_intro() {
     let expected_intro = catalog::section("shared")
         .lines()
