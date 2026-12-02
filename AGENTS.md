@@ -37,6 +37,11 @@ Python、Rust、JS 的生产代码按下列规定写。行数是触发检查的�
 - 托盘预览与实机界面验收（macOS）：用 `scripts/preview_tray.sh` 编译并打开「AgentNave 预览」（在 worktree 里自动带目录名、互不覆盖），与正式版并存且不写正式数据、宿主配置或 Skill（隔离细则见 `docs/context/architecture.md`）。每次交付预览版或发布／安装正式版前，发版者必须亲自检查运行中的托盘界面与设置：Codex 与 Claude 使用自带的 computer use，没有或其余 Agent 使用 `agent-desktop` MCP；不允许未经用户明确同意大量使用截图和脚本操作电脑。确认无报错或界面 bug 后再交给用户，不得未经验证直接丢给用户（上述方式实际尝试后仍受限时须明确说明未验证项）。本机正式版（`/Applications/AgentNave.app` 及内嵌服务）只装已评审并合入 `origin/main` 的代码，未合并改动只用预览版；PR 合并或放弃后，先退出并删掉 `~/Applications` 中对应预览版，再清理 worktree。
 - 真实 CLI 验收与标准套件：新增或接入 Provider CLI 必须同时接入为宿主（boss），且至少包含一次通过 AgentNave 发起的真实调用验收，不得以 fake executable 或模拟替代（其他测试默认使用 fake executable）。`uv run python scripts/real_suite.py` 可用便宜模型持续覆盖各模式（参数见脚本头部说明；`--real-history` 会以 `real-suite` 角色写入真实历史，事后在 App 清理；宿主自身 CLI 不会被 `start_agent` 派发，需从普通终端覆盖）。任何真实 CLI 调用都会消耗配额，执行前须取得当前会话的明确授权；未获授权时停下请求授权，不得声称验收完成。
 
+## Delivery
+
+- 改动默认走独立 worktree、分支和 PR，不直接提交 `main`。
+- 合并前按 `agentnave-review` 与根目录 `REVIEW.md` 完成一轮独立评审，记录发为 PR 评论；零席自验不满足合并条件。涉及本机测不到的平台时，等该平台 CI 到终态。
+
 ## Art assets
 
 - 生成或修改托盘美术素材前先读 `apps/tray/ART-SOURCES.md`，新素材必须直接输出真透明底。
