@@ -583,12 +583,20 @@ def test_child_environment_only_changes_the_interactive_child(
     monkeypatch.setenv("T3CODE_HOME", "/tmp/t3")
     monkeypatch.setenv("PATH", os.pathsep.join([os.path.dirname(sys.executable), "/usr/bin"]))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/custom/config")
+    monkeypatch.delenv("AGENTNAVE_DISPATCHED", raising=False)
     env = tui.child_environment("/provider/bin/claude")
     assert not set(tui.STRIP_ENV).intersection(env)
     assert "HERDR_PANE_ID" not in env and "HERDR_SOCKET" not in env
     assert "T3CODE_THREAD_ID" not in env and "T3CODE_HOME" not in env
     assert env["PATH"].split(os.pathsep) == ["/provider/bin", "/usr/bin"]
     assert env["CLAUDE_CONFIG_DIR"] == "/custom/config" and env["TERM"] == "xterm-256color"
+    expected_dispatched = "1" if os.name == "nt" else str(os.getsid(0))
+    assert env["AGENTNAVE_DISPATCHED"] == expected_dispatched
+    assert "AGENTNAVE_DISPATCHED" not in os.environ
+    monkeypatch.setenv("AGENTNAVE_DISPATCHED", "supervisor-marker")
+    assert tui.child_environment("/provider/bin/claude")["AGENTNAVE_DISPATCHED"] == (
+        "supervisor-marker"
+    )
     assert os.environ["CLAUDE_CODE_CHILD_SESSION"] == "host-value"
     assert os.environ["HERDR_PANE_ID"] == "pane-1"
     assert os.environ["T3CODE_HOME"] == "/tmp/t3"

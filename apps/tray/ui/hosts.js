@@ -167,9 +167,12 @@ function setData(data) {
   // A confirmation for a copy that has since gone never renders, and would hold every refresh.
   const pending = S.copyConfirm;
   const host = pending && data.hosts.find((x) => x.id === pending.id);
-  if (pending && !(host && ["required", "unverified"].includes(host.reload?.state)
-    && (host.reload.copies || []).some((copy) => sameCopy(copy, pending)) && copyAction(host, pending)))
-    S.copyConfirm = null;
+  const hasCopy =
+    host &&
+    ((["required", "unverified"].includes(host.reload?.state) &&
+      (host.reload.copies || []).some((copy) => sameCopy(copy, pending))) ||
+      (host.fault?.copies || []).some((copy) => sameCopy(copy, pending)));
+  if (pending && !(hasCopy && copyAction(host, pending))) S.copyConfirm = null;
   S.newIds = new Set(
     data.hosts
       .filter((x) => x.status === "available" && !S.seen.has(`${x.id}@${x.first_seen || ""}`))
@@ -412,7 +415,7 @@ function renderSummary() {
   }
   const reloads = hosts.filter((x) => ["required", "unverified"].includes(x.reload?.state)).length;
   if (reloads) {
-    const b = h("button.sum-chip", { type: "button" }, L(`${reloads} 待生效`, `${reloads} pending reload`));
+    const b = h("button.sum-chip", { type: "button" }, L(`${reloads} 待重开`, `${reloads} restart pending`));
     b.addEventListener("click", () => showHost(reloadPending));
     kids.push(b);
   }
@@ -445,7 +448,7 @@ function renderSummary() {
   const hostsBadge = $("hosts-badge");
   const badgeParts = [];
   if (attention) badgeParts.push(L(`${attention} 个 boss 需要处理`, `${attention} boss needs attention`));
-  if (reloads) badgeParts.push(L(`${reloads} 个 boss 待生效`, `${reloads} pending reload`));
+  if (reloads) badgeParts.push(L(`${reloads} 个 boss 待重开`, `${reloads} restart pending`));
   if (faults) badgeParts.push(L(`${faults} 个 boss 连接中断`, `${faults} connection lost`));
   const badgeTip = badgeParts.join(L("、", ", "));
   hostsBadge.hidden = !badgeParts.length;
@@ -480,9 +483,9 @@ function renderBackups() {
 function skillNode(host) {
   const s = host.skill;
   if (s.state === "blocked")
-    return h("span", {}, h("span.warn-text", {}, L("无法安装", "Cannot install")), h("span.sub", {}, L("· Skill 目录经过符号链接", "· Skill directory goes through a symlink")));
+    return h("span", {}, h("span.warn-text", {}, L("无法安装", "Cannot install")), h("span.sub", {}, L("· Skill 目录是符号链接（软链接），请改成普通文件夹", "· Skill folder is a symlink; replace it with a regular folder")));
   if (s.state === "manual")
-    return h("span", {}, h("span.warn-text", {}, L("无法安装", "Cannot install")), h("span.sub", {}, L("· 这个应用的 Skill 目录尚未确定", "· Skill directory for this app is not determined yet")));
+    return h("span", {}, h("span.warn-text", {}, L("无法安装", "Cannot install")), h("span.sub", {}, L("· 暂未找到 Skill 目录，请在下方「更多信息」里指定根目录", "· Skill folder not found yet; set the root folder in “More info” below")));
   if (host.status !== "connected") return h("span.dim", {}, L("接入时安装", "Installed on connect"));
   if (s.state === "app" && (!S.appVersion || s.version === S.appVersion)) return h("span", {}, `v${s.version}`);
   return h("span.warn-text", {}, L("未能安装，点「刷新检测」重试", "Failed to install; click “Refresh detection” to retry"));
@@ -619,7 +622,7 @@ function hostState(host) {
   const [word, tone] = STATUS[host.status] || [host.status, "idle"];
   const pending = [];
   if (host.fault) pending.push(L("连接中断", "Connection lost"));
-  if (host.reload?.state === "required") pending.push(L("待重开", "Reload pending"));
+  if (host.reload?.state === "required") pending.push(L("待重开", "Restart pending"));
   else if (host.reload?.state === "unverified") pending.push(L("待确认生效", "Pending verification"));
   const failed = host.status === "needs_attention" || Boolean(S.localErr.get(host.id) || (host.last_action && !host.last_action.ok) || host.attention);
   if (busy) return { text: { connect: L("接入中…", "Connecting…"), remove: L("移除中…", "Removing…") }[busy] || L("处理中…", "Working…"), tone: "run", busy: true, flag: null };
@@ -671,10 +674,10 @@ function notes(host) {
     out.push(h("div.hc-note.error", { role: "alert" }, last.message,
       h("small", {}, `${relTime(last.at)}${host.status === "needs_attention" ? L(" · 修好后点“重试接入”", " · Click “Retry” after fixing") : ""}`)));
   else if (host.attention) out.push(h("div.hc-note.error", { role: "alert" }, host.attention.message));
-  if (host.fault) out.push(faultNote(host));
+  if (host.fault) out.push(faultNote(host), faultCopiesGroup(host));
   // Configuration changes remain visible until the host stops or a new connection is observed.
-  if (reloadPending(host)) {
-    out.push(reloadNote(host), copiesGroup(host));
+  if (reloadPending(host)) out.push(reloadNote(host), copiesGroup(host));
+  if (host.fault || reloadPending(host)) {
     const pending = S.copyConfirm?.id === id && !busy && copyAction(host, S.copyConfirm);
     if (pending) out.push(copyConfirmBlock(host, S.copyConfirm, pending));
   }
@@ -684,8 +687,8 @@ function notes(host) {
     out.push(h("div.hc-note.info", {}, L("项目级配置 ", "Project config "), h("code", {}, shortPath(host.shadowed_by)), L(" 里也有 agentnave 条目，在那个项目里会优先使用它。App 只看不改项目级配置。", " also has an agentnave entry, which takes precedence in that project. The App never modifies project configs.")));
   if (host.launcher?.stale)
     out.push(h("div.hc-note.info", {},
-      L("配置里的启动器仍是旧的 ", "Configured launcher is still the old "), h("code", {}, shortPath(host.launcher.current || "")),
-      L("；重新接入会把 command 改为 ", "; reconnecting updates command to "), h("code", {}, shortPath(host.launcher.expected || ""))));
+      L("配置里的启动器与当前安装不一致（当前为 ", "Configured launcher differs from this installation (currently "), h("code", {}, shortPath(host.launcher.current || "")),
+      L("）；点「改用新启动器」会更新为 ", "); click “Use new launcher” to update it to "), h("code", {}, shortPath(host.launcher.expected || ""))));
   return out.filter(Boolean);
 }
 
@@ -793,10 +796,10 @@ function hostCliRow(host) {
 // Why a reload is required; the per-copy instructions below the title say how to reopen.
 // All but a config change clear themselves.
 const RELOAD_REASONS = {
-  config: [L("接入配置已更新", "Connection config updated"), L("检测到新连接后自动消除提示。", "This notice clears automatically once a new connection is detected.")],
+  config: [L("接入配置已更新", "Connection config updated"), L("应用可能还在用旧配置。重开或重连后会自动消除，也可点「我已重新加载」。", "The app may still use the old config. Reopening or reconnecting clears this automatically, or click “I’ve reloaded”.")],
   host_running: [L("接入配置已更新", "Connection config updated"), L("应用仍在运行旧配置。", "The app is still running with the old config.")],
   tools_upgrade: [L("服务工具已更新", "Service tools updated"), L("重新连接后自动消除提示。", "This notice clears after reconnecting.")],
-  unverified: [L("接入配置已更新", "Connection config updated"), L("尚未确认应用已加载新配置。", "Not yet verified that the app loaded the new config.")],
+  unverified: [L("接入配置已更新", "Connection config updated"), L("尚未确认应用是否已用上新配置；重开应用或新建会话连上 AgentNave 后会自动消除。", "Not yet verified that the app loaded the new config. Reopen the app or start a new session to clear this notice automatically.")],
   tools: [L("有连接仍在用旧工具接口", "A connection is still using the old tool interface"), L("在宿主里重新连接 AgentNave MCP 也可以；完成后提示自动消除。", "Reconnecting AgentNave MCP in the host also works; this notice clears automatically once done.")],
   stale: [L("需要重连", "Reconnect required"), L("在宿主里重新连接 AgentNave MCP 也可以让新版服务生效。", "Reconnecting AgentNave MCP in the host also loads the new service.")],
 };
@@ -853,20 +856,25 @@ function copyRow(host, copy) {
       h("div.hc-copy-act", {}, control)));
 }
 
-// The service died while the host was still connected; the user's confirmation or a newer healthy
-// connection of the row clears it (ADR-0096).
+// The service died while the host was still connected; the user's confirmation, that host
+// process exiting, or a newer healthy connection of the row clears it (ADR-0088, ADR-0096).
 function faultNote(host) {
   const id = host.id;
+  const info = AN.hostCopies.faultCopy(host);
   return h("div.hc-reload.hc-note.info", { "data-fault": "" },
     h("div.hc-reload-head", {},
-      h("div", {},
-        h("strong", {}, L(`与 ${host.label} 的连接已中断`, `Connection to ${host.label} lost`)),
-        h("p", {}, L(`AgentNave 服务在 ${host.label} 仍打开时退出了。请检查 ${host.label}，重新连接 AgentNave MCP 或重启它。`, `The AgentNave service exited while ${host.label} was still open. Check ${host.label}, then reconnect AgentNave MCP or restart it.`))),
+      h("div", {}, h("strong", {}, info.title), h("p", {}, info.detail)),
       button(L("知道了", "Dismiss"), "", "dismiss-fault", () =>
         run(id, "dismiss-fault", () => post("/app/hosts/dismiss-fault", { id })),
         Boolean(S.busy.get(id)) || S.updating),
     ),
+    info.fallback && h("p.hc-reopen", {}, info.fallback),
   );
+}
+
+function faultCopiesGroup(host) {
+  const copies = host.fault?.copies || [];
+  return copies.length ? h("div.host-copies", { "data-fault-copies": "" }, ...copies.map((copy) => copyRow(host, copy))) : null;
 }
 
 function reloadNote(host) {
@@ -880,7 +888,7 @@ function reloadNote(host) {
     : "";
   const auto = host.reload.reason in RELOAD_REASONS && host.reload.reason !== "config";
   const copies = host.reload.copies || [];
-  const fallback = host.reopen?.[host.id === "claude-desktop" ? "desktop" : host.reopen?.app ? "app" : "cli"] || host.reload_hint;
+  const fallback = AN.hostCopies.reopenFallback(host);
   return h("div.hc-reload.hc-note.info", {},
     h("div.hc-reload-head", {},
       h("div", {}, h("strong", {}, title), h("p", {}, detail + (trust ? ` ${trust}` : ""))),

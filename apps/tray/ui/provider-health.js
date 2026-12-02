@@ -45,6 +45,8 @@
     const date = new Date(item.until), now = new Date();
     const time = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
     const day = date.toDateString() === now.toDateString() ? "" : `${date.toLocaleDateString()} `;
+    if (item.code === "billing")
+      return L(`充值或处理账单后点“立即恢复”（否则约 ${day}${time} 自动重试）`, `Top up or settle billing, then select “Resume now” (otherwise retries around ${day}${time})`);
     return L(`约 ${day}${time} 恢复`, `Resumes around ${day}${time}`);
   }
   const DISMISSED = "agentnave.providerHealthDismissed";

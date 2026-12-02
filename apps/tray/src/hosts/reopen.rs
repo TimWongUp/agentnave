@@ -107,10 +107,10 @@ impl Hosts {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .invalidate();
-        if !self.is_current_old_cli_copy(host, pid, since) {
+        if !self.is_current_stoppable_cli_copy(host, pid, since) {
             return Ok(json!({
                 "ok": false,
-                "message": "该终端会话已变化或不再是旧副本，已刷新状态",
+                "message": "该终端会话已变化或不再需要处理，已刷新状态",
                 "host": self.state(host),
             }));
         }
@@ -125,24 +125,28 @@ impl Hosts {
         Ok(json!({"ok": ok, "message": message, "host": self.state(host)}))
     }
 
-    fn is_current_old_cli_copy(&self, host: &Host, pid: u32, since: u64) -> bool {
+    fn is_current_stoppable_cli_copy(&self, host: &Host, pid: u32, since: u64) -> bool {
         if !self.has_managed_entry(host).unwrap_or(false) || !self.detect(host).0 {
             return false;
         }
-        let Some(token) = self.reload_token(host) else {
-            return false;
-        };
-        let reload = self.reload_state(host, &token);
-        if !matches!(reload["state"].as_str(), Some("required")) {
-            return false;
-        }
-        reload["copies"].as_array().is_some_and(|copies| {
-            copies.iter().any(|copy| {
-                copy["kind"] == "cli"
-                    && copy["pid"].as_u64() == Some(u64::from(pid))
-                    && copy["since"].as_u64() == Some(since)
+        let matches_cli = |copies: &Value| {
+            copies.as_array().is_some_and(|copies| {
+                copies.iter().any(|copy| {
+                    copy["kind"] == "cli"
+                        && copy["pid"].as_u64() == Some(u64::from(pid))
+                        && copy["since"].as_u64() == Some(since)
+                })
             })
-        })
+        };
+        if let Some(token) = self.reload_token(host) {
+            let reload = self.reload_state(host, &token);
+            if matches!(reload["state"].as_str(), Some("required"))
+                && matches_cli(&reload["copies"])
+            {
+                return true;
+            }
+        }
+        matches_cli(&self.fault_state(host)["copies"])
     }
 
     fn run_copy_action(

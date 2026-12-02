@@ -21,7 +21,7 @@ const SETTINGS = {
 };
 
 const why = (host, state) =>
-  state.state === "blocked" ? L("Skill 目录经过符号链接，无法安装", "Skill directory goes through a symlink and cannot be installed")
+  state.state === "blocked" ? L("Skill 目录是符号链接（软链接），App 不会改动它；请改成普通文件夹", "Skill folder is a symlink, which the App won’t modify; replace it with a regular folder")
     : !state.enabled ? L(`点选为 ${host.label} 安装`, `Click to install for ${host.label}`)
       : state.state === "app" ? L("已安装，点选停用", "Installed; click to disable") : L("已选，接入这个应用时自动安装", "Selected; will install automatically when connected");
 

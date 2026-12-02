@@ -559,7 +559,7 @@
     list.replaceChildren(...orchestration.files.map((file) => {
       const state = !file.target ? null
         : file.current ? ["written", AN.L("已写入", "Written")]
-          : file.blocked ? ["failed", AN.L("经过符号链接，无法写入", "Goes through a symlink; cannot write")] : ["failed", AN.L("未写入", "Not written")];
+          : file.blocked ? ["failed", AN.L("经过符号链接（软链接），无法写入", "Goes through a symlink; cannot write")] : ["failed", AN.L("未写入", "Not written")];
       return el("div", { className: "s-row" },
         el("span", { className: "s-label" }, file.readers.join(AN.L("、", ", "))),
         el("div", { className: "s-control" },
@@ -873,8 +873,8 @@
     if (S.reviewError) {
       box.replaceChildren(el("div", { className: "s-alert is-bad" },
         el("div", { className: "s-alert-body" },
-          el("strong", {}, AN.L("review-slots.json 存在错误", "review-slots.json has errors")),
-          el("p", {}, S.reviewError))));
+          el("strong", {}, AN.L("评审工位配置（review-slots.json）有错误，暂时不能保存", "Review seats config (review-slots.json) has errors and cannot be saved")),
+          el("p", {}, AN.L(`${S.reviewError}。请修复数据目录里的 review-slots.json（删除会恢复默认、丢失原有设置）后重新打开设置。`, `${S.reviewError}. Fix review-slots.json in the data folder (deleting it resets to defaults and removes saved settings), then reopen Settings.`)))));
       window.AgentNaveT3Seats?.renderReview();
       S.syncScopeViews?.();
       return;

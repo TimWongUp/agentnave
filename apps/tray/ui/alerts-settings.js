@@ -69,10 +69,24 @@
       if (res && res.sent) {
         say(L("测试通知已发送", "Test notification sent"));
       } else {
-        say(res?.reason || L("无法发送测试通知", "Failed to send test notification"), true);
+        say(
+          res?.reason ||
+            L(
+              "无法发送测试通知，请检查系统设置是否已允许 AgentNave 发送通知",
+              "Failed to send test notification; check that notifications are allowed for AgentNave in system settings",
+            ),
+          true,
+        );
       }
     } catch (err) {
-      say(err.message || L("无法发送测试通知", "Failed to send test notification"), true);
+      say(
+        err.message ||
+          L(
+            "无法发送测试通知，请检查系统设置是否已允许 AgentNave 发送通知",
+            "Failed to send test notification; check that notifications are allowed for AgentNave in system settings",
+          ),
+        true,
+      );
     } finally {
       testing = false;
       render();

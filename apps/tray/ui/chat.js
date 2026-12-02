@@ -637,14 +637,20 @@ function showBlank(kind) {
     ],
     missing: [L("找不到这个 agent", "Agent not found"), L("它可能已被删除。", "It may have been deleted.")],
     loading: [L("正在读取办公室…", "Loading office…"), ""],
-    error: [L("无法读取办公室", "Failed to load office"), L("正在重试，请稍候。", "Retrying, please wait.")],
+    error: [L("无法读取办公室", "Failed to load office"), L("正在自动重试…", "Retrying automatically…")],
   }[kind];
+  const retry =
+    kind === "error"
+      ? h("button.blank-link", { type: "button" }, L("立即重试", "Retry now"))
+      : null;
+  if (retry) retry.addEventListener("click", () => void refresh());
   $("blank-note").replaceChildren(
     ...[
       h("strong", {}, text[0]),
       h("p", {}, text[1]),
       kind === "missing" &&
         h("a.blank-link", { href: href("/chat/") }, L("回到项目列表", "Back to projects")),
+      retry,
     ].filter(Boolean),
   );
   el.jump.hidden = true;
@@ -739,7 +745,9 @@ async function refresh() {
     try {
       chats = await load("/app/chats");
     } catch {
-      setText(el.banner, L("读取中断，正在重试…", "Connection interrupted, retrying…"));
+      setText(el.banner, state.loaded
+        ? L("读取中断，正在重试…（下方为上次内容）", "Connection interrupted, retrying… (showing last loaded content)")
+        : L("读取中断，正在重试…", "Connection interrupted, retrying…"));
       el.banner.hidden = false;
       state.chatKey = null;
       if (!state.loaded && !state.groupsData.length) showBlank("error");
@@ -797,7 +805,9 @@ async function refresh() {
       state.chatKey = null;
       if (e.status === 404) showBlank("missing");
       else {
-        setText(el.banner, L("读取中断，正在重试…", "Connection interrupted, retrying…"));
+        setText(el.banner, state.loaded
+        ? L("读取中断，正在重试…（下方为上次内容）", "Connection interrupted, retrying… (showing last loaded content)")
+        : L("读取中断，正在重试…", "Connection interrupted, retrying…"));
         el.banner.hidden = false;
         if (!state.loaded) showBlank("error");
       }

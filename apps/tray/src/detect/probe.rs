@@ -78,7 +78,7 @@ pub(super) fn ask(
         .stdin(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|error| error.to_string())?;
+        .map_err(|_| "无法启动该 CLI，请确认它已正确安装并可运行".to_owned())?;
     let stdin = child.stdin.take();
     let written = stdin
         .map(|mut stdin| writeln!(stdin, "{request}").map(|()| stdin))
@@ -104,9 +104,14 @@ pub(super) fn ask(
             Ok(value) if answers(&value) => break Ok(value),
             Ok(_) => {}
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                break Err(format!("{} 秒内未完成", TIMEOUT.as_secs()));
+                break Err(format!(
+                    "等待超时（{} 秒内未完成），请稍后重试",
+                    TIMEOUT.as_secs()
+                ));
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => break Err("没有回应".to_owned()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                break Err("CLI 没有返回结果，请稍后重试或在终端检查登录状态".to_owned());
+            }
         }
     };
     kill_group(&mut child);
@@ -294,9 +299,12 @@ pub(super) fn run_command(mut command: Command) -> Result<String, String> {
         Ok(Some(status)) => status,
         Ok(None) => {
             crate::process::stop(&mut child, false);
-            return Err(format!("{} 秒内未完成", TIMEOUT.as_secs()));
+            return Err(format!(
+                "等待超时（{} 秒内未完成），请稍后重试",
+                TIMEOUT.as_secs()
+            ));
         }
-        Err(error) => return Err(error.to_string()),
+        Err(_) => return Err("无法等待 CLI 返回结果，请稍后重试".to_owned()),
     };
     // A descendant still holding the pipes a second after the CLI exited is stopped with its
     // group; the group outlives its reaped leader while members remain, so its ID stays reserved.
@@ -481,8 +489,10 @@ pub(super) fn codex_models_in(home: &Path) -> Result<(Vec<Value>, Vec<String>), 
     {
         return parse_codex_cache(&text);
     }
-    let text = std::fs::read_to_string(home.join("models_cache.json"))
-        .map_err(|error| format!("无法读取 Codex 模型缓存：{error}"))?;
+    let text = std::fs::read_to_string(home.join("models_cache.json")).map_err(|_| {
+        "找不到或无法读取 Codex 缓存文件（models_cache.json）；请先打开一次 Codex，再点「刷新模型列表」"
+            .to_owned()
+    })?;
     parse_codex_cache(&text)
 }
 
@@ -507,11 +517,13 @@ fn codex_catalog(home: &Path) -> Option<PathBuf> {
 }
 
 pub(super) fn parse_codex_cache(text: &str) -> Result<(Vec<Value>, Vec<String>), String> {
-    let cache: Value =
-        serde_json::from_str(text).map_err(|error| format!("Codex 模型缓存损坏：{error}"))?;
+    let cache: Value = serde_json::from_str(text).map_err(|_| {
+        "Codex 缓存文件（models_cache.json）格式损坏；请先打开一次 Codex，或删除该文件后刷新"
+            .to_owned()
+    })?;
     let mut entries: Vec<&Value> = cache["models"]
         .as_array()
-        .ok_or("Codex 模型缓存缺少 models")?
+        .ok_or("Codex 缓存文件（models_cache.json）缺少模型列表；请先打开一次 Codex 后刷新")?
         .iter()
         .filter(|entry| entry["visibility"].as_str() != Some("hide"))
         .collect();

@@ -110,7 +110,10 @@ const ChatIsolatedCleanup = (() => {
       h("div.iso-clean-line", { title: e.detail && e.outcome === "failed" ? e.detail : "" },
         h(`span.iso-clean-word.${e.outcome}`, {}, OUTCOME[e.outcome]?.() || e.outcome),
         h("span.iso-clean-branch", {}, e.branch),
-        h("span.iso-clean-why", {}, [ruleText(e), relTime(e.at)].filter(Boolean).join(" · ")),
+        h("span.iso-clean-why", {}, [
+          e.outcome === "failed" && e.detail ? e.detail : ruleText(e),
+          relTime(e.at),
+        ].filter(Boolean).join(" · ")),
       ));
     return h("div.iso-clean", {},
       h("div.iso-clean-head", {}, h("span.iso-clean-last", {}, last), button),

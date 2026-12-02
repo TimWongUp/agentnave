@@ -553,9 +553,12 @@ fn install(app: &AppHandle, mut update: Update) {
             .map_err(|error| error.to_string())?
             .map_err(|error| format!("本机服务升级失败，App 未更新：{error}"))?;
             updates.lock().enter("app");
-            update
-                .install(bytes)
-                .map_err(|error| format!("安装失败：{}", brief(&error.to_string())))
+            update.install(bytes).map_err(|error| {
+                format!(
+                    "安装 App 失败（本机服务已升级到新版），可直接重试：{}",
+                    brief(&error.to_string())
+                )
+            })
         }
         .await;
         match outcome {

@@ -134,7 +134,12 @@ window.UsagePicker = (() => {
 
   function create({ pop, app, anchor, customBtn, getNowMs, getMinTsMs, getCurrent, onApply }) {
     const picker = { mk: 0, from: 0, to: 0, preview: null, startHour: 0, endHour: 24 };
-    let calBox = null, nInput = null, t0Sel = null, t1Sel = null, dayButtons = [];
+    let calBox = null, nInput = null, t0Sel = null, t1Sel = null, errNote = null, dayButtons = [];
+    const setErr = (text) => {
+      if (!errNote) return;
+      errNote.textContent = text || "";
+      errNote.hidden = !text;
+    };
 
     const bounds = () => {
       const nowMs = Number(getNowMs()) || Date.now();
@@ -168,6 +173,7 @@ window.UsagePicker = (() => {
       const raw = String(nInput?.value || "").trim() || nInput?.getAttribute("placeholder") || "48";
       const n = Number(raw), ok = /^\d+$/.test(raw) && n >= 1 && n <= 720;
       nInput?.classList.toggle("bad", !ok);
+      setErr(ok ? "" : L("小时数需在 1 到 720 之间", "Enter hours between 1 and 720"));
       if (!ok) return;
       const dt = new Date(Number(getNowMs()) || Date.now());
       dt.setMinutes(0, 0, 0);
@@ -183,6 +189,9 @@ window.UsagePicker = (() => {
       const badFuture = fromMs >= nowMs;
       t0Sel?.classList.toggle("bad", badFuture);
       t1Sel?.classList.toggle("bad", badSame);
+      if (badFuture) setErr(L("开始时间不能晚于现在", "Start time cannot be in the future"));
+      else if (badSame) setErr(L("结束整点需晚于开始整点", "End hour must be later than start hour"));
+      else setErr("");
       if (badSame || badFuture) return;
       close(false);
       onApply({ kind: "days", fromDay, toDay, startHour, endHour, fromMs, toMs });
@@ -210,9 +219,11 @@ window.UsagePicker = (() => {
       calBox = h("div.u-cal");
       t0Sel = buildHourSelect("u-t0", 0, 23, picker.startHour, L("开始整点", "Start hour"));
       t1Sel = buildHourSelect("u-t1", 1, 24, picker.endHour, L("结束整点", "End hour"));
+      errNote = h("p.u-pop-err", { role: "alert", hidden: true });
       pop.replaceChildren(quickCol, calBox, h("div.u-pop-foot", {},
         h("label", {}, L("起", "From"), t0Sel), h("label", {}, L("止", "To"), t1Sel),
-        h("button.u-apply", { type: "button", id: "u-apply" }, L("应用", "Apply"))));
+        h("button.u-apply", { type: "button", id: "u-apply" }, L("应用", "Apply")),
+        errNote));
       redrawCal();
       pop.hidden = false;
       customBtn?.setAttribute("aria-expanded", "true");
@@ -237,6 +248,7 @@ window.UsagePicker = (() => {
         picker.preview = null;
         t0Sel?.classList.toggle("bad", false);
         t1Sel?.classList.toggle("bad", false);
+        setErr("");
         paintRange(dayButtons, picker);
         return;
       }
@@ -256,8 +268,8 @@ window.UsagePicker = (() => {
       if (e.target === nInput || e.target?.id === "u-nhours") { e.preventDefault(); applyHours(); }
       else if (e.target === t0Sel || e.target === t1Sel) { e.preventDefault(); applyCustom(); }
     });
-    pop.addEventListener("input", e => e.target?.classList?.toggle?.("bad", false));
-    pop.addEventListener("change", () => { t0Sel?.classList?.toggle?.("bad", false); t1Sel?.classList?.toggle?.("bad", false); });
+    pop.addEventListener("input", e => { e.target?.classList?.toggle?.("bad", false); setErr(""); });
+    pop.addEventListener("change", () => { t0Sel?.classList?.toggle?.("bad", false); t1Sel?.classList?.toggle?.("bad", false); setErr(""); });
 
     return { open, close, place, isOpen: () => !pop.hidden };
   }

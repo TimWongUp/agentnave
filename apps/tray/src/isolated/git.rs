@@ -221,7 +221,7 @@ impl GitRunner {
             let detail = match (stderr.is_empty(), stdout.is_empty()) {
                 (false, _) => stderr,
                 (true, false) => stdout,
-                (true, true) => format!("exit status {code}"),
+                (true, true) => format!("退出码 {code}"),
             };
             let op = args
                 .iter()
@@ -229,7 +229,7 @@ impl GitRunner {
                 .map(|arg| arg.to_string_lossy())
                 .collect::<Vec<_>>()
                 .join(" ");
-            return Err(format!("git {op} failed: {detail}"));
+            return Err(format!("git {op} 失败：{detail}"));
         }
         Ok(GitOutput {
             code,

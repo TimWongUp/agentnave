@@ -10,13 +10,25 @@ pub(super) fn remove_interactive(home: &Path) -> Result<(), String> {
         let original = match fs::read(&path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(format!("write_failed:{error}")),
+            Err(_) => {
+                return Err(format!(
+                    "write_failed:无法读取 Antigravity 钩子配置（{}），请检查文件权限",
+                    path.display()
+                ));
+            }
         };
-        let mut document: Value =
-            serde_json::from_slice(&original).map_err(|error| format!("parse_failed:{error}"))?;
-        let entries = document
-            .as_object_mut()
-            .ok_or("parse_failed:hooks.json 必须为对象")?;
+        let mut document: Value = serde_json::from_slice(&original).map_err(|_| {
+            format!(
+                "parse_failed:Antigravity 钩子配置（{}）JSON 格式有误，请先修复后再试",
+                path.display()
+            )
+        })?;
+        let entries = document.as_object_mut().ok_or_else(|| {
+            format!(
+                "parse_failed:Antigravity 钩子配置（{}）顶层格式有误，请先修复后再试",
+                path.display()
+            )
+        })?;
         if entries.remove("agentnave-interactive").is_none() {
             return Ok(());
         }

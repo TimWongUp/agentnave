@@ -76,6 +76,20 @@ impl Probe {
         self
     }
 
+    #[cfg(test)]
+    pub fn with_cached_snapshot(
+        running: Option<HashMap<&'static str, u64>>,
+        observed_at: SystemTime,
+    ) -> Self {
+        Self {
+            checked: Some(Instant::now()),
+            observed_at: Some(observed_at),
+            running,
+            fixed: false,
+            ..Self::default()
+        }
+    }
+
     fn is_fixed(&self) -> bool {
         #[cfg(test)]
         {
@@ -127,6 +141,21 @@ impl Probe {
         }
     }
 
+    /// Like `state()`, but refuses to report `Stopped` from a cached snapshot older than
+    /// `modified`, preventing a stale five-second snapshot from clearing a brand-new fault.
+    pub fn state_after(&mut self, context: &Context, id: &str, modified: SystemTime) -> State {
+        self.refresh(context);
+        let can_stop = self.is_fixed() || self.observed_at.is_some_and(|at| at >= modified);
+        match &self.running {
+            Some(running) => match running.get(id) {
+                Some(&at) => State::Running(at),
+                None if can_stop => State::Stopped,
+                None => State::Unknown,
+            },
+            None => State::Unknown,
+        }
+    }
+
     pub fn receipt_process(
         &mut self,
         context: &Context,
@@ -169,6 +198,13 @@ impl Probe {
     pub fn receipt_copy(&mut self, context: &Context, id: &str, pid: u32) -> Option<Copy> {
         self.refresh(context);
         self.copies.as_ref()?.classify(id, pid, true)
+    }
+
+    /// Classify a live host process recorded directly (e.g. a fault's `parent_pid`).
+    #[cfg(unix)]
+    pub fn host_copy(&mut self, context: &Context, id: &str, pid: u32) -> Option<Copy> {
+        self.refresh(context);
+        self.copies.as_ref()?.classify(id, pid, false)
     }
 
     pub fn old_copies(&mut self, context: &Context, id: &str, before: u64) -> Vec<Copy> {

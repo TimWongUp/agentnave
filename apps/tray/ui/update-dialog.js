@@ -132,10 +132,18 @@
     ], []);
   }
 
+  function friendlyError(raw, fallback) {
+    const text = String(raw || "").trim();
+    if (!text) return fallback;
+    if (/^(failed to fetch|load failed|networkerror|the internet connection appears to be offline)/i.test(text))
+      return L("网络连接中断，请检查网络或代理后重试。", "Network connection failed. Please check your network or proxy and try again.");
+    return text;
+  }
+
   function failure(update) {
     show(L("更新没有完成", "Update incomplete"), [
       stepList(update, 0, true),
-      h("p.upd-p.upd-error", {}, update.error || L("更新失败", "Update failed")),
+      h("p.upd-p.upd-error", {}, friendlyError(update.error, L("更新失败，请稍后重试。", "Update failed. Please try again later."))),
     ], [[L("关闭", "Close"), close], [L("重试", "Retry"), () => apply(update.version, false), true]]);
   }
 
@@ -151,10 +159,10 @@
         if (!serviceOnly && update?.state === "failed") {
           running = false;
           if (update.step) return failure(update);
-          throw new Error(update.error || L("更新失败", "Update failed"));
+          throw new Error(friendlyError(update.error, L("更新失败，请稍后重试。", "Update failed. Please try again later.")));
         }
         if (serviceOnly) {
-          if (service?.state === "failed") throw new Error(service.error || L("升级本机服务失败", "Failed to upgrade local service"));
+          if (service?.state === "failed") throw new Error(friendlyError(service.error, L("升级本机服务失败，请稍后重试。", "Failed to upgrade local service. Please try again later.")));
           if (!["upgrading", "installing"].includes(service?.state)) break;
           serviceProgress(status);
         } else if (update?.state === "installing") {
@@ -170,7 +178,9 @@
       show(serviceOnly ? L("本机服务已升级", "Local service upgraded") : L(`已更新到 v${version}`, `Updated to v${version}`), [h("p.upd-p", {}, L("服务已安装，各 boss 重连后使用新版本。", "Service installed. Each boss will use the new version after reconnecting."))], [[L("好", "OK"), close, true]]);
     } catch (error) {
       running = false;
-      show(L("更新没有完成", "Update incomplete"), [h("p.upd-p.upd-error", {}, error.message)], [[L("关闭", "Close"), close], [L("重新检查", "Check again"), () => run(true), true]]);
+      show(L("更新没有完成", "Update incomplete"), [
+        h("p.upd-p.upd-error", {}, friendlyError(error.message, L("更新失败，当前版本不受影响，请稍后重试。", "Update failed; your current version is unaffected. Please try again later."))),
+      ], [[L("关闭", "Close"), close], [L("重新检查", "Check again"), () => run(true), true]]);
     }
   }
 
@@ -184,7 +194,9 @@
       return follow(status, serviceOnly);
     } catch (error) {
       running = false;
-      show(L("更新没有完成", "Update incomplete"), [h("p.upd-p.upd-error", {}, error.message)], [[L("关闭", "Close"), close], [L("重新检查", "Check again"), () => run(true), true]]);
+      show(L("更新没有完成", "Update incomplete"), [
+        h("p.upd-p.upd-error", {}, friendlyError(error.message, L("更新失败，当前版本不受影响，请稍后重试。", "Update failed; your current version is unaffected. Please try again later."))),
+      ], [[L("关闭", "Close"), close], [L("重新检查", "Check again"), () => run(true), true]]);
     }
   }
 
@@ -215,7 +227,7 @@
       status = await post(quiet ? "/app/update/check?quiet=1" : "/app/update/check");
     } catch (error) {
       if (check.cancelled) return void load("/app/status").then(done, () => {});
-      return show(L("检查更新失败", "Update check failed"), [h("p.upd-p.upd-error", {}, error.message)], [[L("关闭", "Close"), close], [L("重试", "Retry"), () => run(true), true]]);
+      return show(L("检查更新失败", "Update check failed"), [h("p.upd-p.upd-error", {}, friendlyError(error.message, L("请检查网络后重试。", "Please check your network and try again.")))], [[L("关闭", "Close"), close], [L("重试", "Retry"), () => run(true), true]]);
     }
     done(status);
     if (check.cancelled) return;
@@ -223,7 +235,7 @@
     const service = status.service;
     if (update?.state === "installing") return follow(status, false);
     if (update?.state === "failed")
-      return show(L("检查更新失败", "Update check failed"), [h("p.upd-p.upd-error", {}, update.error || L("请检查网络后重试", "Please check your network and try again"))], [[L("关闭", "Close"), close], [L("重试", "Retry"), () => run(true), true]]);
+      return show(L("检查更新失败", "Update check failed"), [h("p.upd-p.upd-error", {}, friendlyError(update.error, L("请检查网络后重试。", "Please check your network and try again.")))], [[L("关闭", "Close"), close], [L("重试", "Retry"), () => run(true), true]]);
     if (update?.state === "available") {
       const items = update.notes?.items || [];
       const link = update.notes?.link;

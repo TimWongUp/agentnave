@@ -1043,11 +1043,15 @@ All checks passed!
   });
   if ((hostScene === "typical" || mixedScene) && !reloadScene) {
     const warning = hostRows.find((host) => host.id === "workbuddy");
-    Object.assign(warning, { status: "needs_attention", entry: "agentnave", command: "/missing/agentnave-mcp", command_state: "missing", attention: { code: "command_missing", message: "条目的命令不存在或不可执行" } });
+    Object.assign(warning, { status: "needs_attention", entry: "agentnave", command: "/missing/agentnave-mcp", command_state: "missing", attention: { code: "command_missing", message: "配置里的 agentnave 启动命令不存在或不可执行，点「重试接入」可自动修复" } });
     warning.layers[0].has_entry = true;
   }
   // &fault shows the connection-lost note on the first host (the one already connected).
-  if (q.has("fault")) hostRows[0].fault = { count: 1, at_ms: Date.now() - 60e3 };
+  if (q.has("fault")) hostRows[0].fault = {
+    count: 1,
+    at_ms: Date.now() - 60e3,
+    copies: [{ kind: "cli", pid: 41002, since: ago(45), cwd: "/Users/me/Code/agentnave", terminal: "iTerm2" }],
+  };
   const confirmedReloads = new Map();
   let mockToolsSynced = q.get("activation") !== "refresh";
   if (!mockToolsSynced) setTimeout(() => { mockToolsSynced = true; }, 12000);

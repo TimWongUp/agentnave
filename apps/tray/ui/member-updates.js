@@ -249,7 +249,16 @@
     try {
       const results = await Promise.all(targets.map(({ provider, target }) => performCliUpdate(provider, target)));
       const succeeded = results.filter(Boolean).length;
-      cliSummary = L(`更新完成：成功 ${succeeded}，失败 ${targets.length - succeeded}`, `Updates finished: ${succeeded} succeeded, ${targets.length - succeeded} failed`);
+      const failedNames = targets
+        .filter((_, index) => !results[index])
+        .map(({ provider }) => PROVIDER_NAMES[provider] || provider);
+      const failed = failedNames.length;
+      cliSummary = failed
+        ? L(
+            `更新完成：成功 ${succeeded}，失败 ${failed}（${failedNames.join("、")}）`,
+            `Updates finished: ${succeeded} succeeded, ${failed} failed (${failedNames.join(", ")})`,
+          )
+        : L(`更新完成：成功 ${succeeded}，失败 0`, `Updates finished: ${succeeded} succeeded, 0 failed`);
     } finally {
       cliBatch = null;
       S.renderCards();

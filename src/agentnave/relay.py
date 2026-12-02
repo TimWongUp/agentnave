@@ -117,6 +117,18 @@ def _dispatched(value: str | None) -> bool:
     return bool(value) and value.isdigit() and int(value) == os.getsid(0)
 
 
+def _parent_pid() -> int | None:
+    """The direct POSIX host PID that started this relay (ADR-0088).
+
+    Windows console launchers insert a short-lived trampoline exe that exits alongside the relay,
+    so recording its PID would misclassify still-open hosts as stopped.
+    """
+    if os.name == "nt":
+        return None
+    pid = os.getppid()
+    return pid if pid > 1 else None
+
+
 def _prune_connections(directory: Path, max_age: float = _STALE_CONNECTION_SECONDS) -> None:
     """Remove observations of relays that died without deleting their own file, and staging
     files a relay killed mid-write left behind (older relays named them tmp*)."""
@@ -305,6 +317,7 @@ class Relay:
         self.host = effective_env.get("AGENTNAVE_HOST")
         self.host_app = effective_env.get("AGENTNAVE_HOST_APP")
         self.dispatched = _dispatched(effective_env.get("AGENTNAVE_DISPATCHED"))
+        self.parent_pid = _parent_pid()
         self.connection_path = (
             Path(effective_env.get("AGENTNAVE_DATA_DIR") or Path.home() / ".agentnave")
             / "connections"
@@ -389,6 +402,8 @@ class Relay:
         """Leave a private note that the server died under a host that had not left (ADR-0088)."""
         if not self.host or self.dispatched:
             return
+        if self.parent_pid is not None and os.getppid() != self.parent_pid:
+            return
         payload: Message = {
             "version": 1,
             "host": self.host,
@@ -398,6 +413,8 @@ class Relay:
         }
         if self.host_app:
             payload["host_app"] = self.host_app
+        if self.parent_pid is not None:
+            payload["parent_pid"] = self.parent_pid
         path = self.fault_path
         try:
             if path.parent.is_symlink() or path.parent.parent.is_symlink():

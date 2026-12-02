@@ -171,7 +171,9 @@ fn open_response(
     let mut have = output.metadata().map_or(0, |m| m.len());
     let limit = 221 * install::CLIP_LIMIT;
     if have > limit {
-        output.set_len(0).map_err(|e| e.to_string())?;
+        output
+            .set_len(0)
+            .map_err(|_| "无法写入视频包临时文件，请检查磁盘空间与权限后重试".to_string())?;
         have = 0;
     }
     let send = |offset: u64| {
@@ -179,23 +181,38 @@ fn open_response(
         if offset > 0 {
             req = req.header(reqwest::header::RANGE, format!("bytes={offset}-"));
         }
-        req.send().map_err(|e| e.to_string())
+        req.send()
+            .map_err(|_| "视频包下载连接失败，请检查网络或代理后重试".to_string())
     };
     let mut response = send(have)?;
     check_cancel(cancel)?;
     if have > 0 && response.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
-        output.set_len(0).map_err(|e| e.to_string())?;
+        output
+            .set_len(0)
+            .map_err(|_| "无法写入视频包临时文件，请检查磁盘空间与权限后重试".to_string())?;
         have = 0;
         response = send(0)?;
         check_cancel(cancel)?;
     }
-    let response = response.error_for_status().map_err(|e| e.to_string())?;
-    if have > 0 && response.status() == reqwest::StatusCode::PARTIAL_CONTENT {
-        output.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(format!(
+            "视频包下载失败（服务器返回 {}），请稍后重试",
+            status.as_u16()
+        ));
+    }
+    if have > 0 && status == reqwest::StatusCode::PARTIAL_CONTENT {
+        output
+            .seek(SeekFrom::End(0))
+            .map_err(|_| "无法写入视频包临时文件，请检查磁盘空间与权限后重试".to_string())?;
         Ok((response, have))
     } else {
-        output.set_len(0).map_err(|e| e.to_string())?;
-        output.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+        output
+            .set_len(0)
+            .map_err(|_| "无法写入视频包临时文件，请检查磁盘空间与权限后重试".to_string())?;
+        output
+            .seek(SeekFrom::Start(0))
+            .map_err(|_| "无法写入视频包临时文件，请检查磁盘空间与权限后重试".to_string())?;
         Ok((response, 0))
     }
 }
@@ -220,7 +237,9 @@ fn transfer(
     let mut buffer = [0; 65536];
     loop {
         check_cancel(cancel)?;
-        let n = response.read(&mut buffer).map_err(|e| e.to_string())?;
+        let n = response
+            .read(&mut buffer)
+            .map_err(|_| "视频包下载中断，请检查网络后重试".to_string())?;
         check_cancel(cancel)?;
         if n == 0 {
             break;

@@ -209,14 +209,17 @@ impl Hosts {
         {
             Some(attention(
                 "root_unconfirmed",
-                "登录 shell 尚未确认根目录；可手动接入或在高级中指定根目录",
+                "还没确认配置目录，暂不自动接入。点「刷新检测」重试，或在「更多信息」里指定根目录",
             ))
         } else if let Err(error) = &document {
             Some(error_attention(error, "parse_failed"))
         } else if let Some(failed) = self.failures.get(host.id) {
             Some(failed.clone())
         } else if command_state == Some("missing") {
-            Some(attention("command_missing", "条目的命令不存在或不可执行"))
+            Some(attention(
+                "command_missing",
+                "配置里的 agentnave 启动命令不存在或不可执行，点「重试接入」可自动修复",
+            ))
         } else {
             None
         };

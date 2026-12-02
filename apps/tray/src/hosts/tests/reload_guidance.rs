@@ -325,3 +325,75 @@ fn stop_copy_validates_pid_and_start_time_and_terminates_only_matching_cli_copy(
         400
     );
 }
+
+#[test]
+#[cfg(unix)]
+fn stop_copy_accepts_fault_only_cli_copy_when_reload_is_not_required() {
+    let (_temp, mut hosts) = fixture();
+    let fake_codex = hosts.context.search[0].join("codex");
+    std::os::unix::fs::symlink("/bin/sleep", &fake_codex).unwrap();
+    let work = hosts.context.home.join("work");
+    fs::create_dir_all(&work).unwrap();
+
+    hosts.action("connect", &json!({"id":"codex"})).unwrap();
+    // Clear any reload-pending state so only the fault copy exists.
+    hosts.settings["codex"]
+        .as_object_mut()
+        .map(|o| o.remove("reload_changed"));
+    hosts.processes = Mutex::new(processes::Probe::default());
+
+    let codex_pid = spawn_detached(&fake_codex, &["60"], &work);
+    let _guard = PidGuard(vec![codex_pid]);
+    let now_ms = SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let fault_file = hosts
+        .context
+        .home
+        .join(".agentnave/connection-faults/fault-copy.json");
+    save(
+        &fault_file,
+        &json!({
+            "version": 1,
+            "host": "codex",
+            "host_app": "codex",
+            "started_ms": now_ms.saturating_add(60_000),
+            "fault_ms": now_ms,
+            "parent_pid": codex_pid,
+            "reason": "service_exited",
+        })
+        .to_string(),
+    );
+
+    let h = host(&hosts, "codex");
+    let mut observed = None;
+    for _ in 0..40 {
+        hosts.processes.lock().unwrap().invalidate();
+        let state = hosts.state(&h);
+        if let Some(copy) = state["fault"]["copies"]
+            .as_array()
+            .and_then(|list| {
+                list.iter()
+                    .find(|c| c["pid"].as_u64() == Some(u64::from(codex_pid)))
+            })
+            .cloned()
+        {
+            assert_ne!(state["reload"]["state"], "required");
+            observed = Some(copy);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    let copy = observed.expect("fault record with live parent_pid should surface cli copy");
+    let since = copy["since"].as_u64().unwrap();
+    let stopped = hosts
+        .action(
+            "stop-copy",
+            &json!({"id":"codex","pid":codex_pid,"since":since}),
+        )
+        .unwrap();
+    assert_eq!(stopped["ok"], true, "{stopped}");
+    assert!(!alive(codex_pid));
+    assert!(stopped["host"]["fault"].is_null());
+}

@@ -69,16 +69,35 @@ fn http(request: reqwest::blocking::RequestBuilder, key: &str) -> Result<Vec<u8>
         .bytes()
         .map_err(|_| "无法读取语音响应".to_string())?;
     if !status.is_success() {
-        let detail = String::from_utf8_lossy(&bytes);
-        let safe = if key.is_empty() {
-            detail.to_string()
-        } else {
-            detail.replace(key, "[密钥]")
-        };
-        return Err(format!(
-            "语音服务返回 {status}：{}",
-            safe.chars().take(500).collect::<String>()
-        ));
+        let code = status.as_u16();
+        return Err(match code {
+            401 | 403 => {
+                "语音服务密钥无效或无权限，请到「设置 → 语音」核对并重新保存 API 密钥".into()
+            }
+            402 => "语音服务余额不足或账单异常，请检查账户余额后再试".into(),
+            429 => "语音服务请求过快或额度已用完，请稍后再试".into(),
+            500..=599 => format!("语音服务暂时不可用（{code}），请稍后重试"),
+            _ => {
+                let detail = String::from_utf8_lossy(&bytes);
+                let safe = if key.is_empty() {
+                    detail.to_string()
+                } else {
+                    detail.replace(key, "[密钥]")
+                };
+                let brief: String = safe
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .take(160)
+                    .collect();
+                if brief.is_empty() {
+                    format!("语音服务请求失败（{code}），请检查语音设置后重试")
+                } else {
+                    format!("语音服务请求失败（{code}），请检查语音设置后重试：{brief}")
+                }
+            }
+        });
     }
     Ok(bytes.to_vec())
 }

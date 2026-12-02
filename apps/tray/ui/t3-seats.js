@@ -749,8 +749,8 @@
   function errorAlert() {
     return el("div", { className: "s-alert is-bad" },
       el("div", { className: "s-alert-body" },
-        el("strong", {}, L("t3-seats.json 存在错误", "t3-seats.json has errors")),
-        el("p", {}, saved.error)));
+        el("strong", {}, L("T3 Code 工位配置（t3-seats.json）有错误，暂时不能保存", "T3 Code seats config (t3-seats.json) has errors and cannot be saved")),
+        el("p", {}, L(`${saved.error}。请修复数据目录里的 t3-seats.json（删除会恢复默认、丢失原有设置）后重新打开设置。`, `${saved.error}. Fix t3-seats.json in the data folder (deleting it resets to defaults and removes saved settings), then reopen Settings.`))));
   }
 
   // The review slots sit on the review page, toggled by the shared General / T3 Code segment control.
@@ -769,8 +769,8 @@
         el("h2", { className: "s-title" }, L("评审工位", "Review seats")),
         el("div", { className: "s-alert is-bad" },
           el("div", { className: "s-alert-body" },
-            el("strong", {}, L("review-slots.json 存在错误", "review-slots.json has errors")),
-            el("p", {}, S.reviewError))),
+            el("strong", {}, L("评审工位配置（review-slots.json）有错误，暂时不能保存", "Review seats config (review-slots.json) has errors and cannot be saved")),
+            el("p", {}, L(`${S.reviewError}。请修复数据目录里的 review-slots.json（删除会恢复默认、丢失原有设置）后重新打开设置。`, `${S.reviewError}. Fix review-slots.json in the data folder (deleting it resets to defaults and removes saved settings), then reopen Settings.`)))),
       );
       S.syncScopeViews?.();
       return;

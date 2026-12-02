@@ -53,6 +53,8 @@ def child_environment(executable: str) -> dict[str, str]:
         paths.pop(0)
     env["PATH"] = os.pathsep.join([os.path.dirname(executable), *paths])
     env["TERM"] = "xterm-256color"
+    if not env.get("AGENTNAVE_DISPATCHED"):
+        env["AGENTNAVE_DISPATCHED"] = "1" if os.name == "nt" else str(os.getsid(0))
     return env
 
 

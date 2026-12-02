@@ -27,7 +27,7 @@ pub(super) fn ensure(entry: &mut Value, host: &Host) -> Result<(), String> {
         && let Some(overrides) = entry.get_mut("tool_timeouts")
     {
         if !overrides.is_object() {
-            return Err("tool_timeouts 必须为对象".into());
+            return Err("配置文件里的超时设置 tool_timeouts 必须为对象，请修复后再试".into());
         }
         for tool in ["wait", "start_agent", "run_round"] {
             if overrides.get(tool).is_some() {
@@ -40,7 +40,9 @@ pub(super) fn ensure(entry: &mut Value, host: &Host) -> Result<(), String> {
 
 fn raise(entry: &mut Value, key: &str, minimum: u64, unlimited: bool) -> Result<(), String> {
     if let Some(current) = entry.get(key) {
-        let value = current.as_f64().ok_or(format!("{key} 必须为数字"))?;
+        let value = current
+            .as_f64()
+            .ok_or_else(|| format!("配置文件里的超时设置 {key} 必须为数字，请修复后再试"))?;
         if (unlimited && value == -1.0) || value >= minimum as f64 {
             return Ok(());
         }
