@@ -402,7 +402,7 @@ class Relay:
         """Leave a private note that the server died under a host that had not left (ADR-0088)."""
         if not self.host or self.dispatched:
             return
-        if os.name != "nt" and os.getppid() <= 1:
+        if self.parent_pid is not None and os.getppid() != self.parent_pid:
             return
         payload: Message = {
             "version": 1,

@@ -591,8 +591,6 @@
     return activeSavePromise;
   }
 
-  let documentLoadFailed = false;
-
   function renderErrorBanner() {
     const errBanner = $("error-banner");
     const errTitle = $("error-title");
@@ -601,12 +599,12 @@
     if (S.documentError) {
       errBanner.hidden = false;
       if (errTitle) {
-        errTitle.textContent = documentLoadFailed
+        errTitle.textContent = S.documentLoadFailed
           ? L("暂时无法读取员工配置", "Could not load employee settings")
           : L("员工配置（members.json）有错误，暂时不能保存", "Employee config (members.json) has errors and cannot be saved");
       }
       if (errDesc) {
-        if (documentLoadFailed) {
+        if (S.documentLoadFailed) {
           errDesc.textContent = L(`${S.documentError}。请稍后重试或重新打开设置。`, `${S.documentError}. Try again later or reopen Settings.`);
         } else {
           const hasHint = /修复|删除|fix or delete/i.test(S.documentError);
@@ -651,7 +649,6 @@
       }
       if (fresh) {
         S.documentError = data.error || null;
-        documentLoadFailed = false;
         S.renderErrorBanner();
       }
       if (!quiet) showNotice(L("检测结果已刷新", "Detection refreshed"));
@@ -681,7 +678,6 @@
       S.currentDoc = data.document || { version: 1, clis: {}, modes: {} };
       markSaved();
       S.documentError = data.error || null;
-      documentLoadFailed = false;
       takeReview(data);
       S.loadReviewSlots?.();
       S.renderErrorBanner();
@@ -696,7 +692,7 @@
       void loadCliUpdates();
     } catch (err) {
       S.documentError = err.message;
-      documentLoadFailed = true;
+      S.documentLoadFailed = true;
       S.renderErrorBanner();
       showNotice(L(`读取失败: ${err.message}`, `Load failed: ${err.message}`), true);
       S.updateControls();

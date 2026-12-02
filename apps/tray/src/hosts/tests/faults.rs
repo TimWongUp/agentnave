@@ -187,6 +187,16 @@ fn exited_fault_parent_or_stopped_host_clears_ghost_fault_and_prunes_on_refresh(
     assert!(!dir.join("live-parent.json").exists());
     // A legacy/Windows record without parent_pid clears once no instance of that host is running.
     save(&dir.join("legacy.json"), &record("codex", "codex", 3000));
+    // A cached process snapshot older than the fault file must not clear or delete it.
+    let stale_observed = SystemTime::now() - std::time::Duration::from_secs(10);
+    hosts.processes = Mutex::new(processes::Probe::with_cached_snapshot(
+        Some(HashMap::new()),
+        stale_observed,
+    ));
+    assert_eq!(hosts.state(&h)["fault"], json!({"count":1,"at_ms":3000}));
+    hosts.refresh_probed();
+    assert!(dir.join("legacy.json").exists());
+    // Once a snapshot at or after the file mtime sees no running host, it clears and prunes.
     hosts.processes = Mutex::new(processes::Probe::fixed(Some(HashMap::new())));
     assert!(hosts.state(&h)["fault"].is_null());
     hosts.refresh_probed();

@@ -167,9 +167,12 @@ function setData(data) {
   // A confirmation for a copy that has since gone never renders, and would hold every refresh.
   const pending = S.copyConfirm;
   const host = pending && data.hosts.find((x) => x.id === pending.id);
-  if (pending && !(host && ["required", "unverified"].includes(host.reload?.state)
-    && (host.reload.copies || []).some((copy) => sameCopy(copy, pending)) && copyAction(host, pending)))
-    S.copyConfirm = null;
+  const hasCopy =
+    host &&
+    ((["required", "unverified"].includes(host.reload?.state) &&
+      (host.reload.copies || []).some((copy) => sameCopy(copy, pending))) ||
+      (host.fault?.copies || []).some((copy) => sameCopy(copy, pending)));
+  if (pending && !(hasCopy && copyAction(host, pending))) S.copyConfirm = null;
   S.newIds = new Set(
     data.hosts
       .filter((x) => x.status === "available" && !S.seen.has(`${x.id}@${x.first_seen || ""}`))

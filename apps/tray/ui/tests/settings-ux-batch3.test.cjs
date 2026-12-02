@@ -295,3 +295,81 @@ test("faultCopy includes disconnect time, live affected copies, and reassurance 
   assert.match(legacy.detail, /直接点「知道了」/);
   assert.equal(legacy.fallback, "重启 Claude CLI");
 });
+
+test("hosts setData keeps pending copyConfirm for a fault-only CLI copy when reload is idle", async () => {
+  const hostsSrc = readFileSync(`${__dirname}/../hosts.js`, "utf8");
+  const copy = { kind: "cli", pid: 41002, since: Date.now() - 60000, cwd: "/tmp/proj", terminal: "iTerm2" };
+  let hostList = [{
+    id: "claude",
+    boss: "claude",
+    label: "Claude",
+    status: "connected",
+    reload: { state: "ok", copies: [] },
+    fault: { count: 1, at_ms: Date.now() - 10000, copies: [copy] },
+    reopen: { cli: "重启 Claude" },
+    config_path: "/tmp/claude/config.json",
+    layers: [{ path: "/tmp/claude/config.json", scope: "user", has_entry: true }],
+    skill: { state: "app", path: "/tmp/claude/skills/agentnave-manager", version: "1.0.0" },
+    root: { path: "/tmp/claude", source: "default" },
+  }];
+  const els = new Map();
+  const getEl = (id) => {
+    if (!els.has(id)) els.set(id, { id, hidden: false, textContent: "", attrs: {}, listeners: {}, children: [], classList: { toggle() {} }, setAttribute(k, v) { this.attrs[k] = v; }, removeAttribute(k) { delete this.attrs[k]; }, replaceChildren(...c) { this.children = c; }, addEventListener(t, fn) { (this.listeners[t] ||= []).push(fn); }, querySelector: () => null, closest: () => null });
+    return els.get(id);
+  };
+  const h = (tag, attrs = {}, ...kids) => ({
+    tag, attrs, children: kids.flat().filter(Boolean),
+    listeners: {},
+    classList: { toggle() {}, add() {}, remove() {} },
+    append(...c) { this.children.push(...c.flat().filter(Boolean)); },
+    addEventListener(t, fn) { (this.listeners[t] ||= []).push(fn); },
+    setAttribute(k, v) { this.attrs[k] = v; },
+    querySelector: () => null,
+    closest: () => null,
+  });
+  const payload = () => ({ hosts: hostList, absent: [], service: { installed: true }, backups: { dir: "/tmp/b", config: 0, skill: 0 } });
+  const context = vm.createContext({
+    AN: {
+      h, $: getEl, L: (zh) => zh, relTime: () => "1 分钟前",
+      load: async (path) => (path === "/app/hosts" ? payload() : { document: { version: 1 }, bosses: [] }),
+      post: async () => payload(),
+      settings: {},
+      hostTile: () => h("span"),
+    },
+    document: { getElementById: getEl, hidden: false, addEventListener() {}, querySelector: () => null, activeElement: null },
+    window: { addEventListener() {}, dispatchEvent() {} },
+    localStorage: { getItem: () => null, setItem() {} },
+    CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+    addEventListener() {},
+    setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+  });
+  vm.runInContext(readFileSync(`${__dirname}/../host-copies.js`, "utf8"), context);
+  vm.runInContext(hostsSrc, context);
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+
+  const findBtn = (nodes, act) => {
+    for (const n of nodes || []) {
+      if (!n || typeof n !== "object") continue;
+      if (n.attrs?.["data-act"] === act) return n;
+      const found = findBtn(n.children, act);
+      if (found) return found;
+    }
+    return null;
+  };
+  const stopBtn = findBtn(getEl("host-cards").children, "copy-cli-41002");
+  assert.ok(stopBtn, "fault-only CLI copy should render stop button");
+  stopBtn.listeners.click[0]();
+  assert.ok(findBtn(getEl("host-cards").children, "copy-confirm"), "clicking stop should open confirm block");
+  // Refreshing hosts while fault copy is still present keeps the confirm block open.
+  getEl("refresh-hosts").listeners.click[0]();
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  assert.ok(findBtn(getEl("host-cards").children, "copy-confirm"), "refresh should keep fault copy confirm open");
+});
+
+test("assigning S.documentError resets S.documentLoadFailed so corrupt file errors are never masked", () => {
+  const src = readFileSync(`${__dirname}/../settings-state.js`, "utf8");
+  assert.match(src, /documentError:\s*\[\(\)\s*=>\s*documentError,\s*\(v\)\s*=>\s*\{\s*documentError\s*=\s*v;\s*documentLoadFailed\s*=\s*false;\s*\}\]/);
+  assert.match(src, /documentError\s*=\s*data\.error\s*\|\|\s*null;\s*\n\s*documentLoadFailed\s*=\s*false;/);
+});

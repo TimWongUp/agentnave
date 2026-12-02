@@ -105,6 +105,7 @@
   let probing = false; // A CLI re-probe is running; it never blocks saving.
   let probedAt = 0;
   let documentError = null;
+  let documentLoadFailed = false;
   const DEFAULT_REVIEW_SLOTS = [
     {
       id: "review-main",
@@ -413,6 +414,7 @@
       if (!dirty && docVersion === before) {
         currentDoc = data.document || { version: 1, clis: {}, modes: {} };
         documentError = data.error || null;
+        documentLoadFailed = false;
         membersHostsKey = key;
         markSaved();
         S.renderErrorBanner();
@@ -795,7 +797,8 @@
     busy: [() => busy, (v) => { busy = v; }],
     probing: [() => probing, (v) => { probing = v; }],
     probedAt: [() => probedAt, (v) => { probedAt = v; }],
-    documentError: [() => documentError, (v) => { documentError = v; }],
+    documentError: [() => documentError, (v) => { documentError = v; documentLoadFailed = false; }],
+    documentLoadFailed: [() => documentLoadFailed, (v) => { documentLoadFailed = Boolean(v); }],
     reviewSlotsMeta: [() => reviewSlotsMeta, (v) => { reviewSlotsMeta = v; }],
     reviewSeats: [() => reviewSeats, (v) => { reviewSeats = v; }],
     t3ReviewSeats: [() => t3ReviewSeats, (v) => { t3ReviewSeats = v; }],

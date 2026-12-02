@@ -76,7 +76,7 @@ impl Hosts {
                 )
             } else {
                 matches!(
-                    probe.state(&self.context, host.boss),
+                    probe.state_after(&self.context, host.boss, modified),
                     processes::State::Stopped
                 )
             };
@@ -96,7 +96,10 @@ impl Hosts {
         let Some((_, _, latest)) = faults.open.first() else {
             return Value::Null;
         };
+        #[cfg(unix)]
         let mut state = json!({"count":faults.open.len(),"at_ms":latest["fault_ms"]});
+        #[cfg(not(unix))]
+        let state = json!({"count":faults.open.len(),"at_ms":latest["fault_ms"]});
         #[cfg(unix)]
         {
             let mut probe = self.processes.lock().unwrap_or_else(|p| p.into_inner());
