@@ -61,7 +61,7 @@ from agentnave.usage_probe import run_usage_query
 from agentnave.warm_pool import (
     KEEP_SECONDS,
     MAX_KEPT,
-    MAX_LIFETIME_SECONDS,
+    MAX_MEMORY_BYTES,
     KeptProcess,
     LaunchSignature,
     WarmPool,
@@ -753,12 +753,12 @@ class InvocationManager:
     progress_stall_seconds: float = PROGRESS_STALL_SECONDS
     keep_seconds: float = KEEP_SECONDS
     max_kept: int = MAX_KEPT
-    max_lifetime: float = MAX_LIFETIME_SECONDS
+    max_memory_bytes: int = MAX_MEMORY_BYTES
 
     def __init__(self) -> None:
         self._records: dict[str, _InvocationRecord] = {}
         # Processes kept between turns; they are not runs, so no running limit counts them.
-        self._pool = WarmPool(self.keep_seconds, self.max_kept, self.max_lifetime)
+        self._pool = WarmPool(self.keep_seconds, self.max_kept, self.max_memory_bytes)
         self._seq = 0
         self._closed = False
         self.on_forget: Callable[[str], None] | None = None
@@ -1351,10 +1351,15 @@ class InvocationManager:
             and not self._closed
             and kept.alive()
         ):
-            kept.settle(result.session_id)
-            self._pool.keep(record.request.provider, result.session_id, kept)
-        else:
-            await kept.end()
+            try:
+                kept.settle(result.session_id)
+                await self._pool.admit(record.request.provider, result.session_id, kept)
+                return
+            except Exception:
+                logging.getLogger(__name__).exception(
+                    "WarmPool admission failed; ending kept process"
+                )
+        await kept.end()
 
     async def _observe(
         self,
@@ -1522,15 +1527,10 @@ class InvocationManager:
         if request.session_id is not None:
             kept = self._pool.take(request.provider, request.session_id)
             if kept is not None:
-                if (
-                    keepable
-                    and kept.signature == signature
-                    and kept.remaining(self.max_lifetime) > 0
-                    and kept.alive()
-                ):
+                if keepable and kept.signature == signature and kept.alive():
                     return _Launched(kept.supervised, kept, prepared)
-                # Started differently, past its lifetime or gone: it must not share the native
-                # session with a new process.
+                # Started differently or gone: it must not share the native session with a new
+                # process.
                 await kept.end()
             if prepared.unkept is not None:
                 # No kept process serves this resume, so run the one-off command rather than

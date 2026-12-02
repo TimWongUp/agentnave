@@ -6,8 +6,9 @@ import asyncio
 import json
 import os
 import sys
+import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -253,67 +254,51 @@ async def test_kept_process_ends_when_the_keep_period_runs_out(
 
 
 @pytest.mark.asyncio
-async def test_a_turn_may_outlast_the_lifetime_and_the_next_resume_starts_new(
+async def test_repeated_resumes_have_no_hard_lifetime_cutoff(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(InvocationManager, "max_lifetime", 0.8)
+    monkeypatch.setattr(InvocationManager, "keep_seconds", 2.0)
     manager = InvocationManager()
     try:
         first = await _run(manager, tmp_path)
-        again = await _run(manager, tmp_path, "again", first.session_id)
-        assert (_pid(again), _turn_number(again)) == (_pid(first), 2)
-        # Resumed past its lifetime, the process still finishes the turn it is in ...
-        slow = await _run(manager, tmp_path, "sleep:1", first.session_id)
-        assert (_pid(slow), _turn_number(slow)) == (_pid(first), 3)
-        # ... and only then ends, so the next resume starts a new one.
-        if os.name == "posix":
-            assert await _gone(_pid(first))
-        resumed = await _run(manager, tmp_path, "again", first.session_id)
-        assert _pid(resumed) != _pid(first) and _turn_number(resumed) == 1
+        assert first.session_id is not None
+        # Each resume resets the idle keep period; there is no hard age cutoff (ADR-0120).
+        second = await _run(manager, tmp_path, "sleep:0.6", first.session_id)
+        assert (_pid(second), _turn_number(second)) == (_pid(first), 2)
+        third = await _run(manager, tmp_path, "sleep:0.6", first.session_id)
+        assert (_pid(third), _turn_number(third)) == (_pid(first), 3)
+        fourth = await _run(manager, tmp_path, "again", first.session_id)
+        assert (_pid(fourth), _turn_number(fourth)) == (_pid(first), 4)
     finally:
         await manager.shutdown()
 
 
 @pytest.mark.asyncio
-async def test_lifetime_shorter_than_the_keep_period_ends_the_process(
+async def test_serves_and_take_reject_a_process_past_its_keep_period(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(InvocationManager, "keep_seconds", 30.0)
-    monkeypatch.setattr(InvocationManager, "max_lifetime", 0.5)
-    manager = InvocationManager()
-    try:
-        first = await _run(manager, tmp_path)
-        await asyncio.sleep(1)
-        if os.name == "posix":
-            assert await _gone(_pid(first))
-        resumed = await _run(manager, tmp_path, "again", first.session_id)
-        assert _pid(resumed) != _pid(first) and _turn_number(resumed) == 1
-    finally:
-        await manager.shutdown()
-
-
-@pytest.mark.asyncio
-async def test_serves_rejects_a_process_past_its_lifetime(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    pool = WarmPool(keep_seconds=30, lifetime=5)
+    now = 1000.0
+    monkeypatch.setattr(warm_pool, "time", SimpleNamespace(monotonic=lambda: now))
+    pool = WarmPool(keep_seconds=5)
     supervised = await spawn_process(
         (sys.executable, "-c", "import time; time.sleep(60)"), tmp_path
     )
     kept = KeptProcess.adopt(supervised, (), _turn(tmp_path, "work", None))
     try:
-        pool.keep("codex", "session", kept)
+        assert pool.keep("codex", "session", kept, memory_snapshot={kept.pid or 0: 1024})
         assert pool.serves("codex", "session", ())
-        # Its keep timer is still pending, but the process is past its lifetime.
-        later = SimpleNamespace(monotonic=lambda: kept.started + 6)
-        monkeypatch.setattr(warm_pool, "time", later)
+        # Its keep timer is still pending, but monotonic time already passed keep_until.
+        now = 1006.0
         assert not pool.serves("codex", "session", ())
+        assert pool.take("codex", "session") is None
+        await pool.ended("codex", "session")
+        assert not kept.alive()
     finally:
         await pool.close()
 
 
 @pytest.mark.asyncio
-async def test_resume_falls_back_when_the_kept_process_expires_before_launch(
+async def test_resume_falls_back_when_the_kept_process_idle_expires_before_launch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     manager = InvocationManager()
@@ -322,7 +307,7 @@ async def test_resume_falls_back_when_the_kept_process_expires_before_launch(
         first = await _run_prepared(manager, InvocationRequest("codex", "work", tmp_path), prepared)
         assert first.session_id is not None
 
-        # `serves` still says yes, but by the time `_launch` checks, the lifetime is over.
+        # `serves` still says yes, but by the time `_launch` calls `take`, the idle period is over.
         def serves(
             _self: WarmPool,
             _provider: str,
@@ -332,7 +317,7 @@ async def test_resume_falls_back_when_the_kept_process_expires_before_launch(
             return True
 
         monkeypatch.setattr(WarmPool, "serves", serves)
-        later = SimpleNamespace(monotonic=lambda: time.monotonic() + 901)
+        later = SimpleNamespace(monotonic=lambda: time.monotonic() + warm_pool.KEEP_SECONDS + 1)
         monkeypatch.setattr(warm_pool, "time", later)
         request = InvocationRequest("codex", "again", tmp_path, session_id=first.session_id)
         resume = replace(
@@ -472,3 +457,207 @@ async def test_resume_waits_for_the_sessions_ending_process(
             pytest.fail("the new process started while the old one was still ending")
     finally:
         await manager.shutdown()
+
+
+def test_parse_ps_trees_sums_descendants_and_pgid_without_double_counting() -> None:
+    sample = "\n".join(
+        [
+            # Supervisor root 100, child 101 in same pgid, grandchild 102 in a new pgid,
+            # and reparented child 103 (ppid=1) still in pgid 100.
+            "100 1 100 100",
+            "101 100 100 200",
+            "102 101 102 300",
+            "103 1 100 400",
+            # Unrelated process tree 200.
+            "200 1 200 500",
+            "bad line ignored",
+        ]
+    )
+    totals = warm_pool.parse_ps_trees(sample, {100, 999})
+    assert totals == {100: (100 + 200 + 300 + 400) * 1024}
+
+
+@pytest.mark.asyncio
+async def test_memory_budget_evicts_lru_and_preserves_existing_when_candidate_exceeds_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gib = 1024 * 1024 * 1024
+    assigned: dict[int, int] = {}
+    oversize_next = False
+
+    def fake_sampler(pids: Iterable[int]) -> dict[int, int]:
+        out: dict[int, int] = {}
+        for pid in pids:
+            if pid not in assigned:
+                assigned[pid] = 3 * gib if oversize_next else 800 * 1024 * 1024
+            out[pid] = assigned[pid]
+        return out
+
+    monkeypatch.setattr(InvocationManager, "max_kept", 6)
+    monkeypatch.setattr(InvocationManager, "max_memory_bytes", 2 * gib)
+    monkeypatch.setattr(warm_pool, "sample_process_trees_bytes", fake_sampler)
+    manager = InvocationManager()
+    try:
+        s1 = await _run(manager, tmp_path)
+        s2 = await _run(manager, tmp_path)
+        # Reusing s1 makes s2 least recently used.
+        assert _pid(await _run(manager, tmp_path, "again", s1.session_id)) == _pid(s1)
+        # s3 (800 MiB) pushes total to 2400 MiB > 2 GiB, evicting LRU s2 while keeping s1 and s3.
+        s3 = await _run(manager, tmp_path)
+        if os.name == "posix":
+            assert await _gone(_pid(s2))
+        assert _pid(await _run(manager, tmp_path, "check", s1.session_id)) == _pid(s1)
+        assert _pid(await _run(manager, tmp_path, "check", s3.session_id)) == _pid(s3)
+
+        # A single candidate larger than the whole 2 GiB budget is rejected without evicting s1/s3.
+        oversize_next = True
+        giant = await _run(manager, tmp_path)
+        assert giant.status is InvocationStatus.SUCCEEDED
+        if os.name == "posix":
+            assert await _gone(_pid(giant))
+        assert _pid(await _run(manager, tmp_path, "still-warm", s1.session_id)) == _pid(s1)
+        assert _pid(await _run(manager, tmp_path, "still-warm", s3.session_id)) == _pid(s3)
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_single_candidate_sample_miss_refuses_keep_without_evicting_existing(
+    tmp_path: Path,
+) -> None:
+    pool = WarmPool(keep_seconds=60, limit=6, max_memory_bytes=2000)
+    p1 = KeptProcess.adopt(
+        await spawn_process((sys.executable, "-c", "import time; time.sleep(60)"), tmp_path),
+        (),
+        _turn(tmp_path, "work", None),
+    )
+    p2 = KeptProcess.adopt(
+        await spawn_process((sys.executable, "-c", "import time; time.sleep(60)"), tmp_path),
+        (),
+        _turn(tmp_path, "work", None),
+    )
+    try:
+        assert p1.pid is not None and p2.pid is not None
+        assert pool.keep("codex", "s1", p1, memory_snapshot={p1.pid: 600})
+        # Batch snapshot succeeds (non-None) but omits candidate p2: reject p2, keep p1.
+        assert not pool.keep("codex", "s2", p2, memory_snapshot={p1.pid: 600})
+        assert len(pool) == 1
+        assert pool.serves("codex", "s1", ())
+        await pool.ended("codex", "s2")
+        assert not p2.alive()
+    finally:
+        await pool.close()
+
+
+@pytest.mark.asyncio
+async def test_batch_sample_unavailable_or_error_falls_back_to_three_without_failing_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken_sampler(_pids: object) -> dict[int, int] | None:
+        raise RuntimeError("ps exploded")
+
+    monkeypatch.setattr(InvocationManager, "max_kept", 6)
+    monkeypatch.setattr(warm_pool, "sample_process_trees_bytes", broken_sampler)
+    manager = InvocationManager()
+    try:
+        results = [await _run(manager, tmp_path) for _ in range(4)]
+        assert all(r.status is InvocationStatus.SUCCEEDED for r in results)
+        # Fallback bills budget // 3 per process, capping kept entries at 3 (oldest evicted).
+        if os.name == "posix":
+            assert await _gone(_pid(results[0]))
+        for kept_res in results[1:]:
+            assert _pid(await _run(manager, tmp_path, "again", kept_res.session_id)) == _pid(
+                kept_res
+            )
+        assert _pid(await _run(manager, tmp_path, "cold", results[0].session_id)) != _pid(
+            results[0]
+        )
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_ending_processes_count_against_memory_budget_and_serialize_concurrent_admits(
+    tmp_path: Path,
+) -> None:
+    # Two 600-byte processes in a 1000-byte budget: p2 evicts p1 into _ending.
+    # While p1 is still alive in _ending (600 bytes), p3 (500 bytes) sees cand+ending = 1100 > 1000
+    # and is rejected without evicting healthy p2.
+    pool = WarmPool(keep_seconds=60, limit=6, max_memory_bytes=1000)
+    procs = [
+        KeptProcess.adopt(
+            await spawn_process(
+                (sys.executable, "-c", "import time; time.sleep(60)"),
+                tmp_path,
+            ),
+            (),
+            _turn(tmp_path, "work", None),
+        )
+        for _ in range(3)
+    ]
+    try:
+        p1, p2, p3 = procs
+        assert p1.pid and p2.pid and p3.pid
+        assert pool.keep("codex", "s1", p1, memory_snapshot={p1.pid: 600})
+        assert pool.keep("codex", "s2", p2, memory_snapshot={p1.pid: 600, p2.pid: 600})
+        assert len(pool) == 1 and pool.serves("codex", "s2", ())
+        # p1 is currently in _ending and still alive.
+        assert p1.alive()
+        assert not pool.keep(
+            "codex", "s3", p3, memory_snapshot={p1.pid: 600, p2.pid: 600, p3.pid: 500}
+        )
+        assert len(pool) == 1 and pool.serves("codex", "s2", ())
+    finally:
+        await pool.close()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_admit_calls_serialize_under_memory_budget(tmp_path: Path) -> None:
+    pool = WarmPool(
+        keep_seconds=60,
+        limit=6,
+        max_memory_bytes=1000,
+        memory_sampler=lambda pids: {pid: 400 for pid in pids},
+    )
+    procs = [
+        KeptProcess.adopt(
+            await spawn_process((sys.executable, "-c", "import time; time.sleep(60)"), tmp_path),
+            (),
+            _turn(tmp_path, "work", None),
+        )
+        for _ in range(4)
+    ]
+    try:
+        await asyncio.gather(*(pool.admit("codex", f"s{i}", proc) for i, proc in enumerate(procs)))
+        # Budget 1000 with 400 each fits at most 2 processes even under concurrent admission.
+        assert len(pool) <= 2
+    finally:
+        await pool.close()
+
+
+@pytest.mark.asyncio
+async def test_close_waits_for_inflight_admit_and_ends_its_process(tmp_path: Path) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_sampler(pids: Iterable[int]) -> dict[int, int]:
+        entered.set()
+        release.wait(timeout=5)
+        return {pid: 100 for pid in pids}
+
+    pool = WarmPool(keep_seconds=60, limit=6, max_memory_bytes=1000, memory_sampler=slow_sampler)
+    proc = KeptProcess.adopt(
+        await spawn_process((sys.executable, "-c", "import time; time.sleep(60)"), tmp_path),
+        (),
+        _turn(tmp_path, "work", None),
+    )
+    admit_task = asyncio.create_task(pool.admit("codex", "s1", proc))
+    assert await asyncio.to_thread(entered.wait, 5)
+    close_task = asyncio.create_task(pool.close())
+    await asyncio.sleep(0.05)
+    assert not close_task.done()
+    release.set()
+    assert await admit_task is False
+    await close_task
+    assert len(pool) == 0
+    assert not proc.alive()

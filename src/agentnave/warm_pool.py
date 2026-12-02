@@ -1,30 +1,106 @@
 """Provider processes kept after a turn for the next resume of the same session (ADR-0120).
 
-A kept process still belongs to the supervisor that started it; the pool only decides when it
-ends: when its keep period runs out, when it has served its session for its lifetime, when more
-processes are kept than the limit allows (the one used longest ago goes first), when it exits on
-its own, or when the service closes.
+A kept process still belongs to the supervisor that started it; the pool decides when it ends:
+when its idle keep period runs out, when keeping a new process exceeds the pool's memory budget
+or count cap (the one used longest ago goes first), when it exits on its own, or when the service
+closes.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
+import subprocess
 import time
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
 
 from agentnave.adapters.base import PreparedCommand
 from agentnave.processes import ProviderCompletion, SupervisedProcess, terminate_process_tree
 
-KEEP_SECONDS = 180.0
-MAX_KEPT = 3
-# A kept process serves its session for at most this long after it started (ADR-0120).
-MAX_LIFETIME_SECONDS = 900.0
+KEEP_SECONDS = 900.0
+MAX_KEPT = 6
+# Per-server-instance idle process-tree RSS admission budget (ADR-0120).
+MAX_MEMORY_BYTES = 2 * 1024 * 1024 * 1024
+_MEMORY_SAMPLE_TIMEOUT_SECONDS = 1.5
+
+logger = logging.getLogger(__name__)
 
 type LaunchSignature = tuple[object, ...]
+type MemorySampler = Callable[[Iterable[int]], dict[int, int] | None]
+
+
+def fallback_memory_bytes(budget: int) -> int:
+    """Conservative per-tree estimate when batch memory sampling is unavailable (max 3 kept)."""
+    return max(1, budget // 3)
+
+
+def parse_ps_trees(stdout: str, root_pids: set[int]) -> dict[int, int]:
+    """Sum RSS in bytes for each root PID's process group and descendant subtree (deduplicated)."""
+    rss_by_pid: dict[int, int] = {}
+    children_by_ppid: dict[int, list[int]] = {}
+    pids_by_pgid: dict[int, list[int]] = {}
+    for line in stdout.splitlines():
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        try:
+            pid = int(parts[0])
+            ppid = int(parts[1])
+            pgid = int(parts[2])
+            rss_kib = int(parts[3])
+        except ValueError:
+            continue
+        if pid <= 0 or rss_kib < 0:
+            continue
+        rss_by_pid[pid] = rss_kib * 1024
+        children_by_ppid.setdefault(ppid, []).append(pid)
+        if pgid > 0:
+            pids_by_pgid.setdefault(pgid, []).append(pid)
+
+    totals: dict[int, int] = {}
+    for root in root_pids:
+        seeds: list[int] = []
+        if root in rss_by_pid:
+            seeds.append(root)
+        seeds.extend(pids_by_pgid.get(root, ()))
+        if not seeds:
+            continue
+        seen: set[int] = set()
+        stack = list(seeds)
+        while stack:
+            current = stack.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            stack.extend(children_by_ppid.get(current, ()))
+        totals[root] = sum(rss_by_pid.get(pid, 0) for pid in seen)
+    return totals
+
+
+def sample_process_trees_bytes(root_pids: Iterable[int]) -> dict[int, int] | None:
+    """Sample RSS bytes for each supervisor root's process tree on POSIX; None when unavailable."""
+    roots = {pid for pid in root_pids if pid > 0}
+    if not roots:
+        return {}
+    if os.name != "posix":
+        return None
+    try:
+        completed = subprocess.run(
+            ["ps", "-A", "-o", "pid=,ppid=,pgid=,rss="],
+            capture_output=True,
+            text=True,
+            timeout=_MEMORY_SAMPLE_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if completed.returncode != 0 or not completed.stdout.strip():
+        return None
+    return parse_ps_trees(completed.stdout, roots)
 
 
 def _child_env(prepared: PreparedCommand) -> dict[str, str]:
@@ -120,12 +196,10 @@ class KeptProcess:
     signature: LaunchSignature
     stderr: StderrDrain
     prepared: PreparedCommand
-    # The process's start, which the lifetime counts from, not this record's (ADR-0120).
-    started: float = field(default_factory=time.monotonic)
 
-    def remaining(self, lifetime: float) -> float:
-        """Seconds the process may still serve its session for; it never gets a new lifetime."""
-        return lifetime - (time.monotonic() - self.started)
+    @property
+    def pid(self) -> int | None:
+        return self.supervised.process.pid
 
     @classmethod
     def adopt(
@@ -167,6 +241,7 @@ class _Entry:
     kept: KeptProcess
     timer: asyncio.TimerHandle
     on_exit: Callable[[asyncio.Task[ProviderCompletion]], None]
+    keep_until: float
 
     def release(self) -> None:
         self.timer.cancel()
@@ -174,42 +249,52 @@ class _Entry:
 
 
 class WarmPool:
-    """Kept processes by (provider, native session): one per session, at most `limit`."""
+    """Kept processes by (provider, native session): one per session, bounded by idle TTL,
+    memory budget, and count cap (ADR-0120)."""
 
     def __init__(
         self,
         keep_seconds: float = KEEP_SECONDS,
         limit: int = MAX_KEPT,
-        lifetime: float = MAX_LIFETIME_SECONDS,
+        max_memory_bytes: int = MAX_MEMORY_BYTES,
+        memory_sampler: MemorySampler | None = None,
     ) -> None:
         self.keep_seconds = keep_seconds
         self.limit = limit
-        self.lifetime = lifetime
+        self.max_memory_bytes = max_memory_bytes
+        self._memory_sampler = memory_sampler
         # Least recently used first.
         self._entries: OrderedDict[tuple[str, str], _Entry] = OrderedDict()
-        self._ending: dict[asyncio.Task[None], tuple[str, str]] = {}
+        self._ending: dict[asyncio.Task[None], tuple[tuple[str, str], KeptProcess]] = {}
+        self._admit_lock = asyncio.Lock()
+        self._sample_fallback_logged = False
         self._closed = False
 
     def __len__(self) -> int:
         return len(self._entries)
 
     def take(self, provider: str, session_id: str) -> KeptProcess | None:
-        """Remove and return the session's kept process; its keep period stops."""
-        entry = self._entries.pop((provider, session_id), None)
+        """Remove and return the session's kept process; its keep period stops.
+        An entry whose idle deadline already passed is ended and not returned."""
+        key = (provider, session_id)
+        entry = self._entries.pop(key, None)
         if entry is None:
             return None
         entry.release()
+        if time.monotonic() >= entry.keep_until or not entry.kept.alive():
+            self._end(key, entry.kept)
+            return None
         return entry.kept
 
     def serves(self, provider: str, session_id: str, signature: LaunchSignature) -> bool:
         """Whether a kept process started this way can serve the session's next turn: same
-        signature, alive, and not past its lifetime (its timer may run late when the loop is
-        busy)."""
+        signature, alive, and still within its idle keep period (its timer may run late when
+        the loop is busy or after host sleep)."""
         entry = self._entries.get((provider, session_id))
         return (
             entry is not None
             and entry.kept.signature == signature
-            and entry.kept.remaining(self.lifetime) > 0
+            and time.monotonic() < entry.keep_until
             and entry.kept.alive()
         )
 
@@ -217,7 +302,7 @@ class WarmPool:
         """Wait until no process of the session is still ending, so a new one never shares the
         native session with an old one on its way out."""
         key = (provider, session_id)
-        ending = [task for task, owner in self._ending.items() if owner == key]
+        ending = [task for task, (owner, _kept) in self._ending.items() if owner == key]
         if ending:
             await asyncio.gather(*ending, return_exceptions=True)
 
@@ -228,39 +313,173 @@ class WarmPool:
             await kept.end()
         await self.ended(provider, session_id)
 
-    def keep(self, provider: str, session_id: str, kept: KeptProcess) -> None:
-        """Keep a process for its session's next turn, restarting its keep period; one past its
-        lifetime ends instead, and the keep period never runs past the lifetime."""
+    async def admit(self, provider: str, session_id: str, kept: KeptProcess) -> bool:
+        """Sample process-tree memory off the event loop and admit `kept` under the pool lock."""
         key = (provider, session_id)
-        remaining = kept.remaining(self.lifetime)
-        if self._closed or remaining <= 0:
+        settled = False
+        try:
+            async with self._admit_lock:
+                if (
+                    self._closed
+                    or not kept.alive()
+                    or self.limit <= 0
+                    or self.max_memory_bytes <= 0
+                ):
+                    settled = True
+                    self._end(key, kept)
+                    return False
+                pids = self._tracked_pids(kept)
+                snapshot = await asyncio.to_thread(self._safe_sample, pids)
+                if self._closed or not kept.alive():
+                    settled = True
+                    self._end(key, kept)
+                    return False
+                admitted = self.keep(provider, session_id, kept, memory_snapshot=snapshot)
+                settled = True
+                return admitted
+        finally:
+            if not settled:
+                self._end(key, kept)
+
+    def _tracked_pids(self, candidate: KeptProcess) -> set[int]:
+        pids: set[int] = set()
+        if candidate.pid is not None and candidate.pid > 0:
+            pids.add(candidate.pid)
+        for entry in self._entries.values():
+            if entry.kept.alive() and entry.kept.pid is not None and entry.kept.pid > 0:
+                pids.add(entry.kept.pid)
+        for _owner, ending in self._ending.values():
+            if ending.alive() and ending.pid is not None and ending.pid > 0:
+                pids.add(ending.pid)
+        return pids
+
+    def _safe_sample(self, pids: set[int]) -> dict[int, int] | None:
+        sampler = self._memory_sampler or sample_process_trees_bytes
+        try:
+            snapshot = sampler(pids)
+        except Exception:
+            snapshot = None
+        if snapshot is None and pids and not self._sample_fallback_logged:
+            self._sample_fallback_logged = True
+            logger.warning(
+                "WarmPool memory sampling unavailable; falling back to budget/3 per process"
+            )
+        return snapshot
+
+    def _prune_stale(self, now: float) -> None:
+        stale = [
+            key
+            for key, entry in self._entries.items()
+            if now >= entry.keep_until or not entry.kept.alive()
+        ]
+        for key in stale:
+            entry = self._entries.pop(key)
+            entry.release()
+            self._end(key, entry.kept)
+
+    def _resolve_memory(
+        self,
+        kept: KeptProcess,
+        snapshot: Mapping[int, int] | None,
+        fallback: int,
+    ) -> tuple[int, dict[tuple[str, str], int], int] | None:
+        """Return (candidate_bytes, existing_bytes_by_key, ending_bytes) or None to reject."""
+        if snapshot is None:
+            cand_bytes = fallback
+            existing = {k: fallback for k in self._entries}
+            ending_bytes = sum(
+                fallback
+                for _owner, proc in self._ending.values()
+                if proc.alive() and proc is not kept
+            )
+            return cand_bytes, existing, ending_bytes
+
+        cand_pid = kept.pid
+        cand_read = snapshot.get(cand_pid) if cand_pid is not None else None
+        if cand_read is None or cand_read > self.max_memory_bytes:
+            return None
+
+        existing: dict[tuple[str, str], int] = {}
+        for k, entry in self._entries.items():
+            pid = entry.kept.pid
+            measured = snapshot.get(pid) if pid is not None else None
+            existing[k] = fallback if measured is None else measured
+
+        ending_bytes = 0
+        for _owner, proc in self._ending.values():
+            if proc is kept or not proc.alive():
+                continue
+            pid = proc.pid
+            measured = snapshot.get(pid) if pid is not None else None
+            ending_bytes += fallback if measured is None else measured
+        return cand_read, existing, ending_bytes
+
+    def keep(
+        self,
+        provider: str,
+        session_id: str,
+        kept: KeptProcess,
+        *,
+        memory_snapshot: Mapping[int, int] | None = None,
+    ) -> bool:
+        """Keep a process for its session's next turn, restarting its idle keep period.
+        Returns True when admitted into the pool, False when ended instead."""
+        key = (provider, session_id)
+        if self._closed or not kept.alive() or self.limit <= 0 or self.max_memory_bytes <= 0:
             self._end(key, kept)
-            return
-        previous = self.take(provider, session_id)
-        if previous is not None and previous is not kept:
-            self._end(key, previous)
+            return False
+
+        now = time.monotonic()
+        previous = self._entries.pop(key, None)
+        if previous is not None:
+            previous.release()
+            if previous.kept is not kept:
+                self._end(key, previous.kept)
+        self._prune_stale(now)
+
+        fallback = fallback_memory_bytes(self.max_memory_bytes)
+        accounting = self._resolve_memory(kept, memory_snapshot, fallback)
+        if accounting is None:
+            self._end(key, kept)
+            return False
+        cand_bytes, existing_bytes, ending_bytes = accounting
+        if cand_bytes + ending_bytes > self.max_memory_bytes:
+            self._end(key, kept)
+            return False
+
+        kept_total = sum(existing_bytes.values())
+        while self._entries and (
+            len(self._entries) + 1 > self.limit
+            or kept_total + ending_bytes + cand_bytes > self.max_memory_bytes
+        ):
+            oldest_key, oldest = self._entries.popitem(last=False)
+            oldest.release()
+            kept_total -= existing_bytes.pop(oldest_key, 0)
+            self._end(oldest_key, oldest.kept)
 
         def on_exit(_completion: asyncio.Task[ProviderCompletion]) -> None:
             self._expire(key, kept)
 
-        timer = asyncio.get_running_loop().call_later(
-            min(self.keep_seconds, remaining), self._expire, key, kept
-        )
+        keep_until = now + self.keep_seconds
+        timer = asyncio.get_running_loop().call_later(self.keep_seconds, self._expire, key, kept)
         kept.supervised.completion.add_done_callback(on_exit)
-        self._entries[key] = _Entry(kept, timer, on_exit)
-        while len(self._entries) > self.limit:
-            oldest_key, oldest = self._entries.popitem(last=False)
-            oldest.release()
-            self._end(oldest_key, oldest.kept)
+        self._entries[key] = _Entry(kept, timer, on_exit, keep_until)
+        return True
 
-    async def close(self) -> None:
-        """End every kept process and wait for all of them, including those already ending."""
-        self._closed = True
+    def _drain_entries(self) -> None:
         while self._entries:
             key, entry = self._entries.popitem(last=False)
             entry.release()
             self._end(key, entry.kept)
-        await asyncio.gather(*self._ending, return_exceptions=True)
+
+    async def close(self) -> None:
+        """End every kept process and wait for all of them, including those already ending."""
+        self._closed = True
+        self._drain_entries()
+        async with self._admit_lock:
+            self._drain_entries()
+        while self._ending:
+            await asyncio.gather(*list(self._ending), return_exceptions=True)
 
     def _expire(self, key: tuple[str, str], kept: KeptProcess) -> None:
         entry = self._entries.get(key)
@@ -272,5 +491,5 @@ class WarmPool:
 
     def _end(self, key: tuple[str, str], kept: KeptProcess) -> None:
         task = asyncio.create_task(kept.end())
-        self._ending[task] = key
+        self._ending[task] = (key, kept)
         task.add_done_callback(lambda done: self._ending.pop(done, None))
