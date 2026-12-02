@@ -7,6 +7,7 @@ import hmac
 import json
 import logging
 import secrets
+import sys
 import threading
 from collections.abc import Callable, Coroutine, Iterable, Mapping
 from contextlib import suppress
@@ -47,6 +48,7 @@ ENV_ENDPOINT = "AGENTNAVE_WORKER_ENDPOINT"
 ENV_TOKEN = "AGENTNAVE_WORKER_TOKEN"
 ENV_INVOCATION = "AGENTNAVE_WORKER_INVOCATION"
 ENV_DROPBOX = "AGENTNAVE_WORKER_DROPBOX"
+ENV_PYTHON = "AGENTNAVE_WORKER_PYTHON"
 
 type AllowedRefMap = Mapping[str, tuple[AllowedRef, ...]]
 type FetchRefCallback = Callable[[WorkerBinding, str, AllowedRef], dict[str, object]]
@@ -341,6 +343,8 @@ class WorkerSidecar:
             ENV_TOKEN: token,
             ENV_INVOCATION: invocation_id,
             ENV_DROPBOX: str(dropbox_dir),
+            # Preserve unresolved sys.executable so venv pyvenv.cfg/site-packages stay active.
+            ENV_PYTHON: sys.executable,
         }
 
     def bind_conversation(

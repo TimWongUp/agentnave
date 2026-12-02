@@ -38,7 +38,7 @@ MODELS: dict[str, str] = {
     "codex": "gpt-6-luna",
     "codebuddy": "glm-5.3-flash",
     "grok": "grok-4.7-build-fast",
-    "antigravity": "gemini-3.8-flash-low",
+    "antigravity": "gemini-4-neon-low",
     "pi": "opencode-go/deepseek-v4.1-flash",
     "deepseek": "deepseek-flash",
 }

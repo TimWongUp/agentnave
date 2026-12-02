@@ -21,7 +21,8 @@ from agentnave.account_limits import (
 from agentnave.adapters import get_adapter
 from agentnave.adapters.base import PreparedCommand
 from agentnave.collab.dropbox import cleanup_invocation_dropbox
-from agentnave.collab.service import WORKER_CHANNEL_INSTRUCTION
+from agentnave.collab.service import worker_channel_instruction
+from agentnave.collab.sidecar import ENV_PYTHON
 from agentnave.conversations_store import (
     _CONNECTION_ID,
     _LIVE_SECONDS,
@@ -870,9 +871,8 @@ class Conversations(ConversationStore):
                 if board_block is not None:
                     request = replace(request, prompt=f"{board_block}\n\n{request.prompt}")
             if worker_channel_env:
-                request = replace(
-                    request, prompt=f"{WORKER_CHANNEL_INSTRUCTION}\n\n{request.prompt}"
-                )
+                instruction = worker_channel_instruction(worker_channel_env.get(ENV_PYTHON))
+                request = replace(request, prompt=f"{instruction}\n\n{request.prompt}")
             prepared = self.manager.prepare(request)
             startup.cleanup_paths = tuple(Path(path) for path in prepared.cleanup_paths)
             # Held by the run until it ends: no other server can resume this session meanwhile.
