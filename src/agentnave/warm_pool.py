@@ -375,7 +375,9 @@ class WarmPool:
         if candidate.pid is not None and candidate.pid > 0:
             pids.add(candidate.pid)
         for entry in self._entries.values():
-            if entry.kept.alive() and entry.kept.pid is not None and entry.kept.pid > 0:
+            # Include entries even if the root just reported exit before _prune_stale moves them
+            # to _ending, so still-living process-group descendants are sampled and accounted for.
+            if entry.kept.pid is not None and entry.kept.pid > 0:
                 pids.add(entry.kept.pid)
         for _owner, ending in self._ending.values():
             # Include all trees still tearing down: descendants in the process group may remain

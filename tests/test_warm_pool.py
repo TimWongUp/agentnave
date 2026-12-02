@@ -692,19 +692,20 @@ async def test_ending_tree_still_counted_after_root_reports_exit(
     try:
         assert p1.pid and p2.pid and p3.pid
         assert pool.keep("codex", "s1", p1, memory_snapshot={p1.pid: 600})
-        # Evict p1 into _ending, then simulate the root reporting completion while descendants remain.
-        assert pool.keep("codex", "s2", p2, memory_snapshot={p1.pid: 600, p2.pid: 600})
         orig_alive = KeptProcess.alive
 
         def root_exited(self: KeptProcess) -> bool:
             return False if self is p1 else orig_alive(self)
 
+        # Even before on_exit or _prune_stale moves p1 into _ending, _tracked_pids includes p1
+        # and keep() still counts its sampled process-group RSS after moving it to _ending.
         monkeypatch.setattr(KeptProcess, "alive", root_exited)
+        assert p1.pid in pool._tracked_pids(p2)  # pyright: ignore[reportPrivateUsage]
+        assert not pool.keep("codex", "s2", p2, memory_snapshot={p1.pid: 600, p2.pid: 500})
+        # Once p1 is in _ending, a subsequent admission still tracks and counts it too.
         assert p1.pid in pool._tracked_pids(p3)  # pyright: ignore[reportPrivateUsage]
-        assert not pool.keep(
-            "codex", "s3", p3, memory_snapshot={p1.pid: 600, p2.pid: 600, p3.pid: 500}
-        )
-        assert len(pool) == 1 and pool.serves("codex", "s2", ())
+        assert not pool.keep("codex", "s3", p3, memory_snapshot={p1.pid: 600, p3.pid: 500})
+        assert len(pool) == 0
     finally:
         await pool.close()
 
