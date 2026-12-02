@@ -504,6 +504,8 @@ async def test_memory_budget_evicts_lru_and_preserves_existing_when_candidate_ex
         assert _pid(await _run(manager, tmp_path, "again", s1.session_id)) == _pid(s1)
         # s3 (800 MiB) pushes total to 2400 MiB > 2 GiB, evicting LRU s2 while keeping s1 and s3.
         s3 = await _run(manager, tmp_path)
+        assert s2.session_id is not None
+        await manager._pool.ended("codex", s2.session_id)  # pyright: ignore[reportPrivateUsage]
         if os.name == "posix":
             assert await _gone(_pid(s2))
         assert _pid(await _run(manager, tmp_path, "check", s1.session_id)) == _pid(s1)
@@ -513,6 +515,8 @@ async def test_memory_budget_evicts_lru_and_preserves_existing_when_candidate_ex
         oversize_next = True
         giant = await _run(manager, tmp_path)
         assert giant.status is InvocationStatus.SUCCEEDED
+        assert giant.session_id is not None
+        await manager._pool.ended("codex", giant.session_id)  # pyright: ignore[reportPrivateUsage]
         if os.name == "posix":
             assert await _gone(_pid(giant))
         assert _pid(await _run(manager, tmp_path, "still-warm", s1.session_id)) == _pid(s1)
@@ -563,6 +567,8 @@ async def test_batch_sample_unavailable_or_error_falls_back_to_three_without_fai
         results = [await _run(manager, tmp_path) for _ in range(4)]
         assert all(r.status is InvocationStatus.SUCCEEDED for r in results)
         # Fallback bills budget // 3 per process, capping kept entries at 3 (oldest evicted).
+        assert results[0].session_id is not None
+        await manager._pool.ended("codex", results[0].session_id)  # pyright: ignore[reportPrivateUsage]
         if os.name == "posix":
             assert await _gone(_pid(results[0]))
         for kept_res in results[1:]:
