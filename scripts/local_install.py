@@ -340,7 +340,7 @@ def schema_baselines(layout: Layout) -> list[str] | None:
     # The tray and service own different databases. If their release versions differ, compare
     # against both. A build suffix is part of the identity and cannot resolve to a release tag.
     versions: set[str] = {app_version} if isinstance(app_version, str) else set()
-    if (has_app and not versions) or (has_manifest and active is None):
+    if (has_app and not versions) or (has_manifest and not active):
         return None
     if active:
         versions.add(active)
@@ -680,8 +680,28 @@ def host_config_paths(layout: Layout) -> set[Path]:
     paths = {
         home / ".claude.json",
         home / "Library/Application Support/Claude/claude_desktop_config.json",
-        Path.cwd() / ".mcp.json",
     }
+    project_files = (
+        ".mcp.json",
+        ".codex/config.toml",
+        ".grok/config.toml",
+        ".pi/mcp.json",
+        "zcode.json",
+        ".zcode/config.json",
+    )
+    project = Path.cwd()
+    while True:
+        paths.update(project / rel for rel in project_files)
+        if (project / ".git").exists() or project.parent == project:
+            break
+        project = project.parent
+    accounts = json_file(layout.data / "accounts.json").get("accounts")
+    if isinstance(accounts, list):
+        for entry in accounts:
+            if isinstance(entry, dict) and entry.get("provider") == "claude":
+                directory = entry.get("dir")
+                if isinstance(directory, str) and directory:
+                    paths.add(Path(directory).expanduser() / ".claude.json")
     specs = (
         ("zcode", None, ".zcode", "cli/config.json"),
         ("codex", "CODEX_HOME", ".codex", "config.toml"),
@@ -720,9 +740,9 @@ def host_config_paths(layout: Layout) -> set[Path]:
     return paths
 
 
-def guard_first_launcher_removal(layout: Layout, backup: Path, had_app: bool) -> None:
+def guard_first_launcher_removal(layout: Layout, backup: Path) -> None:
     launcher = layout.service / FIXED_LAUNCHER
-    if had_app or (backup / "control/service" / FIXED_LAUNCHER).is_file():
+    if (backup / "control/service" / FIXED_LAUNCHER).is_file():
         return
     if not (launcher.exists() or launcher.is_symlink()):
         return
@@ -854,7 +874,7 @@ def rollback_point(layout: Layout) -> tuple[Recovery, Path]:
             + "，".join(changed)
             + f"。请先决定如何处理这些数据。备份位于 {backup / 'data'}"
         )
-    guard_first_launcher_removal(layout, backup, record["had_app"])
+    guard_first_launcher_removal(layout, backup)
     return record, backup
 
 

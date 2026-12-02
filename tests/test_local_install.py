@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import plistlib
 import sqlite3
 import stat
 import subprocess
@@ -460,3 +461,58 @@ def test_cleanup_removes_only_expired_unreferenced_backups(
     assert json.loads(capsys.readouterr().out)["backups"] == [orphan.name]
     assert not orphan.exists()
     assert pinned.exists() and recent.exists()
+
+
+def test_rollback_launcher_guard_checks_named_accounts_project_and_old_app_without_launcher(
+    example: tuple[local.Layout, str, str],
+    desktop: list[Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    layout, one, _ = example
+    home = tmp_path / "host-home"
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
+    # Existing App without any prior fixed launcher must still trigger the guard on rollback.
+    local.git(layout, "tag", "v1.17.0", one)
+    (layout.app / "Contents").mkdir(parents=True)
+    (layout.app / "Contents/Info.plist").write_bytes(
+        plistlib.dumps(
+            {
+                "CFBundleIdentifier": layout.app_id,
+                "CFBundleShortVersionString": "1.17.0",
+            }
+        )
+    )
+    project = tmp_path / "project-dir"
+    (project / ".git").mkdir(parents=True)
+    sub = project / "nested"
+    sub.mkdir()
+    monkeypatch.chdir(sub)
+    named = tmp_path / "claude-personal"
+    local.write_json(
+        layout.data / "accounts.json",
+        {"version": 1, "accounts": [{"id": "p", "provider": "claude", "dir": str(named)}]},
+    )
+    local.install(layout, one, False, False)
+    launcher = layout.service / local.FIXED_LAUNCHER
+    named_cfg = named / ".claude.json"
+    proj_codex = project / ".codex/config.toml"
+    local.write_json(named_cfg, {"mcpServers": {"agentnave": {"command": str(launcher)}}})
+    proj_codex.parent.mkdir()
+    proj_codex.write_text(f"[mcp_servers.agentnave]\ncommand = '{launcher}'\n")
+    with pytest.raises(local.InstallError, match="仍引用固定启动器") as blocked:
+        local.rollback(layout, False)
+    assert str(named_cfg) in str(blocked.value)
+    assert str(proj_codex) in str(blocked.value)
+    named_cfg.unlink()
+    proj_codex.unlink()
+    local.rollback(layout, False)
+    assert not launcher.exists()
+
+
+def test_empty_active_version_fails_closed_for_schema_baseline(
+    example: tuple[local.Layout, str, str],
+) -> None:
+    layout, _, _ = example
+    local.write_json(layout.service / "active.json", {"version": ""})
+    assert local.schema_baselines(layout) is None
