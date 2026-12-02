@@ -33,7 +33,7 @@
 
 - 绝不把子代理接入主 AgentNave MCP。数据根新增独立 SQLite 库 `mail.db`（`user_version = 1`，WAL 短事务，`busy_timeout`），与 `agentnave.db` 分库，不争用会话 OS 锁，存放受控邮箱消息（`ask` / `milestone` / `note`）与工作区事实板（`workspace_facts`）。
 - 提供进程私有薄 Sidecar（本机 `127.0.0.1:0` loopback）与沙箱 File-Drop 双轨受控通道，配套极简客户端 `python -m agentnave.collab.worker_cli`，物理上仅暴露 4 个纯数据子命令：`ask`、`milestone`、`note`、`fetch-ref`，零派发/开会/选位/取消/交接代码导入。
-- 每个启用受控通道的 invocation 签发一次性高熵随机 token，仅通过子进程私有 `extra_env`（`AGENTNAVE_WORKER_ENDPOINT`、`AGENTNAVE_WORKER_TOKEN`、`AGENTNAVE_WORKER_INVOCATION`、`AGENTNAVE_WORKER_DROPBOX`）注入；任务终态立即吊销；绝不写入 prompt、历史、日志或错误回执，并纳入 `mask_secrets` 与运行时输出/进度/错误遮蔽。
+- 每个启用受控通道的 invocation 签发一次性高熵随机 token，仅通过子进程私有 `extra_env`（`AGENTNAVE_WORKER_ENDPOINT`、`AGENTNAVE_WORKER_TOKEN`、`AGENTNAVE_WORKER_INVOCATION`、`AGENTNAVE_WORKER_DROPBOX`、`AGENTNAVE_WORKER_PYTHON`）注入；其中 `AGENTNAVE_WORKER_PYTHON` 保留服务自身未解析的 `sys.executable`，提示词按平台生成带引号的调用命令（POSIX 用 `shlex.quote`，Windows 同时给出 PowerShell `& "..."` 与 `cmd.exe` 形式），确保独立虚拟环境与含空格路径开箱可用。token 于任务终态立即吊销；绝不写入 prompt、历史、日志或错误回执，并纳入 `mask_secrets` 与运行时输出/进度/错误遮蔽。
 - 当 loopback 不可达（如沙箱网络隔离）时，`worker_cli` 自动降级到受控 File-Drop 目录：隔离工作树内使用 Git 排除的 `.agentnave-mail/<invocation_id>/`（写入 `info/exclude`，被 `.worktreeinclude` 复制与嵌套仓库检查忽略，在 `auto_release` 脏树检查前回收）；无隔离目录时使用受管数据根下的临时隔离目录并在任务终态回收，绝不写入普通主工作树。服务端异步轮询消费请求并校验同样的 invocation/token 绑定与配额。
 - `ask` 与原生 CLI 权限弹框彻底物理隔离：`ask` 落盘 `mail.db` 并作为独立事件（`worker_asks` / `reason="worker_ask_pending"`）唤醒 boss `wait` / `inbox`，带 `content_source: "peer_data"` 与 `mask_secrets` 打码，只能由 `send_to_agent(mode="reply", ask_id=..., message=...)` 回复，绝不能通过 `answer_prompt` 审批原生权限，也不可互相伪造。
 - `milestone` 持久化阶段摘要与可选 commit/artifacts，在 `wait(wait_seconds=0)` 与运行快照中暴露最新里程碑，任务后续失败或取消时仍保留。

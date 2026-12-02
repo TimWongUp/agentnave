@@ -37,26 +37,37 @@ if TYPE_CHECKING:
     from agentnave.store import Record, TaskRecord
 
 _LOG = logging.getLogger(__name__)
+_IS_WINDOWS = os.name == "nt"
 
 
-def worker_cli_command(python_exe: str | None = None) -> str:
+def worker_cli_command(python_exe: str | None = None, *, windows: bool | None = None) -> str:
     """Return a shell-quoted invocation of worker_cli using the service's own Python."""
     exe = (python_exe or sys.executable).strip()
     if not exe:
         return "python -m agentnave.collab.worker_cli"
-    quoted = f'"{exe}"' if os.name == "nt" else shlex.quote(exe)
-    return f"{quoted} -m agentnave.collab.worker_cli"
+    is_win = _IS_WINDOWS if windows is None else windows
+    if is_win:
+        return f'& "{exe}" -m agentnave.collab.worker_cli'
+    return f"{shlex.quote(exe)} -m agentnave.collab.worker_cli"
 
 
-def worker_channel_instruction(python_exe: str | None = None) -> str:
+def worker_channel_instruction(
+    python_exe: str | None = None, *, windows: bool | None = None
+) -> str:
+    exe = (python_exe or sys.executable).strip()
+    is_win = _IS_WINDOWS if windows is None else windows
+    if exe and is_win:
+        usage = (
+            f'PowerShell: `& "{exe}" -m agentnave.collab.worker_cli <ask|milestone|note|fetch-ref>` '
+            f'or cmd.exe: `"{exe}" -m agentnave.collab.worker_cli <ask|milestone|note|fetch-ref>`'
+        )
+    else:
+        usage = f"`{worker_cli_command(exe, windows=is_win)} <ask|milestone|note|fetch-ref>`"
     return (
         "Controlled worker channel (pure data only; never use main AgentNave MCP): "
-        f"run `{worker_cli_command(python_exe)} <ask|milestone|note|fetch-ref>` "
+        f"run {usage} (interpreter path also in `AGENTNAVE_WORKER_PYTHON`) "
         "when you need clarification, progress milestones, short peer notes, or authorized refs."
     )
-
-
-WORKER_CHANNEL_INSTRUCTION = worker_channel_instruction()
 
 
 class CollabHub:

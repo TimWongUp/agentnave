@@ -1573,7 +1573,7 @@ async def test_v7_mark_asks_notified_retries_after_transient_failure(
 async def test_worker_channel_instruction_quotes_service_python(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Worker channel injects unresolved sys.executable and quotes paths with spaces."""
+    """Worker channel injects unresolved sys.executable and quotes POSIX/Windows spaced paths safely."""
     from agentnave.collab.service import worker_channel_instruction, worker_cli_command
     from agentnave.collab.sidecar import ENV_PYTHON
 
@@ -1590,20 +1590,24 @@ async def test_worker_channel_instruction_quotes_service_python(
         await sidecar.close()
 
     spaced = "/Users/tim/Library/Application Support/agentnave/service/1.17.0/bin/python"
-    monkeypatch.setattr("agentnave.collab.service.os.name", "posix")
-    posix_cmd = worker_cli_command(spaced)
+    posix_cmd = worker_cli_command(spaced, windows=False)
     assert posix_cmd == f"'{spaced}' -m agentnave.collab.worker_cli"
-    posix_inst = worker_channel_instruction(spaced)
+    posix_inst = worker_channel_instruction(spaced, windows=False)
     assert posix_cmd in posix_inst
+    assert "AGENTNAVE_WORKER_PYTHON" in posix_inst
     assert "`python -m" not in posix_inst
 
     win_spaced = r"C:\Program Files\AgentNave\python.exe"
-    monkeypatch.setattr("agentnave.collab.service.os.name", "nt")
-    assert worker_cli_command(win_spaced) == f'"{win_spaced}" -m agentnave.collab.worker_cli'
+    assert (
+        worker_cli_command(win_spaced, windows=True)
+        == f'& "{win_spaced}" -m agentnave.collab.worker_cli'
+    )
+    win_inst = worker_channel_instruction(win_spaced, windows=True)
+    assert f'`& "{win_spaced}" -m agentnave.collab.worker_cli' in win_inst
+    assert f'`"{win_spaced}" -m agentnave.collab.worker_cli' in win_inst
+    assert "AGENTNAVE_WORKER_PYTHON" in win_inst
 
-    # Conversations.start_task prefixes the worker prompt with the quoted interpreter path
-    # while keeping saved task.prompt clean.
-    monkeypatch.setattr("agentnave.collab.service.os.name", "posix")
+    # Integration check on the real current platform (never mutating global os.name).
     script = tmp_path / "echo_ok.py"
     script.write_text("print('ok', flush=True)\n", encoding="utf-8")
     fake = _SteerFakeAdapter(allow_steer=False, script=script)
@@ -1631,14 +1635,35 @@ async def test_worker_channel_instruction_quotes_service_python(
             None,
             manager_session_id="boss-py",
             access="read",
-            worker_channel_env={ENV_PYTHON: spaced},
+            worker_channel_env={ENV_PYTHON: sys.executable},
         )
         await manager.wait(started.invocation_id, timeout_seconds=5)
         await conv.wait_settled(started.invocation_id)
         assert captured_prompts
-        assert f"'{spaced}' -m agentnave.collab.worker_cli" in captured_prompts[0]
+        assert worker_cli_command(sys.executable) in captured_prompts[0]
         saved = conv.records[started.conversation_id].state.tasks[-1]
         assert saved.prompt == "user-task"
     finally:
         await manager.shutdown()
         await conv.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell and cmd.exe check")
+def test_worker_cli_command_executes_in_windows_powershell_and_cmd() -> None:
+    """Verify the Windows instruction forms actually execute in PowerShell and cmd.exe."""
+    from agentnave.collab.service import worker_cli_command
+
+    ps_cmd = f"{worker_cli_command(sys.executable, windows=True)} --help"
+    ps_proc = subprocess.run(
+        ["powershell", "-NoProfile", "-Command", ps_cmd],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ps_proc.returncode == 0, ps_proc.stderr
+    assert "fetch-ref" in ps_proc.stdout
+
+    cmd_line = f'"{sys.executable}" -m agentnave.collab.worker_cli --help'
+    cmd_proc = subprocess.run(cmd_line, shell=True, capture_output=True, text=True, check=False)
+    assert cmd_proc.returncode == 0, cmd_proc.stderr
+    assert "fetch-ref" in cmd_proc.stdout
