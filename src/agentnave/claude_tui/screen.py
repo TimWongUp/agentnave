@@ -66,14 +66,14 @@ def input_ready(text: str) -> bool:
 def input_text(text: str) -> str | None:
     """Read the live prompt without the surrounding conversation or input border."""
     lines = dialog_region(text).splitlines()
-    for i in range(len(lines) - 1, -1, -1):
-        line = lines[i].lstrip()
+    for i, raw in enumerate(lines):
+        line = raw.lstrip()
         if line.startswith("❯"):
-            words = [line[1:].strip()]
-            for following in lines[i + 1 :]:
-                if RULE.fullmatch(following.strip()):
-                    break
-                words.append(following.strip())
+            end = max(
+                (j for j in range(i + 1, len(lines)) if RULE.fullmatch(lines[j].strip())),
+                default=len(lines),
+            )
+            words = [line[1:].strip(), *(following.strip() for following in lines[i + 1 : end])]
             return "\n".join(words).strip()
     return None
 

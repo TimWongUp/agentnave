@@ -282,11 +282,12 @@ def await_turn(
     paste = clean_paste(prompt)
     payload = paste.encode()
     before_paste = input_text(terminal.screen.text())
+    before_revision = terminal.screen.revision
     terminal.outgoing.extend(b"\x1b[200~" + payload + b"\x1b[201~")
     # As in magpie's Claude driver, let the rendered paste settle before sending Enter
     # and budget more time for big pastes (about one second per 64 KiB).
     size_delay = len(payload) / (64 * 1024)
-    short = len(payload) <= 1024 and "\n" not in paste
+    short = len(payload) <= 1024 and "\n" not in paste and RULE.search(paste) is None
     evidence = "".join(paste.split())
     if not short:
         evidence = evidence[-40:]
@@ -342,9 +343,15 @@ def await_turn(
             pasted_at = now
         if submitted_at is None and pasted_at is not None:
             echo = input_text(screen)
-            if echo is None or echo == before_paste:
+            redrawn = terminal.screen.revision != before_revision
+            unchanged_placeholder = (
+                echo is not None
+                and echo == before_paste
+                and not (redrawn and echo == paste.strip())
+            )
+            if echo is None or unchanged_placeholder:
                 echo = ""
-            badge = PASTE_BADGE.fullmatch(echo) is not None
+            badge = PASTE_BADGE.search(echo) is not None
             # PTY wrapping can split a single word across rows.
             if badge or (evidence and evidence in "".join(echo.split())):
                 echoed_at = now if echoed_at is None else echoed_at

@@ -1519,3 +1519,127 @@ def test_waking_task_id_fallback_and_single_task_completion_clears_wait() -> Non
     after = turn.background_state_event()
     assert after["waiting"] is False
     assert after["task_ids"] == []
+
+
+def test_input_text_preserves_embedded_rules_and_cursors() -> None:
+    rule = "─" * 40
+    with_rule = f"{rule}\n❯ Review this:\n{rule}\ntail line\n{rule}\nstatus"
+    assert tui.input_text(with_rule) == f"Review this:\n{rule}\ntail line"
+
+    with_cursor = f"{rule}\n❯ first line\n❯ 1. Yes\n{rule}\nstatus"
+    assert tui.input_text(with_cursor) == "first line\n❯ 1. Yes"
+
+
+@pytest.mark.parametrize(
+    ("prompt", "placeholder", "echoed_line", "expected_submit"),
+    [
+        ("hello\nworld", 'Try "other"', "prefix [Pasted text #1 +1 lines] suffix", 0.8),
+        ('Try "work"', 'Try "work"', 'Try "work"', 0.55),
+    ],
+    ids=["badge-surrounded", "placeholder-literal"],
+)
+def test_delivery_matches_badge_with_surrounding_text_and_placeholder_literal(
+    prompt: str,
+    placeholder: str,
+    echoed_line: str,
+    expected_submit: float,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rule = "─" * 40
+    tick = 0
+    sent: list[float] = []
+    outgoing = bytearray()
+    turn = tui.Turn("sid")
+    transcript = tui.Transcript("sid")
+    screen = tui.Screen()
+    screen.feed(f"{rule}\r\n❯ {placeholder}\r\n{rule}".encode())
+
+    def ignore_answers(_answers: tui.Answers, _directory: Path, _turn: tui.Turn) -> None:
+        pass
+
+    monkeypatch.setattr(tui.time, "monotonic", lambda: tick / 100)
+    monkeypatch.setattr(tui.Answers, "poll", ignore_answers)
+
+    def poll() -> str:
+        nonlocal tick
+        tick += 5
+        if tick >= 20 and outgoing.startswith(b"\x1b[200~"):
+            outgoing.clear()
+        if bytes(outgoing) == b"\r":
+            sent.append((tick - 5) / 100)
+            outgoing.clear()
+        if sent and tick >= round(sent[-1] * 100) + 20:
+            turn.hook({"hook_event_name": "Stop", "background_tasks": []})
+            return ""
+        if tick == 40:
+            screen.feed(f"\x1b[2J\x1b[H{rule}\r\n❯ {echoed_line}\r\n{rule}".encode())
+        return screen.text()
+
+    def read() -> list[dict[str, object]]:
+        if not sent:
+            return []
+        if tick >= round(sent[-1] * 100) + 20:
+            return [
+                {"type": "assistant", "message": {"content": [{"type": "text", "text": "ok"}]}},
+                {"type": "system", "subtype": "turn_duration"},
+            ]
+        return [{"type": "user", "message": {"content": prompt}}]
+
+    monkeypatch.setattr(transcript, "read", read)
+    terminal = SimpleNamespace(
+        outgoing=outgoing,
+        poll=poll,
+        screen=screen,
+        process=SimpleNamespace(poll=lambda: None),
+    )
+    tui.await_turn(cast(tui.Terminal, terminal), turn, transcript, tmp_path, prompt)
+    assert turn.done and turn.user_seen and turn.error is None
+    assert sent == [expected_submit]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX PTY close path")
+def test_terminal_close_does_not_double_close_master_on_interrupt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    closed: list[int] = []
+    killed = False
+
+    def fake_close(fd: int) -> None:
+        closed.append(fd)
+        raise SystemExit(143)
+
+    class _FakeProc:
+        pid = 999999
+
+        def poll(self) -> int | None:
+            return None if not killed else 0
+
+        def terminate(self) -> None:
+            pass
+
+        def kill(self) -> None:
+            nonlocal killed
+            killed = True
+
+        def wait(self, timeout: float | None = None) -> int:
+            return 0
+
+    term = object.__new__(tui.Terminal)
+    term.master = 777
+    term.groups = set()
+    term.process = cast(subprocess.Popen[bytes], _FakeProc())
+
+    def no_groups(_root: int, *, session: int | None = None) -> set[int]:
+        return set()
+
+    def no_signal(_groups: set[int], _signum: int) -> None:
+        pass
+
+    monkeypatch.setattr("agentnave.claude_tui.terminal.spawned_groups", no_groups)
+    monkeypatch.setattr("agentnave.claude_tui.terminal.signal_groups", no_signal)
+    monkeypatch.setattr("agentnave.claude_tui.terminal.os.close", fake_close)
+    with pytest.raises(SystemExit):
+        term.close(turn_finished=True)
+    assert closed == [777]
+    assert killed is True

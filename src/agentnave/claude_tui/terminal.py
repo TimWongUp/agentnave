@@ -143,8 +143,8 @@ class Terminal:
             if turn_finished:
                 # A finished transcript can survive a terminal disconnect. Deliver EOF/EIO
                 # to the CLI's TTY first, then give its TERM handler a short chance to exit.
-                os.close(master)
-                master = None
+                fd, master = master, None
+                os.close(fd)
             if self.process.poll() is None:
                 self.process.terminate()
                 try:
