@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import logging
+import os
+import shlex
+import sys
 import uuid
 from collections.abc import Iterable, Sequence
 from dataclasses import replace
@@ -35,11 +38,25 @@ if TYPE_CHECKING:
 
 _LOG = logging.getLogger(__name__)
 
-WORKER_CHANNEL_INSTRUCTION = (
-    "Controlled worker channel (pure data only; never use main AgentNave MCP): "
-    "run `python -m agentnave.collab.worker_cli <ask|milestone|note|fetch-ref>` "
-    "when you need clarification, progress milestones, short peer notes, or authorized refs."
-)
+
+def worker_cli_command(python_exe: str | None = None) -> str:
+    """Return a shell-quoted invocation of worker_cli using the service's own Python."""
+    exe = (python_exe or sys.executable).strip()
+    if not exe:
+        return "python -m agentnave.collab.worker_cli"
+    quoted = f'"{exe}"' if os.name == "nt" else shlex.quote(exe)
+    return f"{quoted} -m agentnave.collab.worker_cli"
+
+
+def worker_channel_instruction(python_exe: str | None = None) -> str:
+    return (
+        "Controlled worker channel (pure data only; never use main AgentNave MCP): "
+        f"run `{worker_cli_command(python_exe)} <ask|milestone|note|fetch-ref>` "
+        "when you need clarification, progress milestones, short peer notes, or authorized refs."
+    )
+
+
+WORKER_CHANNEL_INSTRUCTION = worker_channel_instruction()
 
 
 class CollabHub:
