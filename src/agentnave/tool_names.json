@@ -9,6 +9,8 @@
   "list_members",
   "read_conversation",
   "run_round",
+  "send_to_agent",
   "start_agent",
-  "wait"
+  "wait",
+  "workspace_board"
 ]

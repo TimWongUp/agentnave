@@ -2,6 +2,7 @@
 
 - 状态：部分取代
 - 日期：2026-10-16
+- 由 [ADR-0143](0143-layer2-controlled-collab-and-queue.md) 修订：删除会话或清理工作区时同步清理 `mail.db` 对应记录；预览版对 `mail.db` 只读不写。
 - 由 [ADR-0142](0142-structured-context-transport-base.md) 修订：持会话锁删除时回收会话附件。
 - 托盘写入范围由 [ADR-0098](0098-tray-deletes-isolated-dirs.md)（手动删除隔离目录）与 [ADR-0106](0106-tray-usage-panel.md)（用量统计文件）扩展。
 - 卸载时的写入边界由 [ADR-0100](0100-app-uninstall.md) 扩展：App 清理用户级宿主接入与自有数据，任务和会议记录仅按用户开关删除。

@@ -21,7 +21,7 @@ from agentnave.conversations import (
     Conversations,
     TaskStart,
 )
-from agentnave.core import InvocationManager
+from agentnave.core import InvocationManager, InvocationUpdate
 from agentnave.group import Round
 from agentnave.handover import handover_dispatch_warning
 from agentnave.inbox_events import review_event_key
@@ -82,13 +82,11 @@ from agentnave.members import (
 )
 from agentnave.models import (
     ACCOUNT_ID,
-    InvocationError,
     InvocationRequest,
     InvocationResult,
     ProviderOption,
     validate_invocation_inputs,
 )
-from agentnave.native_prompts import NativePrompt
 from agentnave.orchestration_roles import AUTO_SEAT, ReviewSeat, ReviewSlot
 from agentnave.review_slots import is_legacy_review_role, is_review_slot, resolve_local_slots
 from agentnave.seat_fallbacks import SeatFallback
@@ -268,6 +266,26 @@ async def start_agent(
     manager_session_id: ManagerSessionId = None,
     wait: Annotated[bool, Field(description=DISPATCH_WAIT)] = False,
     forward_mode: ForwardMode = "auto",
+    board_keys: Annotated[
+        list[str] | None,
+        Field(
+            max_length=64,
+            description="Optional confirmed workspace_board keys (or ['*']) mounted as data.",
+        ),
+    ] = None,
+    authorized_refs: Annotated[
+        list[str] | None,
+        Field(
+            max_length=32,
+            description="Optional allowlist of message_ids/refs this worker may fetch via worker_cli.",
+        ),
+    ] = None,
+    enable_worker_channel: Annotated[
+        bool,
+        Field(
+            description="Expose the process-private 4-primitive worker channel (ask/milestone/note/fetch-ref)."
+        ),
+    ] = False,
     *,
     ctx: Context[Runtime],
 ) -> TaskStartPayload:
@@ -328,6 +346,9 @@ async def start_agent(
             isolation=isolation,
             manager_model=manager_model,
             manager_session_id=manager_session_id,
+            board_keys=board_keys,
+            authorized_refs=authorized_refs,
+            enable_worker_channel=enable_worker_channel,
         ),
     )
     if recommendation is not None:
@@ -363,6 +384,9 @@ class TaskLaunch:
     forward_mode: ForwardMode = "auto"
     isolation_auto: bool = False  # isolation the service added itself, not the boss's request
     account: str | None = None  # explicit; the seat's or the resumed thread's otherwise
+    board_keys: list[str] | None = None
+    authorized_refs: list[str] | None = None
+    enable_worker_channel: bool = False
 
 
 # defaults_applied entry of a task whose isolated directory the service asked for.
@@ -464,6 +488,32 @@ def _select_fallback(
     )
 
 
+async def _register_task_channel(
+    conversations: Conversations,
+    launch: TaskLaunch,
+    manager_workspace: str | None,
+    manager_session_id: str | None,
+    isolated_root: Path | None,
+) -> tuple[str | None, dict[str, str] | None]:
+    if not (launch.enable_worker_channel or launch.authorized_refs):
+        return None, None
+    import uuid as _uuid
+
+    from agentnave.collab.sidecar import build_allowed_refs
+
+    reserved_id = str(_uuid.uuid4())
+    allowed_refs = build_allowed_refs(launch.authorized_refs or (), launch.forward or ())
+    ws_id = manager_workspace or conversations.new_manager_session(manager_session_id) or ""
+    worker_env = await conversations.collab.register_worker_channel(
+        invocation_id=reserved_id,
+        workspace_id=ws_id,
+        conversation_id=launch.conversation_id or "",
+        allowed_refs=allowed_refs,
+        isolated_root=isolated_root,
+    )
+    return reserved_id, worker_env
+
+
 async def _acquire_and_start_task(
     conversations: Conversations,
     launch: TaskLaunch,
@@ -491,6 +541,7 @@ async def _acquire_and_start_task(
         resumed_acquired = await conversations.acquire_resumed_isolation(
             Path(cwd), arguments.resumed_task, manager_session_id
         )
+    reserved_id: str | None = None
     try:
         request = InvocationRequest(
             provider=provider,
@@ -527,6 +578,10 @@ async def _acquire_and_start_task(
                 raise ToolError(
                     f"automatic isolation failed (several write tasks in one call): {exc}"
                 ) from exc
+        isolated_root = Path(hold.info.path) if hold.info is not None else None
+        reserved_id, worker_env = await _register_task_channel(
+            conversations, launch, manager_workspace, manager_session_id, isolated_root
+        )
         started = conversations.start_task(
             request,
             launch.title,
@@ -542,8 +597,18 @@ async def _acquire_and_start_task(
             isolation_ref=isolation.ref if isolation is not None else None,
             hold=hold,
             manager_workspace=manager_workspace,
+            board_keys=launch.board_keys,
+            reserved_id=reserved_id,
+            worker_channel_env=worker_env,
         )
+        if reserved_id is not None:
+            actual_ws = conversations.records[started.conversation_id].state.manager_session
+            conversations.collab.sidecar.bind_conversation(
+                started.invocation_id, started.conversation_id, workspace_id=actual_ws
+            )
     except BaseException:
+        if reserved_id is not None:
+            conversations.collab.revoke_worker_channel(reserved_id)
         if hold is not None:
             await conversations.give_back_isolation(hold)
         elif resumed_acquired is not None:
@@ -817,7 +882,7 @@ async def _ready_handles(
     round_ids: list[str],
     timeout_seconds: float,
 ) -> tuple[
-    dict[str, InvocationResult | InvocationError | NativePrompt],
+    dict[str, InvocationUpdate],
     dict[str, tuple[Round, str | None]],
 ]:
     """Wait until any handle is ready, then collect every handle ready at that moment."""
@@ -825,9 +890,7 @@ async def _ready_handles(
     def ready(found: tuple[Round, str | None]) -> bool:
         return found[0].finished or found[1] is not None
 
-    invocations: (
-        asyncio.Task[dict[str, InvocationResult | InvocationError | NativePrompt]] | None
-    ) = None
+    invocations: asyncio.Task[dict[str, InvocationUpdate]] | None = None
     if invocation_ids:
         invocations = asyncio.create_task(manager.wait_for_any(invocation_ids, timeout_seconds))
     rounds = {
@@ -843,7 +906,7 @@ async def _ready_handles(
             task.cancel()
         await asyncio.gather(*waiters, return_exceptions=True)
     # A finished waiter already consumed what it reports; poll only the ones cut short.
-    ready_invocations: dict[str, InvocationResult | InvocationError | NativePrompt] = {}
+    ready_invocations: dict[str, InvocationUpdate] = {}
     if invocations is not None:
         ready_invocations = (
             await manager.wait_for_any(invocation_ids, 0)
@@ -1230,9 +1293,15 @@ async def _receive(
                 timeout,
             )
             if ids is not None:
+                for handle, update in ready_invocations.items():
+                    if isinstance(update, InvocationResult):
+                        await conversations.wait_settled(handle)
                 break
-            # Another inbox wait may have delivered these ends while this one slept. From here to
-            # the return nothing awaits, so this wait's claim cannot be taken twice.
+            for handle, update in ready_invocations.items():
+                if isinstance(update, InvocationResult):
+                    await conversations.wait_settled(handle)
+            # Re-filter AFTER wait_settled so nothing awaits between filtering and marking
+            # delivered_tasks inside _wait_payload (prevents duplicate delivery across concurrent waits).
             ready_invocations = {
                 handle: update
                 for handle, update in ready_invocations.items()
@@ -1322,7 +1391,7 @@ def _delivered_bosses(
 class _WaitResults:
     invocation_ids: list[str]
     round_ids: list[str]
-    invocations: dict[str, InvocationResult | InvocationError | NativePrompt]
+    invocations: dict[str, InvocationUpdate]
     rounds: dict[str, tuple[Round, str | None]]
 
 
@@ -1448,10 +1517,13 @@ async def cancel(
     state.refresh_inbox()
     try:
         if _known_invocation(manager, id):
+            conversations.collab.revoke_worker_channel(id)
+            conversations.collab.queue.cancel_all(id, "cancelled")
             try:
                 result = await manager.cancel(id)
             except ValueError as exc:
                 raise ToolError(str(exc)) from exc
+            await conversations.wait_settled(id)
             conversations.delivered_tasks.add(id)
             delivered = True
             return {"invocation": update_payload(manager, conversations, id, result)}

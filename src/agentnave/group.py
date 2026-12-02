@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
 from agentnave.adapters import get_adapter
-from agentnave.core import InvocationManager
+from agentnave.core import InvocationManager, WorkerAskNotice
 from agentnave.isolated.manager import ClaimedIsolation, IsolatedDirs
 from agentnave.isolated.repo import WORKTREES_DIR_NAME
 from agentnave.models import (
@@ -156,6 +156,7 @@ class Round:
     number: int
     order: RoundOrder
     runs: list[SeatRun]
+    board_context: str | None = None
     started_at: float = field(default_factory=time.monotonic)
     finished_at: float | None = None
     cancelling: bool = False
@@ -332,6 +333,7 @@ class Groups:
         manager_host: str | None = None,
         manager_model: str | None = None,
         manager_reported_model: str | None = None,
+        board_context: str | None = None,
     ) -> Round:
         group = self._group(group_id)
         if group.active is not None:
@@ -355,6 +357,7 @@ class Groups:
             group.rounds,
             order,
             [SeatRun(seat_id, instructions.get(seat_id)) for seat_id in seat_ids],
+            board_context=board_context,
         )
         group.entries.append(
             Entry(
@@ -664,11 +667,14 @@ class Groups:
                     held.lease.release()
 
                 on_settled = release_seat
+            seat_prompt = self._prompt(
+                round_.group, run, snapshot, claimed.worktree_path if claimed else None
+            )
+            if round_.board_context:
+                seat_prompt = f"{round_.board_context}\n\n{seat_prompt}"
             req = InvocationRequest(
                 seat.provider,
-                self._prompt(
-                    round_.group, run, snapshot, claimed.worktree_path if claimed else None
-                ),
+                seat_prompt,
                 seat.cwd,
                 state.session_id,
                 seat.provider_options,
@@ -874,6 +880,8 @@ class Groups:
             elif isinstance(update, InvocationError):
                 run.blockers.append(update)
                 round_.notify()
+            elif isinstance(update, WorkerAskNotice):
+                continue
             elif update is not None:
                 break
         self._accept_result(round_, run, update)

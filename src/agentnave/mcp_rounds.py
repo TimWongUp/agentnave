@@ -461,6 +461,10 @@ async def run_round(
     wait: Annotated[bool, Field(description=ROUND_WAIT)] = False,
     forward_mode: ForwardMode = "auto",
     checkpoint: bool = False,
+    board_keys: Annotated[
+        list[str] | None,
+        Field(max_length=64, description="Optional confirmed workspace_board keys (or ['*'])."),
+    ] = None,
     *,
     ctx: Context[Runtime],
 ) -> ShowRunPayload:
@@ -489,6 +493,7 @@ async def run_round(
             review,
             isolated,
             checkpoint,
+            board_keys,
             forward_mode != "auto",
         )
         if group_id is None or any(extras):
@@ -578,6 +583,11 @@ async def run_round(
             ]
             return payload
         # A serial round launches its first seat now and leases the others as it reaches them.
+        board_block: str | None = None
+        board_warnings: list[str] = []
+        if board_keys:
+            ws_id = conversations.inbox_key(manager_session_id)
+            board_block, board_warnings = conversations.collab.mount_board(ws_id, board_keys)
         launching = seats if order == "parallel" else seats[:1]
         await conversations.claim_seats(group_id, launching)
         try:
@@ -591,6 +601,7 @@ async def run_round(
                 manager_session_id=manager_session_id,
                 forward=forward,
                 forward_mode=forward_mode,
+                board_context=board_block,
             )
         except BaseException:
             conversations.drop_seat_claims(group_id, launching)
@@ -606,6 +617,9 @@ async def run_round(
             raise ToolError(str(exc)) from exc
         raise _rejected(exc) from exc
     _add_started(payload, conversations, round_)
+    if board_warnings:
+        existing = payload.get("warnings")
+        payload["warnings"] = [*existing, *board_warnings] if existing else list(board_warnings)
     return await waited_dispatch(payload, round_.id, wait, manager_session_id, ctx)
 
 

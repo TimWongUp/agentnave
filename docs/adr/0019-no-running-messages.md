@@ -2,6 +2,7 @@
 
 - 状态：部分取代
 - 日期：2026-10-19
+- 由 [ADR-0143](0143-layer2-controlled-collab-and-queue.md) 修订：新增受控轮间授权队列与能力声明式实时 `steer`，不向单轮 stdin 硬塞字节。
 - MCP 回到十六个工具的条款由 [ADR-0024](0024-consolidated-tools-and-private-review.md) 修订
 - 由 [ADR-0057](0057-boss-answers-native-prompts.md) 修订：运行中允许应答 CLI 自己发起的弹框
 - 由 [ADR-0056](0056-claude-interactive-runtime.md) 修订：Claude 默认交互模式，会话出现在 Claude Code 自带的历史里

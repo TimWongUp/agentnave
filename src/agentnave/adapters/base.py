@@ -184,6 +184,10 @@ class ProviderAdapter(Protocol):
 
     def encode_prompt_answer(self, answer: dict[str, object]) -> bytes: ...
 
+    def supports_steer(self, request: InvocationRequest) -> bool: ...
+
+    def encode_steer(self, message: str) -> bytes: ...
+
     def account_warnings(self, environment: Mapping[str, str]) -> list[str]: ...
 
 
@@ -269,6 +273,13 @@ class AdapterHooks:
 
     def encode_prompt_answer(self, answer: dict[str, object]) -> bytes:
         raise ValueError("this adapter does not support native prompts")
+
+    def supports_steer(self, request: InvocationRequest) -> bool:
+        """Whether this adapter supports safe live steering frames without breaking turn/prompt semantics (ADR-0143)."""
+        return False
+
+    def encode_steer(self, message: str) -> bytes:
+        raise ValueError("this adapter does not support live steer")
 
     def account_warnings(self, environment: Mapping[str, str]) -> list[str]:
         """What in the inherited environment may decide the login instead of the account's."""

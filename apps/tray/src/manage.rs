@@ -2,6 +2,7 @@
 //! change happens under the conversation's OS lock, the same one its writing server holds.
 
 mod directories;
+mod mail;
 mod renamed;
 mod request;
 pub(crate) use renamed::list as renamed_titles;
@@ -230,13 +231,50 @@ pub fn delete(root: &Path, id: &str) -> Value {
             let group = conversation_group(&transaction, id)?;
             transaction.execute("DELETE FROM conversations WHERE id = ?1", [id])?;
             forget_emptied(&transaction, group.as_deref())?;
-            transaction.commit()
+            let ws_alive = match group.as_deref() {
+                Some(ws) => workspace_still_alive(&transaction, ws)?,
+                None => true,
+            };
+            transaction.commit()?;
+            Ok((group, ws_alive))
         });
     match deleted {
-        Ok(()) if directories::remove(root, id) => result(id, "deleted", "已删除会话记录"),
-        Ok(()) => result(id, "deleted", "已删除会话记录；部分席位文件或附件未能删除"),
+        Ok((group, ws_alive)) => {
+            let mail_res = mail::cleanup_mail_db(root, &[id], group.as_deref(), ws_alive);
+            let dir_ok = directories::remove(root, id);
+            match (dir_ok, mail_res) {
+                (true, Ok(())) => result(id, "deleted", "已删除会话记录"),
+                (false, Ok(())) => {
+                    result(id, "deleted", "已删除会话记录；部分席位文件或附件未能删除")
+                }
+                (true, Err(mail_err)) => result(
+                    id,
+                    "error",
+                    &format!("已删除会话记录，但协作记录清理失败：{mail_err}"),
+                ),
+                (false, Err(mail_err)) => result(
+                    id,
+                    "error",
+                    &format!(
+                        "已删除会话记录；部分席位文件或附件未能删除，且协作记录清理失败：{mail_err}"
+                    ),
+                ),
+            }
+        }
         Err(e) => result(id, "error", &format!("删除失败：{e}")),
     }
+}
+
+fn workspace_still_alive(connection: &Connection, workspace_id: &str) -> rusqlite::Result<bool> {
+    connection
+        .query_row(
+            "SELECT 1 FROM workspaces WHERE id = ?1 \
+             UNION SELECT 1 FROM conversations WHERE manager_session = ?1 LIMIT 1",
+            [workspace_id],
+            |_| Ok(true),
+        )
+        .optional()
+        .map(|row| row.is_some())
 }
 
 fn conversation_group(connection: &Connection, id: &str) -> rusqlite::Result<Option<String>> {
@@ -306,7 +344,14 @@ pub fn forget(root: &Path, group: &str) -> Value {
         });
     match deleted {
         Ok(0) => result(group, "missing", "工作区有会话或已不存在，刷新后再试"),
-        Ok(_) => result(group, "deleted", "已删除工作区"),
+        Ok(_) => match mail::cleanup_mail_db(root, &[], Some(group), false) {
+            Ok(()) => result(group, "deleted", "已删除工作区"),
+            Err(mail_err) => result(
+                group,
+                "error",
+                &format!("工作区已删除，但协作记录清理失败：{mail_err}"),
+            ),
+        },
         Err(e) => result(group, "error", &format!("删除失败：{e}")),
     }
 }
@@ -351,7 +396,14 @@ pub fn forget_before(root: &Path, group: &str, cutoff: i64) -> Value {
         Ok("deleted")
     })();
     match outcome {
-        Ok("deleted") => result(group, "deleted", "已清理工作区历史"),
+        Ok("deleted") => match mail::cleanup_mail_db(root, &[], Some(group), false) {
+            Ok(()) => result(group, "deleted", "已清理工作区历史"),
+            Err(mail_err) => result(
+                group,
+                "error",
+                &format!("工作区历史已清理，但协作记录清理失败：{mail_err}"),
+            ),
+        },
         Ok("changed") => result(group, "changed", "工作区已有新活动或时间无法确认，已保留"),
         Ok(_) => result(group, "missing", "工作区有会话或已不存在，刷新后再试"),
         Err(e) => result(group, "error", &format!("清理失败：{e}")),
@@ -500,16 +552,16 @@ pub fn cleanup(root: &Path, ids: &[String], cutoff: i64) -> Vec<Value> {
             }
         }
     }
-    let removed = (|| -> Result<bool, String> {
+    let removed = (|| -> Result<Option<(Option<String>, bool)>, String> {
         let transaction = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
         if workspace_ids(&transaction, anchor)? != expected {
-            return Ok(false);
+            return Ok(None);
         }
         let group = conversation_group(&transaction, anchor).map_err(|e| e.to_string())?;
         if !retention::handover_before(&transaction, group.as_deref(), cutoff, false)? {
-            return Ok(false);
+            return Ok(None);
         }
         for id in &expected {
             let (created, body): (String, Option<String>) = transaction.query_row(
@@ -525,10 +577,10 @@ pub fn cleanup(root: &Path, ids: &[String], cutoff: i64) -> Vec<Value> {
                         .and_then(crate::time_format::timestamp)
                 });
             let Some((created, updated)) = created.zip(updated) else {
-                return Ok(false);
+                return Ok(None);
             };
             if created.max(updated).div_euclid(1_000) >= cutoff {
-                return Ok(false);
+                return Ok(None);
             }
         }
         for id in &expected {
@@ -537,23 +589,34 @@ pub fn cleanup(root: &Path, ids: &[String], cutoff: i64) -> Vec<Value> {
                 .map_err(|e| e.to_string())?;
         }
         forget_emptied(&transaction, group.as_deref()).map_err(|e| e.to_string())?;
+        let ws_alive = match group.as_deref() {
+            Some(ws) => workspace_still_alive(&transaction, ws).map_err(|e| e.to_string())?,
+            None => true,
+        };
         transaction.commit().map_err(|e| e.to_string())?;
-        Ok(true)
+        Ok(Some((group, ws_alive)))
     })();
     match removed {
-        Ok(true) => {
+        Ok(Some((group, ws_alive))) => {
+            let refs: Vec<&str> = expected.iter().map(String::as_str).collect();
+            let mail_res = mail::cleanup_mail_db(root, &refs, group.as_deref(), ws_alive);
             // Try every conversation directory: one failure must not leave the rest behind.
             let mut files_removed = true;
             for id in &expected {
                 files_removed = directories::remove(root, id) && files_removed;
             }
-            if files_removed {
-                report("deleted", "已清理工作区历史")
-            } else {
-                report("deleted", "已清理工作区历史；部分席位文件或附件未能删除")
+            match (files_removed, mail_res) {
+                (true, Ok(())) => report("deleted", "已清理工作区历史"),
+                (false, Ok(())) => {
+                    report("deleted", "已清理工作区历史；部分席位文件或附件未能删除")
+                }
+                (_, Err(mail_err)) => report(
+                    "error",
+                    &format!("工作区历史已清理，但协作记录清理失败：{mail_err}"),
+                ),
             }
         }
-        Ok(false) => report("changed", "工作区已有新活动或时间无法确认，已整组保留"),
+        Ok(None) => report("changed", "工作区已有新活动或时间无法确认，已整组保留"),
         Err(e) => report("error", &format!("清理失败：{e}")),
     }
 }

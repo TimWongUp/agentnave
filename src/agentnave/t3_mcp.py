@@ -45,7 +45,7 @@ from agentnave.t3_seats import (
     t3_host_mode,
 )
 
-T3_HIDDEN_DISPATCH_TOOLS = frozenset({"start_agent", "start_agents"})
+T3_HIDDEN_DISPATCH_TOOLS = frozenset({"start_agent", "start_agents", "send_to_agent"})
 
 _T3_MAIN_TAIL = (
     "Call delegate_task per item with candidate[0].target and clientRequestId; switch only if "

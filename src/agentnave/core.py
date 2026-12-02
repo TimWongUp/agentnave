@@ -42,7 +42,7 @@ from agentnave.models import (
     InvocationStatus,
     ProviderActivity,
 )
-from agentnave.native_prompts import NativePrompt, PromptChannel, mask_secrets
+from agentnave.native_prompts import NativePrompt, PromptChannel, mask_secrets, mask_values
 from agentnave.processes import (
     ProviderCompletion,
     SupervisedProcess,
@@ -125,6 +125,39 @@ def _doing(activity: ProviderActivity | None) -> str | None:
     return None
 
 
+@dataclass(frozen=True, slots=True)
+class WorkerAskNotice:
+    """Controlled worker ask notification (physically separate from NativePrompt, ADR-0143)."""
+
+    ask_id: str
+    question: str
+    context: str | None
+    created_at: str
+    content_source: str = "peer_data"
+
+    def payload(self) -> dict[str, object]:
+        data: dict[str, object] = {
+            "ask_id": self.ask_id,
+            "question": self.question,
+            "created_at": self.created_at,
+            "content_source": self.content_source,
+        }
+        if self.context:
+            data["context"] = self.context
+        return data
+
+
+class SteerUnsupportedError(ValueError):
+    """Raised when an invocation's adapter or runtime does not support live steer."""
+
+
+class SteerBlockedByPromptError(ValueError):
+    """Raised when a pending native prompt blocks live steer delivery."""
+
+
+type InvocationUpdate = InvocationResult | InvocationError | NativePrompt | WorkerAskNotice
+
+
 @dataclass(slots=True)
 class _InvocationRecord:
     request: InvocationRequest
@@ -156,6 +189,7 @@ class _InvocationRecord:
     reported_errors: set[str] = field(default_factory=lambda: set[str]())
     output_tail: str = ""
     progress_heads: deque[str] = field(default_factory=lambda: deque[str](maxlen=5))
+    raw_progress_head: str = ""
     output_at: float | None = None
     output_event_type: str | None = None
     # Whether a caller has received the final result; lets the relay restart only when no
@@ -177,6 +211,20 @@ class _InvocationRecord:
     kept: KeptProcess | None = None
     # Runs in an isolated dir, which is released after the run: its process is never kept.
     isolated: bool = False
+    pending_worker_asks: deque[WorkerAskNotice] = field(
+        default_factory=lambda: deque[WorkerAskNotice]()
+    )
+    supports_steer: bool = False
+    encode_steer: Callable[[str], bytes] | None = None
+    steer_audit: list[dict[str, object]] = field(default_factory=lambda: [])
+    private_secrets: tuple[str, ...] = ()
+
+    def raise_worker_ask(self, notice: WorkerAskNotice) -> None:
+        """Queue a controlled worker ask for the next wait and wake the inbox."""
+        self.pending_worker_asks.append(notice)
+        self.attention_event.set()
+        if self.on_inbox_change is not None:
+            self.on_inbox_change()
 
     def raise_attention(self, error: InvocationError) -> None:
         """Queue a running-time blocker for the next wait and wake the inbox."""
@@ -272,6 +320,10 @@ class _InvocationRecord:
                 activity = replace(
                     activity, message=((previous.message or "") + (activity.message or ""))[-512:]
                 )
+            if self.private_secrets and activity.message:
+                activity = replace(
+                    activity, message=mask_values(activity.message, self.private_secrets)
+                )
             self.last_activity = activity
             self.last_activity_at = self.last_event_at
             self.update_doing(self.last_event_at)
@@ -285,17 +337,28 @@ class _InvocationRecord:
                 self.retry_at = None
 
     def _note_output(self, activity: ProviderActivity) -> None:
-        text = activity.public_output
-        assert text is not None
+        raw = activity.public_output
+        assert raw is not None
+        text = mask_values(raw, self.private_secrets) if self.private_secrets else raw
         append = (
             activity.message_delta
             and self.output_event_type == activity.event_type
             and bool(self.last_activity and self.last_activity.kind == "message")
         )
         if append:
-            self.output_tail = (self.output_tail + text)[-1000:]
-            if self.progress_heads and len(self.progress_heads[-1]) < 200:
-                self.progress_heads[-1] = (self.progress_heads[-1] + text)[:200]
+            combined_tail = self.output_tail + text
+            if self.private_secrets:
+                combined_tail = mask_values(combined_tail, self.private_secrets)
+            self.output_tail = combined_tail[-1000:]
+            if self.progress_heads:
+                if self.private_secrets:
+                    if len(self.raw_progress_head) < 512:
+                        self.raw_progress_head = (self.raw_progress_head + raw)[:512]
+                        self.progress_heads[-1] = mask_values(
+                            self.raw_progress_head, self.private_secrets
+                        )[:200]
+                elif len(self.progress_heads[-1]) < 200:
+                    self.progress_heads[-1] = (self.progress_heads[-1] + text)[:200]
         else:
             self.output_tail = text[-1000:]
             if (
@@ -304,6 +367,7 @@ class _InvocationRecord:
                 or self.progress_heads[-1] != text[:200]
             ):
                 self.progress_heads.append(text[:200])
+            self.raw_progress_head = raw[:512] if self.private_secrets else ""
         self.output_at = self.last_event_at
         self.output_event_type = activity.event_type
 
@@ -330,18 +394,23 @@ class _InvocationRecord:
         if doing != self.doing:
             self.doing, self.doing_since = doing, now if doing is not None else None
 
-    def take_update(self) -> InvocationResult | InvocationError | NativePrompt | None:
-        """Return the final result, else consume the oldest unread blocker."""
+    def take_update(self) -> InvocationUpdate | None:
+        """Return the final result, else consume the oldest unread blocker, prompt, or worker ask."""
         if self.task is not None and self.task.done():
             return self.task.result()
         prompt = self.prompts.take()
         if prompt is not None:
             return prompt
+        if self.pending_worker_asks:
+            ask = self.pending_worker_asks.popleft()
+            if not self.pending_worker_asks and not self.pending_attention:
+                self.attention_event.clear()
+            return ask
         if not self.pending_attention:
             self.attention_event.clear()
             return None
         attention = self.pending_attention.popleft()
-        if not self.pending_attention:
+        if not self.pending_attention and not self.pending_worker_asks:
             self.attention_event.clear()
         return attention
 
@@ -740,6 +809,7 @@ class InvocationManager:
         on_settled: Callable[[str, InvocationStatus], None] | None = None,
         isolated: bool = False,
         reserved_id: str | None = None,
+        extra_env: dict[str, str] | None = None,
     ) -> str:
         """Start one run; it owns claim (a reserve() result, taken here when omitted) from this
         call on and releases it once its process tree has ended. An isolated run (in an
@@ -749,7 +819,23 @@ class InvocationManager:
         try:
             adapter = get_adapter(request.provider)
             prepared = prepared if prepared is not None else self.prepare(request)
+            if extra_env:
+                unkept = prepared.unkept
+                if unkept is not None:
+                    unkept = replace(unkept, extra_env={**unkept.extra_env, **extra_env})
+                prepared = replace(
+                    prepared, extra_env={**prepared.extra_env, **extra_env}, unkept=unkept
+                )
+            supports_steer = adapter.supports_steer(request)
+            if supports_steer and not prepared.keep_stdin_open:
+                prepared = replace(prepared, keep_stdin_open=True)
             invocation_id = reserved_id or str(uuid.uuid4())
+            private_secrets = tuple(
+                value
+                for key, value in (extra_env or {}).items()
+                if len(value) >= 8
+                and re.search(r"TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIAL|AUTH", key, re.I)
+            )
             record = _InvocationRecord(
                 request,
                 health_root=self.health_root,
@@ -757,6 +843,9 @@ class InvocationManager:
                 session_id=request.session_id or prepared.session_id,
                 on_inbox_change=self.on_inbox_change,
                 isolated=isolated,
+                supports_steer=supports_steer,
+                encode_steer=adapter.encode_steer if supports_steer else None,
+                private_secrets=private_secrets,
             )
             if prepared.keep_stdin_open:
                 record.prompts.encode = adapter.encode_prompt_answer
@@ -844,13 +933,13 @@ class InvocationManager:
 
     async def wait_for_update(
         self, invocation_id: str, timeout_seconds: float
-    ) -> InvocationResult | InvocationError | NativePrompt | None:
+    ) -> InvocationUpdate | None:
         updates = await self.wait_for_any((invocation_id,), timeout_seconds)
         return updates.get(invocation_id)
 
     async def wait_for_any(
         self, invocation_ids: Sequence[str], timeout_seconds: float
-    ) -> dict[str, InvocationResult | InvocationError | NativePrompt]:
+    ) -> dict[str, InvocationUpdate]:
         """Return every listed invocation that has finished or has an unread blocker.
 
         Each scan runs without awaiting, so only blockers placed in the result are consumed.
@@ -869,7 +958,7 @@ class InvocationManager:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout_seconds
         while True:
-            updates: dict[str, InvocationResult | InvocationError | NativePrompt] = {}
+            updates: dict[str, InvocationUpdate] = {}
             for invocation_id, record in records.items():
                 update = record.take_update()
                 if update is not None:
@@ -1006,11 +1095,24 @@ class InvocationManager:
             if record.output_at is None
             else max(0, round((time.monotonic() - record.output_at) * 1000))
         )
-        return record.output_tail, age
+        tail = (
+            mask_values(record.output_tail, record.private_secrets)
+            if record.private_secrets
+            else record.output_tail
+        )
+        return tail, age
 
     def public_progress(self, invocation_id: str) -> tuple[list[str], int | None]:
+        record = self._record(invocation_id)
         _, age = self.recent_output(invocation_id)
-        return [opening(head, 200) for head in self._record(invocation_id).progress_heads], age
+        heads = [
+            opening(
+                mask_values(head, record.private_secrets) if record.private_secrets else head,
+                200,
+            )
+            for head in record.progress_heads
+        ]
+        return heads, age
 
     def reported_model(self, invocation_id: str) -> str | None:
         record = self._records.get(invocation_id)
@@ -1048,6 +1150,53 @@ class InvocationManager:
         if record.task is None or record.task.done() or record.phase == InvocationPhase.STOPPING:
             raise ValueError("invocation has ended or is stopping; its prompts are closed")
         return await record.prompts.answer(prompt_id, decision, reason, answers)
+
+    def notify_worker_ask(self, invocation_id: str, notice: WorkerAskNotice) -> None:
+        record = self._records.get(invocation_id)
+        if record is None or record.task is None or record.task.done():
+            return
+        record.raise_worker_ask(notice)
+
+    def has_unread_worker_asks(self, invocation_id: str) -> bool:
+        record = self._records.get(invocation_id)
+        return bool(record and record.pending_worker_asks)
+
+    def supports_steer(self, invocation_id: str) -> bool:
+        return self._record(invocation_id).supports_steer
+
+    def request_of(self, invocation_id: str) -> InvocationRequest | None:
+        record = self._records.get(invocation_id)
+        return record.request if record is not None else None
+
+    def steer_audit(self, invocation_id: str) -> list[dict[str, object]]:
+        return list(self._record(invocation_id).steer_audit)
+
+    async def steer(self, invocation_id: str, message: str) -> dict[str, object]:
+        """Deliver a live steer frame when the adapter supports it and no native prompt is pending."""
+        record = self._record(invocation_id)
+        if record.task is None or record.task.done() or record.phase == InvocationPhase.STOPPING:
+            raise ValueError("invocation has ended or is stopping")
+        if record.prompts.pending():
+            raise SteerBlockedByPromptError(
+                "A native CLI prompt is pending; answer it first instead of steering into the prompt channel"
+            )
+        if not record.supports_steer or record.encode_steer is None:
+            raise SteerUnsupportedError(
+                f"Provider {record.request.provider} does not declare live steer support"
+            )
+        process = record.process
+        if process is None or process.stdin is None or process.stdin.is_closing():
+            raise SteerUnsupportedError("Runtime stdin channel is not open for live steer")
+        encoded = record.encode_steer(message)
+        process.stdin.write(encoded)
+        await process.stdin.drain()
+        entry: dict[str, object] = {
+            "sent_at": datetime.now(UTC).isoformat(),
+            "message": mask_secrets(message)[:500],
+            "delivery_status": "delivered_to_runtime",
+        }
+        record.steer_audit.append(entry)
+        return entry
 
     async def cancel(self, invocation_id: str) -> InvocationResult:
         record = self._record(invocation_id)
@@ -1462,6 +1611,26 @@ class InvocationManager:
             or len(stdout.data) >= _MAX_STDOUT_BYTES
             or io.stdout_diagnostics.exceeded_reason is not None
         )
+
+        def _scrub(res: InvocationResult) -> InvocationResult:
+            if not record.private_secrets:
+                return res
+            err = res.error
+            if err is not None:
+                err = InvocationError(
+                    err.code,
+                    mask_values(err.message, record.private_secrets),
+                    mask_values(err.details, record.private_secrets) if err.details else None,
+                )
+            return replace(
+                res,
+                output=mask_values(res.output, record.private_secrets),
+                error=err,
+                progress_heads=tuple(
+                    mask_values(h, record.private_secrets) for h in res.progress_heads
+                ),
+            )
+
         # Without a final answer, an interrupted run keeps the reply text seen so far.
         partial = parsed.output or record.output_tail
         if terminal is InvocationStatus.CANCELLED and bg_cancel_reply is not None:
@@ -1479,7 +1648,10 @@ class InvocationManager:
                 warnings=(*parsed.warnings, background_cancel_warning(bg_cancel_tasks)),
                 capture_incomplete=capture_incomplete,
             )
-            return await self._observe(record, adapter, result, None, stdout.data, stderr.data)
+            return _scrub(
+                await self._observe(record, adapter, result, None, stdout.data, stderr.data)
+            )
+
         if terminal is not None:
             result = InvocationResult(
                 terminal,
@@ -1494,8 +1666,10 @@ class InvocationManager:
                 capture_incomplete=capture_incomplete,
                 progress_heads=tuple(record.progress_heads),
             )
-            return await self._observe(
-                record, adapter, result, parsed.error_message, stdout.data, stderr.data
+            return _scrub(
+                await self._observe(
+                    record, adapter, result, parsed.error_message, stdout.data, stderr.data
+                )
             )
 
         if provider_returncode is None:
@@ -1518,8 +1692,10 @@ class InvocationManager:
             if parsed.status is not InvocationStatus.SUCCEEDED
             else (),
         )
-        return await self._observe(
-            record, adapter, result, parsed.error_message, stdout.data, stderr.data
+        return _scrub(
+            await self._observe(
+                record, adapter, result, parsed.error_message, stdout.data, stderr.data
+            )
         )
 
     async def _wait_to_spawn(self, record: _InvocationRecord) -> bool:

@@ -1,6 +1,7 @@
 # ADR-0057：运行中的原生弹框由 boss 代答
 
 - 状态：部分修订
+- 由 [ADR-0143](0143-layer2-controlled-collab-and-queue.md) 修订：子代理受控 `ask` 与原生弹框物理隔离、互不可代答或伪造；存在待答原生弹框时禁止实时 `steer` 干扰。
 - [ADR-0141](0141-antigravity-runs-over-acp.md) 修订：Antigravity ACP 的逐次权限请求及原生提问也走 boss 代答。
 - 日期：2026-11-04
 - Devin 权限请求同样交给 boss 代答，由 [ADR-0070](0070-devin-runs-over-acp.md) 扩展（该篇已由 [ADR-0119](0119-remove-devin.md) 撤销）。

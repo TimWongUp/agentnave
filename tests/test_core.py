@@ -42,6 +42,7 @@ from agentnave.models import (
     InvocationError,
     InvocationPhase,
     InvocationRequest,
+    InvocationResult,
     InvocationStatus,
     ProviderActivity,
 )
@@ -355,7 +356,7 @@ async def test_unexpected_execution_error_is_a_readable_terminal_result(
     invocation_id = manager.start(InvocationRequest("claude", "complete", tmp_path, "existing"))
     try:
         result = await manager.wait_for_update(invocation_id, 3)
-        assert result is not None and not isinstance(result, InvocationError)
+        assert isinstance(result, InvocationResult)
         assert result.status is InvocationStatus.FAILED
         assert result.error is not None and result.error.code == "internal_error"
         assert result.session_id == "existing"

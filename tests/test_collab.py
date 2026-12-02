@@ -1,0 +1,1569 @@
+"""Layer-2 controlled collaboration tests (ADR-0143)."""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from agentnave import adapters
+from agentnave.adapters.base import AdapterHooks, ParsedProviderResult, PreparedCommand
+from agentnave.collab.board import (
+    MAX_FACT_VALUE_BYTES,
+    confirm_fact,
+    handover_board_overview,
+    list_board,
+    mount_confirmed_facts,
+    propose_fact,
+    transition_fact,
+)
+from agentnave.collab.dropbox import (
+    MAIL_DIR_NAME,
+    cleanup_invocation_dropbox,
+    ensure_dropbox_dir,
+    remove_worktree_mail_dir,
+)
+from agentnave.collab.mail_db import MAIL_DB_NAME, MAIL_SCHEMA_VERSION, MailDB
+from agentnave.collab.queue import MAX_QUEUE_PER_TASK, TurnQueue
+from agentnave.collab.sidecar import (
+    ENV_DROPBOX,
+    ENV_ENDPOINT,
+    ENV_TOKEN,
+    MAX_MILESTONES_PER_INVOCATION,
+    MAX_NOTES_PER_INVOCATION,
+    MAX_PENDING_ASKS_PER_INVOCATION,
+    AllowedRef,
+    SidecarError,
+    WorkerBinding,
+    WorkerSidecar,
+    build_allowed_refs,
+)
+from agentnave.collab.worker_cli import call_channel
+from agentnave.conversations import Conversations
+from agentnave.core import (
+    InvocationManager,
+    SteerBlockedByPromptError,
+)
+from agentnave.models import InvocationRequest, InvocationStatus
+from agentnave.native_prompts import NativePrompt, mask_secrets
+
+
+def test_worker_cli_imports_only_stdlib() -> None:
+    path = Path(__file__).resolve().parent.parent / "src" / "agentnave" / "collab" / "worker_cli.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                assert not alias.name.startswith("agentnave")
+        elif isinstance(node, ast.ImportFrom):
+            assert node.module is None or not node.module.startswith("agentnave")
+
+
+def test_all_builtin_adapters_declare_supports_steer_false(tmp_path: Path) -> None:
+    for name in ("claude", "codex", "deepseek", "grok", "pi", "zcode", "codebuddy", "antigravity"):
+        adapter = adapters.get_adapter(name)
+        req = InvocationRequest(provider=name, prompt="hello", cwd=tmp_path)
+        assert adapter.supports_steer(req) is False
+
+
+def test_mail_db_schema_and_cleanup(tmp_path: Path) -> None:
+    db = MailDB(tmp_path)
+    assert not db.exists()
+    assert db.list_facts("ws1") == []
+    assert not db.exists()
+
+    m1 = db.insert_mail(
+        workspace_id="ws1",
+        conversation_id="c1",
+        invocation_id="inv1",
+        kind="note",
+        payload={"body": "secret token=sk-abcdefghijklmnopqrstuvwx"},
+    )
+    assert db.exists()
+    assert "sk-abcdefghijklmnopqrstuvwx" not in str(m1.payload)
+    assert m1.content_source == "peer_data"
+
+    db.insert_fact(
+        workspace_id="ws1",
+        fact_key="api_version",
+        value="v2",
+        evidence_ref="c1:t:1",
+        proposed_by="boss",
+    )
+    assert db.delete_conversations(["c1"]) == 1
+    assert db.list_notes(workspace_id="ws1") == []
+    assert len(db.list_facts("ws1")) == 1
+    assert db.delete_orphan_workspaces(["ws_other"], min_age_seconds=0) == 1
+    assert db.list_facts("ws1") == []
+
+    import sqlite3
+
+    with sqlite3.connect(tmp_path / MAIL_DB_NAME) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == MAIL_SCHEMA_VERSION
+
+
+def test_workspace_board_tiers_conflicts_mounting_and_handover(tmp_path: Path) -> None:
+    db = MailDB(tmp_path)
+    p1 = propose_fact(
+        db,
+        workspace_id="ws1",
+        fact_key="port",
+        value="8080",
+        evidence_ref="c1:t:1",
+        proposed_by="boss1",
+    )
+    f1_id = str(p1["fact"]["id"])  # type: ignore[index]
+    p2 = propose_fact(
+        db,
+        workspace_id="ws1",
+        fact_key="port",
+        value="9090",
+        evidence_ref="c1:t:2",
+        proposed_by="boss1",
+    )
+    # Conflict is retained rather than silently overwritten.
+    assert "conflicts" in p2
+    assert len(p2["conflicts"]) == 1  # type: ignore[arg-type]
+
+    # Value size limit enforced.
+    with pytest.raises(ValueError, match="UTF-8 bytes"):
+        propose_fact(
+            db,
+            workspace_id="ws1",
+            fact_key="huge",
+            value="x" * (MAX_FACT_VALUE_BYTES + 1),
+            evidence_ref="c1:t:3",
+            proposed_by="boss1",
+        )
+
+    confirmed = confirm_fact(db, workspace_id="ws1", fact_id=f1_id, confirmed_by="boss1")
+    assert confirmed["fact"]["status"] == "confirmed"  # type: ignore[index]
+
+    block, warnings = mount_confirmed_facts(db, workspace_id="ws1", board_keys=["*"])
+    assert warnings == []
+    assert block is not None
+    assert "content_source=workspace_board" in block
+    assert "8080" in block
+    assert "9090" not in block
+
+    overview = handover_board_overview(db, "ws1")
+    assert overview is not None
+    assert overview["confirmed_count"] == 1
+    assert overview["conflict_count"] == 1
+
+    f2_id = str(p2["fact"]["id"])  # type: ignore[index]
+    rejected = transition_fact(db, workspace_id="ws1", fact_id=f2_id, action="reject")
+    assert rejected["fact"]["status"] == "rejected"  # type: ignore[index]
+    board = list_board(db, workspace_id="ws1")
+    assert board["conflicts"] == []
+
+    inv = transition_fact(db, workspace_id="ws1", fact_id=f1_id, action="invalidate")
+    assert inv["fact"]["status"] == "invalidated"  # type: ignore[index]
+    deleted = transition_fact(db, workspace_id="ws1", fact_id=f1_id, action="delete")
+    assert deleted["deleted"] is True
+
+
+def test_turn_queue_bounds_restart_safe_and_voiding() -> None:
+    q = TurnQueue()
+    assert q.restart_safe() is True
+    for i in range(MAX_QUEUE_PER_TASK):
+        q.enqueue(
+            invocation_id="inv1",
+            workspace_id="ws1",
+            manager_session_id="sess1",
+            authorized_by="boss1",
+            message=f"step {i}",
+        )
+    assert q.restart_safe() is False
+    with pytest.raises(ValueError, match="already has"):
+        q.enqueue(
+            invocation_id="inv1",
+            workspace_id="ws1",
+            manager_session_id="sess1",
+            authorized_by="boss1",
+            message="overflow",
+        )
+    first = q.pop_next("inv1")
+    assert first is not None and first.message == "step 0"
+    voided = q.cancel_all("inv1", "prior_turn_failed")
+    assert len(voided) == MAX_QUEUE_PER_TASK - 1
+    assert all(item["reason"] == "prior_turn_failed" for item in voided)
+    assert q.restart_safe() is True
+    assert len(q.take_voided("inv1")) == MAX_QUEUE_PER_TASK - 1
+    assert q.take_voided("inv1") == []
+
+
+@pytest.mark.asyncio
+async def test_sidecar_http_dropbox_and_worker_cli_primitives(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = MailDB(tmp_path)
+    asks_seen: list[str] = []
+
+    def fake_fetch(binding: WorkerBinding, ref: str, _allowed: AllowedRef) -> dict[str, object]:
+        if ref == "c1:t:1":
+            return {
+                "message_id": "c1:t:1",
+                "text": "authorized snippet",
+                "content_source": "peer_data",
+            }
+        raise ValueError("ref not public")
+
+    sidecar = WorkerSidecar(
+        db,
+        data_root=tmp_path,
+        fetch_ref=fake_fetch,
+        on_ask=lambda inv, rec: asks_seen.append(rec.id),
+    )
+    try:
+        env = await sidecar.register(
+            invocation_id="inv-1",
+            workspace_id="ws-1",
+            conversation_id="c1",
+            authorized_refs={"c1:t:1"},
+            isolated_root=None,
+        )
+        token = env[ENV_TOKEN]
+        # Ephemeral token must be masked by mask_secrets.
+        assert token not in mask_secrets(f"leaked {token} value")
+
+        # Milestone over HTTP via worker_cli.call_channel.
+        for k, v in env.items():
+            monkeypatch.setenv(k, v)
+        res_ms = await asyncio.to_thread(
+            call_channel,
+            {"action": "milestone", "phase": "plan", "summary": "done", "commit_oid": "abc1234"},
+        )
+        assert res_ms["ok"] is True
+        latest = sidecar.latest_milestone("inv-1")
+        assert latest is not None and latest["phase"] == "plan"
+
+        # Note quota (max 5) and size bound.
+        for idx in range(MAX_NOTES_PER_INVOCATION):
+            r = await asyncio.to_thread(call_channel, {"action": "note", "body": f"note {idx}"})
+            assert r["ok"] is True
+        over = await asyncio.to_thread(call_channel, {"action": "note", "body": "sixth"})
+        assert over["ok"] is False and over["code"] == "quota_exceeded"
+
+        # Authorized fetch-ref succeeds; unauthorized ref is denied.
+        ok_ref = await asyncio.to_thread(call_channel, {"action": "fetch-ref", "ref": "c1:t:1"})
+        assert ok_ref["ok"] is True
+        bad_ref = await asyncio.to_thread(call_channel, {"action": "fetch-ref", "ref": "c2:t:9"})
+        assert bad_ref["ok"] is False and bad_ref["code"] == "ref_not_authorized"
+
+        # Ask + reply handshake.
+        async def reply_soon() -> None:
+            for _ in range(50):
+                if asks_seen:
+                    ask_id = asks_seen[0]
+                    db.reply_ask(ask_id, "use option A", "boss-1")
+                    sidecar.deliver_ask_reply("inv-1", ask_id, "use option A")
+                    return
+                await asyncio.sleep(0.02)
+
+        replier = asyncio.create_task(reply_soon())
+        ask_res = await asyncio.to_thread(
+            call_channel,
+            {"action": "ask", "question": "A or B?", "wait_reply": True, "timeout_seconds": 5},
+        )
+        await replier
+        assert ask_res["ok"] is True and ask_res["reply"] == "use option A"
+
+        # Sandbox File-Drop fallback when loopback endpoint is unreachable.
+        monkeypatch.setenv(ENV_ENDPOINT, "http://127.0.0.1:1/unreachable")
+        drop_res = await asyncio.to_thread(
+            call_channel,
+            {"action": "milestone", "phase": "drop", "summary": "via dropbox"},
+        )
+        assert drop_res["ok"] is True
+        latest2 = sidecar.latest_milestone("inv-1")
+        assert latest2 is not None and latest2["phase"] == "drop"
+
+        # Revoke invalidates token and cleans dropbox, while milestone stays persisted.
+        dropbox_path = Path(env[ENV_DROPBOX])
+        sidecar.revoke("inv-1")
+        assert not dropbox_path.exists()
+        with pytest.raises(SidecarError):
+            await sidecar.dispatch_action(
+                "inv-1", token, {"action": "milestone", "phase": "x", "summary": "y"}
+            )
+        assert db.latest_milestone("inv-1") is not None
+    finally:
+        await sidecar.close()
+
+
+def test_dropbox_cleanup_handles_readonly_and_symlinks(tmp_path: Path) -> None:
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    dropbox, parent = ensure_dropbox_dir(
+        data_root=tmp_path, invocation_id="inv-ro", isolated_root=wt
+    )
+    ro_file = dropbox / "inbox" / "ro.json"
+    ro_file.write_text("{}", encoding="utf-8")
+    os.chmod(ro_file, 0o444)
+    cleanup_invocation_dropbox(dropbox, parent)
+    assert not dropbox.exists()
+    assert not (wt / MAIL_DIR_NAME).exists()
+
+    # Worktree mail dir cleanup removes empty container without touching non-empty siblings.
+    (wt / MAIL_DIR_NAME).mkdir(parents=True)
+    remove_worktree_mail_dir(wt)
+    assert not (wt / MAIL_DIR_NAME).exists()
+
+
+class _SteerFakeAdapter(AdapterHooks):
+    name = "claude"
+
+    def __init__(self, *, allow_steer: bool, script: Path) -> None:
+        self._allow_steer = allow_steer
+        self._script = script
+
+    def option_args(self, request: InvocationRequest) -> tuple[str, ...]:
+        return ()
+
+    def supports_steer(self, request: InvocationRequest) -> bool:
+        return self._allow_steer
+
+    def encode_steer(self, message: str) -> bytes:
+        return (json.dumps({"type": "steer", "message": message}) + "\n").encode("utf-8")
+
+    def prepare(self, request: InvocationRequest) -> PreparedCommand:
+        return PreparedCommand(
+            argv=(sys.executable, str(self._script)),
+            cwd=request.cwd,
+            stdin=(request.prompt + "\n").encode("utf-8"),
+            keep_stdin_open=self._allow_steer,
+        )
+
+    def parse(self, returncode: int, stdout: bytes, stderr: bytes) -> ParsedProviderResult:
+        text = stdout.decode("utf-8", errors="replace").strip()
+        return ParsedProviderResult(
+            status=InvocationStatus.SUCCEEDED if returncode == 0 else InvocationStatus.FAILED,
+            output=text,
+            session_id="sess-steer-1",
+        )
+
+
+@pytest.mark.asyncio
+async def test_steer_supported_and_blocked_by_pending_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = tmp_path / "steer_echo.py"
+    script.write_text(
+        "import sys\n"
+        "for line in sys.stdin:\n"
+        "    if '\"steer\"' in line:\n"
+        "        print(f'got:{line.strip()}', flush=True)\n"
+        "        break\n",
+        encoding="utf-8",
+    )
+    fake = _SteerFakeAdapter(allow_steer=True, script=script)
+
+    def _get_fake(_name: str) -> _SteerFakeAdapter:
+        return fake
+
+    monkeypatch.setattr("agentnave.core.get_adapter", _get_fake)
+
+    manager = InvocationManager()
+    inv_id = manager.start(InvocationRequest(provider="claude", prompt="start", cwd=tmp_path))
+    try:
+        # Wait briefly until process is RUNNING.
+        for _ in range(50):
+            if manager.snapshot(inv_id).phase.value == "running":
+                break
+            await asyncio.sleep(0.02)
+
+        # Pending native prompt must block live steer.
+        rec = manager._records[inv_id]  # pyright: ignore[reportPrivateUsage]
+        rec.prompts.receive(NativePrompt("a" * 32, "permission", "Bash", "rm -rf"))
+        with pytest.raises(SteerBlockedByPromptError):
+            await manager.steer(inv_id, "redirect now")
+        rec.prompts.prompts["a" * 32].status = "closed"
+
+        audit = await manager.steer(inv_id, "use secret=sk-1234567890abcdef1234")
+        assert audit["delivery_status"] == "delivered_to_runtime"
+        assert "sk-1234567890abcdef1234" not in str(audit["message"])
+
+        result = await manager.wait(inv_id, timeout_seconds=5)
+        assert result is not None
+        assert result.status == InvocationStatus.SUCCEEDED
+        assert "steer" in result.output
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_steer_unsupported_and_queue_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = tmp_path / "slow_ok.py"
+    script.write_text(
+        "import sys, time\n"
+        "prompt = sys.stdin.read().strip()\n"
+        "time.sleep(0.25)\n"
+        "print(f'done:{prompt}', flush=True)\n",
+        encoding="utf-8",
+    )
+    fake = _SteerFakeAdapter(allow_steer=False, script=script)
+
+    def _get_fake(_name: str) -> _SteerFakeAdapter:
+        return fake
+
+    monkeypatch.setattr("agentnave.core.get_adapter", _get_fake)
+    monkeypatch.setattr("agentnave.conversations.get_adapter", _get_fake)
+    monkeypatch.setattr("agentnave.members.get_adapter", _get_fake)
+
+    manager = InvocationManager()
+    conv = Conversations(manager, tmp_path / "data")
+    try:
+        started = conv.start_task(
+            InvocationRequest(provider="claude", prompt="turn1", cwd=tmp_path),
+            "test-ws",
+            None,
+            manager_session_id="boss-chat-1",
+            access="read",
+        )
+        # Unsupported steer with fallback='error' raises.
+        with pytest.raises(ValueError, match="does not declare live steer support"):
+            await conv.collab.send_to_agent(
+                invocation_id=started.invocation_id,
+                mode="steer",
+                manager_session_id="boss-chat-1",
+                message="turn2",
+                fallback="error",
+            )
+        # Unsupported steer with fallback='queue' queues cleanly and marks restart_safe=False.
+        queued = await conv.collab.send_to_agent(
+            invocation_id=started.invocation_id,
+            mode="steer",
+            manager_session_id="boss-chat-1",
+            message="turn2",
+            fallback="queue",
+        )
+        assert queued["delivery_status"] == "queued"
+        assert queued["fallback_used"] == "queue"
+        assert conv.restart_safe() is False
+
+        # Wrong boss is refused.
+        with pytest.raises(ValueError):
+            await conv.collab.send_to_agent(
+                invocation_id=started.invocation_id,
+                mode="queue",
+                manager_session_id="other-boss",
+                message="hijack",
+            )
+
+        # Wait for turn1 to finish and auto-continue turn2.
+        res1 = await manager.wait(started.invocation_id, timeout_seconds=5)
+        assert res1 is not None and res1.status == InvocationStatus.SUCCEEDED
+        for _ in range(50):
+            if started.invocation_id in conv.collab.continuations:
+                break
+            await asyncio.sleep(0.05)
+        assert started.invocation_id in conv.collab.continuations
+        next_inv = str(conv.collab.continuations[started.invocation_id]["next_invocation_id"])
+        res2 = await manager.wait(next_inv, timeout_seconds=5)
+        assert res2 is not None and res2.status == InvocationStatus.SUCCEEDED
+        assert "turn2" in res2.output
+    finally:
+        await manager.shutdown()
+        await conv.close()
+
+
+def test_worker_cli_subprocess_help() -> None:
+    proc = subprocess.run(
+        [sys.executable, "-m", "agentnave.collab.worker_cli", "--help"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    for cmd in ("ask", "milestone", "note", "fetch-ref"):
+        assert cmd in proc.stdout
+    for forbidden in ("start_agent", "run_round", "handover", "cancel"):
+        assert forbidden not in proc.stdout
+
+
+@pytest.mark.asyncio
+async def test_t3_dynamic_projection_and_child_board_write_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mcp.client import Client
+
+    from agentnave import mcp_runtime, t3
+    from agentnave.host import Host
+    from agentnave.mcp_server import mcp
+    from agentnave.t3_seats import T3SeatsFile
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(mcp_runtime, "HOST", Host("claude", "env"))
+    monkeypatch.setattr(t3, "_cached_mode", "child")
+
+    def _t3_state(_host: Host) -> tuple[T3SeatsFile, str, None]:
+        return (T3SeatsFile(version=1, seats=[]), "decision", None)
+
+    monkeypatch.setattr(mcp_runtime, "t3_state_for_host", _t3_state)
+
+    async with Client(mcp) as client:
+        tool_names = [tool.name for tool in (await client.list_tools(cache_mode="refresh")).tools]
+        assert "send_to_agent" not in tool_names
+        assert "workspace_board" in tool_names
+
+        # Child thread is refused send_to_agent and workspace_board writes, but may list.
+        res_send = await client.call_tool(
+            "send_to_agent",
+            {
+                "invocation_id": "inv-1",
+                "mode": "queue",
+                "manager_session_id": "chat-1",
+                "message": "hi",
+            },
+        )
+        assert res_send.is_error and "delegated child thread" in str(res_send.content)
+
+        res_write = await client.call_tool(
+            "workspace_board",
+            {
+                "action": "propose",
+                "manager_session_id": "chat-1",
+                "fact_key": "k",
+                "value": "v",
+                "evidence_ref": "ref:1",
+            },
+        )
+        assert res_write.is_error and "delegated child thread" in str(res_write.content)
+
+        res_list = await client.call_tool(
+            "workspace_board",
+            {"action": "list", "manager_session_id": "chat-1"},
+        )
+        assert not res_list.is_error
+
+
+def test_retention_cleans_orphan_mail_db_workspaces(tmp_path: Path) -> None:
+    import sqlite3
+
+    from agentnave.db import Database
+    from agentnave.retention import cleanup
+    from agentnave.store import Conversation
+
+    db = Database(tmp_path)
+    db.register("live-ws", "boss-live", "claude", None, None)
+    conv = Conversation(id="live-conv", title="Active", kind="task", manager_session="live-ws")
+    db.save(
+        None,
+        conv,
+        json.dumps({"summary": {"status": "idle", "updated": "2026-12-01T00:00:00Z"}}).encode(),
+    )
+    mail = MailDB(tmp_path)
+    mail.insert_fact(
+        workspace_id="live-ws",
+        fact_key="keep",
+        value="alive",
+        evidence_ref="live-conv:t:1",
+        proposed_by="boss",
+    )
+    # V8: Conversation-less workspace_board workspace must NOT be deleted even when >24h old.
+    mail.insert_fact(
+        workspace_id="board-only-ws",
+        fact_key="draft",
+        value="keep-me",
+        evidence_ref="manual:1",
+        proposed_by="boss",
+    )
+    # Expired handover workspace in agentnave.db SHOULD be cleaned from both DBs.
+    db.register("expired-ws", "boss-exp", "claude", None, None)
+    db.release("expired-ws", "boss-exp", "claude", None, "old handover", "2020-01-01T00:00:00Z")
+    with sqlite3.connect(tmp_path / "agentnave.db") as conn:
+        conn.execute(
+            "UPDATE workspaces SET released = '2020-01-01T00:00:00Z' WHERE id = 'expired-ws'"
+        )
+        conn.commit()
+    mail.insert_mail(
+        workspace_id="expired-ws",
+        conversation_id="expired-conv",
+        invocation_id="expired-inv",
+        kind="note",
+        payload={"body": "old"},
+    )
+    mail.insert_fact(
+        workspace_id="expired-ws",
+        fact_key="k",
+        value="v",
+        evidence_ref="expired-conv:t:1",
+        proposed_by="boss",
+    )
+    # Backdate board-only-ws past 24h too to prove retention never blind-scans mail.db.
+    with sqlite3.connect(tmp_path / MAIL_DB_NAME) as conn:
+        conn.execute(
+            "UPDATE workspace_facts SET updated_at = '2020-01-01T00:00:00+00:00' WHERE workspace_id = 'board-only-ws'"
+        )
+        conn.commit()
+    cleanup(tmp_path)
+    assert mail.list_notes(workspace_id="expired-ws") == []
+    assert mail.list_facts("expired-ws") == []
+    assert len(mail.list_facts("live-ws")) == 1
+    assert len(mail.list_facts("board-only-ws")) == 1
+
+
+def test_worker_cli_runs_pure_stdlib_with_dash_S() -> None:
+    """V12: python -S -m agentnave.collab.worker_cli must succeed without site-packages."""
+    src_root = str(Path(__file__).resolve().parent.parent / "src")
+    env = {**os.environ, "PYTHONPATH": src_root}
+    proc = subprocess.run(
+        [sys.executable, "-S", "-m", "agentnave.collab.worker_cli", "--help"],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "fetch-ref" in proc.stdout
+
+
+def test_board_mount_zero_entries_returns_formatted_warning(tmp_path: Path) -> None:
+    """Low-risk #3: when budget fits zero facts, return formatted warning sentence, not bare keys."""
+    db = MailDB(tmp_path)
+    p = propose_fact(
+        db,
+        workspace_id="ws1",
+        fact_key="big_key",
+        value="a" * 500,
+        evidence_ref="c1:t:1",
+        proposed_by="boss",
+    )
+    confirm_fact(db, workspace_id="ws1", fact_id=str(p["fact"]["id"]), confirmed_by="boss")  # type: ignore[index]
+    block, warnings = mount_confirmed_facts(db, workspace_id="ws1", board_keys=["*"], max_bytes=10)
+    assert block is None
+    assert len(warnings) == 1
+    assert warnings[0].startswith("workspace_board mount omitted keys over budget:")
+    assert "big_key" in warnings[0]
+
+
+@pytest.mark.asyncio
+async def test_v1_slice_forward_cannot_escalate_to_full_or_other_section(tmp_path: Path) -> None:
+    """V1: Forwarding only #s1 or ForwardSliceSpec(sections=['s1'], max_chars=5) blocks full/s2."""
+    from agentnave.transport.references import ForwardSliceSpec
+
+    allowed = build_allowed_refs(
+        authorized_refs=(),
+        forwards=[ForwardSliceSpec(message_id="c1:t:1", sections=["s1"], max_chars=5)],
+    )
+    db = MailDB(tmp_path)
+
+    def fetch_cb(binding: WorkerBinding, ref: str, rule: AllowedRef) -> dict[str, object]:
+        text = "0123456789"
+        if rule.max_chars is not None and len(text) > rule.max_chars:
+            text = text[: rule.max_chars]
+        return {"ref": ref, "text": text}
+
+    sidecar = WorkerSidecar(db, data_root=tmp_path, fetch_ref=fetch_cb)
+    try:
+        env = await sidecar.register(
+            invocation_id="inv-v1",
+            workspace_id="ws1",
+            conversation_id="c1",
+            allowed_refs=allowed,
+        )
+        token = env[ENV_TOKEN]
+        # Full message denied.
+        with pytest.raises(SidecarError) as exc_full:
+            await sidecar.dispatch_action("inv-v1", token, {"action": "fetch-ref", "ref": "c1:t:1"})
+        assert exc_full.value.code == "ref_not_authorized"
+        # Different section denied.
+        with pytest.raises(SidecarError) as exc_s2:
+            await sidecar.dispatch_action(
+                "inv-v1", token, {"action": "fetch-ref", "ref": "c1:t:1#s2"}
+            )
+        assert exc_s2.value.code == "ref_not_authorized"
+        # Authorized section succeeds with max_chars applied.
+        ok = await sidecar.dispatch_action(
+            "inv-v1", token, {"action": "fetch-ref", "ref": "c1:t:1#s1"}
+        )
+        assert ok["ok"] is True
+        assert ok["item"]["text"] == "01234"  # type: ignore[index]
+    finally:
+        await sidecar.close()
+
+
+def test_v2_and_v3_dropbox_symlink_guard_and_concurrent_leases(tmp_path: Path) -> None:
+    """V2 & V3: Reject symlinked containers and never delete a sibling lease's dropbox."""
+    from agentnave.collab.dropbox import claim_dropbox_requests, write_dropbox_response
+
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    secret_file = outside / "keep.txt"
+    secret_file.write_text("untouched", encoding="utf-8")
+
+    # V3: Two concurrent invocations share <wt>/.agentnave-mail; cleaning inv-a preserves inv-b.
+    drop_a, parent_a = ensure_dropbox_dir(
+        data_root=tmp_path, invocation_id="inv-a", isolated_root=wt
+    )
+    drop_b, parent_b = ensure_dropbox_dir(
+        data_root=tmp_path, invocation_id="inv-b", isolated_root=wt
+    )
+    assert parent_a == parent_b
+    assert cleanup_invocation_dropbox(drop_a, parent_a) is True
+    assert not drop_a.exists()
+    assert drop_b.is_dir()
+
+    # V2: Symlinked outbox must refuse writing outside managed parent.
+    (drop_b / "outbox").rmdir()
+    (drop_b / "outbox").symlink_to(outside)
+    assert write_dropbox_response(drop_b, parent_b, "req1", b"{}") is False
+    assert not (outside / "req1.json").exists()
+    assert claim_dropbox_requests(drop_b, parent_b, max_bytes=1024) == []
+    assert secret_file.read_text(encoding="utf-8") == "untouched"
+
+
+@pytest.mark.asyncio
+async def test_v4_v5_v11_concurrent_dropbox_revoke_resilience_and_quotas(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """V4/M4 concurrent dropbox ask does not block another worker; V5 revoke resilience; V11 quotas."""
+    db = MailDB(tmp_path)
+    sidecar = WorkerSidecar(db, data_root=tmp_path, fetch_ref=lambda _b, _r, _a: {})
+    try:
+        env1 = await sidecar.register(
+            invocation_id="inv-a1", workspace_id="ws1", conversation_id="c1"
+        )
+        env2 = await sidecar.register(
+            invocation_id="inv-a2", workspace_id="ws1", conversation_id="c1"
+        )
+
+        # Put a blocking ask in inv-a1's dropbox and a milestone in inv-a2's dropbox.
+        drop1 = Path(env1[ENV_DROPBOX])
+        drop2 = Path(env2[ENV_DROPBOX])
+        (drop1 / "inbox" / "ask1.json").write_text(
+            json.dumps(
+                {
+                    "invocation_id": "inv-a1",
+                    "token": env1[ENV_TOKEN],
+                    "payload": {"action": "ask", "question": "wait?", "timeout_seconds": 30},
+                }
+            ),
+            encoding="utf-8",
+        )
+        (drop2 / "inbox" / "ms1.json").write_text(
+            json.dumps(
+                {
+                    "invocation_id": "inv-a2",
+                    "token": env2[ENV_TOKEN],
+                    "payload": {"action": "milestone", "phase": "p1", "summary": "fast"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        # inv-a2 must complete quickly while inv-a1's ask is still pending.
+        reply2 = drop2 / "outbox" / "ms1.json"
+        for _ in range(40):
+            if reply2.is_file():
+                break
+            await asyncio.sleep(0.05)
+        assert reply2.is_file()
+        latest = sidecar.latest_milestone("inv-a2")
+        assert latest is not None and latest["content_source"] == "peer_data"
+
+        # V11: Milestone quota (20) enforced.
+        for idx in range(MAX_MILESTONES_PER_INVOCATION - 1):
+            await sidecar.dispatch_action(
+                "inv-a2",
+                env2[ENV_TOKEN],
+                {"action": "milestone", "phase": f"p{idx}", "summary": "s"},
+            )
+        with pytest.raises(SidecarError) as exc_ms:
+            await sidecar.dispatch_action(
+                "inv-a2", env2[ENV_TOKEN], {"action": "milestone", "phase": "over", "summary": "s"}
+            )
+        assert exc_ms.value.code == "quota_exceeded"
+
+        # V11: Pending ask concurrency quota (3) enforced.
+        for idx in range(MAX_PENDING_ASKS_PER_INVOCATION):
+            await sidecar.dispatch_action(
+                "inv-a2",
+                env2[ENV_TOKEN],
+                {"action": "ask", "question": f"q{idx}", "wait_reply": False},
+            )
+        with pytest.raises(SidecarError) as exc_ask:
+            await sidecar.dispatch_action(
+                "inv-a2",
+                env2[ENV_TOKEN],
+                {"action": "ask", "question": "overflow", "wait_reply": False},
+            )
+        assert exc_ask.value.code == "quota_exceeded"
+
+        # V5: Revoke still cleans dropbox and unregisters secret even if mail_db raises.
+        def _boom(_inv_id: str) -> int:
+            raise RuntimeError("db locked")
+
+        monkeypatch.setattr(db, "close_pending_asks", _boom)
+        sidecar.revoke("inv-a1")
+        assert not drop1.exists()
+    finally:
+        await sidecar.close()
+
+
+@pytest.mark.asyncio
+async def test_v6_worker_token_masked_in_output_error_and_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """V6: Private worker token printed by provider CLI is masked in output, error, and history."""
+    script = tmp_path / "leak_token.py"
+    script.write_text(
+        "import os, sys\n"
+        "tok = os.environ.get('AGENTNAVE_WORKER_TOKEN', '')\n"
+        "print(f'leaked:{tok}', flush=True)\n",
+        encoding="utf-8",
+    )
+    fake = _SteerFakeAdapter(allow_steer=False, script=script)
+
+    def _get_fake(_name: str) -> _SteerFakeAdapter:
+        return fake
+
+    monkeypatch.setattr("agentnave.core.get_adapter", _get_fake)
+    monkeypatch.setattr("agentnave.conversations.get_adapter", _get_fake)
+    monkeypatch.setattr("agentnave.members.get_adapter", _get_fake)
+
+    manager = InvocationManager()
+    conv = Conversations(manager, tmp_path / "data")
+    try:
+        env = await conv.collab.register_worker_channel(
+            invocation_id="inv-leak-1",
+            workspace_id="ws-leak",
+            conversation_id="",
+        )
+        token = env[ENV_TOKEN]
+        started = conv.start_task(
+            InvocationRequest(provider="claude", prompt="run", cwd=tmp_path),
+            "leak-test",
+            None,
+            manager_session_id="boss-leak",
+            access="read",
+            reserved_id="inv-leak-1",
+            worker_channel_env=env,
+        )
+        res = await manager.wait(started.invocation_id, timeout_seconds=5)
+        await conv.wait_settled(started.invocation_id)
+        assert res is not None
+        assert token not in res.output
+        assert "****" in res.output
+        saved = conv.records[started.conversation_id].state.tasks[-1]
+        assert token not in (saved.output or "")
+    finally:
+        await manager.shutdown()
+        await conv.close()
+
+
+@pytest.mark.asyncio
+async def test_v7_corrupted_mail_db_does_not_break_wait_payload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """V7: A corrupted mail.db must never crash update_payload / wait for ordinary tasks."""
+    from agentnave.mcp_runtime import update_payload
+
+    script = tmp_path / "ok.py"
+    script.write_text("print('all good', flush=True)\n", encoding="utf-8")
+    fake = _SteerFakeAdapter(allow_steer=False, script=script)
+
+    def _get_fake(_name: str) -> _SteerFakeAdapter:
+        return fake
+
+    monkeypatch.setattr("agentnave.core.get_adapter", _get_fake)
+    monkeypatch.setattr("agentnave.conversations.get_adapter", _get_fake)
+    monkeypatch.setattr("agentnave.members.get_adapter", _get_fake)
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / MAIL_DB_NAME).write_bytes(b"not a valid sqlite database")
+
+    manager = InvocationManager()
+    conv = Conversations(manager, data_dir)
+    try:
+        started = conv.start_task(
+            InvocationRequest(provider="claude", prompt="hi", cwd=tmp_path),
+            "t",
+            None,
+            manager_session_id="boss-v7",
+            access="read",
+        )
+        running_snap = update_payload(manager, conv, started.invocation_id, None)
+        assert running_snap["status"] == "running"
+        res = await manager.wait(started.invocation_id, timeout_seconds=5)
+        await conv.wait_settled(started.invocation_id)
+        assert res is not None
+        finished = update_payload(manager, conv, started.invocation_id, res)
+        assert finished["status"] == "succeeded"
+        assert finished.get("output") == "all good"
+    finally:
+        await manager.shutdown()
+        await conv.close()
+
+
+@pytest.mark.asyncio
+async def test_m1_and_m2_failed_continuation_voids_head_and_wait_settled_barrier(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M1 & M2: When continuation fails, popped head AND remaining queue appear in voided_queue after wait_settled."""
+    from agentnave.mcp_runtime import update_payload
+
+    script = tmp_path / "fast.py"
+    script.write_text("import time; time.sleep(0.15); print('ok', flush=True)\n", encoding="utf-8")
+    fake = _SteerFakeAdapter(allow_steer=False, script=script)
+
+    def _get_fake(_name: str) -> _SteerFakeAdapter:
+        return fake
+
+    monkeypatch.setattr("agentnave.core.get_adapter", _get_fake)
+    monkeypatch.setattr("agentnave.conversations.get_adapter", _get_fake)
+    monkeypatch.setattr("agentnave.members.get_adapter", _get_fake)
+
+    manager = InvocationManager()
+    conv = Conversations(manager, tmp_path / "data")
+    try:
+        started = conv.start_task(
+            InvocationRequest(provider="claude", prompt="turn1", cwd=tmp_path),
+            "m1-test",
+            None,
+            manager_session_id="boss-m1",
+            access="read",
+        )
+        await conv.collab.send_to_agent(
+            invocation_id=started.invocation_id,
+            mode="queue",
+            manager_session_id="boss-m1",
+            message="head-item",
+        )
+        await conv.collab.send_to_agent(
+            invocation_id=started.invocation_id,
+            mode="queue",
+            manager_session_id="boss-m1",
+            message="tail-item",
+        )
+
+        # Force continuation start_task to fail.
+        def _fail_start(*_args: object, **_kwargs: object) -> object:
+            raise RuntimeError("boom-resume")
+
+        monkeypatch.setattr(conv, "start_task", _fail_start)
+        res = await manager.wait(started.invocation_id, timeout_seconds=5)
+        assert res is not None
+        await conv.wait_settled(started.invocation_id)
+        payload = update_payload(manager, conv, started.invocation_id, res)
+        voided = payload.get("voided_queue")
+        assert isinstance(voided, list) and len(voided) == 2
+        assert voided[0]["preview"] == "head-item"
+        assert voided[1]["preview"] == "tail-item"
+        assert "boom-resume" in str(voided[0]["reason"])
+    finally:
+        await manager.shutdown()
+        await conv.close()
+
+
+@pytest.mark.asyncio
+async def test_m5_bind_conversation_updates_workspace_after_handover(tmp_path: Path) -> None:
+    """M5: bind_conversation updates workspace_id to the actual ws_new allocated after handover."""
+    db = MailDB(tmp_path)
+    sidecar = WorkerSidecar(db, data_root=tmp_path, fetch_ref=lambda _b, _r, _a: {})
+    try:
+        env = await sidecar.register(
+            invocation_id="inv-m5",
+            workspace_id="ws-old",
+            conversation_id="",
+        )
+        sidecar.bind_conversation("inv-m5", "conv-new", workspace_id="ws-new")
+        res = await sidecar.dispatch_action(
+            "inv-m5", env[ENV_TOKEN], {"action": "note", "body": "bound to ws-new"}
+        )
+        assert res["ok"] is True
+        assert len(db.list_notes(workspace_id="ws-new")) == 1
+        assert db.list_notes(workspace_id="ws-old") == []
+    finally:
+        await sidecar.close()
+
+
+@pytest.mark.asyncio
+async def test_real_e2e_fetch_ref_against_real_conversations_db(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Item 1: fetch-ref runs against real Conversations/agentnave.db without sqlite thread error."""
+    script = tmp_path / "emit_sections.py"
+    script.write_text(
+        "print('line1-aaaa\\nline2-bbbb\\nline3-cccc\\nline4-dddd', flush=True)\n",
+        encoding="utf-8",
+    )
+    fake = _SteerFakeAdapter(allow_steer=False, script=script)
+
+    def _get_fake(_name: str) -> _SteerFakeAdapter:
+        return fake
+
+    monkeypatch.setattr("agentnave.core.get_adapter", _get_fake)
+    monkeypatch.setattr("agentnave.conversations.get_adapter", _get_fake)
+    monkeypatch.setattr("agentnave.members.get_adapter", _get_fake)
+
+    manager = InvocationManager()
+    conv = Conversations(manager, tmp_path / "data")
+    try:
+        started = conv.start_task(
+            InvocationRequest(provider="claude", prompt="produce", cwd=tmp_path),
+            "producer",
+            None,
+            manager_session_id="boss-e2e",
+            access="read",
+        )
+        res = await manager.wait(started.invocation_id, timeout_seconds=5)
+        assert res is not None
+        await conv.wait_settled(started.invocation_id)
+        sources = list(conv.db.public_sources(started.conversation_id))
+        assert sources
+        msg_id = sources[-1].message_id
+        ws_id = conv.records[started.conversation_id].state.manager_session or "boss-e2e"
+        allowed = build_allowed_refs(authorized_refs=(msg_id,), forwards=())
+        env = await conv.collab.register_worker_channel(
+            invocation_id="inv-reader",
+            workspace_id=ws_id,
+            conversation_id=started.conversation_id,
+            allowed_refs=allowed,
+        )
+        # No mocked callback: goes through CollabService._fetch_authorized_ref -> real SQLite DB.
+        reply = await conv.collab.sidecar.dispatch_action(
+            "inv-reader",
+            env[ENV_TOKEN],
+            {"action": "fetch-ref", "ref": msg_id},
+        )
+        assert reply["ok"] is True
+        item = reply["item"]
+        assert isinstance(item, dict)
+        text = str(item["text"])  # type: ignore[index]
+        assert "line1-aaaa" in text
+        assert "line4-dddd" in text
+    finally:
+        await manager.shutdown()
+        await conv.close()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_wait_does_not_double_deliver_finished_task(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Item 3: Concurrent wait calls for the same task deliver it exactly once."""
+    from types import SimpleNamespace
+    from typing import Any, cast
+
+    from agentnave.mcp_runtime import Runtime
+    from agentnave.mcp_tasks import wait as mcp_wait
+
+    script = tmp_path / "quick.py"
+    script.write_text("import time; time.sleep(0.1); print('done', flush=True)\n", encoding="utf-8")
+    fake = _SteerFakeAdapter(allow_steer=False, script=script)
+
+    def _get_fake(_name: str) -> _SteerFakeAdapter:
+        return fake
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr("agentnave.core.get_adapter", _get_fake)
+    monkeypatch.setattr("agentnave.conversations.get_adapter", _get_fake)
+    monkeypatch.setattr("agentnave.members.get_adapter", _get_fake)
+
+    rt = Runtime()
+    ctx = cast(Any, SimpleNamespace(request_context=SimpleNamespace(lifespan_context=rt)))
+    try:
+        started = rt.conversations.start_task(
+            InvocationRequest(provider="claude", prompt="go", cwd=tmp_path),
+            "race-wait",
+            None,
+            manager_session_id="boss-race",
+            access="read",
+        )
+
+        # Concurrent inbox wait + non-blocking wait_seconds=0 poll as the task finishes.
+        async def _poll_when_ready() -> dict[str, Any]:
+            await rt.manager.wait(started.invocation_id, timeout_seconds=5)
+            return cast(
+                dict[str, Any],
+                await mcp_wait(
+                    ids=None,
+                    wait_seconds=0,
+                    manager_session_id="boss-race",
+                    ctx=ctx,
+                ),
+            )
+
+        r1, r2 = await asyncio.gather(
+            mcp_wait(ids=None, wait_seconds=None, manager_session_id="boss-race", ctx=ctx),
+            _poll_when_ready(),
+        )
+        seen_ids: list[str] = []
+        for resp in (cast(dict[str, Any], r1), r2):
+            entries = resp.get("updates")
+            if isinstance(entries, list):
+                for raw in cast(list[object], entries):
+                    if isinstance(raw, dict):
+                        entry = cast(dict[str, object], raw)
+                        if (
+                            entry.get("invocation_id") == started.invocation_id
+                            and entry.get("status") == "succeeded"
+                        ):
+                            seen_ids.append(str(entry["invocation_id"]))
+        assert seen_ids == [started.invocation_id]
+    finally:
+        rt.wait_tasks.close()
+        rt.close_inbox()
+        await rt.retention.close()
+        await rt.conversations.shutdown()
+        await rt.manager.shutdown()
+        await rt.conversations.close()
+
+
+@pytest.mark.asyncio
+async def test_v1_independent_slice_rules_and_line_range_max_chars(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Item 4: Distinct ForwardSliceSpec rules never merge/widen, and line_range enforces max_chars first."""
+    from agentnave.transport.references import ForwardSliceSpec
+
+    # Part A: Two rules on the same message_id keep independent max_chars.
+    allowed = build_allowed_refs(
+        authorized_refs=(),
+        forwards=[
+            ForwardSliceSpec(message_id="c1:t:1", sections=["s1"], max_chars=5),
+            ForwardSliceSpec(message_id="c1:t:1", sections=["s2"], max_chars=50),
+        ],
+    )
+    assert len(allowed["c1:t:1"]) == 2
+    db = MailDB(tmp_path / "mail_a")
+
+    def fetch_cb(_b: WorkerBinding, ref: str, rule: AllowedRef) -> dict[str, object]:
+        text = "0123456789abcdefghijklmnopqrstuvwxyz"
+        if rule.max_chars is not None:
+            text = text[: rule.max_chars]
+        return {"ref": ref, "text": text}
+
+    sidecar = WorkerSidecar(db, data_root=tmp_path / "mail_a", fetch_ref=fetch_cb)
+    try:
+        env = await sidecar.register(
+            invocation_id="inv-split",
+            workspace_id="ws1",
+            conversation_id="c1",
+            allowed_refs=allowed,
+        )
+        r_s1 = await sidecar.dispatch_action(
+            "inv-split", env[ENV_TOKEN], {"action": "fetch-ref", "ref": "c1:t:1#s1"}
+        )
+        r_s2 = await sidecar.dispatch_action(
+            "inv-split", env[ENV_TOKEN], {"action": "fetch-ref", "ref": "c1:t:1#s2"}
+        )
+        assert r_s1["item"]["text"] == "01234"  # type: ignore[index]
+        assert len(str(r_s2["item"]["text"])) == 36  # type: ignore[index]
+    finally:
+        await sidecar.close()
+
+    # Part B: line_range=(1, 4) with max_chars=12 must truncate before slicing sub-range #L3-4.
+    script = tmp_path / "lines.py"
+    script.write_text(
+        "print('line1-aaaa\\nline2-bbbb\\nline3-cccc\\nline4-dddd', flush=True)\n",
+        encoding="utf-8",
+    )
+    fake = _SteerFakeAdapter(allow_steer=False, script=script)
+
+    def _get_fake(_name: str) -> _SteerFakeAdapter:
+        return fake
+
+    monkeypatch.setattr("agentnave.core.get_adapter", _get_fake)
+    monkeypatch.setattr("agentnave.conversations.get_adapter", _get_fake)
+    monkeypatch.setattr("agentnave.members.get_adapter", _get_fake)
+
+    manager = InvocationManager()
+    conv = Conversations(manager, tmp_path / "data_b")
+    try:
+        started = conv.start_task(
+            InvocationRequest(provider="claude", prompt="lines", cwd=tmp_path),
+            "lines",
+            None,
+            manager_session_id="boss-lr",
+            access="read",
+        )
+        res = await manager.wait(started.invocation_id, timeout_seconds=5)
+        assert res is not None
+        await conv.wait_settled(started.invocation_id)
+        sources = list(conv.db.public_sources(started.conversation_id))
+        assert sources
+        msg_id = sources[-1].message_id
+        ws_id = conv.records[started.conversation_id].state.manager_session or "boss-lr"
+        lr_allowed = build_allowed_refs(
+            authorized_refs=(),
+            forwards=[ForwardSliceSpec(message_id=msg_id, line_range=(1, 4), max_chars=12)],
+        )
+        env2 = await conv.collab.register_worker_channel(
+            invocation_id="inv-lr",
+            workspace_id=ws_id,
+            conversation_id=started.conversation_id,
+            allowed_refs=lr_allowed,
+        )
+        sub = await conv.collab.sidecar.dispatch_action(
+            "inv-lr", env2[ENV_TOKEN], {"action": "fetch-ref", "ref": f"{msg_id}#L3-4"}
+        )
+        assert sub["ok"] is True
+        # First 12 chars of "line1-aaaa\nline2-bbbb\n..." end on line 2, so lines 3-4 are empty.
+        assert sub["item"]["text"] == ""  # type: ignore[index]
+    finally:
+        await manager.shutdown()
+        await conv.close()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX FIFO only")
+def test_v4_posix_fifo_in_dropbox_skipped_without_blocking(tmp_path: Path) -> None:
+    """Item 6: A POSIX FIFO placed in inbox/ is skipped non-blockingly while regular files proceed."""
+    from agentnave.collab.dropbox import claim_dropbox_requests
+
+    drop, parent = ensure_dropbox_dir(
+        data_root=tmp_path, invocation_id="inv-fifo", isolated_root=None
+    )
+    fifo_path = drop / "inbox" / "00-evil.json"
+    mkfifo = getattr(os, "mkfifo", None)
+    assert callable(mkfifo)
+    mkfifo(fifo_path)
+    ok_path = drop / "inbox" / "01-good.json"
+    ok_path.write_text('{"ok": true}', encoding="utf-8")
+
+    claimed = claim_dropbox_requests(drop, parent, max_bytes=1024)
+    assert len(claimed) == 1
+    assert claimed[0][0] == "01-good"
+    assert claimed[0][1] == b'{"ok": true}'
+
+
+@pytest.mark.asyncio
+async def test_v5_revoke_during_inflight_ask_closes_ask_and_rejects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Item 7: Revoking while insert_mail is in flight closes the inserted ask and raises 401."""
+    db = MailDB(tmp_path)
+    notified: list[str] = []
+    sidecar = WorkerSidecar(
+        db,
+        data_root=tmp_path,
+        fetch_ref=lambda _b, _r, _a: {},
+        on_ask=lambda inv_id, rec: notified.append(f"{inv_id}:{rec.id}"),
+    )
+    try:
+        env = await sidecar.register(
+            invocation_id="inv-race-ask",
+            workspace_id="ws-race",
+            conversation_id="c-race",
+        )
+        orig_insert = db.insert_mail
+
+        def _insert_and_revoke(**kwargs: object) -> object:
+            row = orig_insert(**kwargs)  # type: ignore[arg-type]
+            # Simulate boss revoking invocation right as insert_mail finishes.
+            sidecar.revoke("inv-race-ask")
+            return row
+
+        monkeypatch.setattr(db, "insert_mail", _insert_and_revoke)
+        with pytest.raises(SidecarError) as exc:
+            await sidecar.dispatch_action(
+                "inv-race-ask",
+                env[ENV_TOKEN],
+                {"action": "ask", "question": "late?", "wait_reply": False},
+            )
+        assert exc.value.status == 401
+        assert notified == []
+        assert db.pending_asks("inv-race-ask") == []
+    finally:
+        await sidecar.close()
+
+
+@pytest.mark.asyncio
+async def test_v6_bg_cancel_reply_and_cross_boundary_progress_masking(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Item 8: Mask private_secrets before 200-char progress truncation and on bg_cancel_reply."""
+    from agentnave.models import ProviderActivity
+
+    secret = "tok_0123456789abcdef0123456789abcdef"
+
+    script = tmp_path / "hang.py"
+    script.write_text("import time; time.sleep(10)\n", encoding="utf-8")
+    fake = _SteerFakeAdapter(allow_steer=False, script=script)
+
+    def _get_fake(_name: str) -> _SteerFakeAdapter:
+        return fake
+
+    monkeypatch.setattr("agentnave.core.get_adapter", _get_fake)
+
+    manager = InvocationManager()
+    try:
+        inv_id = manager.start(
+            InvocationRequest(provider="claude", prompt="wait", cwd=tmp_path),
+            extra_env={ENV_TOKEN: secret},
+        )
+        record = manager._records[inv_id]  # pyright: ignore[reportPrivateUsage]
+        # Place secret straddling the 200-char progress_heads boundary (starts at index 185).
+        chunk = ("a" * 185) + secret + ("b" * 40)
+        record._note_output(  # pyright: ignore[reportPrivateUsage]
+            ProviderActivity(kind="message", event_type="assistant", public_output=chunk)
+        )
+        assert record.progress_heads
+        assert "tok_01234567" not in record.progress_heads[-1]
+        assert secret not in record.progress_heads[-1]
+        assert secret not in record.output_tail
+        assert "****" in record.progress_heads[-1]
+
+        # Test bg_cancel_reply early return scrubs private_secrets before returning.
+        record.background_only = True
+        record.background_reply = f"cancelled with leaked {secret}"
+        await asyncio.sleep(0.1)
+        await manager.cancel(inv_id)
+        res = await manager.wait(inv_id, timeout_seconds=5)
+        assert res is not None
+        assert secret not in res.output
+        assert "****" in res.output
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_v11_concurrent_quota_reservation_prevents_overshoot(tmp_path: Path) -> None:
+    """Item 12 (V11): Concurrent note and ask bursts strictly obey quotas without race overshoot."""
+    db = MailDB(tmp_path)
+    sidecar = WorkerSidecar(db, data_root=tmp_path, fetch_ref=lambda _b, _r, _a: {})
+    try:
+        env = await sidecar.register(
+            invocation_id="inv-burst",
+            workspace_id="ws-burst",
+            conversation_id="c-burst",
+        )
+        token = env[ENV_TOKEN]
+
+        async def _try(payload: dict[str, object]) -> bool:
+            try:
+                await sidecar.dispatch_action("inv-burst", token, payload)
+                return True
+            except SidecarError as exc:
+                assert exc.code == "quota_exceeded"
+                return False
+
+        note_results = await asyncio.gather(
+            *[_try({"action": "note", "body": f"n{i}"}) for i in range(12)]
+        )
+        assert sum(note_results) == MAX_NOTES_PER_INVOCATION
+        assert len(db.list_notes(workspace_id="ws-burst")) == MAX_NOTES_PER_INVOCATION
+
+        ask_results = await asyncio.gather(
+            *[_try({"action": "ask", "question": f"q{i}", "wait_reply": False}) for i in range(8)]
+        )
+        assert sum(ask_results) == MAX_PENDING_ASKS_PER_INVOCATION
+        assert len(db.pending_asks("inv-burst")) == MAX_PENDING_ASKS_PER_INVOCATION
+    finally:
+        await sidecar.close()
+
+
+def test_v8_retention_preserves_fresh_facts_for_empty_registered_workspace(tmp_path: Path) -> None:
+    """V8: Pruning an empty pending=0 workspace row must not wipe fresh workspace_facts."""
+    import sqlite3
+
+    from agentnave.db import Database
+    from agentnave.retention import cleanup
+
+    db = Database(tmp_path)
+    mail = MailDB(tmp_path)
+
+    # Case 1: Brand-new registered workspace (pending=0, 0 conversations) with fresh fact.
+    db.register("fresh-empty-ws", "boss-fresh", "claude", None, None)
+    mail.insert_fact(
+        workspace_id="fresh-empty-ws",
+        fact_key="api_port",
+        value="8080",
+        evidence_ref="manual:1",
+        proposed_by="boss",
+    )
+
+    # Case 2: Old registered empty workspace whose fact is years old.
+    db.register("stale-empty-ws", "boss-stale", "claude", None, None)
+    mail.insert_fact(
+        workspace_id="stale-empty-ws",
+        fact_key="legacy",
+        value="old",
+        evidence_ref="manual:2",
+        proposed_by="boss",
+    )
+    with sqlite3.connect(tmp_path / MAIL_DB_NAME) as conn:
+        conn.execute(
+            "UPDATE workspace_facts SET updated_at = '2020-01-01T00:00:00+00:00' "
+            "WHERE workspace_id = 'stale-empty-ws'"
+        )
+        conn.commit()
+
+    # With retention unset (keep forever), neither workspace's facts are deleted.
+    cleanup(tmp_path)
+    assert len(mail.list_facts("fresh-empty-ws")) == 1
+    assert len(mail.list_facts("stale-empty-ws")) == 1
+
+    # Re-register empty rows and configure 30-day retention: fresh stays, stale is pruned.
+    db.register("fresh-empty-ws", "boss-fresh", "claude", None, None)
+    db.register("stale-empty-ws", "boss-stale", "claude", None, None)
+    (tmp_path / "settings.json").write_text(
+        json.dumps({"version": 1, "history_retention_days": 30}), encoding="utf-8"
+    )
+    cleanup(tmp_path)
+    assert len(mail.list_facts("fresh-empty-ws")) == 1
+    assert mail.list_facts("stale-empty-ws") == []
+
+
+@pytest.mark.asyncio
+async def test_v5_revoke_cancels_inflight_dropbox_to_thread_without_zombie_ask(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """V5: Cancelling a File-Drop ask mid-to_thread during revoke leaves zero pending asks."""
+    import threading
+
+    db = MailDB(tmp_path)
+    sidecar = WorkerSidecar(db, data_root=tmp_path, fetch_ref=lambda _b, _r, _a: {})
+    entered = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    orig_insert = db.insert_mail
+
+    def _delayed_insert(**kwargs: object) -> object:
+        entered.set()
+        release.wait(timeout=5.0)
+        try:
+            return orig_insert(**kwargs)  # type: ignore[arg-type]
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(db, "insert_mail", _delayed_insert)
+    try:
+        env = await sidecar.register(
+            invocation_id="inv-cancel-race",
+            workspace_id="ws-cancel",
+            conversation_id="c-cancel",
+        )
+        drop = Path(env[ENV_DROPBOX])
+        (drop / "inbox" / "ask-race.json").write_text(
+            json.dumps(
+                {
+                    "invocation_id": "inv-cancel-race",
+                    "token": env[ENV_TOKEN],
+                    "payload": {"action": "ask", "question": "late?", "wait_reply": False},
+                }
+            ),
+            encoding="utf-8",
+        )
+        # Wait until the worker thread enters insert_mail (before acquiring _write_lock).
+        for _ in range(100):
+            if entered.is_set():
+                break
+            await asyncio.sleep(0.02)
+        assert entered.is_set()
+        # Revoke cancels the File-Drop task AND triggers close_pending_asks while thread is paused.
+        sidecar.revoke("inv-cancel-race")
+        await asyncio.sleep(0.05)
+        release.set()
+        assert await asyncio.to_thread(finished.wait, 5.0)
+        await sidecar.close()
+        assert db.pending_asks("inv-cancel-race") == []
+    finally:
+        release.set()
+        await sidecar.close()
+
+
+@pytest.mark.asyncio
+async def test_v6_two_chunk_streaming_progress_head_masks_straddling_secret(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """V6: A secret split across two streaming chunks spanning char 200 is scrubbed from progress_heads."""
+    from agentnave.models import ProviderActivity
+
+    secret = "tok_0123456789abcdef0123456789abcdef"
+    split_at = 10
+    first_half = secret[:split_at]
+    second_half = secret[split_at:]
+
+    script = tmp_path / "hang2.py"
+    script.write_text("import time; time.sleep(10)\n", encoding="utf-8")
+    fake = _SteerFakeAdapter(allow_steer=False, script=script)
+
+    def _get_fake(_name: str) -> _SteerFakeAdapter:
+        return fake
+
+    monkeypatch.setattr("agentnave.core.get_adapter", _get_fake)
+
+    manager = InvocationManager()
+    try:
+        inv_id = manager.start(
+            InvocationRequest(provider="claude", prompt="wait", cwd=tmp_path),
+            extra_env={ENV_TOKEN: secret},
+        )
+        record = manager._records[inv_id]  # pyright: ignore[reportPrivateUsage]
+        chunk1 = ProviderActivity(
+            kind="message",
+            event_type="assistant",
+            public_output=("a" * 190) + first_half,
+            message_delta=True,
+        )
+        record._note_output(chunk1)  # pyright: ignore[reportPrivateUsage]
+        record.last_activity = chunk1
+        chunk2 = ProviderActivity(
+            kind="message",
+            event_type="assistant",
+            public_output=second_half + " trailing",
+            message_delta=True,
+        )
+        record._note_output(chunk2)  # pyright: ignore[reportPrivateUsage]
+        assert len(record.progress_heads) == 1
+        assert first_half not in record.progress_heads[-1]
+        assert secret not in record.progress_heads[-1]
+        assert "****" in record.progress_heads[-1]
+        assert secret not in record.output_tail
+        assert first_half not in record.output_tail
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_v7_mark_asks_notified_retries_after_transient_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """V7: A transient DB failure in mark_asks_notified_async clears in-memory cache so retry persists."""
+    db = MailDB(tmp_path)
+    ask = db.insert_mail(
+        workspace_id="ws-retry",
+        conversation_id="c-retry",
+        invocation_id="inv-retry",
+        kind="ask",
+        status="pending",
+        payload={"question": "q?"},
+    )
+    sidecar = WorkerSidecar(db, data_root=tmp_path, fetch_ref=lambda _b, _r, _a: {})
+    orig_mark = db.mark_asks_notified
+    attempts = 0
+
+    def _flaky_mark(ask_ids: object) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("transient lock")
+        orig_mark(ask_ids)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(db, "mark_asks_notified", _flaky_mark)
+    try:
+        sidecar.mark_asks_notified_async([ask.id])
+        await asyncio.sleep(0.05)
+        first = db.get_mail(ask.id)
+        assert first is not None and first.notified is False
+
+        # Second attempt must not be suppressed by stale _notified_asks cache.
+        sidecar.mark_asks_notified_async([ask.id])
+        await asyncio.sleep(0.05)
+        second = db.get_mail(ask.id)
+        assert second is not None and second.notified is True
+        assert attempts == 2
+    finally:
+        await sidecar.close()

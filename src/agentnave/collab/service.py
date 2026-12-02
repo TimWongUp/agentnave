@@ -1,0 +1,442 @@
+"""Collaboration hub coordinating MailDB, WorkerSidecar, TurnQueue, and board mounting (ADR-0143)."""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from collections.abc import Iterable, Sequence
+from dataclasses import replace
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal, cast
+
+from agentnave.collab.board import (
+    confirm_fact,
+    handover_board_overview,
+    list_board,
+    mount_confirmed_facts,
+    propose_fact,
+    transition_fact,
+)
+from agentnave.collab.mail_db import FactStatus, MailDB, MailRecord
+from agentnave.collab.queue import TurnQueue
+from agentnave.collab.sidecar import AllowedRef, AllowedRefMap, WorkerBinding, WorkerSidecar
+from agentnave.core import (
+    SteerBlockedByPromptError,
+    SteerUnsupportedError,
+    WorkerAskNotice,
+)
+from agentnave.models import InvocationRequest, InvocationResult, InvocationStatus
+from agentnave.transport.read_api import reading_scope
+from agentnave.transport.references import check_version, extract, parse_reference
+
+if TYPE_CHECKING:
+    from agentnave.conversations import Conversations
+    from agentnave.store import Record, TaskRecord
+
+_LOG = logging.getLogger(__name__)
+
+WORKER_CHANNEL_INSTRUCTION = (
+    "Controlled worker channel (pure data only; never use main AgentNave MCP): "
+    "run `python -m agentnave.collab.worker_cli <ask|milestone|note|fetch-ref>` "
+    "when you need clarification, progress milestones, short peer notes, or authorized refs."
+)
+
+
+class CollabHub:
+    """Process-local coordinator for layer-2 controlled collaboration."""
+
+    def __init__(self, conversations: Conversations, root: Path) -> None:
+        self._conversations = conversations
+        self.mail_db = MailDB(root)
+        self.queue = TurnQueue()
+        self.sidecar = WorkerSidecar(
+            self.mail_db,
+            data_root=root,
+            fetch_ref=self._fetch_authorized_ref,
+            on_ask=self._on_worker_ask,
+        )
+        self.continuations: dict[str, dict[str, object]] = {}
+
+    def restart_safe(self) -> bool:
+        return self.queue.restart_safe()
+
+    async def close(self) -> None:
+        await self.sidecar.close()
+
+    def _on_worker_ask(self, invocation_id: str, record: MailRecord) -> None:
+        question = str(record.payload.get("question", ""))
+        context = record.payload.get("context")
+        notice = WorkerAskNotice(
+            ask_id=record.id,
+            question=question,
+            context=str(context) if isinstance(context, str) else None,
+            created_at=record.created_at,
+        )
+        self._conversations.manager.notify_worker_ask(invocation_id, notice)
+
+    def _fetch_authorized_ref(
+        self, binding: WorkerBinding, raw_ref: str, allowed: AllowedRef
+    ) -> dict[str, object]:
+        ref = parse_reference(raw_ref)
+        conv_id = ref.conversation_id
+        owners = self._conversations.db.conversation_workspaces()
+        if conv_id not in owners:
+            raise ValueError(f"Unknown or inaccessible message reference {ref.message_id}")
+        linked = self._conversations.db.linked_sources(binding.workspace_id, None)
+        allowed_workspaces = {binding.workspace_id, *linked}
+        if owners[conv_id] not in allowed_workspaces:
+            raise ValueError(f"Reference {ref.message_id} is outside this workspace")
+        source = next(self._conversations.db.public_sources(conv_id, ref.message_id), None)
+        if source is None:
+            raise ValueError(f"Reference {ref.message_id} is not public or does not exist")
+        index = self._conversations.db.message_index(*source[:3])
+        check_version(ref, index)
+        truncated = False
+        if allowed.max_chars is not None and ref.anchor is not None and ref.anchor.startswith("L"):
+            first_s, _, last_s = ref.anchor[1:].partition("-")
+            req_first = int(first_s)
+            req_last = int(last_s or first_s)
+            parent_range = allowed.matching_line_range(req_first, req_last)
+            if parent_range is None:
+                raise ValueError(f"Line range {ref.anchor} is outside authorized slice")
+            lo, hi = parent_range
+            _, _, parent_text = extract(source.text, index, f"L{lo}-{hi}")
+            if len(parent_text) > allowed.max_chars:
+                parent_text = parent_text[: allowed.max_chars]
+                truncated = True
+            parent_lines = parent_text.splitlines(keepends=True)
+            rel_start = req_first - lo
+            rel_end = req_last - lo + 1
+            text = "".join(parent_lines[rel_start:rel_end])
+            first, last = req_first, req_last
+        else:
+            first, last, text = extract(source.text, index, ref.anchor)
+            if allowed.max_chars is not None and len(text) > allowed.max_chars:
+                text = text[: allowed.max_chars]
+                truncated = True
+        return {
+            "message_id": source.message_id,
+            "conversation_id": conv_id,
+            "kind": source.kind,
+            "status": source.status,
+            "line_start": first,
+            "line_end": last,
+            "content_sha": index.content_sha,
+            "text": text,
+            "content_source": "peer_data",
+            **({"truncated": True} if truncated else {}),
+            **({"capture_incomplete": True} if source.capture_incomplete else {}),
+        }
+
+    async def register_worker_channel(
+        self,
+        *,
+        invocation_id: str,
+        workspace_id: str,
+        conversation_id: str,
+        authorized_refs: Iterable[str] = (),
+        allowed_refs: AllowedRefMap | None = None,
+        isolated_root: Path | None = None,
+    ) -> dict[str, str]:
+        return await self.sidecar.register(
+            invocation_id=invocation_id,
+            workspace_id=workspace_id,
+            conversation_id=conversation_id,
+            authorized_refs=frozenset(authorized_refs),
+            allowed_refs=allowed_refs,
+            isolated_root=isolated_root,
+        )
+
+    def revoke_worker_channel(self, invocation_id: str, *, retain_spec: bool = False) -> None:
+        self.sidecar.revoke(invocation_id, retain_spec=retain_spec)
+
+    def mount_board(
+        self, workspace_id: str | None, board_keys: Sequence[str] | None
+    ) -> tuple[str | None, list[str]]:
+        if not workspace_id or not board_keys:
+            return None, []
+        return mount_confirmed_facts(self.mail_db, workspace_id=workspace_id, board_keys=board_keys)
+
+    def handover_overview(self, source_workspace: str) -> dict[str, object] | None:
+        return handover_board_overview(self.mail_db, source_workspace)
+
+    def _require_task_owner(
+        self, invocation_id: str, manager_session_id: str
+    ) -> tuple[Record, str, str]:
+        session = self._conversations.require_workspace(manager_session_id)
+        if session is None:
+            raise ValueError("manager_session_id is required")
+        located = self._conversations.task_invocations.get(invocation_id)
+        if located is None:
+            raise KeyError(f"Unknown or non-task invocation_id {invocation_id}")
+        conv_id, _task_id = located
+        record = self._conversations.records.get(conv_id)
+        if record is None:
+            raise KeyError(f"Conversation {conv_id} for invocation {invocation_id} is unavailable")
+        if record.state.manager_session != session:
+            raise ValueError(
+                self._conversations.not_yours_error("Task", record.state.manager_session)
+            )
+        boss_key = self._conversations.boss_key_of(manager_session_id) or session
+        return record, session, boss_key
+
+    async def send_to_agent(
+        self,
+        *,
+        invocation_id: str,
+        mode: Literal["queue", "steer", "reply", "cancel_queue"],
+        manager_session_id: str,
+        message: str | None = None,
+        ask_id: str | None = None,
+        fallback: Literal["error", "queue"] = "error",
+    ) -> dict[str, object]:
+        _record, workspace_id, boss_key = self._require_task_owner(
+            invocation_id, manager_session_id
+        )
+        if mode == "cancel_queue":
+            voided = self.queue.cancel_all(invocation_id, "cancelled_by_boss")
+            return {
+                "invocation_id": invocation_id,
+                "mode": mode,
+                "delivery_status": "cancelled",
+                "voided": voided,
+                "queue_depth": 0,
+            }
+        if not message or not message.strip():
+            raise ValueError(f"send_to_agent(mode={mode!r}) requires a non-empty message")
+        if mode == "reply":
+            if not ask_id or not ask_id.strip():
+                raise ValueError("send_to_agent(mode='reply') requires ask_id")
+            mail = self.mail_db.get_mail(ask_id)
+            if (
+                mail is None
+                or mail.invocation_id != invocation_id
+                or mail.workspace_id != workspace_id
+            ):
+                raise KeyError(f"Unknown ask_id {ask_id} for invocation {invocation_id}")
+            replied = self.mail_db.reply_ask(ask_id, message, boss_key)
+            self.sidecar.deliver_ask_reply(invocation_id, ask_id, replied.reply_text or message)
+            return {
+                "invocation_id": invocation_id,
+                "mode": mode,
+                "ask_id": ask_id,
+                "delivery_status": "replied",
+            }
+        self._require_running(invocation_id)
+        if mode == "queue":
+            queued = self.queue.enqueue(
+                invocation_id=invocation_id,
+                workspace_id=workspace_id,
+                manager_session_id=manager_session_id,
+                authorized_by=boss_key,
+                message=message,
+                source="queue",
+            )
+            return {
+                "invocation_id": invocation_id,
+                "mode": mode,
+                "delivery_status": "queued",
+                "queue_id": queued.queue_id,
+                "queue_depth": self.queue.pending_count(invocation_id),
+                "authorized_by": queued.authorized_by,
+            }
+        try:
+            audit = await self._conversations.manager.steer(invocation_id, message)
+            return {
+                "invocation_id": invocation_id,
+                "mode": mode,
+                "delivery_status": "delivered_to_runtime",
+                "sent_at": audit["sent_at"],
+            }
+        except (SteerUnsupportedError, SteerBlockedByPromptError) as exc:
+            if fallback == "queue":
+                queued = self.queue.enqueue(
+                    invocation_id=invocation_id,
+                    workspace_id=workspace_id,
+                    manager_session_id=manager_session_id,
+                    authorized_by=boss_key,
+                    message=message,
+                    source="steer_fallback",
+                )
+                return {
+                    "invocation_id": invocation_id,
+                    "mode": mode,
+                    "delivery_status": "queued",
+                    "fallback_used": "queue",
+                    "fallback_reason": str(exc),
+                    "queue_id": queued.queue_id,
+                    "queue_depth": self.queue.pending_count(invocation_id),
+                }
+            raise ValueError(str(exc)) from exc
+
+    def _require_running(self, invocation_id: str) -> None:
+        if invocation_id not in self._conversations.manager.active_ids():
+            raise ValueError(f"Invocation {invocation_id} is no longer running")
+
+    def workspace_board(
+        self,
+        *,
+        action: Literal["list", "get", "propose", "confirm", "reject", "invalidate", "delete"],
+        manager_session_id: str,
+        fact_id: str | None = None,
+        fact_key: str | None = None,
+        value: str | None = None,
+        evidence_ref: str | None = None,
+        status: FactStatus | None = None,
+        notes: str | None = None,
+    ) -> dict[str, object]:
+        workspace_id = self._conversations.require_workspace(manager_session_id)
+        if workspace_id is None:
+            raise ValueError("workspace_board requires a valid manager_session_id")
+        boss_key = self._conversations.boss_key_of(manager_session_id) or workspace_id
+        if action == "list":
+            return list_board(
+                self.mail_db, workspace_id=workspace_id, fact_key=fact_key, status=status
+            )
+        if action == "get":
+            if not fact_id:
+                raise ValueError("workspace_board(action='get') requires fact_id")
+            fact = self.mail_db.get_fact(fact_id)
+            scope = reading_scope(self._conversations, manager_session_id)
+            if fact is None or (
+                fact.workspace_id != workspace_id and fact.workspace_id not in scope
+            ):
+                raise KeyError(f"Unknown fact_id {fact_id}")
+            return {"fact": fact.to_dict()}
+        if action == "propose":
+            if not fact_key or value is None or not evidence_ref:
+                raise ValueError(
+                    "workspace_board(action='propose') requires fact_key, value, and evidence_ref"
+                )
+            return propose_fact(
+                self.mail_db,
+                workspace_id=workspace_id,
+                fact_key=fact_key,
+                value=value,
+                evidence_ref=evidence_ref,
+                proposed_by=boss_key,
+                notes=notes,
+            )
+        if not fact_id:
+            raise ValueError(f"workspace_board(action={action!r}) requires fact_id")
+        if action == "confirm":
+            return confirm_fact(
+                self.mail_db,
+                workspace_id=workspace_id,
+                fact_id=fact_id,
+                confirmed_by=boss_key,
+                notes=notes,
+            )
+        return transition_fact(
+            self.mail_db, workspace_id=workspace_id, fact_id=fact_id, action=action, notes=notes
+        )
+
+    async def on_task_settled(
+        self,
+        record: Record,
+        task: TaskRecord,
+        invocation_id: str,
+        result: InvocationResult,
+    ) -> None:
+        """Revoke worker channel and either auto-continue queued turns or void them explicitly."""
+        spec = self.sidecar.take_channel_spec(invocation_id)
+        self.revoke_worker_channel(invocation_id)
+        if self.queue.pending_count(invocation_id) == 0:
+            return
+        if result.status != InvocationStatus.SUCCEEDED:
+            self.queue.cancel_all(invocation_id, f"prior_turn_{result.status.value}")
+            return
+        session_id = result.session_id or task.session_id
+        if not session_id:
+            self.queue.cancel_all(invocation_id, "no_resumable_session_id")
+            return
+        self.queue.mark_transitioning(invocation_id)
+        queued = self.queue.pop_next(invocation_id)
+        if queued is None:
+            self.queue.clear_transitioning(invocation_id)
+            return
+        reserved_id: str | None = None
+        try:
+            next_request = self._build_continuation_request(
+                record, task, session_id, queued.message
+            )
+            worker_env: dict[str, str] | None = None
+            if spec is not None:
+                reserved_id = str(uuid.uuid4())
+                ws_id = record.state.manager_session or queued.workspace_id
+                iso_root = Path(task.isolation_path) if task.isolation_path else spec.isolated_root
+                if iso_root is not None and not iso_root.is_dir():
+                    iso_root = None
+                worker_env = await self.register_worker_channel(
+                    invocation_id=reserved_id,
+                    workspace_id=ws_id,
+                    conversation_id=record.state.id,
+                    allowed_refs=spec.allowed_refs,
+                    isolated_root=iso_root,
+                )
+            started = self._conversations.start_task(
+                next_request,
+                None,
+                record.state.id,
+                manager_session_id=queued.manager_session_id,
+                manager_workspace=record.state.manager_session,
+                role=task.role,
+                seat=task.seat,
+                access=task.access,
+                reserved_id=reserved_id,
+                worker_channel_env=worker_env,
+            )
+            if reserved_id is not None:
+                self.sidecar.bind_conversation(
+                    started.invocation_id,
+                    started.conversation_id,
+                    workspace_id=record.state.manager_session,
+                )
+            self.queue.transfer(invocation_id, started.invocation_id)
+            self.continuations[invocation_id] = {
+                "next_invocation_id": started.invocation_id,
+                "queue_id": queued.queue_id,
+                "authorized_by": queued.authorized_by,
+                "source": queued.source,
+            }
+        except Exception as exc:
+            if reserved_id is not None:
+                self.revoke_worker_channel(reserved_id)
+            _LOG.warning("Auto-continuation of queued turn failed for %s: %s", invocation_id, exc)
+            reason = f"auto_resume_failed: {exc}"
+            self.queue.record_voided(invocation_id, [queued.summary(reason=reason)])
+            self.queue.cancel_all(invocation_id, reason)
+        finally:
+            self.queue.clear_transitioning(invocation_id)
+
+    def _build_continuation_request(
+        self,
+        record: Record,
+        task: TaskRecord,
+        session_id: str,
+        message: str,
+    ) -> InvocationRequest:
+        inv_id = next(
+            (
+                inv
+                for inv, (_cid, tid) in self._conversations.task_invocations.items()
+                if tid == task.id
+            ),
+            "",
+        )
+        original = self._conversations.manager.request_of(inv_id) if inv_id else None
+        if original is not None:
+            return replace(original, prompt=message, session_id=session_id)
+        return InvocationRequest(
+            provider=cast(
+                Literal[
+                    "claude", "codex", "deepseek", "grok", "pi", "zcode", "codebuddy", "antigravity"
+                ],
+                task.provider,
+            ),
+            prompt=message,
+            cwd=Path(task.cwd),
+            session_id=session_id,
+            account=task.account,
+            read_only=(task.access == "read"),
+        )

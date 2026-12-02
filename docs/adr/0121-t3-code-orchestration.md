@@ -1,6 +1,6 @@
 # ADR-0121：接入 T3 Code：T3 里由 T3 执行单独指派，AgentNave 只选工位、开会和转交
 
-- 状态：部分修订；第 5 节 T3 规则句中的参数与隔离细则移到 `recommend_seat` 描述与回执，见 [ADR-0137](0137-rule-block-budget-and-on-demand-members.md)；工位只对本机有效，派到其他机器时按那台的模型列表选，见 [ADR-0138](0138-t3-seats-are-per-machine.md)
+- 状态：部分修订；第 5 节 T3 规则句中的参数与隔离细则移到 `recommend_seat` 描述与回执，见 [ADR-0137](0137-rule-block-budget-and-on-demand-members.md)；工位只对本机有效，派到其他机器时按那台的模型列表选，见 [ADR-0138](0138-t3-seats-are-per-machine.md)；T3 编排模式隐藏并拒绝 `send_to_agent`，保留 `workspace_board` 给主线程使用且子线程拒绝写入，见 [ADR-0143](0143-layer2-controlled-collab-and-queue.md)
 - 内置终端条款中的派生会话由 [ADR-0139](0139-remove-derived-sessions-plain-terminal.md) 撤掉。
 - 第 3、4 节的 T3 评审角色清单与存储位置由 [ADR-0140](0140-review-slots-and-lens-decoupling.md) 取代为 `review-slots.json` 中的三槽位（`review-main`、`review-quick`、`review-verify`）。
 - 日期：2026-11-24
