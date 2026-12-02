@@ -10,6 +10,7 @@ import json
 import os
 import plistlib
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -22,6 +23,7 @@ from collections.abc import Generator, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from email.parser import BytesHeaderParser
 from pathlib import Path
 from typing import Literal, TypedDict, cast
 
@@ -30,6 +32,7 @@ APP_PATH = Path("/Applications/AgentNave.app")
 ROOT = Path(__file__).resolve().parent.parent
 LIVE_FRESH = 10
 RECEIPT_FRESH = 20
+BACKUP_GRACE = 7 * 24 * 60 * 60
 SCHEMA_FILES = (
     "src/agentnave/db.py",
     "src/agentnave/schema.sql",
@@ -37,11 +40,16 @@ SCHEMA_FILES = (
     "src/agentnave/isolated/store.py",
     "src/agentnave/collab/mail_db.py",
     "apps/tray/src/db.rs",
+    "apps/tray/src/isolated/store.rs",
     "apps/tray/src/manage/mail.rs",
+    "apps/tray/src/usage/db.rs",
 )
 TRANSIENT = {"locks", "live", "connections", "account-slots"}
-LOCAL_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+\+[a-z0-9]+(?:\.[a-z0-9]+)*")
-SERVICE_FILES = ("active.json", "bin/agentnave-mcp", "install-history.json")
+RELEASE_VERSION = r"[0-9]+\.[0-9]+\.[0-9]+"
+LOCAL_VERSION = re.compile(RELEASE_VERSION + r"\+[a-z0-9]+(?:\.[a-z0-9]+)*")
+BACKUP_NAME = re.compile(r"backup-[a-z0-9_]+")
+FIXED_LAUNCHER = "bin/agentnave-mcp"
+SERVICE_FILES = ("active.json", FIXED_LAUNCHER, "install-history.json")
 CONTROL_FILES = ("dogfood.json", "local-install/current.json")
 
 
@@ -85,13 +93,44 @@ class Layout:
         home = Path.home().resolve()
         default_data = home / ".agentnave"
         data = Path(os.environ.get("AGENTNAVE_DATA_DIR") or default_data).resolve()
-        app_data = home / "Library/Application Support" / app_id
+        support = home / "Library/Application Support"
+        app_data = (support / app_id).resolve()
         if not re.fullmatch(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", app_id):
             raise InstallError("应用标识无效")
-        if same_path(app, APP_PATH.resolve()) != (app_id == APP_ID) or app.suffix != ".app":
-            raise InstallError("使用自定义 App 路径时须同时设置不同的 AGENTNAVE_LOCAL_APP_ID")
-        if data == app_data or data in app_data.parents or app_data in data.parents:
-            raise InstallError("Studio 数据目录与应用支持目录必须分开")
+        if app.suffix != ".app":
+            raise InstallError("目标 App 路径须以 .app 结尾")
+        defaults = (APP_PATH.resolve(), (support / APP_ID).resolve(), default_data.resolve())
+        targets = (app, app_data, data)
+        official = tuple(
+            same_path(target, default) for target, default in zip(targets, defaults, strict=True)
+        )
+        official_id = app_id.casefold() == APP_ID.casefold()
+        if not (
+            (all(official) and official_id)
+            or (
+                not any(official)
+                and not official_id
+                and not any(
+                    paths_overlap(target, default) for target in targets for default in defaults
+                )
+            )
+        ):
+            raise InstallError(
+                "正式 App、应用支持目录和 Studio 数据根须一起使用默认路径。"
+                "副本演练请同时设置独立的 AGENTNAVE_LOCAL_APP_PATH、"
+                "AGENTNAVE_LOCAL_APP_ID 和 AGENTNAVE_DATA_DIR。"
+            )
+        if (
+            paths_overlap(app, app_data)
+            or paths_overlap(app, data)
+            or paths_overlap(app_data, data)
+        ):
+            raise InstallError("App、应用支持目录和 Studio 数据目录必须分开")
+        if not official_id and any(
+            not (app_data / part).resolve().is_relative_to(app_data)
+            for part in ("service", "service/bin", "local-install")
+        ):
+            raise InstallError("副本演练的启动器和回滚目录须留在独立的应用支持目录内")
         return cls(ROOT, app, app_id, app_data, data, default_data.resolve())
 
     @property
@@ -118,6 +157,10 @@ def run(
 
 def same_path(first: Path, second: Path) -> bool:
     return first == second or (first.exists() and second.exists() and first.samefile(second))
+
+
+def paths_overlap(first: Path, second: Path) -> bool:
+    return same_path(first, second) or first in second.parents or second in first.parents
 
 
 def git(layout: Layout, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -175,7 +218,7 @@ def recovery(layout: Layout) -> Recovery | None:
     if not record:
         return None
     directory = record.get("directory")
-    if not isinstance(directory, str) or not re.fullmatch(r"backup-[a-z0-9_]+", directory):
+    if not isinstance(directory, str) or not BACKUP_NAME.fullmatch(directory):
         raise InstallError(f"恢复记录中的备份目录无效：{layout.journal}")
     if (
         record.get("phase") not in ("switching", "installed", "rolling-back")
@@ -268,28 +311,80 @@ def resolve_commit(layout: Layout, ref: str) -> str:
     ).stdout.strip()
 
 
-def schema_check(layout: Layout, commit: str, main: str) -> list[str]:
+def schema_baselines(layout: Layout) -> list[str] | None:
+    manifest = layout.service / "active.json"
+    has_app = layout.app.exists()
+    has_manifest = manifest.exists() or manifest.is_symlink()
+    if not has_app and not has_manifest:
+        return []
+    active = active_version(layout)
+    app_version = bundle_info(layout.app).get("CFBundleShortVersionString") if has_app else None
     current = json_file(layout.control / "current.json")
     previous = current.get("commit")
-    active = active_version(layout)
-    if not isinstance(previous, str) or current.get("install_version") != active:
-        # A release installed outside this script may still identify its commit via a release tag.
-        version = (
-            bundle_info(layout.app).get("CFBundleShortVersionString")
-            if layout.app.exists()
-            else None
+    if (
+        active
+        and current.get("install_version") == active
+        and isinstance(previous, str)
+        and (not has_app or app_version == active.partition("+")[0])
+    ):
+        result = git(
+            layout,
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            f"{previous}^{{commit}}",
+            check=False,
         )
-        tag = git(layout, "rev-parse", "--verify", f"refs/tags/v{version}^{{commit}}", check=False)
-        previous = tag.stdout.strip() if tag.returncode == 0 else main
-    changes = git(
-        layout, "diff", "--name-only", previous, commit, "--", *SCHEMA_FILES
-    ).stdout.splitlines()
-    if changes and same_path(layout.data, layout.default_data):
-        raise InstallError(
-            "SQLite schema 相关文件有变化："
-            + "，".join(changes)
-            + "。请用 sqlite3 .backup 制作副本，设置 AGENTNAVE_DATA_DIR 为副本后演练。"
+        if result.returncode == 0:
+            return [result.stdout.strip()]
+    # The tray and service own different databases. If their release versions differ, compare
+    # against both. A build suffix is part of the identity and cannot resolve to a release tag.
+    versions: set[str] = {app_version} if isinstance(app_version, str) else set()
+    if (has_app and not versions) or (has_manifest and active is None):
+        return None
+    if active:
+        versions.add(active)
+    baselines: list[str] = []
+    for version in sorted(versions):
+        result = git(
+            layout,
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            f"refs/tags/v{version}^{{commit}}",
+            check=False,
         )
+        if result.returncode != 0:
+            return None
+        baselines.append(result.stdout.strip())
+    return baselines
+
+
+def schema_check(layout: Layout, commit: str) -> list[str]:
+    baselines = schema_baselines(layout)
+    using_default = same_path(layout.data, layout.default_data)
+    rehearsal = (
+        "请用 sqlite3 .backup 制作副本，并同时隔离 App、应用支持目录与 Studio 数据根后演练。"
+    )
+    if baselines is None:
+        if using_default:
+            raise InstallError(
+                "无法确认旧安装的 SQLite schema 基线。请先运行 git fetch --tags 补齐旧版本 tag。"
+                + rehearsal
+            )
+        # Rollback must compare the saved data even if the older schema could not be identified.
+        return ["旧安装的 SQLite schema 基线未知"]
+    changes = sorted(
+        {
+            path
+            for previous in baselines
+            for path in git(
+                layout, "diff", "--name-only", previous, commit, "--", *SCHEMA_FILES
+            ).stdout.splitlines()
+        }
+    )
+    if changes and using_default:
+        raise InstallError("SQLite schema 相关文件有变化：" + "，".join(changes) + "。" + rehearsal)
     return changes
 
 
@@ -315,7 +410,7 @@ def plan(layout: Layout, ref: str) -> tuple[str, list[str]]:
         raise InstallError(f"目标路径已有其他应用：{layout.app}")
     if layout.app.is_symlink():
         raise InstallError(f"目标 App 是符号链接：{layout.app}")
-    return commit, schema_check(layout, commit, main)
+    return commit, schema_check(layout, commit)
 
 
 def copy_database(source: Path, target: Path) -> None:
@@ -579,6 +674,131 @@ def check_data_root(layout: Layout, record: Recovery) -> None:
         raise InstallError(f"请沿用这次安装的数据目录：AGENTNAVE_DATA_DIR={record['data_root']}")
 
 
+def host_config_paths(layout: Layout) -> set[Path]:
+    # Read the same user-level locations as the tray registry without starting the candidate App.
+    home = Path.home()
+    paths = {
+        home / ".claude.json",
+        home / "Library/Application Support/Claude/claude_desktop_config.json",
+        Path.cwd() / ".mcp.json",
+    }
+    specs = (
+        ("zcode", None, ".zcode", "cli/config.json"),
+        ("codex", "CODEX_HOME", ".codex", "config.toml"),
+        ("claude", "CLAUDE_CONFIG_DIR", ".claude", ".claude.json"),
+        ("codebuddy", "CODEBUDDY_CONFIG_DIR", ".codebuddy", ".mcp.json"),
+        ("workbuddy", "WORKBUDDY_CONFIG_DIR", ".workbuddy", "mcp.json"),
+        ("grok", "GROK_HOME", ".grok", "config.toml"),
+        ("antigravity", None, ".gemini/config", "mcp_config.json"),
+        ("pi", "PI_CODING_AGENT_DIR", ".pi/agent", "mcp.json"),
+        ("deepseek", "DSH_HOME", ".dsh", "cordis.patch.yml"),
+        ("hermes", "HERMES_HOME", ".hermes", "config.yaml"),
+    )
+    settings = json_file(layout.app_data / "hosts.json")
+    for host, variable, default, file in specs:
+        paths.add(home / default / file)
+        root_setting = settings.get(host)
+        root = (
+            cast(dict[str, object], root_setting).get("root")
+            if isinstance(root_setting, dict)
+            else None
+        )
+        env = os.environ.get(variable) if variable else None
+        for value in (root, env):
+            if isinstance(value, str) and (directory := Path(value).expanduser()).is_absolute():
+                paths.add(directory / file)
+                if host == "hermes":
+                    paths.update(directory.glob("profiles/*/config.yaml"))
+    t3 = Path(os.environ.get("T3CODE_HOME") or home / ".t3")
+    for pattern in (
+        ".codex*/config.toml",
+        ".codex*/*/config.toml",
+        ".hermes/profiles/*/config.yaml",
+    ):
+        paths.update(home.glob(pattern))
+    paths.update(t3.glob("userdata/providers/antigravity/*/config/mcp_config.json"))
+    return paths
+
+
+def guard_first_launcher_removal(layout: Layout, backup: Path, had_app: bool) -> None:
+    launcher = layout.service / FIXED_LAUNCHER
+    if had_app or (backup / "control/service" / FIXED_LAUNCHER).is_file():
+        return
+    if not (launcher.exists() or launcher.is_symlink()):
+        return
+    # Conservative, format-independent detection. A malformed config can still reference the path.
+    candidates = {str(launcher)}
+    if launcher.is_relative_to(Path.home()):
+        candidates.add("~/" + launcher.relative_to(Path.home()).as_posix())
+    spellings = candidates | {
+        json.dumps(value, ensure_ascii=ascii_only)[1:-1]
+        for value in candidates
+        for ascii_only in (True, False)
+    }
+    reference = re.compile(
+        r"(?<![\w/])(?:" + "|".join(map(re.escape, spellings)) + r""")(?=$|[\s'",}\]])"""
+    )
+    affected: list[str] = []
+    for path in sorted(host_config_paths(layout)):
+        if path.is_file() and reference.search(path.read_text(encoding="utf-8")):
+            affected.append(str(path))
+    if affected:
+        raise InstallError(
+            "以下宿主配置仍引用固定启动器。请先在宿主移除或切回接入，再回滚：\n"
+            + "\n".join(affected)
+        )
+
+
+def executable(path: Path) -> bool:
+    return path.is_file() and os.access(path, os.X_OK)
+
+
+def launcher_python(binary: Path) -> Path | None:
+    if not executable(binary):
+        return None
+    with binary.open(encoding="utf-8") as file:
+        shebang = file.readline(4096).strip()
+        if not shebang.startswith("#!"):
+            return None
+        if shebang == "#!/bin/sh":
+            # uv uses this polyglot wrapper when the interpreter path needs shell quoting.
+            words = shlex.split(file.readline(4096))
+            if len(words) != 4 or words[0] != "exec" or words[2:] != ["$0", "$@"]:
+                return None
+            return Path(words[1])
+        return Path(shebang[2:])
+
+
+def old_slot_ready(layout: Layout, version: object, binary: object) -> bool:
+    if (
+        not isinstance(version, str)
+        or not (re.fullmatch(RELEASE_VERSION, version) or LOCAL_VERSION.fullmatch(version))
+        or not isinstance(binary, str)
+    ):
+        return False
+    slot = layout.service / version
+    environment = slot / "tools/agentnave"
+    with suppress(OSError, ValueError):
+        if not same_path(Path(binary), slot / FIXED_LAUNCHER):
+            return False
+        interpreter = launcher_python(Path(binary))
+        if (
+            interpreter is None
+            or not interpreter.is_absolute()
+            or interpreter.parent.resolve() != (environment / "bin").resolve()
+            or not executable(interpreter)
+        ):
+            return False
+        for metadata in environment.glob(
+            f"lib/python*/site-packages/agentnave-{version}.dist-info/METADATA"
+        ):
+            with metadata.open("rb") as file:
+                headers = BytesHeaderParser().parse(file)
+            if headers["Name"] == "agentnave" and headers["Version"] == version:
+                return True
+    return False
+
+
 def rollback(layout: Layout, dry_run: bool) -> None:
     refuse_tray_terminal()
     refuse_live_work(layout)
@@ -616,10 +836,13 @@ def rollback_point(layout: Layout) -> tuple[Recovery, Path]:
         record["had_app"] and not (backup / "AgentNave.app").is_dir()
     ):
         raise InstallError(f"恢复备份不完整：{backup}")
-    saved = json_file(backup / "control/service/active.json")
-    bin_path = saved.get("bin")
-    if saved and (not isinstance(bin_path, str) or not Path(bin_path).is_file()):
-        raise InstallError(f"原服务槽位不完整：{backup}")
+    saved_manifest = backup / "control/service/active.json"
+    saved = json_file(saved_manifest)
+    if (saved_manifest.exists() or record["before_version"] is not None) and (
+        saved.get("version") != record["before_version"]
+        or not old_slot_ready(layout, saved.get("version"), saved.get("bin"))
+    ):
+        raise InstallError(f"原服务槽位不完整，无法恢复启动器、Python 环境或包元数据：{backup}")
     if (
         record["phase"] == "installed"
         and active_version(layout) != record["target"]["install_version"]
@@ -631,6 +854,7 @@ def rollback_point(layout: Layout) -> tuple[Recovery, Path]:
             + "，".join(changed)
             + f"。请先决定如何处理这些数据。备份位于 {backup / 'data'}"
         )
+    guard_first_launcher_removal(layout, backup, record["had_app"])
     return record, backup
 
 
@@ -639,7 +863,7 @@ def collect_slots(layout: Layout, dry_run: bool) -> list[str]:
     if record and record["phase"] != "installed":
         raise InstallError("上次切换未完成，请先运行 rollback")
     active = active_version(layout)
-    if active is None and (layout.service / "bin/agentnave-mcp").exists():
+    if active is None and (layout.service / FIXED_LAUNCHER).exists():
         raise InstallError("启动器存在，但当前服务指向缺失，已停止清理")
     protected = {active, record["before_version"] if record else None}
     removed: list[str] = []
@@ -668,6 +892,26 @@ def collect_slots(layout: Layout, dry_run: bool) -> list[str]:
                 with tempfile.TemporaryDirectory(prefix=".retired-", dir=layout.service) as retired:
                     path.rename(Path(retired) / version)
             removed.append(version)
+    return removed
+
+
+def collect_backups(layout: Layout, dry_run: bool) -> list[str]:
+    record = recovery(layout)
+    protected = record["directory"] if record else None
+    cutoff = time.time() - BACKUP_GRACE
+    removed: list[str] = []
+    for path in sorted(layout.control.glob("backup-*")):
+        if (
+            path.name == protected
+            or not BACKUP_NAME.fullmatch(path.name)
+            or path.is_symlink()
+            or not path.is_dir()
+            or path.stat().st_mtime > cutoff
+        ):
+            continue
+        if not dry_run:
+            shutil.rmtree(path)
+        removed.append(path.name)
     return removed
 
 
@@ -714,10 +958,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             case "cleanup":
                 if args.dry_run:
                     removed = collect_slots(layout, True)
+                    backups = collect_backups(layout, True)
                 else:
                     with transaction_lock(layout):
                         removed = collect_slots(layout, False)
-                print(json.dumps({"eligible" if args.dry_run else "removed": removed}))
+                        backups = collect_backups(layout, False)
+                print(
+                    json.dumps(
+                        {"eligible" if args.dry_run else "removed": removed, "backups": backups}
+                    )
+                )
             case _:
                 parser.error("未知本机安装操作")
     except (InstallError, OSError, subprocess.SubprocessError, ValueError) as exc:

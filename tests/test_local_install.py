@@ -73,11 +73,16 @@ case "$1" in
  --local-install-info) printf '%s\\n' '{info}' ;;
  --prepare-embedded-service)
     root="$2/service/{version}"
-    mkdir -p "$root/bin" "$2/service/.leases"
+    env="$root/tools/agentnave"
+    metadata="$env/lib/python3.12/site-packages/agentnave-{version}.dist-info"
+    mkdir -p "$root/bin" "$2/service/.leases" "$env/bin" "$metadata"
     printf '1' > "$root/gc-v1"
     touch "$2/service/.leases/{version}.lock"
-    printf '#!/bin/sh\\n' > "$root/bin/agentnave-mcp"
-    chmod +x "$root/bin/agentnave-mcp"
+    printf 'Name: agentnave\\nVersion: {version}\\n\\n' > "$metadata/METADATA"
+    ln -sf /usr/bin/true "$env/bin/python"
+    printf '%s\\n' '#!/bin/sh' "'''exec' '$env/bin/python' \\"\\$0\\" \\"\\$@\\"" "' '''" > "$env/bin/agentnave-mcp"
+    chmod +x "$env/bin/agentnave-mcp"
+    ln -sf "$env/bin/agentnave-mcp" "$root/bin/agentnave-mcp"
     ;;
  --activate-embedded-service)
     bin="$2/service/{version}/bin/agentnave-mcp"
@@ -221,9 +226,12 @@ def test_schema_gate_and_copy_rollback_with_new_sessions(
     with pytest.raises(local.InstallError, match=r"sqlite3 \.backup"):
         local.plan(layout, two)
 
-    copied = replace(layout, data=layout.data.parent / "isolated data")
-    # Independent App state for the schema rehearsal.
-    copied = replace(copied, app_data=layout.app_data.parent / "isolated app data")
+    copied = replace(
+        layout,
+        app=layout.app.with_name("Isolated.app"),
+        data=layout.data.parent / "isolated data",
+        app_data=layout.app_data.parent / "isolated app data",
+    )
     copied.data.mkdir()
     with closing(sqlite3.connect(copied.data / "state.db")) as db, db:
         db.execute("CREATE TABLE sessions (id INTEGER)")
@@ -290,3 +298,165 @@ def test_cleanup_keeps_slots_until_the_relay_releases_its_lease(
     assert local.collect_slots(layout, False) == [retired]
     assert not root.exists()
     assert lease.stat().st_ino == inode
+
+
+@pytest.mark.parametrize("old_install", ["app", "service", "both"])
+def test_existing_install_requires_known_schema_baseline(
+    example: tuple[local.Layout, str, str],
+    old_install: str,
+) -> None:
+    layout, one, two = example
+    if old_install in ("app", "both"):
+        layout.app.parent.mkdir()
+        fake_bundle(layout.app.parent, one, None).rename(layout.app)
+    if old_install in ("service", "both"):
+        local.write_json(layout.service / "active.json", {"version": "1.17.0", "bin": "/old"})
+        local.write_json(
+            layout.control / "current.json", {"install_version": "1.17.0+tstale", "commit": two}
+        )
+    with pytest.raises(local.InstallError, match="git fetch --tags"):
+        local.plan(layout, two)
+    git(layout.repo, "tag", "v1.17.0", one)
+    assert local.plan(layout, two) == (two, [])
+
+
+@pytest.mark.parametrize("file", ["apps/tray/src/usage/db.rs", "apps/tray/src/isolated/store.rs"])
+def test_tray_sqlite_changes_are_blocked_on_default_data_root(
+    example: tuple[local.Layout, str, str],
+    file: str,
+) -> None:
+    layout, _, two = example
+    git(layout.repo, "tag", "v1.17.0", two)
+    local.write_json(layout.service / "active.json", {"version": "1.17.0", "bin": "/old"})
+    changed = commit(layout.repo, file, "new SQLite schema")
+    git(layout.repo, "update-ref", "refs/remotes/origin/main", changed)
+    with pytest.raises(local.InstallError, match=file):
+        local.plan(layout, changed)
+
+
+def test_copy_requires_all_three_paths_to_be_isolated(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
+    official_app = tmp_path / "Applications/AgentNave.app"
+    monkeypatch.setattr(local, "APP_PATH", official_app)
+    for name in ("AGENTNAVE_LOCAL_APP_PATH", "AGENTNAVE_LOCAL_APP_ID", "AGENTNAVE_DATA_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    formal = local.Layout.from_env()
+    formal_launcher = formal.service / local.FIXED_LAUNCHER
+    formal_launcher.parent.mkdir(parents=True)
+    formal_launcher.write_text("existing formal launcher")
+    copy = tmp_path / "studio-copy"
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(copy))
+    assert local.main(["install", "--ref", "origin/main"]) == 1
+    assert "须一起使用默认路径" in capsys.readouterr().err
+    assert formal_launcher.read_text() == "existing formal launcher"
+    assert not formal.control.exists()
+
+    sandbox_app = tmp_path / "check/AgentNave.app"
+    monkeypatch.setenv("AGENTNAVE_LOCAL_APP_PATH", str(sandbox_app))
+    with pytest.raises(local.InstallError, match="须一起使用默认路径"):
+        local.Layout.from_env()
+    monkeypatch.setenv("AGENTNAVE_LOCAL_APP_ID", "test.agentnave.sandbox")
+    sandbox = local.Layout.from_env()
+    assert (sandbox.app, sandbox.data) == (sandbox_app, copy)
+    assert sandbox.app_data != formal.app_data
+    sandbox.app_data.mkdir()
+    sandbox.service.symlink_to(formal.service, target_is_directory=True)
+    with pytest.raises(local.InstallError, match="须留在独立"):
+        local.Layout.from_env()
+    monkeypatch.delenv("AGENTNAVE_DATA_DIR")
+    with pytest.raises(local.InstallError, match="须一起使用默认路径"):
+        local.Layout.from_env()
+
+
+def test_first_install_rollback_blocks_referenced_launcher(
+    example: tuple[local.Layout, str, str],
+    desktop: list[Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    layout, one, _ = example
+    home = tmp_path / "host-home"
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
+    local.install(layout, one, False, False)
+    launcher = layout.service / local.FIXED_LAUNCHER
+    claude = home / ".claude.json"
+    codex = home / ".codex/config.toml"
+    local.write_json(claude, {"mcpServers": {"agentnave": {"command": str(launcher)}}})
+    codex.parent.mkdir()
+    codex.write_text(f"[mcp_servers.agentnave]\ncommand = '{launcher}'\n")
+    before = {path: path.read_bytes() for path in (claude, codex, layout.journal, launcher)}
+    with pytest.raises(local.InstallError, match="仍引用固定启动器") as blocked:
+        local.rollback(layout, False)
+    assert str(claude) in str(blocked.value)
+    assert str(codex) in str(blocked.value)
+    assert {path: path.read_bytes() for path in before} == before
+    assert layout.app.exists()
+    claude.unlink()
+    codex.write_text(f"[mcp_servers.agentnave]\ncommand = '{launcher}-different'\n")
+    local.rollback(layout, False)
+    assert not launcher.exists()
+    assert not layout.app.exists()
+    assert codex.exists()
+
+
+@pytest.mark.parametrize("damage", ["dist-info", "interpreter", "launcher"])
+def test_rollback_rejects_an_incomplete_old_slot(
+    example: tuple[local.Layout, str, str],
+    desktop: list[Path],
+    damage: str,
+) -> None:
+    layout, one, two = example
+    local.install(layout, one, False, False)
+    local.install(layout, two, True, False)
+    version = f"1.17.0+t{one}"
+    environment = layout.service / version / "tools/agentnave"
+    if damage == "dist-info":
+        (
+            environment / f"lib/python3.12/site-packages/agentnave-{version}.dist-info/METADATA"
+        ).unlink()
+    elif damage == "interpreter":
+        script = environment / "bin/agentnave-mcp"
+        script.write_text(f"#!{environment}/bin/missing-python\n")
+    else:
+        (environment / "bin/agentnave-mcp").chmod(0o644)
+    active = layout.service / "active.json"
+    installed_app = layout.app / "Contents/build"
+    before = {path: path.read_bytes() for path in (layout.journal, active, installed_app)}
+    with pytest.raises(local.InstallError, match="原服务槽位不完整"):
+        local.rollback(layout, False)
+    assert {path: path.read_bytes() for path in before} == before
+
+
+def test_cleanup_removes_only_expired_unreferenced_backups(
+    example: tuple[local.Layout, str, str],
+    desktop: list[Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    layout, one, two = example
+    monkeypatch.setattr(local.Layout, "from_env", staticmethod(lambda: layout))
+    local.install(layout, one, False, False)
+    old = local.recovery(layout)
+    assert old
+    local.install(layout, two, True, False)
+    current = local.recovery(layout)
+    assert current
+    orphan = layout.control / old["directory"]
+    pinned = layout.control / current["directory"]
+    recent = layout.control / "backup-recent"
+    recent.mkdir()
+    expiration = time.time() - local.BACKUP_GRACE - 60
+    for path in (orphan, pinned):
+        os.utime(path, (expiration, expiration))
+    capsys.readouterr()
+    assert local.main(["cleanup", "--dry-run"]) == 0
+    assert json.loads(capsys.readouterr().out)["backups"] == [orphan.name]
+    assert orphan.exists()
+    assert local.main(["cleanup"]) == 0
+    assert json.loads(capsys.readouterr().out)["backups"] == [orphan.name]
+    assert not orphan.exists()
+    assert pinned.exists() and recent.exists()

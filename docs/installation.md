@@ -34,15 +34,25 @@ scripts/install_local.sh cleanup
 
 `install --dogfood` shows the trial badge and disables online App updates for that build. It accepts
 the same merged commits. `status` reports the active service version, the trial marker and hosts
-that need to reconnect. `cleanup --dry-run` lists inactive build slots eligible for removal.
+that need to reconnect. `cleanup --dry-run` lists inactive build slots and expired, unreferenced
+backups eligible for removal.
 
 The installer keeps the previous App, service pointer and Studio data backup under the App's
 `local-install/` support directory. Rollback opens the saved App with the saved service and leaves
-current Studio data in place. A copied-data rehearsal with schema changes also checks for data
-created or modified during the trial before restoring the old App. Use `sqlite3 .backup` to make
-SQLite copies, then set `AGENTNAVE_DATA_DIR` to the copy for both install and rollback. To install a
-separate bundle for a rehearsal, set `AGENTNAVE_LOCAL_APP_PATH` and a distinct
-`AGENTNAVE_LOCAL_APP_ID` for all commands.
+current Studio data in place. If hosts still reference a fixed launcher created by a first
+install, remove or switch those registrations in the hosts before rolling back.
+
+An upgrade on the default data root requires a known schema baseline. Run `git fetch --tags` if
+the installer cannot identify the previous release. To rehearse a service migration, use
+`sqlite3 .backup` for each database and run `AGENTNAVE_DATA_DIR=<copy> uv run agentnave-mcp` from
+the candidate checkout. This leaves the installed App and fixed launcher alone.
+
+To rehearse an App install, use a separate macOS user to isolate host configurations, and set all
+three overrides for each command.
+`AGENTNAVE_LOCAL_APP_PATH` selects the separate bundle, a distinct `AGENTNAVE_LOCAL_APP_ID` selects
+its separate application support directory and `AGENTNAVE_DATA_DIR` selects the copied Studio data.
+Rollback checks a copied data root for changes whenever the schema differs or the baseline is
+unknown.
 
 ## Subagent orchestration guidance
 
