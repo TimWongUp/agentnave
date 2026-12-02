@@ -2,6 +2,7 @@
 
 - 状态：部分修订
 - 日期：2026-11-05
+- Claude 只走交互模式后（ADR-0056 的 2026-12-03 修订），`-p` 下的退路判断不再存在。
 - 受限工具运行条款由 [ADR-0136](0136-agy-interactive-only-and-prompt-isolation.md) 取消。
 - 修订 [ADR-0032](0032-cli-permission-tiers.md)：Claude Code 两档所选的权限模式不可用时，改用另一档的模式重跑一次。
 
@@ -12,7 +13,7 @@ Claude Code 的 auto 模式会因设置 `disableAutoMode`、模型或套餐不�
 ## 决定
 
 - Claude 的「自动」档用 auto，退路是 bypassPermissions；「完全放开」档用 bypassPermissions，退路是 auto。退路随档位一起由服务套用，并在 `defaults_applied` 注明；调用方显式传了权限键时，没有退路。
-- 交互运行和 `-p` 判断方式相同：AgentNave 加一个 UserPromptSubmit hook，读 Claude Code 实际所处的模式。实际是 `default` 时，hook 拦下这条提示词（提示词不写入会话），AgentNave 改用退路模式重跑：已有会话续接原会话；新会话在 `-p` 下事先分配 ID 并续接它，交互运行续接不了只含被拦提示词的会话，改用新 ID 并删掉那个空会话文件。每次派发最多重跑一次。重跑后仍是 `default` 时，任务受阻，原因写明两种模式都不可用。实际模式不是 `default`、但与所选不同时，照常运行并给出警告。
+- 交互运行中，AgentNave 加一个 UserPromptSubmit hook，读 Claude Code 实际所处的模式。实际是 `default` 时，hook 拦下这条提示词（提示词不写入会话），AgentNave 改用退路模式重跑：已有会话续接原会话；新会话续接不了只含被拦提示词的会话，改用新 ID 并删掉那个空会话文件。每次派发最多重跑一次。重跑后仍是 `default` 时，任务受阻，原因写明两种模式都不可用。实际模式不是 `default`、但与所选不同时，照常运行并给出警告。
 - 用了退路的回执带 `warnings`，由 boss 转告用户。App 两档的说明写明各自的退路，「自动」档写明 auto 不可用时改用完全放开。
 - 受限工具运行不套用档位（ADR-0032），也没有退路。
 
