@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -15,6 +17,7 @@ from agentnave import claude_tui as tui
 from agentnave.adapters.claude import ClaudeAdapter
 from agentnave.adapters.codebuddy import CodeBuddyAdapter
 from agentnave.models import InvocationRequest, InvocationStatus
+from agentnave.processes import spawn_process, terminate_process_tree
 
 
 @pytest.mark.parametrize("prefix", ["/", "!", "#", "&"])
@@ -95,7 +98,7 @@ def test_startup_trust_checks_displayed_directory(
     monkeypatch.chdir(tmp_path)
     alias = tmp_path.parent / (tmp_path.name + "-alias")
     alias.symlink_to(tmp_path)
-    terminal = SimpleNamespace(outgoing=bytearray())
+    terminal = SimpleNamespace(outgoing=bytearray(), screen=tui.Screen())
     turn = tui.Turn("sid")
     screen = (
         f"Accessing workspace:\n{alias}\n❯ No, exit\n  Yes, I trust this folder\nEnter to confirm"
@@ -114,7 +117,7 @@ def test_startup_trust_checks_displayed_directory(
 def test_login_screen_blocks_as_unauthenticated_and_cools_the_account() -> None:
     from agentnave import provider_health
 
-    terminal = SimpleNamespace(outgoing=bytearray())
+    terminal = SimpleNamespace(outgoing=bytearray(), screen=tui.Screen())
     turn = tui.Turn("sid")
     screen = "Select login method:\n❯ 1. Claude account with subscription\n  2. Anthropic Console"
     startup = tui.Startup(cast(tui.Terminal, terminal), turn, previous=screen, stable_since=0)
@@ -149,7 +152,7 @@ def test_login_screen_blocks_as_unauthenticated_and_cools_the_account() -> None:
     ],
 )
 def test_startup_confirmation_reads_only_the_open_dialog(screen: str) -> None:
-    terminal = SimpleNamespace(outgoing=bytearray())
+    terminal = SimpleNamespace(outgoing=bytearray(), screen=tui.Screen())
     startup = tui.Startup(
         cast(tui.Terminal, terminal), tui.Turn("sid"), previous=screen, stable_since=0
     )
@@ -160,7 +163,7 @@ def test_startup_confirmation_reads_only_the_open_dialog(screen: str) -> None:
 def test_startup_holds_the_first_paste_while_a_menu_cursor_looks_like_the_prompt() -> None:
     menu = "─" * 40 + "\n Select an account\n ❯ Personal\n   Work\n\n Esc to cancel"
     assert tui.classify_screen(menu) == "ready" and tui.dialog_open(menu)
-    terminal = SimpleNamespace(outgoing=bytearray())
+    terminal = SimpleNamespace(outgoing=bytearray(), screen=tui.Screen())
     turn = tui.Turn("sid")
     startup = tui.Startup(cast(tui.Terminal, terminal), turn, previous=menu, stable_since=0)
     assert startup.step(menu) is None
@@ -168,6 +171,125 @@ def test_startup_holds_the_first_paste_while_a_menu_cursor_looks_like_the_prompt
     prompt = "─" * 40 + "\n❯ \n" + "─" * 40 + "\n  ? for shortcuts"
     startup.previous, startup.stable_since = prompt, 0
     assert startup.step(prompt) is True
+
+
+def test_ready_waits_for_complete_quiet_input(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = 1.0
+    monkeypatch.setattr(tui.time, "monotonic", lambda: clock)
+    screen = tui.Screen()
+    terminal = SimpleNamespace(outgoing=bytearray(), screen=screen)
+    startup = tui.Startup(cast(tui.Terminal, terminal), tui.Turn("sid"))
+    rule = "─" * 40
+    screen.feed(f"{rule}\r\n❯ ".encode())
+    assert startup.step(screen.text()) is None
+    clock = 1.4
+    assert startup.step(screen.text()) is None  # Still missing the lower border.
+    screen.feed(f"\r\n{rule}\r\nEsc to cancel".encode())
+    assert startup.step(screen.text()) is None
+    clock = 1.8
+    assert startup.step(screen.text()) is None  # A menu footer wins even below a border.
+    screen.feed(b"\r\x1b[2K")
+    assert startup.step(screen.text()) is None
+    clock = 2.1
+    screen.feed(b"\x1b[0m")  # Same visible frame still counts as a redraw.
+    assert startup.step(screen.text()) is None
+    clock = 2.4
+    screen.feed(b"\x1b[")
+    assert startup.step(screen.text()) is None
+    clock = 2.8
+    assert startup.step(screen.text()) is None  # Split terminal escape.
+    screen.feed(b"0m")
+    assert startup.step(screen.text()) is None
+    clock = 3.14
+    assert startup.step(screen.text()) is None
+    clock = 3.16
+    assert startup.step(screen.text()) is True
+
+
+@pytest.mark.parametrize(
+    ("prompt", "echo", "submit_at", "retry"),
+    [
+        ("hello world", "hello world", 0.55, False),
+        ("a" * 300, "a" * 198 + "\n" + "a" * 102, 0.55, False),
+        ("hello\nworld", "[Pasted text: 2 lines]", 0.8, False),
+        ("界" * 32768, "[Pasted text #1 +1 lines]", 1.7, False),
+        ("hello world", "[Pasted text #1 +0 lines]", 0.8, True),
+    ],
+)
+def test_delivery_uses_live_echo_size_and_transcript_ack(
+    prompt: str,
+    echo: str,
+    submit_at: float,
+    retry: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tick = 0
+    sent: list[float] = []
+    outgoing = bytearray()
+    turn = tui.Turn("sid")
+    rule = "─" * 40
+    menu = f"{rule}\nDo you want to proceed?\n❯ 1. Yes\nEsc to cancel"
+    transcript = tui.Transcript("sid")
+    placeholder = f'Try "{echo.splitlines()[0][:80]}"'
+    start_screen = tui.Screen()
+    start_screen.feed(f"{rule}\r\n❯ {placeholder}\r\n{rule}".encode())
+    monkeypatch.setattr(tui.time, "monotonic", lambda: tick / 100)
+
+    def ignore_answers(_answers: tui.Answers, _directory: Path, _turn: tui.Turn) -> None:
+        pass
+
+    monkeypatch.setattr(tui.Answers, "poll", ignore_answers)
+
+    def poll() -> str:
+        nonlocal tick
+        tick += 5
+        if tick >= 20 and outgoing.startswith(b"\x1b[200~"):
+            assert outgoing == b"\x1b[200~" + prompt.encode() + b"\x1b[201~"
+            outgoing.clear()
+        if bytes(outgoing) == b"\r":
+            sent.append((tick - 5) / 100)  # The previous poll queued Enter.
+            outgoing.clear()
+        if sent:
+            if not retry or len(sent) == 2:
+                if tick >= round(sent[-1] * 100) + 350:
+                    turn.hook({"hook_event_name": "Stop", "background_tasks": []})
+                    return ""
+            elif round(sent[0] * 100) + 280 <= tick < round(sent[0] * 100) + 340:
+                return menu  # The delivery retry becomes due while a menu is open.
+        # Old text, a stale badge and the placeholder must not count. Only at 400 ms does
+        # the live prompt show the complete replacement.
+        content = echo if tick >= 40 else echo[:4] if tick >= 25 else placeholder
+        return f"❯ {echo}\n[Pasted text: 2 lines]\n{rule}\n❯ {content}\n{rule}"
+
+    user_row: dict[str, object] = {"type": "user", "message": {"content": prompt}}
+    reply_rows: list[dict[str, object]] = [
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": "done"}]}},
+        {"type": "system", "subtype": "turn_duration"},
+    ]
+    acknowledged = False
+
+    def read() -> list[dict[str, object]]:
+        nonlocal acknowledged
+        if len(sent) != (2 if retry else 1):
+            return []
+        if tick >= round(sent[-1] * 100) + 350:
+            return reply_rows
+        if not acknowledged:
+            acknowledged = True
+            return [user_row]
+        return []
+
+    monkeypatch.setattr(transcript, "read", read)
+    terminal = SimpleNamespace(
+        outgoing=outgoing,
+        poll=poll,
+        screen=start_screen,
+        process=SimpleNamespace(poll=lambda: None),
+    )
+    tui.await_turn(cast(tui.Terminal, terminal), turn, transcript, tmp_path, prompt)
+    assert turn.done and turn.user_seen and turn.error is None
+    assert sent == ([submit_at, submit_at + 3.4] if retry else [submit_at])
 
 
 def test_screen_erases_dismissed_dialog_and_handles_split_cursor_query() -> None:
@@ -186,6 +308,136 @@ def test_screen_skips_short_escapes_claude_emits_at_startup() -> None:
     screen.feed(b"\x1b7\x1b[r\x1b8\x1b=\x1b(B\x1bP>|xterm\x1b\\\x1b[?2004h")
     screen.feed("❯ ready".encode())
     assert screen.text() == "❯ ready"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX PTY runtime")
+def test_finished_terminal_hangs_up_and_reaps_claude() -> None:
+    assert sys.platform != "win32"
+    code = """
+import os, signal, sys, time
+def on_term(*_):
+    try:
+        assert os.read(0, 1) == b""
+    except OSError:
+        pass  # The hung-up slave can also return EIO.
+    sys.exit(23)
+signal.signal(signal.SIGTERM, on_term)
+print("READY", flush=True)
+time.sleep(60)
+"""
+    terminal = tui.Terminal(sys.executable, ["-c", code])
+    try:
+        deadline = time.monotonic() + 5
+        while "READY" not in terminal.poll() and time.monotonic() < deadline:
+            pass
+        assert "READY" in terminal.screen.text()
+    finally:
+        terminal.close(turn_finished=True)
+    assert terminal.process.returncode == 23
+    with pytest.raises(ChildProcessError):
+        os.waitpid(terminal.process.pid, os.WNOHANG)
+    with pytest.raises(OSError):
+        os.fstat(terminal.master)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
+@pytest.mark.parametrize("turn_finished", [True, False], ids=["finished", "cancel"])
+def test_terminal_kills_term_ignoring_claude_and_its_tool_group(
+    turn_finished: bool, tmp_path: Path
+) -> None:
+    assert sys.platform != "win32"
+    term_seen = tmp_path / "child-term"
+    tool = f"""
+import os, signal, time
+from pathlib import Path
+signal.signal(signal.SIGTERM, lambda *_: Path({str(term_seen)!r}).touch())
+print(os.getpid(), flush=True)
+time.sleep(60)
+"""
+    code = f"""
+import signal, subprocess, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+subprocess.Popen([sys.executable, "-c", {tool!r}], process_group=0)
+time.sleep(60)
+"""
+    terminal = tui.Terminal(sys.executable, ["-c", code])
+    try:
+        deadline = time.monotonic() + 5
+        pid_text = ""
+        while not pid_text.isdigit() and time.monotonic() < deadline:
+            pid_text = terminal.poll()
+        pid = int(pid_text)
+        assert os.getpgid(pid) == pid
+    finally:
+        started = time.monotonic()
+        terminal.close(turn_finished=turn_finished)
+    assert time.monotonic() - started < (0.9 if turn_finished else 1.9)
+    assert term_seen.exists()
+    assert terminal.process.returncode == -signal.SIGKILL
+    with pytest.raises(ChildProcessError):
+        os.waitpid(terminal.process.pid, os.WNOHANG)
+    assert_tool_reaped(pid)
+
+
+def assert_tool_reaped(pid: int) -> None:
+    deadline = time.monotonic() + 2
+    while True:
+        status = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "stat="], capture_output=True, text=True, check=False
+        ).stdout.strip()
+        # The helper reaps its direct child. The OS reaps reparented grandchildren.
+        if not status or (sys.platform != "darwin" and status.startswith("Z")):
+            break
+        assert time.monotonic() < deadline, (pid, status)
+        time.sleep(0.01)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX supervisor")
+@pytest.mark.asyncio
+async def test_supervisor_cancel_cleans_tool_group_after_its_parent_has_exited(
+    tmp_path: Path,
+) -> None:
+    pid_file = tmp_path / "tool.pid"
+    tool = f"""
+import os, signal, time
+from pathlib import Path
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+Path({str(pid_file)!r}).write_text(str(os.getpid()))
+time.sleep(60)
+"""
+    claude = f"""
+import subprocess, sys, time
+subprocess.Popen([sys.executable, "-c", {tool!r}], process_group=0)
+time.sleep(60)
+"""
+    helper = f"""
+import signal, sys, time
+from agentnave import claude_tui as tui
+signal.signal(signal.SIGTERM, tui.terminate)
+terminal = tui.Terminal(sys.executable, ["-c", {claude!r}])
+try:
+    time.sleep(60)
+finally:
+    try:
+        terminal.process.wait(timeout=0.5)
+        assert not terminal.groups  # No poll discovered the group while Claude was alive.
+    finally:
+        terminal.close()
+"""
+    supervised = await spawn_process((sys.executable, "-c", helper), tmp_path)
+    process = supervised.process
+    try:
+        deadline = time.monotonic() + 5
+        while not pid_file.exists() or not pid_file.read_text():
+            assert time.monotonic() < deadline
+            await asyncio.sleep(0.01)
+        pid = int(pid_file.read_text())
+        await terminate_process_tree(process, completion=supervised.completion)
+        assert_tool_reaped(pid)
+        assert (await supervised.completion).returncode == 128 + signal.SIGTERM
+    finally:
+        if process.returncode is None:
+            await terminate_process_tree(process, completion=supervised.completion)
 
 
 def test_transcript_projection_skips_metadata_and_sidechains() -> None:
@@ -424,11 +676,18 @@ elif case == "resume":
     output("Resume this conversation?\r\nThis conversation has been inactive for 3d 19h 47m and is 293.4k tokens long. Resuming it will use about 5% of your 5-hour usage limit.\r\n❯ 1. Resume\r\nEsc to resume")
     read_until(b"\x1b")
     output("\x1b[2J\x1b[H")
-output("❯ \x1b[6n")
+rule = "─" * 40
+if case == "success":
+    output(rule + '\r\n❯ Try "work"\r\n' + rule + "\r\n? for shortcuts\x1b[6n")
+else:
+    output("❯ \x1b[6n")
 read_until(b"\x1b[1;1R")
 pasted = read_until(b"\x1b[201~")
-assert b"\x1b[200~" in pasted
-output("[Pasted text: 2 lines]")
+assert b"\x1b[200~work\x1b[201~" in pasted
+if case == "success":
+    output("\x1b[2J\x1b[H" + rule + "\r\n❯ work\r\n" + rule + "\r\n? for shortcuts")
+else:
+    output("[Pasted text: 2 lines]")
 if case == "channel_failure":
     # A real menu, unlike the same words in the pasted task: a rule, a numbered cursor, a footer.
     output("\r\n" + "─" * 40 + "\r\n Do you want to proceed?\r\n ❯ 1. Yes\r\n Esc to cancel")
@@ -909,7 +1168,7 @@ def test_stop_and_turn_duration_pairing_waking_types_timeout_and_interrupt() -> 
     turn.transcript(
         {"type": "system", "subtype": "turn_duration", "uuid": "d2", "parentUuid": "a2"}, now=5.3
     )
-    assert turn.done
+    assert turn.done and turn.transcript_finished
     assert turn.result()["result"] == "Part 1\n\nPart 2"
     assert not turn.warnings
 
@@ -927,7 +1186,13 @@ def test_stop_and_turn_duration_pairing_waking_types_timeout_and_interrupt() -> 
     late.poll_timeout(now=10.2 + tui.PAIR_TIMEOUT - 0.5)
     assert not late.done and not late.warnings
     late.poll_timeout(now=10.2 + tui.PAIR_TIMEOUT + 0.1)
-    assert late.done and any("Stop hook did not arrive" in w for w in late.warnings)
+    assert late.done and late.transcript_finished
+    assert any("Stop hook did not arrive" in w for w in late.warnings)
+
+    missing_duration = tui.Turn("session-stop-only", user_seen=True)
+    missing_duration.hook({"hook_event_name": "Stop", "background_tasks": []}, now=10.2)
+    missing_duration.poll_timeout(now=10.2 + tui.PAIR_TIMEOUT + 0.1)
+    assert missing_duration.done and not missing_duration.transcript_finished
 
     # Esc interruption in transcript settles immediately with error.
     interrupted = tui.Turn("session-esc")

@@ -43,6 +43,7 @@ from agentnave.claude_tui.print_mode import print_attempt, print_main, write_lin
 from agentnave.claude_tui.screen import (
     ANSI,
     CHOICES,
+    PASTE_BADGE,
     RULE,
     Screen,
     bottom_choices,
@@ -52,6 +53,8 @@ from agentnave.claude_tui.screen import (
     dialog_open,
     dialog_region,
     in_input_box,
+    input_ready,
+    input_text,
     selected,
     workspace_matches,
 )
@@ -133,6 +136,8 @@ STARTUP_TIMEOUT = 60.0
 # A startup screen is answered once it has stayed drawn this long: a key sent while a menu is
 # first drawn can be lost to its redraw, and Enter on the trust menu's default exits.
 SETTLE = 0.3
+# The empty input must survive several 50 ms polls without even a text-identical redraw.
+READY_SETTLE = 0.35
 
 
 # Onboarding screens answered with their default, and the key that answers each.
@@ -171,6 +176,7 @@ class Startup:
     turn: Turn
     previous: str = ""
     stable_since: float = 0.0
+    revision: int = 0
     tries: dict[str, int] = field(default_factory=dict[str, int])
 
     def press(self, kind: str, key: bytes) -> bool:
@@ -194,11 +200,23 @@ class Startup:
     def step(self, screen: str) -> bool | None:
         """True once ready, False when blocked, None to keep waiting."""
         now = time.monotonic()
-        if screen != self.previous:
+        revision = self.terminal.screen.revision
+        incomplete = self.terminal.screen.incomplete()
+        if screen != self.previous or self.terminal.outgoing or incomplete:
             self.previous, self.stable_since = screen, now
+        last_revision, self.revision = self.revision, revision
         kind = classify_screen(screen)
-        settled = now - self.stable_since >= SETTLE and not self.terminal.outgoing
-        if not settled:
+        if kind == "ready":
+            if revision != last_revision:
+                self.stable_since = now
+            return (
+                True
+                if now - self.stable_since >= READY_SETTLE
+                and input_ready(screen)
+                and not dialog_open(screen)
+                else None
+            )
+        if now - self.stable_since < SETTLE:
             return None  # Half-drawn frames can show any text.
         if kind == "login":
             unauthenticated(self.turn)
@@ -237,10 +255,6 @@ class Startup:
             if (warning := cold_resume_warning(screen)) not in self.turn.warnings:
                 self.turn.warnings.append(warning)
             return None if self.press(kind, b"\x1b") else False
-        # A menu's own cursor (an account picker with "Esc to cancel") reads as the prompt; a
-        # paste into it would pick a choice instead of reaching the input box.
-        if kind == "ready" and not dialog_open(screen) and now - self.stable_since >= 1:
-            return True
         return None
 
 
@@ -266,9 +280,19 @@ def await_turn(
     terminal: Terminal, turn: Turn, transcript: Transcript, directory: Path, prompt: str
 ) -> None:
     paste = clean_paste(prompt)
-    terminal.outgoing.extend(b"\x1b[200~" + paste.encode() + b"\x1b[201~")
+    payload = paste.encode()
+    before_paste = input_text(terminal.screen.text())
+    terminal.outgoing.extend(b"\x1b[200~" + payload + b"\x1b[201~")
+    # As in magpie's Claude driver, let the rendered paste settle before sending Enter
+    # and budget more time for big pastes (about one second per 64 KiB).
+    size_delay = len(payload) / (64 * 1024)
+    short = len(payload) <= 1024 and "\n" not in paste
+    evidence = "".join(paste.split())
+    if not short:
+        evidence = evidence[-40:]
     started = time.monotonic()
     pasted_at: float | None = None
+    echoed_at: float | None = None
     submitted_at: float | None = None
     retried = False
     dialog_since: float | None = None
@@ -299,10 +323,12 @@ def await_turn(
             return
         if turn.pending_prompts:
             dialog_since = None
+            echoed_at = None
             continue
         # Mid-turn, any confirm menu is a dialog no hook answered.
         if dialog_open(screen):
             dialog_since = dialog_since or now
+            echoed_at = None
             if now - dialog_since > 1:
                 reason = "permission dialog without a corresponding hook request"
                 blocked(turn, reason)
@@ -314,14 +340,20 @@ def await_turn(
             dialog_since = None
         if not terminal.outgoing and pasted_at is None:
             pasted_at = now
-        # Confirm that the input received the paste, allowing Claude's long-paste badge.
-        evidence = " ".join(paste.strip()[:40].split())
-        echoed = (
-            bool(evidence) and evidence in " ".join(screen.split())
-        ) or "pasted" in screen.lower()
-        if submitted_at is None and pasted_at is not None and now - pasted_at >= 0.6 and echoed:
-            terminal.outgoing.extend(b"\r")
-            submitted_at = now
+        if submitted_at is None and pasted_at is not None:
+            echo = input_text(screen)
+            if echo is None or echo == before_paste:
+                echo = ""
+            badge = PASTE_BADGE.fullmatch(echo) is not None
+            # PTY wrapping can split a single word across rows.
+            if badge or (evidence and evidence in "".join(echo.split())):
+                echoed_at = now if echoed_at is None else echoed_at
+                paste_delay = 0.0 if short and not badge else max(0.6, size_delay)
+                if now >= max(echoed_at + 0.15, pasted_at + paste_delay):
+                    terminal.outgoing.extend(b"\r")
+                    submitted_at = now
+            else:
+                echoed_at = None
         elif (
             submitted_at is not None
             and not turn.user_seen
@@ -330,7 +362,7 @@ def await_turn(
         ):
             terminal.outgoing.extend(b"\r")
             retried = True
-        if not turn.user_seen and now - started > 30:
+        if not turn.user_seen and now - started > 30 + 2 * size_delay:
             blocked(turn, "task delivery was not confirmed in the transcript")
             return
 
@@ -344,6 +376,7 @@ def run_attempt(
     check_mode: bool,
 ) -> None:
     terminal: Terminal | None = None
+    turn_finished = False
     turn.mode_blocked = False
     base_dir = os.environ.get("AGENTNAVE_CLAUDE_TMP") or None
     if not base_dir or not Path(base_dir).is_dir():
@@ -360,10 +393,16 @@ def run_attempt(
         if await_ready(terminal, turn):
             await_turn(terminal, turn, transcript, directory, prompt)
         read_hooks(directory, turn)
+        turn_finished = (
+            turn.transcript_finished
+            and not turn.pending_prompts
+            and not turn.error
+            and not turn.mode_blocked
+        )
     finally:
         try:
             if terminal is not None:
-                terminal.close()
+                terminal.close(turn_finished=turn_finished)
         finally:
             # Best effort: a file still held open on Windows must not turn the turn into a failure.
             shutil.rmtree(directory, ignore_errors=True)

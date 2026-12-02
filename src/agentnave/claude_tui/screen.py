@@ -20,6 +20,7 @@ def clean_paste(text: str) -> str:
 
 
 RULE = re.compile(r"─{20,}")
+PASTE_BADGE = re.compile(r"\[Pasted text(?:[ #:][^\]\n]*)?\]", re.IGNORECASE)
 
 
 def workspace_matches(text: str, cwd: str) -> bool:
@@ -53,6 +54,30 @@ def in_input_box(text: str) -> bool:
     return any(RULE.fullmatch(line.strip()) for line in lines[cursor + 1 :])
 
 
+def input_ready(text: str) -> bool:
+    """The bare prompt or a single prompt row in a fully drawn input box."""
+    if text.strip() == "❯":
+        return True
+    lines = [line.strip() for line in dialog_region(text).splitlines() if line.strip()]
+    # The prompt row can contain Claude's startup placeholder suggestion.
+    return len(lines) >= 2 and lines[0].startswith("❯") and RULE.fullmatch(lines[1]) is not None
+
+
+def input_text(text: str) -> str | None:
+    """Read the live prompt without the surrounding conversation or input border."""
+    lines = dialog_region(text).splitlines()
+    for i in range(len(lines) - 1, -1, -1):
+        line = lines[i].lstrip()
+        if line.startswith("❯"):
+            words = [line[1:].strip()]
+            for following in lines[i + 1 :]:
+                if RULE.fullmatch(following.strip()):
+                    break
+                words.append(following.strip())
+            return "\n".join(words).strip()
+    return None
+
+
 def bottom_choices(region: str) -> str:
     """A two-choice dialog's own choices: the two lines right above its "Enter to confirm"
     footer. Text the dialog quotes above them (a command preview, a file) can say anything."""
@@ -65,13 +90,16 @@ def bottom_choices(region: str) -> str:
 def dialog_open(text: str) -> bool:
     """A menu is open: its footer is the screen's last line, below anything Claude or the task
     text says. The input box's footer is the status line instead."""
-    if in_input_box(text):
-        return False
     region = dialog_region(text)
     footer = region.lower().splitlines()[-1:] or [""]
+    # A footer below the lower border can still belong to a menu. Quoted input lies above it.
     return any(
         s in footer[0] for s in ("esc to cancel", "enter to confirm", "enter to select")
-    ) or (classify_screen(text) == "permission" and re.search(r"❯\s*\d+\.", region) is not None)
+    ) or (
+        not in_input_box(text)
+        and classify_screen(text) == "permission"
+        and re.search(r"❯\s*\d+\.", region) is not None
+    )
 
 
 def classify_screen(text: str) -> str:
@@ -171,8 +199,14 @@ class Screen:
         self.col = 0
         self.pending = ""
         self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        self.revision = 0
+
+    def incomplete(self) -> bool:
+        return bool(self.pending or self.decoder.getstate()[0])
 
     def feed(self, data: bytes) -> int:
+        if data:
+            self.revision += 1
         self.pending += self.decoder.decode(data)
         queries = 0
         while self.pending:
