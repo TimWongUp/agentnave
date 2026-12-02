@@ -20,6 +20,7 @@ def clean_paste(text: str) -> str:
 
 
 RULE = re.compile(r"─{20,}")
+PASTE_BADGE = re.compile(r"\[Pasted text(?:[ #:][^\]\n]*)?\]", re.IGNORECASE)
 
 
 def workspace_matches(text: str, cwd: str) -> bool:
@@ -53,6 +54,96 @@ def in_input_box(text: str) -> bool:
     return any(RULE.fullmatch(line.strip()) for line in lines[cursor + 1 :])
 
 
+def input_ready(text: str) -> bool:
+    """The bare prompt or a single prompt row in a fully drawn input box."""
+    if text.strip() == "❯":
+        return True
+    lines = [line.strip() for line in dialog_region(text).splitlines() if line.strip()]
+    # The prompt row can contain Claude's startup placeholder suggestion.
+    return len(lines) >= 2 and lines[0].startswith("❯") and RULE.fullmatch(lines[1]) is not None
+
+
+def has_paste_badge(text: str) -> bool:
+    """Match Claude's paste badge even when PTY wrapping splits it across rows."""
+    return any(
+        PASTE_BADGE.search(candidate) is not None
+        for candidate in (text, text.replace("\n", ""), " ".join(text.splitlines()))
+    )
+
+
+def _border_starts(lines: list[str], lower: int) -> list[int]:
+    return [
+        u
+        for u in range(lower - 1)
+        if RULE.fullmatch(lines[u].strip()) and lines[u + 1].lstrip().startswith("❯")
+    ]
+
+
+def input_history(text: str) -> tuple[str, ...]:
+    """Lines above the live input box before a paste, so same-width history rules are ignored."""
+    lines = ANSI.sub("", text).splitlines()
+    lower = max((i for i, line in enumerate(lines) if RULE.fullmatch(line.strip())), default=-1)
+    if lower <= 0:
+        return ()
+    candidates = _border_starts(lines, lower)
+    if not candidates:
+        return ()
+    lower_width = len(lines[lower].strip())
+    same_width = [u for u in candidates if len(lines[u].strip()) == lower_width]
+    upper = same_width[-1] if same_width else candidates[-1]
+    return tuple(lines[:upper]) if upper > 0 else ()
+
+
+def _strip_history(lines: list[str], history: tuple[str, ...]) -> list[str]:
+    for k in range(len(history)):
+        cut = len(history) - k
+        if (
+            cut + 1 < len(lines)
+            and tuple(lines[:cut]) == history[k:]
+            and RULE.fullmatch(lines[cut].strip())
+            and lines[cut + 1].lstrip().startswith("❯")
+        ):
+            return lines[cut:]
+    return lines
+
+
+def input_text(
+    text: str,
+    *,
+    history: tuple[str, ...] = (),
+    allow_embedded_rules: bool = False,
+) -> str | None:
+    """Read the live prompt without the surrounding conversation or input border."""
+    lines = _strip_history(ANSI.sub("", text).splitlines(), history)
+    lower = max((i for i, line in enumerate(lines) if RULE.fullmatch(line.strip())), default=-1)
+    start: int | None = None
+    end = len(lines)
+    if lower > 0:
+        candidates = _border_starts(lines, lower)
+        if candidates:
+            lower_width = len(lines[lower].strip())
+            same_width = [u for u in candidates if len(lines[u].strip()) == lower_width]
+            matched = same_width or candidates
+            start = (matched[0] if allow_embedded_rules else matched[-1]) + 1
+            end = lower
+    if start is None:
+        region = dialog_region(text).splitlines()
+        for i, raw in enumerate(region):
+            if raw.lstrip().startswith("❯"):
+                lines = region
+                start = i
+                end = max(
+                    (j for j in range(i + 1, len(lines)) if RULE.fullmatch(lines[j].strip())),
+                    default=len(lines),
+                )
+                break
+    if start is None:
+        return None
+    first = lines[start].lstrip()[1:].strip()
+    words = [first, *(following.strip() for following in lines[start + 1 : end])]
+    return "\n".join(words).strip()
+
+
 def bottom_choices(region: str) -> str:
     """A two-choice dialog's own choices: the two lines right above its "Enter to confirm"
     footer. Text the dialog quotes above them (a command preview, a file) can say anything."""
@@ -65,13 +156,16 @@ def bottom_choices(region: str) -> str:
 def dialog_open(text: str) -> bool:
     """A menu is open: its footer is the screen's last line, below anything Claude or the task
     text says. The input box's footer is the status line instead."""
-    if in_input_box(text):
-        return False
     region = dialog_region(text)
     footer = region.lower().splitlines()[-1:] or [""]
+    # A footer below the lower border can still belong to a menu. Quoted input lies above it.
     return any(
         s in footer[0] for s in ("esc to cancel", "enter to confirm", "enter to select")
-    ) or (classify_screen(text) == "permission" and re.search(r"❯\s*\d+\.", region) is not None)
+    ) or (
+        not in_input_box(text)
+        and classify_screen(text) == "permission"
+        and re.search(r"❯\s*\d+\.", region) is not None
+    )
 
 
 def classify_screen(text: str) -> str:
@@ -171,8 +265,14 @@ class Screen:
         self.col = 0
         self.pending = ""
         self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        self.revision = 0
+
+    def incomplete(self) -> bool:
+        return bool(self.pending or self.decoder.getstate()[0])
 
     def feed(self, data: bytes) -> int:
+        if data:
+            self.revision += 1
         self.pending += self.decoder.decode(data)
         queries = 0
         while self.pending:

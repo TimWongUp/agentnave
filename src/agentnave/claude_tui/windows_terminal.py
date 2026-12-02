@@ -278,7 +278,8 @@ class WindowsTerminal:
         self.outgoing.extend(b"\x1b[1;1R" * self.screen.feed(data))
         return self.screen.text()
 
-    def close(self) -> None:
+    def close(self, *, turn_finished: bool = False) -> None:
+        # ConPTY cleanup is the same whether the invocation finished or was interrupted.
         self.process.close()
         self._send.put(None)
         self.kernel.ClosePseudoConsole(self.console)

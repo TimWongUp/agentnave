@@ -209,6 +209,7 @@ class Turn:
     error: str | None = None
     user_seen: bool = False
     done: bool = False
+    transcript_finished: bool = False
     pending_prompts: set[str] = field(default_factory=set[str])
     # Background tool calls tracked from the transcript (used for older Claude versions
     # without Stop.background_tasks, or when Stop/turn_duration pairing times out).
@@ -445,7 +446,7 @@ class Turn:
             if not remaining:
                 self._bg_wait_active = False
 
-    def _settle_subturn(self, stop: _StopSignal | None) -> None:
+    def _settle_subturn(self, stop: _StopSignal | None, *, has_duration: bool) -> None:
         if not self.user_seen:
             return
         self._commit_subturn_reply()
@@ -455,12 +456,12 @@ class Turn:
         else:
             self._stop_bg_active = None
             active = tuple(sorted(self.background))
-        if not active:
+        self.done = not active
+        self.transcript_finished = self.done and has_duration
+        if self.done:
             self._bg_wait_active = False
             self._subturn_idle = False
-            self.done = True
             return
-        self.done = False
         self._subturn_idle = True
         if self.reply_text().strip():
             self._bg_wait_active = True
@@ -469,7 +470,7 @@ class Turn:
         idx = _match_signal(self._pending_durations, signal.prompt_id)
         if idx is not None:
             self._pending_durations.pop(idx)
-            self._settle_subturn(signal)
+            self._settle_subturn(signal, has_duration=True)
             return
         self._pending_stops.append(signal)
 
@@ -477,7 +478,7 @@ class Turn:
         idx = _match_signal(self._pending_stops, prompt_id)
         if idx is not None:
             stop = self._pending_stops.pop(idx)
-            self._settle_subturn(stop)
+            self._settle_subturn(stop, has_duration=True)
             return
         current = time.monotonic() if now is None else now
         self._pending_durations.append(_DurationSignal(prompt_id, current))
@@ -491,12 +492,12 @@ class Turn:
             self._pending_durations.pop(0)
             if self.user_seen:
                 self._note_warning(_STOP_MISSING_WARNING)
-                self._settle_subturn(None)
+                self._settle_subturn(None, has_duration=True)
         while self._pending_stops and current - self._pending_stops[0].received_at >= PAIR_TIMEOUT:
             self._pending_stops.pop(0)
             if self.user_seen:
                 self._note_warning(_DURATION_MISSING_WARNING)
-                self._settle_subturn(None)
+                self._settle_subturn(None, has_duration=False)
 
     def active_background_ids(self) -> tuple[str, ...]:
         if self._stop_bg_active is not None:

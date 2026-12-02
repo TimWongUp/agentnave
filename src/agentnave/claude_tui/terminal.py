@@ -124,27 +124,52 @@ class Terminal:
                 pass
         return self.screen.text()
 
-    def close(self) -> None:
+    def close(self, *, turn_finished: bool = False) -> None:
         """Stop Claude and the commands it started in their own process groups, within the
         supervisor's two-second grace: those groups would outlive the supervisor's cleanup."""
         assert sys.platform != "win32"  # POSIX PTY runtime.
+        groups = self.groups.copy()
+        master: int | None = self.master
+        own_session = os.getsid(0)
+        # Only the direct child of our dedicated supervisor owns this entire session.
+        if not (
+            own_session == os.getppid() == os.getpgrp()
+            and os.environ.get("AGENTNAVE_DISPATCHED") == str(own_session)
+        ):
+            own_session = None
         try:
-            groups = self.groups | spawned_groups(self.process.pid)
+            groups |= spawned_groups(self.process.pid, session=own_session)
             signal_groups(groups, signal.SIGTERM)
+            if turn_finished:
+                # A finished transcript can survive a terminal disconnect. Deliver EOF/EIO
+                # to the CLI's TTY first, then give its TERM handler a short chance to exit.
+                fd, master = master, None
+                os.close(fd)
             if self.process.poll() is None:
                 self.process.terminate()
                 try:
-                    self.process.wait(timeout=1)
+                    self.process.wait(timeout=0.25 if turn_finished else 1.0)
                 except subprocess.TimeoutExpired:
-                    self.process.kill()
-                    self.process.wait()
-            signal_groups(groups, signal.SIGKILL)
+                    if own_session is None:
+                        groups |= spawned_groups(self.process.pid)
         finally:
-            os.close(self.master)
+            try:
+                try:
+                    if self.process.poll() is None:
+                        self.process.kill()
+                        self.process.wait()
+                    if own_session is not None:
+                        # Cancellation can reparent tools before the helper sees them.
+                        groups |= spawned_groups(self.process.pid, session=own_session)
+                finally:
+                    signal_groups(groups, signal.SIGKILL)
+            finally:
+                if master is not None:
+                    os.close(master)
 
 
-def spawned_groups(root: int) -> set[int]:
-    """Process groups led by descendants of root, other than this helper's own group."""
+def spawned_groups(root: int, *, session: int | None = None) -> set[int]:
+    """Groups containing descendants of root, other than this helper's own group."""
     assert sys.platform != "win32"  # POSIX PTY runtime.
     listing = subprocess.run(
         ["ps", "-A", "-o", "pid=,ppid=,pgid="], capture_output=True, text=True, check=False
@@ -164,7 +189,15 @@ def spawned_groups(root: int) -> set[int]:
             found.add(child)
             stack.append(child)
     own = os.getpgrp()
-    return {pid for pid in found if groups.get(pid) == pid and pid != own}
+    # A group can outlive its leader while another member is still a descendant.
+    found_groups = {groups[pid] for pid in found if groups[pid] != own}
+    if session is not None:
+        for pid, group in groups.items():
+            if group != own and group not in found_groups:
+                with contextlib.suppress(OSError):
+                    if os.getsid(pid) == session:
+                        found_groups.add(group)
+    return found_groups
 
 
 def signal_groups(groups: set[int], signum: int) -> None:
