@@ -79,6 +79,7 @@ const POLL: Duration = Duration::from_secs(2);
 /// show UI changes: it never changes production data, host configs or Skills, and never updates
 /// or installs. Its display preferences and voice settings, keys and cache stay separate.
 pub const PREVIEW: bool = option_env!("AGENTNAVE_PREVIEW").is_some();
+pub const DOGFOOD: Option<&str> = option_env!("AGENTNAVE_DOGFOOD");
 
 /// Preview writes only its own appearance and voice data. Other exceptions move the window,
 /// re-probe CLIs in memory, check the release feed, open a rules file in the user's editor, or end an old CLI session the user confirmed.
@@ -149,6 +150,8 @@ pub(crate) struct Tray {
 
 fn main() {
     temp_dir::sanitize_startup_env();
+    #[cfg(target_os = "macos")]
+    update::local::entry();
     uninstall::entry();
     #[cfg(target_os = "macos")]
     window::disable_smart_text_substitutions();
@@ -238,6 +241,8 @@ fn poll(app: AppHandle, reader: Arc<Reader>, mut shown: Overview) {
 
 const APP_NAME: &str = if PREVIEW {
     "AgentNave 预览"
+} else if DOGFOOD.is_some() {
+    "AgentNave 试跑"
 } else {
     "AgentNave"
 };
@@ -346,13 +351,19 @@ fn setup(app: &mut tauri::App, reader: Arc<Reader>) -> Result<(), Box<dyn std::e
         ))
         .icon_as_template(true)
         .tooltip(headline(&overview))
-        .title(if PREVIEW { "预览" } else { "" })
+        .title(if PREVIEW {
+            "预览"
+        } else if DOGFOOD.is_some() {
+            "试跑"
+        } else {
+            ""
+        })
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => window::restore(app),
             "settings" => window::open(app, TRAY, "/settings/"),
-            "update" if !PREVIEW => window::open(app, TRAY, UPDATE_PAGE),
+            "update" if !PREVIEW && DOGFOOD.is_none() => window::open(app, TRAY, UPDATE_PAGE),
             "quit" => app.exit(0),
             _ => {}
         })
@@ -388,14 +399,14 @@ fn setup(app: &mut tauri::App, reader: Arc<Reader>) -> Result<(), Box<dyn std::e
             // Refreshing repairs host configs and reinstalls Skills; that stays with the installed app.
             if !PREVIEW {
                 takeover.refresh_hosts();
-                if probed {
+                if probed && DOGFOOD.is_none() {
                     update::install_missing(&installer);
                 }
             }
             // After the repair, which settles each boss's status; probing the CLIs takes a while.
             takeover.prepare_members();
         });
-        if !PREVIEW {
+        if !PREVIEW && DOGFOOD.is_none() {
             thread::spawn(move || {
                 loop {
                     update::auto_check(&checker);

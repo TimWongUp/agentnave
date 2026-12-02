@@ -18,6 +18,32 @@ use MCP alone, but must supply their own calling guidance.
 **Paired release:** `v1.17.0` contains the runtime source, `agentnave-manager` Skill and all nine
 CLI reference files. Install both components from this tag.
 
+## Local macOS builds
+
+Run these commands from a standalone terminal with Git, Rust, Apple's command-line tools, Node.js
+and `uv` available. The installer builds a clean archive of the selected commit. The commit must
+already be in `origin/main` and include the local installer.
+
+```sh
+scripts/install_local.sh install --ref origin/main --dry-run
+scripts/install_local.sh install --ref origin/main
+scripts/install_local.sh status
+scripts/install_local.sh rollback
+scripts/install_local.sh cleanup
+```
+
+`install --dogfood` shows the trial badge and disables online App updates for that build. It accepts
+the same merged commits. `status` reports the active service version, the trial marker and hosts
+that need to reconnect. `cleanup --dry-run` lists inactive build slots eligible for removal.
+
+The installer keeps the previous App, service pointer and Studio data backup under the App's
+`local-install/` support directory. Rollback opens the saved App with the saved service and leaves
+current Studio data in place. A copied-data rehearsal with schema changes also checks for data
+created or modified during the trial before restoring the old App. Use `sqlite3 .backup` to make
+SQLite copies, then set `AGENTNAVE_DATA_DIR` to the copy for both install and rollback. To install a
+separate bundle for a rehearsal, set `AGENTNAVE_LOCAL_APP_PATH` and a distinct
+`AGENTNAVE_LOCAL_APP_ID` for all commands.
+
 ## Subagent orchestration guidance
 
 The runtime prepends a fixed instruction to every dispatched task and meeting-seat prompt,

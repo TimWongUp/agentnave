@@ -1,0 +1,292 @@
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import stat
+import subprocess
+import sys
+import time
+from contextlib import closing
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("fcntl")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts import local_install as local  # noqa: E402
+
+pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="macOS app installation")
+
+
+def git(repo: Path, *args: str) -> str:
+    return subprocess.check_output(("git", "-C", repo, *args), text=True).strip()
+
+
+def commit(repo: Path, name: str, contents: str) -> str:
+    path = repo / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(contents)
+    git(repo, "add", name)
+    git(repo, "commit", "-qm", contents)
+    return git(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def example(tmp_path: Path) -> tuple[local.Layout, str, str]:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    git(repo, "config", "user.name", "Local Test")
+    git(repo, "config", "user.email", "local@example.invalid")
+    commit(repo, "apps/tray/src/update/local.rs", "local install support")
+    one = commit(repo, "release", "build one")
+    two = commit(repo, "release", "build two")
+    git(repo, "update-ref", "refs/remotes/origin/main", two)
+    data = tmp_path / "data"
+    return (
+        local.Layout(
+            repo,
+            tmp_path / "Applications/AgentNave.app",
+            "test.agentnave",
+            tmp_path / "app data",
+            data,
+            data,
+        ),
+        one,
+        two,
+    )
+
+
+def fake_bundle(tmp_path: Path, commit_id: str, dogfood: str | None) -> Path:
+    app = tmp_path / "built.app"
+    binary = app / "Contents/MacOS/agentnave-tray"
+    binary.parent.mkdir(parents=True)
+    version = f"1.17.0+t{commit_id}"
+    info = json.dumps({"install_version": version, "dogfood": dogfood})
+    binary.write_text(
+        f"""#!/bin/sh
+set -eu
+case "$1" in
+ --local-install-info) printf '%s\\n' '{info}' ;;
+ --prepare-embedded-service)
+    root="$2/service/{version}"
+    mkdir -p "$root/bin" "$2/service/.leases"
+    printf '1' > "$root/gc-v1"
+    touch "$2/service/.leases/{version}.lock"
+    printf '#!/bin/sh\\n' > "$root/bin/agentnave-mcp"
+    chmod +x "$root/bin/agentnave-mcp"
+    ;;
+ --activate-embedded-service)
+    bin="$2/service/{version}/bin/agentnave-mcp"
+    mkdir -p "$2/service/bin"
+    printf '#!/bin/sh\\nexec "%s" "$@"\\n' "$bin" > "$2/service/bin/agentnave-mcp"
+    chmod +x "$2/service/bin/agentnave-mcp"
+    printf '{{"version":"%s","bin":"%s"}}\\n' '{version}' "$bin" > "$2/service/active.json"
+    ;;
+ *) exit 2 ;;
+esac
+"""
+    )
+    binary.chmod(0o755)
+    (app / "Contents/build").write_text(commit_id)
+    (app / "Contents/Info.plist").write_bytes(
+        local.plistlib.dumps(
+            {"CFBundleIdentifier": "test.agentnave", "CFBundleShortVersionString": "1.17.0"}
+        )
+    )
+    return app
+
+
+@pytest.fixture
+def desktop(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    opened: list[Path] = []
+
+    def build(layout: local.Layout, ref: str, label: str | None, workspace: Path) -> Path:
+        return fake_bundle(workspace, ref, label)
+
+    def open_app(layout: local.Layout) -> None:
+        if layout.app.exists():
+            opened.append(layout.app)
+
+    monkeypatch.setattr(local, "build_app", build)
+    monkeypatch.setattr(local, "open_app", open_app)
+    return opened
+
+
+def test_switches_two_merged_builds_and_rolls_back_without_losing_data(
+    example: tuple[local.Layout, str, str], desktop: list[Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    layout, one, two = example
+    layout.data.mkdir()
+    db = sqlite3.connect(layout.data / "state.db")
+    with db:
+        db.execute("PRAGMA journal_mode=wal")
+        db.execute("CREATE TABLE sessions (id INTEGER)")
+        db.execute("INSERT INTO sessions VALUES (1)")
+    (layout.data / "settings.json").write_text("{}")
+    (layout.data / "locks").mkdir()
+    (layout.data / "locks/lock").touch()
+
+    local.install(layout, one, False, False)
+    assert local.active_version(layout) == f"1.17.0+t{one}"
+    binary = layout.app / "Contents/MacOS/agentnave-tray"
+    assert json.loads(subprocess.check_output((binary, "--local-install-info")))["dogfood"] is None
+    launcher = layout.service / "bin/agentnave-mcp"
+    first_launcher = launcher.read_bytes()
+
+    receipts = layout.data / "connections"
+    receipts.mkdir()
+    for name, version, ended in [
+        ("codex", one, False),
+        ("gemini", two, False),
+        ("claude", one, True),
+    ]:
+        local.write_json(
+            receipts / f"{name}.json",
+            {
+                "version": 1,
+                "host": name,
+                "runtime_version": f"1.17.0+t{version}",
+                **({"ended_ms": 1} if ended else {}),
+            },
+        )
+    local.write_json(
+        receipts / f"0-{'a' * 32}.json",
+        {"version": 1, "host": "exited-host", "runtime_version": f"1.17.0+t{one}"},
+    )
+    capsys.readouterr()
+    local.install(layout, two, True, False)
+    status = json.loads(capsys.readouterr().out)
+    assert status["active_version"] == f"1.17.0+t{two}"
+    assert status["reconnect_hosts"] == ["codex"]
+    assert status["dogfood_file_exists"]
+    assert status["dogfood"]["dogfood"] == f"{two}@{two[:7]}"
+    assert launcher.read_bytes() != first_launcher
+    assert local.collect_slots(layout, True) == []  # active and immediate rollback are pinned
+    backup = layout.control / status["rollback"]["directory"]
+    assert stat.S_IMODE(backup.stat().st_mode) == 0o700
+    assert (backup / "data/settings.json").is_file()
+    assert not (backup / "data/state.db-wal").exists()
+    with closing(sqlite3.connect(backup / "data/state.db")) as saved:
+        assert saved.execute("SELECT * FROM sessions").fetchall() == [(1,)]
+    assert not (backup / "data/locks").exists()
+    assert not (backup / "data/connections").exists()
+
+    with db:
+        db.execute("INSERT INTO sessions VALUES (2)")
+    local.rollback(layout, False)
+    assert local.active_version(layout) == f"1.17.0+t{one}"
+    assert (layout.app / "Contents/build").read_text() == one
+    assert launcher.read_bytes() == first_launcher
+    assert db.execute("SELECT * FROM sessions").fetchall() == [(1,), (2,)]
+    assert not (layout.app_data / "dogfood.json").exists()
+    assert desktop == [layout.app, layout.app, layout.app]
+    db.close()
+
+
+def test_rollback_recovers_after_pointer_switch_without_candidate(
+    example: tuple[local.Layout, str, str], desktop: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout, one, two = example
+    local.install(layout, one, False, False)
+    real_switch = local.switch_bundle
+
+    def interrupted(staged: Path, installed: Path) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(local, "switch_bundle", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        local.install(layout, two, True, False)
+    assert local.active_version(layout) == f"1.17.0+t{two}"
+    record = local.recovery(layout)
+    assert record and record["phase"] == "switching"
+    (layout.app / "Contents/MacOS/agentnave-tray").unlink()  # queued app cannot start
+    monkeypatch.setattr(local, "switch_bundle", real_switch)
+    local.rollback(layout, False)
+    assert local.active_version(layout) == f"1.17.0+t{one}"
+    assert (layout.app / "Contents/build").read_text() == one
+    assert not layout.journal.exists()
+
+
+def test_schema_gate_and_copy_rollback_with_new_sessions(
+    example: tuple[local.Layout, str, str], desktop: list[Path]
+) -> None:
+    layout, _, two = example
+    changed = commit(layout.repo, local.SCHEMA_FILES[0], "sqlite schema change")
+    git(layout.repo, "update-ref", "refs/remotes/origin/main", changed)
+    local.install(layout, changed, False, False)
+    with pytest.raises(local.InstallError, match=r"sqlite3 \.backup"):
+        local.plan(layout, two)
+
+    copied = replace(layout, data=layout.data.parent / "isolated data")
+    # Independent App state for the schema rehearsal.
+    copied = replace(copied, app_data=layout.app_data.parent / "isolated app data")
+    copied.data.mkdir()
+    with closing(sqlite3.connect(copied.data / "state.db")) as db, db:
+        db.execute("CREATE TABLE sessions (id INTEGER)")
+        db.execute("INSERT INTO sessions VALUES (1)")
+    local.install(copied, two, False, False)
+    local.install(copied, changed, True, False)
+    session = copied.data / "new-session.json"
+    session.write_text("new")
+    with pytest.raises(local.InstallError, match="new-session.json"):
+        local.rollback(copied, False)
+    assert session.read_text() == "new"
+    session.unlink()
+    local.rollback(copied, False)
+    assert local.active_version(copied) == f"1.17.0+t{two}"
+
+
+def test_unmerged_live_and_embedded_terminal_are_rejected(
+    example: tuple[local.Layout, str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout, _, two = example
+    unmerged = commit(layout.repo, "release", "unmerged build")
+    with pytest.raises(local.InstallError, match="未开放未合并分支试跑"):
+        local.install(layout, unmerged, True, True)
+    assert not layout.app_data.exists()
+    monkeypatch.setenv("AGENTNAVE_TRAY_TERMINAL", "1")
+    with pytest.raises(local.InstallError, match="托盘内嵌终端"):
+        local.install(layout, two, False, False)
+    assert not layout.app_data.exists()
+    monkeypatch.delenv("AGENTNAVE_TRAY_TERMINAL")
+    monkeypatch.setattr(local, "processes", lambda: {os.getppid(): (1, "/App/agentnave-tray")})
+    with pytest.raises(local.InstallError, match="托盘内嵌终端"):
+        local.plan(layout, two)
+    monkeypatch.setattr(local, "processes", dict)
+
+    live = layout.data / "live/connection.json"
+    live.parent.mkdir(parents=True)
+    live.write_text('{"version":2,"conversations":{"running":{}}}')
+    with pytest.raises(local.InstallError, match="正在运行"):
+        local.plan(layout, two)
+    stale = time.time() - 60
+    os.utime(live, (stale, stale))
+    (layout.repo / "uncommitted").touch()
+    assert local.plan(layout, two) == (two, [])
+
+
+def test_cleanup_keeps_slots_until_the_relay_releases_its_lease(
+    example: tuple[local.Layout, str, str], desktop: list[Path]
+) -> None:
+    from agentnave.service_lease import hold
+
+    layout, one, two = example
+    local.install(layout, one, False, False)
+    local.install(layout, two, False, False)
+    local.rollback(layout, False)
+    retired = f"1.17.0+t{two}"
+    root = layout.service / retired
+    lease = layout.service / ".leases" / f"{retired}.lock"
+    inode = lease.stat().st_ino
+    with hold(root / "tools/agentnave"):
+        assert local.collect_slots(layout, False) == []
+        assert root.is_dir()
+    assert local.collect_slots(layout, True) == [retired]
+    assert root.is_dir()
+    assert local.collect_slots(layout, False) == [retired]
+    assert not root.exists()
+    assert lease.stat().st_ino == inode

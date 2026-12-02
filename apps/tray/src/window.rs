@@ -131,6 +131,7 @@ pub(crate) fn build_panel(app: &AppHandle) -> tauri::Result<()> {
         let destination = destination(target);
         thread::spawn(move || match path.as_str() {
             // The panel stays open: its notice shows the progress or "已复制".
+            "/app/update" | "/app/upgrade-service" if crate::DOGFOOD.is_some() => {}
             "/app/upgrade-service" if PREVIEW => {}
             "/app/update" => open(&app, TRAY, UPDATE_PAGE),
             "/app/upgrade-service" => update::upgrade_service(&app),

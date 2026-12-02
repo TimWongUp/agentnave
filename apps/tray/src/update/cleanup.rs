@@ -57,6 +57,15 @@ pub(crate) fn prune(app: &Path, configurations: Option<Vec<String>>) {
         return;
     };
     let base = app.join("service");
+    // The local installer's recovery point can pin a pure release slot for longer than GRACE.
+    let recovery = match fs::read(app.join("local-install/rollback.json")) {
+        Ok(raw) => match serde_json::from_slice::<serde_json::Value>(&raw) {
+            Ok(record) => record["before_version"].as_str().map(str::to_owned),
+            Err(_) => return,
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return,
+    };
     let Ok(entries) = fs::read_dir(&base) else {
         return;
     };
@@ -83,6 +92,7 @@ pub(crate) fn prune(app: &Path, configurations: Option<Vec<String>>) {
     for version in versions {
         if version == active
             || Some(&version) == rollback.as_ref()
+            || Some(&version) == recovery.as_ref()
             || super::parse(&version) >= super::parse(&active)
             || configurations
                 .iter()
