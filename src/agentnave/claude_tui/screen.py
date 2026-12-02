@@ -63,19 +63,47 @@ def input_ready(text: str) -> bool:
     return len(lines) >= 2 and lines[0].startswith("❯") and RULE.fullmatch(lines[1]) is not None
 
 
+def has_paste_badge(text: str) -> bool:
+    """Match Claude's paste badge even when PTY wrapping splits it across rows."""
+    return any(
+        PASTE_BADGE.search(candidate) is not None
+        for candidate in (text, text.replace("\n", ""), " ".join(text.splitlines()))
+    )
+
+
 def input_text(text: str) -> str | None:
     """Read the live prompt without the surrounding conversation or input border."""
-    lines = dialog_region(text).splitlines()
-    for i, raw in enumerate(lines):
-        line = raw.lstrip()
-        if line.startswith("❯"):
-            end = max(
-                (j for j in range(i + 1, len(lines)) if RULE.fullmatch(lines[j].strip())),
-                default=len(lines),
-            )
-            words = [line[1:].strip(), *(following.strip() for following in lines[i + 1 : end])]
-            return "\n".join(words).strip()
-    return None
+    lines = ANSI.sub("", text).splitlines()
+    lower = max((i for i, line in enumerate(lines) if RULE.fullmatch(line.strip())), default=-1)
+    start: int | None = None
+    end = len(lines)
+    if lower > 0:
+        candidates = [
+            u
+            for u in range(lower - 1)
+            if RULE.fullmatch(lines[u].strip()) and lines[u + 1].lstrip().startswith("❯")
+        ]
+        if candidates:
+            lower_width = len(lines[lower].strip())
+            same_width = [u for u in candidates if len(lines[u].strip()) == lower_width]
+            start = (same_width[0] if same_width else candidates[0]) + 1
+            end = lower
+    if start is None:
+        region = dialog_region(text).splitlines()
+        for i, raw in enumerate(region):
+            if raw.lstrip().startswith("❯"):
+                lines = region
+                start = i
+                end = max(
+                    (j for j in range(i + 1, len(lines)) if RULE.fullmatch(lines[j].strip())),
+                    default=len(lines),
+                )
+                break
+    if start is None:
+        return None
+    first = lines[start].lstrip()[1:].strip()
+    words = [first, *(following.strip() for following in lines[start + 1 : end])]
+    return "\n".join(words).strip()
 
 
 def bottom_choices(region: str) -> str:

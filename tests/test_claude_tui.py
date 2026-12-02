@@ -1529,19 +1529,50 @@ def test_input_text_preserves_embedded_rules_and_cursors() -> None:
     with_cursor = f"{rule}\n❯ first line\n❯ 1. Yes\n{rule}\nstatus"
     assert tui.input_text(with_cursor) == "first line\n❯ 1. Yes"
 
+    with_rule_and_midline_cursor = (
+        f"{rule}\n❯ Review this:\n{rule}\nsee prompt ❯ here\n{rule}\nstatus"
+    )
+    assert (
+        tui.input_text(with_rule_and_midline_cursor) == f"Review this:\n{rule}\nsee prompt ❯ here"
+    )
+
+    with_rule_and_leading_cursor = f"{rule}\n❯ Review this:\n{rule}\n❯ short tail\n{rule}\nstatus"
+    assert tui.input_text(with_rule_and_leading_cursor) == f"Review this:\n{rule}\n❯ short tail"
+
+    with_shorter_scrollback_rule = (
+        f"{'─' * 20}\n❯ quoted\nreply\n{rule}\n❯ real input\n{rule}\nstatus"
+    )
+    assert tui.input_text(with_shorter_scrollback_rule) == "real input"
+
 
 @pytest.mark.parametrize(
-    ("prompt", "placeholder", "echoed_line", "expected_submit"),
+    ("prompt", "echoed_lines", "expected_submit"),
     [
-        ("hello\nworld", 'Try "other"', "prefix [Pasted text #1 +1 lines] suffix", 0.8),
-        ('Try "work"', 'Try "work"', 'Try "work"', 0.55),
+        ("hello\nworld", "prefix [Pasted text #1 +1 lines] suffix", 0.8),
+        ("hello\nworld", "prefix [Paste\r\nd text #1 +1 lines]", 0.8),
+        ("hello\nworld", "prefix [Pasted\r\ntext #1 +1 lines]", 0.8),
+        (
+            f"Review this:\n{'─' * 40}\n❯ short tail",
+            f"Review this:\r\n{'─' * 40}\r\n❯ short tail",
+            0.8,
+        ),
+        (
+            f"Review this:\n{'─' * 40}\nsee prompt ❯ here",
+            f"Review this:\r\n{'─' * 40}\r\nsee prompt ❯ here",
+            0.8,
+        ),
     ],
-    ids=["badge-surrounded", "placeholder-literal"],
+    ids=[
+        "badge-surrounded",
+        "badge-wrapped-midword",
+        "badge-wrapped-space",
+        "inline-rule-and-leading-cursor",
+        "inline-rule-and-midline-cursor",
+    ],
 )
-def test_delivery_matches_badge_with_surrounding_text_and_placeholder_literal(
+def test_delivery_matches_wrapped_badges_and_embedded_rules_with_cursors(
     prompt: str,
-    placeholder: str,
-    echoed_line: str,
+    echoed_lines: str,
     expected_submit: float,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1553,7 +1584,7 @@ def test_delivery_matches_badge_with_surrounding_text_and_placeholder_literal(
     turn = tui.Turn("sid")
     transcript = tui.Transcript("sid")
     screen = tui.Screen()
-    screen.feed(f"{rule}\r\n❯ {placeholder}\r\n{rule}".encode())
+    screen.feed(f'{rule}\r\n❯ Try "other"\r\n{rule}'.encode())
 
     def ignore_answers(_answers: tui.Answers, _directory: Path, _turn: tui.Turn) -> None:
         pass
@@ -1573,7 +1604,7 @@ def test_delivery_matches_badge_with_surrounding_text_and_placeholder_literal(
             turn.hook({"hook_event_name": "Stop", "background_tasks": []})
             return ""
         if tick == 40:
-            screen.feed(f"\x1b[2J\x1b[H{rule}\r\n❯ {echoed_line}\r\n{rule}".encode())
+            screen.feed(f"\x1b[2J\x1b[H{rule}\r\n❯ {echoed_lines}\r\n{rule}".encode())
         return screen.text()
 
     def read() -> list[dict[str, object]]:
@@ -1596,6 +1627,54 @@ def test_delivery_matches_badge_with_surrounding_text_and_placeholder_literal(
     tui.await_turn(cast(tui.Terminal, terminal), turn, transcript, tmp_path, prompt)
     assert turn.done and turn.user_seen and turn.error is None
     assert sent == [expected_submit]
+
+
+def test_delivery_does_not_submit_on_control_only_redraw_of_matching_placeholder(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rule = "─" * 40
+    tick = 0
+    sent: list[float] = []
+    outgoing = bytearray()
+    turn = tui.Turn("sid")
+    transcript = tui.Transcript("sid")
+    screen = tui.Screen()
+    screen.feed(f'{rule}\r\n❯ Try "work"\r\n{rule}'.encode())
+
+    def ignore_answers(_answers: tui.Answers, _directory: Path, _turn: tui.Turn) -> None:
+        pass
+
+    monkeypatch.setattr(tui.time, "monotonic", lambda: tick / 100)
+    monkeypatch.setattr(tui.Answers, "poll", ignore_answers)
+
+    def poll() -> str:
+        nonlocal tick
+        tick += 5
+        if tick >= 20 and outgoing.startswith(b"\x1b[200~"):
+            outgoing.clear()
+        if bytes(outgoing) == b"\r":
+            sent.append((tick - 5) / 100)
+            outgoing.clear()
+        if tick == 25:
+            screen.feed(b"\x1b[0m")
+        if tick >= 120:
+            turn.error = "stop-after-check"
+        return screen.text()
+
+    def no_rows() -> list[dict[str, object]]:
+        return []
+
+    monkeypatch.setattr(transcript, "read", no_rows)
+    terminal = SimpleNamespace(
+        outgoing=outgoing,
+        poll=poll,
+        screen=screen,
+        process=SimpleNamespace(poll=lambda: None),
+    )
+    tui.await_turn(cast(tui.Terminal, terminal), turn, transcript, tmp_path, 'Try "work"')
+    assert turn.error == "stop-after-check"
+    assert sent == []
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX PTY close path")
