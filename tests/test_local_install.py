@@ -1,0 +1,518 @@
+from __future__ import annotations
+
+import json
+import os
+import plistlib
+import sqlite3
+import stat
+import subprocess
+import sys
+import time
+from contextlib import closing
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("fcntl")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts import local_install as local  # noqa: E402
+
+pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="macOS app installation")
+
+
+def git(repo: Path, *args: str) -> str:
+    return subprocess.check_output(("git", "-C", repo, *args), text=True).strip()
+
+
+def commit(repo: Path, name: str, contents: str) -> str:
+    path = repo / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(contents)
+    git(repo, "add", name)
+    git(repo, "commit", "-qm", contents)
+    return git(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def example(tmp_path: Path) -> tuple[local.Layout, str, str]:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    git(repo, "config", "user.name", "Local Test")
+    git(repo, "config", "user.email", "local@example.invalid")
+    commit(repo, "apps/tray/src/update/local.rs", "local install support")
+    one = commit(repo, "release", "build one")
+    two = commit(repo, "release", "build two")
+    git(repo, "update-ref", "refs/remotes/origin/main", two)
+    data = tmp_path / "data"
+    return (
+        local.Layout(
+            repo,
+            tmp_path / "Applications/AgentNave.app",
+            "test.agentnave",
+            tmp_path / "app data",
+            data,
+            data,
+        ),
+        one,
+        two,
+    )
+
+
+def fake_bundle(tmp_path: Path, commit_id: str, dogfood: str | None) -> Path:
+    app = tmp_path / "built.app"
+    binary = app / "Contents/MacOS/agentnave-tray"
+    binary.parent.mkdir(parents=True)
+    version = f"1.17.0+t{commit_id}"
+    info = json.dumps({"install_version": version, "dogfood": dogfood})
+    binary.write_text(
+        f"""#!/bin/sh
+set -eu
+case "$1" in
+ --local-install-info) printf '%s\\n' '{info}' ;;
+ --prepare-embedded-service)
+    root="$2/service/{version}"
+    env="$root/tools/agentnave"
+    metadata="$env/lib/python3.12/site-packages/agentnave-{version}.dist-info"
+    mkdir -p "$root/bin" "$2/service/.leases" "$env/bin" "$metadata"
+    printf '1' > "$root/gc-v1"
+    touch "$2/service/.leases/{version}.lock"
+    printf 'Name: agentnave\\nVersion: {version}\\n\\n' > "$metadata/METADATA"
+    ln -sf /usr/bin/true "$env/bin/python"
+    printf '%s\\n' '#!/bin/sh' "'''exec' '$env/bin/python' \\"\\$0\\" \\"\\$@\\"" "' '''" > "$env/bin/agentnave-mcp"
+    chmod +x "$env/bin/agentnave-mcp"
+    ln -sf "$env/bin/agentnave-mcp" "$root/bin/agentnave-mcp"
+    ;;
+ --activate-embedded-service)
+    bin="$2/service/{version}/bin/agentnave-mcp"
+    mkdir -p "$2/service/bin"
+    printf '#!/bin/sh\\nexec "%s" "$@"\\n' "$bin" > "$2/service/bin/agentnave-mcp"
+    chmod +x "$2/service/bin/agentnave-mcp"
+    printf '{{"version":"%s","bin":"%s"}}\\n' '{version}' "$bin" > "$2/service/active.json"
+    ;;
+ *) exit 2 ;;
+esac
+"""
+    )
+    binary.chmod(0o755)
+    (app / "Contents/build").write_text(commit_id)
+    (app / "Contents/Info.plist").write_bytes(
+        local.plistlib.dumps(
+            {"CFBundleIdentifier": "test.agentnave", "CFBundleShortVersionString": "1.17.0"}
+        )
+    )
+    return app
+
+
+@pytest.fixture
+def desktop(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    opened: list[Path] = []
+
+    def build(layout: local.Layout, ref: str, label: str | None, workspace: Path) -> Path:
+        return fake_bundle(workspace, ref, label)
+
+    def open_app(layout: local.Layout) -> None:
+        if layout.app.exists():
+            opened.append(layout.app)
+
+    monkeypatch.setattr(local, "build_app", build)
+    monkeypatch.setattr(local, "open_app", open_app)
+    return opened
+
+
+def test_switches_two_merged_builds_and_rolls_back_without_losing_data(
+    example: tuple[local.Layout, str, str], desktop: list[Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    layout, one, two = example
+    layout.data.mkdir()
+    db = sqlite3.connect(layout.data / "state.db")
+    with db:
+        db.execute("PRAGMA journal_mode=wal")
+        db.execute("CREATE TABLE sessions (id INTEGER)")
+        db.execute("INSERT INTO sessions VALUES (1)")
+    (layout.data / "settings.json").write_text("{}")
+    (layout.data / "locks").mkdir()
+    (layout.data / "locks/lock").touch()
+
+    local.install(layout, one, False, False)
+    assert local.active_version(layout) == f"1.17.0+t{one}"
+    binary = layout.app / "Contents/MacOS/agentnave-tray"
+    assert json.loads(subprocess.check_output((binary, "--local-install-info")))["dogfood"] is None
+    launcher = layout.service / "bin/agentnave-mcp"
+    first_launcher = launcher.read_bytes()
+
+    receipts = layout.data / "connections"
+    receipts.mkdir()
+    for name, version, ended in [
+        ("codex", one, False),
+        ("gemini", two, False),
+        ("claude", one, True),
+    ]:
+        local.write_json(
+            receipts / f"{name}.json",
+            {
+                "version": 1,
+                "host": name,
+                "runtime_version": f"1.17.0+t{version}",
+                **({"ended_ms": 1} if ended else {}),
+            },
+        )
+    local.write_json(
+        receipts / f"0-{'a' * 32}.json",
+        {"version": 1, "host": "exited-host", "runtime_version": f"1.17.0+t{one}"},
+    )
+    capsys.readouterr()
+    local.install(layout, two, True, False)
+    status = json.loads(capsys.readouterr().out)
+    assert status["active_version"] == f"1.17.0+t{two}"
+    assert status["reconnect_hosts"] == ["codex"]
+    assert status["dogfood_file_exists"]
+    assert status["dogfood"]["dogfood"] == f"{two}@{two[:7]}"
+    assert launcher.read_bytes() != first_launcher
+    assert local.collect_slots(layout, True) == []  # active and immediate rollback are pinned
+    backup = layout.control / status["rollback"]["directory"]
+    assert stat.S_IMODE(backup.stat().st_mode) == 0o700
+    assert (backup / "data/settings.json").is_file()
+    assert not (backup / "data/state.db-wal").exists()
+    with closing(sqlite3.connect(backup / "data/state.db")) as saved:
+        assert saved.execute("SELECT * FROM sessions").fetchall() == [(1,)]
+    assert not (backup / "data/locks").exists()
+    assert not (backup / "data/connections").exists()
+
+    with db:
+        db.execute("INSERT INTO sessions VALUES (2)")
+    local.rollback(layout, False)
+    assert local.active_version(layout) == f"1.17.0+t{one}"
+    assert (layout.app / "Contents/build").read_text() == one
+    assert launcher.read_bytes() == first_launcher
+    assert db.execute("SELECT * FROM sessions").fetchall() == [(1,), (2,)]
+    assert not (layout.app_data / "dogfood.json").exists()
+    assert desktop == [layout.app, layout.app, layout.app]
+    db.close()
+
+
+def test_rollback_recovers_after_pointer_switch_without_candidate(
+    example: tuple[local.Layout, str, str], desktop: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout, one, two = example
+    local.install(layout, one, False, False)
+    real_switch = local.switch_bundle
+
+    def interrupted(staged: Path, installed: Path) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(local, "switch_bundle", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        local.install(layout, two, True, False)
+    assert local.active_version(layout) == f"1.17.0+t{two}"
+    record = local.recovery(layout)
+    assert record and record["phase"] == "switching"
+    (layout.app / "Contents/MacOS/agentnave-tray").unlink()  # queued app cannot start
+    monkeypatch.setattr(local, "switch_bundle", real_switch)
+    local.rollback(layout, False)
+    assert local.active_version(layout) == f"1.17.0+t{one}"
+    assert (layout.app / "Contents/build").read_text() == one
+    assert not layout.journal.exists()
+
+
+def test_schema_gate_and_copy_rollback_with_new_sessions(
+    example: tuple[local.Layout, str, str], desktop: list[Path]
+) -> None:
+    layout, _, two = example
+    changed = commit(layout.repo, local.SCHEMA_FILES[0], "sqlite schema change")
+    git(layout.repo, "update-ref", "refs/remotes/origin/main", changed)
+    local.install(layout, changed, False, False)
+    with pytest.raises(local.InstallError, match=r"sqlite3 \.backup"):
+        local.plan(layout, two)
+
+    copied = replace(
+        layout,
+        app=layout.app.with_name("Isolated.app"),
+        data=layout.data.parent / "isolated data",
+        app_data=layout.app_data.parent / "isolated app data",
+    )
+    copied.data.mkdir()
+    with closing(sqlite3.connect(copied.data / "state.db")) as db, db:
+        db.execute("CREATE TABLE sessions (id INTEGER)")
+        db.execute("INSERT INTO sessions VALUES (1)")
+    local.install(copied, two, False, False)
+    local.install(copied, changed, True, False)
+    session = copied.data / "new-session.json"
+    session.write_text("new")
+    with pytest.raises(local.InstallError, match="new-session.json"):
+        local.rollback(copied, False)
+    assert session.read_text() == "new"
+    session.unlink()
+    local.rollback(copied, False)
+    assert local.active_version(copied) == f"1.17.0+t{two}"
+
+
+def test_unmerged_live_and_embedded_terminal_are_rejected(
+    example: tuple[local.Layout, str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layout, _, two = example
+    unmerged = commit(layout.repo, "release", "unmerged build")
+    with pytest.raises(local.InstallError, match="未开放未合并分支试跑"):
+        local.install(layout, unmerged, True, True)
+    assert not layout.app_data.exists()
+    monkeypatch.setenv("AGENTNAVE_TRAY_TERMINAL", "1")
+    with pytest.raises(local.InstallError, match="托盘内嵌终端"):
+        local.install(layout, two, False, False)
+    assert not layout.app_data.exists()
+    monkeypatch.delenv("AGENTNAVE_TRAY_TERMINAL")
+    monkeypatch.setattr(local, "processes", lambda: {os.getppid(): (1, "/App/agentnave-tray")})
+    with pytest.raises(local.InstallError, match="托盘内嵌终端"):
+        local.plan(layout, two)
+    monkeypatch.setattr(local, "processes", dict)
+
+    live = layout.data / "live/connection.json"
+    live.parent.mkdir(parents=True)
+    live.write_text('{"version":2,"conversations":{"running":{}}}')
+    with pytest.raises(local.InstallError, match="正在运行"):
+        local.plan(layout, two)
+    stale = time.time() - 60
+    os.utime(live, (stale, stale))
+    (layout.repo / "uncommitted").touch()
+    assert local.plan(layout, two) == (two, [])
+
+
+def test_cleanup_keeps_slots_until_the_relay_releases_its_lease(
+    example: tuple[local.Layout, str, str], desktop: list[Path]
+) -> None:
+    from agentnave.service_lease import hold
+
+    layout, one, two = example
+    local.install(layout, one, False, False)
+    local.install(layout, two, False, False)
+    local.rollback(layout, False)
+    retired = f"1.17.0+t{two}"
+    root = layout.service / retired
+    lease = layout.service / ".leases" / f"{retired}.lock"
+    inode = lease.stat().st_ino
+    with hold(root / "tools/agentnave"):
+        assert local.collect_slots(layout, False) == []
+        assert root.is_dir()
+    assert local.collect_slots(layout, True) == [retired]
+    assert root.is_dir()
+    assert local.collect_slots(layout, False) == [retired]
+    assert not root.exists()
+    assert lease.stat().st_ino == inode
+
+
+@pytest.mark.parametrize("old_install", ["app", "service", "both"])
+def test_existing_install_requires_known_schema_baseline(
+    example: tuple[local.Layout, str, str],
+    old_install: str,
+) -> None:
+    layout, one, two = example
+    if old_install in ("app", "both"):
+        layout.app.parent.mkdir()
+        fake_bundle(layout.app.parent, one, None).rename(layout.app)
+    if old_install in ("service", "both"):
+        local.write_json(layout.service / "active.json", {"version": "1.17.0", "bin": "/old"})
+        local.write_json(
+            layout.control / "current.json", {"install_version": "1.17.0+tstale", "commit": two}
+        )
+    with pytest.raises(local.InstallError, match="git fetch --tags"):
+        local.plan(layout, two)
+    git(layout.repo, "tag", "v1.17.0", one)
+    assert local.plan(layout, two) == (two, [])
+
+
+@pytest.mark.parametrize("file", ["apps/tray/src/usage/db.rs", "apps/tray/src/isolated/store.rs"])
+def test_tray_sqlite_changes_are_blocked_on_default_data_root(
+    example: tuple[local.Layout, str, str],
+    file: str,
+) -> None:
+    layout, _, two = example
+    git(layout.repo, "tag", "v1.17.0", two)
+    local.write_json(layout.service / "active.json", {"version": "1.17.0", "bin": "/old"})
+    changed = commit(layout.repo, file, "new SQLite schema")
+    git(layout.repo, "update-ref", "refs/remotes/origin/main", changed)
+    with pytest.raises(local.InstallError, match=file):
+        local.plan(layout, changed)
+
+
+def test_copy_requires_all_three_paths_to_be_isolated(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
+    official_app = tmp_path / "Applications/AgentNave.app"
+    monkeypatch.setattr(local, "APP_PATH", official_app)
+    for name in ("AGENTNAVE_LOCAL_APP_PATH", "AGENTNAVE_LOCAL_APP_ID", "AGENTNAVE_DATA_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    formal = local.Layout.from_env()
+    formal_launcher = formal.service / local.FIXED_LAUNCHER
+    formal_launcher.parent.mkdir(parents=True)
+    formal_launcher.write_text("existing formal launcher")
+    copy = tmp_path / "studio-copy"
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(copy))
+    assert local.main(["install", "--ref", "origin/main"]) == 1
+    assert "须一起使用默认路径" in capsys.readouterr().err
+    assert formal_launcher.read_text() == "existing formal launcher"
+    assert not formal.control.exists()
+
+    sandbox_app = tmp_path / "check/AgentNave.app"
+    monkeypatch.setenv("AGENTNAVE_LOCAL_APP_PATH", str(sandbox_app))
+    with pytest.raises(local.InstallError, match="须一起使用默认路径"):
+        local.Layout.from_env()
+    monkeypatch.setenv("AGENTNAVE_LOCAL_APP_ID", "test.agentnave.sandbox")
+    sandbox = local.Layout.from_env()
+    assert (sandbox.app, sandbox.data) == (sandbox_app, copy)
+    assert sandbox.app_data != formal.app_data
+    sandbox.app_data.mkdir()
+    sandbox.service.symlink_to(formal.service, target_is_directory=True)
+    with pytest.raises(local.InstallError, match="须留在独立"):
+        local.Layout.from_env()
+    monkeypatch.delenv("AGENTNAVE_DATA_DIR")
+    with pytest.raises(local.InstallError, match="须一起使用默认路径"):
+        local.Layout.from_env()
+
+
+def test_first_install_rollback_blocks_referenced_launcher(
+    example: tuple[local.Layout, str, str],
+    desktop: list[Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    layout, one, _ = example
+    home = tmp_path / "host-home"
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
+    local.install(layout, one, False, False)
+    launcher = layout.service / local.FIXED_LAUNCHER
+    claude = home / ".claude.json"
+    codex = home / ".codex/config.toml"
+    local.write_json(claude, {"mcpServers": {"agentnave": {"command": str(launcher)}}})
+    codex.parent.mkdir()
+    codex.write_text(f"[mcp_servers.agentnave]\ncommand = '{launcher}'\n")
+    before = {path: path.read_bytes() for path in (claude, codex, layout.journal, launcher)}
+    with pytest.raises(local.InstallError, match="仍引用固定启动器") as blocked:
+        local.rollback(layout, False)
+    assert str(claude) in str(blocked.value)
+    assert str(codex) in str(blocked.value)
+    assert {path: path.read_bytes() for path in before} == before
+    assert layout.app.exists()
+    claude.unlink()
+    codex.write_text(f"[mcp_servers.agentnave]\ncommand = '{launcher}-different'\n")
+    local.rollback(layout, False)
+    assert not launcher.exists()
+    assert not layout.app.exists()
+    assert codex.exists()
+
+
+@pytest.mark.parametrize("damage", ["dist-info", "interpreter", "launcher"])
+def test_rollback_rejects_an_incomplete_old_slot(
+    example: tuple[local.Layout, str, str],
+    desktop: list[Path],
+    damage: str,
+) -> None:
+    layout, one, two = example
+    local.install(layout, one, False, False)
+    local.install(layout, two, True, False)
+    version = f"1.17.0+t{one}"
+    environment = layout.service / version / "tools/agentnave"
+    if damage == "dist-info":
+        (
+            environment / f"lib/python3.12/site-packages/agentnave-{version}.dist-info/METADATA"
+        ).unlink()
+    elif damage == "interpreter":
+        script = environment / "bin/agentnave-mcp"
+        script.write_text(f"#!{environment}/bin/missing-python\n")
+    else:
+        (environment / "bin/agentnave-mcp").chmod(0o644)
+    active = layout.service / "active.json"
+    installed_app = layout.app / "Contents/build"
+    before = {path: path.read_bytes() for path in (layout.journal, active, installed_app)}
+    with pytest.raises(local.InstallError, match="原服务槽位不完整"):
+        local.rollback(layout, False)
+    assert {path: path.read_bytes() for path in before} == before
+
+
+def test_cleanup_removes_only_expired_unreferenced_backups(
+    example: tuple[local.Layout, str, str],
+    desktop: list[Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    layout, one, two = example
+    monkeypatch.setattr(local.Layout, "from_env", staticmethod(lambda: layout))
+    local.install(layout, one, False, False)
+    old = local.recovery(layout)
+    assert old
+    local.install(layout, two, True, False)
+    current = local.recovery(layout)
+    assert current
+    orphan = layout.control / old["directory"]
+    pinned = layout.control / current["directory"]
+    recent = layout.control / "backup-recent"
+    recent.mkdir()
+    expiration = time.time() - local.BACKUP_GRACE - 60
+    for path in (orphan, pinned):
+        os.utime(path, (expiration, expiration))
+    capsys.readouterr()
+    assert local.main(["cleanup", "--dry-run"]) == 0
+    assert json.loads(capsys.readouterr().out)["backups"] == [orphan.name]
+    assert orphan.exists()
+    assert local.main(["cleanup"]) == 0
+    assert json.loads(capsys.readouterr().out)["backups"] == [orphan.name]
+    assert not orphan.exists()
+    assert pinned.exists() and recent.exists()
+
+
+def test_rollback_launcher_guard_checks_named_accounts_project_and_old_app_without_launcher(
+    example: tuple[local.Layout, str, str],
+    desktop: list[Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    layout, one, _ = example
+    home = tmp_path / "host-home"
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
+    # Existing App without any prior fixed launcher must still trigger the guard on rollback.
+    local.git(layout, "tag", "v1.17.0", one)
+    (layout.app / "Contents").mkdir(parents=True)
+    (layout.app / "Contents/Info.plist").write_bytes(
+        plistlib.dumps(
+            {
+                "CFBundleIdentifier": layout.app_id,
+                "CFBundleShortVersionString": "1.17.0",
+            }
+        )
+    )
+    project = tmp_path / "project-dir"
+    (project / ".git").mkdir(parents=True)
+    sub = project / "nested"
+    sub.mkdir()
+    monkeypatch.chdir(sub)
+    named = tmp_path / "claude-personal"
+    local.write_json(
+        layout.data / "accounts.json",
+        {"version": 1, "accounts": [{"id": "p", "provider": "claude", "dir": str(named)}]},
+    )
+    local.install(layout, one, False, False)
+    launcher = layout.service / local.FIXED_LAUNCHER
+    named_cfg = named / ".claude.json"
+    proj_codex = project / ".codex/config.toml"
+    local.write_json(named_cfg, {"mcpServers": {"agentnave": {"command": str(launcher)}}})
+    proj_codex.parent.mkdir()
+    proj_codex.write_text(f"[mcp_servers.agentnave]\ncommand = '{launcher}'\n")
+    with pytest.raises(local.InstallError, match="仍引用固定启动器") as blocked:
+        local.rollback(layout, False)
+    assert str(named_cfg) in str(blocked.value)
+    assert str(proj_codex) in str(blocked.value)
+    named_cfg.unlink()
+    proj_codex.unlink()
+    local.rollback(layout, False)
+    assert not launcher.exists()
+
+
+def test_empty_active_version_fails_closed_for_schema_baseline(
+    example: tuple[local.Layout, str, str],
+) -> None:
+    layout, _, _ = example
+    local.write_json(layout.service / "active.json", {"version": ""})
+    assert local.schema_baselines(layout) is None

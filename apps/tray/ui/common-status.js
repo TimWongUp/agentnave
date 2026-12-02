@@ -25,6 +25,7 @@
     return update?.step === "download" && update.total > 0 ? ` ${Math.min(100, Math.floor(update.downloaded / update.total * 100))}%` : "";
   }
   function render() {
+    button.hidden = Boolean(status?.dogfood);
     const update = status?.update?.state;
     const service = status?.service?.state;
     const busy = update === "installing" || ["upgrading", "installing"].includes(service);
@@ -91,6 +92,7 @@
     if (shown) setTimeout(() => { if (note === shown) { note = null; render(); } }, 6000);
   }
   button.addEventListener("click", () => {
+    if (status?.dogfood) return;
     if (!actionable()) checkQuietly();
     else if (short) location.href = "/app/update";
     else AN.updateFlow();

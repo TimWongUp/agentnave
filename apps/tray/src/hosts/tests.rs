@@ -948,6 +948,24 @@ fn connection_receipts_confirm_interfaces_and_fresh_sessions_without_hiding_stal
     save(&dir.join("new.json"), &receipt.to_string());
     assert_eq!(hosts.state(&h)["reload"]["state"], "required");
     assert_eq!(hosts.state(&h)["reload"]["reason"], "stale");
+    let tools = hosts.context.home.join(".local/share/uv/tools");
+    let site = tools.join("agentnave/lib/python3.12/site-packages");
+    fs::rename(
+        site.join("agentnave-0.22.0.dist-info"),
+        site.join("agentnave-0.22.0+tnew.dist-info"),
+    )
+    .unwrap();
+    receipt["runtime_version"] = json!("0.22.0+told");
+    save(&dir.join("new.json"), &receipt.to_string());
+    assert_eq!(hosts.state(&h)["reload"]["reason"], "stale");
+    receipt["runtime_version"] = json!("0.22.0+tnew");
+    save(&dir.join("new.json"), &receipt.to_string());
+    assert_eq!(hosts.state(&h)["reload"]["state"], "current");
+    fs::rename(
+        site.join("agentnave-0.22.0+tnew.dist-info"),
+        site.join("agentnave-0.22.0.dist-info"),
+    )
+    .unwrap();
     let started = receipt["started_ms"].clone();
     // Missing versions are behind regardless of start time or tool-delivery evidence.
     for start in [json!(1), json!(u64::MAX), Value::Null] {

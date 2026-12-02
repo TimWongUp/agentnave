@@ -5,11 +5,11 @@
 ## 首次评审
 
 ```text
-候选：head <完整 SHA>，base <完整 SHA>，git diff <base>...<head>；cwd 为候选所在仓库根目录
+候选：head <完整 SHA>，base <完整 SHA>；有目标分支时 base 为合并基，git diff <base>...<head>；无独立目标分支时 base 为任务开始前记录且经 git merge-base --is-ancestor 验证的完整 SHA，git diff <base>..<head>，禁止猜测 HEAD~1。cwd 为候选所在仓库根目录
 意图：<这次改动要解决什么，一两句>
 行为变化：<boss 写的摘要：哪些可观察行为变了、哪些故意没变>
 已通过的检查：<lint、类型、测试、项目检查脚本，各注明命令；这些能报的问题不用再报>
-证据边界：<REVIEW.md、规格、Issue、ADR、PR 的路径或 URL>
+证据边界：<REVIEW.md、规格、Issue、ADR、PR 的路径或 URL；没有 PR、Issue 或 ADR 时，写当前会话已确认的需求与验收标准>
 视角：<从 lenses.md 选的视角，正确性必含>
 失败假设：<本工位负责的可证伪假设，每条写成具体入口>
 止损：某个假设要越出证据边界取证（反汇编、通读无关子系统）时，记为未验证、不再深挖，其余照常查完。

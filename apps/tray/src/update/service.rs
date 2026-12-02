@@ -6,7 +6,7 @@ pub(crate) use history::{has_tool_history, tool_change};
 
 #[allow(dead_code)]
 pub(crate) fn install_service(uv: &Path, dirs: &ToolDirs) -> Result<(), String> {
-    install_service_version(uv, dirs, VERSION, None)
+    install_service_version(uv, dirs, INSTALL_VERSION, None)
 }
 
 /// The same directories with uv's dependency index pointed at a reachable mirror.
@@ -40,8 +40,8 @@ pub(crate) fn install_service_version(
     version: &str,
     archive: Option<&[u8]>,
 ) -> Result<(), String> {
-    let embedded = if version == VERSION {
-        extract_wheel(EMBEDDED_WHEEL, VERSION)
+    let embedded = if version == INSTALL_VERSION {
+        Some(extract_wheel(EMBEDDED_WHEEL, INSTALL_VERSION).ok_or("内嵌 wheel 版本不匹配")?)
     } else {
         archive.and_then(|bytes| wheel_from_archive(bytes, version))
     };
@@ -190,7 +190,7 @@ pub(crate) fn service_for_app(app: &AppHandle) -> Value {
 
 /// The upgrade note for an installed version that is older than this app.
 pub(crate) fn outdated_note(installed: String) -> Value {
-    if parse(&installed) >= parse(VERSION) {
+    if parse(&installed) >= parse(INSTALL_VERSION) {
         return Value::Null;
     }
     let command = format!("uv tool install --force --python 3.12 \"git+{REPOSITORY}@v{VERSION}\"");
@@ -257,27 +257,30 @@ pub(crate) fn active_version(app_data: &Path) -> Option<String> {
 /// This version's own tool and bin directories, so an upgrade never touches the files the
 /// running service executes (Windows refuses to remove them; POSIX would unlink them under it).
 pub(crate) fn version_dirs(app: &AppHandle, dirs: &ToolDirs, version: &str) -> Option<ToolDirs> {
-    let root = app
-        .path()
-        .app_data_dir()
-        .ok()?
-        .join("service")
-        .join(version);
-    Some(ToolDirs {
+    Some(slot_dirs(&app.path().app_data_dir().ok()?, dirs, version))
+}
+
+pub(super) fn slot_dirs(app_data: &Path, dirs: &ToolDirs, version: &str) -> ToolDirs {
+    let root = app_data.join("service").join(version);
+    ToolDirs {
         home: dirs.home.clone(),
         tools: root.join("tools"),
         bin: root.join("bin"),
         network: dirs.network.clone(),
-    })
+    }
 }
 
 /// Point the hosts at this install once it is complete.
 pub(crate) fn write_active(app: &AppHandle, version: &str, dirs: &ToolDirs) -> Result<(), String> {
-    let base = app
+    let app_data = app
         .path()
         .app_data_dir()
-        .map_err(|error| error.to_string())?
-        .join("service");
+        .map_err(|error| error.to_string())?;
+    activate_slot(&app_data, version, dirs)
+}
+
+pub(super) fn activate_slot(app_data: &Path, version: &str, dirs: &ToolDirs) -> Result<(), String> {
+    let base = app_data.join("service");
     std::fs::create_dir_all(&base).map_err(|error| error.to_string())?;
     let name = if cfg!(windows) {
         "agentnave-mcp.exe"
@@ -286,7 +289,7 @@ pub(crate) fn write_active(app: &AppHandle, version: &str, dirs: &ToolDirs) -> R
     };
     let launcher = dirs.bin.join(name);
     let value = json!({"version": version, "bin": launcher.to_string_lossy()});
-    let previous = active_version(base.parent().ok_or("无法定位应用数据目录")?);
+    let previous = active_version(app_data);
     // The lower bound avoids calling a process started during the switch an old one.
     let switched_at = std::time::SystemTime::now();
     write_active_manifest(&base, &value)?;
@@ -354,11 +357,7 @@ pub(crate) fn service(tools: &Option<PathBuf>) -> Value {
     let Some(installed) = installed_version(&tools.join("agentnave")) else {
         return Value::Null;
     };
-    if parse(&installed) >= parse(VERSION) {
-        return Value::Null;
-    }
-    let command = format!("uv tool install --force --python 3.12 \"git+{REPOSITORY}@v{VERSION}\"");
-    json!({"state": "outdated", "version": installed, "error": null, "command": command})
+    outdated_note(installed)
 }
 
 /// The version in `agentnave-<version>.dist-info` inside a uv tool environment.

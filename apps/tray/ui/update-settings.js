@@ -10,8 +10,9 @@
   let statusPollTimer = null;
   function isVersionOlder(a, b) {
     if (!a || !b) return false;
-    const partsA = String(a).replace(/^v/, "").split(".").map(Number);
-    const partsB = String(b).replace(/^v/, "").split(".").map(Number);
+    const parts = (version) => String(version).replace(/^v/, "").split("+", 1)[0].split(".").map(Number);
+    const partsA = parts(a);
+    const partsB = parts(b);
     for (let i = 0; i < Math.max(partsA.length, partsB.length); i++) {
       const numA = partsA[i] || 0;
       const numB = partsB[i] || 0;
@@ -42,11 +43,17 @@
   function renderUpdates() {
     if (!appStatus) return;
 
-    $("app-version").textContent = appStatus.version ? `v${appStatus.version}` : "—";
+    const version = appStatus.install_version || appStatus.version;
+    const dogfood = Boolean(appStatus.dogfood);
+    $("app-version").textContent = version ? `v${version}` : "—";
     const appBadge = $("app-badge");
     const updateInfo = appStatus.update;
 
-    if (updateInfo?.state === "available") {
+    if (dogfood) {
+      appBadge.hidden = false;
+      appBadge.className = "tag available";
+      appBadge.textContent = L(`试跑 · ${appStatus.dogfood}`, `Dogfood · ${appStatus.dogfood}`);
+    } else if (updateInfo?.state === "available") {
       appBadge.hidden = false;
       appBadge.className = "tag available";
       appBadge.textContent = L(`发现新版 v${updateInfo.version}`, `New version v${updateInfo.version}`);
@@ -68,6 +75,9 @@
 
     const serviceInfo = appStatus.service;
     renderServiceStatus(serviceInfo);
+    $("update-check-row").hidden = dogfood;
+    $("update-auto-check").hidden = dogfood;
+    $("update-action-area").hidden = dogfood;
 
     $("last-checked").textContent = formatTime(appStatus.last_checked);
 
@@ -94,7 +104,7 @@
 
     // One action at a time: with an update found, "更新" leads and checking again stays secondary.
     const updateBadge = $("update-badge");
-    const showUpdateBadge = hasUpdate || updateInfo?.state === "installing";
+    const showUpdateBadge = !dogfood && (hasUpdate || updateInfo?.state === "installing");
     updateBadge.hidden = !showUpdateBadge;
     const updateBadgeTip = updateInfo?.state === "installing"
       ? L("正在更新", "Updating")
@@ -188,6 +198,7 @@
   // Opening this tab follows the selected automatic interval. A failed silent check is retried
   // after ten minutes, like the background loop.
   async function checkIfStale() {
+    if (appStatus?.dogfood) return;
     const hours = await window.AgentNaveAboutSettings?.interval() ?? 4;
     if (!hours) return;
     const update = appStatus?.update?.state;
@@ -198,6 +209,7 @@
   }
 
   async function triggerCheckUpdate(quiet = false) {
+    if (appStatus?.dogfood) return;
     const btnCheck = $("btn-check-update");
     btnCheck.disabled = true;
     const previous = appStatus;

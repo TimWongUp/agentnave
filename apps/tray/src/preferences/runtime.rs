@@ -189,7 +189,7 @@ pub fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         true,
         None::<&str>,
     )?;
-    let menu = if crate::PREVIEW {
+    let menu = if crate::PREVIEW || crate::DOGFOOD.is_some() {
         Menu::with_items(app, &[&open, &settings, &quit])?
     } else {
         Menu::with_items(app, &[&open, &settings, &check, &quit])?

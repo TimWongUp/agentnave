@@ -432,6 +432,7 @@ pub(super) fn command(program: &Path, args: &[String], cwd: &Path) -> CommandBui
         command.env("PATH", path);
     }
     command.env("TERM", "xterm-256color");
+    command.env("AGENTNAVE_TRAY_TERMINAL", "1");
     command.env("COLORTERM", "truecolor");
     if std::env::var_os("LANG").is_none() && std::env::var_os("LC_ALL").is_none() {
         command.env("LANG", "en_US.UTF-8");

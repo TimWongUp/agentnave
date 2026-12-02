@@ -1,6 +1,22 @@
 use std::hash::Hasher;
 
 fn main() {
+    let version = install_version();
+    println!("cargo:rustc-env=AGENTNAVE_INSTALL_VERSION={version}");
+    println!("cargo:rerun-if-env-changed=AGENTNAVE_DOGFOOD");
+    println!("cargo:rerun-if-env-changed=AGENTNAVE_PREVIEW");
+    assert!(
+        std::env::var_os("AGENTNAVE_DOGFOOD").is_none()
+            || std::env::var_os("AGENTNAVE_PREVIEW").is_none(),
+        "AGENTNAVE_DOGFOOD and AGENTNAVE_PREVIEW cannot be combined"
+    );
+    assert!(
+        std::env::var("AGENTNAVE_DOGFOOD").map_or_else(
+            |error| error == std::env::VarError::NotPresent,
+            |label| !label.trim().is_empty()
+        ),
+        "AGENTNAVE_DOGFOOD requires a nonempty UTF-8 label"
+    );
     // Embed the entire matching Skills, including references, without a runtime checkout.
     let skills = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap())
         .join("../../skills");
@@ -52,7 +68,7 @@ fn main() {
         source,
     )
     .unwrap();
-    write_embedded_wheel(&skills);
+    write_embedded_wheel(&skills, &version);
     tauri_build::build()
 }
 
@@ -88,17 +104,59 @@ fn collect(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<(String,
     }
 }
 
-fn write_embedded_wheel(skills: &std::path::Path) {
+fn install_version() -> String {
+    println!("cargo:rerun-if-env-changed=AGENTNAVE_BUILD_ID");
+    let base = std::env::var("CARGO_PKG_VERSION").unwrap();
+    let Some(id) = std::env::var_os("AGENTNAVE_BUILD_ID") else {
+        return base;
+    };
+    let id = id.to_str().expect("AGENTNAVE_BUILD_ID must be ASCII");
+    assert!(
+        id.split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric())),
+        "AGENTNAVE_BUILD_ID must contain dot-separated ASCII alphanumeric segments"
+    );
+    // Match the local-version spelling uv uses for installed metadata.
+    let id = id
+        .split('.')
+        .map(|part| {
+            if part.bytes().all(|b| b.is_ascii_digit()) {
+                let digits = part.trim_start_matches('0');
+                if digits.is_empty() { "0" } else { digits }.to_owned()
+            } else {
+                part.to_ascii_lowercase()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(".");
+    format!("{base}+{id}")
+}
+
+fn write_embedded_wheel(skills: &std::path::Path, version: &str) {
     let manifest_dir = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let pkg = manifest_dir.join("../../src/agentnave");
     println!("cargo:rerun-if-changed={}", pkg.display());
-    let version = std::env::var("CARGO_PKG_VERSION").unwrap();
     let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
     let mut pkg_files = Vec::new();
     collect(&pkg, &pkg, &mut pkg_files);
     pkg_files.sort();
     for (rel, path) in pkg_files {
-        entries.push((format!("agentnave/{rel}"), std::fs::read(path).unwrap()));
+        let mut bytes = std::fs::read(path).unwrap();
+        if rel == "__init__.py"
+            && let Some((base, _)) = version.split_once('+')
+        {
+            let text = String::from_utf8(bytes).unwrap();
+            let original = format!("__version__ = \"{base}\"");
+            assert_eq!(
+                text.matches(&original).count(),
+                1,
+                "service version differs from tray"
+            );
+            bytes = text
+                .replace(&original, &format!("__version__ = \"{version}\""))
+                .into_bytes();
+        }
+        entries.push((format!("agentnave/{rel}"), bytes));
     }
     for skill in [
         "agentnave-manager",

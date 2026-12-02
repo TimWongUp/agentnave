@@ -92,6 +92,8 @@ Grok Bot 只能在 Linux 上接入，不支持 macOS 和 Windows App，也看不
    用 agentnave 让两位员工各自回答一遍：这个仓库是做什么的？
    ```
 
+从源码构建并在本机切换到已合入的提交，可以用 [macOS 安装与回滚脚本](docs/installation.md#local-macos-builds)。
+
 ### 方式二：手动安装（Linux，或不装 App）
 
 当前配套版本是 **`v1.17.0`**，运行时和 Skill 都要从这个 tag 安装：

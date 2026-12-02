@@ -195,14 +195,28 @@ fn last_checked_is_utc_rfc3339() {
 #[test]
 fn extracts_embedded_wheel_from_gzip_archive_and_parses_proxy() {
     use std::io::Write;
-    let wheel = extract_wheel(EMBEDDED_WHEEL, VERSION).expect("embedded wheel");
+    let wheel = extract_wheel(EMBEDDED_WHEEL, INSTALL_VERSION).expect("embedded wheel");
     assert!(wheel.starts_with(b"PK\x03\x04"));
+    for entry in [
+        format!("agentnave-{INSTALL_VERSION}.dist-info/METADATA"),
+        format!("Version: {INSTALL_VERSION}\n"),
+        format!("__version__ = \"{INSTALL_VERSION}\""),
+    ] {
+        assert!(
+            wheel
+                .windows(entry.len())
+                .any(|bytes| bytes == entry.as_bytes())
+        );
+    }
+    if INSTALL_VERSION != VERSION {
+        assert!(extract_wheel(EMBEDDED_WHEEL, VERSION).is_none());
+    }
     let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     gz.write_all(b"tar-header-padding").unwrap();
     gz.write_all(EMBEDDED_WHEEL).unwrap();
     let archive = gz.finish().unwrap();
     assert_eq!(
-        wheel_from_archive(&archive, VERSION).as_deref(),
+        wheel_from_archive(&archive, INSTALL_VERSION).as_deref(),
         Some(wheel.as_slice())
     );
     assert_eq!(wheel_from_archive(&archive, "99.99.99"), None);
@@ -225,6 +239,28 @@ fn a_service_at_or_above_this_build_is_left_alone() {
     assert!(!should_install(Some("0.60.0"), "0.59.1"));
     assert!(should_install(Some("0.58.0"), "0.59.1"));
     assert!(should_install(None, "0.59.1"));
+    assert!(should_install(Some("1.17.4+told.5"), "1.17.5+tnew"));
+    assert!(!should_install(Some("1.17.5+told"), "1.17.5+tnew"));
+    assert_eq!(parse("1.17.5+t123.9"), vec![1, 17, 5]);
+    assert_eq!(outdated_note(format!("{VERSION}+told")), Value::Null);
+    assert_eq!(outdated_note("0.0.1+told".into())["version"], "0.0.1+told");
+}
+
+#[test]
+fn build_status_disables_online_updates_in_dogfood() {
+    let available = json!({"update":{"state":"available"}});
+    let release = with_build_status(available.clone(), None);
+    assert_eq!(release["update"], available["update"]);
+    assert_eq!(release["dogfood"], Value::Null);
+    let status = with_build_status(available.clone(), Some("fix-foo@1234abc"));
+    assert_eq!(status["update"], Value::Null);
+    assert_eq!(status["dogfood"], "fix-foo@1234abc");
+    assert_eq!(status["version"], VERSION);
+    assert_eq!(status["install_version"], INSTALL_VERSION);
+    assert_eq!(
+        with_build_status(available, crate::DOGFOOD)["dogfood"],
+        json!(crate::DOGFOOD)
+    );
 }
 
 #[test]

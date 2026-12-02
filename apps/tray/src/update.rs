@@ -21,8 +21,11 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 
 mod cleanup;
 pub(crate) use cleanup::prune;
+#[cfg(target_os = "macos")]
+pub(crate) mod local;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const INSTALL_VERSION: &str = env!("AGENTNAVE_INSTALL_VERSION");
 /// Automatic checks run at start and then every four hours by default; the menu can check at any time.
 pub const EVERY: Duration = Duration::from_secs(4 * 60 * 60);
 /// How often the App looks whether an automatic check is due. A sleeping thread does not count
@@ -371,6 +374,9 @@ async fn finish_check(app: AppHandle, manual: bool, before: Phase) {
 /// Look for a newer release. Automatic checks stay silent when offline or before any release
 /// carries an update manifest; a check from the menu reports the failure.
 pub fn check(app: &AppHandle, manual: bool) {
+    if crate::DOGFOOD.is_some() {
+        return;
+    }
     let Some(before) = app.state::<Updates>().begin() else {
         return;
     };
@@ -381,6 +387,9 @@ pub fn check(app: &AppHandle, manual: bool) {
 /// skipped while the setting is off. The loop calls this every `POLL` and keeps going, so a
 /// changed setting applies with the next round.
 pub fn auto_check(app: &AppHandle) {
+    if crate::DOGFOOD.is_some() {
+        return;
+    }
     let preferences = crate::preferences::read(&crate::preferences::dir()).unwrap_or_default();
     let Some(every) = automatic_check_interval(&preferences) else {
         return;
@@ -428,6 +437,9 @@ fn automatic_check_interval(preferences: &Map<String, Value>) -> Option<Duration
 /// read again by every status. `manual=false` (`?quiet=1`, the settings page opening) fails
 /// silently like the automatic checks.
 pub fn check_now(app: &AppHandle, manual: bool) -> Value {
+    if crate::DOGFOOD.is_some() {
+        return status(app);
+    }
     match app.state::<Updates>().begin() {
         Some(before) => tauri::async_runtime::block_on(finish_check(app.clone(), manual, before)),
         None => {
@@ -445,6 +457,11 @@ pub fn check_now(app: &AppHandle, manual: bool) -> Value {
 /// Install the cached app update, or only upgrade the service with `?service=1`.
 /// The receipt distinguishes a new start (including a fast failure) from an old status.
 pub fn apply(app: &AppHandle, service_only: bool) -> Value {
+    if crate::DOGFOOD.is_some() {
+        let mut value = status(app);
+        value["started"] = json!(false);
+        return value;
+    }
     let outdated = service_for_app(app).is_object();
     let started = match app.state::<Updates>().claim(service_only, outdated) {
         Claim::Install(update) => {
@@ -521,6 +538,9 @@ fn brief(text: &str) -> String {
 /// download or service upgrade changes nothing; the service upgrade is skipped when it is not
 /// uv-installed or already new enough. A failure keeps the update, so a retry needs no new check.
 fn install(app: &AppHandle, mut update: Update) {
+    if crate::DOGFOOD.is_some() {
+        return;
+    }
     let app = app.clone();
     update.timeout = Some(DOWNLOAD_TIMEOUT);
     tauri::async_runtime::spawn(async move {
@@ -739,16 +759,28 @@ pub fn status(app: &AppHandle) -> Value {
             json!({"state": "failed", "version": retry, "error": error, "step": step})
         }
     };
-    json!({
-        "version": VERSION,
-        "update": update,
-        "service": service_state(service_for_app(app), upgrade),
-        "last_checked": checked.map(rfc3339),
-        // False when the last check, silent ones included, got no answer from any source.
-        "check_answered": checked.is_none() || checked == answered,
-        "elapsed": started.filter(|_| running).map(|at| at.elapsed().as_secs()),
-        "updated": updated,
-    })
+    with_build_status(
+        json!({
+            "update": update,
+            "service": service_state(service_for_app(app), upgrade),
+            "last_checked": checked.map(rfc3339),
+            // False when the last check, silent ones included, got no answer from any source.
+            "check_answered": checked.is_none() || checked == answered,
+            "elapsed": started.filter(|_| running).map(|at| at.elapsed().as_secs()),
+            "updated": updated,
+        }),
+        crate::DOGFOOD,
+    )
+}
+
+fn with_build_status(mut status: Value, dogfood: Option<&str>) -> Value {
+    status["version"] = json!(VERSION);
+    status["install_version"] = json!(INSTALL_VERSION);
+    status["dogfood"] = json!(dogfood);
+    if dogfood.is_some() {
+        status["update"] = Value::Null;
+    }
+    status
 }
 
 /// The outdated note combined with what a one-click upgrade is doing or did.
@@ -761,7 +793,7 @@ fn service_state(mut service: Value, upgrade: Upgrade) -> Value {
         }
         Upgrade::Failed(error) => service = json!({"state": "failed", "error": error}),
         Upgrade::Done(at) if service.is_null() && at.elapsed() < UPGRADED_NOTE => {
-            service = json!({"state": "done", "version": VERSION, "error": null});
+            service = json!({"state": "done", "version": INSTALL_VERSION, "error": null});
         }
         _ => {}
     }
@@ -788,7 +820,7 @@ fn should_install(current: Option<&str>, target: &str) -> bool {
 }
 
 pub fn upgrade_service(app: &AppHandle) {
-    if app.state::<Updates>().claim_upgrade() {
+    if crate::DOGFOOD.is_none() && app.state::<Updates>().claim_upgrade() {
         finish_upgrade(app);
     }
 }
@@ -802,17 +834,17 @@ fn finish_upgrade(app: &AppHandle) {
             .app_data_dir()
             .ok()
             .and_then(|data| active_version(&data));
-        if !should_install(current.as_deref(), VERSION) {
+        if !should_install(current.as_deref(), INSTALL_VERSION) {
             return Ok(());
         }
         let dirs = service_dirs(app).ok_or("宿主目录检测尚未完成，请刷新检测后重试")?;
         let uv = find_uv().ok_or("未找到 uv，请先安装 uv 后重试")?;
         // Install beside the running service instead of over it; the active manifest then moves
         // the hosts over, which takes effect when each host next starts its server.
-        let target = version_dirs(app, &dirs, VERSION).ok_or("无法定位应用数据目录")?;
-        install_service_version(&uv, &target, VERSION, None)?;
+        let target = version_dirs(app, &dirs, INSTALL_VERSION).ok_or("无法定位应用数据目录")?;
+        install_service_version(&uv, &target, INSTALL_VERSION, None)?;
         cleanup::register(&target.tools.join("agentnave"));
-        write_active(app, VERSION, &target)?;
+        write_active(app, INSTALL_VERSION, &target)?;
         app.state::<crate::Tray>().reader.refresh_hosts();
         Ok(())
     })();
@@ -837,6 +869,9 @@ pub fn service_command() -> String {
 
 /// Claim before spawning, so POST returns immediately and progress is visible on the next GET.
 pub fn install_service_now(app: &AppHandle) -> Value {
+    if crate::DOGFOOD.is_some() {
+        return json!({"ok": false, "message": "请通过本机安装脚本切换试跑服务"});
+    }
     let updates = app.state::<Updates>();
     {
         let mut state = updates.lock();
@@ -909,6 +944,8 @@ fn output_within(command: Command, limit: Duration) -> Result<std::process::Outp
 
 pub(crate) fn parse(version: &str) -> Vec<u64> {
     version
+        .split_once('+')
+        .map_or(version, |(base, _)| base)
         .split('.')
         .map(|part| part.parse().unwrap_or(0))
         .collect()

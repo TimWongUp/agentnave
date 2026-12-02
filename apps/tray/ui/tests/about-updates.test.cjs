@@ -3,6 +3,38 @@ const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const vm = require("node:vm");
 
+test("About displays the local build identity and hides update controls during dogfood", async () => {
+  const nodes = new Map();
+  const element = () => ({ textContent: "", hidden: false, addEventListener() {}, setAttribute() {} });
+  let status = { version: "1.17.5", service: { version: "1.17.5+tolder" } };
+  let checks = 0;
+  const S = {
+    $: id => { if (!nodes.has(id)) nodes.set(id, element()); return nodes.get(id); },
+    L: zh => zh,
+    apiGetStatus: async () => status,
+    apiCheckUpdate: async () => { checks++; return status; },
+    bindAdvanced() {},
+  };
+  vm.runInNewContext(readFileSync(`${__dirname}/../update-settings.js`, "utf8"), {
+    AN: { settings: S }, window: { addEventListener() {}, dispatchEvent() {} },
+    document: { addEventListener() {} }, CustomEvent: class {},
+  });
+  await S.loadStatus();
+  assert.equal(nodes.get("btn-apply-update").hidden, true);
+  status.service.version = "1.17.4+tolder";
+  await S.loadStatus();
+  assert.equal(nodes.get("btn-apply-update").hidden, false);
+  status = { ...status, install_version: "1.17.5+tnew", dogfood: "fix-foo@1234abc" };
+  await S.loadStatus();
+  await S.checkIfStale();
+  await S.triggerCheckUpdate();
+  assert.equal(nodes.get("app-version").textContent, "v1.17.5+tnew");
+  assert.equal(nodes.get("app-badge").textContent, "试跑 · fix-foo@1234abc");
+  assert.equal(nodes.get("update-check-row").hidden, true);
+  assert.equal(nodes.get("update-badge").hidden, true);
+  assert.equal(checks, 0);
+});
+
 test("automatic update choice defaults to four hours and keeps saved choices", async () => {
   for (const [updates, expected] of [[undefined, 4], [{ check_hours: 24 }, 24], [{ auto_check: false }, 0]]) {
     const buttons = [];

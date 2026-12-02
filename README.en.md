@@ -95,6 +95,8 @@ install or sign in to CLIs for you.
 
 The App's interface is available in English and Chinese; choose it under Settings → General.
 
+To build and switch to a merged commit locally, use the [macOS install and rollback script](docs/installation.md#local-macos-builds).
+
 ### Option 2: manual install (Linux, or without the App)
 
 The paired release is **`v1.17.0`**; install both the runtime and the Skill from that tag:
