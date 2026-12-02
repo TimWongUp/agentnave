@@ -51,8 +51,9 @@
 ### 6. bot 账号：干净的 CLI 配置目录
 
 - bot 账号是一种托管目录，按 CLI 与账号各建一份，同一个 bot 账号可以给多个 bot 共用。目录里不放用户的个人配置，也不放 AgentNave 的接入、编排规则块和 Skill，所以 bot 拿不到派活工具。
-- 服务派发 bot 时，按第 8 节实测结果把 CLI 指向 bot 账号：Claude 设 `CLAUDE_CONFIG_DIR`；Codex 设 `CODEX_HOME`，并把 `HOME` 也设为 bot 账号目录，挡住 `~/.agents/skills`；Antigravity 不认 `GEMINI_HOME`，只能把 `HOME` 设为 bot 账号目录。这些变量来自用户建的 bot 配置，回执注明，不属于 Adapter 静默设置。
-- 换了 `HOME` 的 bot（Codex、Antigravity）看不到用户家目录里的其他配置，包括 Git 身份、SSH 密钥和 `gh` 登录。bot 需要这些时，由用户在 bot 账号目录里自行配置，AgentNave 不自动复制。
+- 服务派发 bot 时，按第 8 节实测结果把 CLI 指向 bot 账号：Claude 设 `CLAUDE_CONFIG_DIR`；Codex 设 `CODEX_HOME`；Antigravity 不认 `GEMINI_HOME`，只能把 `HOME` 设为 bot 账号目录。这些变量来自用户建的 bot 配置，回执注明，不属于 Adapter 静默设置。
+- bot 的 Skill 来自两处：bot 账号里的全局 Skill（共用这个账号的 bot 都能用），以及工作目录所在项目的项目级 Skill。Codex 另外照常读取用户级共享目录 `~/.agents/skills`，这里装了什么，Codex bot 也会看到。
+- Antigravity bot 换了 `HOME`，看不到用户家目录里的其他配置，包括 Git 身份、SSH 密钥和 `gh` 登录。bot 需要这些时，由用户在 bot 账号目录里自行配置，AgentNave 不自动复制。
 - 每个 bot 账号要单独登录一次，在 App 的独立登录终端里完成，与 ADR-0108 相同。
 - bot 能用的服务以 CLI 自己的为准，AgentNave 不提供连接器层：跟账号走的连接器（claude.ai 连接器、ChatGPT 应用）随登录生效；本机 MCP 与 Skill 装进 bot 账号目录，由共用这个账号的 bot 一起使用。选不同的 bot 账号，就是选不同的一套服务。
 - 第一期支持 Claude、Codex 与 Antigravity（第 8 节已实测）；其余 CLI 核实能换目录后一家加一家。
@@ -81,7 +82,7 @@
 
 ## 取舍
 
-- **干净目录，而不是带着用户配置跑。** 带着配置跑不用多登录、所有 CLI 都能用，但编排规则块会让 bot 像 boss 一样派活，全局语气偏好会压过人设，个人记忆会被所有 bot 读写，几十个 Skill 的说明每轮都要加载。干净目录的代价是每个 bot 账号要登录一次，第一期只支持三家 CLI，本机 MCP 要在 bot 账号里重新配一次；Codex 与 Antigravity 还要换掉 `HOME`，bot 看不到用户的 Git 身份、SSH 密钥等家目录配置。
+- **干净目录，而不是带着用户配置跑。** 带着配置跑不用多登录、所有 CLI 都能用，但编排规则块会让 bot 像 boss 一样派活，全局语气偏好会压过人设，个人记忆会被所有 bot 读写，几十个 Skill 的说明每轮都要加载。干净目录的代价是每个 bot 账号要登录一次，第一期只支持三家 CLI，本机 MCP 要在 bot 账号里重新配一次；Antigravity 还要换掉 `HOME`，bot 看不到用户的 Git 身份、SSH 密钥等家目录配置。
 - **服务附人设，而不是靠 CLI 原生读家目录。** bot 被派去改仓库时，工作目录不在家目录，原生读取就失效。由服务附上，内容只来自用户自己写的 bot 材料，和服务现有的派发说明同属一类，ADR-0028 守住的「不替用户加内容」不受影响。
 - **记忆由服务追加，而不是 bot 自己写。** bot 自己写要给它开家目录的写权限，并行任务还会互相覆盖；改由服务追加，只用一个写入方。代价是 bot 只能追加，整理和删改要用户在调教终端里做。
 - **共用 bot 账号，而不是每个 bot 一份目录。** 每个 bot 一份目录能让 Skill 和服务精确到单个 bot，但每建一个 bot 都要重新登录；共用账号时，按 bot 账号分组已经能满足大多数场景。
