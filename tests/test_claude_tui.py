@@ -19,6 +19,8 @@ from agentnave.adapters.codebuddy import CodeBuddyAdapter
 from agentnave.models import InvocationRequest, InvocationStatus
 from agentnave.processes import spawn_process, terminate_process_tree
 
+pytestmark = pytest.mark.claude_tui
+
 
 @pytest.mark.parametrize("prefix", ["/", "!", "#", "&"])
 def test_paste_sanitizes_controls_and_protects_commands(prefix: str) -> None:
@@ -589,17 +591,13 @@ def test_result_keeps_last_answer_denials_stop_failure_and_warnings() -> None:
     )
 
 
-def test_interactive_adapter_arguments_and_fallbacks(
+def test_adapter_always_runs_the_interactive_helper(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     adapter = ClaudeAdapter()
     monkeypatch.setattr(adapter, "executable_path", lambda: "/fake/claude")
     request = InvocationRequest(
-        "claude",
-        "work",
-        tmp_path,
-        session_id="sid",
-        provider_options={"interactive": True, "model": "sonnet"},
+        "claude", "work", tmp_path, session_id="sid", provider_options={"model": "sonnet"}
     )
     # Scope the os.name patch so pathlib never constructs WindowsPath on POSIX.
     with monkeypatch.context() as platform:
@@ -618,44 +616,34 @@ def test_interactive_adapter_arguments_and_fallbacks(
     )
     assert command.stdin == b'{"prompt": "work"}\n' and command.capture_line is not None
     assert command.keep_stdin_open
+    assert adapter.can_answer_questions(request)
     with monkeypatch.context() as platform:
         platform.setattr("agentnave.adapters.claude.os.name", "nt")
         assert adapter.prepare(request).argv[4] == "run"
     assert adapter.option_args(request) == ("--model", "sonnet")
-    with pytest.raises(ValueError, match="boolean"):
-        adapter.prepare(
-            InvocationRequest("claude", "work", tmp_path, provider_options={"interactive": "yes"})
-        )
-    with pytest.raises(ValueError, match="unsupported"):
-        CodeBuddyAdapter().option_args(request)
-    # The permission tier's fallback mode wraps -p in the helper and reaches the interactive run.
+    # The retired switch is an unknown option now (ADR-0056).
+    for value in (True, False):
+        with pytest.raises(ValueError, match="unsupported claude options: interactive"):
+            adapter.prepare(
+                InvocationRequest("claude", "w", tmp_path, provider_options={"interactive": value})
+            )
+    # The permission tier's fallback mode reaches the interactive run.
     tier = {"permission_mode": "auto", "permission_fallback": "bypassPermissions"}
-    printed = adapter.prepare(InvocationRequest("claude", "work", tmp_path, provider_options=tier))
-    assert printed.argv[4:10] == (
-        "print",
+    with monkeypatch.context() as platform:
+        platform.setattr("agentnave.adapters.claude.os.name", "posix")
+        fallback = adapter.prepare(
+            InvocationRequest("claude", "w", tmp_path, provider_options=tier)
+        )
+    assert fallback.argv[4:] == (
+        "run",
         "--claude",
         "/fake/claude",
         "--fallback",
         "bypassPermissions",
         "--",
-    )
-    assert printed.argv[10:] == (
-        "--print",
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--include-partial-messages",
         "--permission-mode",
         "auto",
     )
-    with monkeypatch.context() as platform:
-        platform.setattr("agentnave.adapters.claude.os.name", "posix")
-        interactive = adapter.prepare(
-            InvocationRequest(
-                "claude", "w", tmp_path, provider_options={**tier, "interactive": True}
-            )
-        )
-    assert interactive.argv[7:9] == ("--fallback", "bypassPermissions")
     for wrong in ({"permission_fallback": "auto"}, {**tier, "permission_fallback": "default"}):
         with pytest.raises(ValueError, match="permission_fallback"):
             adapter.prepare(InvocationRequest("claude", "w", tmp_path, provider_options=wrong))
@@ -700,7 +688,7 @@ def test_every_path_strips_the_same_host_session_variables(
 ) -> None:
     from agentnave.adapters.claude import HOST_SESSION_ENV
 
-    # The interactive child, `--print`, the fallback wrapper and the usage query all drop them.
+    # The interactive child and the usage query both drop them.
     assert set(HOST_SESSION_ENV) <= set(tui.STRIP_ENV)
     assert {
         "CLAUDE_CODE_ENTRYPOINT",
@@ -717,7 +705,6 @@ def test_every_path_strips_the_same_host_session_variables(
     for options in (
         {},
         {"permission_mode": "auto", "permission_fallback": "bypassPermissions"},
-        {"interactive": True},
     ):
         prepared = adapter.prepare(
             InvocationRequest("claude", "w", tmp_path, provider_options=options)
@@ -849,11 +836,7 @@ def test_fake_claude_turn_through_the_standalone_helper(
         transcript.write_text(json.dumps({"type": "system", "subtype": "turn_duration"}) + "\n")
     adapter = ClaudeAdapter()
     monkeypatch.setattr(adapter, "executable_path", lambda: str(executable))
-    command = adapter.prepare(
-        InvocationRequest(
-            "claude", "work", tmp_path, session_id=sid, provider_options={"interactive": True}
-        )
-    )
+    command = adapter.prepare(InvocationRequest("claude", "work", tmp_path, session_id=sid))
     process = subprocess.Popen(
         command.argv,
         stdin=subprocess.PIPE,
@@ -1409,86 +1392,6 @@ def test_mode_hook_holds_back_only_a_manual_mode_prompt(tmp_path: Path) -> None:
         recorded = json.loads(path.read_text())
         path.unlink()
         assert recorded["agentnave_mode_blocked"] is held and "prompt" not in recorded
-
-
-FAKE_PRINT = """#!{python}
-import json, os, subprocess, sys
-args = sys.argv[1:]
-mode = args[args.index("--permission-mode") + 1]
-settings = json.load(open(args[args.index("--settings") + 1]))
-session = args[args.index("--resume") + 1] if "--resume" in args else args[args.index("--session-id") + 1]
-prompt = sys.stdin.buffer.read().decode()
-actual = "default" if mode in os.environ["FAKE_DISABLED"].split(",") else mode
-with open(os.environ["FAKE_LOG"], "a") as log:
-    log.write(json.dumps({{"mode": mode, "resume": "--resume" in args, "session": session, "prompt": prompt}}) + "\\n")
-[hook] = settings["hooks"]["UserPromptSubmit"][0]["hooks"]
-event = {{"hook_event_name": "UserPromptSubmit", "permission_mode": actual, "prompt": prompt}}
-reply = subprocess.run([hook["command"], *hook["args"]], input=json.dumps(event).encode(), capture_output=True).stdout
-print(json.dumps({{"type": "system", "subtype": "init", "session_id": session, "permissionMode": actual}}))
-text = "blocked by hook" if reply else "done"
-print(json.dumps({{"type": "result", "subtype": "success", "result": text, "session_id": session}}))
-"""
-
-
-@pytest.mark.parametrize(
-    ("disabled", "modes", "status", "warned"),
-    [
-        ("", ["auto"], InvocationStatus.SUCCEEDED, False),
-        ("auto", ["auto", "bypassPermissions"], InvocationStatus.SUCCEEDED, True),
-        ("auto,bypassPermissions", ["auto", "bypassPermissions"], InvocationStatus.BLOCKED, False),
-    ],
-)
-def test_print_wrapper_reruns_once_in_the_fallback_mode(
-    tmp_path: Path, disabled: str, modes: list[str], status: InvocationStatus, warned: bool
-) -> None:
-    script = tmp_path / "claude.py"
-    script.write_text(FAKE_PRINT.format(python=sys.executable))
-    script.chmod(0o755)
-    # Windows starts neither a script nor its shebang; a .cmd shim stands in for claude.cmd.
-    fake = script
-    if os.name == "nt":
-        fake = tmp_path / "claude.cmd"
-        fake.write_text(f'@"{sys.executable}" "{script}" %*\n')
-    log = tmp_path / "calls.jsonl"
-    completed = subprocess.run(
-        [
-            sys.executable,
-            *tui.HELPER,
-            "print",
-            "--claude",
-            str(fake),
-            "--fallback",
-            "bypassPermissions",
-            "--",
-            "--print",
-            "--permission-mode",
-            "auto",
-        ],
-        input="任务".encode(),
-        capture_output=True,
-        env={**os.environ, "FAKE_DISABLED": disabled, "FAKE_LOG": str(log)},
-        check=False,
-    )
-    calls = [json.loads(line) for line in log.read_text().splitlines()]
-    assert [call["mode"] for call in calls] == modes
-    # One session: a new one is assigned up front, and the rerun resumes it with the same prompt.
-    assert len({call["session"] for call in calls}) == 1
-    assert [call["resume"] for call in calls] == [False, True][: len(calls)]
-    assert all(call["prompt"] == "任务" for call in calls)
-    parsed = ClaudeAdapter().parse(completed.returncode, completed.stdout, completed.stderr)
-    # A new session whose prompt both modes held back has nothing to resume.
-    blocked = status is InvocationStatus.BLOCKED
-    assert parsed.status is status
-    assert parsed.session_id == (None if blocked else calls[0]["session"])
-    assert parsed.output == ("done" if status is InvocationStatus.SUCCEEDED else "")
-    stated = any(
-        "per the App permission tier's fallback" in w
-        and "bypassPermissions mode (full access)" in w
-        for w in parsed.warnings
-    )
-    assert stated is warned
-    if status is InvocationStatus.BLOCKED:
-        assert "neither auto nor bypassPermissions" in str(parsed.error_message)
 
 
 def test_elicitation_hook_cancels_like_print(tmp_path: Path) -> None:

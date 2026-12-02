@@ -130,7 +130,6 @@ _MODEL_EXECUTION_OPTIONS = frozenset(
         "tools",
         "mode",
         "project",
-        "interactive",
     }
 )
 
@@ -441,12 +440,11 @@ def _checked_settings(document: object) -> dict[str, object]:
         type(version) is not int
         or version != 1
         or not _is_limit(settings.get("max_running", DEFAULT_MAX_RUNNING))
-        or type(settings.get("claude_interactive", False)) is not bool
         or not _is_account_concurrency(settings.get("account_concurrency", {}))
     ):
         raise ValueError(
-            "needs version 1, max_running between 1 and 32, optional boolean "
-            "claude_interactive and optional account_concurrency mapping a CLI to 1..10 or null"
+            "needs version 1, max_running between 1 and 32 and optional "
+            "account_concurrency mapping a CLI to 1..10 or null"
         )
     return settings
 
@@ -485,11 +483,6 @@ def read_account_concurrencies() -> dict[str, int | None]:
 
 def read_account_concurrency(provider: str) -> int | None:
     return read_account_concurrencies().get(provider, default_account_concurrency(provider))
-
-
-def read_claude_interactive() -> bool:
-    """The interactive Claude runtime is on unless the App turned it off (ADR-0056)."""
-    return cast(bool, _read_settings().get("claude_interactive", True))
 
 
 def read_history_retention_days(root: Path | None = None) -> int | None:
@@ -668,9 +661,6 @@ def apply_member(
         check_excluded(mode, provider, excluded)
         result, applied = dict(options), []
     apply_permission(permissions, provider, options, result, applied)
-    if provider == "claude" and "interactive" not in result and read_claude_interactive():
-        result["interactive"] = True
-        applied.append("interactive")
     if "effort" not in result:
         add_cli_effort(
             document, mode, provider, result, applied, scenario=scenario and not seat_selected

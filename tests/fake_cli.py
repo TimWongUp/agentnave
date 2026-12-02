@@ -20,3 +20,13 @@ def write_fake_cli(directory: Path, name: str, body: str) -> Path:
             f'@"{sys.executable}" "%~dp0{name}.py" %*\n', encoding="utf-8"
         )
     return script
+
+
+# Fake Claude CLIs speak `--print` stream-json, which Claude dispatch no longer uses (ADR-0056).
+# The suite's autouse fixture switches Claude to it in-process; a child Python process that
+# dispatches to a fake Claude runs this first to do the same.
+CLAUDE_OVER_PRINT = (
+    "from agentnave.adapters.claude import ClaudeAdapter, print_command\n"
+    "ClaudeAdapter.prepare = print_command\n"
+    "ClaudeAdapter.can_answer_questions = lambda _self, _request: False\n"
+)

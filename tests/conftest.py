@@ -4,7 +4,7 @@ import json
 import os
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from jsonschema import Draft202012Validator
@@ -13,12 +13,34 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.context import Context
 from mcp_types import CallToolResult, InputRequiredResult, TextContent
 
-from agentnave import mcp_server, members, t3
+from agentnave import mcp_server, t3
 from agentnave.adapters import base, codex
 from agentnave.adapters.antigravity import AntigravityAdapter
 from agentnave.adapters.base import PreparedCommand, UsageQuery
+from agentnave.adapters.claude import ClaudeAdapter, print_command
 from agentnave.core import InvocationManager
 from agentnave.models import InvocationRequest
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line(
+        "markers", "claude_tui: run Claude's real interactive helper, not the fakes' print mode"
+    )
+
+
+def _no_questions(_self: ClaudeAdapter, _request: InvocationRequest) -> bool:
+    return False
+
+
+@pytest.fixture(autouse=True)
+def claude_over_print(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fake Claude CLIs here speak `--print` stream-json, which Claude dispatch no longer uses
+    (ADR-0056); the helper's own tests run the interactive path instead (`claude_tui` marker).
+    A child process that dispatches to a fake Claude runs fake_cli.CLAUDE_OVER_PRINT."""
+    node = cast(pytest.Item, request.node)  # pyright: ignore[reportUnknownMemberType]
+    if node.get_closest_marker("claude_tui") is None:
+        monkeypatch.setattr(ClaudeAdapter, "prepare", print_command)
+        monkeypatch.setattr(ClaudeAdapter, "can_answer_questions", _no_questions)
 
 
 @pytest.fixture(autouse=True)
@@ -36,12 +58,6 @@ def no_common_provider_dirs(monkeypatch: pytest.MonkeyPatch) -> None:
 def codex_auto_source(monkeypatch: pytest.MonkeyPatch) -> None:
     # The machine's saved Codex source must not choose which CLI a test finds.
     monkeypatch.setattr(codex, "_source", lambda: None)
-
-
-@pytest.fixture(autouse=True)
-def claude_over_print(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Fake Claude CLIs here speak print mode; a test of the interactive default restores it.
-    monkeypatch.setattr(members, "read_claude_interactive", lambda: False)
 
 
 FAKE_AGY_ACP = r"""

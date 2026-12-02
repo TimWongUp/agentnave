@@ -791,7 +791,7 @@ class InvocationManager:
             replace(request, prompt=f"{instructions}{TASK_SEPARATOR}{request.prompt}")
         )
         # A named account's directory goes to the child alone, through the whole command chain
-        # (the permission-mode fallback and the interactive runtime run inside it); this
+        # (the interactive runtime and its permission-mode fallback run inside it); this
         # process's own environment is never touched.
         if account_env := accounts.env_for(adapter, request.account):
             unkept = prepared.unkept

@@ -1368,14 +1368,12 @@ def test_read_only_tasks_get_the_read_only_instruction(
     assert NO_QUESTIONS_INSTRUCTIONS not in prompts[2]
 
 
+@pytest.mark.claude_tui
 def test_adapter_can_answer_questions_declarations(tmp_path: Path) -> None:
     from agentnave.adapters import get_adapter
 
     claude = get_adapter("claude")
-    assert claude.can_answer_questions(
-        InvocationRequest("claude", "task", tmp_path, provider_options={"interactive": True})
-    )
-    assert not claude.can_answer_questions(InvocationRequest("claude", "task", tmp_path))
+    assert claude.can_answer_questions(InvocationRequest("claude", "task", tmp_path))
     agy = get_adapter("antigravity")
     for options in ({"mode": "auto"}, {"dangerously_skip_permissions": True}):
         assert agy.can_answer_questions(
@@ -1390,9 +1388,7 @@ def test_adapter_can_answer_questions_declarations(tmp_path: Path) -> None:
         "zcode",
     ):
         adapter = get_adapter(provider)
-        assert not adapter.can_answer_questions(
-            InvocationRequest(provider, "task", tmp_path, provider_options={"interactive": True})
-        )
+        assert not adapter.can_answer_questions(InvocationRequest(provider, "task", tmp_path))
 
 
 @pytest.mark.asyncio

@@ -744,97 +744,20 @@ test("Antigravity offers auto and full access with full selected by default", ()
   ]);
 });
 
-test("runtime switches show only where each provider supports them", async () => {
-  const app = runtimeEditor(async () => ({ ok: true, json: async () => ({ settings: { version: 1, max_running: 8 } }) }));
-  assert.equal(app.run("renderInteractive('claude').children[1].attrs.disabled"), true);
-  await app.run("loadLimit()");
-  assert.equal(app.run("renderInteractive('codex')"), null);
-  // agy dispatch uses ACP (ADR-0141), so its card has no runtime switch.
-  assert.equal(app.run("renderInteractive('antigravity')"), null);
-  const row = app.run("renderInteractive('claude')");
-  assert.equal(row.attrs.className, "s-row member-runtime");
-  const label = row.children[0], input = row.children[1];
-  assert.equal(label.tag, "label");
-  assert.equal(label.children[0], "交互模式运行");
-  assert.equal(input.attrs.checked, false);
-  assert.equal(input.attrs.disabled, false);
-  const windows = runtimeEditor(undefined, "windows");
-  assert.equal(windows.run("renderInteractive('claude').attrs.className"), "s-row member-runtime");
-});
-
-test("runtime saves immediately without changing other settings or the unsaved limit", async () => {
-  const calls = [];
-  const app = runtimeEditor(async (url, options) => {
-    assert.equal(url, "/app/settings");
-    if (options.method === "POST") {
-      calls.push(JSON.parse(options.body));
-      assert.equal(options.headers["X-AgentNave-Action"], "1");
-      return { ok: true, json: async () => ({ saved: true }) };
-    }
-    return { ok: true, json: async () => ({ settings: { version: 1, max_running: 8, history_retention_days: 90, claude_interactive: true } }) };
-  });
-  await app.run("loadLimit()");
-  assert.equal(app.run("renderInteractive('claude').children[1].attrs.checked"), true);
-  app.run("$('max-running').value = '3'; refreshDirty()");
-  await app.run("renderInteractive('claude').children[1].attrs.onChange({ target: { checked: false } })");
-  assert.deepEqual(calls, [{ version: 1, claude_interactive: false }]);
-  assert.equal(app.run("limitChanged()"), true);
-  assert.equal(app.run("dirty"), true);
-  assert.equal(app.run("limitDoc.history_retention_days"), 90);
-  await app.run("saveLimit()");
-  assert.deepEqual(calls[1], { version: 1, max_running: 3 });
-  assert.equal(app.run("limitDoc.claude_interactive"), false);
-});
-
-test("failed writes restore the runtime switch and report preview refusals", async () => {
-  let finish;
-  const app = runtimeEditor(() => new Promise(resolve => { finish = resolve; }));
-  app.run("limitDoc = { version: 1, max_running: 8, claude_interactive: false }");
-  const saving = app.run("setInteractive('claude_interactive', true)");
-  assert.equal(app.run("renderInteractive('claude').children[1].attrs.disabled"), true);
-  finish({ ok: false, json: async () => ({ error: "预览版不修改正式数据" }) });
-  await saving;
-  assert.equal(app.run("renderInteractive('claude').children[1].attrs.checked"), false);
-  assert.equal(app.run("busy"), false);
-  assert.match(app.run("$('notice').textContent"), /预览版不修改正式数据/);
-});
-
-test("broken settings keep the switch disabled until the existing settings save repairs them", async () => {
-  let posts = 0;
-  const app = runtimeEditor(async (_url, options) => {
-    if (options.method === "POST") {
-      posts++;
-      const payload = JSON.parse(options.body);
-      assert.equal(payload.claude_interactive, true);
-      return { ok: true, json: async () => ({ saved: true }) };
-    }
-    return { ok: true, json: async () => ({ settings: { version: 1, max_running: 8, claude_interactive: true }, error: "claude_interactive 必须为布尔值" }) };
-  });
-  await app.run("loadLimit()");
-  assert.equal(app.run("renderInteractive('claude').children[1].attrs.disabled"), true);
-  await app.run("setInteractive('claude_interactive', true)");
-  assert.equal(posts, 0);
-  assert.match(app.run("$('notice').textContent"), /claude_interactive/);
-  app.run("$('max-running').value = '3'");
-  await app.run("saveLimit()");
-  assert.equal(app.run("renderInteractive('claude').children[1].attrs.disabled"), false);
-});
-
-test("a settings read started before a runtime save cannot restore its old value", async () => {
+test("a settings read started before an immediate save cannot restore its old value", async () => {
   let finish;
   const app = runtimeEditor((_url, options) => options.method === "POST"
     ? Promise.resolve({ ok: true, json: async () => ({ saved: true }) })
     : new Promise(resolve => { finish = resolve; }));
-  app.run("limitDoc = { version: 1, max_running: 8, claude_interactive: false }");
+  app.run("limitDoc = { version: 1, max_running: 8, account_concurrency: {} }");
   const loading = app.run("loadLimit()");
-  await app.run("setInteractive('claude_interactive', true)");
-  finish({ ok: true, json: async () => ({ settings: { version: 1, max_running: 8, claude_interactive: false } }) });
+  await app.run("setAccountConcurrency('claude', 2)");
+  finish({ ok: true, json: async () => ({ settings: { version: 1, max_running: 8, account_concurrency: {} } }) });
   await loading;
-  assert.equal(app.run("limitDoc.claude_interactive"), true);
+  assert.equal(app.run("limitDoc.account_concurrency.claude"), 2);
 });
 
-
-test("a failed settings read cannot make a limit save reset other runtime settings", async () => {
+test("a failed settings read cannot make a limit save reset other settings", async () => {
   let sent;
   const app = runtimeEditor(async (_url, options) => {
     if (options.method !== "POST") throw new Error("offline");
@@ -842,7 +765,7 @@ test("a failed settings read cannot make a limit save reset other runtime settin
     return { ok: true, json: async () => ({ saved: true }) };
   });
   await app.run("loadLimit()");
-  assert.equal(app.run("renderInteractive('claude').children[1].attrs.disabled"), true);
+  assert.equal(app.run("renderConcurrency('claude').children[1].children[0].attrs.disabled"), true);
   app.run("$('max-running').value = '3'");
   await app.run("saveLimit()");
   assert.deepEqual(sent, { version: 1, max_running: 3 });

@@ -30,7 +30,7 @@ fn settings_default_validate_and_save_atomically() {
     assert_eq!(max_running(root.path()), 2);
     assert_eq!(
         state(root.path())["settings"],
-        json!({"version": 1, "max_running": 2, "history_retention_days": null, "claude_interactive": true, "account_concurrency": {}})
+        json!({"version": 1, "max_running": 2, "history_retention_days": null, "account_concurrency": {}})
     );
     save(
         root.path(),
@@ -40,7 +40,7 @@ fn settings_default_validate_and_save_atomically() {
     let saved: Value = serde_json::from_slice(&fs::read(root.path().join(FILE)).unwrap()).unwrap();
     assert_eq!(
         saved,
-        json!({"version": 1, "max_running": 5, "future": true, "x": 1, "history_retention_days": null, "claude_interactive": true, "account_concurrency": {}})
+        json!({"version": 1, "max_running": 5, "future": true, "x": 1, "history_retention_days": null, "account_concurrency": {}})
     );
     // Saving one other key keeps the saved limit, and a broken saved limit falls back.
     save(root.path(), &json!({"version": 1, "y": 2})).unwrap();
@@ -98,66 +98,34 @@ fn retention_is_strict_and_partial_saves_keep_it() {
 }
 
 #[test]
-fn claude_interactive_defaults_on_and_partial_saves_preserve_other_settings() {
+fn partial_saves_preserve_other_settings_and_retired_switches_are_ignored() {
     let root = tempfile::tempdir().unwrap();
-    assert_eq!(state(root.path())["settings"]["claude_interactive"], true);
-    assert_eq!(
-        validate(&json!({"version": 1})).unwrap()["claude_interactive"],
-        true
-    );
     save(
         root.path(),
         &json!({"version": 1, "max_running": 4, "history_retention_days": 90, "future": "keep"}),
     )
     .unwrap();
-    for enabled in [true, false] {
-        save(
-            root.path(),
-            &json!({"version": 1, "claude_interactive": enabled}),
-        )
-        .unwrap();
-        save(root.path(), &json!({"version": 1, "max_running": 6})).unwrap();
-        let saved: Value =
-            serde_json::from_slice(&fs::read(root.path().join(FILE)).unwrap()).unwrap();
-        assert_eq!(saved["claude_interactive"], enabled);
-        assert_eq!(saved["max_running"], 6);
-        assert_eq!(saved["history_retention_days"], 90);
-        assert_eq!(saved["future"], "keep");
-        assert_eq!(
-            state(root.path())["settings"]["claude_interactive"],
-            enabled
-        );
-    }
-    for bad in [json!("yes"), json!(1), json!(null), json!([]), json!({})] {
-        let document = json!({"version": 1, "claude_interactive": bad});
-        assert!(save(root.path(), &document).is_err());
-        fs::write(
-            root.path().join(FILE),
-            serde_json::to_vec(&document).unwrap(),
-        )
-        .unwrap();
-        let broken = state(root.path());
-        assert!(
-            broken["error"]
-                .as_str()
-                .unwrap()
-                .contains("claude_interactive")
-        );
-        assert_eq!(broken["settings"]["claude_interactive"], true);
-    }
-    save(root.path(), &defaults()).unwrap();
-    assert_eq!(state(root.path())["error"], Value::Null);
-    // agy has only its interactive runtime (ADR-0136): an older file's switch is ignored.
-    for legacy in [json!(false), json!("yes")] {
-        let document = json!({"version": 1, "antigravity_interactive": legacy});
-        assert!(
-            validate(&document)
-                .unwrap()
-                .get("antigravity_interactive")
-                .is_none()
-        );
-        save(root.path(), &document).unwrap();
-        assert_eq!(state(root.path())["error"], Value::Null);
+    save(root.path(), &json!({"version": 1, "max_running": 6})).unwrap();
+    let saved: Value = serde_json::from_slice(&fs::read(root.path().join(FILE)).unwrap()).unwrap();
+    assert_eq!(saved["max_running"], 6);
+    assert_eq!(saved["history_retention_days"], 90);
+    assert_eq!(saved["future"], "keep");
+    // agy (ADR-0136) and Claude (ADR-0056) have only their interactive runtime: an older
+    // file's switch is ignored, whatever its value.
+    for key in ["antigravity_interactive", "claude_interactive"] {
+        for legacy in [json!(false), json!("yes")] {
+            let document = json!({"version": 1, key: legacy});
+            assert!(validate(&document).unwrap().get(key).is_none());
+            fs::write(
+                root.path().join(FILE),
+                serde_json::to_vec(&document).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(state(root.path())["error"], Value::Null);
+            assert!(state(root.path())["settings"].get(key).is_none());
+            save(root.path(), &document).unwrap();
+            assert_eq!(state(root.path())["error"], Value::Null);
+        }
     }
 }
 
@@ -229,11 +197,7 @@ fn account_concurrency_is_strict_and_a_broken_saved_map_does_not_block_saving() 
         .unwrap();
         assert!(state(root.path())["error"].is_string(), "{bad}");
         assert_eq!(account_concurrency(root.path(), "claude"), Some(5));
-        save(
-            root.path(),
-            &json!({"version": 1, "claude_interactive": false}),
-        )
-        .unwrap();
+        save(root.path(), &json!({"version": 1, "future": true})).unwrap();
         let healed = state(root.path());
         assert_eq!(healed["error"], Value::Null, "{bad}");
         assert_eq!(healed["settings"]["account_concurrency"], json!({}));

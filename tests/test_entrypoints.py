@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from fake_cli import write_fake_cli
+from fake_cli import CLAUDE_OVER_PRINT, write_fake_cli
 from jsonschema import Draft202012Validator
 from mcp import Client, StdioServerParameters
 from mcp.server import MCPServer
@@ -62,9 +62,10 @@ def host_context(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _server_args(module: str) -> list[str]:
+    # The server runs in its own process, outside the suite's print-only Claude fixture.
     return [
         "-c",
-        "import os; os.environ.setdefault('AGENTNAVE_HOST', 'hermes'); "
+        CLAUDE_OVER_PRINT + "import os; os.environ.setdefault('AGENTNAVE_HOST', 'hermes'); "
         f"import {module} as server; "
         "server.main()",
     ]
@@ -1651,9 +1652,7 @@ async def test_stdio_enforces_host_exclusions_before_launch(
     excluded: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _install_fake_claude(tmp_path, monkeypatch)
-    # The server runs in its own process, outside the suite's print-only Claude fixture.
     (tmp_path / "data").mkdir()
-    (tmp_path / "data" / "settings.json").write_text('{"version": 1, "claude_interactive": false}')
     marker = tmp_path / "codex-started"
     fake_codex = tmp_path / "codex"
     fake_codex.write_text(f"#!/bin/sh\ntouch '{marker}'\n")

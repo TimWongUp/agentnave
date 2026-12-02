@@ -20,7 +20,7 @@ const ACCOUNT_CONCURRENCY: std::ops::RangeInclusive<u64> = 1..=10;
 pub const DEFAULT_ACCOUNT_CONCURRENCY: u64 = 5;
 
 pub fn defaults() -> Value {
-    json!({"version": 1, "max_running": DEFAULT_MAX_RUNNING, "history_retention_days": null, "claude_interactive": true, "account_concurrency": {}})
+    json!({"version": 1, "max_running": DEFAULT_MAX_RUNNING, "history_retention_days": null, "account_concurrency": {}})
 }
 
 /// Each CLI's per-account limit: a missing map is empty and `null` means no limit. Unknown CLIs
@@ -44,7 +44,8 @@ fn account_limits(value: Option<&Value>) -> Result<Map<String, Value>, String> {
 
 /// The normalized known settings; the same rules as the service:
 /// unknown keys are ignored and a missing `max_running` means the default. Older files may still
-/// hold `antigravity_interactive` (retired in ADR-0136); it is ignored like any unknown key.
+/// hold `antigravity_interactive` (retired in ADR-0136) or `claude_interactive` (retired in
+/// ADR-0056); they are ignored like any unknown key.
 pub fn validate(document: &Value) -> Result<Value, String> {
     let object = document.as_object().ok_or("设置必须为 JSON 对象")?;
     if object.get("version").and_then(Value::as_u64) != Some(1) {
@@ -66,16 +67,11 @@ pub fn validate(document: &Value) -> Result<Value, String> {
                 .ok_or("history_retention_days 必须为 null、30、90 或 180")?,
         ),
     };
-    let claude_interactive = match object.get("claude_interactive") {
-        None => true,
-        Some(value) => value.as_bool().ok_or("claude_interactive 必须为布尔值")?,
-    };
     let account_concurrency = account_limits(object.get("account_concurrency"))?;
     Ok(json!({
         "version": 1,
         "max_running": max_running,
         "history_retention_days": retention,
-        "claude_interactive": claude_interactive,
         "account_concurrency": account_concurrency,
     }))
 }
