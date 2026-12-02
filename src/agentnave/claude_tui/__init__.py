@@ -269,10 +269,15 @@ def await_ready(terminal: Terminal, turn: Turn) -> bool:
         if terminal.process.poll() is not None:
             blocked(turn, "Claude exited before becoming ready", startup.previous)
             return False
+    screen = startup.previous
+    quiet_ms = int((time.monotonic() - startup.stable_since) * 1000)
     blocked(
         turn,
-        "startup timed out without becoming ready; handle the screen in Claude Code",
-        startup.previous,
+        "startup timed out without becoming ready; handle the screen in Claude Code "
+        f"(kind={classify_screen(screen)}, input_ready={input_ready(screen)}, "
+        f"menu={dialog_open(screen)}, frame_complete={not terminal.screen.incomplete()}, "
+        f"quiet_ms={quiet_ms})",
+        screen,
     )
     return False
 

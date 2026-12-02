@@ -206,6 +206,99 @@ def test_ready_waits_for_complete_quiet_input(monkeypatch: pytest.MonkeyPatch) -
     assert startup.step(screen.text()) is True
 
 
+_STARTUP_RULE = "─" * 200
+_STARTUP_NOTICE = (
+    f"See https://code.claude.com/docs/en/changelog for details\n{_STARTUP_RULE}\n"
+    "Autocompact now defaults to 400k tokens\n"
+    "Auto will now compact near 400k tokens instead of 1M.\n"
+    "Quality should stay the same for most tasks at this limit."
+)
+_STARTUP_PROMPT = f"{_STARTUP_RULE}\n❯ Try asking Claude"
+_STARTUP_INPUT = f"{_STARTUP_PROMPT}\n{_STARTUP_RULE}\n? for shortcuts"
+
+
+def _replay_startup(
+    monkeypatch: pytest.MonkeyPatch, text: str, *, redraw: bool = False
+) -> tuple[bool, tui.Turn]:
+    now = 0.0
+    screen = tui.Screen()
+    screen.feed(text.replace("\n", "\r\n").encode())
+
+    def poll() -> str:
+        nonlocal now
+        now += 0.05
+        if redraw:
+            screen.feed(b"\x1b[0m")  # Text-identical terminal update.
+        return screen.text()
+
+    terminal = cast(
+        tui.Terminal,
+        SimpleNamespace(
+            screen=screen,
+            outgoing=bytearray(),
+            poll=poll,
+            process=SimpleNamespace(poll=lambda: None),
+        ),
+    )
+    monkeypatch.setattr(tui.time, "monotonic", lambda: now)
+    turn = tui.Turn("sid")
+    ready = tui.await_ready(terminal, turn)
+    assert not terminal.outgoing
+    return ready, turn
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_error"),
+    [
+        pytest.param(f"{_STARTUP_NOTICE}\n{_STARTUP_INPUT}", None, id="notice-above-input"),
+        pytest.param(f"{_STARTUP_INPUT}\n{_STARTUP_NOTICE}", None, id="notice-below-input"),
+        pytest.param(
+            f"{_STARTUP_INPUT}\n{_STARTUP_NOTICE}\nPress Enter to continue",
+            "startup timed out",
+            id="confirm-footer",
+        ),
+        pytest.param(
+            f"{_STARTUP_INPUT}\n{_STARTUP_NOTICE}\n{_STARTUP_RULE}\n"
+            "Do you want to proceed?\n❯ 1. Yes\n  2. No\nEnter to confirm",
+            "unexpected startup permission dialog",
+            id="permission-menu",
+        ),
+        pytest.param(_STARTUP_NOTICE, "startup timed out", id="no-input"),
+    ],
+)
+def test_startup_notice_requires_a_ready_input(
+    monkeypatch: pytest.MonkeyPatch, text: str, expected_error: str | None
+) -> None:
+    ready, turn = _replay_startup(monkeypatch, text)
+    assert ready is (expected_error is None)
+    if expected_error is None:
+        assert turn.error is None
+    else:
+        result = ClaudeAdapter().parse(1, json.dumps(turn.result()).encode(), b"")
+        assert result.status is InvocationStatus.BLOCKED
+        assert result.error_message and expected_error in result.error_message
+
+
+@pytest.mark.parametrize("redraw", [False, True], ids=["missing-border", "redraw"])
+def test_startup_timeout_diagnostics_survive_adapter_truncation(
+    monkeypatch: pytest.MonkeyPatch, redraw: bool
+) -> None:
+    prompt = _STARTUP_INPUT if redraw else _STARTUP_PROMPT
+    ready, turn = _replay_startup(monkeypatch, f"{_STARTUP_NOTICE}\n{prompt}", redraw=redraw)
+    assert not ready
+    result = ClaudeAdapter().parse(1, json.dumps(turn.result()).encode(), b"")
+    assert result.status is InvocationStatus.BLOCKED
+    assert result.error_message and len(result.error_message) == 512
+    diagnosis, separator, excerpt = result.error_message.partition(". Screen: ")
+    assert separator and excerpt
+    assert "startup timed out without becoming ready" in diagnosis
+    fields = f"(kind=ready, input_ready={redraw}, menu=False, frame_complete=True, quiet_ms="
+    assert fields in diagnosis
+    quiet_ms = int(diagnosis.split(fields, 1)[1].removesuffix(")"))
+    assert quiet_ms >= 0
+    assert (quiet_ms < tui.READY_SETTLE * 1000) is redraw
+
+
 @pytest.mark.parametrize(
     ("prompt", "echo", "submit_at", "retry"),
     [
