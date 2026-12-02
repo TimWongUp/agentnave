@@ -2,6 +2,7 @@
 
 - 状态：部分取代
 - 日期：2026-11-08
+- 由 [ADR-0142](0142-structured-context-transport-base.md) 修订：等待的就绪子集可折叠或续页，全文交付单独追踪。
 - 修订 ADR-0007 的固定 240 秒等待窗口、ADR-0015 的宿主配置刷新范围。
 - 十分钟等待窗口与十二分钟宿主工具超时下限由 [ADR-0067](0067-wait-270s-window-and-host-background-limits.md) 修订为 270 秒与 360 秒；统一窗口与 `seq` 序号条款保留。
 

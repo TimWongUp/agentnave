@@ -62,6 +62,7 @@ from agentnave.seat_fallbacks import SeatFallback, select_meeting_choice
 from agentnave.task_start import (
     READ_ONLY_APPLIED,
 )
+from agentnave.transport.references import ForwardMode, ForwardSpecs
 
 ROUND_WAIT = (
     "false (default) returns round_id at once; wait on it separately. true is kept for "
@@ -111,8 +112,9 @@ def _add_started(
             ],
         )
     )
+    warnings.extend(warning for run in round_.runs for warning in run.transport_warnings)
     if warnings:
-        payload["warnings"] = warnings
+        payload["warnings"] = list(dict.fromkeys(warnings))
 
 
 async def _retry_seats(
@@ -399,7 +401,7 @@ async def run_round(
         Field(description="Optional private instruction per seat id; never sent to other seats."),
     ] = None,
     forward: Annotated[
-        list[str] | None,
+        ForwardSpecs | None,
         Field(
             description=(
                 "Up to 20 unique message_ids of succeeded tasks or committed entries in this "
@@ -457,6 +459,8 @@ async def run_round(
     manager_model: ManagerModel = None,
     manager_session_id: ManagerSessionId = None,
     wait: Annotated[bool, Field(description=ROUND_WAIT)] = False,
+    forward_mode: ForwardMode = "auto",
+    checkpoint: bool = False,
     *,
     ctx: Context[Runtime],
 ) -> ShowRunPayload:
@@ -474,7 +478,19 @@ async def run_round(
     """
     conversations = _conversations(ctx)
     if retry_seats is not None:
-        extras = (prompt, seats, instructions, forward, title, members, cwd, review, isolated)
+        extras = (
+            prompt,
+            seats,
+            instructions,
+            forward,
+            title,
+            members,
+            cwd,
+            review,
+            isolated,
+            checkpoint,
+            forward_mode != "auto",
+        )
         if group_id is None or any(extras):
             raise ToolError("retry_seats takes only group_id. Correct the arguments and retry.")
         payload, round_id = await _retry_seats(
@@ -502,6 +518,8 @@ async def run_round(
             "title, members, cwd, review and isolated only open a new meeting; omit them with "
             "group_id."
         )
+    if checkpoint and (seats or prompt is None):
+        raise ToolError("checkpoint is only for a host remark without seats.")
     if not seats and forward:
         raise ToolError("forward needs seats to answer this round. Correct and retry.")
     if not seats and wait:
@@ -537,6 +555,7 @@ async def run_round(
             conversations.post(
                 group_id,
                 prompt,
+                checkpoint=checkpoint,
                 manager_model=manager_model,
                 manager_session_id=manager_session_id,
             )
@@ -571,6 +590,7 @@ async def run_round(
                 manager_model=manager_model,
                 manager_session_id=manager_session_id,
                 forward=forward,
+                forward_mode=forward_mode,
             )
         except BaseException:
             conversations.drop_seat_claims(group_id, launching)

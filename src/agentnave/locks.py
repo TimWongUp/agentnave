@@ -110,11 +110,10 @@ def _make_removable(path: Path) -> None:
 
 def contained_directory(directory: Path) -> bool:
     """A symlinked seats or locks directory leads outside the data root: never sweep it."""
-    return not directory.is_symlink()
+    return not directory.is_symlink() and not directory.is_junction()
 
 
-def remove_seat(root: Path, id_: str) -> bool:
-    path = root / "seats" / id_
+def remove_managed_tree(path: Path, *, kind: str = "attachment") -> bool:
     if not contained_directory(path.parent):
         return False
     try:
@@ -127,8 +126,21 @@ def remove_seat(root: Path, id_: str) -> bool:
             shutil.rmtree(path)
         return True
     except Exception:
-        _LOG.exception("History retention could not remove seat directory %s", path)
+        _LOG.exception("History retention could not remove %s directory %s", kind, path)
         return False
+
+
+def remove_seat(root: Path, id_: str) -> bool:
+    return remove_managed_tree(root / "seats" / id_, kind="seat")
+
+
+def remove_attachment_dir(root: Path, id_: str) -> bool:
+    return bool(_ID.fullmatch(id_)) and remove_managed_tree(root / "attachments" / id_)
+
+
+def remove_attachments(root: Path, ids: list[str]) -> None:
+    for id_ in ids:
+        remove_attachment_dir(root, id_)
 
 
 @contextmanager

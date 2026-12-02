@@ -6,6 +6,7 @@ fn cleanup_rechecks_recent_siblings_before_deleting_old_history() {
     let root = tempfile::tempdir().unwrap();
     for id in ["old", "newly-finished"] {
         fixture(root.path(), id);
+        attachment(root.path(), id);
         set(
             root.path(),
             "UPDATE conversations SET created = '2020-01-01T00:00:00Z', manager_session = 's-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' WHERE id = ?1",
@@ -73,6 +74,10 @@ fn cleanup_rechecks_recent_siblings_before_deleting_old_history() {
     );
     assert!(!root.path().join("seats/old").exists());
     assert!(root.path().join("seats/newly-finished").is_dir());
+    assert!(!root.path().join("attachments/old").exists());
+    assert!(root.path().join("attachments/newly-finished").is_dir());
+    assert_eq!(count(root.path(), "message_sections", "old"), 0);
+    assert_eq!(count(root.path(), "message_sections", "newly-finished"), 1);
     // The emptied workspace's handover goes with its last conversation.
     let handovers: i64 = crate::db::read(root.path())
         .unwrap()
@@ -190,6 +195,68 @@ fn set(root: &Path, sql: &str, id: &str) {
         .unwrap();
 }
 
+fn attachment(root: &Path, id: &str) -> std::path::PathBuf {
+    set(
+        root,
+        "INSERT INTO message_sections VALUES (?1, ?1 || ':e:0', 'hash', 'derived', '{}', '[]', 3, 1, 0)",
+        id,
+    );
+    let package = root.join("attachments").join(id).join("tag");
+    fs::create_dir_all(&package).unwrap();
+    fs::write(package.join("INDEX.md"), "summary").unwrap();
+    package
+}
+
+fn read_only_package(package: &Path) {
+    let index = package.join("INDEX.md");
+    let mut permissions = fs::metadata(&index).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&index, permissions).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(package, fs::Permissions::from_mode(0o500)).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn cleanup_unlinks_managed_links_and_still_tries_the_other_directory() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let outside = temp.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    let saved = outside.join("keep");
+    fs::write(&saved, "external").unwrap();
+    fs::set_permissions(&outside, fs::Permissions::from_mode(0o555)).unwrap();
+    fixture(&root, "nested");
+    let pack = attachment(&root, "nested");
+    symlink(&outside, pack.join("link")).unwrap();
+    read_only_package(&pack);
+    assert_eq!(delete(&root, "nested")["message"], "已删除会话记录");
+    assert!(!pack.exists());
+    fixture(&root, "unsafe-parent");
+    attachment(&root, "unsafe-parent");
+    fs::remove_dir_all(root.join("seats")).unwrap();
+    symlink(&outside, root.join("seats")).unwrap();
+    assert_eq!(
+        delete(&root, "unsafe-parent")["message"],
+        "已删除会话记录；部分席位文件或附件未能删除"
+    );
+    assert!(!root.join("attachments/unsafe-parent").exists());
+    crate::db::put(&root, "unsafe-target", &json!({}), &json!({}));
+    symlink(&outside, root.join("attachments/unsafe-target")).unwrap();
+    assert_eq!(delete(&root, "unsafe-target")["status"], "deleted");
+    assert!(fs::symlink_metadata(root.join("attachments/unsafe-target")).is_err());
+    assert_eq!(fs::read_to_string(&saved).unwrap(), "external");
+    assert_eq!(
+        fs::metadata(&outside).unwrap().permissions().mode() & 0o777,
+        0o555
+    );
+    fs::set_permissions(&outside, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
 fn count(root: &Path, table: &str, id: &str) -> i64 {
     let column = if table == "conversations" {
         "id"
@@ -222,9 +289,11 @@ fn take(lock: &File) {
 }
 
 #[test]
-fn cleanup_cascades_rows_and_seat_files_and_keeps_lock_inode() {
+fn cleanup_cascades_rows_and_managed_files_and_keeps_lock_inode() {
     let root = tempfile::tempdir().unwrap();
     fixture(root.path(), "idle");
+    let package = attachment(root.path(), "idle");
+    read_only_package(&package);
     set(
         root.path(),
         "DELETE FROM tasks WHERE conversation_id = ?1",
@@ -232,10 +301,11 @@ fn cleanup_cascades_rows_and_seat_files_and_keeps_lock_inode() {
     );
     let lock = lock_file(root.path(), "idle").unwrap();
     assert_eq!(delete(root.path(), "idle")["status"], "deleted");
-    for table in ["conversations", "tasks", "views"] {
+    for table in ["conversations", "tasks", "views", "message_sections"] {
         assert_eq!(count(root.path(), table, "idle"), 0);
     }
     assert!(!root.path().join("seats/idle").exists());
+    assert!(!root.path().join("attachments/idle").exists());
     // A handle opened before cleanup still excludes a handle opened afterward.
     take(&lock);
     assert!(matches!(

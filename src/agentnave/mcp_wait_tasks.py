@@ -30,6 +30,7 @@ from mcp_types import INTERNAL_ERROR, INVALID_PARAMS, CallToolRequestParams, Req
 from pydantic import Field
 
 from agentnave.mcp_projection import without_empty_fields
+from agentnave.transport.wait_delivery import WaitDelivery
 from agentnave.wait_task_status import scan_wait, status_message, ui_language
 
 if TYPE_CHECKING:
@@ -64,6 +65,7 @@ class WaitArguments:
     wait_seconds: Literal[270, 1500] | None
     manager_session_id: str | None
     seq: int | None
+    delivery: WaitDelivery = WaitDelivery()
 
 
 @dataclass
@@ -201,6 +203,7 @@ class WaitTask:
                     arguments.wait_seconds,
                     arguments.manager_session_id,
                     self.ctx,
+                    arguments.delivery,
                 )
                 if payload["reason"] == "wait_elapsed" and not self.overdue():
                     self.ready = False

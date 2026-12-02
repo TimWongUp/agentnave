@@ -67,7 +67,7 @@ async function office(listening = true, synthesize = async () => ({}), loadRoom 
     reconcile: (root, items) => { root.children = items; },
   };
   const context = vm.createContext({
-    AN, document, Audio, AbortController, Map, Event, CustomEvent: class extends Event { constructor(type, options) { super(type); this.detail = options?.detail; } }, queueMicrotask,
+    AN, document, Audio, AbortController, TextEncoder, Map, Event, CustomEvent: class extends Event { constructor(type, options) { super(type); this.detail = options?.detail; } }, queueMicrotask,
     location: Object.assign(new URL("http://agentnave.localhost/chat/workspace"), { assign: path => navigations.push(path) }),
     go: path => navigations.push(path),
     ResizeObserver: class { observe() {} },
@@ -89,7 +89,7 @@ async function office(listening = true, synthesize = async () => ({}), loadRoom 
       return { ok: true, json: async () => structuredClone(config) };
     },
   });
-  for (const file of ["office-settings.js", "voice-menu.js", "voice.js"]) vm.runInContext(readFileSync(`${__dirname}/../../${file}`, "utf8"), context);
+  for (const file of ["office-settings.js", "voice-menu.js", "message-body.js", "voice.js"]) vm.runInContext(readFileSync(`${__dirname}/../../${file}`, "utf8"), context);
   await flush();
   const ctx = { c: { group: "workspace", host: "codex", messages: [], threads: [] }, desks: new Map(), rooms: new Map() };
   const starter = messages => startButton(AN, ctx, messages);

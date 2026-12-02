@@ -8,7 +8,7 @@ use rusqlite::{Connection, OpenFlags};
 
 const NAME: &str = "agentnave.db";
 /// The schema version this tray understands; servers record theirs in `user_version`.
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 pub(crate) const BUSY: Duration = Duration::from_secs(5);
 
 pub fn path(root: &Path) -> PathBuf {
@@ -26,7 +26,7 @@ pub(crate) enum LockProbe {
     BusyOrUnsafe,
 }
 
-fn plain_entry(meta: &std::fs::Metadata) -> bool {
+pub(crate) fn plain_entry(meta: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

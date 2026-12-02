@@ -56,6 +56,7 @@ from agentnave.progress_stall import (
     progress_stalled_error,
 )
 from agentnave.temp_dir import usable_temp_dir
+from agentnave.transport.sections import opening
 from agentnave.usage_probe import run_usage_query
 from agentnave.warm_pool import (
     KEEP_SECONDS,
@@ -154,6 +155,7 @@ class _InvocationRecord:
     )
     reported_errors: set[str] = field(default_factory=lambda: set[str]())
     output_tail: str = ""
+    progress_heads: deque[str] = field(default_factory=lambda: deque[str](maxlen=5))
     output_at: float | None = None
     output_event_type: str | None = None
     # Whether a caller has received the final result; lets the relay restart only when no
@@ -251,13 +253,7 @@ class _InvocationRecord:
                 if not finished:
                     self.raise_attention(InvocationError(code, message))
             if activity.kind == "message" and activity.public_output:
-                # Delta events append; cumulative/final message events replace the current reply.
-                if activity.message_delta and self.output_event_type == activity.event_type:
-                    self.output_tail = (self.output_tail + activity.public_output)[-1000:]
-                else:
-                    self.output_tail = activity.public_output[-1000:]
-                self.output_at = self.last_event_at
-                self.output_event_type = activity.event_type
+                self._note_output(activity)
             previous = self.last_activity
             self._note_tool(activity, previous)
             if activity.kind == "tool" and activity.tool_call_id is not None:
@@ -287,6 +283,29 @@ class _InvocationRecord:
             else:
                 self.retry_since = None
                 self.retry_at = None
+
+    def _note_output(self, activity: ProviderActivity) -> None:
+        text = activity.public_output
+        assert text is not None
+        append = (
+            activity.message_delta
+            and self.output_event_type == activity.event_type
+            and bool(self.last_activity and self.last_activity.kind == "message")
+        )
+        if append:
+            self.output_tail = (self.output_tail + text)[-1000:]
+            if self.progress_heads and len(self.progress_heads[-1]) < 200:
+                self.progress_heads[-1] = (self.progress_heads[-1] + text)[:200]
+        else:
+            self.output_tail = text[-1000:]
+            if (
+                activity.message_delta
+                or not self.progress_heads
+                or self.progress_heads[-1] != text[:200]
+            ):
+                self.progress_heads.append(text[:200])
+        self.output_at = self.last_event_at
+        self.output_event_type = activity.event_type
 
     def _note_tool(self, activity: ProviderActivity, previous: ProviderActivity | None) -> None:
         """Remember the name of each tool call once, however many events report it."""
@@ -636,7 +655,10 @@ SUBAGENT_INSTRUCTIONS = (
     "AgentNave. Keep to the scope I gave you; when something you're looking for isn't where I "
     "said to look, stop searching further afield for it, note what you ruled out and what's "
     "still missing, and carry on with the rest. In your final reply, let me know about any "
-    "unmet requirements, unchecked scope, blockers, or additional permissions needed."
+    "unmet requirements, unchecked scope, blockers, or additional permissions needed. "
+    "For a long or multi-section reply, start with a brief `## Summary` (about 600 characters "
+    "or less) covering the conclusion, changes and artifacts, unverified items, blockers and "
+    "decisions needed. Put detail in the following Markdown sections."
 )
 QUESTIONS_ALLOWED_INSTRUCTIONS = "If anything is unclear or needs my decision, feel free to ask me."
 NO_QUESTIONS_INSTRUCTIONS = (
@@ -717,6 +739,7 @@ class InvocationManager:
         claim: IO[bytes] | None = None,
         on_settled: Callable[[str, InvocationStatus], None] | None = None,
         isolated: bool = False,
+        reserved_id: str | None = None,
     ) -> str:
         """Start one run; it owns claim (a reserve() result, taken here when omitted) from this
         call on and releases it once its process tree has ended. An isolated run (in an
@@ -726,7 +749,7 @@ class InvocationManager:
         try:
             adapter = get_adapter(request.provider)
             prepared = prepared if prepared is not None else self.prepare(request)
-            invocation_id = str(uuid.uuid4())
+            invocation_id = reserved_id or str(uuid.uuid4())
             record = _InvocationRecord(
                 request,
                 health_root=self.health_root,
@@ -984,6 +1007,10 @@ class InvocationManager:
             else max(0, round((time.monotonic() - record.output_at) * 1000))
         )
         return record.output_tail, age
+
+    def public_progress(self, invocation_id: str) -> tuple[list[str], int | None]:
+        _, age = self.recent_output(invocation_id)
+        return [opening(head, 200) for head in self._record(invocation_id).progress_heads], age
 
     def reported_model(self, invocation_id: str) -> str | None:
         record = self._records.get(invocation_id)
@@ -1430,6 +1457,11 @@ class InvocationManager:
             parse_returncode = process.returncode if process.returncode is not None else 1
         parsed = adapter.parse_prepared(prepared, parse_returncode, stdout.data, stderr.data)
 
+        capture_incomplete = (
+            stdout.exceeded
+            or len(stdout.data) >= _MAX_STDOUT_BYTES
+            or io.stdout_diagnostics.exceeded_reason is not None
+        )
         # Without a final answer, an interrupted run keeps the reply text seen so far.
         partial = parsed.output or record.output_tail
         if terminal is InvocationStatus.CANCELLED and bg_cancel_reply is not None:
@@ -1445,6 +1477,7 @@ class InvocationManager:
                 or record.request.session_id,
                 _duration_ms(started),
                 warnings=(*parsed.warnings, background_cancel_warning(bg_cancel_tasks)),
+                capture_incomplete=capture_incomplete,
             )
             return await self._observe(record, adapter, result, None, stdout.data, stderr.data)
         if terminal is not None:
@@ -1458,6 +1491,8 @@ class InvocationManager:
                 or record.request.session_id,
                 _duration_ms(started),
                 error,
+                capture_incomplete=capture_incomplete,
+                progress_heads=tuple(record.progress_heads),
             )
             return await self._observe(
                 record, adapter, result, parsed.error_message, stdout.data, stderr.data
@@ -1478,6 +1513,10 @@ class InvocationManager:
             _duration_ms(started),
             parsed_error,
             warnings=parsed.warnings,
+            capture_incomplete=capture_incomplete,
+            progress_heads=tuple(record.progress_heads)
+            if parsed.status is not InvocationStatus.SUCCEEDED
+            else (),
         )
         return await self._observe(
             record, adapter, result, parsed.error_message, stdout.data, stderr.data

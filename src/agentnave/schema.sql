@@ -81,3 +81,16 @@ CREATE TABLE IF NOT EXISTS workspace_links (
 );
 CREATE INDEX IF NOT EXISTS workspace_links_target_boss ON workspace_links (target_boss);
 CREATE INDEX IF NOT EXISTS workspace_links_target_workspace ON workspace_links (target_workspace);
+CREATE TABLE IF NOT EXISTS message_sections (
+    conversation_id TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    content_sha TEXT NOT NULL,
+    head_source TEXT NOT NULL CHECK (head_source IN ('author', 'derived')),
+    card_json TEXT NOT NULL,
+    sections_json TEXT NOT NULL,
+    total_chars INTEGER NOT NULL,
+    total_lines INTEGER NOT NULL,
+    capture_incomplete INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (conversation_id, message_id),
+    FOREIGN KEY (conversation_id) REFERENCES conversations (id) ON DELETE CASCADE
+) WITHOUT ROWID;

@@ -1,5 +1,6 @@
 //! One meeting's director view projected onto members, desks, messages and its room.
 use super::*;
+use crate::data::body::{Field, project};
 
 /// What the passes over a director view share.
 struct Show<'a> {
@@ -174,6 +175,7 @@ impl Group {
         for (id, seat) in &show.seats {
             let run = array(&view["round"], "seats").find(|r| text(r, "seat_id") == *id);
             if let Some(run) = run {
+                self.show_round_instruction(&show, id, run);
                 self.show_run(&show, id, seat, run);
             } else if !answered.contains(id) {
                 self.member(
@@ -332,6 +334,7 @@ impl Group {
                 entry["round"],
             ));
         }
+        project(&mut msg, entry, Field::Text);
         msg
     }
 
@@ -359,7 +362,24 @@ impl Group {
             vec![recipient(&seat_desk(conversation, id), &identity)],
         );
         annotate_private(&mut msg, show, &identity);
+        project(&mut msg, entry, Field::Text);
         self.messages.push(msg);
+    }
+
+    fn show_round_instruction(&mut self, show: &Show<'_>, seat: &str, run: &Value) {
+        let round = &show.view["round"]["number"];
+        if !self.include_messages
+            || text(run, "instruction").is_empty()
+            || array(show.view, "instructions")
+                .any(|entry| &entry["round"] == round && entry["seat_id"] == seat)
+        {
+            return;
+        }
+        let mut entry = json!({
+            "round": round, "seat_id": seat, "text": run["instruction"],
+        });
+        project(&mut entry, run, Field::Instruction);
+        self.show_instruction(show, &entry);
     }
 
     fn show_private<'a>(
@@ -412,6 +432,7 @@ impl Group {
             msg["status"] = json!("succeeded");
             msg["focus"] = show.focus(id);
             annotate_private(&mut msg, show, &identity);
+            project(&mut msg, entry, Field::Text);
             self.messages.push(msg);
         }
     }
@@ -489,6 +510,9 @@ impl Group {
             msg["detail"] = json!(text(run, "error"));
             msg["focus"] = show.focus(id);
             annotate_private(&mut msg, show, &identity);
+            if answered {
+                project(&mut msg, run, Field::Output);
+            }
             self.messages.push(msg);
         }
     }

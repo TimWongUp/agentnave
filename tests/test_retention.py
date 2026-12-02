@@ -80,7 +80,11 @@ def test_workspace_cleanup_cascades_and_removes_seats_but_keeps_locks(tmp_path: 
     seats.mkdir(parents=True)
     (seats / "output.txt").write_text("discard")
     (seats / "output.txt").chmod(0o400)
+    attachment = tmp_path / "attachments/old-a/tag/INDEX.md"
+    attachment.parent.mkdir(parents=True)
+    attachment.write_text("derived index")
     assert cleanup(tmp_path, now=_NOW) == 1
+    assert not attachment.parent.parent.exists()
     assert remaining(tmp_path) == []
     with sqlite3.connect(tmp_path / "agentnave.db") as db:
         for table in ["workspaces", "former_bosses", "entries", "views"]:
@@ -295,7 +299,7 @@ def test_orphan_sweeps_spare_case_variants_and_symlinked_directories(tmp_path: P
     assert (outside / "notes").is_dir() and (outside / "cache.lock").is_file()
 
 
-@pytest.mark.parametrize("resource", ["lock", "seat"])
+@pytest.mark.parametrize("resource", ["lock", "seat", "attachment"])
 def test_orphan_sweep_rechecks_database_after_acquiring_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resource: str
 ) -> None:
@@ -303,7 +307,12 @@ def test_orphan_sweep_rechecks_database_after_acquiring_lock(
 
     fixture(tmp_path, "existing")
     (tmp_path / "locks").mkdir()
-    path = tmp_path / "locks/racing.lock" if resource == "lock" else tmp_path / "seats/racing"
+    paths = {
+        "lock": "locks/racing.lock",
+        "seat": "seats/racing",
+        "attachment": "attachments/racing",
+    }
+    path = tmp_path / paths[resource]
     if resource == "lock":
         path.touch()
     else:
@@ -509,7 +518,7 @@ def test_first_open_migrates_v1_history_once(tmp_path: Path, missing: str) -> No
         finally:
             database.close()
     with sqlite3.connect(tmp_path / "agentnave.db") as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 6
         columns = {row[1] for row in db.execute("PRAGMA table_info(workspaces)")}
         assert {"title", "cwd", "origin"} <= columns
         for table in ["entries", "rounds", "tasks", "former_bosses", "workspace_links"]:
@@ -518,7 +527,7 @@ def test_first_open_migrates_v1_history_once(tmp_path: Path, missing: str) -> No
     assert list((tmp_path / "seats").iterdir()) == []
 
 
-def test_v2_to_v4_migrations_upgrade_to_v5_and_preserve_workspace(tmp_path: Path) -> None:
+def test_v2_to_v4_migrations_upgrade_to_v6_and_preserve_workspace(tmp_path: Path) -> None:
     fixture(tmp_path, "modern")
     with sqlite3.connect(tmp_path / "agentnave.db") as db:
         db.execute("INSERT INTO workspaces (id, owner) VALUES (?, ?)", (_WORKSPACE, _WORKSPACE))
@@ -530,7 +539,7 @@ def test_v2_to_v4_migrations_upgrade_to_v5_and_preserve_workspace(tmp_path: Path
     assert row is not None and row.origin is None
     database.close()
     with sqlite3.connect(tmp_path / "agentnave.db") as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 6
         assert "origin" in {row[1] for row in db.execute("PRAGMA table_info(workspaces)")}
         assert db.execute("SELECT count(*) FROM workspace_links").fetchone()[0] == 0
         db.execute("DROP TABLE workspace_links")
@@ -542,9 +551,10 @@ def test_v2_to_v4_migrations_upgrade_to_v5_and_preserve_workspace(tmp_path: Path
     finally:
         reopened.close()
     with sqlite3.connect(tmp_path / "agentnave.db") as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 6
         assert db.execute("SELECT count(*) FROM workspace_links").fetchone()[0] == 0
         db.execute("ALTER TABLE workspaces DROP COLUMN owner_account")
+        db.execute("DROP TABLE message_sections")
         db.execute("PRAGMA user_version = 4")
     # The owner account (ADR-0108) arrives with v5; a workspace before it is the default account's.
     last = Database(tmp_path)
@@ -557,7 +567,8 @@ def test_v2_to_v4_migrations_upgrade_to_v5_and_preserve_workspace(tmp_path: Path
     finally:
         last.close()
     with sqlite3.connect(tmp_path / "agentnave.db") as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert db.execute("SELECT count(*) FROM message_sections").fetchone()[0] == 0
 
 
 def test_v1_migration_preserves_busy_history_and_retries_after_unlock(tmp_path: Path) -> None:

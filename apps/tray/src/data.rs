@@ -2,6 +2,7 @@
 mod uninstall;
 
 mod assets;
+pub(crate) mod body;
 mod cleanup_inputs;
 mod git_pr;
 mod orphaned;
@@ -907,6 +908,7 @@ pub(crate) fn copy_progress(target: &mut Value, source: &Value) {
 fn lay_tails(saved: &Value, tails: &Value, updated_at: Option<&str>) -> Value {
     fn lay(target: &mut Value, tail: &Value) {
         target["output"] = tail["output"].clone();
+        body::clear_output(target);
         if let Some(model) = tail["reported_model"].as_str() {
             target["reported_model"] = json!(model);
         }

@@ -16,8 +16,13 @@ from typing import Literal, NamedTuple
 
 from agentnave.locks import locked_conversations, remove_seats
 from agentnave.store import Conversation, EntryRecord, RoundRecord, TaskRecord, now
+from agentnave.transport.artifacts import IsolationFacts
+from agentnave.transport.history import Source, public_sources
+from agentnave.transport.index_store import prepare_indexes, read_index, save_indexes
+from agentnave.transport.round_bodies import published_positions, restore_round_bodies, stored_round
+from agentnave.transport.sections import MessageIndex
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 # Where the migrations before the owner_account column end; the last step adds it.
 _V4 = 4
 NAME = "agentnave.db"
@@ -131,6 +136,9 @@ class Database:
                 if version == _V4:
                     _migrate_v4(connection)
                     version = connection.execute("PRAGMA user_version").fetchone()[0]
+                if version == 5:
+                    _migrate_v5(connection)
+                    version = connection.execute("PRAGMA user_version").fetchone()[0]
                 if version != SCHEMA_VERSION:
                     raise sqlite3.DatabaseError(
                         f"{self.path} has schema version {version}; this AgentNave reads "
@@ -186,6 +194,76 @@ class Database:
             raise OSError(str(exc)) from exc
         return None if row is None else int(row[0])
 
+    def conversation_workspaces(self) -> dict[str, str | None]:
+        connection = self._read()
+        if connection is None:
+            return {}
+        try:
+            return dict(connection.execute("SELECT id, manager_session FROM conversations"))
+        except sqlite3.Error as exc:
+            raise OSError(str(exc)) from exc
+
+    def public_sources(self, conversation: str, message_id: str | None = None) -> Generator[Source]:
+        try:
+            if (connection := self._read()) is not None:
+                yield from public_sources(connection, conversation, message_id)
+        except sqlite3.Error as exc:
+            raise OSError(str(exc)) from exc
+
+    def artifact_context(
+        self, conversation: str, message_id: str
+    ) -> tuple[str | None, IsolationFacts | None]:
+        try:
+            connection = self._read()
+            if connection is None:
+                return None, None
+            if ":t:" in message_id:
+                row = connection.execute(
+                    "SELECT json_extract(body, '$.cwd'), json_extract(body, '$.isolation_facts') "
+                    "FROM tasks WHERE conversation_id = ? AND id = ?",
+                    (conversation, message_id.split(":", 2)[2]),
+                ).fetchone()
+            else:
+                row = connection.execute(
+                    "SELECT cwd, NULL FROM conversations WHERE id = ?", (conversation,)
+                ).fetchone()
+            return (row[0], json.loads(row[1]) if row[1] else None) if row else (None, None)
+        except sqlite3.Error as exc:
+            raise OSError(str(exc)) from exc
+
+    def forward_head(self, conversation: str, message_id: str) -> tuple[str, dict[str, str]] | None:
+        """Projected delivery head for a known public forward candidate, with v5 fallback."""
+        try:
+            connection = self._read()
+            if connection is None:
+                return None
+            kind, local = message_id.split(":", 2)[1:]
+            if kind == "t":
+                allowed = connection.execute(
+                    "SELECT status = 'succeeded' FROM tasks WHERE conversation_id = ? AND id = ?",
+                    (conversation, local),
+                ).fetchone()
+                if not allowed or not allowed[0]:
+                    return None
+            row = connection.execute(
+                "SELECT content_sha, card_json FROM message_sections WHERE conversation_id = ? AND message_id = ?",
+                (conversation, message_id),
+            ).fetchone()
+            if row is not None:
+                return row[0], json.loads(row[1])
+            if source := next(self.public_sources(conversation, message_id), None):
+                index = self.message_index(*source[:3])
+                return index.content_sha, index.card
+            return None
+        except sqlite3.Error as exc:
+            raise OSError(str(exc)) from exc
+
+    def message_index(self, key: str, body: str, partial: bool = False) -> MessageIndex:
+        try:
+            return read_index(self._read(), key, body, partial)
+        except sqlite3.Error as exc:
+            raise OSError(str(exc)) from exc
+
     def load(self, conversation_id: str) -> tuple[Conversation, int]:
         """The conversation and its revision; FileNotFoundError once it was deleted."""
         connection = self._read()
@@ -231,6 +309,7 @@ class Database:
                 "tasks": [json.loads(body) for (body,) in tasks],
             }
         )
+        restore_round_bodies(state)
         return state, int(row[-1])
 
     def private_conversations(self, workspace: str | None) -> list[Conversation]:
@@ -444,6 +523,7 @@ class Database:
 
     def save(self, old: Conversation | None, new: Conversation, view: bytes | None) -> int:
         """Write what changed since old (None: a new conversation); return the new revision."""
+        indexes = prepare_indexes(old, new)
         with self._write() as connection:
             if old is None:
                 connection.execute(
@@ -471,8 +551,9 @@ class Database:
             if row is None:
                 raise FileNotFoundError(new.id)  # deleted while held: never rebuilt
             _save_entries(connection, new.id, old.entries if old else [], new.entries)
-            _save_rounds(connection, new.id, old.rounds if old else [], new.rounds)
+            _save_rounds(connection, new.id, old.rounds if old else [], new.rounds, new.entries)
             _save_tasks(connection, new.id, old.tasks if old else [], new.tasks)
+            save_indexes(connection, new.id, indexes)
             if view is not None:
                 _save_view(connection, new.id, view)
             return int(row[0])
@@ -612,7 +693,25 @@ def _migrate_v4(connection: sqlite3.Connection) -> None:
             columns = {row[1] for row in connection.execute("PRAGMA table_info(workspaces)")}
             if "owner_account" not in columns:
                 connection.execute("ALTER TABLE workspaces ADD COLUMN owner_account TEXT")
-            connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            connection.execute("PRAGMA user_version = 5")
+        connection.commit()
+    finally:
+        if connection.in_transaction:
+            connection.rollback()
+
+
+def _migrate_v5(connection: sqlite3.Connection) -> None:
+    """Create the derived index without touching historical bodies."""
+    statement = next(
+        sql
+        for sql in _SCHEMA.split(";")
+        if sql.lstrip().startswith("CREATE TABLE IF NOT EXISTS message_sections ")
+    )
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        if connection.execute("PRAGMA user_version").fetchone()[0] == 5:
+            connection.execute(statement)
+            connection.execute("PRAGMA user_version = 6")
         connection.commit()
     finally:
         if connection.in_transaction:
@@ -700,14 +799,16 @@ def _save_rounds(
     conversation_id: str,
     old: list[RoundRecord],
     new: list[RoundRecord],
+    entries: list[EntryRecord],
 ) -> None:
+    published = published_positions(entries)
     before = {round_.id: round_ for round_ in old}
     for round_ in new:
         if before.get(round_.id) != round_:
             connection.execute(
                 "INSERT INTO rounds (id, conversation_id, number, body) VALUES (?, ?, ?, ?) "
                 "ON CONFLICT (id) DO UPDATE SET body = excluded.body",
-                (round_.id, conversation_id, round_.number, round_.model_dump_json()),
+                (round_.id, conversation_id, round_.number, stored_round(round_, published)),
             )
     gone = set(before) - {round_.id for round_ in new}
     connection.executemany("DELETE FROM rounds WHERE id = ?", [(item,) for item in gone])

@@ -41,17 +41,18 @@ AgentNave 是供 Manager（boss）通过本地 STDIO MCP 使用的薄进程边�
 - **宿主识别与同类处理**：宿主按显式 `AGENTNAVE_HOST` → Unix 祖先进程只读匹配（Windows 只读环境变量）识别；具名账号接入行复用 `AGENTNAVE_HOST_APP=<provider>@<id>`。私聊同类宿主以「同 CLI 且同规范化账号目录」判定，按该 boss 设置交给宿主自带子代理、由服务启动或跳过，同 CLI 不同账号由服务直接启动；同类生图顺位始终跳过（[ADR-0090](../adr/0090-quota-group-cooldown-and-host-cli-choice.md)、[ADR-0094](../adr/0094-antigravity-host-cli-defaults-to-launch.md)、[ADR-0108](../adr/0108-multi-account-isolation.md)）。`AGENTNAVE_EXCLUDED_PROVIDERS` 不排除宿主自身，App 自检时自动清除遗留自排除项（[ADR-0096](../adr/0096-auto-heal-legacy-self-exclusion-and-recovered-faults.md)）。
 - **权限档位**：权限选项只来自按 CLI 的权限档位（缺省完全放开；无自动审核时「自动」等同完全放开）、App 默认 options 或用户本轮明确要求，boss 不得自行追加；调用方显式传任一权限键时不套用档位；没有受限工具选项，隔离范围只由 prompt 约束（[ADR-0136](../adr/0136-agy-interactive-only-and-prompt-isolation.md)）。Claude 两档不可用时自动以另一档重试一次（[ADR-0032](../adr/0032-cli-permission-tiers.md)、[ADR-0059](../adr/0059-claude-tier-fallback.md)、[ADR-0076](../adr/0076-full-permission-default.md)）。
 - **环境变量隔离与凭据边界**：启动子进程（及托盘终端）时不继承宿主身份变量（`AGENTNAVE_HOST`、`AGENTNAVE_HOST_APP`、`AGENTNAVE_HOST_SESSION_ID`、`AGENTNAVE_EXCLUDED_PROVIDERS` 及中继会话变量）、`T3CODE_*`、`T3_ACP_MCP_*`、`HERDR_*`、`ELECTRON_RUN_AS_NODE`、父宿主内部 HTTP 监听地址、`CLAUDE_CODE_OAUTH_TOKEN` 与宿主会话变量、T3 Code 为其 Antigravity ACP profile 注入的标记（按取值与来源判定，同名的用户自有配置与真实 SSH 会话变量保留），也不继承指向不存在目录的临时目录变量（`TMPDIR`／`TEMP`／`TMP`）；服务运行期自愈失效的临时目录缓存，托盘启动期规范化失效或继承自父会话的临时目录变量；WorkBuddy 派发的 CodeBuddy 不继承宿主产品认证（[ADR-0058](../adr/0058-claude-stored-login.md)、[ADR-0096](../adr/0096-auto-heal-legacy-self-exclusion-and-recovered-faults.md)、[ADR-0114](../adr/0114-tui-runtime-like-a-user.md)、[ADR-0121](../adr/0121-t3-code-orchestration.md)）。保留 `ANTHROPIC_API_KEY`／`ANTHROPIC_AUTH_TOKEN`／自定义网关变量（共存附 warning）；默认账号不设不清账号目录变量，具名账号全链路透传对应账号环境变量，上述处理均不改服务自身环境。
-- **生图与决策模型边界**：生图由所选 CLI 自行调用生图工具，AgentNave 不直连生图接口（T3 生图工位独立管理）。「决策模型」档选位时服务向已配置决策 API 发送截断后的派发内容与候选描述，这是**服务唯一对外的模型调用**（[ADR-0087](../adr/0087-decision-model-recommends-seats.md)、[ADR-0123](../adr/0123-multi-decision-model-providers.md)）。
+- **生图与决策模型边界**：生图由所选 CLI 自行调用生图工具，AgentNave 不直连生图接口（T3 生图工位独立管理）。「决策模型」档选位时服务向已配置决策 API 发送任务简报、可公开的转发交付头与候选描述，这是**服务唯一对外的模型调用**（[ADR-0087](../adr/0087-decision-model-recommends-seats.md)、[ADR-0123](../adr/0123-multi-decision-model-providers.md)）。
 
 ## Provider Adapter 与进程安全边界
 
 - **Adapter 边界**：每个 Adapter 独占对应 CLI 的命令准备、选项校验、原生事件解析、流／文件模型回读、账号环境变量声明及排除继承环境变量清单；核心与历史层不按 Provider 名分支。每次准备命令时现解析可执行文件；同一 CLI 的不同安装来源不产生新的 Provider 身份（[ADR-0055](../adr/0055-app-updates-member-clis.md)）。任务原文不写服务日志，stderr 仅在失败时有界返回。
 - **进程树所有权**：macOS／Linux 由专用 POSIX 进程组 supervisor 监督（声明保留能力的 Provider 可在正常回合后留在保留期供同会话续接，到期／挤出／服务退出时清理，[ADR-0120](../adr/0120-idle-keep-for-resume.md)）；Windows 必须挂起创建并先加入 kill-on-close Job Object 再恢复，任一步失败即报错不降级（[ADR-0004](../adr/0004-windows-job-object-supervision.md)）。AgentNave 不是沙箱，Provider 原生权限才是安全边界。
-- **用户仓库与隔离目录唯一写入边界**：服务与托盘写用户仓库仅限主工作树根 `.agentnave-worktrees/`、`info/exclude`、`agentnave/` 受管分支及 git 公共目录下 `agentnave/` 仓库锁与租约（托盘不做提交、推送或开 PR，[ADR-0126](../adr/0126-tray-git-status-read-only.md)）。创建与续接重建遵循 `git worktree add`（执行仓库 hooks、filter 与 LFS，不初始化子模块，[ADR-0125](../adr/0125-isolated-dirs-follow-git-worktree.md)）；检查与删除绝不触发 hooks、filter 或 fsmonitor，不进入嵌套仓库。只读无改动且无其他租约的任务成功时自动释放、续接原位重建；其余由 boss 释放或托盘在同一仓库锁与租约下手动删除／规则自动清理（双方均识别保留分支的「已收起」状态，[ADR-0085](../adr/0085-service-managed-isolated-dirs.md)、[ADR-0092](../adr/0092-auto-release-untouched-isolated-dirs.md)、[ADR-0098](../adr/0098-tray-deletes-isolated-dirs.md)、[ADR-0115](../adr/0115-tray-git-status-and-basic-ops.md)）。
+- **用户仓库与隔离目录唯一写入边界**：服务与托盘写用户仓库仅限主工作树根 `.agentnave-worktrees/`、`info/exclude`、`agentnave/` 受管分支及 git 公共目录下 `agentnave/` 仓库锁与租约，以及受管隔离目录下 Git 排除的 `.agentnave-attach/` 临时附件（由服务结算前回收）（托盘不做提交、推送或开 PR，[ADR-0126](../adr/0126-tray-git-status-read-only.md)）。创建与续接重建遵循 `git worktree add`（执行仓库 hooks、filter 与 LFS，不初始化子模块，[ADR-0125](../adr/0125-isolated-dirs-follow-git-worktree.md)）；检查与删除绝不触发 hooks、filter 或 fsmonitor，不进入嵌套仓库。只读无改动且无其他租约的任务成功时自动释放、续接原位重建；其余由 boss 释放或托盘在同一仓库锁与租约下手动删除／规则自动清理（双方均识别保留分支的「已收起」状态，[ADR-0085](../adr/0085-service-managed-isolated-dirs.md)、[ADR-0092](../adr/0092-auto-release-untouched-isolated-dirs.md)、[ADR-0098](../adr/0098-tray-deletes-isolated-dirs.md)、[ADR-0115](../adr/0115-tray-git-status-and-basic-ops.md)）。
 
 ## 会议
 
 - 会议即保存的协作组（2–7 席），按并联或串联执行轮次，同组同时仅一轮；各席续接自有原生会话并按游标增量接收非己已提交条目（作数据送达，[ADR-0006](../adr/0006-core-rounds-and-studio-split.md)）。
+- 主持检查点是新开或重置席位的增量起点。增量超过预算时服务可折叠较早条目，隔离席位附件由服务写入席位目录（[ADR-0142](../adr/0142-structured-context-transport-base.md)）。
 - 可选审核在提交前决定公开或不公开，不回滚工具副作用或清除作者记忆；并联轮全员结束前可补跑失败／受阻席位（[ADR-0039](../adr/0039-retry-lost-seat-within-round.md)）。
 - 会议本身不提供文件隔离：席位不能新建隔离目录，在已有隔离目录中运行时仅占用租约；隔离会议只为每席建独立空目录，席位照常套用权限档位，范围由 boss 在 prompt 中约束，服务不增补 prompt，不等同操作系统沙箱（[ADR-0136](../adr/0136-agy-interactive-only-and-prompt-isolation.md)）。
 
@@ -62,6 +63,7 @@ AgentNave 是供 Manager（boss）通过本地 STDIO MCP 使用的薄进程边�
 | 位置与产物 | 写入方 | 读取方 | 预览版行为 | 锁、生命周期与故障边界 |
 | --- | --- | --- | --- | --- |
 | 数据根 `agentnave.db`、会话锁、`live/`、原生会话锁 | 服务；托盘（仅限会话改名／删除与工作区清理） | 服务、托盘 | 只读，拒绝一切写操作 | 每会话一把跨语言 OS 文件锁；视图快照与写入同事务提交；schema 仅服务迁移；`live/` 仅运行期存在；原生会话锁用完即删 |
+| 数据根 `attachments/` | 服务写；托盘随会话删除 | 接收任务按需只读 | 只读不写 | 派生附件；删除会话提交后持同一把 OS 锁回收，服务扫孤儿目录 |
 | 数据根 `account-slots/` | 服务 | 服务 | 只读不写 | 按 `(provider, bucket)` 存放永不删除的门控锁与每活跃回合一把 OS 槽位锁，回合结束删锁、进程退出内核自动释放（[ADR-0127](../adr/0127-per-account-concurrency-limit.md)） |
 | 数据根 `worktrees.db` | 服务；托盘（手动删除与自动清理） | 服务、托盘 | 只读不写 | 独立于会话库与历史清理；仅服务迁移 schema；损坏不影响普通派发；受仓库锁与租约保护 |
 | 数据根 `members.json`、`accounts.json`、`permissions.json`、`settings.json`、`cli-defaults.json` | 托盘（无 App 时前两者与 `settings.json` 可手写；`cli-defaults.json` 为探测缓存） | 服务（每次派发／清理现读）、托盘 | 只读不写 | 除 `cli-defaults.json` 与 `settings.json` 兜底外，损坏即返回 App 修复错误；默认账号不入 `accounts.json` |
@@ -77,6 +79,7 @@ AgentNave 是供 Manager（boss）通过本地 STDIO MCP 使用的薄进程边�
 | 外部只读数据根（`T3CODE_HOME`、Magpie 本机网关配置） | 外部应用 | 服务／托盘按需只读 | 只读 | 绝不写外部文件、绝不读取外部凭据；读不到时降级不阻断（[ADR-0121](../adr/0121-t3-code-orchestration.md)） |
 
 - **SQLite 锁与迁移**：每会话一把 OS 锁，持锁服务独写、其他服务只读、空闲可接手；托盘改名与删除受同一把锁保护，工作区级批量清理不取会话锁（[ADR-0012](../adr/0012-tray-conversation-cleanup.md)、[ADR-0026](../adr/0026-sqlite-conversation-store.md)）。`agentnave.db` 与 `worktrees.db` 每次 schema 变化均提升 `user_version`，**仅服务执行迁移**；托盘遇旧库只读展示并提示重连宿主（[ADR-0048](../adr/0048-sqlite-schema-evolution.md)）。
+- **正文与传输**：服务在会话库中保存权威正文及冻结章节索引。托盘视图提供长正文开头和权威定位，托盘按需只读权威表。等待、历史、转发与会议增量按预算交付，捕获完整性和交付范围独立。历史搜索、片段和转发只读已公开来源，范围限本工作区及直接认领来源（[ADR-0142](../adr/0142-structured-context-transport-base.md)）。
 - **跨语言配置夹具**：App 与服务分别校验共享配置文件，由 `tests/fixtures/app-files/` 黄金样例在双端测试中共同断言接受与拒绝。
 - **App 内外收件一致**：托盘不向内嵌终端投递唤醒，也不发布进程级推送文件；内嵌终端里的 boss 与普通终端一样按回执等待，托盘只读 `inbox/` 显示未收结果的角标与通知（[ADR-0114](../adr/0114-tui-runtime-like-a-user.md)、[ADR-0139](../adr/0139-remove-derived-sessions-plain-terminal.md)）。
 - **连接回执恢复与归属**：中继在 `SIGTERM`/`SIGINT` 时与 stdin 关闭同等收尾；被强杀漏标结束的回执由托盘在确认中继已退出后补结（同名故障记录存在时除外）；配置行出现新健康连接即视为故障恢复（[ADR-0022](../adr/0022-auto-clear-host-reload.md)、[ADR-0088](../adr/0088-relay-records-service-exit-fault.md)、[ADR-0096](../adr/0096-auto-heal-legacy-self-exclusion-and-recovered-faults.md)、[ADR-0097](../adr/0097-relay-termination-signal-and-exited-tool-receipts.md)）。服务按工作区最后活动、交出与最近被接手时间自动清理过期记录，并独立回收孤儿锁、席位目录与超期空交接工作区（[ADR-0046](../adr/0046-service-history-retention.md)）。

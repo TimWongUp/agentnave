@@ -13,6 +13,8 @@ from agentnave.native_prompts import PromptPayload
 from agentnave.orchestration_roles import CustomSeatDifficulty
 from agentnave.seat_fallbacks import SeatFallback
 from agentnave.store import Unavailable
+from agentnave.transport.artifacts import FileConflict
+from agentnave.transport.sections import Section
 
 
 class ProviderDetails(BaseModel):
@@ -92,7 +94,23 @@ class TaskIsolationSummaryPayload(TypedDict):
     error: NotRequired[str]
 
 
-class InvocationFields(TypedDict):
+class DeliveryFields(TypedDict):
+    delivered: NotRequired[Literal["full", "head", "index"]]
+    content_sha: NotRequired[str]
+    head_source: NotRequired[Literal["author", "derived"]]
+    card: NotRequired[dict[str, str]]
+    toc: NotRequired[list[SectionReference]]
+    omitted_sections: NotRequired[list[str]]
+    total_chars: NotRequired[int]
+    total_lines: NotRequired[int]
+    capture_incomplete: NotRequired[bool]
+
+
+class SectionReference(Section):
+    ref: NotRequired[str]
+
+
+class InvocationFields(DeliveryFields):
     """What a reply says about a CLI run; each field appears only when it applies."""
 
     identity: NotRequired[ReplyIdentity]
@@ -108,6 +126,8 @@ class InvocationFields(TypedDict):
     output: NotRequired[str]
     prompts: NotRequired[list[PromptPayload]]
     output_age_ms: NotRequired[int]
+    progress_heads: NotRequired[list[str]]
+    progress_age_ms: NotRequired[int]
     session_id: NotRequired[str]
     message_id: NotRequired[str]  # terminal saved task, referencable by forward
     warnings: NotRequired[list[str]]
@@ -197,7 +217,7 @@ class GroupSeatPayload(TypedDict):
     seat_fallback: NotRequired[SeatFallback]
 
 
-class SeatRunPayload(TypedDict):
+class SeatRunPayload(DeliveryFields):
     identity: NotRequired[ReplyIdentity]
     seat_id: str
     status: Literal[
@@ -218,7 +238,10 @@ class SeatRunPayload(TypedDict):
     output: NotRequired[str]
     prompts: NotRequired[list[PromptPayload]]
     output_age_ms: NotRequired[int]
+    progress_heads: NotRequired[list[str]]
+    progress_age_ms: NotRequired[int]
     output_returned: NotRequired[bool]
+    message_id: NotRequired[str]
     session_id: NotRequired[str]
 
 
@@ -267,6 +290,10 @@ class WaitPayload(TypedDict):
     follow_up_omitted: NotRequired[int]  # still queued; listed by the next closing wait
     next: NotRequired[str]
     seq: NotRequired[int]
+    cursor: NotRequired[str]
+    cursor_lifetime: NotRequired[str]
+    transport_items: NotRequired[list[dict[str, object]]]
+    file_conflicts: NotRequired[list[FileConflict]]
 
 
 class CancelPayload(TypedDict):

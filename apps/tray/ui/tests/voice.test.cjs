@@ -1023,3 +1023,37 @@ test("listening captures its deadline, renews on another click and does not surv
   const restarted = await office(false);
   assert.equal(restarted.published.at(-1).follow, null);
 });
+
+test("voice fetches a truncated message before synthesis and fits the encoded request limit", async () => {
+  const bodies = [], paths = [];
+  const full = "从原文读取🪶 " + "\u0000".repeat(55000);
+  const app = await office(true, undefined, undefined, "all", async (path, options) => {
+    paths.push(path);
+    if (path === "/app/conversations/room/body/seat/2/a/output") {
+      assert.ok(options.signal);
+      return { ok: true, json: async () => ({ text: full }) };
+    }
+    if (path === "/app/voice/speak") bodies.push(options.body);
+    return null;
+  });
+  await app.feed([message("long", "2026-11-01T00:00:01Z", {
+    text: "preview", conversation: "room", truncated: true, full_chars: full.length,
+    body_locator: { kind: "seat", round: 2, seat_id: "a", field: "output" },
+  })]);
+  assert.equal(bodies.length, 1);
+  assert.ok(paths.indexOf("/app/conversations/room/body/seat/2/a/output") < paths.indexOf("/app/voice/speak"));
+  assert.ok(Buffer.byteLength(bodies[0], "utf8") <= 200_000);
+  const text = JSON.parse(bodies[0]).text;
+  assert.ok(text.length > 6000 && full.startsWith(text));
+  assert.match(text, /从原文读取🪶/);
+});
+
+test("voice falls back to the preview after a failed full-body GET", async () => {
+  const app = await office(true, undefined, undefined, "all", async path =>
+    path === "/app/conversations/conv/body/task/t/output" ? { ok: false } : null);
+  await app.feed([message("available", "2026-11-01T00:00:01Z", {
+    text: "saved preview", conversation: "conv", truncated: true,
+    body_locator: { kind: "task", task_id: "t", field: "output" },
+  })]);
+  assert.equal(app.requests.at(-1).text, "saved preview");
+});

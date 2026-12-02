@@ -1,5 +1,6 @@
 use super::*;
 
+mod long_bodies;
 mod orphaned;
 mod prompts;
 
@@ -66,6 +67,7 @@ fn routes_serve_views_and_reject_everything_else() {
         "/chat/",
         "/chat/missing-group",
         "/chat/chat.js",
+        "/chat/message-body.js",
         "/chat/office-settings.js",
         "/chat/chat-topics.js",
         "/chat/chat-groups.js",

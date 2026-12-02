@@ -274,13 +274,43 @@
       name: boss ? "boss" : m.speaker?.identity?.spoken_name || "", to: listeners(m, ctx, boss),
       private: m.thread?.kind !== "room" || m.kind === "instruction" || m.kept_private === true,
       forward: boss && m.kind === "forward" ? source(m, ctx) : null,
-      text: m.text, excerpt: (AN.plain?.(m.text) ?? m.text ?? "").replace(/\s+/g, " ").slice(0, EXCERPT_CHARS),
+      text: m.text, bodyPath: AN.messageBody?.path(m), excerpt: (AN.plain?.(m.text) ?? m.text ?? "").replace(/\s+/g, " ").slice(0, EXCERPT_CHARS),
       time: Date.parse(m.time) || 0, controller: new AbortController() };
   }
+  // Size the actual JSON on the wire. Quoted control characters can expand sixfold.
+  function speechBody(job, text) {
+    const payload = { family: job.family, text: "", full: false, boss: job.boss,
+      scene: { name: job.name, role: job.role, room: Boolean(job.room), private: job.private, to: job.to, forward: job.forward } };
+    const encode = new TextEncoder();
+    const prefix = length => {
+      const last = text.charCodeAt(length - 1);
+      return text.slice(0, last >= 0xd800 && last <= 0xdbff ? length - 1 : length);
+    };
+    const serialize = length => JSON.stringify({ ...payload, text: prefix(length) });
+    let lo = 0, hi = Math.min(text.length, 48_000);
+    let body = serialize(hi);
+    if (encode.encode(body).length <= 200_000) return body;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (encode.encode(serialize(mid)).length <= 200_000) lo = mid;
+      else hi = mid - 1;
+    }
+    body = serialize(lo);
+    if (encode.encode(body).length > 200_000) throw new Error(L("语音请求过长", "Voice request is too large"));
+    return body;
+  }
   async function audio(job) {
+    const signal = job.controller.signal;
+    let text = job.text;
+    if (job.bodyPath) {
+      try {
+        text = await AN.messageBody.fetchText(job.bodyPath, signal);
+      } catch (error) {
+        if (signal.aborted) throw error;
+      }
+    }
     const response = await fetch("/app/voice/speak", { method: "POST", headers: { "X-AgentNave-Action": "1", "Content-Type": "application/json" },
-      signal: job.controller.signal, body: JSON.stringify({ family: job.family, text: job.text, full: false, boss: job.boss,
-        scene: { name: job.name, role: job.role, room: Boolean(job.room), private: job.private, to: job.to, forward: job.forward } }) });
+      signal, body: speechBody(job, text) });
     if (response.status === 204) return null;
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));

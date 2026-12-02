@@ -8,6 +8,8 @@ from agentnave.member_names import seat_identity, task_identity
 from agentnave.naming import MemberName
 from agentnave.naming import thread as _thread
 from agentnave.store import Conversation, EntryRecord, RoundRecord
+from agentnave.transport.preview import slim_director
+from agentnave.transport.round_bodies import published_positions
 
 _ABSENT = {
     "failed": "失败",
@@ -150,7 +152,7 @@ def _director(state: Conversation, peers: list[MemberName] | None = None) -> dic
     }
     if state.kind == "task":
         tasks = [
-            task.model_dump(exclude={"session_id"})
+            task.model_dump(exclude={"session_id", "capture_incomplete", "isolation_facts"})
             | {
                 "message_id": f"{state.id}:t:{task.id}",
                 "thread": _thread(task.provider, task.session_id),
@@ -248,6 +250,7 @@ def timeline(
     *,
     since_round: int = 0,
     include_private: bool = False,
+    include_pending: bool = True,
     limit: int | None = None,
     peers: list[MemberName] | None = None,
 ) -> dict[str, object]:
@@ -281,6 +284,7 @@ def timeline(
                     "prompt": task.prompt,
                     "status": task.status,
                     "output": task.output or None,
+                    **({"capture_incomplete": True} if task.capture_incomplete else {}),
                     "error": task.error,
                     "session_id": task.session_id,
                     "time": task.time,
@@ -314,14 +318,14 @@ def timeline(
             "order": latest.order,
             "status": "review" if latest.pending_review() else latest.status,
         }
-    messages = _timeline_messages(state, since_round, include_private)
+    messages = _timeline_messages(state, since_round, include_private, include_pending)
 
     data["messages"] = _latest(data, messages, limit)
     return data
 
 
 def _timeline_messages(
-    state: Conversation, since_round: int, include_private: bool
+    state: Conversation, since_round: int, include_private: bool, include_pending: bool
 ) -> list[dict[str, object]]:
     # Per round: private instructions, answers outside the entries, and the seat order.
     extra: dict[int, tuple[list[dict[str, object]], list[dict[str, object]], list[str]]] = {}
@@ -343,7 +347,9 @@ def _timeline_messages(
                         ),
                     }
                 )
-            if seat.review == "pending" or (include_private and seat.review == "private"):
+            if (include_pending and seat.review == "pending") or (
+                include_private and seat.review == "private"
+            ):
                 answers.append(
                     {
                         "round": round_.number,
@@ -353,6 +359,7 @@ def _timeline_messages(
                             state, seat.seat_id, reported=seat.reported_model, number=round_.number
                         ),
                         "text": seat.output,
+                        **({"capture_incomplete": True} if seat.capture_incomplete else {}),
                     }
                 )
     messages: list[dict[str, object]] = []
@@ -396,6 +403,8 @@ def _message(state: Conversation, index: int, entry: EntryRecord) -> dict[str, o
             **_entry_identity(state, entry),
             "text": entry.text,
             "forward_source": entry.forward_source,
+            **({"checkpoint": True} if entry.checkpoint else {}),
+            **({"capture_incomplete": True} if entry.capture_incomplete else {}),
         }
     )
 
@@ -461,5 +470,5 @@ def snapshot(state: Conversation, peers: list[MemberName] | None = None) -> dict
             "status": _status(state),
             "updated": updated(state),
         },
-        "director": _director(state, peers),
+        "director": slim_director(_director(state, peers), published_positions(state.entries)),
     }

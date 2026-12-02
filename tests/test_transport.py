@@ -1,0 +1,274 @@
+"""The durable message and transport contracts shared with the tray."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+
+from agentnave.db import Database
+from agentnave.store import (
+    Conversation,
+    EntryRecord,
+    RoundRecord,
+    SeatRecord,
+    SeatRunRecord,
+    TaskRecord,
+)
+from agentnave.transport.artifacts import (
+    IsolationFacts,
+    IsolationObservation,
+    artifact_row,
+    file_conflicts,
+)
+from agentnave.transport.history import Source
+from agentnave.transport.packer import Body, Snapshots, measure, pack
+from agentnave.transport.references import check_version, extract, parse_reference
+from agentnave.transport.search import search_sources
+from agentnave.transport.sections import index_message
+from agentnave.views import snapshot
+
+
+def _entry(text: str, *, seat: str | None = None) -> EntryRecord:
+    return EntryRecord(round=1, kind="answer" if seat else "host", seat=seat, text=text, time="now")
+
+
+def test_frozen_sections_cover_middle_and_never_split_fences() -> None:
+    text = (
+        "## 交付头\r\n- **结论**：已通过\r\n- **产物**：`src/a.py`\r\n\r\n"
+        "## 中段\r\n```python\r\n# embedded heading\r\nERROR inside fence\r\n```\r\n"
+        "middle evidence src/a.py:23\r\n\r\nTraceback (most recent call last):\r\nFAILED\r\n"
+        "## Later\r\nlast line"
+    )
+    index = index_message(text, capture_incomplete=True)
+    assert index.head_source == "author"
+    assert index.card == {"conclusion": "已通过", "artifacts": "`src/a.py`"}
+    assert [item["heading"] for item in index.sections] == [
+        "交付头",
+        "中段",
+        "Diagnostics",
+        "Later",
+    ]
+    assert "".join(extract(text, index, s["section_id"])[2] for s in index.sections) == text
+    assert index.sections[1]["refs"] == ["src/a.py:23"]
+    assert extract(text, index, "L10-10")[2] == "middle evidence src/a.py:23\r\n"
+    assert index.capture_incomplete
+    check_version(parse_reference(f"c:e:0#s2@{index.content_sha[:8]}"), index)
+    with pytest.raises(ValueError, match="Version mismatch"):
+        check_version(parse_reference("c:e:0@00000000"), index)
+
+
+def test_v5_history_is_lazy_and_entry_rewrites_keep_matching_section_rows(tmp_path: Path) -> None:
+    body = "## Head\noriginal\n\n## Evidence\nthis has been preserved"
+    original = Conversation(id="saved", title="saved", kind="show", entries=[_entry(body)])
+    db = Database(tmp_path)
+    db.save(None, original, None)
+    db.close()
+    with sqlite3.connect(db.path) as con:
+        con.execute("DROP TABLE message_sections")
+        con.execute("PRAGMA user_version = 5")
+        old_body = con.execute("SELECT body FROM entries").fetchone()[0]
+    try:
+        sources = list(db.public_sources("saved"))
+        assert [source.text for source in sources] == [body]
+        index = db.message_index(*sources[0][:3])
+        assert extract(body, index, "s2")[2] == "## Evidence\nthis has been preserved"
+        with sqlite3.connect(db.path) as con:
+            assert con.execute("PRAGMA user_version").fetchone()[0] == 6
+            assert con.execute("SELECT body FROM entries").fetchone()[0] == old_body
+            assert con.execute("SELECT count(*) FROM message_sections").fetchone()[0] == 0
+        rewrite = original.model_copy(update={"entries": [_entry(body + "!"), _entry("second")]})
+        db.save(original, rewrite, None)
+        again = rewrite.model_copy(
+            update={"entries": [_entry("changed at first position"), _entry("second")]}
+        )
+        db.save(rewrite, again, None)
+        with sqlite3.connect(db.path) as con:
+            rows = con.execute(
+                "SELECT message_id, content_sha FROM message_sections ORDER BY message_id"
+            ).fetchall()
+            assert rows == [
+                ("saved:e:0", index_message("changed at first position").content_sha),
+                ("saved:e:1", index_message("second").content_sha),
+            ]
+            con.execute("PRAGMA foreign_keys = ON")
+            con.execute("DELETE FROM conversations WHERE id = 'saved'")
+            assert con.execute("SELECT count(*) FROM message_sections").fetchone()[0] == 0
+    finally:
+        db.close()
+
+
+def test_preview_locates_all_long_body_fields_in_authority_rows(tmp_path: Path) -> None:
+    body = "opening line\n" + ("section with words\n" * 300)
+    task = TaskRecord(
+        id="t",
+        provider="claude",
+        model="m",
+        cwd=str(tmp_path),
+        prompt=body,
+        status="succeeded",
+        output="x" * 4096,
+        time="now",
+    )
+    private = SeatRunRecord(
+        seat_id="b",
+        status="succeeded",
+        output=body,
+        instruction=body,
+        review="private",
+        committed=True,
+    )
+    public = SeatRunRecord(seat_id="a", status="succeeded", output=body, committed=True)
+    history = Conversation(
+        id="m",
+        title="meeting",
+        kind="show",
+        seats=[SeatRecord(id=seat, provider="claude", cwd=str(tmp_path)) for seat in ("a", "b")],
+        rounds=[
+            RoundRecord(
+                id="1", number=1, order="parallel", status="finished", seats=[public, private]
+            )
+        ],
+        entries=[_entry(body, seat="a")],
+    )
+    tasks = Conversation(id="c", title="task", kind="task", tasks=[task])
+    projected = cast(dict[str, Any], snapshot(tasks)["director"])["tasks"][0]
+    assert projected["output"] == "x" * 4096 and "output_locator" not in projected
+    assert projected["prompt_truncated"] and projected["prompt_chars"] == len(body)
+    assert projected["prompt_locator"] == {"kind": "task", "task_id": "t", "field": "prompt"}
+    view = snapshot(history)
+    director = cast(dict[str, Any], view["director"])
+    assert view["version"] == 1
+    message = director["messages"][0]
+    assert message["truncated"] and message["full_chars"] == len(body)
+    assert 0 < len(message["text"]) <= 4096 and message["text"].endswith("\n")
+    assert body.startswith(message["text"])
+    assert message["body_locator"] == {"kind": "entry", "position": 0}
+    for key, field in (("private_messages", "output"), ("instructions", "instruction")):
+        assert director[key][0]["body_locator"] == {
+            "kind": "seat",
+            "round": 1,
+            "seat_id": "b",
+            "field": field,
+        }
+    assert director["round"]["seats"][0]["output_locator"] == message["body_locator"]
+    assert (
+        director["round"]["seats"][1]["instruction_locator"]
+        == director["instructions"][0]["body_locator"]
+    )
+    db = Database(tmp_path)
+    try:
+        db.save(None, history, None)
+        assert db.load("m")[0].rounds[0].seats[0].output == body
+        with sqlite3.connect(db.path) as con:
+            stored = json.loads(con.execute("SELECT body FROM rounds WHERE id = '1'").fetchone()[0])
+            assert "output" not in stored["seats"][0]
+            assert stored["seats"][1]["output"] == body
+    finally:
+        db.close()
+
+
+def test_budget_reserves_metadata_and_prioritizes_blockers_with_repeatable_sections() -> None:
+    huge = "## Summary\nBlocker: blocked\n" + "\n".join(
+        f"## Section {i}\n{('字' * 40)}" for i in range(800)
+    )
+    rows: list[dict[str, object]] = [
+        {"invocation_id": "big", "status": "blocked", "output": huge, "capture_incomplete": True},
+        {"invocation_id": "small", "status": "succeeded", "output": "done"},
+    ]
+    overflow = pack(
+        rows, [Body(rows[0], "output", priority=True), Body(rows[1], "output")], max_chars=600
+    )
+    assert measure(rows)[0] <= 600
+    assert rows[0]["delivered"] == "head" and rows[0]["capture_incomplete"]
+    assert "output" not in rows[0]
+    assert rows[1]["output"] == "done"
+    snapshots = Snapshots()
+    token = snapshots.put("owner", overflow)
+    with pytest.raises(ValueError, match="Unknown or expired"):
+        snapshots.page("someone-else", token)
+    first, arg = snapshots.page("owner", token)
+    assert snapshots.page("owner", token) == (first, arg)
+    sections: set[object] = set()
+    while True:
+        for item in first:
+            for section in cast(list[dict[str, object]], item.get("toc", [])):
+                sections.add(section["section_id"])
+        if arg is None:
+            break
+        first, arg = snapshots.page("owner", arg)
+    assert len(sections) == 801
+
+
+def test_conflicts_are_scoped_to_parallel_isolation_and_repository() -> None:
+    facts: IsolationFacts = {
+        "summary_status": "complete",
+        "changed_files_from_base": ["a.py"],
+        "head_oid": "head",
+        "branch": "branch",
+        "uncommitted": True,
+        "truncated": False,
+    }
+    observed = [
+        IsolationObservation("first", "ws", "repo", "1", facts),
+        IsolationObservation("second", "ws", "repo", "2", facts),
+        IsolationObservation("other-ws", "other", "repo", "3", facts),
+        IsolationObservation("other-repo", "ws", "another", "4", facts),
+    ]
+    assert file_conflicts(observed) == [{"path": "a.py", "invocation_ids": ["first", "second"]}]
+
+
+def test_snapshots_report_missing_manager_session_id_without_leaking_across_bosses() -> None:
+    snapshots = Snapshots()
+    token = snapshots.put("wait:s-boss-a", [{"message_id": "c:e:0"}])
+    with pytest.raises(ValueError, match="manager_session_id"):
+        snapshots.page("wait:", token)
+    with pytest.raises(ValueError, match="Unknown or expired"):
+        snapshots.page("wait:s-boss-b", token)
+    with pytest.raises(ValueError, match="Unknown or expired"):
+        snapshots.page("history:", token)
+    assert snapshots.page("wait:s-boss-a", token)[0] == [{"message_id": "c:e:0"}]
+
+
+def test_artifact_row_skips_unc_paths_and_search_respects_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    local = tmp_path / "ok.txt"
+    local.write_text("ok", encoding="utf-8")
+    body = "## 交付头\n- **产物**：`\\\\attacker\\share\\secret.txt`, `//remote/share/x.py`, `ok.txt`\n"
+    index = index_message(body)
+    checked: list[str] = []
+    real_exists = Path.exists
+
+    def tracked_exists(self: Path) -> bool:
+        checked.append(str(self))
+        return real_exists(self)
+
+    monkeypatch.setattr(Path, "exists", tracked_exists)
+    row = artifact_row(
+        Source("c:e:0", body, False, "answer", "succeeded", 1), index, str(tmp_path), None
+    )
+    assert row is not None
+    by_path = {
+        str(item["path"]): item["exists"]
+        for item in cast(list[dict[str, object]], row["artifacts"])
+    }
+    assert by_path["ok.txt"] is True
+    assert by_path["\\\\attacker\\share\\secret.txt"] is None
+    assert by_path["//remote/share/x.py"] is None
+    assert all("attacker" not in path and "remote" not in path for path in checked)
+
+    sources = [Source("c:e:0", "match here\n", False, "answer", "succeeded", 1)]
+    with pytest.raises(ValueError, match="timed out"):
+        search_sources(
+            sources,
+            lambda _k, text, _p: index_message(text),
+            "match",
+            None,
+            regex=False,
+            limit=5,
+            deadline_seconds=-1.0,
+        )

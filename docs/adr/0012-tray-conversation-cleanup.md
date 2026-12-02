@@ -2,6 +2,7 @@
 
 - 状态：部分取代
 - 日期：2026-10-16
+- 由 [ADR-0142](0142-structured-context-transport-base.md) 修订：持会话锁删除时回收会话附件。
 - 托盘写入范围由 [ADR-0098](0098-tray-deletes-isolated-dirs.md)（手动删除隔离目录）与 [ADR-0106](0106-tray-usage-panel.md)（用量统计文件）扩展。
 - 卸载时的写入边界由 [ADR-0100](0100-app-uninstall.md) 扩展：App 清理用户级宿主接入与自有数据，任务和会议记录仅按用户开关删除。
 - 按天数的自动清理归属由 [ADR-0046](0046-service-history-retention.md) 取代：由服务执行，托盘保留手动清理。

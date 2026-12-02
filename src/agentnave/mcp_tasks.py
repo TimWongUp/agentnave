@@ -45,7 +45,11 @@ from agentnave.mcp_payloads import (
     TaskStartPayload,
     WaitPayload,
 )
-from agentnave.mcp_recommend import choose_auto_seat, recommendation_payload
+from agentnave.mcp_recommend import (
+    choose_auto_seat,
+    forwarded_decision_brief,
+    recommendation_payload,
+)
 from agentnave.mcp_reselect import selectable_choices, with_reselection
 from agentnave.mcp_runtime import (
     ACCESS,
@@ -102,6 +106,10 @@ from agentnave.task_start import (
     review_role,
     uses_random_candidates,
 )
+from agentnave.transport.artifacts import wait_conflicts
+from agentnave.transport.packer import Detail
+from agentnave.transport.references import ForwardMode, ForwardSpecs
+from agentnave.transport.wait_delivery import DEFAULT_WAIT_DELIVERY, WaitDelivery, budget_wait
 
 
 def _own_seat(value: Any, handler: ValidatorFunctionWrapHandler) -> Any:
@@ -234,7 +242,7 @@ async def start_agent(
         ),
     ] = None,
     forward: Annotated[
-        list[str] | None,
+        ForwardSpecs | None,
         Field(
             description=(
                 "Up to 20 unique message_ids of succeeded tasks or committed entries in this "
@@ -259,6 +267,7 @@ async def start_agent(
     manager_model: ManagerModel = None,
     manager_session_id: ManagerSessionId = None,
     wait: Annotated[bool, Field(description=DISPATCH_WAIT)] = False,
+    forward_mode: ForwardMode = "auto",
     *,
     ctx: Context[Runtime],
 ) -> TaskStartPayload:
@@ -292,7 +301,12 @@ async def start_agent(
     recommendation: Recommendation | None = None
     if requested == AUTO_SEAT:
         recommendation = await choose_auto_seat(
-            prompt, access, provider, cwd, session_id, isolation is not None
+            forwarded_decision_brief(ctx, prompt, forward, manager_session_id),
+            access,
+            provider,
+            cwd,
+            session_id,
+            isolation is not None,
         )
         requested = recommendation.seat
     payload = await launch_task(
@@ -309,6 +323,7 @@ async def start_agent(
             role=role,
             seat=requested,
             forward=forward,
+            forward_mode=forward_mode,
             access=access,
             isolation=isolation,
             manager_model=manager_model,
@@ -340,11 +355,12 @@ class TaskLaunch:
     title: str | None
     role: str | None
     seat: str | None  # the seat to apply, already chosen (never "auto")
-    forward: list[str] | None
+    forward: ForwardSpecs | None
     access: Literal["read", "write"] | None
     isolation: IsolationInput | None
     manager_model: str | None
     manager_session_id: str | None
+    forward_mode: ForwardMode = "auto"
     isolation_auto: bool = False  # isolation the service added itself, not the boss's request
     account: str | None = None  # explicit; the seat's or the resumed thread's otherwise
 
@@ -520,6 +536,7 @@ async def _acquire_and_start_task(
             role=arguments.role,
             seat=arguments.seat,
             forward=launch.forward,
+            forward_mode=launch.forward_mode,
             access=access,
             isolation_requested=isolation is not None,
             isolation_ref=isolation.ref if isolation is not None else None,
@@ -853,7 +870,7 @@ async def wait(
     include_output: Annotated[
         bool,
         Field(
-            description="false omits bodies and tails but still receives ready results, including answers under review."
+            description="false omits bodies and progress heads but still receives ready results, including answers under review."
         ),
     ] = True,
     wait_seconds: Annotated[
@@ -862,7 +879,7 @@ async def wait(
             description=(
                 "Omit to wait up to 270s. "
                 + LONG_WAIT_SENTENCE
-                + "0 checks progress immediately and includes running tails; ready results are still received; no value stops work."
+                + "0 checks progress immediately and includes public progress heads; ready results are still received; no value stops work."
             ),
         ),
     ] = None,
@@ -882,6 +899,17 @@ async def wait(
                 "Optional call sequence: start at 1 and increment on each wait so legitimate repeated waits have distinct arguments. "
                 "Echoed in the reply; no deduplication, replay or ordering enforcement."
             ),
+        ),
+    ] = None,
+    detail: Detail = "auto",
+    max_output_chars: Annotated[int | None, Field(ge=1)] = None,
+    cursor: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Continuation cursor from an earlier wait in this server; pass the same "
+                "manager_session_id if the earlier wait used one."
+            )
         ),
     ] = None,
     *,
@@ -904,9 +932,29 @@ async def wait(
     progress).
 
     wait_seconds=0 and include_output=false still receive ready items; only 0 includes running
-    tails (<=1000 chars) and age. Inbox ends and round answers arrive once; output_returned means
+    public progress heads and age. Inbox ends and round answers arrive once; output_returned means
     use read_conversation. Unknown/expired/duplicate ids reject the whole call.
     """
+    delivery = WaitDelivery(detail, max_output_chars)
+    if cursor is not None:
+        snapshots = ctx.request_context.lifespan_context.transport_snapshots
+        try:
+            items, following = snapshots.page(_snapshot_owner(ctx, manager_session_id), cursor)
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
+        page: WaitPayload = {
+            "reason": "ready",
+            "pending_ids": [],
+            "all_finished": False,
+            "updates": [],
+            "rounds": [],
+            "transport_items": items,
+        }
+        if following is not None:
+            page.update(cursor=following, cursor_lifetime="process")
+        if seq is not None:
+            page["seq"] = seq
+        return page
     if wait_seconds == 1500 and not runtime.long_wait_enabled():
         raise ToolError(
             "wait_seconds=1500 is only available in the Claude Code terminal interactive "
@@ -916,14 +964,19 @@ async def wait(
     if request is not None and wait_seconds != 0:
         # A task-capable host waits in the background: scan once, and only if nothing is ready
         # yet hand it a wait task that collects on a later tasks/get (ADR-0131).
-        payload = await probe_wait(ids, include_output, wait_seconds, manager_session_id, ctx)
+        payload = await probe_wait(
+            ids, include_output, wait_seconds, manager_session_id, ctx, delivery
+        )
         if payload["reason"] == "wait_elapsed":
             request.task = start_wait_task(
-                ctx, WaitArguments(ids, include_output, wait_seconds, manager_session_id, seq)
+                ctx,
+                WaitArguments(ids, include_output, wait_seconds, manager_session_id, seq, delivery),
             )
             return payload
     else:
-        payload = await _receive(ids, include_output, wait_seconds, manager_session_id, ctx)
+        payload = await _receive(
+            ids, include_output, wait_seconds, manager_session_id, ctx, delivery=delivery
+        )
     return await finish_wait(
         payload, ids=ids, seq=seq, manager_session_id=manager_session_id, ctx=ctx
     )
@@ -941,6 +994,9 @@ async def finish_wait(
     await settle_follow_up(
         _conversations(ctx), payload, inbox=ids is None, manager_session_id=manager_session_id
     )
+    handles = {item["invocation_id"] for item in payload["updates"]} | set(payload["pending_ids"])
+    if conflicts := await wait_conflicts(_conversations(ctx), handles):
+        payload["file_conflicts"] = conflicts
     ctx.request_context.lifespan_context.refresh_inbox()
     if seq is not None:
         payload["seq"] = seq
@@ -957,10 +1013,13 @@ async def probe_wait(
     wait_seconds: Literal[270, 1500] | None,
     manager_session_id: str | None,
     ctx: Context[Runtime],
+    delivery: WaitDelivery = DEFAULT_WAIT_DELIVERY,
 ) -> WaitPayload:
     """One non-blocking pass of a blocking wait: what it would return right now, consuming
     only what it returns."""
-    return await _receive(ids, include_output, wait_seconds, manager_session_id, ctx, window=0.0)
+    return await _receive(
+        ids, include_output, wait_seconds, manager_session_id, ctx, window=0.0, delivery=delivery
+    )
 
 
 def _already_waiting_payload(pending_ids: list[str]) -> WaitPayload:
@@ -1124,6 +1183,7 @@ async def _receive(
     ctx: Context[Runtime],
     *,
     window: float | None = None,
+    delivery: WaitDelivery = DEFAULT_WAIT_DELIVERY,
 ) -> WaitPayload:
     manager = _manager(ctx)
     conversations = _conversations(ctx)
@@ -1198,6 +1258,7 @@ async def _receive(
             wait_seconds,
             manager_session_id,
             ctx,
+            delivery,
         )
         if payload["reason"] == "ready":
             bosses = _delivered_bosses(conversations, manager_session_id, wait_results)
@@ -1265,6 +1326,10 @@ class _WaitResults:
     rounds: dict[str, tuple[Round, str | None]]
 
 
+def _snapshot_owner(ctx: Context[Runtime], manager_session_id: str | None) -> str:
+    return f"wait:{_conversations(ctx).boss_key_of(manager_session_id) or ''}"
+
+
 def _wait_payload(
     manager: InvocationManager,
     conversations: Conversations,
@@ -1274,6 +1339,7 @@ def _wait_payload(
     wait_seconds: Literal[0, 270, 1500] | None,
     manager_session_id: str | None,
     ctx: Context[Runtime],
+    delivery: WaitDelivery,
 ) -> tuple[WaitPayload, set[str]]:
     invocation_ids, round_ids = results.invocation_ids, results.round_ids
     ready_invocations, ready_rounds = results.invocations, results.rounds
@@ -1294,9 +1360,11 @@ def _wait_payload(
                 handle,
                 update,
                 include_running_output=include_running_output,
+                include_progress=include_output,
             )
         )
     rounds: list[RoundPayload] = []
+    round_objects: list[Round] = []
     for handle in round_ids:
         if not elapsed and handle not in ready_rounds:
             continue
@@ -1311,6 +1379,7 @@ def _wait_payload(
             for run in round_.runs:
                 if reviews.get(run.seat_id) == "pending":
                     delivered_reviews.add(review_event_key(handle, run.seat_id, run.attempt))
+        round_objects.append(round_)
         rounds.append(
             round_payload(
                 round_,
@@ -1320,6 +1389,7 @@ def _wait_payload(
                 include_running_output=include_running_output and reason != "seat_lost",
                 # A round that ended right after seat_lost woke this wait is delivered in full.
                 deliver=not elapsed and (round_.finished or reason != "seat_lost"),
+                defer_output_return=True,
                 reviews=reviews,
                 identities=conversations.round_identities(round_),
                 entries=conversations.committed_entries(round_.group.id, round_.number),
@@ -1329,6 +1399,8 @@ def _wait_payload(
         for update in updates:
             update.pop("output", None)
             update.pop("output_age_ms", None)
+            update.pop("progress_heads", None)
+            update.pop("progress_age_ms", None)
     if ids is None:
         pending_tasks, pending_rounds = conversations.inbox(manager_session_id)
         pending_ids = [*pending_tasks, *pending_rounds]
@@ -1348,6 +1420,10 @@ def _wait_payload(
             ctx=ctx,
             boss_key=_wait_boss_key(conversations, manager_session_id, pending_ids),
         )
+    if pages := budget_wait(payload, round_objects, conversations, delivery):
+        snapshots = ctx.request_context.lifespan_context.transport_snapshots
+        payload["cursor"] = snapshots.put(_snapshot_owner(ctx, manager_session_id), pages)
+        payload["cursor_lifetime"] = "process"
     return payload, delivered_reviews
 
 

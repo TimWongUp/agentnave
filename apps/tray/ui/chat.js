@@ -20,11 +20,15 @@ function applyFolds(records) {
     rec,
     open,
     // A peer always has more to show than its one line.
-    overflows: rec.el.dataset.peer !== undefined || rec.el.dataset.brief !== undefined || rec.bub.scrollHeight > FOLD_PX + 6, // ignores the clamp
+    overflows: rec.message?.truncated === true || rec.el.dataset.peer !== undefined || rec.el.dataset.brief !== undefined || rec.bub.scrollHeight > FOLD_PX + 6,
   }));
   for (const { rec, open, overflows } of measured) {
     rec.more.hidden = !overflows;
-    rec.more.textContent = open ? L("收起", "Show less") : L("展开全文", "Show more");
+    rec.more.textContent = open ? L("收起", "Show less")
+      : rec.bodyLoading ? L("加载中…", "Loading…")
+      : rec.bodyError ? L("重试全文", "Retry full text")
+      : L("展开全文", "Show more");
+    rec.more.disabled = Boolean(rec.bodyLoading);
     rec.more.setAttribute("aria-expanded", open ? "true" : "false");
     rec.bub.classList.toggle("fold", !open && overflows);
     rec.dirty = false;
@@ -420,6 +424,7 @@ function renderConv(c, ctx, forceMeasure = false) {
     state.seenIds.clear();
     state.unseen = 0;
     state.expanded.clear();
+    state.messageBodies = new Map();
     el.inner.replaceChildren();
     el.tl.scrollTop = 0;
   }

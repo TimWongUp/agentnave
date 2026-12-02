@@ -2,6 +2,7 @@
 
 - 状态：已接受
 - 日期：2026-11-16
+- 由 [ADR-0142](0142-structured-context-transport-base.md) 修订：目录、精准取段和搜索沿用直接交接边界；私有材料不进入这些出口。
 - 取代 [ADR-0033](0033-boss-workspace-handover.md) 中归属转移的部分：认领后工作区整体归新 boss、新 boss 新建的会话存进原工作区、老 boss 写入被拒、认领要求新 boss 名下没有其他有会话的工作区，以及 2026-11-15 修订（被接手的聊天新建工作区、显式续接维持现状）。转交、撤回、交接说明、App 交出与取消交接、老会话文件位置等其余条款不变。
 - 修订 [ADR-0017](0017-manager-chat-session-identity.md) 允许的跨 boss 显式续接；修订 [ADR-0046](0046-service-history-retention.md) 的清理计时起点；新表按 [ADR-0048](0048-sqlite-schema-evolution.md) 提升 `user_version`。
 

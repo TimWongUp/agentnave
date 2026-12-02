@@ -2,6 +2,7 @@
 
 - 状态：部分取代
 - 日期：2026-10-15
+- 由 [ADR-0142](0142-structured-context-transport-base.md) 修订：等待结果可分阶段交付；即时进度改为公开消息开头摘要。
 - 由 [ADR-0131](0131-wait-as-mcp-task.md) 补充：支持 MCP Tasks 的连接上 `wait` 以等待任务运行，任务的完成结果与就绪子集语义一致。
 - 推送边界由 [ADR-0104](0104-in-app-boss-push.md) 修订：App 内可推送的 boss 可由 App 提示收件，App 外保持原等待方式。
 - 修订：2026-11-03 补记，见文末「修订：工作区收件箱」。
