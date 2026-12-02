@@ -465,6 +465,15 @@ async function toggleMessage(rec) {
   }
 }
 
+function humanNoticeDetail(detail) {
+  const text = String(detail || "").trim();
+  if (text === "owner_exited; previous invocation cannot resume")
+    return L("负责这次任务的进程已退出，已产出的内容仍保留；需要继续请重新派一次。", "The process running this task exited; any output so far is kept. Dispatch again to continue.");
+  if (text === "server_restarted; previous invocation cannot resume")
+    return L("AgentNave 服务已重启，无法续接，已产出的内容仍保留；需要继续请重新派一次。", "The AgentNave service restarted so this run could not resume; any output so far is kept. Dispatch again to continue.");
+  return text;
+}
+
 function updateMessage(rec, m, ctx, id) {
   rec.id = id;
   rec.message = m;
@@ -493,7 +502,7 @@ function updateMessage(rec, m, ctx, id) {
     const tone = approval ? "idle" : pick(AN.MEMBER, m.status)[1];
     setClass(rec.el, `note tone-${tone}${flashing}`);
     setText(rec.text_, approval ? approvalText(m) : m.text);
-    setText(rec.detail, approval ? approvalInput(m) : m.detail || "");
+    setText(rec.detail, approval ? approvalInput(m) : humanNoticeDetail(m.detail));
     return;
   }
   AN.voice?.decorate(rec, m, ctx);

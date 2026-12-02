@@ -105,12 +105,26 @@
   const installLocalService = () => act("service", installService);
   const connectBosses = (ids) =>
     act("boss", async () => {
+      const labelOf = (id) =>
+        latest?.hosts?.hosts?.find((host) => host.id === id)?.label || id;
       const failures = [];
       for (const id of ids) {
         const result = await post("/app/hosts/connect", { id });
-        if (!result.ok) failures.push(result.message);
+        if (!result.ok) {
+          const reason = result.message || L("未能完成接入", "Could not connect");
+          failures.push(L(`${labelOf(id)}（${reason}）`, `${labelOf(id)} (${reason})`));
+        }
       }
-      if (failures.length) throw new Error(failures[0]);
+      if (failures.length) {
+        throw new Error(
+          failures.length === 1
+            ? failures[0]
+            : L(
+                `${failures.length} 个 boss 接入失败：${failures.join("、")}`,
+                `${failures.length} bosses failed to connect: ${failures.join(", ")}`,
+              ),
+        );
+      }
     });
 
   // One row per step: its name, where it stands, and the one button that moves it on.

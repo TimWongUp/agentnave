@@ -12,6 +12,17 @@ impl Hosts {
         if self.uninstalling {
             return self.snapshot();
         }
+        // Re-check hosts.json on refresh so fixing/removing a broken file or a transient write
+        // error recovers immediately without restarting the App.
+        if self.settings_error.is_some() {
+            match roots::load(&self.context) {
+                Ok(loaded) => {
+                    self.settings = loaded;
+                    self.settings_error = None;
+                }
+                Err(error) => self.settings_error = Some(error),
+            }
+        }
         let launcher_error = crate::update::ensure_active_launcher(&self.context.app).err();
         self.codex_homes = self.other_codex_homes();
         self.t3_antigravity_homes = self.other_t3_antigravity_homes();

@@ -171,6 +171,13 @@ impl Probe {
         self.copies.as_ref()?.classify(id, pid, true)
     }
 
+    /// Classify a live host process recorded directly (e.g. a fault's `parent_pid`).
+    #[cfg(unix)]
+    pub fn host_copy(&mut self, context: &Context, id: &str, pid: u32) -> Option<Copy> {
+        self.refresh(context);
+        self.copies.as_ref()?.classify(id, pid, false)
+    }
+
     pub fn old_copies(&mut self, context: &Context, id: &str, before: u64) -> Vec<Copy> {
         self.refresh(context);
         #[cfg(unix)]

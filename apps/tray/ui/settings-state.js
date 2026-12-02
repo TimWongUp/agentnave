@@ -293,7 +293,11 @@
           dataset: { focusKey: `${provider}/tier` },
           disabled: Boolean(permissionsError),
           onChange: (e) => setPermissionTier(provider, e.target.value),
-        }, TIERS.map(([value, label]) => el("option", { value, selected: value === tier }, label)))));
+        }, TIERS.map(([value, label]) => el("option", { value, selected: value === tier }, label))),
+        permissionsError && el("p", { className: "member-error" }, L(
+          "权限配置有误，请修复数据目录里的 permissions.json 后重开设置",
+          "Permissions config has errors; fix permissions.json in the data folder and reopen Settings",
+        ))));
   }
 
   async function apiPostMembers(doc) {
@@ -308,7 +312,7 @@
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.error) {
-      throw new Error(data.error || L(`保存失败（${res.status}）`, `Save failed (${res.status})`));
+      throw new Error(data.error || L(`保存失败（服务返回 ${res.status}），请稍后重试`, `Save failed (server returned ${res.status}); please try again`));
     }
     return data;
   }
@@ -655,7 +659,7 @@
       ? { history_retention_days: null, claude_interactive: true, account_concurrency: {} }
       : {};
     await postSettings({ max_running: value, ...repaired },
-      (status) => L(`同时工作的员工上限保存失败（${status}）`, `Failed to save max concurrent employees (${status})`));
+      (status) => L(`同时工作的员工上限保存失败（服务返回 ${status}），请稍后重试`, `Failed to save max concurrent employees (server returned ${status}); please try again`));
     limitDoc = { ...(limitDoc || {}), version: 1, max_running: value, ...repaired };
     limitError = null;
     limitRevision += 1;
@@ -691,7 +695,7 @@
     limitRevision += 1;
     S.updateControls();
     try {
-      await postSettings(change, (status) => L(`保存失败（${status}）`, `Save failed (${status})`));
+      await postSettings(change, (status) => L(`保存失败（服务返回 ${status}），请稍后重试`, `Save failed (server returned ${status}); please try again`));
       limitDoc = { ...limitDoc, ...change };
       showNotice(L("设置已保存", "Settings saved"));
     } catch (error) {

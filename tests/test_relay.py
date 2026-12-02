@@ -642,6 +642,10 @@ def test_server_dying_under_an_open_host_leaves_a_fault_record(tmp_path: Path, m
     assert path.name == host.relay.connection_path.name
     record = json.loads(path.read_bytes())
     assert record.pop("fault_ms") >= record["started_ms"]
+    if os.name == "nt":
+        assert "parent_pid" not in record
+    else:
+        assert record.pop("parent_pid") == os.getppid()
     assert record == {
         "version": 1,
         "host": "codex",
@@ -649,6 +653,33 @@ def test_server_dying_under_an_open_host_leaves_a_fault_record(tmp_path: Path, m
         "started_ms": host.relay.started_ms,
         "reason": "service_exited",
     }
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX parent reparenting check")
+def test_orphaned_relay_skips_recording_fault_after_parent_exited(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = tmp_path / "data"
+    host = Host(
+        tmp_path,
+        env={
+            **os.environ,
+            "AGENTNAVE_HOST": "codex",
+            "AGENTNAVE_HOST_APP": "codex",
+            "AGENTNAVE_DATA_DIR": str(data),
+        },
+    )
+    try:
+        host.call("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}})
+        host.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        host.call("tools/list")
+        monkeypatch.setattr(os, "getppid", lambda: 1)
+        host.relay.child.process.kill()
+        host.thread.join(10)
+        assert not host.thread.is_alive()
+    finally:
+        host.writer.close()
+    assert not list(data.glob("connection-faults/*.json"))
 
 
 def _saved(data: Path, conversation_id: object) -> dict[str, Any]:

@@ -94,11 +94,13 @@ pub(super) fn line(status: &str, output: &str, error: &str) -> String {
         // A cancel's reason only repeats the status.
         "cancelled" => failure(status).into(),
         _ => {
-            let error = error
-                .lines()
-                .map(plain)
-                .find(|s| !s.is_empty())
-                .unwrap_or_default();
+            let error = human_error(error).map(str::to_owned).unwrap_or_else(|| {
+                error
+                    .lines()
+                    .map(plain)
+                    .find(|s| !s.is_empty())
+                    .unwrap_or_default()
+            });
             format!(
                 "{}{}{}",
                 failure(status),
@@ -109,5 +111,17 @@ pub(super) fn line(status: &str, output: &str, error: &str) -> String {
             .take(120)
             .collect()
         }
+    }
+}
+
+fn human_error(error: &str) -> Option<&'static str> {
+    match error.trim() {
+        "owner_exited; previous invocation cannot resume" => {
+            Some("负责这次任务的进程已退出，已产出的内容仍保留")
+        }
+        "server_restarted; previous invocation cannot resume" => {
+            Some("AgentNave 服务已重启，无法续接，已产出的内容仍保留")
+        }
+        _ => None,
     }
 }

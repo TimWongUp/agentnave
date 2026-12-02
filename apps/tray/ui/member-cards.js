@@ -282,8 +282,13 @@
     const updateErr = Boolean(S.cliUpdateErrors?.[provider]);
     if (!info.installed) return { text: L("未安装", "Not installed"), tone: "bad" };
     if (updating) return { text: L("更新中…", "Updating…"), tone: "run" };
-    if (healthRows.length) return { text: L("冷却中", "Cooldown"), tone: "warn" };
-    if (info.error || updateErr) return { text: L("读取失败", "Error"), tone: "bad" };
+    if (healthRows.length) {
+      const tip = healthRows
+        .map((row) => [row.model || row.quotaGroup, AN.providerHealth.reason(row.item, L), AN.providerHealth.recovery(row.item, L)].filter(Boolean).join(" · "))
+        .join("\n");
+      return { text: L("冷却中", "Cooldown"), title: tip, tone: "warn" };
+    }
+    if (info.error || updateErr) return { text: L("读取失败", "Error"), title: info.error || S.cliUpdateErrors?.[provider] || "", tone: "bad" };
     if (!enabled) return { text: hasUpdate ? L("已停用 · 有更新", "Disabled · Update available") : L("已停用", "Disabled"), tone: hasUpdate ? "warn" : "muted" };
     if (hasUpdate) return { text: L("有更新", "Update available"), tone: "warn" };
     if (provider === "claude") {
@@ -326,7 +331,7 @@
         item.isDirty ? el("span", { className: "member-item-flag is-dirty", title: L("有未保存的修改", "Unsaved changes"), "aria-label": L("有未保存的修改", "Unsaved changes") }) : null),
       el("span", { className: "member-item-status" },
         el("span", { className: `member-status-dot tone-${status.tone}`, "aria-hidden": "true" }),
-        el("span", { className: "member-item-status-text", title: status.text }, status.text))));
+        el("span", { className: "member-item-status-text", title: status.title || status.text }, status.text))));
   }
 
   function refreshClaudeFlags() {
@@ -586,13 +591,33 @@
     return activeSavePromise;
   }
 
+  let documentLoadFailed = false;
+
   function renderErrorBanner() {
     const errBanner = $("error-banner");
+    const errTitle = $("error-title");
     const errDesc = $("error-desc");
     if (!errBanner) return;
     if (S.documentError) {
       errBanner.hidden = false;
-      if (errDesc) errDesc.textContent = S.documentError;
+      if (errTitle) {
+        errTitle.textContent = documentLoadFailed
+          ? L("暂时无法读取员工配置", "Could not load employee settings")
+          : L("员工配置（members.json）有错误，暂时不能保存", "Employee config (members.json) has errors and cannot be saved");
+      }
+      if (errDesc) {
+        if (documentLoadFailed) {
+          errDesc.textContent = L(`${S.documentError}。请稍后重试或重新打开设置。`, `${S.documentError}. Try again later or reopen Settings.`);
+        } else {
+          const hasHint = /修复|删除|fix or delete/i.test(S.documentError);
+          errDesc.textContent = hasHint
+            ? S.documentError
+            : L(
+                `${S.documentError}。请修复数据目录里的 members.json（删除会恢复默认、丢失原有设置）后重新打开设置。`,
+                `${S.documentError}. Fix members.json in the data folder (deleting it resets to defaults and removes saved settings), then reopen Settings.`,
+              );
+        }
+      }
     } else {
       errBanner.hidden = true;
     }
@@ -626,6 +651,7 @@
       }
       if (fresh) {
         S.documentError = data.error || null;
+        documentLoadFailed = false;
         S.renderErrorBanner();
       }
       if (!quiet) showNotice(L("检测结果已刷新", "Detection refreshed"));
@@ -655,6 +681,7 @@
       S.currentDoc = data.document || { version: 1, clis: {}, modes: {} };
       markSaved();
       S.documentError = data.error || null;
+      documentLoadFailed = false;
       takeReview(data);
       S.loadReviewSlots?.();
       S.renderErrorBanner();
@@ -669,6 +696,7 @@
       void loadCliUpdates();
     } catch (err) {
       S.documentError = err.message;
+      documentLoadFailed = true;
       S.renderErrorBanner();
       showNotice(L(`读取失败: ${err.message}`, `Load failed: ${err.message}`), true);
       S.updateControls();

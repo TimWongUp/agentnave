@@ -43,3 +43,19 @@ test("a named account's cooldown is named after its label and cleared with its i
   assert.equal(box.hidden, false);
   assert.match(list.textContent, /Claude Code（工作）/);
 });
+
+test("billing pause tells user to top up and click Resume now instead of promising auto-recovery", async () => {
+  const until = new Date(Date.now() + 3600000).toISOString();
+  const providers = { codex: { default: { code: "billing", until } } };
+  const list = {};
+  const box = { hidden: true, dataset: {}, querySelector: (selector) => (selector === ".provider-health-lines" ? list : { dataset: {}, addEventListener() {} }) };
+  const context = vm.createContext({
+    AN: {}, localStorage: { getItem: () => null, setItem() {} }, document: { createElement: () => ({}) },
+    fetch: async () => ({ ok: true, json: async () => ({ providers }) }),
+  });
+  vm.runInContext(readFileSync(`${__dirname}/../provider-health.js`, "utf8"), context);
+  await context.AN.providerHealth.refresh(box);
+  assert.equal(box.hidden, false);
+  assert.match(list.textContent, /余额不足或欠费/);
+  assert.match(list.textContent, /充值或处理账单后点“立即恢复”/);
+});

@@ -241,7 +241,7 @@ test("C5 hosts.js sets descriptive title and aria-label on #hosts-badge", async 
   const badge = getEl("hosts-badge");
   assert.equal(badge.hidden, false);
   assert.match(badge.attrs.title, /需要处理/);
-  assert.match(badge.attrs.title, /待生效/);
+  assert.match(badge.attrs.title, /待重开/);
   assert.match(badge.attrs.title, /连接中断/);
   assert.equal(badge.attrs["aria-label"], badge.attrs.title);
 
@@ -258,4 +258,40 @@ test("#14 settings-layout.css avoids darkening active segment buttons on hover",
   const css = readFileSync(`${__dirname}/../settings-layout.css`, "utf8");
   assert.match(css, /\.segment-btn:not\(\.active\):hover:enabled/);
   assert.doesNotMatch(css, /\.segment-btn:hover:enabled/);
+});
+
+test("faultCopy includes disconnect time, live affected copies, and reassurance for other live connections", () => {
+  const context = vm.createContext({
+    AN: { h: () => ({}), L: (zh) => zh, post: async () => ({}) },
+  });
+  vm.runInContext(readFileSync(`${__dirname}/../host-copies.js`, "utf8"), context);
+  const { faultCopy } = context.AN.hostCopies;
+
+  const withCopy = faultCopy({
+    id: "claude",
+    label: "Claude",
+    fault: {
+      count: 1,
+      at_ms: new Date(2026, 11, 2, 17, 0).getTime(),
+      copies: [{ kind: "cli", pid: 41002, since: Date.now() - 60000, cwd: "/tmp/proj", terminal: "iTerm2" }],
+    },
+    reload: { connections: 2 },
+    reopen: { cli: "重启 Claude CLI" },
+  });
+  assert.match(withCopy.title, /17:00/);
+  assert.match(withCopy.detail, /以下 .*Claude 会话/);
+  assert.match(withCopy.detail, /其他连接正常/);
+  assert.equal(withCopy.fallback, "");
+
+  const legacy = faultCopy({
+    id: "claude",
+    label: "Claude",
+    fault: { count: 1, at_ms: new Date(2026, 11, 2, 17, 0).getTime() },
+    reload: { connections: 1 },
+    reopen: { cli: "重启 Claude CLI" },
+  });
+  assert.match(legacy.title, /17:00/);
+  assert.match(legacy.detail, /其他连接正常/);
+  assert.match(legacy.detail, /直接点「知道了」/);
+  assert.equal(legacy.fallback, "重启 Claude CLI");
 });

@@ -268,8 +268,8 @@ impl Hosts {
             .iter()
             .find(|(known, _)| *known == name)
             .ok_or("未知 Skill")?;
-        if self.settings_error.is_some() {
-            return Err("请先修复 hosts.json".into());
+        if let Some(error) = &self.settings_error {
+            return Err(error.clone());
         }
         let path = host.optional(name).ok_or("此宿主不支持安装 Skill")?;
         let shared = !enabled && self.shared_wanted(host, name, &path);
@@ -331,8 +331,8 @@ impl Hosts {
         {
             return Err("根目录必须为绝对路径或 null".into());
         }
-        if self.settings_error.is_some() {
-            return Err("请先修复 hosts.json".into());
+        if let Some(error) = &self.settings_error {
+            return Err(error.clone());
         }
         // Compare against the entry before the move, so an equivalent root records no change.
         let before = self
@@ -382,8 +382,8 @@ impl Hosts {
         Ok(json!({"host":self.state(host),"ok":ok,"message":text}))
     }
     fn confirm_reload(&mut self, id: &str, host: &Host, payload: &Value) -> Result<Value, String> {
-        if self.settings_error.is_some() {
-            return Err("请先修复 hosts.json".into());
+        if let Some(error) = &self.settings_error {
+            return Err(error.clone());
         }
         let current = self.state(host);
         if current["status"] != "connected" {

@@ -198,10 +198,19 @@ pub(super) fn resolve(
 pub(super) fn load(context: &Context) -> Result<Value, String> {
     let path = context.app.join("hosts.json");
     safe_path(&path, &context.home)?;
-    let value = match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice::<Value>(&bytes).map_err(|_| "宿主偏好文件损坏")?,
+    let display = path.display();
+    let value = match fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice::<Value>(&bytes).map_err(|_| {
+            format!(
+                "boss 接入设置（{display}）格式损坏，请修复该文件（或删除恢复默认）后点「刷新检测」"
+            )
+        })?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
-        Err(_) => return Err("无法读取宿主偏好".into()),
+        Err(_) => {
+            return Err(format!(
+                "无法读取 boss 接入设置（{display}），请检查文件权限后点「刷新检测」"
+            ));
+        }
     };
     if !value.is_object()
         || value.as_object().unwrap().values().any(|v| {
@@ -210,7 +219,9 @@ pub(super) fn load(context: &Context) -> Result<Value, String> {
                     .is_some_and(|p| !p.as_str().is_some_and(|p| Path::new(p).is_absolute()))
         })
     {
-        return Err("宿主偏好格式无效".into());
+        return Err(format!(
+            "boss 接入设置（{display}）内容无效，请修复该文件（或删除恢复默认）后点「刷新检测」"
+        ));
     }
     Ok(value)
 }

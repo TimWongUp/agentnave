@@ -69,12 +69,16 @@ fn collect_files(
     dir: &Path,
     out: &mut BTreeMap<String, (PathBuf, u64, SystemTime)>,
 ) -> Result<(), String> {
-    for item in fs::read_dir(dir).map_err(|_| "无法读取 Skill")? {
-        let entry = item.map_err(|_| "无法读取 Skill")?;
+    let read_err = || format!("无法读取 Skill 目录（{}），请检查文件权限", dir.display());
+    for item in fs::read_dir(dir).map_err(|_| read_err())? {
+        let entry = item.map_err(|_| read_err())?;
         let path = entry.path();
-        let kind = entry.file_type().map_err(|_| "无法读取 Skill")?;
+        let kind = entry.file_type().map_err(|_| read_err())?;
         if kind.is_symlink() {
-            return Err("Skill 包含符号链接".into());
+            return Err(format!(
+                "Skill 目录（{}）包含符号链接（软链接），App 不会自动改动",
+                dir.display()
+            ));
         }
         if kind.is_dir() {
             collect_files(root, &path, out)?;
@@ -85,12 +89,15 @@ fn collect_files(
                 .to_string_lossy()
                 .replace('\\', "/");
             if name != MARKER && name != MANIFEST {
-                let meta = entry.metadata().map_err(|_| "无法读取 Skill")?;
+                let meta = entry.metadata().map_err(|_| read_err())?;
                 let modified = meta.modified().unwrap_or(UNIX_EPOCH);
                 out.insert(name, (path, meta.len(), modified));
             }
         } else {
-            return Err("Skill 包含特殊文件".into());
+            return Err(format!(
+                "Skill 目录（{}）包含无法处理的特殊文件",
+                dir.display()
+            ));
         }
     }
     Ok(())
@@ -112,7 +119,12 @@ pub(super) fn fingerprint(path: &Path) -> Result<BTreeMap<String, String>, Strin
     }
     let mut found = BTreeMap::new();
     for (name, (file_path, _, _)) in entries {
-        let bytes = fs::read(file_path).map_err(|_| "无法读取 Skill")?;
+        let bytes = fs::read(&file_path).map_err(|_| {
+            format!(
+                "无法读取 Skill 文件（{}），请检查文件权限",
+                file_path.display()
+            )
+        })?;
         found.insert(name, hash(&bytes));
     }
     FINGERPRINTS

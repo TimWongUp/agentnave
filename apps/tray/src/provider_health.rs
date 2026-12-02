@@ -125,7 +125,8 @@ pub fn clear(
     scope: Scope,
 ) -> Result<(), String> {
     let lock_path = root.join("locks/provider-health.lock");
-    fs::create_dir_all(lock_path.parent().unwrap()).map_err(|e| e.to_string())?;
+    fs::create_dir_all(lock_path.parent().unwrap())
+        .map_err(|_| "暂时无法更新冷却状态，请稍后重试".to_string())?;
     for _ in 0..5 {
         let mut options = OpenOptions::new();
         #[cfg(windows)]
@@ -139,7 +140,7 @@ pub fn clear(
             .create(true)
             .truncate(false)
             .open(&lock_path)
-            .map_err(|e| e.to_string())?;
+            .map_err(|_| "暂时无法更新冷却状态，请稍后重试".to_string())?;
         lock.try_lock()
             .map_err(|_| "CLI 冷却状态正忙，请重试".to_string())?;
         if !same_file(&lock, &lock_path) {
@@ -162,18 +163,35 @@ fn clear_locked(
     account: Option<&str>,
     scope: Scope,
 ) -> Result<(), String> {
-    let bytes = match fs::read(root.join(FILE)) {
+    let path = root.join(FILE);
+    let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e.to_string()),
+        Err(_) => {
+            return Err(format!(
+                "无法读取冷却状态文件（{}），请检查文件权限后重试",
+                path.display()
+            ));
+        }
     };
-    let mut document: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let mut document: Value = serde_json::from_slice(&bytes).map_err(|_| {
+        format!(
+            "冷却状态文件（{}）格式损坏，删除该文件即可清除全部冷却",
+            path.display()
+        )
+    })?;
     if document["version"].as_i64() != Some(1) {
-        return Err("不支持的冷却文件版本".into());
+        return Err(format!(
+            "冷却状态文件（{}）版本不受支持，删除该文件即可清除全部冷却",
+            path.display()
+        ));
     }
-    let providers = document["providers"]
-        .as_object_mut()
-        .ok_or("冷却文件格式错误")?;
+    let providers = document["providers"].as_object_mut().ok_or_else(|| {
+        format!(
+            "冷却状态文件（{}）格式损坏，删除该文件即可清除全部冷却",
+            path.display()
+        )
+    })?;
     let changed = match providers.get_mut(provider) {
         Some(item) => match account {
             Some(account) => clear_account(item, account, scope),

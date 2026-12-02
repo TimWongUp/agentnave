@@ -365,7 +365,7 @@ const Actions = {};
       items.push(h("p.act-note.warn", {}, L(`上次清理未完成：${info.attention}`, `Last cleanup failed: ${info.attention}`)));
     }
     if (info.orphan) {
-      items.push(h("p.act-note.warn", {}, L("该目录已不是有效的 git worktree，确认后将直接删除目录内的剩余文件（不做 git 检查）。", "This directory is no longer a valid Git worktree. Confirming deletes all remaining files inside without Git inspection.")));
+      items.push(h("p.act-note.warn", {}, L("这个目录已不是有效的 Git 工作目录，确认后会直接删除里面所有剩余文件，不再检查未提交的改动。", "This folder is no longer a valid Git working tree. Confirming deletes all remaining files inside without checking for uncommitted changes.")));
     } else if (info.uncommitted) {
       const files = info.uncommitted_files || [];
       const total = info.uncommitted_total || files.length;
@@ -406,8 +406,8 @@ const Actions = {};
       const commits = info.unmerged_commits || [];
       const total = info.unmerged_total || commits.length;
       items.push(h("p.act-note.warn", {}, total
-        ? L(`受管分支上有 ${total} 个尚未合入其他分支的提交：`, `Managed branch has ${total} commit(s) not merged into any other branch:`)
-        : L("受管分支当前提交尚未合入其他本地或远程分支。", "The managed branch commit is not merged into any other local or remote branch.")));
+        ? L(`受管分支上有 ${total} 个尚未合入其他分支的提交，删除后很难再找回：`, `Managed branch has ${total} commit(s) not merged into any other branch; they will be hard to recover after deletion:`)
+        : L("受管分支上有尚未合入其他分支的提交，删除后很难再找回。", "Managed branch has commits not merged into any other branch; they will be hard to recover after deletion.")));
       if (commits.length) {
         const list = commits.map((c) => h("li", {}, c));
         if (total > commits.length) list.push(h("li", {}, L(`……其余 ${total - commits.length} 个`, `…and ${total - commits.length} more`)));
@@ -415,10 +415,10 @@ const Actions = {};
       }
     }
     if (info.nested_repos?.length) {
-      items.push(h("p.act-note.warn", {}, L(`目录内包含未检查内容的嵌套仓库：${info.nested_repos.join("、")}`, `Contains nested repositories whose contents were not checked: ${info.nested_repos.join(", ")}`)));
+      items.push(h("p.act-note.warn", {}, L(`目录内还有其他 Git 仓库且未检查其中的未提交改动：${info.nested_repos.join("、")}`, `Contains other Git repositories whose uncommitted changes were not checked: ${info.nested_repos.join(", ")}`)));
     }
     if (info.nested_truncated) {
-      items.push(h("p.act-note.warn", {}, L("目录条目过多，未完成全部嵌套仓库检查，可能仍有未检查的嵌套仓库或内容。", "Directory contains too many entries to complete nested repository inspection; unchecked nested repositories or contents may remain.")));
+      items.push(h("p.act-note.warn", {}, L("目录里文件过多，未能检查所有嵌套的 Git 仓库，可能仍有未检查的未提交改动。", "Too many entries to finish checking all nested Git repositories; unchecked uncommitted changes may remain.")));
     }
     if (info.reason) {
       items.push(h("p.act-note.warn", {}, L("目录状态在确认期间发生变化，请核对以上最新情况后再确认。", "The directory state changed before deletion. Review the updated details above before confirming.")));

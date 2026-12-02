@@ -66,7 +66,7 @@ test("update all starts every POST together, survives a failure and reads member
   assert.deepEqual(bodies, [{ provider: "codex" }, { provider: "claude" }]);
   assert.equal(maxActive, 2);
   assert.equal(reads, 1);
-  assert.equal(ui.run("cliSummary"), "更新完成：成功 1，失败 1");
+  assert.equal(ui.run("cliSummary"), "更新完成：成功 1，失败 1（Codex CLI）");
   assert.equal(ui.run("cliBatch"), null);
   assert.equal(ui.run("cliBusy()"), false);
   assert.equal(ui.json("errors[0]").children[0], "codex update: failed");

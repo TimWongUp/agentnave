@@ -212,7 +212,7 @@ pub fn rename(root: &Path, id: &str, title: &str) -> Value {
     })();
     match renamed {
         Ok(()) => json!({"id": id, "status": "renamed", "title": title, "message": "已改名"}),
-        Err(e) => result(id, "error", &format!("保存标题失败：{e}")),
+        Err(ref err) => result(id, "error", &db_write_error(err, "保存标题")),
     }
 }
 
@@ -261,7 +261,7 @@ pub fn delete(root: &Path, id: &str) -> Value {
                 ),
             }
         }
-        Err(e) => result(id, "error", &format!("删除失败：{e}")),
+        Err(ref err) => result(id, "error", &db_write_error(err, "删除会话")),
     }
 }
 
@@ -352,7 +352,7 @@ pub fn forget(root: &Path, group: &str) -> Value {
                 &format!("工作区已删除，但协作记录清理失败：{mail_err}"),
             ),
         },
-        Err(e) => result(group, "error", &format!("删除失败：{e}")),
+        Err(ref err) => result(group, "error", &db_write_error(err, "删除工作区")),
     }
 }
 
@@ -406,7 +406,7 @@ pub fn forget_before(root: &Path, group: &str, cutoff: i64) -> Value {
         },
         Ok("changed") => result(group, "changed", "工作区已有新活动或时间无法确认，已保留"),
         Ok(_) => result(group, "missing", "工作区有会话或已不存在，刷新后再试"),
-        Err(e) => result(group, "error", &format!("清理失败：{e}")),
+        Err(ref err) => result(group, "error", &db_text_error(err, "清理工作区历史")),
     }
 }
 
@@ -448,7 +448,7 @@ pub fn handover(root: &Path, group: &str) -> Value {
             "已标为待接手。可在任意宿主的聊天里请它接手这个工作区",
         ),
         Ok(false) => result(group, "missing", "工作区已不存在"),
-        Err(e) => result(group, "error", &format!("交接失败：{e}")),
+        Err(ref err) => result(group, "error", &db_write_error(err, "发起交接")),
     }
 }
 
@@ -495,7 +495,7 @@ pub fn cancel_handover(root: &Path, group: &str) -> Value {
         });
     match outcome {
         Ok((status, message)) => result(group, status, message),
-        Err(e) => result(group, "error", &format!("取消交接失败：{e}")),
+        Err(ref err) => result(group, "error", &db_write_error(err, "取消交接")),
     }
 }
 
@@ -617,7 +617,32 @@ pub fn cleanup(root: &Path, ids: &[String], cutoff: i64) -> Vec<Value> {
             }
         }
         Ok(None) => report("changed", "工作区已有新活动或时间无法确认，已整组保留"),
-        Err(e) => report("error", &format!("清理失败：{e}")),
+        Err(ref err) => report("error", &db_text_error(err, "清理工作区")),
+    }
+}
+
+fn db_write_error(err: &rusqlite::Error, action: &str) -> String {
+    let busy = matches!(
+        err,
+        rusqlite::Error::SqliteFailure(inner, _)
+            if matches!(
+                inner.code,
+                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            )
+    );
+    if busy {
+        format!("未能{action}，会话数据库正忙，请稍后重试")
+    } else {
+        format!("未能{action}（数据库写入失败），请稍后重试")
+    }
+}
+
+fn db_text_error(err: &str, action: &str) -> String {
+    let lower = err.to_ascii_lowercase();
+    if lower.contains("database is locked") || lower.contains("database table is locked") {
+        format!("未能{action}，会话数据库正忙，请稍后重试")
+    } else {
+        format!("未能{action}（数据库写入失败），请稍后重试")
     }
 }
 
@@ -632,7 +657,7 @@ pub fn list(root: &Path, overview: Overview) -> Value {
         .and_then(|mut statement| statement.query_map([], |row| row.get(0))?.collect());
     let ids = match ids {
         Ok(ids) => ids,
-        Err(e) => return json!({"error": e.to_string()}),
+        Err(_) => return json!({"error": "暂时无法读取会话列表，请稍后重试"}),
     };
     let mut items = Vec::new();
     let mut unavailable = Vec::new();
