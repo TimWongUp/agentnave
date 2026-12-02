@@ -215,6 +215,7 @@ def test_ready_waits_for_complete_quiet_input(monkeypatch: pytest.MonkeyPatch) -
         ("界" * 32768, "[Pasted text #1 +1 lines]", 1.7, False),
         ("hello world", "[Pasted text #1 +0 lines]", 0.8, True),
     ],
+    ids=["short", "wrapped", "multiline", "large-utf8", "badge-retry"],
 )
 def test_delivery_uses_live_echo_size_and_transcript_ack(
     prompt: str,
