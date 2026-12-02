@@ -71,22 +71,60 @@ def has_paste_badge(text: str) -> bool:
     )
 
 
-def input_text(text: str) -> str | None:
-    """Read the live prompt without the surrounding conversation or input border."""
+def _border_starts(lines: list[str], lower: int) -> list[int]:
+    return [
+        u
+        for u in range(lower - 1)
+        if RULE.fullmatch(lines[u].strip()) and lines[u + 1].lstrip().startswith("❯")
+    ]
+
+
+def input_history(text: str) -> tuple[str, ...]:
+    """Lines above the live input box before a paste, so same-width history rules are ignored."""
     lines = ANSI.sub("", text).splitlines()
+    lower = max((i for i, line in enumerate(lines) if RULE.fullmatch(line.strip())), default=-1)
+    if lower <= 0:
+        return ()
+    candidates = _border_starts(lines, lower)
+    if not candidates:
+        return ()
+    lower_width = len(lines[lower].strip())
+    same_width = [u for u in candidates if len(lines[u].strip()) == lower_width]
+    upper = same_width[-1] if same_width else candidates[-1]
+    return tuple(lines[:upper]) if upper > 0 else ()
+
+
+def _strip_history(lines: list[str], history: tuple[str, ...]) -> list[str]:
+    for k in range(len(history)):
+        cut = len(history) - k
+        if (
+            cut + 1 < len(lines)
+            and tuple(lines[:cut]) == history[k:]
+            and RULE.fullmatch(lines[cut].strip())
+            and lines[cut + 1].lstrip().startswith("❯")
+        ):
+            return lines[cut:]
+    return lines
+
+
+def input_text(
+    text: str,
+    *,
+    history: tuple[str, ...] = (),
+    allow_embedded_rules: bool = False,
+) -> str | None:
+    """Read the live prompt without the surrounding conversation or input border."""
+    lines = _strip_history(ANSI.sub("", text).splitlines(), history)
     lower = max((i for i, line in enumerate(lines) if RULE.fullmatch(line.strip())), default=-1)
     start: int | None = None
     end = len(lines)
     if lower > 0:
-        candidates = [
-            u
-            for u in range(lower - 1)
-            if RULE.fullmatch(lines[u].strip()) and lines[u + 1].lstrip().startswith("❯")
-        ]
+        candidates = _border_starts(lines, lower)
         if candidates:
             lower_width = len(lines[lower].strip())
             same_width = [u for u in candidates if len(lines[u].strip()) == lower_width]
-            start = (same_width[0] if same_width else candidates[0]) + 1
+            matched = same_width or candidates
+            start = (matched[0] if allow_embedded_rules else matched[-1]) + 1
             end = lower
     if start is None:
         region = dialog_region(text).splitlines()

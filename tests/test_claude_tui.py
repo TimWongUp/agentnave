@@ -1537,12 +1537,92 @@ def test_input_text_preserves_embedded_rules_and_cursors() -> None:
     )
 
     with_rule_and_leading_cursor = f"{rule}\n❯ Review this:\n{rule}\n❯ short tail\n{rule}\nstatus"
-    assert tui.input_text(with_rule_and_leading_cursor) == f"Review this:\n{rule}\n❯ short tail"
+    assert (
+        tui.input_text(with_rule_and_leading_cursor, allow_embedded_rules=True)
+        == f"Review this:\n{rule}\n❯ short tail"
+    )
+
+    with_same_width_history = f"{rule}\n❯ wanted message\n{rule}\n❯ wanted\n{rule}\nstatus"
+    assert tui.input_text(with_same_width_history) == "wanted"
+
+    history_before = tui.input_history(f'{rule}\n❯ wanted message\n{rule}\n❯ Try "other"\n{rule}')
+    assert (
+        tui.input_text(
+            f"❯ wanted message\n{rule}\n❯ Review this:\n{rule}\n❯ short tail\n{rule}\nstatus",
+            history=history_before,
+            allow_embedded_rules=True,
+        )
+        == f"Review this:\n{rule}\n❯ short tail"
+    )
 
     with_shorter_scrollback_rule = (
         f"{'─' * 20}\n❯ quoted\nreply\n{rule}\n❯ real input\n{rule}\nstatus"
     )
     assert tui.input_text(with_shorter_scrollback_rule) == "real input"
+
+
+def test_delivery_ignores_same_width_history_rule_when_live_echo_is_partial(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rule = "─" * 40
+    tick = 0
+    sent: list[float] = []
+    outgoing = bytearray()
+    turn = tui.Turn("sid")
+    transcript = tui.Transcript("sid")
+    screen = tui.Screen()
+    screen.feed(f'{rule}\r\n❯ wanted message\r\n{rule}\r\n❯ Try "other"\r\n{rule}'.encode())
+
+    def ignore_answers(_answers: tui.Answers, _directory: Path, _turn: tui.Turn) -> None:
+        pass
+
+    monkeypatch.setattr(tui.time, "monotonic", lambda: tick / 100)
+    monkeypatch.setattr(tui.Answers, "poll", ignore_answers)
+
+    def poll() -> str:
+        nonlocal tick
+        tick += 5
+        if tick >= 20 and outgoing.startswith(b"\x1b[200~"):
+            outgoing.clear()
+        if bytes(outgoing) == b"\r":
+            sent.append((tick - 5) / 100)
+            outgoing.clear()
+        if sent and tick >= round(sent[-1] * 100) + 20:
+            turn.hook({"hook_event_name": "Stop", "background_tasks": []})
+            return ""
+        if tick == 40:
+            # Partial echo in the live box; full prompt only exists in same-width history above.
+            screen.feed(
+                f"\x1b[2J\x1b[H{rule}\r\n❯ wanted message\r\n{rule}\r\n❯ wanted\r\n{rule}".encode()
+            )
+        if tick == 100:
+            # Complete echo arrives later; Enter must wait until after this frame.
+            screen.feed(
+                f"\x1b[2J\x1b[H{rule}\r\n❯ wanted message\r\n{rule}\r\n❯ wanted message\r\n{rule}".encode()
+            )
+        return screen.text()
+
+    def read() -> list[dict[str, object]]:
+        if not sent:
+            return []
+        if tick >= round(sent[-1] * 100) + 20:
+            return [
+                {"type": "assistant", "message": {"content": [{"type": "text", "text": "ok"}]}},
+                {"type": "system", "subtype": "turn_duration"},
+            ]
+        return [{"type": "user", "message": {"content": "wanted message"}}]
+
+    monkeypatch.setattr(transcript, "read", read)
+    terminal = SimpleNamespace(
+        outgoing=outgoing,
+        poll=poll,
+        screen=screen,
+        process=SimpleNamespace(poll=lambda: None),
+    )
+    tui.await_turn(cast(tui.Terminal, terminal), turn, transcript, tmp_path, "wanted message")
+    assert turn.done and turn.user_seen and turn.error is None
+    assert sent == [1.15]
 
 
 @pytest.mark.parametrize(

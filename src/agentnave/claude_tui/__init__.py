@@ -53,6 +53,7 @@ from agentnave.claude_tui.screen import (
     dialog_region,
     has_paste_badge,
     in_input_box,
+    input_history,
     input_ready,
     input_text,
     selected,
@@ -281,7 +282,10 @@ def await_turn(
 ) -> None:
     paste = clean_paste(prompt)
     payload = paste.encode()
-    before_paste = input_text(terminal.screen.text())
+    before_screen = terminal.screen.text()
+    before_paste = input_text(before_screen)
+    before_history = input_history(before_screen)
+    allow_embedded_rules = RULE.search(paste) is not None
     terminal.outgoing.extend(b"\x1b[200~" + payload + b"\x1b[201~")
     # As in magpie's Claude driver, let the rendered paste settle before sending Enter
     # and budget more time for big pastes (about one second per 64 KiB).
@@ -341,7 +345,11 @@ def await_turn(
         if not terminal.outgoing and pasted_at is None:
             pasted_at = now
         if submitted_at is None and pasted_at is not None:
-            echo = input_text(screen)
+            echo = input_text(
+                screen,
+                history=before_history,
+                allow_embedded_rules=allow_embedded_rules,
+            )
             if echo is None or echo == before_paste:
                 echo = ""
             badge = has_paste_badge(echo)
