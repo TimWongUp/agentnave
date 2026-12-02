@@ -87,12 +87,17 @@ T3_RECOMMEND_NEXT = (
     "investigations where to look and when to stop, with the commands and stop-loss you know, "
     "posing an undetermined cause as a question) "
     "and append "
-    "brief_suffix verbatim when present. Only if T3 creates no task and explicitly rejects the "
-    "instance, model, or option, retry once with the next candidate using the same "
-    "clientRequestId (never drop a rejected option silently) and tell the user which candidate "
-    "ran. Never retry or switch candidates if a taskId was returned, or on timeout, disconnect, "
-    "or permission denial. If all candidates fail or an item is unavailable, tell the user "
-    "instead of falling back to built-in subagents or start_agent."
+    "brief_suffix verbatim when present. Switch to the item's next candidate only in two cases "
+    "and tell the user which candidate ran. (1) T3 creates no task and explicitly rejects the "
+    "instance, model, or option: reuse the same clientRequestId (never drop a rejected option "
+    "silently). (2) A created task (taskId returned) ends in a terminal failure that "
+    "explicitly reports quota or usage-limit exhaustion (usage limit, quota exhausted, "
+    "rate_limited): use a new clientRequestId; for a write item first verify the failed "
+    "worktree is clean, or continue cleanly from its state, so nothing is written twice. Never "
+    "blindly retry or switch on timeout, disconnect, permission denial, or while the task may "
+    "still be running, nor on any other failure of a created task. When switching is disallowed, "
+    "all candidates fail, or an item is unavailable, stop and report to the user instead of "
+    "falling back to built-in subagents or start_agent."
 )
 
 T3_STAGED_NEXT = (

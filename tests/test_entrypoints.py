@@ -5861,6 +5861,7 @@ def test_mcp_instructions_stay_within_byte_limit_and_scope() -> None:
         assert "in-T3 thread handoff belong to T3" not in prefix
         assert "delegated child thread" in prefix
         assert "skip recommend_seat" in prefix and "favorite" in prefix
+        assert "quota/usage limit (new clientRequestId)" in prefix
         for host_name in t3_hosts:
             host = Host(host_name, "env")
             t3_main = mcp_runtime.build_mcp_instructions(
