@@ -16,6 +16,7 @@ import pytest
 from mcp import Client
 
 import agentnave.conversations_store as conversations_module
+import agentnave.group as group_module
 from agentnave import mcp_history, mcp_runtime, mcp_server, views
 from agentnave.account_limits import AccountCapacityError, acquire_slot, full_accounts
 from agentnave.adapters.base import PreparedCommand
@@ -79,7 +80,9 @@ def data_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "if 'LIVE_REPORT_MODEL' in prompt:\n"
         "    sys.stdout.flush(); time.sleep(1)\n"
         "seen = {'cwd': os.getcwd(), 'argv': sys.argv[1:], 'prompt': prompt}\n"
-        "print(json.dumps({'type': 'result', 'result': json.dumps(seen), 'session_id': session,\n"
+        f"reply = prompt.rpartition({PRIVATE_NOTE_HEADER!r})[2]\n"
+        "output = reply.removeprefix('TEST-REPLY\\n') if reply.startswith('TEST-REPLY\\n') else json.dumps(seen)\n"
+        "print(json.dumps({'type': 'result', 'result': output, 'session_id': session,\n"
         "                  'num_turns': 1, 'is_error': False}))\n",
         encoding="utf-8",
     )
@@ -5889,6 +5892,122 @@ async def test_folded_meeting_answer_can_be_delivered_in_full_later(
         assert repeated["output_returned"] is True and "output" not in repeated
         saved = _state(data_root, group["group_id"])
         assert saved["rounds"][0]["seats"][0]["output"] == output["output"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("attachment_available", [True, False], ids=["package", "unavailable"])
+async def test_parallel_round_delivers_each_folded_peer_answer(
+    tmp_path: Path,
+    data_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    attachment_available: bool,
+) -> None:
+    answers = {
+        "a": "## Summary\nConclusion: First peer\n\n## Evidence\n" + "甲" * 8100,
+        "b": "## Summary\nConclusion: Second peer\n\n## Evidence\n" + "乙" * 15300,
+        "private": "## Summary\nConclusion: PRIVATE-ANSWER\n\n## Evidence\n" + "密" * 8100,
+    }
+    async with Client(mcp) as client:
+        show = await _open(
+            client,
+            {
+                "title": "Peer attachments",
+                "cwd": str(tmp_path),
+                "review": True,
+                "seats": [{"id": seat, "provider": "claude"} for seat in ("reader", *answers)],
+            },
+        )
+        group_id = str(show["group_id"])
+        first = await _run(
+            client,
+            {
+                "group_id": group_id,
+                "order": "parallel",
+                "seats": ["reader", *answers],
+                "prompt": "Round one",
+                "instructions": {seat: f"TEST-REPLY\n{body}" for seat, body in answers.items()},
+            },
+        )
+        assert (await _wait(client, first["round_id"]))["reason"] == "review_needed"
+        published = await _call(
+            client,
+            "decide_answers",
+            {
+                "round_id": first["round_id"],
+                "decisions": {
+                    "reader": "publish",
+                    "a": "publish",
+                    "b": "publish",
+                    "private": "private",
+                },
+            },
+        )
+        assert published["status"] == "finished"
+        refs = {
+            entry["seat"]: entry["message_id"]
+            for entry in cast(list[dict[str, str]], published["entries"])
+            if entry.get("seat") in ("a", "b")
+        }
+        assert set(refs) == {"a", "b"}
+        if not attachment_available:
+
+            def unavailable(*_args: object, **_kwargs: object) -> Path:
+                raise OSError("test attachment write failure")
+
+            monkeypatch.setattr(group_module, "write_package", unavailable)
+
+        second = await _run(
+            client,
+            {
+                "group_id": group_id,
+                "order": "parallel",
+                "seats": ["reader", "a"],
+                "prompt": "Round two",
+            },
+        )
+        round_result = await _wait(client, second["round_id"])
+        reader = next(seat for seat in _seats(round_result) if seat["seat_id"] == "reader")
+        prompt = str(_seen(reader)["prompt"])
+
+        rows = cast(list[dict[str, str]], json.loads(prompt.split(ENTRIES_HEADER, 1)[1]))
+        peers = {row["seat"]: row for row in rows if row["kind"] == "answer"}
+        assert set(peers) == set(refs)
+        assert all(row["delivered"] == "head" and "text" not in row for row in peers.values())
+        assert "PRIVATE-ANSWER" not in prompt
+
+        packages = data_root / "attachments" / group_id
+        if not attachment_available:
+            assert "Attachment unavailable" in peers["a"]["warning"]
+            assert peers["b"]["warning"] == peers["a"]["warning"]
+            assert reader["warnings"] == [peers["a"]["warning"]]
+            assert not packages.exists()
+            return
+
+        assert {seat: row["attachment_ref"] for seat, row in peers.items()} == refs
+        header = "Meeting attachment (JSON data): "
+        assert prompt.count(header) == 1
+        attachment = json.loads(prompt.split(header, 1)[1].splitlines()[0])
+        assert set(attachment["message_ids"]) == set(refs.values())
+        assert "regular file-reading tools" in prompt
+        index = Path(attachment["index"])
+        assert index.parent.parent == packages
+        assert index.name == "INDEX.md"
+        sections = [
+            line
+            for line in index.read_text(encoding="utf-8").splitlines()
+            if line.startswith("- [")
+        ]
+        assert all(any(f" — {ref}, " in line for ref in refs.values()) for line in sections)
+        for seat, ref in refs.items():
+            names = [
+                line.split("](", 1)[1].split(")", 1)[0]
+                for line in sections
+                if f" — {ref}, " in line
+            ]
+            assert (
+                "".join((index.parent / name).read_text(encoding="utf-8") for name in names)
+                == answers[seat]
+            )
 
 
 @pytest.mark.asyncio
