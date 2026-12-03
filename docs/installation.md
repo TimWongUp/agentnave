@@ -42,17 +42,24 @@ The installer keeps the previous App, service pointer and Studio data backup und
 current Studio data in place. If hosts still reference a fixed launcher created by a first
 install, remove or switch those registrations in the hosts before rolling back.
 
-An upgrade on the default data root requires a known schema baseline. Run `git fetch --tags` if
-the installer cannot identify the previous release. To rehearse a service migration, use
-`sqlite3 .backup` for each database and run `AGENTNAVE_DATA_DIR=<copy> uv run agentnave-mcp` from
-the candidate checkout. This leaves the installed App and fixed launcher alone.
+A plain `install` of a merged commit may upgrade the default data root. The backup is taken
+before the switch, and the installer warns when schema files changed or the previous schema
+baseline is unknown. On any data root (default or copied), rollback always refuses if any saved
+database reports a higher `PRAGMA user_version` than before the install, because the old build
+cannot open a migrated database; when schema files changed or the previous schema baseline was
+unknown, rollback also refuses if any non-transient Studio data changed after the switch. In both
+cases, the error lists the affected files and the backup location.
+
+`install --dogfood` on the default data root requires a known schema baseline and no schema file
+changes. Run `git fetch --tags` if the installer cannot identify the previous release. To rehearse
+a service migration, use `sqlite3 .backup` for each database and run
+`AGENTNAVE_DATA_DIR=<copy> uv run agentnave-mcp` from the candidate checkout. This leaves the
+installed App and fixed launcher alone.
 
 To rehearse an App install, use a separate macOS user to isolate host configurations, and set all
 three overrides for each command.
 `AGENTNAVE_LOCAL_APP_PATH` selects the separate bundle, a distinct `AGENTNAVE_LOCAL_APP_ID` selects
 its separate application support directory and `AGENTNAVE_DATA_DIR` selects the copied Studio data.
-Rollback checks a copied data root for changes whenever the schema differs or the baseline is
-unknown.
 
 ## Subagent orchestration guidance
 

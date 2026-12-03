@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import ctypes
 import fcntl
-import filecmp
 import json
 import os
 import plistlib
@@ -25,7 +24,15 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.parser import BytesHeaderParser
 from pathlib import Path
-from typing import Literal, TypedDict, cast
+from typing import Literal, NotRequired, TypedDict, cast
+
+if __package__:
+    from .local_install_data import data_changes, db_versions, snapshot_data
+else:  # Run as a script by install_local.sh, even with PYTHONSAFEPATH=1.
+    _script_dir = str(Path(__file__).resolve().parent)
+    if _script_dir not in sys.path:
+        sys.path.insert(0, _script_dir)
+    from local_install_data import data_changes, db_versions, snapshot_data
 
 APP_ID = "io.github.timwongup.agentnave"
 APP_PATH = Path("/Applications/AgentNave.app")
@@ -44,7 +51,6 @@ SCHEMA_FILES = (
     "apps/tray/src/manage/mail.rs",
     "apps/tray/src/usage/db.rs",
 )
-TRANSIENT = {"locks", "live", "connections", "account-slots"}
 RELEASE_VERSION = r"[0-9]+\.[0-9]+\.[0-9]+"
 LOCAL_VERSION = re.compile(RELEASE_VERSION + r"\+[a-z0-9]+(?:\.[a-z0-9]+)*")
 BACKUP_NAME = re.compile(r"backup-[a-z0-9_]+")
@@ -72,6 +78,7 @@ class Recovery(TypedDict):
     had_app: bool
     data_root: str
     schema_changes: list[str]
+    db_versions: NotRequired[dict[str, int]]
 
 
 @dataclass(frozen=True)
@@ -360,14 +367,15 @@ def schema_baselines(layout: Layout) -> list[str] | None:
     return baselines
 
 
-def schema_check(layout: Layout, commit: str) -> list[str]:
-    baselines = schema_baselines(layout)
-    using_default = same_path(layout.data, layout.default_data)
+def schema_check(layout: Layout, commit: str, dogfood: bool) -> list[str]:
+    # Only a trial on the real data root must prove the schema is unchanged. A merged release may
+    # migrate it after the backup; rollback then refuses databases whose user_version rose.
+    strict = dogfood and same_path(layout.data, layout.default_data)
     rehearsal = (
         "请用 sqlite3 .backup 制作副本，并同时隔离 App、应用支持目录与 Studio 数据根后演练。"
     )
-    if baselines is None:
-        if using_default:
+    if (baselines := schema_baselines(layout)) is None:
+        if strict:
             raise InstallError(
                 "无法确认旧安装的 SQLite schema 基线。请先运行 git fetch --tags 补齐旧版本 tag。"
                 + rehearsal
@@ -383,12 +391,12 @@ def schema_check(layout: Layout, commit: str) -> list[str]:
             ).stdout.splitlines()
         }
     )
-    if changes and using_default:
+    if changes and strict:
         raise InstallError("SQLite schema 相关文件有变化：" + "，".join(changes) + "。" + rehearsal)
     return changes
 
 
-def plan(layout: Layout, ref: str) -> tuple[str, list[str]]:
+def plan(layout: Layout, ref: str, dogfood: bool) -> tuple[str, list[str]]:
     refuse_tray_terminal()
     refuse_live_work(layout)
     record = recovery(layout)
@@ -410,65 +418,7 @@ def plan(layout: Layout, ref: str) -> tuple[str, list[str]]:
         raise InstallError(f"目标路径已有其他应用：{layout.app}")
     if layout.app.is_symlink():
         raise InstallError(f"目标 App 是符号链接：{layout.app}")
-    return commit, schema_check(layout, commit)
-
-
-def copy_database(source: Path, target: Path) -> None:
-    with tempfile.TemporaryDirectory(dir=target.parent) as staging:
-        subprocess.run(
-            ("/usr/bin/sqlite3", "-readonly", "-cmd", ".timeout 5000", source, ".backup copy.db"),
-            cwd=staging,
-            check=True,
-        )
-        os.replace(Path(staging) / "copy.db", target)
-
-
-def raise_walk_error(error: OSError) -> None:
-    raise error
-
-
-def saved_files(root: Path) -> Iterator[Path]:
-    if not root.exists():
-        return
-    for directory, entries, files in root.walk(on_error=raise_walk_error):
-        entries[:] = [
-            name
-            for name in entries
-            if not (Path(directory) == root and name in TRANSIENT)
-            and not (Path(directory) / name).is_symlink()
-        ]
-        for name in files:
-            source = Path(directory) / name
-            if name.endswith((".db-wal", ".db-shm", ".db-journal")) or source.is_symlink():
-                continue
-            if source.is_file():
-                yield source
-
-
-def snapshot_data(root: Path, target: Path) -> None:
-    target.mkdir(mode=0o700)
-    for source in saved_files(root):
-        destination = target / source.relative_to(root)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        if source.suffix == ".db":
-            copy_database(source, destination)
-        else:
-            shutil.copy2(source, destination)
-
-
-def data_changes(root: Path, backup: Path) -> list[str]:
-    with tempfile.TemporaryDirectory() as directory:
-        current = Path(directory) / "current"
-        snapshot_data(root, current)
-        current_paths = {p.relative_to(current) for p in saved_files(current)}
-        backup_paths = {p.relative_to(backup) for p in saved_files(backup)}
-        return sorted(
-            path.as_posix()
-            for path in current_paths | backup_paths
-            if path not in current_paths
-            or path not in backup_paths
-            or not filecmp.cmp(current / path, backup / path, shallow=False)
-        )
+    return commit, schema_check(layout, commit, dogfood)
 
 
 def copy_bundle(source: Path, target: Path) -> None:
@@ -592,12 +542,13 @@ def backup_switch(layout: Layout, backup: Path, build: Build, schema: list[str])
         "had_app": had_app,
         "data_root": str(layout.data),
         "schema_changes": schema,
+        "db_versions": db_versions(backup / "data"),
     }
 
 
 def install(layout: Layout, ref: str, dogfood: bool, dry_run: bool) -> None:
     if dry_run:
-        commit, schema = plan(layout, ref)
+        commit, schema = plan(layout, ref, dogfood)
         print(
             json.dumps(
                 {
@@ -612,7 +563,7 @@ def install(layout: Layout, ref: str, dogfood: bool, dry_run: bool) -> None:
         return
     refuse_tray_terminal()
     with transaction_lock(layout), tempfile.TemporaryDirectory() as workspace:
-        commit, _ = plan(layout, ref)
+        commit, _ = plan(layout, ref, dogfood)
         label = f"{ref}@{commit[:7]}" if dogfood else None
         app = build_app(layout, commit, label, Path(workspace))
         build = build_info(app, commit, label)
@@ -621,7 +572,13 @@ def install(layout: Layout, ref: str, dogfood: bool, dry_run: bool) -> None:
         with tempfile.TemporaryDirectory(prefix=".agentnave-", dir=layout.app.parent) as staging:
             candidate = Path(staging) / layout.app.name
             copy_bundle(app, candidate)
-            _, schema = plan(layout, commit)
+            _, schema = plan(layout, commit, dogfood)
+            if schema and not dogfood:
+                print(
+                    "检测到数据库相关变化（或旧基线未知），切换前会自动备份；"
+                    "切换后若库版本升高或非临时数据发生变化，rollback 会拒绝回滚",
+                    file=sys.stderr,
+                )
             prepare_switch(layout, candidate, build, schema)
     show_status(layout)
 
@@ -868,14 +825,30 @@ def rollback_point(layout: Layout) -> tuple[Recovery, Path]:
         and active_version(layout) != record["target"]["install_version"]
     ):
         raise InstallError(f"当前服务已被其他安装替换，备份位于 {backup}")
-    if record["schema_changes"] and (changed := data_changes(layout.data, backup / "data")):
-        raise InstallError(
-            "切换后有新增或修改的数据："
-            + "，".join(changed)
-            + f"。请先决定如何处理这些数据。备份位于 {backup / 'data'}"
-        )
+    check_current_data(record, backup / "data", layout.data)
     guard_first_launcher_removal(layout, backup)
     return record, backup
+
+
+def check_current_data(record: Recovery, saved: Path, root: Path) -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        current = Path(directory) / "current"
+        snapshot_data(root, current)
+        # The old App and service cannot open a database a newer build has migrated.
+        before = record.get("db_versions") or db_versions(saved)
+        after = db_versions(current)
+        if raised := [f"{n} ({v} -> {after[n]})" for n, v in before.items() if after.get(n, v) > v]:
+            raise InstallError(
+                "数据库版本已升高，旧版无法读取，已拒绝回滚："
+                + "，".join(raised)
+                + f"。备份位于 {saved}"
+            )
+        if record["schema_changes"] and (changed := data_changes(current, saved)):
+            raise InstallError(
+                "切换后有新增或修改的数据："
+                + "，".join(changed)
+                + f"。请先决定如何处理这些数据。备份位于 {saved}"
+            )
 
 
 def collect_slots(layout: Layout, dry_run: bool) -> list[str]:

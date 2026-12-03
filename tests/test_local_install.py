@@ -225,7 +225,8 @@ def test_schema_gate_and_copy_rollback_with_new_sessions(
     git(layout.repo, "update-ref", "refs/remotes/origin/main", changed)
     local.install(layout, changed, False, False)
     with pytest.raises(local.InstallError, match=r"sqlite3 \.backup"):
-        local.plan(layout, two)
+        local.plan(layout, two, True)
+    assert local.plan(layout, two, False) == (two, [local.SCHEMA_FILES[0]])
 
     copied = replace(
         layout,
@@ -264,18 +265,18 @@ def test_unmerged_live_and_embedded_terminal_are_rejected(
     monkeypatch.delenv("AGENTNAVE_TRAY_TERMINAL")
     monkeypatch.setattr(local, "processes", lambda: {os.getppid(): (1, "/App/agentnave-tray")})
     with pytest.raises(local.InstallError, match="托盘内嵌终端"):
-        local.plan(layout, two)
+        local.plan(layout, two, False)
     monkeypatch.setattr(local, "processes", dict)
 
     live = layout.data / "live/connection.json"
     live.parent.mkdir(parents=True)
     live.write_text('{"version":2,"conversations":{"running":{}}}')
     with pytest.raises(local.InstallError, match="正在运行"):
-        local.plan(layout, two)
+        local.plan(layout, two, False)
     stale = time.time() - 60
     os.utime(live, (stale, stale))
     (layout.repo / "uncommitted").touch()
-    assert local.plan(layout, two) == (two, [])
+    assert local.plan(layout, two, False) == (two, [])
 
 
 def test_cleanup_keeps_slots_until_the_relay_releases_its_lease(
@@ -316,13 +317,14 @@ def test_existing_install_requires_known_schema_baseline(
             layout.control / "current.json", {"install_version": "1.17.0+tstale", "commit": two}
         )
     with pytest.raises(local.InstallError, match="git fetch --tags"):
-        local.plan(layout, two)
+        local.plan(layout, two, True)
+    assert local.plan(layout, two, False) == (two, ["旧安装的 SQLite schema 基线未知"])
     git(layout.repo, "tag", "v1.17.0", one)
-    assert local.plan(layout, two) == (two, [])
+    assert local.plan(layout, two, True) == (two, [])
 
 
 @pytest.mark.parametrize("file", ["apps/tray/src/usage/db.rs", "apps/tray/src/isolated/store.rs"])
-def test_tray_sqlite_changes_are_blocked_on_default_data_root(
+def test_tray_sqlite_changes_block_only_trials_on_default_data_root(
     example: tuple[local.Layout, str, str],
     file: str,
 ) -> None:
@@ -332,7 +334,50 @@ def test_tray_sqlite_changes_are_blocked_on_default_data_root(
     changed = commit(layout.repo, file, "new SQLite schema")
     git(layout.repo, "update-ref", "refs/remotes/origin/main", changed)
     with pytest.raises(local.InstallError, match=file):
-        local.plan(layout, changed)
+        local.plan(layout, changed, True)
+    assert local.plan(layout, changed, False) == (changed, [file])
+
+
+@pytest.mark.parametrize("case", ["raised", "legacy-record", "unchanged"])
+def test_merged_schema_upgrade_backs_up_and_refuses_rollback_to_raised_db_version(
+    example: tuple[local.Layout, str, str],
+    desktop: list[Path],
+    capsys: pytest.CaptureFixture[str],
+    case: str,
+) -> None:
+    layout, one, _ = example
+    layout.data.mkdir()
+    with closing(sqlite3.connect(layout.data / "agentnave.db")) as db, db:
+        db.execute("CREATE TABLE sessions (id INTEGER)")
+    local.install(layout, one, False, False)
+    changed = commit(layout.repo, local.SCHEMA_FILES[0], "sqlite schema change")
+    git(layout.repo, "update-ref", "refs/remotes/origin/main", changed)
+    capsys.readouterr()
+    local.install(layout, changed, False, False)
+    assert "数据库相关变化" in capsys.readouterr().err
+    record = json.loads(layout.journal.read_text())
+    assert record["schema_changes"] == [local.SCHEMA_FILES[0]]
+    assert record["db_versions"] == {"agentnave.db": 0}
+    backup = layout.control / record["directory"] / "data"
+    assert (backup / "agentnave.db").is_file()
+    if case == "unchanged":
+        local.rollback(layout, False)
+        assert local.active_version(layout) == f"1.17.0+t{one}"
+        assert (layout.app / "Contents/build").read_text() == one
+        assert not layout.journal.exists()
+        return
+    if case == "legacy-record":
+        del record["db_versions"]
+        local.write_json(layout.journal, record)
+    with closing(sqlite3.connect(layout.data / "agentnave.db")) as db, db:
+        db.execute("PRAGMA user_version = 6")
+    journal = layout.journal.read_bytes()
+    with pytest.raises(local.InstallError, match=r"agentnave\.db \(0 -> 6\)") as blocked:
+        local.rollback(layout, False)
+    assert str(backup) in str(blocked.value)
+    assert layout.journal.read_bytes() == journal
+    assert local.active_version(layout) == f"1.17.0+t{changed}"
+    assert (layout.app / "Contents/build").read_text() == changed
 
 
 def test_copy_requires_all_three_paths_to_be_isolated(
@@ -516,3 +561,41 @@ def test_empty_active_version_fails_closed_for_schema_baseline(
     layout, _, _ = example
     local.write_json(layout.service / "active.json", {"version": ""})
     assert local.schema_baselines(layout) is None
+
+
+@pytest.mark.parametrize("payload", [b"short", b"not-a-sqlite-db!" * 8])
+def test_corrupted_legacy_backup_db_refuses_rollback(
+    example: tuple[local.Layout, str, str],
+    desktop: list[Path],
+    payload: bytes,
+) -> None:
+    layout, one, two = example
+    layout.data.mkdir()
+    with closing(sqlite3.connect(layout.data / "agentnave.db")) as db, db:
+        db.execute("CREATE TABLE sessions (id INTEGER)")
+    local.install(layout, one, False, False)
+    local.install(layout, two, False, False)
+    record = json.loads(layout.journal.read_text())
+    del record["db_versions"]
+    local.write_json(layout.journal, record)
+    (layout.control / record["directory"] / "data/agentnave.db").write_bytes(payload)
+    journal = layout.journal.read_bytes()
+    with pytest.raises(ValueError, match="SQLite 数据库文件头无效"):
+        local.rollback(layout, False)
+    assert layout.journal.read_bytes() == journal
+    assert local.active_version(layout) == f"1.17.0+t{two}"
+
+
+def test_script_entrypoint_works_with_python_safe_path(tmp_path: Path) -> None:
+    env = {**os.environ, "PYTHONSAFEPATH": "1"}
+    env.pop("PYTHONPATH", None)
+    result = subprocess.run(
+        (sys.executable, str(Path(local.__file__).resolve()), "--help"),
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "install" in result.stdout
