@@ -254,6 +254,46 @@ test("C5 hosts.js sets descriptive title and aria-label on #hosts-badge", async 
   assert.equal(badge.attrs["aria-label"], undefined);
 });
 
+test("host card splits a Windows path at its last backslash so the directory can truncate", async () => {
+  const nodes = new Map();
+  const getEl = (id) => nodes.get(id) || nodes.set(id, h("div")).get(id);
+  const host = (id, config) => ({
+    id, boss: id, label: id, status: "connected", reload: { state: "ok", copies: [] }, fault: false,
+    config_path: config, layers: [{ path: config, scope: "user", has_entry: true }],
+    skill: { state: "app" }, root: { path: "/tmp/x", source: "default" },
+  });
+  let hosts = [host("t3", "C:\\Users\\someone\\AppData\\Roaming\\t3code\\mcp.json")];
+  const payload = () => ({ service: { installed: true }, backups: { config: 0, skill: 0, dir: "" }, hosts, absent: [] });
+  const context = vm.createContext({
+    AN: { h, $: getEl, L: (zh) => zh, relTime: () => "", load: async () => payload(), post: async () => payload(), settings: {}, hostTile: () => h("span") },
+    document: { getElementById: getEl, hidden: false, addEventListener() {}, querySelector: () => null },
+    window: { addEventListener() {}, dispatchEvent() {} },
+    localStorage: { getItem: () => null, setItem() {} },
+    CustomEvent: class {},
+    addEventListener() {},
+    setTimeout: () => 1,
+    clearTimeout() {},
+    setInterval: () => 1,
+    clearInterval() {},
+  });
+  vm.runInContext(readFileSync(`${__dirname}/../host-copies.js`, "utf8"), context);
+  vm.runInContext(readFileSync(`${__dirname}/../hosts.js`, "utf8"), context);
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+
+  const parts = (file) => {
+    const rows = [...nodes.values()].flatMap((n) => n.findAll((x) => x.className === "pathrow"));
+    const row = rows.find((r) => r.allText().includes(file));
+    return [0, 1].map((i) => row.children[0].children[i].textContent);
+  };
+  assert.deepEqual(parts("mcp.json"), ["~\\AppData\\Roaming\\t3code\\", "mcp.json"]);
+  hosts = [host("codex", "/Users/someone/.codex/config.toml")];
+  getEl("refresh-hosts").listeners.click[0]();
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  assert.deepEqual(parts("config.toml"), ["~/.codex/", "config.toml"]);
+});
+
 test("#14 settings-layout.css avoids darkening active segment buttons on hover", () => {
   const css = readFileSync(`${__dirname}/../settings-layout.css`, "utf8");
   assert.match(css, /\.segment-btn:not\(\.active\):hover:enabled/);
