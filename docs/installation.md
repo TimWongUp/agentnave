@@ -15,7 +15,7 @@ model options, waiting, cancellation, and session continuation. Neither installs
 sets the calling Agent's planning, review, or retry workflow. Hosts without Skill support can
 use MCP alone, but must supply their own calling guidance.
 
-**Paired release:** `v1.17.0` contains the runtime source, `agentnave-manager` Skill and all nine
+**Paired release:** `v1.18.0` contains the runtime source, `agentnave-manager` Skill and all nine
 CLI reference files. Install both components from this tag.
 
 ## Local macOS builds
@@ -76,7 +76,7 @@ not inspect process ancestry to disable tools; host identification remains best-
 
 Current AgentNave source supports Windows, macOS, and Linux. Install `uv` and Git. Set
 `AGENTNAVE_RELEASE` to a chosen published tag that supports the target platform, and use the same
-value for the Skill in step 4. The paired release for this version is `v1.17.0`, which supports
+value for the Skill in step 4. The paired release for this version is `v1.18.0`, which supports
 Windows, macOS, and Linux.
 
 Inspect the current installation before running an install command:
@@ -660,13 +660,13 @@ Use this paired procedure for repair and rollback too. Host registrations retain
 launcher path. Recheck configuration and restart after changes. There is no cross-host
 transaction or automatic host configuration update.
 
-### Upgrading to v1.17.0
+### Upgrading to v1.18.0
 
-Update or replace the App and reconnect hosts as prompted. For a manual installation, reinstall the runtime and Skills from `@v1.17.0` (replacing the full Skill directory to pick up updated `agentnave-manager` and `agentnave-meeting` instructions) and reconnect MCP. This release has no `agentnave.db` schema changes; the new local CLI usage panel stores its index in a separate `usage.db` created automatically on first scan.
+Update or replace the App and reconnect hosts as prompted. This release migrates `agentnave.db` from schema v4 to v6 the first time the new service opens an existing database; afterwards v1.17 and earlier Apps and services can no longer read or write it, and hosts still running an older service report a version mismatch until reconnected. For a manual installation, reinstall the runtime and Skills from `@v1.18.0` (replacing the full Skill directories to pick up updated `agentnave-manager`, `agentnave-meeting`, `agentnave-handover` and `agentnave-review` instructions) and reconnect MCP. Callers that still pass `restricted_tools`, Antigravity `interactive`, `print_timeout`, `disable_slash_commands` or `project`, or Claude `interactive` now get an unknown-option error; existing meeting rooms drop them on reopen. `isolated=true` meetings no longer restrict tools: each seat gets its own empty directory and runs at its permission tier, constrained only by the meeting prompt. Antigravity employees run over ACP and need agy 1.5.1 or later. Devin CLI is no longer supported: `AGENTNAVE_HOST=devin` is an unknown value, so remove any manually added `agentnave` entry from Devin.
 
-Upgrading from v1.16 or earlier still requires the applicable earlier upgrade instructions, including Antigravity `agy` 1.5.10+ in [v1.16.0](releases/v1.16.0.md) and the one-way database migrations described in [v1.14.0](releases/v1.14.0.md) and [v1.13.0](releases/v1.13.0.md).
+Upgrading from v1.16 or earlier still requires the applicable earlier upgrade instructions, including those in [v1.17.0](releases/v1.17.0.md) and [v1.16.0](releases/v1.16.0.md), and the one-way database migrations described in [v1.14.0](releases/v1.14.0.md) and [v1.13.0](releases/v1.13.0.md).
 
-See [v1.17.0 release notes](releases/v1.17.0.md). Earlier upgrade instructions remain in [the release archive](releases/v1.16.0.md).
+See [v1.18.0 release notes](releases/v1.18.0.md). Earlier upgrade instructions remain in [the release archive](releases/v1.17.0.md).
 
 ## Uninstall
 
