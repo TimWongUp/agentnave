@@ -34,9 +34,11 @@ scripts/install_local.sh cleanup
 ```
 
 `install --dogfood` shows the trial badge, disables online App updates for that build, and also
-accepts unmerged branches or commits for local dogfooding. `status` reports the active service
-version, the trial marker and hosts that need to reconnect. `cleanup --dry-run` lists inactive build
-slots and expired, unreferenced backups eligible for removal.
+accepts unmerged branches or commits for local dogfooding (use it for end-to-end trials of
+unmerged service and backend changes; `scripts/preview_tray.sh` is for tray frontend previews
+only). `status` reports the active service version, the trial marker and hosts that need to
+reconnect. `cleanup --dry-run` lists inactive build slots and expired, unreferenced backups
+eligible for removal.
 
 The installer keeps the previous App, service pointer and Studio data backup under the App's
 `local-install/` support directory. Rollback opens the saved App with the saved service and leaves
