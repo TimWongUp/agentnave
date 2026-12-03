@@ -42,10 +42,17 @@ The installer keeps the previous App, service pointer and Studio data backup und
 current Studio data in place. If hosts still reference a fixed launcher created by a first
 install, remove or switch those registrations in the hosts before rolling back.
 
-An upgrade on the default data root requires a known schema baseline. Run `git fetch --tags` if
-the installer cannot identify the previous release. To rehearse a service migration, use
-`sqlite3 .backup` for each database and run `AGENTNAVE_DATA_DIR=<copy> uv run agentnave-mcp` from
-the candidate checkout. This leaves the installed App and fixed launcher alone.
+A plain `install` of a merged commit may upgrade the default data root. The backup is taken
+before the switch, and the installer warns when schema files changed or the previous schema
+baseline is unknown. Rollback refuses while any saved database reports a higher
+`PRAGMA user_version` than before the install, because the old build cannot open a migrated
+database; the message lists those databases and the backup location.
+
+`install --dogfood` on the default data root requires a known schema baseline and no schema file
+changes. Run `git fetch --tags` if the installer cannot identify the previous release. To rehearse
+a service migration, use `sqlite3 .backup` for each database and run
+`AGENTNAVE_DATA_DIR=<copy> uv run agentnave-mcp` from the candidate checkout. This leaves the
+installed App and fixed launcher alone.
 
 To rehearse an App install, use a separate macOS user to isolate host configurations, and set all
 three overrides for each command.
