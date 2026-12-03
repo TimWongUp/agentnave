@@ -21,21 +21,24 @@ CLI reference files. Install both components from this tag.
 ## Local macOS builds
 
 Run these commands from a standalone terminal with Git, Rust, Apple's command-line tools, Node.js
-and `uv` available. The installer builds a clean archive of the selected commit. The commit must
-already be in `origin/main` and include the local installer.
+and `uv` available. The installer builds a clean archive of the selected commit, which must include
+the local installer. A plain `install` accepts only commits already in `origin/main`.
 
 ```sh
 scripts/install_local.sh install --ref origin/main --dry-run
 scripts/install_local.sh install --ref origin/main
+scripts/install_local.sh install --ref <branch> --dogfood
 scripts/install_local.sh status
 scripts/install_local.sh rollback
 scripts/install_local.sh cleanup
 ```
 
-`install --dogfood` shows the trial badge and disables online App updates for that build. It accepts
-the same merged commits. `status` reports the active service version, the trial marker and hosts
-that need to reconnect. `cleanup --dry-run` lists inactive build slots and expired, unreferenced
-backups eligible for removal.
+`install --dogfood` shows the trial badge, disables online App updates for that build, and also
+accepts unmerged branches or commits for local dogfooding (use it for end-to-end trials of
+unmerged service and backend changes; `scripts/preview_tray.sh` is for tray frontend previews
+only). `status` reports the active service version, the trial marker and hosts that need to
+reconnect. `cleanup --dry-run` lists inactive build slots and expired, unreferenced backups
+eligible for removal.
 
 The installer keeps the previous App, service pointer and Studio data backup under the App's
 `local-install/` support directory. Rollback opens the saved App with the saved service and leaves

@@ -9,9 +9,9 @@ Follow this checklist whenever the user explicitly asks to release a new version
 
 ## Pre-release local app parity and UI verification
 
-- Local official installation (`/Applications/AgentNave.app` and its embedded service) must only contain reviewed code already merged into `origin/main` (unmerged work uses `scripts/preview_tray.sh`).
+- Local official installation (`/Applications/AgentNave.app` and its embedded service) defaults to reviewed code already merged into `origin/main` (via `scripts/install_local.sh install --ref origin/main`). `scripts/preview_tray.sh` is for tray frontend/UI previews only; end-to-end local trials of unmerged service or backend changes use `scripts/install_local.sh install --ref <ref> --dogfood` only when explicitly requested by the user and without SQLite schema changes, then `rollback` or switch back to `origin/main` afterward (never cut a release while the local official app is on a `--dogfood` build).
 - Releases may lag behind local installation, but the released commit must match the code running in the local official app (excluding version metadata). Before cutting or completing a release, verify parity between merged `main` and the local installation; rebuild and reinstall if they differ.
-- Before releasing an official version or handing off a preview build, the releaser must actively inspect the running tray UI and Settings (via desktop control, screenshots, or equivalent live checks) and confirm there are no errors or UI bugs. Never hand an unverified build straight to the user; if live inspection is blocked after attempting it, stop and report the exact gap rather than claiming verification passed.
+- Before releasing an official version, installing a local build (including `--dogfood`), or handing off a preview build, the releaser must actively inspect the running tray UI and Settings (via desktop control, screenshots, or equivalent live checks) and confirm there are no errors or UI bugs. Never hand an unverified build straight to the user; if live inspection is blocked after attempting it, stop and report the exact gap rather than claiming verification passed.
 
 ## Version PR checklist
 

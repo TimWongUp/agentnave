@@ -405,15 +405,16 @@ def plan(layout: Layout, ref: str, dogfood: bool) -> tuple[str, list[str]]:
     if record:
         check_data_root(layout, record)
     commit = resolve_commit(layout, ref)
-    main = resolve_commit(layout, "origin/main")
-    if git(layout, "merge-base", "--is-ancestor", commit, main, check=False).returncode:
-        raise InstallError("当前规则未开放未合并分支试跑，仅接受已合入 origin/main 的提交")
+    if not dogfood:
+        main = resolve_commit(layout, "origin/main")
+        if git(layout, "merge-base", "--is-ancestor", commit, main, check=False).returncode:
+            raise InstallError(
+                "正式安装仅接受已合入 origin/main 的提交；试跑未合并分支请加 --dogfood"
+            )
     if git(
         layout, "cat-file", "-e", f"{commit}:apps/tray/src/update/local.rs", check=False
     ).returncode:
-        raise InstallError(
-            "此提交尚未包含本机安装入口，请指定已合入 origin/main 且包含该入口的提交"
-        )
+        raise InstallError("此提交尚未包含本机安装入口，请指定包含该入口的提交")
     if layout.app.exists() and bundle_info(layout.app).get("CFBundleIdentifier") != layout.app_id:
         raise InstallError(f"目标路径已有其他应用：{layout.app}")
     if layout.app.is_symlink():
@@ -932,7 +933,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     add = commands.add_parser("install")
     add.add_argument("--ref", required=True)
     add.add_argument(
-        "--dogfood", action="store_true", help="为已合入 origin/main 的构建启用试跑标识"
+        "--dogfood",
+        action="store_true",
+        help="允许试跑未合并分支或候选提交（带试跑标识、禁在线更新，默认数据根严拦 schema 变化）",
     )
     commands.add_parser("status")
     for command in ("install", "rollback", "cleanup"):
