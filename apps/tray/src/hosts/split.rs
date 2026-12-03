@@ -241,7 +241,7 @@ pub(super) fn rows(
     }
     let claude_label = claude.map_or("Claude", |host| host.label);
     // An unreadable accounts file adds no row; the accounts page names the problem.
-    for account in crate::accounts::read(&context.data).unwrap_or_default() {
+    for account in crate::accounts::named(&context.data).unwrap_or_default() {
         rows.push((
             interned(format!("claude@{}", account.id)),
             interned(format!("{claude_label}（{}）", account.label)),

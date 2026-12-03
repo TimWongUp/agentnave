@@ -387,6 +387,7 @@
       renderPermission(provider),
       renderConcurrency(provider),
       provider === "claude" ? S.renderClaudeAccountsSection?.() : null,
+      S.renderBotAccountsSection?.(provider),
       renderCliUpdateError(provider));
 
     const confirm = S.pendingDisable === provider
@@ -433,7 +434,8 @@
       const info = S.detected[provider] || { installed: false, source: "none", path: null, error: null, models: [], efforts: [] };
       const enabled = SCENE_IDS.some((s) => slot(s, provider).enabled);
       const listed = known(provider, saved);
-      if (!info.installed && !listed && !(provider === "claude" && accounts.length)) {
+      const bots = (S.bots || []).some((account) => account.provider === provider);
+      if (!info.installed && !listed && !(provider === "claude" && accounts.length) && !bots) {
         missing.push(provider);
         continue;
       }

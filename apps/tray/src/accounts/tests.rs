@@ -6,6 +6,8 @@ use std::sync::Mutex;
 fn account(id: &str, dir: &Path, managed: bool) -> Account {
     Account {
         id: id.to_owned(),
+        provider: PROVIDER.to_owned(),
+        kind: Kind::Named,
         label: id.to_uppercase(),
         dir: dir.to_owned(),
         managed,
@@ -82,6 +84,89 @@ fn creating_makes_the_folder_and_ids_are_not_given_again() {
     // The saved file passes the shared check.
     let saved: Value = serde_json::from_slice(&fs::read(root.path().join(FILE)).unwrap()).unwrap();
     validate(&saved).unwrap();
+}
+
+#[test]
+fn bot_accounts_get_a_bare_folder_per_cli_and_share_the_id_sequence() {
+    let (root, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    create(root.path(), home.path(), "工作").unwrap();
+    let codex = create_bot(root.path(), home.path(), "codex", "bot 用 Codex").unwrap();
+    assert_eq!((codex.id.as_str(), codex.kind), ("a2", Kind::Bot));
+    assert!(codex.dir.ends_with(".agentnave-accounts/codex/a2"));
+    assert_eq!(fs::read_dir(&codex.dir).unwrap().count(), 0);
+    let claude = create_bot(root.path(), home.path(), "claude", "bot 用 Claude").unwrap();
+    assert_eq!(claude.id, "a3");
+    assert!(create_bot(root.path(), home.path(), "grok", "x").is_err());
+    assert_eq!(
+        create_bot(root.path(), home.path(), "antigravity", "agy").is_ok(),
+        cfg!(not(windows))
+    );
+
+    // Every account picker reads `accounts`; the bot accounts stand apart.
+    let shown = state(root.path());
+    assert_eq!(shown["accounts"].as_array().unwrap().len(), 1);
+    assert_eq!(shown["bots"][0]["kind"], "bot");
+    assert_eq!(shown["bots"][0]["provider"], "codex");
+    let named: Vec<_> = super::named(root.path())
+        .unwrap()
+        .into_iter()
+        .map(|a| a.id)
+        .collect();
+    assert_eq!(named, ["a1"]);
+    let saved: Value = serde_json::from_slice(&fs::read(root.path().join(FILE)).unwrap()).unwrap();
+    validate(&saved).unwrap();
+    assert!(saved["accounts"][0].get("kind").is_none());
+
+    // The bot's folder is deleted from its own CLI's managed root.
+    remove::delete(&codex, home.path()).unwrap();
+    assert!(!codex.dir.exists());
+}
+
+#[test]
+fn the_page_creates_a_bot_account_without_syncing_and_removes_it() {
+    let (root, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (status, created) = post(
+        root.path(),
+        home.path(),
+        "/app/accounts/create-bot",
+        json!({"provider": "codex", "label": "bot"}),
+    );
+    assert_eq!(status, 200, "{created}");
+    assert!(created.get("sync").is_none());
+    assert_eq!(created["state"]["bots"][0]["id"], "a1");
+    assert_eq!(created["state"]["accounts"], json!([]));
+    let dir = PathBuf::from(created["account"]["dir"].as_str().unwrap());
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    let bad = json!({"provider": "grok", "label": "bot"});
+    assert_eq!(
+        post(root.path(), home.path(), "/app/accounts/create-bot", bad).0,
+        400
+    );
+
+    // Only Claude tells its sign-in state.
+    let hosts = Mutex::new(None);
+    let idle = || Ok(());
+    let ctx = Context {
+        root: root.path(),
+        home: home.path().to_owned(),
+        hosts: &hosts,
+        idle: &idle,
+    };
+    let status = request(&ctx, None, "GET", "/app/accounts/status?id=a1", None, b"");
+    assert_eq!(status.status, 400);
+
+    // Nothing was synced, so nothing is taken out: no host connection is even asked.
+    let (status, removed) = post(
+        root.path(),
+        home.path(),
+        "/app/accounts/remove",
+        json!({"id": "a1", "delete_dir": true}),
+    );
+    assert_eq!(status, 200, "{removed}");
+    assert!(removed["unsync_error"].is_null());
+    assert_eq!(removed["deleted"], true);
+    assert_eq!(removed["state"]["bots"], json!([]));
+    assert!(!dir.exists());
 }
 
 #[test]

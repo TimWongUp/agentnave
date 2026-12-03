@@ -2,7 +2,9 @@
 {
   // Settings -> 员工 -> Claude Code accounts (ADR-0108): default account status at top of
   // Claude Code detail, expandable account list (default + named accounts), and a 2-step add
-  // wizard (name -> in-dialog sign-in). Sign-in state is read on demand and never saved to disk.
+  // wizard (name -> in-dialog sign-in). Each bot CLI's detail also lists its bot accounts
+  // (ADR-0144), added through the same wizard by name only. Sign-in state is read on demand,
+  // from Claude only, and never saved to disk.
 
   const S = AN.settings ||= {};
   const { $, L, el } = S;
@@ -18,6 +20,12 @@
   let busy = false;
   let login = null; // The open sign-in dialog: { dialog, session, id }.
   let addDialog = null; // The open 2-step add-account wizard dialog state.
+
+  // Every account the page lists, named and bot alike; ids are unique across both.
+  const allAccounts = () => [...(S.accounts || []), ...(S.bots || [])];
+  const providerOf = (id) => allAccounts().find((account) => account.id === id)?.provider || PROVIDER;
+  // Only Claude tells its sign-in state.
+  const tellsState = (id) => providerOf(id) === PROVIDER;
 
   const post = async (path, body = {}) => {
     const res = await fetch(path, {
@@ -132,13 +140,15 @@
 
   function accountListStatus(account) {
     void readState(account.id);
+    const provider = account.provider || PROVIDER;
     const healthRows = (AN.providerHealth?.rows?.(S.providerHealth || {}) || [])
-      .filter((row) => row.provider === PROVIDER && (account.isDefault ? !row.account : row.account === account.id));
+      .filter((row) => row.provider === provider && (account.isDefault ? !row.account : row.account === account.id));
     const entry = states.get(account.id);
     if (healthRows.length) {
       const plan = entry?.state?.logged_in ? entry.state.plan : null;
       return { text: plan ? L(`冷却中 · ${plan}`, `Cooldown · ${plan}`) : L("冷却中", "Cooldown"), tone: "warn" };
     }
+    if (!tellsState(account.id)) return null;
     if (!entry || entry.loading) return { text: L("读取中…", "Reading…"), tone: "muted" };
     if (entry.error) return { text: L("无法读取状态", "Status unavailable"), tone: "bad" };
     if (!entry.state.logged_in) return { text: L("未登录", "Not signed in"), tone: "warn" };
@@ -149,7 +159,7 @@
   }
 
   async function readState(id, force = false) {
-    if (!force && states.has(id)) return;
+    if (!tellsState(id) || (!force && states.has(id))) return;
     states.set(id, { loading: true });
     try {
       const state = await (await fetch(`/app/accounts/status?id=${encodeURIComponent(id)}`, { cache: "no-store" })).json();
@@ -164,6 +174,7 @@
   function take(data) {
     if (data.state) {
       S.accounts = data.state.accounts || [];
+      S.bots = data.state.bots || [];
       S.accountsError = data.state.error || null;
     }
   }
@@ -287,9 +298,10 @@
     if (!addDialog || addDialog.step !== 2 || !addDialog.account) return;
     const { account, statusBox, finishBtn } = addDialog;
     const entry = states.get(account.id);
-    const signedIn = Boolean(entry?.state?.logged_in);
+    const told = tellsState(account.id);
+    const signedIn = !told || Boolean(entry?.state?.logged_in);
     if (statusBox?.replaceChildren) {
-      statusBox.replaceChildren(statusLine(account.id, `claude/accounts/${account.id}/wizard-email`));
+      statusBox.replaceChildren(...(told ? [statusLine(account.id, `claude/accounts/${account.id}/wizard-email`)] : []));
     }
     if (finishBtn) {
       finishBtn.replaceChildren(signedIn ? L("完成", "Done") : L("稍后登录", "Sign in later"));
@@ -299,7 +311,7 @@
 
   function scheduleWizardPoll(accountId) {
     if (!addDialog || addDialog.step !== 2 || addDialog.account?.id !== accountId) return;
-    if (typeof setTimeout !== "function") return;
+    if (typeof setTimeout !== "function" || !tellsState(accountId)) return;
     if (addDialog.pollTimer) clearTimeout(addDialog.pollTimer);
     addDialog.pollTimer = setTimeout(async () => {
       if (!addDialog || addDialog.step !== 2 || addDialog.account?.id !== accountId) return;
@@ -403,9 +415,10 @@
     if (!addDialog || addDialog.step !== 1 || addDialog.dialogBusy || busy || !addSubmittable()) return;
     const { mode } = addDialog;
     const label = addDialog.input.value.trim();
-    const request = mode === "create"
-      ? ["/app/accounts/create", { label }]
-      : ["/app/accounts/link", { label, dir: mode === "existing" ? addDialog.pickedDir : addDialog.pathInput.value.trim() }];
+    const { botProvider } = addDialog;
+    const request = botProvider ? ["/app/accounts/create-bot", { provider: botProvider, label }]
+      : mode === "create" ? ["/app/accounts/create", { label }]
+        : ["/app/accounts/link", { label, dir: mode === "existing" ? addDialog.pickedDir : addDialog.pathInput.value.trim() }];
     setDialogError("");
     setDialogBusy(true);
     let created;
@@ -419,7 +432,7 @@
     }
     take(created);
     sync(created);
-    S.selectedMember = "cli:claude";
+    S.selectedMember = `cli:${botProvider || PROVIDER}`;
     expandedAccountId = created.account.id;
     removing = null;
     S.renderCards();
@@ -515,7 +528,8 @@
     if (mode === "existing") void loadCandidates(d);
   }
 
-  function openAddDialog() {
+  // `botProvider` names the CLI of a new bot account; without it the dialog adds a named account.
+  function openAddDialog(botProvider = null) {
     if (busy || S.accountsError) return;
     if (addDialog) return;
     const step1Badge = el("span", { className: "account-wizard-step is-active" },
@@ -535,7 +549,7 @@
       autocapitalize: "off",
       autocomplete: "off",
       placeholder: L("例如：工作、个人", "e.g. Work, Personal"),
-      dataset: { focusKey: `${PROVIDER}/accounts/new` },
+      dataset: { focusKey: `${botProvider || PROVIDER}/accounts/new` },
       onInput: () => {
         setDialogError("");
         refreshSubmit();
@@ -577,7 +591,7 @@
         event.preventDefault();
         void createFromDialog();
       },
-    }, modeControl, nameField);
+    }, ...(botProvider ? [] : [modeControl]), nameField);
     const stepBody = el("div", { className: "account-wizard-body" }, form);
     const errorEl = el("p", { className: "member-error account-add-error", role: "status", hidden: true });
     const cancel = el("button", {
@@ -589,14 +603,15 @@
       form: "account-add-form",
       className: "primary",
       disabled: true,
-      dataset: { focusKey: `${PROVIDER}/accounts/create` },
+      dataset: { focusKey: `${botProvider || PROVIDER}/accounts/create` },
     }, L("下一步", "Continue"));
     const footer = el("div", { className: "upd-row" }, cancel, submit);
     const dialog = el("dialog", {
       className: "upd account-add-dialog",
       "aria-labelledby": "account-add-title",
     },
-    el("h2", { id: "account-add-title", className: "upd-title" }, L("添加账号", "Add account")),
+    el("h2", { id: "account-add-title", className: "upd-title" },
+      botProvider ? L("添加 bot 账号", "Add bot account") : L("添加账号", "Add account")),
     steps,
     stepBody,
     errorEl,
@@ -610,7 +625,7 @@
       step1Badge, step2Badge, dialogBusy: false, account: null, session: null,
       statusBox: null, finishBtn: null, pollTimer: null,
       mode: "create", form, modeControl, modeButtons, nameField, extra, pathInput,
-      candidates: null, pickedDir: "", pick: null,
+      candidates: null, pickedDir: "", pick: null, botProvider,
     };
     document.body.appendChild(dialog);
     dialog.showModal();
@@ -619,9 +634,10 @@
   }
 
   // ------------------------------------------------------------------ Claude detail accounts group
+  // Only Claude's list flags its CLI; a bot account's name is saved on Enter or leaving the field.
   function accountHasDirty() {
-    if (!renameDraft) return false;
-    const account = (S.accounts || []).find((a) => a.id === renameDraft.id);
+    if (!renameDraft || providerOf(renameDraft.id) !== PROVIDER) return false;
+    const account = allAccounts().find((a) => a.id === renameDraft.id);
     if (!account) return false;
     const trimmed = renameDraft.value.trim();
     return Boolean(trimmed) && trimmed !== account.label;
@@ -629,7 +645,7 @@
 
   function accountHasError() {
     if (S.accountsError) return true;
-    if (!renameDraft) return false;
+    if (!renameDraft || providerOf(renameDraft.id) !== PROVIDER) return false;
     return renameDraft.value.trim() === "";
   }
 
@@ -641,7 +657,7 @@
     const folder = account.managed
       ? el("label", { className: "account-delete" },
         el("input", {
-          type: "checkbox", checked: removing.deleteDir, dataset: { focusKey: `${PROVIDER}/accounts/${account.id}/delete-dir` },
+          type: "checkbox", checked: removing.deleteDir, dataset: { focusKey: `${account.provider || PROVIDER}/accounts/${account.id}/delete-dir` },
           onChange: (event) => { removing = { ...removing, deleteDir: event.target.checked }; S.renderCards(); },
         }), L("同时删除账号目录（登录和聊天记录一并删除）", "Also delete the account folder (sign-in and chats)"))
       : null;
@@ -651,19 +667,19 @@
       el("div", { className: "btn-group" },
         el("button", { type: "button", disabled: busy, onClick: () => { removing = null; S.renderCards(); } }, L("保留", "Keep")),
         el("button", {
-          type: "button", className: "danger", disabled: busy, dataset: { focusKey: `${PROVIDER}/accounts/${account.id}/confirm-remove` },
+          type: "button", className: "danger", disabled: busy, dataset: { focusKey: `${account.provider || PROVIDER}/accounts/${account.id}/confirm-remove` },
           onClick: () => void remove(account),
         }, removing.deleteDir ? L("移除并删除目录", "Remove and delete folder") : L("确认移除", "Remove"))));
   }
 
-  function renderAddAccountButton() {
+  function renderAddAccountButton(botProvider = null) {
     return el("button", {
       type: "button",
       className: "accounts-add-btn",
       disabled: busy || Boolean(S.accountsError),
-      dataset: { focusKey: `${PROVIDER}/accounts/add` },
-      onClick: openAddDialog,
-    }, L("添加账号", "Add account"));
+      dataset: { focusKey: `${botProvider || PROVIDER}/accounts/${botProvider ? "add-bot" : "add"}` },
+      onClick: () => openAddDialog(botProvider),
+    }, botProvider ? L("添加 bot 账号", "Add bot account") : L("添加账号", "Add account"));
   }
 
   function renderAccountItem(account) {
@@ -674,7 +690,7 @@
       className: "account-item-toggle",
       "aria-expanded": String(expanded),
       dataset: {
-        focusKey: `${PROVIDER}/accounts/${account.id}/toggle`,
+        focusKey: `${account.provider || PROVIDER}/accounts/${account.id}/toggle`,
         account: account.id,
       },
       onClick: () => {
@@ -690,8 +706,8 @@
     },
     el("span", { className: "account-item-name", title: account.label }, account.label),
     el("span", { className: "account-item-meta" },
-      el("span", { className: `member-status-dot tone-${status.tone}`, "aria-hidden": "true" }),
-      el("span", { className: "account-item-status", title: status.text }, status.text),
+      status ? el("span", { className: `member-status-dot tone-${status.tone}`, "aria-hidden": "true" }) : null,
+      status ? el("span", { className: "account-item-status", title: status.text }, status.text) : null,
       el("span", { className: "cli-chevron account-item-chevron", "aria-hidden": "true" })));
 
     if (!expanded) {
@@ -703,14 +719,14 @@
       type: "button",
       className: "member-toggle account-action-login",
       disabled: busy,
-      dataset: { focusKey: `${PROVIDER}/accounts/${account.id}/login` },
+      dataset: { focusKey: `${account.provider || PROVIDER}/accounts/${account.id}/login` },
       onClick: () => void act(() => startLogin(account), L("无法打开登录终端：", "Could not open the sign-in terminal: ")),
     }, signedIn ? L("重新登录", "Sign in again") : L("登录", "Sign in"));
 
     const statusRow = el("div", { className: "account-field-row" },
       el("span", { className: "account-field-label" }, L("登录状态", "Sign-in status")),
       el("div", { className: "account-detail-status" },
-        statusLine(account.id, `${PROVIDER}/accounts/${account.id}/email`),
+        tellsState(account.id) ? statusLine(account.id, `${account.provider || PROVIDER}/accounts/${account.id}/email`) : null,
         loginBtn));
 
     if (account.isDefault) {
@@ -732,7 +748,7 @@
       autocomplete: "off",
       value,
       disabled: busy,
-      dataset: { focusKey: `${PROVIDER}/accounts/${account.id}/label-input` },
+      dataset: { focusKey: `${account.provider || PROVIDER}/accounts/${account.id}/label-input` },
       onInput: (event) => {
         renameDraft = { id: account.id, value: event.target.value };
         S.refreshClaudeFlags?.();
@@ -756,7 +772,7 @@
       type: "button",
       className: "member-toggle account-action-remove",
       disabled: busy || removing !== null,
-      dataset: { focusKey: `${PROVIDER}/accounts/${account.id}/remove` },
+      dataset: { focusKey: `${account.provider || PROVIDER}/accounts/${account.id}/remove` },
       onClick: () => { removing = { id: account.id, deleteDir: false }; S.renderCards(); },
     }, L("移除", "Remove"));
 
@@ -771,14 +787,20 @@
     return el("div", { className: "account-item is-expanded", dataset: { account: account.id } }, toggle, body);
   }
 
-  function renderClaudeAccountsSection() {
-    const accounts = S.accounts || [];
+  // An expanded row or open removal of an account that is gone closes.
+  function dropStale() {
+    const accounts = allAccounts();
     if (expandedAccountId && expandedAccountId !== DEFAULT_ID && !accounts.some((account) => account.id === expandedAccountId)) {
       expandedAccountId = null;
     }
     if (removing && !accounts.some((account) => account.id === removing.id)) {
       removing = null;
     }
+  }
+
+  function renderClaudeAccountsSection() {
+    const accounts = S.accounts || [];
+    dropStale();
     const items = [
       { id: DEFAULT_ID, label: L("默认", "Default"), isDefault: true },
       ...accounts,
@@ -790,8 +812,21 @@
         el("div", { className: "accounts-group-actions" }, renderAddAccountButton())));
   }
 
+  // The bot accounts of one CLI, in a row of their own below its other settings.
+  function renderBotAccountsSection(provider) {
+    if (!(S.botProviders || []).includes(provider)) return null;
+    dropStale();
+    const bots = (S.bots || []).filter((account) => account.provider === provider);
+    return el("div", { className: "s-row claude-accounts-row", dataset: { kind: "bot" } },
+      el("span", { className: "s-label" }, L("bot 账号", "Bot accounts")),
+      el("div", { className: "accounts-group" },
+        bots.length ? el("div", { className: "accounts-list" }, ...bots.map(renderAccountItem)) : null,
+        el("div", { className: "accounts-group-actions" }, renderAddAccountButton(provider))));
+  }
+
   Object.assign(S, {
     renderClaudeAccountsSection,
+    renderBotAccountsSection,
     renderClaudeTopStatus,
     claudeDefaultListStatus,
     accountHasDirty,

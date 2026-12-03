@@ -26,6 +26,33 @@ fn a_chat_runs_as_its_account_and_a_removed_or_foreign_one_is_refused() {
     );
     assert!(account::resolve_in(root.path(), "claude", Some("a9")).is_err());
     assert!(account::resolve_in(root.path(), "codex", Some("a1")).is_err());
+    // A bot account is no account a terminal runs as.
+    crate::accounts::create_bot(root.path(), home.path(), "claude", "bot").unwrap();
+    assert!(account::resolve_in(root.path(), "claude", Some("a2")).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn each_cli_signs_in_with_its_own_folder_variable() {
+    use std::path::{Path, PathBuf};
+    let dir = Path::new("/accounts/bot");
+    for (provider, variable, args) in [
+        ("claude", "CLAUDE_CONFIG_DIR", vec!["auth", "login"]),
+        ("codex", "CODEX_HOME", vec!["login"]),
+        ("antigravity", "HOME", vec![]),
+    ] {
+        let (program, launched, _) =
+            account::login_launch(provider, Some(dir), Path::new("/bin/cli"));
+        assert_eq!(program, PathBuf::from("/usr/bin/env"));
+        let at = launched.iter().position(|arg| arg == "/bin/cli").unwrap();
+        assert_eq!(launched[at - 1], format!("{variable}=/accounts/bot"));
+        assert_eq!(launched[at + 1..], args, "{provider}");
+    }
+    // The default account keeps the environment as it is.
+    let (program, launched, env) = account::login_launch("claude", None, Path::new("/bin/cli"));
+    assert_eq!(program, PathBuf::from("/bin/cli"));
+    assert_eq!(launched, ["auth", "login"]);
+    assert!(env.is_empty());
 }
 
 #[cfg(unix)]
@@ -77,7 +104,16 @@ fn a_sign_in_terminal_is_no_agent_of_the_office() {
     std::fs::create_dir_all(&dir).unwrap();
     let terminals = super::super::Terminals::default();
     let id = terminals
-        .login("a1", Some(&dir), &cli, temp.path(), (100, 30))
+        .login(
+            &super::super::LoginTarget {
+                account: "a1",
+                provider: "claude",
+                dir: Some(&dir),
+                cwd: temp.path(),
+            },
+            &cli,
+            (100, 30),
+        )
         .unwrap();
     let session = terminals.session(Some(id)).unwrap();
     let wanted = format!("login:auth login:{}", dir.display());
@@ -92,7 +128,16 @@ fn a_sign_in_terminal_is_no_agent_of_the_office() {
     // The default account runs `claude auth login` in the default environment and also stays out
     // of the office.
     let default_id = terminals
-        .login("default", None, &cli, temp.path(), (100, 30))
+        .login(
+            &super::super::LoginTarget {
+                account: "default",
+                provider: "claude",
+                dir: None,
+                cwd: temp.path(),
+            },
+            &cli,
+            (100, 30),
+        )
         .unwrap();
     let default_session = terminals.session(Some(default_id)).unwrap();
     let (default_text, _) = super::output_until(&default_session, "login:auth login:");

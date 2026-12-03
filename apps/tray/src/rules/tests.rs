@@ -1353,7 +1353,11 @@ fn rules_leave_a_meeting_seat_of_a_removed_account_to_boss() {
     let data = tempfile::tempdir().unwrap();
     std::fs::write(
         data.path().join("accounts.json"),
-        json!({"version": 1, "accounts": [{"id": "a1", "provider": "claude", "label": "工作", "dir": "/tmp/a1", "managed": false}]}).to_string(),
+        json!({"version": 1, "accounts": [
+            {"id": "a1", "provider": "claude", "label": "工作", "dir": "/tmp/a1", "managed": false},
+            // A bot account is no meeting seat's account.
+            {"id": "a3", "provider": "claude", "label": "bot", "dir": "/tmp/a3", "managed": true, "kind": "bot"}
+        ]}).to_string(),
     )
     .unwrap();
     let document = json!({"version": 1, "preset": "meetings", "meeting": {"count": 3, "seats": [

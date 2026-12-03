@@ -26,7 +26,7 @@ pub(super) fn deletable(account: &Account, home: &Path) -> Result<(), String> {
     if !account.managed {
         return Err("关联的外部目录不会被删除".into());
     }
-    let root = managed_root(home);
+    let root = managed_root(home, &account.provider);
     let expected = root.join(&account.id);
     if !plain_dir(&expected) || !plain_dir(&root) || !plain_dir(&home.join(super::MANAGED)) {
         return Err("账号目录不是 App 创建的普通文件夹，已保留".into());
@@ -40,6 +40,6 @@ pub(super) fn deletable(account: &Account, home: &Path) -> Result<(), String> {
 /// Deletes the folder of an account that passed `deletable`.
 pub(super) fn delete(account: &Account, home: &Path) -> Result<(), String> {
     deletable(account, home)?;
-    fs::remove_dir_all(managed_root(home).join(&account.id))
+    fs::remove_dir_all(managed_root(home, &account.provider).join(&account.id))
         .map_err(|error| format!("无法删除账号目录：{error}"))
 }

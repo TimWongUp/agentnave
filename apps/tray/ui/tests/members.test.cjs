@@ -2847,6 +2847,73 @@ test("a sign-in terminal that starts after the wizard closed is closed too", asy
   assert.ok(calls.includes("/app/terminal/close?session=88"));
 });
 
+test("bot accounts sit apart in each bot CLI's detail, are added by name and sign in without a state read", async () => {
+  const calls = [];
+  const app = accountCardsEditor(async (url, options = {}) => {
+    const body = options.body ? JSON.parse(options.body) : null;
+    calls.push([url, body]);
+    if (url === "/app/accounts/create-bot") {
+      const account = { id: "a2", provider: body.provider, label: body.label, dir: "/m/codex/a2", managed: true, kind: "bot" };
+      return { ok: true, json: async () => ({ account, state: { accounts: [], bots: [account], error: null } }) };
+    }
+    if (url === "/app/accounts/login") return { ok: true, json: async () => ({ session: 88 }) };
+    if (url === "/app/accounts/remove") {
+      return { ok: true, json: async () => ({ state: { accounts: [], bots: [], error: null }, deleted: true }) };
+    }
+    return { ok: true, json: async () => ({ logged_in: false, method: "none" }) };
+  });
+  app.run(`
+    AN.settings.botProviders = ["claude", "codex", "antigravity"];
+    AN.settings.accounts = [];
+    AN.settings.bots = [{ id: "a1", provider: "claude", label: "bot 用 Claude", dir: "/m/claude/a1", managed: true, kind: "bot" }];
+    renderCards();
+    findKey($("cli-cards").children, "select/cli:claude").listeners.click();
+  `);
+  await new Promise(setImmediate);
+
+  // Claude lists its named accounts and its bot accounts in two rows; the bot is no named account.
+  const rows = () => app.run('collectByClass($("cli-cards").children, "claude-accounts-row")');
+  assert.equal(rows().length, 2);
+  assert.equal(rows()[1].dataset.kind, "bot");
+  assert.doesNotMatch(JSON.stringify(rows()[0]), /bot 用 Claude/);
+  assert.match(JSON.stringify(rows()[1]), /bot 用 Claude/);
+
+  // Codex has only its bot row; adding one asks for a name only and opens its sign-in.
+  app.run('findKey($("cli-cards").children, "select/cli:codex").listeners.click()');
+  assert.equal(rows().length, 1);
+  app.run('findKey($("cli-cards").children, "codex/accounts/add-bot").listeners.click()');
+  const dialog = () => app.run("__dialogs[0]");
+  assert.match(JSON.stringify(dialog()), /添加 bot 账号/);
+  assert.equal(app.run('findKey(__dialogs[0].children, "claude/accounts/mode-existing")'), null);
+  const nameInput = app.run('findKey(__dialogs[0].children, "codex/accounts/new")');
+  nameInput.value = "bot 用 Codex";
+  nameInput.listeners.input({ target: nameInput });
+  app.run('__dialogs[0].children[2].children[0].listeners.submit({ preventDefault() {} })');
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  assert.deepEqual(calls.filter(([u]) => u.startsWith("/app/accounts/") && !u.startsWith("/app/accounts/status")), [
+    ["/app/accounts/create-bot", { provider: "codex", label: "bot 用 Codex" }],
+    ["/app/accounts/login", { id: "a2", cols: 96, rows: 22 }],
+  ]);
+  assert.equal(app.run("selectedMember"), "cli:codex");
+  assert.match(JSON.stringify(dialog()), /\/terminal\/\?session=88/);
+  const finish = app.run('findKey(__dialogs[0].children, "claude/accounts/wizard-finish")');
+  assert.equal(finish.children[0], "完成");
+  finish.listeners.click();
+
+  // The new Codex bot stays expanded, shows no sign-in state and is removed with its folder on request.
+  assert.equal(app.run("expandedAccountId"), "a2");
+  assert.doesNotMatch(JSON.stringify(rows()[0]), /未登录|读取中/);
+  app.run('findKey($("cli-cards").children, "codex/accounts/a2/remove").listeners.click()');
+  app.run('findKey($("cli-cards").children, "codex/accounts/a2/delete-dir").listeners.change({ target: { checked: true } })');
+  app.run('findKey($("cli-cards").children, "codex/accounts/a2/confirm-remove").listeners.click()');
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  assert.deepEqual(calls.at(-1), ["/app/accounts/remove", { id: "a2", delete_dir: true }]);
+  assert.equal(calls.some(([u]) => u.includes("status?id=a2")), false);
+  assert.deepEqual(app.run("AN.settings.bots"), []);
+});
+
 test("account removal confirmation shows folder deletion only for managed accounts", async () => {
   const calls = [];
   const app = accountCardsEditor(async (url, options = {}) => {
