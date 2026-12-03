@@ -599,3 +599,33 @@ def test_script_entrypoint_works_with_python_safe_path(tmp_path: Path) -> None:
     )
     assert result.returncode == 0, result.stderr
     assert "install" in result.stdout
+
+
+def test_install_and_rollback_handle_cleanly_closed_wal_database(
+    example: tuple[local.Layout, str, str],
+    desktop: list[Path],
+) -> None:
+    layout, one, _ = example
+    layout.data.mkdir()
+    usage = layout.data / "usage.db"
+    with closing(sqlite3.connect(usage)) as db:
+        db.execute("PRAGMA journal_mode = WAL")
+        db.execute("PRAGMA user_version = 3")
+        db.execute("CREATE TABLE metrics (value INTEGER)")
+        db.execute("INSERT INTO metrics VALUES (42)")
+        db.commit()
+        db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    for sidecar in ("-shm", "-wal"):
+        (layout.data / f"usage.db{sidecar}").unlink(missing_ok=True)
+    before = usage.read_bytes()
+    local.install(layout, one, False, False)
+    record = json.loads(layout.journal.read_text())
+    assert record["db_versions"] == {"usage.db": 3}
+    assert usage.read_bytes() == before
+    backup = layout.control / record["directory"] / "data/usage.db"
+    with closing(sqlite3.connect(backup)) as db:
+        assert db.execute("SELECT value FROM metrics").fetchall() == [(42,)]
+    for sidecar in ("-shm", "-wal"):
+        (layout.data / f"usage.db{sidecar}").unlink(missing_ok=True)
+    local.rollback(layout, False)
+    assert not layout.journal.exists()

@@ -16,8 +16,20 @@ SQLITE_HEADER_MAGIC = b"SQLite format 3\x00"
 
 def copy_database(source: Path, target: Path) -> None:
     with tempfile.TemporaryDirectory(dir=target.parent) as staging:
+        # Cleanly closed WAL databases have no -shm file, so sqlite3 -readonly fails with
+        # SQLITE_CANTOPEN. Open without -readonly and enforce query_only instead.
         subprocess.run(
-            ("/usr/bin/sqlite3", "-readonly", "-cmd", ".timeout 5000", source, ".backup copy.db"),
+            (
+                "/usr/bin/sqlite3",
+                "-nofollow",
+                "-cmd",
+                ".timeout 5000",
+                "-cmd",
+                "PRAGMA query_only = ON",
+                "--",
+                source,
+                ".backup copy.db",
+            ),
             cwd=staging,
             check=True,
         )
