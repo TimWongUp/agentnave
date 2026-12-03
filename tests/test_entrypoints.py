@@ -76,7 +76,8 @@ def _install_fake_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     script.write_text(
         "#!/usr/bin/env python3\n"
         "import json, sys, time\n"
-        "prompt = sys.stdin.read()\n"
+        # Windows decodes text stdin with the locale's code page, not the UTF-8 sent.
+        "prompt = sys.stdin.buffer.read().decode()\n"
         f"assert prompt.startswith({SUBAGENT_INSTRUCTIONS!r})\n"
         f"prompt = prompt.split({TASK_SEPARATOR!r}, 1)[1]\n"
         "if prompt == 'finish':\n"
