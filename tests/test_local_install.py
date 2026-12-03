@@ -561,3 +561,41 @@ def test_empty_active_version_fails_closed_for_schema_baseline(
     layout, _, _ = example
     local.write_json(layout.service / "active.json", {"version": ""})
     assert local.schema_baselines(layout) is None
+
+
+@pytest.mark.parametrize("payload", [b"short", b"not-a-sqlite-db!" * 8])
+def test_corrupted_legacy_backup_db_refuses_rollback(
+    example: tuple[local.Layout, str, str],
+    desktop: list[Path],
+    payload: bytes,
+) -> None:
+    layout, one, two = example
+    layout.data.mkdir()
+    with closing(sqlite3.connect(layout.data / "agentnave.db")) as db, db:
+        db.execute("CREATE TABLE sessions (id INTEGER)")
+    local.install(layout, one, False, False)
+    local.install(layout, two, False, False)
+    record = json.loads(layout.journal.read_text())
+    del record["db_versions"]
+    local.write_json(layout.journal, record)
+    (layout.control / record["directory"] / "data/agentnave.db").write_bytes(payload)
+    journal = layout.journal.read_bytes()
+    with pytest.raises(ValueError, match="SQLite 数据库文件头无效"):
+        local.rollback(layout, False)
+    assert layout.journal.read_bytes() == journal
+    assert local.active_version(layout) == f"1.17.0+t{two}"
+
+
+def test_script_entrypoint_works_with_python_safe_path(tmp_path: Path) -> None:
+    env = {**os.environ, "PYTHONSAFEPATH": "1"}
+    env.pop("PYTHONPATH", None)
+    result = subprocess.run(
+        (sys.executable, str(Path(local.__file__).resolve()), "--help"),
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "install" in result.stdout

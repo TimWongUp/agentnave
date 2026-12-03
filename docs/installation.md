@@ -44,9 +44,11 @@ install, remove or switch those registrations in the hosts before rolling back.
 
 A plain `install` of a merged commit may upgrade the default data root. The backup is taken
 before the switch, and the installer warns when schema files changed or the previous schema
-baseline is unknown. Rollback refuses while any saved database reports a higher
-`PRAGMA user_version` than before the install, because the old build cannot open a migrated
-database; the message lists those databases and the backup location.
+baseline is unknown. On any data root (default or copied), rollback always refuses if any saved
+database reports a higher `PRAGMA user_version` than before the install, because the old build
+cannot open a migrated database; when schema files changed or the previous schema baseline was
+unknown, rollback also refuses if any non-transient Studio data changed after the switch. In both
+cases, the error lists the affected files and the backup location.
 
 `install --dogfood` on the default data root requires a known schema baseline and no schema file
 changes. Run `git fetch --tags` if the installer cannot identify the previous release. To rehearse
@@ -58,8 +60,6 @@ To rehearse an App install, use a separate macOS user to isolate host configurat
 three overrides for each command.
 `AGENTNAVE_LOCAL_APP_PATH` selects the separate bundle, a distinct `AGENTNAVE_LOCAL_APP_ID` selects
 its separate application support directory and `AGENTNAVE_DATA_DIR` selects the copied Studio data.
-Rollback checks a copied data root for changes whenever the schema differs or the baseline is
-unknown.
 
 ## Subagent orchestration guidance
 

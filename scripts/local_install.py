@@ -28,7 +28,10 @@ from typing import Literal, NotRequired, TypedDict, cast
 
 if __package__:
     from .local_install_data import data_changes, db_versions, snapshot_data
-else:  # Run as a script by install_local.sh.
+else:  # Run as a script by install_local.sh, even with PYTHONSAFEPATH=1.
+    _script_dir = str(Path(__file__).resolve().parent)
+    if _script_dir not in sys.path:
+        sys.path.insert(0, _script_dir)
     from local_install_data import data_changes, db_versions, snapshot_data
 
 APP_ID = "io.github.timwongup.agentnave"
@@ -572,7 +575,8 @@ def install(layout: Layout, ref: str, dogfood: bool, dry_run: bool) -> None:
             _, schema = plan(layout, commit, dogfood)
             if schema and not dogfood:
                 print(
-                    "检测到数据库相关变化，切换前会自动备份；若升级了库版本将无法回滚",
+                    "检测到数据库相关变化（或旧基线未知），切换前会自动备份；"
+                    "切换后若库版本升高或非临时数据发生变化，rollback 会拒绝回滚",
                     file=sys.stderr,
                 )
             prepare_switch(layout, candidate, build, schema)

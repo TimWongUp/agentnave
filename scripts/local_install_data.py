@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 TRANSIENT = {"locks", "live", "connections", "account-slots"}
+SQLITE_HEADER_MAGIC = b"SQLite format 3\x00"
 
 
 def copy_database(source: Path, target: Path) -> None:
@@ -63,7 +64,10 @@ def db_versions(snapshot: Path) -> dict[str, int]:
     for path in saved_files(snapshot):
         if path.suffix == ".db":
             with path.open("rb") as file:
-                versions[path.relative_to(snapshot).as_posix()] = int.from_bytes(file.read(64)[60:])
+                header = file.read(64)
+            if len(header) < 64 or header[:16] != SQLITE_HEADER_MAGIC:
+                raise ValueError(f"SQLite 数据库文件头无效：{path}")
+            versions[path.relative_to(snapshot).as_posix()] = int.from_bytes(header[60:64])
     return versions
 
 
