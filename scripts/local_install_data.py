@@ -9,15 +9,17 @@ import subprocess
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
+from urllib.parse import quote
 
 TRANSIENT = {"locks", "live", "connections", "account-slots"}
 SQLITE_HEADER_MAGIC = b"SQLite format 3\x00"
 
 
 def copy_database(source: Path, target: Path) -> None:
+    uri = f"file:{quote(os.path.abspath(source), safe='/')}?mode=rw"
     with tempfile.TemporaryDirectory(dir=target.parent) as staging:
         # Cleanly closed WAL databases have no -shm file, so sqlite3 -readonly fails with
-        # SQLITE_CANTOPEN. Open without -readonly and enforce query_only instead.
+        # SQLITE_CANTOPEN. Use URI mode=rw (never creates a missing file) with query_only instead.
         subprocess.run(
             (
                 "/usr/bin/sqlite3",
@@ -27,7 +29,7 @@ def copy_database(source: Path, target: Path) -> None:
                 "-cmd",
                 "PRAGMA query_only = ON",
                 "--",
-                source,
+                uri,
                 ".backup copy.db",
             ),
             cwd=staging,

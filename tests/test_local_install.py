@@ -18,6 +18,7 @@ pytest.importorskip("fcntl")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts import local_install as local  # noqa: E402
+from scripts import local_install_data as local_data  # noqa: E402
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="macOS app installation")
 
@@ -629,3 +630,12 @@ def test_install_and_rollback_handle_cleanly_closed_wal_database(
         (layout.data / f"usage.db{sidecar}").unlink(missing_ok=True)
     local.rollback(layout, False)
     assert not layout.journal.exists()
+
+
+def test_copy_database_does_not_create_missing_source(tmp_path: Path) -> None:
+    missing = tmp_path / "vanished.db"
+    target = tmp_path / "copy.db"
+    with pytest.raises(subprocess.CalledProcessError):
+        local_data.copy_database(missing, target)
+    assert not missing.exists()
+    assert not target.exists()
