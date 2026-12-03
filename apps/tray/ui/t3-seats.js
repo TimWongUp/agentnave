@@ -855,7 +855,9 @@
     const switchesCard = el("div", { className: "s-group t3-seats" },
       el("div", { className: "s-card" },
         el("div", { className: "s-row" },
-          el("label", { className: "s-label", htmlFor: "t3-enabled" }, L("在 T3 Code 里由 T3 派发", "Dispatch via T3 in T3 Code")),
+          el("label", { className: "s-label", htmlFor: "t3-enabled" }, L("在 T3 Code 里由 T3 派发", "Dispatch via T3 in T3 Code"),
+            S.settingTip(L("关掉后，以及「应用到」里没选的 boss，在 T3 Code 里按通用页的档位用 AgentNave 派发。",
+              "When off, and for bosses not selected under Apply to, dispatch in T3 Code goes through AgentNave by the General page's mode."))),
           el("input", {
             type: "checkbox", id: "t3-enabled", className: "switch-input",
             dataset: { focusKey: "t3/enabled" }, checked: state.enabled, disabled: !canEnable,
