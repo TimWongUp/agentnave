@@ -3211,3 +3211,18 @@ def test_review_slots_catalog_derivation_precedence_and_reserved_ids(
             read_decision_seats()
         with pytest.raises(ValidationError, match="reserved"):
             T3SeatsFile.model_validate({"version": 1, "seats": [_t3_seat_dict(reserved)]})
+
+
+def test_antigravity_bot_is_rejected_on_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from agentnave import accounts
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    sample = APP_FILES / "accounts" / "valid-bot-accounts.json"
+    (tmp_path / "accounts.json").write_bytes(sample.read_bytes())
+    monkeypatch.setattr(accounts, "sys", SimpleNamespace(platform="win32"))
+    with pytest.raises(ValueError, match="Antigravity bot accounts are unsupported on Windows"):
+        accounts.resolve("antigravity", "bot-agy")

@@ -176,11 +176,23 @@ def session_model(
     host: Host, session_id: str | None, *, since: datetime | None = None
 ) -> str | None:
     """Read this native session's latest model, never a CLI-wide default or other chat."""
-    if session_id is None:
+    return _session_model(_HOSTS.get(host.name or ""), session_id, since)
+
+
+def codex_session_model(
+    session_id: str | None, *, since: datetime, home: Path | None
+) -> str | None:
+    """Read the rollout from the dispatch's CODEX_HOME, or the inherited default."""
+    return _session_model(_transcript_host(_CODEX_TRANSCRIPT, home), session_id, since)
+
+
+def _session_model(
+    handler: _HostSessions | None, session_id: str | None, since: datetime | None
+) -> str | None:
+    if handler is None or session_id is None:
         return None
     try:
-        handler = _HOSTS.get(host.name or "")
-        return handler.model(session_id, since) if handler else None
+        return handler.model(session_id, since)
     except (OSError, sqlite3.Error, ValueError, RuntimeError):
         # A relative HERMES_HOME (no file URI) or a missing home folder reads as unknown.
         return None
@@ -214,9 +226,11 @@ class _Transcript:
     matches: Callable[[Path, str], bool] = lambda _path, _id: True
 
 
-def _transcript(spec: _Transcript, native_id: str) -> tuple[Path, bytes] | None:
+def _transcript(
+    spec: _Transcript, native_id: str, home: Path | None = None
+) -> tuple[Path, bytes] | None:
     """The session's transcript and the marker of lines that may name its model."""
-    root = _home(spec.variable, spec.default) / spec.folder
+    root = (home if home is not None else _home(spec.variable, spec.default)) / spec.folder
     pattern, marker = spec.pattern.format(id=native_id), spec.marker
     paths = [
         path
@@ -229,8 +243,10 @@ def _transcript(spec: _Transcript, native_id: str) -> tuple[Path, bytes] | None:
     return max(paths, key=lambda path: path.stat().st_mtime_ns), marker
 
 
-def _transcript_model(spec: _Transcript, native_id: str, since: datetime | None) -> str | None:
-    found = _transcript(spec, native_id)
+def _transcript_model(
+    spec: _Transcript, native_id: str, since: datetime | None, home: Path | None
+) -> str | None:
+    found = _transcript(spec, native_id, home)
     if found is None:
         return None
     path, marker = found
@@ -473,15 +489,15 @@ def _grok_model(event: dict[str, object]) -> object:
     return event.get("model_id") if event.get("type") == "assistant" else None
 
 
-def _transcript_host(spec: _Transcript) -> _HostSessions:
+def _transcript_host(spec: _Transcript, home: Path | None = None) -> _HostSessions:
     def file(session_id: str) -> Path | None:
         native_id = _native_id(session_id)
-        found = _transcript(spec, native_id) if native_id is not None else None
+        found = _transcript(spec, native_id, home) if native_id is not None else None
         return found[0] if found else None
 
     def model(session_id: str, since: datetime | None) -> str | None:
         native_id = _native_id(session_id)
-        return _transcript_model(spec, native_id, since) if native_id is not None else None
+        return _transcript_model(spec, native_id, since, home) if native_id is not None else None
 
     return _HostSessions(file, model)
 
@@ -496,18 +512,19 @@ def _uuid_model(session_id: str, since: datetime | None) -> str | None:
     return _antigravity_model(native_id) if native_id is not None else None
 
 
+_CODEX_TRANSCRIPT = _Transcript(
+    "CODEX_HOME",
+    ".codex",
+    "sessions",
+    "*/*/*/rollout-*-{id}*.jsonl",
+    b'"turn_context"',
+    _codex_model,
+    matches=_codex_rollout_matches,
+)
+
+
 _HOSTS = {
-    "codex": _transcript_host(
-        _Transcript(
-            "CODEX_HOME",
-            ".codex",
-            "sessions",
-            "*/*/*/rollout-*-{id}*.jsonl",
-            b'"turn_context"',
-            _codex_model,
-            matches=_codex_rollout_matches,
-        )
-    ),
+    "codex": _transcript_host(_CODEX_TRANSCRIPT),
     "claude": _transcript_host(
         _Transcript(
             "CLAUDE_CONFIG_DIR",

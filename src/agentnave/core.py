@@ -793,11 +793,23 @@ class InvocationManager:
         # A named account's directory goes to the child alone, through the whole command chain
         # (the interactive runtime and its permission-mode fallback run inside it); this
         # process's own environment is never touched.
-        if account_env := accounts.env_for(adapter, request.account):
+        if account_env := accounts.env_for(
+            adapter, request.account, allow_bot=request.allow_bot_account
+        ):
+            unset = accounts.isolated_home_unset(account_env)
             unkept = prepared.unkept
             if unkept is not None:
-                unkept = replace(unkept, extra_env={**unkept.extra_env, **account_env})
-            return replace(prepared, extra_env={**prepared.extra_env, **account_env}, unkept=unkept)
+                unkept = replace(
+                    unkept,
+                    extra_env={**unkept.extra_env, **account_env},
+                    unset_env=(*unkept.unset_env, *unset),
+                )
+            return replace(
+                prepared,
+                extra_env={**prepared.extra_env, **account_env},
+                unset_env=(*prepared.unset_env, *unset),
+                unkept=unkept,
+            )
         return prepared
 
     def start(
@@ -1308,7 +1320,12 @@ class InvocationManager:
                 is not AdapterHooks.session_model
             ):
                 reported = await asyncio.to_thread(
-                    adapter.session_model, result.session_id, since=record.started_wall_at
+                    adapter.session_model,
+                    result.session_id,
+                    since=record.started_wall_at,
+                    home=Path(home)
+                    if (home := prepared.extra_env.get(adapter.account_env or ""))
+                    else None,
                 )
             record.reported_model = reported
             return replace(result, reported_model=reported)
@@ -1394,6 +1411,9 @@ class InvocationManager:
                 except ValueError:
                     env = None  # the account was unregistered meanwhile: no answer to ask for
                 if env is not None:
+                    query = replace(
+                        query, unset_env=(*query.unset_env, *accounts.isolated_home_unset(env))
+                    )
                     reset = await run_usage_query(query, now, env)
         return provider_health.observe_result(
             self.health_root,

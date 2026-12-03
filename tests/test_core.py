@@ -2373,7 +2373,9 @@ async def test_session_model_runs_off_event_loop_during_settlement(
     seen_threads: list[int] = []
 
     class ModelLookupAdapter(FakeAdapter):
-        def session_model(self, session_id: str | None, *, since: datetime) -> str | None:
+        def session_model(
+            self, session_id: str | None, *, since: datetime, home: Path | None = None
+        ) -> str | None:
             assert session_id == "provider-session"
             seen_threads.append(threading.get_ident())
             return "resolved-model"

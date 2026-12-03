@@ -299,7 +299,7 @@ def _discussion_choice_state(
     from agentnave.members import MemberStatus, apply_member
 
     try:
-        accounts.resolve(choice.provider, choice.account)
+        accounts.resolve(choice.provider, choice.account, allow_bot=False)
     except ValueError as exc:
         return {}, [], None, None, str(exc)
     try:

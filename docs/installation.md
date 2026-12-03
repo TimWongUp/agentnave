@@ -606,6 +606,19 @@ with every host or availability of each account's models.
 
 ## Settings without the App
 
+To register accounts by hand, write `accounts.json` in the AgentNave data directory.
+Use `"version": 1` and an `"accounts"` array. Each entry needs a unique `id`, a
+`provider`, a short `label`, a unique absolute `dir`, and a boolean `managed`.
+
+- Omit `kind` for a regular Claude named account. Leave the default CLI account out of the file.
+- Set `"kind": "bot"` and `"managed": true` for a bot account. Supported providers are
+  `claude`, `codex`, and `antigravity`. Antigravity bot accounts are supported on macOS and Linux.
+- Create the bot account directory at `~/.agentnave-accounts/<provider>/<id>` and log in there
+  separately. Claude uses `CLAUDE_CONFIG_DIR`, Codex uses `CODEX_HOME`, and Antigravity
+  uses `HOME`. The directory starts without a copy of your personal settings or AgentNave setup.
+- Use `list_members` to find the account id and pass it as `account` in `start_agent`.
+  A resumed task keeps its original account.
+
 Without the App (Linux, or a host that skips it), the service runs on defaults: each CLI uses its
 own model and effort, the permission tier is `full`, at most 8 CLI runs are active at once (and at
 most 5 per account of each CLI), no

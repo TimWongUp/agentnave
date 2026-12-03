@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import sys
 import unicodedata
 from collections.abc import Iterable
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -24,7 +25,7 @@ if TYPE_CHECKING:
     from agentnave.host import Host
 
 # The CLIs that take named accounts; each also declares its account environment variable.
-ACCOUNT_PROVIDERS = frozenset({"claude"})
+ACCOUNT_PROVIDERS = frozenset({"claude", "codex", "antigravity"})
 _LABEL_MAX_LENGTH = 40
 
 
@@ -48,10 +49,19 @@ class Account(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     id: str = Field(pattern=ACCOUNT_ID)
-    provider: Literal["claude"]
+    provider: Literal["claude", "codex", "antigravity"]
     label: str
     dir: str
     managed: bool
+    kind: Literal["bot"] | None = None
+
+    @model_validator(mode="after")
+    def check_kind(self) -> Account:
+        if self.kind is None and ("kind" in self.model_fields_set or self.provider != "claude"):
+            raise ValueError("kind must be omitted for a Claude named account or set to 'bot'")
+        if self.kind == "bot" and not self.managed:
+            raise ValueError("bot accounts must be managed")
+        return self
 
     @field_validator("id")
     @classmethod
@@ -104,6 +114,7 @@ class AccountListing(BaseModel):
     id: str
     provider: str
     label: str
+    kind: Literal["bot"] | None = Field(default=None, exclude_if=lambda v: v is None)
     available: Literal[False] | None = Field(default=None, exclude_if=lambda v: v is None)
     reason: str | None = Field(default=None, exclude_if=lambda v: v is None)
 
@@ -113,12 +124,12 @@ def _check_unreserved(account: str) -> None:
         raise ValueError(f"account id {RESERVED_ACCOUNT_ID!r} is the default account's name")
 
 
-def check_choice(provider: str, account: str | None) -> None:
+def check_choice(provider: str, account: str | None, *, allow_bot: bool = False) -> None:
     """The file-level rule for a seat choice: only a CLI that takes accounts may name one, and
     never by the default account's name."""
     if account is None:
         return
-    if provider not in ACCOUNT_PROVIDERS:
+    if provider not in ACCOUNT_PROVIDERS or (provider != "claude" and not allow_bot):
         raise ValueError(f"{provider} does not take an account")
     _check_unreserved(account)
 
@@ -149,19 +160,23 @@ def listing() -> list[AccountListing]:
     """The registered accounts without directories or anything the App shows only locally."""
     document = read_accounts()
     return [
-        AccountListing(id=found.id, provider=found.provider, label=found.label)
+        AccountListing(id=found.id, provider=found.provider, label=found.label, kind=found.kind)
         for found in (document.accounts if document is not None else ())
     ]
 
 
-def resolve(provider: str, account: str | None) -> Account | None:
+def resolve(provider: str, account: str | None, *, allow_bot: bool = True) -> Account | None:
     """The registered account a dispatch names; None for the default account, which reads nothing."""
     if account is None:
         return None
-    check_choice(provider, account)
+    check_choice(provider, account, allow_bot=allow_bot)
     document = read_accounts()
     for found in document.accounts if document is not None else ():
         if found.id == account and found.provider == provider:
+            if found.provider == "antigravity" and sys.platform == "win32":
+                raise ValueError("Antigravity bot accounts are unsupported on Windows")
+            if found.kind == "bot" and not allow_bot:
+                raise ValueError("Bot accounts must be named explicitly in start_agent")
             return found
     ids = (
         [found.id for found in document.accounts if found.provider == provider] if document else []
@@ -172,15 +187,22 @@ def resolve(provider: str, account: str | None) -> Account | None:
     )
 
 
-def env_for(adapter: ProviderAdapter, account: str | None) -> dict[str, str]:
+def env_for(
+    adapter: ProviderAdapter, account: str | None, *, allow_bot: bool = True
+) -> dict[str, str]:
     """The environment a named account adds to the child; nothing for the default account."""
     if account is None:
         return {}
     if adapter.account_env is None:
         raise ValueError(f"{adapter.name} does not take an account")
-    found = resolve(adapter.name, account)
+    found = resolve(adapter.name, account, allow_bot=allow_bot)
     assert found is not None
     return {adapter.account_env: found.dir}
+
+
+def isolated_home_unset(env: dict[str, str]) -> tuple[str, ...]:
+    """Legacy agy profile hints must not redirect readers away from the selected HOME."""
+    return ("GEMINI_HOME",) if "HOME" in env else ()
 
 
 def home_of(adapter: ProviderAdapter, account: str | None) -> str | None:
@@ -192,7 +214,11 @@ def home_of(adapter: ProviderAdapter, account: str | None) -> str | None:
         found = resolve(adapter.name, account)
         assert found is not None
         return normal_dir(found.dir)
-    inherited = os.environ.get(adapter.account_env, "").strip()
+    # Windows resolves the default home via USERPROFILE; agy bot HOME is POSIX-only.
+    variable = (
+        "USERPROFILE" if os.name == "nt" and adapter.account_env == "HOME" else adapter.account_env
+    )
+    inherited = os.environ.get(variable, "").strip()
     return normal_dir(
         os.path.abspath(inherited) if inherited else os.path.expanduser(adapter.account_home)
     )
@@ -215,7 +241,8 @@ def concurrency_bucket(
     """The name one account's runs are counted under (ADR-0127), safe as a directory name.
 
     The default account is whatever the inherited configuration directory holds: a registered
-    account's runs when it is that one's, else a bucket of that directory.
+    account's runs when it is that one's. Claude otherwise retains its directory-based bucket;
+    the other CLIs retain their existing default bucket.
     """
     if account is not None:
         found = resolve(provider, account)
@@ -234,6 +261,9 @@ def concurrency_bucket(
     for known in document.accounts if document is not None else ():
         if known.provider == adapter.name and normal_dir(known.dir) == inherited:
             return known.id
+    # Keep sharing the default lock with older servers for the newly supported CLIs.
+    if adapter.name != "claude":
+        return RESERVED_ACCOUNT_ID
     digest = hashlib.sha256(inherited.encode("utf-8", "surrogateescape")).hexdigest()[:12]
     return f"{RESERVED_ACCOUNT_ID}-{digest}"
 

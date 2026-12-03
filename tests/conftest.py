@@ -58,6 +58,9 @@ def no_common_provider_dirs(monkeypatch: pytest.MonkeyPatch) -> None:
 def codex_auto_source(monkeypatch: pytest.MonkeyPatch) -> None:
     # The machine's saved Codex source must not choose which CLI a test finds.
     monkeypatch.setattr(codex, "_source", lambda: None)
+    # Bundled CLIs take precedence over even the fake executable on PATH.
+    monkeypatch.setattr(codex, "_DESKTOP_CODEX_PATHS", ())
+    monkeypatch.setattr(codex, "_WINDOWS_DESKTOP_CODEX_PATHS", ())
 
 
 FAKE_AGY_ACP = r"""

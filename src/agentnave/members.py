@@ -998,6 +998,7 @@ def _account_listings(
                 id=item.id,
                 provider=item.provider,
                 label=item.label,
+                kind=item.kind,
                 available=available,
                 reason=reason,
             )

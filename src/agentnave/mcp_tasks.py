@@ -194,7 +194,7 @@ async def start_agent(
         Field(
             pattern=ACCOUNT_ID,
             description=(
-                "Named account id of the CLI from list_members(accounts); only claude takes one. "
+                "Named account id of the CLI from list_members(accounts), including bot accounts. "
                 "Omit for the default account (the seat's account when a seat chooses one); "
                 "a resumed thread keeps its own account."
             ),
@@ -551,6 +551,8 @@ async def _acquire_and_start_task(
             provider_options=options,
             read_only=access == "read",
             account=arguments.account,
+            allow_bot_account=arguments.account is not None
+            and (launch.account == arguments.account or arguments.resumed_task is not None),
         )
         validate_provider_options(request)
         if resumed_acquired is not None:

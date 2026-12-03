@@ -27,7 +27,8 @@ _NATIVE_ID = re.compile(r"[\w-]{1,128}", re.ASCII)
 
 
 def profile_root(env: Mapping[str, str] | None = None) -> Path:
-    # The agy CLI with no profile override stores its native trajectory under GEMINI_HOME or ~/.gemini.
+    # Keep legacy profile lookups for ordinary dispatches. Bot dispatches clear GEMINI_HOME
+    # and supply their own HOME, matching the CLI trajectory directory.
     source = os.environ if env is None else env
     if (gemini_home := source.get("GEMINI_HOME", "").strip()) and (
         "GEMINI_HOME" not in t3_injected_env(source)

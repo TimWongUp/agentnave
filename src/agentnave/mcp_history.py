@@ -308,7 +308,7 @@ async def clear_provider_cooldown(
     """
     root = _conversations(ctx).root
     try:
-        accounts.check_choice(provider, account)
+        accounts.check_choice(provider, account, allow_bot=True)
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
     if not provider_health.clear(root, provider, model, account=account):

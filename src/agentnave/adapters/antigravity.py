@@ -173,6 +173,8 @@ def _session_state(env: Mapping[str, str], session_id: str) -> tuple[object, ...
 
 class AntigravityAdapter(AdapterHooks):
     name = "antigravity"
+    account_env: str | None = "HOME"
+    account_home = "~"
     default_host_cli_mode: Literal["subagent", "launch"] = "launch"
 
     def quota_group(self, model: str) -> str | None:

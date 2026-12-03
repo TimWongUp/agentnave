@@ -743,3 +743,57 @@ def test_warm_pool_signature_tracks_env_and_gemini_home(
     (conv / "agy-9.db").write_bytes(b"v1")
     after = prepared.session_state(custom_env, "agy-9")
     assert before != after
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.name == "nt", reason="agy bot HOME is supported on POSIX")
+async def test_bot_reads_native_turn_from_its_home(
+    acp: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    full_options: dict[str, str | bool],
+) -> None:
+    bot = tmp_path / "bot-home"
+    database = bot / ".gemini/antigravity-cli/conversations/agy-1.db"
+    database.parent.mkdir(parents=True)
+    with closing(sqlite3.connect(database)) as connection:
+        connection.execute("CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type, step_payload)")
+        connection.commit()
+    monkeypatch.setenv("FAKE_AGY_CASE", "sqlite-error")
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("GEMINI_HOME", str(tmp_path / "legacy-profile"))
+    (tmp_path / "accounts.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "accounts": [
+                    {
+                        "id": "bot-agy",
+                        "provider": "antigravity",
+                        "label": "Bot",
+                        "dir": str(bot),
+                        "managed": True,
+                        "kind": "bot",
+                    }
+                ],
+            }
+        )
+    )
+    manager = InvocationManager()
+    try:
+        request = InvocationRequest(
+            "antigravity",
+            "go",
+            tmp_path,
+            provider_options=full_options,
+            account="bot-agy",
+            allow_bot_account=True,
+        )
+        first = await finished(manager, manager.start(request))
+        assert first.status is InvocationStatus.BLOCKED and first.error
+        assert "quotaResetDelay:12m" in first.error.message
+        assert first.session_id == "agy-1"
+        assert not acp.exists()
+        assert os.environ["HOME"] == str(acp.parent.parent)
+    finally:
+        await manager.shutdown()

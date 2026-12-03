@@ -176,7 +176,9 @@ class ProviderAdapter(Protocol):
 
     def event_model(self, event: dict[str, object]) -> str | None: ...
 
-    def session_model(self, session_id: str | None, *, since: datetime) -> str | None: ...
+    def session_model(
+        self, session_id: str | None, *, since: datetime, home: Path | None = None
+    ) -> str | None: ...
 
     def prompt_event(self, event: dict[str, object]) -> NativePrompt | None: ...
 
@@ -257,7 +259,9 @@ class AdapterHooks:
         """The main assistant's model named by one native stream event."""
         return None
 
-    def session_model(self, session_id: str | None, *, since: datetime) -> str | None:
+    def session_model(
+        self, session_id: str | None, *, since: datetime, home: Path | None = None
+    ) -> str | None:
         """The model a finished run used, read from the CLI's own files when it streams none."""
         return None
 

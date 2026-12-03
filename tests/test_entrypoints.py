@@ -2546,6 +2546,7 @@ async def test_named_account_runs_apart_with_its_own_home_cooldown_and_sessions(
                         "label": label,
                         "dir": str(home),
                         "managed": True,
+                        **({"kind": "bot"} if name == "a2" else {}),
                     }
                     for (name, home), label in zip(homes.items(), ("工作", "个人"), strict=True)
                 ],
@@ -2617,9 +2618,11 @@ async def test_named_account_runs_apart_with_its_own_home_cooldown_and_sessions(
         ghost = await refused(client, account="ghost")
         assert "not registered for claude in accounts.json; registered: work, a2." in ghost
         assert "omit account" not in ghost
-        assert "does not take an account" in await refused(client, provider="codex", account="work")
+        assert "not registered for codex" in await refused(client, provider="codex", account="work")
 
         # A failed login cools only that account, whatever model it asked for.
+        _, bot_result = await run(client, account="a2")
+        assert json.loads(str(bot_result["output"]))["CLAUDE_CONFIG_DIR"] == str(homes["a2"])
         await run(client, account="a2", prompt="login")
         assert set(provider_health.active(root)) == {("claude", "a2", None)}
         assert "account a2" in await refused(client, account="a2")
@@ -2673,7 +2676,7 @@ async def test_named_account_runs_apart_with_its_own_home_cooldown_and_sessions(
         listed = _payload((await client.call_tool("list_members", {})).structured_content)
         assert listed["accounts"] == [
             {"id": "work", "provider": "claude", "label": "工作"},
-            {"id": "a2", "provider": "claude", "label": "个人"},
+            {"id": "a2", "provider": "claude", "label": "个人", "kind": "bot"},
         ]
 
 
@@ -7594,3 +7597,116 @@ async def test_review_slots_v2_dispatch_inheritance_aliases_and_errors(
             assert "Suggested replacement:" in msg
         finally:
             provider_health.clear(root, "claude")
+
+
+@pytest.mark.asyncio
+async def test_codex_bot_dispatch_and_rollout_use_its_account(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.accounts import concurrency_bucket
+
+    bot = tmp_path / "codex-bot"
+    default = tmp_path / "codex-default"
+    home = tmp_path / "home"
+    for directory in (bot, default, home):
+        directory.mkdir()
+    root = tmp_path / "data"
+    root.mkdir()
+    (root / "accounts.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "accounts": [
+                    {
+                        "id": "bot-codex",
+                        "provider": "codex",
+                        "label": "Bot",
+                        "dir": str(bot),
+                        "kind": "bot",
+                        "managed": True,
+                    },
+                    {
+                        "id": "work",
+                        "provider": "claude",
+                        "label": "Work",
+                        "dir": str(home),
+                        "managed": False,
+                    },
+                ],
+            }
+        )
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("CODEX_HOME", str(default))
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    session_id = "01a14d5a-d23d-7263-b50d-ca6b5ac429dd"
+    write_fake_cli(
+        tmp_path,
+        "codex",
+        f"sid = {session_id!r}\n"
+        + r"""
+import json, os, pathlib, sys
+from datetime import UTC, datetime
+
+def send(**value):
+    print(json.dumps(value), flush=True)
+
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request.get("method")
+    if method == "initialize":
+        send(id=request["id"], result={})
+    elif method in ("thread/start", "thread/resume"):
+        send(id=request["id"], result={"thread": {"id": sid}})
+    elif method == "turn/start":
+        root = pathlib.Path(os.environ["CODEX_HOME"]) / "sessions/2026/01/01"
+        root.mkdir(parents=True, exist_ok=True)
+        with (root / f"rollout-test-{sid}.jsonl").open("a") as fp:
+            fp.write(json.dumps({"type": "turn_context", "timestamp": datetime.now(UTC).isoformat(),
+                                 "payload": {"model": "bot-model"}}) + "\n")
+        send(id=request["id"], result={"turn": {"id": "turn"}})
+        send(method="item/completed", params={"threadId": sid, "turnId": "turn",
+             "item": {"type": "agentMessage", "id": "answer", "text": os.environ["HOME"]}})
+        send(method="turn/completed", params={"threadId": sid,
+             "turn": {"id": "turn", "status": "completed", "items": []}})
+""",
+    )
+    args = {"provider": "codex", "cwd": str(tmp_path), "prompt": "run"}
+    async with Client(mcp) as client:
+        for provider in ("codex", "antigravity"):
+            refused = await client.call_tool(
+                "start_agent", {**args, "provider": provider, "account": "work"}
+            )
+            assert refused.is_error and f"not registered for {provider}" in str(refused.content)
+        listed = _payload((await client.call_tool("list_members", {})).structured_content)
+        assert {"id": "bot-codex", "provider": "codex", "label": "Bot", "kind": "bot"} in cast(
+            list[object], listed["accounts"]
+        )
+        started = await client.call_tool("start_agent", {**args, "account": "bot-codex"})
+        assert not started.is_error, started.content
+        receipt = _payload(started.structured_content)
+        assert receipt["account"] == "bot-codex"
+        result = _first(await client.call_tool("wait", {"ids": [receipt["invocation_id"]]}))
+        assert result["session_id"] == session_id
+        assert result["output"] == str(home)
+        assert result["model"] == "bot-model"
+        assert list(bot.glob("sessions/*/*/*/*.jsonl")) and not list(default.iterdir())
+        assert concurrency_bucket("codex", None) != concurrency_bucket("codex", "bot-codex")
+        refused = await client.call_tool(
+            "run_round",
+            {
+                "title": "Meeting",
+                "cwd": str(tmp_path),
+                "members": [
+                    {"id": "one", "provider": "codex", "account": "bot-codex"},
+                    {"id": "two", "provider": "codex"},
+                ],
+            },
+        )
+        assert refused.is_error and "does not take an account" in str(refused.content)
+        monkeypatch.setenv("CODEX_HOME", str(bot))
+        assert concurrency_bucket("codex", None) == concurrency_bucket("codex", "bot-codex")
+        resumed = await client.call_tool("start_agent", {**args, "session_id": session_id})
+        assert not resumed.is_error, resumed.content
+        assert _payload(resumed.structured_content)["account"] == "bot-codex"
