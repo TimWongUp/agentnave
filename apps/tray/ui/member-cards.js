@@ -7,7 +7,7 @@
     getAllModelIds, hasPool, isSplit, known, limitChanged, loadCliInstallCommands, loadCliUpdates, markSaved,
     nativeDefault, outOfPool, renderCliInstallations, renderCliUpdate, renderCliUpdateError,
     renderCliUpdateSummary, renderCliVersion, renderCodexSource, renderMissingClis, renderPermission,
-    sameJson, saveLimit, savedEffort, sceneEffort, setAccountConcurrency, setDeepSeekRoute, setInteractive, setProviderEnabled, setSplit, settingTip,
+    sameJson, saveLimit, savedEffort, sceneEffort, setAccountConcurrency, setDeepSeekRoute, setProviderEnabled, setSplit, settingTip,
     showNotice, shownPool, slot, takeReview, textNode, unlisted, writePool
   } = S;
 
@@ -203,30 +203,6 @@
         }, choices.map(([value, text]) => el("option", { value, selected: value === chosen }, text)))));
   }
 
-  // CLIs with an interactive runtime: the settings.json key and what turning it on means.
-  const INTERACTIVE = {
-    claude: {
-      key: "claude_interactive",
-      tip: () => L("用终端界面驱动 Claude Code，代替 -p。子任务会出现在 Claude 的 /resume 列表和历史记录里，不想留这些痕迹就关掉。", "Drives Claude Code through its terminal UI instead of -p. Subtasks then appear in Claude’s /resume list and history; turn this off if you don’t want those traces."),
-    },
-  };
-
-  function renderInteractive(provider) {
-    const runtime = INTERACTIVE[provider];
-    if (!runtime) return null;
-    return el("div", { className: "s-row member-runtime" },
-      el("label", { className: "s-label", htmlFor: `${provider}-interactive` }, textNode(L("交互模式运行", "Run interactively")), settingTip(runtime.tip())),
-      el("input", {
-        type: "checkbox",
-        id: `${provider}-interactive`,
-        className: "switch-input",
-        dataset: { focusKey: `${provider}/interactive` },
-        checked: S.limitDoc?.[runtime.key] === true,
-        disabled: S.busy || !S.limitDoc || Boolean(S.limitError),
-        onChange: (e) => setInteractive(runtime.key, e.target.checked),
-      }));
-  }
-
   function deepSeekRouteRows() {
     const rows = getAllModelIds("deepseek")
       .filter((model) => model.startsWith("deepseek-"))
@@ -410,7 +386,6 @@
       ...(provider === "deepseek" && enabled ? deepSeekRouteRows() : []),
       renderPermission(provider),
       renderConcurrency(provider),
-      renderInteractive(provider),
       provider === "claude" ? S.renderClaudeAccountsSection?.() : null,
       renderCliUpdateError(provider));
 
@@ -740,7 +715,7 @@
   }
 
   Object.assign(S, {
-    slotRows, poolSummary, poolRows, poolConflicts, renderConcurrency, renderInteractive, deepSeekRouteRows, renderCards, saveMembers,
+    slotRows, poolSummary, poolRows, poolConflicts, renderConcurrency, deepSeekRouteRows, renderCards, saveMembers,
     renderErrorBanner, refreshDetection, probeWhenStale, loadMembers, refreshClaudeFlags
   });
   S.share({

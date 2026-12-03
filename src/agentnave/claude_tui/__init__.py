@@ -1,7 +1,6 @@
 """One interactive Claude turn, normalized to stream-json. Stdlib only.
 
-Launched with ``python -I -m agentnave.claude_tui run`` inside the invocation's supervisor group;
-``print`` wraps ``claude --print`` with the permission tier's fallback mode instead.
+Launched with ``python -I -m agentnave.claude_tui run`` inside the invocation's supervisor group.
 No process here creates a session or process group; the supervisor owns the tree.
 """
 
@@ -39,7 +38,6 @@ from agentnave.claude_tui.hooks import (
     with_mode,
     write_settings,
 )
-from agentnave.claude_tui.print_mode import print_attempt, print_main, write_line
 from agentnave.claude_tui.screen import (
     ANSI,
     CHOICES,
@@ -116,8 +114,6 @@ __all__ = [
     "mode_warning",
     "modes_unavailable",
     "object_dict",
-    "print_attempt",
-    "print_main",
     "prompt_event",
     "read_hooks",
     "selected",
@@ -127,7 +123,6 @@ __all__ = [
     "transcript_event",
     "unauthenticated",
     "with_mode",
-    "write_line",
     "write_settings",
 ]
 
@@ -482,10 +477,6 @@ def main() -> int:
     run.add_argument("--resume")
     run.add_argument("--fallback")
     run.add_argument("extra", nargs=argparse.REMAINDER)
-    printing = sub.add_parser("print")
-    printing.add_argument("--claude", required=True)
-    printing.add_argument("--fallback", required=True)
-    printing.add_argument("extra", nargs=argparse.REMAINDER)
     hook = sub.add_parser("hook")
     hook.add_argument("directory", type=Path)
     args = parser.parse_args()
@@ -494,6 +485,4 @@ def main() -> int:
     signal.signal(signal.SIGTERM, terminate)
     extra = cast(list[str], args.extra)
     extra = extra[1:] if extra[:1] == ["--"] else extra
-    if args.command == "print":
-        return print_main(args.claude, args.fallback, extra, sys.stdin.buffer.read())
     return run_main(args.claude, args.resume, extra, read_initial_prompt(), args.fallback)

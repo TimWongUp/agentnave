@@ -658,7 +658,7 @@
     const value = Number($("max-running").value);
     // A broken file is repaired by writing the other settings back at their defaults.
     const repaired = limitError
-      ? { history_retention_days: null, claude_interactive: true, account_concurrency: {} }
+      ? { history_retention_days: null, account_concurrency: {} }
       : {};
     await postSettings({ max_running: value, ...repaired },
       (status) => L(`同时工作的员工上限保存失败（服务返回 ${status}），请稍后重试`, `Failed to save max concurrent employees (server returned ${status}); please try again`));
@@ -708,9 +708,6 @@
       S.renderCards();
     }
   }
-
-  const setInteractive = (key, enabled) => saveNow({ [key]: enabled },
-    (reason) => L(`交互模式保存失败：${reason}`, `Failed to save interactive mode: ${reason}`));
 
   // The whole map goes out, so the other CLIs' limits, unknown ones included, stay.
   const setAccountConcurrency = (provider, limit) => saveNow(
@@ -784,7 +781,7 @@
     $, L, el, textNode, settingTip, PROVIDERS, PROVIDER_NAMES, apiGetMembers,
     apiGetReviewSlots, apiPostReviewSlots, takeReview, renderPermission, apiPostMembers, apiGetStatus, apiCheckUpdate, SCENES,
     showNotice, markSaved, discardMembersDraft, sameJson, refreshDirty, incDocVersion, emptyScene, configurationErrors,
-    updateControls, countPermissionOptions, grantsPermission, limitChanged, loadLimit, saveLimit, saveLimitImmediate, setInteractive, setAccountConcurrency, unsaved, setTab, SCENE_IDS, OFF
+    updateControls, countPermissionOptions, grantsPermission, limitChanged, loadLimit, saveLimit, saveLimitImmediate, setAccountConcurrency, unsaved, setTab, SCENE_IDS, OFF
   });
   S.share({
     currentDoc: [() => currentDoc, (v) => { currentDoc = v; }],

@@ -151,6 +151,7 @@ def request(
     )
 
 
+@pytest.mark.claude_tui
 def test_claude_adapter_only_passes_transport_and_explicit_options(tmp_path: Path) -> None:
     prepared = ClaudeAdapter().prepare(
         request(
@@ -162,19 +163,22 @@ def test_claude_adapter_only_passes_transport_and_explicit_options(tmp_path: Pat
     )
 
     assert prepared.argv == (
+        sys.executable,
+        "-I",
+        "-m",
+        "agentnave.claude_tui",
+        "run",
+        "--claude",
         "claude",
-        "--print",
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--include-partial-messages",
-        "--resume=session-1",
+        "--resume",
+        "session-1",
+        "--",
         "--model",
         "sonnet",
         "--effort",
         "high",
     )
-    assert prepared.stdin == b"do the task"
+    assert prepared.stdin == b'{"prompt": "do the task"}\n'
 
 
 def test_claude_adapter_preserves_result_and_session() -> None:
@@ -290,22 +294,29 @@ def test_codex_adapter_passes_only_transport_and_explicit_options(
         )
     )
 
-    assert prepared.argv == (
+    # Permissions resolve from config: a one-off app-server, given only the caller's sandbox.
+    assert _bridged(prepared) == "config" and not prepared.keep_alive
+    assert prepared.unkept is None
+    assert _bridge_flags(prepared) == [
+        ("--permissions", "config"),
+        ("--sandbox", "workspace-write"),
+        ("--turn-option", "model"),
+        ("--turn-option", "effort"),
+    ]
+    assert _app_server(prepared) == (
         "codex",
-        "exec",
-        "resume",
-        "--json",
-        "--skip-git-repo-check",
-        "--model",
-        "gpt-5.6-sol",
-        "--config",
-        "model_reasoning_effort=high",
+        "app-server",
         "--config",
         'sandbox_mode="workspace-write"',
-        "0199a213-81c0-7800-8aa1-bbab2a035a53",
-        "-",
     )
-    assert prepared.stdin == b"do the task"
+    assert prepared.stdin is not None
+    assert json.loads(prepared.stdin) == {
+        "session_id": "0199a213-81c0-7800-8aa1-bbab2a035a53",
+        "cwd": str(tmp_path),
+        "prompt": "do the task",
+        "model": "gpt-5.6-sol",
+        "effort": "high",
+    }
 
 
 @pytest.mark.parametrize("legacy_git_check", [None, False, True])
@@ -324,7 +335,8 @@ def test_codex_adapter_does_not_supply_model_defaults(
         )
     )
 
-    assert prepared.argv == ("codex", "exec", "--json", "--skip-git-repo-check", "-")
+    assert _bridge_flags(prepared) == [("--permissions", "config")]
+    assert _app_server(prepared) == ("codex", "app-server")
 
 
 @pytest.mark.skipif(os.name == "nt", reason="macOS bundle selection uses POSIX executability")
@@ -340,19 +352,11 @@ def test_codex_adapter_prefers_executable_desktop_bundle(
     monkeypatch.setattr(codex, "_DESKTOP_CODEX_PATHS", (str(unavailable), str(desktop)))
 
     prepared = CodexAdapter().prepare(request(tmp_path, "codex", session_id="session-1"))
-    assert prepared.argv == (
-        str(desktop),
-        "exec",
-        "resume",
-        "--json",
-        "--skip-git-repo-check",
-        "session-1",
-        "-",
-    )
+    assert _app_server(prepared) == (str(desktop), "app-server")
     assert CodexAdapter().is_installed()
 
     desktop.unlink()
-    assert CodexAdapter().prepare(request(tmp_path, "codex")).argv[0] == "codex"
+    assert _app_server(CodexAdapter().prepare(request(tmp_path, "codex")))[0] == "codex"
     assert not CodexAdapter().is_installed()
 
 
@@ -370,11 +374,11 @@ def test_codex_source_selects_only_requested_installation(
     monkeypatch.setattr(codex, "_source", lambda: source)
 
     adapter = CodexAdapter()
-    assert adapter.prepare(request(tmp_path, "codex")).argv[0] == str(desktop)
+    assert _app_server(adapter.prepare(request(tmp_path, "codex")))[0] == str(desktop)
     source = "standalone"
-    assert adapter.prepare(request(tmp_path, "codex")).argv[0] == str(standalone)
+    assert _app_server(adapter.prepare(request(tmp_path, "codex")))[0] == str(standalone)
     source = "desktop"
-    assert adapter.prepare(request(tmp_path, "codex")).argv[0] == str(desktop)
+    assert _app_server(adapter.prepare(request(tmp_path, "codex")))[0] == str(desktop)
 
     desktop.unlink()
     with pytest.raises(FileNotFoundError, match="桌面端内置 CLI 不可用"):
@@ -394,7 +398,7 @@ def test_codex_adapter_uses_path_outside_macos(
     desktop.chmod(0o755)
     monkeypatch.setattr(codex, "_DESKTOP_CODEX_PATHS", (str(desktop),))
 
-    assert CodexAdapter().prepare(request(tmp_path, "codex")).argv[0] == "codex"
+    assert _app_server(CodexAdapter().prepare(request(tmp_path, "codex")))[0] == "codex"
 
 
 def _fake_executable(directory: Path, name: str) -> Path:
@@ -426,11 +430,11 @@ def test_provider_executable_prefers_path_then_common_dirs(
     assert GrokAdapter().prepare(request(tmp_path, "grok")).argv[0] == str(on_path)
 
     common_codex = _fake_executable(home / ".local" / "bin", "codex")
-    assert CodexAdapter().prepare(request(tmp_path, "codex")).argv[0] == str(common_codex)
+    assert _app_server(CodexAdapter().prepare(request(tmp_path, "codex")))[0] == str(common_codex)
     monkeypatch.setattr(codex.sys, "platform", "darwin")
     desktop = _fake_executable(tmp_path / "desktop", "codex")
     monkeypatch.setattr(codex, "_DESKTOP_CODEX_PATHS", (str(desktop),))
-    assert CodexAdapter().prepare(request(tmp_path, "codex")).argv[0] == str(desktop)
+    assert _app_server(CodexAdapter().prepare(request(tmp_path, "codex")))[0] == str(desktop)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows keeps the inherited environment")
@@ -518,13 +522,10 @@ def test_codex_yolo_requires_explicit_option(tmp_path: Path, value: bool | None)
         {} if value is None else {"dangerously_bypass_approvals_and_sandbox": value}
     )
     prepared = CodexAdapter().prepare(request(tmp_path, "codex", provider_options=options))
-    # Without it the permissions are the config's to resolve: exec runs the task, unkept.
+    # Without it the permissions are the config's to resolve: a one-off app-server.
     assert prepared.keep_alive is (value is True)
-    if value is True:
-        assert _bridged(prepared) == "bypass"
-    else:
-        assert prepared.argv[1] == "exec"
-        assert "--dangerously-bypass-approvals-and-sandbox" not in prepared.argv
+    assert _bridged(prepared) == ("bypass" if value is True else "config")
+    assert _app_server(prepared)[1:] == ("app-server",)
 
 
 def test_codex_fixed_permissions_keep_an_app_server_on_every_turn(tmp_path: Path) -> None:
@@ -541,10 +542,20 @@ def test_codex_fixed_permissions_keep_an_app_server_on_every_turn(tmp_path: Path
             assert prepared.keep_alive and _bridged(prepared) == mode
             assert prepared.stdin is not None
             assert json.loads(prepared.stdin)["session_id"] == session_id
-            # A run that is not kept, or a resume no kept process serves, runs exec instead.
+            # A run that is not kept, or a resume no kept process serves, runs the same
+            # app-server bridge, ended with its turn.
             unkept = prepared.unkept
-            assert unkept is not None and unkept.argv[1] == "exec" and not unkept.keep_alive
-            assert (unkept.argv[2] == "resume") is (session_id is not None)
+            assert unkept is not None and not unkept.keep_alive and unkept.unkept is None
+            assert unkept.argv == prepared.argv and unkept.stdin == prepared.stdin
+            if mode == "approve-for-me":
+                assert _app_server(prepared)[2:] == (
+                    "--config",
+                    'approvals_reviewer="auto_review"',
+                    "--config",
+                    'approval_policy="on-request"',
+                    "--config",
+                    'sandbox_mode="workspace-write"',
+                )
     resolved: tuple[dict[str, str | int | float | bool], ...] = (
         {"sandbox": "workspace-write"},
         {"approve_for_me": False},
@@ -553,7 +564,7 @@ def test_codex_fixed_permissions_keep_an_app_server_on_every_turn(tmp_path: Path
         prepared = CodexAdapter().prepare(
             request(tmp_path, "codex", provider_options=other_options)
         )
-        assert prepared.argv[1] == "exec" and not prepared.keep_alive
+        assert _bridged(prepared) == "config" and not prepared.keep_alive
     approve: dict[str, str | int | float | bool] = {"approve_for_me": True}
     for other in ({"sandbox": "read-only"}, {"dangerously_bypass_approvals_and_sandbox": True}):
         with pytest.raises(ValueError, match="cannot be combined"):
@@ -780,17 +791,28 @@ def test_codex_launch_inputs_see_an_unreadable_rules_folder(tmp_path: Path) -> N
         rules.chmod(0o755)
 
 
-def _bridged(prepared: base.PreparedCommand) -> str:
-    """The permission mode of an app-server bridge command."""
+def _bridge_flags(prepared: base.PreparedCommand) -> list[tuple[str, str]]:
+    """The flags an app-server bridge command gives the bridge itself."""
     argv = prepared.argv
-    split = argv.index("--")
     assert argv[:3] == (
         sys.executable,
         "-I",
         str(Path(codex.__file__).with_name("codex_app_server.py")),
     )
-    assert argv[split - 2] == "--permissions" and argv[split + 2] == "app-server"
-    return argv[split - 1]
+    flags = argv[3 : argv.index("--")]
+    return list(zip(flags[::2], flags[1::2], strict=True))
+
+
+def _app_server(prepared: base.PreparedCommand) -> tuple[str, ...]:
+    """The app-server command line a bridge command starts."""
+    command = prepared.argv[prepared.argv.index("--") + 1 :]
+    assert command[1] == "app-server"
+    return command
+
+
+def _bridged(prepared: base.PreparedCommand) -> str:
+    """The permission mode of an app-server bridge command."""
+    return dict(_bridge_flags(prepared))["--permissions"]
 
 
 def test_codex_yolo_requires_boolean(tmp_path: Path) -> None:
@@ -1465,6 +1487,7 @@ def test_grok_invalid_prompt_encoding_does_not_create_temp_file(
         GrokAdapter().prepare(invalid)
 
 
+@pytest.mark.claude_tui
 def test_adapter_rejects_implicit_or_unknown_provider_overrides(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="unsupported claude options"):
         ClaudeAdapter().prepare(

@@ -16,8 +16,9 @@ from agentnave.adapters.codex_app_server import cancelled_elicitation, warning
 from agentnave.core import InvocationManager
 from agentnave.models import InvocationRequest, InvocationResult, InvocationStatus, ProviderOption
 
-# A stand-in for `codex app-server` (and `codex exec`): logs what it is sent and answers like the
-# real protocol. The thread's resolved approval and reviewer come from its --config overrides.
+# A stand-in for `codex app-server`: logs what it is sent and answers like the real protocol. A
+# started thread's approval and reviewer come from its --config overrides; a resumed thread's from
+# thread/resume, else what the session saved (on-request, user).
 _APP_SERVER = """
 import json, os, sys, time
 log = os.environ["FAKE_CODEX_LOG"]
@@ -28,11 +29,6 @@ def out(value):
     sys.stdout.write(json.dumps(value) + "\\n")
     sys.stdout.flush()
 record({"argv": sys.argv[1:], "pid": os.getpid(), "cwd": os.getcwd()})
-if sys.argv[1] == "exec":
-    out({"type": "thread.started", "thread_id": sys.argv[-2]})
-    out({"type": "item.completed", "item": {"type": "agent_message", "text": "exec"}})
-    out({"type": "turn.completed"})
-    sys.exit(0)
 settings = dict(arg.split("=", 1) for arg in sys.argv[2:] if "=" in arg)
 thread, turns, pending = None, 0, None
 for line in sys.stdin:
@@ -57,6 +53,12 @@ for line in sys.stdin:
         out({"method": "thread/started", "params": {"thread": {"id": thread}}})
         out({"id": message["id"], "result": {"thread": {"id": thread},
              "approvalPolicy": approval, "approvalsReviewer": reviewer}})
+    elif method == "thread/resume":
+        params = message["params"]
+        thread = params["threadId"]
+        out({"id": message["id"], "result": {"thread": {"id": thread},
+             "approvalPolicy": params.get("approvalPolicy", "on-request"),
+             "approvalsReviewer": params.get("approvalsReviewer", "user")}})
     elif method == "turn/start":
         turns += 1
         turn = f"turn-{turns}"
@@ -249,19 +251,99 @@ async def test_codex_threads_and_turns_carry_execs_permission_fields(
     assert turn_start["approvalPolicy"] == approval
 
 
+def _launches(log: Path) -> list[list[str]]:
+    return [entry["argv"] for entry in _logged(log) if "argv" in entry]
+
+
 @pytest.mark.asyncio
-async def test_codex_resume_without_a_kept_process_runs_exec_resume(
+@pytest.mark.parametrize(
+    ("options", "permissions", "argv"),
+    [
+        # Fixed permissions are sent again, replacing what the session saved.
+        (
+            {"model": "gpt-test", "approve_for_me": True},
+            {
+                "approvalPolicy": "on-request",
+                "approvalsReviewer": "auto_review",
+                "sandbox": "workspace-write",
+            },
+            [
+                "app-server",
+                "--config",
+                'approvals_reviewer="auto_review"',
+                "--config",
+                'approval_policy="on-request"',
+                "--config",
+                'sandbox_mode="workspace-write"',
+            ],
+        ),
+        (
+            {"model": "gpt-test", "dangerously_bypass_approvals_and_sandbox": True},
+            {"approvalPolicy": "never", "sandbox": "danger-full-access"},
+            ["app-server"],
+        ),
+        # Otherwise the session keeps its saved permissions, but for a sandbox the caller set.
+        ({"model": "gpt-test"}, {}, ["app-server"]),
+        (
+            {"model": "gpt-test", "sandbox": "read-only"},
+            {"sandbox": "read-only"},
+            ["app-server", "--config", 'sandbox_mode="read-only"'],
+        ),
+    ],
+)
+async def test_codex_resume_without_a_kept_process_resumes_on_a_new_app_server(
+    fake_codex: Path,
+    tmp_path: Path,
+    options: dict[str, ProviderOption],
+    permissions: dict[str, object],
+    argv: list[str],
+) -> None:
+    manager = InvocationManager()
+    try:
+        result = await _codex(manager, tmp_path, "resume", "thread-earlier", options)
+        assert result.status is InvocationStatus.SUCCEEDED, result
+        assert result.session_id == "thread-earlier"
+        assert result.output.split(":")[1:3] == ["1", "gpt-test"]
+        # The process ends with the turn: the next resume starts another one.
+        again = await _codex(manager, tmp_path, "again", "thread-earlier", options)
+        assert again.status is InvocationStatus.SUCCEEDED, again
+    finally:
+        await manager.shutdown()
+    assert _launches(fake_codex) == [argv, argv]
+    assert "thread/start" not in [entry.get("method") for entry in _logged(fake_codex)]
+    resumes = _sent(fake_codex, "thread/resume")
+    assert resumes == 2 * [
+        {"threadId": "thread-earlier", **permissions, "excludeTurns": True, "model": "gpt-test"}
+    ]
+    # As exec resume sends it: the thread keeps its saved cwd, and only auto review asks.
+    approval = "on-request" if "approvalsReviewer" in permissions else "never"
+    for turn_start in _sent(fake_codex, "turn/start"):
+        assert "cwd" not in turn_start and turn_start["approvalPolicy"] == approval
+
+
+@pytest.mark.asyncio
+async def test_codex_unfixed_permissions_run_an_app_server_that_is_not_kept(
     fake_codex: Path, tmp_path: Path
 ) -> None:
     manager = InvocationManager()
     try:
-        result = await _codex(manager, tmp_path, "resume", "thread-earlier")
+        first = await _codex(manager, tmp_path, "first", options={"effort": "low"})
+        assert first.status is InvocationStatus.SUCCEEDED, first
+        second = await _codex(manager, tmp_path, "second", first.session_id, {"effort": "low"})
+        assert second.status is InvocationStatus.SUCCEEDED, second
+        assert second.session_id == first.session_id
+        assert second.output.split(":")[0] != first.output.split(":")[0]
     finally:
         await manager.shutdown()
-    assert result.status is InvocationStatus.SUCCEEDED, result
-    assert result.output == "exec"
-    (launch,) = [entry["argv"] for entry in _logged(fake_codex) if "argv" in entry]
-    assert launch[:2] == ["exec", "resume"] and launch[-2:] == ["thread-earlier", "-"]
+    assert _launches(fake_codex) == [["app-server"], ["app-server"]]
+    # No permission fields: the app-server resolves them from its config layers.
+    (start,) = _sent(fake_codex, "thread/start")
+    assert start == {"ephemeral": False, "historyMode": "paginated", "threadSource": "user"}
+    (resume,) = _sent(fake_codex, "thread/resume")
+    assert resume == {"threadId": first.session_id, "excludeTurns": True}
+    first_turn, second_turn = _sent(fake_codex, "turn/start")
+    assert first_turn["cwd"] == str(tmp_path) and "cwd" not in second_turn
+    assert first_turn["approvalPolicy"] == second_turn["approvalPolicy"] == "never"
 
 
 @pytest.mark.asyncio
@@ -276,11 +358,13 @@ async def test_codex_app_server_exiting_between_turns_is_not_reused(
         await asyncio.sleep(1.5)
         second = await _codex(manager, tmp_path, "second", first.session_id)
         assert second.status is InvocationStatus.SUCCEEDED, second
-        assert second.output == "exec"
+        assert second.output.split(":")[0] != first.output.split(":")[0]
     finally:
         await manager.shutdown()
-    launches = [entry["argv"][0] for entry in _logged(fake_codex) if "argv" in entry]
-    assert launches == ["app-server", "exec"]
+    assert len(_launches(fake_codex)) == 2
+    assert [resume["threadId"] for resume in _sent(fake_codex, "thread/resume")] == [
+        first.session_id
+    ]
 
 
 @pytest.mark.asyncio
@@ -317,7 +401,9 @@ async def test_codex_app_server_gone_with_its_stdout_held_is_not_reused(
     finally:
         await manager.shutdown()
     assert second.status is InvocationStatus.SUCCEEDED, second
-    assert second.output == "exec"
+    assert [resume["threadId"] for resume in _sent(fake_codex, "thread/resume")] == [
+        first.session_id
+    ]
 
 
 @pytest.mark.asyncio
@@ -336,7 +422,7 @@ async def test_codex_rules_that_do_not_parse_fail_before_a_turn(
 
 
 @pytest.mark.asyncio
-async def test_codex_isolated_run_starts_exec_not_an_app_server(
+async def test_codex_isolated_run_does_not_keep_its_app_server(
     fake_codex: Path, tmp_path: Path
 ) -> None:
     manager = InvocationManager()
@@ -345,10 +431,17 @@ async def test_codex_isolated_run_starts_exec_not_an_app_server(
     )
     try:
         result = await manager.wait(manager.start(request, isolated=True), 30)
+        assert result is not None and result.status is InvocationStatus.SUCCEEDED, result
+        again = await _codex(
+            manager, tmp_path, "again", result.session_id, {"approve_for_me": True}
+        )
+        assert again.status is InvocationStatus.SUCCEEDED, again
     finally:
         await manager.shutdown()
-    assert result is not None and result.output == "exec", result
-    assert [entry["argv"][0] for entry in _logged(fake_codex) if "argv" in entry] == ["exec"]
+    assert [argv[0] for argv in _launches(fake_codex)] == ["app-server", "app-server"]
+    assert [resume["threadId"] for resume in _sent(fake_codex, "thread/resume")] == [
+        result.session_id
+    ]
 
 
 @pytest.mark.asyncio
@@ -366,7 +459,7 @@ async def test_codex_turn_without_id_fails(
 
 
 @pytest.mark.asyncio
-async def test_codex_handshake_failure_is_reported_not_retried_on_exec(
+async def test_codex_handshake_failure_is_reported_not_retried(
     fake_codex: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("FAKE_CODEX_FAIL_INIT", "1")

@@ -30,7 +30,6 @@ from agentnave.members import (
     apply_member,
     list_members,
     read_account_concurrencies,
-    read_claude_interactive,
     read_max_running,
     read_members,
     read_permissions,
@@ -381,7 +380,6 @@ def test_app_file_samples_agree_with_the_tray(
                 raise SettingsFileError("invalid history_retention_days")
             return (
                 read_max_running(),
-                read_claude_interactive(),
                 read_account_concurrencies(),
                 days,
             )
@@ -1204,34 +1202,6 @@ def test_member_list_keeps_mode_settings_and_expands_only_missing_modes(
         assert wildcard.model == "*"
         assert wildcard.modes == (["discussion"] if provider == "claude" else None)
         assert wildcard.default is None
-
-
-def test_claude_interactive_is_on_unless_turned_off_and_explicit_values_win(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
-    monkeypatch.setattr("agentnave.members.read_claude_interactive", read_claude_interactive)
-
-    def no_effort(*_: object) -> None:
-        return None
-
-    monkeypatch.setattr("agentnave.members.cli_default_effort", no_effort)
-    # Without a saved choice Claude runs interactively on supported platforms.
-    assert read_claude_interactive() is True
-    result, applied = apply_member(None, "task", "claude", {}, frozenset())
-    assert result.get("interactive") is True
-    assert "interactive" in applied
-    (tmp_path / "settings.json").write_text('{"version": 1, "claude_interactive": false}')
-    assert read_claude_interactive() is False
-    assert "interactive" not in apply_member(None, "task", "claude", {}, frozenset())[0]
-    (tmp_path / "settings.json").write_text('{"version": 1, "claude_interactive": true}')
-    cases: list[tuple[ProviderName, dict[str, ProviderOption]]] = [
-        ("claude", {"interactive": False}),
-        ("pi", {}),
-    ]
-    for provider, options in cases:
-        result, applied = apply_member(None, "discussion", provider, options, frozenset())
-        assert result.get("interactive") is not True and "interactive" not in applied
 
 
 def test_cooling_clis_disable_seats_and_filter_replacements(

@@ -4,8 +4,8 @@ import os
 from dataclasses import replace
 from datetime import datetime
 
-from agentnave.adapters.base import PreparedCommand
-from agentnave.adapters.claude import ClaudeAdapter
+from agentnave.adapters.base import PreparedCommand, option_args
+from agentnave.adapters.claude import ClaudeAdapter, print_command
 from agentnave.models import InvocationRequest
 
 
@@ -19,7 +19,7 @@ class CodeBuddyAdapter(ClaudeAdapter):
     account_env: str | None = None
     account_home = ""
     host_session_env = ()
-    _supports_interactive = False
+    retired_options = frozenset({"restricted_tools"})
     _options = {
         "model": "--model",
         "effort": "--effort",
@@ -31,8 +31,14 @@ class CodeBuddyAdapter(ClaudeAdapter):
     def quota_reset(self, stdout: bytes, stderr: bytes, now: datetime) -> datetime | None:
         return None
 
+    def option_args(self, request: InvocationRequest) -> tuple[str, ...]:
+        return option_args(request, self._options)
+
+    def can_answer_questions(self, request: InvocationRequest) -> bool:
+        return False
+
     def prepare(self, request: InvocationRequest) -> PreparedCommand:
-        prepared = super().prepare(request)
+        prepared = print_command(self, request)
         if os.environ.get("CODEBUDDY_HOST") != "workbuddy-desktop":
             return prepared
         # The desktop's product selects account-scoped login, which the standalone

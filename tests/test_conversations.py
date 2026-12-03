@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from fake_cli import CLAUDE_OVER_PRINT
 from mcp import Client
 
 import agentnave.conversations_store as conversations_module
@@ -2235,7 +2236,14 @@ asyncio.run(main())
 
     def another_process(manager: str) -> str:
         return subprocess.run(
-            [sys.executable, "-c", child, str(data_root), str(tmp_path), manager],
+            [
+                sys.executable,
+                "-c",
+                CLAUDE_OVER_PRINT + child,
+                str(data_root),
+                str(tmp_path),
+                manager,
+            ],
             capture_output=True,
             text=True,
             check=True,
@@ -5179,10 +5187,7 @@ async def test_isolated_task_rollbacks_resume_summary_errors_and_warnings(
         assert resumed_end["status"] == "succeeded"
         assert resumed_end["session_id"]
         seen = json.loads(str(resumed_end["output"]))
-        assert ["--resume", session_id] == [
-            seen["argv"][seen["argv"].index("--resume")],
-            seen["argv"][seen["argv"].index("--resume") + 1],
-        ]
+        assert f"--resume={session_id}" in seen["argv"]
         assert "separate git worktree" in seen["prompt"]
         summary_err = _data(resumed_end["isolation"])
         assert summary_err["summary_status"] == "error"
@@ -5719,7 +5724,7 @@ def test_isolated_seats_saved_before_adr_0136_run_on_with_the_permission_tier(
     kept: dict[str, ProviderOption] = {"model": "m", "permission_mode": "auto"}
     assert saved("claude", kept) == kept
     assert saved("claude", {**kept, "restricted_tools": False}) == kept
-    # Ordinary agy seats drop the options of its retired print mode; Claude keeps interactive.
+    # Ordinary seats drop the options of their CLI's retired print mode (ADR-0136, ADR-0056).
     agy: dict[str, ProviderOption] = {"model": "m", "dangerously_skip_permissions": True}
     retired: dict[str, ProviderOption] = {
         "interactive": True,
@@ -5727,7 +5732,7 @@ def test_isolated_seats_saved_before_adr_0136_run_on_with_the_permission_tier(
         "project": "old-id",
     }
     assert saved("antigravity", {**agy, **retired}) == agy
-    assert saved("claude", {**kept, "interactive": True}) == {**kept, "interactive": True}
+    assert saved("claude", {**kept, "interactive": True}) == kept
     # A retired CLI's seat loads as saved, so the meeting's other seats still run.
     assert saved("devin", legacy) == legacy
 

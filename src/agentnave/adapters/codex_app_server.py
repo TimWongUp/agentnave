@@ -1,23 +1,30 @@
 """One `codex app-server` thread, turn after turn, owned by the provider supervisor (ADR-0120).
 
-Usage: codex_app_server.py --permissions MODE [--turn-option NAME]... -- <app-server argv>
+Usage: codex_app_server.py --permissions MODE [--sandbox MODE] [--turn-option NAME]...
+       -- <app-server argv>
 
 stdin carries one JSON turn per line: {"session_id", "cwd", "prompt", "model", "effort"}. The
-first line starts a thread; later lines must name it (a cold resume runs `codex exec resume`
-instead, see ADR-0120). Only the options named by --turn-option may be set, so a process is reused
-only by turns that set the same ones: a value can change between turns, but a setting cannot be
-cleared once a turn set it.
+first line starts a thread, or resumes the one it names; later lines must name the thread. Only
+the options named by --turn-option may be set, so a process is reused only by turns that set the
+same ones: a value can change between turns, but a setting cannot be cleared once a turn set it.
+The bridge serves turns until stdin ends, so a run that is not kept writes one turn and closes it.
 
-Requests carry what `codex exec` 0.171 sends its embedded app-server (codex-rs/exec/src/lib.rs):
+--permissions is `approve-for-me` or `bypass` when the dispatch fixed approval, reviewer and
+sandbox, and `config` when the app-server resolves them from its config layers (ADR-0120);
+--sandbox, only with `config`, is the sandbox the caller set through `--config sandbox_mode`.
+
+Requests carry what `codex exec` 0.173 sends its embedded app-server (codex-rs/exec/src/lib.rs):
 no cwd on thread/start (the process's own directory is the default, so starting a thread never
 records project trust), MODE's harness overrides (see _THREAD_OVERRIDES) and nothing else about
 permissions, so the app-server resolves them from the same config layers exec would; each
-turn/start carries the cwd and exec's approval policy. Config warnings are reported as exec
-reports them, on every turn.
+turn/start carries exec's approval policy and, on a started thread, the cwd. thread/resume
+carries what exec sends when the permissions were set for this run (see _resume_overrides) and
+no cwd, so a resume under `config` keeps the permissions the session saved. Config warnings are
+reported as exec reports them, on every turn.
 
 stdout carries the events `codex exec --json` prints, ending every turn with exactly one
 `turn.completed` or `turn.failed`; nothing is written between turns. A protocol failure ends the
-current turn with `turn.failed` and exits 1, never falling back to `codex exec`. An app-server that
+current turn with `turn.failed` and exits 1; there is nothing to fall back to. An app-server that
 exits between turns ends the bridge too, so the service sees the provider gone.
 """
 
@@ -68,7 +75,9 @@ _ITEM_FIELDS = (
 _THREAD_OVERRIDES: dict[str, dict[str, Any]] = {
     "approve-for-me": {},
     "bypass": {"approvalPolicy": "never", "sandbox": "danger-full-access"},
+    "config": {},
 }
+_SANDBOXES = ("read-only", "workspace-write", "danger-full-access")
 _AUTO_REVIEWERS = frozenset({"auto_review", "guardian_subagent"})
 # The config warning the app-server sends when a rules file does not parse, where exec exits
 # before starting a turn (codex-rs/app-server/src/lib.rs exec_policy_config_warning;
@@ -77,7 +86,8 @@ _RULES_ERROR = "Error parsing rules; custom rules not applied."
 _PAGINATED_UNSUPPORTED = "paginated threads require thread/turns/list and thread/items/list support"
 _CAMEL = re.compile(r"(?<=[a-z0-9])([A-Z])")
 _USAGE = (
-    "usage: codex_app_server.py --permissions MODE [--turn-option NAME]... -- <app-server argv>"
+    "usage: codex_app_server.py --permissions MODE [--sandbox MODE] [--turn-option NAME]... "
+    "-- <app-server argv>"
 )
 
 
@@ -288,13 +298,59 @@ class Thread:
     # What exec sends with every turn: the thread's resolved policy under auto review or
     # `--dangerously-bypass-approvals-and-sandbox` (whose never it was resolved from), else never.
     approval: object
+    # exec sends the cwd on a started thread's turn; a resumed thread keeps the one it saved.
+    send_cwd: bool = True
     warnings: list[str] = field(default_factory=list[str])
 
 
-def open_thread(connection: Connection, turn: dict[str, Any], mode: str) -> Thread:
-    """thread/start as exec sends it (thread_start_params_from_config)."""
+def _resume_overrides(mode: str, sandbox: str | None) -> dict[str, Any]:
+    """The permissions exec puts on thread/resume (thread_resume_params_from_config): a fixed
+    mode's resolved values, which replace the session's saved ones; under `config` only a sandbox
+    the caller set, so the rest stays as the session saved it."""
+    if mode == "approve-for-me":
+        return {
+            "approvalPolicy": "on-request",
+            "approvalsReviewer": "auto_review",
+            "sandbox": "workspace-write",
+        }
+    if mode == "bypass":
+        return dict(_THREAD_OVERRIDES["bypass"])
+    return {} if sandbox is None else {"sandbox": sandbox}
+
+
+def _thread(result: dict[str, Any], mode: str, *, send_cwd: bool) -> Thread:
+    thread_id = _object(result.get("thread")).get("id")
+    if not isinstance(thread_id, str) or not thread_id:
+        raise RuntimeError("codex app-server returned no thread id")
+    # The policy the thread resolved is already the one requirements allow, as exec's is.
+    resolved = result.get("approvalPolicy")
+    auto_review = result.get("approvalsReviewer") in _AUTO_REVIEWERS
+    approval = resolved if mode == "bypass" or auto_review else "never"
+    return Thread(thread_id, approval, send_cwd=send_cwd)
+
+
+def resume_thread(
+    connection: Connection, turn: dict[str, Any], mode: str, sandbox: str | None
+) -> Thread:
+    """thread/resume as exec sends it for `codex exec resume <id>` without -C."""
+    params: dict[str, Any] = {
+        "threadId": turn["session_id"],
+        **_resume_overrides(mode, sandbox),
+        "excludeTurns": True,
+    }
+    if turn.get("model") is not None:
+        params["model"] = turn["model"]
+    result = connection.request("thread/resume", params)
+    return _thread(result, mode, send_cwd=False)
+
+
+def open_thread(
+    connection: Connection, turn: dict[str, Any], mode: str, sandbox: str | None = None
+) -> Thread:
+    """thread/start as exec sends it (thread_start_params_from_config), or thread/resume for a
+    turn that names its session."""
     if turn.get("session_id") is not None:
-        raise ValueError("a Codex app-server process starts its own thread; resume runs exec")
+        return resume_thread(connection, turn, mode, sandbox)
     params: dict[str, Any] = {
         **_THREAD_OVERRIDES[mode],
         "ephemeral": False,
@@ -310,13 +366,7 @@ def open_thread(connection: Connection, turn: dict[str, Any], mode: str) -> Thre
             raise
         del params["historyMode"]
         result = connection.request("thread/start", params)
-    thread_id = _object(result.get("thread")).get("id")
-    if not isinstance(thread_id, str) or not thread_id:
-        raise RuntimeError("codex app-server returned no thread id")
-    # The policy the thread resolved is already the one requirements allow, as exec's is.
-    resolved = result.get("approvalPolicy")
-    auto_review = result.get("approvalsReviewer") in _AUTO_REVIEWERS
-    return Thread(thread_id, resolved if mode == "bypass" or auto_review else "never")
+    return _thread(result, mode, send_cwd=True)
 
 
 def warning(message: dict[str, Any], thread_id: str) -> str | None:
@@ -382,7 +432,8 @@ def fail_on_rules_error(connection: Connection) -> None:
 
 
 def run_turn(connection: Connection, thread: Thread, turn: dict[str, Any]) -> None:
-    """turn/start as exec sends it: the cwd and approval policy, nothing else on permissions."""
+    """turn/start as exec sends it: the approval policy and a started thread's cwd, nothing
+    else on permissions."""
     emit({"type": "thread.started", "thread_id": thread.id})
     # A new exec process reports the config's warnings again on every run.
     for text in thread.warnings:
@@ -391,9 +442,10 @@ def run_turn(connection: Connection, thread: Thread, turn: dict[str, Any]) -> No
         "threadId": thread.id,
         "turnTrigger": "exec",
         "input": [{"type": "text", "text": turn["prompt"], "text_elements": []}],
-        "cwd": turn["cwd"],
         "approvalPolicy": thread.approval,
     }
+    if thread.send_cwd:
+        params["cwd"] = turn["cwd"]
     for name in TURN_OPTIONS:
         if turn.get(name) is not None:
             params[name] = turn[name]
@@ -446,7 +498,15 @@ def read_turn(allowed: frozenset[str]) -> dict[str, Any] | None:
     return turn
 
 
-def parse_args(argv: list[str]) -> tuple[str, frozenset[str], list[str]]:
+@dataclass(frozen=True, slots=True)
+class Args:
+    mode: str
+    sandbox: str | None
+    allowed: frozenset[str]
+    command: list[str]
+
+
+def parse_args(argv: list[str]) -> Args:
     if "--" not in argv:
         raise ValueError(_USAGE)
     split = argv.index("--")
@@ -454,30 +514,33 @@ def parse_args(argv: list[str]) -> tuple[str, frozenset[str], list[str]]:
     pairs = list(zip(options[::2], options[1::2], strict=False))
     names = [value for flag, value in pairs if flag == "--turn-option"]
     modes = [value for flag, value in pairs if flag == "--permissions"]
+    sandboxes = [value for flag, value in pairs if flag == "--sandbox"]
     if (
         not command
-        or len(options) != 2 * (len(names) + len(modes))
+        or len(options) != 2 * (len(names) + len(modes) + len(sandboxes))
         or set(names) - set(TURN_OPTIONS)
         or len(modes) != 1
         or modes[0] not in _THREAD_OVERRIDES
+        or len(sandboxes) > 1
+        or (sandboxes and (modes[0] != "config" or sandboxes[0] not in _SANDBOXES))
     ):
         raise ValueError(_USAGE)
-    return modes[0], frozenset(names), command
+    return Args(modes[0], sandboxes[0] if sandboxes else None, frozenset(names), command)
 
 
-def serve(mode: str, allowed: frozenset[str], command: list[str]) -> int:
+def serve(args: Args) -> int:
     connection: Connection | None = None
     thread: Thread | None = None
     try:
-        while (turn := read_turn(allowed)) is not None:
+        while (turn := read_turn(args.allowed)) is not None:
             if connection is None:
-                connection = Connection(command)
+                connection = Connection(args.command)
                 handshake(connection)
             connection.begin_turn()
             if thread is not None:
                 connection.forget_idle()
             if thread is None:
-                thread = open_thread(connection, turn, mode)
+                thread = open_thread(connection, turn, args.mode, args.sandbox)
                 fail_on_rules_error(connection)
             elif turn.get("session_id") != thread.id:
                 raise ValueError(f"this Codex process serves thread {thread.id} only")
@@ -495,11 +558,11 @@ def serve(mode: str, allowed: frozenset[str], command: list[str]) -> int:
 
 def main() -> None:
     try:
-        mode, allowed, command = parse_args(sys.argv[1:])
+        args = parse_args(sys.argv[1:])
     except ValueError as exc:
         emit({"type": "turn.failed", "error": {"message": str(exc)}})
         raise SystemExit(2) from None
-    raise SystemExit(serve(mode, allowed, command))
+    raise SystemExit(serve(args))
 
 
 if __name__ == "__main__":

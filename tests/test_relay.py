@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fake_cli import CLAUDE_OVER_PRINT
 
 from agentnave import relay as launcher
 from agentnave.db import Database
@@ -750,9 +751,7 @@ Record.save = save
 mcp_server.main()
 """
     data = tmp_path / "data"
-    # The real server process does not see the suite's print-only Claude fixture.
     data.mkdir()
-    (data / "settings.json").write_text('{"version": 1, "claude_interactive": false}')
     host = Host(
         tmp_path,
         env={
@@ -762,7 +761,8 @@ mcp_server.main()
             "AGENTNAVE_EXCLUDED_PROVIDERS": "",
             "AGENTNAVE_DATA_DIR": str(data),
         },
-        script_text=bootstrap,
+        # The real server process does not see the suite's print-only Claude fixture.
+        script_text=CLAUDE_OVER_PRINT + bootstrap,
     )
 
     def call(tool: str, **arguments: Any) -> dict[str, Any]:
@@ -1070,7 +1070,6 @@ def test_relay_passes_wait_tasks_through_and_swaps_only_after_they_end(tmp_path:
         (tmp_path / "claude.cmd").write_text(f'@"{sys.executable}" "%~dp0claude.py" %*\n')
     data = tmp_path / "data"
     data.mkdir()
-    (data / "settings.json").write_text('{"version": 1, "claude_interactive": false}')
     host = Host(
         tmp_path,
         env={
@@ -1080,7 +1079,7 @@ def test_relay_passes_wait_tasks_through_and_swaps_only_after_they_end(tmp_path:
             "AGENTNAVE_EXCLUDED_PROVIDERS": "",
             "AGENTNAVE_DATA_DIR": str(data),
         },
-        script_text="from agentnave import mcp_server\nmcp_server.main()\n",
+        script_text=CLAUDE_OVER_PRINT + "from agentnave import mcp_server\nmcp_server.main()\n",
     )
     meta: dict[str, Any] = {
         "io.modelcontextprotocol/protocolVersion": "2026-07-28",

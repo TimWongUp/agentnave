@@ -62,7 +62,7 @@ _MODES = frozenset({"auto", "bypassPermissions"})
 # A Claude Code session exports these to what it launches; a claude started with them acts as part
 # of that session (its id, messaging socket and token, effort, the app it records as its
 # entrypoint, the host's account and login refresh). Dispatched Claude never keeps them, on every
-# path: interactive, `--print` and the usage query (ADR-0056, ADR-0108).
+# path: the interactive run and the usage query (ADR-0056, ADR-0108).
 HOST_SESSION_ENV = (
     "CLAUDECODE",
     "CLAUDE_CODE_ENTRYPOINT",
@@ -112,15 +112,38 @@ def _result_capture() -> Callable[[bytes], bytes]:
     return capture
 
 
+def print_command(adapter: ClaudeAdapter, request: InvocationRequest) -> PreparedCommand:
+    """One `--print` stream-json run, the contract CodeBuddy keeps; Claude itself only runs
+    interactively (ADR-0056)."""
+    argv = [
+        adapter.executable_path(),
+        "--print",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+    ]
+    if request.session_id is not None:
+        argv.append(f"--resume={request.session_id}")
+    argv.extend(adapter.option_args(request))
+    return PreparedCommand(
+        tuple(argv),
+        request.cwd,
+        request.prompt.encode(),
+        capture_line=_result_capture(),
+        unset_env=adapter.host_session_env,
+    )
+
+
 class ClaudeAdapter(AdapterHooks):
     name = "claude"
-    options_description = "permission_mode, permission_fallback (auto or bypassPermissions; set by the permission tier), agent, fallback_model, max_budget_usd, interactive (boolean; interactive Claude runtime)"
+    options_description = "permission_mode, permission_fallback (auto or bypassPermissions; set by the permission tier), agent, fallback_model, max_budget_usd"
     executable = "claude"
     account_env: str | None = "CLAUDE_CONFIG_DIR"
     account_home = "~/.claude"
     host_session_env: tuple[str, ...] = HOST_SESSION_ENV
-    # Claude-only extras: the interactive runtime and the permission tier's fallback mode.
-    _supports_interactive = True
+    # Dispatch only runs interactively now (ADR-0056); a seat saved with the old switch drops it.
+    retired_options = frozenset({"restricted_tools", "interactive"})
     _options = {
         "model": "--model",
         "effort": "--effort",
@@ -131,21 +154,16 @@ class ClaudeAdapter(AdapterHooks):
     }
 
     def option_args(self, request: InvocationRequest) -> tuple[str, ...]:
-        if self._supports_interactive:
-            options = dict(request.provider_options)
-            interactive = options.pop("interactive", False)
-            if not isinstance(interactive, bool):
-                raise ValueError("interactive must be a boolean")
-            fallback = options.pop("permission_fallback", None)
-            if fallback is not None and (
-                fallback not in _MODES or options.get("permission_mode") not in _MODES - {fallback}
-            ):
-                raise ValueError(
-                    "permission_fallback must be auto or bypassPermissions, "
-                    "with permission_mode set to the other one"
-                )
-            request = replace(request, provider_options=options)
-        return option_args(request, self._options)
+        options = dict(request.provider_options)
+        fallback = options.pop("permission_fallback", None)
+        if fallback is not None and (
+            fallback not in _MODES or options.get("permission_mode") not in _MODES - {fallback}
+        ):
+            raise ValueError(
+                "permission_fallback must be auto or bypassPermissions, "
+                "with permission_mode set to the other one"
+            )
+        return option_args(replace(request, provider_options=options), self._options)
 
     def executable_path(self) -> str:
         return resolve_executable(self.executable)
@@ -153,67 +171,32 @@ class ClaudeAdapter(AdapterHooks):
     def prepare(self, request: InvocationRequest) -> PreparedCommand:
         options = self.option_args(request)
         fallback = request.provider_options.get("permission_fallback")
-        if self._supports_interactive and request.provider_options.get("interactive") is True:
-            argv = [
-                sys.executable,
-                "-I",
-                "-m",
-                "agentnave.claude_tui",
-                "run",
-                "--claude",
-                self.executable_path(),
-            ]
-            if request.session_id is not None:
-                argv.extend(("--resume", request.session_id))
-            if isinstance(fallback, str):
-                argv.extend(("--fallback", fallback))
-            argv.extend(("--", *options))
-            return PreparedCommand(
-                tuple(argv),
-                request.cwd,
-                (json.dumps({"prompt": request.prompt}, ensure_ascii=False) + "\n").encode(),
-                capture_line=_result_capture(),
-                keep_stdin_open=True,
-                unset_env=self.host_session_env,
-                temp_dir_env="AGENTNAVE_CLAUDE_TMP" if os.name == "nt" else None,
-            )
         argv = [
+            sys.executable,
+            "-I",
+            "-m",
+            "agentnave.claude_tui",
+            "run",
+            "--claude",
             self.executable_path(),
-            "--print",
-            "--output-format",
-            "stream-json",
-            "--verbose",
-            "--include-partial-messages",
         ]
         if request.session_id is not None:
-            argv.append(f"--resume={request.session_id}")
-        argv.extend(options)
-        if isinstance(fallback, str) and os.path.isabs(argv[0]):
-            # A missing CLI keeps the direct command, so its launch error stays a launch error.
-            claude = argv.pop(0)
-            argv = [
-                sys.executable,
-                "-I",
-                "-m",
-                "agentnave.claude_tui",
-                "print",
-                "--claude",
-                claude,
-                "--fallback",
-                fallback,
-                "--",
-                *argv,
-            ]
+            argv.extend(("--resume", request.session_id))
+        if isinstance(fallback, str):
+            argv.extend(("--fallback", fallback))
+        argv.extend(("--", *options))
         return PreparedCommand(
             tuple(argv),
             request.cwd,
-            request.prompt.encode(),
+            (json.dumps({"prompt": request.prompt}, ensure_ascii=False) + "\n").encode(),
             capture_line=_result_capture(),
+            keep_stdin_open=True,
             unset_env=self.host_session_env,
+            temp_dir_env="AGENTNAVE_CLAUDE_TMP" if os.name == "nt" else None,
         )
 
     def can_answer_questions(self, request: InvocationRequest) -> bool:
-        return self._supports_interactive and request.provider_options.get("interactive") is True
+        return True
 
     def prompt_event(self, event: dict[str, object]) -> NativePrompt | None:
         return prompt_from_event(event)

@@ -10,6 +10,7 @@ import re
 import shutil
 import sys
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -88,8 +89,9 @@ def _skip_oversized_line(head: bytes) -> bool:
 
 
 def _fixed_permissions(options: Mapping[str, ProviderOption]) -> str | None:
-    """The bridge's permission mode when the options alone fix approval, reviewer and sandbox
-    (ADR-0120); otherwise Codex resolves them from the user's config, so exec runs the task."""
+    """The bridge's permission mode when the options alone fix approval, reviewer and sandbox,
+    so its process may be kept (ADR-0120); otherwise the app-server resolves them from the
+    user's config and the process ends with its turn."""
     if options.get("approve_for_me") is True:
         return "approve-for-me"
     if options.get("dangerously_bypass_approvals_and_sandbox") is True:
@@ -316,62 +318,46 @@ class CodexAdapter(AdapterHooks):
                 "dangerously_bypass_approvals_and_sandbox"
             )
 
+        # The app-server's config overrides: what `codex exec` turned these options into, so
+        # permissions resolve from the same layers. Model and effort travel with each turn, and
+        # bypass with the thread's harness overrides.
         argv: list[str] = []
         for key, value in request.provider_options.items():
-            # Old services/seats retain this key; prepare adds it once because Codex rejects duplicates.
-            if key == "skip_git_repo_check":
+            if key in ("skip_git_repo_check", "model", "effort"):
                 continue
-            if key == "model":
-                argv.extend(("--model", str(value)))
-            elif key == "effort":
-                argv.extend(("--config", f"model_reasoning_effort={value}"))
-            elif key == "sandbox":
+            if key == "sandbox":
                 if value not in self._sandboxes:
                     raise ValueError("codex sandbox must be one of: " + ", ".join(self._sandboxes))
-                # `exec resume` has no --sandbox flag; the config key works for both.
                 argv.extend(("--config", f'sandbox_mode="{value}"'))
             elif not isinstance(value, bool):
                 raise ValueError(f"codex option {key} must be a boolean")
-            elif value and key == "approve_for_me" and request.session_id is not None:
-                # `exec resume` has no --approve-for-me; these are the settings it applies.
+            elif value and key == "approve_for_me":
+                # The settings `codex exec --approve-for-me` applies (ADR-0032).
                 for setting in (
-                    'approval_policy="on-request"',
                     'approvals_reviewer="auto_review"',
+                    'approval_policy="on-request"',
                     'sandbox_mode="workspace-write"',
                 ):
                     argv.extend(("--config", setting))
-            elif value:
-                argv.append("--" + key.replace("_", "-"))
-
         return tuple(argv)
 
     def prepare(self, request: InvocationRequest) -> PreparedCommand:
+        """Every run goes through a bridge to `codex app-server` (ADR-0120). Fixed permissions
+        let its process serve the thread's later turns; any other run, and a run that would not
+        be kept, ends the process with its turn."""
         # Options are checked first, so a missing install never hides an invalid request.
-        options = self.option_args(request)
+        overrides = self.option_args(request)
         source = _source()
         executable = _codex_executable(source)
         if source is not None and executable == "codex":
             name = "桌面端内置" if source == "desktop" else "独立"
             raise FileNotFoundError(f"指定的 Codex {name} CLI 不可用；请在员工设置中更换来源")
-        exec_command = self._exec_command(request, executable, options)
-        mode = _fixed_permissions(request.provider_options)
-        if mode is None:
-            return exec_command
-        # A kept process serves the next turns of the thread it started; a run that would not
-        # be kept, and any other resume, runs exec, which resolves its permissions itself.
-        return self._app_server_command(request, executable, mode, exec_command)
-
-    def _app_server_command(
-        self,
-        request: InvocationRequest,
-        executable: str,
-        mode: str,
-        unkept: PreparedCommand,
-    ) -> PreparedCommand:
-        """A bridge to `codex app-server` that can serve the thread's later turns (ADR-0120),
-        started with exec's config overrides; model and effort travel with each turn."""
         options = request.provider_options
+        mode = _fixed_permissions(options)
         argv = [sys.executable, "-I", str(Path(__file__).with_name("codex_app_server.py"))]
+        argv.extend(("--permissions", mode or "config"))
+        if mode is None and "sandbox" in options:
+            argv.extend(("--sandbox", str(options["sandbox"])))
         turn: dict[str, object] = {
             "session_id": request.session_id,
             "cwd": str(request.cwd),
@@ -381,52 +367,22 @@ class CodexAdapter(AdapterHooks):
             turn[name] = None if name not in options else str(options[name])
             if name in options:
                 argv.extend(("--turn-option", name))
-        argv.extend(("--permissions", mode, "--", executable, "app-server"))
-        if mode == "approve-for-me":
-            # The config overrides `codex exec --approve-for-me` adds, so the sandbox expands
-            # from the same layers as exec's.
-            for setting in (
-                'approvals_reviewer="auto_review"',
-                'approval_policy="on-request"',
-                'sandbox_mode="workspace-write"',
-            ):
-                argv.extend(("--config", setting))
-        return PreparedCommand(
+        argv.extend(("--", executable, "app-server", *overrides))
+        once = PreparedCommand(
             tuple(argv),
             request.cwd,
             json.dumps(turn, ensure_ascii=False).encode() + b"\n",
             capture_line=_capture_line,
             skip_oversized_line=_skip_oversized_line,
+        )
+        if mode is None:
+            return once
+        return replace(
+            once,
             keep_alive=True,
             launch_inputs=partial(_launch_inputs, request.cwd, executable),
             session_state=partial(_rollout_state, request.cwd),
-            unkept=unkept,
-        )
-
-    def _exec_command(
-        self,
-        request: InvocationRequest,
-        executable: str,
-        options: tuple[str, ...],
-    ) -> PreparedCommand:
-        argv = [executable, "exec"]
-        if request.session_id is not None:
-            argv.append("resume")
-        argv.append("--json")
-        # Always allowed outside a Git repository: a dispatched task's cwd is chosen by the boss
-        # and may not be a repo, and Codex otherwise refuses to run at all.
-        argv.append("--skip-git-repo-check")
-        argv.extend(options)
-
-        if request.session_id is not None:
-            argv.append(request.session_id)
-        argv.append("-")
-        return PreparedCommand(
-            tuple(argv),
-            request.cwd,
-            request.prompt.encode(),
-            capture_line=_capture_line,
-            skip_oversized_line=_skip_oversized_line,
+            unkept=once,
         )
 
     def session_model(self, session_id: str | None, *, since: datetime) -> str | None:

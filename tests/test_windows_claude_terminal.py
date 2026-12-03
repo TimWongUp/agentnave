@@ -17,6 +17,8 @@ from agentnave.core import InvocationManager
 from agentnave.models import InvocationRequest
 from agentnave.processes import spawn_process, terminate_process_tree
 
+pytestmark = pytest.mark.claude_tui
+
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows pseudoconsole")
 def test_terminal_reads_and_writes_under_conpty() -> None:
@@ -100,9 +102,7 @@ time.sleep(60)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))
     adapter = ClaudeAdapter()
     monkeypatch.setattr(adapter, "executable_path", lambda: str(wrapper))
-    command = adapter.prepare(
-        InvocationRequest("claude", "你好 hello", tmp_path, provider_options={"interactive": True})
-    )
+    command = adapter.prepare(InvocationRequest("claude", "你好 hello", tmp_path))
     supervised = await spawn_process(command.argv, tmp_path)
     process = supervised.process
     assert process.stdin is not None and process.stdout is not None and process.stderr is not None
@@ -189,7 +189,7 @@ async def test_cancelling_invocation_removes_private_hook_files(
 
     monkeypatch.setattr(ClaudeAdapter, "executable_path", executable)
     manager = InvocationManager()
-    request = InvocationRequest("claude", "hello", tmp_path, provider_options={"interactive": True})
+    request = InvocationRequest("claude", "hello", tmp_path)
     invocation = manager.start(request)
     try:
         async with asyncio.timeout(15):
