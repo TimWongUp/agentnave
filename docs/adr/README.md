@@ -30,7 +30,7 @@
 | 0028 | [默认模型与档位跟随 CLI 自身设置](0028-follow-cli-default-model.md) | 部分取代 | 0035、0042、0062、0144 |
 | 0029 | [设置页只提供选择，不提供手填输入](0029-settings-without-free-text.md) | 部分取代 | 0032、0035、0037、0044、0108、0115、0118、0123、0126 |
 | 0030 | [App「技能」页提供可选 Skill，评审门控为首个，评审工位在 App 设置](0030-optional-review-gate-skill.md) | 部分取代 | 0036、0037、0038、0121、0140 |
-| 0031 | [单向编排使用派发指令约束](0031-prompt-only-orchestration.md) | 部分修订 | 0043、0143 |
+| 0031 | [单向编排使用派发指令约束](0031-prompt-only-orchestration.md) | 部分修订 | 0043、0143、0144 |
 | 0032 | [App 按 CLI 设权限档位](0032-cli-permission-tiers.md) | 部分取代 | 0057、0059、0076、0136、0141 |
 | 0033 | [boss 工作区交接](0033-boss-workspace-handover.md) | 部分取代 | 0048、0099 |
 | 0034 | [模型与档位以 CLI 自己给出的为准](0034-models-and-efforts-from-each-cli.md) | 部分修订 | 0075 |
@@ -134,7 +134,7 @@
 | 0140 | [评审工位收敛为三槽位并解耦审查视角，统一落入 `review-slots.json`](0140-review-slots-and-lens-decoupling.md) | 已接受 | — |
 | 0141 | [Antigravity 员工派发改用 ACP](0141-antigravity-runs-over-acp.md) | 已接受 | — |
 | 0142 | [通用上下文传输底座](0142-structured-context-transport-base.md) | 已接受 | — |
-| 0143 | [二楼受控协作与高级编排层](0143-layer2-controlled-collab-and-queue.md) | 已接受 | — |
+| 0143 | [二楼受控协作与高级编排层](0143-layer2-controlled-collab-and-queue.md) | 部分修订 | 0144 |
 | 0144 | [bot 是挂在工位上的专项子代理，跑在干净的 CLI 里](0144-bots-as-seat-bound-specialist-subagents.md) | 已接受 | — |
 
 ## 已取代或撤销

@@ -2,12 +2,13 @@
 
 - 状态：已接受
 - 日期：2026-12-02
-- 修订 [ADR-0028](0028-follow-cli-default-model.md)、[ADR-0043](0043-service-prompt-instructions.md)：派发 bot 时，服务在共用派发说明之外附上用户为这个 bot 写的人设与记忆，标为 bot 材料；服务不另加任何别的内容，Adapter 仍不增补 prompt。
+- 修订 [ADR-0028](0028-follow-cli-default-model.md)、[ADR-0043](0043-service-prompt-instructions.md)：派发 bot 时，服务在共用派发说明之外附上用户为这个 bot 写的人设与记忆，标为 bot 材料；除此之外只在 bot 有团队名单时附上派活用法与名单（第 9 节），Adapter 仍不增补 prompt。
 - 修订 [ADR-0108](0108-multi-account-isolation.md)：新增 **bot 账号**，托管目录扩展到 Codex 与 Antigravity，且 bot 账号的目录不同步 AgentNave 接入，也不同步个人配置。
 - 修订 [ADR-0113](0113-chat-desktop-split-out.md)「使用真实 HOME 与真实登录」：bot 账号是用户为 bot 明确建立的例外，普通员工与 boss 不受影响。
 - 修订 [ADR-0121](0121-t3-code-orchestration.md)：T3 主线程选中绑定 bot 的工位时，改由 AgentNave 派发并写入历史；T3 主线程的 `start_agent` 只对 bot 放开。
 - 修订 [ADR-0038](0038-role-applies-app-seat.md)、[ADR-0087](0087-decision-model-recommends-seats.md)：工位除了绑定 CLI、账号与模型，也可以绑定一个 bot。
 - 补充 [ADR-0139](0139-remove-derived-sessions-plain-terminal.md)：内嵌终端可以在 bot 的家目录里、用 bot 账号打开 CLI，供用户调教 bot；终端仍只当终端。
+- 修订 [ADR-0031](0031-prompt-only-orchestration.md)、[ADR-0143](0143-layer2-controlled-collab-and-queue.md)：有团队名单的 bot 可以经受控通道多用两个原语，给名单内的 bot 或工位派活、答复下级的提问；其余子代理仍只有 4 个纯数据原语，仍不转派（第 9 节）。
 - 沿用：[ADR-0031](0031-prompt-only-orchestration.md)（子代理不接入主 AgentNave MCP）、[ADR-0032](0032-cli-permission-tiers.md)（权限档位）、[ADR-0142](0142-structured-context-transport-base.md)（交付头）。
 
 ## 背景
@@ -19,12 +20,13 @@
 - Orca（MIT）、Hermes Bot Mode、Grok Bot 与 DS-Bot（Apache-2.0）都把 bot 做成「一份预设加一条长期会话」，预设包括 CLI、模型、人设、记忆和权限。
 - 能被别的 agent 当子代理调用的只有 DS-Bot（本机 HTTP 网关加 MCP）和 DeepSeek Harness（ACP、headless）；Orca 只能用自己的命令行，Grok Bot 只有 webhook。
 - DS-Bot 的 CLI bot 默认用 CLI 自己的配置目录，全局规则和 Skill 照常加载；可选的隔离 profile 只支持 Claude Code（`CLAUDE_CONFIG_DIR`）和 Codex（`CODEX_HOME`），并用 `--append-system-prompt` 把团队说明加进提示词。T3 Code 给 Antigravity 设私有 `GEMINI_HOME`，但本机 Antigravity CLI 1.5.21 实测不认这个变量（第 8 节）。
+- bot 之间派活：DS-Bot 用 `delegate_work` 把活交给团队里的另一个 bot，结果默认回给发起方，并检测 bot 之间来回踢皮球；Hermes 的 `delegate_task` 默认不让子代理再派，嵌套深度可配。Orca 的 bot 自己不写代码，代码活一律交给 worker。
 
 ## 决定
 
 ### 1. 定位
 
-**bot** 是用户在 App 里建立的专项子代理：由 boss 调用，用户平时只跟 boss 说话。bot 比普通工位多三样东西：用户写的人设、会积累的记忆、一个干净的 CLI 运行环境。bot 不能派活、不能开会。
+**bot** 是用户在 App 里建立的专项子代理：由 boss 调用，用户平时只跟 boss 说话。bot 比普通工位多三样东西：用户写的人设、会积累的记忆、一个干净的 CLI 运行环境。bot 可以按用户配的团队名单给别的 bot 或工位派活（第 9 节），不能开会。
 
 ### 2. 组成与存放
 
@@ -44,7 +46,7 @@
 
 ### 5. 人设与记忆由服务附上
 
-- 服务在共用派发说明之外，附上这个 bot 的人设与记忆，标为「用户为该 bot 写的材料」。只附用户写的内容，不加别的说明；Adapter 仍不增补 prompt。
+- 服务在共用派发说明之外，附上这个 bot 的人设与记忆，标为「用户为该 bot 写的材料」。只附用户写的内容，不加别的说明；有团队名单时另按第 9 节附上派活用法与名单。Adapter 仍不增补 prompt。
 - 工作目录由 boss 照常决定，可以是仓库或隔离目录，bot 不需要进入自己的家目录就能拿到人设和记忆。
 - 记忆只由服务追加：bot 在回复的交付头里写下要记住的事，服务在任务成功结束后，把这些内容在文件锁保护下追加进记忆文件。bot 不直接写自己的家目录，因此不必放宽它的写权限，同一个 bot 被同时派出多份任务时也不会互相覆盖。
 
@@ -73,11 +75,35 @@
 5. **Claude 关闭账号连接器**：环境变量 `ENABLE_CLAUDEAI_MCP_SERVERS=false` 关闭全部；项目级设置 `deniedMcpServers` 可以关掉指定的一个，但只在工作目录是该项目时生效，派去别的仓库时要另行传入，尚未验证。
 6. **原生读取人设与项目级配置**：三家在 bot 家目录里都能读到人设文件（Claude 读 `CLAUDE.md`，Codex 与 Antigravity 读 `AGENTS.md`）。Claude 会读取项目级 `.mcp.json`，但要先批准；Codex 在 bot 账号里把家目录标为信任后，项目级 `.codex/config.toml` 里的 MCP 能生效；Antigravity 没有找到工作区级的 MCP 配置，只能按 bot 账号配置。另外，Claude 不加载位于会话临时目录（scratchpad）中的 `CLAUDE.md`，bot 家目录不能放在那类位置。
 
+### 9. bot 之间派活
+
+例子：boss 把生成视频的任务交给视频 bot；视频 bot 把找资料的活派给探索 bot；探索 bot 再派子代理分头搜索，汇总后交回视频 bot。
+
+**团队名单就是授权。** 每个 bot 的设置里有一份团队名单，可以放其他 bot，也可以放 AgentNave 启动的工位（固定工位、自定义工位）。bot 只能派给名单内的对象，派活时点名，不经决策模型；被点名的工位主选不可用时，备选顺位照常生效。名单为空的 bot 与第 1 版相同，只干活不派活。bot 不在 T3 里运行，所以名单里不能放 T3 工位。每次派活不需要 boss 审批。
+
+**通道。** bot 仍不接入主 AgentNave MCP。有团队名单的 bot 在 ADR-0143 的受控通道里多两个原语：派活、答复下级提问。名单为空的 bot 和普通子代理没有这两个原语。服务按 ADR-0143 附用法说明的做法，给这类 bot 附上派活用法和名单，名单里每一项只写名称和用户写的一句话简介。
+
+**派活立即返回，上级靠服务叫醒。** 派活原语只返回任务号，不等结果；不提供等待原语。上级派完活后结束本轮。这一轮派出的活全部到达终态后，服务续接上级的原生会话，把结果作为新一轮消息送回，内容标为数据而非指令；下级失败或被取消时，也照实送回。上级本轮还没结束时，结果等本轮结束后再送。续接复用 ADR-0143 轮间队列的会话续接，boss 看到的上级任务在整个过程中一直是运行中，boss 等待它的方式不变。第一期支持的三家 CLI 都能按 `session_id` 续接。
+
+**沟通只沿派活关系。** 下级用 `ask` 提问时，问题送给派它的上级 bot，不送给 boss；上级正在等待时，服务立即续接它并送上问题；上级用答复原语回答。bot 之间不做自由聊天。
+
+**防套娃与任务树。**
+
+- 深度：boss 派出的 bot 是第 1 层，最多到第 3 层；第 3 层不能再经 AgentNave 派活。
+- 不成环：不能派给上游链条里已经出现的 bot。
+- 并发：整棵树照常受服务的同时运行上限与单账号并发上限约束，不另设上限。
+- 取消上级时，它下面的整棵树一起取消；服务重启时整棵树一起丢失，与其他 Invocation 相同。
+- 历史记下每个任务由谁派出；boss 只收到最上层 bot 的结果，整棵树在托盘里查看。
+
+**读写。** 下级默认只读。需要写文件时，派活时必须给它一个隔离目录，不能和上级写同一个目录；合并由上级负责。
+
+**CLI 原生子代理不管。** bot 在 bot 账号里使用 CLI 自带的子代理（例如 Claude 的 Explore），AgentNave 不加开关，也不计入深度。原生子代理和 bot 共用同一进程环境，调用派活原语时算作这个 bot 自己调用。
+
 ## 不做
 
 - 不做自绘聊天界面，也不让 bot 接入 IM、邮件等外部触发；这类需求另立 ADR。
 - 不开 HTTP 端口给外部调用，宿主只经现有 stdio MCP 派发 bot。
-- bot 不能派活、不能开会。
+- bot 不能开会；bot 之间不做自由聊天；不给 bot 等待原语，也不提供同步等待。
 - 不做每个 bot 单独一份配置目录；需要不同的 Skill 或服务时，换一个 bot 账号。
 
 ## 取舍
@@ -86,3 +112,6 @@
 - **服务附人设，而不是靠 CLI 原生读家目录。** bot 被派去改仓库时，工作目录不在家目录，原生读取就失效。由服务附上，内容只来自用户自己写的 bot 材料，和服务现有的派发说明同属一类，ADR-0028 守住的「不替用户加内容」不受影响。
 - **记忆由服务追加，而不是 bot 自己写。** bot 自己写要给它开家目录的写权限，并行任务还会互相覆盖；改由服务追加，只用一个写入方。代价是 bot 只能追加，整理和删改要用户在调教终端里做。
 - **共用 bot 账号，而不是每个 bot 一份目录。** 每个 bot 一份目录能让 Skill 和服务精确到单个 bot，但每建一个 bot 都要重新登录；共用账号时，按 bot 账号分组已经能满足大多数场景。
+- **派活后由服务叫醒，而不是上级同步等待。** boss 的会话归宿主管，AgentNave 叫不醒它，所以 boss 的等待依赖宿主的后台机制（ADR-0114、ADR-0131）。bot 的会话由服务启动、服务持有 `session_id`，可以直接续接。同步等待会撞上 shell 命令和 MCP 调用的超时，长任务撑不住；改成回调之后，代价是每次叫醒都要冷启动一次 CLI，下级跑得比提示缓存寿命长时，续接还要全价重读上下文。这部分成本暂时接受。
+- **团队名单授权，而不是 boss 逐次审批。** 逐次审批会让 boss 卡在中间，回调链就断了；名单由用户在 App 里配置，作用相当于用户事先授权。代价是名单内的派活不经 boss 判断，额度消耗要在托盘的任务树里看。
+- **不管原生子代理，而不是加开关。** 原生子代理跑在 bot 账号的干净环境里，风险低；各家关闭它的方式也不统一，加开关等于为每家各做一套。DS-Bot 同样不限制。

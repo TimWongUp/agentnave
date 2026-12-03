@@ -194,8 +194,12 @@ _Avoid_: 编排引擎、调度
 _Avoid_: 动态工位、智能调度
 
 **bot**:
-用户在 **Tray App** 中建立、由 **Manager** 调用的专项子代理，绑定 **Provider**、**bot 账号**、模型与可选档位，自带用户写的人设与只由服务追加的记忆；可挂在任一类工位上代替直接绑定的模型，只经 **AgentNave** 派发，不能派活或开会（[ADR-0144](docs/adr/0144-bots-as-seat-bound-specialist-subagents.md)）。
+用户在 **Tray App** 中建立、由 **Manager** 调用的专项子代理，绑定 **Provider**、**bot 账号**、模型与可选档位，自带用户写的人设与只由服务追加的记忆；可挂在任一类工位上代替直接绑定的模型，只经 **AgentNave** 派发；可按 **团队名单** 给其他 bot 或工位派活，不能开会（[ADR-0144](docs/adr/0144-bots-as-seat-bound-specialist-subagents.md)）。
 _Avoid_: 派生会话、机器人、长期会话（bot 每次派发开新线程）
+
+**团队名单（Bot Team）**:
+**bot** 设置里允许它派活的 bot 与工位列表，是 bot 派活的唯一授权；下级结果由服务续接上级会话送回，最多 3 层、不成环（[ADR-0144](docs/adr/0144-bots-as-seat-bound-specialist-subagents.md)）。
+_Avoid_: bot 群聊、协作组
 
 **bot 账号（Bot Account）**:
 专供 **bot** 使用的 **托管目录**，按 **Provider** 与登录账号各建一份、可被多个 bot 共用；不同步用户个人配置，也不同步 **AgentNave** 接入、编排规则块与 Skill，bot 能用的服务以其中的 CLI 配置与账号连接器为准。
