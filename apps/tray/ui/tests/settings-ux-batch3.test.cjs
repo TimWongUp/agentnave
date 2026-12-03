@@ -292,6 +292,11 @@ test("host card splits a Windows path at its last backslash so the directory can
   await new Promise(setImmediate);
   await new Promise(setImmediate);
   assert.deepEqual(parts("config.toml"), ["~/.codex/", "config.toml"]);
+  hosts = [host("mixed", "C:\\Users\\someone/.grok/user-settings.json")];
+  getEl("refresh-hosts").listeners.click[0]();
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  assert.deepEqual(parts("user-settings.json"), ["~/.grok/", "user-settings.json"]);
 });
 
 test("#14 settings-layout.css avoids darkening active segment buttons on hover", () => {

@@ -45,7 +45,7 @@ const say = (text, bad = false) => {
   $("notice").classList.toggle("error", bad);
 };
 const shortPath = (p) =>
-  String(p || "").replace(/^(\/Users|\/home)\/[^/]+|^[A-Za-z]:\\Users\\[^\\]+/, "~");
+  String(p || "").replace(/^(\/Users|\/home)\/[^/]+|^[A-Za-z]:\\Users\\[^\\/]+/, "~");
 const reloadPending = (host) => ["required", "unverified"].includes(host.reload?.state);
 // Connected bosses first; the rest keep their order below them.
 const chosen = (host) => (host.layers || []).some((l) => l.has_entry && l.scope !== "project");
