@@ -151,6 +151,7 @@ def request(
     )
 
 
+@pytest.mark.claude_tui
 def test_claude_adapter_only_passes_transport_and_explicit_options(tmp_path: Path) -> None:
     prepared = ClaudeAdapter().prepare(
         request(
@@ -162,19 +163,22 @@ def test_claude_adapter_only_passes_transport_and_explicit_options(tmp_path: Pat
     )
 
     assert prepared.argv == (
+        sys.executable,
+        "-I",
+        "-m",
+        "agentnave.claude_tui",
+        "run",
+        "--claude",
         "claude",
-        "--print",
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--include-partial-messages",
-        "--resume=session-1",
+        "--resume",
+        "session-1",
+        "--",
         "--model",
         "sonnet",
         "--effort",
         "high",
     )
-    assert prepared.stdin == b"do the task"
+    assert prepared.stdin == b'{"prompt": "do the task"}\n'
 
 
 def test_claude_adapter_preserves_result_and_session() -> None:
@@ -1483,6 +1487,7 @@ def test_grok_invalid_prompt_encoding_does_not_create_temp_file(
         GrokAdapter().prepare(invalid)
 
 
+@pytest.mark.claude_tui
 def test_adapter_rejects_implicit_or_unknown_provider_overrides(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="unsupported claude options"):
         ClaudeAdapter().prepare(
