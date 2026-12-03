@@ -1,7 +1,8 @@
-//! The accounts page's routes: list, sign-in state, create, link, rename, sign in and remove. Every
-//! write answers with the accounts as they are afterwards.
+//! The accounts page's routes: list, sign-in state, create, link, rename, sign in and remove, for
+//! named and bot accounts alike. Every write answers with the accounts as they are afterwards. Only
+//! a named account's folder is synced; a bot account's is left as the CLI makes it.
 
-use super::{Account, auth, link, remove};
+use super::{Account, Kind, auth, link, remove};
 use crate::hosts::Hosts;
 use crate::response::{self, Response};
 use serde_json::{Value, json};
@@ -32,6 +33,9 @@ pub(crate) fn request(
         ("GET", "/app/accounts/status") => status(ctx, query),
         (_, "/app/accounts/create") => {
             response::post(method, action, body, |payload| create(ctx, &payload))
+        }
+        (_, "/app/accounts/create-bot") => {
+            response::post(method, action, body, |payload| create_bot(ctx, &payload))
         }
         ("GET", "/app/accounts/discover") => discover(ctx),
         (_, "/app/accounts/link") => {
@@ -81,6 +85,10 @@ fn status(ctx: &Context, query: &str) -> Response {
             auth::status((dir != ctx.home.join(".claude")).then_some(dir.as_path()))
         }
         Some(id) => match registered(ctx, id) {
+            // Only Claude tells its sign-in state.
+            Ok(account) if account.provider != super::PROVIDER => {
+                return Response::error(400, "这个 CLI 不提供登录状态");
+            }
             Ok(account) => auth::status(Some(&account.dir)),
             Err(reply) => return reply,
         },
@@ -109,6 +117,18 @@ fn create(ctx: &Context, payload: &Value) -> Response {
     }))
 }
 
+/// A bot account gets its folder and nothing else: no connection, rules or Skill.
+fn create_bot(ctx: &Context, payload: &Value) -> Response {
+    let provider = payload["provider"].as_str().unwrap_or_default();
+    let label = payload["label"].as_str().unwrap_or_default();
+    match super::create_bot(ctx.root, &ctx.home, provider, label) {
+        Ok(account) => Response::json(&json!({
+            "account": account.value(), "state": super::state(ctx.root)
+        })),
+        Err(error) => Response::error(400, &error),
+    }
+}
+
 /// The folders a scan of the home folder finds that can be linked, with their sign-in states.
 fn discover(ctx: &Context) -> Response {
     let accounts = match super::read(ctx.root) {
@@ -116,7 +136,9 @@ fn discover(ctx: &Context) -> Response {
         Err(error) => return Response::error(409, &error),
     };
     let dirs = link::discover(&ctx.home, &default_dir(ctx), &accounts);
-    Response::json(&json!({"candidates": link::candidates(&dirs, auth::program().as_deref())}))
+    Response::json(
+        &json!({"candidates": link::candidates(&dirs, auth::program(super::PROVIDER).as_deref())}),
+    )
 }
 
 fn link_existing(ctx: &Context, payload: &Value) -> Response {
@@ -146,19 +168,35 @@ fn login(ctx: &Context, app: Option<&AppHandle>, payload: &Value) -> Response {
         return Response::error(500, "无法打开终端");
     };
     let id = payload["id"].as_str().unwrap_or_default();
-    let (account_id, dir) = if id == "default" {
-        ("default".to_owned(), None)
+    let account = if id == "default" {
+        None
     } else {
         match registered(ctx, id) {
-            Ok(account) => (account.id, Some(account.dir)),
+            Ok(account) => Some(account),
             Err(reply) => return reply,
         }
     };
-    let Some(program) = auth::program() else {
+    let provider = account
+        .as_ref()
+        .map_or(super::PROVIDER, |account| account.provider.as_str());
+    let Some(program) = auth::program(provider) else {
         return Response::error(400, "这个 CLI 没有安装");
     };
+    // A bot account's sign-in starts in its own folder, away from the user's files.
+    let cwd = match &account {
+        Some(account) if account.kind == Kind::Bot => &account.dir,
+        _ => &ctx.home,
+    };
+    let target = crate::terminal::LoginTarget {
+        account: account
+            .as_ref()
+            .map_or("default", |account| account.id.as_str()),
+        provider,
+        dir: account.as_ref().map(|account| account.dir.as_path()),
+        cwd,
+    };
     let size = (payload["cols"].as_u64(), payload["rows"].as_u64());
-    match crate::terminal::open_login(app, &account_id, dir.as_deref(), &program, &ctx.home, size) {
+    match crate::terminal::open_login(app, &target, &program, size) {
         Ok(session) => Response::json(&json!({"session": session})),
         Err(error) => Response::error(500, &error),
     }
@@ -181,11 +219,17 @@ fn remove(ctx: &Context, app: Option<&AppHandle>, payload: &Value) -> Response {
     }
     // The connection leaves the folder while the account still names it; a folder that cannot be
     // cleaned does not keep the account from being unbound.
-    let unsync = crate::hosts::unsync_account(ctx.root, ctx.hosts, &account.id).err();
+    // A bot account was never synced, so there is nothing to take out or rewrite.
+    let named = account.kind == Kind::Named;
+    let unsync = named
+        .then(|| crate::hosts::unsync_account(ctx.root, ctx.hosts, &account.id).err())
+        .flatten();
     if let Err(error) = super::unbind(ctx.root, &account.id) {
         return Response::error(500, &error);
     }
-    crate::hosts::resync_after_unbind(ctx.root, ctx.hosts);
+    if named {
+        crate::hosts::resync_after_unbind(ctx.root, ctx.hosts);
+    }
     let deleted = delete.then(|| remove::delete(&account, &ctx.home));
     Response::json(&json!({
         "state": super::state(ctx.root),

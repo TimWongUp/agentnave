@@ -280,32 +280,25 @@ impl Terminals {
 
     fn login(
         &self,
-        account: &str,
-        dir: Option<&Path>,
+        target: &LoginTarget,
         program: &Path,
-        home: &Path,
         (cols, rows): (u16, u16),
     ) -> Result<u64, String> {
-        if !home.is_dir() || dir.is_some_and(|dir| !dir.is_dir()) {
+        let &LoginTarget {
+            account,
+            provider,
+            dir,
+            cwd,
+        } = target;
+        if !cwd.is_dir() || dir.is_some_and(|dir| !dir.is_dir()) {
             return Err("账号目录不存在".into());
         }
-        let args = vec!["auth".to_owned(), "login".to_owned()];
-        let (program, args, env) = match dir {
-            Some(dir) => {
-                let active = Active {
-                    id: account.to_owned(),
-                    label: String::new(),
-                    dir: dir.to_owned(),
-                };
-                account::launch_as(&active, program.to_owned(), args)
-            }
-            None => (program.to_owned(), args, Vec::new()),
-        };
+        let (program, args, env) = account::login_launch(provider, dir, program);
         let session = Session::spawn(&Launch {
             program,
             args,
             env,
-            cwd: home.to_owned(),
+            cwd: cwd.to_path_buf(),
             cols,
             rows,
         })?;
@@ -1020,7 +1013,7 @@ fn has_terminal_ui(provider: &str, program: &Path) -> bool {
 
 fn installed() -> Value {
     let detected = crate::detect::detected(false, crate::members::codex_source);
-    let accounts = crate::accounts::read(&crate::data_files::data_root()).unwrap_or_default();
+    let accounts = crate::accounts::named(&crate::data_files::data_root()).unwrap_or_default();
     let clis: Vec<Value> = PROVIDERS
         .iter()
         .filter(|provider| detected[**provider]["installed"] == true)
@@ -1058,20 +1051,26 @@ pub(crate) fn account_in_use(app: &AppHandle, id: &str) -> bool {
         .any(|login| login.session.exit().is_none() && login.account == id)
 }
 
-/// Starts `claude auth login` for one account (or the default environment when `dir` is None) in
-/// a terminal of its own and returns the terminal's id; the page shows it in a dialog and closes
-/// it when the sign-in is done.
+/// The account a sign-in terminal is for: `dir` is its folder, None for the default account, and
+/// `cwd` where the terminal starts.
+pub(crate) struct LoginTarget<'a> {
+    pub account: &'a str,
+    pub provider: &'a str,
+    pub dir: Option<&'a Path>,
+    pub cwd: &'a Path,
+}
+
+/// Starts the CLI's sign-in for one account in a terminal of its own and returns the terminal's
+/// id; the page shows it in a dialog and closes it when the sign-in is done.
 pub(crate) fn open_login(
     app: &AppHandle,
-    account: &str,
-    dir: Option<&Path>,
+    target: &LoginTarget,
     program: &Path,
-    home: &Path,
     size: (Option<u64>, Option<u64>),
 ) -> Result<u64, String> {
     let (cols, rows) = launch_size(size.0, size.1);
     app.state::<Terminals>()
-        .login(account, dir, program, home, (cols, rows))
+        .login(target, program, (cols, rows))
 }
 
 fn installed_path(provider: &str) -> Option<PathBuf> {
