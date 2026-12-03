@@ -256,8 +256,8 @@ def test_unmerged_live_and_embedded_terminal_are_rejected(
 ) -> None:
     layout, _, two = example
     unmerged = commit(layout.repo, "release", "unmerged build")
-    with pytest.raises(local.InstallError, match="未开放未合并分支试跑"):
-        local.install(layout, unmerged, True, True)
+    with pytest.raises(local.InstallError, match="仅接受已合入 origin/main"):
+        local.install(layout, unmerged, False, True)
     assert not layout.app_data.exists()
     monkeypatch.setenv("AGENTNAVE_TRAY_TERMINAL", "1")
     with pytest.raises(local.InstallError, match="托盘内嵌终端"):
@@ -639,3 +639,42 @@ def test_copy_database_does_not_create_missing_source(tmp_path: Path) -> None:
         local_data.copy_database(missing, target)
     assert not missing.exists()
     assert not target.exists()
+
+
+def test_dogfood_allows_unmerged_commit_with_schema_and_entry_guards(
+    example: tuple[local.Layout, str, str],
+    desktop: list[Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    layout, one, _ = example
+    local.install(layout, one, False, False)
+    trial = commit(layout.repo, "release", "unmerged dogfood build")
+    with pytest.raises(local.InstallError, match="仅接受已合入 origin/main"):
+        local.plan(layout, trial, False)
+    capsys.readouterr()
+    local.install(layout, trial, True, True)
+    preview = json.loads(capsys.readouterr().out)
+    assert preview == {
+        "commit": trial,
+        "build_id": f"t{trial}",
+        "dogfood": f"{trial}@{trial[:7]}",
+        "schema_changes": [],
+    }
+    local.install(layout, trial, True, False)
+    assert local.active_version(layout) == f"1.17.0+t{trial}"
+    assert json.loads((layout.app_data / "dogfood.json").read_text())["dogfood"] == (
+        f"{trial}@{trial[:7]}"
+    )
+    local.rollback(layout, False)
+    assert local.active_version(layout) == f"1.17.0+t{one}"
+    assert not (layout.app_data / "dogfood.json").exists()
+
+    schema_trial = commit(layout.repo, local.SCHEMA_FILES[0], "unmerged schema change")
+    with pytest.raises(local.InstallError, match=local.SCHEMA_FILES[0]):
+        local.plan(layout, schema_trial, True)
+
+    git(layout.repo, "rm", "-q", "apps/tray/src/update/local.rs")
+    git(layout.repo, "commit", "-qm", "drop local installer entry")
+    missing_entry = git(layout.repo, "rev-parse", "HEAD")
+    with pytest.raises(local.InstallError, match="尚未包含本机安装入口"):
+        local.plan(layout, missing_entry, True)
