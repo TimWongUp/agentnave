@@ -244,10 +244,8 @@ impl Hosts {
         )
     }
     fn install(&self) -> Install {
-        let env = crate::update::active_tools(&self.context.app)
-            .or_else(|| self.tool_dirs().map(|dirs| dirs.tools.join("agentnave")));
         Install {
-            version: env.as_deref().and_then(crate::update::installed_version),
+            version: self.service_version(),
         }
     }
     /// A running host can still hold the configuration from before its first MCP connection.

@@ -13,6 +13,9 @@ case "${GEMINI_HOME:-}" in "$t3_profiles"*) unset GEMINI_HOME ;; esac
 if [ "${SSH_CONNECTION:-}" = "127.0.0.1 0 127.0.0.1 0" ]; then unset SSH_CONNECTION; fi
 case "${BROWSER:-}" in *__T3_ANTIGRAVITY_AUTH_URL__*) unset BROWSER ;; esac
 unset AGY_ACP_FORCE_FILE_STORAGE
+# Inside a Claude Code session CLAUDE_CONFIG_DIR names that session's account. The App would take
+# it as the default account's folder (ADR-0118) and its row would share a named account's file.
+if [ -n "${CLAUDECODE:-}" ]; then unset CLAUDE_CONFIG_DIR; fi
 unset TMPDIR TEMP TMP CLAUDECODE ELECTRON_RUN_AS_NODE
 for var in $(env | awk -F= '/^(ANTIGRAVITY|T3_ACP_MCP|T3CODE)_[A-Za-z0-9_]*=/ && $1 != "T3CODE_HOME" && $1 != "ANTIGRAVITY_CLI_HOME" { print $1 }'); do
   unset "$var"

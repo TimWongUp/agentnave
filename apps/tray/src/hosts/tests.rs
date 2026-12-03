@@ -735,6 +735,23 @@ fn first_connection_detects_running_hosts_without_mcp_receipts() {
         hosts.refresh();
         assert_eq!(hosts.settings[id]["reload_changed"], changed);
         assert_eq!(hosts.state(&h)["reload"]["state"], "required");
+        // The old process reconnected its MCP after the change, so it runs the new entry; an old
+        // relay still running beside it, unreconnected, keeps the reload.
+        let at = changed["at_ms"].as_u64().unwrap();
+        let receipt = |started: u64| {
+            json!({"version":1,"host":id,"started_ms":started,"runtime_version":"0.22.0",
+                "runtime_tools_hash":"a".repeat(64),"host_tools_hash":"a".repeat(64)})
+            .to_string()
+        };
+        let connections = hosts.context.home.join(".agentnave/connections");
+        let (new, old) = (connections.join("new.json"), connections.join("old.json"));
+        save(&new, &receipt(at + 1));
+        assert_eq!(hosts.state(&h)["reload"]["state"], "current", "{id}");
+        save(&old, &receipt(at));
+        assert_eq!(hosts.state(&h)["reload"]["state"], "required", "{id}");
+        fs::remove_file(&old).unwrap();
+        fs::remove_file(&new).unwrap();
+        assert_eq!(hosts.state(&h)["reload"]["reason"], "host_running");
         let repeated = hosts.action("connect", &json!({"id":id})).unwrap();
         assert!(!repeated["message"].as_str().unwrap().contains("后生效"));
         hosts.processes = Mutex::new(processes::Probe::fixed(None));
@@ -1771,14 +1788,45 @@ fn skill_ownership_links_and_refresh_replace_other_copies_after_a_backup() {
     executable_file(&hosts.context.search[0].join("pi"), "#!/bin/sh\nexit 99\n");
     hosts.action("connect", &json!({"id":"pi"})).unwrap();
     let manifest = path.join(".agentnave-app-manifest.json");
+    let mark = |version: &str| {
+        save(&path.join(".agentnave-app"), version);
+        let mut value: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        value["version"] = json!(version);
+        save(&manifest, &value.to_string());
+    };
+    // A copy marked newer than this App stays only while the installed service is that new;
+    // otherwise it is replaced after a backup like any outdated copy.
+    let skill_backups = |hosts: &Hosts| hosts.snapshot()["backups"]["skill"].as_u64().unwrap();
+    let backed_up = skill_backups(&hosts);
+    mark("99.0.0");
+    hosts.refresh();
+    assert_eq!(
+        skill::state(path, &hosts.context.home, skill::MANAGER)["version"],
+        VERSION
+    );
+    assert!(skill_backups(&hosts) > backed_up);
+    let site = hosts
+        .context
+        .home
+        .join(".local/share/uv/tools/agentnave/lib/python3.12/site-packages");
+    let (current, newer) = (
+        site.join("agentnave-0.22.0.dist-info"),
+        site.join("agentnave-99.0.0.dist-info"),
+    );
+    fs::rename(&current, &newer).unwrap();
+    mark("99.0.0");
+    hosts.refresh();
+    let shown = hosts.state(&h)["skill"].clone();
+    assert_eq!(
+        (&shown["version"], &shown["newer"]),
+        (&json!("99.0.0"), &json!(true))
+    );
+    fs::rename(&newer, &current).unwrap();
     for keep_entry in [true, false] {
         if !keep_entry {
             fs::remove_file(&h.config).unwrap();
         }
-        save(&path.join(".agentnave-app"), "old");
-        let mut value: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
-        value["version"] = json!("old");
-        save(&manifest, &value.to_string());
+        mark("old");
         hosts.refresh();
         assert_eq!(
             skill::state(path, &hosts.context.home, skill::MANAGER)["version"],
