@@ -1,0 +1,1 @@
+{ "version": 1, "accounts": [ { "id": "b1", "provider": "codex", "label": "B", "dir": "/b", "managed": false, "kind": "bot" } ] }

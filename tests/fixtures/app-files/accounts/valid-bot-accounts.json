@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "accounts": [
+    {
+      "id": "work",
+      "provider": "claude",
+      "label": "工作",
+      "dir": "/Users/example/.agentnave-accounts/claude/work",
+      "managed": true
+    },
+    {
+      "id": "bot-claude",
+      "provider": "claude",
+      "label": "bot 用 Claude",
+      "dir": "/Users/example/.agentnave-accounts/claude/bot-claude",
+      "managed": true,
+      "kind": "bot"
+    },
+    {
+      "id": "bot-codex",
+      "provider": "codex",
+      "label": "bot 用 Codex",
+      "dir": "/Users/example/.agentnave-accounts/codex/bot-codex",
+      "managed": true,
+      "kind": "bot"
+    },
+    {
+      "id": "bot-agy",
+      "provider": "antigravity",
+      "label": "bot 用 Antigravity",
+      "dir": "/Users/example/.agentnave-accounts/antigravity/bot-agy",
+      "managed": true,
+      "kind": "bot"
+    }
+  ]
+}
