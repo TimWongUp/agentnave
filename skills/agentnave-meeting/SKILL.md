@@ -78,8 +78,8 @@ description: 通过 AgentNave 会议室开会时使用：用户要求让 Claude 
 以回执 `next` 为准收齐结果；状态字段（`wait_elapsed`、`follow_up`、`prompt_pending` 等）见 `wait` 工具说明，审核、席位失败与补跑细节见[会话与审核](references/studio.md)，宿主专属等待做法见 [Claude Code](references/claude.md)、[Antigravity CLI](references/antigravity.md)、[Grok CLI](references/grok.md)。
 
 1. **怎么等**：`run_round` 保持默认 `wait=false`，按回执 `next` 选择本连接的收件方式：
-   - **给出后台等待命令时**（如已验收的交互 `agy`、`grok` CLI）：按回执指定的命令与工具参数在后台原样运行，不挂阻塞 `wait`；命令在前台直接返回时同样立即处理。输出 `ready` 或 `expired` 时调收件箱 `wait(wait_seconds=0)`（省略 `ids`、同 `manager_session_id`）收取，仍有在途再照回执 `next` 续等；输出 `already_watching` 或 `all_done` 直接结束本轮；输出 `service_gone` 回到当前连接核对。
-   - **要求前台 `wait` 时**：按回执 `next` 用收件箱阻塞 `wait`（省略 `ids`、同 `manager_session_id`、`seq` 递增，除非 `next` 明确要求 `wait_seconds=270` 否则省略 `wait_seconds`）持续等到终态或显式取消，不另加总时限。
+   - **给出后台等待命令时**（如已验收的交互 `grok` CLI、T3 主线程）：按回执指定的命令与工具参数在后台原样运行，不挂阻塞 `wait`；命令在前台直接返回时同样立即处理。输出 `ready` 或 `expired` 时调收件箱 `wait(wait_seconds=0)`（省略 `ids`、同 `manager_session_id`）收取，仍有在途再照回执 `next` 续等；输出 `already_watching` 或 `all_done` 直接结束本轮；输出 `service_gone` 回到当前连接核对。
+   - **要求调用 `wait` 时**：按回执 `next` 用收件箱 `wait`（省略 `ids`、同 `manager_session_id`、`seq` 递增，除非 `next` 明确要求 `wait_seconds=270` 否则省略 `wait_seconds`）持续等到终态或显式取消，不另加总时限；支持后台 `wait` 的宿主按回执在调完 `wait` 后结束本轮，等待唤醒。
 2. **先处理再等**：任一就绪即返回，先处理 `prompt_pending`、`review_needed` 和 `seat_lost`，再按回执 `next` 指示的等待方式继续收齐至 `all_finished=true`；收口回执带 `follow_up` 时汇报前逐项处理或写进结论。`wait(wait_seconds=0)` 返回的运行中 `output` 只是最新公开正文尾部，不凭此判定卡死。
    席位收到 `progress_stalled` 表示它连续 6 分钟没有实质进展、仍在跑：先 `wait(wait_seconds=0)` 看输出尾巴，还在推理就继续等；疑似卡死再 `cancel` 该席，补跑时必要时收窄议题，避开触发安全过滤的内容。
 3. **验收答案**：核对每席结论的出处、未验证范围与阻塞项，有缺漏或未完成在总结里注明；推测不当作事实。席位失败不另开私聊顶替。

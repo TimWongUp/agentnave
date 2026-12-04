@@ -90,8 +90,29 @@ TASK_ALREADY_WAITING = (
     "ready results now, call wait(wait_seconds=0)."
 )
 
+# Non-T3 interactive agy CLI runs wait in the background via tools.wait.background="always"
+# (ADR-0114).
+AGY_WAIT_NEXT = (
+    "Call wait (omit ids and wait_seconds, same manager_session_id), then end your turn: "
+    "Antigravity runs it in the background and wakes you with the result. "
+    "If a background wait times out, call wait again without re-dispatching."
+)
+AGY_WAIT_AGAIN = (
+    "Still pending: reply to any new user message first, and handle any prompt_pending or "
+    "review_needed, then call wait again (omit ids and wait_seconds, same manager_session_id) "
+    "and end your turn — Antigravity wakes you with the result; increment seq on each wait. "
+    "If a background wait times out, call wait again without re-dispatching."
+)
+
 BLOCKING_WAIT_AGAIN = frozenset(
-    {WAIT_AGAIN, CODEX_WAIT_AGAIN, CLAUDE_LONG_WAIT_AGAIN, CLAUDE_SHORT_WAIT_AGAIN, TASK_WAIT_AGAIN}
+    {
+        WAIT_AGAIN,
+        CODEX_WAIT_AGAIN,
+        CLAUDE_LONG_WAIT_AGAIN,
+        CLAUDE_SHORT_WAIT_AGAIN,
+        TASK_WAIT_AGAIN,
+        AGY_WAIT_AGAIN,
+    }
 )
 
 type WatchHostName = Literal["antigravity", "grok"]
@@ -460,6 +481,10 @@ def build_wait_guidance(
             if claude_background_disabled():
                 return CLAUDE_SHORT_WAIT_AGAIN if again else CLAUDE_SHORT_WAIT_NEXT
             return CLAUDE_LONG_WAIT_AGAIN if again else CLAUDE_LONG_WAIT_NEXT
+        return WAIT_AGAIN if again else WAIT_NEXT
+    if host.name == "antigravity":
+        if watch_supported("antigravity"):
+            return AGY_WAIT_AGAIN if again else AGY_WAIT_NEXT
         return WAIT_AGAIN if again else WAIT_NEXT
     if host.name in WATCH_CLI_RULES:
         rule = WATCH_CLI_RULES[host.name]

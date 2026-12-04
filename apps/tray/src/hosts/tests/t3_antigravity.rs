@@ -70,6 +70,13 @@ fn discovers_t3_antigravity_profile_and_connects_with_shared_skills_and_rules() 
     );
     assert!(sync_orchestration(data, &hosts, &[]).is_empty());
     assert_eq!(dispatch_tools(), json!({"start_agent": {"eager": true}}));
+    // T3 Antigravity profiles never get wait.background, including in meetings-only mode.
+    crate::members::save_orchestration(data, &json!({"version": 1, "preset": "meetings"})).unwrap();
+    assert!(sync_orchestration(data, &hosts, &[]).is_empty());
+    assert!(row.read().unwrap().entry.unwrap().get("tools").is_none());
+    crate::members::save_orchestration(data, &doc).unwrap();
+    assert!(sync_orchestration(data, &hosts, &[]).is_empty());
+    assert_eq!(dispatch_tools(), json!({"start_agent": {"eager": true}}));
     assert!(real_skills.join("agentnave-manager/SKILL.md").is_file());
     #[cfg(unix)]
     assert!(profile.join("config/skills").is_symlink());

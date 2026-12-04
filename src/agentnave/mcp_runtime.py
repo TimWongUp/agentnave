@@ -96,6 +96,8 @@ from agentnave.t3_seats import T3OrchestrationMode
 from agentnave.t3_seats import t3_active_mode as _t3_active_mode
 from agentnave.transport.packer import Snapshots
 from agentnave.wait_guidance import (
+    AGY_WAIT_AGAIN,
+    AGY_WAIT_NEXT,
     BLOCKING_WAIT_AGAIN,
     CLAUDE_LONG_WAIT_AGAIN,
     CLAUDE_LONG_WAIT_NEXT,
@@ -700,8 +702,20 @@ class _Server(MCPServer[Runtime]):
                 _project_dispatch_seat(
                     schema, decision=mode == "decision", fixed_seats=bool(groups or image_enabled)
                 )
-            if name == "wait" and not long_wait_enabled():
-                _restrict_wait_windows(schema)
+            if name == "wait":
+                if not long_wait_enabled():
+                    _restrict_wait_windows(schema)
+                if (
+                    HOST.name == "antigravity"
+                    and current_t3_mode(HOST) == "none"
+                    and watch_host_cli_supported("antigravity")
+                ):
+                    wait_seconds = cast(dict[str, Any], schema["properties"]["wait_seconds"])
+                    wait_seconds["description"] = (
+                        cast(str, wait_seconds["description"])
+                        + " On Antigravity, wait (including wait_seconds=0) runs in the background"
+                        " and returns via notification."
+                    )
             update = {"input_schema": compact_input_schema(schema), "output_schema": None}
             if HOST.name == "claude" and name == dispatch_entry:
                 update["meta"] = {**(tool.meta or {}), "anthropic/alwaysLoad": True}
@@ -766,6 +780,10 @@ class _Server(MCPServer[Runtime]):
 # How this host dispatches separately (分开派, the global rules' default), so each result
 # wakes the boss as it ends; the rules say when to gather instead.
 _CLAUDE_SEPARATE_DISPATCH = " Separate dispatch (分开派): one start_agent(wait=true) per subagent; each wakes you when done."
+_AGY_SEPARATE_DISPATCH = (
+    " Separate dispatch (分开派): one start_agent with wait=false, then wait and end your turn; "
+    "Antigravity wakes you with each ready result."
+)
 _SEPARATE_DISPATCH = (
     " Separate dispatch (分开派): one start_agent with wait=false, then wait, which returns as any "
     "is ready."
@@ -777,6 +795,7 @@ def build_mcp_instructions(
     *,
     t3_mode: T3Mode = "none",
     t3_preset: T3OrchestrationMode | None = None,
+    watch_supported: Callable[[str], bool] = watch_host_cli_supported,
 ) -> str:
     """Host-specific facts that are unavailable from tool schemas and receipts."""
     text = session_id_instructions(host)
@@ -787,8 +806,12 @@ def build_mcp_instructions(
     if orchestration_enabled(host):
         # Only Claude Code's interactive terminal turns start_agent(wait=true) into a task that
         # runs in the background; elsewhere each such call would block in turn (ADR-0131).
-        tasks = t3_mode == "none" and long_wait_enabled_for_host(host)
-        text += _CLAUDE_SEPARATE_DISPATCH if tasks else _SEPARATE_DISPATCH
+        if t3_mode == "none" and long_wait_enabled_for_host(host):
+            text += _CLAUDE_SEPARATE_DISPATCH
+        elif t3_mode == "none" and host.name == "antigravity" and watch_supported("antigravity"):
+            text += _AGY_SEPARATE_DISPATCH
+        else:
+            text += _SEPARATE_DISPATCH
     return text
 
 
@@ -1301,6 +1324,8 @@ __all__ = [
     "CLAUDE_LONG_WAIT_AGAIN",
     "CLAUDE_SHORT_WAIT_NEXT",
     "CLAUDE_SHORT_WAIT_AGAIN",
+    "AGY_WAIT_NEXT",
+    "AGY_WAIT_AGAIN",
     "BLOCKING_WAIT_AGAIN",
     "NATIVE_SEAT_NEXT",
     "native_seat_guidance",
