@@ -57,6 +57,7 @@ from agentnave.members import (
     SettingsFileError,
     data_root,
     medium_role_groups,
+    orchestration_enabled,
     orchestration_mode,
     role_seat,
     visible_role_groups,
@@ -757,6 +758,15 @@ class _Server(MCPServer[Runtime]):
         return result
 
 
+# How this host dispatches separately (分开派, the global rules' default), so each result
+# wakes the boss as it ends; the rules say when to gather instead.
+_CLAUDE_SEPARATE_DISPATCH = " Separate dispatch (分开派): one start_agent(wait=true) per subagent; each wakes you when done."
+_SEPARATE_DISPATCH = (
+    " Separate dispatch (分开派): one start_agent with wait=false, then wait, which returns as any "
+    "is ready."
+)
+
+
 def build_mcp_instructions(
     host: Host,
     *,
@@ -769,6 +779,8 @@ def build_mcp_instructions(
         return text
     if t3_mode in ("main", "child"):
         return T3_INACTIVE_CHILD_NOTE + text
+    if orchestration_enabled(host):
+        text += _CLAUDE_SEPARATE_DISPATCH if host.name == "claude" else _SEPARATE_DISPATCH
     return text
 
 

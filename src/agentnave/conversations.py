@@ -566,6 +566,28 @@ class Conversations(ConversationStore):
                 in_use.add((task.provider, task.account, task.model))
         return in_use
 
+    def running_writer_cwds(self, manager_session_id: str | None) -> list[Path]:
+        """Where this boss's running private write tasks work; every boss's without an identity,
+        as with the inbox."""
+        try:
+            workspace = self.inbox_key(manager_session_id)
+        except ValueError:
+            workspace = None
+        found: list[Path] = []
+        for listing in self.manager.list_invocations():
+            location = self.task_invocations.get(listing.invocation_id)
+            if listing.status is not None or listing.read_only or location is None:
+                continue
+            record = self.records.get(location[0])
+            if record is None or (
+                workspace is not None and record.state.manager_session != workspace
+            ):
+                continue
+            task = next((item for item in record.state.tasks if item.id == location[1]), None)
+            if task is not None and task.access == "write":
+                found.append(listing.cwd)
+        return found
+
     def inbox_key(self, manager_session_id: str | None) -> str | None:
         """Normalized workspace key used to scope inbox waits for this boss chat."""
         return self._manager_session(manager_session_id, strict=False)

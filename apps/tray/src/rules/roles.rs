@@ -21,6 +21,8 @@ const LEGACY_SHARED_INTRO_BASE: &str = "- 仅供直接与用户对话的主会�
 const LEGACY_SHARED_INTRO_WITH_DERIVED: &str = "- 仅供直接与用户对话的主会话（含派生终端会话）使用；被派发的任务、会议席位和子代理只做自己的任务，不再派发或开会。与本文件其他规则冲突时以其他规则为准。";
 const LEGACY_WHO_DOES_IT: &str = "- 谁来做：按上下文在谁手里决定，不看任务大小。互相独立、能并行、不卡下一步的工作优先派出，不因冷启动或要写简报留给自己。只读任务（调查、调研、评审）可以同时派出；同时进行几个可写任务（含 boss 自己改文件）按「并行写入」一条，不能同时进行时先做卡着下一步的那块（都不卡时任选一块），其余等它完成后逐个进行。每一块由谁做：要改的内容 boss 自己读过、或读一两个文件就能弄清的，卡着下一步或只剩这一块时 boss 自己做，包括把刚收敛的讨论写成定稿；只有某个子代理读过时续接它（含先查后改的调查线程）；要读很多文件才能弄清的先派调查；其余派出；过程输出大、boss 之后只要结论的工作（长时间构建、全量测试、界面实测、大批量机械修改）不论上下文在谁手里都派出，验收时的定向检查除外。";
 const LEGACY_DELIVERABLE_PREV: &str = "- 一次派发交一个能单独验收的结果：实现连同证明它的测试和文档、必须合起来才能验证的几处改动算一个；各自能验收、boss 可以只收其一再定另一个的拆开；后一步要看前一步结论的（如先查后改、方案未定），先只做到能做决定的那一步；「开会」一条允许 boss 开会时，这一步也可以是一次会议。";
+/// The deliverable line before it said when to dispatch separately and when to gather.
+const LEGACY_DELIVERABLE_UNGROUPED: &str = "- 一次派发交一个能单独验收的结果（含证明它的测试和文档）；有依赖的串行，要看前一步结论的先只做到能决定的那一步，「开会」一条允许时可以开会。";
 const LEGACY_SERIAL_PREV: &str = "- 有先后依赖的步骤串行；下一步取决于上一步结论时，boss 看过结果再定，遇到实质取舍时要不要开会按「开会」一条，谁来做按「谁来做」一条。";
 const LEGACY_BRIEF_PREV: &str = "- 首次派发的简报写给刚进门的同事：开头写清要交付什么、为什么、已知和已排除的、哪些已定、哪些要它判断、完成标准和可改范围（含不能碰的地方），不放密钥和个人信息；写出已定的改法（文件、位置），不写「根据你的发现去做」；查具体东西给命令，原因未定的把原因当问题交给它查，已知的取证入口、命令和止损照写（组员比 boss 弱时写到步骤）；独立核查只给问题、原始证据和范围，不写被核查的推断和排除结论。续接只补新增的决定和本步的验收、范围变化。";
 const LEGACY_INVESTIGATION_STOP_PREV: &str = "- 调查、调研和评审另写何时停：答到什么就回报、在哪些范围和证据来源里找；评审按工位约定的全部范围收口，单个假设查完只结束该项。";
@@ -248,6 +250,7 @@ fn migrate_current_generation(mut text: String) -> String {
             deliverable_line,
         ),
         (LEGACY_DELIVERABLE_PREV, deliverable_line),
+        (LEGACY_DELIVERABLE_UNGROUPED, deliverable_line),
         (&format!("\n{LEGACY_SERIAL_PREV}"), ""),
         (LEGACY_SERIAL_PREV, ""),
         (

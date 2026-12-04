@@ -6,7 +6,7 @@ AgentNave 是供 Manager（boss）通过本地 STDIO MCP 使用的薄进程边�
 
 | 角色 | 拥有 |
 | --- | --- |
-| Manager（boss） | 目标解释、任务拆解、角色与模型选择、并行与重试决策、会议审核、结果综合、是否建隔离目录与合入、长期任务状态 |
+| Manager（boss） | 目标解释、任务拆解、角色与模型选择、并行与重试决策、会议审核、结果综合、是否建隔离目录（同一检出里本 boss 的后续写任务由服务自动隔离）与合入、长期任务状态 |
 | AgentNave 服务 | Provider 进程树启动与取消、入口默认值与权限档位套用、活动快照与终态归一化、进程内 Invocation 句柄、会议轮次、SQLite 会话历史与自动清理、隔离目录创建／登记／无改动自动释放／显式释放删除 |
 | 托盘 App | 宿主接入与配套 Skill 安装、组员／多账号／设置文件维护、托管账号目录（建目录、登录终端、仅接入同步）与外部目录关联（[ADR-0118](../adr/0118-link-existing-claude-account-dirs.md)）、会话只读展示／改名／手动清理、隔离目录手动删除与规则自动清理（[ADR-0098](../adr/0098-tray-deletes-isolated-dirs.md)、[ADR-0115](../adr/0115-tray-git-status-and-basic-ops.md)）、Git／PR 只读状态（[ADR-0126](../adr/0126-tray-git-status-read-only.md)）、宿主全局规则块写入（[ADR-0037](../adr/0037-app-writes-orchestration-rules.md)）、App 与服务按版本更新及 CLI 沿原方式更新（[ADR-0055](../adr/0055-app-updates-member-clis.md)）、内嵌终端（[ADR-0103](../adr/0103-tray-embedded-terminal.md)、[ADR-0139](../adr/0139-remove-derived-sessions-plain-terminal.md)）、本机用量统计（[ADR-0106](../adr/0106-tray-usage-panel.md)）、语音播报 |
 | Provider CLI | 自身安装、认证、原生配置、原生权限边界与原生 Session |
@@ -20,7 +20,7 @@ AgentNave 是供 Manager（boss）通过本地 STDIO MCP 使用的薄进程边�
 - **中继与版本化安装**：`agentnave-mcp` 先启动仅依赖标准库的中继（`relay.py`）转发 STDIO；同一环境原地重装且空闲时热切换子进程。App 将每个服务版本装入独立目录，macOS／Linux 宿主配置指向固定启动器 `service/bin/agentnave-mcp`，切换版本只改启动器指向、宿主重连后生效（[ADR-0010](../adr/0010-launcher-relay-swaps-upgraded-server.md)、[ADR-0047](../adr/0047-versioned-service-install.md)、[ADR-0061](../adr/0061-fixed-service-launcher.md)）。
 - **本机安装回滚**：`scripts/local_install.py` 写入应用支持目录的 `local-install/rollback.json`。托盘自动清理读取该记录，保留回滚所需的服务槽位。
 - **`restart_safe` 合同**：空闲切换由服务 `restart_safe` 与中继在途请求／未读 Invocation 共同判定；持有会话锁、有未落盘回写、有未送达终态轮次、有租约有效的进行中等待任务，或**任何新增的进程内易失状态**都必须计入 `restart_safe`（保留期内的空闲 Provider 进程除外，丢弃后仅退回冷启动，[ADR-0120](../adr/0120-idle-keep-for-resume.md)；租约已失效或已终态的等待任务除外，丢弃后宿主重新 `wait` 即可，[ADR-0131](../adr/0131-wait-as-mcp-task.md)）。
-- **MCP Tasks 等待任务**：服务在 2026-07-28 连接上声明 `io.modelcontextprotocol/tasks` 扩展；只有 `wait` 在请求声明该扩展时返回任务（T3 主／子线程除外），由 `tasks/get` 懒收取、`tasks/cancel` 只取消等待；任务只存在服务进程内存，中继原样透传（[ADR-0131](../adr/0131-wait-as-mcp-task.md)）。
+- **MCP Tasks 等待任务**：服务在 2026-07-28 连接上声明 `io.modelcontextprotocol/tasks` 扩展；只有 `wait` 与全部启动成功后的 `start_agent(wait=true)` 在请求声明该扩展时返回任务（T3 主／子线程除外），派发本身仍同步完成，由 `tasks/get` 懒收取、`tasks/cancel` 只取消等待；任务只存在服务进程内存，中继原样透传（[ADR-0131](../adr/0131-wait-as-mcp-task.md)）。
 - **只读等待模块与会话隔离**：服务包内提供只读等待模块供支持后台命令自唤醒的宿主在后台运行，只读 `inbox/` 快照、不建 MCP 连接；发放资格沿父进程链探测真实宿主路径、参数与版本，不受 `AGENTNAVE_HOST` 短路（[ADR-0114](../adr/0114-tui-runtime-like-a-user.md)）。服务运行在独立会话中，宿主挂起时中继暂停转发、已启任务继续运行，仅在 stdin 关闭时退出。
 - **服务依赖方向**：`mcp_server` → `Conversations` → `Groups` → `InvocationManager` → Adapter / `processes`。Adapter 不拥有进程；`host` 与 Adapter 互不导入，按 CLI 读原生会话日志的逻辑放在两者都不依赖的中性模块。
 - **Provider 运行时**：Claude 由服务自带 helper 驱动交互界面，派发不走 `-p`；Codex 派发与续接只走 `codex app-server`；Antigravity 员工由服务自带 helper 驱动原版 agy ACP，同一 supervisor 持有进程树，终端交互 helper 冻结，用量查询通过原生无界面命令。Claude 与 Antigravity 等会唤醒主回合的本轮后台工作结束后结算，已有回复但后台任务久未完成时仅提醒一次（[ADR-0056](../adr/0056-claude-interactive-runtime.md)、[ADR-0114](../adr/0114-tui-runtime-like-a-user.md)、[ADR-0141](../adr/0141-antigravity-runs-over-acp.md)）。

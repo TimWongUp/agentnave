@@ -1,8 +1,8 @@
-"""Start or resume one CLI task, or start a batch with decision-model seat selection."""
+"""Start or resume one CLI task, or start a batch; optionally wait until all of them end."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
 
@@ -20,6 +20,7 @@ from pydantic import (
 
 from agentnave import mcp_runtime as runtime
 from agentnave.conversations_store import normalize_role
+from agentnave.mcp_gather import deliver_gathered, gather_wait
 from agentnave.mcp_isolated import IsolationInput
 from agentnave.mcp_payloads import BatchStartPayload, NotStartedPayload, TaskStartPayload
 from agentnave.mcp_recommend import (
@@ -42,8 +43,8 @@ from agentnave.mcp_tasks import (
     _known_invocation,
     _known_round,
     launch_task,
-    waited_dispatch,
 )
+from agentnave.mcp_wait_tasks import WaitArguments, start_wait_task, wait_task_request
 from agentnave.members import (
     OrchestrationRole,
     ProviderName,
@@ -108,8 +109,9 @@ class Dispatch:
     title: str | None
     manager_model: str | None
     manager_session_id: str | None
+    earlier_writers: list[Path] = field(default_factory=list[Path])
 
-    def launch(self, task: StartTask, seat: str | None, *, automatic: bool = False) -> TaskLaunch:
+    def launch(self, task: StartTask, seat: str | None) -> TaskLaunch:
         return TaskLaunch(
             prompt=task.prompt,
             provider=task.provider,
@@ -124,13 +126,13 @@ class Dispatch:
             forward=task.forward,
             forward_mode=task.forward_mode,
             access=task.access,
-            isolation=IsolationInput() if automatic else task.isolation,
+            isolation=task.isolation,
             manager_model=self.manager_model,
             manager_session_id=self.manager_session_id,
-            isolation_auto=automatic,
             board_keys=task.board_keys,
             authorized_refs=task.authorized_refs,
             enable_worker_channel=task.enable_worker_channel,
+            earlier_writers=self.earlier_writers,
         )
 
 
@@ -150,28 +152,65 @@ async def start_agent(
     briefs (shortened when long), so omit secrets.
 
     A single task can resume a native session_id in this workspace and inherit its cwd.
-    Re-pass access on resume. Set isolation only on a new task to create a Git worktree.
+    Re-pass access on resume. Set isolation only on a new task to create a Git worktree; a
+    second writer in one checkout gets one automatically.
     The optional title is up to 48 columns and defaults to the brief's first line.
-    wait=true collects the single invocation for up to 270 seconds.
 
-    Multiple tasks require decision mode and access on each item. Omit seat, provider,
-    provider_options, account, conversation_id, session_id and wait. Insufficient slots
-    reject the call. With two or more writers, each gets a worktree. Results follow input
-    order and identify items that failed to start. See agentnave-manager for optional fields.
+    Several tasks: no session_id or conversation_id; in decision mode one without seat or
+    provider means seat="auto". Insufficient slots reject the call. Results follow input order
+    and identify items that failed to start. wait=true returns when all end or one needs you
+    (up to 270s), at once if any failed to start. See agentnave-manager for optional fields.
     """
     dispatch = Dispatch(cwd, title, manager_model, manager_session_id)
     payload: TaskStartPayload | BatchStartPayload
     if len(tasks) == 1:
-        payload = await _start_one(ctx, tasks[0], dispatch, wait)
+        payload = await _start_one(ctx, tasks[0], dispatch)
+        started = [payload]
     else:
-        if wait:
-            raise ToolError("wait=true is only supported for one task. Nothing was started.")
         payload = await _start_batch(ctx, tasks, dispatch)
+        started = payload["results"]
+    handles = [item["invocation_id"] for item in started if "invocation_id" in item]
+    if handles:
+        if wait and len(handles) == len(started):
+            await _wait_for_all(ctx, payload, handles, manager_session_id)
+        else:
+            _point_at_wait(ctx, payload, manager_session_id)
     return CallToolResult(content=[], structured_content=dict(payload))
 
 
+async def _wait_for_all(
+    ctx: Context[Runtime],
+    payload: TaskStartPayload | BatchStartPayload,
+    handles: list[str],
+    manager_session_id: str | None,
+) -> None:
+    """Gather now, or hand the gathering to a background task where the host accepts one
+    (ADR-0131); the receipt then arrives with the results."""
+    request = wait_task_request("start_agent")
+    if request is not None:
+        arguments = WaitArguments(handles, True, None, manager_session_id, None, gather=True)
+        request.task = start_wait_task(ctx, arguments, receipt=dict(payload))
+        return
+    waited = await gather_wait(handles, manager_session_id, ctx)
+    await deliver_gathered(payload, waited, handles, manager_session_id, ctx)
+
+
+def _point_at_wait(
+    ctx: Context[Runtime],
+    payload: TaskStartPayload | BatchStartPayload,
+    manager_session_id: str | None,
+) -> None:
+    conversations = _conversations(ctx)
+    ctx.request_context.lifespan_context.refresh_inbox()
+    if unreceived := _unreceived(conversations, manager_session_id):
+        payload["unreceived"] = unreceived
+    payload["next"] = runtime.wait_guidance(
+        ctx=ctx, boss_key=conversations.boss_key_of(manager_session_id)
+    )
+
+
 async def _start_one(
-    ctx: Context[Runtime], task: StartTask, dispatch: Dispatch, wait: bool
+    ctx: Context[Runtime], task: StartTask, dispatch: Dispatch
 ) -> TaskStartPayload:
     session_id = task.session_id
     if task.isolation is not None and session_id is not None:
@@ -200,31 +239,24 @@ async def _start_one(
     payload = await launch_task(ctx, dispatch.launch(task, requested))
     if recommendation is not None:
         payload["recommendation"] = recommendation_payload(recommendation, payload)
-    invocation_id = payload.get("invocation_id")
-    if invocation_id is None:
-        return payload
-    return await waited_dispatch(payload, invocation_id, wait, dispatch.manager_session_id, ctx)
+    return payload
 
 
 def _unusable(index: int, problem: str) -> ToolError:
     return ToolError(f"tasks[{index}]: {problem}. Nothing was started. Correct and retry.")
 
 
-def _check_batch_tasks(tasks: list[StartTask], cwd: str | None) -> None:
+def _auto(task: StartTask, decision: bool) -> bool:
+    """Whether the decision model picks this batch item's seat."""
+    seat = cast(str | None, task.seat)
+    return decision and (seat == AUTO_SEAT or (seat is None and task.provider is None))
+
+
+def _check_batch_tasks(tasks: list[StartTask], cwd: str | None, decision: bool) -> None:
     """Reject the whole batch on invalid fields, cwd or role before making a decision."""
-    single_only = {
-        "seat",
-        "provider",
-        "provider_options",
-        "account",
-        "conversation_id",
-        "session_id",
-    }
     for index, one in enumerate(tasks):
-        if one.access is None:
-            raise _unusable(index, "access is required for each task in a batch")
-        if invalid := single_only & one.model_fields_set:
-            raise _unusable(index, f"only valid with one task: {', '.join(sorted(invalid))}")
+        if continued := {"session_id", "conversation_id"} & one.model_fields_set:
+            raise _unusable(index, f"only valid with one task: {', '.join(sorted(continued))}")
         where = one.cwd or cwd
         if where is None:
             raise _unusable(index, "cwd is required: pass it here or at the top level")
@@ -233,6 +265,13 @@ def _check_batch_tasks(tasks: list[StartTask], cwd: str | None) -> None:
             normalize_role(one.role)
         except ValueError as exc:
             raise _unusable(index, str(exc)) from exc
+        if _auto(one, decision):
+            if one.access is None:
+                raise _unusable(index, "seat='auto' needs access (read or write)")
+            if one.provider is not None:
+                raise _unusable(index, "seat='auto' cannot be combined with provider")
+        elif one.seat is None and one.provider is None:
+            raise _unusable(index, "pass provider, or seat")
 
 
 def _check_capacity(ctx: Context[Runtime], wanted: int) -> None:
@@ -266,81 +305,71 @@ def _not_started(
     return payload
 
 
-async def _start_batch(
-    ctx: Context[Runtime], tasks: list[StartTask], dispatch: Dispatch
-) -> BatchStartPayload:
-    if not orchestration_decision(runtime.HOST):
-        raise ToolError(
-            "not_enabled: Seat recommendation is not enabled for this boss; start tasks one "
-            "at a time."
-        )
-    _check_capacity(ctx, len(tasks))
-    _check_batch_tasks(tasks, dispatch.cwd)
-    manager_session_id = dispatch.manager_session_id
+type _Choice = Recommendation | RecommendationError | ToolError
+
+
+async def _recommended(
+    ctx: Context[Runtime], tasks: list[StartTask], dispatch: Dispatch, decision: bool
+) -> dict[int, _Choice]:
+    """The decision model's seats for the batch items it picks, from one request."""
+    by_index: dict[int, _Choice] = {}
     briefed: list[tuple[str, Literal["read", "write"], bool]] = []
-    by_index: dict[int, Recommendation | RecommendationError | ToolError] = {}
     indices: list[int] = []
     for index, one in enumerate(tasks):
+        if not _auto(one, decision):
+            continue
         try:
-            brief = forwarded_decision_brief(ctx, one.prompt, one.forward, manager_session_id)
+            brief = forwarded_decision_brief(
+                ctx, one.prompt, one.forward, dispatch.manager_session_id
+            )
         except ToolError as exc:
             by_index[index] = exc
         else:
             indices.append(index)
             assert one.access is not None  # checked for the batch before any decision
             briefed.append((brief, one.access, one.isolation is not None))
+    if not briefed:
+        return by_index
     try:
-        found = (
-            await recommend_many(
-                briefed,
-                runtime.HOST,
-                runtime.task_excluded_providers(),
-            )
-            if briefed
-            else []
-        )
+        found = await recommend_many(briefed, runtime.HOST, runtime.task_excluded_providers())
     except RecommendationError as exc:
         raise ToolError(f"{exc.code}: {exc.message}") from None
     by_index.update(zip(indices, found, strict=True))
-    # Writers started together get a directory each, unless the task asked for its own.
-    isolate = sum(one.access == "write" for one in tasks) >= 2
-    results: list[TaskStartPayload | NotStartedPayload] = []
-    for index, one in enumerate(tasks):
-        chosen = by_index[index]
-        if isinstance(chosen, ToolError):
-            results.append(_not_started("invalid_forward", str(chosen)))
-        elif isinstance(chosen, RecommendationError):
-            results.append(_not_started(chosen.code, chosen.message))
-        else:
-            results.append(await _started(ctx, one, chosen, isolate, dispatch))
-    conversations = _conversations(ctx)
+    return by_index
+
+
+async def _start_batch(
+    ctx: Context[Runtime], tasks: list[StartTask], dispatch: Dispatch
+) -> BatchStartPayload:
+    decision = orchestration_decision(runtime.HOST)
+    _check_capacity(ctx, len(tasks))
+    _check_batch_tasks(tasks, dispatch.cwd, decision)
+    chosen = await _recommended(ctx, tasks, dispatch, decision)
+    results: list[TaskStartPayload | NotStartedPayload] = [
+        await _started(ctx, one, chosen.get(index), dispatch) for index, one in enumerate(tasks)
+    ]
     ctx.request_context.lifespan_context.refresh_inbox()
-    payload: BatchStartPayload = {"results": results}
-    if any(item["status"] != "not_started" for item in results):
-        if unreceived := _unreceived(conversations, manager_session_id):
-            payload["unreceived"] = unreceived
-        payload["next"] = runtime.wait_guidance(
-            ctx=ctx, boss_key=conversations.boss_key_of(manager_session_id)
-        )
-    return payload
+    return {"results": results}
 
 
 async def _started(
-    ctx: Context[Runtime],
-    one: StartTask,
-    chosen: Recommendation,
-    isolate: bool,
-    dispatch: Dispatch,
+    ctx: Context[Runtime], one: StartTask, chosen: _Choice | None, dispatch: Dispatch
 ) -> TaskStartPayload | NotStartedPayload:
-    """Start one chosen seat through start_agent's path; a failure belongs to this task alone."""
-    automatic = isolate and one.access == "write" and one.isolation is None
+    """Start one batch item through start_agent's path; a failure belongs to this item alone."""
+    if isinstance(chosen, ToolError):
+        return _not_started("invalid_forward", str(chosen))
+    if isinstance(chosen, RecommendationError):
+        return _not_started(chosen.code, chosen.message)
+    seat = chosen.seat if chosen is not None else cast(str | None, one.seat)
     try:
-        payload = await launch_task(ctx, dispatch.launch(one, chosen.seat, automatic=automatic))
+        payload = await launch_task(ctx, dispatch.launch(one, seat))
     except (ToolError, ValueError, OSError) as exc:
         return _not_started("start_failed", str(exc), chosen)
-    payload["recommendation"] = recommendation_payload(chosen, payload)
+    if chosen is not None:
+        payload["recommendation"] = recommendation_payload(chosen, payload)
     if payload.get("reason") == "native_seat":
         # The seat is resolved again at start, so the guidance follows what start chose.
-        message = f"the chosen seat {chosen.seat} ({chosen.role}) is the host's own CLI, so nothing was started. "
+        named = f"{chosen.seat} ({chosen.role})" if chosen is not None else payload.get("seat")
+        message = f"the chosen seat {named} is the host's own CLI, so nothing was started. "
         payload["error"] = {"code": "native_seat", "message": message + payload.get("message", "")}
     return payload

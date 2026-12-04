@@ -207,6 +207,7 @@ class BatchStartPayload(TypedDict):
     results: list[TaskStartPayload | NotStartedPayload]  # in the order of the tasks given
     unreceived: NotRequired[list[UnreceivedPayload]]
     next: NotRequired[str]  # only when something started
+    wait: NotRequired[WaitPayload]  # with wait=true, once every task started
 
 
 class InvocationListItem(TypedDict):
