@@ -172,6 +172,15 @@ async def _until(check: Callable[[], Awaitable[dict[str, Any] | None]]) -> dict[
     raise AssertionError("condition not reached")
 
 
+async def _until_value[T](check: Callable[[], T | None]) -> T:
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        if (found := check()) is not None:
+            return found
+        await asyncio.sleep(0.05)
+    raise AssertionError("condition not reached")
+
+
 async def _completed(client: Client, task_id: str) -> dict[str, Any]:
     async def check() -> dict[str, Any] | None:
         got = await _raw(client, "tasks/get", {"taskId": task_id})
@@ -497,20 +506,6 @@ async def test_waits_stay_synchronous_without_the_extension_or_when_ready(
         handle = await _start(client, tmp_path, tmp_path / "never")
         peek = _data(await client.call_tool("wait", {"ids": [handle], "wait_seconds": 0}))
         assert peek["reason"] == "wait_elapsed"
-        # A dispatch that waits for its own result keeps waiting in the call.
-        flag = tmp_path / "dispatch"
-        asyncio.get_running_loop().call_later(0.3, flag.touch)
-        waited = _data(
-            await client.call_tool(
-                "start_agent",
-                {
-                    "tasks": [{"provider": "claude", "prompt": f"WAIT:{flag}"}],
-                    "cwd": str(tmp_path),
-                    "wait": True,
-                },
-            )
-        )
-        assert waited["wait"]["updates"][0]["status"] == "succeeded"
         quick = _data(
             await client.call_tool(
                 "start_agent",
@@ -550,6 +545,110 @@ async def test_waits_stay_synchronous_without_the_extension_or_when_ready(
 
 def _t3_main(_host: object) -> str:
     return "main"
+
+
+def _wait_args(tmp_path: Path, *flags: Path) -> dict[str, Any]:
+    return {
+        "tasks": [{"provider": "claude", "prompt": f"WAIT:{flag}"} for flag in flags],
+        "cwd": str(tmp_path),
+        "wait": True,
+    }
+
+
+@pytest.mark.asyncio
+async def test_dispatch_wait_becomes_a_task_that_gathers_every_task(
+    tmp_path: Path, runtimes: list[mcp_runtime.Runtime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tasks = _Tasks()
+    first, second = tmp_path / "first", tmp_path / "second"
+    async with _client(tasks) as client:
+        await client.call_tool("start_agent", _wait_args(tmp_path, first, second))
+        (created,) = tasks.created
+        task_id = created["taskId"]
+        assert created["status"] == "working"
+        assert runtimes[0].wait_tasks.restart_safe() is False
+        # One end is not enough: the task waits for both, and nothing is consumed meanwhile.
+        first.touch()
+        manager = runtimes[0].manager
+        await _until_value(lambda: any(item.status for item in manager.list_invocations()) or None)
+        await asyncio.sleep(0.2)
+        partial = await _raw(client, "tasks/get", {"taskId": task_id})
+        assert partial["status"] == "working"
+        # The status line shows who still works, not a handover that has not begun.
+        assert partial["statusMessage"] == "💻 Claude Code is typing away…"
+        body = "字" * 2600
+        second.write_text(f"RESULT:{body}", encoding="utf-8")
+        done = await _completed(client, task_id)
+        assert done["status"] == "completed" and done["result"]["isError"] is False
+        assert len(done["result"]["content"][0]["text"].encode("utf-8")) <= 8000
+        receipt = done["result"]["structuredContent"]
+        handles = [item["invocation_id"] for item in receipt["results"]]
+        waited = receipt["wait"]
+        assert waited["all_finished"] is True and waited["pending_ids"] == []
+        assert {update["invocation_id"] for update in waited["updates"]} == set(handles)
+        assert {update["status"] for update in waited["updates"]} == {"succeeded"}
+        assert "next" not in receipt
+        assert _data(await client.call_tool("wait", {}))["reason"] == "nothing_pending"
+
+        # Stopping the task in /tasks only stops waiting; the end still reaches the inbox.
+        flag = tmp_path / "stopped"
+        await client.call_tool("start_agent", _wait_args(tmp_path, flag))
+        stopped = tasks.created[-1]["taskId"]
+        assert _strip(await _raw(client, "tasks/cancel", {"taskId": stopped})) == {}
+        flag.touch()
+
+        async def ended() -> dict[str, Any] | None:
+            got = _data(await client.call_tool("wait", {"wait_seconds": 0}))
+            return got if got["reason"] == "ready" else None
+
+        assert (await _until(ended))["updates"][0]["status"] == "succeeded"
+
+    # In T3 the dispatch waits in the call, as without the extension.
+    monkeypatch.setattr(t3, "current_t3_mode", _t3_main)
+    flag = tmp_path / "t3"
+    async with _client(tasks) as client:
+        before = len(tasks.created)
+        asyncio.get_running_loop().call_later(0.3, flag.touch)
+        in_t3 = _data(await client.call_tool("start_agent", _wait_args(tmp_path, flag)))
+        assert in_t3["wait"]["updates"][0]["status"] == "succeeded"
+        assert len(tasks.created) == before
+
+
+@pytest.mark.asyncio
+async def test_cancelled_synchronous_gather_consumes_nothing(
+    tmp_path: Path, runtimes: list[mcp_runtime.Runtime]
+) -> None:
+    first, second = tmp_path / "first", tmp_path / "second"
+    async with _client() as client:
+        call = asyncio.create_task(
+            client.call_tool("start_agent", _wait_args(tmp_path, first, second))
+        )
+        runtime = await _until_value(lambda: runtimes[0] if runtimes else None)
+        await _until_value(lambda: len(runtime.manager.list_invocations()) == 2 or None)
+        first.touch()
+
+        def first_ended() -> bool | None:
+            ended = [item for item in runtime.manager.list_invocations() if item.status]
+            return True if ended else None
+
+        await _until_value(first_ended)
+        await asyncio.sleep(0.3)  # the gathering call has seen the first end
+        assert runtime.active_waits  # the call still waits for the second
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+        await _until_value(lambda: not runtime.active_waits or None)
+        # Nothing was consumed: the first end still reaches the next wait.
+        got = _data(await client.call_tool("wait", {"wait_seconds": 0}))
+        assert got["reason"] == "ready"
+        assert [update["status"] for update in got["updates"]] == ["succeeded"]
+        second.touch()
+
+        async def ended() -> dict[str, Any] | None:
+            found = _data(await client.call_tool("wait", {"wait_seconds": 0}))
+            return found if found["reason"] == "ready" else None
+
+        assert (await _until(ended))["updates"][0]["status"] == "succeeded"
 
 
 @pytest.mark.asyncio

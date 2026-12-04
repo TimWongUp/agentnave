@@ -5,8 +5,8 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Callable, Generator
-from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from contextlib import AbstractAsyncContextManager, contextmanager, nullcontext
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
 
@@ -81,7 +81,7 @@ from agentnave.orchestration_roles import ReviewSeat, ReviewSlot
 from agentnave.review_slots import is_review_slot, resolve_local_slots
 from agentnave.seat_fallbacks import SeatFallback
 from agentnave.seat_recommendation import Recommendation
-from agentnave.task_isolation import check_resumed_cwd_not_redirected
+from agentnave.task_isolation import check_resumed_cwd_not_redirected, shares_work_tree
 from agentnave.task_start import (
     NativeSeat,
     StartArguments,
@@ -130,10 +130,48 @@ class TaskLaunch:
     board_keys: list[str] | None = None
     authorized_refs: list[str] | None = None
     enable_worker_channel: bool = False
+    # Where earlier write tasks of the same call run; shared by every task of the call.
+    earlier_writers: list[Path] = field(default_factory=list[Path])
 
 
 # defaults_applied entry of a task whose isolated directory the service asked for.
-AUTO_ISOLATION_APPLIED = "isolation (automatic: several write tasks)"
+AUTO_ISOLATION_APPLIED = "isolation (automatic: another write task in this checkout)"
+
+
+async def _auto_isolated(
+    conversations: Conversations, launch: TaskLaunch, arguments: StartArguments
+) -> TaskLaunch:
+    """A new write task gets its own isolated directory when this boss already has a write task
+    in the same checkout: an earlier one of this call, or one still running (ADR-0085). The
+    first stays where it was sent; an explicit isolation or a resumed thread is left as asked."""
+    if (
+        launch.isolation is not None
+        or launch.session_id is not None
+        or arguments.access != "write"
+        or arguments.cwd is None
+    ):
+        return launch
+    others = [
+        *launch.earlier_writers,
+        *conversations.running_writer_cwds(launch.manager_session_id),
+    ]
+    if not others or not await asyncio.to_thread(shares_work_tree, Path(arguments.cwd), others):
+        return launch
+    return replace(launch, isolation=IsolationInput(), isolation_auto=True)
+
+
+def _writer_start(
+    ctx: Context[Runtime], manager_session_id: str | None, access: str | None
+) -> AbstractAsyncContextManager[object]:
+    """One boss's write starts run one at a time from the shared-checkout check until the task
+    is registered, so two concurrent writers cannot both find the checkout free."""
+    if access != "write":
+        return nullcontext()
+    try:
+        key = _conversations(ctx).inbox_key(manager_session_id)
+    except ValueError:
+        key = None
+    return ctx.request_context.lifespan_context.writer_starts[key]
 
 
 def native_seat_payload(
@@ -319,7 +357,8 @@ async def _acquire_and_start_task(
                     raise
                 # Never fall back to an unisolated start: the directory was meant to be separate.
                 raise ToolError(
-                    f"automatic isolation failed (several write tasks in one call): {exc}"
+                    "automatic isolation failed (another write task of this boss works in this "
+                    f"checkout): {exc}"
                 ) from exc
         isolated_root = Path(hold.info.path) if hold.info is not None else None
         reserved_id, worker_env = await _register_task_channel(
@@ -466,9 +505,16 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
                 [(provider, arguments.account, provider_health.model_option(options))],
                 resume=session_id is not None,
             )
-            request, started = await _acquire_and_start_task(
-                conversations, launch, arguments, options
-            )
+            async with _writer_start(ctx, launch.manager_session_id, access):
+                launch = await _auto_isolated(conversations, launch, arguments)
+                request, started = await _acquire_and_start_task(
+                    conversations, launch, arguments, options
+                )
+            if access == "write":
+                isolated = started.isolation
+                launch.earlier_writers.append(
+                    Path(isolated.cwd) if isolated is not None else request.cwd
+                )
         except KeyError as exc:
             raise ToolError("Unknown conversation_id; use list.") from exc
         except AccountCapacityError:
@@ -1326,6 +1372,7 @@ __all__ = [
     "_known_round",
     "_known_invocation",
     "_ready_handles",
+    "_receive",
     "wait",
     "cancel",
     "_invocation_items",

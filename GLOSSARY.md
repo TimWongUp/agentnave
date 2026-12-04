@@ -77,7 +77,7 @@ _Avoid_: 迁移、合并工作区
 _Avoid_: 房间、工作台、节目（旧称）
 
 **隔离目录**:
-服务应 **Manager** 要求为单个 **私聊** 任务创建的受管 git worktree 及分支，登记在对应 **工作区** 名下，由仓库锁与使用租约保护。
+服务应 **Manager** 要求，或在同一检出里已有本 boss 的写任务时自动，为单个 **私聊** 任务创建的受管 git worktree 及分支，登记在对应 **工作区** 名下，由仓库锁与使用租约保护。
 _Avoid_: 沙箱、席位目录（隔离会议为每席准备的空目录）
 
 **转发（Forward）**:
@@ -119,7 +119,7 @@ _Avoid_: 沙箱、席位目录（隔离会议为每席准备的空目录）
 **Provider** 原生会话标识，用于通过续接继续同一原生对话，是 **私聊** 续接原 **工位** 线程的唯一方式；不作为 **AgentNave** 持久会话或 App 视图概念出现。
 
 **等待任务（Wait Task）**:
-支持 MCP Tasks 的宿主调用 `wait` 时，服务返回的后台 MCP 任务：宿主轮询它，服务在有就绪项时才在那次轮询里收取并交付，取消它只停止等待、不停止任何 **Invocation**（[ADR-0131](docs/adr/0131-wait-as-mcp-task.md)）。
+支持 MCP Tasks 的宿主调用 `wait`，或 `start_agent(wait=true)` 全部启动后，服务返回的后台 MCP 任务：宿主轮询它，服务在有就绪项时才在那次轮询里收取并交付，取消它只停止等待、不停止任何 **Invocation**（[ADR-0131](docs/adr/0131-wait-as-mcp-task.md)）。
 
 **Invocation Result**:
 **AgentNave** 对 **Provider** 终态的归一化结果，正文只承载最终回答，状态限于 `succeeded`、`failed`、`blocked` 或 `cancelled`。

@@ -1338,13 +1338,12 @@ async def test_dispatch_wait_keeps_short_window_in_long_wait_session(
     _install_fake_claude(tmp_path, monkeypatch)
     windows: list[float] = []
 
-    async def elapsed(*args: object) -> tuple[dict[str, object], dict[str, object]]:
+    async def elapsed(*args: object) -> None:
         windows.append(cast(float, args[-1]))
-        return {}, {}
 
     async with Client(mcp) as client:
         with monkeypatch.context() as patch:
-            patch.setattr("agentnave.mcp_tasks._ready_handles", elapsed)
+            patch.setattr("agentnave.mcp_dispatch.until_gathered", elapsed)
             patch.setattr(mcp_runtime, "HOST", Host("claude", "env"))
             patch.setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
             started = _payload(
@@ -4107,7 +4106,47 @@ async def test_start_agent_auto_asks_the_decision_model_and_starts_in_one_call(
 
 
 @pytest.mark.asyncio
-async def test_start_agent_isolates_every_writer_when_there_are_several(
+async def test_concurrent_writers_of_one_boss_in_one_checkout_isolate_all_but_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.mcp_tasks import AUTO_ISOLATION_APPLIED
+
+    _install_fake_claude(tmp_path, monkeypatch)
+    repo, other = (_light_repo(tmp_path / name) for name in ("repo", "other"))
+
+    def write(prompt: str, cwd: Path) -> dict[str, object]:
+        return {
+            "tasks": [{"provider": "claude", "access": "write", "prompt": prompt}],
+            "cwd": str(cwd),
+        }
+
+    async with Client(mcp) as client:
+        # A writer running elsewhere makes the shared-checkout check await before registering.
+        busy = _payload(
+            (await client.call_tool("start_agent", write("sleep", other))).structured_content
+        )
+        try:
+            results = await asyncio.gather(
+                *(client.call_tool("start_agent", write("ok", repo)) for _ in range(2))
+            )
+            started = [_payload(result.structured_content) for result in results]
+            await _finish(client, started)
+            isolated = sorted("isolation" in item for item in started)
+            assert isolated == [False, True], started
+            assert (
+                sum(
+                    AUTO_ISOLATION_APPLIED in cast(list[str], item["defaults_applied"])
+                    for item in started
+                )
+                == 1
+            )
+        finally:
+            await client.call_tool("cancel", {"id": busy["invocation_id"]})
+            await _finish(client, [busy])
+
+
+@pytest.mark.asyncio
+async def test_start_agent_isolates_a_writer_where_another_of_the_boss_writes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: _FakeDecisionClient
 ) -> None:
     from agentnave.mcp_tasks import AUTO_ISOLATION_APPLIED
@@ -4124,7 +4163,7 @@ async def test_start_agent_isolates_every_writer_when_there_are_several(
     _write_decision_key()
     pick = Decision("write-a", {"write-a": 1.0}, 1.0)
     read = Decision("read-c", {"read-c": 1.0}, 1.0)
-    one, two, three = (_light_repo(tmp_path / name) for name in ("one", "two", "three"))
+    one, two = (_light_repo(tmp_path / name) for name in ("one", "two"))
     plain = tmp_path / "plain"
     plain.mkdir()
 
@@ -4136,61 +4175,99 @@ async def test_start_agent_isolates_every_writer_when_there_are_several(
         await _finish(client, found)
         return found
 
+    def automatic(item: dict[str, Any]) -> bool:
+        isolated = "isolation" in item
+        assert isolated == (AUTO_ISOLATION_APPLIED in item["defaults_applied"]), item
+        return isolated
+
     async with Client(mcp) as client:
-        # Two writers: each gets its own directory; the reader does not.
+        # Two writers in one checkout: the first stays where it was sent, the next gets its own
+        # directory; the reader does not.
         first, second, reader = await run(
             [pick, pick, read],
             [
                 _batch_task("甲", "write", one),
-                _batch_task("乙", "write", two),
-                _batch_task("丙", "read", plain),
+                _batch_task("乙", "write", one),
+                _batch_task("丙", "read", one),
             ],
         )
-        assert first["isolation"]["id"] != second["isolation"]["id"]
-        assert first["isolation"]["path"] != second["isolation"]["path"]
-        assert str(one) in first["isolation"]["path"] and str(two) in second["isolation"]["path"]
-        for item in (first, second):
-            assert AUTO_ISOLATION_APPLIED in item["defaults_applied"]
-            assert "isolated directory instructions" in item["defaults_applied"]
-        assert (
-            "isolation" not in reader and AUTO_ISOLATION_APPLIED not in reader["defaults_applied"]
+        assert not automatic(first) and automatic(second) and not automatic(reader)
+        assert "isolated directory instructions" in second["defaults_applied"]
+        assert str(one) in second["isolation"]["path"]
+
+        # Writers in different checkouts share nothing: none is isolated.
+        assert not any(
+            automatic(item)
+            for item in await run(
+                [pick, pick], [_batch_task("甲", "write", one), _batch_task("乙", "write", two)]
+            )
         )
 
-        # One writer and one reader: nothing is isolated, as with start_agent alone.
-        writer, reader = await run(
-            [pick, read], [_batch_task("甲", "write", one), _batch_task("丙", "read", plain)]
+        # A writer of this boss still running there counts too, also for a single task and
+        # from a subdirectory of the same checkout.
+        busy = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [{"prompt": "sleep", "seat": "write-a", "access": "write"}],
+                        "cwd": str(one),
+                    },
+                )
+            ).structured_content
         )
-        assert "isolation" not in writer and "isolation" not in reader
-        assert AUTO_ISOLATION_APPLIED not in writer["defaults_applied"]
+        assert "isolation" not in busy
+        (one / "sub").mkdir()
+        (one / "sub" / "file").write_text("x")
+        subprocess.run(["git", "add", "sub"], cwd=one, check=True)
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "commit",
+                "-qm",
+                "sub",
+            ],
+            cwd=one,
+            check=True,
+        )
+        later = await _start_and_wait(
+            client, cwd=str(one / "sub"), seat="write-b", access="write", prompt="later"
+        )
+        assert automatic(cast(dict[str, Any], later))
+        await client.call_tool("cancel", {"id": busy["invocation_id"]})
 
-        # The task's own isolation wins and is not marked as automatic.
-        own, auto = await run(
+        # The task's own isolation wins and is not automatic; it leaves the checkout free.
+        own, after = await run(
             [pick, pick],
             [
                 _batch_task("甲", "write", one, isolation={"ref": "main"}),
-                _batch_task("乙", "write", two),
+                _batch_task("乙", "write", one),
             ],
         )
         assert "isolation" in own and AUTO_ISOLATION_APPLIED not in own["defaults_applied"]
-        assert "isolation" in auto and AUTO_ISOLATION_APPLIED in auto["defaults_applied"]
+        assert not automatic(after)
 
         # A directory that cannot be isolated fails alone and is never started without one.
         before = _started_count((await client.call_tool("list")).structured_content)
         good, broken = await run(
             [pick, pick],
             [
-                _batch_task("甲", "write", three),
+                {"access": "write", "prompt": "甲", "cwd": str(plain)},
                 {"access": "write", "prompt": "乙", "cwd": str(plain)},
             ],
         )
-        assert good["status"] == "running" and "isolation" in good
+        assert good["status"] == "running" and "isolation" not in good
         assert broken["status"] == "not_started" and "invocation_id" not in broken
         assert broken["error"]["code"] == "start_failed"
         assert broken["error"]["message"].startswith("automatic isolation failed")
         assert "git" in broken["error"]["message"].lower()
         assert broken["recommendation"]["seat"] == "write-a"
-        after = _started_count((await client.call_tool("list")).structured_content)
-        assert after == before + 1
+        after_count = _started_count((await client.call_tool("list")).structured_content)
+        assert after_count == before + 1
 
         # A read task with its own isolation may turn to implementation in its thread: its
         # seat comes from the write seats; it stays read-only and is no writer to isolate.
@@ -4425,7 +4502,7 @@ async def test_a_broken_catalog_is_a_config_error_in_the_decision_mode_and_nothi
         tools = {tool.name for tool in (await client.list_tools(cache_mode="refresh")).tools}
         assert tools == set(EXPECTED_TOOLS)
         refused = await client.call_tool("start_agent", {"tasks": tasks})
-        assert refused.is_error and "not_enabled" in str(refused.content)
+        assert refused.is_error and "pass provider, or seat" in str(refused.content)
         refused = await client.call_tool("recommend_seat", recommend_args)
         assert refused.is_error and "not_enabled" in str(refused.content)
 
@@ -4691,12 +4768,15 @@ async def test_start_agent_checks_everything_free_before_any_decision(
         await refused(
             {"tasks": [good, good], "seat": "a"}, "Unknown argument(s) for start_agent: seat"
         )
-        for key in ("seat", "provider", "session_id", "wait", "provider_options"):
+        for key in ("provider", "session_id", "conversation_id", "wait", "provider_options"):
             await refused({"tasks": [good, {**good, key: "x"}]}, key)
+        await refused(
+            {"tasks": [good, {k: v for k, v in good.items() if k != "access"}]},
+            "tasks[1]: seat='auto' needs access",
+        )
         await refused({"tasks": [good, {**good, "task": "summary"}]}, "task")
         await refused({"tasks": []}, "tasks")
         await refused({"tasks": [good] * 9}, "tasks")
-        await refused({"tasks": [good, good], "wait": True}, "only supported for one task")
         # The directory a top-level cwd gives is checked the same way.
         await refused(
             {"tasks": [{k: v for k, v in good.items() if k != "cwd"}] * 2, "cwd": "relative"},
@@ -4883,28 +4963,126 @@ async def test_start_agent_spreads_a_batch_over_accounts_as_they_fill(
 
 
 @pytest.mark.asyncio
-async def test_start_agent_accepts_batches_only_in_decision_mode(
-    tmp_path: Path, decision: _FakeDecisionClient
+async def test_start_agent_takes_batches_in_every_mode_with_per_item_seats(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: _FakeDecisionClient
 ) -> None:
+    _install_fake_claude(tmp_path, monkeypatch)
     _write_own_seats([_own_seat("a", "claude", "write")], preset="split")
+    claude = {"provider": "claude", "prompt": "ok"}
     async with Client(mcp) as client:
         tools = await client.list_tools(cache_mode="refresh")
         assert [tool.name for tool in tools.tools] == EXPECTED_TOOLS
-        assert "start_agents" not in [tool.name for tool in tools.tools]
-        refused = await client.call_tool(
+        result = await client.call_tool(
+            "start_agent",
+            {"tasks": [claude, {**claude, "access": "read"}], "cwd": str(tmp_path)},
+        )
+        assert not result.is_error, result.content
+        found = cast(list[dict[str, Any]], _payload(result.structured_content)["results"])
+        assert [item["provider"] for item in found] == ["claude", "claude"]
+        assert decision.batches == [] and decision.calls == []
+        await _finish(client, found)
+
+        # Decision mode: only the items without a seat or provider go to the decision model,
+        # in one request; a named seat and a named CLI start as they would alone.
+        _write_own_seats(
+            [
+                _own_seat("a", "claude", "read"),
+                _own_seat("c", "claude", "read", difficulty="hard"),
+                _own_seat("b", "claude", "write"),
+            ]
+        )
+        _write_decision_key()
+        decision.answers = [Decision("a", {"a": 1.0}, 1.0)]
+        result = await client.call_tool(
             "start_agent",
             {
                 "tasks": [
-                    _batch_task("x", "write", tmp_path / "a"),
-                    _batch_task("y", "write", tmp_path / "b"),
-                ]
+                    {"prompt": "ok", "access": "read"},
+                    {"prompt": "ok", "seat": "b", "access": "read"},
+                    {**claude, "access": "read"},
+                ],
+                "cwd": str(tmp_path),
             },
         )
-        assert refused.is_error and "not_enabled" in str(refused.content)
-        assert decision.batches == [] and decision.calls == []
-        _write_own_seats([_own_seat("a", "claude", "write")])
-        tools = await client.list_tools(cache_mode="refresh")
-        assert "recommend_seat" in [tool.name for tool in tools.tools]
+        assert not result.is_error, result.content
+        auto, named, cli = cast(
+            list[dict[str, Any]], _payload(result.structured_content)["results"]
+        )
+        assert auto["recommendation"]["seat"] == "a" and auto["model"] == "model-a"
+        assert named["model"] == "model-b" and "recommendation" not in named
+        assert "recommendation" not in cli and cli["provider"] == "claude"
+        [questions] = decision.batches or [[call] for call in decision.calls]
+        assert len(questions) == 1
+        await _finish(client, [auto, named, cli])
+
+
+@pytest.mark.asyncio
+async def test_start_agent_wait_gathers_every_task_or_returns_when_one_needs_the_boss(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_fake_claude(tmp_path, monkeypatch)
+    plain = tmp_path / "plain"
+    plain.mkdir()
+
+    def tasks(*prompts: str, **extra: object) -> list[dict[str, object]]:
+        return [{"provider": "claude", "prompt": prompt, **extra} for prompt in prompts]
+
+    async with Client(mcp) as client:
+        # Every task ends before the call returns, all in one reply within the cap.
+        answer = await client.call_tool(
+            "start_agent",
+            {"tasks": tasks("ok", "finish", "ok"), "cwd": str(tmp_path), "wait": True},
+        )
+        assert len(cast(TextContent, answer.content[0]).text.encode("utf-8")) <= 8000
+        receipt = _payload(answer.structured_content)
+        waited = _payload(receipt["wait"])
+        assert waited["all_finished"] is True and waited["pending_ids"] == []
+        updates = cast(list[dict[str, Any]], waited["updates"])
+        started = [item["invocation_id"] for item in cast(list[dict[str, Any]], receipt["results"])]
+        assert sorted(update["invocation_id"] for update in updates) == sorted(started)
+        # The fake CLI answers every task with one native session, so concurrent ends may fail.
+        assert all(update["status"] != "running" for update in updates)
+        assert "next" not in receipt and "next" not in waited
+
+        # Not every task started: the call answers at once with what started and what not.
+        receipt = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": tasks("sleep", "sleep", access="write"),
+                        "cwd": str(plain),
+                        "wait": True,
+                    },
+                )
+            ).structured_content
+        )
+        good, broken = cast(list[dict[str, Any]], receipt["results"])
+        assert good["status"] == "running" and broken["status"] == "not_started", receipt
+        assert broken["error"]["message"].startswith("automatic isolation failed")
+        assert "wait" not in receipt and "wait" in str(receipt["next"])
+        await client.call_tool("cancel", {"id": good["invocation_id"]})
+        # A blocked task needs the boss (last: its CLI is then cooling down): the call returns while the other still runs.
+        began = time.monotonic()
+        receipt = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {"tasks": tasks("sleep", "blocker"), "cwd": str(tmp_path), "wait": True},
+                )
+            ).structured_content
+        )
+        assert time.monotonic() - began < 20
+        sleeping, blocked = (
+            item["invocation_id"] for item in cast(list[dict[str, Any]], receipt["results"])
+        )
+        waited = _payload(receipt["wait"])
+        assert waited["all_finished"] is False and sleeping in waited["pending_ids"]
+        [update] = cast(list[dict[str, Any]], waited["updates"])
+        assert update["invocation_id"] == blocked and update["reason"] == "execution_blocked"
+        assert "wait" in str(receipt["next"])
+        for handle in (sleeping, blocked):
+            await client.call_tool("cancel", {"id": handle})
 
 
 @pytest.mark.asyncio
@@ -5930,6 +6108,39 @@ def test_mcp_instructions_name_the_native_chat_id_once() -> None:
             mcp_runtime.build_mcp_instructions(host, t3_mode="child")
             == t3.T3_INACTIVE_CHILD_NOTE + ordinary
         )
+
+
+def test_instructions_say_how_this_host_dispatches_separately(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    for name in (
+        "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS",
+        "CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND",
+        "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    per_task = "one start_agent(wait=true) per subagent"
+
+    def claude(entrypoint: str, **t3: Any) -> str:
+        monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", entrypoint)
+        return mcp_runtime.build_mcp_instructions(Host("claude", "env"), **t3)
+
+    for mode, enabled in (("decision", True), ("split", True), ("meetings", False)):
+        (tmp_path / "orchestration.json").write_text(json.dumps({"version": 1, "preset": mode}))
+        terminal = claude("cli")
+        codex = mcp_runtime.build_mcp_instructions(Host("codex", "env"))
+        assert (per_task in terminal) is enabled and "wait=false" not in terminal
+        assert ("wait=false" in codex) is enabled
+        # Claude hosts that do not turn the wait into a background task batch like Codex.
+        for entrypoint in ("claude-desktop", "claude-vscode", "sdk-cli"):
+            other = claude(entrypoint)
+            assert ("wait=false" in other) is enabled and per_task not in other
+        # T3 without T3 orchestration follows the ordinary rules; T3 takes no tasks.
+        t3_main = claude("cli", t3_mode="main")
+        assert ("wait=false" in t3_main) is enabled and per_task not in t3_main
+        assert claude("cli", t3_mode="child") == t3_main
+        assert "分开派" not in claude("cli", t3_mode="main", t3_preset="decision")
 
 
 @pytest.mark.asyncio
