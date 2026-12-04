@@ -324,6 +324,10 @@ def test_quota_groups_record_match_and_clear(tmp_path: Path) -> None:
     provider_health.record(tmp_path, "codex", "quota", "one")
     assert provider_health.matching(provider_health.active(tmp_path), "codex", "two") is not None
     assert provider_health.matching(provider_health.active(tmp_path), "codex", "trae-cn/x") is None
+    # A gateway's `codex/X` spelling is the same official model, so it shares the cooldown.
+    assert (
+        provider_health.matching(provider_health.active(tmp_path), "codex", "codex/two") is not None
+    )
     assert provider_health.clear(tmp_path, "codex", "two")
     assert provider_health.active(tmp_path) == {}
     provider_health.record(tmp_path, "codex", "quota", "trae-cn/x")

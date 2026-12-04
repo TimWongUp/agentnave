@@ -15,6 +15,8 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, ConfigDict, Field
 
 from agentnave import seat_recommendation
+from agentnave.adapters import get_adapter
+from agentnave.adapters.base import listed_spelling
 from agentnave.core import READ_ONLY_INSTRUCTIONS
 from agentnave.decision_model import DecisionError, DecisionQuestion
 from agentnave.decision_seats import DecisionSeatsFileError, read_decision_seats
@@ -30,7 +32,13 @@ from agentnave.review_slots import (
     resolve_t3_slots,
     review_slot_definition,
 )
-from agentnave.t3_cache import InstanceAvailability, check_instance, format_utc
+from agentnave.t3_cache import (
+    InstanceAvailability,
+    InstanceModels,
+    check_instance,
+    format_utc,
+    instance_models,
+)
 from agentnave.t3_seats import (
     T3Candidate,
     T3Option,
@@ -650,10 +658,22 @@ async def _run_decision_batch(
     return chosen_list
 
 
+def _target_model(model: str, listed: InstanceModels | None) -> str:
+    """The saved model as the instance's own list spells it, so T3 accepts the target."""
+    if listed is None:
+        return model
+    try:
+        adapter = get_adapter(listed.driver)
+    except ValueError:
+        return model  # a driver AgentNave has no adapter for takes one spelling
+    return listed_spelling(adapter, model, listed.slugs)
+
+
 def _build_item_payload(
     item: T3RecommendTask,
     resolved: _Selection | _Unavailable,
     *,
+    target_model: Callable[[T3Candidate], str],
     randomize: bool,
     used_first: set[tuple[str, str]],
     rng: random.Random,
@@ -688,7 +708,7 @@ def _build_item_payload(
         {
             "target": {
                 "providerInstanceId": cand.instance,
-                "model": cand.model,
+                "model": target_model(cand),
                 "options": [{"id": opt.id, "value": opt.value} for opt in cand.options],
             }
         }
@@ -731,6 +751,7 @@ async def recommend_t3_seats(
     *,
     mode: T3OrchestrationMode = "decision",
     probe_instance: Callable[[str, str], InstanceAvailability] | None = None,
+    read_models: Callable[[str], InstanceModels | None] | None = None,
     rng: random.Random | None = None,
 ) -> T3RecommendSeatPayload:
     """Core T3 seat recommendation across 1-8 tasks."""
@@ -752,12 +773,24 @@ async def recommend_t3_seats(
         missing = [item for item in tasks if item.seat is None]
         if missing:
             raise _seat_required_error(missing, doc, mode, _t3_review_slots_or_empty(doc))
+    listings: dict[str, InstanceModels | None] = {}
+    reader = instance_models if read_models is None else read_models
+
+    def spelled(instance: str, model: str) -> str:
+        if instance not in listings:
+            listings[instance] = reader(instance)
+        return _target_model(model, listings[instance])
+
+    def target_model(candidate: T3Candidate) -> str:
+        return spelled(candidate.instance, candidate.model)
+
     cache: dict[tuple[str, str], InstanceAvailability] = {}
     base_probe = check_instance if probe_instance is None else probe_instance
 
     def probe(instance: str, model: str) -> InstanceAvailability:
+        # Quota windows name the model as the instance lists it, like the target T3 receives.
         if (instance, model) not in cache:
-            cache[instance, model] = base_probe(instance, model)
+            cache[instance, model] = base_probe(instance, spelled(instance, model))
         return cache[instance, model]
 
     seats_by_id = {seat.id: seat for seat in doc.seats}
@@ -802,6 +835,7 @@ async def recommend_t3_seats(
         _build_item_payload(
             item,
             cast(_Selection | _Unavailable, outcome),
+            target_model=target_model,
             randomize=doc.random_candidates,
             used_first=used_first,
             rng=effective_rng,

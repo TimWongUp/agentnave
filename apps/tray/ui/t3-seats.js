@@ -35,6 +35,12 @@
   const levelsOf = () => DIFFICULTIES.map(([difficulty]) => difficulty);
   const accessOf = (card) => catalogEntry(card.kind)?.access || card.access;
   const pairKey = (instance, model) => `${instance}\u0000${model}`;
+  // An instance's entry for a saved model: its slug, or the other name of one model the list
+  // carries as `aliases` (a Codex model is `codex/X` behind a gateway and `X` without one).
+  const modelOf = (inst, slug) => (inst?.models || []).find((m) => m.slug === slug)
+    || (inst?.models || []).find((m) => m.aliases?.includes(slug)) || null;
+  // A candidate's pair as the instance lists it, so a saved alias counts as taken.
+  const listedPair = (instance, model) => pairKey(instance, modelOf(instances().find((x) => x.instance === instance), model)?.slug ?? model);
   const cloneCandidate = (c) => ({
     instance: c.instance,
     model: c.model,
@@ -535,7 +541,8 @@
   const unlistedText = (text) => L(`${text}（T3 未列出）`, `${text} (Not listed in T3)`);
 
   function visibleModelsOf(inst, currentSlug) {
-    return (inst?.models || []).filter((m) => (!m.legacy && !m.hidden) || m.slug === currentSlug);
+    const current = modelOf(inst, currentSlug);
+    return (inst?.models || []).filter((m) => (!m.legacy && !m.hidden) || m === current);
   }
 
   function freeModelsOf(inst, taken) {
@@ -586,8 +593,9 @@
       onChange({ instance: nextId, model: model.slug, options: [] });
     };
 
-    const curModelSlug = candidate?.model || "";
-    const curModelMeta = curInst?.models?.find((m) => m.slug === curModelSlug) || null;
+    const curModelMeta = modelOf(curInst, candidate?.model || "");
+    // A saved alias shows as the listed model it names; the file keeps it until the user picks.
+    const curModelSlug = curModelMeta?.slug || candidate?.model || "";
     const modelOptions = [];
     if (!candidate) {
       modelOptions.push(["", "—", false]);
@@ -641,7 +649,7 @@
   }
 
   function candidateBlock(key, labelNode, rowName, list, onSetList, unsetLabel, sub = true) {
-    const takenBy = (skip) => new Set(list.filter((_, i) => i !== skip).map((c) => pairKey(c.instance, c.model)));
+    const takenBy = (skip) => new Set(list.filter((_, i) => i !== skip).map((c) => listedPair(c.instance, c.model)));
     const main = list[0] || null;
     const setMain = (next) => {
       if (!next) onSetList([]);
@@ -682,7 +690,7 @@
     const first = seat?.candidates?.[0];
     if (!first) return "";
     const inst = instances().find((x) => x.instance === first.instance);
-    const meta = inst?.models?.find((m) => m.slug === first.model);
+    const meta = modelOf(inst, first.model);
     return meta?.name || (AN.modelName ? AN.modelName(first.model) : first.model);
   }
 

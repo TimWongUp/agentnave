@@ -13,7 +13,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.context import Context
 from mcp_types import CallToolResult, InputRequiredResult, TextContent
 
-from agentnave import mcp_server, t3
+from agentnave import mcp_server, t3, t3_cache, t3_recommend
 from agentnave.adapters import base, codex
 from agentnave.adapters.antigravity import AntigravityAdapter
 from agentnave.adapters.base import PreparedCommand, UsageQuery
@@ -299,6 +299,17 @@ def manager_chat(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         monkeypatch.delenv(name, raising=False)
     t3.reset_t3_mode_cache()
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path / "agentnave-data"))
+
+    # Model lists come from the test's own directories, never this machine's Codex or T3.
+    def codex_home(cwd: Path) -> Path:
+        return tmp_path / "codex-home"
+
+    def t3_models(instance: str) -> t3_cache.InstanceModels | None:
+        home = Path(os.environ.get("T3CODE_HOME") or tmp_path / "t3-home")
+        return t3_cache.instance_models(instance, home=home)
+
+    monkeypatch.setattr(codex, "model_list_home", codex_home)
+    monkeypatch.setattr(t3_recommend, "instance_models", t3_models)
 
 
 @pytest.fixture(autouse=True)

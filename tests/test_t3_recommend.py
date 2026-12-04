@@ -633,3 +633,70 @@ async def test_t3_review_slots_inheritance_no_fallback_unconfigured_and_legacy_a
             mode="split",
             probe_instance=ok,
         )
+
+
+@pytest.mark.asyncio
+async def test_t3_target_takes_the_spelling_the_codex_instance_lists(tmp_path: Path) -> None:
+    """A Codex model saved as `X` or `codex/X` goes out as the instance's cache spells it."""
+    caches = tmp_path / "caches"
+    caches.mkdir()
+
+    def cache(instance: str, driver: str, slugs: list[str]) -> None:
+        models = [{"slug": slug, "name": "private-ignored"} for slug in slugs]
+        (caches / f"{instance}.json").write_text(json.dumps({"driver": driver, "models": models}))
+
+    cache("magpie", "codex", ["codex/gpt-6.2-sol", "trae-cn/deepseek-v4"])
+    cache("own", "codex", ["gpt-6.2-sol"])
+    cache("both", "codex", ["gpt-6.2-sol", "codex/gpt-6.2-sol"])
+    cache("other", "claudeAgent", ["codex/m"])
+    (caches / "broken.json").write_text("{broken")
+    seats = [
+        ("magpie", "gpt-6.2-sol", "codex/gpt-6.2-sol"),
+        ("own", "codex/gpt-6.2-sol", "gpt-6.2-sol"),
+        ("both", "gpt-6.2-sol", "gpt-6.2-sol"),
+        # Another route is a different model; another driver takes one spelling.
+        ("magpie", "deepseek-v4", "deepseek-v4"),
+        ("magpie", "codex/trae-cn/deepseek-v4", "codex/trae-cn/deepseek-v4"),
+        ("other", "m", "m"),
+        # Without a readable list the saved name goes as is.
+        ("broken", "gpt-6.2-sol", "gpt-6.2-sol"),
+        ("missing", "codex/gpt-6.2-sol", "codex/gpt-6.2-sol"),
+    ]
+    from agentnave.t3_cache import instance_models
+
+    probed: list[tuple[str, str]] = []
+
+    def probe(instance: str, model: str) -> InstanceAvailability:
+        probed.append((instance, model))
+        return InstanceAvailability(available=True)
+
+    for instance, saved, expected in seats:
+        doc = T3SeatsFile.model_validate(
+            {
+                "version": 1,
+                "enabled": True,
+                "seats": [
+                    {
+                        "id": "w-easy",
+                        "kind": "worker",
+                        "role": "通用实现",
+                        "description": "简单修改",
+                        "access": "write",
+                        "difficulty": "easy",
+                        "candidates": [{"instance": instance, "model": saved, "options": []}],
+                    }
+                ],
+            }
+        )
+        payload = await recommend_t3_seats(
+            [T3RecommendTask(task="edit", access="write", seat="w-easy")],
+            doc,
+            mode="custom",
+            probe_instance=probe,
+            read_models=lambda name: instance_models(name, home=tmp_path),
+        )
+        [result] = payload.get("results", [])
+        [candidate] = result.get("candidates", [])
+        assert candidate["target"]["model"] == expected, (instance, saved)
+        # Quota windows are checked under the same spelling T3 receives.
+        assert probed.pop() == (instance, expected)

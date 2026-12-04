@@ -4,10 +4,10 @@
   const {
     $, L, OFF, PROVIDERS, PROVIDER_NAMES, SCENES, SCENE_IDS, apiGetMembers,
     apiPostMembers, changeSlot, cliBusy, cliEffort, confirmScenes, effortLevels, el, emptyScene,
-    getAllModelIds, hasPool, isSplit, known, limitChanged, loadCliInstallCommands, loadCliUpdates, markSaved,
+    getAllModelIds, hasModel, hasPool, isSplit, known, limitChanged, loadCliInstallCommands, loadCliUpdates, markSaved,
     nativeDefault, outOfPool, renderCliInstallations, renderCliUpdate, renderCliUpdateError,
     renderCliUpdateSummary, renderCliVersion, renderCodexSource, renderMissingClis, renderPermission,
-    sameJson, saveLimit, savedEffort, sceneEffort, setAccountConcurrency, setDeepSeekRoute, setProviderEnabled, setSplit, settingTip,
+    sameJson, sameModel, saveLimit, savedEffort, sceneEffort, setAccountConcurrency, setDeepSeekRoute, setProviderEnabled, setSplit, settingTip,
     showNotice, shownPool, slot, takeReview, textNode, unlisted, writePool
   } = S;
 
@@ -18,7 +18,8 @@
     const key = `${provider}/${scene || "both"}`;
     const native = nativeDefault(provider);
     const all = getAllModelIds(provider);
-    const offered = current.allowed ? all.filter((m) => current.allowed.includes(m)) : all;
+    const offered = current.allowed ? all.filter((m) => hasModel(provider, current.allowed, m)) : all;
+    const isNative = (m) => sameModel(provider, m, native.model);
     const scope = S.taskScopeNote?.();
     const tip = scene === "discussion" ? null : settingTip(L("单独干活只用于没开编排的 boss，开会始终按这里设置。分开设置可以给两者选不同的默认模型和档位，或只停用其中一个。", "Solo tasks only serve bosses without orchestration; meetings always use these settings. Separate lets the two use different default models and efforts, or turns off just one.") + (scope ? ` ${scope}` : ""));
     const label = el("span", { className: "s-label" }, split ? [SCENES[scene], tip]
@@ -36,7 +37,7 @@
           onChange: (e) => pick({ enabled: true, model: e.target.value, effort: savedEffort(provider, e.target.value || native.model, "") }),
         }, el("option", { value: OFF, selected: true }, L("不用", "Off")),
         ...(native.model || current.allowed ? [] : [el("option", { value: "" }, L("CLI 自己决定", "Follow CLI"))]),
-        ...offered.map((m) => el("option", { value: m }, m === native.model ? L(`${m}（CLI 当前设置）`, `${m} (CLI current)`) : m))), el("span", { className: "member-reset-slot" })))];
+        ...offered.map((m) => el("option", { value: m }, isNative(m) ? L(`${m}（CLI 当前设置）`, `${m} (CLI current)`) : m))), el("span", { className: "member-reset-slot" })))];
     }
 
     const model = current.model || (current.allowed ? "" : native.model) || "";
@@ -44,8 +45,8 @@
       el("option", { value: OFF }, L("不用", "Off")),
       ...(current.allowed && !model ? [el("option", { value: "", selected: true, disabled: true }, L("选一个默认模型", "Choose default model"))]
         : native.model ? [] : [el("option", { value: "", selected: !model }, L("CLI 自己决定", "Follow CLI"))]),
-      ...(model && !offered.includes(model) ? [el("option", { value: model, selected: true, disabled: true }, L(`${model}（不在可用模型里）`, `${model} (not available)`))] : []),
-      ...offered.map((m) => el("option", { value: m, selected: m === model }, m === native.model ? L(`${m}（CLI 当前设置）`, `${m} (CLI current)`) : m)),
+      ...(model && !hasModel(provider, offered, model) ? [el("option", { value: model, selected: true, disabled: true }, L(`${model}（不在可用模型里）`, `${model} (not available)`))] : []),
+      ...offered.map((m) => el("option", { value: m, selected: sameModel(provider, m, model) }, isNative(m) ? L(`${m}（CLI 当前设置）`, `${m} (CLI current)`) : m)),
     ];
     const modelLine = el("div", { className: "s-control" },
       el("select", {
@@ -59,7 +60,7 @@
           pick({ model: value, effort: savedEffort(provider, id, sceneEffort(scene || "task", provider, id)) });
         },
       }, ...options),
-      current.model && offered.includes(native.model) && current.model !== native.model
+      current.model && hasModel(provider, offered, native.model) && !isNative(current.model)
         ? el("button", {
           type: "button",
           className: "member-reset",
@@ -98,7 +99,7 @@
     const pool = shownPool(provider);
     // Keep every configured pool entry (even ones the CLI no longer lists) until the user unticks it.
     const chosen = cleanPool(pool);
-    const extra = chosen ? chosen.filter((id) => !all.includes(id)) : [];
+    const extra = chosen ? chosen.filter((id) => !hasModel(provider, all, id)) : [];
     const options = [...all, ...extra];
     const open = S.pickerOpen === key;
     const rows = [el("div", { className: "s-row" },
@@ -116,7 +117,7 @@
       const toggle = (m, on) => {
         if (!chosen && on) return;
         const list = chosen || all;
-        writePool(provider, on ? (list.includes(m) ? list : [...list, m]) : list.filter((x) => x !== m));
+        writePool(provider, on ? (hasModel(provider, list, m) ? list : [...list, m]) : list.filter((x) => !sameModel(provider, x, m)));
       };
       // An older file may still limit one scene by its own list; every model lifts that too.
       const sceneLimited = !hasPool(provider) && SCENE_IDS.some((s) => slot(s, provider).allowed);
@@ -146,12 +147,12 @@
           el("input", {
             type: "checkbox",
             dataset: { focusKey: `${key}/allow/${m}` },
-            checked: !chosen || chosen.includes(m),
+            checked: !chosen || hasModel(provider, chosen, m),
             onChange: (e) => toggle(m, e.target.checked),
           }),
           el("span", { className: "member-option-id" }, m),
           unlisted(provider, m) ? el("span", { className: "badge badge-warning" }, L("CLI 未列出", "Not listed by CLI")) : null,
-          defaults.includes(m) ? el("span", { className: "badge badge-muted" }, L("默认", "Default")) : null))));
+          hasModel(provider, defaults, m) ? el("span", { className: "badge badge-muted" }, L("默认", "Default")) : null))));
     }
     return rows;
   }
