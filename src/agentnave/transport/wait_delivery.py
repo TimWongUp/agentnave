@@ -398,7 +398,14 @@ def budget_wait(
         return
     receipt = _Receipt(payload, outer)
     fields = _take_fields(rows)
-    receipt.spill_required(fields)
+    # Reserve each kept row's attachment reference too, so shown rows are not left bare.
+    references: list[_Field] = [
+        (body.row, body.locator, key, value)
+        for body in bodies
+        if body.path is not None
+        for key, value in body.attachment.items()
+    ]
+    receipt.spill_required([*fields, *references])
     for row, locator, key, value in fields:
         receipt.deliver(row, locator, key, value)
     _place_bodies(receipt, bodies, conversations, delivery)
