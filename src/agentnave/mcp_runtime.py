@@ -726,7 +726,9 @@ class _Server(MCPServer[Runtime]):
                 and not (host_session_id(HOST) or "").strip()
             ):
                 # The call is refused without it (_check_arguments), so the schema says so.
-                schema["required"] = [*schema.get("required", []), "manager_session_id"]
+                required = schema.get("required", [])
+                if "manager_session_id" not in required:
+                    schema["required"] = [*required, "manager_session_id"]
             update = {"input_schema": compact_input_schema(schema), "output_schema": None}
             if HOST.name == "claude" and name == dispatch_entry:
                 update["meta"] = {**(tool.meta or {}), "anthropic/alwaysLoad": True}

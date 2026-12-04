@@ -242,7 +242,7 @@ async def list_members(
         # One CLI's question: its rows, tier and accounts; seats and meetings come without it.
         listed.update(
             review={},
-            orchestration={},
+            orchestration=None,
             meeting=None,
             permissions={key: tier for key, tier in members.permissions.items() if key == provider},
             accounts=[item for item in listed["accounts"] if item["provider"] == provider],

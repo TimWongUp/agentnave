@@ -1929,7 +1929,7 @@ async def test_members_read_missing_and_fresh_files_without_preparing_commands(
         assert _payload(expanded["provider_details"])["provider"] == "codex"
         # Asking about one CLI leaves the configured seats and review slots out.
         assert expanded.get("review") in (None, {})
-        assert "explorer" not in _payload(expanded.get("orchestration") or {})
+        assert "orchestration" not in expanded
         assert expanded.get("meeting") is None
         assert path.read_text(encoding="utf-8") == content
         assert sorted(root.iterdir()) == [path, root / "orchestration.json", root / "review.json"]
