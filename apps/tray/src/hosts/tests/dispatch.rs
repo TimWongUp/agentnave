@@ -167,7 +167,8 @@ fn saves_move_or_remove_dispatch_markers_for_the_effective_mode() {
 }
 
 #[test]
-fn antigravity_background_wait_follows_mode_and_preserves_user_setting() {
+#[cfg(not(windows))]
+fn antigravity_background_wait_stays_on_in_every_mode_and_preserves_user_setting() {
     let (_temp, hosts) = fixture();
     let data = hosts.context.data.clone();
     let agy = host(&hosts, "antigravity");
@@ -216,9 +217,9 @@ fn antigravity_background_wait_follows_mode_and_preserves_user_setting() {
     save_mode("meetings");
     assert_eq!(tools(), Some(json!({"wait": {"background": "always"}})));
 
-    // Turning orchestration off removes tray-written wait.background and the empty tools object.
+    // The service guides an interactive agy boss to background waits in every mode, off included.
     save_mode("off");
-    assert_eq!(tools(), None);
+    assert_eq!(tools(), Some(json!({"wait": {"background": "always"}})));
 
     // User's explicit wait.background="off" is never overwritten or removed.
     let mut raw: Value = serde_json::from_str(&fs::read_to_string(&agy.config).unwrap()).unwrap();
@@ -231,4 +232,24 @@ fn antigravity_background_wait_follows_mode_and_preserves_user_setting() {
     );
     save_mode("off");
     assert_eq!(tools(), Some(json!({"wait": {"background": "off"}})));
+}
+
+#[test]
+#[cfg(windows)]
+fn antigravity_background_wait_is_not_written_on_windows() {
+    let (_temp, hosts) = fixture();
+    let data = hosts.context.data.clone();
+    let agy = host(&hosts, "antigravity");
+    use_current_service(&hosts);
+    executable_file(&hosts.context.search[0].join("agy"), "#!/bin/sh\nexit 99\n");
+    let state = Mutex::new(Some(hosts));
+    let connected = post_host(
+        &data,
+        &state,
+        "/app/hosts/connect",
+        json!({"id": "antigravity"}),
+    );
+    assert_eq!(connected["ok"], true, "{connected}");
+    let wait = agy.read().unwrap().entry.unwrap()["tools"]["wait"].clone();
+    assert_eq!(wait.get("background"), None);
 }

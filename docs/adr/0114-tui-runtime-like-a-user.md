@@ -70,7 +70,7 @@ ADR-0113 之后 AgentNave 回到以 MCP 编排为主。用户提出四个问题�
 | 其他情况：Claude 非 `cli` 或关了后台、Antigravity App、判不出版本的 agy、Codex 普通终端、Claude 桌面端、Codex App 等 | 前台 `wait`；Claude `cli` 关了后台时回执明确给 `wait_seconds=270` |
 
 - **Claude 判据**：入口为 `cli`，且环境里没有关闭转后台的变量（`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`、`CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND`，或 `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS` 大于 1500 秒）。
-- **agy 判据**：服务沿父进程链核对真实 `agy` 可执行路径、参数与版本，区分交互 `agy` CLI 与 Antigravity App／非交互模式；判不出就给前台 `wait`，不靠试错发现能力。非 T3 交互 `agy` 在开启编排（含只开会）时由托盘写入 `tools.wait.background: "always"`（保留用户已有值，关闭编排时清掉托盘写入的值），`wait(wait_seconds=0)` 查进展同样以通知返回；T3 主线程仍按 [ADR-0121](0121-t3-code-orchestration.md) 走 `inbox_watch`。
+- **agy 判据**：服务沿父进程链核对真实 `agy` 可执行路径、参数与版本，区分交互 `agy` CLI 与 Antigravity App／非交互模式；判不出就给前台 `wait`，不靠试错发现能力。托盘在 macOS 与 Linux 上为非 T3 的 agy 写入 `tools.wait.background: "always"`（保留用户已有值），与服务给交互 `agy` 的收件方式一致；`wait(wait_seconds=0)` 查进展同样以通知返回。版本下限沿用等待命令验收时的 1.5.14；不支持后台工具的旧版会在前台返回同一份结果，按回执照常续等；T3 主线程仍按 [ADR-0121](0121-t3-code-orchestration.md) 走 `inbox_watch`。
 
 **等待命令**。不新增公开入口：服务包内的模块，回执 `next` 给出整条命令——当前服务自己的解释器加 `-I -m agentnave.<模块>`、数据根、服务实例标识（进程号加启动时间）与 opaque 的 boss 键，boss 原样运行。
 
@@ -118,7 +118,7 @@ ADR-0113 之后 AgentNave 回到以 MCP 编排为主。用户提出四个问题�
 ## 取舍
 
 - **Claude 继续驱动 TUI**：订阅下 `sdk-*` 入口的额度开销及入口名规则仍适用。agy 员工的 ACP 取舍见 ADR-0141。
-- **自唤醒取代键入推送**：宿主自带的唤醒不依赖空闲判定、草稿与按键时序，App 内外行为一致。代价是 agy boss 每次派发后多跑一条后台命令，服务要维护等待模块和快照里的在途计数；非交互宿主仍只能前台等。
+- **自唤醒取代键入推送**：宿主自带的唤醒不依赖空闲判定、草稿与按键时序，App 内外行为一致。代价是 T3 主线程与 Grok boss 每次派发后多跑一条后台命令，服务要维护等待模块和快照里的在途计数；agy 依赖托盘写入的后台工具配置；非交互宿主仍只能前台等。
 - **以用户身份驱动**：子代理更接近真实使用；约束仍全部写在 prompt 里，效果优先，不为隐藏编排另建运行时机制。代价是改写说明后要按 CLI 重新验证遵从度；会议保留 JSON，换来不被伪造边界。
 - **agy 原生提问**：按 ADR-0141 走 boss 代答，沿用 ADR-0057 的权限边界。
 - **等后台任务并提醒**：避免半截结果；常驻服务不会让 boss 永远不知情。到限只提醒、不改变任务状态，代价是 boss 要处理一次提醒，并决定继续等还是按已有回复收尾。

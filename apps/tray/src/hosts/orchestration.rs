@@ -39,11 +39,11 @@ fn dispatch_entry(
     }
 }
 
-/// Non-T3 Antigravity rows run `wait` in the background whenever orchestration or meetings are on.
-fn wants_background_wait(host: &Host, document: &Value) -> bool {
-    host.boss == "antigravity"
-        && !split::is_t3_antigravity_row(host.id)
-        && ordinary_mode(host, document) != "off"
+/// Non-T3 Antigravity rows run `wait` in the background wherever the service tells an interactive
+/// agy boss to wait that way: every orchestration mode, but not on Windows (wait_guidance probes
+/// the agy CLI only on macOS and Linux).
+fn wants_background_wait(host: &Host) -> bool {
+    host.boss == "antigravity" && !split::is_t3_antigravity_row(host.id) && !cfg!(windows)
 }
 
 /// The variables a connection runs with: the host its service acts as, and the row it came from.
@@ -205,7 +205,7 @@ impl Hosts {
             let dispatch = dispatch_entry(&host, document, t3);
             let manage_wait_bg =
                 host.boss == "antigravity" && !split::is_t3_antigravity_row(host.id);
-            let wait_bg = wants_background_wait(&host, document);
+            let wait_bg = wants_background_wait(&host);
             let wait_bg_marker = json!("always");
             for path in &host.user_layers {
                 if !path.exists() {
