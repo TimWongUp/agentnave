@@ -34,7 +34,11 @@ from agentnave.host import detect_host, host_session_id
 from agentnave.inbox_events import InboxTracker, collect_inbox_state
 from agentnave.inbox_snapshot import InboxSnapshot
 from agentnave.isolated import ChangeSummary
-from agentnave.manager_identity import session_id_hint, session_id_instructions
+from agentnave.manager_identity import (
+    session_id_description,
+    session_id_hint,
+    session_id_instructions,
+)
 from agentnave.mcp_payloads import (
     ActivityPayload,
     CommittedEntryPayload,
@@ -159,7 +163,7 @@ HOST = detect_host()
 
 type ManagerSessionId = Annotated[
     str | None,
-    Field(min_length=1, max_length=200, description="Boss chat ID. See server instructions."),
+    Field(min_length=1, max_length=200, description=session_id_description(HOST)),
 ]
 
 
@@ -777,16 +781,16 @@ class _Server(MCPServer[Runtime]):
         return result
 
 
-# How this host dispatches separately (分开派, the global rules' default), so each result
-# wakes the boss as it ends; the rules say when to gather instead.
-_CLAUDE_SEPARATE_DISPATCH = " Separate dispatch (分开派): one start_agent(wait=true) per subagent; each wakes you when done."
+# How this host dispatches separately (分开派, the global rules' default) and gathered (整批派);
+# the rules say when to gather.
+_GATHER_DISPATCH = " Gather (整批派): one start_agent with every task and wait=true."
 _AGY_SEPARATE_DISPATCH = (
     " Separate dispatch (分开派): one start_agent with wait=false, then wait and end your turn; "
-    "Antigravity wakes you with each ready result."
+    "Antigravity wakes you with each ready result." + _GATHER_DISPATCH
 )
 _SEPARATE_DISPATCH = (
     " Separate dispatch (分开派): one start_agent with wait=false, then wait, which returns as any "
-    "is ready."
+    "is ready." + _GATHER_DISPATCH
 )
 
 
@@ -804,11 +808,9 @@ def build_mcp_instructions(
     if t3_mode in ("main", "child"):
         text = T3_INACTIVE_CHILD_NOTE + text
     if orchestration_enabled(host):
-        # Only Claude Code's interactive terminal turns start_agent(wait=true) into a task that
-        # runs in the background; elsewhere each such call would block in turn (ADR-0131).
-        if t3_mode == "none" and long_wait_enabled_for_host(host):
-            text += _CLAUDE_SEPARATE_DISPATCH
-        elif t3_mode == "none" and host.name == "antigravity" and watch_supported("antigravity"):
+        # Hosts run a non-read-only tool's calls in turn, so a separate dispatch never waits
+        # (ADR-0131).
+        if t3_mode == "none" and host.name == "antigravity" and watch_supported("antigravity"):
             text += _AGY_SEPARATE_DISPATCH
         else:
             text += _SEPARATE_DISPATCH

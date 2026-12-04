@@ -29,6 +29,7 @@ if TYPE_CHECKING:
         WaitPayload,
     )
     from agentnave.mcp_runtime import Runtime
+    from agentnave.mcp_wait_tasks import WaitTask
 
 
 async def until_gathered(
@@ -105,18 +106,28 @@ async def deliver_gathered(
     handles: list[str],
     manager_session_id: str | None,
     ctx: Context[Runtime],
+    *,
+    besides: WaitTask | None = None,
 ) -> None:
-    """Put the gathered wait into the dispatch receipt, whole within the reply cap."""
+    """Put the gathered wait into the dispatch receipt, whole within the reply cap. `besides`
+    is the wait task delivering it, when one does."""
     conversations = _conversations(ctx)
     await finish_wait(waited, ids=handles, seq=None, manager_session_id=manager_session_id, ctx=ctx)
     waited.pop("next", None)  # the receipt's next says it once
     receipt["wait"] = waited
     if unreceived := _unreceived(conversations, manager_session_id):
         receipt["unreceived"] = unreceived
-    if not waited["all_finished"] or any(conversations.inbox(manager_session_id)):
+    invocation_ids, round_ids = conversations.inbox(manager_session_id)
+    pending = {*waited["pending_ids"], *invocation_ids, *round_ids}
+    watched = ctx.request_context.lifespan_context.wait_tasks.watched(
+        conversations.inbox_key(manager_session_id), conversations.inbox_key, besides=besides
+    )
+    if watched is not None and pending - watched:
         receipt["next"] = runtime.wait_guidance(
             again=True, ctx=ctx, boss_key=conversations.boss_key_of(manager_session_id)
         )
+    elif pending:  # other background waits deliver the rest
+        receipt["next"] = runtime.already_waiting_next()
     else:
         receipt.pop("next", None)
     started = receipt.get("results", [receipt])

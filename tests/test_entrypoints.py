@@ -1706,7 +1706,7 @@ async def test_stdio_enforces_host_exclusions_before_launch(
         description = str(tools[0].input_schema)
         assert client.instructions is not None
         assert "manager_session_id" in client.instructions
-        assert "server instructions" in description
+        assert "Boss chat ID: this chat's" in description
         described = await client.call_tool("list_members", {"provider": "codex"})
         details = _payload(_payload(described.structured_content)["provider_details"])
         assert details["permitted"] is False
@@ -6110,17 +6110,38 @@ def test_mcp_instructions_name_the_native_chat_id_once() -> None:
         )
 
 
+def test_manager_session_id_field_names_the_native_chat_id(tmp_path: Path) -> None:
+    # Antigravity does not show MCP instructions to the model, so the field says it.
+    probe = """
+import asyncio, json
+from mcp import Client
+from agentnave.mcp_server import mcp
+async def main():
+    async with Client(mcp) as client:
+        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+        schema = tools['start_agent'].input_schema
+        field = schema['properties']['manager_session_id']
+        if '$ref' in field:
+            field = schema['$defs'][field['$ref'].removeprefix('#/$defs/')]
+        print(json.dumps(field['description']))
+asyncio.run(main())
+"""
+    env = {**os.environ, "AGENTNAVE_HOST": "antigravity", "AGENTNAVE_DATA_DIR": str(tmp_path)}
+    completed = subprocess.run(
+        (sys.executable, "-c", probe), env=env, capture_output=True, text=True, timeout=60
+    )
+    assert completed.returncode == 0, completed.stderr
+    description = json.loads(completed.stdout.strip().splitlines()[-1])
+    assert "ANTIGRAVITY_CONVERSATION_ID" in description
+    assert "instructions" not in description
+
+
 def test_instructions_say_how_this_host_dispatches_separately(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
-    for name in (
-        "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS",
-        "CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND",
-        "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS",
-    ):
-        monkeypatch.delenv(name, raising=False)
-    per_task = "one start_agent(wait=true) per subagent"
+    separate = "one start_agent with wait=false"
+    gather = "one start_agent with every task and wait=true"
 
     def claude(entrypoint: str, **t3: Any) -> str:
         monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", entrypoint)
@@ -6128,17 +6149,16 @@ def test_instructions_say_how_this_host_dispatches_separately(
 
     for mode, enabled in (("decision", True), ("split", True), ("meetings", False)):
         (tmp_path / "orchestration.json").write_text(json.dumps({"version": 1, "preset": mode}))
-        terminal = claude("cli")
         codex = mcp_runtime.build_mcp_instructions(Host("codex", "env"))
-        assert (per_task in terminal) is enabled and "wait=false" not in terminal
-        assert ("wait=false" in codex) is enabled
-        # Claude hosts that do not turn the wait into a background task batch like Codex.
-        for entrypoint in ("claude-desktop", "claude-vscode", "sdk-cli"):
+        # Claude Code runs start_agent calls in turn and only sometimes turns a wait into a
+        # task, so every Claude entry point dispatches separately like Codex.
+        for entrypoint in ("cli", "claude-desktop", "claude-vscode", "sdk-cli"):
             other = claude(entrypoint)
-            assert ("wait=false" in other) is enabled and per_task not in other
-        # T3 without T3 orchestration follows the ordinary rules; T3 takes no tasks.
+            assert (separate in other) is enabled and (gather in other) is enabled
+            assert other.count("start_agent") == (2 if enabled else 0)
+        assert (separate in codex) is enabled and (gather in codex) is enabled
         t3_main = claude("cli", t3_mode="main")
-        assert ("wait=false" in t3_main) is enabled and per_task not in t3_main
+        assert (separate in t3_main) is enabled
         assert claude("cli", t3_mode="child") == t3_main
         assert "分开派" not in claude("cli", t3_mode="main", t3_preset="decision")
 
