@@ -313,27 +313,25 @@ pub fn effective(connected: &[App], home: &Path, document: &Value) -> Value {
 
 /// The CLIs T3 orchestration is on for: the choice saved in `t3-seats.json`, else every supported
 /// CLI with a connected row that is not off.
-fn t3_selected(connected: &[App], home: &Path, document: &Value, t3: &Value) -> Vec<String> {
-    if let Some(list) = t3["bosses"].as_array() {
-        return list
-            .iter()
-            .filter_map(Value::as_str)
-            .filter(|id| T3_BOSSES.contains(id))
-            .map(str::to_owned)
-            .collect();
+pub(super) fn selects_t3(boss: &str, document: &Value, t3: &Value) -> bool {
+    if !T3_BOSSES.contains(&boss) {
+        return false;
     }
-    let mut ids: Vec<String> = Vec::new();
-    for group in groups(connected, home) {
-        if mode_of(document, &group) == "off" {
-            continue;
-        }
-        for app in group {
-            if T3_BOSSES.contains(&app.id) && !ids.iter().any(|id| id == app.id) {
-                ids.push(app.id.to_owned());
-            }
-        }
+    if let Some(bosses) = t3["bosses"].as_array() {
+        return bosses.iter().any(|id| id == boss);
     }
-    ids
+
+    // Same row-to-CLI projection as t3_seats._followed_clis.
+    let follows = |rows: &serde_json::Map<String, Value>| {
+        rows.iter()
+            .any(|(row, mode)| crate::providers::boss_of(row) == boss && mode != "off")
+    };
+    if let Some(effective) = document["effective_apps"].as_object() {
+        follows(effective)
+    } else {
+        document["apps"].get(boss).unwrap_or(&document["preset"]) != "off"
+            || document["apps"].as_object().is_some_and(follows)
+    }
 }
 
 /// The orchestration settings as the rules state them: any meeting choice whose account is no
@@ -421,7 +419,10 @@ fn wanted(
     document: &Value,
     t3: Option<&Value>,
 ) -> Vec<(PathBuf, String)> {
-    let selected = t3.map_or_else(Vec::new, |t3| t3_selected(connected, home, document, t3));
+    let mut modes = json!({});
+    if t3.is_some() {
+        modes["effective_apps"] = effective(connected, home, document);
+    }
     let mut wanted = Vec::new();
     for group in groups(connected, home) {
         let mode = mode_of(document, &group);
@@ -438,7 +439,7 @@ fn wanted(
             // The selected CLIs reading this file.
             let mut readers: Vec<&str> = Vec::new();
             for app in &group {
-                let on = selected.iter().any(|id| id == app.id);
+                let on = t3.is_some_and(|t3| selects_t3(app.id, &modes, t3));
                 if on && would_read(app, home).contains(&path) && !readers.contains(&app.id) {
                     readers.push(app.id);
                 }
@@ -446,7 +447,7 @@ fn wanted(
             let text = match catalog::t3_additions(mode, !readers.is_empty()) {
                 Some(suffix) => match catalog::preset_text_for_t3(&scoped, mode, &suffix) {
                     Some(text) => (!text.is_empty()).then_some(text),
-                    None => text_of(&scoped, mode).map(|text| text + &suffix),
+                    None => text_of(&scoped, mode).map(|text| append_custom_t3(text, &suffix)),
                 },
                 // On in T3 Code but off outside it: only the T3 rules.
                 None if mode == "off" && !readers.is_empty() => {
@@ -460,6 +461,23 @@ fn wanted(
         }
     }
     wanted
+}
+
+fn append_custom_t3(mut text: String, suffix: &str) -> String {
+    // A complete copied preset already has a T3 section after migration.
+    if ["split", "decision"]
+        .iter()
+        .any(|mode| catalog::t3_suffix(mode).is_some_and(|known| text.contains(known.trim())))
+    {
+        return text;
+    }
+    let entry = catalog::section("t3_entry");
+    if text.lines().any(|line| line == entry.trim_start()) {
+        text.push_str(&suffix.replacen(entry, "", 1));
+    } else {
+        text.push_str(suffix);
+    }
+    text
 }
 
 fn block(text: &str) -> String {

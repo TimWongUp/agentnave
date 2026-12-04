@@ -4,6 +4,7 @@ use tempfile::TempDir;
 
 mod accounts;
 mod decision_seats;
+mod dispatch;
 mod faults;
 mod hermes_yaml;
 mod meeting_skill;
@@ -46,6 +47,19 @@ fn fixture() -> (TempDir, Hosts) {
     hosts.processes = Mutex::new(processes::Probe::fixed(Some(HashMap::new())));
     (temp, hosts)
 }
+/// Treat the fixture service as current so rules are eligible for rewriting.
+fn use_current_service(hosts: &Hosts) {
+    let site = hosts
+        .context
+        .home
+        .join(".local/share/uv/tools/agentnave/lib/python3.12/site-packages");
+    fs::remove_dir_all(site.join("agentnave-0.22.0.dist-info")).unwrap();
+    save(
+        &site.join(format!("agentnave-{VERSION}.dist-info/entry_points.txt")),
+        "[console_scripts]\nagentnave-mcp = agentnave.relay:main\n",
+    );
+}
+
 /// Where uv puts a console script in a tool environment.
 fn launcher_in(tools: &Path) -> PathBuf {
     if cfg!(windows) {
@@ -1678,66 +1692,6 @@ fn optional_skill_off_keeps_a_copy_another_host_shares_and_wants() {
         skill::state(&path, &hosts.context.home, embedded)["state"],
         "missing"
     );
-}
-
-#[test]
-fn connect_and_refresh_expose_dispatch_without_overwriting_other_tool_settings() {
-    for (id, executable, existing, expected) in [
-        (
-            "antigravity",
-            "agy",
-            json!({"tools": {"wait": {"custom": true}, "start_agent": {"timeout": 42}}}),
-            json!({"tools": {"wait": {"custom": true}, "start_agent": {"timeout": 42, "eager": true}}}),
-        ),
-        (
-            "codebuddy",
-            "codebuddy",
-            json!({"tools": {"wait": {"defer_loading": true}}}),
-            json!({"tools": {"wait": {"defer_loading": true}, "start_agent": {"defer_loading": false}}}),
-        ),
-        (
-            "pi",
-            "pi",
-            json!({"toolExposure": {"wait": "direct"}}),
-            json!({"toolExposure": {"wait": "direct", "start_agent": "direct"}}),
-        ),
-    ] {
-        let (_temp, mut hosts) = fixture();
-        let host = host(&hosts, id);
-        executable_file(
-            &hosts.context.search[0].join(executable),
-            "#!/bin/sh\nexit 99\n",
-        );
-        save(
-            &host.config,
-            &json!({"mcpServers": {"agentnave": existing, "other": {"command": "keep"}}})
-                .to_string(),
-        );
-        let connected = hosts.action("connect", &json!({"id": id})).unwrap();
-        assert_eq!(connected["ok"], true, "{id}: {connected}");
-        let assert_exposure = || {
-            let document = host.read().unwrap();
-            let entry = document.entry.unwrap();
-            for (key, value) in expected.as_object().unwrap() {
-                assert_eq!(&entry[key], value, "{id}: {key}");
-            }
-            let raw: Value =
-                serde_json::from_str(&fs::read_to_string(&host.config).unwrap()).unwrap();
-            assert_eq!(raw["mcpServers"]["other"], json!({"command": "keep"}));
-        };
-        assert_exposure();
-
-        // An existing connection also gets the new field during refresh.
-        let mut raw: Value =
-            serde_json::from_str(&fs::read_to_string(&host.config).unwrap()).unwrap();
-        raw["mcpServers"]["agentnave"]
-            .as_object_mut()
-            .unwrap()
-            .extend(existing.as_object().unwrap().clone());
-        save(&host.config, &raw.to_string());
-        hosts.refresh();
-        assert_exposure();
-    }
 }
 
 #[test]

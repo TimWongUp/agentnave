@@ -141,8 +141,7 @@ impl Hosts {
                         return Ok(());
                     };
                     set_host_env(desired, host, "takeover_failed")?;
-                    orchestration::expose_dispatch(desired, host)
-                        .and_then(|()| timeouts::ensure(desired, host))
+                    timeouts::ensure(desired, host)
                         .map_err(|error| format!("takeover_failed:{error}"))?;
                     // Repair missing commands, or migrate our existing launchers once.
                     if let Some(path) = self.launcher()

@@ -130,6 +130,30 @@ async def test_t3_recommend_uses_ollama_without_decision_keys(
 
 
 @pytest.mark.asyncio
+async def test_claude_t3_always_loads_recommend_seat_when_config_is_broken(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mcp.client import Client
+
+    from agentnave import mcp_runtime, t3
+    from agentnave.host import Host
+    from agentnave.mcp_server import mcp
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(mcp_runtime, "HOST", Host("claude", "env"))
+    monkeypatch.setattr(t3, "_cached_mode", "main")
+    (tmp_path / "orchestration.json").write_text('{"version": 1, "preset": "split"}')
+    (tmp_path / "t3-seats.json").write_text("{broken")
+
+    async with Client(mcp) as client:
+        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+        assert tools["recommend_seat"].meta == {"anthropic/alwaysLoad": True}
+        assert not (tools["start_agent"].meta or {}).get("anthropic/alwaysLoad")
+        result = await client.call_tool("recommend_seat", {})
+        assert result.is_error and "config_error:" in str(result.content)
+
+
+@pytest.mark.asyncio
 async def test_t3_recommend_custom_optional_key_and_broken_config_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, systemone: _LocalSystemOne
 ) -> None:

@@ -547,6 +547,35 @@ async def test_t3_dynamic_projection_and_child_board_write_refusal(
         assert not res_list.is_error
 
 
+@pytest.mark.asyncio
+async def test_workspace_board_uses_host_session_from_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mcp.client import Client
+
+    from agentnave import mcp_runtime
+    from agentnave.host import Host
+    from agentnave.mcp_server import mcp
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("AGENTNAVE_HOST_SESSION_ID", raising=False)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "board-chat")
+    monkeypatch.setattr(mcp_runtime, "HOST", Host("claude", "env"))
+
+    async with Client(mcp) as client:
+        proposed = await client.call_tool(
+            "workspace_board",
+            {"action": "propose", "fact_key": "k", "value": "v", "evidence_ref": "ref:1"},
+        )
+        assert not proposed.is_error
+        result = await client.call_tool(
+            "workspace_board", {"action": "list", "manager_session_id": "board-chat"}
+        )
+        assert not result.is_error
+        assert result.structured_content is not None
+        assert [fact["value"] for fact in result.structured_content["facts"]] == ["v"]
+
+
 def test_retention_cleans_orphan_mail_db_workspaces(tmp_path: Path) -> None:
     import sqlite3
 

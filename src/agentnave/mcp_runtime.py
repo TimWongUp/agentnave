@@ -666,6 +666,13 @@ class _Server(MCPServer[Runtime]):
         groups = visible_role_groups(HOST)
         medium = medium_role_groups(HOST)
         mode = orchestration_mode(HOST)
+        dispatch_entry = (
+            "recommend_seat"
+            if t3_preset is not None
+            else "start_agent"
+            if mode not in (None, "off", "meetings")
+            else None
+        )
         published: list[Any] = []
         for tool in await super().list_tools():
             name = tool.name
@@ -690,12 +697,7 @@ class _Server(MCPServer[Runtime]):
             if name == "wait" and not long_wait_enabled():
                 _restrict_wait_windows(schema)
             update = {"input_schema": compact_input_schema(schema), "output_schema": None}
-            eager_entry = (
-                name == "recommend_seat"
-                if t3_doc is not None and t3_preset is not None
-                else name == "start_agent" and mode not in (None, "off", "meetings")
-            )
-            if HOST.name == "claude" and eager_entry:
+            if HOST.name == "claude" and name == dispatch_entry:
                 update["meta"] = {**(tool.meta or {}), "anthropic/alwaysLoad": True}
             published.append(tool.model_copy(update=update))
         return published

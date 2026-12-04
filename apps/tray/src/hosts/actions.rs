@@ -114,8 +114,7 @@ impl Hosts {
                     }
                     patch(latest.as_mut().unwrap(), before.entry.as_ref(), desired);
                     let entry = latest.as_mut().unwrap();
-                    orchestration::expose_dispatch(entry, host)
-                        .and_then(|()| timeouts::ensure(entry, host))
+                    timeouts::ensure(entry, host)
                         .map_err(|error| format!("write_failed:{error}"))?;
                 } else {
                     *latest = None;

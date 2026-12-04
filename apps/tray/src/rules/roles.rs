@@ -17,6 +17,7 @@ const LEGACY_LEAD_ONLY_OFF: &str =
     "- 用户说 boss 只负责编排时，读到能写出简报为止，调查、实现和写作全部派出。";
 const LEGACY_BRIEF: &str = "- 简报开头写清要交付什么、哪些已定、哪些要它判断，不放密钥和个人信息。";
 const LEGACY_SHARED_INTRO: &str = "- 仅供直接与用户对话的主会话（含派生终端会话）使用；被派发的任务、会议席位和各类子代理只完成自己的任务，不再派发或开会。与本文件其他规则冲突时，以其他规则为准。";
+const LEGACY_SHARED_INTRO_BASE: &str = "- 仅供直接与用户对话的主会话使用；被派发的任务、会议席位和子代理只做自己的任务，不再派发或开会。与本文件其他规则冲突时以其他规则为准。";
 const LEGACY_SHARED_INTRO_WITH_DERIVED: &str = "- 仅供直接与用户对话的主会话（含派生终端会话）使用；被派发的任务、会议席位和子代理只做自己的任务，不再派发或开会。与本文件其他规则冲突时以其他规则为准。";
 const LEGACY_WHO_DOES_IT: &str = "- 谁来做：按上下文在谁手里决定，不看任务大小。互相独立、能并行、不卡下一步的工作优先派出，不因冷启动或要写简报留给自己。只读任务（调查、调研、评审）可以同时派出；同时进行几个可写任务（含 boss 自己改文件）按「并行写入」一条，不能同时进行时先做卡着下一步的那块（都不卡时任选一块），其余等它完成后逐个进行。每一块由谁做：要改的内容 boss 自己读过、或读一两个文件就能弄清的，卡着下一步或只剩这一块时 boss 自己做，包括把刚收敛的讨论写成定稿；只有某个子代理读过时续接它（含先查后改的调查线程）；要读很多文件才能弄清的先派调查；其余派出；过程输出大、boss 之后只要结论的工作（长时间构建、全量测试、界面实测、大批量机械修改）不论上下文在谁手里都派出，验收时的定向检查除外。";
 const LEGACY_DELIVERABLE_PREV: &str = "- 一次派发交一个能单独验收的结果：实现连同证明它的测试和文档、必须合起来才能验证的几处改动算一个；各自能验收、boss 可以只收其一再定另一个的拆开；后一步要看前一步结论的（如先查后改、方案未定），先只做到能做决定的那一步；「开会」一条允许 boss 开会时，这一步也可以是一次会议。";
@@ -230,11 +231,13 @@ fn migrate_current_generation(mut text: String) -> String {
         .lines()
         .find(|line| line.starts_with("- 用户点名 CLI"))
         .expect("t3 model instruction");
+    let t3_load = section_line("t3_tail", "- 选位工具");
     let t3_meeting = t3_tail
         .lines()
         .find(|line| line.starts_with("- 开会仍用 AgentNave"))
         .expect("t3 meeting instruction");
     let pairs = [
+        (LEGACY_SHARED_INTRO_BASE, intro_line.as_str()),
         (LEGACY_SHARED_INTRO, intro_line.as_str()),
         (LEGACY_SHARED_INTRO_WITH_DERIVED, intro_line.as_str()),
         (LEGACY_WHO_DOES_IT, &format!("- {}", current_dispatch())),
@@ -286,7 +289,7 @@ fn migrate_current_generation(mut text: String) -> String {
         (LEGACY_T3_PICK_BOSS_PREV, t3_boss.as_str()),
         (LEGACY_T3_LOCAL_DECISION, t3_decision.as_str()),
         (LEGACY_T3_LOCAL_BOSS, t3_boss.as_str()),
-        (LEGACY_T3_LOAD, ""),
+        (LEGACY_T3_LOAD.trim_start(), t3_load),
         (LEGACY_T3_LOCAL_MODEL, t3_model),
         (LEGACY_T3_LOCAL_MEETING, t3_meeting),
         (LEGACY_T3_TAIL_MODEL, t3_model),
@@ -391,19 +394,31 @@ pub(super) fn migrate_legacy(text: &str) -> String {
             .expect("boss review clause")
             .as_str(),
     );
+    let entry_lines = [
+        section_line("shared", "- 派活前"),
+        super::catalog::section("t3_entry").trim_start(),
+    ];
+    let mut seen = [false; 2];
     text.split_inclusive('\n')
-        .map(|line| {
+        .filter_map(|line| {
             let body = line.trim_end_matches(['\r', '\n']);
-            LEGACY_SWITCH_LINES
-                .iter()
-                .find(|(old, _)| *old == body)
-                .map_or_else(
-                    || line.to_owned(),
-                    |(_, section)| {
-                        let current = super::catalog::section(section).trim_start();
-                        format!("{current}{}", &line[body.len()..])
-                    },
-                )
+            if let Some(index) = entry_lines.iter().position(|entry| *entry == body)
+                && std::mem::replace(&mut seen[index], true)
+            {
+                return None;
+            }
+            Some(
+                LEGACY_SWITCH_LINES
+                    .iter()
+                    .find(|(old, _)| *old == body)
+                    .map_or_else(
+                        || line.to_owned(),
+                        |(_, section)| {
+                            let current = super::catalog::section(section).trim_start();
+                            format!("{current}{}", &line[body.len()..])
+                        },
+                    ),
+            )
         })
         .collect()
 }

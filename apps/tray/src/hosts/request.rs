@@ -160,19 +160,34 @@ pub(crate) fn sync_orchestration(
         return Vec::new();
     };
     let mut failures = Vec::new();
+    let mut modes_saved = true;
     let effective = hosts.effective_apps(&document);
     if root.join("orchestration.json").is_file()
         && document.get("effective_apps") != Some(&effective)
     {
         document["effective_apps"] = effective;
         if let Err(error) = crate::members::save_orchestration(root, &document) {
+            modes_saved = false;
             failures.push(json!({"path": root.join("orchestration.json"), "error": error}));
         }
     }
-    if let Ok(t3) = crate::t3_seats::read(root) {
-        let review_t3 = crate::review_slots::has_t3_candidates_in_root(root);
-        let t3 = t3.filter(|doc| crate::t3_seats::is_active_with_review(doc, review_t3));
-        failures.extend(hosts.sync_rules(&document, t3.as_ref(), also));
+    let t3 = crate::t3_seats::read(root);
+    let review_t3 =
+        crate::review_slots::resolve(root).map(|doc| crate::review_slots::has_t3_candidates(&doc));
+    let active_t3 = |doc: &Value, review| crate::t3_seats::is_active_with_review(doc, review);
+    if let Ok(t3) = &t3 {
+        let t3 = t3
+            .as_ref()
+            .filter(|doc| active_t3(doc, review_t3.as_ref().is_ok_and(|has| *has)));
+        failures.extend(hosts.sync_rules(&document, t3, also));
+    }
+    if modes_saved {
+        // If the enabled catalog cannot read its review slots, the T3 entry reports config_error.
+        let dispatch_t3 = t3.as_ref().map(|doc| {
+            doc.as_ref()
+                .filter(|doc| active_t3(doc, review_t3.unwrap_or(true)))
+        });
+        failures.extend(hosts.sync_dispatch(&document, dispatch_t3.map_err(|_| ())));
     }
     failures.extend(hosts.sync_main_skills());
     failures
@@ -273,10 +288,18 @@ pub(crate) fn request(
             // Judged before the connection counts itself as a boss that ran here.
             let used = operation == "connect"
                 && crate::members::used_before(root, hosts.cached_snapshot());
-            let result = hosts.action(operation, &payload);
+            let mut result = hosts.action(operation, &payload);
             // Connecting, removing or moving a host changes which rules files carry the block.
             if matches!(operation, "connect" | "remove" | "root") {
                 sync_orchestration(root, hosts, &before);
+                if let Ok(result) = &mut result
+                    && let Some(host) = hosts
+                        .registry()
+                        .iter()
+                        .find(|host| result["host"]["id"] == host.id)
+                {
+                    result["host"] = hosts.state(host);
+                }
             }
             host_action_response(root, operation, result, used)
         }
