@@ -227,6 +227,7 @@ class WaitTask:
                         arguments.ids or [],
                         arguments.manager_session_id,
                         self.ctx,
+                        besides=self,
                     )
                     self.end("completed", result=_tool_result(self.receipt))
                     return
@@ -297,6 +298,20 @@ class WaitTaskStore:
         self._tasks[task.task_id] = task
         task.watcher = asyncio.get_running_loop().create_task(self._watch(task))
         return task
+
+    def watched(self, inbox_key: str | None, *, besides: WaitTask | None) -> set[str] | None:
+        """The handles a working task other than `besides` delivers; None when one watches
+        this inbox, which covers them all."""
+        handles: set[str] = set()
+        for task in self._tasks.values():
+            if task is besides or task.status != "working":
+                continue
+            if task.arguments.ids is None:
+                if task.keys.inbox_key == inbox_key:
+                    return None
+            else:
+                handles.update(task.arguments.ids)
+        return handles
 
     def notify(self) -> None:
         """The inbox changed: let every watcher re-read readiness."""

@@ -615,6 +615,37 @@ async def test_dispatch_wait_becomes_a_task_that_gathers_every_task(
 
 
 @pytest.mark.asyncio
+async def test_dispatch_wait_does_not_ask_for_a_wait_another_task_covers(
+    tmp_path: Path, runtimes: list[mcp_runtime.Runtime]
+) -> None:
+    tasks = _Tasks()
+    first, second = tmp_path / "first", tmp_path / "second"
+    async with _client(tasks) as client:
+        await client.call_tool("start_agent", _wait_args(tmp_path, first))
+        await client.call_tool("start_agent", _wait_args(tmp_path, second))
+        first_task, second_task = (created["taskId"] for created in tasks.created)
+        first.touch()
+        early = (await _completed(client, first_task))["result"]["structuredContent"]
+        assert early["wait"]["all_finished"] is True
+        # The second dispatch still runs, but its own task delivers it: no wait again.
+        assert early["next"] == TASK_ALREADY_WAITING
+        second.touch()
+        late = (await _completed(client, second_task))["result"]["structuredContent"]
+        assert "next" not in late
+        # Without a task that covers it, the receipt still asks for a wait.
+        third, fourth = tmp_path / "third", tmp_path / "fourth"
+        await client.call_tool("start_agent", _wait_args(tmp_path, third))
+        await client.call_tool(
+            "start_agent",
+            {"tasks": [{"provider": "claude", "prompt": f"WAIT:{fourth}"}], "cwd": str(tmp_path)},
+        )
+        third.touch()
+        alone = (await _completed(client, tasks.created[-1]["taskId"]))["result"]
+        assert alone["structuredContent"]["next"] == TASK_WAIT_AGAIN
+        fourth.touch()
+
+
+@pytest.mark.asyncio
 async def test_cancelled_synchronous_gather_consumes_nothing(
     tmp_path: Path, runtimes: list[mcp_runtime.Runtime]
 ) -> None:

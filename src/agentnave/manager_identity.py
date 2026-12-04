@@ -18,6 +18,12 @@ _SESSION_ID_SHELL_ENV = {
 }
 
 
+def session_id_description(host: Host) -> str:
+    """The manager_session_id field description, for hosts that do not show MCP instructions."""
+    variable = _SESSION_ID_SHELL_ENV.get(host.name or "")
+    return f"Boss chat ID: this chat's {variable or 'native session ID'}."
+
+
 def session_id_instructions(host: Host) -> str:
     """Tell the boss which native ID to cache for this chat."""
     variable = _SESSION_ID_SHELL_ENV.get(host.name or "")
