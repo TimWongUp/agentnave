@@ -45,7 +45,7 @@ from agentnave.mcp_payloads import (
     TaskIsolationSummaryPayload,
     UnreceivedPayload,
 )
-from agentnave.mcp_projection import without_empty_fields
+from agentnave.mcp_projection import compact_json, without_empty_fields
 from agentnave.mcp_wait_tasks import WaitTasksExtension, WaitTaskStore, wait_tasks_active
 from agentnave.members import (
     AdapterOptionsError,
@@ -860,7 +860,7 @@ class _Server(MCPServer[Runtime]):
             and result.structured_content is not None
         ):
             projected = without_empty_fields(result.structured_content)
-            text = json.dumps(projected, ensure_ascii=False, separators=(",", ":"))
+            text = compact_json(projected)
             result = result.model_copy(
                 update={
                     "structured_content": projected,

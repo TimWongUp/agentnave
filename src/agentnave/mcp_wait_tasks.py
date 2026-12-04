@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
 import time
 from collections.abc import Callable, Sequence
@@ -29,8 +28,8 @@ from mcp.shared.exceptions import MCPError
 from mcp_types import INTERNAL_ERROR, INVALID_PARAMS, CallToolRequestParams, RequestParams
 from pydantic import Field
 
-from agentnave.mcp_projection import without_empty_fields
-from agentnave.transport.wait_delivery import WaitDelivery
+from agentnave.mcp_projection import compact_json, without_empty_fields
+from agentnave.transport.wait_delivery import WaitDelivery, budget_wait
 from agentnave.wait_task_status import scan_wait, status_message, ui_language
 
 if TYPE_CHECKING:
@@ -100,7 +99,7 @@ def _now_iso() -> str:
 def _tool_result(payload: WaitPayload) -> dict[str, Any]:
     """The CallToolResult a synchronous wait would have returned (see _Server.call_tool)."""
     projected = without_empty_fields(payload)
-    text = json.dumps(projected, ensure_ascii=False, separators=(",", ":"))
+    text = compact_json(projected)
     return {
         "content": [{"type": "text", "text": text}],
         "structuredContent": projected,
@@ -203,7 +202,6 @@ class WaitTask:
                     arguments.wait_seconds,
                     arguments.manager_session_id,
                     self.ctx,
-                    arguments.delivery,
                 )
                 if payload["reason"] == "wait_elapsed" and not self.overdue():
                     self.ready = False
@@ -216,6 +214,7 @@ class WaitTask:
                     manager_session_id=arguments.manager_session_id,
                     ctx=self.ctx,
                 )
+                budget_wait(payload, arguments.delivery, arguments.manager_session_id, self.ctx)
                 self.end("completed", result=_tool_result(payload))
             except ToolError as exc:
                 self.end("completed", result=_tool_error(str(exc)))

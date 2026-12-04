@@ -1,5 +1,6 @@
 """Compact MCP replies without changing user data or required container contracts."""
 
+import json
 from typing import cast
 
 # Opaque fields are never traversed; only non-null empty bodies also retain their keys.
@@ -62,6 +63,10 @@ _REQUIRED_CONTAINERS = frozenset(
         "worker_asks",
     }
 )
+
+
+def compact_json(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
 def without_empty_fields(value: object) -> object:

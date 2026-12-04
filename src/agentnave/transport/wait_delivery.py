@@ -1,16 +1,54 @@
-"""Pack wait bodies before updating the once-per-round delivery markers."""
+"""Fit a boss's wait reply to the MCP text budget, with session-owned Markdown overflow."""
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
+from agentnave.locks import locked_conversations
 from agentnave.mcp_payloads import WaitPayload
-from agentnave.transport.packer import DEFAULT_TOKENS, Body, Detail, pack
+from agentnave.mcp_projection import compact_json, without_empty_fields
+from agentnave.transport.attachments import result_path, write_result_attachment
+from agentnave.transport.packer import Detail
+from agentnave.transport.sections import index_message
 
 if TYPE_CHECKING:
+    from mcp.server.mcpserver.context import Context
+
     from agentnave.conversations import Conversations
     from agentnave.group import Round
+    from agentnave.mcp_runtime import Runtime
+
+WAIT_BYTES = 8000
+_CURSOR = "0" * 32
+_TERMINAL_FIELDS = (
+    "model",
+    "effort",
+    "elapsed_ms",
+    "defaults_applied",
+    "progress_heads",
+    "progress_age_ms",
+    "output_age_ms",
+)
+_PRIORITY = (
+    "error",
+    "prompts",
+    "worker_asks",
+    "follow_up",
+    "file_conflicts",
+    "warnings",
+    "voided_queue",
+    "queued_continuation",
+    "latest_milestone",
+    "changed_files_from_base",
+    "nested_repos",
+    "activity",
+    "progress_heads",
+    "progress_age_ms",
+    "output_age_ms",
+)
 
 
 @dataclass(frozen=True)
@@ -22,73 +60,395 @@ class WaitDelivery:
 DEFAULT_WAIT_DELIVERY = WaitDelivery()
 
 
-def budget_wait(
-    payload: WaitPayload,
-    rounds: list[Round],
-    conversations: Conversations,
-    delivery: WaitDelivery,
-) -> list[dict[str, object]]:
-    bodies: list[Body] = []
-    for update in payload["updates"]:
-        if (output := update.get("output")) and update["status"] != "running":
-            row = cast(dict[str, object], update)
-            reference = update.get("message_id")
-            index = None
-            if reference and (len(output) > 4096 or delivery.detail != "auto"):
-                index = conversations.db.message_index(
-                    reference, output, update.get("capture_incomplete", False)
-                )
-            bodies.append(
-                Body(
-                    row,
-                    "output",
-                    index,
-                    update["status"] != "succeeded",
-                    reference,
-                    mark_full=len(output) > 4096,
-                )
-            )
-    for found in payload["rounds"]:
-        refs = {
-            entry.get("seat"): entry["message_id"]
-            for entry in found["entries"]
-            if entry["kind"] == "answer"
-        }
-        for seat in found["seats"]:
-            if (output := seat.get("output")) and seat["status"] != "running":
-                row = cast(dict[str, object], seat)
-                reference = refs.get(seat["seat_id"])
-                if reference and (len(output) > 4096 or delivery.detail != "auto"):
-                    index = conversations.db.message_index(
-                        reference, output, seat.get("capture_incomplete", False)
-                    )
-                else:
-                    index = None
-                if reference and (len(output) > 4096 or delivery.detail != "auto"):
-                    seat["message_id"] = reference
-                bodies.append(
-                    Body(
-                        row,
-                        "output",
-                        index,
-                        seat["status"] != "succeeded",
-                        reference,
-                        mark_full=len(output) > 4096,
-                    )
-                )
-    token_limit = DEFAULT_TOKENS
-    if delivery.detail == "full" and delivery.max_chars is not None:
-        token_limit = max(token_limit, delivery.max_chars * 3 // 2)
-    pages = pack(
-        payload,
-        bodies,
-        detail=delivery.detail,
-        max_chars=delivery.max_chars,
-        max_tokens=token_limit,
-    )
+def _size(value: object) -> int:
+    return len(compact_json(without_empty_fields(value)).encode("utf-8"))
+
+
+def mark_round_outputs(payload: WaitPayload, rounds: list[Round]) -> None:
+    """Claim each answer synchronously before the wait can yield to another collector."""
     for found, round_ in zip(payload["rounds"], rounds, strict=True):
         for seat, run in zip(found["seats"], round_.runs, strict=True):
             if seat.get("output") and run.result is not None:
                 run.output_returned = True
         round_.release_delivered_outputs()
-    return pages
+
+
+def _identity_only(row: dict[str, object]) -> None:
+    if isinstance(identity := row.get("identity"), dict):
+        row["identity"] = {"handle": cast(dict[str, object], identity).get("handle")}
+
+
+def _terminal(row: dict[str, object]) -> None:
+    _identity_only(row)
+    for key in _TERMINAL_FIELDS:
+        row.pop(key, None)
+
+
+@dataclass
+class _Body:
+    row: dict[str, object]
+    locator: dict[str, object]
+    text: str
+    reference: str | None
+    path: Path | None
+    reserved: bool = False
+
+    @property
+    def attachment(self) -> dict[str, object]:
+        return {"attachment_path": str(self.path), "total_chars": len(self.text)}
+
+
+# A field taken off its row before placement: row, locator, key, value.
+_Field = tuple[dict[str, object], dict[str, object], str, object]
+
+
+class _Receipt:
+    def __init__(self, payload: WaitPayload, outer: dict[str, object] | None) -> None:
+        self.payload = payload
+        self.outer = outer
+        self.envelope = payload if outer is None else outer
+        self.overflow: list[dict[str, object]] = []
+        self.spilled: set[int] = set()
+        # Reserve the longest cursor used in the initial receipt before placing optional fields.
+        payload.update(cursor=_CURSOR, cursor_lifetime="process")
+
+    def place(self, row: dict[str, object], fields: dict[str, object]) -> bool:
+        previous = {key: row[key] for key in fields if key in row}
+        row.update(fields)
+        if _size(self.envelope) <= WAIT_BYTES:
+            return True
+        for key in fields:
+            row.pop(key)
+        row.update(previous)
+        return False
+
+    def deliver(
+        self, row: dict[str, object], locator: dict[str, object], key: str, value: object
+    ) -> None:
+        if self.place(row, {key: value}):
+            return
+        if key in ("prompts", "worker_asks", "follow_up", "file_conflicts") and isinstance(
+            value, list
+        ):
+            kept: list[object] = []
+            for item in cast(list[object], value):
+                if self.place(row, {key: [*kept, item]}):
+                    kept.append(item)
+                else:
+                    self.overflow.append(locator | {key: [item]})
+            if kept:
+                row[key] = kept
+        else:
+            self.overflow.append(locator | {key: value})
+
+    def shown(self, row: dict[str, object]) -> bool:
+        return id(row) not in self.spilled
+
+    def spill_required(self, fields: list[_Field]) -> None:
+        """An arbitrarily large selection can exceed the cap on identifiers alone.
+
+        Runs after the optional fields are taken off and before they are placed. A row is kept
+        together with its own fields while they fit, so the first page carries the questions and
+        errors of the rows it shows; spilled rows carry theirs into the cursor.
+        """
+        if _size(self.envelope) <= WAIT_BYTES:
+            return
+        payload = self.payload
+        updates, rounds, pending = payload["updates"], payload["rounds"], payload["pending_ids"]
+        payload.update(updates=[], rounds=[], pending_ids=[])
+        if (outer := self.outer) is not None and _size(outer) > WAIT_BYTES:
+            keys = ("wait", "invocation_id", "conversation_id", "group_id", "status", "reason")
+            excess = {key: outer.pop(key) for key in list(outer) if key not in keys}
+            self.overflow.insert(0, {"dispatch": excess})
+        # Keep as many complete rows as fit, and make every remaining row retrievable.
+        previous, self.overflow = self.overflow, []
+        row = cast(dict[str, object], payload)
+        applied: list[_Field] = []
+        for key, items in (("updates", updates), ("rounds", rounds), ("pending_ids", pending)):
+            shown: list[object] = []
+            for item in items:
+                ids = _dict_ids(item)
+                own = [field for field in fields if id(field[0]) in ids]
+                for target, _, name, value in own:
+                    target[name] = value
+                if self.place(row, {key: [*shown, item]}):
+                    shown.append(item)
+                    applied.extend(own)
+                    continue
+                for target, _, name, _ in own:
+                    target.pop(name)
+                if self.place(row, {key: [*shown, item]}):
+                    shown.append(item)
+                else:
+                    self.overflow.append({key: [item]})
+                    self.spilled.update(ids)
+        for target, _, name, _ in applied:
+            target.pop(name)
+        self.overflow.extend(previous)
+
+
+def _dict_ids(value: object) -> set[int]:
+    found: set[int] = set()
+    if isinstance(value, dict):
+        mapping = cast(dict[str, object], value)
+        found.add(id(mapping))
+        nested: list[object] = list(mapping.values())
+    elif isinstance(value, list):
+        nested = cast(list[object], value)
+    else:
+        return found
+    for item in nested:
+        found |= _dict_ids(item)
+    return found
+
+
+def _collect(
+    payload: WaitPayload, root: Path
+) -> tuple[list[tuple[dict[str, object], dict[str, object]]], list[_Body]]:
+    rows: list[tuple[dict[str, object], dict[str, object]]] = [
+        (cast(dict[str, object], payload), {})
+    ]
+    bodies: list[_Body] = []
+    for update in payload["updates"]:
+        row = cast(dict[str, object], update)
+        invocation = update["invocation_id"]
+        locator: dict[str, object] = {"invocation_id": invocation}
+        rows.append((row, locator))
+        if update["status"] != "running":
+            _terminal(row)
+            if output := update.pop("output", None):
+                ref = update.get("message_id")
+                path = _message_path(root, ref) if ref else None
+                bodies.append(_Body(row, locator, output, ref, path))
+        if isolation := update.get("isolation"):
+            rows.append((cast(dict[str, object], isolation), locator | {"field": "isolation"}))
+    for round_ in payload["rounds"]:
+        round_id = round_["round_id"]
+        if round_["status"] != "running":
+            _terminal(cast(dict[str, object], round_))
+        rows.append((cast(dict[str, object], round_), {"round_id": round_id}))
+        refs: dict[str | None, str] = {}
+        for entry in round_["entries"]:
+            _identity_only(cast(dict[str, object], entry))
+            if entry["kind"] == "answer":
+                refs[entry.get("seat")] = entry["message_id"]
+        for seat in round_["seats"]:
+            row = cast(dict[str, object], seat)
+            locator = {"round_id": round_id, "seat_id": seat["seat_id"]}
+            rows.append((row, locator))
+            if seat["status"] in ("running", "pending"):
+                continue
+            _terminal(row)
+            if output := seat.pop("output", None):
+                ref = refs.get(seat["seat_id"])
+                if ref:
+                    path = _message_path(root, ref)
+                else:
+                    # An unpublished answer has no public history id. Its native run is immutable.
+                    path = result_path(
+                        root,
+                        round_["group_id"],
+                        f"r-{round_id}-{seat.get('invocation_id', seat['seat_id'])}",
+                    )
+                bodies.append(_Body(row, locator, output, ref, path))
+    return rows, bodies
+
+
+def _message_path(root: Path, reference: str) -> Path:
+    conversation, kind, local = reference.split(":", 2)
+    return result_path(root, conversation, f"{kind}-{local}")
+
+
+def _take_fields(rows: list[tuple[dict[str, object], dict[str, object]]]) -> list[_Field]:
+    fields: list[_Field] = [
+        (row, locator, key, row.pop(key))
+        for key in _PRIORITY
+        for row, locator in rows
+        if key in row
+    ]
+    for row, locator in rows:
+        if row.get("status") == "running" and "output" in row:
+            fields.append((row, locator, "output", row.pop("output")))
+    return fields
+
+
+def _write(conversations: Conversations, path: Path, text: str) -> None:
+    owner = path.parent.name
+    record = conversations.records.get(owner)
+    lock = (
+        nullcontext()
+        if record is not None and record.lock is not None
+        else locked_conversations(conversations.root, [owner])
+    )
+    with lock:
+        if conversations.db.revision(owner) is None:
+            raise ValueError("Result conversation was removed")
+        write_result_attachment(path, text)
+
+
+def _attach(receipt: _Receipt, body: _Body, conversations: Conversations) -> str | None:
+    fields: dict[str, object] = body.attachment
+    try:
+        if body.path is None:
+            raise ValueError("Result has no saved message id")
+        _write(conversations, body.path, body.text)
+    except (OSError, ValueError):
+        if body.reserved:
+            for key in fields:
+                body.row.pop(key)
+        if body.reference:
+            fields = {
+                "message_id": body.reference,
+                "output_note": (
+                    "Attachment unavailable. Use read_conversation with refs=[message_id] and "
+                    "conversation_id (the part of message_id before the first colon)."
+                ),
+            }
+        else:
+            receipt.overflow.append(body.locator | {"output": body.text})
+            fields = {
+                "output_note": "Attachment unavailable. Read the answer with the wait cursor."
+            }
+    if not receipt.place(body.row, fields):
+        receipt.overflow.append(body.locator | fields)
+    if "attachment_path" in fields:
+        return index_message(body.text).card.get("conclusion")
+    return None
+
+
+def _place_bodies(
+    receipt: _Receipt, bodies: list[_Body], conversations: Conversations, delivery: WaitDelivery
+) -> None:
+    # Reserve the path and length before choosing inline answers so they do not crowd out references.
+    for body in bodies:
+        if body.path is not None:
+            body.reserved = receipt.place(body.row, body.attachment)
+    remaining_chars = delivery.max_chars
+    attached: list[_Body] = []
+    for body in sorted(bodies, key=lambda item: len(compact_json(item.text).encode("utf-8"))):
+        if body.reserved:
+            for key in body.attachment:
+                body.row.pop(key)
+        if (
+            receipt.shown(body.row)
+            and delivery.detail in ("auto", "full")
+            and (remaining_chars is None or len(body.text) <= remaining_chars)
+            and receipt.place(body.row, {"output": body.text})
+        ):
+            if remaining_chars is not None:
+                remaining_chars -= len(body.text)
+            continue
+        if body.reserved:
+            body.row.update(body.attachment)
+        attached.append(body)
+    conclusions = [(body, _attach(receipt, body, conversations)) for body in attached]
+    for body, conclusion in conclusions:
+        if conclusion is not None:
+            receipt.deliver(body.row, body.locator, "conclusion", conclusion)
+
+
+def _fits_inline(envelope: object, bodies: list[_Body], delivery: WaitDelivery) -> bool:
+    if bodies and (
+        delivery.detail not in ("auto", "full")
+        or (
+            delivery.max_chars is not None
+            and sum(len(body.text) for body in bodies) > delivery.max_chars
+        )
+    ):
+        return False
+    for body in bodies:
+        body.row["output"] = body.text
+    if _size(envelope) <= WAIT_BYTES:
+        return True
+    for body in bodies:
+        body.row.pop("output")
+    return False
+
+
+def _overflow_items(items: list[dict[str, object]]) -> list[dict[str, object]]:
+    result: list[dict[str, object]] = []
+    for number, item in enumerate(items, 1):
+        if _size(item) <= WAIT_BYTES - 512:
+            result.append(item)
+            continue
+        text = compact_json(item)
+        for start in range(0, len(text), 1000):
+            result.append(
+                {
+                    "item": number,
+                    "part": start // 1000 + 1,
+                    "json_fragment": text[start : start + 1000],
+                }
+            )
+    return result
+
+
+def budget_wait(
+    payload: WaitPayload,
+    delivery: WaitDelivery,
+    manager_session_id: str | None,
+    ctx: Context[Runtime],
+    *,
+    outer: dict[str, object] | None = None,
+) -> None:
+    runtime = ctx.request_context.lifespan_context
+    conversations = runtime.conversations
+    rows, bodies = _collect(payload, conversations.root)
+    if _fits_inline(payload if outer is None else outer, bodies, delivery):
+        return
+    receipt = _Receipt(payload, outer)
+    fields = _take_fields(rows)
+    # Reserve each kept row's attachment reference too, so shown rows are not left bare.
+    references: list[_Field] = [
+        (body.row, body.locator, key, value)
+        for body in bodies
+        if body.path is not None
+        for key, value in body.attachment.items()
+    ]
+    receipt.spill_required([*fields, *references])
+    for row, locator, key, value in fields:
+        receipt.deliver(row, locator, key, value)
+    _place_bodies(receipt, bodies, conversations, delivery)
+    if receipt.overflow:
+        owner = _owner(conversations, manager_session_id)
+        payload["cursor"] = runtime.transport_snapshots.put(
+            owner, _overflow_items(receipt.overflow)
+        )
+    else:
+        payload.pop("cursor")
+        payload.pop("cursor_lifetime")
+
+
+def _owner(conversations: Conversations, manager_session_id: str | None) -> str:
+    return f"wait:{conversations.boss_key_of(manager_session_id) or ''}"
+
+
+def wait_page(
+    ctx: Context[Runtime], manager_session_id: str | None, cursor: str, seq: int | None
+) -> WaitPayload:
+    page: WaitPayload = {
+        "reason": "ready",
+        "pending_ids": [],
+        "all_finished": False,
+        "updates": [],
+        "rounds": [],
+        "cursor": f"{_CURSOR}.{'0' * 12}",
+        "cursor_lifetime": "process",
+    }
+    if seq is not None:
+        page["seq"] = seq
+
+    def fits(items: list[dict[str, object]]) -> bool:
+        page["transport_items"] = items
+        return _size(page) <= WAIT_BYTES
+
+    runtime = ctx.request_context.lifespan_context
+    owner = _owner(runtime.conversations, manager_session_id)
+    items, following = runtime.transport_snapshots.page(owner, cursor, fits=fits)
+    page["transport_items"] = items
+    if following:
+        page["cursor"] = following
+    else:
+        page.pop("cursor")
+        page.pop("cursor_lifetime")
+    return page
