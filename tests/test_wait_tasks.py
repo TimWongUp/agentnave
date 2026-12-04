@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from typing import Any, Literal, cast
 
 import pytest
+from dispatch_args import dispatch_args
 from fake_cli import write_fake_cli
 from jsonschema import Draft202012Validator
 from jsonschema.protocols import Validator
@@ -422,13 +423,15 @@ async def test_direct_wait_counts_the_dispatch_receipt(tmp_path: Path) -> None:
     async with Client(mcp) as client:
         answer = await client.call_tool(
             "start_agent",
-            {
-                "provider": "claude",
-                "cwd": str(tmp_path),
-                "prompt": f"WAIT:{flag}",
-                "provider_options": {"model": "test-model", "effort": "low"},
-                "wait": True,
-            },
+            dispatch_args(
+                {
+                    "provider": "claude",
+                    "cwd": str(tmp_path),
+                    "prompt": f"WAIT:{flag}",
+                    "provider_options": {"model": "test-model", "effort": "low"},
+                    "wait": True,
+                }
+            ),
         )
         assert len(cast(TextContent, answer.content[0]).text.encode("utf-8")) <= 8000
         payload = _data(answer)
