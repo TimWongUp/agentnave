@@ -20,7 +20,6 @@ T3_CHILD_REFUSED_TOOLS = frozenset(
     {
         "recommend_seat",
         "start_agent",
-        "start_agents",
         "send_to_agent",
         "run_round",
         "decide_answers",

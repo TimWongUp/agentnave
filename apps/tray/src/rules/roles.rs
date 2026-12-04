@@ -33,6 +33,15 @@ const LEGACY_PARALLEL_WRITES_BY_BOSS: &str = "- 并行写入：只读任务可�
 const LEGACY_IMAGE_GENERATION: &str = "- 生成图片派生图工位，`seat` 用 `image-generator`，prompt 写清图像需求和产物路径，由它的对话模型自行调用生图服务。";
 const LEGACY_DISPATCH_DECISION_LINE1: &str = "- 用 AgentNave 派发，`seat` 用 `auto` 并传 `access`，由决策模型选工位；允许同时执行的独立任务用 `start_agents` 一次交出。用户点名 CLI 时也通过 AgentNave，不在终端直接运行。明显选错或选不出时从 `list_members` 目录改选并说明，再不行就自己完成或报告；不静默换模型，没有生图工位不拿别的顶替。";
 const LEGACY_DISPATCH_SPLIT_LINE1: &str = "- 用 AgentNave 派发，用户点名 CLI 时也一样，不在终端直接运行。按任务类型和难度选下列工位；同难度专项优先，没有或不可用时用同难度的通用工位，再不行就自己完成或报告；不跨难度、不静默换模型。";
+const LEGACY_DISPATCH_DECISION_CURRENT: &str = "- 用 AgentNave 派发，`seat` 用 `auto` 并传 `access`；用户点名 CLI 也走 AgentNave，不在终端直接运行。明显选错或选不出时改选并说明，再不行自己做或报告；不静默换模型，没有生图工位不拿别的顶替。";
+const LEGACY_DISPATCH_SPLIT_CURRENT: &str = "- 用 AgentNave 派发，用户点名 CLI 也一样，不在终端直接运行。按任务类型和难度选下列工位；同难度专项优先，没有或不可用时用同难度通用工位，再不行自己做或报告；不跨难度、不静默换模型。";
+const LEGACY_T3_LOCAL_DECISION: &str = "- 派到本机的任务（含只读调查和评审）先调 AgentNave `recommend_seat` 由决策模型选工位，再按回执用 `delegate_task`；工位是用户指定的设置，同 CLI 也这样派，不用 `start_agent`、`start_agents`。";
+const LEGACY_T3_LOCAL_BOSS: &str = "- 派到本机的任务（含只读调查和评审）先调 AgentNave `recommend_seat`：不带任务先取 T3 工位，按任务类型和难度选一个填进 `seat`，再按回执用 `delegate_task`；工位是用户指定的设置，同 CLI 也这样派，不用 `start_agent`、`start_agents`。";
+const LEGACY_T3_LOAD: &str =
+    "\n- 选位工具没列出就先加载或稍等，仍不可用就告诉用户，不跳过选位，也不因此自己做完。";
+const LEGACY_T3_LOCAL_MODEL: &str = "- 用户点名 CLI、T3 账号或模型时按 T3 列表直派，本机遇额度上限经 `recommend_seat` 换备选，无备选或禁止替换才停；派到其他机器不用工位，从其列表依次取点名的、收藏的、合用的并填 `providerInstanceId` 和 `model`。其他不可用不换，均说明用了哪个。";
+const LEGACY_T3_LOCAL_MEETING: &str =
+    "- 开会仍用 AgentNave；其余按回执，不主动调 `t3_worktree_handoff`。";
 const LEGACY_DISPATCH_MODEL_LINE: &str = "- App 里保存的工位模型和推理档视同用户明确选择，宿主自带子代理也须遵从；Claude 宿主只提供系列别名时，选择工位即授权使用同系列别名。满足不了就按工位不可用处理，替代须用户授权。";
 const LEGACY_T3_HEAD: &str = "### 在 T3 Code 里这样派，不用上面的派法和工位";
 const LEGACY_T3_PICK_DECISION: &str = "- 任何派出的任务（含只读调查和评审）先调 AgentNave `recommend_seat` 由决策模型选工位，再按回执用 `delegate_task`；工位是用户指定的设置，同 CLI 也这样派，不用 `start_agent`、`start_agents`。先查后改的调查在 `access=\"read\"` 时标 `may_implement=true`（或指定非生图可写工位），确认后对同一子线程用 `t3_thread_send(mode=\"queue\")` 续接。评审把角色名填进 `seat`，只把允许同时执行的独立任务一次交出。";
@@ -203,7 +212,20 @@ fn migrate_current_generation(mut text: String) -> String {
         .expect("shared verify instruction");
     let brief_line = format!("- {}", shared_line(BRIEF_LINE_START));
     let deliverable_line = section_line("shared", "- 一次派发");
-    let intro_line = section_line("shared", "- 仅供直接");
+    let intro_line = format!(
+        "{}\n{}",
+        section_line("shared", "- 派活前"),
+        section_line("shared", "- 仅供直接")
+    );
+    let t3_pick = |name| {
+        format!(
+            "{}{}",
+            super::catalog::section("t3_entry").trim_start(),
+            super::catalog::section(name)
+        )
+    };
+    let t3_decision = t3_pick("t3_pick_decision");
+    let t3_boss = t3_pick("t3_pick_boss");
     let t3_model = t3_tail
         .lines()
         .find(|line| line.starts_with("- 用户点名 CLI"))
@@ -212,9 +234,9 @@ fn migrate_current_generation(mut text: String) -> String {
         .lines()
         .find(|line| line.starts_with("- 开会仍用 AgentNave"))
         .expect("t3 meeting instruction");
-    let pairs: [(&str, &str); 21] = [
-        (LEGACY_SHARED_INTRO, intro_line),
-        (LEGACY_SHARED_INTRO_WITH_DERIVED, intro_line),
+    let pairs = [
+        (LEGACY_SHARED_INTRO, intro_line.as_str()),
+        (LEGACY_SHARED_INTRO_WITH_DERIVED, intro_line.as_str()),
         (LEGACY_WHO_DOES_IT, &format!("- {}", current_dispatch())),
         (LEGACY_LEAD_ONLY_ON_PREV, lead_line("when_true")),
         (LEGACY_LEAD_ONLY_OFF_PREV, lead_line("when_false")),
@@ -249,29 +271,24 @@ fn migrate_current_generation(mut text: String) -> String {
         ),
         (LEGACY_DISPATCH_DECISION_LINE1, decision),
         (LEGACY_DISPATCH_SPLIT_LINE1, dispatch),
+        (LEGACY_DISPATCH_DECISION_CURRENT, decision),
+        (LEGACY_DISPATCH_SPLIT_CURRENT, dispatch),
     ];
     for (old, new) in pairs {
         text = text.replace(old, new);
     }
-    let tail_pairs: [(&str, &str); 10] = [
+    let tail_pairs = [
         (LEGACY_DISPATCH_MODEL_LINE, model_line),
         (LEGACY_T3_HEAD, super::catalog::section("t3_head").trim()),
-        (
-            LEGACY_T3_PICK_DECISION,
-            super::catalog::section("t3_pick_decision").trim_start(),
-        ),
-        (
-            LEGACY_T3_PICK_BOSS,
-            super::catalog::section("t3_pick_boss").trim_start(),
-        ),
-        (
-            LEGACY_T3_PICK_DECISION_PREV,
-            super::catalog::section("t3_pick_decision").trim_start(),
-        ),
-        (
-            LEGACY_T3_PICK_BOSS_PREV,
-            super::catalog::section("t3_pick_boss").trim_start(),
-        ),
+        (LEGACY_T3_PICK_DECISION, t3_decision.as_str()),
+        (LEGACY_T3_PICK_BOSS, t3_boss.as_str()),
+        (LEGACY_T3_PICK_DECISION_PREV, t3_decision.as_str()),
+        (LEGACY_T3_PICK_BOSS_PREV, t3_boss.as_str()),
+        (LEGACY_T3_LOCAL_DECISION, t3_decision.as_str()),
+        (LEGACY_T3_LOCAL_BOSS, t3_boss.as_str()),
+        (LEGACY_T3_LOAD, ""),
+        (LEGACY_T3_LOCAL_MODEL, t3_model),
+        (LEGACY_T3_LOCAL_MEETING, t3_meeting),
         (LEGACY_T3_TAIL_MODEL, t3_model),
         (LEGACY_T3_TAIL_MODEL_PREV, t3_model),
         (LEGACY_T3_TAIL_MODEL_NO_FALLBACK, t3_model),

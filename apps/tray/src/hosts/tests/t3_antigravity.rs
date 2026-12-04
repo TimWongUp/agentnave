@@ -63,6 +63,7 @@ fn discovers_t3_antigravity_profile_and_connects_with_shared_skills_and_rules() 
     assert_eq!(entry["env"]["AGENTNAVE_HOST"], "antigravity");
     assert_eq!(entry["env"]["AGENTNAVE_HOST_APP"], id);
     assert_eq!(entry["timeoutSeconds"], 360);
+    assert_eq!(entry["tools"], json!({"recommend_seat": {"eager": true}}));
     assert!(real_skills.join("agentnave-manager/SKILL.md").is_file());
     #[cfg(unix)]
     assert!(profile.join("config/skills").is_symlink());

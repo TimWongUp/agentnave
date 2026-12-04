@@ -433,7 +433,6 @@ def test_codex_and_pi_and_other_hosts_foreground_wait(tmp_path: Path) -> None:
         "300000",
         "functions.wait",
         "cell_id",
-        "already_waiting",
     ):
         assert token in wait_guidance.CODEX_WAIT_NEXT
         assert token in wait_guidance.CODEX_WAIT_AGAIN
@@ -496,9 +495,10 @@ async def test_mcp_codex_blocking_wait_includes_exec_yield_and_seq_increment(
         started = await client.call_tool(
             "start_agent",
             {
-                "provider": "claude",
+                "tasks": [
+                    {"provider": "claude", "prompt": "Private instruction for you only:\nSLEEP"}
+                ],
                 "cwd": str(tmp_path),
-                "prompt": "Private instruction for you only:\nSLEEP",
             },
         )
         assert not started.is_error, started.content

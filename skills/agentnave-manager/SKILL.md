@@ -17,9 +17,9 @@ description: 通过 AgentNave 开会、评审、转交、多个可写任务并�
 
 ## 工具与参考
 
-私聊用 `start_agent`（一个 CLI 做一项任务，结果只回给 boss），会议室用 `run_round`（答案在席位间共享），两者都用 `wait` 收结果。其余工具：`answer_prompt` 代答弹框，`cancel` 取消，`decide_answers` 审核会议答案，`list`、`read_conversation` 读历史，`list_members` 查工位和组员，`clear_provider_cooldown` 解除冷却，`handover` 转交和接手。
+私聊用 `start_agent(tasks=[{"prompt": "...", "seat": "..."}], cwd=...)`，决策模型档可在同一个 `tasks` 数组放多项。每项结果只回给 boss。点名参数、续接或挂载资料时见[派发参数](references/dispatch.md)。会议室用 `run_round`（答案在席位间共享），两者都用 `wait` 收结果。其余工具：`answer_prompt` 代答弹框，`cancel` 取消，`decide_answers` 审核会议答案，`list`、`read_conversation` 读历史，`list_members` 查工位和组员，`clear_provider_cooldown` 解除冷却，`handover` 转交和接手。
 
-在 T3 Code 主线程、当前编排档位支持 T3 模式（分工协作、决策模型、自定义）且开启 T3 编排时，单独任务与评审改由 `recommend_seat` 取候选后交 T3 的 `delegate_task` 执行（分工协作与自定义先不带任务调 `recommend_seat` 取 T3 工位再传 `seat`，决策模型可省略 `seat` 由决策模型选；先查后改的调查在 `access="read"` 时标 `may_implement=true` 或指定非生图可写工位，确认后对同一子线程用 `t3_thread_send(mode="queue")` 续接；工位的账号、模型和推理档是用户指定的设置，同 CLI 也用 `delegate_task`；用户点名 CLI、T3 账号或模型时按 T3 自己的模型列表直接按点名派；这些工位只对本机有效，派到其他机器（`target.environmentId`）时不调 `recommend_seat`，从 `orchestrator_capabilities(environmentId)` 依次取点名的、标为收藏的、按难度合用的模型，显式写出 `providerInstanceId` 和 `model`；`list_members` 只用来选会议成员），T3 工作区与收尾见[多任务编排](references/workflows.md#t3-code-工作区与收尾)，本 Skill 其余部分仅用于开会、评审方法与跨 T3 的 `handover`（会议等待按回执 `next`）。
+开启 T3 编排时，按全局规则选位，按 `recommend_seat` 回执派发。先查后改、隔离目录和收尾见[多任务编排](references/workflows.md#t3-code-工作区与收尾)，评审见 `agentnave-review`。生图只用目录里 `kind=image` 的工位，简报给出产物绝对路径。
 
 下面的情况按需再读对应参考，同一上下文只读一次：
 
@@ -35,8 +35,8 @@ description: 通过 AgentNave 开会、评审、转交、多个可写任务并�
 ## boss 会话归属
 
 <!-- shared:boss-session -->
-- `start_agent`、`run_round`、`answer_prompt` 和收件箱 `wait` 都传同一个 `manager_session_id`，App 靠它读出 boss 模型；取法见连接的 MCP 说明，本聊天首次调用前取一次。读取命令失败不代表没有，先修读取方式；宿主确实不提供原生 ID 时才生成一次 UUID 并沿用。新聊天用新值。子 CLI 返回的 `session_id`、CLI 名称、项目路径和 MCP 连接 ID 都不能替代。只有宿主明确为每段聊天独立注入时才使用 `AGENTNAVE_HOST_SESSION_ID`；共享的全局 MCP 配置不写固定聊天 ID。
-- 本聊天第一次派发或开会的 `title` 也是 App 里这个工作区的名字，之后不再变：用它概括本聊天要做的事，写短。之后的私聊可不传；会议室照常各起一个短标题。
+- 按 MCP 说明取 `manager_session_id`。宿主确实无原生 ID 时，为这轮聊天生成一个 UUID。只有逐聊天注入才用 `AGENTNAVE_HOST_SESSION_ID`，共享 MCP 配置里不写固定聊天 ID。
+- 工作区沿用首场会议或首项私聊的标题。私聊可省略 `title`，服务取简报首行并截到 48 列。
 - `manager_model` 通常不传。回执 `warnings` 报告读不到 boss 模型时，先核对 `manager_session_id`；确认无误且可信宿主上下文写明了模型才传，不从 CLI 默认配置或组员模型猜测。已启动的任务按回执 `next` 收结果，不重复派发。
 - 属于其他工作区的 `session_id`（含私聊任务与会议席位）、`conversation_id` 和 `group_id` 都会被拒绝，即使显式传了 `provider` 和 `cwd` 也一样；改为在本工作区新开员工或新会议，需要交接来源工作区的结果时先认领再用 `forward` 或 `read_conversation` 带入。
 <!-- /shared:boss-session -->
@@ -145,5 +145,5 @@ description: 通过 AgentNave 开会、评审、转交、多个可写任务并�
 ## 受控协作、轮间队列与工作区事实板
 
 - **轮间队列与实时引导**：运行中的私聊任务可用 `send_to_agent(mode="queue")` 排队后续指令（前序成功且有可续接 `session_id` 时自动续接，失败/取消/无 `session_id` 时自动作废并在 `wait` 回执回报）；`mode="steer"` 仅在 Adapter 显式声明支持且无待答原生弹框时投递，不支持时可传 `fallback="queue"` 降级入队；`mode="cancel_queue"` 清空队列。
-- **受控信箱回复**：子代理经受控纯数据通道发出的非权限澄清问题以 `worker_ask_pending` 唤醒 `wait`，仅通过 `send_to_agent(mode="reply", ask_id=..., message=...)` 回复，与 `answer_prompt` 物理隔离、绝不可互代。`start_agent`／`start_agents` 可按需传 `enable_worker_channel=true` 与 `authorized_refs` 白名单。
+- **受控信箱回复**：子代理经受控纯数据通道发出的非权限澄清问题以 `worker_ask_pending` 唤醒 `wait`，仅通过 `send_to_agent(mode="reply", ask_id=..., message=...)` 回复，与 `answer_prompt` 物理隔离、绝不可互代。`start_agent` 每项可按需传 `enable_worker_channel=true` 与 `authorized_refs` 白名单。
 - **工作区事实板**：用 `workspace_board` 维护 `proposed`／`confirmed`／`invalidated` 分层事实（每条须带 `evidence_ref`，同 key 冲突并列保留待 boss 裁决）；派发时可传 `board_keys`（具体 key 或 `["*"]`）将已确认事实作为数据边界挂载，交接 `claim` 回执自动附带源工作区事实概览。

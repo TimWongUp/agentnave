@@ -151,7 +151,7 @@ cp -a "${AGENTNAVE_DATA_DIR:-$HOME/.agentnave}" "$HOME/agentnave-backup-$(date +
 - 每个分组可另写可选的 `medium`，结构同 `easy`/`hard`，派发用连字符形式的工位前缀加 `-medium`（如 `worker-medium`、`worker-frontend-medium`）；没写的分组不提供中等档，派发 `-medium` 会报错。
 - 专项只提供自己绑定的档，不沿用通用工位；App 里「区分难度」关闭时，两档存的是同一个模型。
 - 各档规则文字与拼装顺序随 Python 包发在 `agentnave/orchestration_rules.json`（用 `"$(uv tool dir)/agentnave/bin/python" -c 'from pathlib import Path; import agentnave; print(Path(agentnave.__file__).with_name("orchestration_rules.json"))'` 查看路径；角色目录数据在同目录 `orchestration_roles.json`）。有 App 时由 App 按其中的 `order.<档位>` 把正文写进宿主的全局规则文件；bot 宿主没有这一步：非只开会档安装 `agentnave-manager` 后，没有规则块时的默认行为见该 skill 的 [`references/headless.md`](../skills/agentnave-manager/references/headless.md)；只开会档安装 `agentnave-meeting`，它没有这个参考文件，须按下述方法手写规则。要用决策模型档、并行写入由 boss 判断、有分歧时主动开会、`lead_only`（boss 只负责编排）、「只开会」（`meetings`，对服务算 `orchestration.enabled=false`）或 `meeting`（`count` 为 2–6，`seats` 可选且长度不超过 `count`，每席为 `{"provider": ...}` 或 `null`，模型与档位由服务按开会场景的员工设置补上）默认席位时，须经用户确认后，按 `orchestration_rules.json` 的 `order.<档位>` 从 `sections`、`switches`、`meeting_defaults`、`enabled_roles` 拼出对应文字放进 bot 的指令入口；`orchestration.json` 里的开关字段和 `meeting` 只供 App 生成规则块，bot 不读这些字段，只按指令入口里的文字执行。旧配置里的 `preset: "parallel"` 服务仍可读，行为等同 `split`。只开会档的「boss 可主动开会」默认关闭，升级后不再主动开会；要恢复，在 `orchestration.json` 设 `"meetings_options": {"meetings": true}`，并按 `order.meetings` 将对应的开启文字写入 bot 指令入口。
-- 派发：`start_agent(seat="explorer-easy", role="具体职责", cwd=..., prompt=...)`，不传 `provider`、`access` 和模型，由服务补齐（Explorer 自动 `access=read`）。
+- 派发：`start_agent(tasks=[{"seat": "explorer-easy", "role": "具体职责", "prompt": ...}], cwd=...)`，不传 `provider`、`access` 和模型，由服务补齐（Explorer 自动 `access=read`）。
 
 ### 3.3 review-slots.json：agentnave-review 评审槽位（ADR-0140）
 
@@ -224,7 +224,7 @@ OTHER=agentnave-meeting; [ "$MAIN" = agentnave-meeting ] && OTHER=agentnave-mana
 ### 5.2 派一个小任务
 
 ```
-start_agent(prompt="回复：好了", seat="explorer-easy", role="自检",
+start_agent(tasks=[{"prompt": "回复：好了", "seat": "explorer-easy", "role": "自检"}],
             cwd="/workspace", manager_session_id="<本聊天的 UUID>")
 wait(ids=["<invocation_id>"], wait_seconds=270, include_output=true)
 ```
@@ -255,9 +255,9 @@ async def main():
                 await s.call_tool(
                     "start_agent",
                     {
-                        "prompt": "回复：好了",
-                        "seat": "explorer-easy",
-                        "role": "自检",
+                        "tasks": [
+                            {"prompt": "回复：好了", "seat": "explorer-easy", "role": "自检"}
+                        ],
                         "cwd": "/tmp",
                         "manager_session_id": SID,
                     },

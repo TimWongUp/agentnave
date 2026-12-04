@@ -401,10 +401,10 @@ async def test_t3_staged_may_implement_validation_selection_and_receipts(
 def test_t3_next_switches_candidates_on_quota_failure_but_not_when_state_is_unclear() -> None:
     rejected, quota = T3_RECOMMEND_NEXT.split("(2)")
     assert "creates no task" in rejected and "same clientRequestId" in rejected
-    assert "quota or usage-limit exhaustion" in quota
+    assert "explicit quota or usage limit" in quota
     assert "new clientRequestId" in quota and "worktree is clean" in quota
-    assert "timeout, disconnect, permission denial, or while the task may still be running" in quota
-    assert "When switching is disallowed, all candidates fail, or an item is unavailable" in quota
+    assert "or the blockage" in quota
+    assert "orchestrator_capabilities" not in T3_RECOMMEND_NEXT
 
 
 def test_non_t3_staged_usable_excludes_image_seats() -> None:
@@ -452,7 +452,7 @@ def test_non_t3_staged_usable_excludes_image_seats() -> None:
 def test_antigravity_delegate_next_is_conditional_and_platform_specific() -> None:
     for posix in ("darwin", "linux"):
         text = antigravity_delegate_next(posix)
-        assert "call it directly" in text
+        assert "call delegate_task directly" in text
         assert "clientRequestId" in text
         assert "acp-mcp-call delegate_task - <<'T3_JSON'" in text
         assert "- < payload.json" in text
@@ -460,7 +460,7 @@ def test_antigravity_delegate_next_is_conditional_and_platform_specific() -> Non
         assert "PowerShell" not in text
 
     win = antigravity_delegate_next("win32")
-    assert "call it directly" in win
+    assert "call delegate_task directly" in win
     assert "clientRequestId" in win
     assert "| & $env:T3_ACP_MCP_CALL delegate_task -" in win
     assert "\\uXXXX" in win

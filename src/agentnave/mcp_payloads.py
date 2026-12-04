@@ -196,14 +196,14 @@ class TaskStartPayload(InvocationFields):
 
 
 class NotStartedPayload(TypedDict):
-    """A start_agents item that started nothing: why, and the seat chosen for it when one was."""
+    """A batch dispatch item that started nothing: why, and the seat chosen for it when one was."""
 
     status: Literal["not_started"]
     error: InvocationErrorPayload
     recommendation: NotRequired[SeatRecommendationPayload]
 
 
-class StartAgentsPayload(TypedDict):
+class BatchStartPayload(TypedDict):
     results: list[TaskStartPayload | NotStartedPayload]  # in the order of the tasks given
     unreceived: NotRequired[list[UnreceivedPayload]]
     next: NotRequired[str]  # only when something started

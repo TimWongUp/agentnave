@@ -993,6 +993,12 @@ fn t3_rule_follows_mode_for_claude_codex_antigravity_and_codebuddy_only_and_rest
     assert_eq!(boss_suffix, custom_suffix);
     assert!(boss_suffix.starts_with("\n\n### 在 T3 Code 里：不用上面的派法和工位\n\n"));
     assert!(boss_suffix.contains("不带任务先取 T3 工位"));
+    for suffix in [&boss_suffix, &decision_suffix] {
+        assert_eq!(
+            suffix.lines().find(|line| line.starts_with("- ")),
+            Some(catalog::section("t3_entry").trim_start())
+        );
+    }
     assert!(decision_suffix.contains("由决策模型选工位"));
     assert!(boss_suffix.contains("用户点名 CLI、T3 账号或模型时"));
     assert!(decision_suffix.contains("用户点名 CLI、T3 账号或模型时"));
@@ -1486,6 +1492,7 @@ fn legacy_generated_sentences_migrate_verbatim_to_current_wording() {
         roles::sections(false)["explorer"].as_str().unwrap(),
         catalog::section("image_generation"),
         catalog::section("t3_head"),
+        catalog::section("t3_entry"),
         catalog::section("t3_pick_boss"),
         catalog::section("t3_tail"),
         "\n- 用户自己写的自定义规则。",
@@ -1515,7 +1522,9 @@ fn legacy_generated_sentences_migrate_verbatim_to_current_wording() {
                 .lines()
                 .find(|line| line.contains("`seat` 用 `auto`"))
                 .unwrap(),
+            catalog::section("t3_entry").trim_start(),
             catalog::section("t3_pick_decision").trim_start(),
+            catalog::section("t3_entry").trim_start(),
             catalog::section("t3_pick_boss").trim_start(),
             catalog::section("t3_tail")
                 .lines()
@@ -1543,8 +1552,9 @@ fn t3_named_model_line_without_quota_fallback_migrates_to_current_wording() {
 fn derived_terminal_clause_in_shared_intro_migrates_to_current_intro() {
     let expected_intro = catalog::section("shared")
         .lines()
-        .find(|line| line.starts_with("- 仅供直接"))
-        .unwrap();
+        .filter(|line| line.starts_with("- 派活前") || line.starts_with("- 仅供直接"))
+        .collect::<Vec<_>>()
+        .join("\n");
     let old_shared = "- 仅供直接与用户对话的主会话（含派生终端会话）使用；被派发的任务、会议席位和子代理只做自己的任务，不再派发或开会。与本文件其他规则冲突时以其他规则为准。";
     let old_meetings = "- 仅供直接与用户对话的主会话（含派生终端会话）使用；被派发的任务、会议席位和各类子代理只完成自己的任务，不再派发或开会。与本文件其他规则冲突时，以其他规则为准。";
     assert_eq!(roles::migrate_legacy(old_shared), expected_intro);

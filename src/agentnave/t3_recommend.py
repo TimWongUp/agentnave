@@ -44,15 +44,9 @@ MAX_T3_TASKS = 8
 _TASK_SUMMARY_MAX = 80
 
 T3_CHILD_IDENTITY_SUFFIX = (
-    "You are a T3 Code delegated child thread: complete only your assigned task and report "
-    "directly to the parent thread; do not recommend seats, dispatch tasks, hold meetings, or "
-    "hand over via AgentNave or T3. Keep to the scope the task gives; when something you're "
-    "looking for isn't where it says to look, stop searching further afield for it, note what "
-    "you ruled out and what's still missing, and carry on with the rest. "
-    "When the task leaves a choice open, pick what best serves its goal and point it out in your "
-    "report. If a choice would go beyond the task's scope or permissions or be hard to undo, or "
-    "you can't go further within your permissions, stop at that point and report where you got "
-    "to and what needs deciding."
+    "You are a T3 Code delegated child thread. Complete only your assigned task and report "
+    "to the parent. Do not dispatch, hold meetings or hand over. Stay within the brief. "
+    "If evidence is missing, report where you looked and finish what you can within scope."
 )
 
 T3_STAGED_NOTE = (
@@ -75,29 +69,11 @@ T3_IMAGE_BRIEF_SUFFIX = (
 )
 
 T3_RECOMMEND_NEXT = (
-    "Nothing was started. These targets are this machine's: never add target.environmentId. "
-    "Before your first delegate_task in this thread, call T3's "
-    "orchestrator_capabilities as T3 requires (a target not listed there may still be usable). "
-    "For each selected item, call T3's delegate_task once copying target (including options: [] "
-    "when empty) and clientRequestId verbatim; each seat's account, model, and reasoning options "
-    "are user-chosen settings, so use delegate_task even for the same CLI instead of built-in "
-    "subagents or start_agent. Put the full self-contained brief in delegate_task (the "
-    "deliverable and why; what is known, ruled out, and already decided, spelling out decided "
-    "edits, vs. left to its judgment; done criteria; editable scope and what not to touch; for "
-    "investigations where to look and when to stop, with the commands and stop-loss you know, "
-    "posing an undetermined cause as a question) "
-    "and append "
-    "brief_suffix verbatim when present. Switch to the item's next candidate only in two cases "
-    "and tell the user which candidate ran. (1) T3 creates no task and explicitly rejects the "
-    "instance, model, or option: reuse the same clientRequestId (never drop a rejected option "
-    "silently). (2) A created task (taskId returned) ends in a terminal failure that "
-    "explicitly reports quota or usage-limit exhaustion (usage limit, quota exhausted, "
-    "rate_limited): use a new clientRequestId; for a write item first verify the failed "
-    "worktree is clean, or continue cleanly from its state, so nothing is written twice. Never "
-    "blindly retry or switch on timeout, disconnect, permission denial, or while the task may "
-    "still be running, nor on any other failure of a created task. When switching is disallowed, "
-    "all candidates fail, or an item is unavailable, stop and report to the user instead of "
-    "falling back to built-in subagents or start_agent."
+    "For each selected item, call delegate_task with its first target and clientRequestId verbatim. "
+    "Append brief_suffix. Switch only if (1) T3 rejects the target or options and creates no task: "
+    "reuse the same clientRequestId, or (2) the task ends with an explicit quota or usage limit: "
+    "use a new clientRequestId once a failed write worktree is clean or safe to continue. "
+    "Report the candidate used or the blockage."
 )
 
 T3_STAGED_NEXT = (
@@ -110,15 +86,11 @@ T3_STAGED_NEXT = (
 )
 
 T3_WRITE_NEXT = (
-    ' Start each write item with isolation: "worktree" unless outside a git repo, depending on '
-    "uncommitted edits, asked to edit in place, or already in its target worktree as the only "
-    'writer (then "shared").'
-    " Write/worktree wrap-up: do not call t3_worktree_handoff proactively; after a worktree "
-    "child finishes, call t3_thread_read(childThreadId) for its authoritative worktreePath and "
-    "branch, inspect commits and working-tree changes, and integrate them. Then clean up or keep "
-    "the worktree per user rules or T3's cleanup policy (before removing, verify changes are "
-    "integrated and the worktree is clean, without --force; keep and report the path if unmerged "
-    "or dirty)."
+    ' Use isolation="worktree" for a writer, except outside Git, when it needs uncommitted '
+    "edits, when asked to edit in place, or when it is the sole writer in its target worktree "
+    '("shared"). After it finishes, use t3_thread_read(childThreadId) to find the branch and '
+    "worktree, verify and integrate the changes. Leave dirty or unmerged directories and report "
+    "the path. Clean up per user or T3 rules, without --force or unasked t3_worktree_handoff."
 )
 
 
@@ -126,9 +98,8 @@ def antigravity_delegate_next(platform: str | None = None) -> str:
     """Platform-specific Antigravity delegation hint: direct when listed, else stdin ACP bridge."""
     effective_platform = sys.platform if platform is None else platform
     lead = (
-        " Antigravity: if delegate_task is in your tool list, call it directly; if it is missing "
-        "(or a direct call explicitly reports not enabled and creates no task, retry once with "
-        "the same clientRequestId), "
+        " Antigravity: call delegate_task directly if listed. If absent or explicitly disabled "
+        "with no task created, bridge once with the same clientRequestId. "
     )
     if effective_platform == "win32":
         return (
@@ -139,9 +110,7 @@ def antigravity_delegate_next(platform: str | None = None) -> str:
             "delegate_task -"
         )
     return (
-        lead
-        + "run T3's ACP terminal bridge reading JSON from stdin (`-`, write newlines inside JSON "
-        "strings as \\n; or pass `- < payload.json` when you already have a JSON file):\n"
+        lead + "Pass JSON on stdin (escape newlines as \\n, or use `- < payload.json`):\n"
         'ELECTRON_RUN_AS_NODE=1 "$T3_ACP_MCP_NODE" '
         '${T3_ACP_MCP_ENTRYPOINT:+"$T3_ACP_MCP_ENTRYPOINT"} '
         "acp-mcp-call delegate_task - <<'T3_JSON'\n"

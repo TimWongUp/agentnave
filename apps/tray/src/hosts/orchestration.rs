@@ -21,6 +21,55 @@ pub(super) fn set_host_env(entry: &mut Value, host: &Host, code: &str) -> Result
     Ok(())
 }
 
+/// Expose the dispatch tool using each host's native configuration.
+pub(super) fn expose_dispatch(entry: &mut Value, host: &Host) -> Result<(), String> {
+    use super::split::is_t3_antigravity_row;
+    let (key, tool, settings) = match host.boss {
+        "antigravity" => {
+            let tool = if is_t3_antigravity_row(host.id) {
+                "recommend_seat"
+            } else {
+                "start_agent"
+            };
+            ("tools", tool, json!({"eager": true}))
+        }
+        "codebuddy" => ("tools", "start_agent", json!({"defer_loading": false})),
+        "pi" => ("toolExposure", "start_agent", json!("direct")),
+        _ => return Ok(()),
+    };
+    if key == "toolExposure" {
+        match entry.get(key).and_then(Value::as_str) {
+            Some("direct") => return Ok(()),
+            Some("codemode") => entry[key] = json!({}),
+            _ => {}
+        }
+    }
+    let tools = field_object(entry, key)?;
+    if let Some(settings) = settings.as_object() {
+        tools
+            .entry(tool)
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .ok_or_else(|| format!("配置中的 {tool} 必须为对象"))?
+            .extend(settings.clone());
+    } else {
+        tools.insert(tool.into(), settings);
+    }
+    Ok(())
+}
+
+fn field_object<'a>(
+    entry: &'a mut Value,
+    key: &str,
+) -> Result<&'a mut serde_json::Map<String, Value>, String> {
+    if entry.get(key).is_none() {
+        entry[key] = json!({});
+    }
+    entry[key]
+        .as_object_mut()
+        .ok_or_else(|| format!("配置中的 {key} 必须为对象"))
+}
+
 /// The manual setup once excluded each host's own CLI; that choice now lives in
 /// `orchestration.json`, so only the other providers stay excluded (ADR-0096).
 fn drop_self_exclusion(env: &mut serde_json::Map<String, Value>, own: &str) {

@@ -1681,6 +1681,66 @@ fn optional_skill_off_keeps_a_copy_another_host_shares_and_wants() {
 }
 
 #[test]
+fn connect_and_refresh_expose_dispatch_without_overwriting_other_tool_settings() {
+    for (id, executable, existing, expected) in [
+        (
+            "antigravity",
+            "agy",
+            json!({"tools": {"wait": {"custom": true}, "start_agent": {"timeout": 42}}}),
+            json!({"tools": {"wait": {"custom": true}, "start_agent": {"timeout": 42, "eager": true}}}),
+        ),
+        (
+            "codebuddy",
+            "codebuddy",
+            json!({"tools": {"wait": {"defer_loading": true}}}),
+            json!({"tools": {"wait": {"defer_loading": true}, "start_agent": {"defer_loading": false}}}),
+        ),
+        (
+            "pi",
+            "pi",
+            json!({"toolExposure": {"wait": "direct"}}),
+            json!({"toolExposure": {"wait": "direct", "start_agent": "direct"}}),
+        ),
+    ] {
+        let (_temp, mut hosts) = fixture();
+        let host = host(&hosts, id);
+        executable_file(
+            &hosts.context.search[0].join(executable),
+            "#!/bin/sh\nexit 99\n",
+        );
+        save(
+            &host.config,
+            &json!({"mcpServers": {"agentnave": existing, "other": {"command": "keep"}}})
+                .to_string(),
+        );
+        let connected = hosts.action("connect", &json!({"id": id})).unwrap();
+        assert_eq!(connected["ok"], true, "{id}: {connected}");
+        let assert_exposure = || {
+            let document = host.read().unwrap();
+            let entry = document.entry.unwrap();
+            for (key, value) in expected.as_object().unwrap() {
+                assert_eq!(&entry[key], value, "{id}: {key}");
+            }
+            let raw: Value =
+                serde_json::from_str(&fs::read_to_string(&host.config).unwrap()).unwrap();
+            assert_eq!(raw["mcpServers"]["other"], json!({"command": "keep"}));
+        };
+        assert_exposure();
+
+        // An existing connection also gets the new field during refresh.
+        let mut raw: Value =
+            serde_json::from_str(&fs::read_to_string(&host.config).unwrap()).unwrap();
+        raw["mcpServers"]["agentnave"]
+            .as_object_mut()
+            .unwrap()
+            .extend(existing.as_object().unwrap().clone());
+        save(&host.config, &raw.to_string());
+        hosts.refresh();
+        assert_exposure();
+    }
+}
+
+#[test]
 fn refresh_installs_missing_skill_only_for_managed_host_entry() {
     let (_temp, mut hosts) = fixture();
     let h = host(&hosts, "pi");

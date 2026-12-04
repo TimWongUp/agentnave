@@ -26,7 +26,7 @@ async def test_codex_missing_chat_id_error_explains_how_to_read_it(
         for tool in ("start_agent", "run_round", "wait"):
             result = await client.call_tool(
                 tool,
-                {"provider": "claude", "cwd": str(tmp_path), "prompt": "check"}
+                {"tasks": [{"provider": "claude", "prompt": "check"}], "cwd": str(tmp_path)}
                 if tool == "start_agent"
                 else {"title": "check"}
                 if tool == "run_round"
@@ -52,9 +52,8 @@ async def test_anonymous_inbox_rejects_without_receiving_other_chats_results(
                 client,
                 "start_agent",
                 {
-                    "provider": "claude",
+                    "tasks": [{"provider": "claude", "prompt": "check"}],
                     "cwd": str(tmp_path),
-                    "prompt": "check",
                     "manager_session_id": chat,
                 },
             )
@@ -112,9 +111,8 @@ async def test_codex_boss_model_reaches_saved_app_views_or_returns_a_diagnostic(
             client,
             "start_agent",
             {
-                "provider": "claude",
+                "tasks": [{"provider": "claude", "prompt": "check"}],
                 "cwd": str(tmp_path),
-                "prompt": "check",
                 **arguments,
             },
         )

@@ -510,9 +510,11 @@ async def test_t3_dynamic_projection_and_child_board_write_refusal(
     monkeypatch.setattr(mcp_runtime, "t3_state_for_host", _t3_state)
 
     async with Client(mcp) as client:
-        tool_names = [tool.name for tool in (await client.list_tools(cache_mode="refresh")).tools]
-        assert "send_to_agent" not in tool_names
-        assert "workspace_board" in tool_names
+        tools = {tool.name: tool for tool in (await client.list_tools(cache_mode="refresh")).tools}
+        assert "send_to_agent" not in tools
+        assert "start_agent" not in tools
+        assert "workspace_board" in tools
+        assert tools["recommend_seat"].meta == {"anthropic/alwaysLoad": True}
 
         # Child thread is refused send_to_agent and workspace_board writes, but may list.
         res_send = await client.call_tool(
