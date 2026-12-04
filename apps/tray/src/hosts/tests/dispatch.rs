@@ -23,7 +23,11 @@ fn connect_and_refresh_expose_dispatch_without_overwriting_other_tool_settings()
             "antigravity",
             "agy",
             json!({"tools": {"wait": {"custom": true}, "start_agent": {"timeout": 42, "eager": false}}}),
-            json!({"tools": {"wait": {"custom": true, "background": "always"}, "start_agent": {"timeout": 42, "eager": false}}}),
+            if cfg!(windows) {
+                json!({"tools": {"wait": {"custom": true}, "start_agent": {"timeout": 42, "eager": false}}})
+            } else {
+                json!({"tools": {"wait": {"custom": true, "background": "always"}, "start_agent": {"timeout": 42, "eager": false}}})
+            },
         ),
         (
             "codebuddy",
