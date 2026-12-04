@@ -14,7 +14,10 @@ if [ "${SSH_CONNECTION:-}" = "127.0.0.1 0 127.0.0.1 0" ]; then unset SSH_CONNECT
 case "${BROWSER:-}" in *__T3_ANTIGRAVITY_AUTH_URL__*) unset BROWSER ;; esac
 unset AGY_ACP_FORCE_FILE_STORAGE
 unset TMPDIR TEMP TMP CLAUDECODE ELECTRON_RUN_AS_NODE
-for var in $(env | awk -F= '/^(ANTIGRAVITY|T3_ACP_MCP|T3CODE)_[A-Za-z0-9_]*=/ && $1 != "T3CODE_HOME" && $1 != "ANTIGRAVITY_CLI_HOME" { print $1 }'); do
+# A Claude Code session's own markers (CLAUDE_CODE_SESSION_ID, CLAUDE_PID, …): a tray holding them
+# runs its CLI probes as that session's children, and Claude's model listing then fails.
+unset CLAUDE_PID CLAUDE_EFFORT CLAUDE_AGENT_SDK_VERSION
+for var in $(env | awk -F= '/^(ANTIGRAVITY|T3_ACP_MCP|T3CODE|CLAUDE_CODE)_[A-Za-z0-9_]*=/ && $1 != "T3CODE_HOME" && $1 != "ANTIGRAVITY_CLI_HOME" { print $1 }'); do
   unset "$var"
 done
 exec /usr/bin/open "$@"
