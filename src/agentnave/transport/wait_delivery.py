@@ -164,24 +164,29 @@ class _Receipt:
         previous, self.overflow = self.overflow, []
         row = cast(dict[str, object], payload)
         applied: list[_Field] = []
+        # After the first row that no longer fits with its own fields, only rows that have none
+        # are still shown, so the page does not fill up with bare rows.
+        full = False
         for key, items in (("updates", updates), ("rounds", rounds), ("pending_ids", pending)):
             shown: list[object] = []
             for item in items:
                 ids = _dict_ids(item)
                 own = [field for field in fields if id(field[0]) in ids]
-                for target, _, name, value in own:
-                    target[name] = value
-                if self.place(row, {key: [*shown, item]}):
-                    shown.append(item)
-                    applied.extend(own)
-                    continue
-                for target, _, name, _ in own:
-                    target.pop(name)
-                if self.place(row, {key: [*shown, item]}):
-                    shown.append(item)
-                else:
-                    self.overflow.append({key: [item]})
-                    self.spilled.update(ids)
+                if not (full and own):
+                    for target, _, name, value in own:
+                        target[name] = value
+                    if self.place(row, {key: [*shown, item]}):
+                        shown.append(item)
+                        applied.extend(own)
+                        continue
+                    for target, _, name, _ in own:
+                        target.pop(name)
+                    full = full or bool(own)
+                    if self.place(row, {key: [*shown, item]}):
+                        shown.append(item)
+                        continue
+                self.overflow.append({key: [item]})
+                self.spilled.update(ids)
         for target, _, name, _ in applied:
             target.pop(name)
         self.overflow.extend(previous)
