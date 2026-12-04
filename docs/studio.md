@@ -6,7 +6,7 @@
 
 | 工具 | 说明 |
 | --- | --- |
-| `start_agent` | 私聊任务，结果只回给 boss；另接受 `title`、`conversation_id`、`role`、`access` 与 `forward`，自动保存为私有任务会话，默认开新线程，传 `session_id` 续接原线程；`access` 只记录 |
+| `start_agent` | 私聊任务从 `tasks` 数组派出，结果只回给 boss。决策模型档可多项一次派发。单项可用原生 `session_id` 续接，省略 `title` 时从简报首行生成 |
 | `run_round` | 不带 `group_id` 时用 `title`、2–7 个 `members`、`cwd`（可选 `review`、`isolated`）开会，返回的 `group_id` 就是会话 ID；带 `seats` 跑一轮，不带 `seats` 发主持人发言；`forward` 把已完成消息转入会议室 |
 | `wait`、`cancel` | 同时接受任务 `invocation_id` 与轮次 `round_id`；某席失败或受阻而其他席仍在跑时返回一次 `seat_lost`（不交付答案，可用 `run_round` 的 `retry_seats` 在本轮补跑）；审核会议中轮次返回 `review_needed`，席位状态出现 `pending_review`、`private` |
 | `decide_answers` | `round_id` + `{seat_id: publish/private}`，整批校验并保存后生效 |

@@ -60,14 +60,9 @@ async def recommend_seat(
     ],
     manager_session_id: ManagerSessionId = None,
 ) -> SeatRecommendationPayload:
-    """Recommend one of your own seats for a task; it never dispatches. Candidates are the
-    seats of list_members that can be dispatched now and have this access. Dispatch with
-    start_agent(seat=...), or choose another seat; native=true means the host's built-in
-    subagent (with random candidates enabled, native/model/effort only preview the first
-    usable choice in order; follow the start_agent receipt). Errors start with a code:
-    not_enabled, config_error, no_key, no_candidates, network, rate_limited, auth, rejected
-    or bad_response; only a network failure was retried once, and nothing is
-    replaced: choose a seat from list_members yourself.
+    """Recommend an available decision-model seat for the task. Returns the selected seat and
+    alternatives. Use the seat in a start_agent task. Actual model and native-subagent choice
+    are reported at dispatch.
     """
     found = await recommend_or_raise(task, access)
     return recommendation_payload(found)
@@ -187,7 +182,7 @@ async def choose_auto_seat(
     session_id: str | None,
     isolated: bool,
 ) -> Recommendation:
-    """start_agent(seat="auto"): the seat the decision model picks, or a refusal before any
+    """For a dispatch task with seat="auto", return the seat the decision model picks, or a refusal before any
     task starts. Everything cheap is checked first so a refused call costs no decision. A
     native seat is returned as is; start_agent answers with a not_started receipt for it.
     isolated: the call asks for a new isolated directory."""

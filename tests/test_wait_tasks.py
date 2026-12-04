@@ -13,11 +13,13 @@ from types import SimpleNamespace
 from typing import Any, Literal, cast
 
 import pytest
+from dispatch_args import dispatch_args
 from fake_cli import write_fake_cli
 from jsonschema import Draft202012Validator
 from jsonschema.protocols import Validator
 from mcp import Client
 from mcp.client.extension import ClaimContext, ClientExtension, ResultClaim
+from mcp.server import MCPServer
 from mcp.shared.exceptions import MCPError
 from mcp_types import CallToolResult, Request, RequestParams, Result, TextContent
 from pydantic import ConfigDict, TypeAdapter
@@ -155,7 +157,7 @@ async def _start(client: Client, tmp_path: Path, flag: Path) -> str:
     started = _data(
         await client.call_tool(
             "start_agent",
-            {"provider": "claude", "cwd": str(tmp_path), "prompt": f"WAIT:{flag}"},
+            {"tasks": [{"provider": "claude", "prompt": f"WAIT:{flag}"}], "cwd": str(tmp_path)},
         )
     )
     return cast(str, started["invocation_id"])
@@ -178,8 +180,8 @@ async def _completed(client: Client, task_id: str) -> dict[str, Any]:
     return await _until(check)
 
 
-async def _wait_schema(client: Client) -> Validator:
-    tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+async def _wait_schema() -> Validator:
+    tools = {tool.name: tool for tool in await MCPServer.list_tools(mcp)}
     schema = tools["wait"].output_schema
     assert schema is not None
     return Draft202012Validator(schema)
@@ -197,7 +199,7 @@ async def test_wait_becomes_a_task_and_collects_like_a_blocking_wait(
         started = _data(
             await client.call_tool(
                 "start_agent",
-                {"provider": "claude", "cwd": str(tmp_path), "prompt": f"WAIT:{flag}"},
+                {"tasks": [{"provider": "claude", "prompt": f"WAIT:{flag}"}], "cwd": str(tmp_path)},
             )
         )
         assert started["next"] == TASK_WAIT_NEXT
@@ -224,7 +226,7 @@ async def test_wait_becomes_a_task_and_collects_like_a_blocking_wait(
         assert done["status"] == "completed"
         assert done["statusMessage"] == "✨ Claude Code turned in the work — handing it over…"
         payload = done["result"]["structuredContent"]
-        (await _wait_schema(client)).validate(payload)
+        (await _wait_schema()).validate(payload)
         assert payload["reason"] == "ready" and payload["all_finished"] is True
         assert payload["seq"] == 1
         assert payload["updates"][0]["invocation_id"] == started["invocation_id"]
@@ -421,13 +423,15 @@ async def test_direct_wait_counts_the_dispatch_receipt(tmp_path: Path) -> None:
     async with Client(mcp) as client:
         answer = await client.call_tool(
             "start_agent",
-            {
-                "provider": "claude",
-                "cwd": str(tmp_path),
-                "prompt": f"WAIT:{flag}",
-                "provider_options": {"model": "test-model", "effort": "low"},
-                "wait": True,
-            },
+            dispatch_args(
+                {
+                    "provider": "claude",
+                    "cwd": str(tmp_path),
+                    "prompt": f"WAIT:{flag}",
+                    "provider_options": {"model": "test-model", "effort": "low"},
+                    "wait": True,
+                }
+            ),
         )
         assert len(cast(TextContent, answer.content[0]).text.encode("utf-8")) <= 8000
         payload = _data(answer)
@@ -500,9 +504,8 @@ async def test_waits_stay_synchronous_without_the_extension_or_when_ready(
             await client.call_tool(
                 "start_agent",
                 {
-                    "provider": "claude",
+                    "tasks": [{"provider": "claude", "prompt": f"WAIT:{flag}"}],
                     "cwd": str(tmp_path),
-                    "prompt": f"WAIT:{flag}",
                     "wait": True,
                 },
             )
@@ -510,7 +513,8 @@ async def test_waits_stay_synchronous_without_the_extension_or_when_ready(
         assert waited["wait"]["updates"][0]["status"] == "succeeded"
         quick = _data(
             await client.call_tool(
-                "start_agent", {"provider": "claude", "cwd": str(tmp_path), "prompt": "OK"}
+                "start_agent",
+                {"tasks": [{"provider": "claude", "prompt": "OK"}], "cwd": str(tmp_path)},
             )
         )
         ids = [quick["invocation_id"]]

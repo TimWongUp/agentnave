@@ -1299,7 +1299,12 @@ test("JS preset preview matches orchestration_rules.json assembly verbatim for s
   const t3Suffix = (mode) => rules.t3_order[mode].map((s) => rules.sections[s]).join("");
   app.run('window.AgentNaveT3Seats = { enabled: () => true, bosses: () => ["codex"] };');
   assert.equal(app.run('orchestrationPresetText("split")'), assemble("split", true) + t3Suffix("split"));
-  assert.equal(app.run('orchestrationPresetText("decision")'), assemble("decision", true) + t3Suffix("decision"));
+  const decisionT3 = app.run('orchestrationPresetText("decision")');
+  assert.equal(decisionT3, assemble("decision", true) + t3Suffix("decision"));
+  assert.match(decisionT3, /必传 `access`（`read` 或 `write`），否则报 `seat='auto' needs access`/);
+  assert.match(decisionT3, /不跳过选位或自行完成/);
+  assert.match(decisionT3, /无备选或禁止替换就停。其他原因不可用时不换/);
+  assert.match(decisionT3, /不主动调 `t3_worktree_handoff`/);
   assert.equal(app.run('orchestrationPresetText("split", false)'), assemble("split"));
   assert.equal(app.run('orchestrationPresetText("custom")'), t3Suffix("custom").trim());
   assert.equal(app.run('orchestrationPresetText("off")'), undefined);

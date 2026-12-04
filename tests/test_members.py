@@ -145,12 +145,17 @@ def test_role_catalog_covers_wire_seats_and_top_level_bindings() -> None:
     assert rules["sections"]["t3_non_t3_heading"] == "\n\n### 不在 T3 Code 里时这样派\n"
     assert "由决策模型选工位" in rules["sections"]["t3_pick_decision"]
     assert "不带任务先取 T3 工位" in rules["sections"]["t3_pick_boss"]
-    for key in ("t3_pick_decision", "t3_pick_boss"):
-        assert "`recommend_seat`" in rules["sections"][key]
-        assert "`delegate_task`" in rules["sections"][key]
+    entry = rules["sections"]["t3_entry"]
+    assert "`recommend_seat`" in entry and "`delegate_task`" in entry
+    for steps in [*rules["t3_order"].values(), only["dispatch"]]:
+        assert steps[1] == "t3_entry"
+    assert "`read` 或 `write`" in rules["sections"]["dispatch_decision"]
+    assert "seat='auto' needs access" in rules["sections"]["dispatch_decision"]
+    assert "不跳过选位或自行完成" in rules["sections"]["t3_tail"]
+    assert "其他原因不可用时不换" in rules["sections"]["t3_tail"]
     assert "t3_worktree_handoff" in rules["sections"]["t3_tail"]
     assert (
-        "本机遇额度上限经 `recommend_seat` 换备选，无备选或禁止替换才停"
+        "本机遇额度上限经 `recommend_seat` 换备选，无备选或禁止替换就停"
         in rules["sections"]["t3_tail"]
     )
     assert all(not step.startswith("t3_") for steps in rules["order"].values() for step in steps)

@@ -29,13 +29,12 @@ from agentnave.conversations import (
     ForwardError,
 )
 from agentnave.core import InvocationManager, InvocationUpdate, WorkerAskNotice
-from agentnave.decision_seats import custom_seats
 from agentnave.group import Round
 from agentnave.host import detect_host, host_session_id
 from agentnave.inbox_events import InboxTracker, collect_inbox_state
 from agentnave.inbox_snapshot import InboxSnapshot
 from agentnave.isolated import ChangeSummary
-from agentnave.manager_identity import SESSION_ID_DESCRIPTIONS, session_id_hint
+from agentnave.manager_identity import session_id_hint, session_id_instructions
 from agentnave.mcp_payloads import (
     ActivityPayload,
     CommittedEntryPayload,
@@ -46,6 +45,7 @@ from agentnave.mcp_payloads import (
     UnreceivedPayload,
 )
 from agentnave.mcp_projection import compact_json, without_empty_fields
+from agentnave.mcp_tool_schema import compact_input_schema
 from agentnave.mcp_wait_tasks import WaitTasksExtension, WaitTaskStore, wait_tasks_active
 from agentnave.members import (
     AdapterOptionsError,
@@ -57,7 +57,6 @@ from agentnave.members import (
     SettingsFileError,
     data_root,
     medium_role_groups,
-    orchestration_decision,
     orchestration_mode,
     role_seat,
     visible_role_groups,
@@ -73,13 +72,7 @@ from agentnave.models import (
 )
 from agentnave.naming import MemberIdentity
 from agentnave.native_prompts import NativePrompt
-from agentnave.orchestration_roles import (
-    AUTO_SEAT,
-    IMAGE_KIND,
-    MeetingSeatChoice,
-    role_catalog,
-    seat_role,
-)
+from agentnave.orchestration_roles import MeetingSeatChoice, seat_role
 from agentnave.retention import Retention
 from agentnave.store import Review
 from agentnave.t3 import (
@@ -92,11 +85,9 @@ from agentnave.t3 import (
 from agentnave.t3_mcp import (
     T3_HIDDEN_DISPATCH_TOOLS,
     T3_LIST_MEMBERS_TOOL,
-    T3_MAIN_SKILL,
     T3_RECOMMEND_SEAT_TOOL,
     run_t3_tool,
     t3_dispatch_refusal,
-    t3_main_instructions,
     t3_state_for_host,
     t3_tool_definition,
 )
@@ -123,18 +114,7 @@ from agentnave.wait_guidance import (
     watch_host_cli_supported,
 )
 
-type ManagerModel = Annotated[
-    str | None,
-    Field(
-        min_length=1,
-        max_length=200,
-        description=(
-            "Boss model override; normally omit; pass a trusted host-stated model only on "
-            "unavailable-model warnings, never CLI defaults or a subagent model (metadata only; "
-            "do not redispatch)."
-        ),
-    ),
-]
+type ManagerModel = Annotated[str | None, Field(min_length=1, max_length=200)]
 
 TITLE_WIDTH = 48
 _TITLE_WIDE_RANGES = cast(
@@ -142,13 +122,15 @@ _TITLE_WIDE_RANGES = cast(
 )
 
 
+def _title_character_width(character: str) -> int:
+    codepoint = ord(character)
+    return 2 if any(low <= codepoint <= high for low, high in _TITLE_WIDE_RANGES) else 1
+
+
 def _short_title(title: str | None) -> str | None:
-    """Keep titles to one short line: wide (CJK) characters take two columns, others one."""
     if title is None:
         return None
-    width = sum(
-        2 if any(low <= ord(c) <= high for low, high in _TITLE_WIDE_RANGES) else 1 for c in title
-    )
+    width = sum(map(_title_character_width, title))
     if width > TITLE_WIDTH:
         raise ValueError(
             f"title is {width} columns wide; keep it within {TITLE_WIDTH} "
@@ -157,17 +139,24 @@ def _short_title(title: str | None) -> str | None:
     return title
 
 
+def _title_from_prompt(prompt: str) -> str | None:
+    lines = prompt.strip().splitlines()
+    if not lines:
+        return None
+    first = lines[0].strip()
+    width = 0
+    for index, character in enumerate(first):
+        width += _title_character_width(character)
+        if width > TITLE_WIDTH:
+            return first[:index].rstrip()
+    return first
+
+
 HOST = detect_host()
 
 type ManagerSessionId = Annotated[
     str | None,
-    Field(
-        min_length=1,
-        max_length=200,
-        description=SESSION_ID_DESCRIPTIONS.get(
-            HOST.name or "", "Boss chat ID from host context; see MCP instructions."
-        ),
-    ),
+    Field(min_length=1, max_length=200, description="Boss chat ID. See server instructions."),
 ]
 
 
@@ -374,10 +363,6 @@ ACCESS = (
     "Declared read/write access shown in App (read adds a prompt note, not native permissions); "
     "seats supply defaults, explicit wins, never inherited on resume."
 )
-DISPATCH_WAIT = (
-    f"true waits up to {WAIT_SECONDS}s like wait(ids=[this handle], wait_seconds={WAIT_SECONDS}) and returns it in wait; only for a single "
-    "dispatch whose result this turn needs, not parallel dispatches."
-)
 PROVIDER_OPTIONS: dict[ProviderName, str] = {
     provider: get_adapter(provider).options_description
     for provider in get_args(ProviderName.__value__)
@@ -540,39 +525,10 @@ async def _lifespan(_server: MCPServer[Runtime]) -> AsyncGenerator[Runtime]:
 
 # The relay's idle probe: callable by name, never listed to agents.
 _HIDDEN_TOOLS = frozenset({"list_invocations"})
-# start_agent seat='auto' while the user's own seats are effective.
-AUTO_SEAT_NOTE = (
-    "seat='auto' (with access and cwd): the decision model picks one of your own seats from "
-    "the prompt and the service starts it in this call. The prompt is sent to an external "
-    "decision model, only its beginning and end when long: leave out secrets. access=read "
-    "with isolation (an investigation that may turn into implementation in the same thread) "
-    "is chosen among write seats and stays read-only."
-)
-AUTO_IMAGE_SEAT_NOTE = (
-    "For image generation (kind=image seats in the catalog), also use seat='auto' and "
-    "access='write', state image generation and style at the start of prompt, and specify "
-    "the output path; do not substitute another seat if no image seat exists."
-)
-START_AGENTS_IMAGE_SEAT_NOTE = (
-    "For image generation tasks (kind=image seats in the catalog), set access='write', "
-    "state image generation and style at the start of prompt, and specify the output path; "
-    "do not substitute another seat if no image seat exists."
-)
-# Published only while the user's own seat catalog is effective for this boss; called while
-# off, they answer with the reason instead.
-_CUSTOM_SEAT_TOOLS = frozenset({"recommend_seat", "start_agents"})
-# Definitions that exist only for the custom catalog; the off-state schemas must not show them.
-_CUSTOM_SEAT_DEFINITIONS = (
-    "CustomSeatStatus",
-    "CustomSeatDifficulty",
-    "SeatRecommendationPayload",
-    "SeatCandidatePayload",
-)
 # Tools that save history or mutate workspace resources under the boss chat.
 _CHAT_TOOLS = frozenset(
     {
         "start_agent",
-        "start_agents",
         "run_round",
         "isolated_dirs",
         "send_to_agent",
@@ -623,18 +579,16 @@ def _filter_role_schema(
     schema: Any,
     groups: frozenset[str],
     image_enabled: bool,
-    custom_ids: list[str] | None = None,
     medium: frozenset[str] = frozenset(),
 ) -> None:
     """Publish only visible ordinary seats wherever the wire contract references them.
 
-    custom_ids is the user's own catalog while it is effective: its seats join the seat enum.
     medium names the visible groups whose optional medium seat is bound.
     """
     if not isinstance(schema, dict):
         if isinstance(schema, list):
             for item in cast(list[Any], schema):
-                _filter_role_schema(item, groups, image_enabled, custom_ids, medium)
+                _filter_role_schema(item, groups, image_enabled, medium)
         return
     schema = cast(dict[str, Any], schema)
     values: Any = schema.get("enum")
@@ -650,63 +604,23 @@ def _filter_role_schema(
             )
             and (value != "image-generator" or image_enabled)
         ]
-        if custom_ids and any(
-            isinstance(value, str) and (seat_role(value) is not None or value == "image-generator")
-            for value in cast(list[Any], values)
-        ):
-            filtered.extend(custom_ids)
         if filtered:
             schema["enum"] = filtered
         else:
             # JSON Schema forbids an empty enum. Keep an unreachable definition valid.
             schema.pop("enum")
             schema["not"] = {}
-    if schema.get("title") == "OrchestrationStatus":
-        properties = schema.get("properties", {})
-        for role in role_catalog():
-            if role.group not in groups:
-                properties.pop(role.group, None)
-        if not image_enabled:
-            properties.pop("image_generation", None)
-        if custom_ids is None:
-            properties.pop("custom_seats", None)
-        # Clients may have cached this schema before switches changed.
-        schema["additionalProperties"] = True
     for value in schema.values():
-        _filter_role_schema(value, groups, image_enabled, custom_ids, medium)
+        _filter_role_schema(value, groups, image_enabled, medium)
 
 
-def _describe_auto_seat(schema: dict[str, Any], *, has_image: bool) -> None:
-    """With the user's own seats, start_agent also takes seat='auto'; say what it sends out."""
-    seat = schema.get("properties", {}).get("seat")
-    if isinstance(seat, dict):
-        seat = cast(dict[str, Any], seat)
-        note = f"{AUTO_SEAT_NOTE} {AUTO_IMAGE_SEAT_NOTE}" if has_image else AUTO_SEAT_NOTE
-        seat["description"] = f"{seat.get('description', '')} {note}".strip()
-
-
-def _describe_start_agents_image_seat(schema: dict[str, Any]) -> None:
-    """With image seats in the decision catalog, explain how start_agents tasks request one."""
-    tasks = schema.get("properties", {}).get("tasks")
-    if isinstance(tasks, dict):
-        tasks = cast(dict[str, Any], tasks)
-        tasks["description"] = (
-            f"{tasks.get('description', '')} {START_AGENTS_IMAGE_SEAT_NOTE}".strip()
-        )
-
-
-def _drop_custom_seat_output(schema: Any) -> None:
-    """Without the catalog, reply schemas show nothing of the recommendation."""
-    if isinstance(schema, list):
-        for item in cast(list[Any], schema):
-            _drop_custom_seat_output(item)
-    elif isinstance(schema, dict):
-        schema = cast(dict[str, Any], schema)
-        schema.get("properties", {}).pop("recommendation", None)
-        for name in _CUSTOM_SEAT_DEFINITIONS:
-            schema.get("$defs", {}).pop(name, None)
-        for value in schema.values():
-            _drop_custom_seat_output(value)
+def _project_dispatch_seat(schema: dict[str, Any], *, decision: bool, fixed_seats: bool) -> None:
+    definition = schema["$defs"]["StartTask"]["properties"]
+    if decision:
+        # Custom seat IDs can fill the host's entire schema budget. list_members owns the catalog.
+        definition["seat"] = {"type": "string", "minLength": 1, "maxLength": 128}
+    elif not fixed_seats:
+        definition["seat"]["anyOf"].remove({"$ref": "#/$defs/OrchestrationRole"})
 
 
 def _restrict_wait_windows(schema: dict[str, Any]) -> None:
@@ -751,68 +665,41 @@ class _Server(MCPServer[Runtime]):
         image_enabled = role_seat("image-generator", HOST) is not None
         groups = visible_role_groups(HOST)
         medium = medium_role_groups(HOST)
-        # The mode decides what is published, not whether the file can be read: with a broken file the
-        # tools stay and answer config_error, as list_members reports the file.
-        decision = orchestration_decision(HOST)
-        meetings_only = orchestration_mode(HOST) == "meetings"
-        custom = custom_seats(HOST)
-        custom_ids = list(custom) if custom is not None else [] if decision else None
-        has_image = bool(custom and any(seat.kind == IMAGE_KIND for seat in custom.values()))
-        # "auto" lets start_agent choose; only the arguments name it, not the saved history.
-        input_ids = None if custom_ids is None else [*custom_ids, AUTO_SEAT]
+        mode = orchestration_mode(HOST)
+        dispatch_entry = (
+            "recommend_seat"
+            if t3_preset is not None
+            else "start_agent"
+            if mode not in (None, "off", "meetings")
+            else None
+        )
         published: list[Any] = []
         for tool in await super().list_tools():
-            if tool.name in _HIDDEN_TOOLS:
-                continue
-            if meetings_only and tool.name == "send_to_agent":
+            name = tool.name
+            if name in _HIDDEN_TOOLS or (mode == "meetings" and name == "send_to_agent"):
                 continue
             if t3_doc is not None and t3_preset is not None:
-                if tool.name in T3_HIDDEN_DISPATCH_TOOLS:
+                if name in T3_HIDDEN_DISPATCH_TOOLS:
                     continue
-                if tool.name == "recommend_seat":
-                    published.append(t3_tool_definition(T3_RECOMMEND_SEAT_TOOL, t3_preset, t3_doc))
-                    continue
-                if tool.name == "list_members":
-                    published.append(t3_tool_definition(T3_LIST_MEMBERS_TOOL, t3_preset))
-                    continue
-            elif tool.name in _CUSTOM_SEAT_TOOLS and not decision:
-                if not (t3_error is not None and tool.name == "recommend_seat"):
-                    continue
+                if name == "recommend_seat":
+                    tool = t3_tool_definition(T3_RECOMMEND_SEAT_TOOL, t3_preset)
+                elif name == "list_members":
+                    tool = t3_tool_definition(T3_LIST_MEMBERS_TOOL, t3_preset)
+            elif name == "recommend_seat" and mode != "decision" and t3_error is None:
+                continue
             schema = json.loads(json.dumps(tool.input_schema))
             schema["additionalProperties"] = False
-            output = json.loads(json.dumps(tool.output_schema))
-            _filter_role_schema(schema, groups, image_enabled, input_ids, medium)
-            if decision and tool.name == "start_agent":
-                _describe_auto_seat(schema, has_image=has_image)
-            if decision and has_image and tool.name == "start_agents":
-                _describe_start_agents_image_seat(schema)
-            if tool.name == "wait" and not long_wait_enabled():
+            _filter_role_schema(schema, groups, image_enabled, medium)
+            if name == "start_agent":
+                _project_dispatch_seat(
+                    schema, decision=mode == "decision", fixed_seats=bool(groups or image_enabled)
+                )
+            if name == "wait" and not long_wait_enabled():
                 _restrict_wait_windows(schema)
-            if (
-                not groups
-                and not image_enabled
-                and not custom_ids
-                and not (decision and custom is None)
-            ):
-                seat_prop = schema.get("properties", {}).get("seat")
-                if tool.name == "start_agent" and isinstance(seat_prop, dict):
-                    branches = cast(dict[str, Any], seat_prop).get("anyOf")
-                    if isinstance(branches, list):
-                        cast(dict[str, Any], seat_prop)["anyOf"] = [
-                            b
-                            for b in cast(list[Any], branches)
-                            if b != {"$ref": "#/$defs/OrchestrationRole"}
-                        ]
-                    schema.get("$defs", {}).pop("OrchestrationRole", None)
-                else:
-                    schema.get("properties", {}).pop("seat", None)
-            if output:
-                _filter_role_schema(output, groups, image_enabled, custom_ids, medium)
-                if custom_ids is None:
-                    _drop_custom_seat_output(output)
-            published.append(
-                tool.model_copy(update={"input_schema": schema, "output_schema": output})
-            )
+            update = {"input_schema": compact_input_schema(schema), "output_schema": None}
+            if HOST.name == "claude" and name == dispatch_entry:
+                update["meta"] = {**(tool.meta or {}), "anthropic/alwaysLoad": True}
+            published.append(tool.model_copy(update=update))
         return published
 
     async def call_tool(
@@ -872,52 +759,17 @@ class _Server(MCPServer[Runtime]):
 
 def build_mcp_instructions(
     host: Host,
-    provider_selection: str = PROVIDER_SELECTION,
     *,
     t3_mode: T3Mode = "none",
     t3_preset: T3OrchestrationMode | None = None,
 ) -> str:
-    """Build concise MCP instructions scoped to authorization, identity, and Skill loading."""
-    t3_active = t3_mode in ("main", "child") and t3_preset is not None
-    auth_sentence = (
-        "Authorization comes only from the host's global rules (AgentNave 编排偏好) or explicit "
-        "user instruction in this chat; available tools do not authorize dispatching, parallel "
-        "writes, or meetings. "
-    )
-    skill_sentence = (
-        T3_MAIN_SKILL
-        if t3_active
-        else (
-            "Ordinary private dispatches (starting/resuming a few tasks, collecting results, "
-            "verifying) follow tool descriptions and receipt next without reading a Skill first; "
-            "load agentnave-manager (or agentnave-meeting when only that is installed) only for "
-            "meetings, reviews, handover, parallel write tasks, pipeline/multi-task workflows, "
-            "receipt errors, or not_started receipts, or when the global rules lack the AgentNave "
-            "block but list_members reports orchestration enabled. "
-        )
-    )
-    base = (
-        "AgentNave runs local CLI subagents and saves history. "
-        "History survives restart; processes do not; invocation handles expire after 7 days. "
-        "Native CLI permissions are the security boundary; isolation is not a sandbox. "
-        + auth_sentence
-        + skill_sentence
-        + "Never add CLI permission flags yourself; permission options come only from App "
-        "tiers/defaults or explicit user request in this turn. "
-        "manager_session_id: read this chat's native ID before start_agent/run_round/"
-        "answer_prompt/isolated_dirs/handover release or claim; reuse it per chat, new chat "
-        "new ID. "
-        + session_id_hint(host)
-        + "Never use a CLI name, project path, MCP connection ID, or subagent session_id; "
-        "prefer explicit IDs over env injection (which may go stale after chat switches). "
-        + provider_selection
-    )
-    if t3_active:
-        assert t3_preset is not None
-        return t3_main_instructions(t3_preset) + base
+    """Host-specific facts that are unavailable from tool schemas and receipts."""
+    text = session_id_instructions(host)
+    if t3_preset is not None and t3_mode in ("main", "child"):
+        return text
     if t3_mode in ("main", "child"):
-        return T3_INACTIVE_CHILD_NOTE + base
-    return base
+        return T3_INACTIVE_CHILD_NOTE + text
+    return text
 
 
 mcp = _Server(
@@ -925,7 +777,6 @@ mcp = _Server(
     version=__version__,
     instructions=build_mcp_instructions(
         HOST,
-        PROVIDER_SELECTION,
         t3_mode=current_t3_mode(HOST),
         t3_preset=t3_active_mode(),
     ),
@@ -1393,6 +1244,7 @@ def _review_map(conversations: Conversations, round_: Round) -> dict[str, Review
 
 __all__ = [
     "_short_title",
+    "_title_from_prompt",
     "_read_excluded_providers",
     "GroupSeatSpec",
     "Runtime",
@@ -1439,7 +1291,6 @@ __all__ = [
     "EXCLUDED_PROVIDERS",
     "PROVIDER_SELECTION",
     "ACCESS",
-    "DISPATCH_WAIT",
     "_HIDDEN_TOOLS",
     "_CHAT_TOOLS",
     "mcp",

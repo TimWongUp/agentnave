@@ -6,7 +6,7 @@
 
 AgentNave 把私聊任务和会议室都保存到数据目录（默认 `~/.agentnave/`，由服务启动环境 `AGENTNAVE_DATA_DIR` 指定），只保存任务元信息、原生会话绑定、条目和最终回复，不保存思考或原始工具事件。记录跨重启保留，进程和句柄不恢复；中断后由 boss 检查再决定，不自动重试。
 
-- `start_agent` 的 `title` 是新任务会话名，在第一次派发时给出，最多 48 列（中文算 2 列）；本聊天的第一个会话标题同时是工作区名，见 SKILL 主文件；之后改名由用户在 App 办公室里右键进行，boss 不改。`conversation_id` 把新线程归入已有任务会话；续用原生 `session_id` 会归入对应会话。同一原生会话不可同时执行两个任务。
+- `start_agent` 的 `title` 可选，最多 48 列（中文算 2 列）。省略时用简报首行；本聊天的第一个会话标题同时是工作区名，见 SKILL 主文件；之后改名由用户在 App 办公室里右键进行，boss 不改。任务项的 `conversation_id` 把新线程归入已有任务会话；续用原生 `session_id` 会归入对应会话。同一原生会话不可同时执行两个任务。
 - `list` 默认只列本聊天工作区的会话，按最近活动排序（`kind`、`limit` 过滤，默认 10 个、最多 50 个，`offset` 翻页，`total` 是总数），另附本 boss 运行中的调用和最后启动的 10 条已结束调用；`scope=all` 改为按工作区列出本机工作区（`limit` 计工作区数），每个附名称、`mine`、会话数和最近一个会话，用来找其他聊天的历史；再传 `workspace_id` 按同样格式分批列出该工作区的会话；`writable=false` 表示其他服务占用：可读不可写，回到占用它的宿主继续或等会话空闲，不另开会话拆散历史。
 - `read_conversation` 默认返回会话信息和最终消息：任务、已公开回答、缺席、转发、主持人发言和待审回答（`pending_answer`）；`include_private=true` 另含各席私密指令（`instruction`）和不公开的回答（`private_answer`）；`since_round` 只取某轮之后；`limit` 只取最近若干条，略去的条数在 `omitted`。私聊会话返回每个任务的 prompt、最终回复和原生 `session_id`。结果只给 boss。
 - `read_conversation(mode="index")` 找交付头和目录，`mode="artifacts"` 核对 Git 事实、作者声明和文件存在性。按 `refs` 一次读取所需正文，例如 `conv:e:2#s3@sha8` 或 `conv:t:task#L10-20`。版本不符时重读目录。需要定位时用 `query` 搜索字面文本，可加 `regex=true` 或 `file_filter`。结构化模式（`mode="index"`/`artifacts`、`refs`、搜索）和 `scope="workspace"` 按工作区校验权限，非自动注入宿主需传 `manager_session_id`；`scope="workspace"` 搜本工作区和直接认领来源且可省略会话 ID。用 `cursor` 续读时沿用原调用的 `manager_session_id`。目录、引用、账本与搜索只使用公开来源。

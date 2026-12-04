@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from typing import cast
 
 import pytest
+from dispatch_args import dispatch_args
 from fake_cli import write_fake_cli
 from mcp import Client
 from mcp_types import CallToolResult
@@ -61,8 +62,10 @@ def _data(result: CallToolResult) -> dict[str, object]:
 async def _run(client: Client, prompt: str, cwd: Path, chat: str, **extra: object) -> str:
     reply = await client.call_tool(
         "start_agent",
-        {"provider": "claude", "prompt": prompt, "cwd": str(cwd), "manager_session_id": chat}
-        | extra,
+        dispatch_args(
+            {"provider": "claude", "prompt": prompt, "cwd": str(cwd), "manager_session_id": chat}
+            | extra
+        ),
     )
     assert not reply.is_error, reply.content
     return str(_data(reply)["invocation_id"])

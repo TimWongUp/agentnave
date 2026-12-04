@@ -19,6 +19,7 @@
   - [ADR-0104](0104-in-app-boss-push.md)：作废 PTY 键入投递条款（含 2026-11-21、2026-11-22 两次自身修订中的 PTY 部分）与「不改变 App 外等待行为」；保留 `inbox/`、`push/` 进程级文件合同与服务侧终态阻断单报规则（第 3 节）。
   - [ADR-0109](0109-in-app-derived-sessions.md) 第 1、3、5、6、7、8 节：派生入口的公布条件、派生说明措辞、一轮的结算与归属、续派忙的定义、`inbox/`／`push/` 新增字段。
 - 沿用：[ADR-0031](0031-prompt-only-orchestration.md)（单向编排靠派发说明约束）、[ADR-0018](0018-office-workspace-desks-and-meeting-rooms.md)（会议条目是数据）、[ADR-0028](0028-follow-cli-default-model.md)、[ADR-0032](0032-cli-permission-tiers.md)、[ADR-0049](0049-service-initiated-termination.md)（到限只提醒，不新增主动终止）、[ADR-0086](0086-windows-claude-interactive.md)、[ADR-0102](0102-agy-native-status.md)（提问仍受阻）、[ADR-0105](0105-codex-app-server-terminal-push.md)、[ADR-0113](0113-chat-desktop-split-out.md)。
+- 2026-12-04 修订：私聊派发入口按 [ADR-0117](0117-private-dispatch-without-skill.md) 合并。
 
 ## 背景
 
@@ -73,7 +74,7 @@ ADR-0113 之后 AgentNave 回到以 MCP 编排为主。用户提出四个问题�
 
 **等待命令**。不新增公开入口：服务包内的模块，回执 `next` 给出整条命令——当前服务自己的解释器加 `-I -m agentnave.<模块>`、数据根、服务实例标识（进程号加启动时间）与 opaque 的 boss 键，boss 原样运行。
 
-- 服务在快照里为每个 boss 记三个数：在途工作数、事件序号（有新事件就递增）、已交付序号（`wait` 交出就绪项时推进）。在途数大于 0 时保留快照文件；`start_agent`、`start_agents`、`run_round`、`wait` 返回前同步刷新快照，不留异步窗口。
+- 服务在快照里为每个 boss 记三个数：在途工作数、事件序号（有新事件就递增）、已交付序号（`wait` 交出就绪项时推进）。在途数大于 0 时保留快照文件；`start_agent`、`run_round`、`wait` 返回前同步刷新快照，不留异步窗口。
 - 命令只读快照、按路径重读（发布方原子替换文件），不建 MCP 连接、不收取。退出并打印一行不含正文的原因：
   - `ready`：事件序号大于已交付序号，且 boss 没有正在阻塞的 `wait`；未收的终态优先于在途数归零。
   - `all_done`：在途数为 0 且没有未交付事件。

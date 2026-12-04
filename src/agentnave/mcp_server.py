@@ -3,6 +3,7 @@
 from mcp_types import ToolAnnotations
 
 from agentnave.mcp_collab import send_to_agent, workspace_board
+from agentnave.mcp_dispatch import start_agent
 from agentnave.mcp_history import (
     _handover_conversations,
     _workspace_label,
@@ -58,7 +59,6 @@ from agentnave.mcp_runtime import (
     started_payload,
     update_payload,
 )
-from agentnave.mcp_start_many import start_agents
 from agentnave.mcp_tasks import (
     _invocation_items,
     _known_invocation,
@@ -66,7 +66,6 @@ from agentnave.mcp_tasks import (
     _ready_handles,
     cancel,
     list_invocations,
-    start_agent,
     wait,
 )
 
@@ -128,13 +127,12 @@ __all__ = [
     "cancel",
     "list_invocations",
     "start_agent",
-    "start_agents",
     "wait",
     "workspace_board",
 ]
 
 mcp.tool(
-    title="Run a task with a local AI CLI",
+    title="Start or resume CLI subagents",
     annotations=ToolAnnotations(
         read_only_hint=False,
         destructive_hint=True,
@@ -142,16 +140,6 @@ mcp.tool(
         open_world_hint=True,
     ),
 )(start_agent)
-
-mcp.tool(
-    title="Start several tasks, the decision model choosing every seat",
-    annotations=ToolAnnotations(
-        read_only_hint=False,
-        destructive_hint=True,
-        idempotent_hint=False,
-        open_world_hint=True,
-    ),
-)(start_agents)
 
 mcp.tool(
     title="Wait for tasks or rounds",

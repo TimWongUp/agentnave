@@ -38,14 +38,9 @@ WAIT_AGAIN = (
 )
 
 _CODEX_EXEC_HINT = (
-    'When calling blocking wait via functions.exec, start with `// @exec: {"yield_time_ms": 300000}` '
-    "(or your host max if shorter; 5 min exceeds wait's 270s). If it returns `Script running "
-    "with cell ID ...`, collect that same script only via `functions.wait(cell_id, "
-    "yield_time_ms=300000)` and never start a second AgentNave wait (if `already_waiting`, "
-    "return to the original `cell_id`). Both return immediately when the script ends, so do not "
-    "shorten yield_time_ms or poll every 10s; yielding is not timeout or cancel. Increment seq "
-    "only when starting a new AgentNave wait, and post no progress updates without a new end, "
-    "blocker, prompt_pending, or user decision."
+    "In functions.exec use yield_time_ms=300000 (or the host limit). If it yields a cell_id, "
+    "collect that cell with functions.wait using the same timeout. Increment seq for each new "
+    "AgentNave wait."
 )
 CODEX_WAIT_NEXT = (
     "Ends are not pushed: before ending your turn, call wait (omit ids, same "

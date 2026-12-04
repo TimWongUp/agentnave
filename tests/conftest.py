@@ -303,7 +303,7 @@ def manager_chat(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 @pytest.fixture(autouse=True)
 def check_mcp_reply_contract(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Check every successful in-process tool reply against its published contract."""
+    """Check every successful in-process tool reply against the internal result model."""
     from agentnave import mcp_runtime, t3_seats
 
     server = mcp_server.mcp
@@ -322,8 +322,12 @@ def check_mcp_reply_contract(monkeypatch: pytest.MonkeyPatch) -> None:
                 mcp_runtime.HOST
             ):
                 if name not in t3_validators:
-                    published = {tool.name: tool for tool in await server.list_tools()}
-                    schema = published[name].output_schema
+                    from agentnave.t3_mcp import T3_LIST_MEMBERS_TOOL, T3_RECOMMEND_SEAT_TOOL
+
+                    tool = (
+                        T3_RECOMMEND_SEAT_TOOL if name == "recommend_seat" else T3_LIST_MEMBERS_TOOL
+                    )
+                    schema = tool.output_schema
                     assert schema is not None
                     t3_validators[name] = Draft202012Validator(schema)
                 t3_validators[name].validate(result.structured_content)
