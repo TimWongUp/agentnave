@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
@@ -57,7 +58,17 @@ def fake_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Pat
         "if prompt.startswith('WAIT:'):\n"
         "    while not os.path.exists(prompt[5:]):\n"
         "        time.sleep(0.05)\n"
-        "print(json.dumps({'type': 'result', 'result': 'ok', 'session_id': 'sess-1', "
+        "    with open(prompt[5:], encoding='utf-8') as flag:\n"
+        "        contents = flag.read()\n"
+        "    if contents.startswith('RESULT:'):\n"
+        "        output = contents[7:]\n"
+        "    else:\n"
+        "        output = 'ok'\n"
+        "    session = 'sess-' + os.path.basename(prompt[5:])\n"
+        "else:\n"
+        "    output = 'ok'\n"
+        "    session = 'sess-1'\n"
+        "print(json.dumps({'type': 'result', 'result': output, 'session_id': session, "
         "'num_turns': 1, 'is_error': False}))\n",
     )
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
@@ -202,7 +213,8 @@ async def test_wait_becomes_a_task_and_collects_like_a_blocking_wait(
         assert refused["reason"] == "already_waiting"
         assert refused["next"] == TASK_ALREADY_WAITING
 
-        flag.touch()
+        body = "## Summary\nConclusion: 完成\n\n## Evidence\n" + "字" * 2800
+        flag.write_text(f"RESULT:{body}", encoding="utf-8")
         done = await _completed(client, task_id)
         assert done["status"] == "completed"
         assert done["statusMessage"] == "✨ Claude Code turned in the work — handing it over…"
@@ -212,7 +224,9 @@ async def test_wait_becomes_a_task_and_collects_like_a_blocking_wait(
         assert payload["seq"] == 1
         assert payload["updates"][0]["invocation_id"] == started["invocation_id"]
         assert payload["updates"][0]["status"] == "succeeded"
+        assert Path(payload["updates"][0]["attachment_path"]).read_text(encoding="utf-8") == body
         assert done["result"]["isError"] is False
+        assert len(done["result"]["content"][0]["text"].encode("utf-8")) <= 8000
         # Repeated polls answer the same result; the end was delivered once.
         assert await _raw(client, "tasks/get", {"taskId": task_id}) == done
         assert _data(await client.call_tool("wait", {}))["reason"] == "nothing_pending"
@@ -220,6 +234,140 @@ async def test_wait_becomes_a_task_and_collects_like_a_blocking_wait(
         # Cancelling an ended task keeps its end.
         assert _strip(await _raw(client, "tasks/cancel", {"taskId": task_id})) == {}
         assert (await _raw(client, "tasks/get", {"taskId": task_id}))["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_wait_fits_two_ready_tasks_and_reuses_the_markdown_attachment(
+    tmp_path: Path, runtimes: list[mcp_runtime.Runtime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.transport import attachments
+
+    body = "## Summary\nConclusion: 完成\n\n## Evidence\n" + "字" * 1650 + '"\\\n'
+    flags = [tmp_path / f"done-{index}" for index in range(2)]
+    async with Client(mcp) as client:
+        handles = [await _start(client, tmp_path, flag) for flag in flags]
+        for flag in flags:
+            flag.write_text(f"RESULT:{body}", encoding="utf-8")
+        await runtimes[0].manager.wait(handles[0])
+        result = await runtimes[0].manager.wait(handles[1])
+        assert result is not None
+        actual = result.output
+        arguments = {"ids": handles, "wait_seconds": 0, "seq": 1}
+        reply = await client.call_tool("wait", arguments)
+        assert len(cast(TextContent, reply.content[0]).text.encode("utf-8")) <= 8000
+        inline, attached = _data(reply)["updates"]
+        assert inline["output"] == actual
+        assert "output" not in attached
+        assert attached["conclusion"] == "完成" and attached["total_chars"] == len(actual)
+        path = Path(attached["attachment_path"])
+        assert path.is_absolute() and path.read_bytes() == actual.encode("utf-8")
+        for index, update in enumerate((inline, attached)):
+            assert update["identity"].keys() == {"handle"}
+            assert update["session_id"] == f"sess-done-{index}"
+            assert {
+                "model",
+                "effort",
+                "defaults_applied",
+                "elapsed_ms",
+                "progress_heads",
+                "toc",
+                "omitted_sections",
+            }.isdisjoint(update)
+
+        def fail_write(_path: Path, _data: bytes) -> None:
+            raise OSError("disk full")
+
+        monkeypatch.setattr(attachments, "write_file", fail_write)
+        repeated = _data(await client.call_tool("wait", arguments | {"seq": 2}))["updates"][1]
+        assert repeated["attachment_path"] == str(path)
+        reversed_reply = _data(await client.call_tool("wait", arguments | {"ids": handles[::-1]}))
+        fallback = reversed_reply["updates"][1]
+        assert "attachment_path" not in fallback and "read_conversation" in fallback["output_note"]
+        message_id = fallback["message_id"]
+        saved = _data(
+            await client.call_tool(
+                "read_conversation",
+                {
+                    "conversation_id": message_id.split(":", 1)[0],
+                    "refs": [message_id],
+                },
+            )
+        )
+        assert saved["items"][0]["text"] == actual
+
+
+@pytest.mark.asyncio
+async def test_wait_prioritizes_questions_and_pages_oversized_prompt_details(
+    tmp_path: Path, runtimes: list[mcp_runtime.Runtime]
+) -> None:
+    done = tmp_path / "done"
+    async with Client(mcp) as client:
+        finished = await _start(client, tmp_path, done)
+        waiting = await _start(client, tmp_path, tmp_path / "hold")
+        done.write_text("RESULT:" + "文" * 1650, encoding="utf-8")
+        manager = runtimes[0].manager
+        await manager.wait(finished)
+        waiting_run = manager._records[waiting]  # pyright: ignore[reportPrivateUsage]
+        prompt = NativePrompt(
+            "p" * 32,
+            "question",
+            "AskUserQuestion",
+            questions=[{"question": "选" * 1100, "options": ["A", "B"]}],
+        )
+        large = NativePrompt(
+            "q" * 32, "question", "AskUserQuestion", questions=[{"question": "补" * 3800}]
+        )
+        waiting_run.prompts.receive(prompt)
+        waiting_run.prompts.receive(large)
+        waiting_run.attention_event.set()
+        reply = await client.call_tool("wait", {"ids": [finished, waiting], "wait_seconds": 0})
+        assert len(cast(TextContent, reply.content[0]).text.encode("utf-8")) <= 8000
+        payload = _data(reply)
+        terminal, running = payload["updates"]
+        assert Path(terminal["attachment_path"]).is_file()
+        assert running["prompts"] == [prompt.payload()]
+        cursor = payload.get("cursor")
+        fragments: list[str] = []
+        while cursor:
+            page = await client.call_tool("wait", {"cursor": cursor})
+            assert len(cast(TextContent, page.content[0]).text.encode("utf-8")) <= 8000
+            content = _data(page)
+            fragments.extend(
+                item["json_fragment"]
+                for item in content["transport_items"]
+                if "json_fragment" in item
+            )
+            cursor = content.get("cursor")
+        assert json.loads("".join(fragments)) == {
+            "invocation_id": waiting,
+            "prompts": [large.payload()],
+        }
+
+
+@pytest.mark.asyncio
+async def test_direct_wait_counts_the_dispatch_receipt(tmp_path: Path) -> None:
+    flag = tmp_path / "done"
+    # The body fits alone but not with both the dispatch and wait metadata.
+    body = "字" * 2500
+    flag.write_text(f"RESULT:{body}", encoding="utf-8")
+    async with Client(mcp) as client:
+        answer = await client.call_tool(
+            "start_agent",
+            {
+                "provider": "claude",
+                "cwd": str(tmp_path),
+                "prompt": f"WAIT:{flag}",
+                "provider_options": {"model": "test-model", "effort": "low"},
+                "wait": True,
+            },
+        )
+        assert len(cast(TextContent, answer.content[0]).text.encode("utf-8")) <= 8000
+        payload = _data(answer)
+        assert payload["model"] == "test-model" and payload["effort"] == "low"
+        (update,) = payload["wait"]["updates"]
+        assert update["invocation_id"] == payload["invocation_id"]
+        assert "model" not in update and "effort" not in update
+        assert Path(update["attachment_path"]).read_text(encoding="utf-8") == body
 
 
 def _strip(reply: dict[str, Any]) -> dict[str, Any]:

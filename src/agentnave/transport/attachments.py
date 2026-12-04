@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import stat
 from contextlib import suppress
 from pathlib import Path
 from uuid import uuid4
@@ -69,6 +70,27 @@ def write_package(
         remove_managed_tree(package)
         raise
     return package
+
+
+def result_path(root: Path, conversation_id: str, key: str) -> Path:
+    return root.absolute() / "attachments" / conversation_id / f"{key}.md"
+
+
+def write_result_attachment(path: Path, text: str) -> None:
+    """Store one immutable result under its conversation lock, or reuse the existing file."""
+    conversation = path.parent
+    attachments = conversation.parent
+    root = attachments.parent
+    if not root.is_dir() or not contained_directory(root) or not _SAFE.fullmatch(path.stem):
+        raise ValueError("Unsafe result attachment path")
+    parent = _directory(_directory(root, attachments.name), conversation.name)
+    try:
+        existing = path.lstat()
+    except FileNotFoundError:
+        write_file(parent / path.name, text.encode("utf-8"))
+    else:
+        if not stat.S_ISREG(existing.st_mode):
+            raise ValueError("Result attachment is not a regular file")
 
 
 def drop_registered_package(package: Path) -> bool:

@@ -15,6 +15,7 @@ from typing import Any, cast
 import pytest
 from fake_cli import CLAUDE_OVER_PRINT
 from mcp import Client
+from mcp_types import TextContent
 
 import agentnave.conversations_store as conversations_module
 import agentnave.group as group_module
@@ -172,7 +173,13 @@ def _drop(root: Path, conversation_id: object) -> None:
 
 
 def _seen(seat: object) -> dict[str, object]:
-    return _data(json.loads(str(_data(seat)["output"])))
+    row = _data(seat)
+    text = (
+        Path(path).read_text(encoding="utf-8")
+        if isinstance(path := row.get("attachment_path"), str)
+        else str(row["output"])
+    )
+    return _data(json.loads(text))
 
 
 def _seats(payload: dict[str, object]) -> list[dict[str, object]]:
@@ -2131,7 +2138,8 @@ async def test_native_model_is_saved_and_round_recipients_match_selected_seats(
             },
         )
         ended = await _wait_task(client, task["invocation_id"])
-        assert ended["model"] == "claude-reported-model"
+        assert "model" not in ended
+        assert "claude-reported-model" in str(_data(ended["identity"])["handle"])
         show = await _open(
             client,
             {
@@ -4453,15 +4461,14 @@ async def test_private_identity_receipts_live_history_and_native_alias_agree(
         }
         ended = await _wait_task(client, started["invocation_id"])
         end_name = _data(ended["identity"])
-        assert end_name == {
-            "handle": "@claude-reported-model·Claude Code·实现",
-            "model_source": "native",
-        }
+        assert end_name == {"handle": "@claude-reported-model·Claude Code·实现"}
         history = await _call(
             client, "read_conversation", {"conversation_id": started["conversation_id"]}
         )
         saved = _views(data_root, started["conversation_id"])["director"]["tasks"][0]
-        assert _data(cast(list[object], history["tasks"])[0])["identity"] == end_name
+        assert _data(cast(list[object], history["tasks"])[0])["identity"] == (
+            end_name | {"model_source": "native"}
+        )
         assert end_name.items() <= saved["identity"].items()
         second = await _call(
             client,
@@ -5860,43 +5867,62 @@ async def test_transport_search_and_refs_only_cover_direct_handover_public_items
 
 
 @pytest.mark.asyncio
-async def test_folded_meeting_answer_can_be_delivered_in_full_later(
+@pytest.mark.parametrize("review", [False, True])
+async def test_three_meeting_answers_share_the_wait_budget(
     tmp_path: Path,
     data_root: Path,
+    review: bool,
 ) -> None:
+    seats = ("a", "b", "c")
+    answers = {
+        seat: f"## Summary\nConclusion: Seat {seat}\n\n## Evidence\n" + "证" * 1650
+        for seat in seats
+    }
     async with Client(mcp) as client:
         group = await _open(
             client,
             {
                 "title": "Budgeted review",
                 "cwd": str(tmp_path),
-                "review": True,
-                "seats": [{"id": seat, "provider": "claude"} for seat in ("a", "b")],
+                "review": review,
+                "seats": [{"id": seat, "provider": "claude"} for seat in seats],
             },
         )
         run = await _run(
             client,
             {
                 "group_id": group["group_id"],
-                "seats": ["a"],
-                "prompt": "询" * 7000,
+                "seats": list(seats),
+                "prompt": "Discuss",
+                "instructions": {seat: f"TEST-REPLY\n{body}" for seat, body in answers.items()},
             },
         )
         ids = [run["round_id"]]
-        budgeted = await _call(client, "wait", {"ids": ids, "detail": "card"})
-        seat = _seats(_data(cast(list[object], budgeted["rounds"])[0]))[0]
-        assert seat["delivered"] == "head" and "output" not in seat
-        assert not seat.get("output_returned")
-        full = await _call(
-            client, "wait", {"ids": ids, "detail": "full", "max_output_chars": 60000}
+        reply = await client.call_tool(
+            "wait", {"ids": ids, "detail": "full", "max_output_chars": 60000}
         )
-        output = _seats(_data(cast(list[object], full["rounds"])[0]))[0]
-        assert output["delivered"] == "full" and "output" in output
-        assert "询" * 7000 in json.loads(str(output["output"]))["prompt"]
-        repeated = _seats(await _wait(client, run["round_id"]))[0]
-        assert repeated["output_returned"] is True and "output" not in repeated
-        saved = _state(data_root, group["group_id"])
-        assert saved["rounds"][0]["seats"][0]["output"] == output["output"]
+        assert not reply.is_error, reply.content
+        assert len(cast(TextContent, reply.content[0]).text.encode("utf-8")) <= 8000
+        (round_,) = cast(list[dict[str, object]], _data(reply.structured_content)["rounds"])
+        assert ("elapsed_ms" in round_) is review
+        assert round_["reason"] == ("review_needed" if review else "finished")
+        delivered = _seats(round_)
+        assert sum("output" in seat for seat in delivered) == 1
+        assert sum("attachment_path" in seat for seat in delivered) == 2
+        for seat in delivered:
+            seat_id = str(seat["seat_id"])
+            assert seat["status"] == ("pending_review" if review else "succeeded")
+            assert seat["session_id"] and _data(seat["identity"]).keys() == {"handle"}
+            assert "toc" not in seat and "progress_heads" not in seat
+            if path := seat.get("attachment_path"):
+                assert Path(str(path)).parent == data_root / "attachments" / str(group["group_id"])
+                assert seat["conclusion"] == f"Seat {seat_id}"
+                assert seat["total_chars"] == len(answers[seat_id])
+                assert Path(str(path)).read_text(encoding="utf-8") == answers[seat_id]
+            else:
+                assert seat["output"] == answers[seat_id]
+        repeated = _seats(await _wait(client, run["round_id"]))
+        assert all(seat["output_returned"] is True and "output" not in seat for seat in repeated)
 
 
 @pytest.mark.asyncio
@@ -5985,7 +6011,7 @@ async def test_parallel_round_delivers_each_folded_peer_answer(
             assert "Attachment unavailable" in peers["a"]["warning"]
             assert peers["b"]["warning"] == peers["a"]["warning"]
             assert reader["warnings"] == [peers["a"]["warning"]]
-            assert not packages.exists()
+            assert all(path.is_file() and path.suffix == ".md" for path in packages.iterdir())
             return
 
         assert {seat: row["attachment_ref"] for seat, row in peers.items()} == refs

@@ -1378,6 +1378,7 @@ async def test_mcp_wait_any_and_list_invocations_expose_handles_without_task_tex
         (update,) = cast(list[dict[str, object]], ready_payload["updates"])
         assert update["invocation_id"] == finished
         assert (update["status"], update["reason"]) == ("succeeded", "finished")
+        assert "elapsed_ms" not in update
 
         listed = _payload((await client.call_tool("list", {})).structured_content)
         active, done = cast(list[dict[str, object]], listed["invocations"])
@@ -1388,12 +1389,13 @@ async def test_mcp_wait_any_and_list_invocations_expose_handles_without_task_tex
             False,
         )
         assert "session_id" not in active
+        assert isinstance(done["elapsed_ms"], int)
         assert done == {
             "invocation_id": finished,
             "provider": "claude",
             "cwd": str(tmp_path),
             "status": "succeeded",
-            "elapsed_ms": update["elapsed_ms"],
+            "elapsed_ms": done["elapsed_ms"],
             "events_seen": True,
             "session_id": "session-e2e",
             "result_read": True,

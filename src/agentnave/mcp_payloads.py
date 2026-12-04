@@ -106,6 +106,12 @@ class DeliveryFields(TypedDict):
     capture_incomplete: NotRequired[bool]
 
 
+class WaitAttachmentFields(TypedDict):
+    attachment_path: NotRequired[str]
+    conclusion: NotRequired[str]
+    output_note: NotRequired[str]
+
+
 class SectionReference(Section):
     ref: NotRequired[str]
 
@@ -138,7 +144,7 @@ class InvocationFields(DeliveryFields):
     warnings: NotRequired[list[str]]
 
 
-class InvocationPayload(InvocationFields):
+class InvocationPayload(InvocationFields, WaitAttachmentFields):
     invocation_id: str
     status: Literal["running", "succeeded", "failed", "blocked", "cancelled"]
     reason: Literal[
@@ -235,7 +241,7 @@ class GroupSeatPayload(TypedDict):
     seat_fallback: NotRequired[SeatFallback]
 
 
-class SeatRunPayload(DeliveryFields):
+class SeatRunPayload(DeliveryFields, WaitAttachmentFields):
     identity: NotRequired[ReplyIdentity]
     seat_id: str
     status: Literal[
@@ -278,7 +284,7 @@ class RoundPayload(TypedDict):
     order: Literal["parallel", "serial"]
     status: Literal["running", "finished", "failed", "cancelled"]
     reason: str
-    elapsed_ms: int
+    elapsed_ms: NotRequired[int]
     seats: list[SeatRunPayload]
     entries: list[CommittedEntryPayload]
     error: NotRequired[str]

@@ -131,7 +131,7 @@ description: 通过 AgentNave 开会、评审、转交、多个可写任务并�
 
 按回执 `next` 选择并持续收齐结果，不另加总时限；各状态字段（`wait_elapsed`、`already_waiting`、`follow_up`、`prompt_pending` 等）语义见 `wait` 工具说明。
 
-1. **先处理再等**：任一就绪即返回，先处理 `prompt_pending`、阻塞和待审，再按回执 `next` 指示的等待方式继续收齐至 `all_finished=true`（不代表全部成功）；收口回执带 `follow_up` 时汇报前逐项处理或写进结论。`wait(wait_seconds=0)` 用 `progress_heads` 查看最近公开进度。长结果若只收到交付头或目录，按[会话与审核](references/studio.md)读取所需章节。
+1. **先处理再等**：任一就绪即返回，先处理 `prompt_pending`、阻塞和待审，再按回执 `next` 指示的等待方式继续收齐至 `all_finished=true`（不代表全部成功）；收口回执带 `follow_up` 时汇报前逐项处理或写进结论。`wait(wait_seconds=0)` 用 `progress_heads` 查看最近公开进度。长结果超过上限时，读回执给出的 `attachment_path`。
 2. **阻塞不等于失败**：`execution_blocked` 不停止 CLI，按 `error.code` 决定继续等或取消。`background_tasks_pending` 表示子代理已写出回复、只剩它本轮的后台任务跑满 30 分钟，不是 CLI 或账号故障：要完整结果就继续等，否则 `cancel` 按已写出的回复收尾（后台进程随之结束）。`progress_stalled` 表示任务连续 6 分钟没有实质进展（重试通知不算），任务仍在跑，只提醒一次：先 `wait(wait_seconds=0)` 看公开进度，还在正常推理就继续等；疑似卡死（反复重试、长时间退避、同一工具挂住）就 `cancel`，再用同一 `session_id` 续接，必要时改写简报、收窄范围，绕开触发安全过滤的内容。非交互模式下单个工具调用被拒绝、普通工具失败、重试或沉默都不证明任务失败，终态按结果核对。
 3. **验收**：`succeeded` 不证明目标完成，须以实际命令、产物、检查结果和正文语义验收；回复报告了未满足要求、未验证范围或阻塞时按未完成跟进（显式要求特定格式的任务照约定核对，不再因缺少固定格式行机械返工）。多任务按覆盖清单逐项核对，隔离目录验收与释放见[多任务编排](references/workflows.md)（`auto_released=true` 时原路径已失效，不要再当 `cwd`）。高风险改动由 boss 针对具体出错方式补做一项检查，不另派工位；独立检查走 `agentnave-review`。
 4. **待决定的事**：正文报告了待确认的问题或需决定的事项时，先核对现有授权，能回答就续接；需用户决定则转达具体问题和进展。
