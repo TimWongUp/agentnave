@@ -288,7 +288,8 @@ class CodexAdapter(AdapterHooks):
         # Only the official Codex route shares one quota. A model reached through a third-party
         # route (a "provider/model" slug such as trae-cn/... or google/...) bills elsewhere, so it
         # cools by itself instead of being cooled, or cooling the others, with the official group.
-        return None if "/" in model else "codex"
+        # `codex/X` is X under a gateway's spelling, so it stays in the official group.
+        return "codex" if codex_models.official(model) else None
 
     def model_spellings(self, model: str) -> tuple[str, ...]:
         return codex_models.spellings(model)
@@ -468,7 +469,7 @@ class CodexAdapter(AdapterHooks):
         return parse_reset(stderr.decode(errors="replace"), now)
 
     def usage_query(self, model: str | None) -> UsageQuery | None:
-        if model and "/" in model:
+        if model and not codex_models.official(model):
             return None  # a third-party route is not billed by the official Codex account
         return UsageQuery(
             (self.executable_path(), "app-server"),

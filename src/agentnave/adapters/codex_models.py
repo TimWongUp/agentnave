@@ -25,6 +25,11 @@ def spellings(model: str) -> tuple[str, ...]:
     return (model,)
 
 
+def official(model: str) -> bool:
+    """Whether `model` runs on the official Codex route under either spelling."""
+    return "/" not in model or (model.startswith(PREFIX) and len(spellings(model)) == 2)
+
+
 def _catalog(home: Path) -> Path | None:
     """The catalog `config.toml` names, resolved the way Codex resolves it."""
     try:
