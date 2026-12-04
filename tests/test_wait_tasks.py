@@ -9,6 +9,7 @@ import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Literal, cast
 
 import pytest
@@ -25,8 +26,11 @@ from agentnave import mcp_runtime, mcp_wait_tasks, t3, wait_task_status
 from agentnave.adapters.base import AdapterHooks
 from agentnave.core import TASK_SEPARATOR
 from agentnave.host import Host
+from agentnave.mcp_payloads import WaitPayload
+from agentnave.mcp_projection import compact_json, without_empty_fields
 from agentnave.mcp_server import mcp
 from agentnave.native_prompts import NativePrompt
+from agentnave.transport.wait_delivery import DEFAULT_WAIT_DELIVERY, budget_wait
 from agentnave.wait_guidance import TASK_ALREADY_WAITING, TASK_WAIT_AGAIN, TASK_WAIT_NEXT
 from agentnave.wait_task_status import WaitScan, detect_language, status_message
 
@@ -294,6 +298,40 @@ async def test_wait_fits_two_ready_tasks_and_reuses_the_markdown_attachment(
             )
         )
         assert saved["items"][0]["text"] == actual
+
+
+@pytest.mark.asyncio
+async def test_wait_keeps_errors_on_rows_shown_when_identities_alone_overflow(
+    runtimes: list[mcp_runtime.Runtime],
+) -> None:
+    async with Client(mcp):
+        ctx = cast(
+            Any, SimpleNamespace(request_context=SimpleNamespace(lifespan_context=runtimes[0]))
+        )
+        updates = [
+            {
+                "invocation_id": f"{number:032d}",
+                "status": "failed",
+                "error": {"code": "provider_failed", "message": f"failure {number}"},
+            }
+            for number in range(120)
+        ]
+        payload = cast(
+            WaitPayload,
+            {
+                "reason": "ready",
+                "pending_ids": [],
+                "all_finished": True,
+                "updates": updates,
+                "rounds": [],
+            },
+        )
+        budget_wait(payload, DEFAULT_WAIT_DELIVERY, None, ctx)
+        assert len(compact_json(without_empty_fields(payload)).encode("utf-8")) <= 8000
+        shown = payload["updates"]
+        assert 0 < len(shown) < len(updates) and "cursor" in payload
+        # Only the last row shown may lack room for its own error.
+        assert all(row.get("error") for row in shown[:-1])
 
 
 @pytest.mark.asyncio

@@ -98,12 +98,17 @@ class _Body:
         return {"attachment_path": str(self.path), "total_chars": len(self.text)}
 
 
+# A field taken off its row before placement: row, locator, key, value.
+_Field = tuple[dict[str, object], dict[str, object], str, object]
+
+
 class _Receipt:
     def __init__(self, payload: WaitPayload, outer: dict[str, object] | None) -> None:
         self.payload = payload
         self.outer = outer
         self.envelope = payload if outer is None else outer
         self.overflow: list[dict[str, object]] = []
+        self.spilled: set[int] = set()
         # Reserve the longest cursor used in the initial receipt before placing optional fields.
         payload.update(cursor=_CURSOR, cursor_lifetime="process")
 
@@ -136,8 +141,16 @@ class _Receipt:
         else:
             self.overflow.append(locator | {key: value})
 
-    def spill_required(self) -> None:
-        """An arbitrarily large selection can exceed the cap on identifiers alone."""
+    def shown(self, row: dict[str, object]) -> bool:
+        return id(row) not in self.spilled
+
+    def spill_required(self, fields: list[_Field]) -> None:
+        """An arbitrarily large selection can exceed the cap on identifiers alone.
+
+        Runs after the optional fields are taken off and before they are placed. A row is kept
+        together with its own fields while they fit, so the first page carries the questions and
+        errors of the rows it shows; spilled rows carry theirs into the cursor.
+        """
         if _size(self.envelope) <= WAIT_BYTES:
             return
         payload = self.payload
@@ -147,17 +160,46 @@ class _Receipt:
             keys = ("wait", "invocation_id", "conversation_id", "group_id", "status", "reason")
             excess = {key: outer.pop(key) for key in list(outer) if key not in keys}
             self.overflow.insert(0, {"dispatch": excess})
-        # Keep as many complete identity rows as fit, and make every remaining row retrievable.
+        # Keep as many complete rows as fit, and make every remaining row retrievable.
         previous, self.overflow = self.overflow, []
         row = cast(dict[str, object], payload)
+        applied: list[_Field] = []
         for key, items in (("updates", updates), ("rounds", rounds), ("pending_ids", pending)):
             shown: list[object] = []
             for item in items:
+                ids = _dict_ids(item)
+                own = [field for field in fields if id(field[0]) in ids]
+                for target, _, name, value in own:
+                    target[name] = value
+                if self.place(row, {key: [*shown, item]}):
+                    shown.append(item)
+                    applied.extend(own)
+                    continue
+                for target, _, name, _ in own:
+                    target.pop(name)
                 if self.place(row, {key: [*shown, item]}):
                     shown.append(item)
                 else:
                     self.overflow.append({key: [item]})
+                    self.spilled.update(ids)
+        for target, _, name, _ in applied:
+            target.pop(name)
         self.overflow.extend(previous)
+
+
+def _dict_ids(value: object) -> set[int]:
+    found: set[int] = set()
+    if isinstance(value, dict):
+        mapping = cast(dict[str, object], value)
+        found.add(id(mapping))
+        nested: list[object] = list(mapping.values())
+    elif isinstance(value, list):
+        nested = cast(list[object], value)
+    else:
+        return found
+    for item in nested:
+        found |= _dict_ids(item)
+    return found
 
 
 def _collect(
@@ -217,10 +259,8 @@ def _message_path(root: Path, reference: str) -> Path:
     return result_path(root, conversation, f"{kind}-{local}")
 
 
-def _place_fields(
-    receipt: _Receipt, rows: list[tuple[dict[str, object], dict[str, object]]]
-) -> None:
-    fields = [
+def _take_fields(rows: list[tuple[dict[str, object], dict[str, object]]]) -> list[_Field]:
+    fields: list[_Field] = [
         (row, locator, key, row.pop(key))
         for key in _PRIORITY
         for row, locator in rows
@@ -229,8 +269,7 @@ def _place_fields(
     for row, locator in rows:
         if row.get("status") == "running" and "output" in row:
             fields.append((row, locator, "output", row.pop("output")))
-    for row, locator, key, value in fields:
-        receipt.deliver(row, locator, key, value)
+    return fields
 
 
 def _write(conversations: Conversations, path: Path, text: str) -> None:
@@ -291,7 +330,8 @@ def _place_bodies(
             for key in body.attachment:
                 body.row.pop(key)
         if (
-            delivery.detail in ("auto", "full")
+            receipt.shown(body.row)
+            and delivery.detail in ("auto", "full")
             and (remaining_chars is None or len(body.text) <= remaining_chars)
             and receipt.place(body.row, {"output": body.text})
         ):
@@ -357,9 +397,11 @@ def budget_wait(
     if _fits_inline(payload if outer is None else outer, bodies, delivery):
         return
     receipt = _Receipt(payload, outer)
-    _place_fields(receipt, rows)
+    fields = _take_fields(rows)
+    receipt.spill_required(fields)
+    for row, locator, key, value in fields:
+        receipt.deliver(row, locator, key, value)
     _place_bodies(receipt, bodies, conversations, delivery)
-    receipt.spill_required()
     if receipt.overflow:
         owner = _owner(conversations, manager_session_id)
         payload["cursor"] = runtime.transport_snapshots.put(
