@@ -1338,13 +1338,12 @@ async def test_dispatch_wait_keeps_short_window_in_long_wait_session(
     _install_fake_claude(tmp_path, monkeypatch)
     windows: list[float] = []
 
-    async def elapsed(*args: object) -> tuple[dict[str, object], dict[str, object]]:
+    async def elapsed(*args: object) -> None:
         windows.append(cast(float, args[-1]))
-        return {}, {}
 
     async with Client(mcp) as client:
         with monkeypatch.context() as patch:
-            patch.setattr("agentnave.mcp_tasks._ready_handles", elapsed)
+            patch.setattr("agentnave.mcp_dispatch.until_gathered", elapsed)
             patch.setattr(mcp_runtime, "HOST", Host("claude", "env"))
             patch.setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
             started = _payload(
@@ -4107,6 +4106,46 @@ async def test_start_agent_auto_asks_the_decision_model_and_starts_in_one_call(
 
 
 @pytest.mark.asyncio
+async def test_concurrent_writers_of_one_boss_in_one_checkout_isolate_all_but_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.mcp_tasks import AUTO_ISOLATION_APPLIED
+
+    _install_fake_claude(tmp_path, monkeypatch)
+    repo, other = (_light_repo(tmp_path / name) for name in ("repo", "other"))
+
+    def write(prompt: str, cwd: Path) -> dict[str, object]:
+        return {
+            "tasks": [{"provider": "claude", "access": "write", "prompt": prompt}],
+            "cwd": str(cwd),
+        }
+
+    async with Client(mcp) as client:
+        # A writer running elsewhere makes the shared-checkout check await before registering.
+        busy = _payload(
+            (await client.call_tool("start_agent", write("sleep", other))).structured_content
+        )
+        try:
+            results = await asyncio.gather(
+                *(client.call_tool("start_agent", write("ok", repo)) for _ in range(2))
+            )
+            started = [_payload(result.structured_content) for result in results]
+            await _finish(client, started)
+            isolated = sorted("isolation" in item for item in started)
+            assert isolated == [False, True], started
+            assert (
+                sum(
+                    AUTO_ISOLATION_APPLIED in cast(list[str], item["defaults_applied"])
+                    for item in started
+                )
+                == 1
+            )
+        finally:
+            await client.call_tool("cancel", {"id": busy["invocation_id"]})
+            await _finish(client, [busy])
+
+
+@pytest.mark.asyncio
 async def test_start_agent_isolates_a_writer_where_another_of_the_boss_writes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: _FakeDecisionClient
 ) -> None:
@@ -6075,14 +6114,33 @@ def test_instructions_say_how_this_host_dispatches_separately(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    for name in (
+        "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS",
+        "CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND",
+        "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    per_task = "one start_agent(wait=true) per subagent"
+
+    def claude(entrypoint: str, **t3: Any) -> str:
+        monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", entrypoint)
+        return mcp_runtime.build_mcp_instructions(Host("claude", "env"), **t3)
+
     for mode, enabled in (("decision", True), ("split", True), ("meetings", False)):
         (tmp_path / "orchestration.json").write_text(json.dumps({"version": 1, "preset": mode}))
-        claude = mcp_runtime.build_mcp_instructions(Host("claude", "env"))
+        terminal = claude("cli")
         codex = mcp_runtime.build_mcp_instructions(Host("codex", "env"))
-        assert ("one start_agent(wait=true) per subagent" in claude) is enabled
-        assert ("wait=false" in codex) is enabled and "wait=false" not in claude
-        in_t3 = mcp_runtime.build_mcp_instructions(Host("claude", "env"), t3_mode="child")
-        assert "分开派" not in in_t3
+        assert (per_task in terminal) is enabled and "wait=false" not in terminal
+        assert ("wait=false" in codex) is enabled
+        # Claude hosts that do not turn the wait into a background task batch like Codex.
+        for entrypoint in ("claude-desktop", "claude-vscode", "sdk-cli"):
+            other = claude(entrypoint)
+            assert ("wait=false" in other) is enabled and per_task not in other
+        # T3 without T3 orchestration follows the ordinary rules; T3 takes no tasks.
+        t3_main = claude("cli", t3_mode="main")
+        assert ("wait=false" in t3_main) is enabled and per_task not in t3_main
+        assert claude("cli", t3_mode="child") == t3_main
+        assert "分开派" not in claude("cli", t3_mode="main", t3_preset="decision")
 
 
 @pytest.mark.asyncio

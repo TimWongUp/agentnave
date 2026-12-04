@@ -172,6 +172,15 @@ async def _until(check: Callable[[], Awaitable[dict[str, Any] | None]]) -> dict[
     raise AssertionError("condition not reached")
 
 
+async def _until_value[T](check: Callable[[], T | None]) -> T:
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        if (found := check()) is not None:
+            return found
+        await asyncio.sleep(0.05)
+    raise AssertionError("condition not reached")
+
+
 async def _completed(client: Client, task_id: str) -> dict[str, Any]:
     async def check() -> dict[str, Any] | None:
         got = await _raw(client, "tasks/get", {"taskId": task_id})
@@ -560,8 +569,13 @@ async def test_dispatch_wait_becomes_a_task_that_gathers_every_task(
         assert runtimes[0].wait_tasks.restart_safe() is False
         # One end is not enough: the task waits for both, and nothing is consumed meanwhile.
         first.touch()
-        await asyncio.sleep(0.5)
-        assert (await _raw(client, "tasks/get", {"taskId": task_id}))["status"] == "working"
+        manager = runtimes[0].manager
+        await _until_value(lambda: any(item.status for item in manager.list_invocations()) or None)
+        await asyncio.sleep(0.2)
+        partial = await _raw(client, "tasks/get", {"taskId": task_id})
+        assert partial["status"] == "working"
+        # The status line shows who still works, not a handover that has not begun.
+        assert partial["statusMessage"] == "💻 Claude Code is typing away…"
         body = "字" * 2600
         second.write_text(f"RESULT:{body}", encoding="utf-8")
         done = await _completed(client, task_id)
@@ -598,6 +612,43 @@ async def test_dispatch_wait_becomes_a_task_that_gathers_every_task(
         in_t3 = _data(await client.call_tool("start_agent", _wait_args(tmp_path, flag)))
         assert in_t3["wait"]["updates"][0]["status"] == "succeeded"
         assert len(tasks.created) == before
+
+
+@pytest.mark.asyncio
+async def test_cancelled_synchronous_gather_consumes_nothing(
+    tmp_path: Path, runtimes: list[mcp_runtime.Runtime]
+) -> None:
+    first, second = tmp_path / "first", tmp_path / "second"
+    async with _client() as client:
+        call = asyncio.create_task(
+            client.call_tool("start_agent", _wait_args(tmp_path, first, second))
+        )
+        runtime = await _until_value(lambda: runtimes[0] if runtimes else None)
+        await _until_value(lambda: len(runtime.manager.list_invocations()) == 2 or None)
+        first.touch()
+
+        def first_ended() -> bool | None:
+            ended = [item for item in runtime.manager.list_invocations() if item.status]
+            return True if ended else None
+
+        await _until_value(first_ended)
+        await asyncio.sleep(0.3)  # the gathering call has seen the first end
+        assert runtime.active_waits  # the call still waits for the second
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+        await _until_value(lambda: not runtime.active_waits or None)
+        # Nothing was consumed: the first end still reaches the next wait.
+        got = _data(await client.call_tool("wait", {"wait_seconds": 0}))
+        assert got["reason"] == "ready"
+        assert [update["status"] for update in got["updates"]] == ["succeeded"]
+        second.touch()
+
+        async def ended() -> dict[str, Any] | None:
+            found = _data(await client.call_tool("wait", {"wait_seconds": 0}))
+            return found if found["reason"] == "ready" else None
+
+        assert (await _until(ended))["updates"][0]["status"] == "succeeded"
 
 
 @pytest.mark.asyncio

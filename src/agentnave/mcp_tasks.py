@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Callable, Generator
-from contextlib import contextmanager
+from contextlib import AbstractAsyncContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
@@ -158,6 +158,20 @@ async def _auto_isolated(
     if not others or not await asyncio.to_thread(shares_work_tree, Path(arguments.cwd), others):
         return launch
     return replace(launch, isolation=IsolationInput(), isolation_auto=True)
+
+
+def _writer_start(
+    ctx: Context[Runtime], manager_session_id: str | None, access: str | None
+) -> AbstractAsyncContextManager[object]:
+    """One boss's write starts run one at a time from the shared-checkout check until the task
+    is registered, so two concurrent writers cannot both find the checkout free."""
+    if access != "write":
+        return nullcontext()
+    try:
+        key = _conversations(ctx).inbox_key(manager_session_id)
+    except ValueError:
+        key = None
+    return ctx.request_context.lifespan_context.writer_starts[key]
 
 
 def native_seat_payload(
@@ -491,10 +505,11 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
                 [(provider, arguments.account, provider_health.model_option(options))],
                 resume=session_id is not None,
             )
-            launch = await _auto_isolated(conversations, launch, arguments)
-            request, started = await _acquire_and_start_task(
-                conversations, launch, arguments, options
-            )
+            async with _writer_start(ctx, launch.manager_session_id, access):
+                launch = await _auto_isolated(conversations, launch, arguments)
+                request, started = await _acquire_and_start_task(
+                    conversations, launch, arguments, options
+                )
             if access == "write":
                 isolated = started.isolation
                 launch.earlier_writers.append(

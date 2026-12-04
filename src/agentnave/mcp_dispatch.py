@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
 
+import anyio
 from mcp.server.mcpserver.context import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import CallToolResult
@@ -20,7 +21,7 @@ from pydantic import (
 
 from agentnave import mcp_runtime as runtime
 from agentnave.conversations_store import normalize_role
-from agentnave.mcp_gather import deliver_gathered, gather_wait
+from agentnave.mcp_gather import deliver_gathered, gather_wait, until_gathered
 from agentnave.mcp_isolated import IsolationInput
 from agentnave.mcp_payloads import BatchStartPayload, NotStartedPayload, TaskStartPayload
 from agentnave.mcp_recommend import (
@@ -191,8 +192,10 @@ async def _wait_for_all(
         arguments = WaitArguments(handles, True, None, manager_session_id, None, gather=True)
         request.task = start_wait_task(ctx, arguments, receipt=dict(payload))
         return
-    waited = await gather_wait(handles, manager_session_id, ctx)
-    await deliver_gathered(payload, waited, handles, manager_session_id, ctx)
+    await until_gathered(handles, manager_session_id, ctx, runtime.WAIT_SECONDS)
+    with anyio.CancelScope(shield=True):  # receiving consumes: finish it once begun
+        waited = await gather_wait(handles, manager_session_id, ctx)
+        await deliver_gathered(payload, waited, handles, manager_session_id, ctx)
 
 
 def _point_at_wait(

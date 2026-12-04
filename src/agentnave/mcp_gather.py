@@ -3,6 +3,8 @@ them needs the boss (a prompt, a worker ask or a blocker)."""
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import time
 from typing import TYPE_CHECKING, cast
 
@@ -10,8 +12,11 @@ from agentnave import mcp_runtime as runtime
 from agentnave.inbox_events import task_events
 from agentnave.mcp_isolated import refresh_unreleased_count
 from agentnave.mcp_runtime import _conversations, _unreceived
-from agentnave.mcp_tasks import _receive, finish_wait
+from agentnave.mcp_tasks import _receive, blocking_wait_keys, finish_wait, hold_blocking_wait
 from agentnave.transport.wait_delivery import DEFAULT_WAIT_DELIVERY, budget_wait
+
+# Readiness is re-read on every inbox change, and at least this often.
+TICK_SECONDS = 5.0
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver.context import Context
@@ -26,21 +31,41 @@ if TYPE_CHECKING:
     from agentnave.mcp_runtime import Runtime
 
 
-async def gather_wait(
+async def until_gathered(
     handles: list[str],
     manager_session_id: str | None,
     ctx: Context[Runtime],
-    *,
-    window: float = runtime.WAIT_SECONDS,
-) -> WaitPayload:
-    """Receive these task handles until every one has ended or one needs the boss, within the
-    window a dispatch waits (ADR-0084); 0 is a single non-blocking pass."""
+    window: float,
+) -> None:
+    """Wait, consuming nothing, until gather_ready or the window ends (ADR-0084), so a call
+    cancelled meanwhile loses no result. The wait counts as the boss waiting on these handles."""
+    lifespan = ctx.request_context.lifespan_context
     deadline = time.monotonic() + window
+    changed = asyncio.Event()
+    lifespan.inbox_watchers.add(changed)
+    release = hold_blocking_wait(ctx, blocking_wait_keys(ctx, handles, manager_session_id))
+    try:
+        while True:
+            changed.clear()
+            remaining = deadline - time.monotonic()
+            if gather_ready(lifespan.conversations, handles) or remaining <= 0:
+                return
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(changed.wait(), min(remaining, TICK_SECONDS))
+    finally:
+        release()
+        lifespan.inbox_watchers.discard(changed)
+
+
+async def gather_wait(
+    handles: list[str], manager_session_id: str | None, ctx: Context[Runtime]
+) -> WaitPayload:
+    """Receive what these task handles have now: until every one has ended or one needs the
+    boss. Run it shielded, since receiving consumes."""
     updates: list[InvocationPayload] = []
     pending = list(handles)
     while pending:
-        remaining = max(0.0, deadline - time.monotonic())
-        found = await _receive(pending, True, None, manager_session_id, ctx, window=remaining)
+        found = await _receive(pending, True, None, manager_session_id, ctx, window=0.0)
         if found["reason"] != "ready":
             if not updates:
                 return found  # nothing arrived: the running snapshots, as a wait returns them

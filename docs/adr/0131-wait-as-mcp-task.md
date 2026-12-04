@@ -26,7 +26,7 @@ ADR-0082 否决把 `wait` 做成 MCP task，理由是 Claude Code 桌面端和 V
 
 - 派发与执行类工具（`start_agent`、`run_round`、`answer_prompt` 等）照旧同步完成派发。派发本身不做成任务：创建任务的结果没有 `content`，参数错误、启动失败、`not_started` 若要等到终态才送到 boss，boss 无从及时改派。
 - `wait` 同时满足以下条件才返回任务：连接为 2026-07-28 协议；本次请求的能力声明含 `io.modelcontextprotocol/tasks`；`wait_seconds` 不为 `0`；不在 T3 主线程或子线程（T3 主线程沿用 ADR-0121 的后台命令）。显式 `ids` 的等待（会议、指定句柄）同样适用。
-- `start_agent(wait=true)` 满足前两条且不在 T3 时，先同步完成派发；本次任务全部启动后，把「等本次任务」转为任务，派发回执（句柄、warnings、隔离目录、推荐）随终态一起交付。参数错误照旧报错；有任务没启动（启动失败、`native_seat`）时当场同步返回已启动和未启动的项，不建任务。Claude 的「分开派」因此是每个子代理各调一次 `start_agent(wait=true)`，各自成为一个任务，谁先完成谁先叫醒 boss。
+- `start_agent(wait=true)` 满足前两条且不在 T3 时，先同步完成派发；本次任务全部启动后，把「等本次任务」转为任务，派发回执（句柄、warnings、隔离目录、推荐）随终态一起交付。参数错误照旧报错；有任务没启动（启动失败、`native_seat`）时当场同步返回已启动和未启动的项，不建任务。终端交互的 Claude Code 的「分开派」因此是每个子代理各调一次 `start_agent(wait=true)`，各自成为一个任务，谁先完成谁先叫醒 boss；服务说明只对它这样写，其他宿主仍一次派出后用 `wait` 收。
 - 参数错误、未知句柄、`nothing_pending`、`already_waiting`，以及首次不阻塞扫描已有就绪项的情况，照旧同步返回。`run_round` 的派发后先等仍同步等 270 秒。
 - 服务在 `server/discover` 中声明扩展，设置为空；`tasks/get` 与 `tasks/cancel` 只在 2026-07-28 协议上提供，其他协议得 `-32601`。
 

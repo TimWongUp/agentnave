@@ -1549,7 +1549,7 @@ fn custom_deliverable_line_gains_the_dispatch_grouping_once() {
         .lines()
         .find(|line| line.starts_with("- 一次派发"))
         .unwrap();
-    assert!(current.contains("默认分开派") && current.contains("`wait=true` 等齐"));
+    assert!(current.contains("默认分开派") && current.contains("整批派并等齐"));
     let old = "- 一次派发交一个能单独验收的结果（含证明它的测试和文档）；有依赖的串行，要看前一步结论的先只做到能决定的那一步，「开会」一条允许时可以开会。";
     let custom = format!("用户正文\n{old}\n用户结尾");
     let migrated = roles::migrate_legacy(&custom);

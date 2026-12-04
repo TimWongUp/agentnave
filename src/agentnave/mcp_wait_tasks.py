@@ -181,9 +181,10 @@ class WaitTask:
         conversations = self.ctx.request_context.lifespan_context.conversations
         arguments = self.arguments
         found = scan_wait(conversations, arguments.ids, arguments.manager_session_id)
-        self.ready = (
-            gather_ready(conversations, arguments.ids or []) if arguments.gather else found.ready
-        )
+        if arguments.gather:
+            # Part of the batch ending is no handover yet: the line shows who still works.
+            found.ready = gather_ready(conversations, arguments.ids or [])
+        self.ready = found.ready
         message = status_message(found, ui_language())
         if message != self.status_message:
             self.status_message = message
@@ -205,7 +206,7 @@ class WaitTask:
             try:
                 if arguments.gather:
                     payload = await mcp_gather.gather_wait(
-                        arguments.ids or [], arguments.manager_session_id, self.ctx, window=0.0
+                        arguments.ids or [], arguments.manager_session_id, self.ctx
                     )
                 else:
                     payload = await mcp_tasks.probe_wait(

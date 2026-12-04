@@ -9,7 +9,7 @@ import os
 import shutil
 import sys
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -427,9 +427,12 @@ class Runtime:
         self.active_inbox_waits: set[str | None] = set()
         self.active_waits: Counter[str | None] = Counter()
         self.cancelling: set[str] = set()
+        # Serializes each boss's write starts across auto isolation (keyed by inbox key).
+        self.writer_starts: defaultdict[str | None, asyncio.Lock] = defaultdict(asyncio.Lock)
         self.inbox_snapshot = InboxSnapshot(data_root(), os.getpid())
         self.inbox_tracker = InboxTracker()
         self.wait_tasks = WaitTaskStore()
+        self.inbox_watchers: set[asyncio.Event] = set()  # set on every inbox change
         self._inbox_scheduled: asyncio.Handle | None = None
         self._inbox_closed = False
         self.manager.on_inbox_change = self.schedule_inbox
@@ -473,6 +476,8 @@ class Runtime:
     def refresh_inbox(self) -> None:
         self._publish_inbox()
         self.wait_tasks.notify()
+        for changed in self.inbox_watchers:
+            changed.set()
 
     def mark_inbox_delivered(
         self, bosses: set[str], delivered_review_keys: set[str] | None = None
@@ -778,9 +783,12 @@ def build_mcp_instructions(
     if t3_preset is not None and t3_mode in ("main", "child"):
         return text
     if t3_mode in ("main", "child"):
-        return T3_INACTIVE_CHILD_NOTE + text
+        text = T3_INACTIVE_CHILD_NOTE + text
     if orchestration_enabled(host):
-        text += _CLAUDE_SEPARATE_DISPATCH if host.name == "claude" else _SEPARATE_DISPATCH
+        # Only Claude Code's interactive terminal turns start_agent(wait=true) into a task that
+        # runs in the background; elsewhere each such call would block in turn (ADR-0131).
+        tasks = t3_mode == "none" and long_wait_enabled_for_host(host)
+        text += _CLAUDE_SEPARATE_DISPATCH if tasks else _SEPARATE_DISPATCH
     return text
 
 
