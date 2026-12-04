@@ -115,6 +115,19 @@ def _payload(value: object) -> dict[str, object]:
     return cast(dict[str, object], value)
 
 
+_REVIEW_SLOTS = {"review-main", "review-quick", "review-verify"}
+
+
+def _task_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """The published start_agent task item; definitions are inlined."""
+    return schema["properties"]["tasks"]["items"]
+
+
+def _seat_enums(schema: dict[str, Any]) -> list[set[str]]:
+    seat = _task_schema(schema)["properties"]["seat"]
+    return [set(choice["enum"]) for choice in seat.get("anyOf", [seat]) if "enum" in choice]
+
+
 def _first(result: object, key: str = "updates") -> dict[str, object]:
     """The first task update (or round) of a wait result."""
     content = _payload(cast(CallToolResult, result).structured_content)
@@ -241,16 +254,10 @@ async def test_role_switches_filter_complete_published_schemas_and_member_fields
                 if role.group in expected
                 for difficulty in ("easy", "hard")
             } | ({"worker-writing-medium"} if "worker_writing" in expected else set[str]())
-            if seats:
-                assert set(start.input_schema["$defs"]["OrchestrationRole"]["enum"]) == seats
-            else:
-                assert "OrchestrationRole" not in start.input_schema.get("$defs", {})
-                assert "seat" in start.input_schema["$defs"]["StartTask"]["properties"]
-                assert set(start.input_schema["$defs"]["ReviewSlot"]["enum"]) == {
-                    "review-main",
-                    "review-quick",
-                    "review-verify",
-                }
+            assert _seat_enums(start.input_schema) == [
+                *([seats] if seats else []),
+                _REVIEW_SLOTS,
+            ]
             for tool in tools.tools:
                 Draft202012Validator.check_schema(tool.input_schema)
             listed = _payload((await client.call_tool("list_members", {})).structured_content)
@@ -814,7 +821,7 @@ async def test_mcp_lists_lifecycle_and_discovery_tools_with_structured_contracts
     start_properties = _payload(tools["start_agent"].input_schema["properties"])
     assert "timeout_seconds" not in start_properties
     assert tools["start_agent"].input_schema["required"] == ["tasks"]
-    assert tools["start_agent"].input_schema["$defs"]["StartTask"]["required"] == ["prompt"]
+    assert _task_schema(tools["start_agent"].input_schema)["required"] == ["prompt"]
     assert "title" not in tools["start_agent"].input_schema["required"]
     wait_properties = _payload(tools["wait"].input_schema["properties"])
     assert set(wait_properties) == {
@@ -3693,9 +3700,7 @@ async def test_own_seats_stay_unpublished_and_recommend_refuses_while_off(
             assert "CustomSeat" not in dumped and "recommendation" not in dumped
             start = next(tool for tool in tools.tools if tool.name == "start_agent")
             assert "task" not in start.input_schema["properties"]
-            assert "auto" not in start.input_schema.get("$defs", {}).get(
-                "OrchestrationRole", {}
-            ).get("enum", [])
+            assert all("auto" not in choices for choices in _seat_enums(start.input_schema))
             args = {"prompt": "ok", "cwd": str(Path.cwd())}
             unknown = await client.call_tool(
                 "start_agent", dispatch_args({**args, "task": "x", "seat": "a"})
@@ -3770,7 +3775,7 @@ async def test_own_seats_publish_dispatch_and_recommend_end_to_end(
         assert by_name["recommend_seat"].annotations is not None
         assert by_name["recommend_seat"].annotations.read_only_hint is True
         start = by_name["start_agent"].input_schema
-        assert "OrchestrationRole" not in start["$defs"]
+        assert _seat_enums(start) in ([], [_REVIEW_SLOTS])
         listed = _payload((await client.call_tool("list_members", {})).structured_content)
         status = _payload(listed["orchestration"])
         assert set(_payload(status["custom_seats"])) == {s["id"] for s in seats}
@@ -4013,7 +4018,7 @@ async def test_start_agent_auto_asks_the_decision_model_and_starts_in_one_call(
         start = by_name["start_agent"]
         assert "task" not in start.input_schema["properties"]
         assert "external" in (start.description or "")
-        assert start.input_schema["$defs"]["StartTask"]["properties"]["seat"]["type"] == "string"
+        assert _task_schema(start.input_schema)["properties"]["seat"]["type"] == "string"
         assert start.output_schema is None
 
         started = await _start_and_wait(
@@ -4481,7 +4486,7 @@ async def test_a_broken_catalog_is_a_config_error_in_the_decision_mode_and_nothi
         tools = {tool.name: tool for tool in (await client.list_tools(cache_mode="refresh")).tools}
         assert {"recommend_seat", "start_agent"} <= set(tools)
         assert 'seat="auto"' in (tools["start_agent"].description or "")
-        assert "seat" in tools["start_agent"].input_schema["$defs"]["StartTask"]["properties"]
+        assert "seat" in _task_schema(tools["start_agent"].input_schema)["properties"]
         recommend_args = {"task": "x", "access": "write"}
         calls = (
             ("recommend_seat", recommend_args),
@@ -6115,7 +6120,8 @@ def test_mcp_instructions_name_the_native_chat_id_once() -> None:
 
 
 def test_manager_session_id_field_names_the_native_chat_id(tmp_path: Path) -> None:
-    # Antigravity does not show MCP instructions to the model, so the field says it.
+    # Antigravity does not show MCP instructions to the model, so the field says it, and the
+    # schema inlines definitions and requires the ID its server cannot read for itself.
     probe = """
 import asyncio, json
 from mcp import Client
@@ -6125,19 +6131,23 @@ async def main():
         tools = {tool.name: tool for tool in (await client.list_tools()).tools}
         schema = tools['start_agent'].input_schema
         field = schema['properties']['manager_session_id']
-        if '$ref' in field:
-            field = schema['$defs'][field['$ref'].removeprefix('#/$defs/')]
-        print(json.dumps(field['description']))
+        print(json.dumps([field['description'], schema['required'], '$ref' in json.dumps(schema)]))
 asyncio.run(main())
 """
-    env = {**os.environ, "AGENTNAVE_HOST": "antigravity", "AGENTNAVE_DATA_DIR": str(tmp_path)}
-    completed = subprocess.run(
-        (sys.executable, "-c", probe), env=env, capture_output=True, text=True, timeout=60
-    )
-    assert completed.returncode == 0, completed.stderr
-    description = json.loads(completed.stdout.strip().splitlines()[-1])
-    assert "ANTIGRAVITY_CONVERSATION_ID" in description
-    assert "instructions" not in description
+    base = {key: value for key, value in os.environ.items() if key != "AGENTNAVE_HOST_SESSION_ID"}
+    base |= {"AGENTNAVE_HOST": "antigravity", "AGENTNAVE_DATA_DIR": str(tmp_path)}
+    for env, required in (
+        (base, ["tasks", "manager_session_id"]),
+        ({**base, "AGENTNAVE_HOST_SESSION_ID": "chat-1"}, ["tasks"]),
+    ):
+        completed = subprocess.run(
+            (sys.executable, "-c", probe), env=env, capture_output=True, text=True, timeout=60
+        )
+        assert completed.returncode == 0, completed.stderr
+        description, listed, referenced = json.loads(completed.stdout.strip().splitlines()[-1])
+        assert "ANTIGRAVITY_CONVERSATION_ID" in description
+        assert "instructions" not in description
+        assert listed == required and referenced is False
 
 
 def test_instructions_say_how_this_host_dispatches_separately(

@@ -720,6 +720,13 @@ class _Server(MCPServer[Runtime]):
                         + " On Antigravity, wait (including wait_seconds=0) runs in the background"
                         " and returns via notification."
                     )
+            if (
+                name in _CHAT_TOOLS
+                and "manager_session_id" in schema.get("properties", {})
+                and not (host_session_id(HOST) or "").strip()
+            ):
+                # The call is refused without it (_check_arguments), so the schema says so.
+                schema["required"] = [*schema.get("required", []), "manager_session_id"]
             update = {"input_schema": compact_input_schema(schema), "output_schema": None}
             if HOST.name == "claude" and name == dispatch_entry:
                 update["meta"] = {**(tool.meta or {}), "anthropic/alwaysLoad": True}
