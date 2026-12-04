@@ -368,7 +368,7 @@ def test_agy_and_grok_watch_guidance_wording_and_fallback(tmp_path: Path) -> Non
         == wait_guidance.WAIT_NEXT
     )
 
-    # agy watch guidance: auto-backgrounds after 10s, handles foreground return within 10s.
+    # Non-T3 interactive agy uses native background wait instead of inbox_watch.
     agy_text = wait_guidance.build_wait_guidance(
         agy,
         root=tmp_path,
@@ -377,13 +377,24 @@ def test_agy_and_grok_watch_guidance_wording_and_fallback(tmp_path: Path) -> Non
         boss_key="s-boss",
         watch_supported=_watch_all,
     )
-    assert "-I -m agentnave.inbox_watch" in agy_text
-    assert "42 1700000000.250000 s-boss" in agy_text
-    assert "10s" in agy_text
-    assert "run_terminal_command" not in agy_text
-    assert "wait(wait_seconds=0)" in agy_text
-    for outcome in ("ready", "expired", "already_watching", "all_done", "service_gone"):
-        assert outcome in agy_text
+    assert agy_text == wait_guidance.AGY_WAIT_NEXT
+    assert "inbox_watch" not in agy_text
+    assert "end your turn" in agy_text
+    assert "times out" in agy_text and "without re-dispatching" in agy_text
+
+    agy_again = wait_guidance.build_wait_guidance(
+        agy,
+        root=tmp_path,
+        pid=42,
+        started_at=1700000000.25,
+        boss_key="s-boss",
+        again=True,
+        watch_supported=_watch_all,
+    )
+    assert agy_again == wait_guidance.AGY_WAIT_AGAIN
+    assert agy_again in wait_guidance.BLOCKING_WAIT_AGAIN
+    assert "inbox_watch" not in agy_again
+    assert "times out" in agy_again and "without re-dispatching" in agy_again
 
     # grok watch guidance: explicit run_terminal_command + block_until_ms: 0.
     grok_text = wait_guidance.build_wait_guidance(
@@ -658,3 +669,57 @@ def test_t3_main_wait_guidance_for_claude_and_codex_ignores_cli_probe(
             )
             == wait_guidance.WAIT_NEXT
         )
+
+
+@pytest.mark.asyncio
+async def test_mcp_agy_wait_schema_and_instructions_reflect_background_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    (tmp_path / "orchestration.json").write_text('{"version":1,"preset":"split"}')
+    agy = Host("antigravity", "env")
+
+    def only_agy(name: str) -> bool:
+        return name == "antigravity"
+
+    def mode_none(_host: Host) -> str:
+        return "none"
+
+    def mode_main(_host: Host) -> str:
+        return "main"
+
+    monkeypatch.setattr(mcp_runtime, "HOST", agy)
+    monkeypatch.setattr(mcp_runtime, "watch_host_cli_supported", only_agy)
+    monkeypatch.setattr(mcp_runtime, "current_t3_mode", mode_none)
+
+    inst = mcp_runtime.build_mcp_instructions(agy, watch_supported=only_agy)
+    assert "end your turn" in inst
+    assert "inbox_watch" not in inst
+    assert "times out" not in inst
+    assert "end your turn" not in mcp_runtime.build_mcp_instructions(
+        agy, t3_mode="main", watch_supported=only_agy
+    )
+    assert "end your turn" not in mcp_runtime.build_mcp_instructions(
+        agy, watch_supported=_watch_none
+    )
+
+    async with Client(mcp) as client:
+        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+        wait_seconds = cast(
+            dict[str, object],
+            cast(dict[str, object], tools["wait"].input_schema["properties"])["wait_seconds"],
+        )
+        desc = str(wait_seconds["description"])
+        assert "returns via notification" in desc
+        assert "times out" not in desc
+        assert "inbox_watch" not in (tools["wait"].description or "")
+
+    # T3 mode does not add the non-T3 Antigravity background note.
+    monkeypatch.setattr(mcp_runtime, "current_t3_mode", mode_main)
+    async with Client(mcp) as client:
+        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+        wait_seconds = cast(
+            dict[str, object],
+            cast(dict[str, object], tools["wait"].input_schema["properties"])["wait_seconds"],
+        )
+        assert "returns via notification" not in str(wait_seconds["description"])

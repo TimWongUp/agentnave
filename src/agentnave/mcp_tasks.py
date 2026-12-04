@@ -740,7 +740,7 @@ async def wait(
             description=(
                 "Omit to wait up to 270s. "
                 + LONG_WAIT_SENTENCE
-                + "0 checks progress immediately and includes public progress heads; ready results are still received; no value stops work."
+                + "0 checks progress without waiting for completion and includes public progress heads; ready results are still received; no value stops work."
             ),
         ),
     ] = None,

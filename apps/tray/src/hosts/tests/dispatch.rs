@@ -23,7 +23,7 @@ fn connect_and_refresh_expose_dispatch_without_overwriting_other_tool_settings()
             "antigravity",
             "agy",
             json!({"tools": {"wait": {"custom": true}, "start_agent": {"timeout": 42, "eager": false}}}),
-            json!({"tools": {"wait": {"custom": true}, "start_agent": {"timeout": 42, "eager": false}}}),
+            json!({"tools": {"wait": {"custom": true, "background": "always"}, "start_agent": {"timeout": 42, "eager": false}}}),
         ),
         (
             "codebuddy",
@@ -164,4 +164,71 @@ fn saves_move_or_remove_dispatch_markers_for_the_effective_mode() {
     save_mode("off");
     assert_eq!(tools(&codebuddy, "tools"), None);
     assert_eq!(tools(&pi, "toolExposure"), None);
+}
+
+#[test]
+fn antigravity_background_wait_follows_mode_and_preserves_user_setting() {
+    let (_temp, hosts) = fixture();
+    let data = hosts.context.data.clone();
+    let agy = host(&hosts, "antigravity");
+    use_current_service(&hosts);
+    executable_file(&hosts.context.search[0].join("agy"), "#!/bin/sh\nexit 99\n");
+    let state = Mutex::new(Some(hosts));
+    let connected = post_host(
+        &data,
+        &state,
+        "/app/hosts/connect",
+        json!({"id": "antigravity"}),
+    );
+    assert_eq!(connected["ok"], true, "{connected}");
+
+    let save_mode = |preset| {
+        let payload = json!({"version": 1, "preset": preset});
+        let saved = body(orchestration_request(
+            &data,
+            &state,
+            "POST",
+            "/app/orchestration",
+            Some("1"),
+            payload.to_string().as_bytes(),
+        ));
+        assert_eq!(saved["saved"], true, "{saved}");
+        assert_eq!(saved["failures"], json!([]), "{saved}");
+    };
+    let tools = || agy.read().unwrap().entry.unwrap().get("tools").cloned();
+
+    save_mode("split");
+    assert_eq!(
+        tools(),
+        Some(json!({"start_agent": {"eager": true}, "wait": {"background": "always"}}))
+    );
+    let bytes_after_split = fs::read(&agy.config).unwrap();
+    post_host(&data, &state, "/app/hosts/refresh", json!({}));
+    assert_eq!(fs::read(&agy.config).unwrap(), bytes_after_split);
+
+    save_mode("decision");
+    assert_eq!(
+        tools(),
+        Some(json!({"start_agent": {"eager": true}, "wait": {"background": "always"}}))
+    );
+
+    // Meetings-only mode removes start_agent.eager but keeps wait.background.
+    save_mode("meetings");
+    assert_eq!(tools(), Some(json!({"wait": {"background": "always"}})));
+
+    // Turning orchestration off removes tray-written wait.background and the empty tools object.
+    save_mode("off");
+    assert_eq!(tools(), None);
+
+    // User's explicit wait.background="off" is never overwritten or removed.
+    let mut raw: Value = serde_json::from_str(&fs::read_to_string(&agy.config).unwrap()).unwrap();
+    raw["mcpServers"]["agentnave"]["tools"] = json!({"wait": {"background": "off"}});
+    save(&agy.config, &raw.to_string());
+    save_mode("split");
+    assert_eq!(
+        tools(),
+        Some(json!({"start_agent": {"eager": true}, "wait": {"background": "off"}}))
+    );
+    save_mode("off");
+    assert_eq!(tools(), Some(json!({"wait": {"background": "off"}})));
 }

@@ -4,6 +4,17 @@ use serde_json::{Map, Value, json};
 
 const DISPATCH_TOOLS: [&str; 2] = ["start_agent", "recommend_seat"];
 
+fn ordinary_mode<'a>(host: &Host, document: &'a Value) -> &'a str {
+    if let Some(effective) = document.get("effective_apps") {
+        effective[host.id].as_str().unwrap_or("off")
+    } else {
+        document["apps"][host.id]
+            .as_str()
+            .or(document["preset"].as_str())
+            .unwrap_or("off")
+    }
+}
+
 /// Mirrors OrchestrationFile.mode / t3_state_for_host for the row whose native config we write.
 /// CodeBuddy shares its MCP config with T3 Code, so its selected T3 entry takes precedence there.
 fn dispatch_entry(
@@ -11,14 +22,7 @@ fn dispatch_entry(
     document: &Value,
     t3: Result<Option<&Value>, ()>,
 ) -> Option<&'static str> {
-    let ordinary = if let Some(effective) = document.get("effective_apps") {
-        effective[host.id].as_str().unwrap_or("off")
-    } else {
-        document["apps"][host.id]
-            .as_str()
-            .or(document["preset"].as_str())
-            .unwrap_or("off")
-    };
+    let ordinary = ordinary_mode(host, document);
     let ordinary_entry = match ordinary {
         "meetings" => return None,
         "off" => None,
@@ -33,6 +37,13 @@ fn dispatch_entry(
         Ok(Some(t3)) if crate::rules::selects_t3(host.boss, document, t3) => Some("recommend_seat"),
         _ => ordinary_entry,
     }
+}
+
+/// Non-T3 Antigravity rows run `wait` in the background whenever orchestration or meetings are on.
+fn wants_background_wait(host: &Host, document: &Value) -> bool {
+    host.boss == "antigravity"
+        && !split::is_t3_antigravity_row(host.id)
+        && ordinary_mode(host, document) != "off"
 }
 
 /// The variables a connection runs with: the host its service acts as, and the row it came from.
@@ -86,6 +97,34 @@ fn expose_dispatch(
         } else {
             remove_marker(tools, tool, field, marker);
         }
+    }
+    if !was_empty && tools.is_empty() {
+        entry.as_object_mut().unwrap().remove(key);
+    }
+}
+
+fn reconcile_tool_marker(
+    entry: &mut Value,
+    key: &str,
+    tool: &str,
+    field: &str,
+    marker: &Value,
+    enabled: bool,
+) {
+    if enabled && entry.get(key).is_none() {
+        entry[key] = json!({});
+    }
+    let Some(tools) = entry.get_mut(key).and_then(Value::as_object_mut) else {
+        return;
+    };
+    let was_empty = tools.is_empty();
+    if enabled {
+        let value = tools.entry(tool).or_insert_with(|| json!({}));
+        if let Some(settings) = value.as_object_mut() {
+            settings.entry(field).or_insert_with(|| marker.clone());
+        }
+    } else {
+        remove_marker(tools, tool, Some(field), marker);
     }
     if !was_empty && tools.is_empty() {
         entry.as_object_mut().unwrap().remove(key);
@@ -164,6 +203,10 @@ impl Hosts {
                 _ => continue,
             };
             let dispatch = dispatch_entry(&host, document, t3);
+            let manage_wait_bg =
+                host.boss == "antigravity" && !split::is_t3_antigravity_row(host.id);
+            let wait_bg = wants_background_wait(&host, document);
+            let wait_bg_marker = json!("always");
             for path in &host.user_layers {
                 if !path.exists() {
                     continue;
@@ -184,10 +227,30 @@ impl Hosts {
                             let row = entry["env"]["AGENTNAVE_HOST_APP"].as_str().map(str::trim);
                             match row {
                                 Some(row) if row == host.id => {
-                                    expose_dispatch(entry, key, field, &marker, dispatch)
+                                    expose_dispatch(entry, key, field, &marker, dispatch);
+                                    if manage_wait_bg {
+                                        reconcile_tool_marker(
+                                            entry,
+                                            "tools",
+                                            "wait",
+                                            "background",
+                                            &wait_bg_marker,
+                                            wait_bg,
+                                        );
+                                    }
                                 }
                                 None | Some("") => {
-                                    expose_dispatch(entry, key, field, &marker, None)
+                                    expose_dispatch(entry, key, field, &marker, None);
+                                    if manage_wait_bg {
+                                        reconcile_tool_marker(
+                                            entry,
+                                            "tools",
+                                            "wait",
+                                            "background",
+                                            &wait_bg_marker,
+                                            false,
+                                        );
+                                    }
                                 }
                                 // The connection identifies itself as a different row.
                                 _ => {}
