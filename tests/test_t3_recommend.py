@@ -664,6 +664,12 @@ async def test_t3_target_takes_the_spelling_the_codex_instance_lists(tmp_path: P
     ]
     from agentnave.t3_cache import instance_models
 
+    probed: list[tuple[str, str]] = []
+
+    def probe(instance: str, model: str) -> InstanceAvailability:
+        probed.append((instance, model))
+        return InstanceAvailability(available=True)
+
     for instance, saved, expected in seats:
         doc = T3SeatsFile.model_validate(
             {
@@ -686,9 +692,11 @@ async def test_t3_target_takes_the_spelling_the_codex_instance_lists(tmp_path: P
             [T3RecommendTask(task="edit", access="write", seat="w-easy")],
             doc,
             mode="custom",
-            probe_instance=lambda _inst, _model: InstanceAvailability(available=True),
+            probe_instance=probe,
             read_models=lambda name: instance_models(name, home=tmp_path),
         )
         [result] = payload.get("results", [])
         [candidate] = result.get("candidates", [])
         assert candidate["target"]["model"] == expected, (instance, saved)
+        # Quota windows are checked under the same spelling T3 receives.
+        assert probed.pop() == (instance, expected)

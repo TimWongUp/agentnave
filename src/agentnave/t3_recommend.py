@@ -658,15 +658,15 @@ async def _run_decision_batch(
     return chosen_list
 
 
-def _target_model(candidate: T3Candidate, listed: InstanceModels | None) -> str:
+def _target_model(model: str, listed: InstanceModels | None) -> str:
     """The saved model as the instance's own list spells it, so T3 accepts the target."""
     if listed is None:
-        return candidate.model
+        return model
     try:
         adapter = get_adapter(listed.driver)
     except ValueError:
-        return candidate.model  # a driver AgentNave has no adapter for takes one spelling
-    return listed_spelling(adapter, candidate.model, listed.slugs)
+        return model  # a driver AgentNave has no adapter for takes one spelling
+    return listed_spelling(adapter, model, listed.slugs)
 
 
 def _build_item_payload(
@@ -773,12 +773,24 @@ async def recommend_t3_seats(
         missing = [item for item in tasks if item.seat is None]
         if missing:
             raise _seat_required_error(missing, doc, mode, _t3_review_slots_or_empty(doc))
+    listings: dict[str, InstanceModels | None] = {}
+    reader = instance_models if read_models is None else read_models
+
+    def spelled(instance: str, model: str) -> str:
+        if instance not in listings:
+            listings[instance] = reader(instance)
+        return _target_model(model, listings[instance])
+
+    def target_model(candidate: T3Candidate) -> str:
+        return spelled(candidate.instance, candidate.model)
+
     cache: dict[tuple[str, str], InstanceAvailability] = {}
     base_probe = check_instance if probe_instance is None else probe_instance
 
     def probe(instance: str, model: str) -> InstanceAvailability:
+        # Quota windows name the model as the instance lists it, like the target T3 receives.
         if (instance, model) not in cache:
-            cache[instance, model] = base_probe(instance, model)
+            cache[instance, model] = base_probe(instance, spelled(instance, model))
         return cache[instance, model]
 
     seats_by_id = {seat.id: seat for seat in doc.seats}
@@ -819,14 +831,6 @@ async def recommend_t3_seats(
             resolved[index] = chosen
     effective_rng = new_rng() if rng is None else rng
     used_first: set[tuple[str, str]] = set()
-    listings: dict[str, InstanceModels | None] = {}
-    reader = instance_models if read_models is None else read_models
-
-    def target_model(candidate: T3Candidate) -> str:
-        if candidate.instance not in listings:
-            listings[candidate.instance] = reader(candidate.instance)
-        return _target_model(candidate, listings[candidate.instance])
-
     results = [
         _build_item_payload(
             item,
