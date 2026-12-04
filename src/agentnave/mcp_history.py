@@ -226,9 +226,9 @@ async def list_members(
     ] = None,
 ) -> MemberListPayload:
     """Read current App members, accounts, permissions, and configured seats.
-    Omit provider for CLI summaries, or pass it for that CLI's model rows, permitted status
-    and supported options. Missing modes means all modes; [] means none. A default account
-    can be omitted. any_model allows a concrete unlisted model.
+    Omit provider for CLI summaries and seats, or pass it for only that CLI's model rows,
+    permitted status and supported options. Missing modes means all modes; [] means none.
+    A default account can be omitted. any_model allows a concrete unlisted model.
     In an orchestration preset, members covers discussion; orchestration lists task and review
     seats, and meeting lists the configured meeting seats and fallbacks. An unavailable seat
     can include a reason and replacement. Check the dispatch receipt for the actual candidate.
@@ -237,10 +237,24 @@ async def list_members(
         members = read_member_list(runtime.task_excluded_providers(), runtime.HOST)
     except (OSError, ValueError) as exc:
         raise ToolError(str(exc)) from exc
+    listed = members.model_dump()
+    if provider is not None:
+        # One CLI's question: its rows, tier and accounts; seats and meetings come without it.
+        listed.update(
+            review={},
+            orchestration={},
+            meeting=None,
+            permissions={key: tier for key, tier in members.permissions.items() if key == provider},
+            accounts=[item for item in listed["accounts"] if item["provider"] == provider],
+        )
     payload = MemberListPayload.model_validate(
         {
-            **members.model_dump(),
-            "members": project_members(members.members, provider),
+            **listed,
+            "members": [
+                row
+                for row in project_members(members.members, provider)
+                if provider is None or row.provider == provider
+            ],
         }
     )
     from agentnave.t3_mcp import t3_state_for_host
