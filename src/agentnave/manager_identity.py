@@ -29,7 +29,7 @@ def session_id_instructions(host: Host) -> str:
     variable = _SESSION_ID_SHELL_ENV.get(host.name or "")
     origin = f"the shell's {variable}" if variable else "the host's native session ID"
     timing = (
-        "At the start of each chat, in the same turn as your first AgentNave tool_search,"
+        "First look up just AgentNave's start_agent and wait; in that step"
         if host.name == "codex"
         else "At the start of each chat,"
     )

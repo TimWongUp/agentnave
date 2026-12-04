@@ -92,7 +92,15 @@ class StartTask(BaseModel):
     cwd: Annotated[str | None, Field(min_length=1)] = None
     session_id: Annotated[str | None, Field(min_length=1)] = None
     provider: ProviderName | None = None
-    provider_options: dict[str, ProviderOption] | None = None
+    provider_options: Annotated[
+        dict[str, ProviderOption] | None,
+        Field(
+            description=(
+                "Only what the user named, usually model and effort; "
+                "list_members(provider=...) shows each CLI's models and other keys."
+            )
+        ),
+    ] = None
     account: Annotated[str | None, Field(pattern=ACCOUNT_ID)] = None
     conversation_id: str | None = None
     role: str | None = None

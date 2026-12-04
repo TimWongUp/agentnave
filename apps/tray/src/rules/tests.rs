@@ -1594,10 +1594,10 @@ fn custom_copied_from_base_preset_has_one_dispatch_entry_and_one_t3_section() {
             text.lines()
                 .find(|line| line.starts_with("- "))
                 .unwrap()
-                .contains("`tool_search`"),
+                .contains("按确切工具名查派发入口"),
             "{text}"
         );
-        assert_eq!(text.matches("`tool_search`").count(), 1);
+        assert_eq!(text.matches("按确切工具名查派发入口").count(), 1);
         assert_eq!(text.matches(entry).count(), 1);
         assert_eq!(text.matches(catalog::section("t3_head").trim()).count(), 1);
         assert!(text.contains("- 用户正文。"));
@@ -1628,4 +1628,21 @@ fn derived_terminal_clause_in_shared_intro_migrates_to_current_intro() {
     let old_meetings = "- 仅供直接与用户对话的主会话（含派生终端会话）使用；被派发的任务、会议席位和各类子代理只完成自己的任务，不再派发或开会。与本文件其他规则冲突时，以其他规则为准。";
     assert_eq!(roles::migrate_legacy(old_shared), expected_intro);
     assert_eq!(roles::migrate_legacy(old_meetings), expected_intro);
+}
+
+#[test]
+fn codex_tool_search_shared_entry_migrates_and_deduplicates() {
+    let current = catalog::section("shared")
+        .lines()
+        .find(|line| line.starts_with("- 派活前"))
+        .unwrap();
+    let old = "- 派活前必须按当前宿主的规则选位。Codex 用 `tool_search` 加载派发入口。入口仍不可用时报告。";
+    let migrated = roles::migrate_legacy(&format!("{old}\n用户正文"));
+    assert_eq!(migrated, format!("{current}\n用户正文"));
+    assert_eq!(roles::migrate_legacy(&migrated), migrated);
+    // An older copy beside the current entry line collapses to one line.
+    assert_eq!(
+        roles::migrate_legacy(&format!("{old}\n{current}\n用户正文")),
+        format!("{current}\n用户正文")
+    );
 }

@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from agentnave.member_summary import MemberRow
 from agentnave.members import MemberList, ProviderName
 from agentnave.native_prompts import PromptPayload
-from agentnave.orchestration_roles import CustomSeatDifficulty
+from agentnave.orchestration_roles import CustomSeatDifficulty, OrchestrationStatus
 from agentnave.seat_fallbacks import SeatFallback
 from agentnave.store import Unavailable
 from agentnave.transport.artifacts import FileConflict
@@ -27,6 +27,7 @@ class ProviderDetails(BaseModel):
 class MemberListPayload(MemberList):
     # Summary rows per CLI; the expanded provider's model rows (member_summary).
     members: list[MemberRow]  # pyright: ignore[reportIncompatibleVariableOverride]
+    orchestration: OrchestrationStatus | None = None  # pyright: ignore[reportIncompatibleVariableOverride]
     provider_details: ProviderDetails | None = None
 
 
