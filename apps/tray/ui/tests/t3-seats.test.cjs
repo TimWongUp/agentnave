@@ -546,6 +546,40 @@ test("switch cannot open without candidates, dropdown hides legacy/hidden/stale,
   assert.equal(empty.find("t3/enabled").disabled, true);
 });
 
+test("a candidate saved under the other name of a listed Codex model shows that model, not as unlisted", async () => {
+  const t3 = { detected: true, instances: [{
+    instance: "codex", driver: "codex", name: "Codex", available: true, stale: false,
+    models: [
+      { slug: "codex/gpt-6.2-sol", name: "GPT-6.2 Sol", legacy: false, hidden: false, default: true, aliases: ["gpt-6.2-sol"],
+        reasoning: { id: "reasoningEffort", label: "Reasoning", options: [{ value: "high", label: "High" }] } },
+      { slug: "gpt-6.1-terra", name: "GPT-6.1 Terra", legacy: false, hidden: false, default: false, aliases: ["codex/gpt-6.1-terra"], reasoning: null },
+    ],
+  }] };
+  const savedDoc = {
+    version: 1, enabled: false, random_candidates: false, review: {},
+    seats: [{
+      id: "t3-saved", kind: "custom", role: "架构", description: "架构", access: "read", difficulty: "hard",
+      candidates: [
+        { instance: "codex", model: "gpt-6.2-sol", options: [{ id: "reasoningEffort", value: "high" }] },
+        { instance: "codex", model: "codex/gpt-6.1-terra", options: [] },
+      ],
+    }],
+  };
+  const h = makeHarness({ t3State: { document: savedDoc, error: null, t3 } });
+  await h.t3((t) => t.load());
+  h.find("t3/t3c1/toggle").listeners.click();
+  const options = (key) => h.find(key).children.flat().map((o) => [o.attrs.value ?? o.value, o.children[0], "selected" in o.attrs, "disabled" in o.attrs]);
+  assert.deepEqual(options("t3/t3c1/hard/c0/model"), [
+    ["codex/gpt-6.2-sol", "GPT-6.2 Sol", true, false],
+    ["gpt-6.1-terra", "GPT-6.1 Terra", false, true],
+  ], "the saved name selects its listed model, and the fallback's other name counts as taken");
+  assert.deepEqual(options("t3/t3c1/hard/c1/model").map(([value, , selected]) => [value, selected]), [
+    ["codex/gpt-6.2-sol", false],
+    ["gpt-6.1-terra", true],
+  ]);
+  assert.ok(options("t3/t3c1/hard/c0/reasoning").some(([value, text]) => value === "high" && text === "High"), "the listed model's reasoning applies");
+});
+
 test("saves and discards via the shared orchestration save bar, updates rule files, and unifies rules preview by mode", async () => {
   const h = makeHarness({
     t3State: { document: SAVED_WORKER, error: null, t3: SAMPLE_T3 },

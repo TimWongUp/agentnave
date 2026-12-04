@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -168,6 +168,8 @@ class ProviderAdapter(Protocol):
 
     def quota_group(self, model: str) -> str | None: ...
 
+    def model_spellings(self, model: str) -> tuple[str, ...]: ...
+
     def activity(self, event: dict[str, object]) -> ProviderActivity | None: ...
 
     def terminal_event(self, event: dict[str, object]) -> bool: ...
@@ -209,6 +211,10 @@ class AdapterHooks:
 
     def quota_group(self, model: str) -> str | None:
         return None
+
+    def model_spellings(self, model: str) -> tuple[str, ...]:
+        """Every name the CLI takes for this model, `model` first."""
+        return (model,)
 
     def parse(self, returncode: int, stdout: bytes, stderr: bytes) -> ParsedProviderResult:
         raise NotImplementedError
@@ -284,6 +290,14 @@ class AdapterHooks:
     def account_warnings(self, environment: Mapping[str, str]) -> list[str]:
         """What in the inherited environment may decide the login instead of the account's."""
         return []
+
+
+def listed_spelling(adapter: ProviderAdapter, model: str, listed: Collection[str] | None) -> str:
+    """How the CLI's current list spells `model`; `model` itself when the list is unknown or
+    names it under no spelling."""
+    if not listed or model in listed:
+        return model
+    return next((name for name in adapter.model_spellings(model) if name in listed), model)
 
 
 def brief(value: object, limit: int = 512) -> str | None:

@@ -18,6 +18,7 @@ mod hosts;
 mod isolated;
 mod manage;
 mod members;
+mod model_aliases;
 mod navigation;
 mod orchestration_roles;
 mod power;

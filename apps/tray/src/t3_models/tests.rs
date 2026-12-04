@@ -239,6 +239,30 @@ fn whitelist_strips_private_auth_fields_and_filters_instances_models_and_options
 
     assert_eq!(find("codex_old")["available"], true);
     assert_eq!(find("codex_old")["stale"], true);
+    // Only a Codex instance names the other spelling of a model.
+    assert!(claude["models"][0].get("aliases").is_none());
+}
+
+#[test]
+fn a_codex_instance_names_the_other_spelling_of_each_model() {
+    let dir = tempfile::tempdir().unwrap();
+    write_json(
+        &dir.path().join("caches").join("codex.json"),
+        &json!({
+            "instanceId": "codex",
+            "driver": "codex",
+            "models": [
+                {"slug": "codex/gpt-6.2-sol"},
+                {"slug": "gpt-6.1-terra"},
+                {"slug": "trae-cn/deepseek-v4"}
+            ]
+        }),
+    );
+    let out = read_from(dir.path());
+    let models = &out["instances"][0]["models"];
+    assert_eq!(models[0]["aliases"], json!(["gpt-6.2-sol"]));
+    assert_eq!(models[1]["aliases"], json!(["codex/gpt-6.1-terra"]));
+    assert!(models[2].get("aliases").is_none());
 }
 
 #[test]

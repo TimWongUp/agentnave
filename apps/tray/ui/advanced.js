@@ -7,8 +7,8 @@
   const S = AN.settings ||= {};
   const {
     $, PROVIDERS, PROVIDER_NAMES, SCENE_IDS, apiGetReviewSlots, apiPostMembers, apiPostReviewSlots, cliEffort, configurationErrors,
-    confirmScenes, effortLevels, el, getAllModelIds, isRestricted, known, listedPool, nativeDefault,
-    outOfPool, sameJson, savedEffort, sceneEffort, settingTip, showNotice, slot, unlisted
+    confirmScenes, effortLevels, el, findModel, getAllModelIds, hasModel, isRestricted, known, listedPool, modelKey,
+    nativeDefault, outOfPool, sameJson, sameModel, savedEffort, sceneEffort, settingTip, showNotice, slot, unlisted
   } = S;
   // Orchestration lives in orchestration.json: the rules text each boss gets, by mode (`apps`, with
   // `preset` for rows without one, and bosses connected later), the user's own text, which catalog
@@ -649,8 +649,8 @@
     if (!S.savedSnapshot && !S.documentError) throw new Error(AN.L("员工配置还在读取，请稍后再保存", "Employee settings are still loading; please save in a moment"));
     const saved = JSON.parse(S.savedSnapshot || JSON.stringify({ version: 1, clis: {}, modes: {} }));
     const pool = saved.clis?.[seat.provider]?.allowed_models;
-    if (pool && !pool.includes(seat.model)) throw new Error(AN.L(`${seat.model} 不在 ${PROVIDER_NAMES[seat.provider]} 的可用模型里`, `${seat.model} is not in the available models of ${PROVIDER_NAMES[seat.provider]}`));
-    if (Object.hasOwn(saved.clis?.[seat.provider]?.models || {}, seat.model)) return;
+    if (pool && !hasModel(seat.provider, pool, seat.model)) throw new Error(AN.L(`${seat.model} 不在 ${PROVIDER_NAMES[seat.provider]} 的可用模型里`, `${seat.model} is not in the available models of ${PROVIDER_NAMES[seat.provider]}`));
+    if (hasModel(seat.provider, Object.keys(saved.clis?.[seat.provider]?.models || {}), seat.model)) return;
     if (S.documentError) throw new Error(AN.L("配置文件有错误，请先在“员工”里修复", "Configuration file has errors; fix them in “Employees” first"));
     await apiPostMembers(add(saved));
     S.savedSnapshot = JSON.stringify(saved);
@@ -704,7 +704,7 @@
   }
 
   const seatModels = (provider) => listedPool(provider)
-    ? listedPool(provider).filter((id) => getAllModelIds(provider).includes(id)) : getAllModelIds(provider);
+    ? listedPool(provider).filter((id) => hasModel(provider, getAllModelIds(provider), id)) : getAllModelIds(provider);
 
   // The CLIs a seat may pick: only CLIs Employees has enabled; a meeting seat follows the 开会 scene.
   // A boss's own CLI gets no exception: seats are shared by every boss (ADR-0053, 2026-11-17).
@@ -731,7 +731,7 @@
   }
   const withFallbacks = (pick, list) => (list?.length ? { ...pick, fallbacks: list } : pick);
   // What tells two picks apart: effort does not, an account does; meeting seats have no model of their own.
-  const pairKey = (provider, model, account) => `${provider}\u0000${account || ""}\u0000${model}`;
+  const pairKey = (provider, model, account) => `${provider}\u0000${account || ""}\u0000${modelKey(provider, model)}`;
   const discussionPairKey = (provider, account) => `${provider}\u0000${account || ""}`;
   const pickKey = (pick) => pairKey(pick.provider, pick.model, pick.account);
   const choiceKey = (pick, scene) => (scene === "discussion" ? discussionPairKey(pick.provider, pick.account) : pickKey(pick));
@@ -761,7 +761,7 @@
         const free = models.filter((model) => !taken.has(pairKey(provider, model, account)));
         if (!free.length) continue;
         const preferred = slot(scene, provider).model || nativeDefault(provider).model;
-        return seatPick(provider, free.includes(preferred) ? preferred : free[0], scene, account);
+        return seatPick(provider, findModel(provider, free, preferred) ?? free[0], scene, account);
       }
     }
     return null;
@@ -842,7 +842,9 @@
     }
     const models = provider ? seatModels(provider) : [];
     const excluded = seat?.model && (outOfPool(provider, seat.model) || unlisted(provider, seat.model));
-    if (seat?.model && !excluded && !models.includes(seat.model)) models.unshift(seat.model);
+    if (seat?.model && !excluded && !hasModel(provider, models, seat.model)) models.unshift(seat.model);
+    // A seat saved under the other name of a listed model shows as that model.
+    const shownModel = seat?.model ? findModel(provider, models, seat.model) ?? seat.model : "";
     const levels = seat?.model ? effortLevels(provider, seat.model) : [];
     if (seat?.effort && !levels.includes(seat.effort)) levels.push(seat.effort);
     const seatModel = (next, model, account) => withFallbacks(seatPick(next, model, scene, account), seat?.fallbacks);
@@ -851,7 +853,7 @@
       const { provider: next, account } = parseCli(value);
       const ids = free(next, account);
       const preferred = slot(scene, next).model || nativeDefault(next).model;
-      onSet(seatModel(next, ids.includes(preferred) ? preferred : ids[0], account));
+      onSet(seatModel(next, findModel(next, ids, preferred) ?? ids[0], account));
     };
     const pickModel = (model) => onSet(seatModel(provider, model, seat?.account));
     const pickEffort = (effort) => onSet({ ...seat, effort });
@@ -859,8 +861,8 @@
       : [...(seat.effort ? [] : [["", AN.L("选一个档位", "Choose effort"), true]]), ...levels.map((l) => [l, l])];
     return [
       reviewSelect(`${key}/cli`, AN.L(`${name}的 CLI`, `CLI for ${name}`), shownCli, [...(unset === null ? [] : [["", unset]]), ...clis], pickCli),
-      reviewSelect(`${key}/model`, modelLabel, seat?.model || "",
-        seat ? [...(excluded ? [[seat.model, AN.L(`${seat.model}（不在可用模型里）`, `${seat.model} (not available)`), true]] : []), ...models.map((m) => [m, m, taken.has(pairKey(provider, m, seat.account)) && m !== seat.model])] : [["", "—"]], pickModel, !seat),
+      reviewSelect(`${key}/model`, modelLabel, shownModel,
+        seat ? [...(excluded ? [[seat.model, AN.L(`${seat.model}（不在可用模型里）`, `${seat.model} (not available)`), true]] : []), ...models.map((m) => [m, m, taken.has(pairKey(provider, m, seat.account)) && !sameModel(provider, m, seat.model)])] : [["", "—"]], pickModel, !seat),
       reviewSelect(`${key}/effort`, AN.L(`${name}的思考档位`, `Effort for ${name}`), seat?.effort || "", efforts, pickEffort, !seat || !levels.length),
     ];
   }
