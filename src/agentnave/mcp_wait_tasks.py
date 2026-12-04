@@ -299,18 +299,29 @@ class WaitTaskStore:
         task.watcher = asyncio.get_running_loop().create_task(self._watch(task))
         return task
 
-    def watched(self, inbox_key: str | None, *, besides: WaitTask | None) -> set[str] | None:
-        """The handles a working task other than `besides` delivers; None when one watches
-        this inbox, which covers them all."""
+    def watched(
+        self,
+        inbox_key: str | None,
+        key_of: Callable[[str | None], str | None],
+        *,
+        besides: WaitTask | None,
+    ) -> set[str] | None:
+        """The handles this boss's other working, still-polled tasks deliver; None when one
+        watches the whole inbox, which covers them all. A task whose lease lapsed delivers
+        nothing, so it covers nothing."""
+        now = time.monotonic()
         handles: set[str] = set()
         for task in self._tasks.values():
-            if task is besides or task.status != "working":
+            if (
+                task is besides
+                or task.status != "working"
+                or not task.lease_live(now)
+                or key_of(task.arguments.manager_session_id) != inbox_key
+            ):
                 continue
             if task.arguments.ids is None:
-                if task.keys.inbox_key == inbox_key:
-                    return None
-            else:
-                handles.update(task.arguments.ids)
+                return None
+            handles.update(task.arguments.ids)
         return handles
 
     def notify(self) -> None:

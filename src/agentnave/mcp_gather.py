@@ -120,7 +120,7 @@ async def deliver_gathered(
     invocation_ids, round_ids = conversations.inbox(manager_session_id)
     pending = {*waited["pending_ids"], *invocation_ids, *round_ids}
     watched = ctx.request_context.lifespan_context.wait_tasks.watched(
-        conversations.inbox_key(manager_session_id), besides=besides
+        conversations.inbox_key(manager_session_id), conversations.inbox_key, besides=besides
     )
     if watched is not None and pending - watched:
         receipt["next"] = runtime.wait_guidance(

@@ -624,6 +624,19 @@ async def test_dispatch_wait_does_not_ask_for_a_wait_another_task_covers(
         await client.call_tool("start_agent", _wait_args(tmp_path, first))
         await client.call_tool("start_agent", _wait_args(tmp_path, second))
         first_task, second_task = (created["taskId"] for created in tasks.created)
+        store = runtimes[0].wait_tasks
+        mine, other = store.lookup(first_task), store.lookup(second_task)
+
+        def key_of(session: str | None) -> str | None:
+            return session or "this-boss"
+
+        assert store.watched("this-boss", key_of, besides=mine) == set(other.arguments.ids or [])
+        # Another boss's task, or one whose lease lapsed, delivers nothing to this boss.
+        assert store.watched("another-boss", key_of, besides=mine) == set()
+        polled = other.last_poll
+        other.last_poll -= mcp_wait_tasks.LEASE_SECONDS + 1
+        assert store.watched("this-boss", key_of, besides=mine) == set()
+        other.last_poll = polled
         first.touch()
         early = (await _completed(client, first_task))["result"]["structuredContent"]
         assert early["wait"]["all_finished"] is True
