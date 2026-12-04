@@ -1594,10 +1594,10 @@ fn custom_copied_from_base_preset_has_one_dispatch_entry_and_one_t3_section() {
             text.lines()
                 .find(|line| line.starts_with("- "))
                 .unwrap()
-                .contains("`tool_search`"),
+                .contains("按确切工具名查派发入口"),
             "{text}"
         );
-        assert_eq!(text.matches("`tool_search`").count(), 1);
+        assert_eq!(text.matches("按确切工具名查派发入口").count(), 1);
         assert_eq!(text.matches(entry).count(), 1);
         assert_eq!(text.matches(catalog::section("t3_head").trim()).count(), 1);
         assert!(text.contains("- 用户正文。"));

@@ -6099,7 +6099,7 @@ def test_mcp_instructions_name_the_native_chat_id_once() -> None:
         ordinary = mcp_runtime.build_mcp_instructions(host)
         assert ordinary.count(variable) == 1
         assert "once and reuse it as manager_session_id" in ordinary
-        assert ("same turn as your first AgentNave tool_search" in ordinary) is (name == "codex")
+        assert ("look up just AgentNave's start_agent and wait" in ordinary) is (name == "codex")
         assert (
             mcp_runtime.build_mcp_instructions(host, t3_mode="main", t3_preset="decision")
             == ordinary
