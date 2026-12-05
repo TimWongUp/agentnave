@@ -104,6 +104,17 @@ fn clean_accounts_get_a_bare_folder_per_cli_and_share_the_id_sequence() {
     )
     .unwrap();
     assert_eq!(claude.id, "a3");
+    // A repository under the home folder must not hand the clean Claude the usual global rules.
+    let settings: Value =
+        serde_json::from_slice(&fs::read(claude.dir.join("settings.json")).unwrap()).unwrap();
+    let rules = fs::canonicalize(home.path()).unwrap().join(".claude");
+    assert_eq!(
+        settings["claudeMdExcludes"],
+        json!([
+            rules.join("CLAUDE.md").display().to_string(),
+            rules.join("rules").join("**").display().to_string()
+        ])
+    );
     assert!(create_clean(root.path(), home.path(), "grok", "x", None).is_err());
     assert_eq!(
         create_clean(root.path(), home.path(), "antigravity", "agy", None).is_ok(),

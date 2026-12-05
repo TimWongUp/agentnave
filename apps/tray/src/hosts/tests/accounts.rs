@@ -95,6 +95,7 @@ fn a_clean_account_is_no_row_and_stays_untouched() {
     let (_temp, mut hosts, _) = with_accounts();
     let (data, home) = (hosts.context.data.clone(), hosts.context.home.clone());
     let clean = crate::accounts::create_clean(&data, &home, "claude", "干净", None).unwrap();
+    let settings = fs::read(clean.dir.join("settings.json")).unwrap();
     assert_eq!(hosts.registry().len(), IDS.len() + 2);
     assert!(
         hosts
@@ -107,7 +108,9 @@ fn a_clean_account_is_no_row_and_stays_untouched() {
     }
     let failures = hosts.uninstall();
     assert!(failures.is_empty(), "{failures:?}");
-    assert_eq!(fs::read_dir(&clean.dir).unwrap().count(), 0);
+    // Only the settings written when it was made, as they were: no host connection reaches it.
+    assert_eq!(fs::read_dir(&clean.dir).unwrap().count(), 1);
+    assert_eq!(fs::read(clean.dir.join("settings.json")).unwrap(), settings);
 }
 
 #[test]

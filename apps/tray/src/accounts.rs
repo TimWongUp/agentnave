@@ -423,6 +423,29 @@ fn keychain_free(provider: &str, dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Claude reads `CLAUDE.md` and `.claude/CLAUDE.md` in every folder above its working one as
+/// project memory, so a repository under the home folder would load the default account's
+/// `~/.claude/CLAUDE.md`. A clean Claude account's own settings leave it and its rules out.
+fn without_home_rules(provider: &str, kind: Kind, home: &Path, dir: &Path) -> Result<(), String> {
+    if provider != "claude" || kind != Kind::Clean {
+        return Ok(());
+    }
+    let rules = fs::canonicalize(home)
+        .unwrap_or_else(|_| home.to_owned())
+        .join(".claude");
+    let settings = serde_json::json!({
+        "claudeMdExcludes": [
+            rules.join("CLAUDE.md").display().to_string(),
+            rules.join("rules").join("**").display().to_string(),
+        ]
+    });
+    fs::write(
+        dir.join("settings.json"),
+        serde_json::to_vec_pretty(&settings).unwrap_or_default(),
+    )
+    .map_err(|error| format!("无法写入账号设置：{error}"))
+}
+
 fn create_managed(
     root: &Path,
     home: &Path,
@@ -449,6 +472,7 @@ fn create_managed(
     private(&dir);
     let account = canonical(&dir)
         .and_then(|path| keychain_free(provider, &dir).map(|()| path))
+        .and_then(|path| without_home_rules(provider, kind, home, &path).map(|()| path))
         .map(|path| Account {
             id: id.clone(),
             provider: provider.to_owned(),
@@ -458,16 +482,17 @@ fn create_managed(
             managed: true,
             shares: shares.map(str::to_owned),
         });
+    // The folder is the one just made here, so it goes with whatever was written into it.
     let account = match account {
         Ok(account) => account,
         Err(error) => {
-            let _ = fs::remove_dir(&dir);
+            let _ = fs::remove_dir_all(&dir);
             return Err(error);
         }
     };
     accounts.push(account.clone());
     if let Err(error) = save(root, &accounts) {
-        let _ = fs::remove_dir(&dir);
+        let _ = fs::remove_dir_all(&dir);
         return Err(error);
     }
     remember_id(&managed, &id);

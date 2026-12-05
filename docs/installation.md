@@ -619,6 +619,10 @@ Use `"version": 1` and an `"accounts"` array. Each entry needs a unique `id`, a
   separately. Claude uses `CLAUDE_CONFIG_DIR` (the logged-in path and `dir` must be the same
   string, so write `dir` as a real absolute path), Codex uses `CODEX_HOME`, and Antigravity
   uses `HOME`. The directory starts without a copy of your personal settings or AgentNave setup.
+- For Claude, Claude also reads `CLAUDE.md` files in the folders above the working directory, so a
+  repository under your home would load `~/.claude/CLAUDE.md`. The App writes `claudeMdExcludes`
+  for `~/.claude/CLAUDE.md` and `~/.claude/rules/**` into the account's `settings.json`; do the same
+  when you create the directory by hand.
 - For Antigravity, keep `Library` out of that directory, and sign in with the same Google account
   you normally use. AgentNave sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` for it. To sign in by hand,
   run `agy acp --login` with that `HOME` and variable set, open the link, and paste back the code.
