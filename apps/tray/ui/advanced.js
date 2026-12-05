@@ -799,6 +799,18 @@
     }));
   }
 
+  function seatPickIssue(pick, scene = "task") {
+    if (!pick?.provider) return false;
+    const provider = pick.provider;
+    if (!cliUsable(scene)(provider)) return true;
+    if (pick.account && !accountLabel(pick.account)) return true;
+    if (!seatModels(provider).length) return true;
+    if (scene !== "discussion" && pick.model && (outOfPool(provider, pick.model) || unlisted(provider, pick.model))) {
+      return true;
+    }
+    return false;
+  }
+
   // A seat's CLI, then one of that CLI's models, then an effort or the member's default.
   function seatSelects(key, name, seat, onSet, unset = AN.L("自动", "Auto"), modelLabel = AN.L(`${name}的模型`, `Model for ${name}`), scene = "task", taken = new Set((seat?.fallbacks || []).map((pick) => choiceKey(pick, scene)))) {
     const provider = seat?.provider || "";
@@ -1025,7 +1037,7 @@
     renderOrchestrationText, orchestrationSupportsT3: () => orchestrationView !== "meetings", // off still gets the T3-only block
     viewingDecision: () => orchestrationView === "decision" && !$("pane-orchestration")?.hidden && document.documentElement?.dataset?.windowHidden !== "true",
     viewMode, setOrchestrationSeat, taskScopeNote, renderOrchestration, renderRuleFiles, seatsShown, seatConflicts,
-    seatConflictText, memberSaveErrors, listSeatModel, setReviewSeat, seatSelects, seatBlock, renderReviewSeats,
+    seatConflictText, memberSaveErrors, listSeatModel, setReviewSeat, seatSelects, seatBlock, seatPickIssue, renderReviewSeats,
     loadReviewSlots, reviewSlots,
     advancedChanges, renderAdvancedBar, advancedEdited, discardAdvanced, bindAdvanced,
     orchestrationShown, bossMode, setBossMode, liveSeats, roleCatalog, roleName, orchestrationSeat, seatModels,

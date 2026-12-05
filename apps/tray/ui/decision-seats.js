@@ -650,6 +650,38 @@
     return S.summarizeTiers(DIFFICULTIES.map(([level, label]) => [label, modelDisplay(card.seats[level])]));
   }
 
+  function seatPicks(seat) {
+    if (!seat?.provider) return [];
+    return [seat, ...(seat.fallbacks || []).filter((pick) => Boolean(pick?.provider))];
+  }
+
+  function cardStatus(card) {
+    if (!S.seatPickIssue || !S.summarizeCardHealth) return null;
+    const groups = [];
+    if (card.kind === IMAGE) {
+      for (const [index, row] of (card.rows || []).entries()) {
+        const list = seatPicks(row.seat);
+        if (!list.length) continue;
+        groups.push({
+          label: row.role.trim() || L(`第 ${index + 1} 行`, `Row ${index + 1}`),
+          total: list.length,
+          broken: list.filter((pick) => S.seatPickIssue(pick, "task")).length,
+        });
+      }
+    } else {
+      for (const [level, label] of DIFFICULTIES) {
+        const list = seatPicks(card.seats[level]);
+        if (!list.length) continue;
+        groups.push({
+          label,
+          total: list.length,
+          broken: list.filter((pick) => S.seatPickIssue(pick, "task")).length,
+        });
+      }
+    }
+    return S.summarizeCardHealth(groups);
+  }
+
   // One image specialty: its name and its CLI, model and effort on one line, and its delete button.
   function imageRow(card, row, index, helpers) {
     const key = `decision/${card.cid}/${row.rid}`;
@@ -707,6 +739,7 @@
       access: accessName(accessOf(card)),
       summary: summary.text,
       summaryUnset: summary.unset,
+      status: cardStatus(card),
       invalid: invalidSet.has(card.cid),
       isInvalid: () => problemCids(cards()).has(card.cid),
       onRemove: () => removeCard(card.cid),

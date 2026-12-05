@@ -94,6 +94,37 @@
       : { text: L("未设置", "Not set"), unset: true };
   }
 
+  // Summarizes broken/unlisted candidates across a card's configured tiers or image rows.
+  function summarizeCardHealth(groups) {
+    const active = (groups || []).filter((g) => g.total > 0);
+    if (!active.length) return null;
+    const blocked = active.filter((g) => g.broken >= g.total);
+    const partial = active.filter((g) => g.broken > 0 && g.broken < g.total);
+    if (!blocked.length && !partial.length) return null;
+    const sep = L("、", ", ");
+    const parts = [];
+    if (blocked.length) {
+      parts.push(L(
+        `${blocked.map((g) => g.label).join(sep)}：不可用`,
+        `${blocked.map((g) => g.label).join(sep)}: unavailable`,
+      ));
+    }
+    if (partial.length) {
+      parts.push(L(
+        `${partial.map((g) => g.label).join(sep)}：有候选不可用`,
+        `${partial.map((g) => g.label).join(sep)}: candidate unavailable`,
+      ));
+    }
+    const title = parts.join(L("；", "; "));
+    if (blocked.length === active.length) {
+      return { tone: "bad", text: L("不可用", "Unavailable"), title };
+    }
+    if (blocked.length > 0) {
+      return { tone: "bad", text: L("部分不可用", "Partially unavailable"), title };
+    }
+    return { tone: "warning", text: L("有候选不可用", "Candidate unavailable"), title };
+  }
+
   // ---- Expandable single-card seat rows ----
 
   function seatRowItem(item, expanded, onToggle) {
@@ -118,6 +149,11 @@
       className: `seat-row-summary${item.summaryUnset ? " is-unset" : ""}`,
       title: item.summary,
     }, item.summary);
+    const statusEl = item.status ? el("span", {
+      className: `badge badge-${item.status.tone} seat-row-status`,
+      title: item.status.title || item.status.text,
+      dataset: { focusKey: `${item.focusPrefix}/status`, status: item.status.tone },
+    }, item.status.text) : null;
 
     // A fixed seat has no remove button; the column stays so every row lines up.
     const removeBtn = !item.onRemove ? null : el("button", {
@@ -138,7 +174,8 @@
     el("div", { className: "seat-row-lead" }, toggleBtn, item.tip ? S.settingTip(item.tip) : null),
     el("div", { className: "seat-row-meta" },
       el("span", { className: "seat-row-access" }, item.access),
-      summaryEl),
+      summaryEl,
+      statusEl),
     removeBtn);
 
     const helpers = {
@@ -211,6 +248,7 @@
     syncScopeViews,
     summarizeTiers,
     summarizeNames,
+    summarizeCardHealth,
     renderSeatRows,
     customSeatHeadRow,
     seatAddMenu,
