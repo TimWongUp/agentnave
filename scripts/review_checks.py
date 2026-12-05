@@ -1,11 +1,12 @@
 """Deterministic checks run before dispatching reviewers (see REVIEW.md).
 
-1. ADR index: every `docs/adr/NNNN-*.md` is listed once in `docs/adr/README.md` and every row
-   links an existing file; each ADR's status line matches its row; every ADR an ADR header says it
-   supersedes, revises or supplements lists it in the index. Failures exit non-zero.
-2. Length hints (only with `--base`): functions over 100 lines (Python, by `ast`) and production
-   files over 1000 lines that the diff from the base newly creates. Hints never fail the run unless
-   `--strict-length` is given.
+1. ADR index (when `docs/adr/` exists): every `docs/adr/NNNN-*.md` is listed once in
+   `docs/adr/README.md` and every row links an existing file; each ADR's status line matches its
+   row; every ADR an ADR header says it supersedes, revises or supplements lists it in the index.
+2. Markdown links: relative links in root and `docs/` / `apps/tray/` agent docs resolve on disk.
+3. Length hints (only with `--base`): functions over 100 lines (Python, by `ast`), production
+   files over 1000 lines, and Rust inline `#[cfg(test)] mod tests` blocks over 100 lines that the
+   diff from the base newly creates. Hints never fail the run unless `--strict-length` is given.
 """
 
 from __future__ import annotations
@@ -23,7 +24,27 @@ ADR_DIR = Path("docs/adr")
 CURRENT_STATUSES = ("已接受", "部分修订", "部分取代")
 MAX_FUNCTION_LINES = 100
 MAX_FILE_LINES = 1000
+MAX_RUST_INLINE_TEST_LINES = 100
 CODE_SUFFIXES = {".py", ".rs", ".js", ".mjs", ".ts"}
+MD_LINK = re.compile(r"\[[^\]]+\]\(([^)\n]+)\)")
+URL_SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
+INLINE_CODE = re.compile(r"(`+)(?:(?!\1).)*?\1")
+RUST_CFG_TEST = re.compile(r"#\[cfg\([^]]*\btest\b[^]]*\)\]")
+RUST_CFG_NOT_TEST = re.compile(r"\bnot\s*\(\s*test\s*\)")
+RUST_MOD_OPEN = re.compile(r"\bmod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{")
+DOC_LINK_ROOTS = (
+    "AGENTS.md",
+    "REVIEW.md",
+    "CONTRIBUTING.md",
+    "README.md",
+    "README.en.md",
+    "docs/context/architecture.md",
+    "docs/installation.md",
+    "docs/studio.md",
+    "docs/testing/windows-native.md",
+    "docs/agents/release-process.md",
+    "apps/tray/ART-SOURCES.md",
+)
 
 ADR_FILE = re.compile(r"^(\d{4})-.+\.md$")
 NUMBER = re.compile(r"\b(\d{4})\b")
@@ -129,6 +150,10 @@ def _clause_refs(clause: str) -> set[str]:
 def check_adrs(root: Path) -> list[str]:
     adr_dir = root / ADR_DIR
     index = adr_dir / "README.md"
+    if not adr_dir.is_dir() and not index.exists():
+        return []
+    if not index.is_file():
+        return ["docs/adr/README.md: missing ADR index"]
     rows, problems = parse_index(index.read_text(encoding="utf-8"))
     files = {
         match[1]: path.name
@@ -182,9 +207,161 @@ def _status_problems(name: str, status: str | None, row: Row) -> list[str]:
     return []
 
 
+def _strip_markdown_fences(text: str) -> str:
+    """Remove GFM fenced code blocks (closing fence may be longer than opening fence)."""
+    out: list[str] = []
+    fence_char = ""
+    fence_len = 0
+    for line in text.splitlines(keepends=True):
+        stripped = line.lstrip(" \t")
+        if not fence_char:
+            match = re.match(r"(`{3,}|~{3,})", stripped)
+            if match:
+                fence_char = match.group(1)[0]
+                fence_len = len(match.group(1))
+                continue
+            out.append(line)
+        else:
+            close = re.match(rf"({re.escape(fence_char)}{{{fence_len},}})[ \t]*\r?\n?$", stripped)
+            if close:
+                fence_char = ""
+                fence_len = 0
+    return "".join(out)
+
+
+def _extract_markdown_target(raw: str) -> str:
+    s = raw.strip()
+    if s.startswith("<"):
+        end = s.find(">")
+        if end != -1:
+            return s[1:end].split("#", 1)[0].strip()
+    # Strip optional GFM link title separated by whitespace (`path "title"` / `'title'` / `(title)`).
+    dest = s.split(None, 1)[0] if s else ""
+    return dest.split("#", 1)[0].strip()
+
+
+def check_markdown_links(root: Path) -> list[str]:
+    """Verify relative markdown links in repo-dev docs resolve to existing files."""
+    problems: list[str] = []
+    for rel in DOC_LINK_ROOTS:
+        path = root / rel
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        cleaned = INLINE_CODE.sub(" ", _strip_markdown_fences(text))
+        for match in MD_LINK.finditer(cleaned):
+            target = _extract_markdown_target(match.group(1))
+            if not target or URL_SCHEME.match(target):
+                continue
+            if not (path.parent / target).resolve().exists():
+                problems.append(f"{rel}: broken link target {target!r}")
+    return problems
+
+
+def _is_rust_cfg_test(line: str) -> bool:
+    return bool(RUST_CFG_TEST.search(line)) and not bool(RUST_CFG_NOT_TEST.search(line))
+
+
+def _rust_block_end(lines: list[str], start_line: int) -> int:
+    """Find closing line index of the Rust `{ ... }` block starting on `start_line`."""
+    depth = 0
+    block_comment = 0
+    raw_hashes: int | None = None
+    in_string = False
+    for cur in range(start_line, len(lines)):
+        line = lines[cur]
+        i = 0
+        n = len(line)
+        while i < n:
+            ch = line[i]
+            if block_comment > 0:
+                if ch == "/" and i + 1 < n and line[i + 1] == "*":
+                    block_comment += 1
+                    i += 2
+                elif ch == "*" and i + 1 < n and line[i + 1] == "/":
+                    block_comment -= 1
+                    i += 2
+                else:
+                    i += 1
+            elif raw_hashes is not None:
+                if ch == '"' and line[i + 1 : i + 1 + raw_hashes] == "#" * raw_hashes:
+                    i += 1 + raw_hashes
+                    raw_hashes = None
+                else:
+                    i += 1
+            elif in_string:
+                if ch == "\\" and i + 1 < n:
+                    i += 2
+                elif ch == '"':
+                    in_string = False
+                    i += 1
+                else:
+                    i += 1
+            else:
+                if ch == "/" and i + 1 < n and line[i + 1] == "/":
+                    break
+                if ch == "/" and i + 1 < n and line[i + 1] == "*":
+                    block_comment = 1
+                    i += 2
+                    continue
+                if ch in ("r", "b") and (
+                    i == 0 or not (line[i - 1].isalnum() or line[i - 1] == "_")
+                ):
+                    raw_m = re.match(r"b?r(#*)\"", line[i:])
+                    if raw_m:
+                        raw_hashes = len(raw_m.group(1))
+                        i += raw_m.end()
+                        continue
+                if ch == '"':
+                    in_string = True
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                i += 1
+        if depth <= 0 and block_comment == 0 and raw_hashes is None and not in_string:
+            return cur
+    return len(lines) - 1
+
+
+def rust_inline_test_lines(source: str) -> int:
+    """Max line count of any inline `#[cfg(...test...)] mod <name> { ... }` block in a Rust file."""
+    lines = source.splitlines()
+    longest = 0
+    idx = 0
+    total = len(lines)
+    while idx < total:
+        if not _is_rust_cfg_test(lines[idx]):
+            idx += 1
+            continue
+        start = idx
+        probe = idx
+        mod_line: int | None = None
+        while probe < total:
+            stripped = lines[probe].strip()
+            if RUST_MOD_OPEN.search(lines[probe]):
+                mod_line = probe
+                break
+            if probe == start or not stripped or stripped.startswith(("#[", "//")):
+                probe += 1
+                continue
+            break
+        if mod_line is None:
+            idx += 1
+            continue
+        end = _rust_block_end(lines, mod_line)
+        longest = max(longest, end - start + 1)
+        idx = end + 1
+    return longest
+
+
 def git(root: Path, *args: str) -> str | None:
     result = subprocess.run(
-        ["git", *args], cwd=root, capture_output=True, text=True, encoding="utf-8"
+        ["git", "-c", "core.quotepath=false", *args],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
     )
     return result.stdout if result.returncode == 0 else None
 
@@ -247,6 +424,14 @@ def length_hints(root: Path, base: str) -> list[str]:
                     hints.append(
                         f"{path}: function {name} is {lines} lines (limit {MAX_FUNCTION_LINES})"
                     )
+        if path.endswith(".rs"):
+            new_inline = rust_inline_test_lines(new)
+            old_inline = rust_inline_test_lines(old)
+            if new_inline > MAX_RUST_INLINE_TEST_LINES >= old_inline:
+                hints.append(
+                    f"{path}: inline mod tests is {new_inline} lines "
+                    f"(limit {MAX_RUST_INLINE_TEST_LINES}; move to <module>/tests.rs)"
+                )
     return hints
 
 
@@ -261,7 +446,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    problems = check_adrs(args.root)
+    problems = check_adrs(args.root) + check_markdown_links(args.root)
     for problem in problems:
         print(f"error: {problem}")
     hints = length_hints(args.root, args.base) if args.base else []
