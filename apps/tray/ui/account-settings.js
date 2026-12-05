@@ -255,6 +255,15 @@
     return frame;
   }
 
+  // `agy acp --login` waits for the code the Google page shows; its own prompt is easy to miss.
+  function loginHint(provider) {
+    return provider === "antigravity"
+      ? el("p", { className: "account-login-hint" }, L(
+        "在浏览器打开下面的链接并登录，把网页显示的验证码粘贴到终端里，按回车。",
+        "Open the link below in a browser and sign in, then paste the code the page shows into the terminal and press Enter."))
+      : null;
+  }
+
   function closeTerminal(session) {
     fetch(`/app/terminal/close?session=${session}`, { method: "POST", headers: { "X-AgentNave-Action": "1" } }).catch(() => {});
   }
@@ -275,7 +284,7 @@
     const frame = createLoginFrame(session, account.label);
     const done = el("button", { type: "button", className: "primary", onClick: closeLogin }, L("完成", "Done"));
     const dialog = el("dialog", { className: "upd account-login", "aria-label": L(`登录 ${account.label}`, `Sign in ${account.label}`) },
-      el("h2", {}, account.label), frame, el("div", { className: "upd-row" }, done));
+      el("h2", {}, account.label), loginHint(account.provider), frame, el("div", { className: "upd-row" }, done));
     dialog.addEventListener("cancel", (event) => { event.preventDefault(); closeLogin(); });
     document.body.appendChild(dialog);
     login = { dialog, session, id: account.id };
@@ -390,7 +399,7 @@
 
     addDialog.statusBox = statusBox;
     addDialog.finishBtn = finishBtn;
-    addDialog.stepBody.replaceChildren(statusBox, frameSlot);
+    addDialog.stepBody.replaceChildren(...[statusBox, loginHint(account.provider), frameSlot].filter(Boolean));
     addDialog.footer.replaceChildren(finishBtn);
     setDialogError("");
     renderWizardStatus();

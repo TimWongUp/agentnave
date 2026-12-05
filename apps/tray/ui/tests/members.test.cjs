@@ -3027,8 +3027,16 @@ test("a clean account picks the account it shares quota with, the default one un
   ]);
 });
 
-test("the Antigravity add dialog says only the usual Google account can sign in", async () => {
-  const app = accountCardsEditor(async () => ({ ok: true, json: async () => ({}) }));
+test("the Antigravity add dialog says only the usual Google account can sign in, then where the code goes", async () => {
+  const app = accountCardsEditor(async (url, options = {}) => {
+    if (url === "/app/accounts/create-clean") {
+      const body = JSON.parse(options.body);
+      const account = { id: "a3", provider: body.provider, label: body.label, dir: "/m/antigravity/a3", managed: true, kind: "clean" };
+      return { ok: true, json: async () => ({ account, state: { accounts: [], clean: [account], error: null } }) };
+    }
+    if (url === "/app/accounts/login") return { ok: true, json: async () => ({ session: 9 }) };
+    return { ok: true, json: async () => ({ logged_in: false }) };
+  });
   app.run(`
     detected.antigravity = { installed: true };
     AN.settings.cleanProviders = ["claude", "codex", "antigravity"];
@@ -3040,6 +3048,14 @@ test("the Antigravity add dialog says only the usual Google account can sign in"
   `);
   await new Promise(setImmediate);
   assert.match(JSON.stringify(app.run("__dialogs[0]")), /只能登录和平时同一个 Google 账号/);
+  assert.doesNotMatch(JSON.stringify(app.run("__dialogs[0]")), /验证码/);
+  const nameInput = app.run('findKey(__dialogs[0].children, "antigravity/accounts/new")');
+  nameInput.value = "GG";
+  nameInput.listeners.input({ target: nameInput });
+  app.run('__dialogs[0].children[2].children[0].listeners.submit({ preventDefault() {} })');
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  assert.match(JSON.stringify(app.run("__dialogs[0]")), /验证码粘贴到终端里，按回车/);
 });
 
 test("account removal confirmation shows folder deletion only for managed accounts", async () => {
