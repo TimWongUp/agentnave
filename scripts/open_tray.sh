@@ -7,12 +7,14 @@ set -eu
 t3_home="${T3CODE_HOME:-$HOME/.t3}"
 t3_profiles="${t3_home%/}/userdata/providers/antigravity/"
 acp_app_data="${ANTIGRAVITY_APP_DATA_DIR:-}"
-if [ -n "${AGY_ACP_FORCE_FILE_STORAGE:-}" ] || [ -n "${AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-}" ]; then unset GEMINI_HOME; fi
-case "${acp_app_data%/}" in */antigravity-acp) unset GEMINI_HOME ;; esac
-case "${GEMINI_HOME:-}" in "$t3_profiles"*) unset GEMINI_HOME ;; esac
+t3_agy_profile=0
+if [ -n "${AGY_ACP_FORCE_FILE_STORAGE:-}" ]; then t3_agy_profile=1; fi
+case "${acp_app_data%/}" in */antigravity-acp) t3_agy_profile=1 ;; esac
+case "${GEMINI_HOME:-}" in "$t3_profiles"*) t3_agy_profile=1 ;; esac
+if [ "$t3_agy_profile" = 1 ]; then unset GEMINI_HOME AGY_CLI_FORCE_FILE_TOKEN_STORAGE; fi
 if [ "${SSH_CONNECTION:-}" = "127.0.0.1 0 127.0.0.1 0" ]; then unset SSH_CONNECTION; fi
 case "${BROWSER:-}" in *__T3_ANTIGRAVITY_AUTH_URL__*) unset BROWSER ;; esac
-unset AGY_ACP_FORCE_FILE_STORAGE AGY_CLI_FORCE_FILE_TOKEN_STORAGE
+unset AGY_ACP_FORCE_FILE_STORAGE
 # Inside a Claude Code session CLAUDE_CONFIG_DIR names that session's account. The App would take
 # it as the default account's folder (ADR-0118) and its row would share a named account's file.
 if [ -n "${CLAUDECODE:-}" ]; then unset CLAUDE_CONFIG_DIR; fi

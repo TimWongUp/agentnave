@@ -169,14 +169,15 @@ fn only_the_values_t3_code_injects_are_stripped() {
         ("SSH_TTY", "/dev/ttys001"),
         ("BROWSER", "firefox"),
         ("GEMINI_HOME", "/Users/me/.gemini"),
+        ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1"),
         ("T3CODE_HOME", t3_home.to_str().unwrap()),
     ]);
     let plan = plan_startup_env(user, valid.path());
     assert!(!plan.reset_temp);
     assert!(plan.remove_vars.is_empty(), "{:?}", plan.remove_vars);
 
-    // T3's loopback SSH_CONNECTION and BROWSER stub prove a T3 session; its profile GEMINI_HOME,
-    // recognised under a custom T3CODE_HOME, goes with them.
+    // T3's loopback SSH_CONNECTION and BROWSER stub prove a T3 session; its profile GEMINI_HOME
+    // and file token storage flag, recognised under a custom T3CODE_HOME, go with them.
     let t3 = pairs(&[
         ("SSH_CONNECTION", "127.0.0.1 0 127.0.0.1 0"),
         (
@@ -184,30 +185,41 @@ fn only_the_values_t3_code_injects_are_stripped() {
             "/bin/sh -c 'echo __T3_ANTIGRAVITY_AUTH_URL__ $1'",
         ),
         ("GEMINI_HOME", profile.to_str().unwrap()),
+        ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1"),
         ("T3CODE_HOME", t3_home.to_str().unwrap()),
     ]);
     let plan = plan_startup_env(t3, valid.path());
     assert!(plan.reset_temp);
     assert_eq!(
         plan.remove_vars,
-        ["SSH_CONNECTION", "BROWSER", "GEMINI_HOME"].map(OsString::from)
+        [
+            "SSH_CONNECTION",
+            "BROWSER",
+            "GEMINI_HOME",
+            "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+        ]
+        .map(OsString::from)
     );
 
-    // File-backed credential storage marks T3's ACP profile whatever GEMINI_HOME names.
-    for storage_var in [
-        "AGY_ACP_FORCE_FILE_STORAGE",
-        "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
-    ] {
-        let plan = plan_startup_env(
-            pairs(&[(storage_var, "1"), ("GEMINI_HOME", "/elsewhere")]),
-            valid.path(),
-        );
-        assert!(plan.reset_temp);
-        assert_eq!(
-            plan.remove_vars,
-            [storage_var, "GEMINI_HOME"].map(OsString::from)
-        );
-    }
+    // File-backed ACP storage marks T3's profile whatever GEMINI_HOME names.
+    let plan = plan_startup_env(
+        pairs(&[
+            ("AGY_ACP_FORCE_FILE_STORAGE", "1"),
+            ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1"),
+            ("GEMINI_HOME", "/elsewhere"),
+        ]),
+        valid.path(),
+    );
+    assert!(plan.reset_temp);
+    assert_eq!(
+        plan.remove_vars,
+        [
+            "AGY_ACP_FORCE_FILE_STORAGE",
+            "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+            "GEMINI_HOME",
+        ]
+        .map(OsString::from)
+    );
 
     // The map handed to a reopened host is filtered the same way.
     let mut env = BTreeMap::new();
