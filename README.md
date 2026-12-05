@@ -154,7 +154,7 @@ uv run pytest
 
 ## 🙏 致谢
 
-托盘查看会话的思路，以及读取 Claude、Codex 会话记录判断 boss 所在应用的做法，参考了 [magpie](https://github.com/yetone/magpie)。CLI 图标来自 [LobeHub Icons](https://github.com/lobehub/lobe-icons)（MIT）。
+托盘查看会话的思路，以及读取 Claude、Codex 会话记录判断 boss 所在应用的做法，参考了 [magpie](https://github.com/yetone/magpie)。bot 与干净账号的设计参考了 [Orca](https://github.com/stablyai/orca)（MIT）、[DS-Bot](https://github.com/Fei-Craft/DS-Bot)（Apache-2.0）与 [T3 Code](https://github.com/pingdotgg/t3code)（MIT）：bot 由预设加长期会话组成、派活后由系统叫醒上级送回结果、被结果叫醒后再派活须注明来源，以及各 CLI 换配置目录时的登录隔离做法。CLI 图标来自 [LobeHub Icons](https://github.com/lobehub/lobe-icons)（MIT）。
 
 ## 📄 许可证
 
