@@ -37,7 +37,7 @@
 | 0035 | [员工卡片一行设好一个 CLI，需要时再分开两个场景](0035-member-cards-one-row-per-cli.md) | 部分取代 | 0042、0050 |
 | 0036 | [本服务的 Skill 只由 App 管理](0036-app-owns-service-skills.md) | 已接受 | 0091 |
 | 0037 | [App 写入编排规则，Explorer 与 Worker 分简单、困难两档](0037-app-writes-orchestration-rules.md) | 部分取代 | 0038、0041、0044、0051、0052、0068、0083、0087、0121、0122 |
-| 0038 | [私聊的 role 指明工位时，服务套用 App 里的工位设置](0038-role-applies-app-seat.md) | 部分取代 | 0043、0050、0052、0053、0063、0087、0089、0093、0121、0140、0144 |
+| 0038 | [私聊的 role 指明工位时，服务套用 App 里的工位设置](0038-role-applies-app-seat.md) | 部分取代 | 0043、0050、0052、0053、0063、0087、0089、0093、0121、0140 |
 | 0039 | [单席失败提醒一次，并联轮内可补跑](0039-retry-lost-seat-within-round.md) | 部分修订 | 0104 |
 | 0040 | [工作区按会话记录显示 boss 的入口，接入按配置文件划分](0040-boss-app-from-session-records.md) | 部分修订 | 0071 |
 | 0041 | [编排档位按 boss 选择，读同一文件的 boss 共用一档](0041-orchestration-mode-per-boss.md) | 已接受 | 0083、0087、0121 |
@@ -85,10 +85,10 @@
 | 0084 | [Claude Code 终端交互会话省略等待窗口时用 1500 秒](0084-claude-terminal-default-long-wait.md) | 部分修订 | 0114、0131 |
 | 0085 | [隔离目录由服务创建、登记和回收，是否隔离仍由 boss 决定](0085-service-managed-isolated-dirs.md) | 部分修订 | 0092、0098、0109、0125、0139、0142 |
 | 0086 | [Windows Claude Code 使用交互模式](0086-windows-claude-interactive.md) | 部分修订 | 0136 |
-| 0087 | [新增「决策模型」档：服务请决策模型在用户自定义的工位里选，派发仍由 boss 发起](0087-decision-model-recommends-seats.md) | 部分修订 | 0089、0090、0093、0121、0122、0123、0142、0085、0144 |
+| 0087 | [新增「决策模型」档：服务请决策模型在用户自定义的工位里选，派发仍由 boss 发起](0087-decision-model-recommends-seats.md) | 部分修订 | 0089、0090、0093、0121、0122、0123、0142、0085 |
 | 0088 | [中继记录服务子进程的非预期退出，托盘据此提示宿主连接中断](0088-relay-records-service-exit-fault.md) | 部分修订 | 0096 |
 | 0089 | [App 工位可配备选顺位，服务派发时按顺位取第一个可用](0089-seat-fallback-order.md) | 部分修订 | 0090、0093、0107、0108、0121、0127、0135 |
-| 0090 | [配额按额度组冷却，宿主同类 CLI 按 boss 选择处理](0090-quota-group-cooldown-and-host-cli-choice.md) | 部分修订 | 0094、0096、0108、0121、0117 |
+| 0090 | [配额按额度组冷却，宿主同类 CLI 按 boss 选择处理](0090-quota-group-cooldown-and-host-cli-choice.md) | 部分修订 | 0094、0096、0108、0121、0117、0144 |
 | 0091 | [「只开会」档只用会议室，按档位互斥安装 Skill，主动开会改为默认关的开关](0091-meetings-only-skill-and-auto-meeting-switch.md) | 已接受 | — |
 | 0092 | [无改动的隔离目录在成功结算时自动释放，续接时原位重建](0092-auto-release-untouched-isolated-dirs.md) | 已接受 | 0115、0125、0142 |
 | 0093 | [「决策模型」档自定义任务工位支持同档可用候选随机选](0093-decision-seat-random-candidates.md) | 部分修订 | 0107、0108、0121、0117 |
@@ -119,7 +119,7 @@
 | 0123 | [决策模型支持多平台与本机 System One 端点](0123-multi-decision-model-providers.md) | 已接受 | — |
 | 0125 | [建隔离目录和 git worktree add 一样执行仓库的 hooks、filter 与 LFS](0125-isolated-dirs-follow-git-worktree.md) | 已接受 | — |
 | 0126 | [托盘的 Git 与 PR 只显示状态，不再提供提交、推送、开 PR 等操作](0126-tray-git-status-read-only.md) | 已接受 | — |
-| 0127 | [按 CLI 配置单账号并发上限，跨服务进程计数并在选位时按顺位回退](0127-per-account-concurrency-limit.md) | 部分修订 | 0139、0117 |
+| 0127 | [按 CLI 配置单账号并发上限，跨服务进程计数并在选位时按顺位回退](0127-per-account-concurrency-limit.md) | 部分修订 | 0139、0117、0144 |
 | 0128 | [派生会话显示整段对话、boss 按需读取，boss 工位按真实活动显示，派生派出的子代理挂在它下面](0128-derived-session-full-conversation.md) | 部分修订 | 0130、0139 |
 | 0129 | [用量统计扩至 90 天预聚合小时桶、本机全项目归因与常用本机 Agent 自动发现](0129-usage-90d-all-agents-and-projects.md) | 已接受 | — |
 | 0131 | [支持 MCP Tasks 的连接上，`wait` 以懒收取的等待任务运行](0131-wait-as-mcp-task.md) | 已接受 | — |
@@ -135,7 +135,7 @@
 | 0141 | [Antigravity 员工派发改用 ACP](0141-antigravity-runs-over-acp.md) | 已接受 | — |
 | 0142 | [通用上下文传输底座](0142-structured-context-transport-base.md) | 已接受 | — |
 | 0143 | [二楼受控协作与高级编排层](0143-layer2-controlled-collab-and-queue.md) | 部分修订 | 0117、0144 |
-| 0144 | [bot 是挂在工位上的专项子代理，跑在干净的 CLI 里](0144-bots-as-seat-bound-specialist-subagents.md) | 已接受 | — |
+| 0144 | [bot 是带人设与记忆的专项子代理，跑在干净账号里](0144-bots-on-clean-accounts.md) | 已接受 | — |
 
 ## 已取代或撤销
 

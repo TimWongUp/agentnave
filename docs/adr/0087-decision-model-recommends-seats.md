@@ -1,7 +1,6 @@
 # ADR-0087：新增「决策模型」档：服务请决策模型在用户自定义的工位里选，派发仍由 boss 发起
 
 - 状态：部分修订
-- 由 [ADR-0144](0144-bots-as-seat-bound-specialist-subagents.md) 修订：自定义工位可以绑定一个 bot，选位与备选顺位照常。
 - 候选可用性由 [ADR-0090](0090-quota-group-cooldown-and-host-cli-choice.md) 补充：选择跳过宿主同类时，只配同类顺位的工位不进候选；配额冷却按额度组判断。
 - 日期：2026-11-13
 - 由 [ADR-0142](0142-structured-context-transport-base.md) 修订：带转发的选位输入采用简报与可公开的交付头。

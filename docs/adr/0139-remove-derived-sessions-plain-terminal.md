@@ -1,7 +1,7 @@
 # ADR-0139：去掉派生会话，内嵌终端只当终端，对话界面交给宿主
 
 - 状态：部分修订
-- 由 [ADR-0144](0144-bots-as-seat-bound-specialist-subagents.md) 补充：内嵌终端可以在 bot 的家目录里、用 bot 账号打开 CLI，供用户调教 bot。
+- 由 [ADR-0144](0144-bots-on-clean-accounts.md) 补充：内嵌终端可以在 bot 的家目录里、用 bot 的干净账号打开 CLI，供用户调教 bot。
 - 日期：2026-11-30
 - 取代：
   - [ADR-0109](0109-in-app-derived-sessions.md)（派生会话是开在 App 终端里的子代理）。

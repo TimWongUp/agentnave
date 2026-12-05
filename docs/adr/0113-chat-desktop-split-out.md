@@ -1,7 +1,7 @@
 # ADR-0113：多 agent 聊天桌面端另立项目，AgentNave 保持以 MCP 编排为主
 
 - 状态：部分修订；「Git 与 PR 归新项目」一条由 [ADR-0115](0115-tray-git-status-and-basic-ops.md) 修订：只读状态与基础操作回到托盘
-- 由 [ADR-0144](0144-bots-as-seat-bound-specialist-subagents.md) 修订：「使用真实 HOME 与真实登录」对 bot 账号设例外，普通员工与 boss 不变。
+- 由 [ADR-0144](0144-bots-on-clean-accounts.md) 修订：「使用真实 HOME 与真实登录」对干净账号设例外，没选干净账号的员工与 boss 不变。
 - 另立的聊天桌面端由 [ADR-0139](0139-remove-derived-sessions-plain-terminal.md) 暂缓，对话界面用现有宿主。
 - 日期：2026-11-23
 - 取代：[ADR-0111](0111-self-drawn-conversation-view.md)（托盘自绘对话视图）、[ADR-0112](0112-mobile-remote-via-tailscale.md)（手机经 Tailscale 访问托盘）。

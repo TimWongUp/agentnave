@@ -1,7 +1,6 @@
 # ADR-0038：私聊的 role 指明工位时，服务套用 App 里的工位设置
 
 - 状态：部分取代
-- 由 [ADR-0144](0144-bots-as-seat-bound-specialist-subagents.md) 修订：工位可以绑定一个 bot，代替直接绑定的 CLI、账号与模型。
 - 日期：2026-10-30
 - T3 主线程的评审工位与任务工位由 [ADR-0121](0121-t3-code-orchestration.md) 改读 T3 工位文件；评审工位改为通过 `seat` 指定三槽位、`role` 还原为纯展示标签的条款见 [ADR-0140](0140-review-slots-and-lens-decoupling.md)（旧评审角色名保留过渡别名）。
 - CLI 模型边界与编排优先级由 [ADR-0063](0063-cli-model-pool-and-orchestration-precedence.md) 修订。
