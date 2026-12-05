@@ -116,7 +116,6 @@ class InvocationRequest:
     extra_instructions: str | None = None  # Appended after the shared instructions.
     # A registered named account of the provider; None runs the default account (ADR-0108).
     account: str | None = None
-    allow_bot_account: bool = False
 
     def __post_init__(self) -> None:
         provider, cwd = validate_invocation_inputs(

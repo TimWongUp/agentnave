@@ -407,6 +407,22 @@ test("meeting seats pick named Claude accounts, keep removed accounts visible, a
   );
 });
 
+test("meeting seats and task seats offer clean accounts of any CLI", async () => {
+  const { app } = rolesEditor({
+    version: 1, preset: "meetings", enabled_roles: [],
+    meeting: { count: 2, seats: [{ provider: "codex", account: "c1" }, null] },
+  });
+  app.run('AN.settings.accounts = [{ id: "a1", provider: "claude", label: "工作" }];');
+  app.run('AN.settings.clean = [{ id: "c1", provider: "codex", label: "干净 Codex", kind: "clean" }];');
+  await app.run("loadOrchestration()");
+  const select = () => app.run('$("orchestration-meeting").children')[1].children[1].children[0];
+  const values = select().children.map((opt) => opt.attrs.value);
+  assert.ok(values.includes("codex") && values.includes("codex@c1"));
+  assert.ok(!values.includes("codex@a1"), "a named Claude account is not offered to Codex");
+  assert.ok(select().children.some((opt) => opt.children[0].includes("干净 Codex")));
+  assert.equal(JSON.stringify(app.run("orchestrationWanted().meeting.seats[0]")), JSON.stringify({ provider: "codex", account: "c1" }));
+});
+
 test("meetingLine promotes first valid fallback when primary account was removed", async () => {
   const { app } = rolesEditor({
     version: 1, preset: "meetings", enabled_roles: [],
@@ -2228,7 +2244,7 @@ test("a Claude seat can run as a named account, which dedupes by CLI, account an
   const app = advancedEditor();
   app.run(`
     detected.claude = { installed: true, models: [{ id: "opus" }] };
-    AN.settings.accounts = [{ id: "a1", label: "工作", dir: "/a1", managed: true }];
+    AN.settings.accounts = [{ id: "a1", provider: "claude", label: "工作", dir: "/a1", managed: true }];
     reviewSeats = { "review-main": { provider: "claude", model: "opus", account: "a1" } };
     renderReviewSeats();
     function findKey(nodes, key) {
@@ -2900,52 +2916,55 @@ test("a sign-in terminal that starts after the wizard closed is closed too", asy
   assert.ok(calls.includes("/app/terminal/close?session=88"));
 });
 
-test("bot accounts sit apart in each bot CLI's detail, are added by name and sign in without a state read", async () => {
+test("clean accounts sit apart in each CLI's detail, are added by name and sign in without a state read", async () => {
   const calls = [];
   const app = accountCardsEditor(async (url, options = {}) => {
     const body = options.body ? JSON.parse(options.body) : null;
     calls.push([url, body]);
-    if (url === "/app/accounts/create-bot") {
-      const account = { id: "a2", provider: body.provider, label: body.label, dir: "/m/codex/a2", managed: true, kind: "bot" };
-      return { ok: true, json: async () => ({ account, state: { accounts: [], bots: [account], error: null } }) };
+    if (url === "/app/accounts/create-clean") {
+      const account = { id: "a2", provider: body.provider, label: body.label, dir: "/m/codex/a2", managed: true, kind: "clean" };
+      return { ok: true, json: async () => ({ account, state: { accounts: [], clean: [account], error: null } }) };
     }
     if (url === "/app/accounts/login") return { ok: true, json: async () => ({ session: 88 }) };
     if (url === "/app/accounts/remove") {
-      return { ok: true, json: async () => ({ state: { accounts: [], bots: [], error: null }, deleted: true }) };
+      return { ok: true, json: async () => ({ state: { accounts: [], clean: [], error: null }, deleted: true }) };
     }
     return { ok: true, json: async () => ({ logged_in: false, method: "none" }) };
   });
   app.run(`
-    AN.settings.botProviders = ["claude", "codex", "antigravity"];
+    AN.settings.cleanProviders = ["claude", "codex", "antigravity"];
     AN.settings.accounts = [];
-    AN.settings.bots = [{ id: "a1", provider: "claude", label: "bot 用 Claude", dir: "/m/claude/a1", managed: true, kind: "bot" }];
+    AN.settings.clean = [{ id: "a1", provider: "claude", label: "干净 Claude", dir: "/m/claude/a1", managed: true, kind: "clean" }];
     renderCards();
     findKey($("cli-cards").children, "select/cli:claude").listeners.click();
   `);
   await new Promise(setImmediate);
 
-  // Claude lists its named accounts and its bot accounts in two rows; the bot is no named account.
+  // Claude lists its named accounts and its clean accounts in two rows; the clean one is no named account.
   const rows = () => app.run('collectByClass($("cli-cards").children, "claude-accounts-row")');
   assert.equal(rows().length, 2);
-  assert.equal(rows()[1].dataset.kind, "bot");
-  assert.doesNotMatch(JSON.stringify(rows()[0]), /bot 用 Claude/);
-  assert.match(JSON.stringify(rows()[1]), /bot 用 Claude/);
+  assert.equal(rows()[1].dataset.kind, "clean");
+  assert.doesNotMatch(JSON.stringify(rows()[0]), /干净 Claude/);
+  assert.match(JSON.stringify(rows()[1]), /干净 Claude/);
 
-  // Codex has only its bot row; adding one asks for a name only and opens its sign-in.
+  // Codex has only its clean row; adding one asks for a name only and opens its sign-in. With no
+  // other account of the CLI there is nothing to choose to share the quota with.
   app.run('findKey($("cli-cards").children, "select/cli:codex").listeners.click()');
   assert.equal(rows().length, 1);
-  app.run('findKey($("cli-cards").children, "codex/accounts/add-bot").listeners.click()');
+  app.run('findKey($("cli-cards").children, "codex/accounts/add-clean").listeners.click()');
   const dialog = () => app.run("__dialogs[0]");
-  assert.match(JSON.stringify(dialog()), /添加 bot 账号/);
+  assert.match(JSON.stringify(dialog()), /添加干净账号/);
   assert.equal(app.run('findKey(__dialogs[0].children, "claude/accounts/mode-existing")'), null);
+  assert.equal(app.run('findKey(__dialogs[0].children, "codex/accounts/shares")'), null);
+  assert.doesNotMatch(JSON.stringify(dialog()), /Google/);
   const nameInput = app.run('findKey(__dialogs[0].children, "codex/accounts/new")');
-  nameInput.value = "bot 用 Codex";
+  nameInput.value = "干净 Codex";
   nameInput.listeners.input({ target: nameInput });
   app.run('__dialogs[0].children[2].children[0].listeners.submit({ preventDefault() {} })');
   await new Promise(setImmediate);
   await new Promise(setImmediate);
   assert.deepEqual(calls.filter(([u]) => u.startsWith("/app/accounts/") && !u.startsWith("/app/accounts/status")), [
-    ["/app/accounts/create-bot", { provider: "codex", label: "bot 用 Codex" }],
+    ["/app/accounts/create-clean", { provider: "codex", label: "干净 Codex", shares: null }],
     ["/app/accounts/login", { id: "a2", cols: 96, rows: 22 }],
   ]);
   assert.equal(app.run("selectedMember"), "cli:codex");
@@ -2954,7 +2973,7 @@ test("bot accounts sit apart in each bot CLI's detail, are added by name and sig
   assert.equal(finish.children[0], "完成");
   finish.listeners.click();
 
-  // The new Codex bot stays expanded, shows no sign-in state and is removed with its folder on request.
+  // The new Codex account stays expanded, shows no sign-in state and is removed with its folder on request.
   assert.equal(app.run("expandedAccountId"), "a2");
   assert.doesNotMatch(JSON.stringify(rows()[0]), /未登录|读取中/);
   app.run('findKey($("cli-cards").children, "codex/accounts/a2/remove").listeners.click()');
@@ -2964,7 +2983,61 @@ test("bot accounts sit apart in each bot CLI's detail, are added by name and sig
   await new Promise(setImmediate);
   assert.deepEqual(calls.at(-1), ["/app/accounts/remove", { id: "a2", delete_dir: true }]);
   assert.equal(calls.some(([u]) => u.includes("status?id=a2")), false);
-  assert.deepEqual(app.run("AN.settings.bots"), []);
+  assert.deepEqual(app.run("AN.settings.clean"), []);
+});
+
+test("a clean account picks the account it shares quota with, the default one unless chosen", async () => {
+  const calls = [];
+  const app = accountCardsEditor(async (url, options = {}) => {
+    const body = options.body ? JSON.parse(options.body) : null;
+    calls.push([url, body]);
+    if (url === "/app/accounts/create-clean") {
+      const account = { id: "a3", provider: body.provider, label: body.label, dir: "/m/claude/a3", managed: true, kind: "clean", shares: body.shares };
+      return { ok: true, json: async () => ({ account, state: { accounts: [], clean: [account], error: null } }) };
+    }
+    if (url === "/app/accounts/login") return { ok: true, json: async () => ({ session: 77 }) };
+    return { ok: true, json: async () => ({ logged_in: false, method: "none" }) };
+  });
+  app.run(`
+    AN.settings.cleanProviders = ["claude", "codex", "antigravity"];
+    AN.settings.accounts = [{ id: "a1", provider: "claude", label: "工作", dir: "/m/a1", managed: true }];
+    AN.settings.clean = [];
+    renderCards();
+    findKey($("cli-cards").children, "select/cli:claude").listeners.click();
+    findKey($("cli-cards").children, "claude/accounts/add-clean").listeners.click();
+  `);
+  await new Promise(setImmediate);
+  const shares = app.run('findKey(__dialogs[0].children, "claude/accounts/shares")');
+  assert.equal(
+    JSON.stringify(shares.children.map((option) => [option.attrs.value, option.children[0]])),
+    JSON.stringify([["", "默认账号"], ["a1", "工作"]]),
+  );
+  assert.ok("selected" in shares.children[0].attrs);
+  shares.listeners.change({ target: { value: "a1" } });
+  const nameInput = app.run('findKey(__dialogs[0].children, "claude/accounts/new")');
+  nameInput.value = "干净 Claude";
+  nameInput.listeners.input({ target: nameInput });
+  app.run('__dialogs[0].children[2].children[0].listeners.submit({ preventDefault() {} })');
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  assert.deepEqual(calls.find(([u]) => u === "/app/accounts/create-clean"), [
+    "/app/accounts/create-clean", { provider: "claude", label: "干净 Claude", shares: "a1" },
+  ]);
+});
+
+test("the Antigravity add dialog says only the usual Google account can sign in", async () => {
+  const app = accountCardsEditor(async () => ({ ok: true, json: async () => ({}) }));
+  app.run(`
+    detected.antigravity = { installed: true };
+    AN.settings.cleanProviders = ["claude", "codex", "antigravity"];
+    AN.settings.accounts = [];
+    AN.settings.clean = [];
+    renderCards();
+    findKey($("cli-cards").children, "select/cli:antigravity").listeners.click();
+    findKey($("cli-cards").children, "antigravity/accounts/add-clean").listeners.click();
+  `);
+  await new Promise(setImmediate);
+  assert.match(JSON.stringify(app.run("__dialogs[0]")), /只能登录和平时同一个 Google 账号/);
 });
 
 test("account removal confirmation shows folder deletion only for managed accounts", async () => {

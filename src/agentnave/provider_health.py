@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, NotRequired, TypedDict, cast
 
+from agentnave import accounts
 from agentnave.background_tasks import BACKGROUND_TASKS_PENDING
 from agentnave.locks import lock_file, release_and_remove
 from agentnave.models import InvocationResult, InvocationStatus
@@ -161,17 +162,34 @@ def active(root: Path | None = None) -> dict[Key, Health]:
 def matching(
     health: Mapping[Key, Health], provider: str, model: str | None, account: str | None = None
 ) -> tuple[str | None, Health] | None:
-    """The record that cools this account's model down, and what it names (None: the account)."""
-    if (entry := health.get((provider, account, None))) is not None:
-        return None, entry
-    if (
-        model
-        and (group := quota_group(provider, model))
-        and (entry := health.get((provider, account, "\0group:" + group))) is not None
+    """The record that cools this account's model down, and what it names (None: the account).
+
+    A clean account is also cooled by its original's quota records (ADR-0144)."""
+    if (found := _matching(health, provider, model, account)) is not None:
+        return found
+    original = accounts.quota_account(provider, account)
+    if original != account:
+        return _matching(health, provider, model, original, quota_only=True)
+    return None
+
+
+def _matching(
+    health: Mapping[Key, Health],
+    provider: str,
+    model: str | None,
+    account: str | None,
+    *,
+    quota_only: bool = False,
+) -> tuple[str | None, Health] | None:
+    group = quota_group(provider, model) if model else None
+    for key, named in (
+        ((provider, account, None), None),
+        ((provider, account, "\0group:" + group) if group else None, group),
+        ((provider, account, model) if model else None, model),
     ):
-        return group, entry
-    if model and (entry := health.get((provider, account, model))) is not None:
-        return model, entry
+        entry = health.get(key) if key is not None else None
+        if entry is not None and (not quota_only or entry["code"] == "quota"):
+            return named, entry
     return None
 
 
@@ -257,6 +275,9 @@ def record(
     # records (ADR-0081).
     if code == "auth" and account is not None:
         model = None
+    # A clean account spends its original's quota, so a quota stop is the original's (ADR-0144).
+    if code == "quota":
+        account = accounts.quota_account(provider, account)
     _update(_root(root), provider, account, code, model, reset)
 
 
@@ -268,9 +289,21 @@ def clear(
     all_models: bool = True,
     account: str | None = None,
 ) -> bool:
-    """Clear records of one account (the default one unless named); with no model, all of them."""
-    return _update(
-        _root(root), provider, account, None, model, None, all_models=all_models and model is None
+    """Clear records of one account (the default one unless named); with no model, all of them.
+    A clean account's cooldown is its original's too, so that is cleared with it."""
+    return any(
+        [
+            _update(
+                _root(root),
+                provider,
+                target,
+                None,
+                model,
+                None,
+                all_models=all_models and model is None,
+            )
+            for target in dict.fromkeys((account, accounts.quota_account(provider, account)))
+        ]
     )
 
 

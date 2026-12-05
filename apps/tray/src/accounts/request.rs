@@ -1,6 +1,6 @@
 //! The accounts page's routes: list, sign-in state, create, link, rename, sign in and remove, for
-//! named and bot accounts alike. Every write answers with the accounts as they are afterwards. Only
-//! a named account's folder is synced; a bot account's is left as the CLI makes it.
+//! named and clean accounts alike. Every write answers with the accounts as they are afterwards.
+//! Only a named account's folder is synced; a clean account's is left as the CLI makes it.
 
 use super::{Account, Kind, auth, link, remove};
 use crate::hosts::Hosts;
@@ -34,8 +34,8 @@ pub(crate) fn request(
         (_, "/app/accounts/create") => {
             response::post(method, action, body, |payload| create(ctx, &payload))
         }
-        (_, "/app/accounts/create-bot") => {
-            response::post(method, action, body, |payload| create_bot(ctx, &payload))
+        (_, "/app/accounts/create-clean") => {
+            response::post(method, action, body, |payload| create_clean(ctx, &payload))
         }
         ("GET", "/app/accounts/discover") => discover(ctx),
         (_, "/app/accounts/link") => {
@@ -117,11 +117,17 @@ fn create(ctx: &Context, payload: &Value) -> Response {
     }))
 }
 
-/// A bot account gets its folder and nothing else: no connection, rules or Skill.
-fn create_bot(ctx: &Context, payload: &Value) -> Response {
+/// A clean account gets its folder and nothing else: no connection, rules or Skill. `shares` is
+/// the account whose quota it spends; left out or `null`, the CLI's default account.
+fn create_clean(ctx: &Context, payload: &Value) -> Response {
     let provider = payload["provider"].as_str().unwrap_or_default();
     let label = payload["label"].as_str().unwrap_or_default();
-    match super::create_bot(ctx.root, &ctx.home, provider, label) {
+    let shares = match &payload["shares"] {
+        Value::Null => None,
+        Value::String(id) => Some(id.as_str()),
+        _ => return Response::error(400, "共用额度的账号需为账号 ID"),
+    };
+    match super::create_clean(ctx.root, &ctx.home, provider, label, shares) {
         Ok(account) => Response::json(&json!({
             "account": account.value(), "state": super::state(ctx.root)
         })),
@@ -182,9 +188,9 @@ fn login(ctx: &Context, app: Option<&AppHandle>, payload: &Value) -> Response {
     let Some(program) = auth::program(provider) else {
         return Response::error(400, "这个 CLI 没有安装");
     };
-    // A bot account's sign-in starts in its own folder, away from the user's files.
+    // A clean account's sign-in starts in its own folder, away from the user's files.
     let cwd = match &account {
-        Some(account) if account.kind == Kind::Bot => &account.dir,
+        Some(account) if account.kind == Kind::Clean => &account.dir,
         _ => &ctx.home,
     };
     let target = crate::terminal::LoginTarget {
@@ -219,7 +225,7 @@ fn remove(ctx: &Context, app: Option<&AppHandle>, payload: &Value) -> Response {
     }
     // The connection leaves the folder while the account still names it; a folder that cannot be
     // cleaned does not keep the account from being unbound.
-    // A bot account was never synced, so there is nothing to take out or rewrite.
+    // A clean account was never synced, so there is nothing to take out or rewrite.
     let named = account.kind == Kind::Named;
     let unsync = named
         .then(|| crate::hosts::unsync_account(ctx.root, ctx.hosts, &account.id).err())

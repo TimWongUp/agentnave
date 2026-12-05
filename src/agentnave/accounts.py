@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 # The CLIs that take named accounts; each also declares its account environment variable.
 ACCOUNT_PROVIDERS = frozenset({"claude", "codex", "antigravity"})
 _LABEL_MAX_LENGTH = 40
+AGY_FILE_TOKEN_STORAGE = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"
 
 
 class AccountsFileError(ValueError):
@@ -53,14 +54,19 @@ class Account(BaseModel):
     label: str
     dir: str
     managed: bool
-    kind: Literal["bot"] | None = None
+    kind: Literal["clean"] | None = None
+    # A clean account spends the quota of this registered account of the same CLI; omitted, the
+    # CLI's default account (ADR-0144).
+    shares: str | None = None
 
     @model_validator(mode="after")
     def check_kind(self) -> Account:
         if self.kind is None and ("kind" in self.model_fields_set or self.provider != "claude"):
-            raise ValueError("kind must be omitted for a Claude named account or set to 'bot'")
-        if self.kind == "bot" and not self.managed:
-            raise ValueError("bot accounts must be managed")
+            raise ValueError("kind must be omitted for a Claude named account or set to 'clean'")
+        if self.kind == "clean" and not self.managed:
+            raise ValueError("clean accounts must be managed")
+        if self.shares is not None and self.kind != "clean":
+            raise ValueError("only a clean account has shares")
         return self
 
     @field_validator("id")
@@ -103,6 +109,20 @@ class AccountsFile(BaseModel):
             raise ValueError("account ids must be unique")
         if len({normal_dir(account.dir) for account in self.accounts}) != len(self.accounts):
             raise ValueError("account directories must be unique")
+        by_id = {account.id: account for account in self.accounts}
+        for account in self.accounts:
+            if account.shares is None:
+                continue
+            original = by_id.get(account.shares)
+            if original is None or original.provider != account.provider:
+                raise ValueError(
+                    f"account {account.id!r} shares {account.shares!r}, which is not a "
+                    f"registered {account.provider} account"
+                )
+            if original.kind == "clean":
+                raise ValueError(
+                    f"account {account.id!r} shares {account.shares!r}, which is a clean account"
+                )
         return self
 
 
@@ -114,7 +134,7 @@ class AccountListing(BaseModel):
     id: str
     provider: str
     label: str
-    kind: Literal["bot"] | None = Field(default=None, exclude_if=lambda v: v is None)
+    kind: Literal["clean"] | None = Field(default=None, exclude_if=lambda v: v is None)
     available: Literal[False] | None = Field(default=None, exclude_if=lambda v: v is None)
     reason: str | None = Field(default=None, exclude_if=lambda v: v is None)
 
@@ -124,12 +144,12 @@ def _check_unreserved(account: str) -> None:
         raise ValueError(f"account id {RESERVED_ACCOUNT_ID!r} is the default account's name")
 
 
-def check_choice(provider: str, account: str | None, *, allow_bot: bool = False) -> None:
+def check_choice(provider: str, account: str | None) -> None:
     """The file-level rule for a seat choice: only a CLI that takes accounts may name one, and
     never by the default account's name."""
     if account is None:
         return
-    if provider not in ACCOUNT_PROVIDERS or (provider != "claude" and not allow_bot):
+    if provider not in ACCOUNT_PROVIDERS:
         raise ValueError(f"{provider} does not take an account")
     _check_unreserved(account)
 
@@ -165,18 +185,16 @@ def listing() -> list[AccountListing]:
     ]
 
 
-def resolve(provider: str, account: str | None, *, allow_bot: bool = True) -> Account | None:
+def resolve(provider: str, account: str | None) -> Account | None:
     """The registered account a dispatch names; None for the default account, which reads nothing."""
     if account is None:
         return None
-    check_choice(provider, account, allow_bot=allow_bot)
+    check_choice(provider, account)
     document = read_accounts()
     for found in document.accounts if document is not None else ():
         if found.id == account and found.provider == provider:
             if found.provider == "antigravity" and sys.platform == "win32":
-                raise ValueError("Antigravity bot accounts are unsupported on Windows")
-            if found.kind == "bot" and not allow_bot:
-                raise ValueError("Bot accounts must be named explicitly in start_agent")
+                raise ValueError("Antigravity clean accounts are unsupported on Windows")
             return found
     ids = (
         [found.id for found in document.accounts if found.provider == provider] if document else []
@@ -187,17 +205,21 @@ def resolve(provider: str, account: str | None, *, allow_bot: bool = True) -> Ac
     )
 
 
-def env_for(
-    adapter: ProviderAdapter, account: str | None, *, allow_bot: bool = True
-) -> dict[str, str]:
-    """The environment a named account adds to the child; nothing for the default account."""
+def env_for(adapter: ProviderAdapter, account: str | None) -> dict[str, str]:
+    """The environment a named account adds to the child; nothing for the default account.
+
+    agy keeps its login in the system keychain unless told to use files, so a clean Antigravity
+    account also forces file storage, over any value the inherited environment carries."""
     if account is None:
         return {}
     if adapter.account_env is None:
         raise ValueError(f"{adapter.name} does not take an account")
-    found = resolve(adapter.name, account, allow_bot=allow_bot)
+    found = resolve(adapter.name, account)
     assert found is not None
-    return {adapter.account_env: found.dir}
+    env = {adapter.account_env: found.dir}
+    if adapter.name == "antigravity":
+        env[AGY_FILE_TOKEN_STORAGE] = "1"
+    return env
 
 
 def isolated_home_unset(env: dict[str, str]) -> tuple[str, ...]:
@@ -214,7 +236,7 @@ def home_of(adapter: ProviderAdapter, account: str | None) -> str | None:
         found = resolve(adapter.name, account)
         assert found is not None
         return normal_dir(found.dir)
-    # Windows resolves the default home via USERPROFILE; agy bot HOME is POSIX-only.
+    # Windows resolves the default home via USERPROFILE; a clean agy HOME is POSIX-only.
     variable = (
         "USERPROFILE" if os.name == "nt" and adapter.account_env == "HOME" else adapter.account_env
     )
@@ -240,14 +262,18 @@ def concurrency_bucket(
 ) -> str:
     """The name one account's runs are counted under (ADR-0127), safe as a directory name.
 
-    The default account is whatever the inherited configuration directory holds: a registered
-    account's runs when it is that one's. Claude otherwise retains its directory-based bucket;
-    the other CLIs retain their existing default bucket.
+    A clean account is counted with the account it shares quota with (ADR-0144). The default
+    account is whatever the inherited configuration directory holds: a registered account's
+    runs when it is that one's. Claude otherwise retains its directory-based bucket; the other
+    CLIs retain their existing default bucket.
     """
     if account is not None:
         found = resolve(provider, account)
         assert found is not None
-        return found.id
+        if found.kind != "clean":
+            return found.id
+        if found.shares is not None:
+            return found.shares
     from agentnave.adapters import get_adapter
 
     adapter = adapter or get_adapter(provider)
@@ -266,6 +292,21 @@ def concurrency_bucket(
         return RESERVED_ACCOUNT_ID
     digest = hashlib.sha256(inherited.encode("utf-8", "surrogateescape")).hexdigest()[:12]
     return f"{RESERVED_ACCOUNT_ID}-{digest}"
+
+
+def quota_account(provider: str, account: str | None) -> str | None:
+    """The account whose quota this one spends: itself, except a clean account, which spends
+    that of the account it shares (None: the CLI's default account)."""
+    if account is None:
+        return None
+    try:
+        document = read_accounts()
+    except ValueError:
+        return account
+    for found in document.accounts if document is not None else ():
+        if found.id == account and found.provider == provider:
+            return found.shares if found.kind == "clean" else account
+    return account
 
 
 def host_account(host: Host) -> str | None:

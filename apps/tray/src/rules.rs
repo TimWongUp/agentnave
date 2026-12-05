@@ -337,7 +337,7 @@ pub(super) fn selects_t3(boss: &str, document: &Value, t3: &Value) -> bool {
 /// The orchestration settings as the rules state them: any meeting choice whose account is no
 /// longer registered is skipped; remaining fallbacks promote into primary, or the seat is left to boss.
 pub(crate) fn with_registered_meeting_accounts(document: &Value, data: &Path) -> Value {
-    let known: Vec<String> = crate::accounts::named(data)
+    let known: Vec<String> = crate::accounts::read(data)
         .unwrap_or_default()
         .into_iter()
         .map(|account| account.id)

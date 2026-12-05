@@ -5,6 +5,7 @@ import os
 import stat
 import sys
 import uuid
+from dataclasses import replace
 from pathlib import Path
 from typing import cast
 
@@ -1260,6 +1261,49 @@ def test_antigravity_adapter_strips_host_and_t3_acp_env(
     assert "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" in from_t3.unset_env
     assert usage is not None and "GEMINI_HOME" in usage.unset_env
     assert "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" in usage.unset_env
+
+
+def test_a_clean_antigravity_account_runs_in_its_home_with_file_token_storage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.core import InvocationManager
+    from agentnave.processes import provider_environment
+
+    home = tmp_path / "clean-agy"
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "accounts.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "accounts": [
+                    {
+                        "id": "clean-agy",
+                        "provider": "antigravity",
+                        "label": "干净",
+                        "dir": str(home),
+                        "managed": True,
+                        "kind": "clean",
+                    }
+                ],
+            }
+        )
+    )
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path / "data"))
+    # A T3 profile (or a user) already sets the storage variable, and a legacy profile home.
+    monkeypatch.setenv("ANTIGRAVITY_APP_DATA_DIR", str(tmp_path / "profile/antigravity-acp"))
+    monkeypatch.setenv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "0")
+    monkeypatch.setenv("GEMINI_HOME", str(tmp_path / "gemini"))
+    monkeypatch.setattr(sys, "platform", "linux")
+    prepared = InvocationManager().prepare(
+        replace(request(tmp_path, "antigravity", provider_options=AGY_YOLO), account="clean-agy")
+    )
+    child = {
+        **provider_environment(prepared.argv, unset_env=prepared.unset_env),
+        **prepared.extra_env,
+    }
+    assert child["HOME"] == str(home)
+    assert child["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] == "1"
+    assert "GEMINI_HOME" not in child
 
 
 def test_antigravity_result_falls_back_to_stream_session_id() -> None:

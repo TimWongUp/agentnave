@@ -1,0 +1,1 @@
+{ "version": 1, "seats": { "security-reviewer": { "provider": "grok", "model": "grok-4", "account": "work" } } }

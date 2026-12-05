@@ -332,8 +332,6 @@ async def _acquire_and_start_task(
             provider_options=options,
             read_only=access == "read",
             account=arguments.account,
-            allow_bot_account=arguments.account is not None
-            and (launch.account == arguments.account or arguments.resumed_task is not None),
         )
         validate_provider_options(request)
         if resumed_acquired is not None:

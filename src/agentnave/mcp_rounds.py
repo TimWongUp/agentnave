@@ -290,7 +290,7 @@ def _open_show(
     for seat, (chosen, chosen_options, chosen_applied, receipt) in zip(
         members, chosen_seats, strict=True
     ):
-        accounts.resolve(chosen.provider, chosen.account, allow_bot=False)
+        accounts.resolve(chosen.provider, chosen.account)
         if chosen_options or chosen_applied:
             options, defaults[seat.id] = chosen_options, chosen_applied
         else:

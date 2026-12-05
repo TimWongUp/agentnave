@@ -793,9 +793,7 @@ class InvocationManager:
         # A named account's directory goes to the child alone, through the whole command chain
         # (the interactive runtime and its permission-mode fallback run inside it); this
         # process's own environment is never touched.
-        if account_env := accounts.env_for(
-            adapter, request.account, allow_bot=request.allow_bot_account
-        ):
+        if account_env := accounts.env_for(adapter, request.account):
             unset = accounts.isolated_home_unset(account_env)
             unkept = prepared.unkept
             if unkept is not None:

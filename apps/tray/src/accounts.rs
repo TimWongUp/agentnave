@@ -1,8 +1,10 @@
 //! The accounts of the CLIs: `accounts.json` in the data root, which the App writes and the service
 //! only reads. An account is one folder a CLI keeps its sign-in, settings and chats in
 //! (`CLAUDE_CONFIG_DIR` for Claude). A named account (ADR-0108) is Claude's and carries AgentNave's
-//! connection like any boss; a bot account (ADR-0144, `"kind": "bot"`) is a bare managed folder
-//! kept for bots, which the App never syncs anything into. The default account is no row here.
+//! connection like any boss; a clean account (ADR-0144, `"kind": "clean"`) is a bare managed
+//! folder with no AgentNave connection, which the App never syncs anything into, and that spends
+//! the quota of the account named by `shares` (the CLI's default account when left out). The
+//! default account is no row here.
 //! The shared samples in `tests/fixtures/app-files/accounts` pin what a valid file is.
 
 mod auth;
@@ -20,17 +22,18 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
-pub(crate) use auth::{CONFIG_VARIABLE, config_variable, login_args};
+pub(crate) use auth::{AGY_FILE_TOKEN_STORAGE, CONFIG_VARIABLE, config_variable, login_args};
 pub(crate) use request::{Context, request};
 
 pub(crate) const FILE: &str = "accounts.json";
 /// The one CLI that has named accounts.
 pub(crate) const PROVIDER: &str = "claude";
-/// The CLIs a bot account can be made for (ADR-0144 §8).
-const BOT_PROVIDERS: [&str; 3] = ["claude", "codex", "antigravity"];
+/// The CLIs a clean account can be made for (ADR-0144 §5).
+const CLEAN_PROVIDERS: [&str; 3] = ["claude", "codex", "antigravity"];
 const FIELDS: [&str; 5] = ["id", "provider", "label", "dir", "managed"];
-/// Left out on a named account.
-const OPTIONAL: [&str; 1] = ["kind"];
+/// `kind` is left out on a named account, `shares` on anything but a clean account that spends
+/// the default account's quota.
+const OPTIONAL: [&str; 2] = ["kind", "shares"];
 const LABEL_MAX: usize = 40;
 const ID_MAX: usize = 32;
 /// Where the App makes the folders of the accounts it manages, outside the data root so that
@@ -42,7 +45,7 @@ const LAST_ID: &str = ".last-id";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     Named,
-    Bot,
+    Clean,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,23 +56,28 @@ pub(crate) struct Account {
     pub label: String,
     pub dir: PathBuf,
     pub managed: bool,
+    /// The registered account a clean account spends the quota of; None is the CLI's default one.
+    pub shares: Option<String>,
 }
 
 impl Account {
     pub(crate) fn value(&self) -> Value {
         let mut value = json!({"id": self.id, "provider": self.provider, "label": self.label,
             "dir": self.dir.display().to_string(), "managed": self.managed});
-        if self.kind == Kind::Bot {
-            value["kind"] = json!("bot");
+        if self.kind == Kind::Clean {
+            value["kind"] = json!("clean");
+        }
+        if let Some(shares) = &self.shares {
+            value["shares"] = json!(shares);
         }
         value
     }
 }
 
-/// The CLIs a bot account can be made for here. Antigravity is pointed at its folder through
-/// `HOME`, which its CLI is not known to read on Windows, so Windows offers it no bot account.
-pub(crate) fn bot_providers() -> Vec<&'static str> {
-    BOT_PROVIDERS
+/// The CLIs a clean account can be made for here. Antigravity is pointed at its folder through
+/// `HOME`, which its CLI is not known to read on Windows, so Windows offers it no clean account.
+pub(crate) fn clean_providers() -> Vec<&'static str> {
+    CLEAN_PROVIDERS
         .into_iter()
         .filter(|provider| !(cfg!(windows) && *provider == "antigravity"))
         .collect()
@@ -80,6 +88,11 @@ static WRITING: Mutex<()> = Mutex::new(());
 
 fn writing() -> MutexGuard<'static, ()> {
     WRITING.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+/// Whether a seat or meeting seat may name an account of `provider`'s CLI.
+pub(crate) fn takes_account(provider: &str) -> bool {
+    CLEAN_PROVIDERS.contains(&provider)
 }
 
 /// The folder of the accounts the App manages for `provider`'s CLI.
@@ -160,14 +173,14 @@ fn validate_row(row: &Value, what: &str) -> Result<(), String> {
     if !fields["id"].as_str().is_some_and(valid_id) {
         return Err(format!("{what} 的 id 无效"));
     }
-    let bot = match fields.get("kind") {
+    let clean = match fields.get("kind") {
         None => false,
-        Some(kind) if kind == "bot" => true,
+        Some(kind) if kind == "clean" => true,
         Some(_) => return Err(format!("{what} 的 kind 无效")),
     };
     let provider = fields["provider"].as_str().unwrap_or_default();
-    let supported = if bot {
-        BOT_PROVIDERS.contains(&provider)
+    let supported = if clean {
+        CLEAN_PROVIDERS.contains(&provider)
     } else {
         provider == PROVIDER
     };
@@ -186,13 +199,22 @@ fn validate_row(row: &Value, what: &str) -> Result<(), String> {
     if !fields["managed"].is_boolean() {
         return Err(format!("{what} 的 managed 必须为布尔值"));
     }
-    if bot && fields["managed"] != true {
-        return Err(format!("{what} 是 bot 账号，必须由 App 托管"));
+    if clean && fields["managed"] != true {
+        return Err(format!("{what} 是干净账号，必须由 App 托管"));
+    }
+    if let Some(shares) = fields.get("shares") {
+        if !clean {
+            return Err(format!("{what} 不是干净账号，不能有 shares"));
+        }
+        if !shares.as_str().is_some_and(valid_id) {
+            return Err(format!("{what} 的 shares 无效"));
+        }
     }
     Ok(())
 }
 
-/// accounts.json: `{"version": 1, "accounts": [{id, provider, label, dir, managed, kind?}]}`. No file
+/// accounts.json: `{"version": 1, "accounts": [{id, provider, label, dir, managed, kind?, shares?}]}`.
+/// A clean account's `shares` names a registered account of the same CLI that is not clean. No file
 /// means no named account. Structure only: the default account's folder is known at run time.
 pub fn validate(document: &Value) -> Result<(), String> {
     let top = object(document, FILE)?;
@@ -219,6 +241,23 @@ pub fn validate(document: &Value) -> Result<(), String> {
             return Err(format!("{what} 的目录重复"));
         }
     }
+    for (index, row) in rows.iter().enumerate() {
+        let Some(shares) = row["shares"].as_str() else {
+            continue;
+        };
+        let original = rows.iter().find(|other| other["id"] == shares);
+        let what = format!("accounts[{index}]");
+        match original {
+            None => return Err(format!("{what} 共用的账号 {shares} 未登记")),
+            Some(original) if original["provider"] != row["provider"] => {
+                return Err(format!("{what} 共用的账号 {shares} 不是同一个 CLI 的"));
+            }
+            Some(original) if original["kind"] == "clean" => {
+                return Err(format!("{what} 共用的账号 {shares} 本身是干净账号"));
+            }
+            Some(_) => {}
+        }
+    }
     Ok(())
 }
 
@@ -243,20 +282,21 @@ pub(crate) fn read(root: &Path) -> Result<Vec<Account>, String> {
         .map(|row| Account {
             id: row["id"].as_str().unwrap_or_default().to_owned(),
             provider: row["provider"].as_str().unwrap_or_default().to_owned(),
-            kind: if row["kind"] == "bot" {
-                Kind::Bot
+            kind: if row["kind"] == "clean" {
+                Kind::Clean
             } else {
                 Kind::Named
             },
             label: row["label"].as_str().unwrap_or_default().trim().to_owned(),
             dir: PathBuf::from(row["dir"].as_str().unwrap_or_default()),
             managed: row["managed"] == true,
+            shares: row["shares"].as_str().map(str::to_owned),
         })
         .collect())
 }
 
-/// The named accounts only: what boss rows, seats and terminals may run as. Bot accounts are kept
-/// for bots and never synced, picked or offered.
+/// The named accounts only: what boss rows and terminals may run as. Clean accounts carry no
+/// connection and are never synced.
 pub(crate) fn named(root: &Path) -> Result<Vec<Account>, String> {
     let mut accounts = read(root)?;
     accounts.retain(|account| account.kind == Kind::Named);
@@ -269,23 +309,23 @@ fn save(root: &Path, accounts: &[Account]) -> Result<(), String> {
     write_atomic(root, FILE, &document)
 }
 
-/// The accounts for the pages, or why the file cannot be used: the named ones under `accounts`,
-/// which every account picker offers, and the bot accounts apart under `bots`.
+/// The accounts for the pages, or why the file cannot be used: the named ones under `accounts`
+/// and the clean accounts apart under `clean`; seat and meeting pickers offer both.
 pub(crate) fn state(root: &Path) -> Value {
     match read(root) {
         Ok(accounts) => {
-            let (bots, named): (Vec<_>, Vec<_>) = accounts
+            let (clean, named): (Vec<_>, Vec<_>) = accounts
                 .iter()
-                .partition(|account| account.kind == Kind::Bot);
+                .partition(|account| account.kind == Kind::Clean);
             json!({
                 "accounts": named.into_iter().map(Account::value).collect::<Vec<_>>(),
-                "bots": bots.into_iter().map(Account::value).collect::<Vec<_>>(),
-                "bot_providers": bot_providers(),
+                "clean": clean.into_iter().map(Account::value).collect::<Vec<_>>(),
+                "clean_providers": clean_providers(),
                 "error": null,
             })
         }
         Err(error) => {
-            json!({"accounts": [], "bots": [], "bot_providers": bot_providers(), "error": error})
+            json!({"accounts": [], "clean": [], "clean_providers": clean_providers(), "error": error})
         }
     }
 }
@@ -306,7 +346,7 @@ fn id_number(id: &str) -> Option<u64> {
 /// The next `a<N>`: above every number a registered account, a folder left in any CLI's managed
 /// root or an earlier creation used, since ids are unique across the whole file.
 fn next_id(accounts: &[Account], home: &Path) -> String {
-    let roots: Vec<PathBuf> = BOT_PROVIDERS
+    let roots: Vec<PathBuf> = CLEAN_PROVIDERS
         .iter()
         .map(|provider| managed_root(home, provider))
         .collect();
@@ -343,20 +383,44 @@ fn remember_id(managed: &Path, id: &str) {
 
 /// Registers a new managed named account: its id, its folder in the managed root and its name.
 pub(crate) fn create(root: &Path, home: &Path, label: &str) -> Result<Account, String> {
-    create_managed(root, home, PROVIDER, Kind::Named, label)
+    create_managed(root, home, PROVIDER, Kind::Named, label, None)
 }
 
-/// Registers a new bot account for `provider`'s CLI: only its row and an empty folder.
-pub(crate) fn create_bot(
+/// Registers a new clean account for `provider`'s CLI: only its row and an empty folder. `shares`
+/// names the registered account of the same CLI whose quota it spends; None is the default one.
+pub(crate) fn create_clean(
     root: &Path,
     home: &Path,
     provider: &str,
     label: &str,
+    shares: Option<&str>,
 ) -> Result<Account, String> {
-    if !bot_providers().contains(&provider) {
-        return Err("这个 CLI 不能建 bot 账号".into());
+    if !clean_providers().contains(&provider) {
+        return Err("这个 CLI 不能建干净账号".into());
     }
-    create_managed(root, home, provider, Kind::Bot, label)
+    create_managed(root, home, provider, Kind::Clean, label, shares)
+}
+
+/// The folder as the CLI and the service must both name it: absolute, with `..`, `~` and symbolic
+/// links settled. Claude keys its keychain entry by the literal path, so the sign-in terminal and
+/// every dispatch use this exact string, which `accounts.json` keeps.
+fn canonical(dir: &Path) -> Result<PathBuf, String> {
+    if cfg!(windows) {
+        return Ok(dir.to_owned());
+    }
+    fs::canonicalize(dir).map_err(|error| format!("无法确定账号目录的真实路径：{error}"))
+}
+
+/// Antigravity finds the system keychain through `Library` under its `HOME`; with none there it
+/// keeps its sign-in in a file, which is the only way a clean account stays apart from the usual
+/// one. A folder that already has one is refused.
+fn keychain_free(provider: &str, dir: &Path) -> Result<(), String> {
+    if provider == "antigravity" && dir.join("Library").exists() {
+        return Err(
+            "这个目录里已有 Library，Antigravity 会借它读到系统钥匙串，不能用来建干净账号".into(),
+        );
+    }
+    Ok(())
 }
 
 fn create_managed(
@@ -365,23 +429,41 @@ fn create_managed(
     provider: &str,
     kind: Kind,
     label: &str,
+    shares: Option<&str>,
 ) -> Result<Account, String> {
     let label = clean_label(label)?;
     let _writing = writing();
     let mut accounts = read(root)?;
+    if let Some(shares) = shares
+        && !accounts.iter().any(|account| {
+            account.id == shares && account.provider == provider && account.kind == Kind::Named
+        })
+    {
+        return Err("共用额度的账号必须是这个 CLI 已登记的普通账号".into());
+    }
     let managed = managed_root(home, provider);
     fs::create_dir_all(&managed).map_err(|error| format!("无法创建账号目录：{error}"))?;
     let id = next_id(&accounts, home);
     let dir = managed.join(&id);
     fs::create_dir(&dir).map_err(|error| format!("无法创建账号目录：{error}"))?;
     private(&dir);
-    let account = Account {
-        id: id.clone(),
-        provider: provider.to_owned(),
-        kind,
-        label,
-        dir: real(&dir),
-        managed: true,
+    let account = canonical(&dir)
+        .and_then(|path| keychain_free(provider, &dir).map(|()| path))
+        .map(|path| Account {
+            id: id.clone(),
+            provider: provider.to_owned(),
+            kind,
+            label,
+            dir: path,
+            managed: true,
+            shares: shares.map(str::to_owned),
+        });
+    let account = match account {
+        Ok(account) => account,
+        Err(error) => {
+            let _ = fs::remove_dir(&dir);
+            return Err(error);
+        }
     };
     accounts.push(account.clone());
     if let Err(error) = save(root, &accounts) {

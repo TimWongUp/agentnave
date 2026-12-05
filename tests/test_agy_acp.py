@@ -746,15 +746,15 @@ def test_warm_pool_signature_tracks_env_and_gemini_home(
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(os.name == "nt", reason="agy bot HOME is supported on POSIX")
-async def test_bot_reads_native_turn_from_its_home(
+@pytest.mark.skipif(os.name == "nt", reason="agy clean-account HOME is supported on POSIX")
+async def test_clean_account_reads_native_turn_from_its_home(
     acp: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     full_options: dict[str, str | bool],
 ) -> None:
-    bot = tmp_path / "bot-home"
-    database = bot / ".gemini/antigravity-cli/conversations/agy-1.db"
+    clean = tmp_path / "clean-home"
+    database = clean / ".gemini/antigravity-cli/conversations/agy-1.db"
     database.parent.mkdir(parents=True)
     with closing(sqlite3.connect(database)) as connection:
         connection.execute("CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type, step_payload)")
@@ -768,12 +768,12 @@ async def test_bot_reads_native_turn_from_its_home(
                 "version": 1,
                 "accounts": [
                     {
-                        "id": "bot-agy",
+                        "id": "clean-agy",
                         "provider": "antigravity",
-                        "label": "Bot",
-                        "dir": str(bot),
+                        "label": "Clean",
+                        "dir": str(clean),
                         "managed": True,
-                        "kind": "bot",
+                        "kind": "clean",
                     }
                 ],
             }
@@ -786,8 +786,7 @@ async def test_bot_reads_native_turn_from_its_home(
             "go",
             tmp_path,
             provider_options=full_options,
-            account="bot-agy",
-            allow_bot_account=True,
+            account="clean-agy",
         )
         first = await finished(manager, manager.start(request))
         assert first.status is InvocationStatus.BLOCKED and first.error

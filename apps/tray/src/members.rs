@@ -281,8 +281,14 @@ pub(crate) fn validate_account(fields: &Map<String, Value>, what: &str) -> Resul
     if !account.as_str().is_some_and(crate::accounts::valid_id) {
         return Err(format!("{what} 的账号无效"));
     }
-    if fields.get("provider").and_then(Value::as_str) != Some(crate::accounts::PROVIDER) {
-        return Err(format!("{what} 的账号只能用于 Claude Code"));
+    if !fields
+        .get("provider")
+        .and_then(Value::as_str)
+        .is_some_and(crate::accounts::takes_account)
+    {
+        return Err(format!(
+            "{what} 的账号只能用于 Claude Code、Codex 或 Antigravity"
+        ));
     }
     Ok(())
 }

@@ -9,6 +9,9 @@ const LIMIT: Duration = Duration::from_secs(15);
 /// The variable that points Claude at its folder.
 pub(crate) const CONFIG_VARIABLE: &str = "CLAUDE_CONFIG_DIR";
 
+/// What makes Antigravity keep its sign-in in a file instead of the system keychain.
+pub(crate) const AGY_FILE_TOKEN_STORAGE: &str = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE";
+
 /// The variable that points `provider`'s CLI at an account folder (ADR-0144 §8): Codex keeps
 /// everything under `CODEX_HOME`; Antigravity reads no such variable and keeps its configuration
 /// and sign-in under `HOME`.

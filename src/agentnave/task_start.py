@@ -412,7 +412,7 @@ class StartArguments:
         if implied is not None and self.access is None:
             self.access = implied
             self.defaults.append(f"access ({name} seat)")
-        accounts.check_choice(self.provider, self.account, allow_bot=True)
+        accounts.check_choice(self.provider, self.account)
         own = accounts.is_host_account(host, self.provider, self.account)
         if is_image_seat(name, custom) and own:
             raise ValueError(IMAGE_HOST_CLI_REASON)

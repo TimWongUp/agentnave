@@ -58,7 +58,7 @@ pub(super) fn resolve_in(
     if provider != crate::accounts::PROVIDER {
         return Err("这个 CLI 没有账号".into());
     }
-    // A bot account is no account a terminal runs as: it is missing here like a removed one.
+    // A clean account is no account a terminal runs as: it is missing here like a removed one.
     let accounts = crate::accounts::named(root)?;
     accounts
         .into_iter()
@@ -89,20 +89,23 @@ pub(super) fn launch_as(
     args: Vec<String>,
 ) -> (PathBuf, Vec<String>, Vec<(String, String)>) {
     launch_in(
-        crate::accounts::CONFIG_VARIABLE,
-        &account.dir,
+        &[(
+            crate::accounts::CONFIG_VARIABLE,
+            &account.dir.display().to_string(),
+        )],
+        &[],
         program,
         args,
     )
 }
 
-/// The program, arguments and extra environment that start `program` with `variable` naming
-/// `dir`. On Unix the variable goes through `/usr/bin/env`, which runs after the login shell's
-/// startup files and so cannot be overwritten by them, and drops `SHELL_OVERRIDES` they may have
-/// set; Windows has no login shell and sets it directly.
+/// The program, arguments and extra environment that start `program` with each of `set` set and
+/// each of `unset` removed. On Unix they go through `/usr/bin/env`, which runs after the login
+/// shell's startup files and so cannot be overwritten by them, and drops `SHELL_OVERRIDES` they
+/// may have set; Windows has no login shell and sets them directly.
 pub(super) fn launch_in(
-    variable: &str,
-    dir: &Path,
+    set: &[(&str, &str)],
+    unset: &[&str],
     program: PathBuf,
     args: Vec<String>,
 ) -> (PathBuf, Vec<String>, Vec<(String, String)>) {
@@ -112,14 +115,18 @@ pub(super) fn launch_in(
             .unwrap_or_default();
         let mut wrapped: Vec<String> = SHELL_OVERRIDES
             .iter()
+            .chain(unset)
             .flat_map(|name| ["-u".to_owned(), (*name).to_owned()])
             .collect();
-        wrapped.push(format!("{variable}={}", dir.display()));
+        wrapped.extend(set.iter().map(|(name, value)| format!("{name}={value}")));
         wrapped.push(program.display().to_string());
         wrapped.extend(args);
         (PathBuf::from("/usr/bin/env"), wrapped, path)
     } else {
-        let env = vec![(variable.to_owned(), dir.display().to_string())];
+        let env = set
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
         (program, args, env)
     }
 }
@@ -133,12 +140,18 @@ pub(super) fn login_launch(
 ) -> (PathBuf, Vec<String>, Vec<(String, String)>) {
     let args = crate::accounts::login_args(provider);
     match dir {
-        Some(dir) => launch_in(
-            crate::accounts::config_variable(provider),
-            dir,
-            program.to_owned(),
-            args,
-        ),
+        Some(dir) => {
+            let dir = dir.display().to_string();
+            let mut set = vec![(crate::accounts::config_variable(provider), dir.as_str())];
+            let mut unset = Vec::new();
+            // The service's rule for a clean Antigravity account: keep the sign-in in a file,
+            // over whatever this process inherited, and ignore the legacy profile home.
+            if provider == "antigravity" {
+                set.push((crate::accounts::AGY_FILE_TOKEN_STORAGE, "1"));
+                unset.push("GEMINI_HOME");
+            }
+            launch_in(&set, &unset, program.to_owned(), args)
+        }
         None => (program.to_owned(), args, Vec::new()),
     }
 }

@@ -11,6 +11,7 @@ fn account(id: &str, dir: &Path, managed: bool) -> Account {
         label: id.to_uppercase(),
         dir: dir.to_owned(),
         managed,
+        shares: None,
     }
 }
 
@@ -87,26 +88,35 @@ fn creating_makes_the_folder_and_ids_are_not_given_again() {
 }
 
 #[test]
-fn bot_accounts_get_a_bare_folder_per_cli_and_share_the_id_sequence() {
+fn clean_accounts_get_a_bare_folder_per_cli_and_share_the_id_sequence() {
     let (root, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     create(root.path(), home.path(), "工作").unwrap();
-    let codex = create_bot(root.path(), home.path(), "codex", "bot 用 Codex").unwrap();
-    assert_eq!((codex.id.as_str(), codex.kind), ("a2", Kind::Bot));
+    let codex = create_clean(root.path(), home.path(), "codex", "干净 Codex", None).unwrap();
+    assert_eq!((codex.id.as_str(), codex.kind), ("a2", Kind::Clean));
     assert!(codex.dir.ends_with(".agentnave-accounts/codex/a2"));
     assert_eq!(fs::read_dir(&codex.dir).unwrap().count(), 0);
-    let claude = create_bot(root.path(), home.path(), "claude", "bot 用 Claude").unwrap();
+    let claude = create_clean(
+        root.path(),
+        home.path(),
+        "claude",
+        "干净 Claude",
+        Some("a1"),
+    )
+    .unwrap();
     assert_eq!(claude.id, "a3");
-    assert!(create_bot(root.path(), home.path(), "grok", "x").is_err());
+    assert!(create_clean(root.path(), home.path(), "grok", "x", None).is_err());
     assert_eq!(
-        create_bot(root.path(), home.path(), "antigravity", "agy").is_ok(),
+        create_clean(root.path(), home.path(), "antigravity", "agy", None).is_ok(),
         cfg!(not(windows))
     );
 
-    // Every account picker reads `accounts`; the bot accounts stand apart.
+    // The named accounts and the clean ones stand apart on the page.
     let shown = state(root.path());
     assert_eq!(shown["accounts"].as_array().unwrap().len(), 1);
-    assert_eq!(shown["bots"][0]["kind"], "bot");
-    assert_eq!(shown["bots"][0]["provider"], "codex");
+    assert_eq!(shown["clean"][0]["kind"], "clean");
+    assert_eq!(shown["clean"][0]["provider"], "codex");
+    assert!(shown["clean"][0].get("shares").is_none());
+    assert_eq!(shown["clean"][1]["shares"], "a1");
     let named: Vec<_> = super::named(root.path())
         .unwrap()
         .into_iter()
@@ -116,30 +126,85 @@ fn bot_accounts_get_a_bare_folder_per_cli_and_share_the_id_sequence() {
     let saved: Value = serde_json::from_slice(&fs::read(root.path().join(FILE)).unwrap()).unwrap();
     validate(&saved).unwrap();
     assert!(saved["accounts"][0].get("kind").is_none());
+    assert_eq!(read(root.path()).unwrap()[2].shares.as_deref(), Some("a1"));
 
-    // The bot's folder is deleted from its own CLI's managed root.
+    // The clean folder is deleted from its own CLI's managed root.
     remove::delete(&codex, home.path()).unwrap();
     assert!(!codex.dir.exists());
 }
 
 #[test]
-fn the_page_creates_a_bot_account_without_syncing_and_removes_it() {
+fn a_clean_account_shares_only_a_registered_named_account_of_its_own_cli() {
+    let (root, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let work = create(root.path(), home.path(), "工作").unwrap();
+    let clean = create_clean(root.path(), home.path(), "claude", "干净", None).unwrap();
+    for (provider, shares) in [
+        ("claude", "a9"),
+        ("codex", work.id.as_str()),
+        ("claude", clean.id.as_str()),
+    ] {
+        assert!(
+            create_clean(root.path(), home.path(), provider, "x", Some(shares)).is_err(),
+            "{provider} {shares}"
+        );
+    }
+    // A refused account leaves neither a row nor a folder behind.
+    assert_eq!(read(root.path()).unwrap().len(), 2);
+    assert_eq!(
+        fs::read_dir(managed_root(home.path(), "codex")).map_or(0, Iterator::count),
+        0
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_clean_account_folder_is_saved_as_its_real_absolute_path() {
+    let (root, temp) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let real = fs::canonicalize(temp.path()).unwrap().join("real");
+    fs::create_dir(&real).unwrap();
+    // Reached through a symbolic link and a `..`, as a home folder can be written.
+    std::os::unix::fs::symlink(&real, temp.path().join("link")).unwrap();
+    let home = temp.path().join("link/../link");
+    let made = create_clean(root.path(), &home, "claude", "干净", None).unwrap();
+    let wanted = real.join(".agentnave-accounts/claude/a1");
+    assert_eq!(made.dir, wanted);
+    let saved: Value = serde_json::from_slice(&fs::read(root.path().join(FILE)).unwrap()).unwrap();
+    assert_eq!(saved["accounts"][0]["dir"], wanted.display().to_string());
+}
+
+#[test]
+fn an_antigravity_folder_with_a_library_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(keychain_free("antigravity", dir.path()).is_ok());
+    fs::create_dir(dir.path().join("Library")).unwrap();
+    assert!(keychain_free("antigravity", dir.path()).is_err());
+    // Only Antigravity finds the system keychain through it.
+    assert!(keychain_free("codex", dir.path()).is_ok());
+}
+
+#[test]
+fn the_page_creates_a_clean_account_without_syncing_and_removes_it() {
     let (root, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (status, created) = post(
         root.path(),
         home.path(),
-        "/app/accounts/create-bot",
-        json!({"provider": "codex", "label": "bot"}),
+        "/app/accounts/create-clean",
+        json!({"provider": "codex", "label": "干净", "shares": null}),
     );
     assert_eq!(status, 200, "{created}");
     assert!(created.get("sync").is_none());
-    assert_eq!(created["state"]["bots"][0]["id"], "a1");
+    assert_eq!(created["state"]["clean"][0]["id"], "a1");
     assert_eq!(created["state"]["accounts"], json!([]));
     let dir = PathBuf::from(created["account"]["dir"].as_str().unwrap());
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
-    let bad = json!({"provider": "grok", "label": "bot"});
+    let bad = json!({"provider": "grok", "label": "干净"});
     assert_eq!(
-        post(root.path(), home.path(), "/app/accounts/create-bot", bad).0,
+        post(root.path(), home.path(), "/app/accounts/create-clean", bad).0,
+        400
+    );
+    let bad = json!({"provider": "codex", "label": "干净", "shares": "a9"});
+    assert_eq!(
+        post(root.path(), home.path(), "/app/accounts/create-clean", bad).0,
         400
     );
 
@@ -165,7 +230,7 @@ fn the_page_creates_a_bot_account_without_syncing_and_removes_it() {
     assert_eq!(status, 200, "{removed}");
     assert!(removed["unsync_error"].is_null());
     assert_eq!(removed["deleted"], true);
-    assert_eq!(removed["state"]["bots"], json!([]));
+    assert_eq!(removed["state"]["clean"], json!([]));
     assert!(!dir.exists());
 }
 

@@ -91,18 +91,23 @@ fn removing_or_uninstalling_cleans_the_connection_and_keeps_the_folder() {
 }
 
 #[test]
-fn a_bot_account_is_no_row_and_stays_untouched() {
+fn a_clean_account_is_no_row_and_stays_untouched() {
     let (_temp, mut hosts, _) = with_accounts();
     let (data, home) = (hosts.context.data.clone(), hosts.context.home.clone());
-    let bot = crate::accounts::create_bot(&data, &home, "claude", "bot").unwrap();
+    let clean = crate::accounts::create_clean(&data, &home, "claude", "干净", None).unwrap();
     assert_eq!(hosts.registry().len(), IDS.len() + 2);
-    assert!(hosts.registry().iter().all(|row| row.root.path != bot.dir));
+    assert!(
+        hosts
+            .registry()
+            .iter()
+            .all(|row| row.root.path != clean.dir)
+    );
     for id in ["claude", "claude@a1"] {
         hosts.action("connect", &json!({"id": id})).unwrap();
     }
     let failures = hosts.uninstall();
     assert!(failures.is_empty(), "{failures:?}");
-    assert_eq!(fs::read_dir(&bot.dir).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(&clean.dir).unwrap().count(), 0);
 }
 
 #[test]

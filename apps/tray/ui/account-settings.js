@@ -2,8 +2,8 @@
 {
   // Settings -> 员工 -> Claude Code accounts (ADR-0108): default account status at top of
   // Claude Code detail, expandable account list (default + named accounts), and a 2-step add
-  // wizard (name -> in-dialog sign-in). Each bot CLI's detail also lists its bot accounts
-  // (ADR-0144), added through the same wizard by name only. Sign-in state is read on demand,
+  // wizard (name -> in-dialog sign-in). Each CLI's detail also lists its clean accounts
+  // (ADR-0144), added through the same wizard by name and the account whose quota they spend. Sign-in state is read on demand,
   // from Claude only, and never saved to disk.
 
   const S = AN.settings ||= {};
@@ -21,8 +21,8 @@
   let login = null; // The open sign-in dialog: { dialog, session, id }.
   let addDialog = null; // The open 2-step add-account wizard dialog state.
 
-  // Every account the page lists, named and bot alike; ids are unique across both.
-  const allAccounts = () => [...(S.accounts || []), ...(S.bots || [])];
+  // Every account the page lists, named and clean alike; ids are unique across both.
+  const allAccounts = () => [...(S.accounts || []), ...(S.clean || [])];
   const providerOf = (id) => allAccounts().find((account) => account.id === id)?.provider || PROVIDER;
   // Only Claude tells its sign-in state.
   const tellsState = (id) => providerOf(id) === PROVIDER;
@@ -174,7 +174,7 @@
   function take(data) {
     if (data.state) {
       S.accounts = data.state.accounts || [];
-      S.bots = data.state.bots || [];
+      S.clean = data.state.clean || [];
       S.accountsError = data.state.error || null;
     }
   }
@@ -415,8 +415,8 @@
     if (!addDialog || addDialog.step !== 1 || addDialog.dialogBusy || busy || !addSubmittable()) return;
     const { mode } = addDialog;
     const label = addDialog.input.value.trim();
-    const { botProvider } = addDialog;
-    const request = botProvider ? ["/app/accounts/create-bot", { provider: botProvider, label }]
+    const { cleanProvider } = addDialog;
+    const request = cleanProvider ? ["/app/accounts/create-clean", { provider: cleanProvider, label, shares: addDialog.shares || null }]
       : mode === "create" ? ["/app/accounts/create", { label }]
         : ["/app/accounts/link", { label, dir: mode === "existing" ? addDialog.pickedDir : addDialog.pathInput.value.trim() }];
     setDialogError("");
@@ -432,7 +432,7 @@
     }
     take(created);
     sync(created);
-    S.selectedMember = `cli:${botProvider || PROVIDER}`;
+    S.selectedMember = `cli:${cleanProvider || PROVIDER}`;
     expandedAccountId = created.account.id;
     removing = null;
     S.renderCards();
@@ -528,8 +528,8 @@
     if (mode === "existing") void loadCandidates(d);
   }
 
-  // `botProvider` names the CLI of a new bot account; without it the dialog adds a named account.
-  function openAddDialog(botProvider = null) {
+  // `cleanProvider` names the CLI of a new clean account; without it the dialog adds a named account.
+  function openAddDialog(cleanProvider = null) {
     if (busy || S.accountsError) return;
     if (addDialog) return;
     const step1Badge = el("span", { className: "account-wizard-step is-active" },
@@ -549,7 +549,7 @@
       autocapitalize: "off",
       autocomplete: "off",
       placeholder: L("例如：工作、个人", "e.g. Work, Personal"),
-      dataset: { focusKey: `${botProvider || PROVIDER}/accounts/new` },
+      dataset: { focusKey: `${cleanProvider || PROVIDER}/accounts/new` },
       onInput: () => {
         setDialogError("");
         refreshSubmit();
@@ -584,6 +584,20 @@
       el("label", { htmlFor: "account-add-name" }, L("显示名", "Display name")),
       input);
     const extra = el("div", { className: "account-add-field" });
+    // A clean account spends the quota of one account of its CLI: the default one unless chosen.
+    const sharable = cleanProvider ? (S.accounts || []).filter((account) => account.provider === cleanProvider) : [];
+    const sharesField = sharable.length ? el("div", { className: "account-add-field" },
+      el("label", { htmlFor: "account-add-shares" }, L("共用额度的账号", "Shares quota with")),
+      el("select", {
+        id: "account-add-shares",
+        dataset: { focusKey: `${cleanProvider}/accounts/shares` },
+        onChange: (event) => { if (addDialog) addDialog.shares = event.target.value; },
+      },
+      el("option", { value: "", selected: true }, L("默认账号", "Default account")),
+      ...sharable.map((account) => el("option", { value: account.id }, account.label)))) : null;
+    const agyNote = cleanProvider === "antigravity"
+      ? el("p", { className: "account-add-note" }, L("只能登录和平时同一个 Google 账号", "Sign in with the same Google account you normally use"))
+      : null;
     const form = el("form", {
       id: "account-add-form",
       className: "account-add-form",
@@ -591,7 +605,7 @@
         event.preventDefault();
         void createFromDialog();
       },
-    }, ...(botProvider ? [] : [modeControl]), nameField);
+    }, ...(cleanProvider ? [] : [modeControl]), nameField, ...[sharesField, agyNote].filter(Boolean));
     const stepBody = el("div", { className: "account-wizard-body" }, form);
     const errorEl = el("p", { className: "member-error account-add-error", role: "status", hidden: true });
     const cancel = el("button", {
@@ -603,7 +617,7 @@
       form: "account-add-form",
       className: "primary",
       disabled: true,
-      dataset: { focusKey: `${botProvider || PROVIDER}/accounts/create` },
+      dataset: { focusKey: `${cleanProvider || PROVIDER}/accounts/create` },
     }, L("下一步", "Continue"));
     const footer = el("div", { className: "upd-row" }, cancel, submit);
     const dialog = el("dialog", {
@@ -611,7 +625,7 @@
       "aria-labelledby": "account-add-title",
     },
     el("h2", { id: "account-add-title", className: "upd-title" },
-      botProvider ? L("添加 bot 账号", "Add bot account") : L("添加账号", "Add account")),
+      cleanProvider ? L("添加干净账号", "Add clean account") : L("添加账号", "Add account")),
     steps,
     stepBody,
     errorEl,
@@ -625,7 +639,7 @@
       step1Badge, step2Badge, dialogBusy: false, account: null, session: null,
       statusBox: null, finishBtn: null, pollTimer: null,
       mode: "create", form, modeControl, modeButtons, nameField, extra, pathInput,
-      candidates: null, pickedDir: "", pick: null, botProvider,
+      candidates: null, pickedDir: "", pick: null, cleanProvider, shares: "",
     };
     document.body.appendChild(dialog);
     dialog.showModal();
@@ -634,7 +648,7 @@
   }
 
   // ------------------------------------------------------------------ Claude detail accounts group
-  // Only Claude's list flags its CLI; a bot account's name is saved on Enter or leaving the field.
+  // Only Claude's list flags its CLI; a clean account's name is saved on Enter or leaving the field.
   function accountHasDirty() {
     if (!renameDraft || providerOf(renameDraft.id) !== PROVIDER) return false;
     const account = allAccounts().find((a) => a.id === renameDraft.id);
@@ -672,14 +686,14 @@
         }, removing.deleteDir ? L("移除并删除目录", "Remove and delete folder") : L("确认移除", "Remove"))));
   }
 
-  function renderAddAccountButton(botProvider = null) {
+  function renderAddAccountButton(cleanProvider = null) {
     return el("button", {
       type: "button",
       className: "accounts-add-btn",
       disabled: busy || Boolean(S.accountsError),
-      dataset: { focusKey: `${botProvider || PROVIDER}/accounts/${botProvider ? "add-bot" : "add"}` },
-      onClick: () => openAddDialog(botProvider),
-    }, botProvider ? L("添加 bot 账号", "Add bot account") : L("添加账号", "Add account"));
+      dataset: { focusKey: `${cleanProvider || PROVIDER}/accounts/${cleanProvider ? "add-clean" : "add"}` },
+      onClick: () => openAddDialog(cleanProvider),
+    }, cleanProvider ? L("添加干净账号", "Add clean account") : L("添加账号", "Add account"));
   }
 
   function renderAccountItem(account) {
@@ -812,21 +826,21 @@
         el("div", { className: "accounts-group-actions" }, renderAddAccountButton())));
   }
 
-  // The bot accounts of one CLI, in a row of their own below its other settings.
-  function renderBotAccountsSection(provider) {
-    if (!(S.botProviders || []).includes(provider)) return null;
+  // The clean accounts of one CLI, in a row of their own below its other settings.
+  function renderCleanAccountsSection(provider) {
+    if (!(S.cleanProviders || []).includes(provider)) return null;
     dropStale();
-    const bots = (S.bots || []).filter((account) => account.provider === provider);
-    return el("div", { className: "s-row claude-accounts-row", dataset: { kind: "bot" } },
-      el("span", { className: "s-label" }, L("bot 账号", "Bot accounts")),
+    const cleans = (S.clean || []).filter((account) => account.provider === provider);
+    return el("div", { className: "s-row claude-accounts-row", dataset: { kind: "clean" } },
+      el("span", { className: "s-label" }, L("干净账号", "Clean accounts")),
       el("div", { className: "accounts-group" },
-        bots.length ? el("div", { className: "accounts-list" }, ...bots.map(renderAccountItem)) : null,
+        cleans.length ? el("div", { className: "accounts-list" }, ...cleans.map(renderAccountItem)) : null,
         el("div", { className: "accounts-group-actions" }, renderAddAccountButton(provider))));
   }
 
   Object.assign(S, {
     renderClaudeAccountsSection,
-    renderBotAccountsSection,
+    renderCleanAccountsSection,
     renderClaudeTopStatus,
     claudeDefaultListStatus,
     accountHasDirty,

@@ -735,9 +735,11 @@
   const discussionPairKey = (provider, account) => `${provider}\u0000${account || ""}`;
   const pickKey = (pick) => pairKey(pick.provider, pick.model, pick.account);
   const choiceKey = (pick, scene) => (scene === "discussion" ? discussionPairKey(pick.provider, pick.account) : pickKey(pick));
-  // The accounts a CLI can run as, the default one (null) first; only Claude has named ones.
-  const accountsOf = (provider) => [null, ...(provider === "claude" ? S.accounts.map((account) => account.id) : [])];
-  const accountLabel = (id) => S.accounts.find((account) => account.id === id)?.label;
+  // The accounts a CLI can run as, the default one (null) first: Claude's named accounts and the
+  // clean accounts of any CLI.
+  const registeredAccounts = () => [...S.accounts, ...(S.clean || [])];
+  const accountsOf = (provider) => [null, ...registeredAccounts().filter((account) => account.provider === provider).map((account) => account.id)];
+  const accountLabel = (id) => registeredAccounts().find((account) => account.id === id)?.label;
   // A CLI and account as one menu value; the default account is the CLI alone.
   const cliValue = (provider, account) => (account ? `${provider}@${account}` : provider);
   const parseCli = (value) => {

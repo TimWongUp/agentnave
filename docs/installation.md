@@ -610,13 +610,19 @@ Use `"version": 1` and an `"accounts"` array. Each entry needs a unique `id`, a
 `provider`, a short `label`, a unique absolute `dir`, and a boolean `managed`.
 
 - Omit `kind` for a regular Claude named account. Leave the default CLI account out of the file.
-- Set `"kind": "bot"` and `"managed": true` for a bot account. Supported providers are
-  `claude`, `codex`, and `antigravity`. Antigravity bot accounts are supported on macOS and Linux.
-- Create the bot account directory at `~/.agentnave-accounts/<provider>/<id>` and log in there
-  separately. Claude uses `CLAUDE_CONFIG_DIR`, Codex uses `CODEX_HOME`, and Antigravity
+- Set `"kind": "clean"` and `"managed": true` for a clean account. Supported providers are
+  `claude`, `codex`, and `antigravity`. Antigravity clean accounts are supported on macOS and Linux.
+- Set `"shares"` on a clean account to the `id` of a regular account of the same CLI to spend that
+  account's quota; omit it to spend the CLI's default account's. A clean account counts toward that
+  account's concurrency limit and cooldown instead of its own.
+- Create the clean account directory at `~/.agentnave-accounts/<provider>/<id>` and log in there
+  separately. Claude uses `CLAUDE_CONFIG_DIR` (the logged-in path and `dir` must be the same
+  string, so write `dir` as a real absolute path), Codex uses `CODEX_HOME`, and Antigravity
   uses `HOME`. The directory starts without a copy of your personal settings or AgentNave setup.
-- Use `list_members` to find the account id and set `account` on the item in `start_agent.tasks`.
-  A resumed task keeps its original account.
+- For Antigravity, keep `Library` out of that directory, and sign in with the same Google account
+  you normally use. AgentNave sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` for it.
+- Use `list_members` to find the account id and set `account` on a `start_agent.tasks` item, a
+  meeting member, or a seat. A resumed task keeps its original account.
 
 Without the App (Linux, or a host that skips it), the service runs on defaults: each CLI uses its
 own model and effort, the permission tier is `full`, at most 8 CLI runs are active at once (and at

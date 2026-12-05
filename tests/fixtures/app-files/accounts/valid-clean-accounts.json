@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "accounts": [
+    {
+      "id": "work",
+      "provider": "claude",
+      "label": "工作",
+      "dir": "/Users/example/.agentnave-accounts/claude/work",
+      "managed": true
+    },
+    {
+      "id": "clean-claude",
+      "provider": "claude",
+      "label": "干净 Claude",
+      "dir": "/Users/example/.agentnave-accounts/claude/clean-claude",
+      "managed": true,
+      "kind": "clean"
+    },
+    {
+      "id": "clean-claude-work",
+      "provider": "claude",
+      "label": "干净 Claude（与工作共用）",
+      "dir": "/Users/example/.agentnave-accounts/claude/clean-claude-work",
+      "managed": true,
+      "kind": "clean",
+      "shares": "work"
+    },
+    {
+      "id": "clean-codex",
+      "provider": "codex",
+      "label": "干净 Codex",
+      "dir": "/Users/example/.agentnave-accounts/codex/clean-codex",
+      "managed": true,
+      "kind": "clean"
+    },
+    {
+      "id": "clean-agy",
+      "provider": "antigravity",
+      "label": "干净 Antigravity",
+      "dir": "/Users/example/.agentnave-accounts/antigravity/clean-agy",
+      "managed": true,
+      "kind": "clean"
+    }
+  ]
+}

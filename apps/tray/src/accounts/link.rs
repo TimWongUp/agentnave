@@ -118,6 +118,7 @@ pub(super) fn link(
         label,
         dir,
         managed: false,
+        shares: None,
     };
     accounts.push(account.clone());
     save(root, &accounts)?;
