@@ -228,9 +228,8 @@ impl Hosts {
         let missing = state["state"] == "missing" || state["state"] == "external";
         // Another release's copy is replaced, unless it is newer and kept by keeps_newer_skill.
         let version = state["version"].as_str().unwrap_or_default();
-        let outdated = state["state"] == "app"
-            && crate::update::parse(version) != crate::update::parse(VERSION)
-            && !self.keeps_newer_skill(version);
+        let outdated =
+            state["state"] == "app" && version != VERSION && !self.keeps_newer_skill(version);
         if (missing && install_missing) || (outdated && !defer_update) {
             skill::install(
                 path,
@@ -246,13 +245,20 @@ impl Hosts {
     }
     /// Whether an App copy newer than this App stays: an App installed over a newer one must not
     /// push the hosts back to its own Skill while the installed service is at least that new.
-    /// A marker no installed service reaches is an outdated copy.
+    /// A marker no installed service reaches is an outdated copy, except when a failed shell probe
+    /// leaves the fallback uv tool directory unknown.
     pub(super) fn keeps_newer_skill(&self, version: &str) -> bool {
         let copy = crate::update::parse(version);
-        copy > crate::update::parse(VERSION)
-            && self
-                .service_version()
-                .is_some_and(|installed| crate::update::parse(&installed) >= copy)
+        if copy <= crate::update::parse(VERSION) {
+            return false;
+        }
+        match self.service_version() {
+            Some(installed) => crate::update::parse(&installed) >= copy,
+            None => {
+                crate::update::active_tools(&self.context.app).is_none()
+                    && self.shell.as_ref().is_some_and(Result::is_err)
+            }
+        }
     }
     pub(super) fn skill_wanted(&self, id: &str, name: &str) -> bool {
         self.settings[id]["skills"][name] == true

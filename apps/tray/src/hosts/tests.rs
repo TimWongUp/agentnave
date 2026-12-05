@@ -1819,6 +1819,14 @@ fn skill_ownership_links_and_refresh_replace_other_copies_after_a_backup() {
         VERSION
     );
     assert!(skill_backups(&hosts) > backed_up);
+    // Same numeric release with a local suffix must also be replaced so the UI never sticks on
+    // a string mismatch.
+    mark(&format!("{VERSION}+t42"));
+    hosts.refresh();
+    assert_eq!(
+        skill::state(path, &hosts.context.home, skill::MANAGER)["version"],
+        VERSION
+    );
     let site = hosts
         .context
         .home
@@ -1835,7 +1843,21 @@ fn skill_ownership_links_and_refresh_replace_other_copies_after_a_backup() {
         (&shown["version"], &shown["newer"]),
         (&json!("99.0.0"), &json!(true))
     );
-    fs::rename(&newer, &current).unwrap();
+    // If the login-shell probe fails and no active versioned install is present, a missing uv tool
+    // dir cannot prove the service is older; keep the newer copy instead of downgrading it.
+    let hidden = site.join("agentnave-hidden");
+    fs::rename(&newer, &hidden).unwrap();
+    hosts.shell = Some(Err("shell probe timed out".into()));
+    hosts.manual_roots.insert("pi".into());
+    hosts.refresh_probed();
+    let shown = hosts.state(&h)["skill"].clone();
+    assert_eq!(
+        (&shown["version"], &shown["newer"]),
+        (&json!("99.0.0"), &json!(true))
+    );
+    hosts.manual_roots.remove("pi");
+    hosts.shell = None;
+    fs::rename(&hidden, &current).unwrap();
     for keep_entry in [true, false] {
         if !keep_entry {
             fs::remove_file(&h.config).unwrap();
