@@ -82,6 +82,9 @@ jobs:
 
           if runtime_version("src/agentnave/__init__.py") != [version]:
               raise SystemExit("pyproject.toml and agentnave.__version__ must match")
+          cargo_version = tomllib.loads(Path("apps/tray/Cargo.toml").read_text())["package"]["version"]
+          if cargo_version != version:
+              raise SystemExit("pyproject.toml and apps/tray/Cargo.toml version must match")
           previous = tomllib.loads(subprocess.check_output(
               ["git", "show", f"{os.environ['BASE_SHA']}:pyproject.toml"], text=True
           ))["project"]["version"]
@@ -126,7 +129,14 @@ jobs:
       - name: Test
         run: uv run pytest
       - name: Review checks
-        run: uv run python scripts/review_checks.py
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -n "${PR_BASE_SHA:-}" ]; then
+            uv run python scripts/review_checks.py --base "$PR_BASE_SHA"
+          else
+            uv run python scripts/review_checks.py
+          fi
       - name: Build distributions
         run: uv build
       - name: Verify review Skill in sdist

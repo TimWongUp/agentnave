@@ -1,11 +1,12 @@
 """Deterministic checks run before dispatching reviewers (see REVIEW.md).
 
-1. ADR index: every `docs/adr/NNNN-*.md` is listed once in `docs/adr/README.md` and every row
-   links an existing file; each ADR's status line matches its row; every ADR an ADR header says it
-   supersedes, revises or supplements lists it in the index. Failures exit non-zero.
-2. Length hints (only with `--base`): functions over 100 lines (Python, by `ast`) and production
-   files over 1000 lines that the diff from the base newly creates. Hints never fail the run unless
-   `--strict-length` is given.
+1. ADR index (when `docs/adr/` exists): every `docs/adr/NNNN-*.md` is listed once in
+   `docs/adr/README.md` and every row links an existing file; each ADR's status line matches its
+   row; every ADR an ADR header says it supersedes, revises or supplements lists it in the index.
+2. Markdown links: relative links in root and `docs/` / `apps/tray/` agent docs resolve on disk.
+3. Length hints (only with `--base`): functions over 100 lines (Python, by `ast`), production
+   files over 1000 lines, and Rust inline `#[cfg(test)] mod tests` blocks over 100 lines that the
+   diff from the base newly creates. Hints never fail the run unless `--strict-length` is given.
 """
 
 from __future__ import annotations
@@ -23,7 +24,23 @@ ADR_DIR = Path("docs/adr")
 CURRENT_STATUSES = ("已接受", "部分修订", "部分取代")
 MAX_FUNCTION_LINES = 100
 MAX_FILE_LINES = 1000
+MAX_RUST_INLINE_TEST_LINES = 100
 CODE_SUFFIXES = {".py", ".rs", ".js", ".mjs", ".ts"}
+MD_LINK = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
+DOC_LINK_ROOTS = (
+    "AGENTS.md",
+    "REVIEW.md",
+    "GLOSSARY.md",
+    "CONTRIBUTING.md",
+    "docs/context/architecture.md",
+    "docs/provider-integration.md",
+    "docs/testing/windows-native.md",
+    "apps/tray/ART-SOURCES.md",
+    "docs/agents/domain.md",
+    "docs/agents/issue-tracker.md",
+    "docs/agents/release-process.md",
+    "docs/agents/triage-labels.md",
+)
 
 ADR_FILE = re.compile(r"^(\d{4})-.+\.md$")
 NUMBER = re.compile(r"\b(\d{4})\b")
@@ -129,6 +146,10 @@ def _clause_refs(clause: str) -> set[str]:
 def check_adrs(root: Path) -> list[str]:
     adr_dir = root / ADR_DIR
     index = adr_dir / "README.md"
+    if not adr_dir.is_dir() and not index.exists():
+        return []
+    if not index.is_file():
+        return ["docs/adr/README.md: missing ADR index"]
     rows, problems = parse_index(index.read_text(encoding="utf-8"))
     files = {
         match[1]: path.name
@@ -180,6 +201,32 @@ def _status_problems(name: str, status: str | None, row: Row) -> list[str]:
     if first is not None and first[2] not in row.followers:
         return [f"docs/adr/{name}: retired by ADR-{first[2]}, but its index row does not say so"]
     return []
+
+
+def check_markdown_links(root: Path) -> list[str]:
+    """Verify relative markdown links in repo-dev docs resolve to existing files."""
+    problems: list[str] = []
+    for rel in DOC_LINK_ROOTS:
+        path = root / rel
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        for match in MD_LINK.finditer(text):
+            target = match.group(1).split("#", 1)[0].strip()
+            if not target or target.startswith(("http://", "https://", "mailto:")):
+                continue
+            if not (path.parent / target).resolve().exists():
+                problems.append(f"{rel}: broken link target {target!r}")
+    return problems
+
+
+def rust_inline_test_lines(source: str) -> int:
+    """Line count of an inline `#[cfg(test)] mod tests { ... }` tail block in a Rust module."""
+    lines = source.splitlines()
+    for idx, line in enumerate(lines):
+        if "#[cfg(test)]" in line and idx + 1 < len(lines) and "mod tests {" in lines[idx + 1]:
+            return len(lines) - idx
+    return 0
 
 
 def git(root: Path, *args: str) -> str | None:
@@ -247,6 +294,14 @@ def length_hints(root: Path, base: str) -> list[str]:
                     hints.append(
                         f"{path}: function {name} is {lines} lines (limit {MAX_FUNCTION_LINES})"
                     )
+        if path.endswith(".rs"):
+            new_inline = rust_inline_test_lines(new)
+            old_inline = rust_inline_test_lines(old)
+            if new_inline > MAX_RUST_INLINE_TEST_LINES >= old_inline:
+                hints.append(
+                    f"{path}: inline mod tests is {new_inline} lines "
+                    f"(limit {MAX_RUST_INLINE_TEST_LINES}; move to <module>/tests.rs)"
+                )
     return hints
 
 
@@ -261,7 +316,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    problems = check_adrs(args.root)
+    problems = check_adrs(args.root) + check_markdown_links(args.root)
     for problem in problems:
         print(f"error: {problem}")
     hints = length_hints(args.root, args.base) if args.base else []

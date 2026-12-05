@@ -166,3 +166,30 @@ def test_renamed_existing_long_function_and_diverged_base_are_not_reported(
     git(repo, "checkout", "-q", "feature")
     code, out = run(repo, capsys, "--base", "main", "--strict-length")
     assert (code, "hint:" in out) == (0, False)
+
+
+def test_new_long_rust_inline_tests_is_reported(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rust_file = repo / "src" / "inline.rs"
+    rust_file.write_text(
+        "fn ok() {}\n#[cfg(test)]\nmod tests {\n" + "    #[test] fn t() {}\n" * 100 + "}\n",
+        encoding="utf-8",
+    )
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "rust-inline-tests")
+    code, out = run(repo, capsys, "--base", "main~1", "--strict-length")
+    assert code == 1
+    assert "inline mod tests is 103 lines" in out
+
+
+def test_broken_markdown_link_in_root_doc_fails(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_repo(tmp_path)
+    (tmp_path / "AGENTS.md").write_text(
+        "See [missing](docs/does-not-exist.md).\n", encoding="utf-8"
+    )
+    code, out = run(tmp_path, capsys)
+    assert code == 1
+    assert "AGENTS.md: broken link target 'docs/does-not-exist.md'" in out
