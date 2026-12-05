@@ -1,6 +1,6 @@
 # ADR-0143：二楼受控协作与高级编排层
 
-- 状态：已接受
+- 状态：部分修订
 - 日期：2026-12-02
 - 修订 [ADR-0019](0019-no-running-messages.md)：新增受控的轮间授权队列与能力声明式实时 `steer`，不向单轮 stdin 硬塞字节。
 - 修订 [ADR-0024](0024-consolidated-tools-and-private-review.md)：新增 `send_to_agent` 与 `workspace_board` 两个 boss MCP 工具，净增工具数严格 ≤ 2。
@@ -9,6 +9,7 @@
 - 修订 [ADR-0057](0057-boss-answers-native-prompts.md)：子代理受控 `ask` 与原生 CLI 权限弹框物理隔离，互不可代答或伪造；存在待答原生弹框时禁止实时 `steer` 干扰弹框通道。
 - 修订 [ADR-0046](0046-service-history-retention.md)、[ADR-0012](0012-tray-conversation-cleanup.md)：服务自动清理与托盘手动清理删除会话或工作区时同步清理 `mail.db` 对应记录；预览版对 `mail.db` 严格只读隔离。
 - 修订 [ADR-0121](0121-t3-code-orchestration.md)：T3 编排模式隐藏并拒绝 `send_to_agent`，保留 `workspace_board` 给主线程使用，T3 子线程拒绝写入。
+- 2026-12-04 修订：私聊派发入口按 [ADR-0117](0117-private-dispatch-without-skill.md) 合并。
 
 ## 背景
 
@@ -45,7 +46,7 @@
 - 新增 boss MCP 工具 `workspace_board`，支持 `list` / `get` / `propose` / `confirm` / `reject` / `invalidate` / `delete`，写操作校验 `manager_session_id` 工作区所有权。
 - 严格区分 `proposed`（未证实提案）、`confirmed`（仅 boss 可确认）与 `superseded` / `invalidated`；每条必须带 `evidence_ref`，单条值 ≤ 2048 UTF-8 字节，单工作区设数量上限（64 条 `confirmed` / 128 条总计），写前执行 `mask_secrets`。
 - 同一 `fact_key` 出现不同值提案时不静默覆盖，并列保留冲突列表待 boss 裁决。
-- `start_agent` / `start_agents` / `run_round` 支持可选 `board_keys`（具体 key 列表或 `["*"]`，受预算上限约束），将已确认事实以 `content_source: "workspace_board"` 数据边界块挂载进派发上下文；`handover(action="claim")` 回执携带源工作区已确认事实与未解冲突的紧凑概览。
+- `start_agent` 每项和 `run_round` 支持可选 `board_keys`（具体 key 列表或 `["*"]`，受预算上限约束），将已确认事实以 `content_source: "workspace_board"` 数据边界块挂载进派发上下文；`handover(action="claim")` 回执携带源工作区已确认事实与未解冲突的紧凑概览。
 
 ### 4. 能力声明式实时 `steer` 与动态工具投影（Phase 2D）
 

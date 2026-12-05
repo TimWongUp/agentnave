@@ -39,7 +39,9 @@ fn codex_cache_lists_visible_models_by_priority_with_their_efforts() {
     ]});
     let (models, efforts) = parse_codex_cache(&cache.to_string()).unwrap();
     assert_eq!(ids(&models), ["gpt-6.1-sol", "legacy", "gpt-6-luna"]);
-    assert_eq!(models[0], model("gpt-6.1-sol", "GPT-6.1-Sol", false));
+    let mut sol = model("gpt-6.1-sol", "GPT-6.1-Sol", false);
+    sol["aliases"] = json!(["codex/gpt-6.1-sol"]);
+    assert_eq!(models[0], sol);
     assert_eq!(models[1]["efforts"], json!(["low", "ultra"]));
     assert_eq!(models[2]["efforts"], json!(["medium", "max"]));
     assert_eq!(models[2]["effort"], "medium");
@@ -76,6 +78,9 @@ fn codex_reads_the_catalog_its_config_names_before_its_own_cache() {
     .unwrap();
     let (models, _) = codex_models_in(home.path()).unwrap();
     assert_eq!(ids(&models), ["gpt-6.1-terra", "deepseek/deepseek-flash"]);
+    // The other name of one Codex model rides along; another route has none.
+    assert_eq!(models[0]["aliases"], json!(["codex/gpt-6.1-terra"]));
+    assert!(models[1].get("aliases").is_none());
 
     // Without a named catalog, or when the named file is gone, the cache answers.
     std::fs::write(

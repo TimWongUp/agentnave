@@ -244,10 +244,11 @@ fn parse_instance(
         && installed != Some(false);
     let checked_at = parse_checked_at(fields.get("checkedAt"));
     let hidden = hidden_map.get(instance);
-    let models = raw_models
+    let mut models: Vec<Value> = raw_models
         .iter()
         .filter_map(|model| extract_model(model, hidden))
         .collect();
+    crate::model_aliases::annotate(driver, &mut models, "slug");
     Some(ParsedInstance {
         instance: instance.to_owned(),
         driver: driver.to_owned(),

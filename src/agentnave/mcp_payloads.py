@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from agentnave.member_summary import MemberRow
 from agentnave.members import MemberList, ProviderName
 from agentnave.native_prompts import PromptPayload
-from agentnave.orchestration_roles import CustomSeatDifficulty
+from agentnave.orchestration_roles import CustomSeatDifficulty, OrchestrationStatus
 from agentnave.seat_fallbacks import SeatFallback
 from agentnave.store import Unavailable
 from agentnave.transport.artifacts import FileConflict
@@ -27,6 +27,7 @@ class ProviderDetails(BaseModel):
 class MemberListPayload(MemberList):
     # Summary rows per CLI; the expanded provider's model rows (member_summary).
     members: list[MemberRow]  # pyright: ignore[reportIncompatibleVariableOverride]
+    orchestration: OrchestrationStatus | None = None  # pyright: ignore[reportIncompatibleVariableOverride]
     provider_details: ProviderDetails | None = None
 
 
@@ -106,6 +107,12 @@ class DeliveryFields(TypedDict):
     capture_incomplete: NotRequired[bool]
 
 
+class WaitAttachmentFields(TypedDict):
+    attachment_path: NotRequired[str]
+    conclusion: NotRequired[str]
+    output_note: NotRequired[str]
+
+
 class SectionReference(Section):
     ref: NotRequired[str]
 
@@ -138,7 +145,7 @@ class InvocationFields(DeliveryFields):
     warnings: NotRequired[list[str]]
 
 
-class InvocationPayload(InvocationFields):
+class InvocationPayload(InvocationFields, WaitAttachmentFields):
     invocation_id: str
     status: Literal["running", "succeeded", "failed", "blocked", "cancelled"]
     reason: Literal[
@@ -190,17 +197,18 @@ class TaskStartPayload(InvocationFields):
 
 
 class NotStartedPayload(TypedDict):
-    """A start_agents item that started nothing: why, and the seat chosen for it when one was."""
+    """A batch dispatch item that started nothing: why, and the seat chosen for it when one was."""
 
     status: Literal["not_started"]
     error: InvocationErrorPayload
     recommendation: NotRequired[SeatRecommendationPayload]
 
 
-class StartAgentsPayload(TypedDict):
+class BatchStartPayload(TypedDict):
     results: list[TaskStartPayload | NotStartedPayload]  # in the order of the tasks given
     unreceived: NotRequired[list[UnreceivedPayload]]
     next: NotRequired[str]  # only when something started
+    wait: NotRequired[WaitPayload]  # with wait=true, once every task started
 
 
 class InvocationListItem(TypedDict):
@@ -235,7 +243,7 @@ class GroupSeatPayload(TypedDict):
     seat_fallback: NotRequired[SeatFallback]
 
 
-class SeatRunPayload(DeliveryFields):
+class SeatRunPayload(DeliveryFields, WaitAttachmentFields):
     identity: NotRequired[ReplyIdentity]
     seat_id: str
     status: Literal[
@@ -278,7 +286,7 @@ class RoundPayload(TypedDict):
     order: Literal["parallel", "serial"]
     status: Literal["running", "finished", "failed", "cancelled"]
     reason: str
-    elapsed_ms: int
+    elapsed_ms: NotRequired[int]
     seats: list[SeatRunPayload]
     entries: list[CommittedEntryPayload]
     error: NotRequired[str]

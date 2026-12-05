@@ -8,13 +8,31 @@
   // lists of older files; null means any model, now or later.
   const hasPool = (provider) => Object.hasOwn(S.currentDoc.clis?.[provider] || {}, "allowed_models");
   const listedPool = (provider) => S.currentDoc.clis?.[provider]?.allowed_models || null;
-  const outOfPool = (provider, model) => Boolean(listedPool(provider)) && !listedPool(provider).includes(model);
+
+  // One model can go by two names (Codex lists OpenAI models as `codex/X` behind a gateway, `X`
+  // without one); the CLI's listing names the other one as `aliases`. Every check of a saved model
+  // against a list goes through these, so a saved name matches either spelling.
+  const listedEntry = (provider, id) => {
+    const listed = S.detected[provider]?.models || [];
+    return listed.find((m) => m.id === id) || listed.find((m) => m.aliases?.includes(id));
+  };
+  // The listed name of a model; a name the listing lacks stands for itself.
+  const modelKey = (provider, id) => (id && listedEntry(provider, id)?.id) || id;
+  const sameModel = (provider, a, b) => a === b || (Boolean(a) && Boolean(b) && modelKey(provider, a) === modelKey(provider, b));
+  // The list's own spelling of `id`, if it has the model.
+  const findModel = (provider, list, id) => (list || []).find((m) => sameModel(provider, m, id));
+  const hasModel = (provider, list, id) => findModel(provider, list, id) !== undefined;
+  // The name the employee settings already give a model, so one file never holds it twice.
+  const savedName = (provider, id) => (id && findModel(provider, Object.keys(S.currentDoc.clis?.[provider]?.models || {}), id)) || id;
+
+  const outOfPool = (provider, model) => Boolean(listedPool(provider)) && !hasModel(provider, listedPool(provider), model);
   // A saved model the CLI no longer lists. It is marked where it is bound but blocks no save; without
   // a listing (detection pending or failed) nothing counts as unlisted.
-  const unlisted = (provider, model) => Boolean(S.detected[provider]?.models?.length) && !getAllModelIds(provider).includes(model);
+  const unlisted = (provider, model) => Boolean(S.detected[provider]?.models?.length) && !hasModel(provider, getAllModelIds(provider), model);
 
   // A model the App starts configuring keeps the CLI's own default effort until one is chosen (ADR-0028).
   function ensureCliModel(provider, modelId) {
+    modelId = savedName(provider, modelId);
     if (!S.currentDoc.clis) S.currentDoc.clis = {};
     if (!S.currentDoc.clis[provider]) S.currentDoc.clis[provider] = { models: {} };
     if (!S.currentDoc.clis[provider].models) S.currentDoc.clis[provider].models = {};
@@ -35,9 +53,9 @@
 
   // The level the CLI runs one model at when a call names none, if known.
   function cliEffort(provider, modelId) {
-    const listed = (S.detected[provider]?.models || []).find((m) => m.id === modelId);
+    const listed = listedEntry(provider, modelId);
     if (listed?.effort) return listed.effort;
-    return modelId === nativeDefault(provider).model ? nativeDefault(provider).effort : null;
+    return sameModel(provider, modelId, nativeDefault(provider).model) ? nativeDefault(provider).effort : null;
   }
 
   const EFFORT_ORDER = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
@@ -46,11 +64,12 @@
   // configured value a probe no longer lists.
   function effortLevels(provider, modelId) {
     // A model's own list, even an empty one, is what its CLI offers; the CLI's list is the fallback.
-    const own = (S.detected[provider]?.models || []).find((m) => m.id === modelId)?.efforts;
+    const own = listedEntry(provider, modelId)?.efforts;
     const detectedEfforts = Array.isArray(own) ? own : S.detected[provider]?.efforts || [];
-    const shared = S.currentDoc.clis?.[provider]?.models?.[modelId] || {};
+    const saved = savedName(provider, modelId);
+    const shared = S.currentDoc.clis?.[provider]?.models?.[saved] || {};
     const overrides = Object.values(S.currentDoc.modes || {})
-      .map((providers) => providers?.[provider]?.overrides?.[modelId])
+      .map((providers) => providers?.[provider]?.overrides?.[saved])
       .filter(Boolean);
     const levels = new Set(detectedEfforts);
     for (const config of [shared, ...overrides]) {
@@ -92,9 +111,10 @@
   // A scene's effort for one model: its override, else the shared level; "" follows the CLI.
   function sceneEffort(scene, provider, modelId) {
     if (!modelId) return "";
-    const override = S.currentDoc.modes?.[scene]?.[provider]?.overrides?.[modelId];
+    const saved = savedName(provider, modelId);
+    const override = S.currentDoc.modes?.[scene]?.[provider]?.overrides?.[saved];
     if (override && Object.hasOwn(override, "effort")) return override.effort;
-    return S.currentDoc.clis?.[provider]?.models?.[modelId]?.effort || "";
+    return S.currentDoc.clis?.[provider]?.models?.[saved]?.effort || "";
   }
 
   // What one scene runs for one CLI: whether it is used, the default model ("" follows the CLI),
@@ -167,20 +187,22 @@
       return;
     }
     const native = nativeDefault(provider).model;
-    const model = next.model || (next.allowed ? (next.allowed.includes(native) ? native : next.allowed[0]) : "");
+    const picked = next.model || (next.allowed ? findModel(provider, next.allowed, native) ?? next.allowed[0] : "");
+    const model = savedName(provider, picked);
+    const allowed = next.allowed?.map((m) => savedName(provider, m));
     const selection = restrict(scene);
     const conf = (selection[provider] ||= { models: [], overrides: {} });
-    conf.models = next.allowed && !hasPool(provider) ? [...new Set([...next.allowed, model])] : [];
+    conf.models = allowed && !hasPool(provider) ? [...new Set([...allowed, model])] : [];
     if (model) conf.default = model;
     else delete conf.default;
-    for (const m of [model, ...(next.allowed || [])]) if (m) ensureCliModel(provider, m);
+    for (const m of [model, ...(allowed || [])]) if (m) ensureCliModel(provider, m);
   }
 
   // A scene that follows the CLI names the CLI's model once a pool has it, as a model list needs a
   // default. Any other default stays as it is, reported until the user changes it.
   function pinFollowed(provider, conf) {
-    const native = nativeDefault(provider).model;
-    if (conf.default || !listedPool(provider)?.includes(native)) return;
+    const native = findModel(provider, listedPool(provider), nativeDefault(provider).model);
+    if (conf.default || !native) return;
     conf.default = native;
     const shared = S.currentDoc.clis[provider].models[native];
     const effort = savedEffort(provider, native, "");
@@ -188,7 +210,8 @@
   }
 
   // Editing the pool takes over from the scene lists, so they cannot narrow it a second time.
-  function writePool(provider, allowed) {
+  function writePool(provider, picked) {
+    const allowed = picked && [...new Set(picked.map((m) => savedName(provider, m)))];
     for (const m of allowed || []) ensureCliModel(provider, m);
     const cli = ((S.currentDoc.clis ||= {})[provider] ||= { models: {} });
     if (allowed) cli.allowed_models = [...allowed];
@@ -206,6 +229,7 @@
   // cannot unset the shared level, so a scene that follows the CLI holds the shared one.
   function writeEfforts(provider, modelId, wants) {
     if (!modelId) return;
+    modelId = savedName(provider, modelId);
     ensureCliModel(provider, modelId);
     const shared = S.currentDoc.clis[provider].models[modelId];
     let base = wants.task === wants.discussion || !wants.task ? "task"
@@ -342,7 +366,7 @@
   let pickerOpen = null; // "provider/pool" whose model list is open
 
   Object.assign(S, {
-    isRestricted, hasPool, listedPool, outOfPool, unlisted, nativeDefault, cliEffort, effortLevels,
+    isRestricted, hasPool, listedPool, outOfPool, unlisted, modelKey, sameModel, findModel, hasModel, nativeDefault, cliEffort, effortLevels,
     savedEffort, getAllModelIds, sceneEffort, slot, shownPool, isSplit, known, restrict,
     confirmScenes, writePool, edited, setDeepSeekRoute, changeSlot, setProviderEnabled, setSplit
   });

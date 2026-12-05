@@ -1,24 +1,23 @@
-"""MCP Tasks (`io.modelcontextprotocol/tasks`, 2026-07-28): `wait` as a lazily collected
-background task (ADR-0131).
+"""MCP Tasks (`io.modelcontextprotocol/tasks`, 2026-07-28): `wait`, and the wait of
+`start_agent(wait=true)`, as a lazily collected background task (ADR-0131).
 
-Only `wait` becomes a task, and only when the request declares the extension. A task watches
+Only those two become tasks, and only when the request declares the extension. A task watches
 its handles without consuming anything; a `tasks/get` that finds something ready collects it
-exactly as a blocking wait would return it, so cancelling, abandoning or losing a task never
-loses a result. Tasks live in this server process only.
+exactly as the synchronous call would return it, so cancelling, abandoning or losing a task
+never loses a result. Tasks live in this server process only.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
 
 import anyio
@@ -29,14 +28,14 @@ from mcp.shared.exceptions import MCPError
 from mcp_types import INTERNAL_ERROR, INVALID_PARAMS, CallToolRequestParams, RequestParams
 from pydantic import Field
 
-from agentnave.mcp_projection import without_empty_fields
-from agentnave.transport.wait_delivery import WaitDelivery
+from agentnave.mcp_projection import compact_json, without_empty_fields
+from agentnave.transport.wait_delivery import WaitDelivery, budget_wait
 from agentnave.wait_task_status import scan_wait, status_message, ui_language
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver.context import Context
 
-    from agentnave.mcp_payloads import WaitPayload
+    from agentnave.mcp_payloads import TaskStartPayload
     from agentnave.mcp_runtime import Runtime
     from agentnave.mcp_tasks import BlockingWaitKeys
 
@@ -66,6 +65,7 @@ class WaitArguments:
     manager_session_id: str | None
     seq: int | None
     delivery: WaitDelivery = WaitDelivery()
+    gather: bool = False  # start_agent(wait=true): every handle ended, or one needs the boss
 
 
 @dataclass
@@ -81,11 +81,11 @@ _REQUEST: ContextVar[WaitTaskRequest | None] = ContextVar(
 )
 
 
-def wait_task_request() -> WaitTaskRequest | None:
-    """The task slot of a wait tool call that accepts tasks; None otherwise, including the wait
-    a dispatch runs with wait=true, which stays synchronous."""
+def wait_task_request(tool: str = "wait") -> WaitTaskRequest | None:
+    """The task slot of a call to `tool` that accepts tasks; None otherwise. run_round's
+    wait=true stays synchronous."""
     request = _REQUEST.get()
-    return request if request is not None and request.tool == "wait" else None
+    return request if request is not None and request.tool == tool else None
 
 
 def wait_tasks_active() -> bool:
@@ -97,10 +97,10 @@ def _now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-def _tool_result(payload: WaitPayload) -> dict[str, Any]:
-    """The CallToolResult a synchronous wait would have returned (see _Server.call_tool)."""
+def _tool_result(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """The CallToolResult the synchronous call would have returned (see _Server.call_tool)."""
     projected = without_empty_fields(payload)
-    text = json.dumps(projected, ensure_ascii=False, separators=(",", ":"))
+    text = compact_json(projected)
     return {
         "content": [{"type": "text", "text": text}],
         "structuredContent": projected,
@@ -119,6 +119,7 @@ class WaitTask:
     arguments: WaitArguments
     ctx: Context[Runtime]
     keys: BlockingWaitKeys
+    receipt: dict[str, Any] | None = None  # the dispatch receipt a gathering task completes
     task_id: str = field(default_factory=lambda: uuid4().hex)
     status: TaskStatus = "working"
     status_message: str = ""
@@ -175,8 +176,14 @@ class WaitTask:
 
     def refresh(self) -> None:
         """Re-read readiness and the status line; never consumes anything."""
+        from agentnave.mcp_gather import gather_ready
+
         conversations = self.ctx.request_context.lifespan_context.conversations
-        found = scan_wait(conversations, self.arguments.ids, self.arguments.manager_session_id)
+        arguments = self.arguments
+        found = scan_wait(conversations, arguments.ids, arguments.manager_session_id)
+        if arguments.gather:
+            # Part of the batch ending is no handover yet: the line shows who still works.
+            found.ready = gather_ready(conversations, arguments.ids or [])
         self.ready = found.ready
         message = status_message(found, ui_language())
         if message != self.status_message:
@@ -190,24 +197,39 @@ class WaitTask:
         finishing and caching the result (or re-holding the wait) must complete atomically
         so cancelling an in-flight tasks/get never drops delivered results (ADR-0131).
         """
-        from agentnave import mcp_tasks
+        from agentnave import mcp_gather, mcp_tasks
 
         arguments = self.arguments
         with anyio.CancelScope(shield=True):
             self.release()
             token = _REQUEST.set(WaitTaskRequest("tasks/get"))  # guidance for a tasks host
             try:
-                payload = await mcp_tasks.probe_wait(
-                    arguments.ids,
-                    arguments.include_output,
-                    arguments.wait_seconds,
-                    arguments.manager_session_id,
-                    self.ctx,
-                    arguments.delivery,
-                )
+                if arguments.gather:
+                    payload = await mcp_gather.gather_wait(
+                        arguments.ids or [], arguments.manager_session_id, self.ctx
+                    )
+                else:
+                    payload = await mcp_tasks.probe_wait(
+                        arguments.ids,
+                        arguments.include_output,
+                        arguments.wait_seconds,
+                        arguments.manager_session_id,
+                        self.ctx,
+                    )
                 if payload["reason"] == "wait_elapsed" and not self.overdue():
                     self.ready = False
                     self.hold()
+                    return
+                if self.receipt is not None:
+                    await mcp_gather.deliver_gathered(
+                        cast("TaskStartPayload", self.receipt),
+                        payload,
+                        arguments.ids or [],
+                        arguments.manager_session_id,
+                        self.ctx,
+                        besides=self,
+                    )
+                    self.end("completed", result=_tool_result(self.receipt))
                     return
                 payload = await mcp_tasks.finish_wait(
                     payload,
@@ -216,6 +238,7 @@ class WaitTask:
                     manager_session_id=arguments.manager_session_id,
                     ctx=self.ctx,
                 )
+                budget_wait(payload, arguments.delivery, arguments.manager_session_id, self.ctx)
                 self.end("completed", result=_tool_result(payload))
             except ToolError as exc:
                 self.end("completed", result=_tool_error(str(exc)))
@@ -275,6 +298,31 @@ class WaitTaskStore:
         self._tasks[task.task_id] = task
         task.watcher = asyncio.get_running_loop().create_task(self._watch(task))
         return task
+
+    def watched(
+        self,
+        inbox_key: str | None,
+        key_of: Callable[[str | None], str | None],
+        *,
+        besides: WaitTask | None,
+    ) -> set[str] | None:
+        """The handles this boss's other working, still-polled tasks deliver; None when one
+        watches the whole inbox, which covers them all. A task whose lease lapsed delivers
+        nothing, so it covers nothing."""
+        now = time.monotonic()
+        handles: set[str] = set()
+        for task in self._tasks.values():
+            if (
+                task is besides
+                or task.status != "working"
+                or not task.lease_live(now)
+                or key_of(task.arguments.manager_session_id) != inbox_key
+            ):
+                continue
+            if task.arguments.ids is None:
+                return None
+            handles.update(task.arguments.ids)
+        return handles
 
     def notify(self) -> None:
         """The inbox changed: let every watcher re-read readiness."""
@@ -355,13 +403,16 @@ class WaitTaskStore:
                 return
 
 
-def start_wait_task(ctx: Context[Runtime], arguments: WaitArguments) -> WaitTask:
-    """Register a wait task for a wait whose first pass found nothing ready."""
+def start_wait_task(
+    ctx: Context[Runtime], arguments: WaitArguments, receipt: dict[str, Any] | None = None
+) -> WaitTask:
+    """Register a wait task for a wait whose first pass found nothing ready, or for the tasks a
+    dispatch just started (`receipt`, gathering)."""
     from agentnave import mcp_tasks
 
     keys = mcp_tasks.blocking_wait_keys(ctx, arguments.ids, arguments.manager_session_id)
     store = ctx.request_context.lifespan_context.wait_tasks
-    return store.start(WaitTask(arguments, ctx, keys))
+    return store.start(WaitTask(arguments, ctx, keys, receipt))
 
 
 # Protocol
@@ -390,7 +441,8 @@ def _accepts_tasks(ctx: ServerRequestContext[Any, Any]) -> bool:
 
 
 class WaitTasksExtension(Extension):
-    """Serves tasks/get and tasks/cancel and turns an eligible wait into a task."""
+    """Serves tasks/get and tasks/cancel and turns an eligible wait or dispatch wait into a
+    task."""
 
     identifier = EXTENSION
 

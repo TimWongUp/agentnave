@@ -81,7 +81,7 @@ async def test_real_suite_reads_its_own_history_and_checks_the_recalled_token(
 
     suite = Suite(cast("Client", SimpleNamespace(call_tool=call_tool)), tmp_path, ["pi"])
     await suite.start("pi", "hello")
-    assert calls[0][1]["role"] == "real-suite"
+    assert cast(list[dict[str, object]], calls[0][1]["tasks"])[0]["role"] == "real-suite"
     await suite.history()
     read = [
         arguments["conversation_id"] for name, arguments in calls if name == "read_conversation"
@@ -92,7 +92,8 @@ async def test_real_suite_reads_its_own_history_and_checks_the_recalled_token(
     suite.sessions["pi"] = ("session-1", "PI-1234ABCD")
     reply = "PI-1234ABCD\n"
     assert await suite.resume("pi") is None
-    resumed = [arguments for name, arguments in calls if name == "start_agent"][-1]
+    resume_args = [arguments for name, arguments in calls if name == "start_agent"][-1]
+    resumed = cast(list[dict[str, object]], resume_args["tasks"])[0]
     assert resumed["session_id"] == "session-1"
     assert "PI-1234ABCD" not in str(resumed["prompt"])
     reply = "PI-1234ABCE"

@@ -319,6 +319,50 @@ def test_codex_adapter_passes_only_transport_and_explicit_options(
     }
 
 
+def test_codex_adapter_passes_the_spelling_codex_lists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A gateway catalog spells OpenAI models `codex/X`, Codex's own cache `X`: one model."""
+    monkeypatch.setattr(codex, "_DESKTOP_CODEX_PATHS", ())
+    monkeypatch.setattr(codex, "_WINDOWS_DESKTOP_CODEX_PATHS", ())
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    monkeypatch.setattr(codex, "model_list_home", lambda cwd: home)  # pyright: ignore[reportUnknownLambdaType, reportUnknownArgumentType]
+
+    def sent(model: str) -> object:
+        prepared = CodexAdapter().prepare(
+            request(tmp_path, "codex", provider_options={"model": model})
+        )
+        assert prepared.stdin is not None
+        return json.loads(prepared.stdin)["model"]
+
+    def listing(path: Path, *slugs: str) -> None:
+        path.write_text(json.dumps({"models": [{"slug": slug} for slug in slugs]}))
+
+    # Nothing readable: the saved name goes as is.
+    assert sent("gpt-6.2-sol") == "gpt-6.2-sol"
+    assert sent("codex/gpt-6.2-sol") == "codex/gpt-6.2-sol"
+    # Codex's own cache lists bare names.
+    listing(home / "models_cache.json", "gpt-6.2-sol")
+    assert sent("codex/gpt-6.2-sol") == "gpt-6.2-sol"
+    assert sent("gpt-6.2-sol") == "gpt-6.2-sol"
+    # A catalog config.toml names wins over the cache, relative to CODEX_HOME.
+    (home / "config.toml").write_text('model_catalog_json = "gateway.json"\n')
+    listing(home / "gateway.json", "codex/gpt-6.2-sol", "trae-cn/deepseek-v4", "google/gemini")
+    assert sent("gpt-6.2-sol") == "codex/gpt-6.2-sol"
+    assert sent("codex/gpt-6.2-sol") == "codex/gpt-6.2-sol"
+    # Other routes are other models, and a name listed under no spelling stays.
+    assert sent("deepseek-v4") == "deepseek-v4"
+    assert sent("gemini") == "gemini"
+    assert sent("codex/trae-cn/deepseek-v4") == "codex/trae-cn/deepseek-v4"
+    assert sent("gpt-9") == "gpt-9"
+    # An unreadable catalog falls back to the cache; a corrupt list leaves the name alone.
+    (home / "gateway.json").unlink()
+    assert sent("codex/gpt-6.2-sol") == "gpt-6.2-sol"
+    (home / "models_cache.json").write_text("{broken")
+    assert sent("codex/gpt-6.2-sol") == "codex/gpt-6.2-sol"
+
+
 @pytest.mark.parametrize("legacy_git_check", [None, False, True])
 def test_codex_adapter_does_not_supply_model_defaults(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy_git_check: bool | None
@@ -492,28 +536,44 @@ def test_provider_environment_drops_only_what_t3_injected(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     t3_home = tmp_path / "t3"
-    for name in ("ANTIGRAVITY_APP_DATA_DIR", "AGY_ACP_FORCE_FILE_STORAGE"):
+    for name in (
+        "ANTIGRAVITY_APP_DATA_DIR",
+        "AGY_ACP_FORCE_FILE_STORAGE",
+        "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+    ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("T3CODE_HOME", str(t3_home))
     monkeypatch.setenv("SSH_CONNECTION", "127.0.0.1 0 127.0.0.1 0")
     monkeypatch.setenv("BROWSER", "/bin/sh -c 'echo __T3_ANTIGRAVITY_AUTH_URL__ $1'")
     monkeypatch.setenv("GEMINI_HOME", str(t3_home / "userdata/providers/antigravity/p1"))
+    monkeypatch.setenv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
     env = provider_environment(("agy",))
-    assert not {"SSH_CONNECTION", "BROWSER", "GEMINI_HOME"} & set(env)
+    assert not {
+        "SSH_CONNECTION",
+        "BROWSER",
+        "GEMINI_HOME",
+        "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+    } & set(env)
     # The service itself still reads the boss's GEMINI_HOME.
     assert os.environ["GEMINI_HOME"].endswith("p1")
 
     monkeypatch.setenv("SSH_CONNECTION", "10.0.0.2 50000 10.0.0.1 22")
     monkeypatch.setenv("BROWSER", "firefox")
     monkeypatch.setenv("GEMINI_HOME", str(tmp_path / "my-gemini"))
+    monkeypatch.setenv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
     env = provider_environment(("agy",))
     assert env["SSH_CONNECTION"] == "10.0.0.2 50000 10.0.0.1 22"
     assert env["BROWSER"] == "firefox"
     assert env["GEMINI_HOME"] == str(tmp_path / "my-gemini")
+    assert env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] == "1"
 
-    # File-backed credential storage marks T3's profile, whatever GEMINI_HOME it names.
+    # File-backed ACP storage marks T3's profile, stripping both GEMINI_HOME and CLI token storage.
     monkeypatch.setenv("AGY_ACP_FORCE_FILE_STORAGE", "1")
-    assert not {"AGY_ACP_FORCE_FILE_STORAGE", "GEMINI_HOME"} & set(provider_environment(("agy",)))
+    assert not {
+        "AGY_ACP_FORCE_FILE_STORAGE",
+        "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+        "GEMINI_HOME",
+    } & set(provider_environment(("agy",)))
 
 
 @pytest.mark.parametrize("value", [None, False, True])
@@ -1182,19 +1242,24 @@ def test_antigravity_adapter_strips_host_and_t3_acp_env(
 ) -> None:
     monkeypatch.delenv("ANTIGRAVITY_APP_DATA_DIR", raising=False)
     monkeypatch.delenv("AGY_ACP_FORCE_FILE_STORAGE", raising=False)
+    monkeypatch.delenv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", raising=False)
     monkeypatch.delenv("GEMINI_HOME", raising=False)
     adapter = AntigravityAdapter()
     plain = adapter.prepare(request(tmp_path, "antigravity", provider_options=AGY_YOLO))
     assert "ANTIGRAVITY_CONVERSATION_ID" in plain.unset_env
     assert "ANTIGRAVITY_LS_ADDRESS" in plain.unset_env
     assert "ANTIGRAVITY_APP_DATA_DIR" in plain.unset_env
+    assert "AGY_ACP_FORCE_FILE_STORAGE" in plain.unset_env
+    assert "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" not in plain.unset_env
     assert "GEMINI_HOME" not in plain.unset_env
 
     monkeypatch.setenv("ANTIGRAVITY_APP_DATA_DIR", str(tmp_path / "profile/antigravity-acp"))
     from_t3 = adapter.prepare(request(tmp_path, "antigravity", provider_options=AGY_YOLO))
     usage = adapter.usage_query(None)
     assert "GEMINI_HOME" in from_t3.unset_env
+    assert "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" in from_t3.unset_env
     assert usage is not None and "GEMINI_HOME" in usage.unset_env
+    assert "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" in usage.unset_env
 
 
 def test_antigravity_result_falls_back_to_stream_session_id() -> None:

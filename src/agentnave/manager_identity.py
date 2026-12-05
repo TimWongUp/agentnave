@@ -17,11 +17,23 @@ _SESSION_ID_SHELL_ENV = {
     "hermes": "HERMES_SESSION_ID",
 }
 
-# Parameter schemas name the host variable once; full identity rules live in MCP instructions.
-SESSION_ID_DESCRIPTIONS = {
-    name: f"Boss chat ID from {variable}; see MCP instructions."
-    for name, variable in _SESSION_ID_SHELL_ENV.items()
-}
+
+def session_id_description(host: Host) -> str:
+    """The manager_session_id field description, for hosts that do not show MCP instructions."""
+    variable = _SESSION_ID_SHELL_ENV.get(host.name or "")
+    return f"Boss chat ID: this chat's {variable or 'native session ID'}."
+
+
+def session_id_instructions(host: Host) -> str:
+    """Tell the boss which native ID to cache for this chat."""
+    variable = _SESSION_ID_SHELL_ENV.get(host.name or "")
+    origin = f"the shell's {variable}" if variable else "the host's native session ID"
+    timing = (
+        "First look up just AgentNave's start_agent and wait; in that step"
+        if host.name == "codex"
+        else "At the start of each chat,"
+    )
+    return f"{timing} read {origin} once and reuse it as manager_session_id."
 
 
 def session_id_hint(host: Host) -> str:

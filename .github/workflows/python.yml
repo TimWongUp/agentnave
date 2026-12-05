@@ -82,6 +82,11 @@ jobs:
 
           if runtime_version("src/agentnave/__init__.py") != [version]:
               raise SystemExit("pyproject.toml and agentnave.__version__ must match")
+          cargo_version = tomllib.loads(
+              Path("apps/tray/Cargo.toml").read_text(encoding="utf-8")
+          )["package"]["version"]
+          if cargo_version != version:
+              raise SystemExit("pyproject.toml and apps/tray/Cargo.toml version must match")
           previous = tomllib.loads(subprocess.check_output(
               ["git", "show", f"{os.environ['BASE_SHA']}:pyproject.toml"], text=True
           ))["project"]["version"]
@@ -110,6 +115,9 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
           python-version: "3.12"
@@ -126,7 +134,13 @@ jobs:
       - name: Test
         run: uv run pytest
       - name: Review checks
-        run: uv run python scripts/review_checks.py
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: >
+          uv run python -c "import os, subprocess, sys;
+          base = os.environ.get('PR_BASE_SHA');
+          cmd = [sys.executable, 'scripts/review_checks.py', *(['--base', base] if base else [])];
+          raise SystemExit(subprocess.run(cmd).returncode)"
       - name: Build distributions
         run: uv build
       - name: Verify review Skill in sdist

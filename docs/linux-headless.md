@@ -1,7 +1,7 @@
-# 无头 Linux 宿主接入指引（v1.17.0，bot 作 boss）
+# 无头 Linux 宿主接入指引（v1.18.0，bot 作 boss）
 
 > 草稿。适用对象：跑在无图形界面 Linux 上的 bot（例如 Grok Bot），只能通过 **MCP stdio 连接器** 和 **shell** 接入 AgentNave，没有托盘 App。
-> 托盘 App 平时替你写的配置文件，本文教你手写；每个字段都注明出处（适用于 1.17.0）。
+> 托盘 App 平时替你写的配置文件，本文教你手写；每个字段都注明出处（适用于 1.18.0）。
 
 ## 0. 心智模型
 
@@ -15,7 +15,7 @@
 ### 1.1 AgentNave
 
 ```bash
-uv tool install --force --python 3.12 "git+https://github.com/TimWongUp/agentnave.git@v1.17.0"
+uv tool install --force --python 3.12 "git+https://github.com/TimWongUp/agentnave.git@v1.18.0"
 which agentnave-mcp      # 一般是 ~/.local/bin/agentnave-mcp
 ```
 
@@ -151,7 +151,7 @@ cp -a "${AGENTNAVE_DATA_DIR:-$HOME/.agentnave}" "$HOME/agentnave-backup-$(date +
 - 每个分组可另写可选的 `medium`，结构同 `easy`/`hard`，派发用连字符形式的工位前缀加 `-medium`（如 `worker-medium`、`worker-frontend-medium`）；没写的分组不提供中等档，派发 `-medium` 会报错。
 - 专项只提供自己绑定的档，不沿用通用工位；App 里「区分难度」关闭时，两档存的是同一个模型。
 - 各档规则文字与拼装顺序随 Python 包发在 `agentnave/orchestration_rules.json`（用 `"$(uv tool dir)/agentnave/bin/python" -c 'from pathlib import Path; import agentnave; print(Path(agentnave.__file__).with_name("orchestration_rules.json"))'` 查看路径；角色目录数据在同目录 `orchestration_roles.json`）。有 App 时由 App 按其中的 `order.<档位>` 把正文写进宿主的全局规则文件；bot 宿主没有这一步：非只开会档安装 `agentnave-manager` 后，没有规则块时的默认行为见该 skill 的 [`references/headless.md`](../skills/agentnave-manager/references/headless.md)；只开会档安装 `agentnave-meeting`，它没有这个参考文件，须按下述方法手写规则。要用决策模型档、并行写入由 boss 判断、有分歧时主动开会、`lead_only`（boss 只负责编排）、「只开会」（`meetings`，对服务算 `orchestration.enabled=false`）或 `meeting`（`count` 为 2–6，`seats` 可选且长度不超过 `count`，每席为 `{"provider": ...}` 或 `null`，模型与档位由服务按开会场景的员工设置补上）默认席位时，须经用户确认后，按 `orchestration_rules.json` 的 `order.<档位>` 从 `sections`、`switches`、`meeting_defaults`、`enabled_roles` 拼出对应文字放进 bot 的指令入口；`orchestration.json` 里的开关字段和 `meeting` 只供 App 生成规则块，bot 不读这些字段，只按指令入口里的文字执行。旧配置里的 `preset: "parallel"` 服务仍可读，行为等同 `split`。只开会档的「boss 可主动开会」默认关闭，升级后不再主动开会；要恢复，在 `orchestration.json` 设 `"meetings_options": {"meetings": true}`，并按 `order.meetings` 将对应的开启文字写入 bot 指令入口。
-- 派发：`start_agent(seat="explorer-easy", role="具体职责", cwd=..., prompt=...)`，不传 `provider`、`access` 和模型，由服务补齐（Explorer 自动 `access=read`）。
+- 派发：`start_agent(tasks=[{"seat": "explorer-easy", "role": "具体职责", "prompt": ...}], cwd=...)`，不传 `provider`、`access` 和模型，由服务补齐（Explorer 自动 `access=read`）。
 
 ### 3.3 review-slots.json：agentnave-review 评审槽位（ADR-0140）
 
@@ -224,7 +224,7 @@ OTHER=agentnave-meeting; [ "$MAIN" = agentnave-meeting ] && OTHER=agentnave-mana
 ### 5.2 派一个小任务
 
 ```
-start_agent(prompt="回复：好了", seat="explorer-easy", role="自检",
+start_agent(tasks=[{"prompt": "回复：好了", "seat": "explorer-easy", "role": "自检"}],
             cwd="/workspace", manager_session_id="<本聊天的 UUID>")
 wait(ids=["<invocation_id>"], wait_seconds=270, include_output=true)
 ```
@@ -255,9 +255,9 @@ async def main():
                 await s.call_tool(
                     "start_agent",
                     {
-                        "prompt": "回复：好了",
-                        "seat": "explorer-easy",
-                        "role": "自检",
+                        "tasks": [
+                            {"prompt": "回复：好了", "seat": "explorer-easy", "role": "自检"}
+                        ],
                         "cwd": "/tmp",
                         "manager_session_id": SID,
                     },
@@ -309,10 +309,10 @@ Grok Bot 的 box 是一台 Linux 机器，同一用户的所有 bot 共用它，
 - `start_agent` 会返回 `Boss model unknown` 警告，原因见 §8.4。不想看到它，就同时传 `manager_model`；它不影响执行，也不要因为它重复调用。
 
 ### 6.5 安装 skill
-Grok Bot 的全局 skill 仓库在 `/home/box/agent-data/workflows/<name>/SKILL.md`，所有 bot 共用。从 v1.17.0 标签安装：
+Grok Bot 的全局 skill 仓库在 `/home/box/agent-data/workflows/<name>/SKILL.md`，所有 bot 共用。从 v1.18.0 标签安装：
 
 ```bash
-TAG=v1.17.0; DEST="$HOME/agent-data/workflows"; TMP=$(mktemp -d)
+TAG=v1.18.0; DEST="$HOME/agent-data/workflows"; TMP=$(mktemp -d)
 git clone -q --depth 1 --branch $TAG https://github.com/TimWongUp/agentnave.git "$TMP/an"
 MAIN=agentnave-manager            # 只开会档改成 agentnave-meeting
 for s in "$MAIN" agentnave-review; do
@@ -324,7 +324,7 @@ OTHER=agentnave-meeting; [ "$MAIN" = agentnave-meeting ] && OTHER=agentnave-mana
 rm -rf "$TMP"
 ```
 
-（已经有本地仓库的话，也可以用 `git -C <repo> archive v1.17.0 skills/ | tar -x -C "$TMP"` 导出，或者直接从 §4 的 uv 安装目录复制。）
+（已经有本地仓库的话，也可以用 `git -C <repo> archive v1.18.0 skills/ | tar -x -C "$TMP"` 导出，或者直接从 §4 的 uv 安装目录复制。）
 
 ### 6.6 编排
 只用默认的分工协作时，不需要另写宿主规则：按 §3.2 写好 `orchestration.json`（`preset` 设为 `split`，且不写 `apps` 和 `effective_apps`），再装上 `agentnave-manager`（§6.5），bot 在看不到规则块时会按 `agentnave-manager` 的 [`references/headless.md`](../skills/agentnave-manager/references/headless.md) 执行，从 `list_members.orchestration` 选工位传 `seat`。要用决策模型、只开会、并行写入由 boss 判断、主动开会、`lead_only` 或开会默认席位时，在用户确认后按 `orchestration_rules.json` 的 `order` 拼出规则文字放进 bot 的指令入口（§3.2）。

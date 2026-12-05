@@ -19,6 +19,7 @@
   - [ADR-0104](0104-in-app-boss-push.md)：作废 PTY 键入投递条款（含 2026-11-21、2026-11-22 两次自身修订中的 PTY 部分）与「不改变 App 外等待行为」；保留 `inbox/`、`push/` 进程级文件合同与服务侧终态阻断单报规则（第 3 节）。
   - [ADR-0109](0109-in-app-derived-sessions.md) 第 1、3、5、6、7、8 节：派生入口的公布条件、派生说明措辞、一轮的结算与归属、续派忙的定义、`inbox/`／`push/` 新增字段。
 - 沿用：[ADR-0031](0031-prompt-only-orchestration.md)（单向编排靠派发说明约束）、[ADR-0018](0018-office-workspace-desks-and-meeting-rooms.md)（会议条目是数据）、[ADR-0028](0028-follow-cli-default-model.md)、[ADR-0032](0032-cli-permission-tiers.md)、[ADR-0049](0049-service-initiated-termination.md)（到限只提醒，不新增主动终止）、[ADR-0086](0086-windows-claude-interactive.md)、[ADR-0102](0102-agy-native-status.md)（提问仍受阻）、[ADR-0105](0105-codex-app-server-terminal-push.md)、[ADR-0113](0113-chat-desktop-split-out.md)。
+- 2026-12-04 修订：私聊派发入口按 [ADR-0117](0117-private-dispatch-without-skill.md) 合并；第 3 节非 T3 的交互 `agy` CLI 改用后台 MCP `wait`（托盘写入 `tools.wait.background: "always"`），不再运行 `inbox_watch` 加 `wait(0)`，T3 主线程与其余宿主不变。
 
 ## 背景
 
@@ -64,16 +65,16 @@ ADR-0113 之后 AgentNave 回到以 MCP 编排为主。用户提出四个问题�
 |---|---|
 | 支持 MCP Tasks 的 Claude Code 连接（请求声明 `io.modelcontextprotocol/tasks`，T3 除外；终端、VS Code、桌面端本地会话） | `wait` 立即转为后台等待任务，结果到达时 Claude 自己开新一轮（[ADR-0131](0131-wait-as-mcp-task.md)） |
 | Claude 交互会话（入口 `cli`，未关闭后台任务；终端或 App 内终端） | `wait(1500)`（ADR-0084 默认值）：满两分钟转后台，子代理结束时 Claude 自己开新一轮 |
-| agy 交互 TUI（可信判据确认是已验收版本的 agy CLI；终端或 App 内终端） | 派发后照回执运行等待命令，命令返回后 `wait(0)` 收取 |
+| agy 交互 TUI（可信判据确认是已验收版本的 agy CLI，非 T3；终端或 App 内终端） | 托盘配置 `tools.wait.background: "always"`，boss 调 `wait` 后结束本轮，结果到达时 `agy` 带结果唤醒新一轮；超时通知时再调 `wait`，不重派 |
 | Codex（App 内终端，平台支持时） | 私有 app-server 结构化推送（ADR-0105） |
 | 其他情况：Claude 非 `cli` 或关了后台、Antigravity App、判不出版本的 agy、Codex 普通终端、Claude 桌面端、Codex App 等 | 前台 `wait`；Claude `cli` 关了后台时回执明确给 `wait_seconds=270` |
 
 - **Claude 判据**：入口为 `cli`，且环境里没有关闭转后台的变量（`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`、`CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND`，或 `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS` 大于 1500 秒）。
-- **agy 判据**：服务需要一个可信来源区分 agy CLI 与 Antigravity App、并确认版本（例如 MCP `initialize` 的 `clientInfo`，实现时核实）；判不出就给前台 `wait`，不靠试错发现能力。用户的 agy 若每次都要确认 shell 命令，接受这次确认。
+- **agy 判据**：服务沿父进程链核对真实 `agy` 可执行路径、参数与版本，区分交互 `agy` CLI 与 Antigravity App／非交互模式；判不出就给前台 `wait`，不靠试错发现能力。托盘在 macOS 与 Linux 上为非 T3 的 agy 写入 `tools.wait.background: "always"`（保留用户已有值），与服务给交互 `agy` 的收件方式一致；`wait(wait_seconds=0)` 查进展同样以通知返回。版本下限沿用等待命令验收时的 1.5.14；不支持后台工具的旧版会在前台返回同一份结果，按回执照常续等；T3 主线程仍按 [ADR-0121](0121-t3-code-orchestration.md) 走 `inbox_watch`。
 
 **等待命令**。不新增公开入口：服务包内的模块，回执 `next` 给出整条命令——当前服务自己的解释器加 `-I -m agentnave.<模块>`、数据根、服务实例标识（进程号加启动时间）与 opaque 的 boss 键，boss 原样运行。
 
-- 服务在快照里为每个 boss 记三个数：在途工作数、事件序号（有新事件就递增）、已交付序号（`wait` 交出就绪项时推进）。在途数大于 0 时保留快照文件；`start_agent`、`start_agents`、`run_round`、`wait` 返回前同步刷新快照，不留异步窗口。
+- 服务在快照里为每个 boss 记三个数：在途工作数、事件序号（有新事件就递增）、已交付序号（`wait` 交出就绪项时推进）。在途数大于 0 时保留快照文件；`start_agent`、`run_round`、`wait` 返回前同步刷新快照，不留异步窗口。
 - 命令只读快照、按路径重读（发布方原子替换文件），不建 MCP 连接、不收取。退出并打印一行不含正文的原因：
   - `ready`：事件序号大于已交付序号，且 boss 没有正在阻塞的 `wait`；未收的终态优先于在途数归零。
   - `all_done`：在途数为 0 且没有未交付事件。
@@ -117,7 +118,7 @@ ADR-0113 之后 AgentNave 回到以 MCP 编排为主。用户提出四个问题�
 ## 取舍
 
 - **Claude 继续驱动 TUI**：订阅下 `sdk-*` 入口的额度开销及入口名规则仍适用。agy 员工的 ACP 取舍见 ADR-0141。
-- **自唤醒取代键入推送**：宿主自带的唤醒不依赖空闲判定、草稿与按键时序，App 内外行为一致。代价是 agy boss 每次派发后多跑一条后台命令，服务要维护等待模块和快照里的在途计数；非交互宿主仍只能前台等。
+- **自唤醒取代键入推送**：宿主自带的唤醒不依赖空闲判定、草稿与按键时序，App 内外行为一致。代价是 T3 主线程与 Grok boss 每次派发后多跑一条后台命令，服务要维护等待模块和快照里的在途计数；agy 依赖托盘写入的后台工具配置；非交互宿主仍只能前台等。
 - **以用户身份驱动**：子代理更接近真实使用；约束仍全部写在 prompt 里，效果优先，不为隐藏编排另建运行时机制。代价是改写说明后要按 CLI 重新验证遵从度；会议保留 JSON，换来不被伪造边界。
 - **agy 原生提问**：按 ADR-0141 走 boss 代答，沿用 ADR-0057 的权限边界。
 - **等后台任务并提醒**：避免半截结果；常驻服务不会让 boss 永远不知情。到限只提醒、不改变任务状态，代价是 boss 要处理一次提醒，并决定继续等还是按已有回复收尾。

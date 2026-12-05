@@ -130,6 +130,30 @@ async def test_t3_recommend_uses_ollama_without_decision_keys(
 
 
 @pytest.mark.asyncio
+async def test_claude_t3_always_loads_recommend_seat_when_config_is_broken(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mcp.client import Client
+
+    from agentnave import mcp_runtime, t3
+    from agentnave.host import Host
+    from agentnave.mcp_server import mcp
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(mcp_runtime, "HOST", Host("claude", "env"))
+    monkeypatch.setattr(t3, "_cached_mode", "main")
+    (tmp_path / "orchestration.json").write_text('{"version": 1, "preset": "split"}')
+    (tmp_path / "t3-seats.json").write_text("{broken")
+
+    async with Client(mcp) as client:
+        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+        assert tools["recommend_seat"].meta == {"anthropic/alwaysLoad": True}
+        assert not (tools["start_agent"].meta or {}).get("anthropic/alwaysLoad")
+        result = await client.call_tool("recommend_seat", {})
+        assert result.is_error and "config_error:" in str(result.content)
+
+
+@pytest.mark.asyncio
 async def test_t3_recommend_custom_optional_key_and_broken_config_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, systemone: _LocalSystemOne
 ) -> None:
@@ -401,10 +425,10 @@ async def test_t3_staged_may_implement_validation_selection_and_receipts(
 def test_t3_next_switches_candidates_on_quota_failure_but_not_when_state_is_unclear() -> None:
     rejected, quota = T3_RECOMMEND_NEXT.split("(2)")
     assert "creates no task" in rejected and "same clientRequestId" in rejected
-    assert "quota or usage-limit exhaustion" in quota
+    assert "explicit quota or usage limit" in quota
     assert "new clientRequestId" in quota and "worktree is clean" in quota
-    assert "timeout, disconnect, permission denial, or while the task may still be running" in quota
-    assert "When switching is disallowed, all candidates fail, or an item is unavailable" in quota
+    assert "or the blockage" in quota
+    assert "orchestrator_capabilities" not in T3_RECOMMEND_NEXT
 
 
 def test_non_t3_staged_usable_excludes_image_seats() -> None:
@@ -452,7 +476,7 @@ def test_non_t3_staged_usable_excludes_image_seats() -> None:
 def test_antigravity_delegate_next_is_conditional_and_platform_specific() -> None:
     for posix in ("darwin", "linux"):
         text = antigravity_delegate_next(posix)
-        assert "call it directly" in text
+        assert "call delegate_task directly" in text
         assert "clientRequestId" in text
         assert "acp-mcp-call delegate_task - <<'T3_JSON'" in text
         assert "- < payload.json" in text
@@ -460,7 +484,7 @@ def test_antigravity_delegate_next_is_conditional_and_platform_specific() -> Non
         assert "PowerShell" not in text
 
     win = antigravity_delegate_next("win32")
-    assert "call it directly" in win
+    assert "call delegate_task directly" in win
     assert "clientRequestId" in win
     assert "| & $env:T3_ACP_MCP_CALL delegate_task -" in win
     assert "\\uXXXX" in win
@@ -609,3 +633,70 @@ async def test_t3_review_slots_inheritance_no_fallback_unconfigured_and_legacy_a
             mode="split",
             probe_instance=ok,
         )
+
+
+@pytest.mark.asyncio
+async def test_t3_target_takes_the_spelling_the_codex_instance_lists(tmp_path: Path) -> None:
+    """A Codex model saved as `X` or `codex/X` goes out as the instance's cache spells it."""
+    caches = tmp_path / "caches"
+    caches.mkdir()
+
+    def cache(instance: str, driver: str, slugs: list[str]) -> None:
+        models = [{"slug": slug, "name": "private-ignored"} for slug in slugs]
+        (caches / f"{instance}.json").write_text(json.dumps({"driver": driver, "models": models}))
+
+    cache("magpie", "codex", ["codex/gpt-6.2-sol", "trae-cn/deepseek-v4"])
+    cache("own", "codex", ["gpt-6.2-sol"])
+    cache("both", "codex", ["gpt-6.2-sol", "codex/gpt-6.2-sol"])
+    cache("other", "claudeAgent", ["codex/m"])
+    (caches / "broken.json").write_text("{broken")
+    seats = [
+        ("magpie", "gpt-6.2-sol", "codex/gpt-6.2-sol"),
+        ("own", "codex/gpt-6.2-sol", "gpt-6.2-sol"),
+        ("both", "gpt-6.2-sol", "gpt-6.2-sol"),
+        # Another route is a different model; another driver takes one spelling.
+        ("magpie", "deepseek-v4", "deepseek-v4"),
+        ("magpie", "codex/trae-cn/deepseek-v4", "codex/trae-cn/deepseek-v4"),
+        ("other", "m", "m"),
+        # Without a readable list the saved name goes as is.
+        ("broken", "gpt-6.2-sol", "gpt-6.2-sol"),
+        ("missing", "codex/gpt-6.2-sol", "codex/gpt-6.2-sol"),
+    ]
+    from agentnave.t3_cache import instance_models
+
+    probed: list[tuple[str, str]] = []
+
+    def probe(instance: str, model: str) -> InstanceAvailability:
+        probed.append((instance, model))
+        return InstanceAvailability(available=True)
+
+    for instance, saved, expected in seats:
+        doc = T3SeatsFile.model_validate(
+            {
+                "version": 1,
+                "enabled": True,
+                "seats": [
+                    {
+                        "id": "w-easy",
+                        "kind": "worker",
+                        "role": "通用实现",
+                        "description": "简单修改",
+                        "access": "write",
+                        "difficulty": "easy",
+                        "candidates": [{"instance": instance, "model": saved, "options": []}],
+                    }
+                ],
+            }
+        )
+        payload = await recommend_t3_seats(
+            [T3RecommendTask(task="edit", access="write", seat="w-easy")],
+            doc,
+            mode="custom",
+            probe_instance=probe,
+            read_models=lambda name: instance_models(name, home=tmp_path),
+        )
+        [result] = payload.get("results", [])
+        [candidate] = result.get("candidates", [])
+        assert candidate["target"]["model"] == expected, (instance, saved)
+        # Quota windows are checked under the same spelling T3 receives.
+        assert probed.pop() == (instance, expected)

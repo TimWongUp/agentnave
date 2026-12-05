@@ -13,8 +13,10 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from dispatch_args import dispatch_args
 from fake_cli import CLAUDE_OVER_PRINT
 from mcp import Client
+from mcp_types import TextContent
 
 import agentnave.conversations_store as conversations_module
 import agentnave.group as group_module
@@ -172,7 +174,13 @@ def _drop(root: Path, conversation_id: object) -> None:
 
 
 def _seen(seat: object) -> dict[str, object]:
-    return _data(json.loads(str(_data(seat)["output"])))
+    row = _data(seat)
+    text = (
+        Path(path).read_text(encoding="utf-8")
+        if isinstance(path := row.get("attachment_path"), str)
+        else str(row["output"])
+    )
+    return _data(json.loads(text))
 
 
 def _seats(payload: dict[str, object]) -> list[dict[str, object]]:
@@ -445,8 +453,9 @@ async def test_wait_returns_whichever_task_or_round_is_ready(tmp_path: Path) -> 
             client,
             "start_agent",
             {
-                "provider": "claude",
-                "prompt": "Private instruction for you only:\nSLEEP",
+                "tasks": [
+                    {"provider": "claude", "prompt": "Private instruction for you only:\nSLEEP"}
+                ],
                 "cwd": str(tmp_path),
             },
         )
@@ -477,7 +486,11 @@ async def test_wait_returns_whichever_task_or_round_is_ready(tmp_path: Path) -> 
         other = await _call(
             client,
             "start_agent",
-            {"provider": "claude", "prompt": "hi", "cwd": str(tmp_path), "manager_session_id": "b"},
+            {
+                "tasks": [{"provider": "claude", "prompt": "hi"}],
+                "cwd": str(tmp_path),
+                "manager_session_id": "b",
+            },
         )
         # Two inbox waits at once: the second returns immediately instead of stacking.
         both = await asyncio.gather(
@@ -496,8 +509,7 @@ async def test_wait_returns_whichever_task_or_round_is_ready(tmp_path: Path) -> 
             client,
             "start_agent",
             {
-                "provider": "claude",
-                "prompt": "hi",
+                "tasks": [{"provider": "claude", "prompt": "hi"}],
                 "cwd": str(tmp_path),
                 "manager_session_id": "c",
                 "wait": True,
@@ -514,7 +526,7 @@ async def test_wait_returns_whichever_task_or_round_is_ready(tmp_path: Path) -> 
         still_pending = await _call(
             client,
             "start_agent",
-            {"provider": "claude", "prompt": "hi", "cwd": str(tmp_path), "wait": True},
+            {"tasks": [{"provider": "claude", "prompt": "hi"}], "cwd": str(tmp_path), "wait": True},
         )
         assert (
             cast(dict[str, object], still_pending["wait"])["all_finished"] is True
@@ -552,8 +564,9 @@ async def test_blocking_inbox_wait_does_not_stack_and_releases_on_cancel(
             client,
             "start_agent",
             {
-                "provider": "claude",
-                "prompt": "Private instruction for you only:\nSLEEP",
+                "tasks": [
+                    {"provider": "claude", "prompt": "Private instruction for you only:\nSLEEP"}
+                ],
                 "cwd": str(tmp_path),
                 "manager_session_id": "chat-stack",
             },
@@ -562,8 +575,7 @@ async def test_blocking_inbox_wait_does_not_stack_and_releases_on_cancel(
             client,
             "start_agent",
             {
-                "provider": "claude",
-                "prompt": "hi",
+                "tasks": [{"provider": "claude", "prompt": "hi"}],
                 "cwd": str(tmp_path),
                 "manager_session_id": "chat-other",
             },
@@ -602,8 +614,7 @@ async def test_blocking_inbox_wait_does_not_stack_and_releases_on_cancel(
             client,
             "start_agent",
             {
-                "provider": "claude",
-                "prompt": "hi",
+                "tasks": [{"provider": "claude", "prompt": "hi"}],
                 "cwd": str(tmp_path),
                 "manager_session_id": "chat-stack",
             },
@@ -640,8 +651,7 @@ async def test_blocking_inbox_wait_does_not_stack_and_releases_on_cancel(
             client,
             "start_agent",
             {
-                "provider": "claude",
-                "prompt": "done",
+                "tasks": [{"provider": "claude", "prompt": "done"}],
                 "cwd": str(tmp_path),
                 "manager_session_id": "chat-stack",
             },
@@ -675,8 +685,9 @@ async def test_blocking_inbox_wait_receives_mid_wait_dispatch_on_slice(
             client,
             "start_agent",
             {
-                "provider": "claude",
-                "prompt": "Private instruction for you only:\nSLEEP",
+                "tasks": [
+                    {"provider": "claude", "prompt": "Private instruction for you only:\nSLEEP"}
+                ],
                 "cwd": str(tmp_path),
                 "manager_session_id": "chat-slice",
             },
@@ -699,8 +710,7 @@ async def test_blocking_inbox_wait_receives_mid_wait_dispatch_on_slice(
             client,
             "start_agent",
             {
-                "provider": "claude",
-                "prompt": "quick",
+                "tasks": [{"provider": "claude", "prompt": "quick"}],
                 "cwd": str(tmp_path),
                 "manager_session_id": "chat-slice",
             },
@@ -731,7 +741,7 @@ async def test_list_shows_this_chat_and_groups_every_workspace(
             started = await _call(
                 client,
                 "start_agent",
-                {**args, "prompt": "hi", **({"title": title} if title else {})},
+                dispatch_args({**args, "prompt": "hi", **({"title": title} if title else {})}),
             )
             await _wait_task(client, started["invocation_id"])
             ids[boss].append(cast(str, started["invocation_id"]))
@@ -759,7 +769,7 @@ async def test_list_shows_this_chat_and_groups_every_workspace(
 async def test_dispatch_reply_lists_ends_no_wait_has_received(tmp_path: Path) -> None:
     async with Client(mcp) as client:
         start = {"provider": "claude", "cwd": str(tmp_path), "manager_session_id": "u"}
-        quick = await _call(client, "start_agent", {**start, "prompt": "hi"})
+        quick = await _call(client, "start_agent", dispatch_args({**start, "prompt": "hi"}))
         while True:  # let it end without receiving it
             listed = await _call(client, "list", {"manager_session_id": "u"})
             items = cast(list[dict[str, object]], listed["invocations"])
@@ -770,14 +780,16 @@ async def test_dispatch_reply_lists_ends_no_wait_has_received(tmp_path: Path) ->
                 break
             await asyncio.sleep(0.05)
         sleeping = await _call(
-            client, "start_agent", {**start, "prompt": "Private instruction for you only:\nSLEEP"}
+            client,
+            "start_agent",
+            dispatch_args({**start, "prompt": "Private instruction for you only:\nSLEEP"}),
         )
         assert sleeping["unreceived"] == [
             {"id": quick["invocation_id"], "kind": "task", "status": "succeeded"}
         ]
         await _call(client, "wait", {"ids": [quick["invocation_id"]]})
         # Received now; the running task is not listed either.
-        later = await _call(client, "start_agent", {**start, "prompt": "SLEEP"})
+        later = await _call(client, "start_agent", dispatch_args({**start, "prompt": "SLEEP"}))
         assert "unreceived" not in later
         for handle in (sleeping, later):
             await _cancel(client, handle["invocation_id"])
@@ -1056,12 +1068,16 @@ async def test_tasks_are_saved_and_grouped_without_starting_the_viewer(
             client,
             "start_agent",
             {
-                "provider": "claude",
-                "prompt": "one",
+                "tasks": [
+                    {
+                        "provider": "claude",
+                        "prompt": "one",
+                        "provider_options": {"model": "test-model", "effort": "high"},
+                    }
+                ],
                 "manager_model": "gpt-6",
                 "cwd": str(tmp_path),
                 "title": "Job",
-                "provider_options": {"model": "test-model", "effort": "high"},
             },
         )
         assert first["provider"] == "claude"
@@ -1086,11 +1102,11 @@ async def test_tasks_are_saved_and_grouped_without_starting_the_viewer(
             client,
             "start_agent",
             {
-                "provider": "claude",
-                "prompt": "two",
+                "tasks": [
+                    {"provider": "claude", "prompt": "two", "session_id": finished["session_id"]}
+                ],
                 "manager_model": "claude-opus-5",
                 "cwd": str(tmp_path),
-                "session_id": finished["session_id"],
             },
         )
         assert resumed["conversation_id"] == conversation_id
@@ -1121,19 +1137,23 @@ async def test_tasks_are_saved_and_grouped_without_starting_the_viewer(
             client,
             "start_agent",
             {
-                "provider": "claude",
-                "prompt": "Private instruction for you only:\nSLEEP",
+                "tasks": [
+                    {
+                        "provider": "claude",
+                        "prompt": "Private instruction for you only:\nSLEEP",
+                        "session_id": finished["session_id"],
+                    }
+                ],
                 "cwd": str(tmp_path),
-                "session_id": finished["session_id"],
             },
         )
         duplicate = await client.call_tool(
             "start_agent",
             {
-                "provider": "claude",
-                "prompt": "again",
+                "tasks": [
+                    {"provider": "claude", "prompt": "again", "session_id": finished["session_id"]}
+                ],
                 "cwd": str(tmp_path),
-                "session_id": finished["session_id"],
             },
         )
         assert duplicate.is_error and "active invocation" in str(duplicate.content)
@@ -1172,7 +1192,7 @@ async def test_tasks_are_saved_and_grouped_without_starting_the_viewer(
         failing = await _call(
             client,
             "start_agent",
-            {"provider": "claude", "prompt": "FAIL_TASK", "cwd": str(tmp_path)},
+            {"tasks": [{"provider": "claude", "prompt": "FAIL_TASK"}], "cwd": str(tmp_path)},
         )
         # The error result may first wake wait as a blocker; wait again for the end.
         while (await _wait_task(client, failing["invocation_id"]))["status"] == "running":
@@ -2124,14 +2144,14 @@ async def test_native_model_is_saved_and_round_recipients_match_selected_seats(
             client,
             "start_agent",
             {
-                "provider": "claude",
+                "tasks": [{"provider": "claude", "prompt": "REPORT_MODEL"}],
                 "cwd": str(tmp_path),
-                "prompt": "REPORT_MODEL",
                 "manager_session_id": "manager-chat",
             },
         )
         ended = await _wait_task(client, task["invocation_id"])
-        assert ended["model"] == "claude-reported-model"
+        assert "model" not in ended
+        assert "claude-reported-model" in str(_data(ended["identity"])["handle"])
         show = await _open(
             client,
             {
@@ -2300,13 +2320,15 @@ async def test_history_follows_manager_chat_not_shared_mcp_connection(
         return await _call(
             client,
             "start_agent",
-            {
-                "provider": "claude",
-                "prompt": "check",
-                "cwd": str(tmp_path),
-                "manager_session_id": session,
-                **extra,
-            },
+            dispatch_args(
+                {
+                    "provider": "claude",
+                    "prompt": "check",
+                    "cwd": str(tmp_path),
+                    "manager_session_id": session,
+                    **extra,
+                }
+            ),
         )
 
     def saved(result: dict[str, object]) -> dict[str, object]:
@@ -2355,11 +2377,11 @@ async def test_history_follows_manager_chat_not_shared_mcp_connection(
             foreign = await client.call_tool(
                 "start_agent",
                 {
-                    "provider": "claude",
-                    "prompt": "check",
+                    "tasks": [
+                        {"provider": "claude", "prompt": "check", "session_id": foreign_session}
+                    ],
                     "cwd": str(tmp_path),
                     "manager_session_id": "chat-b",
-                    "session_id": foreign_session,
                 },
             )
             assert foreign.is_error and "different manager session" in str(foreign.content)
@@ -2367,11 +2389,15 @@ async def test_history_follows_manager_chat_not_shared_mcp_connection(
         rejected = await client.call_tool(
             "start_agent",
             {
-                "provider": "claude",
-                "prompt": "check",
+                "tasks": [
+                    {
+                        "provider": "claude",
+                        "prompt": "check",
+                        "conversation_id": first["conversation_id"],
+                    }
+                ],
                 "cwd": str(tmp_path),
                 "manager_session_id": "chat-b",
-                "conversation_id": first["conversation_id"],
             },
         )
         assert rejected.is_error and "manager session" in str(rejected.content)
@@ -2381,14 +2407,17 @@ async def test_history_follows_manager_chat_not_shared_mcp_connection(
         assert saved(after_restart)["manager_session"] == session
         monkeypatch.delenv("AGENTNAVE_HOST_SESSION_ID")
         unknown = await client.call_tool(
-            "start_agent", {"provider": "claude", "prompt": "check", "cwd": str(tmp_path)}
+            "start_agent",
+            {"tasks": [{"provider": "claude", "prompt": "check"}], "cwd": str(tmp_path)},
         )
         assert unknown.is_error and "needs manager_session_id" in str(unknown.content)
         # The desk's running new thread would reject the default continuation below.
         await _wait_task(client, after_restart["invocation_id"])
         monkeypatch.setenv("AGENTNAVE_HOST_SESSION_ID", "chat-a")
         from_env = await _call(
-            client, "start_agent", {"provider": "claude", "prompt": "check", "cwd": str(tmp_path)}
+            client,
+            "start_agent",
+            {"tasks": [{"provider": "claude", "prompt": "check"}], "cwd": str(tmp_path)},
         )
         assert saved(from_env)["manager_session"] == session
         # A per-call identity must not become shared mutable state on the MCP connection.
@@ -2479,12 +2508,14 @@ async def test_preupgrade_shared_session_belongs_only_to_earliest_recording_work
             for extra in ({}, {"provider": "claude", "cwd": str(tmp_path)}):
                 rejected = await client.call_tool(
                     "start_agent",
-                    {
-                        "prompt": "check",
-                        "manager_session_id": loser,
-                        "session_id": session_id,
-                        **extra,
-                    },
+                    dispatch_args(
+                        {
+                            "prompt": "check",
+                            "manager_session_id": loser,
+                            "session_id": session_id,
+                            **extra,
+                        }
+                    ),
                 )
                 assert rejected.is_error and "different manager session" in str(rejected.content)
                 assert "forward" in str(rejected.content)
@@ -2492,11 +2523,9 @@ async def test_preupgrade_shared_session_belongs_only_to_earliest_recording_work
                 client,
                 "start_agent",
                 {
-                    "provider": "claude",
-                    "prompt": "check",
+                    "tasks": [{"provider": "claude", "prompt": "check", "session_id": session_id}],
                     "cwd": str(tmp_path),
                     "manager_session_id": winner,
-                    "session_id": session_id,
                 },
             )
             await _wait_task(client, allowed["invocation_id"])
@@ -2568,7 +2597,7 @@ async def test_handover_opens_a_workspace_for_a_chat_that_never_dispatched(
         task = await _call(
             client,
             "start_agent",
-            {"provider": "claude", "prompt": "x", "cwd": str(tmp_path), "manager_session_id": "chat-b"},
+            {"tasks": [{"provider": "claude", "prompt": "x"}], "cwd": str(tmp_path), "manager_session_id": "chat-b"},
         )  # fmt: skip
         await _wait_task(client, task["invocation_id"])
         own_workspace = _state(data_root, task["conversation_id"])["manager_session"]
@@ -2641,13 +2670,13 @@ async def test_handover_links_workspaces_allows_direct_forward_and_warns_old_bos
         ok_task = await _call(
             client,
             "start_agent",
-            {"provider": "claude", "prompt": "ok-body", "cwd": str(tmp_path), "manager_session_id": "chat-a"},
+            {"tasks": [{"provider": "claude", "prompt": "ok-body"}], "cwd": str(tmp_path), "manager_session_id": "chat-a"},
         )  # fmt: skip
         ok_done = await _wait_task(client, ok_task["invocation_id"])
         bad_task = await _call(
             client,
             "start_agent",
-            {"provider": "claude", "prompt": "FAIL_TASK", "cwd": str(tmp_path), "manager_session_id": "chat-a"},
+            {"tasks": [{"provider": "claude", "prompt": "FAIL_TASK"}], "cwd": str(tmp_path), "manager_session_id": "chat-a"},
         )  # fmt: skip
         await _wait_task(client, bad_task["invocation_id"])
         workspace = str(_state(data_root, group)["manager_session"])
@@ -2719,11 +2748,9 @@ async def test_handover_links_workspaces_allows_direct_forward_and_warns_old_bos
         bad_fwd = await client.call_tool(
             "start_agent",
             {
-                "provider": "claude",
-                "prompt": "use failed",
+                "tasks": [{"provider": "claude", "prompt": "use failed", "forward": [bad_msg_id]}],
                 "cwd": str(tmp_path),
                 "manager_session_id": "chat-b",
-                "forward": [bad_msg_id],
             },
         )
         assert bad_fwd.is_error
@@ -2731,11 +2758,15 @@ async def test_handover_links_workspaces_allows_direct_forward_and_warns_old_bos
             client,
             "start_agent",
             {
-                "provider": "claude",
-                "prompt": "continue here",
+                "tasks": [
+                    {
+                        "provider": "claude",
+                        "prompt": "continue here",
+                        "forward": [entry_id, ok_msg_id],
+                    }
+                ],
                 "cwd": str(tmp_path),
                 "manager_session_id": "chat-b",
-                "forward": [entry_id, ok_msg_id],
             },
         )
         forwarded_done = await _wait_task(client, forwarded["invocation_id"])
@@ -2749,11 +2780,9 @@ async def test_handover_links_workspaces_allows_direct_forward_and_warns_old_bos
         reverse_fwd = await client.call_tool(
             "start_agent",
             {
-                "provider": "claude",
-                "prompt": "reverse",
+                "tasks": [{"provider": "claude", "prompt": "reverse", "forward": [b_msg_id]}],
                 "cwd": str(tmp_path),
                 "manager_session_id": "chat-a",
-                "forward": [b_msg_id],
             },
         )
         assert reverse_fwd.is_error and "not in this manager workspace" in str(reverse_fwd.content)
@@ -2766,11 +2795,9 @@ async def test_handover_links_workspaces_allows_direct_forward_and_warns_old_bos
         transitive_fwd = await client.call_tool(
             "start_agent",
             {
-                "provider": "claude",
-                "prompt": "transitive",
+                "tasks": [{"provider": "claude", "prompt": "transitive", "forward": [ok_msg_id]}],
                 "cwd": str(tmp_path),
                 "manager_session_id": "chat-c",
-                "forward": [ok_msg_id],
             },
         )
         assert transitive_fwd.is_error and "not in this manager workspace" in str(
@@ -2788,7 +2815,7 @@ async def test_handover_links_workspaces_allows_direct_forward_and_warns_old_bos
         second_dispatch = await _call(
             client,
             "start_agent",
-            {"provider": "claude", "prompt": "after", "cwd": str(tmp_path), "manager_session_id": "chat-a"},
+            {"tasks": [{"provider": "claude", "prompt": "after"}], "cwd": str(tmp_path), "manager_session_id": "chat-a"},
         )  # fmt: skip
         assert "warnings" not in second_dispatch
         await _wait_task(client, second_dispatch["invocation_id"])
@@ -2799,14 +2826,14 @@ async def test_handover_links_workspaces_allows_direct_forward_and_warns_old_bos
         warned_task = await _call(
             client,
             "start_agent",
-            {"provider": "claude", "prompt": "again", "cwd": str(tmp_path), "manager_session_id": "chat-a"},
+            {"tasks": [{"provider": "claude", "prompt": "again"}], "cwd": str(tmp_path), "manager_session_id": "chat-a"},
         )  # fmt: skip
         assert "warnings" in warned_task and workspace in str(warned_task["warnings"])
         await _wait_task(client, warned_task["invocation_id"])
         unwarned_task = await _call(
             client,
             "start_agent",
-            {"provider": "claude", "prompt": "quiet", "cwd": str(tmp_path), "manager_session_id": "chat-a"},
+            {"tasks": [{"provider": "claude", "prompt": "quiet"}], "cwd": str(tmp_path), "manager_session_id": "chat-a"},
         )  # fmt: skip
         assert "warnings" not in unwarned_task
         await _wait_task(client, unwarned_task["invocation_id"])
@@ -2823,7 +2850,7 @@ async def test_legacy_transferred_workspace_stays_compatible_without_affecting_n
         first = await _call(
             client,
             "start_agent",
-            {"provider": "claude", "prompt": "x", "cwd": str(tmp_path), "manager_session_id": "chat-a"},
+            {"tasks": [{"provider": "claude", "prompt": "x"}], "cwd": str(tmp_path), "manager_session_id": "chat-a"},
         )  # fmt: skip
         await _wait_task(client, first["invocation_id"])
         legacy_ws = str(_state(data_root, first["conversation_id"])["manager_session"])
@@ -2852,7 +2879,7 @@ async def test_legacy_transferred_workspace_stays_compatible_without_affecting_n
         b_task = await _call(
             client,
             "start_agent",
-            {"provider": "claude", "prompt": "b", "cwd": str(tmp_path), "manager_session_id": "chat-b"},
+            {"tasks": [{"provider": "claude", "prompt": "b"}], "cwd": str(tmp_path), "manager_session_id": "chat-b"},
         )  # fmt: skip
         await _wait_task(client, b_task["invocation_id"])
         assert _state(data_root, b_task["conversation_id"])["manager_session"] == legacy_ws
@@ -2860,7 +2887,7 @@ async def test_legacy_transferred_workspace_stays_compatible_without_affecting_n
         a_fresh = await _call(
             client,
             "start_agent",
-            {"provider": "claude", "prompt": "a", "cwd": str(tmp_path), "manager_session_id": "chat-a"},
+            {"tasks": [{"provider": "claude", "prompt": "a"}], "cwd": str(tmp_path), "manager_session_id": "chat-a"},
         )  # fmt: skip
         await _wait_task(client, a_fresh["invocation_id"])
         new_a_ws = str(_state(data_root, a_fresh["conversation_id"])["manager_session"])
@@ -2878,7 +2905,7 @@ async def test_legacy_transferred_workspace_stays_compatible_without_affecting_n
         a_continues = await _call(
             client,
             "start_agent",
-            {"provider": "claude", "prompt": "stay", "cwd": str(tmp_path), "manager_session_id": "chat-a"},
+            {"tasks": [{"provider": "claude", "prompt": "stay"}], "cwd": str(tmp_path), "manager_session_id": "chat-a"},
         )  # fmt: skip
         await _wait_task(client, a_continues["invocation_id"])
         assert _state(data_root, a_continues["conversation_id"])["manager_session"] == new_a_ws
@@ -2900,7 +2927,7 @@ async def test_new_workspace_registration_failure_leaves_no_conversation(
             "cwd": str(tmp_path),
             "manager_session_id": "chat-a",
         }
-        first = await _call(client, "start_agent", args)
+        first = await _call(client, "start_agent", dispatch_args(args))
         await _wait_task(client, first["invocation_id"])
         legacy_ws = str(_state(data_root, first["conversation_id"])["manager_session"])
         boss_a = boss_key(None, "chat-a")
@@ -2918,7 +2945,7 @@ async def test_new_workspace_registration_failure_leaves_no_conversation(
         locks_before = set((data_root / "locks").glob("*"))
 
         monkeypatch.setattr(Database, "register", fail_register)
-        result = await client.call_tool("start_agent", args)
+        result = await client.call_tool("start_agent", dispatch_args(args))
         assert result.is_error and "register failed" in str(result.content)
         with sqlite3.connect(data_root / "agentnave.db") as db:
             assert db.execute("SELECT count(*) FROM conversations").fetchone()[0] == 1
@@ -2934,10 +2961,8 @@ async def test_desk_role_is_validated_and_saved_with_tasks_and_seats(
             client,
             "start_agent",
             {
-                "provider": "claude",
-                "prompt": "one",
+                "tasks": [{"provider": "claude", "prompt": "one", "role": "  reviewer  "}],
                 "cwd": str(tmp_path),
-                "role": "  reviewer  ",
             },
         )
         await _wait_task(client, started["invocation_id"])
@@ -2967,13 +2992,19 @@ async def test_desk_role_is_validated_and_saved_with_tasks_and_seats(
         blank = await _call(
             client,
             "start_agent",
-            {"provider": "claude", "prompt": "one", "cwd": str(tmp_path), "role": "   "},
+            {
+                "tasks": [{"provider": "claude", "prompt": "one", "role": "   "}],
+                "cwd": str(tmp_path),
+            },
         )
         assert _state(data_root, str(blank["conversation_id"]))["tasks"][0]["role"] is None
         for role in ("x" * 41, "bad\nrole", "bad\trole"):
             result = await client.call_tool(
                 "start_agent",
-                {"provider": "claude", "prompt": "one", "cwd": str(tmp_path), "role": role},
+                {
+                    "tasks": [{"provider": "claude", "prompt": "one", "role": role}],
+                    "cwd": str(tmp_path),
+                },
             )
             assert result.is_error and "role" in str(result.content)
         rejected = await client.call_tool(
@@ -3003,17 +3034,21 @@ async def test_desk_access_is_recorded_but_never_enforced(tmp_path: Path, data_r
         return {**base, **extra}
 
     async with Client(mcp) as client:
-        explorer = await _call(client, "start_agent", task(access="read"))
+        explorer = await _call(client, "start_agent", dispatch_args(task(access="read")))
         assert explorer["access"] == "read"
         ended = await _wait_task(client, explorer["invocation_id"])
         # A different declaration on the same thread is recorded, never rejected.
         writer = await _call(
-            client, "start_agent", task(access="write", session_id=str(ended["session_id"]))
+            client,
+            "start_agent",
+            dispatch_args(task(access="write", session_id=str(ended["session_id"]))),
         )
         assert writer["access"] == "write"
         assert writer["conversation_id"] == explorer["conversation_id"]
         await _wait_task(client, writer["invocation_id"])
-        plain = await _call(client, "start_agent", task(session_id=str(ended["session_id"])))
+        plain = await _call(
+            client, "start_agent", dispatch_args(task(session_id=str(ended["session_id"])))
+        )
         assert "access" not in plain
         await _wait_task(client, plain["invocation_id"])
         tasks = cast(
@@ -3060,7 +3095,7 @@ async def test_app_limit_caps_cli_runs_across_tasks_and_seats(
         sleeping = await _call(
             client,
             "start_agent",
-            {**task, "prompt": "Private instruction for you only:\nSLEEP"},
+            dispatch_args({**task, "prompt": "Private instruction for you only:\nSLEEP"}),
         )
         # One run is active: a parallel round of two would make three, a serial one only two.
         blocked = await client.call_tool(
@@ -3074,13 +3109,17 @@ async def test_app_limit_caps_cli_runs_across_tasks_and_seats(
         )
         await _wait(client, serial["round_id"])
         second = await _call(
-            client, "start_agent", {**task, "prompt": "Private instruction for you only:\nSLEEP"}
+            client,
+            "start_agent",
+            dispatch_args({**task, "prompt": "Private instruction for you only:\nSLEEP"}),
         )
-        third = await client.call_tool("start_agent", {**task, "prompt": "three"})
+        third = await client.call_tool("start_agent", dispatch_args({**task, "prompt": "three"}))
         assert third.is_error and "2 CLI runs are active" in str(third.content)
         for invalid in ({"version": 1, "max_running": 0}, {"version": True, "max_running": 2}):
             settings.write_text(json.dumps(invalid))
-            broken = await client.call_tool("start_agent", {**task, "prompt": "four"})
+            broken = await client.call_tool(
+                "start_agent", dispatch_args({**task, "prompt": "four"})
+            )
             assert broken.is_error and "Repair it in the AgentNave App" in str(broken.content)
             assert "fix or remove" in str(broken.content)
         await _cancel(client, sleeping["invocation_id"])
@@ -3120,11 +3159,11 @@ async def test_account_limit_covers_private_runs_resumes_and_parallel_rounds(
                 "seats": [{"id": seat, "provider": "claude"} for seat in ("a", "b")],
             },
         )
-        done = await _call(client, "start_agent", {**task, "prompt": "one"})
+        done = await _call(client, "start_agent", dispatch_args({**task, "prompt": "one"}))
         session = (await _wait_task(client, done["invocation_id"]))["session_id"]
         assert _claude_slots(data_root) == 0  # a finished run holds nothing, kept or not
 
-        first = await _call(client, "start_agent", {**task, "prompt": sleep})
+        first = await _call(client, "start_agent", dispatch_args({**task, "prompt": sleep}))
         round_input = {"group_id": show["group_id"], "seats": ["a", "b"], "prompt": "go"}
         refused = await client.call_tool("run_round", round_input)
         assert refused.is_error and "allows 2 concurrent runs" in str(refused.content)
@@ -3132,9 +3171,9 @@ async def test_account_limit_covers_private_runs_resumes_and_parallel_rounds(
         assert _claude_slots(data_root) == 1  # nothing of the round started
 
         second = await _call(
-            client, "start_agent", {**task, "prompt": sleep, "session_id": session}
+            client, "start_agent", dispatch_args({**task, "prompt": sleep, "session_id": session})
         )
-        third = await client.call_tool("start_agent", {**task, "prompt": "three"})
+        third = await client.call_tool("start_agent", dispatch_args({**task, "prompt": "three"}))
         assert third.is_error and "claude default account allows 2" in str(third.content)
         await _cancel(client, second["invocation_id"])
         await _cancel(client, first["invocation_id"])
@@ -3314,7 +3353,7 @@ async def test_studio_enforces_discussion_defaults_before_saving(
             == saved["manager_session"]
         )
         result = await client.call_tool(
-            "start_agent", {"provider": "claude", "prompt": "x", "cwd": str(tmp_path)}
+            "start_agent", {"tasks": [{"provider": "claude", "prompt": "x"}], "cwd": str(tmp_path)}
         )
         assert result.is_error and "excluded by this host" in str(result.content)
         assert mcp_server.PROVIDER_SELECTION in str(result.content)
@@ -3338,7 +3377,10 @@ async def test_studio_enforces_discussion_defaults_before_saving(
         path.write_text("{", encoding="utf-8")
         for tool, arguments in (
             ("run_round", {"title": "Broken", "isolated": True, "members": seats}),
-            ("start_agent", {"provider": "claude", "prompt": "x", "cwd": str(tmp_path)}),
+            (
+                "start_agent",
+                {"tasks": [{"provider": "claude", "prompt": "x"}], "cwd": str(tmp_path)},
+            ),
         ):
             result = await client.call_tool(tool, arguments)
             assert result.is_error and "AgentNave App" in str(result.content)
@@ -3377,8 +3419,9 @@ async def test_studio_records_defaulted_tasks_and_live_manager(
             client,
             "start_agent",
             {
-                "provider": "claude",
-                "prompt": "Private instruction for you only:\nSLEEP",
+                "tasks": [
+                    {"provider": "claude", "prompt": "Private instruction for you only:\nSLEEP"}
+                ],
                 "cwd": str(tmp_path),
             },
         )
@@ -3504,13 +3547,15 @@ async def test_start_agent_injects_forwarded_messages_and_saves_the_reference(
         return await _call(
             client,
             "start_agent",
-            {
-                "provider": "claude",
-                "prompt": "one",
-                "cwd": str(tmp_path),
-                "manager_session_id": "chat-a",
-                **extra,
-            },
+            dispatch_args(
+                {
+                    "provider": "claude",
+                    "prompt": "one",
+                    "cwd": str(tmp_path),
+                    "manager_session_id": "chat-a",
+                    **extra,
+                }
+            ),
         )
 
     async with Client(mcp) as client:
@@ -3570,18 +3615,20 @@ async def test_forward_rejects_unusable_task_references(tmp_path: Path, data_roo
         }
         if session is not None:
             arguments["manager_session_id"] = session
-        return await _call(client, "start_agent", arguments)
+        return await _call(client, "start_agent", dispatch_args(arguments))
 
     async def rejected(client: Client, **extra: object) -> str:
         result = await client.call_tool(
             "start_agent",
-            {
-                "provider": "claude",
-                "prompt": "blocked",
-                "cwd": str(tmp_path),
-                "manager_session_id": "chat-a",
-                **extra,
-            },
+            dispatch_args(
+                {
+                    "provider": "claude",
+                    "prompt": "blocked",
+                    "cwd": str(tmp_path),
+                    "manager_session_id": "chat-a",
+                    **extra,
+                }
+            ),
         )
         assert result.is_error, result
         return str(result.content)
@@ -3622,11 +3669,9 @@ async def test_forward_rejects_pending_discarded_and_absent_entries(
         result = await client.call_tool(
             "start_agent",
             {
-                "provider": "claude",
-                "prompt": "blocked",
+                "tasks": [{"provider": "claude", "prompt": "blocked", "forward": [message_id]}],
                 "cwd": str(tmp_path),
                 "manager_session_id": "test-chat",
-                "forward": [message_id],
             },
         )
         assert result.is_error, result
@@ -3849,8 +3894,7 @@ async def test_forward_ids_resolve_after_restart(tmp_path: Path, data_root: Path
             client,
             "start_agent",
             {
-                "provider": "claude",
-                "prompt": "one",
+                "tasks": [{"provider": "claude", "prompt": "one"}],
                 "cwd": str(tmp_path),
                 "manager_session_id": "test-chat",
             },
@@ -3883,12 +3927,16 @@ async def test_forward_ids_resolve_after_restart(tmp_path: Path, data_root: Path
             client,
             "start_agent",
             {
-                "provider": "claude",
-                "prompt": "two",
+                "tasks": [
+                    {
+                        "provider": "claude",
+                        "prompt": "two",
+                        "role": "reviewer",
+                        "forward": [task_id, answer_id],
+                    }
+                ],
                 "cwd": str(tmp_path),
                 "manager_session_id": "test-chat",
-                "role": "reviewer",
-                "forward": [task_id, answer_id],
             },
         )
         ready = await _call(client, "wait", {"ids": [target["invocation_id"]]})
@@ -4064,8 +4112,9 @@ async def test_native_prompt_inbox_validation_ownership_and_audit(
             client,
             "start_agent",
             {
-                "provider": "claude",
-                "prompt": "QUESTION_CASE" if question else "work",
+                "tasks": [
+                    {"provider": "claude", "prompt": "QUESTION_CASE" if question else "work"}
+                ],
                 "cwd": str(tmp_path),
                 "title": "Native prompts",
                 "manager_session_id": "owner",
@@ -4181,8 +4230,7 @@ async def test_final_task_save_keeps_the_prompt_audit_when_intermediate_saves_fa
             client,
             "start_agent",
             {
-                "provider": "claude",
-                "prompt": "work",
+                "tasks": [{"provider": "claude", "prompt": "work"}],
                 "cwd": str(tmp_path),
                 "title": "Audit",
                 "manager_session_id": "owner",
@@ -4438,11 +4486,15 @@ async def test_private_identity_receipts_live_history_and_native_alias_agree(
             client,
             "start_agent",
             {
-                "provider": "claude",
-                "provider_options": {"model": "declared/model"},
-                "prompt": "REPORT_MODEL",
+                "tasks": [
+                    {
+                        "provider": "claude",
+                        "provider_options": {"model": "declared/model"},
+                        "prompt": "REPORT_MODEL",
+                        "role": "实现",
+                    }
+                ],
                 "cwd": str(tmp_path),
-                "role": "实现",
                 "manager_session_id": "names",
             },
         )
@@ -4453,25 +4505,28 @@ async def test_private_identity_receipts_live_history_and_native_alias_agree(
         }
         ended = await _wait_task(client, started["invocation_id"])
         end_name = _data(ended["identity"])
-        assert end_name == {
-            "handle": "@claude-reported-model·Claude Code·实现",
-            "model_source": "native",
-        }
+        assert end_name == {"handle": "@claude-reported-model·Claude Code·实现"}
         history = await _call(
             client, "read_conversation", {"conversation_id": started["conversation_id"]}
         )
         saved = _views(data_root, started["conversation_id"])["director"]["tasks"][0]
-        assert _data(cast(list[object], history["tasks"])[0])["identity"] == end_name
+        assert _data(cast(list[object], history["tasks"])[0])["identity"] == (
+            end_name | {"model_source": "native"}
+        )
         assert end_name.items() <= saved["identity"].items()
         second = await _call(
             client,
             "start_agent",
             {
-                "provider": "claude",
-                "provider_options": {"model": "other/request"},
-                "prompt": "LIVE_REPORT_MODEL",
+                "tasks": [
+                    {
+                        "provider": "claude",
+                        "provider_options": {"model": "other/request"},
+                        "prompt": "LIVE_REPORT_MODEL",
+                        "role": "实现",
+                    }
+                ],
                 "cwd": str(tmp_path),
-                "role": "实现",
                 "manager_session_id": "names",
             },
         )
@@ -4507,11 +4562,11 @@ async def test_private_identity_receipts_live_history_and_native_alias_agree(
             client,
             "start_agent",
             {
-                "provider": "claude",
-                "prompt": "check",
+                "tasks": [
+                    {"provider": "claude", "prompt": "check", "forward": [ended["message_id"]]}
+                ],
                 "cwd": str(tmp_path),
                 "manager_session_id": "names",
-                "forward": [ended["message_id"]],
             },
         )
         target_result = await _wait_task(client, target["invocation_id"])
@@ -5146,10 +5201,8 @@ async def test_isolated_task_rollbacks_resume_summary_errors_and_warnings(
             client,
             "start_agent",
             {
-                "provider": "claude",
-                "prompt": "first turn",
+                "tasks": [{"provider": "claude", "prompt": "first turn", "isolation": {}}],
                 "cwd": str(sub),
-                "isolation": {},
                 "manager_session_id": "boss-1",
             },
         )
@@ -5177,8 +5230,7 @@ async def test_isolated_task_rollbacks_resume_summary_errors_and_warnings(
             client,
             "start_agent",
             {
-                "prompt": "resumed turn",
-                "session_id": session_id,
+                "tasks": [{"prompt": "resumed turn", "session_id": session_id}],
                 "manager_session_id": "boss-1",
             },
         )
@@ -5201,8 +5253,7 @@ async def test_isolated_task_rollbacks_resume_summary_errors_and_warnings(
             client,
             "start_agent",
             {
-                "provider": "claude",
-                "prompt": "plain",
+                "tasks": [{"provider": "claude", "prompt": "plain"}],
                 "cwd": str(repo),
                 "manager_session_id": "boss-1",
             },
@@ -5484,8 +5535,9 @@ async def test_codex_receipt_and_inbox_event_lifecycle(
             client,
             "start_agent",
             {
-                "provider": "claude",
-                "prompt": "Private instruction for you only:\nSLEEP",
+                "tasks": [
+                    {"provider": "claude", "prompt": "Private instruction for you only:\nSLEEP"}
+                ],
                 "cwd": str(tmp_path),
                 "manager_session_id": "boss-session",
             },
@@ -5494,11 +5546,9 @@ async def test_codex_receipt_and_inbox_event_lifecycle(
             client,
             "start_agent",
             {
-                "provider": "claude",
-                "prompt": "hello",
+                "tasks": [{"provider": "claude", "prompt": "hello", "role": "reviewer"}],
                 "cwd": str(tmp_path),
                 "manager_session_id": "boss-session",
-                "role": "reviewer",
             },
         )
         assert started["next"] == mcp_runtime.CODEX_WAIT_NEXT
@@ -5573,8 +5623,9 @@ async def test_inbox_snapshot_tracks_blocking_wait(
             client,
             "start_agent",
             {
-                "provider": "claude",
-                "prompt": "Private instruction for you only:\nSLEEP",
+                "tasks": [
+                    {"provider": "claude", "prompt": "Private instruction for you only:\nSLEEP"}
+                ],
                 "cwd": str(tmp_path),
                 "manager_session_id": "waiting-chat",
             },
@@ -5860,43 +5911,62 @@ async def test_transport_search_and_refs_only_cover_direct_handover_public_items
 
 
 @pytest.mark.asyncio
-async def test_folded_meeting_answer_can_be_delivered_in_full_later(
+@pytest.mark.parametrize("review", [False, True])
+async def test_three_meeting_answers_share_the_wait_budget(
     tmp_path: Path,
     data_root: Path,
+    review: bool,
 ) -> None:
+    seats = ("a", "b", "c")
+    answers = {
+        seat: f"## Summary\nConclusion: Seat {seat}\n\n## Evidence\n" + "证" * 1650
+        for seat in seats
+    }
     async with Client(mcp) as client:
         group = await _open(
             client,
             {
                 "title": "Budgeted review",
                 "cwd": str(tmp_path),
-                "review": True,
-                "seats": [{"id": seat, "provider": "claude"} for seat in ("a", "b")],
+                "review": review,
+                "seats": [{"id": seat, "provider": "claude"} for seat in seats],
             },
         )
         run = await _run(
             client,
             {
                 "group_id": group["group_id"],
-                "seats": ["a"],
-                "prompt": "询" * 7000,
+                "seats": list(seats),
+                "prompt": "Discuss",
+                "instructions": {seat: f"TEST-REPLY\n{body}" for seat, body in answers.items()},
             },
         )
         ids = [run["round_id"]]
-        budgeted = await _call(client, "wait", {"ids": ids, "detail": "card"})
-        seat = _seats(_data(cast(list[object], budgeted["rounds"])[0]))[0]
-        assert seat["delivered"] == "head" and "output" not in seat
-        assert not seat.get("output_returned")
-        full = await _call(
-            client, "wait", {"ids": ids, "detail": "full", "max_output_chars": 60000}
+        reply = await client.call_tool(
+            "wait", {"ids": ids, "detail": "full", "max_output_chars": 60000}
         )
-        output = _seats(_data(cast(list[object], full["rounds"])[0]))[0]
-        assert output["delivered"] == "full" and "output" in output
-        assert "询" * 7000 in json.loads(str(output["output"]))["prompt"]
-        repeated = _seats(await _wait(client, run["round_id"]))[0]
-        assert repeated["output_returned"] is True and "output" not in repeated
-        saved = _state(data_root, group["group_id"])
-        assert saved["rounds"][0]["seats"][0]["output"] == output["output"]
+        assert not reply.is_error, reply.content
+        assert len(cast(TextContent, reply.content[0]).text.encode("utf-8")) <= 8000
+        (round_,) = cast(list[dict[str, object]], _data(reply.structured_content)["rounds"])
+        assert ("elapsed_ms" in round_) is review
+        assert round_["reason"] == ("review_needed" if review else "finished")
+        delivered = _seats(round_)
+        assert sum("output" in seat for seat in delivered) == 1
+        assert sum("attachment_path" in seat for seat in delivered) == 2
+        for seat in delivered:
+            seat_id = str(seat["seat_id"])
+            assert seat["status"] == ("pending_review" if review else "succeeded")
+            assert seat["session_id"] and _data(seat["identity"]).keys() == {"handle"}
+            assert "toc" not in seat and "progress_heads" not in seat
+            if path := seat.get("attachment_path"):
+                assert Path(str(path)).parent == data_root / "attachments" / str(group["group_id"])
+                assert seat["conclusion"] == f"Seat {seat_id}"
+                assert seat["total_chars"] == len(answers[seat_id])
+                assert Path(str(path)).read_text(encoding="utf-8") == answers[seat_id]
+            else:
+                assert seat["output"] == answers[seat_id]
+        repeated = _seats(await _wait(client, run["round_id"]))
+        assert all(seat["output_returned"] is True and "output" not in seat for seat in repeated)
 
 
 @pytest.mark.asyncio
@@ -5985,7 +6055,7 @@ async def test_parallel_round_delivers_each_folded_peer_answer(
             assert "Attachment unavailable" in peers["a"]["warning"]
             assert peers["b"]["warning"] == peers["a"]["warning"]
             assert reader["warnings"] == [peers["a"]["warning"]]
-            assert not packages.exists()
+            assert all(path.is_file() and path.suffix == ".md" for path in packages.iterdir())
             return
 
         assert {seat: row["attachment_ref"] for seat, row in peers.items()} == refs
@@ -6036,21 +6106,25 @@ async def test_forward_slices_and_managed_attachment_destinations(
         sliced = await _call(
             client,
             "start_agent",
-            options
-            | {
-                "forward": [
-                    {
-                        "message_id": f"from:e:0@{fingerprint(body)[:8]}",
-                        "view": "sections",
-                        "sections": ["s2"],
-                    }
-                ]
-            },
+            dispatch_args(
+                options
+                | {
+                    "forward": [
+                        {
+                            "message_id": f"from:e:0@{fingerprint(body)[:8]}",
+                            "view": "sections",
+                            "sections": ["s2"],
+                        }
+                    ]
+                }
+            ),
         )
         result = await _wait_task(client, sliced["invocation_id"])
         sent = json.loads(str(result["output"]))["prompt"]
         assert "RETRIEVABLE middle" in sent and "counted heads" not in sent and "尾" not in sent
-        received = await _call(client, "start_agent", options | {"forward": ["from:e:0"]})
+        received = await _call(
+            client, "start_agent", dispatch_args(options | {"forward": ["from:e:0"]})
+        )
         delivered = await _wait_task(client, received["invocation_id"])
         prompt = json.loads(str(delivered["output"]))["prompt"]
         packages = list(
@@ -6132,14 +6206,18 @@ async def test_worktree_attachment_is_excluded_and_removed_before_auto_release(
             client,
             "start_agent",
             {
-                "provider": "claude",
+                "tasks": [
+                    {
+                        "provider": "claude",
+                        "prompt": "test",
+                        "access": "read",
+                        "isolation": {},
+                        "forward": ["from:e:0"],
+                        "forward_mode": "attach",
+                    }
+                ],
                 "cwd": str(project),
-                "prompt": "test",
                 "manager_session_id": "owner",
-                "access": "read",
-                "isolation": {},
-                "forward": ["from:e:0"],
-                "forward_mode": "attach",
             },
         )
         inv = str(started["invocation_id"])
@@ -6159,7 +6237,7 @@ async def test_decision_receives_frozen_forward_head_without_the_source_body(
     data_root: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from agentnave import mcp_tasks
+    from agentnave import mcp_dispatch
 
     body = "## Summary\nConclusion: has the dependency\n\n## Middle\nsource detail never sent to seat selection"
     _seed_transport_show(data_root, tmp_path, "from", "owner", body)
@@ -6167,23 +6245,27 @@ async def test_decision_receives_frozen_forward_head_without_the_source_body(
 
     async def capture(task: str, *_args: object) -> Any:
         observed.append(task)
-        raise mcp_tasks.ToolError("stop after checking decision input")
+        raise mcp_dispatch.ToolError("stop after checking decision input")
 
-    monkeypatch.setattr(mcp_tasks, "choose_auto_seat", capture)
+    monkeypatch.setattr(mcp_dispatch, "choose_auto_seat", capture)
 
     def decision_enabled(_host: object) -> bool:
         return True
 
-    monkeypatch.setattr(mcp_tasks, "orchestration_decision", decision_enabled)
+    monkeypatch.setattr(mcp_dispatch, "orchestration_decision", decision_enabled)
     async with Client(mcp) as client:
         rejected = await client.call_tool(
             "start_agent",
             {
+                "tasks": [
+                    {
+                        "prompt": "task brief " + "x" * 6000,
+                        "access": "read",
+                        "seat": "auto",
+                        "forward": ["from:e:0"],
+                    }
+                ],
                 "cwd": str(tmp_path),
-                "prompt": "task brief " + "x" * 6000,
-                "access": "read",
-                "seat": "auto",
-                "forward": ["from:e:0"],
                 "manager_session_id": "owner",
             },
         )
@@ -6224,10 +6306,14 @@ async def test_wait_reports_parallel_worktree_conflict_and_saves_artifact_facts(
     }
     async with Client(mcp) as client:
         a = await _call(
-            client, "start_agent", request | {"prompt": "transport-overlap-write first-writer"}
+            client,
+            "start_agent",
+            dispatch_args(request | {"prompt": "transport-overlap-write first-writer"}),
         )
         b = await _call(
-            client, "start_agent", request | {"prompt": "transport-overlap-write second-writer"}
+            client,
+            "start_agent",
+            dispatch_args(request | {"prompt": "transport-overlap-write second-writer"}),
         )
         ids = [str(a["invocation_id"]), str(b["invocation_id"])]
         for _ in ids:

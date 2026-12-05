@@ -532,13 +532,16 @@ impl Hosts {
     /// of this App's release, which an older service rejects, so it waits for the upgrade; the
     /// upgrade refreshes the hosts, and that syncs the rules again.
     fn service_behind(&self) -> bool {
+        self.service_version().is_some_and(|installed| {
+            crate::update::parse(&installed) < crate::update::parse(VERSION)
+        })
+    }
+    /// The version of the installed local service: the active versioned install, else the
+    /// shell's uv tool environment.
+    fn service_version(&self) -> Option<String> {
         let env = crate::update::active_tools(&self.context.app)
             .or_else(|| self.tool_dirs().map(|dirs| dirs.tools.join("agentnave")));
-        env.as_deref()
-            .and_then(crate::update::installed_version)
-            .is_some_and(|installed| {
-                crate::update::parse(&installed) < crate::update::parse(VERSION)
-            })
+        env.as_deref().and_then(crate::update::installed_version)
     }
     /// The rules files the installed apps could read now, kept across a root change so the
     /// files left behind lose their block too.

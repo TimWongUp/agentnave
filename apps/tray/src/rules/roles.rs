@@ -17,9 +17,15 @@ const LEGACY_LEAD_ONLY_OFF: &str =
     "- 用户说 boss 只负责编排时，读到能写出简报为止，调查、实现和写作全部派出。";
 const LEGACY_BRIEF: &str = "- 简报开头写清要交付什么、哪些已定、哪些要它判断，不放密钥和个人信息。";
 const LEGACY_SHARED_INTRO: &str = "- 仅供直接与用户对话的主会话（含派生终端会话）使用；被派发的任务、会议席位和各类子代理只完成自己的任务，不再派发或开会。与本文件其他规则冲突时，以其他规则为准。";
+const LEGACY_SHARED_INTRO_BASE: &str = "- 仅供直接与用户对话的主会话使用；被派发的任务、会议席位和子代理只做自己的任务，不再派发或开会。与本文件其他规则冲突时以其他规则为准。";
 const LEGACY_SHARED_INTRO_WITH_DERIVED: &str = "- 仅供直接与用户对话的主会话（含派生终端会话）使用；被派发的任务、会议席位和子代理只做自己的任务，不再派发或开会。与本文件其他规则冲突时以其他规则为准。";
+/// The shared entry line before Codex was told to look up tools by exact name.
+const LEGACY_SHARED_ENTRY_TOOL_SEARCH: &str =
+    "- 派活前必须按当前宿主的规则选位。Codex 用 `tool_search` 加载派发入口。入口仍不可用时报告。";
 const LEGACY_WHO_DOES_IT: &str = "- 谁来做：按上下文在谁手里决定，不看任务大小。互相独立、能并行、不卡下一步的工作优先派出，不因冷启动或要写简报留给自己。只读任务（调查、调研、评审）可以同时派出；同时进行几个可写任务（含 boss 自己改文件）按「并行写入」一条，不能同时进行时先做卡着下一步的那块（都不卡时任选一块），其余等它完成后逐个进行。每一块由谁做：要改的内容 boss 自己读过、或读一两个文件就能弄清的，卡着下一步或只剩这一块时 boss 自己做，包括把刚收敛的讨论写成定稿；只有某个子代理读过时续接它（含先查后改的调查线程）；要读很多文件才能弄清的先派调查；其余派出；过程输出大、boss 之后只要结论的工作（长时间构建、全量测试、界面实测、大批量机械修改）不论上下文在谁手里都派出，验收时的定向检查除外。";
 const LEGACY_DELIVERABLE_PREV: &str = "- 一次派发交一个能单独验收的结果：实现连同证明它的测试和文档、必须合起来才能验证的几处改动算一个；各自能验收、boss 可以只收其一再定另一个的拆开；后一步要看前一步结论的（如先查后改、方案未定），先只做到能做决定的那一步；「开会」一条允许 boss 开会时，这一步也可以是一次会议。";
+/// The deliverable line before it said when to dispatch separately and when to gather.
+const LEGACY_DELIVERABLE_UNGROUPED: &str = "- 一次派发交一个能单独验收的结果（含证明它的测试和文档）；有依赖的串行，要看前一步结论的先只做到能决定的那一步，「开会」一条允许时可以开会。";
 const LEGACY_SERIAL_PREV: &str = "- 有先后依赖的步骤串行；下一步取决于上一步结论时，boss 看过结果再定，遇到实质取舍时要不要开会按「开会」一条，谁来做按「谁来做」一条。";
 const LEGACY_BRIEF_PREV: &str = "- 首次派发的简报写给刚进门的同事：开头写清要交付什么、为什么、已知和已排除的、哪些已定、哪些要它判断、完成标准和可改范围（含不能碰的地方），不放密钥和个人信息；写出已定的改法（文件、位置），不写「根据你的发现去做」；查具体东西给命令，原因未定的把原因当问题交给它查，已知的取证入口、命令和止损照写（组员比 boss 弱时写到步骤）；独立核查只给问题、原始证据和范围，不写被核查的推断和排除结论。续接只补新增的决定和本步的验收、范围变化。";
 const LEGACY_INVESTIGATION_STOP_PREV: &str = "- 调查、调研和评审另写何时停：答到什么就回报、在哪些范围和证据来源里找；评审按工位约定的全部范围收口，单个假设查完只结束该项。";
@@ -33,6 +39,15 @@ const LEGACY_PARALLEL_WRITES_BY_BOSS: &str = "- 并行写入：只读任务可�
 const LEGACY_IMAGE_GENERATION: &str = "- 生成图片派生图工位，`seat` 用 `image-generator`，prompt 写清图像需求和产物路径，由它的对话模型自行调用生图服务。";
 const LEGACY_DISPATCH_DECISION_LINE1: &str = "- 用 AgentNave 派发，`seat` 用 `auto` 并传 `access`，由决策模型选工位；允许同时执行的独立任务用 `start_agents` 一次交出。用户点名 CLI 时也通过 AgentNave，不在终端直接运行。明显选错或选不出时从 `list_members` 目录改选并说明，再不行就自己完成或报告；不静默换模型，没有生图工位不拿别的顶替。";
 const LEGACY_DISPATCH_SPLIT_LINE1: &str = "- 用 AgentNave 派发，用户点名 CLI 时也一样，不在终端直接运行。按任务类型和难度选下列工位；同难度专项优先，没有或不可用时用同难度的通用工位，再不行就自己完成或报告；不跨难度、不静默换模型。";
+const LEGACY_DISPATCH_DECISION_CURRENT: &str = "- 用 AgentNave 派发，`seat` 用 `auto` 并传 `access`；用户点名 CLI 也走 AgentNave，不在终端直接运行。明显选错或选不出时改选并说明，再不行自己做或报告；不静默换模型，没有生图工位不拿别的顶替。";
+const LEGACY_DISPATCH_SPLIT_CURRENT: &str = "- 用 AgentNave 派发，用户点名 CLI 也一样，不在终端直接运行。按任务类型和难度选下列工位；同难度专项优先，没有或不可用时用同难度通用工位，再不行自己做或报告；不跨难度、不静默换模型。";
+const LEGACY_T3_LOCAL_DECISION: &str = "- 派到本机的任务（含只读调查和评审）先调 AgentNave `recommend_seat` 由决策模型选工位，再按回执用 `delegate_task`；工位是用户指定的设置，同 CLI 也这样派，不用 `start_agent`、`start_agents`。";
+const LEGACY_T3_LOCAL_BOSS: &str = "- 派到本机的任务（含只读调查和评审）先调 AgentNave `recommend_seat`：不带任务先取 T3 工位，按任务类型和难度选一个填进 `seat`，再按回执用 `delegate_task`；工位是用户指定的设置，同 CLI 也这样派，不用 `start_agent`、`start_agents`。";
+const LEGACY_T3_LOAD: &str =
+    "\n- 选位工具没列出就先加载或稍等，仍不可用就告诉用户，不跳过选位，也不因此自己做完。";
+const LEGACY_T3_LOCAL_MODEL: &str = "- 用户点名 CLI、T3 账号或模型时按 T3 列表直派，本机遇额度上限经 `recommend_seat` 换备选，无备选或禁止替换才停；派到其他机器不用工位，从其列表依次取点名的、收藏的、合用的并填 `providerInstanceId` 和 `model`。其他不可用不换，均说明用了哪个。";
+const LEGACY_T3_LOCAL_MEETING: &str =
+    "- 开会仍用 AgentNave；其余按回执，不主动调 `t3_worktree_handoff`。";
 const LEGACY_DISPATCH_MODEL_LINE: &str = "- App 里保存的工位模型和推理档视同用户明确选择，宿主自带子代理也须遵从；Claude 宿主只提供系列别名时，选择工位即授权使用同系列别名。满足不了就按工位不可用处理，替代须用户授权。";
 const LEGACY_T3_HEAD: &str = "### 在 T3 Code 里这样派，不用上面的派法和工位";
 const LEGACY_T3_PICK_DECISION: &str = "- 任何派出的任务（含只读调查和评审）先调 AgentNave `recommend_seat` 由决策模型选工位，再按回执用 `delegate_task`；工位是用户指定的设置，同 CLI 也这样派，不用 `start_agent`、`start_agents`。先查后改的调查在 `access=\"read\"` 时标 `may_implement=true`（或指定非生图可写工位），确认后对同一子线程用 `t3_thread_send(mode=\"queue\")` 续接。评审把角色名填进 `seat`，只把允许同时执行的独立任务一次交出。";
@@ -203,18 +218,31 @@ fn migrate_current_generation(mut text: String) -> String {
         .expect("shared verify instruction");
     let brief_line = format!("- {}", shared_line(BRIEF_LINE_START));
     let deliverable_line = section_line("shared", "- 一次派发");
-    let intro_line = section_line("shared", "- 仅供直接");
+    let shared_entry = section_line("shared", "- 派活前");
+    let intro_line = format!("{shared_entry}\n{}", section_line("shared", "- 仅供直接"));
+    let t3_pick = |name| {
+        format!(
+            "{}{}",
+            super::catalog::section("t3_entry").trim_start(),
+            super::catalog::section(name)
+        )
+    };
+    let t3_decision = t3_pick("t3_pick_decision");
+    let t3_boss = t3_pick("t3_pick_boss");
     let t3_model = t3_tail
         .lines()
         .find(|line| line.starts_with("- 用户点名 CLI"))
         .expect("t3 model instruction");
+    let t3_load = section_line("t3_tail", "- 选位工具");
     let t3_meeting = t3_tail
         .lines()
         .find(|line| line.starts_with("- 开会仍用 AgentNave"))
         .expect("t3 meeting instruction");
-    let pairs: [(&str, &str); 21] = [
-        (LEGACY_SHARED_INTRO, intro_line),
-        (LEGACY_SHARED_INTRO_WITH_DERIVED, intro_line),
+    let pairs = [
+        (LEGACY_SHARED_ENTRY_TOOL_SEARCH, shared_entry),
+        (LEGACY_SHARED_INTRO_BASE, intro_line.as_str()),
+        (LEGACY_SHARED_INTRO, intro_line.as_str()),
+        (LEGACY_SHARED_INTRO_WITH_DERIVED, intro_line.as_str()),
         (LEGACY_WHO_DOES_IT, &format!("- {}", current_dispatch())),
         (LEGACY_LEAD_ONLY_ON_PREV, lead_line("when_true")),
         (LEGACY_LEAD_ONLY_OFF_PREV, lead_line("when_false")),
@@ -223,6 +251,7 @@ fn migrate_current_generation(mut text: String) -> String {
             deliverable_line,
         ),
         (LEGACY_DELIVERABLE_PREV, deliverable_line),
+        (LEGACY_DELIVERABLE_UNGROUPED, deliverable_line),
         (&format!("\n{LEGACY_SERIAL_PREV}"), ""),
         (LEGACY_SERIAL_PREV, ""),
         (
@@ -249,29 +278,24 @@ fn migrate_current_generation(mut text: String) -> String {
         ),
         (LEGACY_DISPATCH_DECISION_LINE1, decision),
         (LEGACY_DISPATCH_SPLIT_LINE1, dispatch),
+        (LEGACY_DISPATCH_DECISION_CURRENT, decision),
+        (LEGACY_DISPATCH_SPLIT_CURRENT, dispatch),
     ];
     for (old, new) in pairs {
         text = text.replace(old, new);
     }
-    let tail_pairs: [(&str, &str); 10] = [
+    let tail_pairs = [
         (LEGACY_DISPATCH_MODEL_LINE, model_line),
         (LEGACY_T3_HEAD, super::catalog::section("t3_head").trim()),
-        (
-            LEGACY_T3_PICK_DECISION,
-            super::catalog::section("t3_pick_decision").trim_start(),
-        ),
-        (
-            LEGACY_T3_PICK_BOSS,
-            super::catalog::section("t3_pick_boss").trim_start(),
-        ),
-        (
-            LEGACY_T3_PICK_DECISION_PREV,
-            super::catalog::section("t3_pick_decision").trim_start(),
-        ),
-        (
-            LEGACY_T3_PICK_BOSS_PREV,
-            super::catalog::section("t3_pick_boss").trim_start(),
-        ),
+        (LEGACY_T3_PICK_DECISION, t3_decision.as_str()),
+        (LEGACY_T3_PICK_BOSS, t3_boss.as_str()),
+        (LEGACY_T3_PICK_DECISION_PREV, t3_decision.as_str()),
+        (LEGACY_T3_PICK_BOSS_PREV, t3_boss.as_str()),
+        (LEGACY_T3_LOCAL_DECISION, t3_decision.as_str()),
+        (LEGACY_T3_LOCAL_BOSS, t3_boss.as_str()),
+        (LEGACY_T3_LOAD.trim_start(), t3_load),
+        (LEGACY_T3_LOCAL_MODEL, t3_model),
+        (LEGACY_T3_LOCAL_MEETING, t3_meeting),
         (LEGACY_T3_TAIL_MODEL, t3_model),
         (LEGACY_T3_TAIL_MODEL_PREV, t3_model),
         (LEGACY_T3_TAIL_MODEL_NO_FALLBACK, t3_model),
@@ -374,19 +398,31 @@ pub(super) fn migrate_legacy(text: &str) -> String {
             .expect("boss review clause")
             .as_str(),
     );
+    let entry_lines = [
+        section_line("shared", "- 派活前"),
+        super::catalog::section("t3_entry").trim_start(),
+    ];
+    let mut seen = [false; 2];
     text.split_inclusive('\n')
-        .map(|line| {
+        .filter_map(|line| {
             let body = line.trim_end_matches(['\r', '\n']);
-            LEGACY_SWITCH_LINES
-                .iter()
-                .find(|(old, _)| *old == body)
-                .map_or_else(
-                    || line.to_owned(),
-                    |(_, section)| {
-                        let current = super::catalog::section(section).trim_start();
-                        format!("{current}{}", &line[body.len()..])
-                    },
-                )
+            if let Some(index) = entry_lines.iter().position(|entry| *entry == body)
+                && std::mem::replace(&mut seen[index], true)
+            {
+                return None;
+            }
+            Some(
+                LEGACY_SWITCH_LINES
+                    .iter()
+                    .find(|(old, _)| *old == body)
+                    .map_or_else(
+                        || line.to_owned(),
+                        |(_, section)| {
+                            let current = super::catalog::section(section).trim_start();
+                            format!("{current}{}", &line[body.len()..])
+                        },
+                    ),
+            )
         })
         .collect()
 }

@@ -148,9 +148,11 @@ async def test_parallel_round_isolates_seats_until_all_end_then_serial_round_cha
     await settle(groups, first.id)
     ended = round_payload(first, cast(InvocationManager, manager), "finished")
     await asyncio.sleep(0.01)
+    elapsed = ended.get("elapsed_ms")
+    assert elapsed is not None
     assert (
-        round_payload(first, cast(InvocationManager, manager), "finished")["elapsed_ms"]
-        == ended["elapsed_ms"]
+        round_payload(first, cast(InvocationManager, manager), "finished").get("elapsed_ms")
+        == elapsed
     )
     assert [(e.kind, e.seat_id, e.text) for e in first.group.entries] == [
         ("task", None, "Q1"),

@@ -567,6 +567,7 @@ pub(super) fn parse_codex_cache(text: &str) -> Result<(Vec<Value>, Vec<String>),
             .unwrap_or(EFFORT_ORDER.len())
     };
     levels.sort_by_key(rank);
+    crate::model_aliases::annotate("codex", &mut models, "id");
     Ok((models, levels))
 }
 

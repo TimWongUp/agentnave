@@ -1,6 +1,6 @@
 # ADR-0140：评审工位收敛为三槽位并解耦审查视角，统一落入 `review-slots.json`
 
-- 状态：已接受
+- 状态：部分修订
 - 日期：2026-12-01
 - 取代：
   - [ADR-0030](0030-optional-review-gate-skill.md) 中按固定评审角色列表在 `review.json` 配置模型、以及角色列表在三处硬编码的条款（可选 Skill 机制与调用方承担评审判断保留）。
@@ -8,6 +8,7 @@
   - [ADR-0069](0069-interface-seat-as-specialist-and-single-model-specialists.md) 中评审工位区顶部「统一评审模型」与「正确性（简单）未设时跳过填充」的条款（评审区仅在启用 `agentnave-review` 时显示保留）。
   - [ADR-0121](0121-t3-code-orchestration.md) 第 3、4 节中 T3 评审角色存于 `t3-seats.json.review` 并按 9 个固定角色名匹配的条款（T3 评审槽位改存 `review-slots.json`，由 `recommend_seat(seat="review-*")` 统一解析，仍不参与随机抽选）。
 - 沿用：[ADR-0089](0089-seat-fallback-order.md) 的有序备选顺位、[ADR-0093](0093-decision-seat-random-candidates.md) 排除评审工位随机抽选、[ADR-0117](0117-private-dispatch-without-skill.md) 将派发与回执细则归还工具描述与回执、[ADR-0133](0133-dispatch-by-context-and-deliverable-granularity.md) 的可证伪假设与按项收口、[ADR-0138](0138-t3-seats-are-per-machine.md) 的 T3 工位按本机生效边界。
+- 2026-12-04 修订：按 [ADR-0117](0117-private-dispatch-without-skill.md) 更新派发参数位置。
 
 ## 背景
 
@@ -26,7 +27,7 @@ ADR-0030 在 App、服务与 Skill 多端硬编码了 8 个（后增至 9 个）
   - `review-main`（主审）：默认主力评审工位，负责常规 PR 的完整 diff 评审与常规行为整改复核。
   - `review-quick`（快审，可选）：小型局部改动轻审工位（宜配快模型）。未配置时由服务端显式继承 `review-main`，并在回执 `defaults_applied`／说明中注明来源。
   - `review-verify`（独立验证，可选）：高危第二意见、整改后反证与争议阻断项核实工位（建议配与主审不同的强推理模型）。未配置时由服务端显式继承 `review-main` 并在独立新线程执行，回执与记录须如实标注继承来源（区分同模型新上下文与异构模型）。
-- 派发统一改用 `seat` 指定槽位（本地 `start_agent(seat="review-*")` 与 T3 `recommend_seat(seat="review-*")` 同名同义），`role` 还原为纯展示与统计标签（如 `review:security`），不再隐式改变模型；自定义任务工位与 T3 任务工位继续保留对 3 个新槽位名与 9 个旧角色名的重名禁止。
+- 派发统一改用 `seat` 指定槽位（本地 `start_agent` 和 T3 `recommend_seat` 都在任务项填 `seat="review-*"`），`role` 还原为纯展示与统计标签（如 `review:security`），不再隐式改变模型；自定义任务工位与 T3 任务工位继续保留对 3 个新槽位名与 9 个旧角色名的重名禁止。
 - 所有具体审查关注点（正确性、规格与范围、信任与数据、并发与状态、契约与兼容、平台、测试、架构与文档，以及项目根目录 `REVIEW.md` 自定义视角）全部作为 **审查视角（Lenses）** 保留在 `agentnave-review` Skill 与项目文档中，服务与托盘不再感知专业角色名。
 
 ### 2. 独立数据文件 `review-slots.json` 与无损兼容迁移

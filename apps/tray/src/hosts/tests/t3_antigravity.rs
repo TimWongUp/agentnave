@@ -11,17 +11,7 @@ fn make_t3_profile(t3_home: &Path, name: &str) -> PathBuf {
 fn discovers_t3_antigravity_profile_and_connects_with_shared_skills_and_rules() {
     let (_temp, mut hosts) = fixture();
     let home = hosts.context.home.clone();
-    // Align the fixture service version with this build so `sync_rules` writes new blocks.
-    let old_dist = home.join(
-        ".local/share/uv/tools/agentnave/lib/python3.12/site-packages/agentnave-0.22.0.dist-info",
-    );
-    let _ = fs::remove_dir_all(&old_dist);
-    save(
-        &home.join(format!(
-            ".local/share/uv/tools/agentnave/lib/python3.12/site-packages/agentnave-{VERSION}.dist-info/entry_points.txt"
-        )),
-        "[console_scripts]\nagentnave-mcp = agentnave.relay:main\n",
-    );
+    use_current_service(&hosts);
     let t3_home = home.join(".t3");
     let hash = "ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32";
     let profile = make_t3_profile(&t3_home, hash);
@@ -63,6 +53,30 @@ fn discovers_t3_antigravity_profile_and_connects_with_shared_skills_and_rules() 
     assert_eq!(entry["env"]["AGENTNAVE_HOST"], "antigravity");
     assert_eq!(entry["env"]["AGENTNAVE_HOST_APP"], id);
     assert_eq!(entry["timeoutSeconds"], 360);
+    assert!(entry.get("tools").is_none());
+    let data = &hosts.context.data;
+    let doc = json!({"version": 1, "preset": "split"});
+    crate::members::save_orchestration(data, &doc).unwrap();
+    let dispatch_tools = || row.read().unwrap().entry.unwrap()["tools"].clone();
+    assert!(sync_orchestration(data, &hosts, &[]).is_empty());
+    assert_eq!(dispatch_tools(), json!({"start_agent": {"eager": true}}));
+    // As with the service, a damaged T3 catalog exposes its configuration error via recommend_seat.
+    save(&data.join("t3-seats.json"), "{broken");
+    assert!(sync_orchestration(data, &hosts, &[]).is_empty());
+    assert_eq!(dispatch_tools(), json!({"recommend_seat": {"eager": true}}));
+    save(
+        &data.join("t3-seats.json"),
+        r#"{"version":1,"enabled":false,"seats":[]}"#,
+    );
+    assert!(sync_orchestration(data, &hosts, &[]).is_empty());
+    assert_eq!(dispatch_tools(), json!({"start_agent": {"eager": true}}));
+    // T3 Antigravity profiles never get wait.background, including in meetings-only mode.
+    crate::members::save_orchestration(data, &json!({"version": 1, "preset": "meetings"})).unwrap();
+    assert!(sync_orchestration(data, &hosts, &[]).is_empty());
+    assert!(row.read().unwrap().entry.unwrap().get("tools").is_none());
+    crate::members::save_orchestration(data, &doc).unwrap();
+    assert!(sync_orchestration(data, &hosts, &[]).is_empty());
+    assert_eq!(dispatch_tools(), json!({"start_agent": {"eager": true}}));
     assert!(real_skills.join("agentnave-manager/SKILL.md").is_file());
     #[cfg(unix)]
     assert!(profile.join("config/skills").is_symlink());
@@ -70,7 +84,6 @@ fn discovers_t3_antigravity_profile_and_connects_with_shared_skills_and_rules() 
     assert!(host(&hosts, "antigravity").read().unwrap().entry.is_none());
 
     // Global rules write to `~/.gemini/AGENTS.md` without blocking on T3's symlink.
-    let doc = json!({"version": 1, "preset": "split"});
     let failures = hosts.sync_rules(&doc, None, &[]);
     assert!(
         failures.is_empty(),

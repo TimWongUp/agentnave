@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from dispatch_args import dispatch_args
 from mcp import Client
 
 from agentnave import mcp_runtime
@@ -253,7 +254,7 @@ async def test_seats_and_meetings_reject_the_cli_pool_without_rebinding(
             {"role": "correctness-reviewer"},
         ):
             result = await client.call_tool(
-                "start_agent", {"prompt": "test", "cwd": str(tmp_path), **selector}
+                "start_agent", dispatch_args({"prompt": "test", "cwd": str(tmp_path), **selector})
             )
             assert result.is_error and "not allowed in CLI" in str(result.content)
         for options in ({}, {"model": "old"}):
@@ -338,7 +339,7 @@ async def test_custom_seats_follow_the_cli_pool_without_rebinding(
     assert "not allowed in CLI" in (listed["outside"].reason or "")
     async with Client(mcp) as client:
         result = await client.call_tool(
-            "start_agent", {"prompt": "test", "cwd": str(tmp_path), "seat": "outside"}
+            "start_agent", {"tasks": [{"prompt": "test", "seat": "outside"}], "cwd": str(tmp_path)}
         )
         assert result.is_error and "not allowed in CLI" in str(result.content)
     assert json.loads((tmp_path / "decision-seats.json").read_text()) == document

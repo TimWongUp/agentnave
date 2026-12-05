@@ -3,19 +3,23 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Literal, cast
 
 import pytest
+from dispatch_args import dispatch_args
 from fake_cli import write_fake_cli
 from jsonschema import Draft202012Validator
 from jsonschema.protocols import Validator
 from mcp import Client
 from mcp.client.extension import ClaimContext, ClientExtension, ResultClaim
+from mcp.server import MCPServer
 from mcp.shared.exceptions import MCPError
 from mcp_types import CallToolResult, Request, RequestParams, Result, TextContent
 from pydantic import ConfigDict, TypeAdapter
@@ -24,8 +28,12 @@ from agentnave import mcp_runtime, mcp_wait_tasks, t3, wait_task_status
 from agentnave.adapters.base import AdapterHooks
 from agentnave.core import TASK_SEPARATOR
 from agentnave.host import Host
+from agentnave.mcp_payloads import WaitPayload
+from agentnave.mcp_projection import compact_json, without_empty_fields
 from agentnave.mcp_server import mcp
 from agentnave.native_prompts import NativePrompt
+from agentnave.transport import wait_delivery
+from agentnave.transport.wait_delivery import DEFAULT_WAIT_DELIVERY, budget_wait
 from agentnave.wait_guidance import TASK_ALREADY_WAITING, TASK_WAIT_AGAIN, TASK_WAIT_NEXT
 from agentnave.wait_task_status import WaitScan, detect_language, status_message
 
@@ -57,7 +65,17 @@ def fake_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Pat
         "if prompt.startswith('WAIT:'):\n"
         "    while not os.path.exists(prompt[5:]):\n"
         "        time.sleep(0.05)\n"
-        "print(json.dumps({'type': 'result', 'result': 'ok', 'session_id': 'sess-1', "
+        "    with open(prompt[5:], encoding='utf-8') as flag:\n"
+        "        contents = flag.read()\n"
+        "    if contents.startswith('RESULT:'):\n"
+        "        output = contents[7:]\n"
+        "    else:\n"
+        "        output = 'ok'\n"
+        "    session = 'sess-' + os.path.basename(prompt[5:])\n"
+        "else:\n"
+        "    output = 'ok'\n"
+        "    session = 'sess-1'\n"
+        "print(json.dumps({'type': 'result', 'result': output, 'session_id': session, "
         "'num_turns': 1, 'is_error': False}))\n",
     )
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
@@ -139,7 +157,7 @@ async def _start(client: Client, tmp_path: Path, flag: Path) -> str:
     started = _data(
         await client.call_tool(
             "start_agent",
-            {"provider": "claude", "cwd": str(tmp_path), "prompt": f"WAIT:{flag}"},
+            {"tasks": [{"provider": "claude", "prompt": f"WAIT:{flag}"}], "cwd": str(tmp_path)},
         )
     )
     return cast(str, started["invocation_id"])
@@ -154,6 +172,15 @@ async def _until(check: Callable[[], Awaitable[dict[str, Any] | None]]) -> dict[
     raise AssertionError("condition not reached")
 
 
+async def _until_value[T](check: Callable[[], T | None]) -> T:
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        if (found := check()) is not None:
+            return found
+        await asyncio.sleep(0.05)
+    raise AssertionError("condition not reached")
+
+
 async def _completed(client: Client, task_id: str) -> dict[str, Any]:
     async def check() -> dict[str, Any] | None:
         got = await _raw(client, "tasks/get", {"taskId": task_id})
@@ -162,8 +189,8 @@ async def _completed(client: Client, task_id: str) -> dict[str, Any]:
     return await _until(check)
 
 
-async def _wait_schema(client: Client) -> Validator:
-    tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+async def _wait_schema() -> Validator:
+    tools = {tool.name: tool for tool in await MCPServer.list_tools(mcp)}
     schema = tools["wait"].output_schema
     assert schema is not None
     return Draft202012Validator(schema)
@@ -181,7 +208,7 @@ async def test_wait_becomes_a_task_and_collects_like_a_blocking_wait(
         started = _data(
             await client.call_tool(
                 "start_agent",
-                {"provider": "claude", "cwd": str(tmp_path), "prompt": f"WAIT:{flag}"},
+                {"tasks": [{"provider": "claude", "prompt": f"WAIT:{flag}"}], "cwd": str(tmp_path)},
             )
         )
         assert started["next"] == TASK_WAIT_NEXT
@@ -202,17 +229,20 @@ async def test_wait_becomes_a_task_and_collects_like_a_blocking_wait(
         assert refused["reason"] == "already_waiting"
         assert refused["next"] == TASK_ALREADY_WAITING
 
-        flag.touch()
+        body = "## Summary\nConclusion: 完成\n\n## Evidence\n" + "字" * 2800
+        flag.write_text(f"RESULT:{body}", encoding="utf-8")
         done = await _completed(client, task_id)
         assert done["status"] == "completed"
         assert done["statusMessage"] == "✨ Claude Code turned in the work — handing it over…"
         payload = done["result"]["structuredContent"]
-        (await _wait_schema(client)).validate(payload)
+        (await _wait_schema()).validate(payload)
         assert payload["reason"] == "ready" and payload["all_finished"] is True
         assert payload["seq"] == 1
         assert payload["updates"][0]["invocation_id"] == started["invocation_id"]
         assert payload["updates"][0]["status"] == "succeeded"
+        assert Path(payload["updates"][0]["attachment_path"]).read_text(encoding="utf-8") == body
         assert done["result"]["isError"] is False
+        assert len(done["result"]["content"][0]["text"].encode("utf-8")) <= 8000
         # Repeated polls answer the same result; the end was delivered once.
         assert await _raw(client, "tasks/get", {"taskId": task_id}) == done
         assert _data(await client.call_tool("wait", {}))["reason"] == "nothing_pending"
@@ -220,6 +250,205 @@ async def test_wait_becomes_a_task_and_collects_like_a_blocking_wait(
         # Cancelling an ended task keeps its end.
         assert _strip(await _raw(client, "tasks/cancel", {"taskId": task_id})) == {}
         assert (await _raw(client, "tasks/get", {"taskId": task_id}))["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_wait_fits_two_ready_tasks_and_reuses_the_markdown_attachment(
+    tmp_path: Path, runtimes: list[mcp_runtime.Runtime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.transport import attachments
+
+    body = "## Summary\nConclusion: 完成\n\n## Evidence\n" + "字" * 1650 + '"\\\n'
+    flags = [tmp_path / f"done-{index}" for index in range(2)]
+    async with Client(mcp) as client:
+        handles = [await _start(client, tmp_path, flag) for flag in flags]
+        for flag in flags:
+            flag.write_text(f"RESULT:{body}", encoding="utf-8")
+        await runtimes[0].manager.wait(handles[0])
+        result = await runtimes[0].manager.wait(handles[1])
+        assert result is not None
+        actual = result.output
+        arguments = {"ids": handles, "wait_seconds": 0, "seq": 1}
+        reply = await client.call_tool("wait", arguments)
+        assert len(cast(TextContent, reply.content[0]).text.encode("utf-8")) <= 8000
+        inline, attached = _data(reply)["updates"]
+        assert inline["output"] == actual
+        assert "output" not in attached
+        assert attached["conclusion"] == "完成" and attached["total_chars"] == len(actual)
+        path = Path(attached["attachment_path"])
+        assert path.is_absolute() and path.read_bytes() == actual.encode("utf-8")
+        for index, update in enumerate((inline, attached)):
+            assert update["identity"].keys() == {"handle"}
+            assert update["session_id"] == f"sess-done-{index}"
+            assert {
+                "model",
+                "effort",
+                "defaults_applied",
+                "elapsed_ms",
+                "progress_heads",
+                "toc",
+                "omitted_sections",
+            }.isdisjoint(update)
+
+        def fail_write(_path: Path, _data: bytes) -> None:
+            raise OSError("disk full")
+
+        monkeypatch.setattr(attachments, "write_file", fail_write)
+        repeated = _data(await client.call_tool("wait", arguments | {"seq": 2}))["updates"][1]
+        assert repeated["attachment_path"] == str(path)
+        reversed_reply = _data(await client.call_tool("wait", arguments | {"ids": handles[::-1]}))
+        fallback = reversed_reply["updates"][1]
+        assert "attachment_path" not in fallback and "read_conversation" in fallback["output_note"]
+        message_id = fallback["message_id"]
+        saved = _data(
+            await client.call_tool(
+                "read_conversation",
+                {
+                    "conversation_id": message_id.split(":", 1)[0],
+                    "refs": [message_id],
+                },
+            )
+        )
+        assert saved["items"][0]["text"] == actual
+
+
+@pytest.mark.asyncio
+async def test_wait_keeps_row_details_on_rows_shown_when_identities_alone_overflow(
+    runtimes: list[mcp_runtime.Runtime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with Client(mcp):
+        ctx = cast(
+            Any, SimpleNamespace(request_context=SimpleNamespace(lifespan_context=runtimes[0]))
+        )
+        updates = [
+            {
+                "invocation_id": f"{number:032d}",
+                "status": "failed",
+                "error": {"code": "provider_failed", "message": f"failure {number}"},
+            }
+            for number in range(120)
+        ]
+        payload = cast(
+            WaitPayload,
+            {
+                "reason": "ready",
+                "pending_ids": [],
+                "all_finished": True,
+                "updates": updates,
+                "rounds": [],
+            },
+        )
+        budget_wait(payload, DEFAULT_WAIT_DELIVERY, None, ctx)
+        assert len(compact_json(without_empty_fields(payload)).encode("utf-8")) <= 8000
+        shown = payload["updates"]
+        assert 0 < len(shown) < len(updates) and "cursor" in payload
+        # Only the last row shown may lack room for its own error.
+        assert all(row.get("error") for row in shown[:-1])
+
+        def written(*_args: object) -> None:
+            return None
+
+        monkeypatch.setattr(wait_delivery, "_write", written)
+        finished = [
+            {
+                "invocation_id": f"{number:032d}",
+                "status": "succeeded",
+                "message_id": f"c{number:031d}:t:{number}",
+                "output": "答" * 2000,
+            }
+            for number in range(120)
+        ]
+        payload = cast(
+            WaitPayload,
+            {
+                "reason": "ready",
+                "pending_ids": [],
+                "all_finished": True,
+                "updates": finished,
+                "rounds": [],
+            },
+        )
+        budget_wait(payload, DEFAULT_WAIT_DELIVERY, None, ctx)
+        assert len(compact_json(without_empty_fields(payload)).encode("utf-8")) <= 8000
+        shown = payload["updates"]
+        assert 0 < len(shown) < len(finished) and "cursor" in payload
+        assert all(row.get("attachment_path") for row in shown[:-1])
+
+
+@pytest.mark.asyncio
+async def test_wait_prioritizes_questions_and_pages_oversized_prompt_details(
+    tmp_path: Path, runtimes: list[mcp_runtime.Runtime]
+) -> None:
+    done = tmp_path / "done"
+    async with Client(mcp) as client:
+        finished = await _start(client, tmp_path, done)
+        waiting = await _start(client, tmp_path, tmp_path / "hold")
+        done.write_text("RESULT:" + "文" * 1650, encoding="utf-8")
+        manager = runtimes[0].manager
+        await manager.wait(finished)
+        waiting_run = manager._records[waiting]  # pyright: ignore[reportPrivateUsage]
+        prompt = NativePrompt(
+            "p" * 32,
+            "question",
+            "AskUserQuestion",
+            questions=[{"question": "选" * 1100, "options": ["A", "B"]}],
+        )
+        large = NativePrompt(
+            "q" * 32, "question", "AskUserQuestion", questions=[{"question": "补" * 3800}]
+        )
+        waiting_run.prompts.receive(prompt)
+        waiting_run.prompts.receive(large)
+        waiting_run.attention_event.set()
+        reply = await client.call_tool("wait", {"ids": [finished, waiting], "wait_seconds": 0})
+        assert len(cast(TextContent, reply.content[0]).text.encode("utf-8")) <= 8000
+        payload = _data(reply)
+        terminal, running = payload["updates"]
+        assert Path(terminal["attachment_path"]).is_file()
+        assert running["prompts"] == [prompt.payload()]
+        cursor = payload.get("cursor")
+        fragments: list[str] = []
+        while cursor:
+            page = await client.call_tool("wait", {"cursor": cursor})
+            assert len(cast(TextContent, page.content[0]).text.encode("utf-8")) <= 8000
+            content = _data(page)
+            fragments.extend(
+                item["json_fragment"]
+                for item in content["transport_items"]
+                if "json_fragment" in item
+            )
+            cursor = content.get("cursor")
+        assert json.loads("".join(fragments)) == {
+            "invocation_id": waiting,
+            "prompts": [large.payload()],
+        }
+
+
+@pytest.mark.asyncio
+async def test_direct_wait_counts_the_dispatch_receipt(tmp_path: Path) -> None:
+    flag = tmp_path / "done"
+    # The body fits alone but not with both the dispatch and wait metadata.
+    body = "字" * 2500
+    flag.write_text(f"RESULT:{body}", encoding="utf-8")
+    async with Client(mcp) as client:
+        answer = await client.call_tool(
+            "start_agent",
+            dispatch_args(
+                {
+                    "provider": "claude",
+                    "cwd": str(tmp_path),
+                    "prompt": f"WAIT:{flag}",
+                    "provider_options": {"model": "test-model", "effort": "low"},
+                    "wait": True,
+                }
+            ),
+        )
+        assert len(cast(TextContent, answer.content[0]).text.encode("utf-8")) <= 8000
+        payload = _data(answer)
+        assert payload["model"] == "test-model" and payload["effort"] == "low"
+        (update,) = payload["wait"]["updates"]
+        assert update["invocation_id"] == payload["invocation_id"]
+        assert "model" not in update and "effort" not in update
+        assert Path(update["attachment_path"]).read_text(encoding="utf-8") == body
 
 
 def _strip(reply: dict[str, Any]) -> dict[str, Any]:
@@ -277,24 +506,10 @@ async def test_waits_stay_synchronous_without_the_extension_or_when_ready(
         handle = await _start(client, tmp_path, tmp_path / "never")
         peek = _data(await client.call_tool("wait", {"ids": [handle], "wait_seconds": 0}))
         assert peek["reason"] == "wait_elapsed"
-        # A dispatch that waits for its own result keeps waiting in the call.
-        flag = tmp_path / "dispatch"
-        asyncio.get_running_loop().call_later(0.3, flag.touch)
-        waited = _data(
-            await client.call_tool(
-                "start_agent",
-                {
-                    "provider": "claude",
-                    "cwd": str(tmp_path),
-                    "prompt": f"WAIT:{flag}",
-                    "wait": True,
-                },
-            )
-        )
-        assert waited["wait"]["updates"][0]["status"] == "succeeded"
         quick = _data(
             await client.call_tool(
-                "start_agent", {"provider": "claude", "cwd": str(tmp_path), "prompt": "OK"}
+                "start_agent",
+                {"tasks": [{"provider": "claude", "prompt": "OK"}], "cwd": str(tmp_path)},
             )
         )
         ids = [quick["invocation_id"]]
@@ -330,6 +545,154 @@ async def test_waits_stay_synchronous_without_the_extension_or_when_ready(
 
 def _t3_main(_host: object) -> str:
     return "main"
+
+
+def _wait_args(tmp_path: Path, *flags: Path) -> dict[str, Any]:
+    return {
+        "tasks": [{"provider": "claude", "prompt": f"WAIT:{flag}"} for flag in flags],
+        "cwd": str(tmp_path),
+        "wait": True,
+    }
+
+
+@pytest.mark.asyncio
+async def test_dispatch_wait_becomes_a_task_that_gathers_every_task(
+    tmp_path: Path, runtimes: list[mcp_runtime.Runtime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tasks = _Tasks()
+    first, second = tmp_path / "first", tmp_path / "second"
+    async with _client(tasks) as client:
+        await client.call_tool("start_agent", _wait_args(tmp_path, first, second))
+        (created,) = tasks.created
+        task_id = created["taskId"]
+        assert created["status"] == "working"
+        assert runtimes[0].wait_tasks.restart_safe() is False
+        # One end is not enough: the task waits for both, and nothing is consumed meanwhile.
+        first.touch()
+        manager = runtimes[0].manager
+        await _until_value(lambda: any(item.status for item in manager.list_invocations()) or None)
+        await asyncio.sleep(0.2)
+        partial = await _raw(client, "tasks/get", {"taskId": task_id})
+        assert partial["status"] == "working"
+        # The status line shows who still works, not a handover that has not begun.
+        assert partial["statusMessage"] == "💻 Claude Code is typing away…"
+        body = "字" * 2600
+        second.write_text(f"RESULT:{body}", encoding="utf-8")
+        done = await _completed(client, task_id)
+        assert done["status"] == "completed" and done["result"]["isError"] is False
+        assert len(done["result"]["content"][0]["text"].encode("utf-8")) <= 8000
+        receipt = done["result"]["structuredContent"]
+        handles = [item["invocation_id"] for item in receipt["results"]]
+        waited = receipt["wait"]
+        assert waited["all_finished"] is True and waited["pending_ids"] == []
+        assert {update["invocation_id"] for update in waited["updates"]} == set(handles)
+        assert {update["status"] for update in waited["updates"]} == {"succeeded"}
+        assert "next" not in receipt
+        assert _data(await client.call_tool("wait", {}))["reason"] == "nothing_pending"
+
+        # Stopping the task in /tasks only stops waiting; the end still reaches the inbox.
+        flag = tmp_path / "stopped"
+        await client.call_tool("start_agent", _wait_args(tmp_path, flag))
+        stopped = tasks.created[-1]["taskId"]
+        assert _strip(await _raw(client, "tasks/cancel", {"taskId": stopped})) == {}
+        flag.touch()
+
+        async def ended() -> dict[str, Any] | None:
+            got = _data(await client.call_tool("wait", {"wait_seconds": 0}))
+            return got if got["reason"] == "ready" else None
+
+        assert (await _until(ended))["updates"][0]["status"] == "succeeded"
+
+    # In T3 the dispatch waits in the call, as without the extension.
+    monkeypatch.setattr(t3, "current_t3_mode", _t3_main)
+    flag = tmp_path / "t3"
+    async with _client(tasks) as client:
+        before = len(tasks.created)
+        asyncio.get_running_loop().call_later(0.3, flag.touch)
+        in_t3 = _data(await client.call_tool("start_agent", _wait_args(tmp_path, flag)))
+        assert in_t3["wait"]["updates"][0]["status"] == "succeeded"
+        assert len(tasks.created) == before
+
+
+@pytest.mark.asyncio
+async def test_dispatch_wait_does_not_ask_for_a_wait_another_task_covers(
+    tmp_path: Path, runtimes: list[mcp_runtime.Runtime]
+) -> None:
+    tasks = _Tasks()
+    first, second = tmp_path / "first", tmp_path / "second"
+    async with _client(tasks) as client:
+        await client.call_tool("start_agent", _wait_args(tmp_path, first))
+        await client.call_tool("start_agent", _wait_args(tmp_path, second))
+        first_task, second_task = (created["taskId"] for created in tasks.created)
+        store = runtimes[0].wait_tasks
+        mine, other = store.lookup(first_task), store.lookup(second_task)
+
+        def key_of(session: str | None) -> str | None:
+            return session or "this-boss"
+
+        assert store.watched("this-boss", key_of, besides=mine) == set(other.arguments.ids or [])
+        # Another boss's task, or one whose lease lapsed, delivers nothing to this boss.
+        assert store.watched("another-boss", key_of, besides=mine) == set()
+        polled = other.last_poll
+        other.last_poll -= mcp_wait_tasks.LEASE_SECONDS + 1
+        assert store.watched("this-boss", key_of, besides=mine) == set()
+        other.last_poll = polled
+        first.touch()
+        early = (await _completed(client, first_task))["result"]["structuredContent"]
+        assert early["wait"]["all_finished"] is True
+        # The second dispatch still runs, but its own task delivers it: no wait again.
+        assert early["next"] == TASK_ALREADY_WAITING
+        second.touch()
+        late = (await _completed(client, second_task))["result"]["structuredContent"]
+        assert "next" not in late
+        # Without a task that covers it, the receipt still asks for a wait.
+        third, fourth = tmp_path / "third", tmp_path / "fourth"
+        await client.call_tool("start_agent", _wait_args(tmp_path, third))
+        await client.call_tool(
+            "start_agent",
+            {"tasks": [{"provider": "claude", "prompt": f"WAIT:{fourth}"}], "cwd": str(tmp_path)},
+        )
+        third.touch()
+        alone = (await _completed(client, tasks.created[-1]["taskId"]))["result"]
+        assert alone["structuredContent"]["next"] == TASK_WAIT_AGAIN
+        fourth.touch()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_synchronous_gather_consumes_nothing(
+    tmp_path: Path, runtimes: list[mcp_runtime.Runtime]
+) -> None:
+    first, second = tmp_path / "first", tmp_path / "second"
+    async with _client() as client:
+        call = asyncio.create_task(
+            client.call_tool("start_agent", _wait_args(tmp_path, first, second))
+        )
+        runtime = await _until_value(lambda: runtimes[0] if runtimes else None)
+        await _until_value(lambda: len(runtime.manager.list_invocations()) == 2 or None)
+        first.touch()
+
+        def first_ended() -> bool | None:
+            ended = [item for item in runtime.manager.list_invocations() if item.status]
+            return True if ended else None
+
+        await _until_value(first_ended)
+        await asyncio.sleep(0.3)  # the gathering call has seen the first end
+        assert runtime.active_waits  # the call still waits for the second
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+        await _until_value(lambda: not runtime.active_waits or None)
+        # Nothing was consumed: the first end still reaches the next wait.
+        got = _data(await client.call_tool("wait", {"wait_seconds": 0}))
+        assert got["reason"] == "ready"
+        assert [update["status"] for update in got["updates"]] == ["succeeded"]
+        second.touch()
+
+        async def ended() -> dict[str, Any] | None:
+            found = _data(await client.call_tool("wait", {"wait_seconds": 0}))
+            return found if found["reason"] == "ready" else None
+
+        assert (await _until(ended))["updates"][0]["status"] == "succeeded"
 
 
 @pytest.mark.asyncio

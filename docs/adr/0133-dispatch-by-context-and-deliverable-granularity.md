@@ -8,6 +8,7 @@
 - 修订 [ADR-0043](0043-service-prompt-instructions.md) 的非交互说明与 [ADR-0114](0114-tui-runtime-like-a-user.md) 第 2 节「有不确定的写在最后」「在权限内自己做完」的措辞规则：执行者在越界、难撤回或权限受阻时停下回报；扩展 [ADR-0107](0107-specialist-scope-closing-and-fallback-note.md) 的共用汇报句（加入范围与按项收口）与 [ADR-0121](0121-t3-code-orchestration.md) 第 4 节子线程身份后缀（加入范围、按项收口与停点）。
 - 扩展 [ADR-0068](0068-rules-hold-authorization-skill-holds-method.md) 的「归属」：ADR-0073 已把派不派的边界归进「决定派不派之前就必须知道的约束」，本篇沿这一类再放进每次派发都要用到的拆分单位、串行、简报底线与收口（执行者一侧的停点放进服务说明，见下）；收口写法、续接与新开线程的取舍、存档节点等方法仍放 Skill。
 - 沿用：规则只靠文字约束（[ADR-0031](0031-prompt-only-orchestration.md)）；普通私聊与 T3 派发不必先读 Skill（[ADR-0117](0117-private-dispatch-without-skill.md)、[ADR-0121](0121-t3-code-orchestration.md)）；自定义档只迁移逐字相同的旧生成句（ADR-0068、ADR-0073）；难度只看开工时还有什么没定（[ADR-0087](0087-decision-model-recommends-seats.md)）。
+- 2026-12-04 修订：T3 简报附言保留子线程身份与范围边界，详见 [ADR-0117](0117-private-dispatch-without-skill.md)。
 
 ## 背景
 
@@ -40,7 +41,7 @@ ADR-0073 为解决「开启编排后 boss 很少派活」，把派发写成默�
 
 - AgentNave 派发的共用前缀（`core.py` 的 `SUBAGENT_INSTRUCTIONS`）加：守在给定范围里；某项要找的东西不在约定的地方时，这一项不再往外找，记下已排除项和缺口，其余照常做完。按项停，与评审「单个假设查完只结束该项」一致。
 - 不能回传提问时的说明（`NO_QUESTIONS_INSTRUCTIONS`）由「不要停下来问，写在回复末尾」改为：任务没定的取舍，选最符合任务目标的做法并在回复里标出；取舍会超出任务范围或权限、难以撤回，或在权限内做不下去时，停在这一步，回报做到哪和要决定什么。能回传提问的交互运行照旧可以直接问。
-- T3 子线程的身份说明（`t3_recommend.py` 的 `T3_CHILD_IDENTITY_SUFFIX`）加同样两句，随回执的 `brief_suffix` 进简报。
+- T3 的 `brief_suffix` 只简述子线程身份与任务范围，找不到证据时报告已查位置并继续做范围内的工作。
 
 规则块因此只留 boss 要按任务判断的部分：何时算答完、在哪些范围和来源里找。派生终端会话（`DERIVED_INSTRUCTIONS`）不加这两句：它与用户同在一个终端，可以随时问。
 

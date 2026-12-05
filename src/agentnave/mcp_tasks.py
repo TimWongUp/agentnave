@@ -5,14 +5,14 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Callable, Generator
-from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from contextlib import AbstractAsyncContextManager, contextmanager, nullcontext
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
 
 from mcp.server.mcpserver.context import Context
 from mcp.server.mcpserver.exceptions import ToolError
-from pydantic import AfterValidator, Field, ValidatorFunctionWrapHandler, WrapValidator
+from pydantic import Field
 
 from agentnave import accounts, provider_health
 from agentnave import mcp_runtime as runtime
@@ -46,24 +46,17 @@ from agentnave.mcp_payloads import (
     WaitPayload,
 )
 from agentnave.mcp_recommend import (
-    choose_auto_seat,
-    forwarded_decision_brief,
     recommendation_payload,
 )
 from agentnave.mcp_reselect import selectable_choices, with_reselection
 from agentnave.mcp_runtime import (
-    ACCESS,
-    DISPATCH_WAIT,
     LONG_WAIT_SENTENCE,
-    ManagerModel,
-    ManagerSessionId,
     Runtime,
     _active_inbox_waits,
     _active_waits,
     _conversations,
     _manager,
     _review_map,
-    _short_title,
     _unknown_handle,
     _unreceived,
     invocation_request_error,
@@ -73,25 +66,22 @@ from agentnave.mcp_runtime import (
 )
 from agentnave.mcp_wait_tasks import WaitArguments, start_wait_task, wait_task_request
 from agentnave.members import (
-    OrchestrationRole,
     ProviderName,
     apply_seat,
-    orchestration_decision,
     role_seat,
     validate_provider_options,
 )
 from agentnave.models import (
-    ACCOUNT_ID,
     InvocationRequest,
     InvocationResult,
     ProviderOption,
     validate_invocation_inputs,
 )
-from agentnave.orchestration_roles import AUTO_SEAT, ReviewSeat, ReviewSlot
-from agentnave.review_slots import is_legacy_review_role, is_review_slot, resolve_local_slots
+from agentnave.orchestration_roles import ReviewSeat, ReviewSlot
+from agentnave.review_slots import is_review_slot, resolve_local_slots
 from agentnave.seat_fallbacks import SeatFallback
 from agentnave.seat_recommendation import Recommendation
-from agentnave.task_isolation import check_resumed_cwd_not_redirected
+from agentnave.task_isolation import check_resumed_cwd_not_redirected, shares_work_tree
 from agentnave.task_start import (
     NativeSeat,
     StartArguments,
@@ -107,265 +97,18 @@ from agentnave.task_start import (
 from agentnave.transport.artifacts import wait_conflicts
 from agentnave.transport.packer import Detail
 from agentnave.transport.references import ForwardMode, ForwardSpecs
-from agentnave.transport.wait_delivery import DEFAULT_WAIT_DELIVERY, WaitDelivery, budget_wait
-
-
-def _own_seat(value: Any, handler: ValidatorFunctionWrapHandler) -> Any:
-    """While the user's own seats are effective, any identifier reaches the seat checks of
-    start_agent, which name unknown ones; review slots and legacy review aliases also pass
-    directly; otherwise the published enum decides alone.
-
-    The published schema is untouched: list_tools lists the effective seats in its enum.
-    """
-    if isinstance(value, str):
-        stripped = value.strip()
-        if is_review_slot(stripped) or is_legacy_review_role(stripped):
-            return stripped
-        if orchestration_decision(runtime.HOST):
-            if not 1 <= len(value) <= 128:
-                raise ValueError("seat must be a seat identifier from list_members")
-            return value
-    return handler(value)
-
-
-async def start_agent(
-    prompt: Annotated[
-        str,
-        Field(
-            min_length=1,
-            description=(
-                "Self-contained brief: the deliverable and why; what is known, ruled out, and "
-                "already decided (spell out decided edits: files and places) vs. left to its "
-                "judgment; done criteria; editable scope and what not to touch; paths. For "
-                "investigations, where to look and when to stop; give the entry points, commands and "
-                "stop-loss you know, and "
-                "pose an undetermined cause as a question rather than a conclusion. On "
-                "resume, send only new decisions and this step's checks. This chat is not "
-                "inherited."
-            ),
-        ),
-    ],
-    provider: Annotated[
-        ProviderName | None,
-        Field(
-            description=(
-                "CLI name; omit to inherit session history or the App seat; see MCP instructions for exclusions."
-            )
-        ),
-    ] = None,
-    cwd: Annotated[
-        str | None,
-        Field(
-            min_length=1,
-            description=(
-                "Existing absolute directory; required for new tasks, inherited on resume when omitted."
-            ),
-        ),
-    ] = None,
-    session_id: Annotated[
-        str | None,
-        Field(
-            min_length=1,
-            description=(
-                "Native session_id from a finished task in this workspace (never invocation_id); "
-                "omit for a new thread. Cross-workspace threads are rejected; start a new thread "
-                "and use forward instead. Resume inherits provider/cwd/role/seat and, without a "
-                "seat model, the thread's last model/effort, never access (re-pass access). "
-                "Unknown or ambiguous history needs provider and cwd; a new role without seat "
-                "drops the old seat."
-            ),
-        ),
-    ] = None,
-    provider_options: Annotated[
-        dict[str, ProviderOption] | None,
-        Field(
-            description=(
-                "CLI options; omit model, effort, and permission keys unless the user named them "
-                "(App/seat defaults apply; if rejected, retry with an allowed value from the "
-                "error or list_members(provider=...)). With orchestration on and no matching "
-                "seat/role supplying a model, pass an explicit model listed by list_members; "
-                "any_model (a * row under list_members(provider=...)) allows omitting model or "
-                "passing a concrete unlisted model, never literal *."
-            )
-        ),
-    ] = None,
-    account: Annotated[
-        str | None,
-        Field(
-            pattern=ACCOUNT_ID,
-            description=(
-                "Named account id of the CLI from list_members(accounts), including bot accounts. "
-                "Omit for the default account (the seat's account when a seat chooses one); "
-                "a resumed thread keeps its own account."
-            ),
-        ),
-    ] = None,
-    conversation_id: Annotated[
-        str | None, Field(description="Private task conversation to append to.")
-    ] = None,
-    title: Annotated[
-        str | None,
-        Field(
-            description=(
-                "Workspace title on this chat's first dispatch (<=48 cols, CJK=2); permanently "
-                "names this chat, so state its purpose; later tasks may omit it."
-            )
-        ),
-        AfterValidator(_short_title),
-    ] = None,
-    role: Annotated[
-        str | None,
-        Field(
-            description=(
-                "Desk label: 1–40 trimmed characters, no controls/newlines; blank clears. "
-                "Display label only when seat is passed (use "
-                "seat='review-main'|'review-quick'|'review-verify' for review slots)."
-            )
-        ),
-    ] = None,
-    seat: Annotated[
-        OrchestrationRole | ReviewSlot | None,
-        WrapValidator(_own_seat),
-        Field(
-            description=(
-                "App task seat or review slot (review-main, review-quick, review-verify) from the "
-                "visible list_members catalog: selects CLI if omitted, ordered available choices "
-                "for new threads (or a uniform random usable candidate on custom task seats when "
-                "enabled; seat_fallback sets random=true when drawn, else earlier choices were "
-                "skipped); review slots default access='read' when omitted and keep role as a "
-                "display label; explicit CLI or model wins; inherits on resume, where another seat "
-                "must use the resumed thread's CLI. Disabled ordinary seats reject even with an "
-                "explicit CLI. Not shown; also pass role as the desk label."
-            )
-        ),
-    ] = None,
-    forward: Annotated[
-        ForwardSpecs | None,
-        Field(
-            description=(
-                "Up to 20 unique message_ids of succeeded tasks or committed entries in this "
-                "workspace or a linked handover workspace; injected as data."
-            )
-        ),
-    ] = None,
-    access: Annotated[
-        Literal["read", "write"] | None,
-        Field(description=ACCESS),
-    ] = None,
-    isolation: Annotated[
-        IsolationInput | None,
-        Field(
-            description=(
-                "New isolated Git worktree (optional ref) for write tasks or read-then-write "
-                "threads; omit on session_id resume. Merge and release with isolated_dirs "
-                "(untouched succeeded read tasks auto-release and rebuild on resume)."
-            ),
-        ),
-    ] = None,
-    manager_model: ManagerModel = None,
-    manager_session_id: ManagerSessionId = None,
-    wait: Annotated[bool, Field(description=DISPATCH_WAIT)] = False,
-    forward_mode: ForwardMode = "auto",
-    board_keys: Annotated[
-        list[str] | None,
-        Field(
-            max_length=64,
-            description="Optional confirmed workspace_board keys (or ['*']) mounted as data.",
-        ),
-    ] = None,
-    authorized_refs: Annotated[
-        list[str] | None,
-        Field(
-            max_length=32,
-            description="Optional allowlist of message_ids/refs this worker may fetch via worker_cli.",
-        ),
-    ] = None,
-    enable_worker_channel: Annotated[
-        bool,
-        Field(
-            description="Expose the process-private 4-primitive worker channel (ask/milestone/note/fetch-ref)."
-        ),
-    ] = False,
-    *,
-    ctx: Context[Runtime],
-) -> TaskStartPayload:
-    """Start a private CLI task with a self-contained prompt, an existing absolute cwd, and title
-    on this chat's first dispatch; invocation_id goes to wait, not session_id.
-    Omit model, effort, and permission keys unless the user named them (if rejected, pick an
-    allowed value from the error). Declare access="read" for investigation, pass session_id and
-    re-pass access when resuming, and pass isolation for write tasks (after verifying, merge and
-    release with isolated_dirs). For fact-finding, name the exact target (e.g. which schema or
-    class) and require file:line evidence; compare full sets for "all X" answers before trusting.
-    Follow receipt next to collect results; succeeded does not mean
-    done—verify artifacts and follow_up. A seat native to this host starts nothing and returns
-    status="not_started", reason="native_seat", and subagent instructions in message (no wait).
-    No deadline; only native prompts accept running replies via answer_prompt; cancel stops work;
-    unreceived flags undelivered items.
-    """
-    if isolation is not None and session_id is not None:
-        raise ToolError(
-            "isolation cannot be combined with session_id; omit isolation when resuming a thread."
-        )
-    manager = _manager(ctx)
-    if session_id is not None and (
-        _known_invocation(manager, session_id) or _known_round(ctx, session_id)
-    ):
-        raise ToolError(
-            "session_id is an AgentNave handle, not a native session. Use the session_id from "
-            "the finished wait result or read_conversation."
-        )
-    # Any identifier may arrive while the catalog is effective, see _own_seat.
-    requested = cast(str | None, seat)
-    recommendation: Recommendation | None = None
-    if requested == AUTO_SEAT:
-        recommendation = await choose_auto_seat(
-            forwarded_decision_brief(ctx, prompt, forward, manager_session_id),
-            access,
-            provider,
-            cwd,
-            session_id,
-            isolation is not None,
-        )
-        requested = recommendation.seat
-    payload = await launch_task(
-        ctx,
-        TaskLaunch(
-            prompt=prompt,
-            provider=provider,
-            cwd=cwd,
-            session_id=session_id,
-            provider_options=provider_options,
-            account=account,
-            conversation_id=conversation_id,
-            title=title,
-            role=role,
-            seat=requested,
-            forward=forward,
-            forward_mode=forward_mode,
-            access=access,
-            isolation=isolation,
-            manager_model=manager_model,
-            manager_session_id=manager_session_id,
-            board_keys=board_keys,
-            authorized_refs=authorized_refs,
-            enable_worker_channel=enable_worker_channel,
-        ),
-    )
-    if recommendation is not None:
-        payload["recommendation"] = recommendation_payload(recommendation, payload)
-    invocation_id = payload.get("invocation_id")
-    if invocation_id is None:
-        # A seat native to this host: nothing started, so there is nothing to wait for.
-        return payload
-    result = await waited_dispatch(payload, invocation_id, wait, manager_session_id, ctx)
-    if wait:
-        await refresh_unreleased_count(result, _conversations(ctx), manager_session_id)
-    return result
+from agentnave.transport.wait_delivery import (
+    DEFAULT_WAIT_DELIVERY,
+    WaitDelivery,
+    budget_wait,
+    mark_round_outputs,
+    wait_page,
+)
 
 
 @dataclass
 class TaskLaunch:
-    """What starts one new or resumed private task, as start_agent and start_agents give it."""
+    """Arguments for starting one new or resumed private task."""
 
     prompt: str
     provider: ProviderName | None
@@ -387,10 +130,48 @@ class TaskLaunch:
     board_keys: list[str] | None = None
     authorized_refs: list[str] | None = None
     enable_worker_channel: bool = False
+    # Where earlier write tasks of the same call run; shared by every task of the call.
+    earlier_writers: list[Path] = field(default_factory=list[Path])
 
 
 # defaults_applied entry of a task whose isolated directory the service asked for.
-AUTO_ISOLATION_APPLIED = "isolation (automatic: several write tasks)"
+AUTO_ISOLATION_APPLIED = "isolation (automatic: another write task in this checkout)"
+
+
+async def _auto_isolated(
+    conversations: Conversations, launch: TaskLaunch, arguments: StartArguments
+) -> TaskLaunch:
+    """A new write task gets its own isolated directory when this boss already has a write task
+    in the same checkout: an earlier one of this call, or one still running (ADR-0085). The
+    first stays where it was sent; an explicit isolation or a resumed thread is left as asked."""
+    if (
+        launch.isolation is not None
+        or launch.session_id is not None
+        or arguments.access != "write"
+        or arguments.cwd is None
+    ):
+        return launch
+    others = [
+        *launch.earlier_writers,
+        *conversations.running_writer_cwds(launch.manager_session_id),
+    ]
+    if not others or not await asyncio.to_thread(shares_work_tree, Path(arguments.cwd), others):
+        return launch
+    return replace(launch, isolation=IsolationInput(), isolation_auto=True)
+
+
+def _writer_start(
+    ctx: Context[Runtime], manager_session_id: str | None, access: str | None
+) -> AbstractAsyncContextManager[object]:
+    """One boss's write starts run one at a time from the shared-checkout check until the task
+    is registered, so two concurrent writers cannot both find the checkout free."""
+    if access != "write":
+        return nullcontext()
+    try:
+        key = _conversations(ctx).inbox_key(manager_session_id)
+    except ValueError:
+        key = None
+    return ctx.request_context.lifespan_context.writer_starts[key]
 
 
 def native_seat_payload(
@@ -578,7 +359,8 @@ async def _acquire_and_start_task(
                     raise
                 # Never fall back to an unisolated start: the directory was meant to be separate.
                 raise ToolError(
-                    f"automatic isolation failed (several write tasks in one call): {exc}"
+                    "automatic isolation failed (another write task of this boss works in this "
+                    f"checkout): {exc}"
                 ) from exc
         isolated_root = Path(hold.info.path) if hold.info is not None else None
         reserved_id, worker_env = await _register_task_channel(
@@ -636,7 +418,7 @@ async def launch_task(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPay
 async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPayload:
     """Resolve the seat and defaults, acquire isolation, start the task and describe it.
 
-    The shared start path of start_agent and start_agents; failures are ToolErrors. A seat
+    The shared start path for single and batch dispatch; failures are ToolErrors. A seat
     native to this host starts nothing and comes back as a not_started receipt before any
     isolated directory is made."""
     manager = _manager(ctx)
@@ -725,9 +507,16 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
                 [(provider, arguments.account, provider_health.model_option(options))],
                 resume=session_id is not None,
             )
-            request, started = await _acquire_and_start_task(
-                conversations, launch, arguments, options
-            )
+            async with _writer_start(ctx, launch.manager_session_id, access):
+                launch = await _auto_isolated(conversations, launch, arguments)
+                request, started = await _acquire_and_start_task(
+                    conversations, launch, arguments, options
+                )
+            if access == "write":
+                isolated = started.isolation
+                launch.earlier_writers.append(
+                    Path(isolated.cwd) if isolated is not None else request.cwd
+                )
         except KeyError as exc:
             raise ToolError("Unknown conversation_id; use list.") from exc
         except AccountCapacityError:
@@ -847,17 +636,26 @@ async def waited_dispatch[P: (TaskStartPayload, ShowRunPayload)](
             payload["unreceived"] = unreceived
         payload["next"] = runtime.wait_guidance(ctx=ctx, boss_key=boss_key)
         return payload
-    waited = await receive(
-        ids=[handle],
-        wait_seconds=runtime.WAIT_SECONDS,
-        manager_session_id=manager_session_id,
-        ctx=ctx,
+    waited = await _receive([handle], True, runtime.WAIT_SECONDS, manager_session_id, ctx)
+    await finish_wait(
+        waited, ids=[handle], seq=None, manager_session_id=manager_session_id, ctx=ctx
     )
     payload["wait"] = waited
     if unreceived := _unreceived(conversations, manager_session_id):
         payload["unreceived"] = unreceived
     if not waited["all_finished"] or any(conversations.inbox(manager_session_id)):
         payload["next"] = runtime.wait_guidance(again=True, ctx=ctx, boss_key=boss_key)
+    if "conversation_id" in payload:
+        await refresh_unreleased_count(
+            cast(TaskStartPayload, payload), conversations, manager_session_id
+        )
+    budget_wait(
+        waited,
+        DEFAULT_WAIT_DELIVERY,
+        manager_session_id,
+        ctx,
+        outer=cast(dict[str, object], payload),
+    )
     return payload
 
 
@@ -944,7 +742,7 @@ async def wait(
             description=(
                 "Omit to wait up to 270s. "
                 + LONG_WAIT_SENTENCE
-                + "0 checks progress immediately and includes public progress heads; ready results are still received; no value stops work."
+                + "0 checks progress without waiting for completion and includes public progress heads; ready results are still received; no value stops work."
             ),
         ),
     ] = None,
@@ -966,13 +764,24 @@ async def wait(
             ),
         ),
     ] = None,
-    detail: Detail = "auto",
-    max_output_chars: Annotated[int | None, Field(ge=1)] = None,
+    detail: Annotated[
+        Detail,
+        Field(
+            description="auto/full try complete inline bodies; card/outline put bodies in attachments."
+        ),
+    ] = "auto",
+    max_output_chars: Annotated[
+        int | None,
+        Field(
+            ge=1,
+            description="Optional total inline body character limit within the 8000-byte reply cap.",
+        ),
+    ] = None,
     cursor: Annotated[
         str | None,
         Field(
             description=(
-                "Continuation cursor from an earlier wait in this server; pass the same "
+                "Overflow cursor from an earlier wait in this server; pass the same "
                 "manager_session_id if the earlier wait used one."
             )
         ),
@@ -998,28 +807,17 @@ async def wait(
 
     wait_seconds=0 and include_output=false still receive ready items; only 0 includes running
     public progress heads and age. Inbox ends and round answers arrive once; output_returned means
-    use read_conversation. Unknown/expired/duplicate ids reject the whole call.
+    use read_conversation. Replies fit 8000 UTF-8 bytes; read attachment_path for overflow bodies.
+    If a cursor is present, collect remaining fields with wait(cursor=...). Join json_fragment
+    values for the same item in part order to recover a field larger than one page.
+    Unknown/expired/duplicate ids reject the whole call.
     """
     delivery = WaitDelivery(detail, max_output_chars)
     if cursor is not None:
-        snapshots = ctx.request_context.lifespan_context.transport_snapshots
         try:
-            items, following = snapshots.page(_snapshot_owner(ctx, manager_session_id), cursor)
+            return wait_page(ctx, manager_session_id, cursor, seq)
         except ValueError as exc:
             raise ToolError(str(exc)) from exc
-        page: WaitPayload = {
-            "reason": "ready",
-            "pending_ids": [],
-            "all_finished": False,
-            "updates": [],
-            "rounds": [],
-            "transport_items": items,
-        }
-        if following is not None:
-            page.update(cursor=following, cursor_lifetime="process")
-        if seq is not None:
-            page["seq"] = seq
-        return page
     if wait_seconds == 1500 and not runtime.long_wait_enabled():
         raise ToolError(
             "wait_seconds=1500 is only available in the Claude Code terminal interactive "
@@ -1029,9 +827,7 @@ async def wait(
     if request is not None and wait_seconds != 0:
         # A task-capable host waits in the background: scan once, and only if nothing is ready
         # yet hand it a wait task that collects on a later tasks/get (ADR-0131).
-        payload = await probe_wait(
-            ids, include_output, wait_seconds, manager_session_id, ctx, delivery
-        )
+        payload = await probe_wait(ids, include_output, wait_seconds, manager_session_id, ctx)
         if payload["reason"] == "wait_elapsed":
             request.task = start_wait_task(
                 ctx,
@@ -1039,12 +835,10 @@ async def wait(
             )
             return payload
     else:
-        payload = await _receive(
-            ids, include_output, wait_seconds, manager_session_id, ctx, delivery=delivery
-        )
-    return await finish_wait(
-        payload, ids=ids, seq=seq, manager_session_id=manager_session_id, ctx=ctx
-    )
+        payload = await _receive(ids, include_output, wait_seconds, manager_session_id, ctx)
+    await finish_wait(payload, ids=ids, seq=seq, manager_session_id=manager_session_id, ctx=ctx)
+    budget_wait(payload, delivery, manager_session_id, ctx)
+    return payload
 
 
 async def finish_wait(
@@ -1078,13 +872,10 @@ async def probe_wait(
     wait_seconds: Literal[270, 1500] | None,
     manager_session_id: str | None,
     ctx: Context[Runtime],
-    delivery: WaitDelivery = DEFAULT_WAIT_DELIVERY,
 ) -> WaitPayload:
     """One non-blocking pass of a blocking wait: what it would return right now, consuming
     only what it returns."""
-    return await _receive(
-        ids, include_output, wait_seconds, manager_session_id, ctx, window=0.0, delivery=delivery
-    )
+    return await _receive(ids, include_output, wait_seconds, manager_session_id, ctx, window=0.0)
 
 
 def _already_waiting_payload(pending_ids: list[str]) -> WaitPayload:
@@ -1248,7 +1039,6 @@ async def _receive(
     ctx: Context[Runtime],
     *,
     window: float | None = None,
-    delivery: WaitDelivery = DEFAULT_WAIT_DELIVERY,
 ) -> WaitPayload:
     manager = _manager(ctx)
     conversations = _conversations(ctx)
@@ -1329,7 +1119,6 @@ async def _receive(
             wait_seconds,
             manager_session_id,
             ctx,
-            delivery,
         )
         if payload["reason"] == "ready":
             bosses = _delivered_bosses(conversations, manager_session_id, wait_results)
@@ -1343,9 +1132,6 @@ async def _receive(
         ):
             payload["next"] = runtime.already_waiting_next()
         return payload
-
-
-receive = wait
 
 
 def _handle_boss_key(conversations: Conversations, handle: str) -> str | None:
@@ -1397,10 +1183,6 @@ class _WaitResults:
     rounds: dict[str, tuple[Round, str | None]]
 
 
-def _snapshot_owner(ctx: Context[Runtime], manager_session_id: str | None) -> str:
-    return f"wait:{_conversations(ctx).boss_key_of(manager_session_id) or ''}"
-
-
 def _wait_payload(
     manager: InvocationManager,
     conversations: Conversations,
@@ -1410,7 +1192,6 @@ def _wait_payload(
     wait_seconds: Literal[0, 270, 1500] | None,
     manager_session_id: str | None,
     ctx: Context[Runtime],
-    delivery: WaitDelivery,
 ) -> tuple[WaitPayload, set[str]]:
     invocation_ids, round_ids = results.invocation_ids, results.round_ids
     ready_invocations, ready_rounds = results.invocations, results.rounds
@@ -1491,10 +1272,7 @@ def _wait_payload(
             ctx=ctx,
             boss_key=_wait_boss_key(conversations, manager_session_id, pending_ids),
         )
-    if pages := budget_wait(payload, round_objects, conversations, delivery):
-        snapshots = ctx.request_context.lifespan_context.transport_snapshots
-        payload["cursor"] = snapshots.put(_snapshot_owner(ctx, manager_session_id), pages)
-        payload["cursor_lifetime"] = "process"
+    mark_round_outputs(payload, round_objects)
     return payload, delivered_reviews
 
 
@@ -1593,10 +1371,10 @@ async def list_invocations(*, ctx: Context[Runtime]) -> InvocationListPayload:
 
 
 __all__ = [
-    "start_agent",
     "_known_round",
     "_known_invocation",
     "_ready_handles",
+    "_receive",
     "wait",
     "cancel",
     "_invocation_items",

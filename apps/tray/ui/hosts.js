@@ -45,7 +45,7 @@ const say = (text, bad = false) => {
   $("notice").classList.toggle("error", bad);
 };
 const shortPath = (p) =>
-  String(p || "").replace(/^(\/Users|\/home)\/[^/]+/, "~");
+  String(p || "").replace(/^(\/Users|\/home)\/[^/]+|^[A-Za-z]:\\Users\\[^\\/]+/, "~");
 const reloadPending = (host) => ["required", "unverified"].includes(host.reload?.state);
 // Connected bosses first; the rest keep their order below them.
 const chosen = (host) => (host.layers || []).some((l) => l.has_entry && l.scope !== "project");
@@ -90,9 +90,10 @@ function copyButton(text, label = L("复制", "Copy")) {
   return b;
 }
 // "~/.gemini/config/" truncates in the middle of the directory part; the file name never does.
+// Windows paths split at their last backslash too, or the whole path would be the file name.
 function pathRow(full, copy = true) {
   const short = shortPath(full);
-  const i = short.lastIndexOf("/");
+  const i = Math.max(short.lastIndexOf("/"), short.lastIndexOf("\\"));
   return h(
     "span.pathrow",
     {},
@@ -488,6 +489,7 @@ function skillNode(host) {
     return h("span", {}, h("span.warn-text", {}, L("无法安装", "Cannot install")), h("span.sub", {}, L("· 暂未找到 Skill 目录，请在下方「更多信息」里指定根目录", "· Skill folder not found yet; set the root folder in “More info” below")));
   if (host.status !== "connected") return h("span.dim", {}, L("接入时安装", "Installed on connect"));
   if (s.state === "app" && (!S.appVersion || s.version === S.appVersion)) return h("span", {}, `v${s.version}`);
+  if (s.state === "app" && s.newer) return h("span", {}, `v${s.version}`, h("span.sub", {}, L("· 比 App 新", "· Newer than the App")));
   return h("span.warn-text", {}, L("未能安装，点「刷新检测」重试", "Failed to install; click “Refresh detection” to retry"));
 }
 

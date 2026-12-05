@@ -225,38 +225,36 @@ async def list_members(
         ),
     ] = None,
 ) -> MemberListPayload:
-    """Read App members, defaults, review/orchestration seats and mode limits afresh.
-    members gives one summary row per CLI, split when accounts have different modes:
-    model_count, any_model when unrestricted, defaults (per-mode model/effort), accounts
-    ("default" is the default account; omit account for it). Pass provider to expand that CLI
-    into model rows (rows differing only by account merged, with accounts) plus
-    provider_details; other CLIs stay summarized. Omitted modes means all modes, [] means none;
-    on model rows default is true or a list of default modes. error checks Adapter options and installation,
-    not authentication or model availability; install the CLI or pick another for "CLI is not
-    installed", otherwise repair invalid files in App or by hand.
-    accounts lists the registered named accounts (id, label) that start_agent, run_round seats
-    and seat choices may name; each account is its own login, cooldown and session home.
-    Missing members leave modes unrestricted; disabled orchestration supplies no defaults.
-    With orchestration on, members lists discussion rows only and names no task default.
-    Omitted available means usable; recent quota/auth/billing blockers also mark seats
-    unavailable during a CLI and model cooldown; clear it in App or, on explicit user request,
-    with clear_provider_cooldown. Unavailable seats may offer replacement parameters:
-    pass with original seat/role; configured fallbacks are selected automatically for new threads
-    (in order, or uniformly at random among usable choices on custom task seats when enabled).
-    When meeting rules are active, meeting lists the configured count and each seat's selected
-    CLI/account, discussion model/effort, fallbacks and current availability.
-    A native seat starts nothing: start_agent returns status not_started with its
-    provider/model/effort, and the boss runs it with the host's built-in subagent.
-    Exclusions: see MCP instructions.
+    """Read current App members, accounts, permissions, and configured seats.
+    Omit provider for CLI summaries and seats, or pass it for only that CLI's model rows,
+    permitted status and supported options. Missing modes means all modes; [] means none.
+    A default account can be omitted. any_model allows a concrete unlisted model.
+    In an orchestration preset, members covers discussion; orchestration lists task and review
+    seats, and meeting lists the configured meeting seats and fallbacks. An unavailable seat
+    can include a reason and replacement. Check the dispatch receipt for the actual candidate.
     """
     try:
         members = read_member_list(runtime.task_excluded_providers(), runtime.HOST)
     except (OSError, ValueError) as exc:
         raise ToolError(str(exc)) from exc
+    listed = members.model_dump()
+    if provider is not None:
+        # One CLI's question: its rows, tier and accounts; seats and meetings come without it.
+        listed.update(
+            review={},
+            orchestration=None,
+            meeting=None,
+            permissions={key: tier for key, tier in members.permissions.items() if key == provider},
+            accounts=[item for item in listed["accounts"] if item["provider"] == provider],
+        )
     payload = MemberListPayload.model_validate(
         {
-            **members.model_dump(),
-            "members": project_members(members.members, provider),
+            **listed,
+            "members": [
+                row
+                for row in project_members(members.members, provider)
+                if provider is None or row.provider == provider
+            ],
         }
     )
     from agentnave.t3_mcp import t3_state_for_host

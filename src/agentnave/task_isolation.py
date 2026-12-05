@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -17,7 +18,14 @@ from agentnave.isolated import (
     isolation_instructions,
 )
 from agentnave.isolated.prompts import TaskIsolationInfo
-from agentnave.isolated.repo import is_same_or_subpath
+from agentnave.isolated.repo import (
+    IsolationError,
+    decode_git_path,
+    is_same_or_subpath,
+    run_git,
+    same_dir,
+    shares_cwd_tree,
+)
 from agentnave.models import InvocationRequest
 from agentnave.store import TaskRecord
 
@@ -40,6 +48,32 @@ class IsolationHold:
         if self.created is not None:
             return self.created.lease
         return self.claimed.lease if self.claimed is not None else None
+
+
+def _work_tree_root(cwd: Path) -> Path | None:
+    try:
+        found = run_git(["rev-parse", "--path-format=absolute", "--show-toplevel"], cwd=cwd)
+    except IsolationError:
+        return None
+    return Path(decode_git_path(found.line))
+
+
+def shares_work_tree(cwd: Path, others: Sequence[Path]) -> bool:
+    """Whether a write task in cwd would share a checkout with one in any of others (blocking).
+
+    Inside Git the working tree decides, so writers in different subdirectories of one
+    checkout still share its files and index, while an isolated directory is a tree of its own;
+    outside Git, the same directory or one nested in the other.
+    """
+    root = _work_tree_root(cwd)
+    for other in others:
+        other_root = _work_tree_root(other)
+        if root is not None and other_root is not None:
+            if same_dir(root, other_root):
+                return True
+        elif shares_cwd_tree(cwd, other):
+            return True
+    return False
 
 
 def may_touch_isolated_dirs(

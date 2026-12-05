@@ -1,7 +1,7 @@
 """Read-only probe of T3 Code per-instance cache files for candidate filtering (ADR-0121).
 
-Privacy boundary: only `driver`, `enabled`, `installed`, `status`, `auth.status`, and
-`usageLimits.windows[].{id, usedPercent, resetsAt, modelIds, providerIds}` are inspected. Other `auth` fields (such as
+Privacy boundary: only `driver`, `enabled`, `installed`, `status`, `auth.status`, `models[].slug`,
+and `usageLimits.windows[].{id, usedPercent, resetsAt, modelIds, providerIds}` are inspected. Other `auth` fields (such as
 emails or account metadata) are never read, stored, logged, or formatted.
 """
 
@@ -30,6 +30,14 @@ class InstanceAvailability:
 
 
 _UNKNOWN = InstanceAvailability(available=True)
+
+
+@dataclass(frozen=True)
+class InstanceModels:
+    """The models one T3 instance lists, by the driver that runs them."""
+
+    driver: str
+    slugs: frozenset[str]
 
 
 def _safe_cache_path(home: Path, instance: str) -> Path | None:
@@ -79,6 +87,37 @@ def format_utc(moment: datetime) -> str:
     return moment.astimezone(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
+def _load(instance: str, home: Path | None) -> dict[object, object] | None:
+    path = _safe_cache_path(t3_home() if home is None else home, instance)
+    if path is None:
+        return None
+    try:
+        if not path.is_file() or path.stat().st_size > _MAX_CACHE_BYTES:
+            return None
+        loaded = cast(object, json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError, RecursionError):
+        return None
+    return cast(dict[object, object], loaded) if isinstance(loaded, dict) else None
+
+
+def instance_models(instance: str, *, home: Path | None = None) -> InstanceModels | None:
+    """The instance's driver and the model slugs it lists; None when either is unknown."""
+    data = _load(instance, home)
+    if data is None:
+        return None
+    driver, models = data.get("driver"), data.get("models")
+    if not isinstance(driver, str) or not isinstance(models, list):
+        return None
+    slugs = {
+        slug
+        for entry in cast(list[object], models)
+        if isinstance(entry, dict)
+        and isinstance(slug := cast(dict[object, object], entry).get("slug"), str)
+        and slug
+    }
+    return InstanceModels(driver=driver, slugs=frozenset(slugs))
+
+
 def check_instance(
     instance: str,
     model: str,
@@ -91,18 +130,9 @@ def check_instance(
     Missing files, invalid JSON, or unexpected field types are treated as unknown (not excluded)
     so T3 remains the final judge.
     """
-    path = _safe_cache_path(t3_home() if home is None else home, instance)
-    if path is None:
+    data = _load(instance, home)
+    if data is None:
         return _UNKNOWN
-    try:
-        if not path.is_file() or path.stat().st_size > _MAX_CACHE_BYTES:
-            return _UNKNOWN
-        loaded = cast(object, json.loads(path.read_text(encoding="utf-8")))
-    except (OSError, ValueError, RecursionError):
-        return _UNKNOWN
-    if not isinstance(loaded, dict):
-        return _UNKNOWN
-    data = cast(dict[object, object], loaded)
     if data.get("enabled") is False:
         return InstanceAvailability(available=False, reason="instance is disabled")
     if data.get("installed") is False:
