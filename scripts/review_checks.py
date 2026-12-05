@@ -30,16 +30,15 @@ MD_LINK = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
 DOC_LINK_ROOTS = (
     "AGENTS.md",
     "REVIEW.md",
-    "GLOSSARY.md",
     "CONTRIBUTING.md",
+    "README.md",
+    "README.en.md",
     "docs/context/architecture.md",
-    "docs/provider-integration.md",
+    "docs/installation.md",
+    "docs/studio.md",
     "docs/testing/windows-native.md",
-    "apps/tray/ART-SOURCES.md",
-    "docs/agents/domain.md",
-    "docs/agents/issue-tracker.md",
     "docs/agents/release-process.md",
-    "docs/agents/triage-labels.md",
+    "apps/tray/ART-SOURCES.md",
 )
 
 ADR_FILE = re.compile(r"^(\d{4})-.+\.md$")

@@ -2,13 +2,15 @@
 
 Enforces module dependency direction, relay stdlib-only closure, no provider-name
 branching in core/history layers, adapter no-silent-defaults, cross-language
-version/schema/provider parity, tray read-only git_pr, art alpha channels, and
-retired MCP tool-name hygiene.
+version/schema/provider parity, tray read-only git_pr, art alpha channels,
+retired MCP tool-name hygiene, Runtime volatile-state restart_safe wiring, and
+start_agent schema-to-dispatch-reference parity.
 """
 
 from __future__ import annotations
 
 import ast
+import asyncio
 import json
 import re
 import sys
@@ -358,3 +360,118 @@ def test_skills_and_rules_do_not_reference_removed_mcp_tools() -> None:
             if re.search(rf"\b{re.escape(tool)}\b", text):
                 hits.append(f"{path.relative_to(ROOT)} references removed tool {tool!r}")
     assert not hits, f"Stale tool names found: {hits}"
+
+
+_NON_RESTART_GATING_RUNTIME_ATTRS = frozenset(
+    {
+        "transport_snapshots",  # ephemeral per-call delivery snapshots
+        "manager",  # active invocations reported directly in list_invocations["invocations"]
+        "active_inbox_waits",  # live call-scoped wait sets (blocked by in-flight RPCs)
+        "active_waits",  # live call-scoped wait counters (blocked by in-flight RPCs)
+        "cancelling",  # active cancel RPC markers
+        "writer_starts",  # per-boss in-flight start locks
+        "inbox_snapshot",  # published disk snapshot mirror
+        "inbox_tracker",  # derived inbox state projector
+        "inbox_watchers",  # in-flight waiter wakeup events
+        "_inbox_scheduled",  # event-loop coalescing handle
+        "_inbox_closed",  # shutdown flag
+    }
+)
+
+
+def _runtime_init_attrs() -> set[str]:
+    tree = ast.parse((SRC / "mcp_runtime.py").read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef) and node.name == "Runtime":
+            for item in node.body:
+                if isinstance(item, ast.FunctionDef) and item.name == "__init__":
+                    attrs: set[str] = set()
+                    for sub in ast.walk(item):
+                        targets: list[ast.expr] = []
+                        if isinstance(sub, ast.Assign):
+                            targets = sub.targets
+                        elif isinstance(sub, ast.AnnAssign):
+                            targets = [sub.target]
+                        for target in targets:
+                            if (
+                                isinstance(target, ast.Attribute)
+                                and isinstance(target.value, ast.Name)
+                                and target.value.id == "self"
+                            ):
+                                attrs.add(target.attr)
+                    return attrs
+    raise AssertionError("Runtime.__init__ not found in mcp_runtime.py")
+
+
+def _list_invocations_restart_safe_roots() -> tuple[set[str], set[str]]:
+    tree = ast.parse((SRC / "mcp_tasks.py").read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (
+            node.name == "list_invocations"
+        ):
+            roots: set[str] = set()
+            chains: set[str] = set()
+            for sub in ast.walk(node):
+                if (
+                    isinstance(sub, ast.Call)
+                    and isinstance(sub.func, ast.Attribute)
+                    and sub.func.attr == "restart_safe"
+                ):
+                    parts: list[str] = []
+                    cur: ast.expr = sub.func.value
+                    while isinstance(cur, ast.Attribute):
+                        parts.append(cur.attr)
+                        cur = cur.value
+                    if isinstance(cur, ast.Name):
+                        parts.append(cur.id)
+                    parts.reverse()
+                    chains.add(".".join(parts))
+                    if "lifespan_context" in parts:
+                        idx = parts.index("lifespan_context")
+                        if idx + 1 < len(parts):
+                            roots.add(parts[idx + 1])
+                    elif parts:
+                        roots.add(parts[0])
+            return roots, chains
+    raise AssertionError("list_invocations not found in mcp_tasks.py")
+
+
+def test_runtime_state_attributes_accounted_for_in_restart_safe() -> None:
+    """Every volatile state attribute on Runtime must wire restart_safe() into list_invocations."""
+    runtime_attrs = _runtime_init_attrs()
+    wired_roots, wired_chains = _list_invocations_restart_safe_roots()
+
+    unaccounted = sorted(runtime_attrs - wired_roots - _NON_RESTART_GATING_RUNTIME_ATTRS)
+    assert not unaccounted, (
+        "Runtime.__init__ added stateful attribute(s) not wired into "
+        f"mcp_tasks.list_invocations()['restart_safe']: {unaccounted}. "
+        "Wire <attr>.restart_safe() into list_invocations() or explicitly audit why it is "
+        "safe across relay hot-swaps in _NON_RESTART_GATING_RUNTIME_ATTRS."
+    )
+    stale = sorted(_NON_RESTART_GATING_RUNTIME_ATTRS - runtime_attrs)
+    assert not stale, f"Stale _NON_RESTART_GATING_RUNTIME_ATTRS entries: {stale}"
+    assert "conversations.isolated" in wired_chains, (
+        "conversations.isolated.restart_safe() must remain wired in list_invocations()"
+    )
+
+
+def test_start_agent_top_level_params_documented_in_dispatch_reference() -> None:
+    """Published top-level start_agent schema parameters must stay documented in dispatch.md."""
+    from agentnave.mcp_server import mcp
+
+    tools = {tool.name: tool for tool in asyncio.run(mcp.list_tools())}
+    start_agent_tool = tools["start_agent"]
+    raw_props = start_agent_tool.input_schema.get("properties", {})
+    assert isinstance(raw_props, dict), "Expected dict properties in start_agent input_schema"
+    props_map = cast(dict[str, object], raw_props)
+    props = sorted(props_map)
+    assert props, "Expected non-empty start_agent top-level schema properties"
+
+    dispatch_doc = (ROOT / "skills" / "agentnave-manager" / "references" / "dispatch.md").read_text(
+        encoding="utf-8"
+    )
+    missing = [name for name in props if f"`{name}`" not in dispatch_doc]
+    assert not missing, (
+        "Published start_agent top-level parameter(s) missing from "
+        f"skills/agentnave-manager/references/dispatch.md: {missing}"
+    )

@@ -129,8 +129,7 @@ directory set in the shell, run the executable inside the App from a terminal.
 更新其全局规则中的 AgentNave 块。修改后用 `list_members.orchestration` 核对当前宿主的
 有效档位和工位；直接改 JSON 不会替 App 更新宿主规则。
 
-开发者新增 Provider CLI 时，按[员工与 boss 完整接入清单](provider-integration.md)核对服务、
-App、编排、素材和真实调用验收。
+开发者新增 Provider CLI 时，需同时接入员工与 boss，按 `tests/test_architecture_invariants.py` 核对跨端注册表和默认零注入不变量，并在取得当次授权后完成真实调用验收（边界见 [AGENTS.md](../AGENTS.md)）。
 
 GitHub Release publication does not publish the package to a package index.
 
