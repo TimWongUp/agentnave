@@ -180,7 +180,7 @@ dialog.account-add-dialog.is-login-step { width: min(780px, 94vw); height: min(5
 .account-wizard-step.is-active .account-wizard-num { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); }
 .account-wizard-step.is-done { color: var(--run); }
 .account-wizard-step.is-done .account-wizard-num { border-color: var(--run); color: var(--run); }
-.account-wizard-body { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.account-wizard-body { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
 .account-wizard-status { display: flex; align-items: center; min-height: 28px; margin: 12px 0 8px; }
 .account-wizard-frame-slot { display: flex; flex: 1; min-height: 0; }
 .account-add-form { display: flex; flex-direction: column; gap: 12px; margin-top: 14px; }
