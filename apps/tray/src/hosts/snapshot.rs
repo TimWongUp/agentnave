@@ -252,7 +252,7 @@ impl Hosts {
         } else {
             host.skill.clone()
         };
-        let skill = path
+        let mut skill = path
             .as_ref()
             .map(|p| {
                 skill::state(
@@ -266,6 +266,11 @@ impl Hosts {
                 )
             })
             .unwrap_or_else(|| json!({"state":"manual","path":null,"version":null}));
+        if skill["state"] == "app"
+            && self.keeps_newer_skill(skill["version"].as_str().unwrap_or_default())
+        {
+            skill["newer"] = json!(true);
+        }
         let mut skills = serde_json::Map::new();
         for (name, embedded) in skill::OPTIONAL {
             let mut state = host

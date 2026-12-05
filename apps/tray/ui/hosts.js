@@ -489,6 +489,7 @@ function skillNode(host) {
     return h("span", {}, h("span.warn-text", {}, L("无法安装", "Cannot install")), h("span.sub", {}, L("· 暂未找到 Skill 目录，请在下方「更多信息」里指定根目录", "· Skill folder not found yet; set the root folder in “More info” below")));
   if (host.status !== "connected") return h("span.dim", {}, L("接入时安装", "Installed on connect"));
   if (s.state === "app" && (!S.appVersion || s.version === S.appVersion)) return h("span", {}, `v${s.version}`);
+  if (s.state === "app" && s.newer) return h("span", {}, `v${s.version}`, h("span.sub", {}, L("· 比 App 新", "· Newer than the App")));
   return h("span.warn-text", {}, L("未能安装，点「刷新检测」重试", "Failed to install; click “Refresh detection” to retry"));
 }
 
