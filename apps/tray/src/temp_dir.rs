@@ -190,7 +190,10 @@ impl ParentEnv {
             ParentMark::Trigger
         } else if STRIP_ONLY_EXACT.contains(&upper.as_str())
             || upper == "AGY_ACP_FORCE_FILE_STORAGE"
-            || (upper == "GEMINI_HOME" && self.t3_antigravity_profile)
+            || (matches!(
+                upper.as_str(),
+                "GEMINI_HOME" | "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"
+            ) && self.t3_antigravity_profile)
         {
             ParentMark::Strip
         } else {

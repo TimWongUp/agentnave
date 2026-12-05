@@ -57,5 +57,6 @@ def t3_injected_env(env: Mapping[str, str]) -> tuple[str, ...]:
         _matching_keys(env, "AGY_ACP_FORCE_FILE_STORAGE") or ["AGY_ACP_FORCE_FILE_STORAGE"]
     )
     if _in_t3_antigravity_profile(env):
-        names.extend(_matching_keys(env, "GEMINI_HOME") or ["GEMINI_HOME"])
+        for key in ("GEMINI_HOME", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"):
+            names.extend(_matching_keys(env, key) or [key])
     return tuple(names)
