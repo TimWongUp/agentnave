@@ -76,9 +76,9 @@
 - 干净账号是一种托管目录，按 CLI 各建一份或多份，目录里不放用户的个人配置，也不放 AgentNave 的接入、编排规则块和 Skill，所以用它跑的子代理拿不到派活工具。
 - bot 必须用干净账号；任何工位与会议成员也可以在账号选项里选干净账号。默认不变：没选的工位照旧用用户的正常配置，用户全局规则里的约束（语言、授权边界等）在干净账号里看不到，需要时由 boss 写进简报。
 - 建干净账号时由用户选它和哪个账号共用额度，默认是这个 CLI 的默认账号。之后它计入那个账号的单账号并发上限与配额冷却，不单独计数。
-- 每个干净账号要单独登录一次，在 App 的独立登录终端里完成，与 ADR-0108 相同；不复制凭据。
+- 每个干净账号要单独登录一次，在 App 的独立登录终端里完成，与 ADR-0108 相同；不复制凭据。登录命令与登录状态都用各 CLI 的官方入口：Claude `claude auth login` 与 `claude auth status`；Codex `codex login` 与 `codex login status`；Antigravity 用 `agy acp --login`（打印 Google 链接，用户把网页上的验证码贴回终端），没有状态命令，以不花额度的 `agy models` 是否要求登录来判断。
 - 服务派发时按 CLI 设置配置目录，回执注明，不属于 Adapter 静默设置：
-  - **Claude**：`CLAUDE_CONFIG_DIR` 设为规范化后的绝对路径，登录与派发一字不差。
+  - **Claude**：`CLAUDE_CONFIG_DIR` 设为规范化后的绝对路径，登录与派发一字不差。Claude 还会从工作目录往上读每一层的 `CLAUDE.md` 与 `.claude/CLAUDE.md` 当项目规则，家目录下的仓库因此会读到默认账号的 `~/.claude/CLAUDE.md`；托盘建 Claude 干净账号时在它的 `settings.json` 写入官方设置 `claudeMdExcludes`，排除 `~/.claude/CLAUDE.md` 与 `~/.claude/rules/**`。
   - **Codex**：`CODEX_HOME`。
   - **Antigravity**：不认 `GEMINI_HOME`，只能换 `HOME`。三条规定：`HOME` 目录下不放 `Library`；服务设 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`，覆盖继承来的同名变量；只准登录和原账号同一个 Google 账号，界面写明。这三条依赖官方没写进文档的行为，`agy` 升级后要重新验收。Windows 不提供 Antigravity 干净账号。
 - 干净账号里的 Skill 来自两处：账号目录里的全局 Skill（共用这个账号的都能用），以及工作目录所在项目的项目级 Skill。Codex 只换 `CODEX_HOME` 时另外照常读取 `~/.agents/skills`。
@@ -106,6 +106,14 @@
 - Claude 与 Codex：干净账号登录同一订阅后，与原账号同时使用都正常；重启其中一份，另一份不受影响。
 - Codex：干净账号在家目录下的仓库里运行时，不读入 `~/.codex/config.toml`。
 - Antigravity：干净账号登录后，钥匙串里仍只有原来那一条，原账号的 `agy` 仍登录着，账号目录里多出自己的登录文件。退出测试须用户同意后才做。
+
+2026-12-06 第 1 步验收结果（Claude Code 2.1.334、Codex CLI 0.173.0、Antigravity CLI 1.5.25，经试跑版服务派发只读任务，工作目录是家目录下的 Git worktree）：
+
+1. 三家回执的账号都对，都看不到 AgentNave 工具；Codex 干净账号与默认账号同时运行正常；两个干净账号各再启动一次后，三家的默认账号与干净账号都仍登录着。
+2. Codex 没有把 `~/.codex/config.toml` 当项目配置读入（MCP 只剩 ChatGPT 应用），也没有读到全局 `AGENTS.md`。
+3. Antigravity 钥匙串里仍只有原来那一条，干净账号用自己目录里的登录文件，原账号的 `agy` 仍登录着。
+4. Claude 把 `~/.claude/CLAUDE.md` 当项目规则读入（见第 5 节）；写入 `claudeMdExcludes` 后复测，只剩项目自己的规则文件。
+5. Claude 2.1.33x 的信任弹框在 worktree 里多一行所属仓库的根目录，选项变为「信任此文件夹及其仓库」；服务只在该根目录正是工作目录所属仓库的主检出时才确认。
 
 ### 8. bot 单向派活
 
