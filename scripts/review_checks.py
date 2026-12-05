@@ -26,11 +26,11 @@ MAX_FUNCTION_LINES = 100
 MAX_FILE_LINES = 1000
 MAX_RUST_INLINE_TEST_LINES = 100
 CODE_SUFFIXES = {".py", ".rs", ".js", ".mjs", ".ts"}
-MD_LINK = re.compile(r"(?<!!)\[[^\]]+\]\(([^)\n]+)\)")
+MD_LINK = re.compile(r"\[[^\]]+\]\(([^)\n]+)\)")
 URL_SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
-FENCED_CODE = re.compile(r"(?ms)^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?^[ \t]*\1[ \t]*$")
 INLINE_CODE = re.compile(r"(`+)(?:(?!\1).)*?\1")
 RUST_CFG_TEST = re.compile(r"#\[cfg\([^]]*\btest\b[^]]*\)\]")
+RUST_CFG_NOT_TEST = re.compile(r"\bnot\s*\(\s*test\s*\)")
 RUST_MOD_OPEN = re.compile(r"\bmod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{")
 DOC_LINK_ROOTS = (
     "AGENTS.md",
@@ -207,6 +207,28 @@ def _status_problems(name: str, status: str | None, row: Row) -> list[str]:
     return []
 
 
+def _strip_markdown_fences(text: str) -> str:
+    """Remove GFM fenced code blocks (closing fence may be longer than opening fence)."""
+    out: list[str] = []
+    fence_char = ""
+    fence_len = 0
+    for line in text.splitlines(keepends=True):
+        stripped = line.lstrip(" \t")
+        if not fence_char:
+            match = re.match(r"(`{3,}|~{3,})", stripped)
+            if match:
+                fence_char = match.group(1)[0]
+                fence_len = len(match.group(1))
+                continue
+            out.append(line)
+        else:
+            close = re.match(rf"({re.escape(fence_char)}{{{fence_len},}})[ \t]*\r?\n?$", stripped)
+            if close:
+                fence_char = ""
+                fence_len = 0
+    return "".join(out)
+
+
 def _extract_markdown_target(raw: str) -> str:
     s = raw.strip()
     if s.startswith("<"):
@@ -226,7 +248,7 @@ def check_markdown_links(root: Path) -> list[str]:
         if not path.is_file():
             continue
         text = path.read_text(encoding="utf-8")
-        cleaned = INLINE_CODE.sub("", FENCED_CODE.sub("", text))
+        cleaned = INLINE_CODE.sub(" ", _strip_markdown_fences(text))
         for match in MD_LINK.finditer(cleaned):
             target = _extract_markdown_target(match.group(1))
             if not target or URL_SCHEME.match(target):
@@ -236,31 +258,70 @@ def check_markdown_links(root: Path) -> list[str]:
     return problems
 
 
-def _brace_delta(line: str) -> int:
-    """Net `{` minus `}` on a Rust line outside `//` comments and double-quoted strings."""
-    delta = 0
+def _is_rust_cfg_test(line: str) -> bool:
+    return bool(RUST_CFG_TEST.search(line)) and not bool(RUST_CFG_NOT_TEST.search(line))
+
+
+def _rust_block_end(lines: list[str], start_line: int) -> int:
+    """Find closing line index of the Rust `{ ... }` block starting on `start_line`."""
+    depth = 0
+    block_comment = 0
+    raw_hashes: int | None = None
     in_string = False
-    i = 0
-    n = len(line)
-    while i < n:
-        ch = line[i]
-        if in_string:
-            if ch == "\\" and i + 1 < n:
-                i += 2
-                continue
-            if ch == '"':
-                in_string = False
-        else:
-            if ch == "/" and i + 1 < n and line[i + 1] == "/":
-                break
-            if ch == '"':
-                in_string = True
-            elif ch == "{":
-                delta += 1
-            elif ch == "}":
-                delta -= 1
-        i += 1
-    return delta
+    for cur in range(start_line, len(lines)):
+        line = lines[cur]
+        i = 0
+        n = len(line)
+        while i < n:
+            ch = line[i]
+            if block_comment > 0:
+                if ch == "/" and i + 1 < n and line[i + 1] == "*":
+                    block_comment += 1
+                    i += 2
+                elif ch == "*" and i + 1 < n and line[i + 1] == "/":
+                    block_comment -= 1
+                    i += 2
+                else:
+                    i += 1
+            elif raw_hashes is not None:
+                if ch == '"' and line[i + 1 : i + 1 + raw_hashes] == "#" * raw_hashes:
+                    i += 1 + raw_hashes
+                    raw_hashes = None
+                else:
+                    i += 1
+            elif in_string:
+                if ch == "\\" and i + 1 < n:
+                    i += 2
+                elif ch == '"':
+                    in_string = False
+                    i += 1
+                else:
+                    i += 1
+            else:
+                if ch == "/" and i + 1 < n and line[i + 1] == "/":
+                    break
+                if ch == "/" and i + 1 < n and line[i + 1] == "*":
+                    block_comment = 1
+                    i += 2
+                    continue
+                if ch in ("r", "b") and (
+                    i == 0 or not (line[i - 1].isalnum() or line[i - 1] == "_")
+                ):
+                    raw_m = re.match(r"b?r(#*)\"", line[i:])
+                    if raw_m:
+                        raw_hashes = len(raw_m.group(1))
+                        i += raw_m.end()
+                        continue
+                if ch == '"':
+                    in_string = True
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                i += 1
+        if depth <= 0 and block_comment == 0 and raw_hashes is None and not in_string:
+            return cur
+    return len(lines) - 1
 
 
 def rust_inline_test_lines(source: str) -> int:
@@ -270,7 +331,7 @@ def rust_inline_test_lines(source: str) -> int:
     idx = 0
     total = len(lines)
     while idx < total:
-        if not RUST_CFG_TEST.search(lines[idx]):
+        if not _is_rust_cfg_test(lines[idx]):
             idx += 1
             continue
         start = idx
@@ -288,13 +349,7 @@ def rust_inline_test_lines(source: str) -> int:
         if mod_line is None:
             idx += 1
             continue
-        depth = 0
-        end = mod_line
-        for cur in range(mod_line, total):
-            depth += _brace_delta(lines[cur])
-            end = cur
-            if depth <= 0:
-                break
+        end = _rust_block_end(lines, mod_line)
         longest = max(longest, end - start + 1)
         idx = end + 1
     return longest

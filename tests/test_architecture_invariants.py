@@ -108,7 +108,7 @@ def test_service_layer_import_direction() -> None:
 
 def _resolve_internal_module(dotted: str) -> str | None:
     parts = dotted.split(".")
-    for end in range(len(parts), 1, -1):
+    for end in range(len(parts), 0, -1):
         candidate = ROOT / "src" / Path(*parts[:end])
         if candidate.with_suffix(".py").is_file() or (candidate / "__init__.py").is_file():
             return ".".join(parts[:end])
@@ -300,8 +300,87 @@ def test_provider_registries_stay_in_sync_across_python_rust_and_skills() -> Non
 
 
 def _strip_rust_comments(source: str) -> str:
-    no_block = re.sub(r"/\*.*?\*/", "", source, flags=re.S)
-    return re.sub(r"//[^\n]*", "", no_block)
+    """Strip Rust `//` and `/* ... */` comments while preserving string literals intact."""
+    out: list[str] = []
+    i = 0
+    n = len(source)
+    block_comment = 0
+    raw_hashes: int | None = None
+    in_string = False
+    while i < n:
+        ch = source[i]
+        if block_comment > 0:
+            if ch == "/" and i + 1 < n and source[i + 1] == "*":
+                block_comment += 1
+                i += 2
+            elif ch == "*" and i + 1 < n and source[i + 1] == "/":
+                block_comment -= 1
+                i += 2
+            else:
+                if ch == "\n":
+                    out.append("\n")
+                i += 1
+        elif raw_hashes is not None:
+            if ch == '"' and source[i + 1 : i + 1 + raw_hashes] == "#" * raw_hashes:
+                out.append(source[i : i + 1 + raw_hashes])
+                i += 1 + raw_hashes
+                raw_hashes = None
+            else:
+                out.append(ch)
+                i += 1
+        elif in_string:
+            if ch == "\\" and i + 1 < n:
+                out.append(source[i : i + 2])
+                i += 2
+            else:
+                out.append(ch)
+                if ch == '"':
+                    in_string = False
+                i += 1
+        else:
+            if ch == "/" and i + 1 < n and source[i + 1] == "/":
+                nl = source.find("\n", i)
+                if nl == -1:
+                    break
+                out.append("\n")
+                i = nl + 1
+                continue
+            if ch == "/" and i + 1 < n and source[i + 1] == "*":
+                block_comment = 1
+                i += 2
+                continue
+            if ch in ("r", "b") and (
+                i == 0 or not (source[i - 1].isalnum() or source[i - 1] == "_")
+            ):
+                raw_m = re.match(r"b?r(#*)\"", source[i:])
+                if raw_m:
+                    raw_hashes = len(raw_m.group(1))
+                    out.append(raw_m.group(0))
+                    i += raw_m.end()
+                    continue
+            out.append(ch)
+            if ch == '"':
+                in_string = True
+            i += 1
+    return "".join(out)
+
+
+def _check_git_pr_tokens(rel_path: Path, literals: list[str], forbidden: set[str]) -> list[str]:
+    cmd_tokens = literals[: literals.index("--")] if "--" in literals else literals
+    violations: list[str] = []
+    for token in cmd_tokens:
+        if token in forbidden:
+            violations.append(f"{rel_path} invokes mutating {token!r}")
+    for idx, token in enumerate(cmd_tokens):
+        if token == "pr":
+            sub = next((t for t in cmd_tokens[idx + 1 :] if not t.startswith("-")), None)
+            if sub is not None and sub not in ("view", "list", "status", "checks", "diff"):
+                violations.append(f"{rel_path} invokes mutating gh pr {sub!r}")
+        elif token == "auth":
+            sub = next((t for t in cmd_tokens[idx + 1 :] if not t.startswith("-")), None)
+            if sub is not None and sub != "status":
+                violations.append(f"{rel_path} invokes non-status gh auth {sub!r}")
+    return violations
 
 
 def test_tray_git_pr_contains_no_mutating_git_or_gh_subcommands() -> None:
@@ -330,32 +409,20 @@ def test_tray_git_pr_contains_no_mutating_git_or_gh_subcommands() -> None:
     ]
     violations: list[str] = []
     for path in git_pr_files:
+        rel_path = path.relative_to(ROOT)
         text = _strip_rust_comments(path.read_text(encoding="utf-8"))
         # Inspect every array/slice/vec literal (`&[...]`, `args([...])`, `vec![...]`).
         for match in re.finditer(r"\[([^\[\]]+)\]", text):
             literals = re.findall(r'"([^"]+)"', match.group(1))
-            if not literals:
-                continue
-            for token in literals:
-                if token in forbidden_tokens:
-                    violations.append(f"{path.relative_to(ROOT)} invokes mutating {token!r}")
-            for idx, token in enumerate(literals):
-                if token == "pr":
-                    sub = next((t for t in literals[idx + 1 :] if not t.startswith("-")), None)
-                    if sub is not None and sub not in ("view", "list", "status", "checks", "diff"):
-                        violations.append(
-                            f"{path.relative_to(ROOT)} invokes mutating gh pr {sub!r}"
-                        )
-                elif token == "auth":
-                    sub = next((t for t in literals[idx + 1 :] if not t.startswith("-")), None)
-                    if sub is not None and sub != "status":
-                        violations.append(
-                            f"{path.relative_to(ROOT)} invokes non-status gh auth {sub!r}"
-                        )
-        for match in re.finditer(r'\.arg\(\s*"([^"]+)"\s*\)', text):
-            token = match.group(1)
-            if token in forbidden_tokens or token == "token":
-                violations.append(f"{path.relative_to(ROOT)} passes forbidden .arg({token!r})")
+            if literals:
+                violations.extend(_check_git_pr_tokens(rel_path, literals, forbidden_tokens))
+        # Also inspect chained `.arg("...")` calls per statement.
+        for stmt in text.split(";"):
+            arg_tokens = re.findall(r'\.arg\(\s*"([^"]+)"\s*\)', stmt)
+            if arg_tokens:
+                violations.extend(_check_git_pr_tokens(rel_path, arg_tokens, forbidden_tokens))
+                if "token" in arg_tokens:
+                    violations.append(f"{rel_path} passes forbidden .arg('token')")
     assert not violations, f"Non-read-only git/gh command in tray git_pr: {violations}"
 
 
@@ -511,10 +578,14 @@ def _list_invocations_restart_safe_roots() -> tuple[set[str], set[str]]:
                             aliases[target_name] = ["conversations"]
                         elif stmt.value.func.id == "_manager":
                             aliases[target_name] = ["manager"]
+                        else:
+                            aliases.pop(target_name, None)
                     else:
                         chain = _attr_chain(stmt.value)
                         if chain:
                             aliases[target_name] = _resolve_runtime_chain(chain, aliases)
+                        else:
+                            aliases.pop(target_name, None)
                 if isinstance(stmt, ast.Return) and isinstance(stmt.value, ast.Dict):
                     for key, val in zip(stmt.value.keys, stmt.value.values, strict=True):
                         if isinstance(key, ast.Constant) and key.value == "restart_safe":
