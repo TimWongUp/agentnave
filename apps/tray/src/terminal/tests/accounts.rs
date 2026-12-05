@@ -39,7 +39,7 @@ fn each_cli_signs_in_with_its_own_folder_variable() {
     for (provider, variable, args) in [
         ("claude", "CLAUDE_CONFIG_DIR", vec!["auth", "login"]),
         ("codex", "CODEX_HOME", vec!["login"]),
-        ("antigravity", "HOME", vec![]),
+        ("antigravity", "HOME", vec!["acp", "--login"]),
     ] {
         let (program, launched, _) =
             account::login_launch(provider, Some(dir), Path::new("/bin/cli"));

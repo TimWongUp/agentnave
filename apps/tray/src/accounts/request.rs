@@ -85,9 +85,8 @@ fn status(ctx: &Context, query: &str) -> Response {
             auth::status((dir != ctx.home.join(".claude")).then_some(dir.as_path()))
         }
         Some(id) => match registered(ctx, id) {
-            // Only Claude tells its sign-in state.
             Ok(account) if account.provider != super::PROVIDER => {
-                return Response::error(400, "这个 CLI 不提供登录状态");
+                auth::clean_status(&account.provider, &account.dir)
             }
             Ok(account) => auth::status(Some(&account.dir)),
             Err(reply) => return reply,

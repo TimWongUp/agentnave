@@ -23,12 +23,12 @@ pub(crate) fn config_variable(provider: &str) -> &'static str {
     }
 }
 
-/// What starts `provider`'s sign-in. Antigravity has no sign-in command: its own screen asks for
-/// a sign-in when its folder holds none.
+/// What starts `provider`'s sign-in. Antigravity's is `agy acp --login`: it prints a Google link,
+/// reads back the code the page shows and exits, keeping the sign-in where `agy acp` reads it.
 pub(crate) fn login_args(provider: &str) -> Vec<String> {
     let args: &[&str] = match provider {
         "codex" => &["login"],
-        "antigravity" => &[],
+        "antigravity" => &["acp", "--login"],
         _ => &["auth", "login"],
     };
     args.iter().map(|arg| (*arg).to_owned()).collect()
@@ -53,9 +53,58 @@ pub(crate) fn status(dir: Option<&Path>) -> Value {
     status_with(&program, dir)
 }
 
-pub(super) fn status_with(program: &Path, dir: Option<&Path>) -> Value {
+/// The sign-in state of `provider`'s clean account in `dir`. Codex answers `codex login status`
+/// (exit 0 when signed in); Antigravity has no status command, so it lists its models, which
+/// needs a sign-in and spends no quota.
+pub(crate) fn clean_status(provider: &str, dir: &Path) -> Value {
+    let Some(program) = program(provider) else {
+        return json!({"error": "这个 CLI 没有安装"});
+    };
+    match provider {
+        "codex" | "antigravity" => clean_status_with(provider, &program, dir),
+        _ => status_with(&program, Some(dir)),
+    }
+}
+
+pub(super) fn clean_status_with(provider: &str, program: &Path, dir: &Path) -> Value {
+    let (args, signed_out): (&[&str], &str) = match provider {
+        "codex" => (&["login", "status"], "not logged in"),
+        _ => (&["models"], "sign in"),
+    };
+    let mut command = probe(program, args);
+    command.env(config_variable(provider), dir);
+    if provider == "antigravity" {
+        command.env(AGY_FILE_TOKEN_STORAGE, "1");
+        command.env_remove("GEMINI_HOME");
+    }
+    let Ok(output) = crate::process::output(command, LIMIT) else {
+        return json!({"error": "无法读取登录状态"});
+    };
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let method = (provider == "codex")
+        .then(|| {
+            said.lines()
+                .find_map(|line| line.trim().strip_prefix("Logged in using "))
+        })
+        .flatten()
+        .map(str::trim);
+    if output.status.success() {
+        return json!({"logged_in": true, "method": method, "email": null, "plan": null, "error": null});
+    }
+    if said.to_lowercase().contains(signed_out) {
+        return json!({"logged_in": false, "method": null, "email": null, "plan": null, "error": null});
+    }
+    json!({"error": "无法读取登录状态"})
+}
+
+/// `program args` run quietly away from any project and from the session the App was opened in.
+fn probe(program: &Path, args: &[&str]) -> std::process::Command {
     let mut command = std::process::Command::new(program);
-    command.args(["auth", "status", "--json"]);
+    command.args(args);
     command.stdin(std::process::Stdio::null());
     command.current_dir(crate::temp_dir::usable());
     for name in crate::terminal::parent_session_names(std::env::vars_os()) {
@@ -65,10 +114,15 @@ pub(super) fn status_with(program: &Path, dir: Option<&Path>) -> Value {
     if let Some(path) = crate::detect::search_path(program) {
         command.env("PATH", path);
     }
+    crate::process::hide_window(&mut command);
+    command
+}
+
+pub(super) fn status_with(program: &Path, dir: Option<&Path>) -> Value {
+    let mut command = probe(program, &["auth", "status", "--json"]);
     if let Some(dir) = dir {
         command.env(CONFIG_VARIABLE, dir);
     }
-    crate::process::hide_window(&mut command);
     let Ok(output) = crate::process::output(command, LIMIT) else {
         return json!({"error": "无法读取登录状态"});
     };

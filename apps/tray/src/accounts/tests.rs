@@ -208,18 +208,6 @@ fn the_page_creates_a_clean_account_without_syncing_and_removes_it() {
         400
     );
 
-    // Only Claude tells its sign-in state.
-    let hosts = Mutex::new(None);
-    let idle = || Ok(());
-    let ctx = Context {
-        root: root.path(),
-        home: home.path().to_owned(),
-        hosts: &hosts,
-        idle: &idle,
-    };
-    let status = request(&ctx, None, "GET", "/app/accounts/status?id=a1", None, b"");
-    assert_eq!(status.status, 400);
-
     // Nothing was synced, so nothing is taken out: no host connection is even asked.
     let (status, removed) = post(
         root.path(),
@@ -501,4 +489,51 @@ fn the_sign_in_state_keeps_only_what_the_row_shows_and_reads_the_named_folder() 
     assert_eq!(signed_out["logged_in"], false);
     assert_eq!(signed_out["method"], "none");
     assert!(auth::status_with(&temp.path().join("missing"), None)["error"].is_string());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_clean_codex_or_antigravity_account_tells_its_sign_in_state_from_its_own_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let write = |name: &str, body: &str| {
+        let cli = temp.path().join(name);
+        fs::write(&cli, format!("#!/bin/sh\n{body}")).unwrap();
+        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+        cli
+    };
+    let codex = write(
+        "codex",
+        "[ \"$1 $2\" = \"login status\" ] || exit 9\n\
+         if [ \"$CODEX_HOME\" = /in ]; then echo 'Logged in using ChatGPT'; \
+         else echo 'Not logged in' >&2; exit 1; fi\n",
+    );
+    let signed_in = auth::clean_status_with("codex", &codex, Path::new("/in"));
+    assert_eq!(
+        signed_in,
+        json!({"logged_in": true, "method": "ChatGPT", "email": null, "plan": null, "error": null})
+    );
+    assert_eq!(
+        auth::clean_status_with("codex", &codex, Path::new("/out"))["logged_in"],
+        false
+    );
+    // Antigravity lists its models in the account's HOME, with the sign-in kept in a file and
+    // the legacy profile home dropped; anything but a sign-in request is no answer.
+    let agy = write(
+        "agy",
+        "[ \"$1\" = models ] || exit 9\n\
+         [ \"$AGY_CLI_FORCE_FILE_TOKEN_STORAGE\" = 1 ] && [ -z \"$GEMINI_HOME\" ] || exit 8\n\
+         case \"$HOME\" in /in) echo 'gemini\tGemini';; /out) \
+         echo 'Error: Please sign in to view available models.'; exit 1;; \
+         *) echo 'network down'; exit 1;; esac\n",
+    );
+    assert_eq!(
+        auth::clean_status_with("antigravity", &agy, Path::new("/in"))["logged_in"],
+        true
+    );
+    assert_eq!(
+        auth::clean_status_with("antigravity", &agy, Path::new("/out"))["logged_in"],
+        false
+    );
+    assert!(auth::clean_status_with("antigravity", &agy, Path::new("/x"))["error"].is_string());
 }

@@ -2916,7 +2916,7 @@ test("a sign-in terminal that starts after the wizard closed is closed too", asy
   assert.ok(calls.includes("/app/terminal/close?session=88"));
 });
 
-test("clean accounts sit apart in each CLI's detail, are added by name and sign in without a state read", async () => {
+test("clean accounts sit apart in each CLI's detail, are added by name and read their own sign-in state", async () => {
   const calls = [];
   const app = accountCardsEditor(async (url, options = {}) => {
     const body = options.body ? JSON.parse(options.body) : null;
@@ -2969,20 +2969,22 @@ test("clean accounts sit apart in each CLI's detail, are added by name and sign 
   ]);
   assert.equal(app.run("selectedMember"), "cli:codex");
   assert.match(JSON.stringify(dialog()), /\/terminal\/\?session=88/);
+  // Codex says it is not signed in yet, so the wizard offers to sign in later.
   const finish = app.run('findKey(__dialogs[0].children, "claude/accounts/wizard-finish")');
-  assert.equal(finish.children[0], "完成");
+  assert.equal(finish.children[0], "稍后登录");
   finish.listeners.click();
+  await new Promise(setImmediate);
 
-  // The new Codex account stays expanded, shows no sign-in state and is removed with its folder on request.
+  // The new Codex account stays expanded, shows its sign-in state and is removed with its folder on request.
   assert.equal(app.run("expandedAccountId"), "a2");
-  assert.doesNotMatch(JSON.stringify(rows()[0]), /未登录|读取中/);
+  assert.match(JSON.stringify(rows()[0]), /未登录/);
   app.run('findKey($("cli-cards").children, "codex/accounts/a2/remove").listeners.click()');
   app.run('findKey($("cli-cards").children, "codex/accounts/a2/delete-dir").listeners.change({ target: { checked: true } })');
   app.run('findKey($("cli-cards").children, "codex/accounts/a2/confirm-remove").listeners.click()');
   await new Promise(setImmediate);
   await new Promise(setImmediate);
   assert.deepEqual(calls.at(-1), ["/app/accounts/remove", { id: "a2", delete_dir: true }]);
-  assert.equal(calls.some(([u]) => u.includes("status?id=a2")), false);
+  assert.equal(calls.some(([u]) => u.includes("status?id=a2")), true);
   assert.deepEqual(app.run("AN.settings.clean"), []);
 });
 

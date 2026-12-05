@@ -620,7 +620,8 @@ Use `"version": 1` and an `"accounts"` array. Each entry needs a unique `id`, a
   string, so write `dir` as a real absolute path), Codex uses `CODEX_HOME`, and Antigravity
   uses `HOME`. The directory starts without a copy of your personal settings or AgentNave setup.
 - For Antigravity, keep `Library` out of that directory, and sign in with the same Google account
-  you normally use. AgentNave sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` for it.
+  you normally use. AgentNave sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` for it. To sign in by hand,
+  run `agy acp --login` with that `HOME` and variable set, open the link, and paste back the code.
 - Use `list_members` to find the account id and set `account` on a `start_agent.tasks` item, a
   meeting member, or a seat. A resumed task keeps its original account.
 

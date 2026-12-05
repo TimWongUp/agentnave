@@ -4,7 +4,7 @@
   // Claude Code detail, expandable account list (default + named accounts), and a 2-step add
   // wizard (name -> in-dialog sign-in). Each CLI's detail also lists its clean accounts
   // (ADR-0144), added through the same wizard by name and the account whose quota they spend. Sign-in state is read on demand,
-  // from Claude only, and never saved to disk.
+  // from each CLI on demand, and never saved to disk.
 
   const S = AN.settings ||= {};
   const { $, L, el } = S;
@@ -24,8 +24,9 @@
   // Every account the page lists, named and clean alike; ids are unique across both.
   const allAccounts = () => [...(S.accounts || []), ...(S.clean || [])];
   const providerOf = (id) => allAccounts().find((account) => account.id === id)?.provider || PROVIDER;
-  // Only Claude tells its sign-in state.
-  const tellsState = (id) => providerOf(id) === PROVIDER;
+  // Claude accounts and every clean account tell their sign-in state; Codex and Antigravity name
+  // no e-mail or plan.
+  const tellsState = (id) => providerOf(id) === PROVIDER || (S.clean || []).some((account) => account.id === id);
 
   const post = async (path, body = {}) => {
     const res = await fetch(path, {
