@@ -30,24 +30,43 @@ TRAY_SRC = ROOT / "apps" / "tray" / "src"
 ALL_PROVIDERS: tuple[str, ...] = tuple(sorted(get_args(ProviderName.__value__)))
 
 
+def _package_parts(path: Path) -> tuple[str, ...]:
+    rel = path.resolve().relative_to((ROOT / "src").resolve())
+    return rel.parts[:-1]
+
+
 def _module_imports(path: Path) -> set[str]:
     tree = ast.parse(path.read_text(encoding="utf-8"))
+    pkg = _package_parts(path)
     found: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 found.add(alias.name)
         elif isinstance(node, ast.ImportFrom):
-            prefix = "." * node.level
-            found.add(f"{prefix}{node.module or ''}")
+            if node.level > 0:
+                climb = node.level - 1
+                base_parts = pkg[: len(pkg) - climb] if climb <= len(pkg) else ()
+                mod_parts = tuple(node.module.split(".")) if node.module else ()
+                base = ".".join((*base_parts, *mod_parts))
+            else:
+                base = node.module or ""
+            if base and base != "agentnave":
+                found.add(base)
+            for alias in node.names:
+                if alias.name != "*":
+                    found.add(f"{base}.{alias.name}" if base else alias.name)
     return found
 
 
 def _matches_any(imp: str, forbidden: tuple[str, ...]) -> bool:
-    return any(
-        imp == target or imp.startswith(f"{target}.") or imp.startswith(target)
-        for target in forbidden
-    )
+    for target in forbidden:
+        if target.endswith("_"):
+            if imp.startswith(target):
+                return True
+        elif imp == target or imp.startswith(f"{target}."):
+            return True
+    return False
 
 
 def test_service_layer_import_direction() -> None:
@@ -87,6 +106,15 @@ def test_service_layer_import_direction() -> None:
         assert not bad, f"{filename} violates upward dependency boundary: {bad}"
 
 
+def _resolve_internal_module(dotted: str) -> str | None:
+    parts = dotted.split(".")
+    for end in range(len(parts), 1, -1):
+        candidate = ROOT / "src" / Path(*parts[:end])
+        if candidate.with_suffix(".py").is_file() or (candidate / "__init__.py").is_file():
+            return ".".join(parts[:end])
+    return None
+
+
 def test_relay_has_no_third_party_transitive_imports() -> None:
     """relay.py runs before the service process and must stay stdlib-only (+ thin lease helper)."""
     visited: set[str] = set()
@@ -102,9 +130,11 @@ def test_relay_has_no_third_party_transitive_imports() -> None:
         if not path.is_file():
             continue
         for imp in _module_imports(path):
-            top = imp.lstrip(".").split(".")[0]
+            top = imp.split(".")[0]
             if top == "agentnave":
-                queue.append(imp)
+                internal = _resolve_internal_module(imp)
+                if internal is not None:
+                    queue.append(internal)
             elif top and top != "__future__" and top not in sys.stdlib_module_names:
                 third_party.append((mod, imp))
     assert not third_party, f"relay transitive third-party imports forbidden: {third_party}"
@@ -135,6 +165,7 @@ def test_core_and_history_layers_do_not_branch_on_provider_names() -> None:
     assert not violations, f"Provider-name branching in core/history: {violations}"
 
 
+@pytest.mark.claude_tui
 @pytest.mark.parametrize("provider", ALL_PROVIDERS)
 def test_adapters_do_not_inject_silent_defaults_or_prompt_additions(
     provider: str, tmp_path: Path
@@ -268,6 +299,11 @@ def test_provider_registries_stay_in_sync_across_python_rust_and_skills() -> Non
     assert not missing_refs, f"Missing provider skill references: {missing_refs}"
 
 
+def _strip_rust_comments(source: str) -> str:
+    no_block = re.sub(r"/\*.*?\*/", "", source, flags=re.S)
+    return re.sub(r"//[^\n]*", "", no_block)
+
+
 def test_tray_git_pr_contains_no_mutating_git_or_gh_subcommands() -> None:
     """ADR-0126: tray git/PR status inspection must remain strictly read-only."""
     forbidden_tokens = {
@@ -294,23 +330,32 @@ def test_tray_git_pr_contains_no_mutating_git_or_gh_subcommands() -> None:
     ]
     violations: list[str] = []
     for path in git_pr_files:
-        text = path.read_text(encoding="utf-8")
-        # Inspect string array literals passed to git.run / run_gh / .args([...])
-        for match in re.finditer(r"&\s*\[([^\]]+)\]", text):
+        text = _strip_rust_comments(path.read_text(encoding="utf-8"))
+        # Inspect every array/slice/vec literal (`&[...]`, `args([...])`, `vec![...]`).
+        for match in re.finditer(r"\[([^\[\]]+)\]", text):
             literals = re.findall(r'"([^"]+)"', match.group(1))
             if not literals:
                 continue
-            first = literals[0]
-            if first in forbidden_tokens:
-                violations.append(f"{path.relative_to(ROOT)} invokes mutating {first!r}")
-            if (
-                first == "pr"
-                and len(literals) > 1
-                and literals[1] not in ("view", "list", "status", "checks", "diff")
-            ):
-                violations.append(
-                    f"{path.relative_to(ROOT)} invokes mutating gh pr {literals[1]!r}"
-                )
+            for token in literals:
+                if token in forbidden_tokens:
+                    violations.append(f"{path.relative_to(ROOT)} invokes mutating {token!r}")
+            for idx, token in enumerate(literals):
+                if token == "pr":
+                    sub = next((t for t in literals[idx + 1 :] if not t.startswith("-")), None)
+                    if sub is not None and sub not in ("view", "list", "status", "checks", "diff"):
+                        violations.append(
+                            f"{path.relative_to(ROOT)} invokes mutating gh pr {sub!r}"
+                        )
+                elif token == "auth":
+                    sub = next((t for t in literals[idx + 1 :] if not t.startswith("-")), None)
+                    if sub is not None and sub != "status":
+                        violations.append(
+                            f"{path.relative_to(ROOT)} invokes non-status gh auth {sub!r}"
+                        )
+        for match in re.finditer(r'\.arg\(\s*"([^"]+)"\s*\)', text):
+            token = match.group(1)
+            if token in forbidden_tokens or token == "token":
+                violations.append(f"{path.relative_to(ROOT)} passes forbidden .arg({token!r})")
     assert not violations, f"Non-read-only git/gh command in tray git_pr: {violations}"
 
 
@@ -403,36 +448,78 @@ def _runtime_init_attrs() -> set[str]:
     raise AssertionError("Runtime.__init__ not found in mcp_runtime.py")
 
 
+def _attr_chain(expr: ast.expr) -> list[str]:
+    parts: list[str] = []
+    cur: ast.expr = expr
+    while isinstance(cur, ast.Attribute):
+        parts.append(cur.attr)
+        cur = cur.value
+    if isinstance(cur, ast.Name):
+        parts.append(cur.id)
+    parts.reverse()
+    return parts
+
+
+def _resolve_runtime_chain(parts: list[str], aliases: dict[str, list[str]]) -> list[str]:
+    if not parts:
+        return []
+    expanded = [*aliases[parts[0]], *parts[1:]] if parts[0] in aliases else list(parts)
+    if "lifespan_context" in expanded:
+        idx = expanded.index("lifespan_context")
+        return expanded[idx + 1 :]
+    return expanded
+
+
+def _collect_and_restart_safe_calls(
+    expr: ast.expr, aliases: dict[str, list[str]]
+) -> tuple[set[str], set[str]]:
+    roots: set[str] = set()
+    chains: set[str] = set()
+    if isinstance(expr, ast.BoolOp) and isinstance(expr.op, ast.And):
+        for value in expr.values:
+            sub_roots, sub_chains = _collect_and_restart_safe_calls(value, aliases)
+            roots |= sub_roots
+            chains |= sub_chains
+    elif (
+        isinstance(expr, ast.Call)
+        and isinstance(expr.func, ast.Attribute)
+        and expr.func.attr == "restart_safe"
+    ):
+        resolved = _resolve_runtime_chain(_attr_chain(expr.func.value), aliases)
+        if resolved:
+            roots.add(resolved[0])
+            chains.add(".".join(resolved))
+    return roots, chains
+
+
 def _list_invocations_restart_safe_roots() -> tuple[set[str], set[str]]:
     tree = ast.parse((SRC / "mcp_tasks.py").read_text(encoding="utf-8"))
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (
             node.name == "list_invocations"
         ):
-            roots: set[str] = set()
-            chains: set[str] = set()
-            for sub in ast.walk(node):
+            aliases: dict[str, list[str]] = {}
+            for stmt in node.body:
                 if (
-                    isinstance(sub, ast.Call)
-                    and isinstance(sub.func, ast.Attribute)
-                    and sub.func.attr == "restart_safe"
+                    isinstance(stmt, ast.Assign)
+                    and len(stmt.targets) == 1
+                    and isinstance(stmt.targets[0], ast.Name)
                 ):
-                    parts: list[str] = []
-                    cur: ast.expr = sub.func.value
-                    while isinstance(cur, ast.Attribute):
-                        parts.append(cur.attr)
-                        cur = cur.value
-                    if isinstance(cur, ast.Name):
-                        parts.append(cur.id)
-                    parts.reverse()
-                    chains.add(".".join(parts))
-                    if "lifespan_context" in parts:
-                        idx = parts.index("lifespan_context")
-                        if idx + 1 < len(parts):
-                            roots.add(parts[idx + 1])
-                    elif parts:
-                        roots.add(parts[0])
-            return roots, chains
+                    target_name = stmt.targets[0].id
+                    if isinstance(stmt.value, ast.Call) and isinstance(stmt.value.func, ast.Name):
+                        if stmt.value.func.id == "_conversations":
+                            aliases[target_name] = ["conversations"]
+                        elif stmt.value.func.id == "_manager":
+                            aliases[target_name] = ["manager"]
+                    else:
+                        chain = _attr_chain(stmt.value)
+                        if chain:
+                            aliases[target_name] = _resolve_runtime_chain(chain, aliases)
+                if isinstance(stmt, ast.Return) and isinstance(stmt.value, ast.Dict):
+                    for key, val in zip(stmt.value.keys, stmt.value.values, strict=True):
+                        if isinstance(key, ast.Constant) and key.value == "restart_safe":
+                            return _collect_and_restart_safe_calls(val, aliases)
+            raise AssertionError("list_invocations must return a dict with a 'restart_safe' key")
     raise AssertionError("list_invocations not found in mcp_tasks.py")
 
 

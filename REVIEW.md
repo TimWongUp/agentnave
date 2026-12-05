@@ -22,7 +22,7 @@
 | 进程树 supervisor（POSIX / Windows Job Object） | 创建、监督、终止或清理逻辑 | 深审 | 并发与状态、平台 |
 | 凭据/环境变量隔离、账号目录 | 传入 Provider 的环境、登录态或配置目录 | 深审 | 信任与数据、平台 |
 | 数据根文件、SQLite schema 与迁移 | 字段、版本、迁移、写入方或锁顺序 | 深审 | 契约与兼容、并发与状态 |
-| `apps/tray/src/hosts/`、`apps/tray/src/update/` | 宿主接管写入事务、Skill/规则块替换、更新回滚 | 深审 | 信任与数据、并发与状态、平台 |
+| `apps/tray/src/hosts/`、`apps/tray/src/update/` | 宿主接管写入事务、Skill/规则块正文与替换、更新回滚 | 深审 | 信任与数据、并发与状态、平台、架构与文档 |
 | Adapter 权限/参数映射；MCP schema、回执与 Skill 正文 | CLI 参数映射、公开字段或 boss 可见指令 | 标准 | 契约与兼容、规格与范围 |
 
 ## 不报

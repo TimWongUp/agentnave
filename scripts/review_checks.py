@@ -26,7 +26,12 @@ MAX_FUNCTION_LINES = 100
 MAX_FILE_LINES = 1000
 MAX_RUST_INLINE_TEST_LINES = 100
 CODE_SUFFIXES = {".py", ".rs", ".js", ".mjs", ".ts"}
-MD_LINK = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
+MD_LINK = re.compile(r"(?<!!)\[[^\]]+\]\(([^)\n]+)\)")
+URL_SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
+FENCED_CODE = re.compile(r"(?ms)^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?^[ \t]*\1[ \t]*$")
+INLINE_CODE = re.compile(r"(`+)(?:(?!\1).)*?\1")
+RUST_CFG_TEST = re.compile(r"#\[cfg\([^]]*\btest\b[^]]*\)\]")
+RUST_MOD_OPEN = re.compile(r"\bmod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{")
 DOC_LINK_ROOTS = (
     "AGENTS.md",
     "REVIEW.md",
@@ -202,6 +207,17 @@ def _status_problems(name: str, status: str | None, row: Row) -> list[str]:
     return []
 
 
+def _extract_markdown_target(raw: str) -> str:
+    s = raw.strip()
+    if s.startswith("<"):
+        end = s.find(">")
+        if end != -1:
+            return s[1:end].split("#", 1)[0].strip()
+    # Strip optional GFM link title separated by whitespace (`path "title"` / `'title'` / `(title)`).
+    dest = s.split(None, 1)[0] if s else ""
+    return dest.split("#", 1)[0].strip()
+
+
 def check_markdown_links(root: Path) -> list[str]:
     """Verify relative markdown links in repo-dev docs resolve to existing files."""
     problems: list[str] = []
@@ -210,27 +226,87 @@ def check_markdown_links(root: Path) -> list[str]:
         if not path.is_file():
             continue
         text = path.read_text(encoding="utf-8")
-        for match in MD_LINK.finditer(text):
-            target = match.group(1).split("#", 1)[0].strip()
-            if not target or target.startswith(("http://", "https://", "mailto:")):
+        cleaned = INLINE_CODE.sub("", FENCED_CODE.sub("", text))
+        for match in MD_LINK.finditer(cleaned):
+            target = _extract_markdown_target(match.group(1))
+            if not target or URL_SCHEME.match(target):
                 continue
             if not (path.parent / target).resolve().exists():
                 problems.append(f"{rel}: broken link target {target!r}")
     return problems
 
 
+def _brace_delta(line: str) -> int:
+    """Net `{` minus `}` on a Rust line outside `//` comments and double-quoted strings."""
+    delta = 0
+    in_string = False
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if in_string:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == '"':
+                in_string = False
+        else:
+            if ch == "/" and i + 1 < n and line[i + 1] == "/":
+                break
+            if ch == '"':
+                in_string = True
+            elif ch == "{":
+                delta += 1
+            elif ch == "}":
+                delta -= 1
+        i += 1
+    return delta
+
+
 def rust_inline_test_lines(source: str) -> int:
-    """Line count of an inline `#[cfg(test)] mod tests { ... }` tail block in a Rust module."""
+    """Max line count of any inline `#[cfg(...test...)] mod <name> { ... }` block in a Rust file."""
     lines = source.splitlines()
-    for idx, line in enumerate(lines):
-        if "#[cfg(test)]" in line and idx + 1 < len(lines) and "mod tests {" in lines[idx + 1]:
-            return len(lines) - idx
-    return 0
+    longest = 0
+    idx = 0
+    total = len(lines)
+    while idx < total:
+        if not RUST_CFG_TEST.search(lines[idx]):
+            idx += 1
+            continue
+        start = idx
+        probe = idx
+        mod_line: int | None = None
+        while probe < total:
+            stripped = lines[probe].strip()
+            if RUST_MOD_OPEN.search(lines[probe]):
+                mod_line = probe
+                break
+            if probe == start or not stripped or stripped.startswith(("#[", "//")):
+                probe += 1
+                continue
+            break
+        if mod_line is None:
+            idx += 1
+            continue
+        depth = 0
+        end = mod_line
+        for cur in range(mod_line, total):
+            depth += _brace_delta(lines[cur])
+            end = cur
+            if depth <= 0:
+                break
+        longest = max(longest, end - start + 1)
+        idx = end + 1
+    return longest
 
 
 def git(root: Path, *args: str) -> str | None:
     result = subprocess.run(
-        ["git", *args], cwd=root, capture_output=True, text=True, encoding="utf-8"
+        ["git", "-c", "core.quotepath=false", *args],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
     )
     return result.stdout if result.returncode == 0 else None
 
