@@ -44,6 +44,11 @@ jobs:
         run: cargo fmt --check
       - name: Lint
         run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Lint (preview)
+        env:
+          AGENTNAVE_PREVIEW: "1"
+          CARGO_TARGET_DIR: target/preview
+        run: cargo clippy --locked --all-targets -- -D warnings
       - name: Test
         run: cargo test --locked
 
@@ -63,6 +68,11 @@ jobs:
         with:
           workspaces: apps/tray
       - name: Lint
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Lint (preview)
+        env:
+          AGENTNAVE_PREVIEW: "1"
+          CARGO_TARGET_DIR: target/preview
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Test
         if: ${{ !cancelled() }}

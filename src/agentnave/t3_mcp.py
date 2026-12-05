@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping, Sequence
-from typing import Annotated, Any
+from typing import Annotated, Any, cast
 
 from mcp.server.mcpserver.context import Context
 from mcp.server.mcpserver.exceptions import ToolError
@@ -26,7 +26,7 @@ from agentnave.members import (
     read_members,
 )
 from agentnave.members import list_members as read_member_list
-from agentnave.orchestration_roles import IMAGE_KIND, MeetingStatus
+from agentnave.orchestration_roles import MeetingStatus
 from agentnave.t3 import current_t3_mode
 from agentnave.t3_recommend import (
     MAX_T3_TASKS,
@@ -45,115 +45,27 @@ from agentnave.t3_seats import (
     t3_host_mode,
 )
 
-T3_HIDDEN_DISPATCH_TOOLS = frozenset({"start_agent", "start_agents", "send_to_agent"})
+T3_HIDDEN_DISPATCH_TOOLS = frozenset({"start_agent", "send_to_agent"})
 
-_T3_MAIN_TAIL = (
-    "Call delegate_task per item with candidate[0].target and clientRequestId; switch only if "
-    "T3 creates no task and rejects target/option, or the task fails on a quota/usage limit "
-    "(new clientRequestId). Seats are this machine's: for a task on another machine "
-    "(target.environmentId), skip recommend_seat and set providerInstanceId and model from "
-    "orchestrator_capabilities(environmentId): the user's named model, else a favorite, else "
-    "one fitting task difficulty; say which. Omitted, both inherit this thread's, maybe "
-    "another backend. No start_agent; run_round is for meetings (list_members is for meeting "
-    "members only). Use delegate_task isolation, not unasked t3_worktree_handoff; handover "
-    "crosses T3. In a T3 delegated child thread, do only your task; dispatch/meetings/handover "
-    "refused. "
-)
-
-T3_MAIN_INSTRUCTIONS_DECISION = (
-    "T3 orchestration (decision mode): unless the user named a CLI, T3 account or model, call "
-    "recommend_seat(tasks) before any delegate_task on this machine or built-in subagent so the "
-    "decision model picks seats. " + _T3_MAIN_TAIL
-)
-
-T3_MAIN_INSTRUCTIONS_BOSS = (
-    "T3 orchestration (boss picks seats): unless the user named a CLI, T3 account or model, call "
-    "recommend_seat(tasks) with seat from recommend_seat() before any delegate_task on this "
-    "machine or built-in subagent. " + _T3_MAIN_TAIL
-)
-
-T3_MAIN_SKILL = (
-    "Load agentnave-manager (or agentnave-meeting when only that is installed) only for "
-    "meetings, reviews, or handover. "
-)
-
-_RECOMMEND_DESC_DECISION = (
-    "List the T3 Code seat catalog (when tasks is omitted or empty) or choose T3 seats and "
-    "ordered delegate_task targets for 1–8 tasks; never starts anything. Seats are this "
-    "machine's T3 instances, not for target.environmentId.\n\n"
-    "Omit tasks or pass [] to read configured T3 task seats, review slots "
-    "(review-main, review-quick, review-verify), mode, and "
-    "random_candidates without calling the decision model or creating a clientRequestId. "
-    "With 1–8 tasks in decision mode, omit seat so the decision model picks among usable task "
-    "seats with matching access (skipped when only one fits), or pass explicit seat (fixed role "
-    "name such as worker-easy, custom T3 seat id from the catalog, or review slot "
-    "review-main/review-quick/review-verify) to skip "
-    "the decision model. For an access='read' investigation that may continue into edits in the "
-    "same child thread, pass may_implement=true (or an explicit non-image writable seat) to pick "
-    "a writable seat while keeping the first turn read-only. {image} Returns ordered "
-    "T3 targets (options always included, [] when none), a uuid4 clientRequestId, and "
-    "brief_suffix (child identity plus read-only/staged/image guidance when applicable). "
-    "Errors start with a code: seat_required, not_enabled, not_configured, config_error, no_key, "
-    "network, rate_limited, auth, rejected, or bad_response. Follow receipt next to call T3's "
-    "delegate_task once per selected item."
-)
-
-_RECOMMEND_DESC_BOSS = (
-    "List the T3 Code seat catalog (when tasks is omitted or empty) or resolve explicit T3 "
-    "seats into ordered delegate_task targets for 1–8 tasks; never starts anything. Seats are "
-    "this machine's T3 instances, not for target.environmentId.\n\n"
-    "Omit tasks or pass [] to read configured T3 task seats, review slots "
-    "(review-main, review-quick, review-verify), mode, and "
-    "random_candidates without creating a clientRequestId. With 1–8 tasks in this mode the "
-    "boss chooses seats: pass seat on every item using a fixed role name (such as worker-easy "
-    "or explorer-web-hard), a custom T3 seat id from the catalog returned by recommend_seat(), "
-    "or a review slot (review-main, review-quick, review-verify); omitting seat fails with "
-    "seat_required and lists available seats "
-    "without calling any decision model. For an access='read' investigation that may continue into "
-    "edits in the same child thread, pass may_implement=true and/or an explicit non-image "
-    "writable seat to keep the first turn read-only on a writable seat. {image} "
-    "Returns ordered T3 targets (options always included, [] when none), a uuid4 "
-    "clientRequestId, and brief_suffix (child identity plus read-only/staged/image guidance "
-    "when applicable). Errors start with a code: seat_required, not_enabled, not_configured, "
-    "config_error. Follow receipt next to call T3's delegate_task once per selected item."
+_RECOMMEND_DESC = (
+    "Omit tasks to list this machine's T3 seats and review slots. Pass 1–8 tasks to resolve "
+    "delegate_task targets without starting them. {selection} Set may_implement on a read "
+    "task to reserve a writable seat for a read-only first turn."
 )
 
 _LIST_MEMBERS_DESC = (
-    "Read AgentNave meeting members, accounts, and permissions afresh.\n\n"
-    "In T3 Code main threads, members lists meeting (discussion) CLIs only—use it for "
-    "meetings, not for dispatching tasks or reviews. To inspect T3 task seats and review "
-    "slots (review-main, review-quick, review-verify), call recommend_seat() without tasks. "
-    "members is summarized per CLI; pass provider for its model rows."
-)
-
-# The recommendation description names image seats only once the catalog holds one with a model.
-_NO_IMAGE_SEAT_HINT = (
-    "T3 has no image generation seat: do not dispatch image generation tasks—tell the user "
-    "directly instead of substituting another writable seat."
-)
-_IMAGE_SEAT_HINT = (
-    "For image generation use access='write', state image generation and style at the start of "
-    "task, and pick only a kind=image seat (decision mode may choose among them; otherwise pass "
-    "its seat id); do not substitute another seat. In the brief give the absolute output path and "
-    "allow the child's own image tool or native image subagent."
+    "List AgentNave meeting members, accounts, and permissions. For T3 task seats and review "
+    "slots, call recommend_seat without tasks."
 )
 
 
-def _has_candidate_image_seat(doc: T3SeatsFile | None) -> bool:
-    return doc is not None and any(
-        seat.kind == IMAGE_KIND and seat.candidates for seat in doc.seats
+def _recommend_description(mode: T3OrchestrationMode) -> str:
+    selection = (
+        "Omit seat for decision-model selection, or pass a seat or review slot."
+        if mode == "decision"
+        else "Give a seat or review slot from the catalog for each task."
     )
-
-
-def _recommend_description(mode: T3OrchestrationMode, doc: T3SeatsFile | None) -> str:
-    base = _RECOMMEND_DESC_DECISION if mode == "decision" else _RECOMMEND_DESC_BOSS
-    hint = _IMAGE_SEAT_HINT if _has_candidate_image_seat(doc) else _NO_IMAGE_SEAT_HINT
-    return base.format(image=hint)
-
-
-def t3_main_instructions(mode: T3OrchestrationMode) -> str:
-    """Leading MCP instructions for an active T3 main thread according to the host's mode."""
-    return T3_MAIN_INSTRUCTIONS_DECISION if mode == "decision" else T3_MAIN_INSTRUCTIONS_BOSS
+    return _RECOMMEND_DESC.format(selection=selection)
 
 
 class T3MemberListPayload(BaseModel):
@@ -176,20 +88,7 @@ class T3MemberListPayload(BaseModel):
 
 
 async def t3_recommend_seat(
-    tasks: Annotated[
-        Annotated[list[T3RecommendTask], Field(max_length=MAX_T3_TASKS)] | None,
-        Field(
-            description=(
-                "Omit or pass [] to list the T3 seat and review slot catalog without calling the "
-                "decision model; or pass 1–8 tasks to resolve T3 seats and ordered delegate_task "
-                "targets (each item specifies task, access read/write, optional may_implement for "
-                "staged access='read' investigations, and seat—fixed role name such as worker-easy, "
-                "custom T3 seat id from recommend_seat(), or review slot "
-                "review-main/review-quick/review-verify; required in "
-                "split/custom, optional in decision mode)."
-            ),
-        ),
-    ] = None,
+    tasks: Annotated[list[T3RecommendTask] | None, Field(max_length=MAX_T3_TASKS)] = None,
 ) -> T3RecommendSeatPayload:
     """List the T3 Code seat catalog or choose T3 seats and ordered delegate_task targets; never starts anything."""
     from agentnave import mcp_runtime as runtime
@@ -301,8 +200,16 @@ T3_LIST_MEMBERS_TOOL = Tool.from_function(
 
 
 def t3_dispatch_refusal(tool_name: str, arguments: Mapping[str, Any]) -> str:
-    """Guidance when start_agent or start_agents is called while T3 orchestration is active."""
-    resuming = tool_name == "start_agent" and bool(arguments.get("session_id"))
+    """Guidance when a dispatch tool is called while T3 orchestration is active."""
+    tasks = arguments.get("tasks")
+    resuming = (
+        tool_name == "start_agent"
+        and isinstance(tasks, list)
+        and any(
+            isinstance(item, dict) and cast(dict[str, Any], item).get("session_id")
+            for item in cast(list[Any], tasks)
+        )
+    )
     resume_note = (
         "To resume an earlier AgentNave private chat thread, use handover to transfer the "
         "workspace or continue that thread outside T3 Code (you can still read its history "
@@ -324,15 +231,12 @@ def t3_dispatch_refusal(tool_name: str, arguments: Mapping[str, Any]) -> str:
     )
 
 
-def t3_tool_definition(
-    tool: Tool, mode: T3OrchestrationMode, doc: T3SeatsFile | None = None
-) -> MCPTool:
+def t3_tool_definition(tool: Tool, mode: T3OrchestrationMode) -> MCPTool:
     """Build the published MCPTool representation for a T3-specific tool in the active mode."""
     schema = json.loads(json.dumps(tool.parameters))
     schema["additionalProperties"] = False
-    output = json.loads(json.dumps(tool.output_schema)) if tool.output_schema else None
     if tool.name == "recommend_seat":
-        description = _recommend_description(mode, doc)
+        description = _recommend_description(mode)
     elif tool.name == "list_members":
         description = _LIST_MEMBERS_DESC
     else:
@@ -342,7 +246,6 @@ def t3_tool_definition(
         title=tool.title,
         description=description,
         input_schema=schema,
-        output_schema=output,
         annotations=tool.annotations,
         icons=tool.icons,
         _meta=tool.meta,

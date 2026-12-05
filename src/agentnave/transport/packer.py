@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal, cast
 from uuid import uuid4
@@ -220,7 +221,13 @@ class Snapshots:
         self._items[token] = (time.monotonic() + 600, owner, _page_items(items))
         return token
 
-    def page(self, owner: str, cursor: str) -> tuple[list[dict[str, object]], str | None]:
+    def page(
+        self,
+        owner: str,
+        cursor: str,
+        *,
+        fits: Callable[[list[dict[str, object]]], bool] | None = None,
+    ) -> tuple[list[dict[str, object]], str | None]:
         self._prune()
         token, separator, offset = cursor.partition(".")
         found = self._items.get(token)
@@ -239,10 +246,17 @@ class Snapshots:
         end = start
         tokens = 128  # room for the enclosing MCP receipt and cursor
         for item in found[2][start:]:
+            if fits is not None:
+                if not fits(found[2][start : end + 1]):
+                    break
+                end += 1
+                continue
             cost = measure(item)[1] + 1
             if end > start and tokens + cost > DEFAULT_TOKENS:
                 break
             tokens += cost
             end += 1
+        if end == start:
+            raise ValueError("Transport cursor item exceeds the page budget.")
         following = f"{token}.{end}" if end < len(found[2]) else None
         return found[2][start:end], following

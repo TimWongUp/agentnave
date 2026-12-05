@@ -8,6 +8,7 @@
 - 扩展：[ADR-0043](0043-service-prompt-instructions.md) 的服务派发说明（终端模式改用自己的一段）；[ADR-0104](0104-in-app-boss-push.md) 的 `inbox/`、`push/` 合同。
 - 沿用：[ADR-0028](0028-follow-cli-default-model.md)、[ADR-0032](0032-cli-permission-tiers.md)、[ADR-0108](0108-multi-account-isolation.md)（默认值、权限档位与账号在服务入口解析）；[ADR-0080](0080-tray-video-loopback-http.md)（托盘不监听端口）；[ADR-0098](0098-tray-deletes-isolated-dirs.md)（仓库锁与租约协议）。
 - 修订：展示与驱动方式由 [ADR-0111](0111-self-drawn-conversation-view.md) 修订：派生会话默认显示对话视图，一轮的边界改由驱动协议给出；派发、结算合同与进程归属不变。ADR-0111 已被 [ADR-0113](0113-chat-desktop-split-out.md) 取代，此修订作废，恢复本 ADR 原条款。
+- 2026-12-04 修订：私聊派发入口按 [ADR-0117](0117-private-dispatch-without-skill.md) 合并。
 
 ## 背景
 
@@ -21,7 +22,7 @@ Claude 桌面端的派生会话（side sessions）是参照对象，它还带有
 
 - `start_agent` 新增可省略的 `terminal` 参数，只对能收 App 推送的内嵌终端 boss 公布。传 `terminal=true` 时，服务照常解析工位、CLI、模型、账号、权限档位和隔离目录，但不在后台起进程，而是请托盘开一个内嵌终端运行该 CLI，并把任务作为首条消息交给它。
 - 一次 boss 派发对应一个 `invocation_id`；一个派生终端对应一个原生 `session_id`，boss 的多次派发和用户在终端里的交谈都在这同一段对话里。用 `session_id` 续派时沿用终端模式；若 boss 显式要求以后台方式续接一个托盘仍打开着的会话，拒绝，避免两个进程同时续写同一原生会话。
-- `start_agents` 不支持终端模式：每次派生都要先经用户同意（见第 2 节），不批量开终端。
+- 私聊多项派发不支持终端模式：每次派生都要先经用户同意（见第 2 节），不批量开终端。
 - 派生终端在 App 左栏挂在派发它的 agent 下方。它的任务记录照常写进派发方的工作区历史，标明执行模式。
 
 ### 2. 派生前先问用户

@@ -6,7 +6,7 @@
 
 AgentNave 把私聊任务和会议室都保存到数据目录（默认 `~/.agentnave/`，由服务启动环境 `AGENTNAVE_DATA_DIR` 指定），只保存任务元信息、原生会话绑定、条目和最终回复，不保存思考或原始工具事件。记录跨重启保留，进程和句柄不恢复；中断后由 boss 检查再决定，不自动重试。
 
-- `start_agent` 的 `title` 是新任务会话名，在第一次派发时给出，最多 48 列（中文算 2 列）；本聊天的第一个会话标题同时是工作区名，见 SKILL 主文件；之后改名由用户在 App 办公室里右键进行，boss 不改。`conversation_id` 把新线程归入已有任务会话；续用原生 `session_id` 会归入对应会话。同一原生会话不可同时执行两个任务。
+- `start_agent` 的 `title` 可选，最多 48 列（中文算 2 列）。省略时用简报首行；本聊天的第一个会话标题同时是工作区名，见 SKILL 主文件；之后改名由用户在 App 办公室里右键进行，boss 不改。任务项的 `conversation_id` 把新线程归入已有任务会话；续用原生 `session_id` 会归入对应会话。同一原生会话不可同时执行两个任务。
 - `list` 默认只列本聊天工作区的会话，按最近活动排序（`kind`、`limit` 过滤，默认 10 个、最多 50 个，`offset` 翻页，`total` 是总数），另附本 boss 运行中的调用和最后启动的 10 条已结束调用；`scope=all` 改为按工作区列出本机工作区（`limit` 计工作区数），每个附名称、`mine`、会话数和最近一个会话，用来找其他聊天的历史；再传 `workspace_id` 按同样格式分批列出该工作区的会话；`writable=false` 表示其他服务占用：可读不可写，回到占用它的宿主继续或等会话空闲，不另开会话拆散历史。
 - `read_conversation` 默认返回会话信息和最终消息：任务、已公开回答、缺席、转发、主持人发言和待审回答（`pending_answer`）；`include_private=true` 另含各席私密指令（`instruction`）和不公开的回答（`private_answer`）；`since_round` 只取某轮之后；`limit` 只取最近若干条，略去的条数在 `omitted`。私聊会话返回每个任务的 prompt、最终回复和原生 `session_id`。结果只给 boss。
 - `read_conversation(mode="index")` 找交付头和目录，`mode="artifacts"` 核对 Git 事实、作者声明和文件存在性。按 `refs` 一次读取所需正文，例如 `conv:e:2#s3@sha8` 或 `conv:t:task#L10-20`。版本不符时重读目录。需要定位时用 `query` 搜索字面文本，可加 `regex=true` 或 `file_filter`。结构化模式（`mode="index"`/`artifacts`、`refs`、搜索）和 `scope="workspace"` 按工作区校验权限，非自动注入宿主需传 `manager_session_id`；`scope="workspace"` 搜本工作区和直接认领来源且可省略会话 ID。用 `cursor` 续读时沿用原调用的 `manager_session_id`。目录、引用、账本与搜索只使用公开来源。
@@ -34,7 +34,7 @@ AgentNave 把私聊任务和会议室都保存到数据目录（默认 `~/.agent
 
 ## 等待、审核与补跑
 
-- **等待**：普通会议中，单席成功不单独唤醒等待，未就绪快照也不交付该席完整答案；每席全文每轮只给一次，再看用 `read_conversation`。收到 `delivered=head` 或 `index` 时先看概要和省略清单，按目录引用复取，或对待审席位用 `wait(detail="full", max_output_chars=…)` 取完整答复。若有 `cursor`，在同一服务继续读取固定快照。 `capture_incomplete=true` 表示原始捕获触及上限。`prompt_pending` 对席位同样适用，按主文件的代答边界处理。
+- **等待**：普通会议中，单席成功不单独唤醒等待，未就绪快照也不交付该席完整答案；每席全文每轮只给一次，再看用 `read_conversation`。长结果超过上限时，读回执给出的 `attachment_path`。若有 `cursor`，用 `wait(cursor=…)` 取其余信息。`capture_incomplete=true` 表示原始捕获触及上限。`prompt_pending` 对席位同样适用，按主文件的代答边界处理。
 - **审核**（`review=true`）：成功回答先待审，`wait` 以 `reason=review_needed` 提前返回，席位状态为 `pending_review`；不先裁决，继续 `wait` 会立即返回。读取正文后用 `decide_answers(round_id, {seat_id: "publish"|"private"})` 决定；并联轮全部决定后一次提交，串联轮决定后才轮到下一席。`private` 的回答只在 boss 与该席之间：其他席位看不到，原文保留，App 显示为该席对 boss 的未公开回复；该席下一轮会被告知它的回答没有公开。有待审回答时不能开新轮次或发主持人发言；`cancel` 或服务退出时未决回答按不公开处理。只能公开或不公开原文，不改写答案；需要重答就不公开后再开一轮。
 - **席位失败**：`seat_lost` 表示某席已失败或受阻而其他席仍在跑，只给状态和错误、不交付答案，按 `error` 决定补跑或继续等。席位刚收到 `execution_blocked` 时不急着取消，等下一次结果看是否转为 `seat_lost`。`progress_stalled` 表示该席连续 6 分钟没有实质进展、仍在跑，先 `wait(wait_seconds=0)` 看公开进度，疑似卡死再取消该席并补跑。`background_tasks_pending` 表示该席已写出回答、只剩本轮后台任务，取消该轮时已写出的回答照常提交。不要另开私聊顶替，私聊线程接不回席位。
 - **补跑失败席位**：并联轮还在跑时，等 `seat_lost` 或看到席位 `failed`、`blocked`；若是席位参数配错（如模型名写错），`retry_seats` 沿用该席位建会时的参数会再失败一次，这种情况要新开会议；其余情况排除原因后调用 `run_round(group_id, retry_seats=[席位], manager_session_id=...)`。它沿用本轮的输入和私密指令，仍看不到其他席位本轮的答案，答案记入本轮，线程绑定在该席位上。全员结束后这一轮就不能补跑，也不能用于串联轮：参数无误时在新一轮点名该席，它以新线程从最近的主持检查点补读已提交条目；要保持独立时用私密指令说明。

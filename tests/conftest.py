@@ -13,7 +13,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.context import Context
 from mcp_types import CallToolResult, InputRequiredResult, TextContent
 
-from agentnave import mcp_server, t3
+from agentnave import mcp_server, t3, t3_cache, t3_recommend
 from agentnave.adapters import base, codex
 from agentnave.adapters.antigravity import AntigravityAdapter
 from agentnave.adapters.base import PreparedCommand, UsageQuery
@@ -300,10 +300,21 @@ def manager_chat(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     t3.reset_t3_mode_cache()
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path / "agentnave-data"))
 
+    # Model lists come from the test's own directories, never this machine's Codex or T3.
+    def codex_home(cwd: Path) -> Path:
+        return tmp_path / "codex-home"
+
+    def t3_models(instance: str) -> t3_cache.InstanceModels | None:
+        home = Path(os.environ.get("T3CODE_HOME") or tmp_path / "t3-home")
+        return t3_cache.instance_models(instance, home=home)
+
+    monkeypatch.setattr(codex, "model_list_home", codex_home)
+    monkeypatch.setattr(t3_recommend, "instance_models", t3_models)
+
 
 @pytest.fixture(autouse=True)
 def check_mcp_reply_contract(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Check every successful in-process tool reply against its published contract."""
+    """Check every successful in-process tool reply against the internal result model."""
     from agentnave import mcp_runtime, t3_seats
 
     server = mcp_server.mcp
@@ -322,8 +333,12 @@ def check_mcp_reply_contract(monkeypatch: pytest.MonkeyPatch) -> None:
                 mcp_runtime.HOST
             ):
                 if name not in t3_validators:
-                    published = {tool.name: tool for tool in await server.list_tools()}
-                    schema = published[name].output_schema
+                    from agentnave.t3_mcp import T3_LIST_MEMBERS_TOOL, T3_RECOMMEND_SEAT_TOOL
+
+                    tool = (
+                        T3_RECOMMEND_SEAT_TOOL if name == "recommend_seat" else T3_LIST_MEMBERS_TOOL
+                    )
+                    schema = tool.output_schema
                     assert schema is not None
                     t3_validators[name] = Draft202012Validator(schema)
                 t3_validators[name].validate(result.structured_content)

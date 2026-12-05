@@ -141,18 +141,17 @@ class Suite:
             self.record(name, provider, outcome, started, warning or "")
 
     async def start(self, provider: str, prompt: str, **extra: Any) -> dict[str, Any]:
-        arguments: dict[str, Any] = {
+        task = {
             "provider": provider,
             "prompt": prompt,
             "cwd": str(self.workspace),
             "provider_options": provider_options(provider),
-            "manager_session_id": MANAGER,
             "role": "real-suite",
-            "title": f"连通检查 · {provider}",
+            **extra,
         }
-        arguments.update(extra)
-        if "session_id" in extra or "conversation_id" in extra:
-            arguments.pop("title")
+        arguments: dict[str, Any] = {"tasks": [task], "manager_session_id": MANAGER}
+        if not ({"session_id", "conversation_id"} & extra.keys()):
+            arguments["title"] = f"连通检查 · {provider}"
         started = await self.call("start_agent", arguments)
         if started.get("conversation_id"):
             self.conversation_ids.add(started["conversation_id"])

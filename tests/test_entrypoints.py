@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from dispatch_args import dispatch_args
 from fake_cli import CLAUDE_OVER_PRINT, write_fake_cli
 from jsonschema import Draft202012Validator
 from mcp import Client, StdioServerParameters
@@ -22,7 +23,7 @@ from agentnave import __version__, mcp_runtime, mcp_server, seat_recommendation
 from agentnave.adapters.base import AdapterHooks
 from agentnave.core import SUBAGENT_INSTRUCTIONS, TASK_SEPARATOR
 from agentnave.decision_model import Decision, DecisionError, DecisionQuestion
-from agentnave.host import Host
+from agentnave.host import Host, HostName
 from agentnave.mcp_projection import without_empty_fields
 from agentnave.mcp_server import mcp
 from agentnave.orchestration_roles import role_catalog
@@ -114,6 +115,19 @@ def _payload(value: object) -> dict[str, object]:
     return cast(dict[str, object], value)
 
 
+_REVIEW_SLOTS = {"review-main", "review-quick", "review-verify"}
+
+
+def _task_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """The published start_agent task item; definitions are inlined."""
+    return schema["properties"]["tasks"]["items"]
+
+
+def _seat_enums(schema: dict[str, Any]) -> list[set[str]]:
+    seat = _task_schema(schema)["properties"]["seat"]
+    return [set(choice["enum"]) for choice in seat.get("anyOf", [seat]) if "enum" in choice]
+
+
 def _first(result: object, key: str = "updates") -> dict[str, object]:
     """The first task update (or round) of a wait result."""
     content = _payload(cast(CallToolResult, result).structured_content)
@@ -121,7 +135,7 @@ def _first(result: object, key: str = "updates") -> dict[str, object]:
 
 
 async def _start_and_wait(client: Client, **arguments: object) -> dict[str, object]:
-    result = await client.call_tool("start_agent", {"prompt": "ok", **arguments})
+    result = await client.call_tool("start_agent", dispatch_args({"prompt": "ok", **arguments}))
     assert not result.is_error, result.content
     payload = _payload(result.structured_content)
     finished = _first(await client.call_tool("wait", {"ids": [payload["invocation_id"]]}))
@@ -174,12 +188,15 @@ async def test_specialist_seats_dispatch_every_difficulty_and_reject_disabled_re
                 {"cwd": str(tmp_path), "seat": f"{role.seat_prefix}-hard", "provider": "claude"},
                 {"session_id": "session-e2e", "seat": f"{role.seat_prefix}-hard"},
             ):
-                rejected = await client.call_tool("start_agent", {"prompt": "ok", **arguments})
+                rejected = await client.call_tool(
+                    "start_agent", dispatch_args({"prompt": "ok", **arguments})
+                )
                 assert rejected.is_error and "not enabled" in str(rejected.content)
                 assert "inherited" not in str(rejected.content)
         for arguments in ({}, {"provider": "claude", "cwd": str(tmp_path)}):
             rejected = await client.call_tool(
-                "start_agent", {"prompt": "ok", "session_id": "session-e2e", **arguments}
+                "start_agent",
+                dispatch_args({"prompt": "ok", "session_id": "session-e2e", **arguments}),
             )
             assert rejected.is_error and "worker-documents-hard seat is not enabled" in str(
                 rejected.content
@@ -193,7 +210,10 @@ async def test_specialist_seats_dispatch_every_difficulty_and_reject_disabled_re
     async with Client(mcp) as client:
         rejected = await client.call_tool(
             "start_agent",
-            {"prompt": "ok", "cwd": str(tmp_path), "provider": "claude", "seat": "worker-easy"},
+            {
+                "tasks": [{"prompt": "ok", "provider": "claude", "seat": "worker-easy"}],
+                "cwd": str(tmp_path),
+            },
         )
         assert rejected.is_error and "not enabled" in str(rejected.content)
 
@@ -234,26 +254,16 @@ async def test_role_switches_filter_complete_published_schemas_and_member_fields
                 if role.group in expected
                 for difficulty in ("easy", "hard")
             } | ({"worker-writing-medium"} if "worker_writing" in expected else set[str]())
-            if seats:
-                assert set(start.input_schema["$defs"]["OrchestrationRole"]["enum"]) == seats
-            else:
-                assert "OrchestrationRole" not in start.input_schema.get("$defs", {})
-                assert "seat" in start.input_schema["properties"]
-                assert set(start.input_schema["$defs"]["ReviewSlot"]["enum"]) == {
-                    "review-main",
-                    "review-quick",
-                    "review-verify",
-                }
+            assert _seat_enums(start.input_schema) == [
+                *([seats] if seats else []),
+                _REVIEW_SLOTS,
+            ]
             for tool in tools.tools:
                 Draft202012Validator.check_schema(tool.input_schema)
-                if tool.output_schema is not None:
-                    Draft202012Validator.check_schema(tool.output_schema)
             listed = _payload((await client.call_tool("list_members", {})).structured_content)
             status = _payload(listed["orchestration"])
             for role in catalog:
                 assert (role.group in status) is (role.group in expected)
-                # Inspect all definitions, including serialization-mode model names.
-                assert (f'"{role.group}"' in schemas) is (role.group in expected)
                 for difficulty in ("easy", "hard"):
                     assert (f'"{role.seat_prefix}-{difficulty}"' in schemas) is (
                         role.group in expected
@@ -263,7 +273,8 @@ async def test_role_switches_filter_complete_published_schemas_and_member_fields
                 )
             if "explorer" in expected:
                 unbound = await client.call_tool(
-                    "start_agent", {"prompt": "ok", "cwd": str(tmp_path), "seat": "explorer-medium"}
+                    "start_agent",
+                    {"tasks": [{"prompt": "ok", "seat": "explorer-medium"}], "cwd": str(tmp_path)},
                 )
                 assert unbound.is_error and "seat='explorer-easy'" in str(unbound.content)
             assert '"image-generator"' not in schemas
@@ -414,7 +425,10 @@ async def test_start_agent_resume_inherits_persisted_latest_task_and_explicit_va
         assert (latest["model"], latest["effort"]) == ("chosen", "high")
         changed_provider = await client.call_tool(
             "start_agent",
-            {"prompt": "ok", "session_id": "session-e2e", "provider": "grok", "cwd": str(tmp_path)},
+            {
+                "tasks": [{"prompt": "ok", "session_id": "session-e2e", "provider": "grok"}],
+                "cwd": str(tmp_path),
+            },
         )
         assert changed_provider.is_error and "cannot change provider" in str(
             changed_provider.content
@@ -442,7 +456,10 @@ async def test_start_agent_resume_unknown_ambiguous_and_foreign_history(
     async with Client(mcp) as client:
         for arguments in ({}, {"cwd": str(tmp_path)}, {"provider": "claude"}):
             result = await client.call_tool(
-                "start_agent", {"prompt": "ok", "session_id": "unknown-native-session", **arguments}
+                "start_agent",
+                dispatch_args(
+                    {"prompt": "ok", "session_id": "unknown-native-session", **arguments}
+                ),
             )
             assert result.is_error and "pass provider and cwd" in str(result.content)
         # Native sessions created outside this service remain resumable with explicit identity.
@@ -479,7 +496,7 @@ async def test_start_agent_resume_unknown_ambiguous_and_foreign_history(
             )
             record.release()
         ambiguous = await client.call_tool(
-            "start_agent", {"prompt": "ok", "session_id": "session-e2e"}
+            "start_agent", {"tasks": [{"prompt": "ok", "session_id": "session-e2e"}]}
         )
         assert ambiguous.is_error and "multiple providers" in str(ambiguous.content)
         # Explicit provider disambiguates without exposing another boss's saved arguments.
@@ -495,12 +512,14 @@ async def test_start_agent_resume_unknown_ambiguous_and_foreign_history(
         ):
             foreign = await client.call_tool(
                 "start_agent",
-                {
-                    "prompt": "ok",
-                    "session_id": "session-e2e",
-                    "manager_session_id": "third-boss",
-                    **arguments,
-                },
+                dispatch_args(
+                    {
+                        "prompt": "ok",
+                        "session_id": "session-e2e",
+                        "manager_session_id": "third-boss",
+                        **arguments,
+                    }
+                ),
             )
             assert foreign.is_error and "different manager session" in str(foreign.content)
             assert "forward" in str(foreign.content)
@@ -531,11 +550,11 @@ async def test_start_agent_resume_unknown_ambiguous_and_foreign_history(
         saved = await client.call_tool("read_conversation", {"conversation_id": "saved-devin"})
         assert not saved.is_error and "Old Devin thread" in str(saved.content)
         retired = await client.call_tool(
-            "start_agent", {"prompt": "ok", "session_id": "session-devin"}
+            "start_agent", {"tasks": [{"prompt": "ok", "session_id": "session-devin"}]}
         )
         assert retired.is_error and "no longer supported" in str(retired.content)
         refused = await client.call_tool(
-            "start_agent", {"prompt": "ok", "provider": "devin", "cwd": str(tmp_path)}
+            "start_agent", {"tasks": [{"prompt": "ok", "provider": "devin"}], "cwd": str(tmp_path)}
         )
         assert refused.is_error
 
@@ -558,7 +577,7 @@ async def test_start_agent_provider_inference_reports_unusable_seats_and_require
             ({"seat": "worker-easy"}, "not enabled"),
         ):
             result = await client.call_tool(
-                "start_agent", {"prompt": "ok", "cwd": str(tmp_path), **arguments}
+                "start_agent", dispatch_args({"prompt": "ok", "cwd": str(tmp_path), **arguments})
             )
             assert result.is_error and expected in str(result.content)
         for content, expected in (
@@ -568,17 +587,21 @@ async def test_start_agent_provider_inference_reports_unusable_seats_and_require
         ):
             path.write_text(content)
             result = await client.call_tool(
-                "start_agent", {"prompt": "ok", "cwd": str(tmp_path), "seat": "worker-easy"}
+                "start_agent",
+                {"tasks": [{"prompt": "ok", "seat": "worker-easy"}], "cwd": str(tmp_path)},
             )
             assert result.is_error and expected in str(result.content)
         path.write_text(json.dumps({"version": 1, "preset": "split", "worker": {"easy": seat}}))
-        missing_cwd = await client.call_tool("start_agent", {"prompt": "ok", "seat": "worker-easy"})
+        missing_cwd = await client.call_tool(
+            "start_agent", {"tasks": [{"prompt": "ok", "seat": "worker-easy"}]}
+        )
         assert missing_cwd.is_error and "cwd is required" in str(missing_cwd.content)
         monkeypatch.setattr(mcp_runtime, "HOST", Host("claude", "env"))
         native = _payload(
             (
                 await client.call_tool(
-                    "start_agent", {"prompt": "ok", "cwd": str(tmp_path), "seat": "worker-easy"}
+                    "start_agent",
+                    {"tasks": [{"prompt": "ok", "seat": "worker-easy"}], "cwd": str(tmp_path)},
                 )
             ).structured_content
         )
@@ -618,7 +641,8 @@ async def test_image_generator_seat_defaults_access_resume_and_native(
         catalog = str(await client.list_tools()) + str(client.instructions)
         assert "image-generator" not in catalog and "image_generation" not in catalog
         missing = await client.call_tool(
-            "start_agent", {"prompt": "ok", "cwd": str(tmp_path), "seat": "image-generator"}
+            "start_agent",
+            {"tasks": [{"prompt": "ok", "seat": "image-generator"}], "cwd": str(tmp_path)},
         )
         assert missing.is_error and "not configured" in str(missing.content)
 
@@ -686,7 +710,8 @@ async def test_image_generator_seat_defaults_access_resume_and_native(
         assert listed["orchestration"] == {"enabled": False}
         assert "image-generator" not in str(await client.list_tools())
         disabled = await client.call_tool(
-            "start_agent", {"prompt": "ok", "cwd": str(tmp_path), "seat": "image-generator"}
+            "start_agent",
+            {"tasks": [{"prompt": "ok", "seat": "image-generator"}], "cwd": str(tmp_path)},
         )
         assert disabled.is_error and "not enabled" in str(disabled.content)
         bypass = await _start_and_wait(
@@ -702,7 +727,8 @@ async def test_image_generator_seat_defaults_access_resume_and_native(
         assert "image_generation" not in _payload(listed["orchestration"])
         assert "image-generator" not in str(await client.list_tools())
         native = await client.call_tool(
-            "start_agent", {"prompt": "ok", "cwd": str(tmp_path), "seat": "image-generator"}
+            "start_agent",
+            {"tasks": [{"prompt": "ok", "seat": "image-generator"}], "cwd": str(tmp_path)},
         )
         assert native.is_error and "not configured" in str(native.content)
 
@@ -720,7 +746,8 @@ async def test_mcp_blocker_interrupts_default_wait_with_bounded_public_output(
     healthy_cli.chmod(0o755)
     async with Client(mcp) as client:
         started = await client.call_tool(
-            "start_agent", {"provider": "claude", "prompt": "blocker", "cwd": str(tmp_path)}
+            "start_agent",
+            {"tasks": [{"provider": "claude", "prompt": "blocker"}], "cwd": str(tmp_path)},
         )
         invocation_id = _payload(started.structured_content)["invocation_id"]
         # A later dispatch lists the blocker without taking it from wait.
@@ -729,7 +756,7 @@ async def test_mcp_blocker_interrupts_default_wait_with_bounded_public_output(
             while True:
                 other_result = await client.call_tool(
                     "start_agent",
-                    {"provider": "codebuddy", "prompt": "hi", "cwd": str(tmp_path)},
+                    {"tasks": [{"provider": "codebuddy", "prompt": "hi"}], "cwd": str(tmp_path)},
                 )
                 assert not other_result.is_error, other_result.content
                 other = _payload(other_result.structured_content)
@@ -787,13 +814,15 @@ async def test_mcp_lists_lifecycle_and_discovery_tools_with_structured_contracts
     assert [tool.name for tool in result.tools] == EXPECTED_TOOLS
     names = json.loads(Path(mcp_runtime.__file__).with_name("tool_names.json").read_text())
     assert names == sorted(tool.name for tool in result.tools)
-    assert all(tool.output_schema is not None for tool in result.tools)
+    assert all(tool.output_schema is None for tool in result.tools)
     tools = {tool.name: tool for tool in result.tools}
     start = tools["start_agent"].annotations
     assert start is not None and start.open_world_hint is True and start.destructive_hint is True
     start_properties = _payload(tools["start_agent"].input_schema["properties"])
     assert "timeout_seconds" not in start_properties
-    assert tools["start_agent"].input_schema["required"] == ["prompt"]
+    assert tools["start_agent"].input_schema["required"] == ["tasks"]
+    assert _task_schema(tools["start_agent"].input_schema)["required"] == ["prompt"]
+    assert "title" not in tools["start_agent"].input_schema["required"]
     wait_properties = _payload(tools["wait"].input_schema["properties"])
     assert set(wait_properties) == {
         "ids",
@@ -806,8 +835,7 @@ async def test_mcp_lists_lifecycle_and_discovery_tools_with_structured_contracts
         "cursor",
     }
     assert mcp_server.WAIT_SECONDS == 270
-    wait_modes = cast(list[dict[str, object]], _payload(wait_properties["wait_seconds"])["anyOf"])
-    assert wait_modes[0]["enum"] == [0, 270, 1500]
+    assert _payload(wait_properties["wait_seconds"])["enum"] == [0, 270, 1500]
     description = str(wait_properties["wait_seconds"])
     assert "1500s" in description and "Claude Code" in description
     assert "terminal interactive session" in description
@@ -930,7 +958,10 @@ def _required_containers(
 @pytest.mark.asyncio
 async def test_every_required_reply_container_survives_projection() -> None:
     missing: dict[str, set[str]] = {}
-    for tool in await mcp.list_tools():
+    visible = {tool.name for tool in await mcp.list_tools()}
+    for tool in await MCPServer.list_tools(mcp):
+        if tool.name not in visible:
+            continue
         schema = cast(dict[str, object], tool.output_schema or {})
         all_defs = cast(dict[str, object], schema.get("$defs") or {})
         names = {
@@ -1007,7 +1038,7 @@ async def test_mcp_starts_and_waits_for_provider_with_structured_result(
     async with Client(mcp) as client:
         started = await client.call_tool(
             "start_agent",
-            {"provider": "claude", "prompt": "finish", "cwd": str(tmp_path)},
+            {"tasks": [{"provider": "claude", "prompt": "finish"}], "cwd": str(tmp_path)},
         )
         started_payload = _payload(started.structured_content)
         running_payloads: list[dict[str, object]] = []
@@ -1219,8 +1250,7 @@ async def test_long_wait_is_restricted_to_claude_host(monkeypatch: pytest.Monkey
         monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "claude-desktop")
         tools = {tool.name: tool for tool in (await client.list_tools()).tools}
         wait_seconds = _payload(tools["wait"].input_schema["properties"])["wait_seconds"]
-        modes = cast(list[dict[str, object]], _payload(wait_seconds)["anyOf"])
-        assert modes[0]["enum"] == [0, 270]
+        assert _payload(wait_seconds)["enum"] == [0, 270]
         assert "1500" not in str(wait_seconds)
         rejected = await client.call_tool("wait", {"ids": ["missing"], "wait_seconds": 1500})
         assert rejected.is_error is True
@@ -1244,7 +1274,8 @@ async def test_wait_window_and_sequences_preserve_inbox_delivery(
         started = _payload(
             (
                 await client.call_tool(
-                    "start_agent", {"provider": "claude", "prompt": "sleep", "cwd": str(tmp_path)}
+                    "start_agent",
+                    {"tasks": [{"provider": "claude", "prompt": "sleep"}], "cwd": str(tmp_path)},
                 )
             ).structured_content
         )
@@ -1292,7 +1323,8 @@ async def test_wait_window_and_sequences_preserve_inbox_delivery(
         ended = _payload(
             (
                 await client.call_tool(
-                    "start_agent", {"provider": "claude", "prompt": "ok", "cwd": str(tmp_path)}
+                    "start_agent",
+                    {"tasks": [{"provider": "claude", "prompt": "ok"}], "cwd": str(tmp_path)},
                 )
             ).structured_content
         )
@@ -1313,13 +1345,12 @@ async def test_dispatch_wait_keeps_short_window_in_long_wait_session(
     _install_fake_claude(tmp_path, monkeypatch)
     windows: list[float] = []
 
-    async def elapsed(*args: object) -> tuple[dict[str, object], dict[str, object]]:
+    async def elapsed(*args: object) -> None:
         windows.append(cast(float, args[-1]))
-        return {}, {}
 
     async with Client(mcp) as client:
         with monkeypatch.context() as patch:
-            patch.setattr("agentnave.mcp_tasks._ready_handles", elapsed)
+            patch.setattr("agentnave.mcp_dispatch.until_gathered", elapsed)
             patch.setattr(mcp_runtime, "HOST", Host("claude", "env"))
             patch.setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
             started = _payload(
@@ -1327,8 +1358,7 @@ async def test_dispatch_wait_keeps_short_window_in_long_wait_session(
                     await client.call_tool(
                         "start_agent",
                         {
-                            "provider": "claude",
-                            "prompt": "sleep",
+                            "tasks": [{"provider": "claude", "prompt": "sleep"}],
                             "cwd": str(tmp_path),
                             "wait": True,
                         },
@@ -1352,10 +1382,10 @@ async def test_mcp_wait_any_and_list_invocations_expose_handles_without_task_tex
             started = await client.call_tool(
                 "start_agent",
                 {
-                    "provider": "claude",
-                    "prompt": prompt,
+                    "tasks": [{"provider": "claude", "prompt": prompt}],
                     "cwd": str(tmp_path),
                     "manager_model": "test-manager",
+                    "title": "Task receipt",
                 },
             )
             starts.append(_payload(started.structured_content))
@@ -1365,7 +1395,10 @@ async def test_mcp_wait_any_and_list_invocations_expose_handles_without_task_tex
         assert str(sleeping) in cast(list[str], starts[1]["warnings"])[0]
         mistaken = await client.call_tool(
             "start_agent",
-            {"provider": "claude", "prompt": "x", "cwd": str(tmp_path), "session_id": sleeping},
+            {
+                "tasks": [{"provider": "claude", "prompt": "x", "session_id": sleeping}],
+                "cwd": str(tmp_path),
+            },
         )
         assert mistaken.is_error is True and "not a native session" in str(mistaken.content)
         async with asyncio.timeout(3):
@@ -1378,6 +1411,7 @@ async def test_mcp_wait_any_and_list_invocations_expose_handles_without_task_tex
         (update,) = cast(list[dict[str, object]], ready_payload["updates"])
         assert update["invocation_id"] == finished
         assert (update["status"], update["reason"]) == ("succeeded", "finished")
+        assert "elapsed_ms" not in update
 
         listed = _payload((await client.call_tool("list", {})).structured_content)
         active, done = cast(list[dict[str, object]], listed["invocations"])
@@ -1388,12 +1422,13 @@ async def test_mcp_wait_any_and_list_invocations_expose_handles_without_task_tex
             False,
         )
         assert "session_id" not in active
+        assert isinstance(done["elapsed_ms"], int)
         assert done == {
             "invocation_id": finished,
             "provider": "claude",
             "cwd": str(tmp_path),
             "status": "succeeded",
-            "elapsed_ms": update["elapsed_ms"],
+            "elapsed_ms": done["elapsed_ms"],
             "events_seen": True,
             "session_id": "session-e2e",
             "result_read": True,
@@ -1424,7 +1459,7 @@ async def test_mcp_rejects_titles_wider_than_one_short_line(tmp_path: Path, titl
     async with Client(mcp) as client:
         task = await client.call_tool(
             "start_agent",
-            {"provider": "codex", "prompt": "x", "cwd": str(tmp_path), "title": title},
+            {"tasks": [{"provider": "codex", "prompt": "x"}], "cwd": str(tmp_path), "title": title},
         )
         show = await client.call_tool("run_round", {"prompt": "x", "title": title})
         one_seat = await client.call_tool(
@@ -1448,7 +1483,7 @@ async def test_mcp_schema_rejects_invalid_provider_with_actionable_error(tmp_pat
     async with Client(mcp) as client:
         result = await client.call_tool(
             "start_agent",
-            {"provider": "unknown", "prompt": "finish", "cwd": str(tmp_path)},
+            {"tasks": [{"provider": "unknown", "prompt": "finish"}], "cwd": str(tmp_path)},
         )
 
     assert result.is_error is True
@@ -1468,7 +1503,7 @@ async def test_mcp_rejects_non_absolute_cwd_with_retry_guidance(cwd: str) -> Non
     async with Client(mcp) as client:
         result = await client.call_tool(
             "start_agent",
-            {"provider": "claude", "prompt": "finish", "cwd": cwd},
+            {"tasks": [{"provider": "claude", "prompt": "finish"}], "cwd": cwd},
         )
 
     assert result.is_error is True
@@ -1503,10 +1538,8 @@ async def test_mcp_rejects_invalid_options_before_starting(
         result = await client.call_tool(
             "start_agent",
             {
-                "provider": provider,
-                "prompt": "finish",
+                "tasks": [{"provider": provider, "prompt": "finish", "provider_options": options}],
                 "cwd": str(tmp_path),
-                "provider_options": options,
             },
         )
 
@@ -1527,20 +1560,25 @@ async def test_mcp_rejects_arguments_outside_the_schema(
         result = await client.call_tool(
             "start_agent",
             {
-                "provider": "pi",
-                "prompt": "finish",
+                "tasks": [{"provider": "pi", "prompt": "finish", "model": "m", "effort": "max"}],
                 "cwd": str(tmp_path),
-                "model": "m",
-                "effort": "max",
             },
         )
         listed = _payload((await client.call_tool("list_invocations", {})).structured_content)
 
     assert tools["start_agent"].input_schema["additionalProperties"] is False
     assert result.is_error is True
-    assert "Unknown argument(s) for start_agent: effort, model" in str(result.content)
-    assert "go inside provider_options" in str(result.content)
-    # Both mistakes come back in one reply, so a single retry fixes them.
+    assert "needs manager_session_id" in str(result.content)
+    async with Client(mcp) as client:
+        invalid = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [{"prompt": "check", "effort": "max", "model": "m"}],
+                "manager_session_id": "boss",
+            },
+        )
+    assert invalid.is_error
+    assert "tasks.0.effort" in str(invalid.content) and "tasks.0.model" in str(invalid.content)
     assert "needs manager_session_id" in str(result.content)
     assert listed["invocations"] == []
 
@@ -1555,7 +1593,8 @@ async def test_mcp_reports_preparation_io_failure(
     monkeypatch.setattr("agentnave.adapters.grok.tempfile.mkstemp", denied_temp_file)
     async with Client(mcp) as client:
         result = await client.call_tool(
-            "start_agent", {"provider": "grok", "prompt": "finish", "cwd": str(tmp_path)}
+            "start_agent",
+            {"tasks": [{"provider": "grok", "prompt": "finish"}], "cwd": str(tmp_path)},
         )
 
     assert result.is_error is True
@@ -1572,7 +1611,8 @@ async def test_mcp_expired_invocation_returns_tool_error(
     monkeypatch.setattr("agentnave.core._FINISHED_RETENTION_SECONDS", 0.5)
     async with Client(mcp) as client:
         started = await client.call_tool(
-            "start_agent", {"provider": "claude", "prompt": "complete", "cwd": str(tmp_path)}
+            "start_agent",
+            {"tasks": [{"provider": "claude", "prompt": "complete"}], "cwd": str(tmp_path)},
         )
         invocation_id = _payload(started.structured_content)["invocation_id"]
         finished = await client.call_tool("wait", {"ids": [invocation_id]})
@@ -1609,7 +1649,7 @@ async def test_mcp_provider_launch_failure_is_structured_and_hides_traceback(
     async with Client(mcp) as client:
         started = await client.call_tool(
             "start_agent",
-            {"provider": "claude", "prompt": "finish", "cwd": str(tmp_path)},
+            {"tasks": [{"provider": "claude", "prompt": "finish"}], "cwd": str(tmp_path)},
         )
         invocation_id = _payload(started.structured_content)["invocation_id"]
         finished = await client.call_tool("wait", {"ids": [invocation_id]})
@@ -1673,13 +1713,13 @@ async def test_stdio_enforces_host_exclusions_before_launch(
         description = str(tools[0].input_schema)
         assert client.instructions is not None
         assert "manager_session_id" in client.instructions
-        assert "Excluded providers:" in client.instructions
-        assert "MCP instructions" in description
+        assert "Boss chat ID: this chat's" in description
         described = await client.call_tool("list_members", {"provider": "codex"})
         details = _payload(_payload(described.structured_content)["provider_details"])
         assert details["permitted"] is False
         rejected = await client.call_tool(
-            "start_agent", {"provider": "codex", "prompt": "finish", "cwd": str(tmp_path)}
+            "start_agent",
+            {"tasks": [{"provider": "codex", "prompt": "finish"}], "cwd": str(tmp_path)},
         )
         assert rejected.is_error is True
         assert "excluded by this host" in str(rejected.content)
@@ -1694,10 +1734,11 @@ async def test_stdio_enforces_host_exclusions_before_launch(
         assert grouped.is_error is False  # exclusions limit start_agent, not group seats
         assert not marker.exists()
         if "claude" in excluded:
-            assert "Providers permitted by this host configuration: none" in client.instructions
+            assert "Providers permitted by this host configuration: none" in str(rejected.content)
         else:
             started = await client.call_tool(
-                "start_agent", {"provider": "claude", "prompt": "finish", "cwd": str(tmp_path)}
+                "start_agent",
+                {"tasks": [{"provider": "claude", "prompt": "finish"}], "cwd": str(tmp_path)},
             )
             assert started.is_error is False
             finished = await client.call_tool(
@@ -1884,8 +1925,12 @@ async def test_members_read_missing_and_fresh_files_without_preparing_commands(
         assert [row["model"] for row in rows] == ["chosen", "bad-option", "bad-type"]
         assert "error" not in rows[0] and all(row["error"] for row in rows[1:])
         assert rows[0]["default"] == ["discussion"] and rows[0]["accounts"] == ["default"]
-        assert len(cast(list[object], expanded["members"])) == 3 + 5
+        assert len(cast(list[object], expanded["members"])) == 3
         assert _payload(expanded["provider_details"])["provider"] == "codex"
+        # Asking about one CLI leaves the configured seats and review slots out.
+        assert expanded.get("review") in (None, {})
+        assert "orchestration" not in expanded
+        assert expanded.get("meeting") is None
         assert path.read_text(encoding="utf-8") == content
         assert sorted(root.iterdir()) == [path, root / "orchestration.json", root / "review.json"]
 
@@ -1943,7 +1988,10 @@ async def test_members_report_corrupt_files_without_overwriting_them(
             assert result.is_error and "members.json" in str(result.content)
             assert "AgentNave App" in str(result.content)
             for tool, arguments in (
-                ("start_agent", {"provider": "claude", "prompt": "x", "cwd": str(tmp_path)}),
+                (
+                    "start_agent",
+                    {"tasks": [{"provider": "claude", "prompt": "x"}], "cwd": str(tmp_path)},
+                ),
                 (
                     "run_round",
                     {
@@ -2022,14 +2070,18 @@ async def test_members_apply_defaults_and_enforce_each_mode(
             result = await client.call_tool(
                 "start_agent",
                 {
-                    "provider": provider,
-                    "prompt": "ok",
+                    "tasks": [
+                        {
+                            "provider": provider,
+                            "prompt": "ok",
+                            "provider_options": options,
+                            "session_id": session_id,
+                            "role": role,
+                            "seat": seat,
+                            "access": access,
+                        }
+                    ],
                     "cwd": str(tmp_path),
-                    "provider_options": options,
-                    "session_id": session_id,
-                    "role": role,
-                    "seat": seat,
-                    "access": access,
                 },
             )
             assert not result.is_error, result.content
@@ -2150,10 +2202,8 @@ async def test_members_apply_defaults_and_enforce_each_mode(
         missing_model = await client.call_tool(
             "start_agent",
             {
-                "provider": "claude",
-                "prompt": "ok",
+                "tasks": [{"provider": "claude", "prompt": "ok", "role": "worker-easy"}],
                 "cwd": str(tmp_path),
-                "role": "worker-easy",
             },
         )
         assert missing_model.is_error and "Model is required" in str(missing_model.content)
@@ -2161,7 +2211,8 @@ async def test_members_apply_defaults_and_enforce_each_mode(
         assert labelled["defaults_applied"] == ["effort", "permission_mode", "permission_fallback"]
         assert labelled["model"] == "chosen" and "access" not in labelled
         label_only = await client.call_tool(
-            "start_agent", {"prompt": "ok", "cwd": str(tmp_path), "role": "worker-easy"}
+            "start_agent",
+            {"tasks": [{"prompt": "ok", "role": "worker-easy"}], "cwd": str(tmp_path)},
         )
         assert label_only.is_error and "Pass provider" in str(label_only.content)
         worker = await start({"effort": "medium"}, seat="worker-easy")
@@ -2226,7 +2277,10 @@ async def test_members_apply_defaults_and_enforce_each_mode(
         for name in ("worker-easy", "explorer-hard"):
             rejected = await client.call_tool(
                 "start_agent",
-                {"prompt": "ok", "cwd": str(tmp_path), "provider": "claude", "seat": name},
+                {
+                    "tasks": [{"prompt": "ok", "provider": "claude", "seat": name}],
+                    "cwd": str(tmp_path),
+                },
             )
             assert rejected.is_error and "not enabled" in str(rejected.content)
         (tmp_path / "review.json").write_text(
@@ -2254,20 +2308,18 @@ async def test_members_apply_defaults_and_enforce_each_mode(
             result = await client.call_tool(
                 "start_agent",
                 {
-                    "provider": "claude",
-                    "prompt": "ok",
+                    "tasks": [{"provider": "claude", "prompt": "ok", "provider_options": options}],
                     "cwd": str(tmp_path),
-                    "provider_options": options,
                 },
             )
             assert result.is_error
         rejected = await client.call_tool(
-            "start_agent", {"provider": "codex", "prompt": "ok", "cwd": str(tmp_path)}
+            "start_agent", {"tasks": [{"provider": "codex", "prompt": "ok"}], "cwd": str(tmp_path)}
         )
         assert rejected.is_error and "claude/chosen" in str(rejected.content)
         monkeypatch.setattr(mcp_runtime, "EXCLUDED_PROVIDERS", frozenset({"claude"}))
         rejected = await client.call_tool(
-            "start_agent", {"provider": "claude", "prompt": "ok", "cwd": str(tmp_path)}
+            "start_agent", {"tasks": [{"provider": "claude", "prompt": "ok"}], "cwd": str(tmp_path)}
         )
         assert rejected.is_error and "excluded by this host" in str(rejected.content)
         assert mcp_server.PROVIDER_SELECTION in str(rejected.content)
@@ -2355,7 +2407,10 @@ async def test_cooldown_rejects_task_and_new_meeting_before_saving(
     provider_health.record(root, "claude", "auth")
     async with Client(mcp) as client:
         for name, arguments in (
-            ("start_agent", {"provider": "claude", "prompt": "ok", "cwd": str(tmp_path)}),
+            (
+                "start_agent",
+                {"tasks": [{"provider": "claude", "prompt": "ok"}], "cwd": str(tmp_path)},
+            ),
             (
                 "run_round",
                 {
@@ -2420,10 +2475,10 @@ async def test_cooldown_only_blocks_selected_model(
             "cwd": str(tmp_path),
             "provider_options": {"model": "a"},
         }
-        blocked = await client.call_tool("start_agent", args)
+        blocked = await client.call_tool("start_agent", dispatch_args(args))
         assert blocked.is_error and "model a" in str(blocked.content)
         args["provider_options"] = {"model": "b"}
-        started = await client.call_tool("start_agent", args)
+        started = await client.call_tool("start_agent", dispatch_args(args))
         assert not started.is_error
         assert ("claude", None, "a") in provider_health.active(root)
         cleared = await client.call_tool(
@@ -2441,7 +2496,8 @@ async def test_quota_blocker_points_to_resuming_with_another_model(
     _install_fake_claude(tmp_path, monkeypatch)
     async with Client(mcp) as client:
         started = await client.call_tool(
-            "start_agent", {"provider": "claude", "prompt": "quota blocker", "cwd": str(tmp_path)}
+            "start_agent",
+            {"tasks": [{"provider": "claude", "prompt": "quota blocker"}], "cwd": str(tmp_path)},
         )
         invocation_id = _payload(started.structured_content)["invocation_id"]
         async with asyncio.timeout(10):
@@ -2478,7 +2534,7 @@ async def test_resume_with_explicit_model_leaves_a_cooling_seat_model(
         provider_health.record(root, "claude", "quota", "seat-main")
         # 续接被冷却拒绝时，提示指向同 CLI 换模型，而不是 list_members 的跨 CLI replacement。
         rejected = await client.call_tool(
-            "start_agent", {"prompt": "next", "session_id": "session-e2e"}
+            "start_agent", {"tasks": [{"prompt": "next", "session_id": "session-e2e"}]}
         )
         text = str(rejected.content)
         assert rejected.is_error and "resume the same session_id" in text
@@ -2490,7 +2546,7 @@ async def test_resume_with_explicit_model_leaves_a_cooling_seat_model(
         assert switched["model"] == "seat-other"
         assert "model" not in cast(list[str], switched["defaults_applied"])
         back = await client.call_tool(
-            "start_agent", {"prompt": "again", "session_id": "session-e2e"}
+            "start_agent", {"tasks": [{"prompt": "again", "session_id": "session-e2e"}]}
         )
         assert back.is_error and "seat-main" in str(back.content)
 
@@ -2513,12 +2569,12 @@ async def test_unmodelled_failure_blocks_followup_even_when_cli_reports_model(
     root = tmp_path / "data"
     args = {"provider": "claude", "prompt": "work", "cwd": str(tmp_path)}
     async with Client(mcp) as client:
-        started = await client.call_tool("start_agent", args)
+        started = await client.call_tool("start_agent", dispatch_args(args))
         assert not started.is_error
         invocation_id = _payload(started.structured_content)["invocation_id"]
         await client.call_tool("wait", {"ids": [invocation_id]})
         assert set(provider_health.active(root)) == {("claude", None, None)}
-        blocked = await client.call_tool("start_agent", args)
+        blocked = await client.call_tool("start_agent", dispatch_args(args))
         assert blocked.is_error and "cooling down" in str(blocked.content)
         cleared = await client.call_tool(
             "clear_provider_cooldown", {"provider": "claude", "model": "reported"}
@@ -2573,7 +2629,7 @@ async def test_named_account_runs_apart_with_its_own_home_cooldown_and_sessions(
         client: Client, **arguments: object
     ) -> tuple[dict[str, object], dict[str, object]]:
         arguments = {"provider": "claude", "prompt": "ok", "cwd": str(tmp_path), **arguments}
-        started = await client.call_tool("start_agent", arguments)
+        started = await client.call_tool("start_agent", dispatch_args(arguments))
         assert not started.is_error, started.content
         receipt = _payload(started.structured_content)
         update = _first(await client.call_tool("wait", {"ids": [receipt["invocation_id"]]}))
@@ -2581,7 +2637,10 @@ async def test_named_account_runs_apart_with_its_own_home_cooldown_and_sessions(
 
     async def refused(client: Client, **arguments: object) -> str:
         result = await client.call_tool(
-            "start_agent", {"provider": "claude", "prompt": "ok", "cwd": str(tmp_path), **arguments}
+            "start_agent",
+            dispatch_args(
+                {"provider": "claude", "prompt": "ok", "cwd": str(tmp_path), **arguments}
+            ),
         )
         assert result.is_error
         return str(result.content)
@@ -2737,7 +2796,9 @@ async def test_host_cli_exclusion_reaches_only_the_hosts_own_account(
     async def start(client: Client, **arguments: object) -> CallToolResult:
         return await client.call_tool(
             "start_agent",
-            {"provider": "claude", "prompt": "ok", "cwd": str(tmp_path), **arguments},
+            dispatch_args(
+                {"provider": "claude", "prompt": "ok", "cwd": str(tmp_path), **arguments}
+            ),
         )
 
     async with Client(mcp) as client:
@@ -2785,11 +2846,15 @@ async def test_mcp_isolated_task_lifecycle_receipts_and_release_flow(
         both = await client.call_tool(
             "start_agent",
             {
-                "provider": "claude",
-                "prompt": "reject",
+                "tasks": [
+                    {
+                        "provider": "claude",
+                        "prompt": "reject",
+                        "session_id": "iso-sess",
+                        "isolation": {},
+                    }
+                ],
                 "cwd": str(subdir),
-                "session_id": "iso-sess",
-                "isolation": {},
                 "manager_session_id": "chat-1",
             },
         )
@@ -2801,10 +2866,14 @@ async def test_mcp_isolated_task_lifecycle_receipts_and_release_flow(
                 await client.call_tool(
                     "start_agent",
                     {
-                        "provider": "claude",
-                        "prompt": "HOLD_OPEN",
+                        "tasks": [
+                            {
+                                "provider": "claude",
+                                "prompt": "HOLD_OPEN",
+                                "isolation": {"ref": "main"},
+                            }
+                        ],
                         "cwd": str(subdir),
-                        "isolation": {"ref": "main"},
                         "manager_session_id": "chat-1",
                     },
                 )
@@ -2859,8 +2928,7 @@ async def test_mcp_isolated_task_lifecycle_receipts_and_release_flow(
                 await client.call_tool(
                     "start_agent",
                     {
-                        "provider": "claude",
-                        "prompt": "WRITE_FILES original body",
+                        "tasks": [{"provider": "claude", "prompt": "WRITE_FILES original body"}],
                         "cwd": str(iso["cwd"]),
                         "manager_session_id": "chat-1",
                     },
@@ -2970,10 +3038,8 @@ async def test_mcp_isolated_dirs_lists_a_repo_and_releases_other_workspaces_with
                 await client.call_tool(
                     "start_agent",
                     {
-                        "provider": "claude",
-                        "prompt": "sleep",
+                        "tasks": [{"provider": "claude", "prompt": "sleep", "isolation": {}}],
                         "cwd": str(repo),
-                        "isolation": {},
                         "manager_session_id": "chat-old",
                     },
                 )
@@ -3088,11 +3154,15 @@ async def test_mcp_auto_release_wait_true_and_session_id_in_place_rebuild(
                 await client.call_tool(
                     "start_agent",
                     {
-                        "provider": "claude",
-                        "prompt": "TURN_ONE_READ",
+                        "tasks": [
+                            {
+                                "provider": "claude",
+                                "prompt": "TURN_ONE_READ",
+                                "access": "read",
+                                "isolation": {},
+                            }
+                        ],
                         "cwd": str(sub),
-                        "access": "read",
-                        "isolation": {},
                         "wait": True,
                         "manager_session_id": "boss-auto",
                     },
@@ -3136,10 +3206,14 @@ async def test_mcp_auto_release_wait_true_and_session_id_in_place_rebuild(
                 await client.call_tool(
                     "start_agent",
                     {
-                        "provider": "claude",
-                        "prompt": "TURN_TWO_WRITE",
-                        "session_id": "sess-auto-rel",
-                        "access": "write",
+                        "tasks": [
+                            {
+                                "provider": "claude",
+                                "prompt": "TURN_TWO_WRITE",
+                                "session_id": "sess-auto-rel",
+                                "access": "write",
+                            }
+                        ],
                         "wait": True,
                         "manager_session_id": "boss-auto",
                     },
@@ -3190,9 +3264,9 @@ async def test_mcp_auto_release_wait_true_and_session_id_in_place_rebuild(
         after_manual = await client.call_tool(
             "start_agent",
             {
-                "provider": "claude",
-                "prompt": "TURN_THREE",
-                "session_id": "sess-auto-rel",
+                "tasks": [
+                    {"provider": "claude", "prompt": "TURN_THREE", "session_id": "sess-auto-rel"}
+                ],
                 "manager_session_id": "boss-auto",
             },
         )
@@ -3254,11 +3328,15 @@ async def test_mcp_collapsed_isolated_dir_list_resume_and_release(
                 await client.call_tool(
                     "start_agent",
                     {
-                        "provider": "claude",
-                        "prompt": "TURN_ONE",
+                        "tasks": [
+                            {
+                                "provider": "claude",
+                                "prompt": "TURN_ONE",
+                                "access": "write",
+                                "isolation": {},
+                            }
+                        ],
                         "cwd": str(repo),
-                        "access": "write",
-                        "isolation": {},
                         "wait": True,
                         "manager_session_id": "boss-col",
                     },
@@ -3302,10 +3380,14 @@ async def test_mcp_collapsed_isolated_dir_list_resume_and_release(
                 await client.call_tool(
                     "start_agent",
                     {
-                        "provider": "claude",
-                        "prompt": "TURN_TWO",
-                        "session_id": "sess-collapsed",
-                        "access": "write",
+                        "tasks": [
+                            {
+                                "provider": "claude",
+                                "prompt": "TURN_TWO",
+                                "session_id": "sess-collapsed",
+                                "access": "write",
+                            }
+                        ],
                         "wait": True,
                         "manager_session_id": "boss-col",
                     },
@@ -3390,10 +3472,8 @@ async def test_creating_an_isolated_directory_does_not_block_the_event_loop(
         result = await client.call_tool(
             "start_agent",
             {
-                "provider": "claude",
-                "prompt": "ok",
+                "tasks": [{"provider": "claude", "prompt": "ok", "isolation": {}}],
                 "cwd": str(tmp_path / "repo"),
-                "isolation": {},
                 "manager_session_id": "chat-1",
             },
         )
@@ -3430,14 +3510,16 @@ async def test_resume_refuses_an_auto_released_path_replaced_by_a_link(
             (
                 await client.call_tool(
                     "start_agent",
-                    {
-                        **boss,
-                        "prompt": "look",
-                        "cwd": str(repo),
-                        "access": "read",
-                        "isolation": {},
-                        "wait": True,
-                    },
+                    dispatch_args(
+                        {
+                            **boss,
+                            "prompt": "look",
+                            "cwd": str(repo),
+                            "access": "read",
+                            "isolation": {},
+                            "wait": True,
+                        }
+                    ),
                 )
             ).structured_content
         )
@@ -3446,7 +3528,8 @@ async def test_resume_refuses_an_auto_released_path_replaced_by_a_link(
         # The released path now leads to an ordinary directory outside any isolated one.
         wt_path.symlink_to(elsewhere, target_is_directory=True)
         resumed = await client.call_tool(
-            "start_agent", {**boss, "prompt": "TURN_TWO", "session_id": "sess-link", "wait": True}
+            "start_agent",
+            dispatch_args({**boss, "prompt": "TURN_TWO", "session_id": "sess-link", "wait": True}),
         )
         assert resumed.is_error and "no longer isolated directory" in str(resumed.content)
         assert not (elsewhere / "ran-here").exists()
@@ -3484,14 +3567,16 @@ async def test_resume_refuses_a_kept_subdirectory_replaced_by_a_link(
             (
                 await client.call_tool(
                     "start_agent",
-                    {
-                        **boss,
-                        "prompt": "look",
-                        "cwd": str(repo / "sub"),
-                        "access": "write",
-                        "isolation": {},
-                        "wait": True,
-                    },
+                    dispatch_args(
+                        {
+                            **boss,
+                            "prompt": "look",
+                            "cwd": str(repo / "sub"),
+                            "access": "write",
+                            "isolation": {},
+                            "wait": True,
+                        }
+                    ),
                 )
             ).structured_content
         )
@@ -3502,7 +3587,8 @@ async def test_resume_refuses_a_kept_subdirectory_replaced_by_a_link(
         moved.rmdir()
         moved.symlink_to(elsewhere, target_is_directory=True)
         resumed = await client.call_tool(
-            "start_agent", {**boss, "prompt": "TURN_TWO", "session_id": "sess-sub", "wait": True}
+            "start_agent",
+            dispatch_args({**boss, "prompt": "TURN_TWO", "session_id": "sess-sub", "wait": True}),
         )
         assert resumed.is_error and "replaced by a link" in str(resumed.content)
         assert not (elsewhere / "ran-here").exists()
@@ -3614,16 +3700,16 @@ async def test_own_seats_stay_unpublished_and_recommend_refuses_while_off(
             assert "CustomSeat" not in dumped and "recommendation" not in dumped
             start = next(tool for tool in tools.tools if tool.name == "start_agent")
             assert "task" not in start.input_schema["properties"]
-            assert "auto" not in start.input_schema.get("$defs", {}).get(
-                "OrchestrationRole", {}
-            ).get("enum", [])
+            assert all("auto" not in choices for choices in _seat_enums(start.input_schema))
             args = {"prompt": "ok", "cwd": str(Path.cwd())}
-            unknown = await client.call_tool("start_agent", {**args, "task": "x", "seat": "a"})
-            assert unknown.is_error and "Unknown argument(s) for start_agent: task" in str(
+            unknown = await client.call_tool(
+                "start_agent", dispatch_args({**args, "task": "x", "seat": "a"})
+            )
+            assert unknown.is_error and "tasks.0.task: extra inputs are not permitted" in str(
                 unknown.content
             )
             auto = await client.call_tool(
-                "start_agent", {**args, "seat": "auto", "access": "write"}
+                "start_agent", dispatch_args({**args, "seat": "auto", "access": "write"})
             )
             assert auto.is_error  # the seat enum still decides, as before
             refused = await _recommend(client)
@@ -3689,17 +3775,14 @@ async def test_own_seats_publish_dispatch_and_recommend_end_to_end(
         assert by_name["recommend_seat"].annotations is not None
         assert by_name["recommend_seat"].annotations.read_only_hint is True
         start = by_name["start_agent"].input_schema
-        assert start["$defs"]["OrchestrationRole"]["enum"] == [s["id"] for s in seats] + ["auto"]
+        assert _seat_enums(start) in ([], [_REVIEW_SLOTS])
         listed = _payload((await client.call_tool("list_members", {})).structured_content)
         status = _payload(listed["orchestration"])
         assert set(_payload(status["custom_seats"])) == {s["id"] for s in seats}
         assert not {"explorer", "worker", "scopes", "image_generation"} & set(status)
         comic = _payload(_payload(status["custom_seats"])["draw-comic"])
         assert comic["kind"] == "image" and comic["access"] == "write"
-        assert (
-            "difficulty" not in comic
-            and "image-generator" not in start["$defs"]["OrchestrationRole"]["enum"]
-        )
+        assert "difficulty" not in comic
 
         result = await _recommend(client)
         assert not result.is_error, result.content
@@ -3775,7 +3858,7 @@ async def test_own_seats_publish_dispatch_and_recommend_end_to_end(
             ({"seat": "x" * 129}, "seat"),
         ):
             rejected = await client.call_tool(
-                "start_agent", {"prompt": "ok", "cwd": str(tmp_path), **arguments}
+                "start_agent", dispatch_args({"prompt": "ok", "cwd": str(tmp_path), **arguments})
             )
             assert rejected.is_error and expected in str(rejected.content)
         # An own seat's access is a default too: the declared one stands.
@@ -3786,15 +3869,12 @@ async def test_own_seats_publish_dispatch_and_recommend_end_to_end(
         # The user deleted a seat the boss was about to use: no other seat takes its place.
         _write_own_seats([s for s in seats if s["id"] != "write-b"])
         gone = await client.call_tool(
-            "start_agent", {"prompt": "ok", "cwd": str(tmp_path), "seat": "write-b"}
+            "start_agent", {"tasks": [{"prompt": "ok", "seat": "write-b"}], "cwd": str(tmp_path)}
         )
         assert gone.is_error and "Unknown task seat: write-b" in str(gone.content)
         tools = await client.list_tools(cache_mode="refresh")
         by_name = {tool.name: tool for tool in tools.tools}
-        assert (
-            "write-b"
-            not in by_name["start_agent"].input_schema["$defs"]["OrchestrationRole"]["enum"]
-        )
+        assert "write-b" not in json.dumps(by_name["start_agent"].input_schema)
 
 
 @pytest.mark.asyncio
@@ -3905,7 +3985,7 @@ async def test_a_key_with_a_line_break_is_a_config_error_that_does_not_quote_it(
         ]
         for name, arguments in (
             ("recommend_seat", {"task": "x", "access": "write"}),
-            ("start_agents", {"tasks": tasks}),
+            ("start_agent", {"tasks": tasks}),
         ):
             result = await client.call_tool(name, arguments)
             text = str(result.content)
@@ -3937,16 +4017,9 @@ async def test_start_agent_auto_asks_the_decision_model_and_starts_in_one_call(
         by_name = {tool.name: tool for tool in tools.tools}
         start = by_name["start_agent"]
         assert "task" not in start.input_schema["properties"]
-        assert "sent to an external decision model" in json.dumps(
-            start.input_schema["properties"]["seat"]
-        )
-        assert start.input_schema["$defs"]["OrchestrationRole"]["enum"] == [
-            "write-a",
-            "write-b",
-            "read-c",
-            "auto",
-        ]
-        assert "recommendation" in json.dumps(start.output_schema)
+        assert "external" in (start.description or "")
+        assert _task_schema(start.input_schema)["properties"]["seat"]["type"] == "string"
+        assert start.output_schema is None
 
         started = await _start_and_wait(
             client,
@@ -4042,7 +4115,47 @@ async def test_start_agent_auto_asks_the_decision_model_and_starts_in_one_call(
 
 
 @pytest.mark.asyncio
-async def test_start_agents_isolates_every_writer_when_there_are_several(
+async def test_concurrent_writers_of_one_boss_in_one_checkout_isolate_all_but_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.mcp_tasks import AUTO_ISOLATION_APPLIED
+
+    _install_fake_claude(tmp_path, monkeypatch)
+    repo, other = (_light_repo(tmp_path / name) for name in ("repo", "other"))
+
+    def write(prompt: str, cwd: Path) -> dict[str, object]:
+        return {
+            "tasks": [{"provider": "claude", "access": "write", "prompt": prompt}],
+            "cwd": str(cwd),
+        }
+
+    async with Client(mcp) as client:
+        # A writer running elsewhere makes the shared-checkout check await before registering.
+        busy = _payload(
+            (await client.call_tool("start_agent", write("sleep", other))).structured_content
+        )
+        try:
+            results = await asyncio.gather(
+                *(client.call_tool("start_agent", write("ok", repo)) for _ in range(2))
+            )
+            started = [_payload(result.structured_content) for result in results]
+            await _finish(client, started)
+            isolated = sorted("isolation" in item for item in started)
+            assert isolated == [False, True], started
+            assert (
+                sum(
+                    AUTO_ISOLATION_APPLIED in cast(list[str], item["defaults_applied"])
+                    for item in started
+                )
+                == 1
+            )
+        finally:
+            await client.call_tool("cancel", {"id": busy["invocation_id"]})
+            await _finish(client, [busy])
+
+
+@pytest.mark.asyncio
+async def test_start_agent_isolates_a_writer_where_another_of_the_boss_writes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: _FakeDecisionClient
 ) -> None:
     from agentnave.mcp_tasks import AUTO_ISOLATION_APPLIED
@@ -4059,73 +4172,111 @@ async def test_start_agents_isolates_every_writer_when_there_are_several(
     _write_decision_key()
     pick = Decision("write-a", {"write-a": 1.0}, 1.0)
     read = Decision("read-c", {"read-c": 1.0}, 1.0)
-    one, two, three = (_light_repo(tmp_path / name) for name in ("one", "two", "three"))
+    one, two = (_light_repo(tmp_path / name) for name in ("one", "two"))
     plain = tmp_path / "plain"
     plain.mkdir()
 
     async def run(answers: list[Decision], tasks: list[dict[str, object]]) -> list[dict[str, Any]]:
         decision.answers = answers
-        result = await client.call_tool("start_agents", {"tasks": tasks})
+        result = await client.call_tool("start_agent", {"tasks": tasks})
         assert not result.is_error, result.content
         found = cast(list[dict[str, Any]], _payload(result.structured_content)["results"])
         await _finish(client, found)
         return found
 
+    def automatic(item: dict[str, Any]) -> bool:
+        isolated = "isolation" in item
+        assert isolated == (AUTO_ISOLATION_APPLIED in item["defaults_applied"]), item
+        return isolated
+
     async with Client(mcp) as client:
-        # Two writers: each gets its own directory; the reader does not.
+        # Two writers in one checkout: the first stays where it was sent, the next gets its own
+        # directory; the reader does not.
         first, second, reader = await run(
             [pick, pick, read],
             [
                 _batch_task("甲", "write", one),
-                _batch_task("乙", "write", two),
-                _batch_task("丙", "read", plain),
+                _batch_task("乙", "write", one),
+                _batch_task("丙", "read", one),
             ],
         )
-        assert first["isolation"]["id"] != second["isolation"]["id"]
-        assert first["isolation"]["path"] != second["isolation"]["path"]
-        assert str(one) in first["isolation"]["path"] and str(two) in second["isolation"]["path"]
-        for item in (first, second):
-            assert AUTO_ISOLATION_APPLIED in item["defaults_applied"]
-            assert "isolated directory instructions" in item["defaults_applied"]
-        assert (
-            "isolation" not in reader and AUTO_ISOLATION_APPLIED not in reader["defaults_applied"]
+        assert not automatic(first) and automatic(second) and not automatic(reader)
+        assert "isolated directory instructions" in second["defaults_applied"]
+        assert str(one) in second["isolation"]["path"]
+
+        # Writers in different checkouts share nothing: none is isolated.
+        assert not any(
+            automatic(item)
+            for item in await run(
+                [pick, pick], [_batch_task("甲", "write", one), _batch_task("乙", "write", two)]
+            )
         )
 
-        # One writer and one reader: nothing is isolated, as with start_agent alone.
-        writer, reader = await run(
-            [pick, read], [_batch_task("甲", "write", one), _batch_task("丙", "read", plain)]
+        # A writer of this boss still running there counts too, also for a single task and
+        # from a subdirectory of the same checkout.
+        busy = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [{"prompt": "sleep", "seat": "write-a", "access": "write"}],
+                        "cwd": str(one),
+                    },
+                )
+            ).structured_content
         )
-        assert "isolation" not in writer and "isolation" not in reader
-        assert AUTO_ISOLATION_APPLIED not in writer["defaults_applied"]
+        assert "isolation" not in busy
+        (one / "sub").mkdir()
+        (one / "sub" / "file").write_text("x")
+        subprocess.run(["git", "add", "sub"], cwd=one, check=True)
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "commit",
+                "-qm",
+                "sub",
+            ],
+            cwd=one,
+            check=True,
+        )
+        later = await _start_and_wait(
+            client, cwd=str(one / "sub"), seat="write-b", access="write", prompt="later"
+        )
+        assert automatic(cast(dict[str, Any], later))
+        await client.call_tool("cancel", {"id": busy["invocation_id"]})
 
-        # The task's own isolation wins and is not marked as automatic.
-        own, auto = await run(
+        # The task's own isolation wins and is not automatic; it leaves the checkout free.
+        own, after = await run(
             [pick, pick],
             [
                 _batch_task("甲", "write", one, isolation={"ref": "main"}),
-                _batch_task("乙", "write", two),
+                _batch_task("乙", "write", one),
             ],
         )
         assert "isolation" in own and AUTO_ISOLATION_APPLIED not in own["defaults_applied"]
-        assert "isolation" in auto and AUTO_ISOLATION_APPLIED in auto["defaults_applied"]
+        assert not automatic(after)
 
         # A directory that cannot be isolated fails alone and is never started without one.
         before = _started_count((await client.call_tool("list")).structured_content)
         good, broken = await run(
             [pick, pick],
             [
-                _batch_task("甲", "write", three),
+                {"access": "write", "prompt": "甲", "cwd": str(plain)},
                 {"access": "write", "prompt": "乙", "cwd": str(plain)},
             ],
         )
-        assert good["status"] == "running" and "isolation" in good
+        assert good["status"] == "running" and "isolation" not in good
         assert broken["status"] == "not_started" and "invocation_id" not in broken
         assert broken["error"]["code"] == "start_failed"
         assert broken["error"]["message"].startswith("automatic isolation failed")
         assert "git" in broken["error"]["message"].lower()
         assert broken["recommendation"]["seat"] == "write-a"
-        after = _started_count((await client.call_tool("list")).structured_content)
-        assert after == before + 1
+        after_count = _started_count((await client.call_tool("list")).structured_content)
+        assert after_count == before + 1
 
         # A read task with its own isolation may turn to implementation in its thread: its
         # seat comes from the write seats; it stays read-only and is no writer to isolate.
@@ -4197,7 +4348,7 @@ async def test_decision_model_receives_the_brief_and_forwarded_head(
         decision.calls.clear()
         decision.answers = [Decision("write-a", {"write-a": 1.0}, 1.0)] * 2
         batch = await client.call_tool(
-            "start_agents",
+            "start_agent",
             {
                 "tasks": [
                     _batch_task(prompt, "write", tmp_path, forward=[forwarded]),
@@ -4245,7 +4396,7 @@ async def test_start_agent_auto_never_starts_when_the_decision_fails(
     async with Client(mcp) as client:
 
         async def refused(code: str) -> None:
-            result = await client.call_tool("start_agent", arguments)
+            result = await client.call_tool("start_agent", dispatch_args(arguments))
             assert result.is_error and str(result.content).count(code), result.content
             assert _started_count((await client.call_tool("list")).structured_content) == 0
 
@@ -4259,7 +4410,9 @@ async def test_start_agent_auto_never_starts_when_the_decision_fails(
         assert len(decision.calls) == 5  # no retry, no fallback to another seat
         # The decision picked the host's own CLI: its seat is named, nothing starts.
         decision.result = Decision("codex-w", {"codex-w": 0.9}, 0.9)
-        native = _payload((await client.call_tool("start_agent", arguments)).structured_content)
+        native = _payload(
+            (await client.call_tool("start_agent", dispatch_args(arguments))).structured_content
+        )
         assert native["status"] == "not_started" and native["reason"] == "native_seat"
         assert native["seat"] == "codex-w" and native["provider"] == "codex"
         assert native["model"] == "model-codex-w"
@@ -4290,9 +4443,9 @@ async def test_start_agent_auto_refuses_conflicting_arguments_before_any_decisio
             ({**auto, "provider": "claude"}, "cannot be combined with provider"),
             ({k: v for k, v in auto.items() if k != "access"}, "needs access"),
             ({k: v for k, v in auto.items() if k != "cwd"}, "cwd is required"),
-            ({**auto, "task": "x"}, "Unknown argument(s) for start_agent: task"),
+            ({**auto, "task": "x"}, "tasks.0.task: extra inputs are not permitted"),
         ):
-            result = await client.call_tool("start_agent", arguments)
+            result = await client.call_tool("start_agent", dispatch_args(arguments))
             assert result.is_error and expected in str(result.content), (arguments, result.content)
         assert decision.calls == []
 
@@ -4331,20 +4484,22 @@ async def test_a_broken_catalog_is_a_config_error_in_the_decision_mode_and_nothi
     async with Client(mcp) as client:
         # The mode is on, so the decision tools and seat='auto' stay published.
         tools = {tool.name: tool for tool in (await client.list_tools(cache_mode="refresh")).tools}
-        assert {"recommend_seat", "start_agents"} <= set(tools)
-        assert "auto" in tools["start_agent"].input_schema["$defs"]["OrchestrationRole"]["enum"]
-        assert "seat" in tools["start_agent"].input_schema["properties"]
-        calls = {
-            "recommend_seat": {"task": "x", "access": "write"},
-            "start_agents": {"tasks": tasks},
-            "start_agent": {
-                "prompt": "ok",
-                "cwd": str(tmp_path),
-                "seat": "auto",
-                "access": "write",
-            },
-        }
-        for name, arguments in calls.items():
+        assert {"recommend_seat", "start_agent"} <= set(tools)
+        assert 'seat="auto"' in (tools["start_agent"].description or "")
+        assert "seat" in _task_schema(tools["start_agent"].input_schema)["properties"]
+        recommend_args = {"task": "x", "access": "write"}
+        calls = (
+            ("recommend_seat", recommend_args),
+            ("start_agent", {"tasks": tasks}),
+            (
+                "start_agent",
+                {
+                    "tasks": [{"prompt": "ok", "seat": "auto", "access": "write"}],
+                    "cwd": str(tmp_path),
+                },
+            ),
+        )
+        for name, arguments in calls:
             result = await client.call_tool(name, arguments)
             assert result.is_error and "config_error" in str(result.content), (name, result.content)
             assert "not_enabled" not in str(result.content)
@@ -4355,9 +4510,9 @@ async def test_a_broken_catalog_is_a_config_error_in_the_decision_mode_and_nothi
         (root / "orchestration.json").write_text(json.dumps({"version": 1, "preset": "split"}))
         tools = {tool.name for tool in (await client.list_tools(cache_mode="refresh")).tools}
         assert tools == set(EXPECTED_TOOLS)
-        refused = await client.call_tool("start_agents", {"tasks": tasks})
-        assert refused.is_error and "not_enabled" in str(refused.content)
-        refused = await client.call_tool("recommend_seat", calls["recommend_seat"])
+        refused = await client.call_tool("start_agent", {"tasks": tasks})
+        assert refused.is_error and "pass provider, or seat" in str(refused.content)
+        refused = await client.call_tool("recommend_seat", recommend_args)
         assert refused.is_error and "not_enabled" in str(refused.content)
 
 
@@ -4391,7 +4546,7 @@ async def _finish(client: Client, results: Sequence[Mapping[str, object]]) -> No
 
 
 @pytest.mark.asyncio
-async def test_start_agents_chooses_every_seat_in_one_decision_request(
+async def test_start_agent_chooses_every_seat_in_one_decision_request(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: _FakeDecisionClient
 ) -> None:
     _install_fake_claude(tmp_path, monkeypatch)
@@ -4412,18 +4567,19 @@ async def test_start_agents_chooses_every_seat_in_one_decision_request(
     async with Client(mcp) as client:
         tools = await client.list_tools(cache_mode="refresh")
         published = {tool.name: tool for tool in tools.tools}
-        schema = published["start_agents"].input_schema
+        schema = published["start_agent"].input_schema
         assert set(schema["properties"]) == {
             "tasks",
             "cwd",
             "title",
             "manager_model",
             "manager_session_id",
+            "wait",
         }
-        assert schema["properties"]["tasks"]["minItems"] == 2
-        assert published["start_agents"].output_schema
+        assert schema["properties"]["tasks"]["minItems"] == 1
+        assert published["start_agent"].output_schema is None
         result = await client.call_tool(
-            "start_agents",
+            "start_agent",
             {
                 "tasks": [
                     _batch_task("加开关", "write", tmp_path / "one", role="开关"),
@@ -4481,7 +4637,7 @@ async def test_one_task_that_cannot_start_does_not_stop_the_others(
     ]
     async with Client(mcp) as client:
         result = await client.call_tool(
-            "start_agents",
+            "start_agent",
             {
                 "tasks": [
                     _batch_task("一", "write", tmp_path / "one"),
@@ -4529,7 +4685,7 @@ async def test_a_task_without_candidates_is_left_out_of_the_decision_request(
     decision.answers = [Decision("write-a", {"write-a": 1.0}, 1.0)] * 2
     async with Client(mcp) as client:
         result = await client.call_tool(
-            "start_agents",
+            "start_agent",
             {
                 "tasks": [
                     _batch_task("读", "read", tmp_path / "one"),
@@ -4548,7 +4704,7 @@ async def test_a_task_without_candidates_is_left_out_of_the_decision_request(
         (Path(os.environ["AGENTNAVE_DATA_DIR"]) / "decision-keys.json").unlink()
         decision.batches.clear()
         none = await client.call_tool(
-            "start_agents",
+            "start_agent",
             {
                 "tasks": [
                     _batch_task("读", "read", tmp_path / "a"),
@@ -4567,7 +4723,7 @@ async def test_a_task_without_candidates_is_left_out_of_the_decision_request(
 
 
 @pytest.mark.asyncio
-async def test_start_agents_never_starts_when_the_decision_fails_as_a_whole(
+async def test_start_agent_never_starts_when_the_decision_fails_as_a_whole(
     tmp_path: Path, decision: _FakeDecisionClient
 ) -> None:
     root = Path(os.environ["AGENTNAVE_DATA_DIR"])
@@ -4576,7 +4732,7 @@ async def test_start_agents_never_starts_when_the_decision_fails_as_a_whole(
     async with Client(mcp) as client:
 
         async def refused(code: str) -> None:
-            result = await client.call_tool("start_agents", {"tasks": tasks})
+            result = await client.call_tool("start_agent", {"tasks": tasks})
             assert result.is_error and str(result.content).count(code), result.content
             assert _started_count((await client.call_tool("list")).structured_content) == 0
 
@@ -4592,7 +4748,7 @@ async def test_start_agents_never_starts_when_the_decision_fails_as_a_whole(
 
 
 @pytest.mark.asyncio
-async def test_start_agents_checks_everything_free_before_any_decision(
+async def test_start_agent_checks_everything_free_before_any_decision(
     tmp_path: Path, decision: _FakeDecisionClient
 ) -> None:
     _write_own_seats([_own_seat("a", "claude", "write"), _own_seat("b", "grok", "write")])
@@ -4604,7 +4760,7 @@ async def test_start_agents_checks_everything_free_before_any_decision(
     async with Client(mcp) as client:
 
         async def refused(arguments: dict[str, object], expected: str) -> None:
-            result = await client.call_tool("start_agents", arguments)
+            result = await client.call_tool("start_agent", arguments)
             assert result.is_error and expected in str(result.content), result.content
             assert decision.batches == [] and decision.calls == []
 
@@ -4619,12 +4775,17 @@ async def test_start_agents_checks_everything_free_before_any_decision(
         await refused({"tasks": [good, {**good, "role": "x" * 41}]}, "tasks[1]: role must contain")
         # What the tool does not take.
         await refused(
-            {"tasks": [good, good], "seat": "a"}, "Unknown argument(s) for start_agents: seat"
+            {"tasks": [good, good], "seat": "a"}, "Unknown argument(s) for start_agent: seat"
         )
-        for key in ("seat", "provider", "session_id", "wait", "provider_options"):
+        for key in ("provider", "session_id", "conversation_id", "wait", "provider_options"):
             await refused({"tasks": [good, {**good, key: "x"}]}, key)
+        await refused(
+            {"tasks": [good, {k: v for k, v in good.items() if k != "access"}]},
+            "tasks[1]: seat='auto' needs access",
+        )
         await refused({"tasks": [good, {**good, "task": "summary"}]}, "task")
-        await refused({"tasks": [good]}, "tasks")
+        await refused({"tasks": []}, "tasks")
+        await refused({"tasks": [good] * 9}, "tasks")
         # The directory a top-level cwd gives is checked the same way.
         await refused(
             {"tasks": [{k: v for k, v in good.items() if k != "cwd"}] * 2, "cwd": "relative"},
@@ -4633,7 +4794,7 @@ async def test_start_agents_checks_everything_free_before_any_decision(
 
 
 @pytest.mark.asyncio
-async def test_start_agents_refuses_the_whole_call_beyond_the_free_capacity(
+async def test_start_agent_refuses_the_whole_call_beyond_the_free_capacity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: _FakeDecisionClient
 ) -> None:
     _install_fake_claude(tmp_path, monkeypatch)
@@ -4644,11 +4805,11 @@ async def test_start_agents_refuses_the_whole_call_beyond_the_free_capacity(
     )
     async with Client(mcp) as client:
         busy = await client.call_tool(
-            "start_agent", {"prompt": "sleep", "cwd": str(tmp_path), "seat": "a"}
+            "start_agent", {"tasks": [{"prompt": "sleep", "seat": "a"}], "cwd": str(tmp_path)}
         )
         assert not busy.is_error, busy.content
         result = await client.call_tool(
-            "start_agents",
+            "start_agent",
             {"tasks": [_batch_task("x", "write", tmp_path / str(i)) for i in range(3)]},
         )
         assert result.is_error and "capacity" in str(result.content)
@@ -4716,12 +4877,16 @@ async def test_full_accounts_send_new_threads_to_the_next_seat_choice(
         return _payload(_payload(_payload(members["orchestration"])["custom_seats"])["a"])
 
     async with Client(mcp) as client:
-        first = _payload((await client.call_tool("start_agent", task)).structured_content)
+        first = _payload(
+            (await client.call_tool("start_agent", dispatch_args(task))).structured_content
+        )
         assert first["account"] == "work"
         status = await listed(client)
         assert status["account"] == "spare" and status["fallback_position"] == 1
         # One seat is left, so the decision model is not called and auto takes the fallback.
-        auto = await client.call_tool("start_agent", {**task, "seat": "auto", "access": "read"})
+        auto = await client.call_tool(
+            "start_agent", dispatch_args({**task, "seat": "auto", "access": "read"})
+        )
         assert not auto.is_error, auto.content
         second = _payload(auto.structured_content)
         assert second["account"] == "spare"
@@ -4731,11 +4896,11 @@ async def test_full_accounts_send_new_threads_to_the_next_seat_choice(
 
         status = await listed(client)
         assert status["available"] is False and "limit of 1" in str(status["reason"])
-        none_left = await client.call_tool("start_agent", task)
+        none_left = await client.call_tool("start_agent", dispatch_args(task))
         assert none_left.is_error and "No other choice of this seat" in str(none_left.content)
         # A named CLI or account is never switched.
         named = await client.call_tool(
-            "start_agent", {**task, "provider": "claude", "account": "work"}
+            "start_agent", dispatch_args({**task, "provider": "claude", "account": "work"})
         )
         assert named.is_error and "claude account 'work' allows 1" in str(named.content)
         assert "No other choice" not in str(named.content)
@@ -4773,7 +4938,7 @@ async def test_a_slot_taken_between_choosing_and_starting_chooses_again(
 
 
 @pytest.mark.asyncio
-async def test_start_agents_spreads_a_batch_over_accounts_as_they_fill(
+async def test_start_agent_spreads_a_batch_over_accounts_as_they_fill(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: _FakeDecisionClient
 ) -> None:
     _install_fake_claude(tmp_path, monkeypatch)
@@ -4791,7 +4956,7 @@ async def test_start_agents_spreads_a_batch_over_accounts_as_they_fill(
     one = {"access": "read", "prompt": "sleep"}
     async with Client(mcp) as client:
         result = await client.call_tool(
-            "start_agents",
+            "start_agent",
             {"cwd": str(tmp_path), "manager_session_id": "boss-1", "tasks": [one, one, one]},
         )
         assert not result.is_error, result.content
@@ -4807,28 +4972,126 @@ async def test_start_agents_spreads_a_batch_over_accounts_as_they_fill(
 
 
 @pytest.mark.asyncio
-async def test_start_agents_exists_only_in_the_decision_mode(
-    tmp_path: Path, decision: _FakeDecisionClient
+async def test_start_agent_takes_batches_in_every_mode_with_per_item_seats(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: _FakeDecisionClient
 ) -> None:
+    _install_fake_claude(tmp_path, monkeypatch)
     _write_own_seats([_own_seat("a", "claude", "write")], preset="split")
+    claude = {"provider": "claude", "prompt": "ok"}
     async with Client(mcp) as client:
         tools = await client.list_tools(cache_mode="refresh")
         assert [tool.name for tool in tools.tools] == EXPECTED_TOOLS
-        assert "StartAgentsPayload" not in json.dumps([tool.model_dump() for tool in tools.tools])
-        refused = await client.call_tool(
-            "start_agents",
+        result = await client.call_tool(
+            "start_agent",
+            {"tasks": [claude, {**claude, "access": "read"}], "cwd": str(tmp_path)},
+        )
+        assert not result.is_error, result.content
+        found = cast(list[dict[str, Any]], _payload(result.structured_content)["results"])
+        assert [item["provider"] for item in found] == ["claude", "claude"]
+        assert decision.batches == [] and decision.calls == []
+        await _finish(client, found)
+
+        # Decision mode: only the items without a seat or provider go to the decision model,
+        # in one request; a named seat and a named CLI start as they would alone.
+        _write_own_seats(
+            [
+                _own_seat("a", "claude", "read"),
+                _own_seat("c", "claude", "read", difficulty="hard"),
+                _own_seat("b", "claude", "write"),
+            ]
+        )
+        _write_decision_key()
+        decision.answers = [Decision("a", {"a": 1.0}, 1.0)]
+        result = await client.call_tool(
+            "start_agent",
             {
                 "tasks": [
-                    _batch_task("x", "write", tmp_path / "a"),
-                    _batch_task("y", "write", tmp_path / "b"),
-                ]
+                    {"prompt": "ok", "access": "read"},
+                    {"prompt": "ok", "seat": "b", "access": "read"},
+                    {**claude, "access": "read"},
+                ],
+                "cwd": str(tmp_path),
             },
         )
-        assert refused.is_error and "not_enabled" in str(refused.content)
-        assert decision.batches == [] and decision.calls == []
-        _write_own_seats([_own_seat("a", "claude", "write")])
-        tools = await client.list_tools(cache_mode="refresh")
-        assert "start_agents" in [tool.name for tool in tools.tools]
+        assert not result.is_error, result.content
+        auto, named, cli = cast(
+            list[dict[str, Any]], _payload(result.structured_content)["results"]
+        )
+        assert auto["recommendation"]["seat"] == "a" and auto["model"] == "model-a"
+        assert named["model"] == "model-b" and "recommendation" not in named
+        assert "recommendation" not in cli and cli["provider"] == "claude"
+        [questions] = decision.batches or [[call] for call in decision.calls]
+        assert len(questions) == 1
+        await _finish(client, [auto, named, cli])
+
+
+@pytest.mark.asyncio
+async def test_start_agent_wait_gathers_every_task_or_returns_when_one_needs_the_boss(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_fake_claude(tmp_path, monkeypatch)
+    plain = tmp_path / "plain"
+    plain.mkdir()
+
+    def tasks(*prompts: str, **extra: object) -> list[dict[str, object]]:
+        return [{"provider": "claude", "prompt": prompt, **extra} for prompt in prompts]
+
+    async with Client(mcp) as client:
+        # Every task ends before the call returns, all in one reply within the cap.
+        answer = await client.call_tool(
+            "start_agent",
+            {"tasks": tasks("ok", "finish", "ok"), "cwd": str(tmp_path), "wait": True},
+        )
+        assert len(cast(TextContent, answer.content[0]).text.encode("utf-8")) <= 8000
+        receipt = _payload(answer.structured_content)
+        waited = _payload(receipt["wait"])
+        assert waited["all_finished"] is True and waited["pending_ids"] == []
+        updates = cast(list[dict[str, Any]], waited["updates"])
+        started = [item["invocation_id"] for item in cast(list[dict[str, Any]], receipt["results"])]
+        assert sorted(update["invocation_id"] for update in updates) == sorted(started)
+        # The fake CLI answers every task with one native session, so concurrent ends may fail.
+        assert all(update["status"] != "running" for update in updates)
+        assert "next" not in receipt and "next" not in waited
+
+        # Not every task started: the call answers at once with what started and what not.
+        receipt = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": tasks("sleep", "sleep", access="write"),
+                        "cwd": str(plain),
+                        "wait": True,
+                    },
+                )
+            ).structured_content
+        )
+        good, broken = cast(list[dict[str, Any]], receipt["results"])
+        assert good["status"] == "running" and broken["status"] == "not_started", receipt
+        assert broken["error"]["message"].startswith("automatic isolation failed")
+        assert "wait" not in receipt and "wait" in str(receipt["next"])
+        await client.call_tool("cancel", {"id": good["invocation_id"]})
+        # A blocked task needs the boss (last: its CLI is then cooling down): the call returns while the other still runs.
+        began = time.monotonic()
+        receipt = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {"tasks": tasks("sleep", "blocker"), "cwd": str(tmp_path), "wait": True},
+                )
+            ).structured_content
+        )
+        assert time.monotonic() - began < 20
+        sleeping, blocked = (
+            item["invocation_id"] for item in cast(list[dict[str, Any]], receipt["results"])
+        )
+        waited = _payload(receipt["wait"])
+        assert waited["all_finished"] is False and sleeping in waited["pending_ids"]
+        [update] = cast(list[dict[str, Any]], waited["updates"])
+        assert update["invocation_id"] == blocked and update["reason"] == "execution_blocked"
+        assert "wait" in str(receipt["next"])
+        for handle in (sleeping, blocked):
+            await client.call_tool("cancel", {"id": handle})
 
 
 @pytest.mark.asyncio
@@ -4867,21 +5130,24 @@ async def test_review_seat_fallback_dispatch_and_resume(
         explicit = await client.call_tool(
             "start_agent",
             {
+                "tasks": [{"role": "correctness-reviewer", "provider": "claude", "prompt": "ok"}],
                 "cwd": str(tmp_path),
-                "role": "correctness-reviewer",
-                "provider": "claude",
-                "prompt": "ok",
             },
         )
         assert explicit.is_error and "first" in str(explicit.content)
         resumed = await client.call_tool(
             "start_agent",
-            {"session_id": "session-e2e", "role": "correctness-reviewer", "prompt": "ok"},
+            {
+                "tasks": [
+                    {"session_id": "session-e2e", "role": "correctness-reviewer", "prompt": "ok"}
+                ]
+            },
         )
         assert resumed.is_error and "auth" in str(resumed.content)
         provider_health.record(root, "claude", "auth", "second")
         failed = await client.call_tool(
-            "start_agent", {"cwd": str(tmp_path), "role": "correctness-reviewer", "prompt": "ok"}
+            "start_agent",
+            {"tasks": [{"role": "correctness-reviewer", "prompt": "ok"}], "cwd": str(tmp_path)},
         )
         assert failed.is_error and "first" in str(failed.content)
         provider_health.clear(root, "claude")
@@ -4955,7 +5221,7 @@ async def test_decision_candidate_and_batch_use_available_fallback(
     provider_health.record(root, "grok", "auth")
     async with Client(mcp) as client:
         result = await client.call_tool(
-            "start_agents",
+            "start_agent",
             {
                 "tasks": [
                     {"prompt": "one", "access": "read", "cwd": str(tmp_path)},
@@ -5010,10 +5276,14 @@ async def test_image_fallback_skips_host_cli_and_hides_all_native(
         explicit_model = await client.call_tool(
             "start_agent",
             {
+                "tasks": [
+                    {
+                        "seat": "image-generator",
+                        "prompt": "draw",
+                        "provider_options": {"model": "explicit-image"},
+                    }
+                ],
                 "cwd": str(tmp_path),
-                "seat": "image-generator",
-                "prompt": "draw",
-                "provider_options": {"model": "explicit-image"},
             },
         )
         assert explicit_model.is_error and "Image CLI is the host's own CLI" in str(
@@ -5032,16 +5302,15 @@ async def test_image_fallback_skips_host_cli_and_hides_all_native(
                 )
             )
             blocked = await client.call_tool(
-                "start_agent", {"cwd": str(tmp_path), "seat": "image-generator", "prompt": "draw"}
+                "start_agent",
+                {"tasks": [{"seat": "image-generator", "prompt": "draw"}], "cwd": str(tmp_path)},
             )
             assert blocked.is_error and "Image CLI is the host's own CLI" in str(blocked.content)
         explicit_host = await client.call_tool(
             "start_agent",
             {
+                "tasks": [{"seat": "image-generator", "provider": "codex", "prompt": "draw"}],
                 "cwd": str(tmp_path),
-                "seat": "image-generator",
-                "provider": "codex",
-                "prompt": "draw",
             },
         )
         assert explicit_host.is_error and "Image CLI is the host's own CLI" in str(
@@ -5068,7 +5337,9 @@ async def test_native_review_role_receipt_names_the_seat_model_and_effort(
     args = {"prompt": "ok", "cwd": str(tmp_path), "role": "correctness-reviewer"}
     async with Client(mcp) as client:
         path.write_text(json.dumps({"version": 1, "seats": {"correctness-reviewer": seat}}))
-        native = _payload((await client.call_tool("start_agent", args)).structured_content)
+        native = _payload(
+            (await client.call_tool("start_agent", dispatch_args(args))).structured_content
+        )
         assert native["status"] == "not_started" and native["reason"] == "native_seat"
         assert native["seat"] == "review-main" and native["provider"] == "codex"
         assert native["model"] == "native-model" and native["effort"] == "high"
@@ -5079,17 +5350,21 @@ async def test_native_review_role_receipt_names_the_seat_model_and_effort(
         assert "Deprecated review role" in str(native.get("warnings"))
         # A declared access that differs from the review seat's default is not refused.
         declared = _payload(
-            (await client.call_tool("start_agent", {**args, "access": "write"})).structured_content
+            (
+                await client.call_tool("start_agent", dispatch_args({**args, "access": "write"}))
+            ).structured_content
         )
         assert declared == native
         provider_health.record(root, "codex", "auth", "native-model")
-        cooled = await client.call_tool("start_agent", args)
+        cooled = await client.call_tool("start_agent", dispatch_args(args))
         assert cooled.is_error and "native-model" in str(cooled.content)
         overridden = _payload(
             (
                 await client.call_tool(
                     "start_agent",
-                    {**args, "provider_options": {"model": "explicit-model", "effort": "low"}},
+                    dispatch_args(
+                        {**args, "provider_options": {"model": "explicit-model", "effort": "low"}}
+                    ),
                 )
             ).structured_content
         )
@@ -5101,7 +5376,9 @@ async def test_native_review_role_receipt_names_the_seat_model_and_effort(
         provider_health.record(root, "codex", "auth", "explicit-model")
         override_cooled = await client.call_tool(
             "start_agent",
-            {**args, "provider_options": {"model": "explicit-model", "effort": "low"}},
+            dispatch_args(
+                {**args, "provider_options": {"model": "explicit-model", "effort": "low"}}
+            ),
         )
         assert override_cooled.is_error and "explicit-model" in str(override_cooled.content)
         provider_health.clear(root, "codex")
@@ -5113,7 +5390,7 @@ async def test_native_review_role_receipt_names_the_seat_model_and_effort(
         }
         (root / "members.json").write_text(json.dumps(members))
         outside = await client.call_tool(
-            "start_agent", {**args, "provider_options": {"model": "explicit-model"}}
+            "start_agent", dispatch_args({**args, "provider_options": {"model": "explicit-model"}})
         )
         assert outside.is_error and "not allowed" in str(outside.content)
         (root / "members.json").unlink()
@@ -5135,7 +5412,9 @@ async def test_native_review_role_receipt_names_the_seat_model_and_effort(
             "fallbacks": [{"provider": "codex", "model": "native-backup"}],
         }
         path.write_text(json.dumps({"version": 1, "seats": {"correctness-reviewer": seat}}))
-        fallback_native = _payload((await client.call_tool("start_agent", args)).structured_content)
+        fallback_native = _payload(
+            (await client.call_tool("start_agent", dispatch_args(args))).structured_content
+        )
         assert fallback_native["status"] == "not_started"
         assert fallback_native["reason"] == "native_seat"
         assert fallback_native["provider"] == "codex" and "effort" not in fallback_native
@@ -5185,16 +5464,16 @@ async def test_decision_image_fallback_skips_host_cli(
         explicit = await client.call_tool(
             "start_agent",
             {
+                "tasks": [
+                    {"seat": "draw", "prompt": "draw", "provider_options": {"model": "explicit"}}
+                ],
                 "cwd": str(tmp_path),
-                "seat": "draw",
-                "prompt": "draw",
-                "provider_options": {"model": "explicit"},
             },
         )
         assert explicit.is_error and "Image CLI is the host's own CLI" in str(explicit.content)
         provider_health.record(root, "claude", "auth")
         exhausted = await client.call_tool(
-            "start_agent", {"cwd": str(tmp_path), "seat": "draw", "prompt": "draw"}
+            "start_agent", {"tasks": [{"seat": "draw", "prompt": "draw"}], "cwd": str(tmp_path)}
         )
         assert exhausted.is_error and "Image CLI is the host's own CLI" in str(exhausted.content)
         image["fallbacks"] = [{"provider": "codex", "model": "another-model"}]
@@ -5221,7 +5500,9 @@ async def test_host_cli_modes_and_group_fallback(
     )
     async with Client(mcp) as client:
         args = {"cwd": str(tmp_path), "role": "correctness-reviewer", "prompt": "ok"}
-        native = _payload((await client.call_tool("start_agent", args)).structured_content)
+        native = _payload(
+            (await client.call_tool("start_agent", dispatch_args(args))).structured_content
+        )
         assert native["reason"] == "native_seat"
         (root / "orchestration.json").write_text(
             json.dumps({"version": 1, "host_cli": {"claude": "launch"}})
@@ -5291,7 +5572,9 @@ async def test_host_cli_modes_and_group_fallback(
         listed = _payload((await client.call_tool("list_members", {})).structured_content)
         agy_status = _payload(_payload(listed["review"])["review-main"])
         assert agy_status["native"] is True
-        native = _payload((await client.call_tool("start_agent", args)).structured_content)
+        native = _payload(
+            (await client.call_tool("start_agent", dispatch_args(args))).structured_content
+        )
         assert native["reason"] == "native_seat"
 
 
@@ -5431,7 +5714,11 @@ async def test_decision_random_candidates_dispatch_resume_and_scope(
         )
         rejected = await client.call_tool(
             "start_agent",
-            {"prompt": "foreign seat", "session_id": "session-e2e", "seat": "write-codex"},
+            {
+                "tasks": [
+                    {"prompt": "foreign seat", "session_id": "session-e2e", "seat": "write-codex"}
+                ]
+            },
         )
         assert rejected.is_error
         message = str(rejected.content)
@@ -5448,11 +5735,15 @@ async def test_decision_random_candidates_dispatch_resume_and_scope(
         unknown = await client.call_tool(
             "start_agent",
             {
-                "prompt": "foreign seat",
-                "session_id": "session-unknown",
-                "provider": "claude",
+                "tasks": [
+                    {
+                        "prompt": "foreign seat",
+                        "session_id": "session-unknown",
+                        "provider": "claude",
+                        "seat": "write-codex",
+                    }
+                ],
                 "cwd": str(tmp_path),
-                "seat": "write-codex",
             },
         )
         assert unknown.is_error and "choose a seat of claude" in str(unknown.content)
@@ -5464,13 +5755,13 @@ async def test_decision_random_candidates_dispatch_resume_and_scope(
         _write_own_seats([task_seat, image_seat], random_candidates=True)
 
         # Drawing position 0 still reports random=True so boss distinguishes it from ordered pick;
-        # start_agents reconciles native vs started per task when a native candidate is drawn.
+        # start_agent reconciles native vs started per task when a native candidate is drawn.
         decision.answers = [Decision("write-mix", {"write-mix": 0.9}, confidence=0.9)]
         monkeypatch.setattr(seat_fallbacks, "choose_index", pick_from_draws)
         batch = _payload(
             (
                 await client.call_tool(
-                    "start_agents",
+                    "start_agent",
                     {
                         "cwd": str(tmp_path),
                         "manager_session_id": "boss-1",
@@ -5511,10 +5802,8 @@ async def test_decision_random_candidates_dispatch_resume_and_scope(
                 await client.call_tool(
                     "start_agent",
                     {
+                        "tasks": [{"seat": "auto", "access": "write", "prompt": "native draw"}],
                         "cwd": str(tmp_path),
-                        "seat": "auto",
-                        "access": "write",
-                        "prompt": "native draw",
                         "manager_session_id": "boss-1",
                     },
                 )
@@ -5615,7 +5904,8 @@ async def test_decision_random_candidates_dispatch_resume_and_scope(
         )
         provider_health.record(root, "claude", "auth")
         exhausted = await client.call_tool(
-            "start_agent", {"cwd": str(tmp_path), "seat": "write-mix", "prompt": "fail"}
+            "start_agent",
+            {"tasks": [{"seat": "write-mix", "prompt": "fail"}], "cwd": str(tmp_path)},
         )
         assert exhausted.is_error and "auth" in str(exhausted.content)
 
@@ -5661,22 +5951,21 @@ async def test_decision_random_candidates_avoids_in_use_and_keeps_resume(
                 await client.call_tool(
                     "start_agent",
                     {
+                        "tasks": [{"seat": "read-other", "prompt": "sleep"}],
                         "cwd": str(tmp_path),
-                        "seat": "read-other",
-                        "prompt": "sleep",
                         "manager_session_id": "boss-1",
                     },
                 )
             ).structured_content
         )
 
-        # start_agents with the same seat sequentially registers each started task as in use,
+        # start_agent with the same seat sequentially registers each started task as in use,
         # spreading the batch across distinct models even when choose_index always returns 0.
         decision.answers = [Decision("read-mix", {"read-mix": 0.9}, confidence=0.9)] * 3
         batch = _payload(
             (
                 await client.call_tool(
-                    "start_agents",
+                    "start_agent",
                     {
                         "cwd": str(tmp_path),
                         "manager_session_id": "boss-1",
@@ -5763,10 +6052,8 @@ async def test_decision_random_candidates_reserves_during_concurrent_isolation_a
         failed = await client.call_tool(
             "start_agent",
             {
+                "tasks": [{"seat": "write-mix", "prompt": "ok", "isolation": {}}],
                 "cwd": str(plain),
-                "seat": "write-mix",
-                "prompt": "ok",
-                "isolation": {},
                 "manager_session_id": "boss-1",
             },
         )
@@ -5778,20 +6065,16 @@ async def test_decision_random_candidates_reserves_during_concurrent_isolation_a
             client.call_tool(
                 "start_agent",
                 {
+                    "tasks": [{"seat": "write-mix", "prompt": "sleep", "isolation": {}}],
                     "cwd": str(repo),
-                    "seat": "write-mix",
-                    "prompt": "sleep",
-                    "isolation": {},
                     "manager_session_id": "boss-1",
                 },
             ),
             client.call_tool(
                 "start_agent",
                 {
+                    "tasks": [{"seat": "write-mix", "prompt": "sleep", "isolation": {}}],
                     "cwd": str(repo),
-                    "seat": "write-mix",
-                    "prompt": "sleep",
-                    "isolation": {},
                     "manager_session_id": "boss-1",
                 },
             ),
@@ -5806,164 +6089,148 @@ async def test_decision_random_candidates_reserves_during_concurrent_isolation_a
             await client.call_tool("cancel", {"id": item["invocation_id"]})
 
 
-def test_mcp_instructions_stay_within_byte_limit_and_scope() -> None:
-    from typing import get_args
+def test_mcp_instructions_name_the_native_chat_id_once() -> None:
+    from agentnave import t3
 
-    from agentnave.host import Host
-    from agentnave.members import ProviderName
-    from agentnave.models import HostName
-
-    all_providers = sorted(get_args(ProviderName.__value__))
-    longest_provider_selection = (
-        "Providers permitted by this host configuration: none. Excluded providers: "
-        + ", ".join(all_providers)
-        + ". Host defaults or App settings decide whether private tasks launch the host's own "
-        "CLI; environment exclusions apply to other providers only. Meetings follow discussion "
-        "member limits without host exclusions."
-    )
-    assert len(longest_provider_selection.encode("utf-8")) >= len(
-        mcp_runtime.PROVIDER_SELECTION.encode("utf-8")
-    )
-    for host_name in (None, *get_args(HostName.__value__)):
-        host = Host(host_name, "env") if host_name else Host()
-        text = mcp_runtime.build_mcp_instructions(host, longest_provider_selection)
-        assert len(text.encode("utf-8")) <= 3500, host_name
-        assert "before dispatching" not in text
-        assert "Startup exception" not in text
-        assert "prompt_pending" not in text
-        assert "manager_session_id" in text
-        assert "permission" in text.lower()
-        assert "security boundary" in text
-        assert "list_members reports orchestration enabled" in text
-        for trigger in ("meetings", "reviews", "handover", "parallel write", "not_started"):
-            assert trigger in text
-
-    # T3 main and child threads publish byte-identical role-neutral instructions within 3,500 bytes.
-    from agentnave import t3, t3_mcp
-    from agentnave.t3_seats import T3OrchestrationMode
-
-    t3_hosts = ("claude", "codex", "antigravity", "codebuddy")
-    t3_cases: tuple[tuple[T3OrchestrationMode, str], ...] = (
-        ("decision", "decision model picks seats"),
-        ("split", "with seat from recommend_seat()"),
-        ("custom", "with seat from recommend_seat()"),
-    )
-    for preset_mode, expected_picker in t3_cases:
-        prefix = t3_mcp.t3_main_instructions(preset_mode)
-        assert len(prefix) <= 1000
-        first_sentence = prefix.split(". ", 1)[0] + "."
-        assert len(first_sentence) <= 210
-        assert "recommend_seat(tasks)" in first_sentence and "delegate_task" in first_sentence
-        assert "unless the user named a CLI, T3 account or model" in first_sentence
-        assert expected_picker in first_sentence
-        assert "list_members is for meeting members only" in prefix
-        assert "t3_worktree_handoff" in prefix
-        assert "in-T3 thread handoff belong to T3" not in prefix
-        assert "delegated child thread" in prefix
-        assert "skip recommend_seat" in prefix and "favorite" in prefix
-        assert "quota/usage limit (new clientRequestId)" in prefix
-        for host_name in t3_hosts:
-            host = Host(host_name, "env")
-            t3_main = mcp_runtime.build_mcp_instructions(
-                host, longest_provider_selection, t3_mode="main", t3_preset=preset_mode
-            )
-            t3_child = mcp_runtime.build_mcp_instructions(
-                host, longest_provider_selection, t3_mode="child", t3_preset=preset_mode
-            )
-            assert t3_main == t3_child, (preset_mode, host_name)
-            assert len(t3_main.encode("utf-8")) <= 3500, (preset_mode, host_name)
-            assert t3_main.startswith(prefix)
-            assert "only for meetings, reviews, or handover." in t3_main
-            assert "parallel write tasks" not in t3_main
-            assert "not_started" not in t3_main
-
-    for host_name in t3_hosts:
-        host = Host(host_name, "env")
-        ordinary = mcp_runtime.build_mcp_instructions(host, longest_provider_selection)
-        # Inactive T3 main and child threads stay byte-identical with the conditional child note.
-        t3_inactive_main = mcp_runtime.build_mcp_instructions(
-            host, longest_provider_selection, t3_mode="main", t3_preset=None
+    for name, variable in (
+        ("claude", "CLAUDE_CODE_SESSION_ID"),
+        ("codex", "CODEX_THREAD_ID"),
+        ("antigravity", "ANTIGRAVITY_CONVERSATION_ID"),
+        ("codebuddy", "CODEBUDDY_SESSION_ID"),
+        ("workbuddy", "CODEBUDDY_SESSION_ID"),
+        ("grok", "GROK_SESSION_ID"),
+        ("pi", "PI_SESSION_ID"),
+        ("deepseek", "DSH_SESSION_ID"),
+        ("hermes", "HERMES_SESSION_ID"),
+        ("zcode", "native session ID"),
+    ):
+        host = Host(cast(HostName, name), "env")
+        ordinary = mcp_runtime.build_mcp_instructions(host)
+        assert ordinary.count(variable) == 1
+        assert "once and reuse it as manager_session_id" in ordinary
+        assert ("look up just AgentNave's start_agent and wait" in ordinary) is (name == "codex")
+        assert (
+            mcp_runtime.build_mcp_instructions(host, t3_mode="main", t3_preset="decision")
+            == ordinary
         )
-        t3_inactive_child = mcp_runtime.build_mcp_instructions(
-            host, longest_provider_selection, t3_mode="child", t3_preset=None
+        assert (
+            mcp_runtime.build_mcp_instructions(host, t3_mode="child")
+            == t3.T3_INACTIVE_CHILD_NOTE + ordinary
         )
-        assert t3_inactive_main == t3_inactive_child, host_name
-        assert t3_inactive_main == t3.T3_INACTIVE_CHILD_NOTE + ordinary
-        assert len(t3_inactive_main.encode("utf-8")) <= 3500, host_name
 
 
-@pytest.mark.asyncio
-async def test_published_tool_descriptions_within_2000_chars_and_cover_private_dispatch(
+def test_manager_session_id_field_names_the_native_chat_id(tmp_path: Path) -> None:
+    # Antigravity does not show MCP instructions to the model, so the field says it, and the
+    # schema inlines definitions and requires the ID its server cannot read for itself.
+    probe = """
+import asyncio, json
+from mcp import Client
+from agentnave.mcp_server import mcp
+async def main():
+    async with Client(mcp) as client:
+        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+        schema = tools['start_agent'].input_schema
+        field = schema['properties']['manager_session_id']
+        print(json.dumps([field['description'], schema['required'], '$ref' in json.dumps(schema)]))
+asyncio.run(main())
+"""
+    base = {key: value for key, value in os.environ.items() if key != "AGENTNAVE_HOST_SESSION_ID"}
+    base |= {"AGENTNAVE_HOST": "antigravity", "AGENTNAVE_DATA_DIR": str(tmp_path)}
+    for env, required in (
+        (base, ["tasks", "manager_session_id"]),
+        ({**base, "AGENTNAVE_HOST_SESSION_ID": "chat-1"}, ["tasks"]),
+    ):
+        completed = subprocess.run(
+            (sys.executable, "-c", probe), env=env, capture_output=True, text=True, timeout=60
+        )
+        assert completed.returncode == 0, completed.stderr
+        description, listed, referenced = json.loads(completed.stdout.strip().splitlines()[-1])
+        assert "ANTIGRAVITY_CONVERSATION_ID" in description
+        assert "instructions" not in description
+        assert listed == required and referenced is False
+
+
+def test_instructions_say_how_this_host_dispatches_separately(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
-    monkeypatch.setattr(mcp_runtime, "HOST", Host("codex", "env"))
-    # Include decision-mode tools (start_agents, recommend_seat) so every tool is checked.
-    (tmp_path / "orchestration.json").write_text(json.dumps({"version": 1, "preset": "decision"}))
-    async with Client(mcp) as client:
-        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-    assert {"start_agent", "start_agents", "wait", "answer_prompt"}.issubset(tools)
-    for name, tool in tools.items():
-        description = tool.description or ""
-        assert len(description) <= 2000, f"{name}: {len(description)}"
-    worker_seat = {
-        "id": "work-easy",
-        "kind": "worker",
-        "role": "通用执行",
-        "description": "改代码",
-        "provider": "claude",
-        "model": "sonnet",
-        "access": "write",
-        "difficulty": "easy",
-    }
-    (tmp_path / "decision-seats.json").write_text(
-        json.dumps({"version": 1, "seats": [worker_seat]})
+    separate = "one start_agent with wait=false"
+    gather = "one start_agent with every task and wait=true"
+
+    def claude(entrypoint: str, **t3: Any) -> str:
+        monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", entrypoint)
+        return mcp_runtime.build_mcp_instructions(Host("claude", "env"), **t3)
+
+    for mode, enabled in (("decision", True), ("split", True), ("meetings", False)):
+        (tmp_path / "orchestration.json").write_text(json.dumps({"version": 1, "preset": mode}))
+        codex = mcp_runtime.build_mcp_instructions(Host("codex", "env"))
+        # Claude Code runs start_agent calls in turn and only sometimes turns a wait into a
+        # task, so every Claude entry point dispatches separately like Codex.
+        for entrypoint in ("cli", "claude-desktop", "claude-vscode", "sdk-cli"):
+            other = claude(entrypoint)
+            assert (separate in other) is enabled and (gather in other) is enabled
+            assert other.count("start_agent") == (2 if enabled else 0)
+        assert (separate in codex) is enabled and (gather in codex) is enabled
+        t3_main = claude("cli", t3_mode="main")
+        assert (separate in t3_main) is enabled
+        assert claude("cli", t3_mode="child") == t3_main
+        assert "分开派" not in claude("cli", t3_mode="main", t3_preset="decision")
+
+
+@pytest.mark.asyncio
+async def test_discovery_stays_within_dispatch_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.core import READ_ONLY_INSTRUCTIONS
+    from agentnave.t3_recommend import (
+        T3_CHILD_IDENTITY_SUFFIX,
+        T3_RECOMMEND_NEXT,
+        T3_WRITE_NEXT,
+        antigravity_delegate_next,
     )
-    async with Client(mcp) as client:
-        without_image = {tool.name: tool for tool in (await client.list_tools()).tools}
-    start_seat_desc = str(
-        without_image["start_agent"].input_schema["properties"]["seat"]["description"]
-    )
-    assert "seat='auto'" in start_seat_desc and "kind=image" not in start_seat_desc
-    many_tasks_desc = str(
-        without_image["start_agents"].input_schema["properties"]["tasks"]["description"]
-    )
-    assert "kind=image" not in many_tasks_desc
-    image_seat = {
-        "id": "draw-anime",
-        "kind": "image",
-        "role": "动漫风",
-        "description": "动漫风",
-        "provider": "claude",
-        "model": "sonnet",
-        "access": "write",
-    }
-    (tmp_path / "decision-seats.json").write_text(
-        json.dumps({"version": 1, "seats": [worker_seat, image_seat]})
-    )
-    async with Client(mcp) as client:
-        with_image = {tool.name: tool for tool in (await client.list_tools()).tools}
-    image_seat_desc = str(
-        with_image["start_agent"].input_schema["properties"]["seat"]["description"]
-    )
-    assert "kind=image" in image_seat_desc and "access='write'" in image_seat_desc
-    assert "do not substitute" in image_seat_desc
-    many_image_desc = str(
-        with_image["start_agents"].input_schema["properties"]["tasks"]["description"]
-    )
-    assert "kind=image" in many_image_desc and "access='write'" in many_image_desc
-    assert "seat='auto'" not in many_image_desc and "do not substitute" in many_image_desc
-    start_desc = tools["start_agent"].description or ""
-    assert "title" in start_desc and "cwd" in start_desc and "self-contained" in start_desc
-    assert "isolated_dirs" in start_desc and "succeeded" in start_desc
-    assert "file:line" in start_desc
-    many_desc = tools["start_agents"].description or ""
-    assert "title" in many_desc and "cwd" in many_desc and "isolated_dirs" in many_desc
-    assert "file:line" in many_desc
-    wait_desc = tools["wait"].description or ""
-    assert "follow_up" in wait_desc and "succeeded" in wait_desc
-    prompt_desc = tools["answer_prompt"].description or ""
-    assert "Startup exception" in prompt_desc and "deleting/overwriting user data" in prompt_desc
+
+    for mode in ("off", "split", "decision", "meetings"):
+        (tmp_path / "orchestration.json").write_text(json.dumps({"version": 1, "preset": mode}))
+        monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+        for host_name in ("codex", "claude"):
+            host = Host(host_name, "env")
+            monkeypatch.setattr(mcp_runtime, "HOST", host)
+            async with Client(mcp) as client:
+                tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+            assert "start_agents" not in tools
+            start = tools["start_agent"]
+            wire = start.model_dump(by_alias=True, exclude_none=True)
+            schema = json.dumps(wire["inputSchema"], ensure_ascii=False, separators=(",", ":"))
+            assert len(schema.encode()) < 5000
+            assert "outputSchema" not in wire
+            assert all(tool.output_schema is None for tool in tools.values())
+            assert ('"anthropic/alwaysLoad"' in json.dumps(wire.get("_meta"))) is (
+                host_name == "claude" and mode in ("split", "decision")
+            )
+            descriptions = [tool.description or "" for tool in tools.values()]
+            assert all(len(desc) <= 2000 for desc in descriptions)
+            ordinary = (
+                mcp_runtime.build_mcp_instructions(host)
+                + (start.description or "")
+                + mcp_runtime.wait_guidance()
+            )
+            assert len(ordinary) < 2000
+    # T3 read selection appends the delegated child's identity to the brief.
+    from agentnave.t3_mcp import T3_RECOMMEND_SEAT_TOOL, t3_tool_definition
+
+    t3_tool = t3_tool_definition(T3_RECOMMEND_SEAT_TOOL, "decision")
+    for name in ("codex", "antigravity"):
+        host = Host(name, "env")
+        bridge = antigravity_delegate_next() if name == "antigravity" else ""
+        common = (
+            mcp_runtime.build_mcp_instructions(host)
+            + (t3_tool.description or "")
+            + T3_RECOMMEND_NEXT
+            + T3_CHILD_IDENTITY_SUFFIX
+            + bridge
+        )
+        assert len(common + " " + READ_ONLY_INSTRUCTIONS) < 2000
+        assert len(common + T3_WRITE_NEXT) < 2000
 
 
 def test_native_seat_guidance_by_boss_host() -> None:
@@ -6042,7 +6309,8 @@ async def test_native_seat_receipt_uses_antigravity_host_guidance(
         receipt = _payload(
             (
                 await client.call_tool(
-                    "start_agent", {"prompt": "ok", "cwd": str(tmp_path), "seat": "worker-easy"}
+                    "start_agent",
+                    {"tasks": [{"prompt": "ok", "seat": "worker-easy"}], "cwd": str(tmp_path)},
                 )
             ).structured_content
         )
@@ -6108,7 +6376,6 @@ async def test_t3_child_thread_refuses_orchestration_tools_and_keeps_readonly_an
                 t3.reset_t3_mode_cache()
                 main_inst = mcp_runtime.build_mcp_instructions(
                     mcp_runtime.HOST,
-                    mcp_runtime.PROVIDER_SELECTION,
                     t3_mode=t3.current_t3_mode(mcp_runtime.HOST),
                     t3_preset=mcp_runtime.t3_active_mode(),
                 )
@@ -6121,7 +6388,6 @@ async def test_t3_child_thread_refuses_orchestration_tools_and_keeps_readonly_an
                 t3.reset_t3_mode_cache()
                 child_inst = mcp_runtime.build_mcp_instructions(
                     mcp_runtime.HOST,
-                    mcp_runtime.PROVIDER_SELECTION,
                     t3_mode=t3.current_t3_mode(mcp_runtime.HOST),
                     t3_preset=mcp_runtime.t3_active_mode(),
                 )
@@ -6133,14 +6399,13 @@ async def test_t3_child_thread_refuses_orchestration_tools_and_keeps_readonly_an
                 assert len(child_inst.encode("utf-8")) <= 3500
                 assert child_tools == main_tools, (host_name, preset, seats_cfg)
 
-        # Child thread refuses all 6 orchestration/handover tools both when T3 is active and inactive.
+        # Child thread refuses orchestration/handover tools both when T3 is active and inactive.
         monkeypatch.setattr(mcp_runtime, "HOST", Host("codex", "env", "codex"))
         monkeypatch.setenv("T3CODE_THREAD_ID", "thread:delegated-task:child-1")
         t3.reset_t3_mode_cache()
         refused_calls: list[tuple[str, dict[str, Any]]] = [
             ("recommend_seat", {"task": "check", "access": "read"}),
-            ("start_agent", {"prompt": "hi", "cwd": str(tmp_path)}),
-            ("start_agents", {"tasks": [], "cwd": str(tmp_path)}),
+            ("start_agent", {"tasks": [{"prompt": "hi"}], "cwd": str(tmp_path)}),
             ("run_round", {"prompt": "hi"}),
             ("decide_answers", {"round_id": "r1", "decisions": {"a": "publish"}}),
             ("handover", {}),
@@ -6265,59 +6530,12 @@ async def test_t3_image_seat_keeps_its_saved_order_and_carries_the_image_brief()
     assert rng.calls == 1
 
 
-def test_t3_recommend_description_names_image_seats_only_when_one_has_a_model() -> None:
-    from agentnave import t3_mcp
-    from agentnave.t3_seats import T3OrchestrationMode, T3SeatsFile
+def test_legacy_t3_boss_choices_can_still_be_read() -> None:
+    from agentnave.t3_seats import T3SeatsFile
 
-    worker: dict[str, Any] = {
-        "id": "w",
-        "kind": "worker",
-        "role": "实现",
-        "description": "改代码",
-        "access": "write",
-        "difficulty": "easy",
-        "candidates": [{"instance": "i", "model": "m", "options": []}],
-    }
-    image: dict[str, Any] = {
-        "id": "art",
-        "kind": "image",
-        "role": "插画",
-        "description": "插画",
-        "access": "write",
-        "candidates": [{"instance": "i", "model": "m", "options": []}],
-    }
-    without_image = T3SeatsFile.model_validate({"version": 1, "seats": [worker]})
-    # A grok or pi saved in the boss choice before still reads, and is never selected.
     legacy = T3SeatsFile.model_validate({"version": 1, "bosses": ["codex", "grok", "pi"]})
     assert legacy.selects("codex", frozenset())
     assert not legacy.selects("grok", frozenset({"grok"}))
-    image_without_model = T3SeatsFile.model_validate(
-        {"version": 1, "seats": [worker, {**image, "candidates": []}]}
-    )
-    with_image = T3SeatsFile.model_validate({"version": 1, "seats": [worker, image]})
-
-    modes: tuple[tuple[T3OrchestrationMode, str], ...] = (
-        ("decision", "decision mode"),
-        ("split", "boss chooses seats"),
-    )
-    for mode, marker in modes:
-        for doc in (None, without_image, image_without_model):
-            description = t3_mcp.t3_tool_definition(
-                t3_mcp.T3_RECOMMEND_SEAT_TOOL, mode, doc
-            ).description
-            assert description is not None
-            assert "no image generation seat" in description
-            assert "pick only a kind=image seat" not in description
-            assert marker in description
-            assert len(description) <= 2000
-        description = t3_mcp.t3_tool_definition(
-            t3_mcp.T3_RECOMMEND_SEAT_TOOL, mode, with_image
-        ).description
-        assert description is not None
-        assert "pick only a kind=image seat" in description
-        assert "no image generation seat" not in description
-        assert marker in description
-        assert len(description) <= 2000
 
 
 @pytest.mark.asyncio
@@ -6541,13 +6759,11 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
             }
             assert "start_agent" not in boss_tools and "recommend_seat" in boss_tools
             boss_rec_desc = boss_tools["recommend_seat"].description or ""
-            assert "seat_required" in boss_rec_desc
-            assert "boss chooses seats" in boss_rec_desc
-            assert "no image generation seat" in boss_rec_desc
+            assert "Give a seat or review slot" in boss_rec_desc
             assert "list_members" not in boss_rec_desc
             boss_list_desc = boss_tools["list_members"].description or ""
-            assert "meeting (discussion) CLIs only" in boss_list_desc
-            assert "recommend_seat()" in boss_list_desc
+            assert "meeting members" in boss_list_desc
+            assert "recommend_seat without tasks" in boss_list_desc
             assert len(boss_rec_desc) <= 2000
             assert len(boss_list_desc) <= 2000
             boss_members = cast(
@@ -6634,15 +6850,13 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
         assert "explorer-easy" in str(unknown_fixed.content)
         assert "worker-easy" in str(unknown_fixed.content)
 
-        # 1. Decision mode: list_tools hides start_agent/start_agents and publishes decision T3 tools.
+        # 1. Decision mode: list_tools hides start_agent and publishes decision T3 tools.
         _write_orch("decision")
         tools = {tool.name: tool for tool in (await client.list_tools(cache_mode="refresh")).tools}
         assert "start_agent" not in tools and "start_agents" not in tools
         assert "recommend_seat" in tools and "list_members" in tools
         assert "tasks" in tools["recommend_seat"].input_schema["properties"]
-        assert "decision mode" in (tools["recommend_seat"].description or "")
-        assert "seat_required" in (tools["recommend_seat"].description or "")
-        assert "no image generation seat" in (tools["recommend_seat"].description or "")
+        assert "decision-model selection" in (tools["recommend_seat"].description or "")
         assert tools["list_members"].description == boss_tools["list_members"].description
         assert len(tools["recommend_seat"].description or "") <= 2000
         assert len(tools["list_members"].description or "") <= 2000
@@ -6668,15 +6882,13 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
             tool.name: tool for tool in (await client.list_tools(cache_mode="refresh")).tools
         }
         image_desc = image_tools["recommend_seat"].description or ""
-        assert "pick only a kind=image seat" in image_desc
-        assert "no image generation seat" not in image_desc
+        assert len(image_desc) < 600
         _write_t3_seats(seats_doc)
 
-        # 2. start_agent / start_agents refused by name with guidance (including resume hint).
+        # 2. start_agent refused by name with guidance (including resume hint).
         dispatch_refusals: list[tuple[str, dict[str, Any]]] = [
-            ("start_agent", {"prompt": "hi", "cwd": str(tmp_path)}),
-            ("start_agent", {"prompt": "hi", "session_id": "old-sess"}),
-            ("start_agents", {"tasks": [], "cwd": str(tmp_path)}),
+            ("start_agent", {"tasks": [{"prompt": "hi"}], "cwd": str(tmp_path)}),
+            ("start_agent", {"tasks": [{"prompt": "hi", "session_id": "old-sess"}]}),
         ]
         for name, args in dispatch_refusals:
             res = await client.call_tool(name, args)
@@ -6749,14 +6961,9 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
         ]
         next_text = str(legacy_payload["next"])
         for needle in (
-            "Nothing was started",
-            "orchestrator_capabilities",
             "delegate_task",
-            "user-chosen settings",
             "clientRequestId",
             "brief_suffix",
-            "taskId",
-            "start_agent",
         ):
             assert needle in next_text
         assert decision.batches == [] and decision.calls == []
@@ -6912,7 +7119,9 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
             "recommend_seat", {"tasks": [{"task": "x", "access": "read"}]}
         )
         assert broken_rec.is_error is True and "config_error" in str(broken_rec.content)
-        broken_start = await client.call_tool("start_agent", {"prompt": "x", "cwd": str(tmp_path)})
+        broken_start = await client.call_tool(
+            "start_agent", {"tasks": [{"prompt": "x"}], "cwd": str(tmp_path)}
+        )
         assert broken_start.is_error is True and "t3-seats.json" in str(broken_start.content)
         broken_members = await client.call_tool("list_members", {})
         assert broken_members.is_error is False
@@ -7483,7 +7692,10 @@ async def test_review_slots_v2_dispatch_inheritance_aliases_and_errors(
         # 1. Unconfigured review-main -> distinct not_configured error; explicit provider+model works.
         unconfigured = await client.call_tool(
             "start_agent",
-            {"cwd": str(tmp_path), "seat": "review-main", "role": "主审", "prompt": "ok"},
+            {
+                "tasks": [{"seat": "review-main", "role": "主审", "prompt": "ok"}],
+                "cwd": str(tmp_path),
+            },
         )
         assert unconfigured.is_error and "not_configured" in str(unconfigured.content)
         skill_fallback = await _start_and_wait(
@@ -7584,7 +7796,10 @@ async def test_review_slots_v2_dispatch_inheritance_aliases_and_errors(
         try:
             blocked = await client.call_tool(
                 "start_agent",
-                {"cwd": str(tmp_path), "seat": "review-quick", "role": "快审", "prompt": "ok"},
+                {
+                    "tasks": [{"seat": "review-quick", "role": "快审", "prompt": "ok"}],
+                    "cwd": str(tmp_path),
+                },
             )
             assert blocked.is_error
             msg = str(blocked.content)
@@ -7594,3 +7809,35 @@ async def test_review_slots_v2_dispatch_inheritance_aliases_and_errors(
             assert "Suggested replacement:" in msg
         finally:
             provider_health.clear(root, "claude")
+
+
+@pytest.mark.asyncio
+async def test_dispatch_uses_prompt_title_and_collab_tools_use_native_chat_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_fake_claude(tmp_path, monkeypatch)
+    # Use an injected chat ID because dispatching to the current CLI may select a native seat.
+    monkeypatch.setenv("AGENTNAVE_HOST_SESSION_ID", "collab-test")
+    title = "查" * 24
+    async with Client(mcp) as client:
+        started = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [{"provider": "claude", "prompt": title + "查\ntake a nap"}],
+                "cwd": str(tmp_path),
+            },
+        )
+        assert not started.is_error, started.content
+        invocation = _payload(started.structured_content)["invocation_id"]
+        board = await client.call_tool("workspace_board", {"action": "list"})
+        assert not board.is_error, board.content
+        queued = await client.call_tool(
+            "send_to_agent",
+            {"invocation_id": invocation, "mode": "cancel_queue"},
+        )
+        assert not queued.is_error, queued.content
+        assert _payload(queued.structured_content)["delivery_status"] == "cancelled"
+        history = _payload((await client.call_tool("list", {})).structured_content)
+        (conversation,) = cast(list[dict[str, object]], history["conversations"])
+        assert conversation["title"] == title
+        await client.call_tool("cancel", {"id": invocation})

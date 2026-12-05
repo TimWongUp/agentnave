@@ -6,7 +6,7 @@
 
 | 工具 | 说明 |
 | --- | --- |
-| `start_agent` | 私聊任务，结果只回给 boss；另接受 `title`、`conversation_id`、`role`、`access` 与 `forward`，自动保存为私有任务会话，默认开新线程，传 `session_id` 续接原线程；`access` 只记录 |
+| `start_agent` | 私聊任务从 `tasks` 数组派出，结果只回给 boss。可多项一次派发。单项可用原生 `session_id` 续接，省略 `title` 时从简报首行生成 |
 | `run_round` | 不带 `group_id` 时用 `title`、2–7 个 `members`、`cwd`（可选 `review`、`isolated`）开会，返回的 `group_id` 就是会话 ID；带 `seats` 跑一轮，不带 `seats` 发主持人发言；`forward` 把已完成消息转入会议室 |
 | `wait`、`cancel` | 同时接受任务 `invocation_id` 与轮次 `round_id`；某席失败或受阻而其他席仍在跑时返回一次 `seat_lost`（不交付答案，可用 `run_round` 的 `retry_seats` 在本轮补跑）；审核会议中轮次返回 `review_needed`，席位状态出现 `pending_review`、`private` |
 | `decide_answers` | `round_id` + `{seat_id: publish/private}`，整批校验并保存后生效 |
@@ -22,7 +22,7 @@
 
 1. `run_round(title, members, cwd, review=true)` 开会（省略 `members` 时按 App 的开会席位开会）；用户在 App 中观看，参会 CLI 只接收公开条目。
 2. 需要时 `run_round(group_id, prompt)` 以主持人身份开场；`run_round(group_id, seats, order, prompt, instructions)` 出题。并联轮里所有人同时独立作答；串联轮按名单依次作答、后者看得到前者。私密指令只发给对应席位。
-3. `wait` 对轮次返回 `review_needed` 时，用 `read_conversation` 或返回的 `output` 查看待审回答，再 `decide_answers`。并联轮全员结束后一起审，全部决定后按名单一次公开；串联轮逐席审，决定后才轮到下一席。
+3. `wait` 对轮次返回 `review_needed` 时，用返回的 `output`、`attachment_path` 或 `read_conversation` 查看待审回答，再 `decide_answers`。并联轮全员结束后一起审，全部决定后按名单一次公开；串联轮逐席审，决定后才轮到下一席。
 4. 选择 `private` 的回答不进入会议室，也不会进入任何其他席位的输入；它留在 boss 与该席之间，App 显示为该工位给 boss 的「🔒 未公开」回复。该席自己的原生会话仍记得它，下一次轮到它时会被告知这一回答未公开。失败、受阻、取消自动记为缺席，不需审核。
 5. 有待审回答时不能开新轮次或发主持人消息。`cancel(round_id)` 与服务退出时，已决定公开的回答照常公开，未决定的按不公开处理。
 6. 收齐本场轮次结果并处理完审核后，boss 用 `run_round(group_id, prompt="会议总结\n\n" + 总结正文)`，不带 `seats`，将给用户的同一份总结保存成会议发言；收到保存成功回执后再回复用户。总结直接进入 App 消息列表，可沿用语音摘要播报。
@@ -31,7 +31,7 @@
 
 `start_agent` 使用 task 配置，会议每席使用 discussion 配置。未传 model／effort／其他 options 时套用 App 中的组员默认值，仍无档位时按 App 探测到的 CLI 自身默认档位补上，记为 `effort (CLI default)`（[ADR-0042](adr/0042-pass-cli-default-effort.md)）；回执 `defaults_applied` 列出补齐的键；显式参数优先，但模式模型名单与生效努力档位范围仍强制执行；模型名单非空、没有默认模型且调用方未传 model 时，拒绝并列出允许模型。续接同样现读并套用默认值。创建会议回执的各席另含 model、effort（未配置时省略）与 `defaults_applied`。模式缺失表示不限制，空模式对象表示禁止全部席位；宿主排除集合不限制 discussion，但 discussion 的组员名单仍生效。配置损坏时任务、会议与AgentNave Provider 查询都直接返回 App 修复错误，不提示修改调用参数。`show_permitted` 每次现读 discussion 是否允许该 CLI；文件缺失或 discussion 不受限时为 true。
 
-`wait(include_output=false)` 可只读状态，省略回答与运行尾部；默认 true 保持返回正文，待审或已结束的答案均能再次读取。审核只控制条目公开，不回滚文件修改或清除作者原生记忆。同一服务内，会议席位与普通任务不能同时续接同一 Provider 的同一原生会话。轮次驱动或写盘失败时，轮次状态为 failed 并附 error，不等同于正常编排结束的 finished。
+`wait(include_output=false)` 可只读状态，省略回答与运行尾部；默认 true 交付正文，超过回执预算的长文可从 `attachment_path` 读取。审核只控制条目公开，不回滚文件修改或清除作者原生记忆。同一服务内，会议席位与普通任务不能同时续接同一 Provider 的同一原生会话。轮次驱动或写盘失败时，轮次状态为 failed 并附 error，不等同于正常编排结束的 finished。
 
 ## 隔离席位
 

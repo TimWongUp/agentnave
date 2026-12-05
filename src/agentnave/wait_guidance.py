@@ -38,14 +38,9 @@ WAIT_AGAIN = (
 )
 
 _CODEX_EXEC_HINT = (
-    'When calling blocking wait via functions.exec, start with `// @exec: {"yield_time_ms": 300000}` '
-    "(or your host max if shorter; 5 min exceeds wait's 270s). If it returns `Script running "
-    "with cell ID ...`, collect that same script only via `functions.wait(cell_id, "
-    "yield_time_ms=300000)` and never start a second AgentNave wait (if `already_waiting`, "
-    "return to the original `cell_id`). Both return immediately when the script ends, so do not "
-    "shorten yield_time_ms or poll every 10s; yielding is not timeout or cancel. Increment seq "
-    "only when starting a new AgentNave wait, and post no progress updates without a new end, "
-    "blocker, prompt_pending, or user decision."
+    "In functions.exec use yield_time_ms=300000 (or the host limit). If it yields a cell_id, "
+    "collect that cell with functions.wait using the same timeout. Increment seq for each new "
+    "AgentNave wait."
 )
 CODEX_WAIT_NEXT = (
     "Ends are not pushed: before ending your turn, call wait (omit ids, same "
@@ -95,8 +90,29 @@ TASK_ALREADY_WAITING = (
     "ready results now, call wait(wait_seconds=0)."
 )
 
+# Non-T3 interactive agy CLI runs wait in the background via tools.wait.background="always"
+# (ADR-0114).
+AGY_WAIT_NEXT = (
+    "Call wait (omit ids and wait_seconds, same manager_session_id), then end your turn: "
+    "Antigravity runs it in the background and wakes you with the result. "
+    "If a background wait times out, call wait again without re-dispatching."
+)
+AGY_WAIT_AGAIN = (
+    "Still pending: reply to any new user message first, and handle any prompt_pending or "
+    "review_needed, then call wait again (omit ids and wait_seconds, same manager_session_id) "
+    "and end your turn — Antigravity wakes you with the result; increment seq on each wait. "
+    "If a background wait times out, call wait again without re-dispatching."
+)
+
 BLOCKING_WAIT_AGAIN = frozenset(
-    {WAIT_AGAIN, CODEX_WAIT_AGAIN, CLAUDE_LONG_WAIT_AGAIN, CLAUDE_SHORT_WAIT_AGAIN, TASK_WAIT_AGAIN}
+    {
+        WAIT_AGAIN,
+        CODEX_WAIT_AGAIN,
+        CLAUDE_LONG_WAIT_AGAIN,
+        CLAUDE_SHORT_WAIT_AGAIN,
+        TASK_WAIT_AGAIN,
+        AGY_WAIT_AGAIN,
+    }
 )
 
 type WatchHostName = Literal["antigravity", "grok"]
@@ -465,6 +481,10 @@ def build_wait_guidance(
             if claude_background_disabled():
                 return CLAUDE_SHORT_WAIT_AGAIN if again else CLAUDE_SHORT_WAIT_NEXT
             return CLAUDE_LONG_WAIT_AGAIN if again else CLAUDE_LONG_WAIT_NEXT
+        return WAIT_AGAIN if again else WAIT_NEXT
+    if host.name == "antigravity":
+        if watch_supported("antigravity"):
+            return AGY_WAIT_AGAIN if again else AGY_WAIT_NEXT
         return WAIT_AGAIN if again else WAIT_NEXT
     if host.name in WATCH_CLI_RULES:
         rule = WATCH_CLI_RULES[host.name]

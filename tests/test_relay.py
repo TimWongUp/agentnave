@@ -816,7 +816,9 @@ mcp_server.main()
 
         failure = tmp_path / "busy.write_failed"
         failure.touch()
-        started = call("start_agent", provider="claude", prompt="answer", cwd=str(tmp_path))
+        started = call(
+            "start_agent", tasks=[{"provider": "claude", "prompt": "answer", "cwd": str(tmp_path)}]
+        )
         assert call("wait", ids=[started["invocation_id"]])["updates"][0]["status"] == "succeeded"
         assert call("list_invocations")["restart_safe"] is False
         host.install("1.2")
@@ -826,10 +828,14 @@ mcp_server.main()
         # The next write to that conversation saves the held result too.
         again = call(
             "start_agent",
-            provider="claude",
-            prompt="again",
-            cwd=str(tmp_path),
-            conversation_id=started["conversation_id"],
+            tasks=[
+                {
+                    "provider": "claude",
+                    "prompt": "again",
+                    "cwd": str(tmp_path),
+                    "conversation_id": started["conversation_id"],
+                }
+            ],
         )
         call("wait", ids=[again["invocation_id"]])
         changed_pid(second)
@@ -1112,7 +1118,10 @@ def test_relay_passes_wait_tasks_through_and_swaps_only_after_they_end(tmp_path:
             "tools/call",
             {
                 "name": "start_agent",
-                "arguments": {"provider": "claude", "prompt": "answer", "cwd": str(tmp_path)},
+                "arguments": {
+                    "tasks": [{"provider": "claude", "prompt": "answer"}],
+                    "cwd": str(tmp_path),
+                },
             },
         )["result"]["structuredContent"]
         task = reply("tools/call", {"name": "wait", "arguments": {}})["result"]

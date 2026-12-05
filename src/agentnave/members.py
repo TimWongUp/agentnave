@@ -22,6 +22,7 @@ from agentnave.member_policy import (
     cli_confirmed,
     has_cli_pool,
     model_pool,
+    saved_as,
     select_model,
 )
 from agentnave.models import InvocationRequest, ProviderOption
@@ -248,9 +249,11 @@ class MemberFile(StrictModel):
         self, mode: Mode, provider: ProviderName, model: str, *, scenario: bool = True
     ) -> MemberConfig:
         cli = self.clis.get(provider)
-        shared = cli.models.get(model, MemberConfig()) if cli else MemberConfig()
+        shared_key = saved_as(provider, model, cli.models) if cli else None
+        shared = cli.models[shared_key] if cli and shared_key else MemberConfig()
         selection = self.modes.get(mode, {}).get(provider) if scenario else None
-        override = selection.overrides.get(model) if selection else None
+        override_key = saved_as(provider, model, selection.overrides) if selection else None
+        override = selection.overrides[override_key] if selection and override_key else None
         return MemberConfig.model_validate(
             shared.model_dump(exclude_unset=True)
             | (override.model_dump(exclude_unset=True) if override else {})

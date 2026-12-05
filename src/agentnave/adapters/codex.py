@@ -16,6 +16,7 @@ from functools import partial
 from pathlib import Path
 from stat import S_IMODE, S_ISDIR, S_ISLNK, S_ISREG
 
+from agentnave.adapters import codex_models
 from agentnave.adapters.base import (
     AdapterHooks,
     ParsedProviderResult,
@@ -24,6 +25,7 @@ from agentnave.adapters.base import (
     brief,
     error_summary,
     failure_status,
+    listed_spelling,
     object_dict,
     parse_json_lines,
     parse_json_object,
@@ -109,6 +111,11 @@ def _directory(cwd: Path) -> Path:
 def _codex_home(cwd: Path, env: Mapping[str, str]) -> Path:
     # A relative CODEX_HOME is taken from the child's working directory, the task's.
     return _directory(cwd) / (env.get("CODEX_HOME") or Path("~/.codex").expanduser())
+
+
+def model_list_home(cwd: Path) -> Path:
+    """Where the Codex a task in `cwd` runs keeps its model list."""
+    return _codex_home(cwd, os.environ)
 
 
 def _globbed(folder: Path, pattern: str, *, follow: bool) -> list[tuple[object, ...]]:
@@ -281,7 +288,11 @@ class CodexAdapter(AdapterHooks):
         # Only the official Codex route shares one quota. A model reached through a third-party
         # route (a "provider/model" slug such as trae-cn/... or google/...) bills elsewhere, so it
         # cools by itself instead of being cooled, or cooling the others, with the official group.
-        return None if "/" in model else "codex"
+        # `codex/X` is X under a gateway's spelling, so it stays in the official group.
+        return "codex" if codex_models.official(model) else None
+
+    def model_spellings(self, model: str) -> tuple[str, ...]:
+        return codex_models.spellings(model)
 
     options_description = (
         "approve_for_me (boolean; Codex's automatic reviewer approves tool calls within the "
@@ -367,6 +378,10 @@ class CodexAdapter(AdapterHooks):
             turn[name] = None if name not in options else str(options[name])
             if name in options:
                 argv.extend(("--turn-option", name))
+        if isinstance(model := turn["model"], str):
+            # The saved name as the current list spells it; the run reports what Codex ran.
+            listed = codex_models.listed_models(model_list_home(request.cwd))
+            turn["model"] = listed_spelling(self, model, listed)
         argv.extend(("--", executable, "app-server", *overrides))
         once = PreparedCommand(
             tuple(argv),
@@ -454,7 +469,7 @@ class CodexAdapter(AdapterHooks):
         return parse_reset(stderr.decode(errors="replace"), now)
 
     def usage_query(self, model: str | None) -> UsageQuery | None:
-        if model and "/" in model:
+        if model and not codex_models.official(model):
             return None  # a third-party route is not billed by the official Codex account
         return UsageQuery(
             (self.executable_path(), "app-server"),

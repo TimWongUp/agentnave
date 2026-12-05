@@ -8,7 +8,9 @@ from mcp.server.mcpserver.context import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
+from agentnave import mcp_runtime as runtime
 from agentnave.collab.mail_db import FactStatus
+from agentnave.host import host_session_id
 from agentnave.mcp_runtime import ManagerSessionId, Runtime, _conversations
 
 
@@ -49,6 +51,8 @@ async def send_to_agent(
     ctx: Context[Runtime],
 ) -> dict[str, object]:
     """Send a boss-authorized queued turn, capability-declared live steer, worker ask reply, or queue cancellation."""
+    if manager_session_id is None:
+        manager_session_id = host_session_id(runtime.HOST)
     if not manager_session_id or not manager_session_id.strip():
         raise ToolError("send_to_agent requires manager_session_id.")
     try:
@@ -104,6 +108,8 @@ async def workspace_board(
     ctx: Context[Runtime],
 ) -> dict[str, object]:
     """Read or curate tiered workspace facts (proposed vs confirmed vs invalidated) with conflict retention."""
+    if manager_session_id is None:
+        manager_session_id = host_session_id(runtime.HOST)
     if not manager_session_id or not manager_session_id.strip():
         raise ToolError("workspace_board requires manager_session_id.")
     try:

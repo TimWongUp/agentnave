@@ -2,13 +2,22 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import TYPE_CHECKING
 
 from agentnave.models import ProviderOption
 
 if TYPE_CHECKING:
     from agentnave.members import CLIConfig, MemberFile, Mode, ModeCLI, ProviderName
+
+
+def saved_as(provider: str, model: str, names: Collection[str]) -> str | None:
+    """How `names` spells `model` (a CLI may take one model under two names), or None."""
+    from agentnave.adapters import get_adapter
+
+    return next(
+        (name for name in get_adapter(provider).model_spellings(model) if name in names), None
+    )
 
 
 def cli_confirmed(document: MemberFile, provider: ProviderName) -> bool:
@@ -31,7 +40,11 @@ def model_pool(cli: CLIConfig | None, selection: ModeCLI | None) -> list[str] | 
 
 
 def check_cli_model(cli: CLIConfig | None, provider: ProviderName, model: object) -> None:
-    if cli is not None and cli.allowed_models is not None and model not in cli.allowed_models:
+    if (
+        cli is not None
+        and cli.allowed_models is not None
+        and saved_as(provider, str(model), cli.allowed_models) is None
+    ):
         raise ValueError(
             f"Model {model!r} is not allowed in CLI {provider}; "
             f"allowed models: {', '.join(cli.allowed_models)}"
@@ -82,7 +95,12 @@ def select_model(
         raise ValueError(f"Model is required in {mode}.{provider}{pool_hint}")
     if "model" in result:
         check_cli_model(cli, provider, result["model"])
-        if not has_cli_pool(cli) and "model" not in seat and pool and result["model"] not in pool:
+        if (
+            not has_cli_pool(cli)
+            and "model" not in seat
+            and pool
+            and saved_as(provider, str(result["model"]), pool) is None
+        ):
             raise ValueError(
                 f"Model {result['model']!r} is not allowed in {mode}.{provider}{pool_hint}"
             )

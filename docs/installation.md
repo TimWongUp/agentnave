@@ -15,7 +15,7 @@ model options, waiting, cancellation, and session continuation. Neither installs
 sets the calling Agent's planning, review, or retry workflow. Hosts without Skill support can
 use MCP alone, but must supply their own calling guidance.
 
-**Paired release:** `v1.17.0` contains the runtime source, `agentnave-manager` Skill and all nine
+**Paired release:** `v1.18.0` contains the runtime source, `agentnave-manager` Skill and all nine
 CLI reference files. Install both components from this tag.
 
 ## Local macOS builds
@@ -76,7 +76,7 @@ not inspect process ancestry to disable tools; host identification remains best-
 
 Current AgentNave source supports Windows, macOS, and Linux. Install `uv` and Git. Set
 `AGENTNAVE_RELEASE` to a chosen published tag that supports the target platform, and use the same
-value for the Skill in step 4. The paired release for this version is `v1.17.0`, which supports
+value for the Skill in step 4. The paired release for this version is `v1.18.0`, which supports
 Windows, macOS, and Linux.
 
 Inspect the current installation before running an install command:
@@ -129,8 +129,7 @@ directory set in the shell, run the executable inside the App from a terminal.
 更新其全局规则中的 AgentNave 块。修改后用 `list_members.orchestration` 核对当前宿主的
 有效档位和工位；直接改 JSON 不会替 App 更新宿主规则。
 
-开发者新增 Provider CLI 时，按[员工与 boss 完整接入清单](provider-integration.md)核对服务、
-App、编排、素材和真实调用验收。
+开发者新增 Provider CLI 时，需同时接入员工与 boss，按 `tests/test_architecture_invariants.py` 核对跨端注册表和默认零注入不变量，并在取得当次授权后完成真实调用验收（边界见 [AGENTS.md](../AGENTS.md)）。
 
 GitHub Release publication does not publish the package to a package index.
 
@@ -270,7 +269,7 @@ format; register it with the official CLI command below instead of copying this 
 
 登录 shell 使用固定白名单打印脚本，空 stdin、三秒超时，输出只按变量名和绝对路径解析（同时读取代理与 uv 镜像环境变量），绝不执行；结果缓存至下次“刷新检测”。失败或输出不完整时不自动接管，界面显示 `root_unconfirmed`，可显式接入默认目录或保存根目录。服务定位、安装、升级与版本检查共用缓存的有效 `UV_TOOL_DIR` / `XDG_DATA_HOME`，同一变量优先取 GUI 环境、再取 shell 结果。命令链接目录依次取有效 `UV_TOOL_BIN_DIR`、`XDG_BIN_HOME`、`XDG_DATA_HOME` 的同级 bin、默认目录，并与工具环境目录及探测到的代理／uv 镜像变量一起显式传给 uv；更新检查与下载同样优先使用探测到的代理。App 内置同版本预构建 wheel，安装或升级本机服务（含从已下载的更新包中提取目标版本 wheel）直接由本地 wheel 安装，在已有旧版服务且联网解析失败时自动尝试 `--offline` 复用本机缓存。首次目录探测完成前不安装；重启后的自动升级仅等待三秒超时的 shell 目录探测，目录快照使用独立缓存，完整宿主刷新与接管在后台运行，不阻塞升级。App 不编辑 shell 配置。GET 不写文件、不运行探测。
 
-启动、刷新检测及安装成功后只接管已有条目：补宿主标识，去掉 `AGENTNAVE_EXCLUDED_PROVIDERS` 中排除宿主自身的遗留项，统一运行时就绪后修复缺失的统一命令；保留原参数、其他环境、启停与工具过滤。完好但未接管的条目为 connected，另标 `has_host_env=false`。裸命令优先按条目自己的 PATH 解析；无法确定为 unknown，不替换。新增宿主需显式接入；接入成功时把它对应的 CLI 加为员工（[ADR-0054](adr/0054-members-need-confirmation.md)），其他 CLI 要在「员工」里确认后才能被派发；孤留条目需显式移除。Codex、Claude Code、CodeBuddy、Grok、Antigravity（agy）、Pi 和 Hermes 已通过 App 接管及宿主真实调用 `describe_provider` 验收，WorkBuddy 桌面 GUI 已通过真实调用 `list_members` 验收，DeepSeek Harness 桌面 App 已通过真实调用 `list_members` 与 `start_agent` 验收，均标为已实测；ZCode Desktop 已用手写条目通过真实调用 `list_members` 验收，尚未经 App 接管验收，仍标为未实测。WorkBuddy 桌面会停用配置改动后的 MCP 条目，接入或接管后须在其“自定义连接器 › MCP 服务管理”里点“信任”，App 的结果提示会注明。接入配置变化时，已在运行的会话需要重开才会生效；需要时宿主卡片会提示具体方式，没有提示就无需操作。接管验收不代表所有模型或宿主版本都可用。
+启动、刷新检测及安装成功后只接管已有条目：补宿主标识，去掉 `AGENTNAVE_EXCLUDED_PROVIDERS` 中排除宿主自身的遗留项，统一运行时就绪后修复缺失的统一命令；保留原参数、其他环境、启停与工具过滤。Antigravity、CodeBuddy 和 Pi 的 AgentNave 条目用各宿主原生配置直接加载派发入口。T3 Code 的 Antigravity profile 预载 `recommend_seat`。macOS 与 Linux 上，非 T3 的 Antigravity 条目同时写入 `tools.wait.background: "always"`（保留用户已有值）。完好但未接管的条目为 connected，另标 `has_host_env=false`。裸命令优先按条目自己的 PATH 解析；无法确定为 unknown，不替换。新增宿主需显式接入；接入成功时把它对应的 CLI 加为员工（[ADR-0054](adr/0054-members-need-confirmation.md)），其他 CLI 要在「员工」里确认后才能被派发；孤留条目需显式移除。Codex、Claude Code、CodeBuddy、Grok、Antigravity（agy）、Pi 和 Hermes 已通过 App 接管及宿主真实调用 `describe_provider` 验收，WorkBuddy 桌面 GUI 已通过真实调用 `list_members` 验收，DeepSeek Harness 桌面 App 已通过真实调用 `list_members` 与 `start_agent` 验收，均标为已实测；ZCode Desktop 已用手写条目通过真实调用 `list_members` 验收，尚未经 App 接管验收，仍标为未实测。WorkBuddy 桌面会停用配置改动后的 MCP 条目，接入或接管后须在其“自定义连接器 › MCP 服务管理”里点“信任”，App 的结果提示会注明。接入配置变化时，已在运行的会话需要重开才会生效；需要时宿主卡片会提示具体方式，没有提示就无需操作。接管验收不代表所有模型或宿主版本都可用。
 
 十一个宿主全部由 App 定点编辑文件，不调用宿主 CLI 写配置。接管只编辑变更字段：JSON/JSONC 保留原键序与对象缩进，TOML 保留表的位置和原键序并在表末尾追加新键，Hermes 在块式 env 中按原缩进追加标识，DeepSeek Harness 只增删自己的 `- insert:` 列表项；新建条目采用现有缩进风格的可读块。读取字节与哈希后在内存编辑、暂存；替换前重读比较，变化时基于最新内容重做，最多三次，仍冲突报 conflict。替换前备份至 App 数据目录 backups/，宿主配置文件与 Skill 文件分开计数，各保留最近 30 份。写后重新解析并校验其他语义不变；仅当文件仍等于本次写入字节才回滚，否则保留外部新内容并报 conflict。替换前比对与 rename 之间仍有极短竞态窗口，不能保证跨应用的完整事务。
 
@@ -660,13 +659,13 @@ Use this paired procedure for repair and rollback too. Host registrations retain
 launcher path. Recheck configuration and restart after changes. There is no cross-host
 transaction or automatic host configuration update.
 
-### Upgrading to v1.17.0
+### Upgrading to v1.18.0
 
-Update or replace the App and reconnect hosts as prompted. For a manual installation, reinstall the runtime and Skills from `@v1.17.0` (replacing the full Skill directory to pick up updated `agentnave-manager` and `agentnave-meeting` instructions) and reconnect MCP. This release has no `agentnave.db` schema changes; the new local CLI usage panel stores its index in a separate `usage.db` created automatically on first scan.
+Update or replace the App and reconnect hosts as prompted. This release migrates `agentnave.db` from schema v4 to v6 the first time the new service opens an existing database; afterwards v1.17 and earlier Apps and services can no longer read or write it, and hosts still running an older service report a version mismatch until reconnected. For a manual installation, reinstall the runtime and Skills from `@v1.18.0` (replacing the full Skill directories to pick up updated `agentnave-manager`, `agentnave-meeting`, `agentnave-handover` and `agentnave-review` instructions) and reconnect MCP. Callers that still pass `restricted_tools`, Antigravity `interactive`, `print_timeout`, `disable_slash_commands` or `project`, or Claude `interactive` now get an unknown-option error; existing meeting rooms drop them on reopen. `isolated=true` meetings no longer restrict tools: each seat gets its own empty directory and runs at its permission tier, constrained only by the meeting prompt. Antigravity employees run over ACP and need agy 1.5.1 or later. Devin CLI is no longer supported: `AGENTNAVE_HOST=devin` is an unknown value, so remove any manually added `agentnave` entry from Devin.
 
-Upgrading from v1.16 or earlier still requires the applicable earlier upgrade instructions, including Antigravity `agy` 1.5.10+ in [v1.16.0](releases/v1.16.0.md) and the one-way database migrations described in [v1.14.0](releases/v1.14.0.md) and [v1.13.0](releases/v1.13.0.md).
+Upgrading from v1.16 or earlier still requires the applicable earlier upgrade instructions, including those in [v1.17.0](releases/v1.17.0.md) and [v1.16.0](releases/v1.16.0.md), and the one-way database migrations described in [v1.14.0](releases/v1.14.0.md) and [v1.13.0](releases/v1.13.0.md).
 
-See [v1.17.0 release notes](releases/v1.17.0.md). Earlier upgrade instructions remain in [the release archive](releases/v1.16.0.md).
+See [v1.18.0 release notes](releases/v1.18.0.md). Earlier upgrade instructions remain in [the release archive](releases/v1.17.0.md).
 
 ## Uninstall
 

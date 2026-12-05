@@ -42,7 +42,7 @@ description: 代码评审流程：固定候选、先过确定性检查，按失�
 
 按 [简报模板](references/brief.md) 给每个工位写简报，多个工位并行派出，互不可见，一起等待。
 
-- **非 T3**：`start_agent(seat="review-main"|"review-quick"|"review-verify", role="<展示标签，如 正确性+规格评审>", access="read", cwd=..., prompt=...)`。`seat` 决定模型，`role` 只是展示和统计标签。派发后核对回执 `defaults_applied` 的来源。
+- **非 T3**：`start_agent(tasks=[{seat: "review-main"|"review-quick"|"review-verify", role: "<展示标签>", access: "read", prompt: ...}], cwd=...)`。`seat` 决定模型，`role` 只是展示和统计标签。派发后核对回执 `defaults_applied` 的来源。
 - **T3 主线程**（编排档位支持 T3 模式且开启了 T3 编排）：按 [T3 派法](references/t3.md) 经 `recommend_seat` + `delegate_task`。
 
 选模型的来源按顺序取第一个适用的：

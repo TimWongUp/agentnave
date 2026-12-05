@@ -1070,6 +1070,54 @@ test("a model the CLI no longer lists is marked but blocks no save, and nothing 
   assert.deepEqual(Array.from(app.run('getAllModelIds("codex")')), ["old"]);
 });
 
+test("a model saved under its other Codex name is listed, chosen and kept as saved", async () => {
+  const posts = [];
+  const app = poolEditor(async (url, options) => {
+    posts.push(JSON.parse(options.body));
+    return { ok: true, json: async () => ({ saved: true, document: JSON.parse(options.body) }) };
+  });
+  // A gateway lists `codex/X`; the files still say `X`, and one seat already says `codex/Y`.
+  app.run(`
+    detected.codex = { installed: true, native: { model: "gpt-6.1-terra" }, models: [
+      { id: "codex/gpt-6.1-terra", aliases: ["gpt-6.1-terra"] },
+      { id: "gpt-6.2-sol", aliases: ["codex/gpt-6.2-sol"] },
+      { id: "trae-cn/deepseek-v4" },
+    ] };
+    currentDoc.clis.codex = { allowed_models: ["gpt-6.1-terra", "gpt-6.2-sol"], models: { "gpt-6.1-terra": { effort: "high" }, "gpt-6.2-sol": {} } };
+    currentDoc.modes.task.codex.default = "gpt-6.1-terra";
+    currentDoc.modes.discussion.codex.default = "gpt-6.1-terra";
+    reviewSeats = { "review-verify": { provider: "codex", model: "gpt-6.1-terra", fallbacks: [{ provider: "codex", model: "codex/gpt-6.2-sol" }] } };
+    markSaved();
+    pickerOpen = "codex/pool";
+  `);
+  assert.equal(app.run("seatConflicts().length"), 0, "no seat is reported outside the pool or the listing");
+  assert.equal(app.run('poolConflicts("codex").length'), 0);
+  assert.equal(app.run("configurationErrors().length"), 0);
+  assert.equal(app.run('nativeDefault("codex").model'), "gpt-6.1-terra");
+  assert.equal(app.run('sceneEffort("task", "codex", "codex/gpt-6.1-terra")'), "high");
+  const scene = JSON.parse(app.run('JSON.stringify(findKey(slotRows("codex", "task", true), "codex/task/model").children.flat().map((o) => [o.attrs.value, Boolean(o.attrs.selected), Boolean(o.attrs.disabled)]))'));
+  assert.deepEqual(scene.filter(([value]) => value.includes("gpt")), [["codex/gpt-6.1-terra", true, false], ["gpt-6.2-sol", false, false]], "the listed name is chosen, nothing shows as unavailable");
+  assert.equal(app.run('findKey(poolRows("codex"), "codex/pool/allow/codex/gpt-6.1-terra").attrs.checked'), true);
+  assert.equal(app.run('findKey(poolRows("codex"), "codex/pool/allow/gpt-6.1-terra")'), null, "the saved name is not listed a second time");
+  const seat = JSON.parse(app.run('JSON.stringify(seatSelects("seat", "工位", reviewSeats["review-verify"], () => {})[1].children.flat().map((o) => [o.attrs.value, Boolean(o.attrs.selected), Boolean(o.attrs.disabled)]))'));
+  assert.deepEqual(seat, [["gpt-6.1-terra", true, false], ["gpt-6.2-sol", false, true]], "the fallback's other name counts as taken");
+  await assert.doesNotReject(app.run('listSeatModel(reviewSeats["review-verify"])'));
+  assert.equal(posts.length, 0, "a seat the pool already has under its other name adds nothing");
+
+  // Picking the listed name keeps the file's own spelling, so one file never holds both.
+  app.run('changeSlot("codex", "task", { model: "codex/gpt-6.1-terra", effort: "high" })');
+  await new Promise(setImmediate);
+  assert.equal(app.doc().modes.task.codex.default, "gpt-6.1-terra");
+  assert.deepEqual(Object.keys(app.doc().clis.codex.models).sort(), ["gpt-6.1-terra", "gpt-6.2-sol"]);
+  app.run('poolPick("codex/pool/allow/codex/gpt-6.1-terra", false)');
+  assert.deepEqual(app.doc().clis.codex.allowed_models, ["gpt-6.2-sol"], "unticking the listed name drops the saved one");
+  app.run('poolPick("codex/pool/allow/codex/gpt-6.1-terra", true)');
+  assert.deepEqual(app.doc().clis.codex.allowed_models, ["gpt-6.2-sol", "gpt-6.1-terra"]);
+  // Another route is another model.
+  assert.equal(app.run('unlisted("codex", "deepseek-v4")'), true);
+  assert.equal(app.run('outOfPool("codex", "trae-cn/deepseek-v4")'), true);
+});
+
 test("every model lifts a scene list an older file kept", () => {
   const app = poolEditor(async (_url, options) => ({ ok: true, json: async () => ({ saved: true, document: JSON.parse(options?.body || "{}") }) }));
   app.run(`
@@ -1299,7 +1347,12 @@ test("JS preset preview matches orchestration_rules.json assembly verbatim for s
   const t3Suffix = (mode) => rules.t3_order[mode].map((s) => rules.sections[s]).join("");
   app.run('window.AgentNaveT3Seats = { enabled: () => true, bosses: () => ["codex"] };');
   assert.equal(app.run('orchestrationPresetText("split")'), assemble("split", true) + t3Suffix("split"));
-  assert.equal(app.run('orchestrationPresetText("decision")'), assemble("decision", true) + t3Suffix("decision"));
+  const decisionT3 = app.run('orchestrationPresetText("decision")');
+  assert.equal(decisionT3, assemble("decision", true) + t3Suffix("decision"));
+  assert.match(decisionT3, /必传 `access`（`read` 或 `write`），否则报 `seat='auto' needs access`/);
+  assert.match(decisionT3, /不跳过选位或自行完成/);
+  assert.match(decisionT3, /无备选或禁止替换就停。其他原因不可用时不换/);
+  assert.match(decisionT3, /不主动调 `t3_worktree_handoff`/);
   assert.equal(app.run('orchestrationPresetText("split", false)'), assemble("split"));
   assert.equal(app.run('orchestrationPresetText("custom")'), t3Suffix("custom").trim());
   assert.equal(app.run('orchestrationPresetText("off")'), undefined);

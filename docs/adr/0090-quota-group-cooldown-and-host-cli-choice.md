@@ -8,6 +8,7 @@
 - T3 主线程不做宿主同类处理，由 [ADR-0121](0121-t3-code-orchestration.md) 修订。
 - 修订 [ADR-0081](0081-account-cooldown-duration.md) 的「冷却仍按请求的模型记录」：配额失败优先按额度组冷却；修订 [ADR-0013](0013-members-defaults-and-host-identity.md) 的单任务排除宿主同类 Provider、[ADR-0089](0089-seat-fallback-order.md) 的同类顺位一律交还 boss 及配额冷却可用性判断。补充 [ADR-0087](0087-decision-model-recommends-seats.md) 的候选可用性和 [ADR-0074](0074-app-seat-model-source-and-claude-family-aliases.md) 的执行边界。
 - 不改变：[ADR-0081](0081-account-cooldown-duration.md) 的认证、计费冷却规则；[ADR-0074](0074-app-seat-model-source-and-claude-family-aliases.md) 使用宿主原生子代理时的同系列别名规则；[ADR-0031](0031-prompt-only-orchestration.md)、[ADR-0043](0043-service-prompt-instructions.md) 的派发说明与单向编排约定；会议席位及生图工位的宿主同类边界。
+- 2026-12-04 修订：私聊派发入口按 [ADR-0117](0117-private-dispatch-without-skill.md) 合并。
 
 ## 背景
 
@@ -20,7 +21,7 @@ Antigravity 的用量查询实测分为「Gemini Models」和「Claude and GPT m
 - **配额按额度组冷却。** 各 Provider Adapter 声明模型到额度组的映射，配额失败能对应到组时记录组级冷却，同组模型均视为冷却；对应不到时仍按请求的单个模型冷却，未指定模型时仍按 CLI 冷却。Antigravity 使用上述两组，Codex 所有模型属于一组。映射是 Provider 专属知识，放在 Adapter，核心不按 CLI 名分支。
 - **派发前按同一范围判断。** 可用性判断同样匹配额度组；与 ADR-0089 的备选顺位配合，同组备选一起跳过，不同组或其他 CLI 的备选不因该组冷却而被跳过。同组任一模型调用成功即清除该组冷却，托盘可手动解除整组；认证和计费类冷却不变。
 - **组级记录是共享合同。** 冷却仍记录在数据根 `provider-health.json`，服务与托盘共同写入。旧版托盘或服务可能忽略组级记录，接受这一兼容代价。
-- **私聊同类 CLI 按 boss 三选一。** 用户在 App 按 boss 选择，读同一规则文件的 boss 共用选择；App 写入数据根 `orchestration.json`，服务读取。仅影响 `start_agent`／`start_agents` 私聊派发：
+- **私聊同类 CLI 按 boss 三选一。** 用户在 App 按 boss 选择，读同一规则文件的 boss 共用选择；App 写入数据根 `orchestration.json`，服务读取。仅影响 `start_agent` 私聊派发：
 
   1. 交给宿主自带子代理（默认）：服务返回 `not_started` 回执，带该顺位的模型和档位。
   2. 由 AgentNave 启动：服务像派其他 CLI 一样启动宿主同类 CLI 子进程，该 boss 的单任务不再排除同类 Provider。子进程与 boss 共用同一账号的登录和额度。

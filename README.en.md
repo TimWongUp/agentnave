@@ -28,7 +28,7 @@
 
 ### 👯 Private tasks and meetings
 
-Send one employee a task and the result goes back only to the boss, or bring 2–7 employees into a meeting: by default two parallel rounds, where everyone proposes on their own, then revises after reading all the answers, and the boss sums up. Add a serial round to finish in turns. With review on, the boss decides for each answer whether it is published or kept private; other seats never see a private answer.
+Send one employee a task and the result goes back only to the boss, or bring 2–7 employees into a meeting: by default two parallel rounds, where everyone proposes on their own, then revises after reading all the answers, and the boss sums up. Add a serial round to finish in turns. With review on, the boss decides for each answer whether it is published or kept private; other seats never see a private answer. The `start_agent` tool handles private dispatch, and one call can carry up to eight tasks.
 
 ### 🏢 An office you can see
 
@@ -99,10 +99,10 @@ To build and switch to a merged commit locally, use the [macOS install and rollb
 
 ### Option 2: manual install (Linux, or without the App)
 
-The paired release is **`v1.17.0`**; install both the runtime and the Skill from that tag:
+The paired release is **`v1.18.0`**; install both the runtime and the Skill from that tag:
 
 ```bash
-uv tool install --python 3.12 "git+https://github.com/TimWongUp/agentnave.git@v1.17.0"
+uv tool install --python 3.12 "git+https://github.com/TimWongUp/agentnave.git@v1.18.0"
 ```
 
 Then follow the [installation guide](docs/installation.md) to register the MCP server, install the

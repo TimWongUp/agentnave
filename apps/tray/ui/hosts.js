@@ -45,7 +45,7 @@ const say = (text, bad = false) => {
   $("notice").classList.toggle("error", bad);
 };
 const shortPath = (p) =>
-  String(p || "").replace(/^(\/Users|\/home)\/[^/]+/, "~");
+  String(p || "").replace(/^(\/Users|\/home)\/[^/]+|^[A-Za-z]:\\Users\\[^\\/]+/, "~");
 const reloadPending = (host) => ["required", "unverified"].includes(host.reload?.state);
 // Connected bosses first; the rest keep their order below them.
 const chosen = (host) => (host.layers || []).some((l) => l.has_entry && l.scope !== "project");
@@ -90,9 +90,10 @@ function copyButton(text, label = L("复制", "Copy")) {
   return b;
 }
 // "~/.gemini/config/" truncates in the middle of the directory part; the file name never does.
+// Windows paths split at their last backslash too, or the whole path would be the file name.
 function pathRow(full, copy = true) {
   const short = shortPath(full);
-  const i = short.lastIndexOf("/");
+  const i = Math.max(short.lastIndexOf("/"), short.lastIndexOf("\\"));
   return h(
     "span.pathrow",
     {},

@@ -145,12 +145,17 @@ def test_role_catalog_covers_wire_seats_and_top_level_bindings() -> None:
     assert rules["sections"]["t3_non_t3_heading"] == "\n\n### 不在 T3 Code 里时这样派\n"
     assert "由决策模型选工位" in rules["sections"]["t3_pick_decision"]
     assert "不带任务先取 T3 工位" in rules["sections"]["t3_pick_boss"]
-    for key in ("t3_pick_decision", "t3_pick_boss"):
-        assert "`recommend_seat`" in rules["sections"][key]
-        assert "`delegate_task`" in rules["sections"][key]
+    entry = rules["sections"]["t3_entry"]
+    assert "`recommend_seat`" in entry and "`delegate_task`" in entry
+    for steps in [*rules["t3_order"].values(), only["dispatch"]]:
+        assert steps[1] == "t3_entry"
+    assert "`read` 或 `write`" in rules["sections"]["dispatch_decision"]
+    assert "seat='auto' needs access" in rules["sections"]["dispatch_decision"]
+    assert "不跳过选位或自行完成" in rules["sections"]["t3_tail"]
+    assert "其他原因不可用时不换" in rules["sections"]["t3_tail"]
     assert "t3_worktree_handoff" in rules["sections"]["t3_tail"]
     assert (
-        "本机遇额度上限经 `recommend_seat` 换备选，无备选或禁止替换才停"
+        "本机遇额度上限经 `recommend_seat` 换备选，无备选或禁止替换就停"
         in rules["sections"]["t3_tail"]
     )
     assert all(not step.startswith("t3_") for steps in rules["order"].values() for step in steps)
@@ -3211,3 +3216,34 @@ def test_review_slots_catalog_derivation_precedence_and_reserved_ids(
             read_decision_seats()
         with pytest.raises(ValidationError, match="reserved"):
             T3SeatsFile.model_validate({"version": 1, "seats": [_t3_seat_dict(reserved)]})
+
+
+def test_codex_saved_spellings_meet_across_settings_files() -> None:
+    """A seat saved as `X` matches a pool and settings saved as `codex/X`, and the reverse."""
+    for listed, seat in (
+        ("codex/gpt-6.2-sol", "gpt-6.2-sol"),
+        ("gpt-6.2-sol", "codex/gpt-6.2-sol"),
+    ):
+        parsed = MemberFile.model_validate(
+            {
+                "version": 1,
+                "clis": {
+                    "codex": {"allowed_models": [listed], "models": {listed: {"effort": "high"}}}
+                },
+                "modes": {"task": {"codex": {"models": [], "default": listed}}},
+            }
+        )
+        assert parsed.apply("task", "codex", {"model": seat}, frozenset()) == (
+            {"model": seat, "effort": "high"},
+            ["effort"],
+        )
+    # Another route is another model, still outside the pool.
+    parsed = MemberFile.model_validate(
+        {
+            "version": 1,
+            "clis": {"codex": {"allowed_models": ["deepseek-v4"], "models": {"deepseek-v4": {}}}},
+            "modes": {"task": {"codex": {"models": [], "default": "deepseek-v4"}}},
+        }
+    )
+    with pytest.raises(ValueError, match="not allowed in CLI codex"):
+        parsed.apply("task", "codex", {"model": "trae-cn/deepseek-v4"}, frozenset())

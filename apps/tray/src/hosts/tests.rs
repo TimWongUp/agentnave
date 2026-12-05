@@ -4,6 +4,7 @@ use tempfile::TempDir;
 
 mod accounts;
 mod decision_seats;
+mod dispatch;
 mod faults;
 mod hermes_yaml;
 mod meeting_skill;
@@ -46,6 +47,19 @@ fn fixture() -> (TempDir, Hosts) {
     hosts.processes = Mutex::new(processes::Probe::fixed(Some(HashMap::new())));
     (temp, hosts)
 }
+/// Treat the fixture service as current so rules are eligible for rewriting.
+fn use_current_service(hosts: &Hosts) {
+    let site = hosts
+        .context
+        .home
+        .join(".local/share/uv/tools/agentnave/lib/python3.12/site-packages");
+    fs::remove_dir_all(site.join("agentnave-0.22.0.dist-info")).unwrap();
+    save(
+        &site.join(format!("agentnave-{VERSION}.dist-info/entry_points.txt")),
+        "[console_scripts]\nagentnave-mcp = agentnave.relay:main\n",
+    );
+}
+
 /// Where uv puts a console script in a tool environment.
 fn launcher_in(tools: &Path) -> PathBuf {
     if cfg!(windows) {

@@ -166,3 +166,80 @@ def test_renamed_existing_long_function_and_diverged_base_are_not_reported(
     git(repo, "checkout", "-q", "feature")
     code, out = run(repo, capsys, "--base", "main", "--strict-length")
     assert (code, "hint:" in out) == (0, False)
+
+
+def test_new_long_rust_inline_tests_is_reported(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rust_file = repo / "src" / "inline.rs"
+    rust_file.write_text(
+        "fn ok() {}\n#[cfg(test)]\nmod tests {\n" + "    #[test] fn t() {}\n" * 100 + "}\n",
+        encoding="utf-8",
+    )
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "rust-inline-tests")
+    code, out = run(repo, capsys, "--base", "main~1", "--strict-length")
+    assert code == 1
+    assert "inline mod tests is 103 lines" in out
+
+
+def test_broken_markdown_link_in_root_doc_fails(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_repo(tmp_path)
+    (tmp_path / "AGENTS.md").write_text(
+        "See [missing](docs/does-not-exist.md).\n", encoding="utf-8"
+    )
+    code, out = run(tmp_path, capsys)
+    assert code == 1
+    assert "AGENTS.md: broken link target 'docs/does-not-exist.md'" in out
+
+
+def test_markdown_link_check_handles_code_spans_titles_and_angle_brackets(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_repo(tmp_path)
+    (tmp_path / "docs" / "real file.md").write_text("# real\n", encoding="utf-8")
+    (tmp_path / "AGENTS.md").write_text(
+        'See [ok](docs/adr/README.md "ADR Index") and [spaced](<docs/real file.md>).\n'
+        "Inline `[fake](docs/missing-inline.md)` and [label]`x`(docs/not-a-link.md) are ignored.\n"
+        "~~~markdown\n[fenced](docs/missing-fenced.md)\n~~~~\n",
+        encoding="utf-8",
+    )
+    code, out = run(tmp_path, capsys)
+    assert code == 0, out
+
+    (tmp_path / "AGENTS.md").write_text("![broken](docs/missing.png)\n", encoding="utf-8")
+    code, out = run(tmp_path, capsys)
+    assert code == 1
+    assert "docs/missing.png" in out
+
+
+def test_rust_inline_test_lines_handles_cfg_all_and_trailing_prod_code(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rust_file = repo / "src" / "mixed.rs"
+    # Small inline test module + #[cfg(not(test))] prod module must NOT trigger.
+    rust_file.write_text(
+        "#[cfg(test)]\nmod small {\n    fn a() {}\n}\n"
+        "#[cfg(not(test))]\nmod prod_only {\n" + "    fn p() {}\n" * 110 + "}\n",
+        encoding="utf-8",
+    )
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "small-test-plus-prod")
+    code, out = run(repo, capsys, "--base", "main~1", "--strict-length")
+    assert code == 0, out
+
+    # Block comment `/* } */` and raw string `r#"}"#` inside mod tests must not end count early.
+    rust_file.write_text(
+        '#[cfg(all(test, target_os = "macos"))]\n'
+        "#[allow(clippy::unwrap_used)]\n"
+        'mod mac_tests {\n    /* } */\n    const S: &str = r#"}"#;\n'
+        + "    #[test] fn t() {}\n" * 100
+        + "}\n",
+        encoding="utf-8",
+    )
+    git(repo, "commit", "-qam", "long-cfg-all-tests")
+    code, out = run(repo, capsys, "--base", "main~1", "--strict-length")
+    assert code == 1
+    assert "inline mod tests is 106 lines" in out

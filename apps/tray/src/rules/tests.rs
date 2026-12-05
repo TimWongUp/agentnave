@@ -993,9 +993,24 @@ fn t3_rule_follows_mode_for_claude_codex_antigravity_and_codebuddy_only_and_rest
     assert_eq!(boss_suffix, custom_suffix);
     assert!(boss_suffix.starts_with("\n\n### 在 T3 Code 里：不用上面的派法和工位\n\n"));
     assert!(boss_suffix.contains("不带任务先取 T3 工位"));
+    for suffix in [&boss_suffix, &decision_suffix] {
+        assert_eq!(
+            suffix.lines().find(|line| line.starts_with("- ")),
+            Some(catalog::section("t3_entry").trim_start())
+        );
+    }
     assert!(decision_suffix.contains("由决策模型选工位"));
     assert!(boss_suffix.contains("用户点名 CLI、T3 账号或模型时"));
     assert!(decision_suffix.contains("用户点名 CLI、T3 账号或模型时"));
+    for suffix in [&boss_suffix, &decision_suffix] {
+        assert!(suffix.contains("不跳过选位或自行完成"));
+        assert!(suffix.contains("无备选或禁止替换就停"));
+        assert!(suffix.contains("其他原因不可用时不换"));
+        assert!(suffix.contains("不主动调 `t3_worktree_handoff`"));
+    }
+    let decision = text_of(&json!({"preset":"decision"}), "decision").unwrap();
+    assert!(decision.contains("`access`（`read` 或 `write`）"));
+    assert!(decision.contains("seat='auto' needs access"));
     assert!(catalog::t3_suffix("off").is_none());
     assert!(catalog::t3_suffix("meetings").is_none());
     let backup = |_: &Path, _: &[u8]| Ok(());
@@ -1486,6 +1501,7 @@ fn legacy_generated_sentences_migrate_verbatim_to_current_wording() {
         roles::sections(false)["explorer"].as_str().unwrap(),
         catalog::section("image_generation"),
         catalog::section("t3_head"),
+        catalog::section("t3_entry"),
         catalog::section("t3_pick_boss"),
         catalog::section("t3_tail"),
         "\n- 用户自己写的自定义规则。",
@@ -1515,6 +1531,7 @@ fn legacy_generated_sentences_migrate_verbatim_to_current_wording() {
                 .lines()
                 .find(|line| line.contains("`seat` 用 `auto`"))
                 .unwrap(),
+            catalog::section("t3_entry").trim_start(),
             catalog::section("t3_pick_decision").trim_start(),
             catalog::section("t3_pick_boss").trim_start(),
             catalog::section("t3_tail")
@@ -1524,6 +1541,67 @@ fn legacy_generated_sentences_migrate_verbatim_to_current_wording() {
         ]
         .join("\n")
     );
+}
+
+#[test]
+fn custom_deliverable_line_gains_the_dispatch_grouping_once() {
+    let current = catalog::section("shared")
+        .lines()
+        .find(|line| line.starts_with("- 一次派发"))
+        .unwrap();
+    assert!(current.contains("默认分开派") && current.contains("整批派并等齐"));
+    let old = "- 一次派发交一个能单独验收的结果（含证明它的测试和文档）；有依赖的串行，要看前一步结论的先只做到能决定的那一步，「开会」一条允许时可以开会。";
+    let custom = format!("用户正文\n{old}\n用户结尾");
+    let migrated = roles::migrate_legacy(&custom);
+    assert_eq!(migrated, format!("用户正文\n{current}\n用户结尾"));
+    assert_eq!(migrated.matches("默认分开派").count(), 1);
+    assert_eq!(roles::migrate_legacy(&migrated), migrated);
+}
+
+#[test]
+fn custom_copied_from_base_preset_has_one_dispatch_entry_and_one_t3_section() {
+    let intro = r#"## AgentNave 编排偏好
+
+- 仅供直接与用户对话的主会话使用；被派发的任务、会议席位和子代理只做自己的任务，不再派发或开会。与本文件其他规则冲突时以其他规则为准。"#;
+    let copied_t3 = r#"
+
+### 在 T3 Code 里：不用上面的派法和工位
+
+- 派到本机的任务（含只读调查和评审）先调 AgentNave `recommend_seat`：不带任务先取 T3 工位，按任务类型和难度选一个填进 `seat`，再按回执用 `delegate_task`；工位是用户指定的设置，同 CLI 也这样派，不用 `start_agent`、`start_agents`。
+- 选位工具没列出就先加载或稍等，仍不可用就告诉用户，不跳过选位，也不因此自己做完。
+- 用户点名 CLI、T3 账号或模型时按 T3 列表直派，本机遇额度上限经 `recommend_seat` 换备选，无备选或禁止替换才停；派到其他机器不用工位，从其列表依次取点名的、收藏的、合用的并填 `providerInstanceId` 和 `model`。其他不可用不换，均说明用了哪个。
+- 开会仍用 AgentNave；其余按回执，不主动调 `t3_worktree_handoff`。"#;
+    let home = tempfile::tempdir().unwrap();
+    let apps = [App {
+        key: "codex",
+        id: "codex",
+        label: "Codex",
+        root: home.path().join(".codex"),
+    }];
+    let t3 = json!({"bosses": ["codex"]});
+    let entry = catalog::section("t3_entry").trim_start();
+    for copied in ["", copied_t3] {
+        let custom = format!("{intro}{copied}\n- 用户正文。");
+        let mut document = json!({"preset": "custom", "custom": custom});
+        let before = wanted(&apps, home.path(), &document, Some(&t3));
+        migrate_custom(&mut document);
+        let after = wanted(&apps, home.path(), &document, Some(&t3));
+        assert_eq!(before, after);
+        let [(_, text)] = after.as_slice() else {
+            panic!("expected one rules file");
+        };
+        assert!(
+            text.lines()
+                .find(|line| line.starts_with("- "))
+                .unwrap()
+                .contains("按确切工具名查派发入口"),
+            "{text}"
+        );
+        assert_eq!(text.matches("按确切工具名查派发入口").count(), 1);
+        assert_eq!(text.matches(entry).count(), 1);
+        assert_eq!(text.matches(catalog::section("t3_head").trim()).count(), 1);
+        assert!(text.contains("- 用户正文。"));
+    }
 }
 
 #[test]
@@ -1543,10 +1621,28 @@ fn t3_named_model_line_without_quota_fallback_migrates_to_current_wording() {
 fn derived_terminal_clause_in_shared_intro_migrates_to_current_intro() {
     let expected_intro = catalog::section("shared")
         .lines()
-        .find(|line| line.starts_with("- 仅供直接"))
-        .unwrap();
+        .filter(|line| line.starts_with("- 派活前") || line.starts_with("- 仅供直接"))
+        .collect::<Vec<_>>()
+        .join("\n");
     let old_shared = "- 仅供直接与用户对话的主会话（含派生终端会话）使用；被派发的任务、会议席位和子代理只做自己的任务，不再派发或开会。与本文件其他规则冲突时以其他规则为准。";
     let old_meetings = "- 仅供直接与用户对话的主会话（含派生终端会话）使用；被派发的任务、会议席位和各类子代理只完成自己的任务，不再派发或开会。与本文件其他规则冲突时，以其他规则为准。";
     assert_eq!(roles::migrate_legacy(old_shared), expected_intro);
     assert_eq!(roles::migrate_legacy(old_meetings), expected_intro);
+}
+
+#[test]
+fn codex_tool_search_shared_entry_migrates_and_deduplicates() {
+    let current = catalog::section("shared")
+        .lines()
+        .find(|line| line.starts_with("- 派活前"))
+        .unwrap();
+    let old = "- 派活前必须按当前宿主的规则选位。Codex 用 `tool_search` 加载派发入口。入口仍不可用时报告。";
+    let migrated = roles::migrate_legacy(&format!("{old}\n用户正文"));
+    assert_eq!(migrated, format!("{current}\n用户正文"));
+    assert_eq!(roles::migrate_legacy(&migrated), migrated);
+    // An older copy beside the current entry line collapses to one line.
+    assert_eq!(
+        roles::migrate_legacy(&format!("{old}\n{current}\n用户正文")),
+        format!("{current}\n用户正文")
+    );
 }

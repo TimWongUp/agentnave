@@ -28,7 +28,7 @@
 
 ### 👯 私聊和会议
 
-可以单独派一位员工，结果只回给 boss；也可以请 2–7 位员工开会：默认两轮并联，第一轮各自给方案，第二轮看过大家的回答再补充，最后由 boss 总结；想接力收尾就加一轮串联。开了审核，每条回答由 boss 决定公开还是留作私聊，不公开的回答其他席位看不到。
+可以单独派一位员工，结果只回给 boss；也可以请 2–7 位员工开会：默认两轮并联，第一轮各自给方案，第二轮看过大家的回答再补充，最后由 boss 总结；想接力收尾就加一轮串联。开了审核，每条回答由 boss 决定公开还是留作私聊，不公开的回答其他席位看不到。私聊统一从 `start_agent` 派出，一次可交 1–8 项。
 
 ### 🏢 看得见的小办公室
 
@@ -96,10 +96,10 @@ Grok Bot 只能在 Linux 上接入，不支持 macOS 和 Windows App，也看不
 
 ### 方式二：手动安装（Linux，或不装 App）
 
-当前配套版本是 **`v1.17.0`**，运行时和 Skill 都要从这个 tag 安装：
+当前配套版本是 **`v1.18.0`**，运行时和 Skill 都要从这个 tag 安装：
 
 ```bash
-uv tool install --python 3.12 "git+https://github.com/TimWongUp/agentnave.git@v1.17.0"
+uv tool install --python 3.12 "git+https://github.com/TimWongUp/agentnave.git@v1.18.0"
 ```
 
 然后按[安装指南](docs/installation.md)注册 MCP、安装 [agentnave-manager](skills/agentnave-manager/SKILL.md)（只开会档改装 [agentnave-meeting](skills/agentnave-meeting/SKILL.md)）和 [agentnave-handover](skills/agentnave-handover/SKILL.md) Skill，再做验证。
