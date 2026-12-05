@@ -95,6 +95,12 @@ const T3_SSH_CONNECTION: &str = "127.0.0.1 0 127.0.0.1 0";
 /// What T3 Code's `BROWSER` stub carries to capture that URL; a user's own `BROWSER` is kept.
 /// Kept in sync with `src/agentnave/t3_env.py`.
 const T3_BROWSER_MARKER: &str = "__T3_ANTIGRAVITY_AUTH_URL__";
+/// File-backed credential storage flags T3 Code sets for its Antigravity ACP profile.
+/// Kept in sync with `src/agentnave/t3_env.py`.
+const T3_FILE_STORAGE_ENVS: &[&str] = &[
+    "AGY_ACP_FORCE_FILE_STORAGE",
+    "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+];
 
 fn path_starts_with_os(path: &Path, prefix: &Path) -> bool {
     #[cfg(windows)]
@@ -152,7 +158,7 @@ impl ParentEnv {
             let present = !value.to_string_lossy().trim().is_empty();
             match name.to_ascii_uppercase().as_str() {
                 "ANTIGRAVITY_APP_DATA_DIR" if present => app_data = Some(PathBuf::from(value)),
-                "AGY_ACP_FORCE_FILE_STORAGE" => file_storage |= present,
+                key if T3_FILE_STORAGE_ENVS.contains(&key) => file_storage |= present,
                 "GEMINI_HOME" if present => gemini_home = Some(PathBuf::from(value)),
                 "T3CODE_HOME" if present => t3_home = Some(PathBuf::from(value)),
                 _ => {}
@@ -183,13 +189,15 @@ impl ParentEnv {
         let t3_injected = match upper.as_str() {
             "SSH_CONNECTION" => value == T3_SSH_CONNECTION,
             "BROWSER" => value.to_string_lossy().contains(T3_BROWSER_MARKER),
-            "AGY_ACP_FORCE_FILE_STORAGE" => !value.to_string_lossy().trim().is_empty(),
+            key if T3_FILE_STORAGE_ENVS.contains(&key) => {
+                !value.to_string_lossy().trim().is_empty()
+            }
             _ => false,
         };
         if t3_injected || is_agent_session_trigger(&upper) {
             ParentMark::Trigger
         } else if STRIP_ONLY_EXACT.contains(&upper.as_str())
-            || upper == "AGY_ACP_FORCE_FILE_STORAGE"
+            || T3_FILE_STORAGE_ENVS.contains(&upper.as_str())
             || (upper == "GEMINI_HOME" && self.t3_antigravity_profile)
         {
             ParentMark::Strip

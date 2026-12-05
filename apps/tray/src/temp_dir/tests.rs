@@ -194,18 +194,20 @@ fn only_the_values_t3_code_injects_are_stripped() {
     );
 
     // File-backed credential storage marks T3's ACP profile whatever GEMINI_HOME names.
-    let plan = plan_startup_env(
-        pairs(&[
-            ("AGY_ACP_FORCE_FILE_STORAGE", "1"),
-            ("GEMINI_HOME", "/elsewhere"),
-        ]),
-        valid.path(),
-    );
-    assert!(plan.reset_temp);
-    assert_eq!(
-        plan.remove_vars,
-        ["AGY_ACP_FORCE_FILE_STORAGE", "GEMINI_HOME"].map(OsString::from)
-    );
+    for storage_var in [
+        "AGY_ACP_FORCE_FILE_STORAGE",
+        "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+    ] {
+        let plan = plan_startup_env(
+            pairs(&[(storage_var, "1"), ("GEMINI_HOME", "/elsewhere")]),
+            valid.path(),
+        );
+        assert!(plan.reset_temp);
+        assert_eq!(
+            plan.remove_vars,
+            [storage_var, "GEMINI_HOME"].map(OsString::from)
+        );
+    }
 
     // The map handed to a reopened host is filtered the same way.
     let mut env = BTreeMap::new();

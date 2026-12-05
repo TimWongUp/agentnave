@@ -15,6 +15,10 @@ from pathlib import Path
 
 T3_SSH_CONNECTION = "127.0.0.1 0 127.0.0.1 0"
 T3_BROWSER_MARKER = "__T3_ANTIGRAVITY_AUTH_URL__"
+T3_FILE_STORAGE_ENVS = (
+    "AGY_ACP_FORCE_FILE_STORAGE",
+    "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+)
 
 
 def _env_get(env: Mapping[str, str], target: str) -> str:
@@ -36,7 +40,7 @@ def _in_t3_antigravity_profile(env: Mapping[str, str]) -> bool:
     app_data = _env_get(env, "ANTIGRAVITY_APP_DATA_DIR").strip()
     if app_data and Path(app_data).name == "antigravity-acp":
         return True
-    if _env_get(env, "AGY_ACP_FORCE_FILE_STORAGE").strip():
+    if any(_env_get(env, key).strip() for key in T3_FILE_STORAGE_ENVS):
         return True
     gemini_home = _env_get(env, "GEMINI_HOME").strip()
     if not gemini_home:
@@ -53,9 +57,8 @@ def t3_injected_env(env: Mapping[str, str]) -> tuple[str, ...]:
         names.extend(_matching_keys(env, "SSH_CONNECTION") or ["SSH_CONNECTION"])
     if T3_BROWSER_MARKER in _env_get(env, "BROWSER"):
         names.extend(_matching_keys(env, "BROWSER") or ["BROWSER"])
-    names.extend(
-        _matching_keys(env, "AGY_ACP_FORCE_FILE_STORAGE") or ["AGY_ACP_FORCE_FILE_STORAGE"]
-    )
+    for key in T3_FILE_STORAGE_ENVS:
+        names.extend(_matching_keys(env, key) or [key])
     if _in_t3_antigravity_profile(env):
         names.extend(_matching_keys(env, "GEMINI_HOME") or ["GEMINI_HOME"])
     return tuple(names)

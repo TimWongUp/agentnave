@@ -536,7 +536,11 @@ def test_provider_environment_drops_only_what_t3_injected(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     t3_home = tmp_path / "t3"
-    for name in ("ANTIGRAVITY_APP_DATA_DIR", "AGY_ACP_FORCE_FILE_STORAGE"):
+    for name in (
+        "ANTIGRAVITY_APP_DATA_DIR",
+        "AGY_ACP_FORCE_FILE_STORAGE",
+        "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+    ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("T3CODE_HOME", str(t3_home))
     monkeypatch.setenv("SSH_CONNECTION", "127.0.0.1 0 127.0.0.1 0")
@@ -556,8 +560,10 @@ def test_provider_environment_drops_only_what_t3_injected(
     assert env["GEMINI_HOME"] == str(tmp_path / "my-gemini")
 
     # File-backed credential storage marks T3's profile, whatever GEMINI_HOME it names.
-    monkeypatch.setenv("AGY_ACP_FORCE_FILE_STORAGE", "1")
-    assert not {"AGY_ACP_FORCE_FILE_STORAGE", "GEMINI_HOME"} & set(provider_environment(("agy",)))
+    for storage_var in ("AGY_ACP_FORCE_FILE_STORAGE", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"):
+        monkeypatch.setenv(storage_var, "1")
+        assert not {storage_var, "GEMINI_HOME"} & set(provider_environment(("agy",)))
+        monkeypatch.delenv(storage_var, raising=False)
 
 
 @pytest.mark.parametrize("value", [None, False, True])
@@ -1226,12 +1232,15 @@ def test_antigravity_adapter_strips_host_and_t3_acp_env(
 ) -> None:
     monkeypatch.delenv("ANTIGRAVITY_APP_DATA_DIR", raising=False)
     monkeypatch.delenv("AGY_ACP_FORCE_FILE_STORAGE", raising=False)
+    monkeypatch.delenv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", raising=False)
     monkeypatch.delenv("GEMINI_HOME", raising=False)
     adapter = AntigravityAdapter()
     plain = adapter.prepare(request(tmp_path, "antigravity", provider_options=AGY_YOLO))
     assert "ANTIGRAVITY_CONVERSATION_ID" in plain.unset_env
     assert "ANTIGRAVITY_LS_ADDRESS" in plain.unset_env
     assert "ANTIGRAVITY_APP_DATA_DIR" in plain.unset_env
+    assert "AGY_ACP_FORCE_FILE_STORAGE" in plain.unset_env
+    assert "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" in plain.unset_env
     assert "GEMINI_HOME" not in plain.unset_env
 
     monkeypatch.setenv("ANTIGRAVITY_APP_DATA_DIR", str(tmp_path / "profile/antigravity-acp"))
