@@ -114,6 +114,24 @@
 .u-body { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .u-card { background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; min-width: 0; }
 
+/* Subscription quota cards (ADR-0145) */
+.u-quota { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.u-quota[hidden] { display: none; }
+.u-q-card { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; align-content: start; padding: 12px 14px; }
+.u-q-name { grid-column: 1 / -1; display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 12.5px; font-weight: 600; }
+.u-q-name span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.u-q-win { --tone: var(--accent); display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.u-q-win[data-tone="warn"] { --tone: var(--warn); }
+.u-q-win[data-tone="bad"] { --tone: var(--bad); }
+.u-q-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--muted); }
+.u-q-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.u-q-pct { color: var(--ink); font-size: 13px; font-weight: 650; }
+.u-q-bar { display: block; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.u-q-fill { display: block; height: 100%; border-radius: 3px; background: var(--tone); }
+.u-q-reset { min-height: 1em; color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.u-q-note { grid-column: 1 / -1; margin: 0; color: var(--muted); font-size: 12px; }
+.u-q-note.error { color: var(--bad); }
+
 /* 4-column compact sparkline KPIs */
 .u-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 12px 0; }
 .u-kpi { padding: 0 14px; border-left: 1px solid var(--line); min-width: 0; }

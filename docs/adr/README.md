@@ -103,7 +103,7 @@
 | 0102 | [Antigravity 交互运行采用原生状态事件](0102-agy-native-status.md) | 部分修订 | 0141 |
 | 0103 | [办公室里开 agent，终端与它的工作区对应](0103-tray-embedded-terminal.md) | 部分修订 | 0105、0108、0109、0111、0113、0132、0139 |
 | 0104 | [App 内 boss 由 App 提示收件](0104-in-app-boss-push.md) | 部分修订 | 0105、0107、0114、0139 |
-| 0106 | [托盘拥有本机 CLI 用量统计与折算花费面板](0106-tray-usage-panel.md) | 部分修订 | 0129 |
+| 0106 | [托盘拥有本机 CLI 用量统计与折算花费面板](0106-tray-usage-panel.md) | 部分修订 | 0129、0145 |
 | 0107 | [固定档专项不再排除在小事边界外，收尾改为服务语义汇报，顺位回执自带说明](0107-specialist-scope-closing-and-fallback-note.md) | 部分修订 | 0114、0133 |
 | 0108 | [支持按账号隔离运行，第一期开放 Claude](0108-multi-account-isolation.md) | 部分修订 | 0118、0121 |
 | 0113 | [多 agent 聊天桌面端另立项目，AgentNave 保持以 MCP 编排为主](0113-chat-desktop-split-out.md) | 部分修订 | 0115、0139 |
@@ -135,6 +135,7 @@
 | 0141 | [Antigravity 员工派发改用 ACP](0141-antigravity-runs-over-acp.md) | 已接受 | — |
 | 0142 | [通用上下文传输底座](0142-structured-context-transport-base.md) | 已接受 | — |
 | 0143 | [二楼受控协作与高级编排层](0143-layer2-controlled-collab-and-queue.md) | 部分修订 | 0117 |
+| 0145 | [托盘用量页显示各 CLI 的订阅额度](0145-tray-subscription-quota.md) | 已接受 | — |
 
 ## 已取代或撤销
 

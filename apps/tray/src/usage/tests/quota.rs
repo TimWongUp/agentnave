@@ -1,0 +1,173 @@
+use crate::usage::quota::{self, Target};
+use serde_json::json;
+
+const RESET: &str = "2026-12-05T20:20:00.213748+00:00";
+const RESET_MS: i64 = 1_796_502_000_213;
+
+#[test]
+fn claude_reads_its_limits_and_leaves_out_unknown_kinds_and_broken_percentages() {
+    let reply = json!({"subtype": "success", "request_id": "2", "response": {
+        "rate_limits_available": true,
+        "rate_limits": {"limits": [
+            {"kind": "session", "percent": 85, "percent_precise": 84.3, "resets_at": RESET},
+            {"kind": "weekly_all", "percent": 76, "resets_at": null},
+            {"kind": "weekly_scoped", "percent": 12, "resets_at": RESET,
+                "scope": {"model": {"display_name": "Fable"}}},
+            {"kind": "weekly_all", "percent": 1_796_502_000, "resets_at": RESET},
+            {"kind": "spend", "percent": 5, "resets_at": RESET},
+        ]},
+    }});
+    let groups = quota::claude_groups(&reply).unwrap();
+    assert_eq!(
+        groups,
+        vec![json!({"name": null, "windows": [
+            {"minutes": 300, "model": null, "used_percent": 84.3, "resets_at": RESET_MS},
+            {"minutes": 10080, "model": null, "used_percent": 76.0, "resets_at": null},
+            {"minutes": 10080, "model": "Fable", "used_percent": 12.0, "resets_at": RESET_MS},
+        ]})]
+    );
+    let api_key = json!({"subtype": "success", "response": {"rate_limits_available": false}});
+    assert_eq!(
+        quota::claude_groups(&api_key).unwrap_err(),
+        "这个账号没有订阅额度"
+    );
+    assert!(quota::claude_groups(&json!({"subtype": "error", "error": "x"})).is_err());
+}
+
+#[test]
+fn codex_puts_the_main_limit_first_and_converts_seconds() {
+    let window = |used: i64, minutes: i64| json!({"usedPercent": used, "windowDurationMins": minutes, "resetsAt": 1_796_503_428});
+    let reply = json!({"id": 2, "result": {
+        "rateLimits": {"limitId": "codex", "primary": window(0, 300), "secondary": window(25, 10080)},
+        "rateLimitsByLimitId": {
+            "a-model": {"limitId": "a-model", "limitName": "GPT Fast", "primary": window(40, 300),
+                "secondary": null},
+            "codex": {"limitId": "codex", "limitName": null, "primary": window(0, 300),
+                "secondary": window(25, 10080)},
+        },
+    }});
+    let groups = quota::codex_groups(&reply).unwrap();
+    let at = 1_796_503_428_000_i64;
+    assert_eq!(
+        groups,
+        vec![
+            json!({"name": null, "windows": [
+                {"minutes": 300, "model": null, "used_percent": 0.0, "resets_at": at},
+                {"minutes": 10080, "model": null, "used_percent": 25.0, "resets_at": at},
+            ]}),
+            json!({"name": "GPT Fast", "windows": [
+                {"minutes": 300, "model": null, "used_percent": 40.0, "resets_at": at},
+            ]}),
+        ]
+    );
+    let only_main = json!({"id": 2, "result": {"rateLimits": {"primary": window(7, 300)}}});
+    assert_eq!(quota::codex_groups(&only_main).unwrap().len(), 1);
+    assert!(quota::codex_groups(&json!({"id": 2, "error": {"message": "no"}})).is_err());
+}
+
+#[test]
+fn antigravity_turns_what_is_left_into_what_is_used_and_drops_the_epoch() {
+    let reply = json!({"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [
+        {"name": "Gemini Models", "buckets": [
+            {"window": "weekly", "remaining_fraction": 0.25, "reset_time": "2026-12-08T07:03:33Z"},
+            {"window": "5h", "remaining_fraction": 1, "reset_time": "1970-01-01T00:00:00Z"},
+        ]},
+    ]}}});
+    assert_eq!(
+        quota::antigravity_groups(&reply).unwrap(),
+        vec![json!({"name": "Gemini Models", "windows": [
+            {"minutes": 10080, "model": null, "used_percent": 75.0, "resets_at": 1_796_713_413_000_i64},
+            {"minutes": 300, "model": null, "used_percent": 0.0, "resets_at": null},
+        ]})]
+    );
+    assert!(quota::antigravity_groups(&json!({"status": "ERROR"})).is_err());
+}
+
+#[cfg(unix)]
+fn fake(dir: &std::path::Path, name: &str, script: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    std::fs::write(&path, format!("#!/bin/sh\n{script}")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    path
+}
+
+#[cfg(unix)]
+fn target(provider: &'static str, program: std::path::PathBuf, dir: Option<&str>) -> Target {
+    Target {
+        provider,
+        account: "default".to_owned(),
+        label: None,
+        dir: dir.map(std::path::PathBuf::from),
+        program,
+    }
+}
+
+/// The fake CLIs answer and then keep running, as the real ones do while stdin is open: the
+/// query must return on the answer, not on the process ending.
+#[cfg(unix)]
+#[test]
+fn claude_and_codex_are_asked_over_stdin_and_stopped_once_they_answer() {
+    let temp = tempfile::tempdir().unwrap();
+    let claude = fake(
+        temp.path(),
+        "claude",
+        "case \"$*\" in *--strict-mcp-config*disableAllHooks*) ;; *) exit 9;; esac\n\
+         read init; read usage\n\
+         case \"$usage\" in *get_usage*) ;; *) exit 9;; esac\n\
+         echo '{\"type\":\"system\",\"subtype\":\"init\"}'\n\
+         printf '{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\
+         \"request_id\":\"2\",\"response\":{\"rate_limits_available\":true,\"rate_limits\":\
+         {\"limits\":[{\"kind\":\"session\",\"percent\":%s,\"resets_at\":null}]}}}}\\n' \
+         \"$([ \"$CLAUDE_CONFIG_DIR\" = /named ] && echo 9 || echo 1)\"\n\
+         sleep 60\n",
+    );
+    let started = std::time::Instant::now();
+    let named = quota::query(&target("claude", claude.clone(), Some("/named"))).unwrap();
+    assert_eq!(named[0]["windows"][0]["used_percent"], 9.0);
+    let default = quota::query(&target("claude", claude, None)).unwrap();
+    assert_eq!(default[0]["windows"][0]["used_percent"], 1.0);
+
+    let codex = fake(
+        temp.path(),
+        "codex",
+        "[ \"$1\" = app-server ] || exit 9\n\
+         read a; read b; read c\n\
+         case \"$c\" in *rateLimits/read*) ;; *) exit 9;; esac\n\
+         echo '{\"id\":1,\"result\":{}}'\n\
+         echo '{\"id\":2,\"result\":{\"rateLimits\":{\"primary\":{\"usedPercent\":30,\
+         \"windowDurationMins\":300,\"resetsAt\":null}}}}'\n\
+         sleep 60\n",
+    );
+    let groups = quota::query(&target("codex", codex, None)).unwrap();
+    assert_eq!(groups[0]["windows"][0]["used_percent"], 30.0);
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+
+    let silent = fake(temp.path(), "quiet", "exit 0\n");
+    assert_eq!(
+        quota::query(&target("codex", silent, None)).unwrap_err(),
+        "CLI 没有给出额度"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn antigravity_runs_its_usage_command_without_auto_update() {
+    let temp = tempfile::tempdir().unwrap();
+    let agy = fake(
+        temp.path(),
+        "agy",
+        "[ \"$*\" = 'usage --json' ] && [ \"$AGY_CLI_DISABLE_AUTO_UPDATE\" = true ] || exit 9\n\
+         echo '{\"status\":\"SUCCESS\",\"command\":{\"data\":{\"groups\":[{\"name\":\"G\",\
+         \"buckets\":[{\"window\":\"5h\",\"remaining_fraction\":0.5,\"reset_time\":null}]}]}}}'\n",
+    );
+    let groups = quota::query(&target("antigravity", agy, None)).unwrap();
+    assert_eq!(groups[0]["name"], "G");
+    assert_eq!(groups[0]["windows"][0]["used_percent"], 50.0);
+    let old = fake(temp.path(), "old-agy", "echo 'unknown command'\n");
+    assert!(
+        quota::query(&target("antigravity", old, None))
+            .unwrap_err()
+            .contains("1.5.22")
+    );
+}

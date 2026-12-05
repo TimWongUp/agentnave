@@ -178,9 +178,9 @@ function richDom(lang = "zh-CN") {
   makeSeg("u-dim", "dim", ["provider", "family", "model"]);
   makeSeg("u-cache", "cache", ["with", "net"]);
   makeSeg("u-metric", "metric", ["cost", "tokens"]);
-  for (const id of ["u-app", "u-subbar", "u-pop", "u-body", "u-updated", "u-refresh", "u-foot"]) {
+  for (const id of ["u-app", "u-subbar", "u-pop", "u-body", "u-updated", "u-refresh", "u-foot", "u-quota"]) {
     const el = h("div", { id });
-    if (id === "u-pop" || id === "u-foot") el.hidden = true;
+    if (id === "u-pop" || id === "u-foot" || id === "u-quota") el.hidden = true;
     elements.set(id, el);
   }
   const docListeners = {};
@@ -198,9 +198,9 @@ function richDom(lang = "zh-CN") {
   return { h, document, elements, matchesSelector };
 }
 
-function mountUsage({ savedPrefs = {}, lang = "zh-CN" } = {}) {
+function mountUsage({ savedPrefs = {}, lang = "zh-CN", quota = false } = {}) {
   const { h, document, elements } = richDom(lang);
-  const requests = [], storage = new Map(), winListeners = {};
+  const requests = [], posts = [], storage = new Map(), winListeners = {};
   if (Object.keys(savedPrefs).length) storage.set("agentnave.usage", JSON.stringify(savedPrefs));
   let fullModels = false, currentLang = lang;
   const baseCommon = common(lang.startsWith("en"));
@@ -216,7 +216,7 @@ function mountUsage({ savedPrefs = {}, lang = "zh-CN" } = {}) {
     cliName: p => ({ claude: "Claude Code", codex: "Codex", antigravity: "Antigravity", grok: "Grok", deepseek: "DeepSeek Harness", codebuddy: "CodeBuddy", hermes: "Hermes" }[p] || p),
     hostTile: p => h("span.u-tile-stub", { "data-p": p }),
     modelName: m => (fullModels ? m : m.split("/").pop() || m),
-    post: async () => ({}),
+    post: async path => { posts.push(path); return {}; },
     load: path => new Promise((resolve, reject) => requests.push({ path, resolve, reject })),
   };
   const context = vm.createContext({
@@ -233,7 +233,7 @@ function mountUsage({ savedPrefs = {}, lang = "zh-CN" } = {}) {
     clearTimeout() {},
   });
   context.window.window = context.window;
-  for (const file of ["usage-picker.js", "usage-chart.js", "usage.js"]) vm.runInContext(source(file), context);
+  for (const file of ["usage-picker.js", "usage-chart.js", "usage.js", ...(quota ? ["usage-quota.js"] : [])]) vm.runInContext(source(file), context);
 
   const answer = async (idx, payload) => {
     requests[idx].resolve(payload);
@@ -242,7 +242,7 @@ function mountUsage({ savedPrefs = {}, lang = "zh-CN" } = {}) {
   };
   const body = elements.get("u-body");
   return {
-    AN, document, elements, body, requests, storage, winListeners,
+    AN, document, elements, body, requests, posts, storage, winListeners,
     answer,
     setFullModels: v => { fullModels = v; for (const fn of winListeners["agentnave:model-names"] || []) fn(); },
     setLangMsg: next => {
@@ -398,8 +398,33 @@ test("common.js CLI map covers all new providers cleanly", () => {
   assert.ok(api.L);
 });
 
+test("quota cards show each window's share and reset time, failures and checks, and refresh with the page", async () => {
+  const app = mountUsage({ quota: true });
+  const now = Date.now();
+  app.requests.find(r => r.path === "/app/usage/quota").resolve({ accounts: [
+    { provider: "claude", account: "work", label: "Work", running: false, error: null, groups: [{ name: null, windows: [
+      { minutes: 300, model: null, used_percent: 84.3, resets_at: now + 90 * 60000 },
+      { minutes: 10080, model: "Fable", used_percent: 12, resets_at: null },
+    ] }] },
+    { provider: "antigravity", account: "default", label: null, running: false, error: "查询超时", groups: [] },
+    { provider: "codex", account: "default", label: null, running: true, error: null, groups: [] },
+  ] });
+  await flush(); await flush();
+  const root = app.elements.get("u-quota");
+  assert.equal(root.hidden, false);
+  const cards = app.find(".u-q-card", root);
+  assert.equal(cards.length, 3);
+  assert.equal(text(cards[0]), "Claude Code · Work|5 小时|84%|1 小时 30 分后重置|每周 · Fable|12%");
+  assert.deepEqual(app.find(".u-q-win", cards[0]).map(w => w.getAttribute("data-tone")), ["warn", "ok"]);
+  assert.equal(text(cards[1]), "Antigravity|查询超时");
+  assert.equal(text(cards[2]), "Codex|查询中…");
+  app.clickRefresh();
+  await flush();
+  assert.ok(app.posts.includes("/app/usage/quota/refresh"));
+});
+
 test("usage HTML, CSS and JS contain zero inline style attributes", () => {
-  for (const f of ["usage.html", "usage-picker.js", "usage-chart.js", "usage.js"]) {
+  for (const f of ["usage.html", "usage-picker.js", "usage-chart.js", "usage.js", "usage-quota.js"]) {
     const content = source(f);
     assert.equal(/\bstyle\s*=/.test(content), false, `${f} must not contain inline style=`);
     assert.equal(/\.cssText\b/.test(content), false, `${f} must not assign style.cssText`);

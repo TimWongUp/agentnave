@@ -142,6 +142,7 @@ fn usage_asset(resource: &str) -> Response {
         "usage.js" => script(include_bytes!("../../ui/usage.js")),
         "usage-picker.js" => script(include_bytes!("../../ui/usage-picker.js")),
         "usage-chart.js" => script(include_bytes!("../../ui/usage-chart.js")),
+        "usage-quota.js" => script(include_bytes!("../../ui/usage-quota.js")),
         _ => Response::not_found(),
     }
 }
