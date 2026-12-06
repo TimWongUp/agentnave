@@ -413,8 +413,8 @@ fn an_answer_without_any_window_is_a_failure() {
 #[test]
 fn the_page_gets_the_address_masked() {
     assert_eq!(
-        quota::masked("timwong@hotmail.com").as_deref(),
-        Some("ti***@hotmail.com")
+        quota::masked("alice@example.com").as_deref(),
+        Some("al***@example.com")
     );
     assert_eq!(quota::masked("a@b.c").as_deref(), Some("a***@b.c"));
     assert_eq!(quota::masked("no-at"), None);
