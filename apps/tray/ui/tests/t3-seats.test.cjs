@@ -1003,3 +1003,150 @@ test("hasCandidates ignores retained legacy t3-seats.json review entries when re
   assert.equal(h.t3((t) => t.hasCandidates()), false);
   assert.equal(h.t3((t) => t.enabled()), false);
 });
+
+test("collapsed T3 seat rows surface bad and partial candidate health badges, disambiguate duplicate names, and flag mismatched option IDs", async () => {
+  const t3 = structuredClone(SAMPLE_T3);
+  t3.instances.find((x) => x.instance === "grok").stale = true;
+  t3.instances.push({
+    instance: "acpRegistry_grok",
+    driver: "acpRegistry",
+    name: "Grok",
+    available: true,
+    stale: false,
+    models: [
+      {
+        slug: "grok-4.7",
+        name: "Grok 4.7",
+        legacy: false,
+        hidden: false,
+        default: true,
+        reasoning: { id: "reasoning_effort", label: "Reasoning Effort", options: [{ value: "high", label: "High" }] },
+      },
+    ],
+  });
+  const doc = {
+    version: 1,
+    enabled: true,
+    seats: [
+      // explorer: easy healthy, medium partial (one healthy + one stale grok) -> warning badge.
+      {
+        id: "t3-e1",
+        kind: "explorer",
+        role: "通用探索",
+        description: "读代码",
+        access: "read",
+        difficulty: "easy",
+        candidates: [{ instance: "codex", model: "gpt-6.2-astra", options: [] }],
+      },
+      {
+        id: "t3-e2",
+        kind: "explorer",
+        role: "通用探索",
+        description: "读代码",
+        access: "read",
+        difficulty: "medium",
+        candidates: [
+          { instance: "codex", model: "gpt-6.2-astra", options: [] },
+          { instance: "grok", model: "grok-4", options: [] },
+        ],
+      },
+      // worker: easy healthy, medium has ONLY stale grok -> partial tier unavailable (bad badge).
+      {
+        id: "t3-w1",
+        kind: "worker",
+        role: "通用执行",
+        description: "改代码",
+        access: "write",
+        difficulty: "easy",
+        candidates: [{ instance: "codex", model: "gpt-6.2-astra", options: [] }],
+      },
+      {
+        id: "t3-w2",
+        kind: "worker",
+        role: "通用执行",
+        description: "改代码",
+        access: "write",
+        difficulty: "medium",
+        candidates: [{ instance: "grok", model: "grok-4", options: [] }],
+      },
+      // custom card: ONLY candidate has mismatched reasoning option id -> unavailable (bad badge).
+      {
+        id: "t3-c1",
+        kind: "custom",
+        role: "社媒调研",
+        description: "社媒调研",
+        access: "read",
+        difficulty: "easy",
+        candidates: [{ instance: "acpRegistry_grok", model: "grok-4.7", options: [{ id: "reasoningEffort", value: "high" }] }],
+      },
+      // image card: healthy row -> no badge.
+      {
+        id: "t3-img1",
+        kind: "image",
+        role: "写实",
+        description: "写实",
+        access: "write",
+        candidates: [{ instance: "codex", model: "gpt-6.2-astra", options: [] }],
+      },
+    ],
+    review: {},
+  };
+  const h = makeHarness({ t3State: { document: doc, error: null, t3 } });
+  await h.t3((t) => t.load());
+
+  const rows = h.run('$("t3-seats-section")').children.flatMap((g) => (g.className?.includes("t3-seat-list") ? g.children[0].children : []));
+  const byCid = (name) => rows.find((r) => JSON.stringify(r).includes(name)).dataset.cid;
+  const explorerStatus = h.find(`t3/${byCid("通用探索")}/status`);
+  const workerStatus = h.find(`t3/${byCid("通用执行")}/status`);
+  const customStatus = h.find(`t3/${byCid("社媒调研")}/status`);
+  const imageStatus = h.find(`t3/${byCid("生图工位")}/status`);
+
+  assert.equal(explorerStatus.children[0], "有候选不可用");
+  assert.equal(explorerStatus.dataset.status, "warning");
+  assert.equal(workerStatus.children[0], "部分不可用");
+  assert.equal(workerStatus.dataset.status, "bad");
+  assert.equal(customStatus.children[0], "不可用");
+  assert.equal(customStatus.dataset.status, "bad");
+  assert.equal(imageStatus, null);
+
+  // Expanding worker shows both Groks disambiguated by instance ID.
+  const workerCid = byCid("通用执行");
+  h.find(`t3/${workerCid}/toggle`).listeners.click();
+  const instOpts = h.find(`t3/${workerCid}/medium/c0/instance`).children.flat().map((o) => [o.attrs.value, o.children[0]]);
+  assert.ok(instOpts.some(([v, text]) => v === "acpRegistry_grok" && text === "Grok · acpRegistry_grok"));
+  assert.ok(instOpts.some(([v, text]) => v === "grok" && text === "Grok · grok（T3 未列出）"));
+
+  // Expanding custom card shows mismatched reasoning option ID as unlisted, and picking High fixes its id.
+  const customCid = byCid("社媒调研");
+  h.find(`t3/${customCid}/toggle`).listeners.click();
+  const reasonSel = h.find(`t3/${customCid}/easy/c0/reasoning`);
+  const reasonOpts = reasonSel.children.flat().map((o) => [o.attrs.value, o.children[0], Object.hasOwn(o.attrs, "selected")]);
+  assert.ok(reasonOpts.some(([v, text, sel]) => v === "reasoningEffort:high" && text.includes("T3 未列出") && sel));
+  reasonSel.listeners.change({ target: { value: "high" } });
+  const fixedSeat = h.doc().seats.find((s) => s.id === "t3-c1");
+  assert.deepEqual(fixedSeat.candidates[0].options, [{ id: "reasoning_effort", value: "high" }]);
+  assert.equal(h.find(`t3/${customCid}/status`), null);
+});
+
+test("collapsed general decision seat rows surface status badges when a CLI is disabled or model is unlisted", async () => {
+  const decisionDoc = {
+    version: 1,
+    source: { provider: "deepseek", model: "deepseek-chat" },
+    seats: [
+      { id: "s1", kind: "worker", role: "通用执行", description: "改代码", access: "write", difficulty: "easy", provider: "codex", model: "missing-model" },
+    ],
+  };
+  const h = makeHarness({
+    t3State: { document: null, error: null, t3: { detected: false, instances: [] } },
+    decisionState: { document: decisionDoc, error: null, key_set: true, key_error: null },
+  });
+  h.run('AN.settings.detected.codex = { ok: true, models: ["gpt-6.2-sol"] };');
+  await h.run("window.AgentNaveDecisionSeats.load()");
+  const panel = h.run("window.AgentNaveDecisionSeats.panel()");
+  const rows = panel.children.flatMap((g) => (g.className?.includes("decision-seat-list") ? g.children[0].children : []));
+  assert.equal(rows.length, 1);
+  const cid = rows[0].dataset.cid;
+  const serialized = JSON.stringify(rows[0]);
+  assert.ok(serialized.includes(`decision/${cid}/status`));
+  assert.ok(serialized.includes("不可用"));
+});
