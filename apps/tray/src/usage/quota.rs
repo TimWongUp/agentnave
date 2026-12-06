@@ -63,7 +63,8 @@ fn targets() -> Vec<Target> {
             .map(PathBuf::from)
     };
     let home = dirs::home_dir().unwrap_or_default();
-    let claude_accounts: Vec<_> = crate::accounts::read(&crate::data_files::data_root())
+    let data_root = crate::data_files::data_root();
+    let claude_accounts: Vec<_> = crate::accounts::read(&data_root)
         .unwrap_or_default()
         .into_iter()
         .filter(|account| account.provider == "claude")
@@ -93,7 +94,8 @@ fn targets() -> Vec<Target> {
             targets.push(Target {
                 provider,
                 account: "default".to_owned(),
-                label: None,
+                // The name the user gave the default account, if any.
+                label: crate::accounts::default_label(&data_root, provider),
                 dir: (provider == "grok").then(|| home.join(".grok")),
                 program,
                 spends,
