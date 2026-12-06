@@ -235,11 +235,13 @@ fn a_period_counts_the_sessions_and_models_the_account_pays_for() {
     let now = RESET_MS;
     let from = now - 2 * 24 * 60 * 60_000;
     let root = temp.path().to_string_lossy().into_owned();
-    let me = temp.path().join("me");
+    // The default folder signs in through the file beside it, whatever `.claude.json` it holds.
+    let me = temp.path().join(".claude");
     let desktop = temp.path().join("desktop");
     std::fs::create_dir_all(&me).unwrap();
+    std::fs::write(me.join(".claude.json"), r#"{"firstStartTime":"x"}"#).unwrap();
     std::fs::write(
-        me.join(".claude.json"),
+        temp.path().join(".claude.json"),
         r#"{"oauthAccount":{"accountUuid":"acct-me"}}"#,
     )
     .unwrap();
@@ -257,8 +259,8 @@ fn a_period_counts_the_sessions_and_models_the_account_pays_for() {
         std::fs::write(org.join(file), format!(r#"{{"cliSessionId":"{session}"}}"#)).unwrap();
     }
     for (path, provider) in [
-        (format!("{root}/me/projects/-p/own.jsonl"), "claude"),
-        (format!("{root}/me/projects/-p/lent.jsonl"), "claude"),
+        (format!("{root}/.claude/projects/-p/own.jsonl"), "claude"),
+        (format!("{root}/.claude/projects/-p/lent.jsonl"), "claude"),
         (
             format!("{root}/clean/projects/-p/side/subagents/agent-1.jsonl"),
             "claude",
@@ -346,7 +348,32 @@ fn a_period_counts_the_sessions_and_models_the_account_pays_for() {
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .unwrap();
-    assert_eq!(kept, ("personal".to_owned(), end / 60_000 * 60_000, 1100));
+    assert_eq!(
+        kept,
+        (
+            "personal".to_owned(),
+            (end + 30_000) / 60_000 * 60_000,
+            1100
+        )
+    );
+    // The same reset read a moment earlier is the same period.
+    let mut again = vec![week(None, 40.0)];
+    again[0]["windows"][1]["resets_at"] = json!(end - 400);
+    period::add(
+        &conn,
+        &period::Spender {
+            provider: "claude",
+            account: "personal",
+            folders: &folders,
+            desktop: std::slice::from_ref(&desktop),
+        },
+        &mut again,
+        now,
+    );
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM quota_periods", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 1);
     let mut codex = vec![week(None, 5.0), week(Some("GPT Fast"), 5.0)];
     period::add(
         &conn,

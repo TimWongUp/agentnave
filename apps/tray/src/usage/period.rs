@@ -55,22 +55,19 @@ fn weekly(provider: &str, group: &Value) -> Option<(i64, f64)> {
 }
 
 /// The Claude account a folder signs in to, as its `.claude.json` names it; the default
-/// `~/.claude` keeps that file beside it, as `~/.claude.json`.
+/// `~/.claude` signs in through the file beside it, `~/.claude.json`, and may hold a
+/// `.claude.json` of its own that names no account.
 fn account_id(folder: &Path) -> Option<String> {
-    let inside = folder.join(".claude.json");
-    let file = if inside.is_file() {
-        inside
-    } else if folder.file_name()? == ".claude" {
-        folder.parent()?.join(".claude.json")
-    } else {
-        return None;
+    let named = |file: PathBuf| {
+        let config: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+        config["oauthAccount"]["accountUuid"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
     };
-    let config = std::fs::read(file).ok()?;
-    let config: Value = serde_json::from_slice(&config).ok()?;
-    config["oauthAccount"]["accountUuid"]
-        .as_str()
-        .filter(|id| !id.is_empty())
-        .map(str::to_owned)
+    named(folder.join(".claude.json")).or_else(|| {
+        (folder.file_name()? == ".claude").then(|| named(folder.parent()?.join(".claude.json")))?
+    })
 }
 
 fn path_text(path: &Path) -> String {
@@ -223,8 +220,8 @@ pub(super) fn add(conn: &Connection, spender: &Spender, groups: &mut [Value], no
                     spender.provider,
                     spender.account,
                     name.as_deref().unwrap_or_default(),
-                    // A reset reported to the millisecond may drift between readings.
-                    end / 60_000 * 60_000,
+                    // A reset reported to the millisecond drifts either way between readings.
+                    (end + 30_000) / 60_000 * 60_000,
                     used,
                     cost,
                     tokens,
