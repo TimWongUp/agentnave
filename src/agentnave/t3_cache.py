@@ -254,8 +254,16 @@ def _check_with_state(
         and checked_at is not None
         and checked_at < state.runtime_started_at
     )
+    # T3 stops polling healthy instances after its startup check, so one checked since the
+    # running server started is current however long ago that was.
+    checked_since_start = (
+        state.runtime_started_at is not None
+        and checked_at is not None
+        and checked_at >= state.runtime_started_at
+    )
     aged_out = (
-        state.latest_checked_at is not None
+        not checked_since_start
+        and state.latest_checked_at is not None
         and checked_at is not None
         and (state.latest_checked_at - checked_at) > _STALE_AFTER_SECS
     )

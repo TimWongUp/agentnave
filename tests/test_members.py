@@ -2503,6 +2503,12 @@ def test_t3_cache_excludes_disabled_removed_and_stale_instances(
     assert check_instance("aged_builtin", "m", now=now).available is False
     # Within 24h and without server-runtime.json, grok stays available until > 24h.
     assert check_instance("grok", "grok-4.7", now=now).available is True
+    # A long-running T3 checked aged_builtin after it started and stopped polling it -> current.
+    (userdata / "server-runtime.json").write_text(
+        json.dumps({"startedAt": "2026-12-03T09:00:00Z"}),
+        encoding="utf-8",
+    )
+    assert check_instance("aged_builtin", "m", now=now).available is True
 
 
 @pytest.mark.parametrize(

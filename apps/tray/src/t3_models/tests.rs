@@ -387,6 +387,34 @@ fn settings_and_runtime_detect_disabled_removed_and_missed_startup_instances() {
         .find(|item| item["instance"] == "grok")
         .unwrap();
     assert_eq!(grok_grace["stale"], false);
+
+    // A T3 server running for days checked grok once after it started and stopped polling it:
+    // more than 24h behind the newest check, yet still current.
+    write_json(
+        &t3.join("userdata/server-runtime.json"),
+        &json!({"startedAt": "2026-12-03T09:00:00Z"}),
+    );
+    write_json(
+        &caches.join("grok.json"),
+        &json!({
+            "instanceId": "grok",
+            "driver": "grok",
+            "displayName": "Grok",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "checkedAt": "2026-12-03T10:00:00Z",
+            "models": [{"slug": "grok-4.7", "name": "Grok 4.7"}]
+        }),
+    );
+    let long_running = read_from(t3);
+    let grok_long = long_running["instances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["instance"] == "grok")
+        .unwrap();
+    assert_eq!(grok_long["stale"], false);
 }
 
 #[test]

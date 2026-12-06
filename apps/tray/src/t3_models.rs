@@ -338,10 +338,17 @@ pub fn read_from(t3_home: &Path) -> Value {
                     (Some(started), Some(ts)) => ts < started,
                     _ => false,
                 };
-            let aged_out = match (latest, item.checked_at) {
-                (Some(max_ts), Some(ts)) => max_ts - ts > STALE_AFTER_SECS,
-                _ => false,
-            };
+            // T3 stops polling healthy instances after its startup check, so one checked since
+            // the running server started is current however long ago that was.
+            let checked_since_start = matches!(
+                (runtime_started_at, item.checked_at),
+                (Some(started), Some(ts)) if ts >= started
+            );
+            let aged_out = !checked_since_start
+                && match (latest, item.checked_at) {
+                    (Some(max_ts), Some(ts)) => max_ts - ts > STALE_AFTER_SECS,
+                    _ => false,
+                };
             (removed_custom || missed_startup || aged_out, item)
         })
         .collect();
