@@ -1,4 +1,4 @@
-use crate::usage::quota::{self, Target};
+use crate::usage::quota;
 use serde_json::json;
 
 const RESET: &str = "2026-12-05T20:20:00.213748+00:00";
@@ -93,8 +93,8 @@ fn fake(dir: &std::path::Path, name: &str, script: &str) -> std::path::PathBuf {
 }
 
 #[cfg(unix)]
-fn target(provider: &'static str, program: std::path::PathBuf, dir: Option<&str>) -> Target {
-    Target {
+fn target(provider: &'static str, program: std::path::PathBuf, dir: Option<&str>) -> quota::Target {
+    quota::Target {
         provider,
         account: "default".to_owned(),
         label: None,
