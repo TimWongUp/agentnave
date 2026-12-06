@@ -107,7 +107,7 @@ fn clean_accounts_get_a_bare_folder_per_cli_and_share_the_id_sequence() {
     // A repository under the home folder must not hand the clean Claude the usual global rules.
     let settings: Value =
         serde_json::from_slice(&fs::read(claude.dir.join("settings.json")).unwrap()).unwrap();
-    let rules = fs::canonicalize(home.path()).unwrap().join(".claude");
+    let rules = real(home.path()).join(".claude");
     assert_eq!(
         settings["claudeMdExcludes"],
         json!([
@@ -231,6 +231,26 @@ fn the_page_creates_a_clean_account_without_syncing_and_removes_it() {
     assert_eq!(removed["deleted"], true);
     assert_eq!(removed["state"]["clean"], json!([]));
     assert!(!dir.exists());
+}
+
+#[test]
+fn an_account_a_clean_one_shares_is_not_removed_or_unsynced() {
+    let (root, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    create(root.path(), home.path(), "工作").unwrap();
+    create_clean(root.path(), home.path(), "claude", "干净", Some("a1")).unwrap();
+    let (status, reply) = post(
+        root.path(),
+        home.path(),
+        "/app/accounts/remove",
+        json!({"id": "a1", "delete_dir": false}),
+    );
+    assert_eq!(status, 409, "{reply}");
+    assert!(
+        read(root.path())
+            .unwrap()
+            .iter()
+            .any(|account| account.id == "a1")
+    );
 }
 
 #[test]

@@ -379,19 +379,19 @@ fn clean_accounts_are_scanned_where_their_clis_keep_sessions() {
         // A named account's folder is a host's and found that way already.
         account("a4", "claude", Kind::Named),
     ]);
-    let found: Vec<(&str, String, usize)> = roots
+    let found: Vec<(&str, PathBuf, usize)> = roots
         .iter()
-        .map(|(provider, path, depth)| (*provider, path.display().to_string(), *depth))
+        .map(|(provider, path, depth)| (*provider, path.clone(), *depth))
         .collect();
     assert_eq!(
         found,
         [
-            ("claude", "/m/claude/a1/projects".to_owned(), 4),
-            ("codex", "/m/codex/a2/sessions".to_owned(), 5),
-            ("codex", "/m/codex/a2/archived_sessions".to_owned(), 2),
+            ("claude", PathBuf::from("/m/claude/a1/projects"), 4),
+            ("codex", PathBuf::from("/m/codex/a2/sessions"), 5),
+            ("codex", PathBuf::from("/m/codex/a2/archived_sessions"), 2),
             (
                 "antigravity",
-                "/m/antigravity/a3/.gemini/antigravity-cli/brain".to_owned(),
+                PathBuf::from("/m/antigravity/a3/.gemini/antigravity-cli/brain"),
                 5
             ),
         ]

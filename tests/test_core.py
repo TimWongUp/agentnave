@@ -1610,10 +1610,17 @@ def test_a_clean_account_cools_down_with_the_account_it_shares(tmp_path: Path) -
     provider_health.check(root, [("claude", "clean-work", "m")])
     provider_health.record(root, "claude", "auth", account="clean-work")
     assert ("claude", "clean-work", None) in provider_health.active(root)
-    # Clearing a clean account's cooldown clears the original's quota record with it.
+    # Clearing a clean account's cooldown clears the original's quota record with it, while the
+    # original's own login failure stays.
     provider_health.record(root, "claude", "quota", "m", account="clean-work")
     assert provider_health.clear(root, "claude", account="clean-work")
-    assert provider_health.active(root) == {}
+    assert set(provider_health.active(root)) == {("claude", "work", None)}
+    # So does a success of the clean account on that model.
+    provider_health.clear(root, "claude", account="work")
+    provider_health.record(root, "claude", "auth", account="work")
+    provider_health.record(root, "claude", "quota", "m", account="clean-work")
+    provider_health.clear(root, "claude", "m", all_models=False, account="clean-work")
+    assert set(provider_health.active(root)) == {("claude", "work", None)}
 
 
 def test_provider_quota_extends_only_for_later_explicit_reset(tmp_path: Path) -> None:

@@ -218,6 +218,19 @@ fn remove(ctx: &Context, app: Option<&AppHandle>, payload: &Value) -> Response {
         Ok(account) => account,
         Err(reply) => return reply,
     };
+    // A clean account sharing this one's quota would name an account that is gone; nothing is
+    // touched until that is settled.
+    let shared = super::read(ctx.root).map(|all| {
+        all.iter()
+            .any(|other| other.shares.as_deref() == Some(account.id.as_str()))
+    });
+    match shared {
+        Ok(true) => {
+            return Response::error(409, "有干净账号与这个账号共用额度，先删除那些干净账号");
+        }
+        Ok(false) => {}
+        Err(error) => return Response::error(500, &error),
+    }
     let delete = payload["delete_dir"].as_bool().unwrap_or(false);
     if delete {
         // Everything that could still be using the folder is checked before anything changes.

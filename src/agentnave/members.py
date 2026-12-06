@@ -984,6 +984,8 @@ def _account_listings(
             available = False
             reason = full_reason(item.provider, item.id, limit)
         else:
+            # A clean account is cooled by its original's quota records too (ADR-0144).
+            original = accounts.quota_account(item.provider, item.id)
             cooling = [
                 provider_health.reason(
                     item.provider,
@@ -992,7 +994,12 @@ def _account_listings(
                     account=item.id,
                 )
                 for (provider, account, target), health in active_health.items()
-                if provider == item.provider and account == item.id and target is not None
+                if provider == item.provider
+                and target is not None
+                and (
+                    account == item.id
+                    or (account == original != item.id and health["code"] == "quota")
+                )
             ]
             if cooling:
                 reason = "; ".join(cooling)

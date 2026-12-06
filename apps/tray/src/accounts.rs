@@ -484,9 +484,7 @@ fn without_home_rules(provider: &str, kind: Kind, home: &Path, dir: &Path) -> Re
     if provider != "claude" || kind != Kind::Clean {
         return Ok(());
     }
-    let rules = fs::canonicalize(home)
-        .unwrap_or_else(|_| home.to_owned())
-        .join(".claude");
+    let rules = real(home).join(".claude");
     let settings = serde_json::json!({
         "claudeMdExcludes": [
             rules.join("CLAUDE.md").display().to_string(),

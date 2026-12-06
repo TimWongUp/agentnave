@@ -3247,6 +3247,22 @@ def test_a_clean_account_is_named_with_its_mark(
     assert accounts.label_of("gone") == "gone"
 
 
+def test_a_clean_account_lists_its_originals_model_quota_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """list_members shows the quota stop a clean account would meet at dispatch (ADR-0144)."""
+    from agentnave import members, provider_health
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    sample = APP_FILES / "accounts" / "valid-clean-accounts.json"
+    (tmp_path / "accounts.json").write_bytes(sample.read_bytes())
+    provider_health.record(tmp_path, "claude", "quota", "m", account="work")
+    listings = members._account_listings  # pyright: ignore[reportPrivateUsage]
+    listed = {item.id: item for item in listings(provider_health.active(tmp_path), {})}
+    assert listed["clean-claude-work"].reason
+    assert listed["clean-claude"].reason is None
+
+
 def test_codex_saved_spellings_meet_across_settings_files() -> None:
     """A seat saved as `X` matches a pool and settings saved as `codex/X`, and the reverse."""
     for listed, seat in (
