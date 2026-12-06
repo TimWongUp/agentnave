@@ -2386,6 +2386,131 @@ def test_t3_cache_filtering_unknown_passthrough_path_safety_and_privacy(
     assert codex_full.resets_at == datetime(2026, 11, 24, 11, 30, 0, tzinfo=UTC)
 
 
+def test_t3_cache_excludes_disabled_removed_and_stale_instances(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime
+
+    from agentnave.t3_cache import check_instance, probe_for
+
+    home = tmp_path / "t3-home"
+    caches = home / "caches"
+    userdata = home / "userdata"
+    caches.mkdir(parents=True)
+    userdata.mkdir(parents=True)
+    monkeypatch.setenv("T3CODE_HOME", str(home))
+    now = datetime(2026, 12, 5, 14, 25, 0, tzinfo=UTC)
+
+    def write(name: str, payload: object) -> None:
+        (caches / f"{name}.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    write(
+        "acpRegistry_grok",
+        {
+            "instanceId": "acpRegistry_grok",
+            "driver": "acpRegistry",
+            "enabled": True,
+            "installed": True,
+            "status": "ready",
+            "checkedAt": "2026-12-05T14:20:00Z",
+        },
+    )
+    write(
+        "acpRegistry_removed",
+        {
+            "instanceId": "acpRegistry_removed",
+            "driver": "acpRegistry",
+            "enabled": True,
+            "installed": True,
+            "status": "ready",
+            "checkedAt": "2026-12-05T14:19:00Z",
+        },
+    )
+    write(
+        "codex",
+        {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": True,
+            "installed": True,
+            "status": "ready",
+            "checkedAt": "2026-12-05T14:18:00Z",
+        },
+    )
+    write(
+        "cursor",
+        {
+            "instanceId": "cursor",
+            "driver": "cursor",
+            "enabled": True,
+            "installed": True,
+            "status": "ready",
+            "checkedAt": "2026-12-05T14:18:00Z",
+        },
+    )
+    write(
+        "grok",
+        {
+            "instanceId": "grok",
+            "driver": "grok",
+            "enabled": True,
+            "installed": True,
+            "status": "ready",
+            "checkedAt": "2026-12-04T14:31:32Z",
+        },
+    )
+    write(
+        "aged_builtin",
+        {
+            "instanceId": "aged_builtin",
+            "driver": "aged_builtin",
+            "enabled": True,
+            "installed": True,
+            "status": "ready",
+            "checkedAt": "2026-12-03T10:00:00Z",
+        },
+    )
+    (userdata / "settings.json").write_text(
+        json.dumps(
+            {
+                "providerInstances": {
+                    "acpRegistry_grok": {"driver": "acpRegistry", "enabled": True},
+                    "cursor": {"driver": "cursor", "enabled": False},
+                    "disabled_without_cache": {"driver": "pi", "enabled": False},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    (userdata / "server-runtime.json").write_text(
+        json.dumps({"startedAt": "2026-12-04T15:29:21Z"}),
+        encoding="utf-8",
+    )
+
+    probe = probe_for(now=now)
+    assert probe("acpRegistry_grok", "grok-4.7").available is True
+    # Built-in singleton absent from providerInstances stays available while freshly checked.
+    assert probe("codex", "gpt-6.2-sol").available is True
+    # Explicitly disabled in settings.json -> excluded even with enabled cache or absent cache.
+    assert probe("cursor", "c").available is False
+    assert probe("disabled_without_cache", "m").available is False
+    # Custom/ACP instance missing from providerInstances -> excluded immediately.
+    assert probe("acpRegistry_removed", "m").available is False
+    # Retired built-in instance older than server-runtime startedAt -> excluded.
+    assert probe("grok", "grok-4.7").available is False
+    # Fallback > 24h staleness still excludes even when server-runtime.json is removed.
+    (userdata / "server-runtime.json").unlink()
+    assert check_instance("aged_builtin", "m", now=now).available is False
+    # Within 24h and without server-runtime.json, grok stays available until > 24h.
+    assert check_instance("grok", "grok-4.7", now=now).available is True
+    # A long-running T3 checked aged_builtin after it started and stopped polling it -> current.
+    (userdata / "server-runtime.json").write_text(
+        json.dumps({"startedAt": "2026-12-03T09:00:00Z"}),
+        encoding="utf-8",
+    )
+    assert check_instance("aged_builtin", "m", now=now).available is True
+
+
 @pytest.mark.parametrize(
     ("driver", "windows", "stopped", "free"),
     [

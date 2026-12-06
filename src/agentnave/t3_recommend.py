@@ -35,9 +35,9 @@ from agentnave.review_slots import (
 from agentnave.t3_cache import (
     InstanceAvailability,
     InstanceModels,
-    check_instance,
     format_utc,
     instance_models,
+    probe_for,
 )
 from agentnave.t3_seats import (
     T3Candidate,
@@ -785,7 +785,7 @@ async def recommend_t3_seats(
         return spelled(candidate.instance, candidate.model)
 
     cache: dict[tuple[str, str], InstanceAvailability] = {}
-    base_probe = check_instance if probe_instance is None else probe_instance
+    base_probe = probe_for() if probe_instance is None else probe_instance
 
     def probe(instance: str, model: str) -> InstanceAvailability:
         # Quota windows name the model as the instance lists it, like the target T3 receives.
@@ -899,7 +899,7 @@ def catalog_t3_seats(
 ) -> T3RecommendSeatPayload:
     """Return configured T3 task seats and review roles without calling the decision model."""
     cache: dict[tuple[str, str], InstanceAvailability] = {}
-    base_probe = check_instance if probe_instance is None else probe_instance
+    base_probe = probe_for() if probe_instance is None else probe_instance
 
     def probe(instance: str, model: str) -> InstanceAvailability:
         if (instance, model) not in cache:

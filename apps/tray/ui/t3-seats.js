@@ -574,14 +574,17 @@
     const curInst = curInstId ? all.find((x) => x.instance === curInstId) : null;
     const listedInstances = all.filter((inst) => !inst.stale || savedRefs.has(inst.instance) || inst.instance === curInstId);
 
+    const nameCounts = new Map();
+    for (const inst of listedInstances) nameCounts.set(inst.name, (nameCounts.get(inst.name) || 0) + 1);
     const instOptions = [];
     if (unsetLabel !== null || !candidate) instOptions.push(["", unsetLabel ?? L("未设置", "Not set"), false]);
     for (const inst of listedInstances) {
       const isCurrent = inst.instance === curInstId;
+      const baseName = (nameCounts.get(inst.name) || 0) > 1 ? `${inst.name} · ${inst.instance}` : inst.name;
       const suffix = inst.stale ? L("（T3 未列出）", " (Not listed in T3)")
         : !inst.available ? L("（不可用）", " (unavailable)") : "";
       const unusable = inst.stale || !inst.available || !freeModelsOf(inst, taken).length;
-      instOptions.push([inst.instance, `${inst.name}${suffix}`, unusable && !isCurrent]);
+      instOptions.push([inst.instance, `${baseName}${suffix}`, unusable && !isCurrent]);
     }
     if (curInstId && !curInst) instOptions.push([curInstId, unlistedText(curInstId), false]);
 
@@ -627,12 +630,21 @@
     const currentOpt = candidate?.options?.[0] || null;
     if (candidate && (reasoning?.options?.length || currentOpt)) {
       const currentVal = currentOpt?.value || "";
+      const listedOpts = reasoning?.options || [];
+      const idMatches = !currentOpt?.id || !reasoning?.id || currentOpt.id === reasoning.id;
+      const valueListed = Boolean(currentVal) && listedOpts.some((opt) => opt.value === currentVal);
+      const optListed = idMatches && valueListed;
+      const unlistedVal = currentVal && !optListed
+        ? (valueListed ? `${currentOpt.id}:${currentVal}` : currentVal)
+        : null;
       const reasoningOptions = [["", L("默认", "Default"), false]];
-      for (const opt of reasoning?.options || []) reasoningOptions.push([opt.value, opt.label || opt.value, false]);
-      if (currentVal && !(reasoning?.options || []).some((opt) => opt.value === currentVal)) {
-        reasoningOptions.push([currentVal, unlistedText(currentVal), false]);
+      for (const opt of listedOpts) reasoningOptions.push([opt.value, opt.label || opt.value, false]);
+      if (unlistedVal !== null) {
+        reasoningOptions.push([unlistedVal, unlistedText(currentVal), false]);
       }
+      const selectedVal = unlistedVal !== null ? unlistedVal : currentVal;
       const onPickReasoning = (nextVal) => {
+        if (unlistedVal !== null && nextVal === unlistedVal) return;
         if (!nextVal) return onChange({ ...candidate, options: [] });
         const optId = reasoning?.id || currentOpt?.id;
         onChange({ ...candidate, options: optId ? [{ id: optId, value: nextVal }] : [] });
@@ -640,7 +652,7 @@
       controls.push(makeSelect(
         `${key}/reasoning`,
         L(`${rowName}的推理档`, `Reasoning for ${rowName}`),
-        currentVal,
+        selectedVal,
         reasoningOptions,
         onPickReasoning,
       ));
@@ -699,6 +711,47 @@
     return S.summarizeTiers(DIFFICULTIES.map(([level, label]) => [label, primaryModelName(card.seats[level])]));
   }
 
+  function candidateHasIssue(cand) {
+    if (!cand || isBlank(cand)) return false;
+    const inst = instances().find((x) => x.instance === cand.instance);
+    if (!inst || inst.stale || !inst.available) return true;
+    const meta = modelOf(inst, cand.model);
+    if (!meta) return true;
+    const opt = cand.options?.[0];
+    if (opt?.value) {
+      const reasoning = meta.reasoning || null;
+      if (opt.id && reasoning?.id && opt.id !== reasoning.id) return true;
+      if (!(reasoning?.options || []).some((o) => o.value === opt.value)) return true;
+    }
+    return false;
+  }
+
+  function cardStatus(card) {
+    const groups = [];
+    if (card.kind === IMAGE) {
+      for (const [index, row] of (card.rows || []).entries()) {
+        const list = (row.candidates || []).filter((c) => !isBlank(c));
+        if (!list.length) continue;
+        groups.push({
+          label: row.role.trim() || L(`第 ${index + 1} 行`, `Row ${index + 1}`),
+          total: list.length,
+          broken: list.filter(candidateHasIssue).length,
+        });
+      }
+    } else {
+      for (const [level, label] of DIFFICULTIES) {
+        const list = (card.seats[level]?.candidates || []).filter((c) => !isBlank(c));
+        if (!list.length) continue;
+        groups.push({
+          label,
+          total: list.length,
+          broken: list.filter(candidateHasIssue).length,
+        });
+      }
+    }
+    return S.summarizeCardHealth?.(groups) || null;
+  }
+
   function customHeadRow(card, key, title, helpers) {
     return S.customSeatHeadRow({
       key, role: card.role, access: card.access, title, accessOptions: ACCESS, roleMax: ROLE_MAX,
@@ -729,6 +782,7 @@
       access: accessName(accessOf(card)),
       summary: summary.text,
       summaryUnset: summary.unset,
+      status: cardStatus(card),
       invalid: invalidSet.has(card.cid),
       isInvalid: () => problemCids(shownState()?.cards || []).has(card.cid),
       onRemove: isFixed(card) ? null : () => removeCard(card.cid),

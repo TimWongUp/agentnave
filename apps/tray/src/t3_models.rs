@@ -1,10 +1,12 @@
-//! Read-only probe of T3 Code's provider caches and hidden-model preferences (ADR-0121).
+//! Read-only probe of T3 Code's provider caches, settings, and runtime start time (ADR-0121).
 //!
 //! Privacy boundary: only `instanceId`, `driver`, `displayName`, `status`, `installed`, `enabled`,
 //! `auth.status`, `checkedAt`, `models[].{slug, name, isLegacy, isDefault,
-//! capabilities.optionDescriptors}` and `providerModelPreferences.<instanceId>.hiddenModels` are
-//! read. Other `auth` fields (such as emails or workspace IDs) are never read, stored or logged.
-//! T3 Code files are never written.
+//! capabilities.optionDescriptors}` from `caches/*.json`,
+//! `providerModelPreferences.<instanceId>.hiddenModels` and `providerInstances.<instanceId>.enabled`
+//! from `userdata/settings.json`, and `startedAt` from `userdata/server-runtime.json` are read.
+//! Other `auth` or instance fields (such as emails, env vars, tokens, or workspace IDs) are never
+//! read, stored or logged. T3 Code files are never written.
 
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -16,6 +18,15 @@ use std::path::{Path, PathBuf};
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 /// Instances whose `checkedAt` trails the newest instance by more than 24 h are marked stale.
 const STALE_AFTER_SECS: i64 = 24 * 3600;
+/// Grace period after T3 server startup before caches older than `startedAt` count as stale.
+const RUNTIME_REFRESH_GRACE_SECS: i64 = 5 * 60;
+
+#[derive(Default)]
+struct SettingsProbe {
+    hidden_models: HashMap<String, HashSet<String>>,
+    /// Configured `providerInstances` IDs and their explicit `enabled` boolean (never config/env).
+    provider_instances: HashMap<String, Option<bool>>,
+}
 
 struct ParsedInstance {
     instance: String,
@@ -63,32 +74,48 @@ fn read_bounded_json(path: &Path) -> Option<Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
-fn read_hidden_models(t3_home: &Path) -> HashMap<String, HashSet<String>> {
-    let mut out = HashMap::new();
+fn read_settings_probe(t3_home: &Path) -> SettingsProbe {
+    let mut out = SettingsProbe::default();
     let Some(root) = read_bounded_json(&t3_home.join("userdata").join("settings.json")) else {
         return out;
     };
-    let Some(prefs) = root
+    if let Some(prefs) = root
         .get("providerModelPreferences")
         .and_then(Value::as_object)
-    else {
-        return out;
-    };
-    for (instance_id, entry) in prefs {
-        let Some(hidden) = entry.get("hiddenModels").and_then(Value::as_array) else {
-            continue;
-        };
-        let models: HashSet<String> = hidden
-            .iter()
-            .filter_map(Value::as_str)
-            .filter(|slug| !slug.trim().is_empty())
-            .map(str::to_owned)
-            .collect();
-        if !models.is_empty() {
-            out.insert(instance_id.clone(), models);
+    {
+        for (instance_id, entry) in prefs {
+            let Some(hidden) = entry.get("hiddenModels").and_then(Value::as_array) else {
+                continue;
+            };
+            let models: HashSet<String> = hidden
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|slug| !slug.trim().is_empty())
+                .map(str::to_owned)
+                .collect();
+            if !models.is_empty() {
+                out.hidden_models.insert(instance_id.clone(), models);
+            }
+        }
+    }
+    if let Some(instances) = root.get("providerInstances").and_then(Value::as_object) {
+        for (instance_id, entry) in instances {
+            if instance_id.is_empty() || instance_id != instance_id.trim() {
+                continue;
+            }
+            let enabled = entry
+                .as_object()
+                .and_then(|fields| fields.get("enabled"))
+                .and_then(Value::as_bool);
+            out.provider_instances.insert(instance_id.clone(), enabled);
         }
     }
     out
+}
+
+fn read_runtime_started_at(t3_home: &Path) -> Option<i64> {
+    let root = read_bounded_json(&t3_home.join("userdata").join("server-runtime.json"))?;
+    parse_checked_at(root.get("startedAt"))
 }
 
 fn parse_checked_at(raw: Option<&Value>) -> Option<i64> {
@@ -210,10 +237,7 @@ fn extract_model(raw: &Value, hidden: Option<&HashSet<String>>) -> Option<Value>
     }))
 }
 
-fn parse_instance(
-    raw: &Value,
-    hidden_map: &HashMap<String, HashSet<String>>,
-) -> Option<ParsedInstance> {
+fn parse_instance(raw: &Value, settings: &SettingsProbe) -> Option<ParsedInstance> {
     let fields = raw.as_object()?;
     let raw_models = fields.get("models")?.as_array()?;
     let instance = fields
@@ -224,7 +248,9 @@ fn parse_instance(
         .get("driver")
         .and_then(Value::as_str)
         .filter(|driver| !driver.is_empty() && *driver == driver.trim())?;
-    if fields.get("enabled").and_then(Value::as_bool) == Some(false) {
+    if fields.get("enabled").and_then(Value::as_bool) == Some(false)
+        || settings.provider_instances.get(instance) == Some(&Some(false))
+    {
         return None;
     }
     let name = fields
@@ -243,7 +269,7 @@ fn parse_instance(
         && auth_status != Some("unauthenticated")
         && installed != Some(false);
     let checked_at = parse_checked_at(fields.get("checkedAt"));
-    let hidden = hidden_map.get(instance);
+    let hidden = settings.hidden_models.get(instance);
     let mut models: Vec<Value> = raw_models
         .iter()
         .filter_map(|model| extract_model(model, hidden))
@@ -261,7 +287,8 @@ fn parse_instance(
 
 /// Reads T3 Code instances and models from `t3_home` without writing anything.
 pub fn read_from(t3_home: &Path) -> Value {
-    let hidden_map = read_hidden_models(t3_home);
+    let settings = read_settings_probe(t3_home);
+    let runtime_started_at = read_runtime_started_at(t3_home);
     let mut entries: Vec<PathBuf> = fs::read_dir(t3_home.join("caches"))
         .into_iter()
         .flatten()
@@ -272,11 +299,19 @@ pub fn read_from(t3_home: &Path) -> Value {
     entries.sort();
 
     let mut by_id: HashMap<String, ParsedInstance> = HashMap::new();
+    let mut latest: Option<i64> = None;
     for path in entries {
         let Some(raw) = read_bounded_json(&path) else {
             continue;
         };
-        let Some(parsed) = parse_instance(&raw, &hidden_map) else {
+        if let Some(fields) = raw.as_object()
+            && fields.get("instanceId").and_then(Value::as_str).is_some()
+            && fields.get("driver").and_then(Value::as_str).is_some()
+            && let Some(ts) = parse_checked_at(fields.get("checkedAt"))
+        {
+            latest = Some(latest.map_or(ts, |prev| prev.max(ts)));
+        }
+        let Some(parsed) = parse_instance(&raw, &settings) else {
             continue;
         };
         let replace = by_id
@@ -287,15 +322,34 @@ pub fn read_from(t3_home: &Path) -> Value {
         }
     }
 
-    let latest = by_id.values().filter_map(|item| item.checked_at).max();
+    let has_configured = !settings.provider_instances.is_empty();
+    let runtime_settled = match (runtime_started_at, latest) {
+        (Some(started), Some(max_ts)) => max_ts >= started + RUNTIME_REFRESH_GRACE_SECS,
+        _ => false,
+    };
     let mut items: Vec<(bool, ParsedInstance)> = by_id
         .into_values()
         .map(|item| {
-            let stale = match (latest, item.checked_at) {
-                (Some(max_ts), Some(ts)) => max_ts - ts > STALE_AFTER_SECS,
-                _ => false,
-            };
-            (stale, item)
+            let removed_custom = has_configured
+                && item.instance != item.driver
+                && !settings.provider_instances.contains_key(&item.instance);
+            let missed_startup = runtime_settled
+                && match (runtime_started_at, item.checked_at) {
+                    (Some(started), Some(ts)) => ts < started,
+                    _ => false,
+                };
+            // T3 stops polling healthy instances after its startup check, so one checked since
+            // the running server started is current however long ago that was.
+            let checked_since_start = matches!(
+                (runtime_started_at, item.checked_at),
+                (Some(started), Some(ts)) if ts >= started
+            );
+            let aged_out = !checked_since_start
+                && match (latest, item.checked_at) {
+                    (Some(max_ts), Some(ts)) => max_ts - ts > STALE_AFTER_SECS,
+                    _ => false,
+                };
+            (removed_custom || missed_startup || aged_out, item)
         })
         .collect();
     items.sort_by(|(stale_a, a), (stale_b, b)| {

@@ -29,5 +29,5 @@
 - **共写与隔离边界**：
   - `provider-health.json`：**服务与托盘同锁共写**，认证按账号、配额按额度组冷却。
   - 托盘协议写操作一律要求 `X-AgentNave-Action: 1`；不开放非约定监听端口（除 ChatGPT 登录临时回环与 macOS 带令牌视频回环）。
-  - `~/.agentnave-accounts/<provider>/<id>` 位于数据根外，卸载不自动删外部已登记目录。
+  - `~/.agentnave-accounts/<provider>/<id>` 位于数据根外，卸载不自动删外部已登记目录；干净账号只建目录，不同步接入、规则块与 Skill；它与登记的原账号共用单账号并发计数和配额冷却。
   - **预览版（`AGENTNAVE_PREVIEW`）**：只读正式数据根，**拒绝一切改写正式数据根、宿主配置/Skill、账号生命周期、更新与清理的操作，且绝不读取正式 `decision-keys.json`**；偏好/`usage.db`/语音写入独立预览目录（已知例外：内嵌终端内启动的 CLI 仍连正式服务）。

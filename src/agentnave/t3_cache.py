@@ -1,13 +1,18 @@
 """Read-only probe of T3 Code per-instance cache files for candidate filtering (ADR-0121).
 
-Privacy boundary: only `driver`, `enabled`, `installed`, `status`, `auth.status`, `models[].slug`,
-and `usageLimits.windows[].{id, usedPercent, resetsAt, modelIds, providerIds}` are inspected. Other `auth` fields (such as
-emails or account metadata) are never read, stored, logged, or formatted.
+Privacy boundary: only `driver`, `enabled`, `installed`, `status`, `auth.status`, `checkedAt`,
+`models[].slug`, and `usageLimits.windows[].{id, usedPercent, resetsAt, modelIds, providerIds}`
+from `caches/*.json`, `providerInstances.<id>.enabled` from `userdata/settings.json`, and
+`startedAt` from `userdata/server-runtime.json` are inspected. Other `auth` or instance fields
+(such as emails, env vars, tokens, or account metadata) are never read, stored, logged, or
+formatted.
 """
 
 from __future__ import annotations
 
 import json
+import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -18,6 +23,9 @@ from agentnave.t3_quota import exhausted_windows
 
 _MAX_CACHE_BYTES = 4 * 1024 * 1024
 _EXCLUDED_STATUSES = frozenset({"error", "disabled"})
+# Mirror apps/tray/src/t3_models.rs so the tray UI and MCP recommend_seat agree on stale instances.
+_STALE_AFTER_SECS = 24 * 3600
+_RUNTIME_REFRESH_GRACE_SECS = 5 * 60
 
 
 @dataclass(frozen=True)
@@ -87,10 +95,7 @@ def format_utc(moment: datetime) -> str:
     return moment.astimezone(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
-def _load(instance: str, home: Path | None) -> dict[object, object] | None:
-    path = _safe_cache_path(t3_home() if home is None else home, instance)
-    if path is None:
-        return None
+def _read_bounded_dict(path: Path) -> dict[object, object] | None:
     try:
         if not path.is_file() or path.stat().st_size > _MAX_CACHE_BYTES:
             return None
@@ -98,6 +103,93 @@ def _load(instance: str, home: Path | None) -> dict[object, object] | None:
     except (OSError, ValueError, RecursionError):
         return None
     return cast(dict[object, object], loaded) if isinstance(loaded, dict) else None
+
+
+def _parse_timestamp(raw: object) -> float | None:
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return None
+        try:
+            moment = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
+        except ValueError:
+            return None
+        return moment.timestamp() if moment.tzinfo is not None else None
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        value = float(raw)
+        if not math.isfinite(value) or value <= 0.0:
+            return None
+        return value / 1000.0 if value > 1e11 else value
+    return None
+
+
+@dataclass(frozen=True)
+class _HomeState:
+    """Per-request read-only snapshot of T3 settings, runtime start time, and newest cache time."""
+
+    provider_instances: dict[str, bool | None]
+    runtime_started_at: float | None
+    latest_checked_at: float | None
+
+
+def _load_home_state(home: Path) -> _HomeState:
+    provider_instances: dict[str, bool | None] = {}
+    settings = _read_bounded_dict(home / "userdata" / "settings.json")
+    if settings is not None:
+        raw_instances = settings.get("providerInstances")
+        if isinstance(raw_instances, dict):
+            for key, entry in cast(dict[object, object], raw_instances).items():
+                if not isinstance(key, str) or not key or key != key.strip():
+                    continue
+                enabled: bool | None = None
+                if isinstance(entry, dict):
+                    raw_enabled = cast(dict[object, object], entry).get("enabled")
+                    if isinstance(raw_enabled, bool):
+                        enabled = raw_enabled
+                provider_instances[key] = enabled
+
+    runtime = _read_bounded_dict(home / "userdata" / "server-runtime.json")
+    runtime_started_at = _parse_timestamp(runtime.get("startedAt")) if runtime is not None else None
+
+    latest_checked_at: float | None = None
+    caches_dir = home / "caches"
+    try:
+        resolved_dir = caches_dir.resolve()
+        entries = list(caches_dir.iterdir())
+    except OSError:
+        resolved_dir = None
+        entries = []
+    if resolved_dir is not None:
+        for entry in entries:
+            if entry.suffix != ".json":
+                continue
+            try:
+                resolved_file = entry.resolve()
+            except OSError:
+                continue
+            if resolved_file.parent != resolved_dir:
+                continue
+            raw = _read_bounded_dict(resolved_file)
+            if raw is None:
+                continue
+            if not isinstance(raw.get("instanceId"), str) or not isinstance(raw.get("driver"), str):
+                continue
+            ts = _parse_timestamp(raw.get("checkedAt"))
+            if ts is not None and (latest_checked_at is None or ts > latest_checked_at):
+                latest_checked_at = ts
+
+    return _HomeState(
+        provider_instances=provider_instances,
+        runtime_started_at=runtime_started_at,
+        latest_checked_at=latest_checked_at,
+    )
+
+
+def _load(instance: str, home: Path | None) -> dict[object, object] | None:
+    path = _safe_cache_path(t3_home() if home is None else home, instance)
+    if path is None:
+        return None
+    return _read_bounded_dict(path)
 
 
 def instance_models(instance: str, *, home: Path | None = None) -> InstanceModels | None:
@@ -118,19 +210,16 @@ def instance_models(instance: str, *, home: Path | None = None) -> InstanceModel
     return InstanceModels(driver=driver, slugs=frozenset(slugs))
 
 
-def check_instance(
+def _check_with_state(
     instance: str,
     model: str,
-    *,
-    home: Path | None = None,
-    now: datetime | None = None,
+    resolved_home: Path,
+    state: _HomeState,
+    moment: datetime,
 ) -> InstanceAvailability:
-    """Check whether a T3 instance should be excluded for `model` based on its cache file.
-
-    Missing files, invalid JSON, or unexpected field types are treated as unknown (not excluded)
-    so T3 remains the final judge.
-    """
-    data = _load(instance, home)
+    if state.provider_instances.get(instance) is False:
+        return InstanceAvailability(available=False, reason="instance is disabled")
+    data = _load(instance, resolved_home)
     if data is None:
         return _UNKNOWN
     if data.get("enabled") is False:
@@ -145,7 +234,77 @@ def check_instance(
         auth_status = cast(dict[object, object], auth).get("status")
         if isinstance(auth_status, str) and auth_status == "unauthenticated":
             return InstanceAvailability(available=False, reason="instance is unauthenticated")
-    quota = _quota_block(data, model, datetime.now(UTC) if now is None else now.astimezone(UTC))
+    driver = data.get("driver")
+    checked_at = _parse_timestamp(data.get("checkedAt"))
+    removed_custom = (
+        bool(state.provider_instances)
+        and isinstance(driver, str)
+        and bool(driver)
+        and instance != driver
+        and instance not in state.provider_instances
+    )
+    runtime_settled = (
+        state.runtime_started_at is not None
+        and state.latest_checked_at is not None
+        and state.latest_checked_at >= state.runtime_started_at + _RUNTIME_REFRESH_GRACE_SECS
+    )
+    missed_startup = (
+        runtime_settled
+        and state.runtime_started_at is not None
+        and checked_at is not None
+        and checked_at < state.runtime_started_at
+    )
+    # T3 stops polling healthy instances after its startup check, so one checked since the
+    # running server started is current however long ago that was.
+    checked_since_start = (
+        state.runtime_started_at is not None
+        and checked_at is not None
+        and checked_at >= state.runtime_started_at
+    )
+    aged_out = (
+        not checked_since_start
+        and state.latest_checked_at is not None
+        and checked_at is not None
+        and (state.latest_checked_at - checked_at) > _STALE_AFTER_SECS
+    )
+    if removed_custom or missed_startup or aged_out:
+        return InstanceAvailability(available=False, reason="instance is no longer listed in T3")
+    quota = _quota_block(data, model, moment)
     if quota is not None:
         return quota
     return _UNKNOWN
+
+
+def probe_for(
+    home: Path | None = None,
+    *,
+    now: datetime | None = None,
+) -> Callable[[str, str], InstanceAvailability]:
+    """Return a single-request probe reusing one read of T3 settings, runtime, and cache times."""
+    resolved_home = t3_home() if home is None else home
+    state = _load_home_state(resolved_home)
+    moment = datetime.now(UTC) if now is None else now.astimezone(UTC)
+
+    def probe(instance: str, model: str) -> InstanceAvailability:
+        return _check_with_state(instance, model, resolved_home, state, moment)
+
+    return probe
+
+
+def check_instance(
+    instance: str,
+    model: str,
+    *,
+    home: Path | None = None,
+    now: datetime | None = None,
+) -> InstanceAvailability:
+    """Check whether a T3 instance should be excluded for `model` based on its cache file.
+
+    Missing files, invalid JSON, or unexpected field types are treated as unknown (not excluded)
+    so T3 remains the final judge.
+    """
+    resolved_home = t3_home() if home is None else home
+    moment = datetime.now(UTC) if now is None else now.astimezone(UTC)
+    return _check_with_state(
+        instance, model, resolved_home, _load_home_state(resolved_home), moment
+    )

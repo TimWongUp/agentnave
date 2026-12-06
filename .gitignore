@@ -11,3 +11,4 @@ dist/
 *.xcresult/
 /apps/tray/ui/art/video/
 /.worktrees/
+/.claude/
