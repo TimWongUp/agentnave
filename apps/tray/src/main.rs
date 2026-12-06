@@ -109,6 +109,7 @@ fn preview_refuses(preview: bool, method: &str, path: &str) -> bool {
                     path,
                     "/app/preferences"
                         | "/app/usage/refresh"
+                        | "/app/usage/quota/refresh"
                         | "/app/git-pr/refresh"
                         | "/app/git-pr/open-url"
                         | "/app/uninstall/cancel"
@@ -595,6 +596,7 @@ mod tests {
         for path in [
             "/app/preferences",
             "/app/usage/refresh",
+            "/app/usage/quota/refresh",
             "/app/git-pr/refresh",
             "/app/git-pr/open-url",
             "/app/alerts/test",

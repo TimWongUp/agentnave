@@ -295,3 +295,63 @@ for (const [english, tip] of [[false, "请先在 设置 → 语音 中配置密�
     assert.equal(button.attributes.title, undefined, "a failed settings read is not a missing key");
   });
 }
+
+// ---------------------------------------------------------------- quota strip
+test("the panel's quota strip shows each CLI's tightest pooled share left and refreshes on demand", async () => {
+  const { h, document, elements } = dom();
+  const answers = [], posts = [];
+  const AN = {
+    h, L: (zh) => zh, href: (path) => path, cliName: (p) => ({ claude: "Claude Code", codex: "Codex" })[p] || p,
+    hostTile: (p) => h(`span.avatar.${p}`), isHidden: () => false, onVisibility() {},
+    load: (path) => new Promise((resolve) => answers.push({ path, resolve })),
+    post: (path) => { posts.push(path); return new Promise(() => {}); },
+  };
+  const context = vm.createContext({ AN, document, Date, Intl, setTimeout: () => 0, clearTimeout() {} });
+  vm.runInContext(source("quota-format.js"), context);
+  vm.runInContext(source("panel-quota.js"), context);
+  const now = Date.now();
+  answers[0].resolve({ accounts: [
+    { provider: "claude", account: "default", label: null, error: null, running: false, groups: [{ name: null, windows: [
+      { minutes: 300, used_percent: 13, resets_at: now + 3600000 },
+      { minutes: 10080, used_percent: 95, resets_at: now + 2 * 86400000 },
+    ] }] },
+    { provider: "codex", label: null, error: "查询超时", running: false, groups: [] },
+    { provider: "grok", label: null, error: null, running: false, groups: [] },
+    { provider: "claude", account: "personal", label: "个人", error: null, running: false, groups: [{ name: null, windows: [
+      { minutes: 10080, used_percent: 65, resets_at: now + 3 * 86400000 },
+    ] }] },
+  ] });
+  await flush(); await flush();
+  const strip = elements.get("quota");
+  assert.equal(strip.hidden, false);
+  const items = elements.get("quota-items").children;
+  assert.equal(items.length, 2, "one mark per CLI; a CLI never answered stays out");
+  assert.equal(text(items[0]), "|20|%");
+  assert.equal(items[0].getAttribute("data-tone"), "warn");
+  assert.match(items[0].getAttribute("title"), /^Claude Code：每周剩余 20%（默认 5%，个人 35%），/);
+  assert.equal(items[0].getAttribute("href"), "/usage/");
+  assert.equal(text(items[1]), "|—");
+  assert.equal(items[1].getAttribute("title"), "Codex：查询超时");
+  elements.get("quota-refresh").listeners.click();
+  assert.deepEqual(posts, ["/app/usage/quota/refresh"]);
+});
+
+test("a pooled window's next reset is one that gives something back, and only with several accounts in it", () => {
+  const context = vm.createContext({ AN: { L: (zh) => zh }, Date, Intl });
+  vm.runInContext(source("quota-format.js"), context);
+  const now = Date.now();
+  const account = (id, windows) => ({ provider: "claude", account: id, label: id, error: null, running: false, groups: [{ name: null, windows }] });
+  const [pool] = context.AN.quota.pools([
+    account("a", [{ minutes: 300, used_percent: 0, resets_at: now + 30 * 60000 }]),
+    account("b", [
+      { minutes: 300, used_percent: 80, resets_at: now + 120 * 60000 },
+      { minutes: 10080, used_percent: 40, resets_at: now + 86400000 },
+    ]),
+  ], now);
+  const [session, weekly] = pool.windows;
+  // "a" resets first but has nothing to give back; "b"'s reset returns half the pool's 80%.
+  assert.equal(session.next.at, now + 120 * 60000);
+  assert.equal(session.next.plus, 40);
+  // Only "b" has a weekly window: its own reset is not a pooled return.
+  assert.equal(weekly.next, null);
+});

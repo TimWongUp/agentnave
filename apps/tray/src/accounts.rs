@@ -8,7 +8,7 @@
 //! shown by, when the user gave one.
 //! The shared samples in `tests/fixtures/app-files/accounts` pin what a valid file is.
 
-mod auth;
+pub(crate) mod auth;
 mod link;
 mod remove;
 mod request;

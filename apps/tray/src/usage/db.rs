@@ -92,6 +92,19 @@ pub(super) fn open_at_time(path: &Path, now_ms: i64) -> rusqlite::Result<Connect
             label TEXT NOT NULL,
             path TEXT NOT NULL,
             updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS quota_periods (
+            provider TEXT NOT NULL,
+            account TEXT NOT NULL,
+            quota TEXT NOT NULL,
+            period_end INTEGER NOT NULL,
+            used_percent REAL NOT NULL,
+            spent_usd REAL NOT NULL,
+            spent_tokens INTEGER NOT NULL,
+            estimate_usd REAL NOT NULL,
+            estimate_tokens INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (provider, account, quota, period_end)
         );",
     )?;
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;

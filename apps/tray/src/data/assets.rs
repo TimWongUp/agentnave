@@ -142,6 +142,8 @@ fn usage_asset(resource: &str) -> Response {
         "usage.js" => script(include_bytes!("../../ui/usage.js")),
         "usage-picker.js" => script(include_bytes!("../../ui/usage-picker.js")),
         "usage-chart.js" => script(include_bytes!("../../ui/usage-chart.js")),
+        "usage-quota.js" => script(include_bytes!("../../ui/usage-quota.js")),
+        "quota-format.js" => script(include_bytes!("../../ui/quota-format.js")),
         _ => Response::not_found(),
     }
 }
@@ -402,6 +404,14 @@ fn panel_asset(resource: &str) -> Response {
         "" => page(PANEL_HTML),
         "panel.js" => Response::ok("text/javascript; charset=utf-8", PANEL_JS.to_vec()),
         "panel.css" => Response::ok("text/css; charset=utf-8", PANEL_CSS.to_vec()),
+        "quota-format.js" => Response::ok(
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../ui/quota-format.js").to_vec(),
+        ),
+        "panel-quota.js" => Response::ok(
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../ui/panel-quota.js").to_vec(),
+        ),
         "voice-menu.js" => Response::ok(
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/voice-menu.js").to_vec(),

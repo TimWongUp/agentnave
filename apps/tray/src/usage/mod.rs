@@ -5,9 +5,11 @@ mod discover;
 mod frames;
 mod hermes;
 mod parsers;
+mod period;
 mod pricing;
 mod pricing_refresh;
 mod query;
+mod quota;
 mod scan;
 #[cfg(test)]
 mod tests;
@@ -199,6 +201,9 @@ pub(crate) fn request(
     query: Option<&str>,
     action: Option<&str>,
 ) -> Response {
+    if path == "/app/usage/quota/refresh" {
+        return crate::response::action(method, action, || Response::json(&quota::report(true)));
+    }
     if path == "/app/usage/refresh" {
         return crate::response::action(method, action, || {
             refresh(true, reader);
@@ -207,6 +212,9 @@ pub(crate) fn request(
     }
     if method != "GET" {
         return Response::error(405, "此路由只接受 GET");
+    }
+    if path == "/app/usage/quota" {
+        return Response::json(&quota::report(false));
     }
     if path == "/app/usage/workspace" {
         let Some(group) = query_group(query) else {

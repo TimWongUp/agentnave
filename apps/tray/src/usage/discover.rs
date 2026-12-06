@@ -453,6 +453,11 @@ pub(super) fn clean_roots(accounts: &[crate::accounts::Account]) -> Vec<RootEntr
         .collect()
 }
 
+/// Claude Desktop's data folders on this machine.
+pub(super) fn live_desktop_dirs() -> Vec<PathBuf> {
+    default_desktop_dirs(&dirs::home_dir().unwrap_or_default(), &live_env)
+}
+
 /// Live root discovery on this machine.
 pub(super) fn roots(homes: &Homes) -> Vec<RootEntry> {
     let home = dirs::home_dir().unwrap_or_default();
