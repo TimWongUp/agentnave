@@ -7,7 +7,7 @@ use super::{Event, pricing};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const WEEK_MINUTES: i64 = 7 * 24 * 60;
 const WEEK_MS: i64 = WEEK_MINUTES * 60_000;
@@ -15,12 +15,14 @@ const WEEK_MS: i64 = WEEK_MINUTES * 60_000;
 const MIN_USED: f64 = 10.0;
 
 /// Whose calls count: one CLI's, and for Claude only the sessions kept in `folders` (an
-/// account's folder and those of the clean accounts that spend its quota). No folders is every
-/// session of the CLI, as for a CLI with one account.
+/// account's folder and those of the clean accounts that spend its quota) plus the Claude
+/// Desktop sessions (in `desktop`, its data folders) of the accounts those folders sign in to.
+/// No folders is every session of the CLI, as for a CLI with one account.
 pub(super) struct Spender<'a> {
     pub provider: &'a str,
     pub account: &'a str,
     pub folders: &'a [PathBuf],
+    pub desktop: &'a [PathBuf],
 }
 
 /// Whether the subscription pays for `model`: a model routed elsewhere (`google/…` in Codex) is
@@ -52,28 +54,92 @@ fn weekly(provider: &str, group: &Value) -> Option<(i64, f64)> {
     ))
 }
 
-/// The Claude sessions kept under `folders`, by session id: a session's log is
-/// `<folder>/projects/<project>/<id>.jsonl`, its subagents' under `<id>/subagents/`.
-fn sessions(conn: &Connection, folders: &[PathBuf]) -> rusqlite::Result<HashSet<String>> {
-    let prefixes: Vec<String> = folders
-        .iter()
-        .map(|folder| {
-            format!(
-                "{}/projects/",
-                folder.to_string_lossy().trim_end_matches('/')
-            )
-        })
-        .collect();
-    let mut stmt = conn.prepare("SELECT source_path FROM source_cursors WHERE provider = ?1")?;
-    let paths = stmt.query_map(params!["claude"], |row| row.get::<_, String>(0))?;
+/// The Claude account a folder signs in to, as its `.claude.json` names it; the default
+/// `~/.claude` keeps that file beside it, as `~/.claude.json`.
+fn account_id(folder: &Path) -> Option<String> {
+    let inside = folder.join(".claude.json");
+    let file = if inside.is_file() {
+        inside
+    } else if folder.file_name()? == ".claude" {
+        folder.parent()?.join(".claude.json")
+    } else {
+        return None;
+    };
+    let config = std::fs::read(file).ok()?;
+    let config: Value = serde_json::from_slice(&config).ok()?;
+    config["oauthAccount"]["accountUuid"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+}
+
+fn path_text(path: &Path) -> String {
+    path.to_string_lossy().trim_end_matches('/').to_owned()
+}
+
+/// The sessions whose spending is this account's, by session id: Claude Code's under each folder
+/// (`<folder>/projects/<project>/<id>.jsonl`, subagents under `<id>/subagents/`), then Claude
+/// Desktop's of the same accounts. Desktop keeps a session's metadata after its log is gone,
+/// in `claude-code-sessions/<account>/<org>/*.json` (`cliSessionId`); its agent-mode logs are
+/// `local-agent-mode-sessions/<account>/<org>/local_*/.claude/projects/<project>/<id>.jsonl`.
+fn sessions(conn: &Connection, spender: &Spender) -> rusqlite::Result<HashSet<String>> {
+    let mut stmt = conn.prepare("SELECT provider, source_path FROM source_cursors")?;
+    let paths: Vec<(String, String)> = stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let stem = |name: &str| name.trim_end_matches(".jsonl").to_owned();
     let mut found = HashSet::new();
-    for path in paths {
-        let path = path?;
-        let Some(rest) = prefixes.iter().find_map(|prefix| path.strip_prefix(prefix)) else {
-            continue;
-        };
-        if let Some(id) = rest.split('/').nth(1) {
-            found.insert(id.trim_end_matches(".jsonl").to_owned());
+    let folders: Vec<String> = spender
+        .folders
+        .iter()
+        .map(|folder| format!("{}/projects/", path_text(folder)))
+        .collect();
+    let accounts: HashSet<String> = spender
+        .folders
+        .iter()
+        .filter_map(|f| account_id(f))
+        .collect();
+    for (provider, path) in &paths {
+        if provider == "claude" {
+            if let Some(rest) = folders
+                .iter()
+                .find_map(|prefix| path.strip_prefix(prefix.as_str()))
+            {
+                found.extend(rest.split('/').nth(1).map(stem));
+            }
+        } else if provider == "claude-desktop" {
+            let mine = spender.desktop.iter().any(|dir| {
+                accounts.iter().any(|account| {
+                    let prefix = format!("{}/local-agent-mode-sessions/{account}/", path_text(dir));
+                    path.starts_with(&prefix)
+                })
+            });
+            if mine {
+                found.extend(path.rsplit('/').next().map(stem));
+            }
+        }
+    }
+    for dir in spender.desktop {
+        for account in &accounts {
+            let orgs = dir.join("claude-code-sessions").join(account);
+            for org in std::fs::read_dir(orgs).into_iter().flatten().flatten() {
+                for entry in std::fs::read_dir(org.path())
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                {
+                    let path = entry.path();
+                    if path.extension().is_none_or(|ext| ext != "json") {
+                        continue;
+                    }
+                    let Some(meta) = super::read_small_json(&path) else {
+                        continue;
+                    };
+                    for key in ["cliSessionId", "lastAssistantCliSessionId"] {
+                        found.extend(meta[key].as_str().map(str::to_owned));
+                    }
+                }
+            }
         }
     }
     Ok(found)
@@ -96,13 +162,14 @@ pub(super) fn add(conn: &Connection, spender: &Spender, groups: &mut [Value], no
     let sessions = if spender.folders.is_empty() {
         None
     } else {
-        match sessions(conn, spender.folders) {
+        match sessions(conn, spender) {
             Ok(found) => Some(found),
             Err(_) => return,
         }
     };
     let mine = |event: &&Event| {
-        event.provider == spender.provider
+        (event.provider == spender.provider
+            || (spender.provider == "claude" && event.provider == "claude-desktop"))
             && sessions
                 .as_ref()
                 .is_none_or(|found| found.contains(&event.root) || found.contains(&event.session))

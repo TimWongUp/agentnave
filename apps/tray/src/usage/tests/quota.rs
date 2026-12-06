@@ -225,7 +225,8 @@ fn grok_reads_the_period_credits_or_else_the_monthly_budget() {
 }
 
 /// The period counts what each account's own sessions spent since its week began: a clean
-/// account's sessions count toward the account it shares, other accounts' and routed models' not.
+/// account's sessions count toward the account it shares, and so do the Claude Desktop sessions
+/// of the account its folder signs in to; other accounts' and routed models' do not.
 #[test]
 fn a_period_counts_the_sessions_and_models_the_account_pays_for() {
     use crate::usage::{Event, db, period};
@@ -233,10 +234,40 @@ fn a_period_counts_the_sessions_and_models_the_account_pays_for() {
     let conn = db::open_at_time(&temp.path().join("usage.db"), RESET_MS).unwrap();
     let now = RESET_MS;
     let from = now - 2 * 24 * 60 * 60_000;
+    let root = temp.path().to_string_lossy().into_owned();
+    let me = temp.path().join("me");
+    let desktop = temp.path().join("desktop");
+    std::fs::create_dir_all(&me).unwrap();
+    std::fs::write(
+        me.join(".claude.json"),
+        r#"{"oauthAccount":{"accountUuid":"acct-me"}}"#,
+    )
+    .unwrap();
+    for (account, session) in [("acct-me", "desk"), ("acct-other", "desk-other")] {
+        let org = desktop
+            .join("claude-code-sessions")
+            .join(account)
+            .join("org");
+        std::fs::create_dir_all(&org).unwrap();
+        std::fs::write(
+            org.join("local_1.json"),
+            format!(r#"{{"cliSessionId":"{session}"}}"#),
+        )
+        .unwrap();
+    }
     for (path, provider) in [
-        ("/me/projects/-p/own.jsonl", "claude"),
-        ("/clean/projects/-p/side/subagents/agent-1.jsonl", "claude"),
-        ("/other/projects/-p/theirs.jsonl", "claude"),
+        (format!("{root}/me/projects/-p/own.jsonl"), "claude"),
+        (
+            format!("{root}/clean/projects/-p/side/subagents/agent-1.jsonl"),
+            "claude",
+        ),
+        (format!("{root}/other/projects/-p/theirs.jsonl"), "claude"),
+        (
+            format!(
+                "{root}/desktop/local-agent-mode-sessions/acct-me/org/local_9/.claude/projects/-p/agent.jsonl"
+            ),
+            "claude-desktop",
+        ),
     ] {
         conn.execute(
             "INSERT INTO source_cursors VALUES (?1, ?2, 0, 0, 0, '', '')",
@@ -261,6 +292,15 @@ fn a_period_counts_the_sessions_and_models_the_account_pays_for() {
         event("b", "claude", "side", "claude-opus-5-5", from + 2),
         event("c", "claude", "theirs", "claude-opus-5-5", from + 3),
         event("d", "claude", "own", "claude-opus-5-5", from - 1),
+        event("g", "claude-desktop", "desk", "claude-opus-5-5", from + 4),
+        event("h", "claude-desktop", "agent", "claude-opus-5-5", from + 5),
+        event(
+            "i",
+            "claude-desktop",
+            "desk-other",
+            "claude-opus-5-5",
+            from + 6,
+        ),
         event("e", "codex", "x", "gpt-6.2-sol", from + 1),
         event(
             "f",
@@ -279,10 +319,7 @@ fn a_period_counts_the_sessions_and_models_the_account_pays_for() {
             {"minutes": 10080, "model": null, "used_percent": used, "resets_at": end},
         ]})
     };
-    let folders = [
-        std::path::PathBuf::from("/me"),
-        std::path::PathBuf::from("/clean"),
-    ];
+    let folders = [me, temp.path().join("clean")];
     let mut claude = vec![week(None, 40.0)];
     period::add(
         &conn,
@@ -290,14 +327,15 @@ fn a_period_counts_the_sessions_and_models_the_account_pays_for() {
             provider: "claude",
             account: "personal",
             folders: &folders,
+            desktop: std::slice::from_ref(&desktop),
         },
         &mut claude,
         now,
     );
     assert_eq!(claude[0]["period"]["from"], from);
-    assert_eq!(claude[0]["period"]["tokens"], 220);
-    // 40% used for 220 tokens: the whole week holds about 550, and the estimate is kept.
-    assert_eq!(claude[0]["period"]["estimate"]["tokens"], 550);
+    assert_eq!(claude[0]["period"]["tokens"], 440);
+    // 40% used for 440 tokens: the whole week holds about 1,100, and the estimate is kept.
+    assert_eq!(claude[0]["period"]["estimate"]["tokens"], 1100);
     let kept: (String, i64, i64) = conn
         .query_row(
             "SELECT account, period_end, estimate_tokens FROM quota_periods WHERE provider = 'claude'",
@@ -305,7 +343,7 @@ fn a_period_counts_the_sessions_and_models_the_account_pays_for() {
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .unwrap();
-    assert_eq!(kept, ("personal".to_owned(), end / 60_000 * 60_000, 550));
+    assert_eq!(kept, ("personal".to_owned(), end / 60_000 * 60_000, 1100));
     let mut codex = vec![week(None, 5.0), week(Some("GPT Fast"), 5.0)];
     period::add(
         &conn,
@@ -313,6 +351,7 @@ fn a_period_counts_the_sessions_and_models_the_account_pays_for() {
             provider: "codex",
             account: "default",
             folders: &[],
+            desktop: &[],
         },
         &mut codex,
         now,

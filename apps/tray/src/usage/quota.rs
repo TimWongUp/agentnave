@@ -176,6 +176,7 @@ fn with_period(target: &Target, mut groups: Vec<Value>) -> Vec<Value> {
             provider: target.provider,
             account: &target.account,
             folders: &target.spends,
+            desktop: &super::discover::live_desktop_dirs(),
         };
         super::period::add(&conn, &spender, &mut groups, now_ms());
     }
