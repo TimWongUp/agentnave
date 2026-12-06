@@ -209,3 +209,23 @@ html[lang^="en"] .room-row { grid-template-columns: minmax(0, 1fr) 108px; }
 .provider-health-lines:hover { text-decoration: underline; }
 .provider-health-close { flex: none; width: 24px; height: 24px; margin: 0 4px 0 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font: inherit; font-size: 15px; line-height: 1; cursor: pointer; }
 .provider-health-close:hover { background: color-mix(in srgb, var(--warn) 30%, var(--bg)); color: var(--ink); }
+
+/* ---- quota strip: each account's mark and the share left of its tightest window ---- */
+.quota { flex: none; display: flex; align-items: center; gap: 10px; margin: 0 10px 8px; padding: 6px 6px 6px 12px; border: 1px solid var(--line); border-radius: 10px; font-size: 12px; color: var(--soft); }
+.quota[hidden] { display: none; }
+.quota-label { flex: none; padding-right: 10px; border-right: 1px solid var(--line); }
+.quota-items { flex: 1; min-width: 0; display: flex; align-items: center; gap: 14px; overflow: hidden; }
+.quota-item { flex: none; display: inline-flex; align-items: center; gap: 5px; color: var(--ink); text-decoration: none; border-radius: 6px; }
+.quota-item:hover .quota-pct { text-decoration: underline; }
+.quota-item[data-tone="warn"] .quota-pct { color: var(--warn); }
+.quota-item[data-tone="bad"] .quota-pct { color: var(--bad); }
+.quota-pct { font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.quota-pct small { margin-left: 1px; font-size: 10px; font-weight: 500; color: var(--soft); }
+.quota .avatar { width: 16px; height: 16px; border-radius: 4px; background: none !important; box-shadow: none; }
+.quota .cli-mark > img { width: 100%; height: 100%; }
+.quota .cli-mark.claude-tile > img { filter: none; }
+:root[data-theme="light"] .quota .cli-mark.mono > img { filter: none; }
+@media (prefers-color-scheme: light) { :root[data-theme="system"] .quota .cli-mark.mono > img { filter: none; } }
+.quota-refresh { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border: 0; border-radius: 7px; background: transparent; color: var(--soft); cursor: pointer; }
+.quota-refresh:hover { background: var(--hover); color: var(--ink); }
+.quota-refresh svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }

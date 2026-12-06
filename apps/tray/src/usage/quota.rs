@@ -21,7 +21,8 @@ const WEEK_MINUTES: i64 = 7 * DAY_MINUTES;
 const MONTH_MINUTES: i64 = 30 * DAY_MINUTES;
 
 /// One account of one CLI: `account` is "default" or a named account's id. `dir` is a named
-/// Claude account's folder, or Grok's home.
+/// Claude account's folder, or Grok's home. `spends` are the Claude folders whose sessions spend
+/// this account's quota; empty is every session of the CLI.
 #[derive(Clone)]
 pub(super) struct Target {
     pub provider: &'static str,
@@ -29,6 +30,7 @@ pub(super) struct Target {
     pub label: Option<String>,
     pub dir: Option<PathBuf>,
     pub program: PathBuf,
+    pub spends: Vec<PathBuf>,
 }
 
 #[derive(Clone, Default)]
@@ -60,30 +62,59 @@ fn targets() -> Vec<Target> {
             .and(detected[provider]["path"].as_str())
             .map(PathBuf::from)
     };
+    let home = dirs::home_dir().unwrap_or_default();
+    let claude_accounts: Vec<_> = crate::accounts::read(&crate::data_files::data_root())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|account| account.provider == "claude")
+        .collect();
+    // The folders of the clean accounts that spend the quota of `owner` (None: the default one).
+    let clean_of = |owner: Option<&str>| {
+        claude_accounts
+            .iter()
+            .filter(move |account| {
+                account.kind == crate::accounts::Kind::Clean && account.shares.as_deref() == owner
+            })
+            .map(|account| account.dir.clone())
+            .collect::<Vec<_>>()
+    };
     let mut targets = Vec::new();
     for provider in ["claude", "codex", "antigravity", "grok"] {
         if let Some(program) = program(provider) {
+            // The default Claude folder is the one the query's `claude` uses.
+            let spends = if provider == "claude" {
+                let default = std::env::var_os(crate::accounts::auth::CONFIG_VARIABLE)
+                    .filter(|dir| !dir.is_empty())
+                    .map_or_else(|| home.join(".claude"), PathBuf::from);
+                std::iter::once(default).chain(clean_of(None)).collect()
+            } else {
+                Vec::new()
+            };
             targets.push(Target {
                 provider,
                 account: "default".to_owned(),
                 label: None,
-                dir: (provider == "grok")
-                    .then(|| dirs::home_dir().unwrap_or_default().join(".grok")),
+                dir: (provider == "grok").then(|| home.join(".grok")),
                 program,
+                spends,
             });
         }
     }
     if let Some(program) = program("claude") {
-        let accounts = crate::accounts::read(&crate::data_files::data_root()).unwrap_or_default();
-        let named = accounts.into_iter().filter(|account| {
-            account.provider == "claude" && account.kind == crate::accounts::Kind::Named
-        });
-        targets.extend(named.map(|account| Target {
-            provider: "claude",
-            account: account.id,
-            label: Some(account.label),
-            dir: Some(account.dir),
-            program: program.clone(),
+        let named = claude_accounts
+            .iter()
+            .filter(|account| account.kind == crate::accounts::Kind::Named);
+        targets.extend(named.map(|account| {
+            Target {
+                provider: "claude",
+                account: account.id.clone(),
+                label: Some(account.label.clone()),
+                dir: Some(account.dir.clone()),
+                program: program.clone(),
+                spends: std::iter::once(account.dir.clone())
+                    .chain(clean_of(Some(&account.id)))
+                    .collect(),
+            }
         }));
     }
     targets
@@ -105,7 +136,7 @@ pub(super) fn report(force: bool) -> Value {
                 entry.running = true;
                 let target = target.clone();
                 std::thread::spawn(move || {
-                    let answer = query(&target);
+                    let answer = query(&target).map(|groups| with_period(&target, groups));
                     let mut cache = CACHE.lock().unwrap_or_else(|poison| poison.into_inner());
                     if let Some(entry) = cache.get_mut(&key(&target)) {
                         *entry = match answer {
@@ -135,6 +166,19 @@ pub(super) fn report(force: bool) -> Value {
         })
         .collect();
     json!({ "accounts": accounts })
+}
+
+/// The groups with what the account spent in each weekly period; left as they are when the
+/// usage log cannot be read.
+fn with_period(target: &Target, mut groups: Vec<Value>) -> Vec<Value> {
+    if let Ok(conn) = super::db::open(&crate::data_files::data_root()) {
+        let spender = super::period::Spender {
+            provider: target.provider,
+            folders: &target.spends,
+        };
+        super::period::add(&conn, &spender, &mut groups, now_ms());
+    }
+    groups
 }
 
 pub(super) fn query(target: &Target) -> Result<Vec<Value>, String> {

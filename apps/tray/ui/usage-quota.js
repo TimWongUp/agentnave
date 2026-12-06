@@ -1,52 +1,48 @@
 "use strict";
 // Subscription quota at the top of the usage page (ADR-0145): one card per account or quota
-// group, each window with its used share and reset time. The tray keeps answers for 5 minutes.
+// group, each window with the share left, a mark where even spending would be, and the reset
+// time, then what the weekly period has spent. The tray keeps answers for 5 minutes.
 {
   const { h, L } = AN;
+  const Q = AN.quota;
   const root = document.getElementById("u-quota");
-  const pad = v => String(v).padStart(2, "0");
   let timer = 0, seq = 0, data = null;
 
-  function windowName(w) {
-    const m = Number(w.minutes) || 0;
-    const base = m === 300 ? L("5 小时", "5 hours") : m === 10080 ? L("每周", "Weekly")
-      : m % 1440 === 0 ? L(`${m / 1440} 天`, `${m / 1440} days`)
-        : m % 60 === 0 ? L(`${m / 60} 小时`, `${m / 60} hours`) : L(`${m} 分钟`, `${m} min`);
-    return w.model ? `${base} · ${w.model}` : base;
-  }
-  function resetText(ms, now) {
-    if (ms == null) return "";
-    const minutes = Math.max(1, Math.round((ms - now) / 60000));
-    if (ms <= now) return L("已到重置时间", "Due to reset");
-    if (minutes < 60) return L(`${minutes} 分钟后重置`, `Resets in ${minutes}m`);
-    const hours = Math.floor(minutes / 60);
-    if (hours < 24) return L(`${hours} 小时 ${minutes % 60} 分后重置`, `Resets in ${hours}h ${minutes % 60}m`);
-    const d = new Date(ms), time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-    return L(`${d.getMonth() + 1} 月 ${d.getDate()} 日 ${time} 重置`,
-      `Resets ${d.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${time}`);
-  }
-  const tone = used => used >= 90 ? "bad" : used >= 70 ? "warn" : "ok";
-
   function win(w, now) {
-    const used = Number(w.used_percent) || 0;
+    const left = Q.remaining(w), time = Q.timeLeft(w, now), pace = Q.pace(w, now);
     const fill = h("span.u-q-fill");
-    fill.style.width = `${Math.min(100, used)}%`;
-    return h("div.u-q-win", { "data-tone": tone(used) },
-      h("div.u-q-head", {}, h("span.u-q-label", {}, windowName(w)), h("span.u-q-pct", {}, `${Math.round(used)}%`)),
-      h("span.u-q-bar", { role: "meter", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.round(used)), "aria-label": windowName(w) }, fill),
-      h("div.u-q-reset", {}, resetText(w.resets_at, now)));
+    fill.style.width = `${left}%`;
+    const bar = h("span.u-q-bar", {
+      role: "meter", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(left),
+      "aria-label": `${Q.windowName(w)} ${L(`剩余 ${left}%`, `${left}% left`)}`,
+      title: time === null ? null : L(`剩余 ${left}% · 窗口剩余 ${time}%\n竖线表示匀速消耗时的位置。`,
+        `${left}% left · ${time}% of the window left\nThe line is where even spending would be.`),
+    }, fill);
+    if (time !== null) {
+      const tick = h("span.u-q-tick", { "aria-hidden": "true" });
+      tick.style.left = `${time}%`;
+      bar.append(tick);
+    }
+    return h("div.u-q-win", { "data-tone": Q.tone(left) },
+      h("div.u-q-head", {}, h("span.u-q-label", {}, Q.windowName(w)), h("span.u-q-pct", {}, L(`剩余 ${left}%`, `${left}% left`))),
+      bar,
+      h("div.u-q-reset", {},
+        pace ? h("span.u-q-pace", { "data-pace": pace, role: "img", "aria-label": Q.paceText(pace), title: Q.paceText(pace) }) : null,
+        h("span", {}, Q.resetText(w.resets_at, now))));
   }
   function card(account, group, now) {
     const parts = [AN.cliName(account.provider)];
     if (account.label) parts.push(account.label);
     if (group?.name) parts.push(group.name);
     const windows = group?.windows || [];
+    const period = Q.periodText(group?.period);
     const body = account.error ? [h("p.u-q-note.error", {}, account.error)]
       : !group ? [h("p.u-q-note", {}, L("查询中…", "Checking…"))]
         : windows.length ? windows.map(w => win(w, now))
           : [h("p.u-q-note", {}, L("没有额度窗口", "No quota windows"))];
     return h("div.u-q-card.u-card", { "data-p": account.provider },
-      h("div.u-q-name", {}, h("span.u-dot"), h("span", {}, parts.join(" · "))), ...body);
+      h("div.u-q-name", {}, h("span.u-dot"), h("span", {}, parts.join(" · "))), ...body,
+      period ? h("p.u-q-period", {}, period) : null);
   }
   function render() {
     const accounts = data?.accounts || [];

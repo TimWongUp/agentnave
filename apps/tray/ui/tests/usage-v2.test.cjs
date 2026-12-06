@@ -233,7 +233,7 @@ function mountUsage({ savedPrefs = {}, lang = "zh-CN", quota = false } = {}) {
     clearTimeout() {},
   });
   context.window.window = context.window;
-  for (const file of ["usage-picker.js", "usage-chart.js", "usage.js", ...(quota ? ["usage-quota.js"] : [])]) vm.runInContext(source(file), context);
+  for (const file of ["usage-picker.js", "usage-chart.js", "usage.js", ...(quota ? ["quota-format.js", "usage-quota.js"] : [])]) vm.runInContext(source(file), context);
 
   const answer = async (idx, payload) => {
     requests[idx].resolve(payload);
@@ -398,14 +398,14 @@ test("common.js CLI map covers all new providers cleanly", () => {
   assert.ok(api.L);
 });
 
-test("quota cards show each window's share and reset time, failures and checks, and refresh with the page", async () => {
+test("quota cards show each window's share left, pace and reset, the period's spending, failures and checks", async () => {
   const app = mountUsage({ quota: true });
   const now = Date.now();
   app.requests.find(r => r.path === "/app/usage/quota").resolve({ accounts: [
     { provider: "claude", account: "work", label: "Work", running: false, error: null, groups: [{ name: null, windows: [
       { minutes: 300, model: null, used_percent: 84.3, resets_at: now + 90 * 60000 },
       { minutes: 10080, model: "Fable", used_percent: 12, resets_at: null },
-    ] }] },
+    ], period: { from: now - 86400000, cost_usd: 12.345, tokens: 1234567, unpriced_tokens: 0 } }] },
     { provider: "antigravity", account: "default", label: null, running: false, error: "查询超时", groups: [] },
     { provider: "codex", account: "default", label: null, running: true, error: null, groups: [] },
   ] });
@@ -414,8 +414,12 @@ test("quota cards show each window's share and reset time, failures and checks, 
   assert.equal(root.hidden, false);
   const cards = app.find(".u-q-card", root);
   assert.equal(cards.length, 3);
-  assert.equal(text(cards[0]), "Claude Code · Work|5 小时|84%|1 小时 30 分后重置|每周 · Fable|12%");
+  assert.equal(text(cards[0]), "Claude Code · Work|5 小时|剩余 16%|1 小时 30 分后重置|每周 · Fable|剩余 88%|本周期 ≈$12.35 · 1.23M token");
   assert.deepEqual(app.find(".u-q-win", cards[0]).map(w => w.getAttribute("data-tone")), ["warn", "ok"]);
+  // 3.5 of 5 hours are gone while 84% is spent: ahead of pace, the even-pace mark at 30%.
+  assert.equal(app.find(".u-q-pace", cards[0])[0].getAttribute("data-pace"), "ahead");
+  assert.equal(app.find(".u-q-tick", cards[0])[0].style.left, "30%");
+  assert.equal(app.find(".u-q-tick", cards[0]).length, 1, "a window without a reset time has no mark");
   assert.equal(text(cards[1]), "Antigravity|查询超时");
   assert.equal(text(cards[2]), "Codex|查询中…");
   app.clickRefresh();
@@ -424,7 +428,7 @@ test("quota cards show each window's share and reset time, failures and checks, 
 });
 
 test("usage HTML, CSS and JS contain zero inline style attributes", () => {
-  for (const f of ["usage.html", "usage-picker.js", "usage-chart.js", "usage.js", "usage-quota.js"]) {
+  for (const f of ["usage.html", "usage-picker.js", "usage-chart.js", "usage.js", "quota-format.js", "usage-quota.js", "panel-quota.js"]) {
     const content = source(f);
     assert.equal(/\bstyle\s*=/.test(content), false, `${f} must not contain inline style=`);
     assert.equal(/\.cssText\b/.test(content), false, `${f} must not assign style.cssText`);

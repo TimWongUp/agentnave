@@ -100,6 +100,7 @@ fn target(provider: &'static str, program: std::path::PathBuf, dir: Option<&str>
         label: None,
         dir: dir.map(std::path::PathBuf::from),
         program,
+        spends: Vec::new(),
     }
 }
 
@@ -221,4 +222,89 @@ fn grok_reads_the_period_credits_or_else_the_monthly_budget() {
         quota::grok_groups(&nothing).unwrap_err(),
         "Grok 没有给出额度"
     );
+}
+
+/// The period counts what each account's own sessions spent since its week began: a clean
+/// account's sessions count toward the account it shares, other accounts' and routed models' not.
+#[test]
+fn a_period_counts_the_sessions_and_models_the_account_pays_for() {
+    use crate::usage::{Event, db, period};
+    let temp = tempfile::tempdir().unwrap();
+    let conn = db::open_at_time(&temp.path().join("usage.db"), RESET_MS).unwrap();
+    let now = RESET_MS;
+    let from = now - 2 * 24 * 60 * 60_000;
+    for (path, provider) in [
+        ("/me/projects/-p/own.jsonl", "claude"),
+        ("/clean/projects/-p/side/subagents/agent-1.jsonl", "claude"),
+        ("/other/projects/-p/theirs.jsonl", "claude"),
+    ] {
+        conn.execute(
+            "INSERT INTO source_cursors VALUES (?1, ?2, 0, 0, 0, '', '')",
+            rusqlite::params![path, provider],
+        )
+        .unwrap();
+    }
+    let event = |key: &str, provider: &str, root: &str, model: &str, ts: i64| Event {
+        key: key.into(),
+        provider: provider.into(),
+        session: root.into(),
+        root: root.into(),
+        ts,
+        model: model.into(),
+        fresh: 100,
+        output: 10,
+        calls: 1,
+        ..Event::default()
+    };
+    for e in [
+        event("a", "claude", "own", "claude-opus-5-5", from + 1),
+        event("b", "claude", "side", "claude-opus-5-5", from + 2),
+        event("c", "claude", "theirs", "claude-opus-5-5", from + 3),
+        event("d", "claude", "own", "claude-opus-5-5", from - 1),
+        event("e", "codex", "x", "gpt-6.2-sol", from + 1),
+        event(
+            "f",
+            "codex",
+            "x",
+            "google/models/gemini-4-hydrogen",
+            from + 1,
+        ),
+    ] {
+        db::save(&conn, &e).unwrap();
+    }
+    let week = |name: Option<&str>| {
+        json!({"name": name, "windows": [
+            {"minutes": 300, "model": null, "used_percent": 1.0, "resets_at": now},
+            {"minutes": 10080, "model": null, "used_percent": 5.0,
+                "resets_at": from + 7 * 24 * 60 * 60_000},
+        ]})
+    };
+    let folders = [
+        std::path::PathBuf::from("/me"),
+        std::path::PathBuf::from("/clean"),
+    ];
+    let mut claude = vec![week(None)];
+    period::add(
+        &conn,
+        &period::Spender {
+            provider: "claude",
+            folders: &folders,
+        },
+        &mut claude,
+        now,
+    );
+    assert_eq!(claude[0]["period"]["from"], from);
+    assert_eq!(claude[0]["period"]["tokens"], 220);
+    let mut codex = vec![week(None), week(Some("GPT Fast"))];
+    period::add(
+        &conn,
+        &period::Spender {
+            provider: "codex",
+            folders: &[],
+        },
+        &mut codex,
+        now,
+    );
+    assert_eq!(codex[0]["period"]["tokens"], 110);
+    assert!(codex[1].get("period").is_none());
 }

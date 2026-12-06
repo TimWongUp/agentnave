@@ -5,6 +5,7 @@ mod discover;
 mod frames;
 mod hermes;
 mod parsers;
+mod period;
 mod pricing;
 mod pricing_refresh;
 mod query;
