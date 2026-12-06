@@ -243,20 +243,22 @@ fn a_period_counts_the_sessions_and_models_the_account_pays_for() {
         r#"{"oauthAccount":{"accountUuid":"acct-me"}}"#,
     )
     .unwrap();
-    for (account, session) in [("acct-me", "desk"), ("acct-other", "desk-other")] {
+    // "lent" logs to my folder, as Desktop's sessions do, but Desktop ran it as another account.
+    for (account, file, session) in [
+        ("acct-me", "local_1.json", "desk"),
+        ("acct-other", "local_1.json", "desk-other"),
+        ("acct-other", "local_2.json", "lent"),
+    ] {
         let org = desktop
             .join("claude-code-sessions")
             .join(account)
             .join("org");
         std::fs::create_dir_all(&org).unwrap();
-        std::fs::write(
-            org.join("local_1.json"),
-            format!(r#"{{"cliSessionId":"{session}"}}"#),
-        )
-        .unwrap();
+        std::fs::write(org.join(file), format!(r#"{{"cliSessionId":"{session}"}}"#)).unwrap();
     }
     for (path, provider) in [
         (format!("{root}/me/projects/-p/own.jsonl"), "claude"),
+        (format!("{root}/me/projects/-p/lent.jsonl"), "claude"),
         (
             format!("{root}/clean/projects/-p/side/subagents/agent-1.jsonl"),
             "claude",
@@ -292,6 +294,7 @@ fn a_period_counts_the_sessions_and_models_the_account_pays_for() {
         event("b", "claude", "side", "claude-opus-5-5", from + 2),
         event("c", "claude", "theirs", "claude-opus-5-5", from + 3),
         event("d", "claude", "own", "claude-opus-5-5", from - 1),
+        event("j", "claude", "lent", "claude-opus-5-5", from + 7),
         event("g", "claude-desktop", "desk", "claude-opus-5-5", from + 4),
         event("h", "claude-desktop", "agent", "claude-opus-5-5", from + 5),
         event(

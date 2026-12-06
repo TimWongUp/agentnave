@@ -6,7 +6,7 @@
 use super::{Event, pricing};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 const WEEK_MINUTES: i64 = 7 * 24 * 60;
@@ -77,10 +77,41 @@ fn path_text(path: &Path) -> String {
     path.to_string_lossy().trim_end_matches('/').to_owned()
 }
 
+/// Claude Desktop's code sessions by the account that ran them: Desktop keeps each session's
+/// metadata, after its log is gone too, in `claude-code-sessions/<account>/<org>/*.json`
+/// (`cliSessionId`). Their logs go to the default `~/.claude` whichever account Desktop signs in
+/// to, so this, not the log's folder, says whose they are.
+fn desktop_owners(desktop: &[PathBuf]) -> HashMap<String, String> {
+    let mut owners = HashMap::new();
+    let entries = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten();
+    for dir in desktop {
+        for account in entries(&dir.join("claude-code-sessions")) {
+            let id = account.file_name().to_string_lossy().into_owned();
+            for org in entries(&account.path()) {
+                for entry in entries(&org.path()) {
+                    let path = entry.path();
+                    if path.extension().is_none_or(|ext| ext != "json") {
+                        continue;
+                    }
+                    let Some(meta) = super::read_small_json(&path) else {
+                        continue;
+                    };
+                    for key in ["cliSessionId", "lastAssistantCliSessionId"] {
+                        if let Some(session) = meta[key].as_str() {
+                            owners.insert(session.to_owned(), id.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    owners
+}
+
 /// The sessions whose spending is this account's, by session id: Claude Code's under each folder
-/// (`<folder>/projects/<project>/<id>.jsonl`, subagents under `<id>/subagents/`), then Claude
-/// Desktop's of the same accounts. Desktop keeps a session's metadata after its log is gone,
-/// in `claude-code-sessions/<account>/<org>/*.json` (`cliSessionId`); its agent-mode logs are
+/// (`<folder>/projects/<project>/<id>.jsonl`, subagents under `<id>/subagents/`) that Desktop
+/// does not name as another account's, then Claude Desktop's of the same accounts, its
+/// agent-mode logs being
 /// `local-agent-mode-sessions/<account>/<org>/local_*/.claude/projects/<project>/<id>.jsonl`.
 fn sessions(conn: &Connection, spender: &Spender) -> rusqlite::Result<HashSet<String>> {
     let mut stmt = conn.prepare("SELECT provider, source_path FROM source_cursors")?;
@@ -88,6 +119,7 @@ fn sessions(conn: &Connection, spender: &Spender) -> rusqlite::Result<HashSet<St
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
     let stem = |name: &str| name.trim_end_matches(".jsonl").to_owned();
+    let owners = desktop_owners(spender.desktop);
     let mut found = HashSet::new();
     let folders: Vec<String> = spender
         .folders
@@ -105,7 +137,11 @@ fn sessions(conn: &Connection, spender: &Spender) -> rusqlite::Result<HashSet<St
                 .iter()
                 .find_map(|prefix| path.strip_prefix(prefix.as_str()))
             {
-                found.extend(rest.split('/').nth(1).map(stem));
+                let session = rest.split('/').nth(1).map(stem);
+                found.extend(
+                    session
+                        .filter(|id| owners.get(id).is_none_or(|owner| accounts.contains(owner))),
+                );
             }
         } else if provider == "claude-desktop" {
             let mine = spender.desktop.iter().any(|dir| {
@@ -119,29 +155,12 @@ fn sessions(conn: &Connection, spender: &Spender) -> rusqlite::Result<HashSet<St
             }
         }
     }
-    for dir in spender.desktop {
-        for account in &accounts {
-            let orgs = dir.join("claude-code-sessions").join(account);
-            for org in std::fs::read_dir(orgs).into_iter().flatten().flatten() {
-                for entry in std::fs::read_dir(org.path())
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                {
-                    let path = entry.path();
-                    if path.extension().is_none_or(|ext| ext != "json") {
-                        continue;
-                    }
-                    let Some(meta) = super::read_small_json(&path) else {
-                        continue;
-                    };
-                    for key in ["cliSessionId", "lastAssistantCliSessionId"] {
-                        found.extend(meta[key].as_str().map(str::to_owned));
-                    }
-                }
-            }
-        }
-    }
+    found.extend(
+        owners
+            .into_iter()
+            .filter(|(_, owner)| accounts.contains(owner))
+            .map(|(session, _)| session),
+    );
     Ok(found)
 }
 
