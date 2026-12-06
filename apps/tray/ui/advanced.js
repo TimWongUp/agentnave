@@ -813,7 +813,8 @@
       : Boolean(free(p, account).length);
     const clis = PROVIDERS.filter((p) => usable(p) || p === provider).flatMap((p) => accountsOf(p).map((account) => {
       const current = p === provider && (account || null) === (seat?.account || null);
-      const name = PROVIDER_NAMES[p] + (account ? AN.L(`（${accountLabel(account)}）`, ` (${accountLabel(account)})`) : "");
+      const label = account ? accountLabel(account) : S.defaultLabels?.[p];
+      const name = PROVIDER_NAMES[p] + (label ? AN.L(`（${label}）`, ` (${label})`) : "");
       return [cliValue(p, account), name + note(p), (Boolean(note(p)) || !hasChoice(p, account)) && !current];
     }));
     // A seat that names an account since removed keeps showing it, so the file is never changed unseen.

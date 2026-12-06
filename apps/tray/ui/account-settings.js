@@ -176,6 +176,7 @@
     if (data.state) {
       S.accounts = data.state.accounts || [];
       S.clean = data.state.clean || [];
+      S.defaultLabels = data.state.default_labels || {};
       S.accountsError = data.state.error || null;
     }
   }
@@ -206,11 +207,13 @@
     openLogin(account, data.session);
   }
 
+  // A default account's name may be emptied: it then goes back to its plain name.
   async function commitRename(account, input, fromBlur = false) {
     const label = input.value.trim();
-    if (!label || label === account.label) {
+    const saved = account.isDefault ? account.custom : account.label;
+    if ((!label && !account.isDefault) || label === saved) {
       renameDraft = null;
-      input.value = account.label;
+      input.value = saved;
       if (fromBlur) S.refreshClaudeFlags?.();
       else S.renderCards();
       return;
@@ -219,12 +222,13 @@
     busy = true;
     input.disabled = true;
     try {
-      const data = await post("/app/accounts/rename", { id: account.id, label });
+      const data = await post("/app/accounts/rename", account.isDefault
+        ? { id: account.id, provider: account.provider, label } : { id: account.id, label });
       renameDraft = null;
       take(data);
     } catch (error) {
       S.showNotice(`${L("改名失败：", "Could not rename: ")}${error.message}`, true);
-      input.value = account.label;
+      input.value = saved;
       renameDraft = null;
     } finally {
       busy = false;
@@ -603,7 +607,7 @@
         dataset: { focusKey: `${cleanProvider}/accounts/shares` },
         onChange: (event) => { if (addDialog) addDialog.shares = event.target.value; },
       },
-      el("option", { value: "", selected: true }, L("默认账号", "Default account")),
+      el("option", { value: "", selected: true }, S.defaultLabels?.[cleanProvider] || L("默认账号", "Default account")),
       ...sharable.map((account) => el("option", { value: account.id }, account.label)))) : null;
     const agyNote = cleanProvider === "antigravity"
       ? el("p", { className: "account-add-note" }, L("只能登录和平时同一个 Google 账号", "Sign in with the same Google account you normally use"))
@@ -669,7 +673,8 @@
 
   function accountHasError() {
     if (S.accountsError) return true;
-    if (!renameDraft || providerOf(renameDraft.id) !== PROVIDER) return false;
+    // An emptied default account name is no error: it goes back to its plain name.
+    if (!renameDraft || renameDraft.id === DEFAULT_ID || providerOf(renameDraft.id) !== PROVIDER) return false;
     return renameDraft.value.trim() === "";
   }
 
@@ -753,44 +758,12 @@
         tellsState(account.id) ? statusLine(account.id, `${account.provider || PROVIDER}/accounts/${account.id}/email`) : null,
         loginBtn));
 
+    const nameRow = labelRow(account);
     if (account.isDefault) {
       return el("div", { className: "account-item is-expanded is-default", dataset: { account: account.id } },
         toggle,
-        el("div", { className: "account-item-body" }, statusRow));
+        el("div", { className: "account-item-body" }, nameRow, statusRow));
     }
-
-    const inputId = `account-label-${account.id}`;
-    const value = renameDraft?.id === account.id ? renameDraft.value : account.label;
-    const nameInput = el("input", {
-      id: inputId,
-      type: "text",
-      className: "account-detail-input",
-      maxlength: "40",
-      spellcheck: "false",
-      autocorrect: "off",
-      autocapitalize: "off",
-      autocomplete: "off",
-      value,
-      disabled: busy,
-      dataset: { focusKey: `${account.provider || PROVIDER}/accounts/${account.id}/label-input` },
-      onInput: (event) => {
-        renameDraft = { id: account.id, value: event.target.value };
-        S.refreshClaudeFlags?.();
-      },
-      onKeydown: (event) => {
-        if (event.key === "Enter") {
-          event.preventDefault();
-          void commitRename(account, event.target);
-        } else if (event.key === "Escape") {
-          event.preventDefault();
-          renameDraft = null;
-          event.target.value = account.label;
-          S.refreshClaudeFlags?.();
-          event.target.blur?.();
-        }
-      },
-      onBlur: (event) => { void commitRename(account, event.target, true); },
-    });
 
     const removeBtn = el("button", {
       type: "button",
@@ -801,14 +774,59 @@
     }, L("移除", "Remove"));
 
     const body = el("div", { className: "account-item-body" },
-      el("div", { className: "account-field-row" },
-        el("label", { className: "account-field-label", htmlFor: inputId }, L("显示名", "Display name")),
-        el("div", { className: "account-field-control" }, nameInput)),
+      nameRow,
       statusRow,
       removing?.id === account.id ? confirmRemoval(account) : null,
       el("div", { className: "account-item-actions" }, removeBtn));
 
     return el("div", { className: "account-item is-expanded", dataset: { account: account.id } }, toggle, body);
+  }
+
+  // The display name field; a default account's stays empty until named, showing its plain name.
+  function labelRow(account) {
+    const saved = account.isDefault ? account.custom : account.label;
+    const inputId = `account-label-${account.provider || PROVIDER}-${account.id}`;
+    const value = renameDraft?.id === account.id && renameDraft.provider === account.provider ? renameDraft.value : saved;
+    const nameInput = el("input", {
+      id: inputId,
+      type: "text",
+      className: "account-detail-input",
+      maxlength: "40",
+      spellcheck: "false",
+      autocorrect: "off",
+      autocapitalize: "off",
+      autocomplete: "off",
+      value,
+      placeholder: account.isDefault ? L("默认", "Default") : null,
+      disabled: busy,
+      dataset: { focusKey: `${account.provider || PROVIDER}/accounts/${account.id}/label-input` },
+      onInput: (event) => {
+        renameDraft = { id: account.id, provider: account.provider, value: event.target.value };
+        S.refreshClaudeFlags?.();
+      },
+      onKeydown: (event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          void commitRename(account, event.target);
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          renameDraft = null;
+          event.target.value = saved;
+          S.refreshClaudeFlags?.();
+          event.target.blur?.();
+        }
+      },
+      onBlur: (event) => { void commitRename(account, event.target, true); },
+    });
+    return el("div", { className: "account-field-row" },
+      el("label", { className: "account-field-label", htmlFor: inputId }, L("显示名", "Display name")),
+      el("div", { className: "account-field-control" }, nameInput));
+  }
+
+  // A CLI's default account as a row: its given name, or its plain one.
+  function defaultAccount(provider) {
+    const custom = S.defaultLabels?.[provider] || "";
+    return { id: DEFAULT_ID, provider, label: custom || L("默认", "Default"), custom, isDefault: true };
   }
 
   // An expanded row or open removal of an account that is gone closes.
@@ -826,7 +844,7 @@
     const accounts = S.accounts || [];
     dropStale();
     const items = [
-      { id: DEFAULT_ID, label: L("默认", "Default"), isDefault: true },
+      defaultAccount(PROVIDER),
       ...accounts,
     ];
     return el("div", { className: "s-row claude-accounts-row" },
@@ -841,11 +859,14 @@
     if (!(S.cleanProviders || []).includes(provider)) return null;
     dropStale();
     const cleans = (S.clean || []).filter((account) => account.provider === provider);
-    return el("div", { className: "s-row claude-accounts-row", dataset: { kind: "clean" } },
+    const defaultRow = provider === PROVIDER ? null : el("div", { className: "s-row claude-accounts-row", dataset: { kind: "default" } },
+      el("span", { className: "s-label" }, L("默认账号", "Default account")),
+      el("div", { className: "accounts-group" }, labelRow(defaultAccount(provider))));
+    return [defaultRow, el("div", { className: "s-row claude-accounts-row", dataset: { kind: "clean" } },
       el("span", { className: "s-label" }, L("干净账号", "Clean accounts")),
       el("div", { className: "accounts-group" },
         cleans.length ? el("div", { className: "accounts-list" }, ...cleans.map(renderAccountItem)) : null,
-        el("div", { className: "accounts-group-actions" }, renderAddAccountButton(provider))));
+        el("div", { className: "accounts-group-actions" }, renderAddAccountButton(provider))))];
   }
 
   Object.assign(S, {

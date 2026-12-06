@@ -2544,10 +2544,13 @@ test("employees render as a compact left CLI list, with Claude default status at
   assert.match(JSON.stringify(accountItems[1]), /wo\*\*\*@\*\*\*\.com · pro/);
   assert.match(JSON.stringify(accountItems[2]), /未登录/);
 
-  // Expanding Default shows only Sign-in status + Sign in again (no display name input, no remove button).
+  // Expanding Default shows its display name, empty until named, its sign-in status and Sign in
+  // again; no remove button.
   app.run('findKey($("cli-cards").children, "claude/accounts/default/toggle").listeners.click()');
   assert.equal(app.run('expandedAccountId'), "default");
-  assert.equal(app.run('findKey($("cli-cards").children, "claude/accounts/default/label-input")'), null);
+  const defaultName = app.run('findKey($("cli-cards").children, "claude/accounts/default/label-input")');
+  assert.equal(defaultName.value, "");
+  assert.equal(defaultName.attrs.placeholder, "默认");
   assert.equal(app.run('findKey($("cli-cards").children, "claude/accounts/default/remove")'), null);
   const defaultLoginBtn = app.run('findKey($("cli-cards").children, "claude/accounts/default/login")');
   assert.ok(defaultLoginBtn);
@@ -2947,10 +2950,17 @@ test("clean accounts sit apart in each CLI's detail, are added by name and read 
   assert.doesNotMatch(JSON.stringify(rows()[0]), /干净 Claude/);
   assert.match(JSON.stringify(rows()[1]), /干净 Claude/);
 
-  // Codex has only its clean row; adding one asks for a name only and opens its sign-in. With no
-  // other account of the CLI there is nothing to choose to share the quota with.
+  // Codex has its default account's name and its clean row. The default account is named on
+  // Enter, an empty name giving it back its plain one.
   app.run('findKey($("cli-cards").children, "select/cli:codex").listeners.click()');
-  assert.equal(rows().length, 1);
+  assert.equal(rows().map(row => row.dataset.kind).join(","), "default,clean");
+  const codexName = app.run('findKey($("cli-cards").children, "codex/accounts/default/label-input")');
+  codexName.listeners.input({ target: { value: "Plus" } });
+  codexName.listeners.keydown({ key: "Enter", preventDefault() {}, target: { value: "Plus" } });
+  await new Promise(setImmediate);
+  assert.deepEqual(calls.at(-1), ["/app/accounts/rename", { id: "default", provider: "codex", label: "Plus" }]);
+  // Adding a clean one asks for a name only and opens its sign-in. With no other account of the
+  // CLI there is nothing to choose to share the quota with.
   app.run('findKey($("cli-cards").children, "codex/accounts/add-clean").listeners.click()');
   const dialog = () => app.run("__dialogs[0]");
   assert.match(JSON.stringify(dialog()), /添加干净账号/);
@@ -2964,6 +2974,7 @@ test("clean accounts sit apart in each CLI's detail, are added by name and read 
   await new Promise(setImmediate);
   await new Promise(setImmediate);
   assert.deepEqual(calls.filter(([u]) => u.startsWith("/app/accounts/") && !u.startsWith("/app/accounts/status")), [
+    ["/app/accounts/rename", { id: "default", provider: "codex", label: "Plus" }],
     ["/app/accounts/create-clean", { provider: "codex", label: "干净 Codex", shares: null }],
     ["/app/accounts/login", { id: "a2", cols: 96, rows: 22 }],
   ]);
@@ -2977,7 +2988,7 @@ test("clean accounts sit apart in each CLI's detail, are added by name and read 
 
   // The new Codex account stays expanded, shows its sign-in state and is removed with its folder on request.
   assert.equal(app.run("expandedAccountId"), "a2");
-  assert.match(JSON.stringify(rows()[0]), /未登录/);
+  assert.match(JSON.stringify(rows()[1]), /未登录/);
   app.run('findKey($("cli-cards").children, "codex/accounts/a2/remove").listeners.click()');
   app.run('findKey($("cli-cards").children, "codex/accounts/a2/delete-dir").listeners.change({ target: { checked: true } })');
   app.run('findKey($("cli-cards").children, "codex/accounts/a2/confirm-remove").listeners.click()');

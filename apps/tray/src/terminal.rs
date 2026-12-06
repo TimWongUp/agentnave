@@ -94,7 +94,8 @@ impl Running {
             "started": self.started.duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()),
             "workspaces": self.workspaces, "project_key": crate::projects::OTHER,
             "account": self.account.as_ref().map(|account| &account.id),
-            "account_label": self.account.as_ref().map(|account| &account.label),
+            "account_label": self.account.as_ref().map(|account| account.label.clone())
+                .or_else(|| crate::accounts::default_label(root, &self.provider)),
             "title": null, "title_custom": false, "display_title": null, "pending_results": self.pending})
     }
 }

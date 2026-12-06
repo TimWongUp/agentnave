@@ -147,6 +147,7 @@
   let accounts = []; // Named accounts from accounts.json: { id, label, dir, managed }.
   let cleanAccounts = []; // Clean accounts from accounts.json: { id, provider, label, dir, managed, kind, shares? }.
   let cleanProviders = []; // The CLIs a clean account can be made for here.
+  let defaultLabels = {}; // The names given to the CLIs' default accounts, by CLI.
   let accountsError = null;
   let providerHealth = {};
   let reviewSaves = 0; // Seats or tiers saved so far; a probe answered before a save carries old ones.
@@ -167,6 +168,7 @@
     accounts = data.accounts?.accounts || [];
     cleanAccounts = data.accounts?.clean || [];
     cleanProviders = data.accounts?.clean_providers || [];
+    defaultLabels = data.accounts?.default_labels || {};
     accountsError = data.accounts?.error || null;
     providerHealth = data.provider_health || {};
     renderProviderHealth(providerHealth);
@@ -809,6 +811,7 @@
     accounts: [() => accounts, (v) => { accounts = v; }],
     clean: [() => cleanAccounts, (v) => { cleanAccounts = v; }],
     cleanProviders: [() => cleanProviders, (v) => { cleanProviders = v; }],
+    defaultLabels: [() => defaultLabels, (v) => { defaultLabels = v; }],
     accountsError: [() => accountsError, (v) => { accountsError = v; }],
     providerHealth: [() => providerHealth, (v) => { providerHealth = v; }],
     reviewSaves: [() => reviewSaves, (v) => { reviewSaves = v; }],

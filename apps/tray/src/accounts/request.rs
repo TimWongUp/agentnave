@@ -162,8 +162,14 @@ fn link_existing(ctx: &Context, payload: &Value) -> Response {
 fn rename(ctx: &Context, payload: &Value) -> Response {
     let id = payload["id"].as_str().unwrap_or_default();
     let label = payload["label"].as_str().unwrap_or_default();
-    match super::rename(ctx.root, id, label) {
-        Ok(_) => Response::json(&json!({"state": super::state(ctx.root)})),
+    let renamed = if id == "default" {
+        let provider = payload["provider"].as_str().unwrap_or(super::PROVIDER);
+        super::rename_default(ctx.root, provider, label)
+    } else {
+        super::rename(ctx.root, id, label).map(drop)
+    };
+    match renamed {
+        Ok(()) => Response::json(&json!({"state": super::state(ctx.root)})),
         Err(error) => Response::error(400, &error),
     }
 }
