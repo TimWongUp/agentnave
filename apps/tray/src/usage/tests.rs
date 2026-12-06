@@ -3,6 +3,7 @@ use serde_json::json;
 use std::path::Path;
 
 mod adr0129;
+mod quota;
 mod regression;
 
 fn parse_all(

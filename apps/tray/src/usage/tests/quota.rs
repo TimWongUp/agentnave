@@ -1,0 +1,422 @@
+use crate::usage::quota;
+use serde_json::json;
+
+const RESET: &str = "2026-12-05T20:20:00.213748+00:00";
+const RESET_MS: i64 = 1_796_502_000_213;
+
+#[test]
+fn claude_reads_its_limits_and_leaves_out_unknown_kinds_and_broken_percentages() {
+    let reply = json!({"subtype": "success", "request_id": "2", "response": {
+        "rate_limits_available": true,
+        "rate_limits": {"limits": [
+            {"kind": "session", "percent": 85, "percent_precise": 84.3, "resets_at": RESET},
+            {"kind": "weekly_all", "percent": 76, "resets_at": null},
+            {"kind": "weekly_scoped", "percent": 12, "resets_at": RESET,
+                "scope": {"model": {"display_name": "Fable"}}},
+            {"kind": "weekly_all", "percent": 1_796_502_000, "resets_at": RESET},
+            {"kind": "spend", "percent": 5, "resets_at": RESET},
+        ]},
+    }});
+    let groups = quota::claude_groups(&reply).unwrap();
+    assert_eq!(
+        groups,
+        vec![json!({"name": null, "windows": [
+            {"minutes": 300, "model": null, "used_percent": 84.3, "resets_at": RESET_MS},
+            {"minutes": 10080, "model": null, "used_percent": 76.0, "resets_at": null},
+            {"minutes": 10080, "model": "Fable", "used_percent": 12.0, "resets_at": RESET_MS},
+        ]})]
+    );
+    let api_key = json!({"subtype": "success", "response": {"rate_limits_available": false}});
+    assert_eq!(
+        quota::claude_groups(&api_key).unwrap_err(),
+        "这个账号没有订阅额度"
+    );
+    assert!(quota::claude_groups(&json!({"subtype": "error", "error": "x"})).is_err());
+}
+
+#[test]
+fn codex_puts_the_main_limit_first_and_converts_seconds() {
+    let window = |used: i64, minutes: i64| json!({"usedPercent": used, "windowDurationMins": minutes, "resetsAt": 1_796_503_428});
+    let reply = json!({"id": 2, "result": {
+        "rateLimits": {"limitId": "codex", "primary": window(0, 300), "secondary": window(25, 10080)},
+        "rateLimitsByLimitId": {
+            "a-model": {"limitId": "a-model", "limitName": "GPT Fast", "primary": window(40, 300),
+                "secondary": null},
+            "codex": {"limitId": "codex", "limitName": null, "primary": window(0, 300),
+                "secondary": window(25, 10080)},
+        },
+    }});
+    let groups = quota::codex_groups(&reply).unwrap();
+    let at = 1_796_503_428_000_i64;
+    assert_eq!(
+        groups,
+        vec![
+            json!({"name": null, "windows": [
+                {"minutes": 300, "model": null, "used_percent": 0.0, "resets_at": at},
+                {"minutes": 10080, "model": null, "used_percent": 25.0, "resets_at": at},
+            ]}),
+            json!({"name": "GPT Fast", "windows": [
+                {"minutes": 300, "model": null, "used_percent": 40.0, "resets_at": at},
+            ]}),
+        ]
+    );
+    let only_main = json!({"id": 2, "result": {"rateLimits": {"primary": window(7, 300)}}});
+    assert_eq!(quota::codex_groups(&only_main).unwrap().len(), 1);
+    assert!(quota::codex_groups(&json!({"id": 2, "error": {"message": "no"}})).is_err());
+}
+
+#[test]
+fn antigravity_turns_what_is_left_into_what_is_used_and_drops_the_epoch() {
+    let reply = json!({"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [
+        {"name": "Gemini Models", "buckets": [
+            {"window": "weekly", "remaining_fraction": 0.25, "reset_time": "2026-12-08T07:03:33Z"},
+            {"window": "5h", "remaining_fraction": 1, "reset_time": "1970-01-01T00:00:00Z"},
+        ]},
+    ]}}});
+    assert_eq!(
+        quota::antigravity_groups(&reply).unwrap(),
+        vec![json!({"name": "Gemini Models", "windows": [
+            {"minutes": 10080, "model": null, "used_percent": 75.0, "resets_at": 1_796_713_413_000_i64},
+            {"minutes": 300, "model": null, "used_percent": 0.0, "resets_at": null},
+        ]})]
+    );
+    assert!(quota::antigravity_groups(&json!({"status": "ERROR"})).is_err());
+}
+
+#[cfg(unix)]
+fn fake(dir: &std::path::Path, name: &str, script: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    std::fs::write(&path, format!("#!/bin/sh\n{script}")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    path
+}
+
+#[cfg(unix)]
+fn target(provider: &'static str, program: std::path::PathBuf, dir: Option<&str>) -> quota::Target {
+    quota::Target {
+        provider,
+        account: "default".to_owned(),
+        label: None,
+        dir: dir.map(std::path::PathBuf::from),
+        program,
+        spends: Vec::new(),
+    }
+}
+
+/// The fake CLIs answer and then keep running, as the real ones do while stdin is open: the
+/// query must return on the answer, not on the process ending.
+#[cfg(unix)]
+#[test]
+fn claude_and_codex_are_asked_over_stdin_and_stopped_once_they_answer() {
+    let temp = tempfile::tempdir().unwrap();
+    let claude = fake(
+        temp.path(),
+        "claude",
+        "case \"$*\" in *--strict-mcp-config*disableAllHooks*) ;; *) exit 9;; esac\n\
+         read init; read usage\n\
+         case \"$usage\" in *get_usage*) ;; *) exit 9;; esac\n\
+         echo '{\"type\":\"system\",\"subtype\":\"init\"}'\n\
+         printf '{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\
+         \"request_id\":\"2\",\"response\":{\"rate_limits_available\":true,\"rate_limits\":\
+         {\"limits\":[{\"kind\":\"session\",\"percent\":%s,\"resets_at\":null}]}}}}\\n' \
+         \"$([ \"$CLAUDE_CONFIG_DIR\" = /named ] && echo 9 || echo 1)\"\n\
+         sleep 60\n",
+    );
+    let started = std::time::Instant::now();
+    let named = quota::query(&target("claude", claude.clone(), Some("/named"))).unwrap();
+    assert_eq!(named[0]["windows"][0]["used_percent"], 9.0);
+    let default = quota::query(&target("claude", claude, None)).unwrap();
+    assert_eq!(default[0]["windows"][0]["used_percent"], 1.0);
+
+    let codex = fake(
+        temp.path(),
+        "codex",
+        "[ \"$1\" = app-server ] || exit 9\n\
+         read a; read b; read c\n\
+         case \"$c\" in *rateLimits/read*) ;; *) exit 9;; esac\n\
+         echo '{\"id\":1,\"result\":{}}'\n\
+         echo '{\"id\":2,\"result\":{\"rateLimits\":{\"primary\":{\"usedPercent\":30,\
+         \"windowDurationMins\":300,\"resetsAt\":null}}}}'\n\
+         sleep 60\n",
+    );
+    let groups = quota::query(&target("codex", codex, None)).unwrap();
+    assert_eq!(groups[0]["windows"][0]["used_percent"], 30.0);
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+
+    let silent = fake(temp.path(), "quiet", "exit 0\n");
+    assert_eq!(
+        quota::query(&target("codex", silent, None)).unwrap_err(),
+        "CLI 没有给出额度"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn antigravity_runs_its_usage_command_without_auto_update() {
+    let temp = tempfile::tempdir().unwrap();
+    let agy = fake(
+        temp.path(),
+        "agy",
+        "[ \"$*\" = 'usage --json' ] && [ \"$AGY_CLI_DISABLE_AUTO_UPDATE\" = true ] || exit 9\n\
+         echo '{\"status\":\"SUCCESS\",\"command\":{\"data\":{\"groups\":[{\"name\":\"G\",\
+         \"buckets\":[{\"window\":\"5h\",\"remaining_fraction\":0.5,\"reset_time\":null}]}]}}}'\n",
+    );
+    let groups = quota::query(&target("antigravity", agy, None)).unwrap();
+    assert_eq!(groups[0]["name"], "G");
+    assert_eq!(groups[0]["windows"][0]["used_percent"], 50.0);
+    let old = fake(temp.path(), "old-agy", "echo 'unknown command'\n");
+    assert!(
+        quota::query(&target("antigravity", old, None))
+            .unwrap_err()
+            .contains("1.5.22")
+    );
+}
+
+#[test]
+fn grok_uses_the_xai_sign_in_and_waits_for_the_cli_to_renew_an_expiring_one() {
+    let now = 1_796_502_000_000_i64;
+    let auth = json!({
+        "cursor::session": {"key": "cursor-token"},
+        "https://auth.x.ai::client": {"key": "xai-token", "user_id": "u1",
+            "expires_at": "2026-12-05T21:20:00Z"},
+    });
+    assert_eq!(
+        quota::grok_session(&auth, now).unwrap(),
+        ("xai-token".to_owned(), Some("u1".to_owned()))
+    );
+    let cursor_only = json!({"cursor::session": {"key": "cursor-token"}});
+    assert_eq!(
+        quota::grok_session(&cursor_only, now).unwrap_err(),
+        "没有登录 Grok"
+    );
+    let expiring = json!({"https://auth.x.ai": {"key": "k", "expires_at": "2026-12-05T20:22:00Z"}});
+    assert!(
+        quota::grok_session(&expiring, now)
+            .unwrap_err()
+            .contains("过期")
+    );
+}
+
+#[test]
+fn grok_reads_the_period_credits_or_else_the_monthly_budget() {
+    let weekly = json!({"config": {
+        "currentPeriod": {"type": "USAGE_PERIOD_TYPE_WEEKLY", "end": RESET},
+        "creditUsagePercent": 89.0, "onDemandCap": {"val": 0},
+        "billingPeriodEnd": "2026-12-07T04:30:25.708941+00:00",
+    }});
+    assert_eq!(
+        quota::grok_groups(&weekly).unwrap(),
+        vec![json!({"name": null, "windows": [
+            {"minutes": 10080, "model": null, "used_percent": 89.0, "resets_at": RESET_MS},
+        ]})]
+    );
+    let monthly =
+        json!({"monthlyLimit": {"val": "40"}, "used": {"val": 10}, "billingPeriodEnd": RESET});
+    assert_eq!(
+        quota::grok_groups(&monthly).unwrap()[0]["windows"][0],
+        json!({"minutes": 43200, "model": null, "used_percent": 25.0, "resets_at": RESET_MS})
+    );
+    let nothing = json!({"config": {"onDemandCap": {"val": 0}, "monthlyLimit": {"val": 0}}});
+    assert_eq!(
+        quota::grok_groups(&nothing).unwrap_err(),
+        "Grok 没有给出额度"
+    );
+}
+
+/// The period counts what each account's own sessions spent since its week began: a clean
+/// account's sessions count toward the account it shares, and so do the Claude Desktop sessions
+/// of the account its folder signs in to; other accounts' and routed models' do not.
+#[test]
+fn a_period_counts_the_sessions_and_models_the_account_pays_for() {
+    use crate::usage::{Event, db, period};
+    let temp = tempfile::tempdir().unwrap();
+    let conn = db::open_at_time(&temp.path().join("usage.db"), RESET_MS).unwrap();
+    let now = RESET_MS;
+    let from = now - 2 * 24 * 60 * 60_000;
+    // The default folder signs in through the file beside it, whatever `.claude.json` it holds.
+    let me = temp.path().join(".claude");
+    let desktop = temp.path().join("desktop");
+    std::fs::create_dir_all(&me).unwrap();
+    std::fs::write(me.join(".claude.json"), r#"{"firstStartTime":"x"}"#).unwrap();
+    std::fs::write(
+        temp.path().join(".claude.json"),
+        r#"{"oauthAccount":{"accountUuid":"acct-me"}}"#,
+    )
+    .unwrap();
+    // "lent" logs to my folder, as Desktop's sessions do, but Desktop ran it as another account.
+    for (account, file, session) in [
+        ("acct-me", "local_1.json", "desk"),
+        ("acct-other", "local_1.json", "desk-other"),
+        ("acct-other", "local_2.json", "lent"),
+    ] {
+        let org = desktop
+            .join("claude-code-sessions")
+            .join(account)
+            .join("org");
+        std::fs::create_dir_all(&org).unwrap();
+        std::fs::write(org.join(file), format!(r#"{{"cliSessionId":"{session}"}}"#)).unwrap();
+    }
+    // Saved as the scan saves them: native paths, with `\\` on Windows.
+    let native = |parts: &str| {
+        parts
+            .split('/')
+            .fold(temp.path().to_path_buf(), |path, part| path.join(part))
+            .to_string_lossy()
+            .into_owned()
+    };
+    for (path, provider) in [
+        (native(".claude/projects/-p/own.jsonl"), "claude"),
+        (native(".claude/projects/-p/lent.jsonl"), "claude"),
+        (
+            native("clean/projects/-p/side/subagents/agent-1.jsonl"),
+            "claude",
+        ),
+        (native("other/projects/-p/theirs.jsonl"), "claude"),
+        (
+            native(
+                "desktop/local-agent-mode-sessions/acct-me/org/local_9/.claude/projects/-p/agent.jsonl",
+            ),
+            "claude-desktop",
+        ),
+    ] {
+        conn.execute(
+            "INSERT INTO source_cursors VALUES (?1, ?2, 0, 0, 0, '', '')",
+            rusqlite::params![path, provider],
+        )
+        .unwrap();
+    }
+    let event = |key: &str, provider: &str, root: &str, model: &str, ts: i64| Event {
+        key: key.into(),
+        provider: provider.into(),
+        session: root.into(),
+        root: root.into(),
+        ts,
+        model: model.into(),
+        fresh: 100,
+        output: 10,
+        calls: 1,
+        ..Event::default()
+    };
+    for e in [
+        event("a", "claude", "own", "claude-opus-5-5", from + 1),
+        event("b", "claude", "side", "claude-opus-5-5", from + 2),
+        event("c", "claude", "theirs", "claude-opus-5-5", from + 3),
+        event("d", "claude", "own", "claude-opus-5-5", from - 1),
+        event("j", "claude", "lent", "claude-opus-5-5", from + 7),
+        event("g", "claude-desktop", "desk", "claude-opus-5-5", from + 4),
+        event("h", "claude-desktop", "agent", "claude-opus-5-5", from + 5),
+        event(
+            "i",
+            "claude-desktop",
+            "desk-other",
+            "claude-opus-5-5",
+            from + 6,
+        ),
+        event("e", "codex", "x", "gpt-6.2-sol", from + 1),
+        event(
+            "f",
+            "codex",
+            "x",
+            "google/models/gemini-4-hydrogen",
+            from + 1,
+        ),
+    ] {
+        db::save(&conn, &e).unwrap();
+    }
+    let end = from + 7 * 24 * 60 * 60_000;
+    let week = |name: Option<&str>, used: f64| {
+        json!({"name": name, "windows": [
+            {"minutes": 300, "model": null, "used_percent": 1.0, "resets_at": now},
+            {"minutes": 10080, "model": null, "used_percent": used, "resets_at": end},
+        ]})
+    };
+    let folders = [me, temp.path().join("clean")];
+    let mut claude = vec![week(None, 40.0)];
+    period::add(
+        &conn,
+        &period::Spender {
+            provider: "claude",
+            account: "personal",
+            folders: &folders,
+            desktop: std::slice::from_ref(&desktop),
+        },
+        &mut claude,
+        now,
+    );
+    assert_eq!(claude[0]["period"]["from"], from);
+    assert_eq!(claude[0]["period"]["tokens"], 440);
+    // 40% used for 440 tokens: the whole week holds about 1,100, and the estimate is kept.
+    assert_eq!(claude[0]["period"]["estimate"]["tokens"], 1100);
+    let kept: (String, i64, i64) = conn
+        .query_row(
+            "SELECT account, period_end, estimate_tokens FROM quota_periods WHERE provider = 'claude'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        kept,
+        (
+            "personal".to_owned(),
+            (end + 30_000) / 60_000 * 60_000,
+            1100
+        )
+    );
+    // The same reset read a moment earlier is the same period.
+    let mut again = vec![week(None, 40.0)];
+    again[0]["windows"][1]["resets_at"] = json!(end - 400);
+    period::add(
+        &conn,
+        &period::Spender {
+            provider: "claude",
+            account: "personal",
+            folders: &folders,
+            desktop: std::slice::from_ref(&desktop),
+        },
+        &mut again,
+        now,
+    );
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM quota_periods", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 1);
+    let mut codex = vec![week(None, 5.0), week(Some("GPT Fast"), 5.0)];
+    period::add(
+        &conn,
+        &period::Spender {
+            provider: "codex",
+            account: "default",
+            folders: &[],
+            desktop: &[],
+        },
+        &mut codex,
+        now,
+    );
+    assert_eq!(codex[0]["period"]["tokens"], 110);
+    assert!(
+        codex[0]["period"]["estimate"].is_null(),
+        "5% used is too little to tell"
+    );
+    assert!(codex[1].get("period").is_none());
+}
+
+#[test]
+fn an_answer_without_any_window_is_a_failure() {
+    let empty = vec![json!({"name": "Gemini", "windows": []})];
+    assert_eq!(quota::with_windows(empty).unwrap_err(), "CLI 没有给出额度");
+    assert!(quota::with_windows(vec![]).is_err());
+    let some = vec![json!({"name": null, "windows": [{"minutes": 300}]})];
+    assert!(quota::with_windows(some).is_ok());
+}
+
+#[test]
+fn the_page_gets_the_address_masked() {
+    assert_eq!(
+        quota::masked("alice@example.com").as_deref(),
+        Some("al***@example.com")
+    );
+    assert_eq!(quota::masked("a@b.c").as_deref(), Some("a***@b.c"));
+    assert_eq!(quota::masked("no-at"), None);
+    assert_eq!(quota::masked("@b.c"), None);
+}

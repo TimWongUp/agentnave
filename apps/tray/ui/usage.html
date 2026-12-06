@@ -14,6 +14,8 @@
 <script src="./usage-picker.js" defer></script>
 <script src="./usage-chart.js" defer></script>
 <script src="./usage.js" defer></script>
+<script src="./quota-format.js" defer></script>
+<script src="./usage-quota.js" defer></script>
 </head>
 <body class="usage-page">
 <header class="bar">
@@ -25,6 +27,7 @@
   </nav>
 </header>
 <main class="u-main" id="u-app">
+  <section id="u-quota" class="u-quota" aria-label="订阅额度" data-en-label="Subscription quota" hidden></section>
   <div class="u-controls-wrap">
     <div class="u-controls">
       <div class="u-seg" id="u-view" role="radiogroup" aria-label="视角" data-en-label="View">
