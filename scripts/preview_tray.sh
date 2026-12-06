@@ -18,20 +18,22 @@ fi
 ID=${AGENTNAVE_PREVIEW_ID:-io.github.timwongup.agentnave.preview${SLOT:+.$(printf %s "$SLOT" | tr -c 'A-Za-z0-9-' '-')}}
 NAME=${AGENTNAVE_PREVIEW_NAME:-AgentNave 预览${SLOT:+ $SLOT}}
 APP="$HOME/Applications/$NAME.app"
+TARGET_DIR="$HOME/.cache/cargo-target-preview"
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' "$TRAY/Cargo.toml" | head -n 1)
 
-# Its own target dir, so the preview flags never mix with a normal build. Optimized, as the installed
+# Shared across worktrees to avoid duplicating ~3.7 GB per checkout, yet separate from the normal
+# cargo target dir so preview flags never mix with a regular build. Optimized, as the installed
 # app is: unoptimized, each page of data takes five times as long.
 AGENTNAVE_PREVIEW=1 \
 CARGO_PROFILE_DEV_OPT_LEVEL=2 \
 TAURI_CONFIG="{\"identifier\":\"$ID\",\"productName\":\"$NAME\"}" \
-CARGO_TARGET_DIR="$TRAY/target/preview" \
+CARGO_TARGET_DIR="$TARGET_DIR" \
   cargo build --manifest-path "$TRAY/Cargo.toml"
 
 osascript -e "quit app id \"$ID\"" 2>/dev/null || true
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$TRAY/target/preview/debug/agentnave-tray" "$APP/Contents/MacOS/agentnave-tray"
+cp "$TARGET_DIR/debug/agentnave-tray" "$APP/Contents/MacOS/agentnave-tray"
 cp "$TRAY/icons/icon.icns" "$APP/Contents/Resources/icon.icns"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
