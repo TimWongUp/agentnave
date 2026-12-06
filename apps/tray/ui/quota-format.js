@@ -28,18 +28,24 @@
         : m % 60 === 0 ? L(`${m / 60} 小时`, `${m / 60} hours`) : L(`${m} 分钟`, `${m} min`);
     return w.model ? `${base} · ${w.model}` : base;
   }
-  // When a window resets; with `plus`, the share of a pooled window that comes back then.
-  function resetText(ms, now, plus) {
+  function resetText(ms, now) {
     if (ms == null) return "";
     if (ms <= now) return L("已到重置时间", "Due to reset");
-    const [zh, en] = plus == null ? ["重置", "Resets"] : [`恢复 ${plus}%`, `+${plus}%`];
     const minutes = Math.max(1, Math.round((ms - now) / 60000));
-    if (minutes < 60) return L(`${minutes} 分钟后${zh}`, `${en} in ${minutes}m`);
+    if (minutes < 60) return L(`${minutes} 分钟后重置`, `Resets in ${minutes}m`);
     const hours = Math.floor(minutes / 60);
-    if (hours < 24) return L(`${hours} 小时 ${minutes % 60} 分后${zh}`, `${en} in ${hours}h ${minutes % 60}m`);
+    if (hours < 24) return L(`${hours} 小时 ${minutes % 60} 分后重置`, `Resets in ${hours}h ${minutes % 60}m`);
     const d = new Date(ms), time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-    return L(`${d.getMonth() + 1} 月 ${d.getDate()} 日 ${time} ${zh}`,
-      `${en} ${d.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${time}`);
+    return L(`${d.getMonth() + 1} 月 ${d.getDate()} 日 ${time} 重置`,
+      `Resets ${d.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${time}`);
+  }
+  // How long until `ms`, to the minute under a day and to the hour beyond.
+  function duration(ms, now) {
+    const minutes = Math.max(1, Math.round((ms - now) / 60000));
+    if (minutes < 60) return L(`${minutes} 分钟`, `${minutes}m`);
+    const hours = Math.floor(minutes / 60);
+    if (hours < 24) return L(`${hours} 小时 ${minutes % 60} 分钟`, `${hours}h ${minutes % 60}m`);
+    return L(`${Math.floor(hours / 24)} 天 ${hours % 24} 小时`, `${Math.floor(hours / 24)}d ${hours % 24}h`);
   }
   const accountName = a => a.label || (a.account === "default" ? L("默认", "Default") : a.account);
   // 5 hours, then weekly, then a model's weekly, then the rest.
@@ -53,7 +59,7 @@
 
   // One pool per CLI, as T3 Code pools its accounts: a window for each kind of window of each
   // quota group, its accounts side by side and the share left their mean, the next reset with the
-  // share it gives back, and under the weekly window each account's period spending. Each
+  // share it gives back, and with the weekly window each account's period spending. Each
   // account's failure or check is a note.
   function pools(accounts, now) {
     const byCli = new Map();
@@ -83,8 +89,8 @@
           label: group ? `${windowName(first)} · ${group}` : windowName(first),
           cells: many ? cells : present, remaining: left, tone: tone(left),
           pace: timed.length ? paceOf(usedMean, mean(timed)) : null,
-          reset: !next ? "" : many ? resetText(next.window.resets_at, now, Math.round(used(next.window) / present.length))
-            : resetText(next.window.resets_at, now),
+          // With several accounts, the next reset gives back that account's share of the pool.
+          next: next && many ? { at: next.window.resets_at, plus: Math.round(used(next.window) / present.length) } : null,
         };
       });
       return { provider, windows, notes };
@@ -94,7 +100,7 @@
   const amount = item => {
     const cost = Number(item.cost_usd) || 0;
     const money = cost > 0 && cost < 0.01 ? "<$0.01" : `$${cost.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-    return `≈${money} · ${compactFormat.format(Number(item.tokens) || 0)} token`;
+    return `≈${money} · ${compactFormat.format(Number(item.tokens) || 0)}`;
   };
   // What the weekly period has spent at list prices, and the whole period's quota that implies
   // once enough is used to tell.
@@ -105,5 +111,5 @@
       ...(period.estimate ? [[L("周期预估额度", "Estimated period quota"), amount(period.estimate)]] : []),
     ];
   }
-  AN.quota = { remaining, timeLeft, paceText, tone, resetText, pools };
+  AN.quota = { remaining, timeLeft, paceText, tone, resetText, duration, pools };
 }

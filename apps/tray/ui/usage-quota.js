@@ -1,8 +1,8 @@
 "use strict";
-// Subscription quota at the top of the usage page (ADR-0145), laid out as T3 Code's: a row per
-// CLI, its windows across, each with the accounts' mean share left and pace, their bars side by
-// side with a mark where even spending would be, the next reset, and under the weekly window what
-// each account's period has spent and the period's quota that implies.
+// Subscription quota at the top of the usage page (ADR-0145), laid out as T3 Code's: a section per
+// CLI and a row per window, the accounts' mean share left, pace and next refill on the left, their
+// bars side by side on the right, and with the weekly window what each account's period has spent
+// and the period's quota that implies.
 // The tray keeps answers for 5 minutes.
 {
   const { h, L } = AN;
@@ -10,51 +10,59 @@
   const root = document.getElementById("u-quota");
   let timer = 0, seq = 0, data = null;
 
+  const refresh = () => h("span.u-q-refill-icon", { "aria-hidden": "true" });
+  // One account's part of a window, as T3 Code draws it: what is left filled, what is spent
+  // striped, the even-pace mark, its name and share left, and when it resets.
   function segment(c, many, now) {
     const w = c.window;
-    const name = many ? h("span.u-q-seg-name", {}, c.name, h("b", {}, w ? `${Q.remaining(w)}%` : "—")) : null;
-    if (!w) return h("div.u-q-seg", { "data-tone": "none" }, h("span.u-q-bar.u-q-empty"), name);
-    const left = Q.remaining(w), time = Q.timeLeft(w, now), reset = Q.resetText(w.resets_at, now);
+    if (!w) return h("div.u-q-seg.u-q-empty", {}, many ? h("span.u-q-seg-text", {}, h("span.u-q-seg-name", {}, c.name), "—") : null);
+    const left = Q.remaining(w), time = Q.timeLeft(w, now);
     const fill = h("span.u-q-fill");
     fill.style.width = `${left}%`;
+    const spent = h("span.u-q-spent");
+    spent.style.left = `${left}%`;
     const who = many ? `${c.name} ` : "";
-    const bar = h("span.u-q-bar", {
-      role: "meter", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(left),
-      "aria-label": `${who}${L(`剩余 ${left}%`, `${left}% left`)}`,
-      title: [`${who}${L(`剩余 ${left}%`, `${left}% left`)}${reset ? ` · ${reset}` : ""}`,
-        time === null ? "" : L("竖线表示匀速消耗时的位置。", "The line is where even spending would be.")].filter(Boolean).join("\n"),
-    }, fill);
+    const parts = [fill, spent];
     if (time !== null) {
       const tick = h("span.u-q-tick", { "aria-hidden": "true" });
       tick.style.left = `${time}%`;
-      bar.append(tick);
+      parts.push(tick);
     }
-    return h("div.u-q-seg", { "data-tone": Q.tone(left) }, bar, name);
+    return h("div.u-q-seg", {
+      role: "meter", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(left),
+      "aria-label": `${who}${L(`剩余 ${left}%`, `${left}% left`)}`,
+      title: [`${who}${L(`剩余 ${left}%`, `${left}% left`)}`, Q.resetText(w.resets_at, now),
+        time === null ? "" : L("竖线表示匀速消耗时的位置。", "The line is where even spending would be.")].filter(Boolean).join("\n"),
+    }, ...parts,
+    h("span.u-q-seg-text", {}, many ? h("span.u-q-seg-name", {}, c.name) : null, h("b", { "data-tone": Q.tone(left) }, `${left}%`)),
+    w.resets_at > now ? h("span.u-q-chip", {}, refresh(), Q.duration(w.resets_at, now)) : null);
   }
   function win(r, now) {
     const many = r.cells.length > 1;
-    const spent = r.cells.some(c => c.period.length);
-    return h("div.u-q-win", { "data-span": String(Math.min(r.cells.length, 4)) },
-      h("div.u-q-head", {}, h("span.u-q-label", {}, r.label), h("span.u-q-pct", { "data-tone": r.tone }, L(`剩余 ${r.remaining}%`, `${r.remaining}% left`))),
-      h("div.u-q-segs", {}, r.cells.map(c => segment(c, many, now))),
-      r.reset || r.pace ? h("div.u-q-reset", {},
-        r.pace ? h("span.u-q-pace", { "data-pace": r.pace, role: "img", "aria-label": Q.paceText(r.pace), title: Q.paceText(r.pace) }) : null,
-        h("span", {}, r.reset)) : null,
-      spent ? h("div.u-q-period.u-q-segs", {}, r.cells.map(c => h("div.u-q-period-group", {},
-        c.period.map(([label, value]) => h("div.u-q-period-row", { title: many ? `${c.name} · ${label} ${value}` : null },
-          h("span", {}, label), h("span.u-q-period-value", {}, value)))))) : null);
+    const spending = r.cells.some(c => c.period.length);
+    return h("div.u-q-card", {},
+      h("div.u-q-side", {},
+        h("span.u-q-label", {}, r.label),
+        h("span.u-q-big", {}, h("b", { "data-tone": r.tone }, `${r.remaining}%`), h("span", {}, L("剩余", "left")),
+          r.pace ? h("span.u-q-pace", { "data-pace": r.pace, role: "img", "aria-label": Q.paceText(r.pace), title: Q.paceText(r.pace) }) : null),
+        r.next ? h("span.u-q-refill", {}, refresh(), h("b", {}, `+${r.next.plus}%`),
+          L(` 还需 ${Q.duration(r.next.at, now)}`, ` in ${Q.duration(r.next.at, now)}`)) : null),
+      h("div.u-q-main", {},
+        h("div.u-q-segs", {}, r.cells.map(c => segment(c, many, now))),
+        spending ? h("div.u-q-segs.u-q-period", {}, r.cells.map(c => h("div.u-q-period-group", {},
+          c.period.map(([label, value]) => h("span.u-q-period-row", {}, h("span", {}, label), h("b", {}, value)))))) : null));
   }
-  function card(pool, now) {
-    const notes = pool.notes.map(n => h(n.error ? "p.u-q-note.error" : "p.u-q-note", {}, n.name ? `${n.name}：${n.text}` : n.text));
-    return h("div.u-q-card.u-card", { "data-p": pool.provider },
-      h("div.u-q-name", {}, h("span.u-dot"), h("span", {}, AN.cliName(pool.provider))),
-      h("div.u-q-wins", {}, ...pool.windows.map(r => win(r, now)), ...notes));
+  function pool(p, now) {
+    const notes = p.notes.map(n => h(n.error ? "p.u-q-note.error" : "p.u-q-note", {}, n.name ? `${n.name}：${n.text}` : n.text));
+    return h("section.u-q-pool", { "data-p": p.provider },
+      h("h2.u-q-name", {}, AN.hostTile(p.provider), h("span", {}, AN.cliName(p.provider))),
+      p.windows.length ? h("div.u-q-box.u-card", {}, p.windows.map(r => win(r, now))) : null, ...notes);
   }
   function render() {
     const accounts = data?.accounts || [];
     root.hidden = !accounts.length;
     const now = Date.now();
-    root.replaceChildren(...Q.pools(accounts, now).map(pool => card(pool, now)));
+    root.replaceChildren(...Q.pools(accounts, now).map(p => pool(p, now)));
   }
 
   async function load(force = false) {

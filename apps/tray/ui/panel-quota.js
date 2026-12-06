@@ -18,8 +18,11 @@
         AN.hostTile(pool.provider), h("span.quota-pct", {}, "—"));
     }
     const each = low.cells.length > 1 ? low.cells.map(c => `${c.name} ${c.window ? `${Q.remaining(c.window)}%` : "—"}`) : [];
-    const title = L(`${name}：${low.label}剩余 ${low.remaining}%${each.length ? `（${each.join("，")}）` : ""}${low.reset ? `，${low.reset}` : ""}`,
-      `${name}: ${low.label} ${low.remaining}% left${each.length ? ` (${each.join(", ")})` : ""}${low.reset ? `, ${low.reset}` : ""}`);
+    const one = low.cells.length === 1 ? low.cells[0].window : null;
+    const reset = low.next ? L(`${Q.duration(low.next.at, now)}后恢复 ${low.next.plus}%`, `+${low.next.plus}% in ${Q.duration(low.next.at, now)}`)
+      : one ? Q.resetText(one.resets_at, now) : "";
+    const title = L(`${name}：${low.label}剩余 ${low.remaining}%${each.length ? `（${each.join("，")}）` : ""}${reset ? `，${reset}` : ""}`,
+      `${name}: ${low.label} ${low.remaining}% left${each.length ? ` (${each.join(", ")})` : ""}${reset ? `, ${reset}` : ""}`);
     return h("a.quota-item", { href: href("/usage/"), title, "aria-label": title, "data-tone": low.tone },
       AN.hostTile(pool.provider), h("span.quota-pct", {}, String(low.remaining), h("small", {}, "%")));
   }
