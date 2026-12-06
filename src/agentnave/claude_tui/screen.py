@@ -5,6 +5,7 @@ from __future__ import annotations
 import codecs
 import os
 import re
+from pathlib import Path
 
 # CSI, OSC and DCS strings, then any other escape: optional intermediates and a final byte
 # (DECSC `\x1b7`, keypad `\x1b=`, charset `\x1b(B`). An unknown one must never stall the screen.
@@ -24,18 +25,44 @@ PASTE_BADGE = re.compile(r"\[Pasted text(?:[ #:][^\]\n]*)?\]", re.IGNORECASE)
 
 
 def workspace_matches(text: str, cwd: str) -> bool:
-    """Accept only one complete path displayed before the trust choices."""
+    """Accept only one complete path displayed before the trust choices, besides the
+    repository Claude names when the folder belongs to one: that must be cwd's own."""
     before_choices = re.split(r"(?:yes, i trust this folder|no, exit)", text, flags=re.I)[0]
     lines = [line.strip() for line in ANSI.sub("", before_choices).splitlines()]
     # agy 1.5 prints "Accessing workspace: <path>"; Claude prints the path on its own line.
     paths = [line.removeprefix("Accessing workspace:").strip() for line in lines]
     paths = [path for path in map(os.path.expanduser, paths) if os.path.isabs(path)]
-    if len(paths) != 1:
-        return False
+    # Claude 2.1.33x adds "This folder is part of the repository at:" and that repository's
+    # root on the next line; trusting the folder then trusts the whole repository.
+    named = next(
+        (i for i, line in enumerate(lines) if line.lower().startswith("this folder is part of")), -1
+    )
+    if len(paths) == 2 and 0 <= named < len(lines) - 1 and lines[named + 1] == paths[1]:
+        if not _same(paths[1], repository_root(cwd)):
+            return False
+        paths = paths[:1]
+    return len(paths) == 1 and _same(paths[0], cwd)
+
+
+def _same(path: str | None, other: str | None) -> bool:
     try:
-        return os.path.samefile(paths[0], cwd)
+        return path is not None and other is not None and os.path.samefile(path, other)
     except OSError:
         return False
+
+
+def repository_root(cwd: str) -> str | None:
+    """The main checkout of the repository cwd is in, also from a linked worktree."""
+    from agentnave.isolated.repo import IsolationError, decode_git_path, run_git
+
+    try:
+        line = run_git(
+            ["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=Path(cwd), timeout=5
+        ).line
+    except IsolationError:
+        return None
+    found = Path(decode_git_path(line))
+    return str(found.parent) if found.name == ".git" else None
 
 
 def dialog_region(text: str) -> str:
@@ -224,6 +251,9 @@ def selected(text: str, label: str) -> bool:
         for line in ANSI.sub("", text).lower().splitlines()
     )
 
+
+# Claude 2.1.33x's trust answer for a folder inside a repository, which trusts the repository too.
+TRUST_REPOSITORY = "yes, i trust this folder and its repository"
 
 # Menus whose default is to refuse: the answer, the key that moves to it, and the warning.
 CHOICES = {

@@ -26,6 +26,90 @@ fn a_chat_runs_as_its_account_and_a_removed_or_foreign_one_is_refused() {
     );
     assert!(account::resolve_in(root.path(), "claude", Some("a9")).is_err());
     assert!(account::resolve_in(root.path(), "codex", Some("a1")).is_err());
+    // A clean account is no account a terminal runs as.
+    crate::accounts::create_clean(root.path(), home.path(), "claude", "干净", None).unwrap();
+    assert!(account::resolve_in(root.path(), "claude", Some("a2")).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn each_cli_signs_in_with_its_own_folder_variable() {
+    use std::path::{Path, PathBuf};
+    let dir = Path::new("/accounts/clean");
+    for (provider, variable, args) in [
+        ("claude", "CLAUDE_CONFIG_DIR", vec!["auth", "login"]),
+        ("codex", "CODEX_HOME", vec!["login"]),
+        ("antigravity", "HOME", vec!["acp", "--login"]),
+    ] {
+        let (program, launched, _) =
+            account::login_launch(provider, Some(dir), Path::new("/bin/cli"));
+        assert_eq!(program, PathBuf::from("/usr/bin/env"));
+        let at = launched.iter().position(|arg| arg == "/bin/cli").unwrap();
+        assert!(
+            launched[..at].contains(&format!("{variable}=/accounts/clean")),
+            "{provider}: {launched:?}"
+        );
+        assert_eq!(launched[at + 1..], args, "{provider}");
+    }
+    // The default account keeps the environment as it is.
+    let (program, launched, env) = account::login_launch("claude", None, Path::new("/bin/cli"));
+    assert_eq!(program, PathBuf::from("/bin/cli"));
+    assert_eq!(launched, ["auth", "login"]);
+    assert!(env.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_antigravity_sign_in_keeps_its_login_in_a_file_and_ignores_the_legacy_home() {
+    use std::path::Path;
+    let (_, launched, _) = account::login_launch(
+        "antigravity",
+        Some(Path::new("/accounts/clean")),
+        Path::new("/bin/cli"),
+    );
+    let at = launched.iter().position(|arg| arg == "/bin/cli").unwrap();
+    assert!(launched[..at].contains(&"AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1".to_owned()));
+    let unset = launched
+        .iter()
+        .position(|arg| arg == "GEMINI_HOME")
+        .unwrap();
+    assert_eq!(launched[unset - 1], "-u");
+    // The other CLIs keep their environment otherwise as it was.
+    let (_, launched, _) = account::login_launch(
+        "codex",
+        Some(Path::new("/accounts/clean")),
+        Path::new("/bin/cli"),
+    );
+    assert!(
+        !launched
+            .iter()
+            .any(|arg| arg.contains("AGY_") || arg == "GEMINI_HOME")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_sign_in_names_the_folder_exactly_as_accounts_json_keeps_it() {
+    use std::path::Path;
+    let (root, temp) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    // A home reached through a symbolic link: the folder must be saved as the real path.
+    let real = std::fs::canonicalize(temp.path()).unwrap().join("real");
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, temp.path().join("link")).unwrap();
+    let home = temp.path().join("link");
+    crate::accounts::create_clean(root.path(), &home, "claude", "干净", None).unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root.path().join("accounts.json")).unwrap()).unwrap();
+    let stored = saved["accounts"][0]["dir"].as_str().unwrap().to_owned();
+    assert!(!stored.contains("/link/"), "{stored}");
+    let registered = crate::accounts::read(root.path()).unwrap().remove(0);
+    let (_, launched, _) =
+        account::login_launch("claude", Some(&registered.dir), Path::new("/bin/cli"));
+    // This is the string the service puts in CLAUDE_CONFIG_DIR for a dispatch: the file's `dir`.
+    assert!(
+        launched.contains(&format!("CLAUDE_CONFIG_DIR={stored}")),
+        "{launched:?}"
+    );
 }
 
 #[cfg(unix)]
@@ -77,7 +161,16 @@ fn a_sign_in_terminal_is_no_agent_of_the_office() {
     std::fs::create_dir_all(&dir).unwrap();
     let terminals = super::super::Terminals::default();
     let id = terminals
-        .login("a1", Some(&dir), &cli, temp.path(), (100, 30))
+        .login(
+            &super::super::LoginTarget {
+                account: "a1",
+                provider: "claude",
+                dir: Some(&dir),
+                cwd: temp.path(),
+            },
+            &cli,
+            (100, 30),
+        )
         .unwrap();
     let session = terminals.session(Some(id)).unwrap();
     let wanted = format!("login:auth login:{}", dir.display());
@@ -92,7 +185,16 @@ fn a_sign_in_terminal_is_no_agent_of_the_office() {
     // The default account runs `claude auth login` in the default environment and also stays out
     // of the office.
     let default_id = terminals
-        .login("default", None, &cli, temp.path(), (100, 30))
+        .login(
+            &super::super::LoginTarget {
+                account: "default",
+                provider: "claude",
+                dir: None,
+                cwd: temp.path(),
+            },
+            &cli,
+            (100, 30),
+        )
         .unwrap();
     let default_session = terminals.session(Some(default_id)).unwrap();
     let (default_text, _) = super::output_until(&default_session, "login:auth login:");

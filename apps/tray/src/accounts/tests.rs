@@ -6,9 +6,12 @@ use std::sync::Mutex;
 fn account(id: &str, dir: &Path, managed: bool) -> Account {
     Account {
         id: id.to_owned(),
+        provider: PROVIDER.to_owned(),
+        kind: Kind::Named,
         label: id.to_uppercase(),
         dir: dir.to_owned(),
         managed,
+        shares: None,
     }
 }
 
@@ -85,6 +88,172 @@ fn creating_makes_the_folder_and_ids_are_not_given_again() {
 }
 
 #[test]
+fn clean_accounts_get_a_bare_folder_per_cli_and_share_the_id_sequence() {
+    let (root, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    create(root.path(), home.path(), "工作").unwrap();
+    let codex = create_clean(root.path(), home.path(), "codex", "干净 Codex", None).unwrap();
+    assert_eq!((codex.id.as_str(), codex.kind), ("a2", Kind::Clean));
+    assert!(codex.dir.ends_with(".agentnave-accounts/codex/a2"));
+    assert_eq!(fs::read_dir(&codex.dir).unwrap().count(), 0);
+    let claude = create_clean(
+        root.path(),
+        home.path(),
+        "claude",
+        "干净 Claude",
+        Some("a1"),
+    )
+    .unwrap();
+    assert_eq!(claude.id, "a3");
+    // A repository under the home folder must not hand the clean Claude the usual global rules.
+    let settings: Value =
+        serde_json::from_slice(&fs::read(claude.dir.join("settings.json")).unwrap()).unwrap();
+    let rules = real(home.path()).join(".claude");
+    assert_eq!(
+        settings["claudeMdExcludes"],
+        json!([
+            rules.join("CLAUDE.md").display().to_string(),
+            rules.join("rules").join("**").display().to_string()
+        ])
+    );
+    assert!(create_clean(root.path(), home.path(), "grok", "x", None).is_err());
+    assert_eq!(
+        create_clean(root.path(), home.path(), "antigravity", "agy", None).is_ok(),
+        cfg!(not(windows))
+    );
+
+    // The named accounts and the clean ones stand apart on the page.
+    let shown = state(root.path());
+    assert_eq!(shown["accounts"].as_array().unwrap().len(), 1);
+    assert_eq!(shown["clean"][0]["kind"], "clean");
+    assert_eq!(shown["clean"][0]["provider"], "codex");
+    assert!(shown["clean"][0].get("shares").is_none());
+    assert_eq!(shown["clean"][1]["shares"], "a1");
+    let named: Vec<_> = super::named(root.path())
+        .unwrap()
+        .into_iter()
+        .map(|a| a.id)
+        .collect();
+    assert_eq!(named, ["a1"]);
+    let saved: Value = serde_json::from_slice(&fs::read(root.path().join(FILE)).unwrap()).unwrap();
+    validate(&saved).unwrap();
+    assert!(saved["accounts"][0].get("kind").is_none());
+    assert_eq!(read(root.path()).unwrap()[2].shares.as_deref(), Some("a1"));
+
+    // The clean folder is deleted from its own CLI's managed root.
+    remove::delete(&codex, home.path()).unwrap();
+    assert!(!codex.dir.exists());
+}
+
+#[test]
+fn a_clean_account_shares_only_a_registered_named_account_of_its_own_cli() {
+    let (root, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let work = create(root.path(), home.path(), "工作").unwrap();
+    let clean = create_clean(root.path(), home.path(), "claude", "干净", None).unwrap();
+    for (provider, shares) in [
+        ("claude", "a9"),
+        ("codex", work.id.as_str()),
+        ("claude", clean.id.as_str()),
+    ] {
+        assert!(
+            create_clean(root.path(), home.path(), provider, "x", Some(shares)).is_err(),
+            "{provider} {shares}"
+        );
+    }
+    // A refused account leaves neither a row nor a folder behind.
+    assert_eq!(read(root.path()).unwrap().len(), 2);
+    assert_eq!(
+        fs::read_dir(managed_root(home.path(), "codex")).map_or(0, Iterator::count),
+        0
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_clean_account_folder_is_saved_as_its_real_absolute_path() {
+    let (root, temp) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let real = fs::canonicalize(temp.path()).unwrap().join("real");
+    fs::create_dir(&real).unwrap();
+    // Reached through a symbolic link and a `..`, as a home folder can be written.
+    std::os::unix::fs::symlink(&real, temp.path().join("link")).unwrap();
+    let home = temp.path().join("link/../link");
+    let made = create_clean(root.path(), &home, "claude", "干净", None).unwrap();
+    let wanted = real.join(".agentnave-accounts/claude/a1");
+    assert_eq!(made.dir, wanted);
+    let saved: Value = serde_json::from_slice(&fs::read(root.path().join(FILE)).unwrap()).unwrap();
+    assert_eq!(saved["accounts"][0]["dir"], wanted.display().to_string());
+}
+
+#[test]
+fn an_antigravity_folder_with_a_library_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(keychain_free("antigravity", dir.path()).is_ok());
+    fs::create_dir(dir.path().join("Library")).unwrap();
+    assert!(keychain_free("antigravity", dir.path()).is_err());
+    // Only Antigravity finds the system keychain through it.
+    assert!(keychain_free("codex", dir.path()).is_ok());
+}
+
+#[test]
+fn the_page_creates_a_clean_account_without_syncing_and_removes_it() {
+    let (root, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (status, created) = post(
+        root.path(),
+        home.path(),
+        "/app/accounts/create-clean",
+        json!({"provider": "codex", "label": "干净", "shares": null}),
+    );
+    assert_eq!(status, 200, "{created}");
+    assert!(created.get("sync").is_none());
+    assert_eq!(created["state"]["clean"][0]["id"], "a1");
+    assert_eq!(created["state"]["accounts"], json!([]));
+    let dir = PathBuf::from(created["account"]["dir"].as_str().unwrap());
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    let bad = json!({"provider": "grok", "label": "干净"});
+    assert_eq!(
+        post(root.path(), home.path(), "/app/accounts/create-clean", bad).0,
+        400
+    );
+    let bad = json!({"provider": "codex", "label": "干净", "shares": "a9"});
+    assert_eq!(
+        post(root.path(), home.path(), "/app/accounts/create-clean", bad).0,
+        400
+    );
+
+    // Nothing was synced, so nothing is taken out: no host connection is even asked.
+    let (status, removed) = post(
+        root.path(),
+        home.path(),
+        "/app/accounts/remove",
+        json!({"id": "a1", "delete_dir": true}),
+    );
+    assert_eq!(status, 200, "{removed}");
+    assert!(removed["unsync_error"].is_null());
+    assert_eq!(removed["deleted"], true);
+    assert_eq!(removed["state"]["clean"], json!([]));
+    assert!(!dir.exists());
+}
+
+#[test]
+fn an_account_a_clean_one_shares_is_not_removed_or_unsynced() {
+    let (root, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    create(root.path(), home.path(), "工作").unwrap();
+    create_clean(root.path(), home.path(), "claude", "干净", Some("a1")).unwrap();
+    let (status, reply) = post(
+        root.path(),
+        home.path(),
+        "/app/accounts/remove",
+        json!({"id": "a1", "delete_dir": false}),
+    );
+    assert_eq!(status, 409, "{reply}");
+    assert!(
+        read(root.path())
+            .unwrap()
+            .iter()
+            .any(|account| account.id == "a1")
+    );
+}
+
+#[test]
 fn renaming_changes_only_the_label() {
     let (root, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let made = create(root.path(), home.path(), "工作").unwrap();
@@ -153,6 +322,25 @@ fn the_page_creates_renames_and_removes_accounts() {
         json!({"id": "a1", "label": "公司"}),
     );
     assert_eq!(renamed["state"]["accounts"][0]["label"], "公司");
+
+    // A CLI's default account takes a name too, kept through other writes; an empty one takes it
+    // back, and a CLI without accounts has none to name.
+    let rename = |body| post(root.path(), home.path(), "/app/accounts/rename", body);
+    let (status, named) = rename(json!({"id": "default", "provider": "codex", "label": " Plus "}));
+    assert_eq!(status, 200, "{named}");
+    assert_eq!(named["state"]["default_labels"], json!({"codex": "Plus"}));
+    let (_, kept) = rename(json!({"id": "a1", "label": "工作"}));
+    assert_eq!(kept["state"]["default_labels"], json!({"codex": "Plus"}));
+    assert_eq!(
+        super::default_label(root.path(), "codex").as_deref(),
+        Some("Plus")
+    );
+    let (_, cleared) = rename(json!({"id": "default", "provider": "codex", "label": ""}));
+    assert_eq!(cleared["state"]["default_labels"], json!({}));
+    assert_eq!(
+        rename(json!({"id": "default", "provider": "grok", "label": "G"})).0,
+        400
+    );
 
     // Removing only unbinds: the folder and its sign-in stay.
     let remove = |body| post(root.path(), home.path(), "/app/accounts/remove", body);
@@ -351,4 +539,51 @@ fn the_sign_in_state_keeps_only_what_the_row_shows_and_reads_the_named_folder() 
     assert_eq!(signed_out["logged_in"], false);
     assert_eq!(signed_out["method"], "none");
     assert!(auth::status_with(&temp.path().join("missing"), None)["error"].is_string());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_clean_codex_or_antigravity_account_tells_its_sign_in_state_from_its_own_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let write = |name: &str, body: &str| {
+        let cli = temp.path().join(name);
+        fs::write(&cli, format!("#!/bin/sh\n{body}")).unwrap();
+        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+        cli
+    };
+    let codex = write(
+        "codex",
+        "[ \"$1 $2\" = \"login status\" ] || exit 9\n\
+         if [ \"$CODEX_HOME\" = /in ]; then echo 'Logged in using ChatGPT'; \
+         else echo 'Not logged in' >&2; exit 1; fi\n",
+    );
+    let signed_in = auth::clean_status_with("codex", &codex, Path::new("/in"));
+    assert_eq!(
+        signed_in,
+        json!({"logged_in": true, "method": "ChatGPT", "email": null, "plan": null, "error": null})
+    );
+    assert_eq!(
+        auth::clean_status_with("codex", &codex, Path::new("/out"))["logged_in"],
+        false
+    );
+    // Antigravity lists its models in the account's HOME, with the sign-in kept in a file and
+    // the legacy profile home dropped; anything but a sign-in request is no answer.
+    let agy = write(
+        "agy",
+        "[ \"$1\" = models ] || exit 9\n\
+         [ \"$AGY_CLI_FORCE_FILE_TOKEN_STORAGE\" = 1 ] && [ -z \"$GEMINI_HOME\" ] || exit 8\n\
+         case \"$HOME\" in /in) echo 'gemini\tGemini';; /out) \
+         echo 'Error: Please sign in to view available models.'; exit 1;; \
+         *) echo 'network down'; exit 1;; esac\n",
+    );
+    assert_eq!(
+        auth::clean_status_with("antigravity", &agy, Path::new("/in"))["logged_in"],
+        true
+    );
+    assert_eq!(
+        auth::clean_status_with("antigravity", &agy, Path::new("/out"))["logged_in"],
+        false
+    );
+    assert!(auth::clean_status_with("antigravity", &agy, Path::new("/x"))["error"].is_string());
 }

@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, NotRequired, TypedDict, cast
 
+from agentnave import accounts
 from agentnave.background_tasks import BACKGROUND_TASKS_PENDING
 from agentnave.locks import lock_file, release_and_remove
 from agentnave.models import InvocationResult, InvocationStatus
@@ -161,17 +162,34 @@ def active(root: Path | None = None) -> dict[Key, Health]:
 def matching(
     health: Mapping[Key, Health], provider: str, model: str | None, account: str | None = None
 ) -> tuple[str | None, Health] | None:
-    """The record that cools this account's model down, and what it names (None: the account)."""
-    if (entry := health.get((provider, account, None))) is not None:
-        return None, entry
-    if (
-        model
-        and (group := quota_group(provider, model))
-        and (entry := health.get((provider, account, "\0group:" + group))) is not None
+    """The record that cools this account's model down, and what it names (None: the account).
+
+    A clean account is also cooled by its original's quota records (ADR-0144)."""
+    if (found := _matching(health, provider, model, account)) is not None:
+        return found
+    original = accounts.quota_account(provider, account)
+    if original != account:
+        return _matching(health, provider, model, original, quota_only=True)
+    return None
+
+
+def _matching(
+    health: Mapping[Key, Health],
+    provider: str,
+    model: str | None,
+    account: str | None,
+    *,
+    quota_only: bool = False,
+) -> tuple[str | None, Health] | None:
+    group = quota_group(provider, model) if model else None
+    for key, named in (
+        ((provider, account, None), None),
+        ((provider, account, "\0group:" + group) if group else None, group),
+        ((provider, account, model) if model else None, model),
     ):
-        return group, entry
-    if model and (entry := health.get((provider, account, model))) is not None:
-        return model, entry
+        entry = health.get(key) if key is not None else None
+        if entry is not None and (not quota_only or entry["code"] == "quota"):
+            return named, entry
     return None
 
 
@@ -257,6 +275,9 @@ def record(
     # records (ADR-0081).
     if code == "auth" and account is not None:
         model = None
+    # A clean account spends its original's quota, so a quota stop is the original's (ADR-0144).
+    if code == "quota":
+        account = accounts.quota_account(provider, account)
     _update(_root(root), provider, account, code, model, reset)
 
 
@@ -268,9 +289,24 @@ def clear(
     all_models: bool = True,
     account: str | None = None,
 ) -> bool:
-    """Clear records of one account (the default one unless named); with no model, all of them."""
-    return _update(
-        _root(root), provider, account, None, model, None, all_models=all_models and model is None
+    """Clear records of one account (the default one unless named); with no model, all of them.
+    A clean account spends its original's quota, so the original's quota records go with it; the
+    original's own login and billing records stay."""
+    original = accounts.quota_account(provider, account)
+    return any(
+        [
+            _update(
+                _root(root),
+                provider,
+                target,
+                None,
+                model,
+                None,
+                all_models=all_models and model is None,
+                quota_only=target != account,
+            )
+            for target in dict.fromkeys((account, original))
+        ]
     )
 
 
@@ -283,6 +319,7 @@ def _update(
     reset: datetime | None,
     *,
     all_models: bool = False,
+    quota_only: bool = False,
 ) -> bool:
     path = root / "provider-health.json"
     lock_path = root / "locks" / "provider-health.lock"
@@ -292,7 +329,7 @@ def _update(
     except (OSError, ValueError):
         return False
     try:
-        return _update_locked(path, provider, account, code, model, reset, all_models)
+        return _update_locked(path, provider, account, code, model, reset, all_models, quota_only)
     except OSError:
         return False
     finally:
@@ -308,6 +345,7 @@ def _update_locked(
     model: str | None,
     reset: datetime | None,
     all_models: bool,
+    quota_only: bool = False,
 ) -> bool:
     document = _read(path)
     if document is not None and (
@@ -340,7 +378,10 @@ def _update_locked(
     else:
         level = named.get(account)
         item = cast(dict[str, Any], level) if isinstance(level, dict) else {}
-    if code is None and all_models:
+    if quota_only:
+        if not _drop_quota(item, provider, model, all_models):
+            return True
+    elif code is None and all_models:
         if not item:
             return True
         item.clear()
@@ -362,6 +403,31 @@ def _update_locked(
         providers.pop(provider, None)
     write_file(path, json.dumps(document).encode())
     return True
+
+
+def _drop_quota(item: dict[str, Any], provider: str, model: str | None, all_models: bool) -> bool:
+    """Remove an account level's quota records: those of `model` and its group, all of them with
+    `all_models`, and the account-wide one either way; False when none was there."""
+    group = quota_group(provider, model) if model else None
+    removed = False
+    default = item.get("default")
+    if isinstance(default, dict) and cast(dict[str, Any], default).get("code") == "quota":
+        del item["default"]
+        removed = True
+    for name, only in (("models", model), ("groups", group)):
+        table = item.get(name)
+        if not isinstance(table, dict):
+            continue
+        table = cast(dict[str, Any], table)
+        keys = list(table) if model is None and all_models else [only] if only else []
+        for key in keys:
+            entry = table.get(key)
+            if isinstance(entry, dict) and cast(dict[str, Any], entry).get("code") == "quota":
+                del table[key]
+                removed = True
+        if not table:
+            item.pop(name)
+    return removed
 
 
 def _edit_level(

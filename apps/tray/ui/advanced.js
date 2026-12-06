@@ -735,9 +735,16 @@
   const discussionPairKey = (provider, account) => `${provider}\u0000${account || ""}`;
   const pickKey = (pick) => pairKey(pick.provider, pick.model, pick.account);
   const choiceKey = (pick, scene) => (scene === "discussion" ? discussionPairKey(pick.provider, pick.account) : pickKey(pick));
-  // The accounts a CLI can run as, the default one (null) first; only Claude has named ones.
-  const accountsOf = (provider) => [null, ...(provider === "claude" ? S.accounts.map((account) => account.id) : [])];
-  const accountLabel = (id) => S.accounts.find((account) => account.id === id)?.label;
+  // The accounts a CLI can run as, the default one (null) first: Claude's named accounts and the
+  // clean accounts of any CLI.
+  const registeredAccounts = () => [...S.accounts, ...(S.clean || [])];
+  const accountsOf = (provider) => [null, ...registeredAccounts().filter((account) => account.provider === provider).map((account) => account.id)];
+  // A clean account's name carries a mark, so it never passes for the account it shares quota with.
+  const accountLabel = (id) => {
+    const account = registeredAccounts().find((one) => one.id === id);
+    if (!account) return undefined;
+    return account.kind === "clean" ? AN.L(`${account.label} · 干净`, `${account.label} · clean`) : account.label;
+  };
   // A CLI and account as one menu value; the default account is the CLI alone.
   const cliValue = (provider, account) => (account ? `${provider}@${account}` : provider);
   const parseCli = (value) => {
@@ -823,7 +830,8 @@
       : Boolean(free(p, account).length);
     const clis = PROVIDERS.filter((p) => usable(p) || p === provider).flatMap((p) => accountsOf(p).map((account) => {
       const current = p === provider && (account || null) === (seat?.account || null);
-      const name = PROVIDER_NAMES[p] + (account ? AN.L(`（${accountLabel(account)}）`, ` (${accountLabel(account)})`) : "");
+      const label = account ? accountLabel(account) : S.defaultLabels?.[p];
+      const name = PROVIDER_NAMES[p] + (label ? AN.L(`（${label}）`, ` (${label})`) : "");
       return [cliValue(p, account), name + note(p), (Boolean(note(p)) || !hasChoice(p, account)) && !current];
     }));
     // A seat that names an account since removed keeps showing it, so the file is never changed unseen.

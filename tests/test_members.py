@@ -3343,6 +3343,51 @@ def test_review_slots_catalog_derivation_precedence_and_reserved_ids(
             T3SeatsFile.model_validate({"version": 1, "seats": [_t3_seat_dict(reserved)]})
 
 
+def test_antigravity_clean_account_is_rejected_on_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from agentnave import accounts
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    sample = APP_FILES / "accounts" / "valid-clean-accounts.json"
+    (tmp_path / "accounts.json").write_bytes(sample.read_bytes())
+    monkeypatch.setattr(accounts, "sys", SimpleNamespace(platform="win32"))
+    with pytest.raises(ValueError, match="Antigravity clean accounts are unsupported on Windows"):
+        accounts.resolve("antigravity", "clean-agy")
+
+
+def test_a_clean_account_is_named_with_its_mark(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A clean account never passes for the account it shares quota with (ADR-0144)."""
+    from agentnave import accounts
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    sample = APP_FILES / "accounts" / "valid-clean-accounts.json"
+    (tmp_path / "accounts.json").write_bytes(sample.read_bytes())
+    assert accounts.label_of("work") == "工作"
+    assert accounts.label_of("clean-claude-work") == "干净 Claude（与工作共用） · 干净"
+    assert accounts.label_of("gone") == "gone"
+
+
+def test_a_clean_account_lists_its_originals_model_quota_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """list_members shows the quota stop a clean account would meet at dispatch (ADR-0144)."""
+    from agentnave import members, provider_health
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    sample = APP_FILES / "accounts" / "valid-clean-accounts.json"
+    (tmp_path / "accounts.json").write_bytes(sample.read_bytes())
+    provider_health.record(tmp_path, "claude", "quota", "m", account="work")
+    listings = members._account_listings  # pyright: ignore[reportPrivateUsage]
+    listed = {item.id: item for item in listings(provider_health.active(tmp_path), {})}
+    assert listed["clean-claude-work"].reason
+    assert listed["clean-claude"].reason is None
+
+
 def test_codex_saved_spellings_meet_across_settings_files() -> None:
     """A seat saved as `X` matches a pool and settings saved as `codex/X`, and the reverse."""
     for listed, seat in (

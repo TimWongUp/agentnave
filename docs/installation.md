@@ -605,6 +605,30 @@ with every host or availability of each account's models.
 
 ## Settings without the App
 
+To register accounts by hand, write `accounts.json` in the AgentNave data directory.
+Use `"version": 1` and an `"accounts"` array. Each entry needs a unique `id`, a
+`provider`, a short `label`, a unique absolute `dir`, and a boolean `managed`.
+
+- Omit `kind` for a regular Claude named account. Leave the default CLI account out of the file.
+- Set `"kind": "clean"` and `"managed": true` for a clean account. Supported providers are
+  `claude`, `codex`, and `antigravity`. Antigravity clean accounts are supported on macOS and Linux.
+- Set `"shares"` on a clean account to the `id` of a regular account of the same CLI to spend that
+  account's quota; omit it to spend the CLI's default account's. A clean account counts toward that
+  account's concurrency limit and cooldown instead of its own.
+- Create the clean account directory at `~/.agentnave-accounts/<provider>/<id>` and log in there
+  separately. Claude uses `CLAUDE_CONFIG_DIR` (the logged-in path and `dir` must be the same
+  string, so write `dir` as a real absolute path), Codex uses `CODEX_HOME`, and Antigravity
+  uses `HOME`. The directory starts without a copy of your personal settings or AgentNave setup.
+- For Claude, Claude also reads `CLAUDE.md` files in the folders above the working directory, so a
+  repository under your home would load `~/.claude/CLAUDE.md`. The App writes `claudeMdExcludes`
+  for `~/.claude/CLAUDE.md` and `~/.claude/rules/**` into the account's `settings.json`; do the same
+  when you create the directory by hand.
+- For Antigravity, keep `Library` out of that directory, and sign in with the same Google account
+  you normally use. AgentNave sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` for it. To sign in by hand,
+  run `agy acp --login` with that `HOME` and variable set, open the link, and paste back the code.
+- Use `list_members` to find the account id and set `account` on a `start_agent.tasks` item, a
+  meeting member, or a seat. A resumed task keeps its original account.
+
 Without the App (Linux, or a host that skips it), the service runs on defaults: each CLI uses its
 own model and effort, the permission tier is `full`, at most 8 CLI runs are active at once (and at
 most 5 per account of each CLI), no

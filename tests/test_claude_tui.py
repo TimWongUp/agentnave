@@ -116,6 +116,64 @@ def test_startup_trust_checks_displayed_directory(
     assert not terminal.outgoing
 
 
+def test_startup_trusts_a_worktree_only_with_its_own_repository(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    main, other = tmp_path / "main", tmp_path / "other"
+    for repo in (main, other):
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repo),
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "init",
+            ],
+            check=True,
+        )
+    linked = tmp_path / "linked"
+    subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", str(linked)], check=True)
+    monkeypatch.chdir(linked)
+
+    def dialog(repository: Path) -> str:
+        return (
+            f"Accessing workspace:\n{linked}\nQuick safety check\n"
+            f"This folder is part of the repository at:\n{repository}\n"
+            "Saying yes trusts that whole repository.\n"
+            "❯ No, exit\n  Yes, I trust this folder and its repository\nEnter to confirm"
+        )
+
+    terminal = SimpleNamespace(outgoing=bytearray(), screen=tui.Screen())
+    turn = tui.Turn("sid")
+    screen = dialog(main)
+    startup = tui.Startup(cast(tui.Terminal, terminal), turn, previous=screen, stable_since=0)
+    assert startup.step(screen) is None
+    assert bytes(terminal.outgoing) == b"\x1b[B"
+    terminal.outgoing.clear()
+    chosen = screen.replace("❯ No, exit\n  Yes", "  No, exit\n❯ Yes")
+    startup.previous, startup.stable_since = chosen, 0
+    assert startup.step(chosen) is None
+    assert bytes(terminal.outgoing) == b"\r"
+    assert any("folder and repository trust prompt" in w for w in turn.warnings)
+    # Another repository's root is never trusted for this folder.
+    terminal.outgoing.clear()
+    bad = dialog(other)
+    startup = tui.Startup(cast(tui.Terminal, terminal), turn, previous=bad, stable_since=0)
+    assert startup.step(bad) is False
+    assert "does not match cwd" in str(turn.error)
+    assert not terminal.outgoing
+
+
 def test_login_screen_blocks_as_unauthenticated_and_cools_the_account() -> None:
     from agentnave import provider_health
 

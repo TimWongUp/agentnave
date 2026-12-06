@@ -1,7 +1,8 @@
-//! The accounts page's routes: list, sign-in state, create, link, rename, sign in and remove. Every
-//! write answers with the accounts as they are afterwards.
+//! The accounts page's routes: list, sign-in state, create, link, rename, sign in and remove, for
+//! named and clean accounts alike. Every write answers with the accounts as they are afterwards.
+//! Only a named account's folder is synced; a clean account's is left as the CLI makes it.
 
-use super::{Account, auth, link, remove};
+use super::{Account, Kind, auth, link, remove};
 use crate::hosts::Hosts;
 use crate::response::{self, Response};
 use serde_json::{Value, json};
@@ -32,6 +33,9 @@ pub(crate) fn request(
         ("GET", "/app/accounts/status") => status(ctx, query),
         (_, "/app/accounts/create") => {
             response::post(method, action, body, |payload| create(ctx, &payload))
+        }
+        (_, "/app/accounts/create-clean") => {
+            response::post(method, action, body, |payload| create_clean(ctx, &payload))
         }
         ("GET", "/app/accounts/discover") => discover(ctx),
         (_, "/app/accounts/link") => {
@@ -81,6 +85,9 @@ fn status(ctx: &Context, query: &str) -> Response {
             auth::status((dir != ctx.home.join(".claude")).then_some(dir.as_path()))
         }
         Some(id) => match registered(ctx, id) {
+            Ok(account) if account.provider != super::PROVIDER => {
+                auth::clean_status(&account.provider, &account.dir)
+            }
             Ok(account) => auth::status(Some(&account.dir)),
             Err(reply) => return reply,
         },
@@ -109,6 +116,24 @@ fn create(ctx: &Context, payload: &Value) -> Response {
     }))
 }
 
+/// A clean account gets its folder and nothing else: no connection, rules or Skill. `shares` is
+/// the account whose quota it spends; left out or `null`, the CLI's default account.
+fn create_clean(ctx: &Context, payload: &Value) -> Response {
+    let provider = payload["provider"].as_str().unwrap_or_default();
+    let label = payload["label"].as_str().unwrap_or_default();
+    let shares = match &payload["shares"] {
+        Value::Null => None,
+        Value::String(id) => Some(id.as_str()),
+        _ => return Response::error(400, "共用额度的账号需为账号 ID"),
+    };
+    match super::create_clean(ctx.root, &ctx.home, provider, label, shares) {
+        Ok(account) => Response::json(&json!({
+            "account": account.value(), "state": super::state(ctx.root)
+        })),
+        Err(error) => Response::error(400, &error),
+    }
+}
+
 /// The folders a scan of the home folder finds that can be linked, with their sign-in states.
 fn discover(ctx: &Context) -> Response {
     let accounts = match super::read(ctx.root) {
@@ -116,7 +141,9 @@ fn discover(ctx: &Context) -> Response {
         Err(error) => return Response::error(409, &error),
     };
     let dirs = link::discover(&ctx.home, &default_dir(ctx), &accounts);
-    Response::json(&json!({"candidates": link::candidates(&dirs, auth::program().as_deref())}))
+    Response::json(
+        &json!({"candidates": link::candidates(&dirs, auth::program(super::PROVIDER).as_deref())}),
+    )
 }
 
 fn link_existing(ctx: &Context, payload: &Value) -> Response {
@@ -135,8 +162,14 @@ fn link_existing(ctx: &Context, payload: &Value) -> Response {
 fn rename(ctx: &Context, payload: &Value) -> Response {
     let id = payload["id"].as_str().unwrap_or_default();
     let label = payload["label"].as_str().unwrap_or_default();
-    match super::rename(ctx.root, id, label) {
-        Ok(_) => Response::json(&json!({"state": super::state(ctx.root)})),
+    let renamed = if id == "default" {
+        let provider = payload["provider"].as_str().unwrap_or(super::PROVIDER);
+        super::rename_default(ctx.root, provider, label)
+    } else {
+        super::rename(ctx.root, id, label).map(drop)
+    };
+    match renamed {
+        Ok(()) => Response::json(&json!({"state": super::state(ctx.root)})),
         Err(error) => Response::error(400, &error),
     }
 }
@@ -146,19 +179,35 @@ fn login(ctx: &Context, app: Option<&AppHandle>, payload: &Value) -> Response {
         return Response::error(500, "无法打开终端");
     };
     let id = payload["id"].as_str().unwrap_or_default();
-    let (account_id, dir) = if id == "default" {
-        ("default".to_owned(), None)
+    let account = if id == "default" {
+        None
     } else {
         match registered(ctx, id) {
-            Ok(account) => (account.id, Some(account.dir)),
+            Ok(account) => Some(account),
             Err(reply) => return reply,
         }
     };
-    let Some(program) = auth::program() else {
+    let provider = account
+        .as_ref()
+        .map_or(super::PROVIDER, |account| account.provider.as_str());
+    let Some(program) = auth::program(provider) else {
         return Response::error(400, "这个 CLI 没有安装");
     };
+    // A clean account's sign-in starts in its own folder, away from the user's files.
+    let cwd = match &account {
+        Some(account) if account.kind == Kind::Clean => &account.dir,
+        _ => &ctx.home,
+    };
+    let target = crate::terminal::LoginTarget {
+        account: account
+            .as_ref()
+            .map_or("default", |account| account.id.as_str()),
+        provider,
+        dir: account.as_ref().map(|account| account.dir.as_path()),
+        cwd,
+    };
     let size = (payload["cols"].as_u64(), payload["rows"].as_u64());
-    match crate::terminal::open_login(app, &account_id, dir.as_deref(), &program, &ctx.home, size) {
+    match crate::terminal::open_login(app, &target, &program, size) {
         Ok(session) => Response::json(&json!({"session": session})),
         Err(error) => Response::error(500, &error),
     }
@@ -169,6 +218,19 @@ fn remove(ctx: &Context, app: Option<&AppHandle>, payload: &Value) -> Response {
         Ok(account) => account,
         Err(reply) => return reply,
     };
+    // A clean account sharing this one's quota would name an account that is gone; nothing is
+    // touched until that is settled.
+    let shared = super::read(ctx.root).map(|all| {
+        all.iter()
+            .any(|other| other.shares.as_deref() == Some(account.id.as_str()))
+    });
+    match shared {
+        Ok(true) => {
+            return Response::error(409, "有干净账号与这个账号共用额度，先删除那些干净账号");
+        }
+        Ok(false) => {}
+        Err(error) => return Response::error(500, &error),
+    }
     let delete = payload["delete_dir"].as_bool().unwrap_or(false);
     if delete {
         // Everything that could still be using the folder is checked before anything changes.
@@ -181,11 +243,17 @@ fn remove(ctx: &Context, app: Option<&AppHandle>, payload: &Value) -> Response {
     }
     // The connection leaves the folder while the account still names it; a folder that cannot be
     // cleaned does not keep the account from being unbound.
-    let unsync = crate::hosts::unsync_account(ctx.root, ctx.hosts, &account.id).err();
+    // A clean account was never synced, so there is nothing to take out or rewrite.
+    let named = account.kind == Kind::Named;
+    let unsync = named
+        .then(|| crate::hosts::unsync_account(ctx.root, ctx.hosts, &account.id).err())
+        .flatten();
     if let Err(error) = super::unbind(ctx.root, &account.id) {
         return Response::error(500, &error);
     }
-    crate::hosts::resync_after_unbind(ctx.root, ctx.hosts);
+    if named {
+        crate::hosts::resync_after_unbind(ctx.root, ctx.hosts);
+    }
     let deleted = delete.then(|| remove::delete(&account, &ctx.home));
     Response::json(&json!({
         "state": super::state(ctx.root),

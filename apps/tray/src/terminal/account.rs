@@ -16,7 +16,7 @@ pub(super) struct Active {
     pub dir: PathBuf,
 }
 
-/// A sign-in terminal: `claude auth login` for one account. It is no agent of the office, so it
+/// A sign-in terminal: the CLI's sign-in for one account. It is no agent of the office, so it
 /// is neither listed beside the others nor given wake-ups, and nothing can be continued from it.
 pub(super) struct Login {
     pub id: u64,
@@ -58,7 +58,8 @@ pub(super) fn resolve_in(
     if provider != crate::accounts::PROVIDER {
         return Err("这个 CLI 没有账号".into());
     }
-    let accounts = crate::accounts::read(root)?;
+    // A clean account is no account a terminal runs as: it is missing here like a removed one.
+    let accounts = crate::accounts::named(root)?;
     accounts
         .into_iter()
         .find(|account| account.id == id)
@@ -81,30 +82,76 @@ const SHELL_OVERRIDES: [&str; 4] = [
     "CLAUDE_CODE_ACCOUNT_UUID",
 ];
 
-/// The program, arguments and extra environment that start `program` as `account`. On Unix the
-/// variable goes through `/usr/bin/env`, which runs after the login shell's startup files and so
-/// cannot be overwritten by them, and drops `SHELL_OVERRIDES` they may have set; Windows has no
-/// login shell and sets it directly.
+/// The program, arguments and extra environment that start Claude's `program` as `account`.
 pub(super) fn launch_as(
     account: &Active,
     program: PathBuf,
     args: Vec<String>,
 ) -> (PathBuf, Vec<String>, Vec<(String, String)>) {
-    let variable = crate::accounts::CONFIG_VARIABLE;
+    launch_in(
+        &[(
+            crate::accounts::CONFIG_VARIABLE,
+            &account.dir.display().to_string(),
+        )],
+        &[],
+        program,
+        args,
+    )
+}
+
+/// The program, arguments and extra environment that start `program` with each of `set` set and
+/// each of `unset` removed. On Unix they go through `/usr/bin/env`, which runs after the login
+/// shell's startup files and so cannot be overwritten by them, and drops `SHELL_OVERRIDES` they
+/// may have set; Windows has no login shell and sets them directly.
+pub(super) fn launch_in(
+    set: &[(&str, &str)],
+    unset: &[&str],
+    program: PathBuf,
+    args: Vec<String>,
+) -> (PathBuf, Vec<String>, Vec<(String, String)>) {
     if cfg!(unix) {
         let path = crate::detect::search_path(&program)
             .map(|path| vec![("PATH".to_owned(), path.to_string_lossy().into_owned())])
             .unwrap_or_default();
         let mut wrapped: Vec<String> = SHELL_OVERRIDES
             .iter()
+            .chain(unset)
             .flat_map(|name| ["-u".to_owned(), (*name).to_owned()])
             .collect();
-        wrapped.push(format!("{variable}={}", account.dir.display()));
+        wrapped.extend(set.iter().map(|(name, value)| format!("{name}={value}")));
         wrapped.push(program.display().to_string());
         wrapped.extend(args);
         (PathBuf::from("/usr/bin/env"), wrapped, path)
     } else {
-        let env = vec![(variable.to_owned(), account.dir.display().to_string())];
+        let env = set
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
         (program, args, env)
+    }
+}
+
+/// How the sign-in terminal of `provider`'s account in `dir` starts `program`; the default
+/// account (no `dir`) keeps the environment as it is.
+pub(super) fn login_launch(
+    provider: &str,
+    dir: Option<&Path>,
+    program: &Path,
+) -> (PathBuf, Vec<String>, Vec<(String, String)>) {
+    let args = crate::accounts::login_args(provider);
+    match dir {
+        Some(dir) => {
+            let dir = dir.display().to_string();
+            let mut set = vec![(crate::accounts::config_variable(provider), dir.as_str())];
+            let mut unset = Vec::new();
+            // The service's rule for a clean Antigravity account: keep the sign-in in a file,
+            // over whatever this process inherited, and ignore the legacy profile home.
+            if provider == "antigravity" {
+                set.push((crate::accounts::AGY_FILE_TOKEN_STORAGE, "1"));
+                unset.push("GEMINI_HOME");
+            }
+            launch_in(&set, &unset, program.to_owned(), args)
+        }
+        None => (program.to_owned(), args, Vec::new()),
     }
 }

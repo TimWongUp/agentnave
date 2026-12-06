@@ -430,13 +430,45 @@ pub(super) fn roots_in(
     dirs
 }
 
+/// Where each clean account (ADR-0144) keeps its CLI's sessions: no host or default folder
+/// reaches them, so they are scanned from the accounts file.
+pub(super) fn clean_roots(accounts: &[crate::accounts::Account]) -> Vec<RootEntry> {
+    accounts
+        .iter()
+        .filter(|account| account.kind == crate::accounts::Kind::Clean)
+        .flat_map(|account| {
+            let dir = &account.dir;
+            match account.provider.as_str() {
+                "claude" => vec![("claude", dir.join("projects"), 4)],
+                "codex" => vec![
+                    ("codex", dir.join("sessions"), 5),
+                    ("codex", dir.join("archived_sessions"), 2),
+                ],
+                "antigravity" => {
+                    vec![("antigravity", dir.join(".gemini/antigravity-cli/brain"), 5)]
+                }
+                _ => Vec::new(),
+            }
+        })
+        .collect()
+}
+
 /// Live root discovery on this machine.
 pub(super) fn roots(homes: &Homes) -> Vec<RootEntry> {
     let home = dirs::home_dir().unwrap_or_default();
     let t3_home = t3_home_in(&home, &live_env);
     let mut desktop_dirs = homes.desktop.clone();
     desktop_dirs.extend(default_desktop_dirs(&home, &live_env));
-    roots_in(&home, &t3_home, &desktop_dirs, homes, &live_env)
+    let mut dirs = roots_in(&home, &t3_home, &desktop_dirs, homes, &live_env);
+    let mut seen: HashSet<_> = dirs
+        .iter()
+        .map(|(provider, path, _)| (*provider, canon_key(path)))
+        .collect();
+    let accounts = crate::accounts::read(&crate::data_files::data_root()).unwrap_or_default();
+    for (provider, path, depth) in clean_roots(&accounts) {
+        push_unique(&mut dirs, &mut seen, provider, path, depth);
+    }
+    dirs
 }
 
 /// OpenCode SQLite database path: `$OPENCODE_DB` (relative to data dir unless absolute),

@@ -145,6 +145,9 @@
   let permissionTiers = null; // permissions.json tiers by CLI; a CLI not in it runs "full".
   let permissionsError = null;
   let accounts = []; // Named accounts from accounts.json: { id, label, dir, managed }.
+  let cleanAccounts = []; // Clean accounts from accounts.json: { id, provider, label, dir, managed, kind, shares? }.
+  let cleanProviders = []; // The CLIs a clean account can be made for here.
+  let defaultLabels = {}; // The names given to the CLIs' default accounts, by CLI.
   let accountsError = null;
   let providerHealth = {};
   let reviewSaves = 0; // Seats or tiers saved so far; a probe answered before a save carries old ones.
@@ -163,6 +166,9 @@
     const data = await res.json();
     permissionKeys = data.permission_keys && typeof data.permission_keys === "object" ? data.permission_keys : null;
     accounts = data.accounts?.accounts || [];
+    cleanAccounts = data.accounts?.clean || [];
+    cleanProviders = data.accounts?.clean_providers || [];
+    defaultLabels = data.accounts?.default_labels || {};
     accountsError = data.accounts?.error || null;
     providerHealth = data.provider_health || {};
     renderProviderHealth(providerHealth);
@@ -175,7 +181,7 @@
     const active = AN.providerHealth.rows(providers);
     const section = $("provider-health-section");
     if (section) section.hidden = !active.length;
-    const labels = Object.fromEntries(accounts.map((account) => [account.id, account.label]));
+    const labels = Object.fromEntries([...accounts, ...cleanAccounts].map((account) => [account.id, account.label]));
     const resume = async ({ provider, account, model, quotaGroup }) => {
       try {
         const res = await fetch("/app/provider-health/clear", { method: "POST", headers: { "Content-Type": "application/json", "X-AgentNave-Action": "1" }, body: JSON.stringify({ provider, account, model, group: quotaGroup }) });
@@ -803,6 +809,9 @@
     permissionTiers: [() => permissionTiers],
     permissionsError: [() => permissionsError],
     accounts: [() => accounts, (v) => { accounts = v; }],
+    clean: [() => cleanAccounts, (v) => { cleanAccounts = v; }],
+    cleanProviders: [() => cleanProviders, (v) => { cleanProviders = v; }],
+    defaultLabels: [() => defaultLabels, (v) => { defaultLabels = v; }],
     accountsError: [() => accountsError, (v) => { accountsError = v; }],
     providerHealth: [() => providerHealth, (v) => { providerHealth = v; }],
     reviewSaves: [() => reviewSaves, (v) => { reviewSaves = v; }],

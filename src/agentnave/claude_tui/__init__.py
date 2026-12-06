@@ -42,6 +42,7 @@ from agentnave.claude_tui.screen import (
     ANSI,
     CHOICES,
     RULE,
+    TRUST_REPOSITORY,
     Screen,
     bottom_choices,
     classify_screen,
@@ -184,11 +185,16 @@ class Startup:
         self.stable_since = time.monotonic()
         return True
 
-    def choose(self, kind: str, screen: str) -> bool:
-        label, move, warning = CHOICES[kind]
+    def choose(self, kind: str, screen: str, label: str | None = None) -> bool:
+        default, move, warning = CHOICES[kind]
+        label = label or default
         if not selected(screen, label):
             return self.press(kind, move)
         warning = warning.format(cwd=os.getcwd())
+        if label == TRUST_REPOSITORY:
+            warning = warning.replace(
+                "its folder trust prompt", "its folder and repository trust prompt"
+            )
         if warning not in self.turn.warnings:
             self.turn.warnings.append(warning)
         return self.press(kind, b"\r")
@@ -227,22 +233,23 @@ class Startup:
             # Only the dialog's own lines count: the conversation and the input box can quote
             # the same words, and a cursor there is not the menu's.
             choices = "" if in_input_box(screen) else bottom_choices(dialog_region(screen))
-            affirmative = CHOICES[kind][0]
+            affirmatives = {CHOICES[kind][0], *((TRUST_REPOSITORY,) if kind == "trust" else ())}
             negatives = (
                 ("no, exit", "no, continue without these permissions")
                 if kind == "trust"
                 else ("no, disable external imports",)
             )
             labels = [line.replace("❯", "").strip() for line in choices.lower().splitlines()]
+            affirmative = next((label for label in labels if label in affirmatives), None)
             if (
                 len(labels) != 2
-                or affirmative not in labels
+                or affirmative is None
                 or not set(labels) & set(negatives)
                 or not any(selected(choices, label) for label in labels)
             ):
                 blocked(self.turn, "unrecognized startup confirmation choice", screen)
                 return False
-            return None if self.choose(kind, choices) else False
+            return None if self.choose(kind, choices, affirmative) else False
         if kind in CHOICES:
             return None if self.choose(kind, screen) else False
         if kind in ONBOARDING_KEYS:

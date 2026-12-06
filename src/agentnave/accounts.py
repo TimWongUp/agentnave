@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import sys
 import unicodedata
 from collections.abc import Iterable
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -24,8 +25,9 @@ if TYPE_CHECKING:
     from agentnave.host import Host
 
 # The CLIs that take named accounts; each also declares its account environment variable.
-ACCOUNT_PROVIDERS = frozenset({"claude"})
+ACCOUNT_PROVIDERS = frozenset({"claude", "codex", "antigravity"})
 _LABEL_MAX_LENGTH = 40
+AGY_FILE_TOKEN_STORAGE = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"
 
 
 class AccountsFileError(ValueError):
@@ -44,14 +46,39 @@ def normal_dir(value: str | Path) -> str:
     return os.path.normcase(os.path.normpath(str(value)))
 
 
+def _short_label(label: str) -> str:
+    label = label.strip()
+    if not 1 <= len(label) <= _LABEL_MAX_LENGTH or any(
+        unicodedata.category(char) == "Cc" for char in label
+    ):
+        raise ValueError(
+            f"label must be 1–{_LABEL_MAX_LENGTH} characters without control characters"
+        )
+    return label
+
+
 class Account(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     id: str = Field(pattern=ACCOUNT_ID)
-    provider: Literal["claude"]
+    provider: Literal["claude", "codex", "antigravity"]
     label: str
     dir: str
     managed: bool
+    kind: Literal["clean"] | None = None
+    # A clean account spends the quota of this registered account of the same CLI; omitted, the
+    # CLI's default account (ADR-0144).
+    shares: str | None = None
+
+    @model_validator(mode="after")
+    def check_kind(self) -> Account:
+        if self.kind is None and ("kind" in self.model_fields_set or self.provider != "claude"):
+            raise ValueError("kind must be omitted for a Claude named account or set to 'clean'")
+        if self.kind == "clean" and not self.managed:
+            raise ValueError("clean accounts must be managed")
+        if self.shares is not None and self.kind != "clean":
+            raise ValueError("only a clean account has shares")
+        return self
 
     @field_validator("id")
     @classmethod
@@ -62,14 +89,7 @@ class Account(BaseModel):
     @field_validator("label")
     @classmethod
     def short_label(cls, label: str) -> str:
-        label = label.strip()
-        if not 1 <= len(label) <= _LABEL_MAX_LENGTH or any(
-            unicodedata.category(char) == "Cc" for char in label
-        ):
-            raise ValueError(
-                f"label must be 1–{_LABEL_MAX_LENGTH} characters without control characters"
-            )
-        return label
+        return _short_label(label)
 
     @field_validator("dir")
     @classmethod
@@ -86,6 +106,15 @@ class AccountsFile(BaseModel):
 
     version: int = Field(ge=1, le=1)
     accounts: list[Account]
+    # The name the user gave a CLI's default account, shown where the App lists accounts.
+    default_labels: dict[Literal["claude", "codex", "antigravity"], str] = Field(
+        default_factory=dict[Literal["claude", "codex", "antigravity"], str]
+    )
+
+    @field_validator("default_labels")
+    @classmethod
+    def short_default_labels(cls, labels: dict[str, str]) -> dict[str, str]:
+        return {provider: _short_label(label) for provider, label in labels.items()}
 
     @model_validator(mode="after")
     def unique(self) -> AccountsFile:
@@ -93,6 +122,20 @@ class AccountsFile(BaseModel):
             raise ValueError("account ids must be unique")
         if len({normal_dir(account.dir) for account in self.accounts}) != len(self.accounts):
             raise ValueError("account directories must be unique")
+        by_id = {account.id: account for account in self.accounts}
+        for account in self.accounts:
+            if account.shares is None:
+                continue
+            original = by_id.get(account.shares)
+            if original is None or original.provider != account.provider:
+                raise ValueError(
+                    f"account {account.id!r} shares {account.shares!r}, which is not a "
+                    f"registered {account.provider} account"
+                )
+            if original.kind == "clean":
+                raise ValueError(
+                    f"account {account.id!r} shares {account.shares!r}, which is a clean account"
+                )
         return self
 
 
@@ -104,6 +147,7 @@ class AccountListing(BaseModel):
     id: str
     provider: str
     label: str
+    kind: Literal["clean"] | None = Field(default=None, exclude_if=lambda v: v is None)
     available: Literal[False] | None = Field(default=None, exclude_if=lambda v: v is None)
     reason: str | None = Field(default=None, exclude_if=lambda v: v is None)
 
@@ -149,7 +193,7 @@ def listing() -> list[AccountListing]:
     """The registered accounts without directories or anything the App shows only locally."""
     document = read_accounts()
     return [
-        AccountListing(id=found.id, provider=found.provider, label=found.label)
+        AccountListing(id=found.id, provider=found.provider, label=found.label, kind=found.kind)
         for found in (document.accounts if document is not None else ())
     ]
 
@@ -162,6 +206,8 @@ def resolve(provider: str, account: str | None) -> Account | None:
     document = read_accounts()
     for found in document.accounts if document is not None else ():
         if found.id == account and found.provider == provider:
+            if found.provider == "antigravity" and sys.platform == "win32":
+                raise ValueError("Antigravity clean accounts are unsupported on Windows")
             return found
     ids = (
         [found.id for found in document.accounts if found.provider == provider] if document else []
@@ -173,14 +219,25 @@ def resolve(provider: str, account: str | None) -> Account | None:
 
 
 def env_for(adapter: ProviderAdapter, account: str | None) -> dict[str, str]:
-    """The environment a named account adds to the child; nothing for the default account."""
+    """The environment a named account adds to the child; nothing for the default account.
+
+    agy keeps its login in the system keychain unless told to use files, so a clean Antigravity
+    account also forces file storage, over any value the inherited environment carries."""
     if account is None:
         return {}
     if adapter.account_env is None:
         raise ValueError(f"{adapter.name} does not take an account")
     found = resolve(adapter.name, account)
     assert found is not None
-    return {adapter.account_env: found.dir}
+    env = {adapter.account_env: found.dir}
+    if adapter.name == "antigravity":
+        env[AGY_FILE_TOKEN_STORAGE] = "1"
+    return env
+
+
+def isolated_home_unset(env: dict[str, str]) -> tuple[str, ...]:
+    """Legacy agy profile hints must not redirect readers away from the selected HOME."""
+    return ("GEMINI_HOME",) if "HOME" in env else ()
 
 
 def home_of(adapter: ProviderAdapter, account: str | None) -> str | None:
@@ -192,7 +249,11 @@ def home_of(adapter: ProviderAdapter, account: str | None) -> str | None:
         found = resolve(adapter.name, account)
         assert found is not None
         return normal_dir(found.dir)
-    inherited = os.environ.get(adapter.account_env, "").strip()
+    # Windows resolves the default home via USERPROFILE; a clean agy HOME is POSIX-only.
+    variable = (
+        "USERPROFILE" if os.name == "nt" and adapter.account_env == "HOME" else adapter.account_env
+    )
+    inherited = os.environ.get(variable, "").strip()
     return normal_dir(
         os.path.abspath(inherited) if inherited else os.path.expanduser(adapter.account_home)
     )
@@ -214,13 +275,18 @@ def concurrency_bucket(
 ) -> str:
     """The name one account's runs are counted under (ADR-0127), safe as a directory name.
 
-    The default account is whatever the inherited configuration directory holds: a registered
-    account's runs when it is that one's, else a bucket of that directory.
+    A clean account is counted with the account it shares quota with (ADR-0144). The default
+    account is whatever the inherited configuration directory holds: a registered account's
+    runs when it is that one's. Claude otherwise retains its directory-based bucket; the other
+    CLIs retain their existing default bucket.
     """
     if account is not None:
         found = resolve(provider, account)
         assert found is not None
-        return found.id
+        if found.kind != "clean":
+            return found.id
+        if found.shares is not None:
+            return found.shares
     from agentnave.adapters import get_adapter
 
     adapter = adapter or get_adapter(provider)
@@ -234,8 +300,26 @@ def concurrency_bucket(
     for known in document.accounts if document is not None else ():
         if known.provider == adapter.name and normal_dir(known.dir) == inherited:
             return known.id
+    # Keep sharing the default lock with older servers for the newly supported CLIs.
+    if adapter.name != "claude":
+        return RESERVED_ACCOUNT_ID
     digest = hashlib.sha256(inherited.encode("utf-8", "surrogateescape")).hexdigest()[:12]
     return f"{RESERVED_ACCOUNT_ID}-{digest}"
+
+
+def quota_account(provider: str, account: str | None) -> str | None:
+    """The account whose quota this one spends: itself, except a clean account, which spends
+    that of the account it shares (None: the CLI's default account)."""
+    if account is None:
+        return None
+    try:
+        document = read_accounts()
+    except ValueError:
+        return account
+    for found in document.accounts if document is not None else ():
+        if found.id == account and found.provider == provider:
+            return found.shares if found.kind == "clean" else account
+    return account
 
 
 def host_account(host: Host) -> str | None:
@@ -321,8 +405,12 @@ def dispatch_warnings(host: Host, targets: Iterable[tuple[str, str | None]]) -> 
     return found
 
 
+CLEAN_MARK = "干净"
+
+
 def label_of(account: str | None) -> str | None:
-    """The display name of a registered account, or its id when it is gone or the file is broken."""
+    """The display name of a registered account, or its id when it is gone or the file is broken.
+    A clean account's carries a mark, so it never passes for the account it shares quota with."""
     if account is None:
         return None
     try:
@@ -331,5 +419,5 @@ def label_of(account: str | None) -> str | None:
         return account
     for found in document.accounts if document is not None else ():
         if found.id == account:
-            return found.label
+            return f"{found.label} · {CLEAN_MARK}" if found.kind == "clean" else found.label
     return account

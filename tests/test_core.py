@@ -1566,6 +1566,63 @@ def test_provider_health_cooldown_keeps_deadline_and_clears_success(tmp_path: Pa
     assert provider_health.active(tmp_path) == {}
 
 
+def test_a_clean_account_cools_down_with_the_account_it_shares(tmp_path: Path) -> None:
+    from agentnave.members import data_root
+
+    root = data_root()
+    root.mkdir(parents=True)
+
+    def account(id_: str, **more: object) -> dict[str, object]:
+        return {
+            "id": id_,
+            "provider": "claude",
+            "label": id_,
+            "dir": str(tmp_path / id_),
+            "managed": True,
+            **more,
+        }
+
+    (root / "accounts.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "accounts": [
+                    account("work"),
+                    account("clean-work", kind="clean", shares="work"),
+                    account("clean-default", kind="clean"),
+                ],
+            }
+        )
+    )
+    # A quota stop of a clean account is recorded on the account it shares, not on itself.
+    provider_health.record(root, "claude", "quota", "m", account="clean-work")
+    provider_health.record(root, "claude", "quota", "m", account="clean-default")
+    assert set(provider_health.active(root)) == {("claude", "work", "m"), ("claude", None, "m")}
+    # The original's stop cools the clean account too, as the default account's does the other.
+    for account_id in ("work", "clean-work", "clean-default", None):
+        with pytest.raises(ValueError):
+            provider_health.check(root, [("claude", account_id, "m")])
+    provider_health.check(root, [("claude", "clean-work", "other-model")])
+    # Only quota is shared: a login failure of the original leaves the clean account's own login.
+    provider_health.clear(root, "claude", account="work")
+    provider_health.clear(root, "claude")
+    provider_health.record(root, "claude", "auth", account="work")
+    provider_health.check(root, [("claude", "clean-work", "m")])
+    provider_health.record(root, "claude", "auth", account="clean-work")
+    assert ("claude", "clean-work", None) in provider_health.active(root)
+    # Clearing a clean account's cooldown clears the original's quota record with it, while the
+    # original's own login failure stays.
+    provider_health.record(root, "claude", "quota", "m", account="clean-work")
+    assert provider_health.clear(root, "claude", account="clean-work")
+    assert set(provider_health.active(root)) == {("claude", "work", None)}
+    # So does a success of the clean account on that model.
+    provider_health.clear(root, "claude", account="work")
+    provider_health.record(root, "claude", "auth", account="work")
+    provider_health.record(root, "claude", "quota", "m", account="clean-work")
+    provider_health.clear(root, "claude", "m", all_models=False, account="clean-work")
+    assert set(provider_health.active(root)) == {("claude", "work", None)}
+
+
 def test_provider_quota_extends_only_for_later_explicit_reset(tmp_path: Path) -> None:
     # Claude names no quota group, so its quota stays on the model.
     now = datetime.now(UTC)
@@ -2373,7 +2430,9 @@ async def test_session_model_runs_off_event_loop_during_settlement(
     seen_threads: list[int] = []
 
     class ModelLookupAdapter(FakeAdapter):
-        def session_model(self, session_id: str | None, *, since: datetime) -> str | None:
+        def session_model(
+            self, session_id: str | None, *, since: datetime, home: Path | None = None
+        ) -> str | None:
             assert session_id == "provider-session"
             seen_threads.append(threading.get_ident())
             return "resolved-model"

@@ -58,6 +58,36 @@ def register(root: Path, accounts_: dict[str, Path]) -> None:
     )
 
 
+def register_clean(root: Path, base: Path) -> None:
+    """A Claude `work` account with a clean account sharing it, one sharing the default, and a
+    clean Codex account sharing the default."""
+
+    def account(id_: str, provider: str, **more: object) -> dict[str, object]:
+        return {
+            "id": id_,
+            "provider": provider,
+            "label": id_,
+            "dir": str(base / id_),
+            "managed": True,
+            **more,
+        }
+
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "accounts.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "accounts": [
+                    account("work", "claude"),
+                    account("clean-work", "claude", kind="clean", shares="work"),
+                    account("clean-default", "claude", kind="clean"),
+                    account("clean-codex", "codex", kind="clean"),
+                ],
+            }
+        )
+    )
+
+
 def slot_files(provider: str, bucket: str = "default") -> list[Path]:
     directory = data_root() / "account-slots" / provider / bucket
     return [path for path in directory.glob("*.lock") if path.name != "gate.lock"]
@@ -119,6 +149,27 @@ def test_buckets_follow_the_account_a_run_really_uses(
     assert bucket("claude", None) == "work"
     (data_root() / "accounts.json").write_text("{")
     assert bucket("claude", None).startswith("default-")
+
+
+def test_a_clean_account_is_counted_with_the_account_it_shares(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bucket = accounts.concurrency_bucket
+    register_clean(data_root(), tmp_path)
+    assert bucket("claude", "clean-work") == "work"
+    assert bucket("claude", "clean-default") == bucket("claude", None)
+    assert bucket("codex", "clean-codex") == bucket("codex", None) == "default"
+    write_settings(account_concurrency={"claude": 1})
+    claim = acquire_slot("claude", "work")
+    with pytest.raises(AccountCapacityError, match="account 'clean-work' allows 1"):
+        acquire_slot("claude", "clean-work")
+    acquire_slot("claude", "clean-default").release()
+    claim.release()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "somewhere"))
+    claim = acquire_slot("claude", None)
+    with pytest.raises(AccountCapacityError):
+        acquire_slot("claude", "clean-default")
+    claim.release()
 
 
 def test_a_full_account_refuses_and_release_is_idempotent() -> None:

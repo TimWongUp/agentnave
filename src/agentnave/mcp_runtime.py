@@ -385,8 +385,8 @@ class GroupSeatSpec(BaseModel):
         default=None,
         pattern=ACCOUNT_ID,
         description=(
-            "Named account id of the CLI from list_members(accounts); only claude takes one; "
-            "omitted is the default account. A seat keeps its account for the whole meeting."
+            "Account id of the CLI from list_members(accounts), a clean one included; omitted is "
+            "the default account. A seat keeps its account for the whole meeting."
         ),
     )
     fallbacks: list[MeetingSeatChoice] = Field(

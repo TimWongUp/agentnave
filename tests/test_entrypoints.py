@@ -2602,6 +2602,7 @@ async def test_named_account_runs_apart_with_its_own_home_cooldown_and_sessions(
                         "label": label,
                         "dir": str(home),
                         "managed": True,
+                        **({"kind": "clean"} if name == "a2" else {}),
                     }
                     for (name, home), label in zip(homes.items(), ("工作", "个人"), strict=True)
                 ],
@@ -2676,9 +2677,11 @@ async def test_named_account_runs_apart_with_its_own_home_cooldown_and_sessions(
         ghost = await refused(client, account="ghost")
         assert "not registered for claude in accounts.json; registered: work, a2." in ghost
         assert "omit account" not in ghost
-        assert "does not take an account" in await refused(client, provider="codex", account="work")
+        assert "not registered for codex" in await refused(client, provider="codex", account="work")
 
         # A failed login cools only that account, whatever model it asked for.
+        _, clean_result = await run(client, account="a2")
+        assert json.loads(str(clean_result["output"]))["CLAUDE_CONFIG_DIR"] == str(homes["a2"])
         await run(client, account="a2", prompt="login")
         assert set(provider_health.active(root)) == {("claude", "a2", None)}
         assert "account a2" in await refused(client, account="a2")
@@ -2728,11 +2731,11 @@ async def test_named_account_runs_apart_with_its_own_home_cooldown_and_sessions(
                 ],
             },
         )
-        assert rejected.is_error and "does not take an account" in str(rejected.content)
+        assert rejected.is_error and "not registered for codex" in str(rejected.content)
         listed = _payload((await client.call_tool("list_members", {})).structured_content)
         assert listed["accounts"] == [
             {"id": "work", "provider": "claude", "label": "工作"},
-            {"id": "a2", "provider": "claude", "label": "个人"},
+            {"id": "a2", "provider": "claude", "label": "个人", "kind": "clean"},
         ]
 
 
@@ -4905,6 +4908,49 @@ async def test_full_accounts_send_new_threads_to_the_next_seat_choice(
         assert named.is_error and "claude account 'work' allows 1" in str(named.content)
         assert "No other choice" not in str(named.content)
         for item in (first, second):
+            await client.call_tool("cancel", {"id": item["invocation_id"]})
+
+
+@pytest.mark.asyncio
+async def test_a_seat_falls_back_to_a_clean_account_that_has_its_own_slot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: _FakeDecisionClient
+) -> None:
+    _ = decision
+    _install_fake_claude(tmp_path, monkeypatch)
+    _two_claude_accounts(tmp_path)
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    document = json.loads((root / "accounts.json").read_text())
+    document["accounts"] += [
+        {
+            "id": f"clean-{name}",
+            "provider": "claude",
+            "label": f"clean-{name}",
+            "dir": str(tmp_path / f"clean-{name}"),
+            "managed": True,
+            "kind": "clean",
+            "shares": name,
+        }
+        for name in ("work", "spare")
+    ]
+    (root / "accounts.json").write_text(json.dumps(document))
+    _write_decision_key()
+    _write_account_limits(claude=1)
+    fallbacks = [
+        {"provider": "claude", "model": "spare-model", "account": "clean-work"},
+        {"provider": "claude", "model": "spare-model", "account": "clean-spare"},
+    ]
+    _write_own_seats([_own_seat("a", "claude", "read", account="work", fallbacks=fallbacks)])
+    task = {"prompt": "sleep", "cwd": str(tmp_path), "seat": "a", "manager_session_id": "boss-1"}
+    async with Client(mcp) as client:
+        first = _payload(
+            (await client.call_tool("start_agent", dispatch_args(task))).structured_content
+        )
+        assert first["account"] == "work"
+        # clean-work spends work's only slot, so the seat moves on to the clean account of spare.
+        second = await client.call_tool("start_agent", dispatch_args(task))
+        assert not second.is_error, second.content
+        assert _payload(second.structured_content)["account"] == "clean-spare"
+        for item in (first, _payload(second.structured_content)):
             await client.call_tool("cancel", {"id": item["invocation_id"]})
 
 
@@ -7809,6 +7855,146 @@ async def test_review_slots_v2_dispatch_inheritance_aliases_and_errors(
             assert "Suggested replacement:" in msg
         finally:
             provider_health.clear(root, "claude")
+
+
+@pytest.mark.asyncio
+async def test_codex_clean_account_dispatch_and_rollout_use_its_account(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.accounts import concurrency_bucket
+
+    clean = tmp_path / "codex-clean"
+    default = tmp_path / "codex-default"
+    home = tmp_path / "home"
+    for directory in (clean, default, home):
+        directory.mkdir()
+    root = tmp_path / "data"
+    root.mkdir()
+    (root / "accounts.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "accounts": [
+                    {
+                        "id": "clean-codex",
+                        "provider": "codex",
+                        "label": "Clean",
+                        "dir": str(clean),
+                        "kind": "clean",
+                        "managed": True,
+                    },
+                    {
+                        "id": "work",
+                        "provider": "claude",
+                        "label": "Work",
+                        "dir": str(home),
+                        "managed": False,
+                    },
+                ],
+            }
+        )
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("CODEX_HOME", str(default))
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    session_id = "01a14d5a-d23d-7263-b50d-ca6b5ac429dd"
+    default_sid = "01a14d5a-d23d-7263-b50d-ca6b5ac429de"
+    write_fake_cli(
+        tmp_path,
+        "codex",
+        f"default_sid = {default_sid!r}\nclean_sid = {session_id!r}\n"
+        + r"""
+import json, os, pathlib, sys
+from datetime import UTC, datetime
+
+account_dir = pathlib.Path(os.environ["CODEX_HOME"])
+sid = clean_sid if account_dir.name == "codex-clean" else default_sid
+
+def send(**value):
+    print(json.dumps(value), flush=True)
+
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request.get("method")
+    if method == "initialize":
+        send(id=request["id"], result={})
+    elif method in ("thread/start", "thread/resume"):
+        send(id=request["id"], result={"thread": {"id": sid}})
+    elif method == "turn/start":
+        root = account_dir / "sessions/2026/01/01"
+        root.mkdir(parents=True, exist_ok=True)
+        with (root / f"rollout-test-{sid}.jsonl").open("a") as fp:
+            fp.write(json.dumps({"type": "turn_context", "timestamp": datetime.now(UTC).isoformat(),
+                                 "payload": {"model": "clean-model"}}) + "\n")
+        send(id=request["id"], result={"turn": {"id": "turn"}})
+        send(method="item/completed", params={"threadId": sid, "turnId": "turn",
+             "item": {"type": "agentMessage", "id": "answer", "text": os.environ["HOME"]}})
+        send(method="turn/completed", params={"threadId": sid,
+             "turn": {"id": "turn", "status": "completed", "items": []}})
+""",
+    )
+    task = {"provider": "codex", "prompt": "run"}
+    args = {**task, "cwd": str(tmp_path)}
+    async with Client(mcp) as client:
+        for provider in ("codex", "antigravity"):
+            refused = await client.call_tool(
+                "start_agent", dispatch_args({**args, "provider": provider, "account": "work"})
+            )
+            assert refused.is_error and f"not registered for {provider}" in str(refused.content)
+        listed = _payload((await client.call_tool("list_members", {})).structured_content)
+        assert {
+            "id": "clean-codex",
+            "provider": "codex",
+            "label": "Clean",
+            "kind": "clean",
+        } in cast(list[object], listed["accounts"])
+        started = await client.call_tool(
+            "start_agent",
+            {"cwd": str(tmp_path), "tasks": [{**task, "account": "clean-codex"}, task]},
+        )
+        assert not started.is_error, started.content
+        receipt, default_receipt = cast(
+            list[dict[str, object]], _payload(started.structured_content)["results"]
+        )
+        assert receipt["account"] == "clean-codex"
+        assert "account" not in default_receipt
+        result = _first(await client.call_tool("wait", {"ids": [receipt["invocation_id"]]}))
+        assert result["session_id"] == session_id
+        assert result["output"] == str(home)
+        history = await client.call_tool(
+            "read_conversation", {"conversation_id": receipt["conversation_id"]}
+        )
+        (saved,) = cast(list[dict[str, object]], _payload(history.structured_content)["tasks"])
+        assert saved["model"] == "clean-model"
+        default_result = _first(
+            await client.call_tool("wait", {"ids": [default_receipt["invocation_id"]]})
+        )
+        assert default_result["session_id"] == default_sid
+        assert list(clean.glob(f"sessions/*/*/*/*-{session_id}.jsonl"))
+        assert list(default.glob(f"sessions/*/*/*/*-{default_sid}.jsonl"))
+        assert concurrency_bucket("codex", None) == concurrency_bucket("codex", "clean-codex")
+        opened = await client.call_tool(
+            "run_round",
+            {
+                "title": "Meeting",
+                "cwd": str(tmp_path),
+                "members": [
+                    {"id": "one", "provider": "codex", "account": "clean-codex"},
+                    {"id": "two", "provider": "codex"},
+                ],
+            },
+        )
+        assert not opened.is_error, opened.content
+        members = cast(list[dict[str, object]], _payload(opened.structured_content)["members"])
+        assert [m.get("account") for m in members] == ["clean-codex", None]
+        monkeypatch.setenv("CODEX_HOME", str(clean))
+        assert concurrency_bucket("codex", None) == concurrency_bucket("codex", "clean-codex")
+        resumed = await client.call_tool(
+            "start_agent", dispatch_args({**args, "session_id": session_id})
+        )
+        assert not resumed.is_error, resumed.content
+        assert _payload(resumed.structured_content)["account"] == "clean-codex"
 
 
 @pytest.mark.asyncio

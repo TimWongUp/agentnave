@@ -67,6 +67,8 @@ When both a desktop bundled and a standalone Codex CLI are detected, select the 
 
 Antigravity employees run over ACP with agy 1.5.1 or later. Full access is the default. Auto lets agy ask the boss for approval when needed, and both tiers relay native questions.
 
+The Claude Code, Codex and Antigravity details on the Employees page can add clean accounts: the App only makes a clean configuration folder, with no connection, rules or Skills, which you sign in to once in the terminal it opens. A clean account spends the quota of the account you pick, and seats and meeting members can choose it, its name marked “· clean” (Antigravity is not offered on Windows, and signs in only with the Google account you normally use). The default accounts of these three CLIs can take a display name too, shown in the account lists, terminal titles and seat pickers.
+
 Grok Bot connects only on Linux, not through the macOS or Windows App, and its model and sessions can't be read back. See the [headless Linux host guide](docs/linux-headless.md) (in Chinese).
 
 ## 🎀 Meet the team

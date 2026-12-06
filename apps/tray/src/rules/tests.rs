@@ -628,7 +628,7 @@ fn image_rule_and_meeting_seats_distinguish_claude_accounts() {
     assert!(
         valid(&json!({
             "version": 1, "preset": "meetings",
-            "meeting": {"count": 2, "seats": [{"provider": "codex", "account": "a1"}]}
+            "meeting": {"count": 2, "seats": [{"provider": "grok", "account": "a1"}]}
         }))
         .is_err()
     );
@@ -1368,24 +1368,30 @@ fn rules_leave_a_meeting_seat_of_a_removed_account_to_boss() {
     let data = tempfile::tempdir().unwrap();
     std::fs::write(
         data.path().join("accounts.json"),
-        json!({"version": 1, "accounts": [{"id": "a1", "provider": "claude", "label": "工作", "dir": "/tmp/a1", "managed": false}]}).to_string(),
+        json!({"version": 1, "accounts": [
+            {"id": "a1", "provider": "claude", "label": "工作", "dir": "/tmp/a1", "managed": false},
+            // A clean account is a meeting seat's account like a named one.
+            {"id": "a3", "provider": "claude", "label": "干净", "dir": "/tmp/a3", "managed": true, "kind": "clean"}
+        ]}).to_string(),
     )
     .unwrap();
-    let document = json!({"version": 1, "preset": "meetings", "meeting": {"count": 3, "seats": [
+    let document = json!({"version": 1, "preset": "meetings", "meeting": {"count": 4, "seats": [
         {"provider": "claude", "account": "a1", "fallbacks": [{"provider": "claude", "account": "a2"}, {"provider": "grok"}]},
         {"provider": "claude", "account": "a2", "fallbacks": [{"provider": "codex"}]},
-        {"provider": "claude", "account": "a3"}]}});
+        {"provider": "claude", "account": "a3"},
+        {"provider": "claude", "account": "a2"}]}});
     let scoped = with_registered_meeting_accounts(&document, data.path());
     assert_eq!(
         scoped["meeting"]["seats"],
         json!([
             {"provider": "claude", "account": "a1", "fallbacks": [{"provider": "grok"}]},
             {"provider": "codex"},
+            {"provider": "claude", "account": "a3"},
             null
         ])
     );
     let line = catalog::meeting_line(&scoped).unwrap();
-    assert!(line.contains("开会默认 3 席，App 只配了部分席位"), "{line}");
+    assert!(line.contains("开会默认 4 席，App 只配了部分席位"), "{line}");
     let payload = catalog::presets_payload(&scoped);
     let parts = payload["meeting_parts"].as_object().unwrap();
     let mut keys: Vec<&str> = parts.keys().map(String::as_str).collect();

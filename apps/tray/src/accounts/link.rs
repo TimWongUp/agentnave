@@ -3,8 +3,8 @@
 //! only unbinds it. The sign-in states of the scan go to the page that asked and nowhere else.
 
 use super::{
-    Account, absolute, auth, clean_label, managed_root, next_id, normalized, read, real,
-    remember_id, save, writing,
+    Account, Kind, PROVIDER, absolute, auth, clean_label, managed_root, next_id, normalized, read,
+    real, remember_id, save, writing,
 };
 use serde_json::{Value, json};
 use std::fs;
@@ -109,13 +109,16 @@ pub(super) fn link(
     let _writing = writing();
     let mut accounts = read(root)?;
     check(&dir, default, &accounts)?;
-    let managed = managed_root(home);
+    let managed = managed_root(home, PROVIDER);
     fs::create_dir_all(&managed).map_err(|error| format!("无法保存账号：{error}"))?;
     let account = Account {
-        id: next_id(&accounts, &managed),
+        id: next_id(&accounts, home),
+        provider: PROVIDER.to_owned(),
+        kind: Kind::Named,
         label,
         dir,
         managed: false,
+        shares: None,
     };
     accounts.push(account.clone());
     save(root, &accounts)?;

@@ -283,6 +283,8 @@ def _bundled_paths() -> tuple[str, ...]:
 
 class CodexAdapter(AdapterHooks):
     name = "codex"
+    account_env: str | None = "CODEX_HOME"
+    account_home = "~/.codex"
 
     def quota_group(self, model: str) -> str | None:
         # Only the official Codex route shares one quota. A model reached through a third-party
@@ -400,12 +402,13 @@ class CodexAdapter(AdapterHooks):
             unkept=once,
         )
 
-    def session_model(self, session_id: str | None, *, since: datetime) -> str | None:
+    def session_model(
+        self, session_id: str | None, *, since: datetime, home: Path | None = None
+    ) -> str | None:
         # Codex streams no model; its session file records each turn's.
-        from agentnave.models import Host
-        from agentnave.native_sessions import session_model
+        from agentnave.native_sessions import codex_session_model
 
-        return session_model(Host("codex"), session_id, since=since)
+        return codex_session_model(session_id, since=since, home=home)
 
     def terminal_event(self, event: dict[str, object]) -> bool:
         return event.get("type") in ("turn.completed", "turn.failed")

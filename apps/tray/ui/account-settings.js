@@ -2,7 +2,9 @@
 {
   // Settings -> 员工 -> Claude Code accounts (ADR-0108): default account status at top of
   // Claude Code detail, expandable account list (default + named accounts), and a 2-step add
-  // wizard (name -> in-dialog sign-in). Sign-in state is read on demand and never saved to disk.
+  // wizard (name -> in-dialog sign-in). Each CLI's detail also lists its clean accounts
+  // (ADR-0144), added through the same wizard by name and the account whose quota they spend. Sign-in state is read on demand,
+  // from each CLI on demand, and never saved to disk.
 
   const S = AN.settings ||= {};
   const { $, L, el } = S;
@@ -18,6 +20,13 @@
   let busy = false;
   let login = null; // The open sign-in dialog: { dialog, session, id }.
   let addDialog = null; // The open 2-step add-account wizard dialog state.
+
+  // Every account the page lists, named and clean alike; ids are unique across both.
+  const allAccounts = () => [...(S.accounts || []), ...(S.clean || [])];
+  const providerOf = (id) => allAccounts().find((account) => account.id === id)?.provider || PROVIDER;
+  // Claude accounts and every clean account tell their sign-in state; Codex and Antigravity name
+  // no e-mail or plan.
+  const tellsState = (id) => providerOf(id) === PROVIDER || (S.clean || []).some((account) => account.id === id);
 
   const post = async (path, body = {}) => {
     const res = await fetch(path, {
@@ -132,13 +141,15 @@
 
   function accountListStatus(account) {
     void readState(account.id);
+    const provider = account.provider || PROVIDER;
     const healthRows = (AN.providerHealth?.rows?.(S.providerHealth || {}) || [])
-      .filter((row) => row.provider === PROVIDER && (account.isDefault ? !row.account : row.account === account.id));
+      .filter((row) => row.provider === provider && (account.isDefault ? !row.account : row.account === account.id));
     const entry = states.get(account.id);
     if (healthRows.length) {
       const plan = entry?.state?.logged_in ? entry.state.plan : null;
       return { text: plan ? L(`冷却中 · ${plan}`, `Cooldown · ${plan}`) : L("冷却中", "Cooldown"), tone: "warn" };
     }
+    if (!tellsState(account.id)) return null;
     if (!entry || entry.loading) return { text: L("读取中…", "Reading…"), tone: "muted" };
     if (entry.error) return { text: L("无法读取状态", "Status unavailable"), tone: "bad" };
     if (!entry.state.logged_in) return { text: L("未登录", "Not signed in"), tone: "warn" };
@@ -149,7 +160,7 @@
   }
 
   async function readState(id, force = false) {
-    if (!force && states.has(id)) return;
+    if (!tellsState(id) || (!force && states.has(id))) return;
     states.set(id, { loading: true });
     try {
       const state = await (await fetch(`/app/accounts/status?id=${encodeURIComponent(id)}`, { cache: "no-store" })).json();
@@ -164,6 +175,8 @@
   function take(data) {
     if (data.state) {
       S.accounts = data.state.accounts || [];
+      S.clean = data.state.clean || [];
+      S.defaultLabels = data.state.default_labels || {};
       S.accountsError = data.state.error || null;
     }
   }
@@ -194,11 +207,13 @@
     openLogin(account, data.session);
   }
 
+  // A default account's name may be emptied: it then goes back to its plain name.
   async function commitRename(account, input, fromBlur = false) {
     const label = input.value.trim();
-    if (!label || label === account.label) {
+    const saved = account.isDefault ? account.custom : account.label;
+    if ((!label && !account.isDefault) || label === saved) {
       renameDraft = null;
-      input.value = account.label;
+      input.value = saved;
       if (fromBlur) S.refreshClaudeFlags?.();
       else S.renderCards();
       return;
@@ -207,12 +222,13 @@
     busy = true;
     input.disabled = true;
     try {
-      const data = await post("/app/accounts/rename", { id: account.id, label });
+      const data = await post("/app/accounts/rename", account.isDefault
+        ? { id: account.id, provider: account.provider, label } : { id: account.id, label });
       renameDraft = null;
       take(data);
     } catch (error) {
       S.showNotice(`${L("改名失败：", "Could not rename: ")}${error.message}`, true);
-      input.value = account.label;
+      input.value = saved;
       renameDraft = null;
     } finally {
       busy = false;
@@ -243,6 +259,15 @@
     return frame;
   }
 
+  // `agy acp --login` waits for the code the Google page shows; its own prompt is easy to miss.
+  function loginHint(provider) {
+    return provider === "antigravity"
+      ? el("p", { className: "account-login-hint" }, L(
+        "在浏览器打开下面的链接并登录，把网页显示的验证码粘贴到终端里，按回车。",
+        "Open the link below in a browser and sign in, then paste the code the page shows into the terminal and press Enter."))
+      : null;
+  }
+
   function closeTerminal(session) {
     fetch(`/app/terminal/close?session=${session}`, { method: "POST", headers: { "X-AgentNave-Action": "1" } }).catch(() => {});
   }
@@ -263,7 +288,7 @@
     const frame = createLoginFrame(session, account.label);
     const done = el("button", { type: "button", className: "primary", onClick: closeLogin }, L("完成", "Done"));
     const dialog = el("dialog", { className: "upd account-login", "aria-label": L(`登录 ${account.label}`, `Sign in ${account.label}`) },
-      el("h2", {}, account.label), frame, el("div", { className: "upd-row" }, done));
+      el("h2", {}, account.label), loginHint(account.provider), frame, el("div", { className: "upd-row" }, done));
     dialog.addEventListener("cancel", (event) => { event.preventDefault(); closeLogin(); });
     document.body.appendChild(dialog);
     login = { dialog, session, id: account.id };
@@ -287,9 +312,10 @@
     if (!addDialog || addDialog.step !== 2 || !addDialog.account) return;
     const { account, statusBox, finishBtn } = addDialog;
     const entry = states.get(account.id);
-    const signedIn = Boolean(entry?.state?.logged_in);
+    const told = tellsState(account.id);
+    const signedIn = !told || Boolean(entry?.state?.logged_in);
     if (statusBox?.replaceChildren) {
-      statusBox.replaceChildren(statusLine(account.id, `claude/accounts/${account.id}/wizard-email`));
+      statusBox.replaceChildren(...(told ? [statusLine(account.id, `claude/accounts/${account.id}/wizard-email`)] : []));
     }
     if (finishBtn) {
       finishBtn.replaceChildren(signedIn ? L("完成", "Done") : L("稍后登录", "Sign in later"));
@@ -299,7 +325,7 @@
 
   function scheduleWizardPoll(accountId) {
     if (!addDialog || addDialog.step !== 2 || addDialog.account?.id !== accountId) return;
-    if (typeof setTimeout !== "function") return;
+    if (typeof setTimeout !== "function" || !tellsState(accountId)) return;
     if (addDialog.pollTimer) clearTimeout(addDialog.pollTimer);
     addDialog.pollTimer = setTimeout(async () => {
       if (!addDialog || addDialog.step !== 2 || addDialog.account?.id !== accountId) return;
@@ -377,7 +403,7 @@
 
     addDialog.statusBox = statusBox;
     addDialog.finishBtn = finishBtn;
-    addDialog.stepBody.replaceChildren(statusBox, frameSlot);
+    addDialog.stepBody.replaceChildren(...[statusBox, loginHint(account.provider), frameSlot].filter(Boolean));
     addDialog.footer.replaceChildren(finishBtn);
     setDialogError("");
     renderWizardStatus();
@@ -403,9 +429,10 @@
     if (!addDialog || addDialog.step !== 1 || addDialog.dialogBusy || busy || !addSubmittable()) return;
     const { mode } = addDialog;
     const label = addDialog.input.value.trim();
-    const request = mode === "create"
-      ? ["/app/accounts/create", { label }]
-      : ["/app/accounts/link", { label, dir: mode === "existing" ? addDialog.pickedDir : addDialog.pathInput.value.trim() }];
+    const { cleanProvider } = addDialog;
+    const request = cleanProvider ? ["/app/accounts/create-clean", { provider: cleanProvider, label, shares: addDialog.shares || null }]
+      : mode === "create" ? ["/app/accounts/create", { label }]
+        : ["/app/accounts/link", { label, dir: mode === "existing" ? addDialog.pickedDir : addDialog.pathInput.value.trim() }];
     setDialogError("");
     setDialogBusy(true);
     let created;
@@ -419,7 +446,7 @@
     }
     take(created);
     sync(created);
-    S.selectedMember = "cli:claude";
+    S.selectedMember = `cli:${cleanProvider || PROVIDER}`;
     expandedAccountId = created.account.id;
     removing = null;
     S.renderCards();
@@ -515,7 +542,8 @@
     if (mode === "existing") void loadCandidates(d);
   }
 
-  function openAddDialog() {
+  // `cleanProvider` names the CLI of a new clean account; without it the dialog adds a named account.
+  function openAddDialog(cleanProvider = null) {
     if (busy || S.accountsError) return;
     if (addDialog) return;
     const step1Badge = el("span", { className: "account-wizard-step is-active" },
@@ -535,7 +563,7 @@
       autocapitalize: "off",
       autocomplete: "off",
       placeholder: L("例如：工作、个人", "e.g. Work, Personal"),
-      dataset: { focusKey: `${PROVIDER}/accounts/new` },
+      dataset: { focusKey: `${cleanProvider || PROVIDER}/accounts/new` },
       onInput: () => {
         setDialogError("");
         refreshSubmit();
@@ -570,6 +598,20 @@
       el("label", { htmlFor: "account-add-name" }, L("显示名", "Display name")),
       input);
     const extra = el("div", { className: "account-add-field" });
+    // A clean account spends the quota of one account of its CLI: the default one unless chosen.
+    const sharable = cleanProvider ? (S.accounts || []).filter((account) => account.provider === cleanProvider) : [];
+    const sharesField = sharable.length ? el("div", { className: "account-add-field" },
+      el("label", { htmlFor: "account-add-shares" }, L("共用额度的账号", "Shares quota with")),
+      el("select", {
+        id: "account-add-shares",
+        dataset: { focusKey: `${cleanProvider}/accounts/shares` },
+        onChange: (event) => { if (addDialog) addDialog.shares = event.target.value; },
+      },
+      el("option", { value: "", selected: true }, S.defaultLabels?.[cleanProvider] || L("默认账号", "Default account")),
+      ...sharable.map((account) => el("option", { value: account.id }, account.label)))) : null;
+    const agyNote = cleanProvider === "antigravity"
+      ? el("p", { className: "account-add-note" }, L("只能登录和平时同一个 Google 账号", "Sign in with the same Google account you normally use"))
+      : null;
     const form = el("form", {
       id: "account-add-form",
       className: "account-add-form",
@@ -577,7 +619,7 @@
         event.preventDefault();
         void createFromDialog();
       },
-    }, modeControl, nameField);
+    }, ...(cleanProvider ? [] : [modeControl]), nameField, ...[sharesField, agyNote].filter(Boolean));
     const stepBody = el("div", { className: "account-wizard-body" }, form);
     const errorEl = el("p", { className: "member-error account-add-error", role: "status", hidden: true });
     const cancel = el("button", {
@@ -589,14 +631,15 @@
       form: "account-add-form",
       className: "primary",
       disabled: true,
-      dataset: { focusKey: `${PROVIDER}/accounts/create` },
+      dataset: { focusKey: `${cleanProvider || PROVIDER}/accounts/create` },
     }, L("下一步", "Continue"));
     const footer = el("div", { className: "upd-row" }, cancel, submit);
     const dialog = el("dialog", {
       className: "upd account-add-dialog",
       "aria-labelledby": "account-add-title",
     },
-    el("h2", { id: "account-add-title", className: "upd-title" }, L("添加账号", "Add account")),
+    el("h2", { id: "account-add-title", className: "upd-title" },
+      cleanProvider ? L("添加干净账号", "Add clean account") : L("添加账号", "Add account")),
     steps,
     stepBody,
     errorEl,
@@ -610,7 +653,7 @@
       step1Badge, step2Badge, dialogBusy: false, account: null, session: null,
       statusBox: null, finishBtn: null, pollTimer: null,
       mode: "create", form, modeControl, modeButtons, nameField, extra, pathInput,
-      candidates: null, pickedDir: "", pick: null,
+      candidates: null, pickedDir: "", pick: null, cleanProvider, shares: "",
     };
     document.body.appendChild(dialog);
     dialog.showModal();
@@ -619,9 +662,10 @@
   }
 
   // ------------------------------------------------------------------ Claude detail accounts group
+  // Only Claude's list flags its CLI; a clean account's name is saved on Enter or leaving the field.
   function accountHasDirty() {
-    if (!renameDraft) return false;
-    const account = (S.accounts || []).find((a) => a.id === renameDraft.id);
+    if (!renameDraft || providerOf(renameDraft.id) !== PROVIDER) return false;
+    const account = allAccounts().find((a) => a.id === renameDraft.id);
     if (!account) return false;
     const trimmed = renameDraft.value.trim();
     return Boolean(trimmed) && trimmed !== account.label;
@@ -629,7 +673,8 @@
 
   function accountHasError() {
     if (S.accountsError) return true;
-    if (!renameDraft) return false;
+    // An emptied default account name is no error: it goes back to its plain name.
+    if (!renameDraft || renameDraft.id === DEFAULT_ID || providerOf(renameDraft.id) !== PROVIDER) return false;
     return renameDraft.value.trim() === "";
   }
 
@@ -641,7 +686,7 @@
     const folder = account.managed
       ? el("label", { className: "account-delete" },
         el("input", {
-          type: "checkbox", checked: removing.deleteDir, dataset: { focusKey: `${PROVIDER}/accounts/${account.id}/delete-dir` },
+          type: "checkbox", checked: removing.deleteDir, dataset: { focusKey: `${account.provider || PROVIDER}/accounts/${account.id}/delete-dir` },
           onChange: (event) => { removing = { ...removing, deleteDir: event.target.checked }; S.renderCards(); },
         }), L("同时删除账号目录（登录和聊天记录一并删除）", "Also delete the account folder (sign-in and chats)"))
       : null;
@@ -651,19 +696,19 @@
       el("div", { className: "btn-group" },
         el("button", { type: "button", disabled: busy, onClick: () => { removing = null; S.renderCards(); } }, L("保留", "Keep")),
         el("button", {
-          type: "button", className: "danger", disabled: busy, dataset: { focusKey: `${PROVIDER}/accounts/${account.id}/confirm-remove` },
+          type: "button", className: "danger", disabled: busy, dataset: { focusKey: `${account.provider || PROVIDER}/accounts/${account.id}/confirm-remove` },
           onClick: () => void remove(account),
         }, removing.deleteDir ? L("移除并删除目录", "Remove and delete folder") : L("确认移除", "Remove"))));
   }
 
-  function renderAddAccountButton() {
+  function renderAddAccountButton(cleanProvider = null) {
     return el("button", {
       type: "button",
       className: "accounts-add-btn",
       disabled: busy || Boolean(S.accountsError),
-      dataset: { focusKey: `${PROVIDER}/accounts/add` },
-      onClick: openAddDialog,
-    }, L("添加账号", "Add account"));
+      dataset: { focusKey: `${cleanProvider || PROVIDER}/accounts/${cleanProvider ? "add-clean" : "add"}` },
+      onClick: () => openAddDialog(cleanProvider),
+    }, cleanProvider ? L("添加干净账号", "Add clean account") : L("添加账号", "Add account"));
   }
 
   function renderAccountItem(account) {
@@ -674,7 +719,7 @@
       className: "account-item-toggle",
       "aria-expanded": String(expanded),
       dataset: {
-        focusKey: `${PROVIDER}/accounts/${account.id}/toggle`,
+        focusKey: `${account.provider || PROVIDER}/accounts/${account.id}/toggle`,
         account: account.id,
       },
       onClick: () => {
@@ -690,8 +735,8 @@
     },
     el("span", { className: "account-item-name", title: account.label }, account.label),
     el("span", { className: "account-item-meta" },
-      el("span", { className: `member-status-dot tone-${status.tone}`, "aria-hidden": "true" }),
-      el("span", { className: "account-item-status", title: status.text }, status.text),
+      status ? el("span", { className: `member-status-dot tone-${status.tone}`, "aria-hidden": "true" }) : null,
+      status ? el("span", { className: "account-item-status", title: status.text }, status.text) : null,
       el("span", { className: "cli-chevron account-item-chevron", "aria-hidden": "true" })));
 
     if (!expanded) {
@@ -703,24 +748,45 @@
       type: "button",
       className: "member-toggle account-action-login",
       disabled: busy,
-      dataset: { focusKey: `${PROVIDER}/accounts/${account.id}/login` },
+      dataset: { focusKey: `${account.provider || PROVIDER}/accounts/${account.id}/login` },
       onClick: () => void act(() => startLogin(account), L("无法打开登录终端：", "Could not open the sign-in terminal: ")),
     }, signedIn ? L("重新登录", "Sign in again") : L("登录", "Sign in"));
 
     const statusRow = el("div", { className: "account-field-row" },
       el("span", { className: "account-field-label" }, L("登录状态", "Sign-in status")),
       el("div", { className: "account-detail-status" },
-        statusLine(account.id, `${PROVIDER}/accounts/${account.id}/email`),
+        tellsState(account.id) ? statusLine(account.id, `${account.provider || PROVIDER}/accounts/${account.id}/email`) : null,
         loginBtn));
 
+    const nameRow = labelRow(account);
     if (account.isDefault) {
       return el("div", { className: "account-item is-expanded is-default", dataset: { account: account.id } },
         toggle,
-        el("div", { className: "account-item-body" }, statusRow));
+        el("div", { className: "account-item-body" }, nameRow, statusRow));
     }
 
-    const inputId = `account-label-${account.id}`;
-    const value = renameDraft?.id === account.id ? renameDraft.value : account.label;
+    const removeBtn = el("button", {
+      type: "button",
+      className: "member-toggle account-action-remove",
+      disabled: busy || removing !== null,
+      dataset: { focusKey: `${account.provider || PROVIDER}/accounts/${account.id}/remove` },
+      onClick: () => { removing = { id: account.id, deleteDir: false }; S.renderCards(); },
+    }, L("移除", "Remove"));
+
+    const body = el("div", { className: "account-item-body" },
+      nameRow,
+      statusRow,
+      removing?.id === account.id ? confirmRemoval(account) : null,
+      el("div", { className: "account-item-actions" }, removeBtn));
+
+    return el("div", { className: "account-item is-expanded", dataset: { account: account.id } }, toggle, body);
+  }
+
+  // The display name field; a default account's stays empty until named, showing its plain name.
+  function labelRow(account) {
+    const saved = account.isDefault ? account.custom : account.label;
+    const inputId = `account-label-${account.provider || PROVIDER}-${account.id}`;
+    const value = renameDraft?.id === account.id && renameDraft.provider === account.provider ? renameDraft.value : saved;
     const nameInput = el("input", {
       id: inputId,
       type: "text",
@@ -731,10 +797,11 @@
       autocapitalize: "off",
       autocomplete: "off",
       value,
+      placeholder: account.isDefault ? L("默认", "Default") : null,
       disabled: busy,
-      dataset: { focusKey: `${PROVIDER}/accounts/${account.id}/label-input` },
+      dataset: { focusKey: `${account.provider || PROVIDER}/accounts/${account.id}/label-input` },
       onInput: (event) => {
-        renameDraft = { id: account.id, value: event.target.value };
+        renameDraft = { id: account.id, provider: account.provider, value: event.target.value };
         S.refreshClaudeFlags?.();
       },
       onKeydown: (event) => {
@@ -744,43 +811,40 @@
         } else if (event.key === "Escape") {
           event.preventDefault();
           renameDraft = null;
-          event.target.value = account.label;
+          event.target.value = saved;
           S.refreshClaudeFlags?.();
           event.target.blur?.();
         }
       },
       onBlur: (event) => { void commitRename(account, event.target, true); },
     });
-
-    const removeBtn = el("button", {
-      type: "button",
-      className: "member-toggle account-action-remove",
-      disabled: busy || removing !== null,
-      dataset: { focusKey: `${PROVIDER}/accounts/${account.id}/remove` },
-      onClick: () => { removing = { id: account.id, deleteDir: false }; S.renderCards(); },
-    }, L("移除", "Remove"));
-
-    const body = el("div", { className: "account-item-body" },
-      el("div", { className: "account-field-row" },
-        el("label", { className: "account-field-label", htmlFor: inputId }, L("显示名", "Display name")),
-        el("div", { className: "account-field-control" }, nameInput)),
-      statusRow,
-      removing?.id === account.id ? confirmRemoval(account) : null,
-      el("div", { className: "account-item-actions" }, removeBtn));
-
-    return el("div", { className: "account-item is-expanded", dataset: { account: account.id } }, toggle, body);
+    return el("div", { className: "account-field-row" },
+      el("label", { className: "account-field-label", htmlFor: inputId }, L("显示名", "Display name")),
+      el("div", { className: "account-field-control" }, nameInput));
   }
 
-  function renderClaudeAccountsSection() {
-    const accounts = S.accounts || [];
+  // A CLI's default account as a row: its given name, or its plain one.
+  function defaultAccount(provider) {
+    const custom = S.defaultLabels?.[provider] || "";
+    return { id: DEFAULT_ID, provider, label: custom || L("默认", "Default"), custom, isDefault: true };
+  }
+
+  // An expanded row or open removal of an account that is gone closes.
+  function dropStale() {
+    const accounts = allAccounts();
     if (expandedAccountId && expandedAccountId !== DEFAULT_ID && !accounts.some((account) => account.id === expandedAccountId)) {
       expandedAccountId = null;
     }
     if (removing && !accounts.some((account) => account.id === removing.id)) {
       removing = null;
     }
+  }
+
+  function renderClaudeAccountsSection() {
+    const accounts = S.accounts || [];
+    dropStale();
     const items = [
-      { id: DEFAULT_ID, label: L("默认", "Default"), isDefault: true },
+      defaultAccount(PROVIDER),
       ...accounts,
     ];
     return el("div", { className: "s-row claude-accounts-row" },
@@ -790,8 +854,24 @@
         el("div", { className: "accounts-group-actions" }, renderAddAccountButton())));
   }
 
+  // The clean accounts of one CLI, in a row of their own below its other settings.
+  function renderCleanAccountsSection(provider) {
+    if (!(S.cleanProviders || []).includes(provider)) return null;
+    dropStale();
+    const cleans = (S.clean || []).filter((account) => account.provider === provider);
+    const defaultRow = provider === PROVIDER ? null : el("div", { className: "s-row claude-accounts-row", dataset: { kind: "default" } },
+      el("span", { className: "s-label" }, L("默认账号", "Default account")),
+      el("div", { className: "accounts-group" }, labelRow(defaultAccount(provider))));
+    return [defaultRow, el("div", { className: "s-row claude-accounts-row", dataset: { kind: "clean" } },
+      el("span", { className: "s-label" }, L("干净账号", "Clean accounts")),
+      el("div", { className: "accounts-group" },
+        cleans.length ? el("div", { className: "accounts-list" }, ...cleans.map(renderAccountItem)) : null,
+        el("div", { className: "accounts-group-actions" }, renderAddAccountButton(provider))))];
+  }
+
   Object.assign(S, {
     renderClaudeAccountsSection,
+    renderCleanAccountsSection,
     renderClaudeTopStatus,
     claudeDefaultListStatus,
     accountHasDirty,

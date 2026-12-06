@@ -2,9 +2,9 @@
   "version": 1,
   "local": {
     "review-main": {
-      "provider": "codex",
+      "provider": "grok",
       "account": "work",
-      "model": "gpt-6.2-sol"
+      "model": "grok-4"
     }
   },
   "t3": {}

@@ -1,0 +1,1 @@
+{ "version": 1, "accounts": [ { "id": "c1", "provider": "claude", "label": "C", "dir": "/c", "managed": true, "kind": "clean", "shares": "missing" } ] }

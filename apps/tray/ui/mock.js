@@ -18,11 +18,20 @@
   if (!enabled()) return;
 
   const mockHealth = q.has("health") ? { antigravity: { models: { "gemini-3.8-flash-high": { code: "quota", until: new Date(Date.now() + 3600000).toISOString() } } } } : {};
-  // Named Claude accounts, shown with `?accounts`.
+  // Named Claude accounts and clean accounts, shown with `?accounts`.
   const mockAccounts = q.has("accounts") ? [
     { id: "a1", provider: "claude", label: "工作", dir: "/Users/preview/.agentnave-accounts/claude/a1", managed: true },
     { id: "a2", provider: "claude", label: "个人 2", dir: "/Users/preview/.claude_personal", managed: false },
+    { id: "a3", provider: "codex", label: "干净 Codex", dir: "/Users/preview/.agentnave-accounts/codex/a3", managed: true, kind: "clean" },
   ] : [];
+  const mockCleanProviders = ["claude", "codex", "antigravity"];
+  // What the tray answers for the accounts: named ones and clean accounts apart.
+  const mockAccountState = () => ({
+    accounts: structuredClone(mockAccounts.filter((a) => a.kind !== "clean")),
+    clean: structuredClone(mockAccounts.filter((a) => a.kind === "clean")),
+    clean_providers: mockCleanProviders,
+    error: null,
+  });
   // Folders the scan of the home folder finds, shown in the add dialog.
   const mockFoundDirs = [
     { name: ".claude_work", dir: "/Users/preview/.claude_work", state: { logged_in: true, method: "claude.ai", email: "me@work.example", plan: "team", error: null } },
@@ -89,7 +98,7 @@
     error: null,
   };
   const mockMembersData = {
-    accounts: { accounts: mockAccounts, error: null },
+    accounts: mockAccountState(),
     provider_health: mockHealth,
     review: { version: 1, seats: {} },
     permissions: { version: 1, clis: { codex: "auto", claude: "full" } },
@@ -1304,8 +1313,8 @@ All checks passed!
       sessions: structuredClone(mockTerminals),
       cwd: "/work/app",
     };
-    if (path === "/app/terminal/clis") return { clis: ["claude", "codex", "antigravity", "grok"].map((provider) => ({ provider, accounts: provider === "claude" ? mockAccounts.map(({ id, label }) => ({ id, label })) : [] })) };
-    if (path === "/app/accounts") return { accounts: structuredClone(mockAccounts), error: null };
+    if (path === "/app/terminal/clis") return { clis: ["claude", "codex", "antigravity", "grok"].map((provider) => ({ provider, accounts: provider === "claude" ? mockAccounts.filter((a) => a.kind !== "clean").map(({ id, label }) => ({ id, label })) : [] })) };
+    if (path === "/app/accounts") return mockAccountState();
     if (path === "/app/accounts/discover") {
       return { candidates: mockFoundDirs.filter((found) => !mockAccounts.some((a) => a.dir === found.dir)).map((found) => structuredClone(found)) };
     }
@@ -1343,7 +1352,7 @@ All checks passed!
     return mockFetch(path);
   }
   function accountPost(path, body) {
-    const state = () => ({ accounts: structuredClone(mockAccounts), error: null });
+    const state = mockAccountState;
     const route = path.split("?")[0];
     const at = mockAccounts.findIndex((a) => a.id === body.id);
     if (route === "/app/accounts/create") {
@@ -1353,6 +1362,14 @@ All checks passed!
       mockAccounts.push(account);
       mockAccountStates.set(id, { logged_in: false, method: "none", email: null, plan: null, error: null });
       return { account, sync: { ok: true, message: "" }, state: state() };
+    }
+    if (route === "/app/accounts/create-clean") {
+      const id = `a${Math.max(0, ...mockAccounts.map((a) => Number(a.id.slice(1)))) + 1}`;
+      const dir = `/Users/preview/.agentnave-accounts/${body.provider}/${id}`;
+      const account = { id, provider: body.provider, label: body.label, dir, managed: true, kind: "clean", ...(body.shares ? { shares: body.shares } : {}) };
+      mockAccounts.push(account);
+      mockAccountStates.set(id, { logged_in: false, method: "none", email: null, plan: null, error: null });
+      return { account, state: state() };
     }
     if (route === "/app/accounts/link") {
       const dir = String(body.dir || "").replace(/^~/, "/Users/preview");
