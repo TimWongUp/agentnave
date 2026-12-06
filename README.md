@@ -67,7 +67,7 @@ Codex 员工同时检测到桌面端内置 CLI 和独立 CLI 时，可在「员�
 
 Antigravity 员工通过 agy 1.5.1 或更新版本的 ACP 运行。默认为「完全放开」。选择「自动」后，agy 会将需要确认的操作交给 boss，原生提问在两档都可代答。
 
-Claude Code、Codex 和 Antigravity 的详情里可以新建干净账号：App 只建一个干净的配置目录，不装接入、规则和 Skill，在弹出的终端里登录一次即可；它和所选的原账号共用额度，工位和会议成员都可以选它（Windows 上暂不支持 Antigravity，Antigravity 只能登录和平时同一个 Google 账号）。
+Claude Code、Codex 和 Antigravity 的详情里可以新建干净账号：App 只建一个干净的配置目录，不装接入、规则和 Skill，在弹出的终端里登录一次即可；它和所选的原账号共用额度，工位和会议成员都可以选它（Windows 上暂不支持 Antigravity，Antigravity 只能登录和平时同一个 Google 账号）。这三个 CLI 的默认账号也可以起显示名，账号列表、终端标题和工位选择里都用它。
 
 Grok Bot 只能在 Linux 上接入，不支持 macOS 和 Windows App，也看不到它的模型和会话记录，详见[无头 Linux 宿主指引](docs/linux-headless.md)。
 

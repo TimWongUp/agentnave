@@ -46,6 +46,17 @@ def normal_dir(value: str | Path) -> str:
     return os.path.normcase(os.path.normpath(str(value)))
 
 
+def _short_label(label: str) -> str:
+    label = label.strip()
+    if not 1 <= len(label) <= _LABEL_MAX_LENGTH or any(
+        unicodedata.category(char) == "Cc" for char in label
+    ):
+        raise ValueError(
+            f"label must be 1–{_LABEL_MAX_LENGTH} characters without control characters"
+        )
+    return label
+
+
 class Account(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -78,14 +89,7 @@ class Account(BaseModel):
     @field_validator("label")
     @classmethod
     def short_label(cls, label: str) -> str:
-        label = label.strip()
-        if not 1 <= len(label) <= _LABEL_MAX_LENGTH or any(
-            unicodedata.category(char) == "Cc" for char in label
-        ):
-            raise ValueError(
-                f"label must be 1–{_LABEL_MAX_LENGTH} characters without control characters"
-            )
-        return label
+        return _short_label(label)
 
     @field_validator("dir")
     @classmethod
@@ -102,6 +106,15 @@ class AccountsFile(BaseModel):
 
     version: int = Field(ge=1, le=1)
     accounts: list[Account]
+    # The name the user gave a CLI's default account, shown where the App lists accounts.
+    default_labels: dict[Literal["claude", "codex", "antigravity"], str] = Field(
+        default_factory=dict[Literal["claude", "codex", "antigravity"], str]
+    )
+
+    @field_validator("default_labels")
+    @classmethod
+    def short_default_labels(cls, labels: dict[str, str]) -> dict[str, str]:
+        return {provider: _short_label(label) for provider, label in labels.items()}
 
     @model_validator(mode="after")
     def unique(self) -> AccountsFile:

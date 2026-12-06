@@ -4,7 +4,8 @@
 //! connection like any boss; a clean account (ADR-0144, `"kind": "clean"`) is a bare managed
 //! folder with no AgentNave connection, which the App never syncs anything into, and that spends
 //! the quota of the account named by `shares` (the CLI's default account when left out). The
-//! default account is no row here.
+//! default account is no row here; `default_labels` holds the name a CLI's default account is
+//! shown by, when the user gave one.
 //! The shared samples in `tests/fixtures/app-files/accounts` pin what a valid file is.
 
 pub(crate) mod auth;
@@ -213,16 +214,33 @@ fn validate_row(row: &Value, what: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// accounts.json: `{"version": 1, "accounts": [{id, provider, label, dir, managed, kind?, shares?}]}`.
-/// A clean account's `shares` names a registered account of the same CLI that is not clean. No file
-/// means no named account. Structure only: the default account's folder is known at run time.
+/// accounts.json: `{"version": 1, "accounts": [{id, provider, label, dir, managed, kind?, shares?}],
+/// "default_labels"?: {<cli>: <name>}}`. A clean account's `shares` names a registered account of
+/// the same CLI that is not clean; `default_labels` names the default account of a CLI that takes
+/// accounts. No file means no named account. Structure only: the default account's folder is known
+/// at run time.
 pub fn validate(document: &Value) -> Result<(), String> {
     let top = object(document, FILE)?;
     if let Some(key) = top
         .keys()
-        .find(|key| !["version", "accounts"].contains(&key.as_str()))
+        .find(|key| !["version", "accounts", "default_labels"].contains(&key.as_str()))
     {
         return Err(format!("{FILE} 含未知字段 {key}"));
+    }
+    if let Some(labels) = top.get("default_labels") {
+        for (provider, label) in object(labels, "default_labels")? {
+            if !takes_account(provider) {
+                return Err(format!("default_labels 含未知 CLI {provider}"));
+            }
+            if !label
+                .as_str()
+                .is_some_and(|label| clean_label(label).is_ok())
+            {
+                return Err(format!(
+                    "default_labels.{provider} 需为 1–{LABEL_MAX} 个字符"
+                ));
+            }
+        }
     }
     if document["version"].as_u64() != Some(1) {
         return Err(format!("{FILE} 的 version 必须为 1"));
@@ -261,20 +279,50 @@ pub fn validate(document: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn document(accounts: &[Account]) -> Value {
-    json!({"version": 1, "accounts": accounts.iter().map(Account::value).collect::<Vec<_>>()})
+/// The names given to the CLIs' default accounts, by CLI.
+pub(crate) type Labels = Map<String, Value>;
+
+fn document(accounts: &[Account], labels: &Labels) -> Value {
+    let mut document =
+        json!({"version": 1, "accounts": accounts.iter().map(Account::value).collect::<Vec<_>>()});
+    if !labels.is_empty() {
+        document["default_labels"] = Value::Object(labels.clone());
+    }
+    document
 }
 
-/// The registered accounts; none while the file is absent.
-pub(crate) fn read(root: &Path) -> Result<Vec<Account>, String> {
+fn read_file(root: &Path) -> Result<Value, String> {
     let content = match fs::read(root.join(FILE)) {
         Ok(content) => content,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Value::Null),
         Err(error) => return Err(format!("无法读取 {FILE}：{error}")),
     };
     let document: Value =
         serde_json::from_slice(&content).map_err(|error| format!("{FILE} 损坏：{error}"))?;
     validate(&document).map_err(|error| format!("{FILE} 格式错误：{error}"))?;
+    Ok(document)
+}
+
+/// The names the user gave the CLIs' default accounts; none while the file is absent.
+pub(crate) fn default_labels(root: &Path) -> Result<Labels, String> {
+    Ok(read_file(root)?["default_labels"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default())
+}
+
+/// The name `provider`'s default account is shown by, when the user gave one.
+pub(crate) fn default_label(root: &Path, provider: &str) -> Option<String> {
+    default_labels(root)
+        .ok()?
+        .get(provider)?
+        .as_str()
+        .map(|label| label.trim().to_owned())
+}
+
+/// The registered accounts; none while the file is absent.
+pub(crate) fn read(root: &Path) -> Result<Vec<Account>, String> {
+    let document = read_file(root)?;
     Ok(document["accounts"]
         .as_array()
         .into_iter()
@@ -303,8 +351,13 @@ pub(crate) fn named(root: &Path) -> Result<Vec<Account>, String> {
     Ok(accounts)
 }
 
+/// Writes the accounts back, keeping the default accounts' names as they are.
 fn save(root: &Path, accounts: &[Account]) -> Result<(), String> {
-    let document = document(accounts);
+    save_with(root, accounts, &default_labels(root)?)
+}
+
+fn save_with(root: &Path, accounts: &[Account], labels: &Labels) -> Result<(), String> {
+    let document = document(accounts, labels);
     validate(&document)?;
     write_atomic(root, FILE, &document)
 }
@@ -312,20 +365,21 @@ fn save(root: &Path, accounts: &[Account]) -> Result<(), String> {
 /// The accounts for the pages, or why the file cannot be used: the named ones under `accounts`
 /// and the clean accounts apart under `clean`; seat and meeting pickers offer both.
 pub(crate) fn state(root: &Path) -> Value {
-    match read(root) {
-        Ok(accounts) => {
+    match read(root).and_then(|accounts| Ok((accounts, default_labels(root)?))) {
+        Ok((accounts, labels)) => {
             let (clean, named): (Vec<_>, Vec<_>) = accounts
                 .iter()
                 .partition(|account| account.kind == Kind::Clean);
             json!({
                 "accounts": named.into_iter().map(Account::value).collect::<Vec<_>>(),
                 "clean": clean.into_iter().map(Account::value).collect::<Vec<_>>(),
+                "default_labels": labels,
                 "clean_providers": clean_providers(),
                 "error": null,
             })
         }
         Err(error) => {
-            json!({"accounts": [], "clean": [], "clean_providers": clean_providers(), "error": error})
+            json!({"accounts": [], "clean": [], "default_labels": {}, "clean_providers": clean_providers(), "error": error})
         }
     }
 }
@@ -511,6 +565,22 @@ pub(crate) fn rename(root: &Path, id: &str, label: &str) -> Result<Account, Stri
     let renamed = account.clone();
     save(root, &accounts)?;
     Ok(renamed)
+}
+
+/// Names `provider`'s default account; an empty name gives it back its plain name.
+pub(crate) fn rename_default(root: &Path, provider: &str, label: &str) -> Result<(), String> {
+    if !takes_account(provider) {
+        return Err("这个 CLI 没有账号".into());
+    }
+    let _writing = writing();
+    let accounts = read(root)?;
+    let mut labels = default_labels(root)?;
+    if label.trim().is_empty() {
+        labels.remove(provider);
+    } else {
+        labels.insert(provider.to_owned(), json!(clean_label(label)?));
+    }
+    save_with(root, &accounts, &labels)
 }
 
 /// Takes the account out of the file; its folder stays as it is.

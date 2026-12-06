@@ -303,6 +303,25 @@ fn the_page_creates_renames_and_removes_accounts() {
     );
     assert_eq!(renamed["state"]["accounts"][0]["label"], "公司");
 
+    // A CLI's default account takes a name too, kept through other writes; an empty one takes it
+    // back, and a CLI without accounts has none to name.
+    let rename = |body| post(root.path(), home.path(), "/app/accounts/rename", body);
+    let (status, named) = rename(json!({"id": "default", "provider": "codex", "label": " Plus "}));
+    assert_eq!(status, 200, "{named}");
+    assert_eq!(named["state"]["default_labels"], json!({"codex": "Plus"}));
+    let (_, kept) = rename(json!({"id": "a1", "label": "工作"}));
+    assert_eq!(kept["state"]["default_labels"], json!({"codex": "Plus"}));
+    assert_eq!(
+        super::default_label(root.path(), "codex").as_deref(),
+        Some("Plus")
+    );
+    let (_, cleared) = rename(json!({"id": "default", "provider": "codex", "label": ""}));
+    assert_eq!(cleared["state"]["default_labels"], json!({}));
+    assert_eq!(
+        rename(json!({"id": "default", "provider": "grok", "label": "G"})).0,
+        400
+    );
+
     // Removing only unbinds: the folder and its sign-in stay.
     let remove = |body| post(root.path(), home.path(), "/app/accounts/remove", body);
     let (status, removed) = remove(json!({"id": "a1"}));
