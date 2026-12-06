@@ -335,3 +335,23 @@ test("the panel's quota strip shows each CLI's tightest pooled share left and re
   elements.get("quota-refresh").listeners.click();
   assert.deepEqual(posts, ["/app/usage/quota/refresh"]);
 });
+
+test("a pooled window's next reset is one that gives something back, and only with several accounts in it", () => {
+  const context = vm.createContext({ AN: { L: (zh) => zh }, Date, Intl });
+  vm.runInContext(source("quota-format.js"), context);
+  const now = Date.now();
+  const account = (id, windows) => ({ provider: "claude", account: id, label: id, error: null, running: false, groups: [{ name: null, windows }] });
+  const [pool] = context.AN.quota.pools([
+    account("a", [{ minutes: 300, used_percent: 0, resets_at: now + 30 * 60000 }]),
+    account("b", [
+      { minutes: 300, used_percent: 80, resets_at: now + 120 * 60000 },
+      { minutes: 10080, used_percent: 40, resets_at: now + 86400000 },
+    ]),
+  ], now);
+  const [session, weekly] = pool.windows;
+  // "a" resets first but has nothing to give back; "b"'s reset returns half the pool's 80%.
+  assert.equal(session.next.at, now + 120 * 60000);
+  assert.equal(session.next.plus, 40);
+  // Only "b" has a weekly window: its own reset is not a pooled return.
+  assert.equal(weekly.next, null);
+});

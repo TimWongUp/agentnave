@@ -88,15 +88,19 @@
         const cells = answered.map(a => ({ name: accountName(a), window: by.get(a)?.window || null, period: by.get(a)?.period || [] }));
         const present = cells.filter(c => c.window);
         const usedMean = mean(present.map(c => used(c.window)));
-        const timed = present.map(c => timeLeft(c.window, now)).filter(t => t !== null);
+        // Pace compares used with elapsed over the same accounts: those whose window is running.
+        const timed = present.filter(c => timeLeft(c.window, now) !== null);
         const left = Math.round(100 - usedMean);
-        const next = present.filter(c => c.window.resets_at > now).sort((x, y) => x.window.resets_at - y.window.resets_at)[0];
+        // The next reset that gives anything back, when this window is pooled from several accounts.
+        const next = present.length > 1
+          ? present.filter(c => c.window.resets_at > now && used(c.window) > 0).sort((x, y) => x.window.resets_at - y.window.resets_at)[0]
+          : null;
         return {
           label: group ? `${windowName(first)} · ${group}` : windowName(first),
           cells: many ? cells : present, remaining: left, tone: tone(left),
-          pace: timed.length ? paceOf(usedMean, mean(timed)) : null,
-          // With several accounts, the next reset gives back that account's share of the pool.
-          next: next && many ? { at: next.window.resets_at, plus: Math.round(used(next.window) / present.length) } : null,
+          pace: timed.length ? paceOf(mean(timed.map(c => used(c.window))), mean(timed.map(c => timeLeft(c.window, now)))) : null,
+          // The next reset gives back that account's share of the pool.
+          next: next ? { at: next.window.resets_at, plus: Math.round(used(next.window) / present.length) } : null,
         };
       });
       return { provider, windows, notes };

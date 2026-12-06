@@ -70,10 +70,6 @@ pub(super) fn signed_in(folder: &Path, field: &str) -> Option<String> {
     })
 }
 
-fn path_text(path: &Path) -> String {
-    path.to_string_lossy().trim_end_matches('/').to_owned()
-}
-
 /// Claude Desktop's code sessions by the account that ran them: Desktop keeps each session's
 /// metadata, after its log is gone too, in `claude-code-sessions/<account>/<org>/*.json`
 /// (`cliSessionId`). Their logs go to the default `~/.claude` whichever account Desktop signs in
@@ -115,13 +111,15 @@ fn sessions(conn: &Connection, spender: &Spender) -> rusqlite::Result<HashSet<St
     let paths: Vec<(String, String)> = stmt
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
-    let stem = |name: &str| name.trim_end_matches(".jsonl").to_owned();
+    // Paths are compared by their parts, so either separator a log path was saved with matches.
+    let stem =
+        |part: &std::ffi::OsStr| part.to_string_lossy().trim_end_matches(".jsonl").to_owned();
     let owners = desktop_owners(spender.desktop);
     let mut found = HashSet::new();
-    let folders: Vec<String> = spender
+    let folders: Vec<PathBuf> = spender
         .folders
         .iter()
-        .map(|folder| format!("{}/projects/", path_text(folder)))
+        .map(|folder| folder.join("projects"))
         .collect();
     let accounts: HashSet<String> = spender
         .folders
@@ -129,12 +127,13 @@ fn sessions(conn: &Connection, spender: &Spender) -> rusqlite::Result<HashSet<St
         .filter_map(|f| signed_in(f, "accountUuid"))
         .collect();
     for (provider, path) in &paths {
+        let path = Path::new(path);
         if provider == "claude" {
             if let Some(rest) = folders
                 .iter()
-                .find_map(|prefix| path.strip_prefix(prefix.as_str()))
+                .find_map(|prefix| path.strip_prefix(prefix).ok())
             {
-                let session = rest.split('/').nth(1).map(stem);
+                let session = rest.iter().nth(1).map(stem);
                 found.extend(
                     session
                         .filter(|id| owners.get(id).is_none_or(|owner| accounts.contains(owner))),
@@ -143,12 +142,11 @@ fn sessions(conn: &Connection, spender: &Spender) -> rusqlite::Result<HashSet<St
         } else if provider == "claude-desktop" {
             let mine = spender.desktop.iter().any(|dir| {
                 accounts.iter().any(|account| {
-                    let prefix = format!("{}/local-agent-mode-sessions/{account}/", path_text(dir));
-                    path.starts_with(&prefix)
+                    path.starts_with(dir.join("local-agent-mode-sessions").join(account))
                 })
             });
             if mine {
-                found.extend(path.rsplit('/').next().map(stem));
+                found.extend(path.file_name().map(stem));
             }
         }
     }

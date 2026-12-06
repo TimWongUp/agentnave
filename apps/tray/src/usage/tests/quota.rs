@@ -234,7 +234,6 @@ fn a_period_counts_the_sessions_and_models_the_account_pays_for() {
     let conn = db::open_at_time(&temp.path().join("usage.db"), RESET_MS).unwrap();
     let now = RESET_MS;
     let from = now - 2 * 24 * 60 * 60_000;
-    let root = temp.path().to_string_lossy().into_owned();
     // The default folder signs in through the file beside it, whatever `.claude.json` it holds.
     let me = temp.path().join(".claude");
     let desktop = temp.path().join("desktop");
@@ -258,17 +257,25 @@ fn a_period_counts_the_sessions_and_models_the_account_pays_for() {
         std::fs::create_dir_all(&org).unwrap();
         std::fs::write(org.join(file), format!(r#"{{"cliSessionId":"{session}"}}"#)).unwrap();
     }
+    // Saved as the scan saves them: native paths, with `\\` on Windows.
+    let native = |parts: &str| {
+        parts
+            .split('/')
+            .fold(temp.path().to_path_buf(), |path, part| path.join(part))
+            .to_string_lossy()
+            .into_owned()
+    };
     for (path, provider) in [
-        (format!("{root}/.claude/projects/-p/own.jsonl"), "claude"),
-        (format!("{root}/.claude/projects/-p/lent.jsonl"), "claude"),
+        (native(".claude/projects/-p/own.jsonl"), "claude"),
+        (native(".claude/projects/-p/lent.jsonl"), "claude"),
         (
-            format!("{root}/clean/projects/-p/side/subagents/agent-1.jsonl"),
+            native("clean/projects/-p/side/subagents/agent-1.jsonl"),
             "claude",
         ),
-        (format!("{root}/other/projects/-p/theirs.jsonl"), "claude"),
+        (native("other/projects/-p/theirs.jsonl"), "claude"),
         (
-            format!(
-                "{root}/desktop/local-agent-mode-sessions/acct-me/org/local_9/.claude/projects/-p/agent.jsonl"
+            native(
+                "desktop/local-agent-mode-sessions/acct-me/org/local_9/.claude/projects/-p/agent.jsonl",
             ),
             "claude-desktop",
         ),
@@ -392,4 +399,13 @@ fn a_period_counts_the_sessions_and_models_the_account_pays_for() {
         "5% used is too little to tell"
     );
     assert!(codex[1].get("period").is_none());
+}
+
+#[test]
+fn an_answer_without_any_window_is_a_failure() {
+    let empty = vec![json!({"name": "Gemini", "windows": []})];
+    assert_eq!(quota::with_windows(empty).unwrap_err(), "CLI 没有给出额度");
+    assert!(quota::with_windows(vec![]).is_err());
+    let some = vec![json!({"name": null, "windows": [{"minutes": 300}]})];
+    assert!(quota::with_windows(some).is_ok());
 }

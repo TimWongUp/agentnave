@@ -137,7 +137,8 @@ pub(super) fn report(force: bool) -> Value {
             if !entry.running && (age >= KEEP_MS || (force && age >= RETRY_MS)) {
                 entry.running = true;
                 let target = target.clone();
-                std::thread::spawn(move || {
+                let started = std::thread::Builder::new().spawn(move || {
+                    let _settled = Settled(key(&target));
                     let answer = query(&target).map(|groups| with_period(&target, groups));
                     let mut cache = CACHE.lock().unwrap_or_else(|poison| poison.into_inner());
                     if let Some(entry) = cache.get_mut(&key(&target)) {
@@ -155,6 +156,11 @@ pub(super) fn report(force: bool) -> Value {
                         };
                     }
                 });
+                if started.is_err() {
+                    entry.running = false;
+                    entry.checked_at = now;
+                    entry.error = Some("无法开始查询".to_owned());
+                }
             }
             json!({
                 "provider": target.provider,
@@ -174,6 +180,25 @@ pub(super) fn report(force: bool) -> Value {
     json!({ "accounts": accounts })
 }
 
+/// Ends a look that stopped without an answer, so the account is looked at again later.
+struct Settled(String);
+
+impl Drop for Settled {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        let mut cache = CACHE.lock().unwrap_or_else(|poison| poison.into_inner());
+        if let Some(entry) = cache.get_mut(&self.0) {
+            *entry = Entry {
+                checked_at: now_ms(),
+                error: Some("查询出错".to_owned()),
+                ..Entry::default()
+            };
+        }
+    }
+}
+
 /// The groups with what the account spent in each weekly period; left as they are when the
 /// usage log cannot be read.
 fn with_period(target: &Target, mut groups: Vec<Value>) -> Vec<Value> {
@@ -190,11 +215,24 @@ fn with_period(target: &Target, mut groups: Vec<Value>) -> Vec<Value> {
 }
 
 pub(super) fn query(target: &Target) -> Result<Vec<Value>, String> {
-    match target.provider {
+    let groups = match target.provider {
         "claude" => claude(&target.program, target.dir.as_deref()),
         "codex" => codex(&target.program),
         "grok" => grok(target.dir.as_deref().ok_or("没有登录 Grok")?),
         _ => antigravity(&target.program),
+    }?;
+    with_windows(groups)
+}
+
+/// An answer naming no window is no answer: the page says so rather than show an empty card.
+pub(super) fn with_windows(groups: Vec<Value>) -> Result<Vec<Value>, String> {
+    let any = groups
+        .iter()
+        .any(|group| group["windows"].as_array().is_some_and(|w| !w.is_empty()));
+    if any {
+        Ok(groups)
+    } else {
+        Err("CLI 没有给出额度".to_owned())
     }
 }
 
