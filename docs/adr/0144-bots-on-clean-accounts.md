@@ -10,7 +10,8 @@
 - 修订 [ADR-0121](0121-t3-code-orchestration.md)：T3 主线程仍隐藏 `start_agent`，只多公布 `start_bot`，派 bot 由 AgentNave 派发并写入历史。
 - 补充 [ADR-0139](0139-remove-derived-sessions-plain-terminal.md)：内嵌终端可以在 bot 的家目录里、用 bot 的干净账号打开 CLI，供用户调教 bot；终端仍只当终端。
 - 修订 [ADR-0031](0031-prompt-only-orchestration.md)、[ADR-0143](0143-layer2-controlled-collab-and-queue.md)：有团队名单的 bot 经受控通道多一个单向派活原语；bot 派出的下级没有 `ask`；其余子代理仍只有 4 个纯数据原语，仍不转派（第 8 节）。
-- 沿用：[ADR-0031](0031-prompt-only-orchestration.md)（子代理不接入主 AgentNave MCP）、[ADR-0032](0032-cli-permission-tiers.md)（权限档位）、[ADR-0085](0085-service-managed-isolated-dirs.md)（按检出自动隔离写任务）、[ADR-0142](0142-structured-context-transport-base.md)（交付头）。
+- 补充 [ADR-0142](0142-structured-context-transport-base.md)：bot 在交付头里写下要追加的记忆，服务在任务成功后追加（第 4 节）。
+- 沿用：[ADR-0031](0031-prompt-only-orchestration.md)（子代理不接入主 AgentNave MCP）、[ADR-0032](0032-cli-permission-tiers.md)（权限档位）、[ADR-0085](0085-service-managed-isolated-dirs.md)（按检出自动隔离写任务）。
 
 ## 背景
 
