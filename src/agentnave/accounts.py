@@ -405,8 +405,12 @@ def dispatch_warnings(host: Host, targets: Iterable[tuple[str, str | None]]) -> 
     return found
 
 
+CLEAN_MARK = "干净"
+
+
 def label_of(account: str | None) -> str | None:
-    """The display name of a registered account, or its id when it is gone or the file is broken."""
+    """The display name of a registered account, or its id when it is gone or the file is broken.
+    A clean account's carries a mark, so it never passes for the account it shares quota with."""
     if account is None:
         return None
     try:
@@ -415,5 +419,5 @@ def label_of(account: str | None) -> str | None:
         return account
     for found in document.accounts if document is not None else ():
         if found.id == account:
-            return found.label
+            return f"{found.label} · {CLEAN_MARK}" if found.kind == "clean" else found.label
     return account

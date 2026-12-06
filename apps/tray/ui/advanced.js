@@ -739,7 +739,12 @@
   // clean accounts of any CLI.
   const registeredAccounts = () => [...S.accounts, ...(S.clean || [])];
   const accountsOf = (provider) => [null, ...registeredAccounts().filter((account) => account.provider === provider).map((account) => account.id)];
-  const accountLabel = (id) => registeredAccounts().find((account) => account.id === id)?.label;
+  // A clean account's name carries a mark, so it never passes for the account it shares quota with.
+  const accountLabel = (id) => {
+    const account = registeredAccounts().find((one) => one.id === id);
+    if (!account) return undefined;
+    return account.kind === "clean" ? AN.L(`${account.label} · 干净`, `${account.label} · clean`) : account.label;
+  };
   // A CLI and account as one menu value; the default account is the CLI alone.
   const cliValue = (provider, account) => (account ? `${provider}@${account}` : provider);
   const parseCli = (value) => {
