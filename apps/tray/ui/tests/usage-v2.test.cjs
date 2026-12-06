@@ -402,7 +402,7 @@ test("quota rows pool each CLI's accounts per window, with pace, next reset, per
   const app = mountUsage({ quota: true });
   const now = Date.now();
   app.requests.find(r => r.path === "/app/usage/quota").resolve({ accounts: [
-    { provider: "claude", account: "work", label: "Work", email: "work@corp.com", running: false, error: null, groups: [{ name: null, windows: [
+    { provider: "claude", account: "work", label: "Work", email: "wo***@corp.com", running: false, error: null, groups: [{ name: null, windows: [
       { minutes: 300, model: null, used_percent: 84.3, resets_at: now + 90 * 60000 },
       { minutes: 10080, model: null, used_percent: 30, resets_at: null },
     ], period: { from: now - 86400000, cost_usd: 12.345, tokens: 1234567, unpriced_tokens: 0, estimate: { cost_usd: 41.15, tokens: 4115223 } } }] },

@@ -409,3 +409,14 @@ fn an_answer_without_any_window_is_a_failure() {
     let some = vec![json!({"name": null, "windows": [{"minutes": 300}]})];
     assert!(quota::with_windows(some).is_ok());
 }
+
+#[test]
+fn the_page_gets_the_address_masked() {
+    assert_eq!(
+        quota::masked("timwong@hotmail.com").as_deref(),
+        Some("ti***@hotmail.com")
+    );
+    assert_eq!(quota::masked("a@b.c").as_deref(), Some("a***@b.c"));
+    assert_eq!(quota::masked("no-at"), None);
+    assert_eq!(quota::masked("@b.c"), None);
+}

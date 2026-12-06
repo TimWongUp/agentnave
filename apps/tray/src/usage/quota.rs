@@ -169,7 +169,9 @@ pub(super) fn report(force: bool) -> Value {
                 // Named on the page beside the label when a CLI has several accounts.
                 "email": (target.provider == "claude")
                     .then(|| target.spends.first().and_then(|folder| super::period::signed_in(folder, "emailAddress")))
-                    .flatten(),
+                    .flatten()
+                    .as_deref()
+                    .and_then(masked),
                 "checked_at": (entry.checked_at > 0).then_some(entry.checked_at),
                 "running": entry.running,
                 "groups": entry.groups,
@@ -178,6 +180,16 @@ pub(super) fn report(force: bool) -> Value {
         })
         .collect();
     json!({ "accounts": accounts })
+}
+
+/// The address as the page shows it: its first two characters and its domain, so two accounts
+/// on different services tell apart while the page never holds the whole address.
+pub(super) fn masked(email: &str) -> Option<String> {
+    let at = email.rfind('@').filter(|&at| at > 0)?;
+    let local = &email[..at];
+    let keep = local.chars().count().saturating_sub(1).clamp(1, 2);
+    let head: String = local.chars().take(keep).collect();
+    Some(format!("{head}***{}", &email[at..]))
 }
 
 /// Ends a look that stopped without an answer, so the account is looked at again later.
@@ -288,6 +300,10 @@ fn ask(
             break Err("无法向 CLI 写入请求".to_owned());
         }
         let left = deadline.saturating_duration_since(Instant::now());
+        // A CLI that keeps talking past the deadline is still out of time.
+        if left.is_zero() {
+            break Err("查询超时".to_owned());
+        }
         match received.recv_timeout(left) {
             Ok(line) => {
                 if let Some(found) = serde_json::from_str::<Value>(&line)
@@ -328,6 +344,8 @@ fn claude(program: &Path, dir: Option<&Path>) -> Result<Vec<Value>, String> {
         "--settings",
         r#"{"disableAllHooks":true}"#,
     ]);
+    // Nor the account's claude.ai connectors, which --strict-mcp-config leaves on (ADR-0144).
+    command.env("ENABLE_CLAUDEAI_MCP_SERVERS", "false");
     if let Some(dir) = dir {
         command.env(crate::accounts::auth::CONFIG_VARIABLE, dir);
     }
