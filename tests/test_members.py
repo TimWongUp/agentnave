@@ -3233,6 +3233,20 @@ def test_antigravity_clean_account_is_rejected_on_windows(
         accounts.resolve("antigravity", "clean-agy")
 
 
+def test_a_clean_account_is_named_with_its_mark(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A clean account never passes for the account it shares quota with (ADR-0144)."""
+    from agentnave import accounts
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    sample = APP_FILES / "accounts" / "valid-clean-accounts.json"
+    (tmp_path / "accounts.json").write_bytes(sample.read_bytes())
+    assert accounts.label_of("work") == "工作"
+    assert accounts.label_of("clean-claude-work") == "干净 Claude（与工作共用） · 干净"
+    assert accounts.label_of("gone") == "gone"
+
+
 def test_codex_saved_spellings_meet_across_settings_files() -> None:
     """A seat saved as `X` matches a pool and settings saved as `codex/X`, and the reverse."""
     for listed, seat in (

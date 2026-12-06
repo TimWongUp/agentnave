@@ -380,6 +380,7 @@ test("meeting seats pick named Claude accounts, keep removed accounts visible, a
     meeting: { count: 3, seats: [{ provider: "claude", account: "gone" }, null, null] },
   });
   app.run('AN.settings.accounts = [{ id: "a1", provider: "claude", label: "工作" }];');
+  app.run('AN.settings.clean = [{ id: "a4", provider: "claude", label: "Gmail", kind: "clean" }]; AN.settings.defaultLabels = { claude: "Hotmail" };');
   app.run('currentDoc.clis.claude = { models: { opus: {} } }; currentDoc.modes.discussion.claude = { models: ["opus"], default: "opus" };');
   await app.run("loadOrchestration()");
   const rows = () => app.run('$("orchestration-meeting").children');
@@ -394,6 +395,9 @@ test("meeting seats pick named Claude accounts, keep removed accounts visible, a
   assert.ok(optionValues(0).includes("claude@gone"));
   assert.ok(optionTexts(0).some((text) => text.includes("工作")));
   assert.ok(optionTexts(0).some((text) => text.includes("已移除的账号")));
+  // The default account goes by the name it was given, and a clean one carries its mark.
+  assert.ok(optionTexts(0).some((text) => text.startsWith(`${claudeName}（Hotmail）`)));
+  assert.ok(optionTexts(0).some((text) => text.startsWith(`${claudeName}（Gmail · 干净）`)));
 
   pick(0, "claude@a1");
   pick(1, "claude");
