@@ -1,7 +1,8 @@
 "use strict";
 // Subscription quota at the top of the usage page (ADR-0145): one card per account or quota
 // group, each window with the share left, a mark where even spending would be, and the reset
-// time, then what the weekly period has spent. The tray keeps answers for 5 minutes.
+// time, then what the weekly period has spent and the period's quota that implies. The tray keeps
+// answers for 5 minutes.
 {
   const { h, L } = AN;
   const Q = AN.quota;
@@ -35,14 +36,15 @@
     if (account.label) parts.push(account.label);
     if (group?.name) parts.push(group.name);
     const windows = group?.windows || [];
-    const period = Q.periodText(group?.period);
+    const period = Q.periodRows(group?.period);
     const body = account.error ? [h("p.u-q-note.error", {}, account.error)]
       : !group ? [h("p.u-q-note", {}, L("查询中…", "Checking…"))]
         : windows.length ? windows.map(w => win(w, now))
           : [h("p.u-q-note", {}, L("没有额度窗口", "No quota windows"))];
     return h("div.u-q-card.u-card", { "data-p": account.provider },
       h("div.u-q-name", {}, h("span.u-dot"), h("span", {}, parts.join(" · "))), ...body,
-      period ? h("p.u-q-period", {}, period) : null);
+      period.length ? h("div.u-q-period", {}, period.map(([label, value]) =>
+        h("div.u-q-period-row", {}, h("span", {}, label), h("span.u-q-period-value", {}, value)))) : null);
   }
   function render() {
     const accounts = data?.accounts || [];

@@ -1,5 +1,7 @@
-//! What an account has spent in its weekly quota period, estimated from the local session logs
-//! (ADR-0145): the cost at list prices and the tokens of the calls the subscription pays for.
+//! What an account has spent in its weekly quota period, from the local session logs, and the
+//! whole period's quota that spending implies (ADR-0145): the cost at list prices and the tokens
+//! of the calls the subscription pays for. Each period's latest estimate is kept in
+//! `quota_periods`, so what a subscription gives can be followed week by week.
 
 use super::{Event, pricing};
 use rusqlite::{Connection, params};
@@ -9,12 +11,15 @@ use std::path::PathBuf;
 
 const WEEK_MINUTES: i64 = 7 * 24 * 60;
 const WEEK_MS: i64 = WEEK_MINUTES * 60_000;
+/// Below this share used, a percentage rounded by the CLI moves the estimate too far.
+const MIN_USED: f64 = 10.0;
 
 /// Whose calls count: one CLI's, and for Claude only the sessions kept in `folders` (an
 /// account's folder and those of the clean accounts that spend its quota). No folders is every
 /// session of the CLI, as for a CLI with one account.
 pub(super) struct Spender<'a> {
     pub provider: &'a str,
+    pub account: &'a str,
     pub folders: &'a [PathBuf],
 }
 
@@ -31,18 +36,20 @@ fn paid_by(provider: &str, group: Option<&str>, model: &str) -> bool {
     }
 }
 
-/// The weekly window a group's period follows; Codex's model-specific limits have none of their
-/// own spending to tell.
-fn period_start(provider: &str, group: &Value) -> Option<i64> {
+/// The weekly window a group's period follows, as its end and the share used; Codex's
+/// model-specific limits have none of their own spending to tell.
+fn weekly(provider: &str, group: &Value) -> Option<(i64, f64)> {
     if provider == "codex" && !group["name"].is_null() {
         return None;
     }
-    group["windows"]
+    let window = group["windows"]
         .as_array()?
         .iter()
-        .find(|window| window["minutes"] == WEEK_MINUTES && window["model"].is_null())
-        .and_then(|window| window["resets_at"].as_i64())
-        .map(|reset| reset - WEEK_MS)
+        .find(|window| window["minutes"] == WEEK_MINUTES && window["model"].is_null())?;
+    Some((
+        window["resets_at"].as_i64()?,
+        window["used_percent"].as_f64()?,
+    ))
 }
 
 /// The Claude sessions kept under `folders`, by session id: a session's log is
@@ -72,14 +79,15 @@ fn sessions(conn: &Connection, folders: &[PathBuf]) -> rusqlite::Result<HashSet<
     Ok(found)
 }
 
-/// Adds `period` (`from`, `cost_usd`, `tokens`, `unpriced_tokens`) to each group with a weekly
-/// window that has started.
+/// Adds `period` to each group with a weekly window that has started: `from`, what was spent
+/// (`cost_usd`, `tokens`, `unpriced_tokens`) and `estimate`, the whole period's quota as that
+/// spending over the share used (null while too little is used to tell).
 pub(super) fn add(conn: &Connection, spender: &Spender, groups: &mut [Value], now: i64) {
-    let starts: Vec<Option<i64>> = groups
+    let weeks: Vec<Option<(i64, f64)>> = groups
         .iter()
-        .map(|group| period_start(spender.provider, group).filter(|from| *from <= now))
+        .map(|group| weekly(spender.provider, group).filter(|(end, _)| end - WEEK_MS <= now))
         .collect();
-    let Some(earliest) = starts.iter().flatten().min().copied() else {
+    let Some(earliest) = weeks.iter().flatten().map(|(end, _)| end - WEEK_MS).min() else {
         return;
     };
     let Ok(events) = super::db::events(conn, earliest, now.saturating_add(1)) else {
@@ -100,8 +108,9 @@ pub(super) fn add(conn: &Connection, spender: &Spender, groups: &mut [Value], no
                 .is_none_or(|found| found.contains(&event.root) || found.contains(&event.session))
     };
     let events: Vec<&Event> = events.iter().filter(mine).collect();
-    for (group, from) in groups.iter_mut().zip(starts) {
-        let Some(from) = from else { continue };
+    for (group, week) in groups.iter_mut().zip(weeks) {
+        let Some((end, used)) = week else { continue };
+        let from = end - WEEK_MS;
         let name = group["name"].as_str().map(str::to_owned);
         let (mut cost, mut tokens, mut unpriced) = (0.0, 0_i64, 0_i64);
         for event in events.iter().filter(|event| {
@@ -113,11 +122,38 @@ pub(super) fn add(conn: &Connection, spender: &Spender, groups: &mut [Value], no
                 None => unpriced = unpriced.saturating_add(event.total()),
             }
         }
+        let estimate = (used >= MIN_USED && tokens > 0).then(|| {
+            let whole = 100.0 / used.min(100.0);
+            (cost * whole, (tokens as f64 * whole).round() as i64)
+        });
+        if let Some((estimate_usd, estimate_tokens)) = estimate {
+            let _ = conn.execute(
+                "INSERT INTO quota_periods VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 ON CONFLICT (provider, account, quota, period_end) DO UPDATE SET
+                    used_percent = excluded.used_percent, spent_usd = excluded.spent_usd,
+                    spent_tokens = excluded.spent_tokens, estimate_usd = excluded.estimate_usd,
+                    estimate_tokens = excluded.estimate_tokens, updated_at = excluded.updated_at",
+                params![
+                    spender.provider,
+                    spender.account,
+                    name.as_deref().unwrap_or_default(),
+                    // A reset reported to the millisecond may drift between readings.
+                    end / 60_000 * 60_000,
+                    used,
+                    cost,
+                    tokens,
+                    estimate_usd,
+                    estimate_tokens,
+                    now,
+                ],
+            );
+        }
         group["period"] = json!({
             "from": from,
             "cost_usd": cost,
             "tokens": tokens,
             "unpriced_tokens": unpriced,
+            "estimate": estimate.map(|(cost_usd, tokens)| json!({"cost_usd": cost_usd, "tokens": tokens})),
         });
     }
 }

@@ -405,7 +405,7 @@ test("quota cards show each window's share left, pace and reset, the period's sp
     { provider: "claude", account: "work", label: "Work", running: false, error: null, groups: [{ name: null, windows: [
       { minutes: 300, model: null, used_percent: 84.3, resets_at: now + 90 * 60000 },
       { minutes: 10080, model: "Fable", used_percent: 12, resets_at: null },
-    ], period: { from: now - 86400000, cost_usd: 12.345, tokens: 1234567, unpriced_tokens: 0 } }] },
+    ], period: { from: now - 86400000, cost_usd: 12.345, tokens: 1234567, unpriced_tokens: 0, estimate: { cost_usd: 41.15, tokens: 4115223 } } }] },
     { provider: "antigravity", account: "default", label: null, running: false, error: "查询超时", groups: [] },
     { provider: "codex", account: "default", label: null, running: true, error: null, groups: [] },
   ] });
@@ -414,7 +414,7 @@ test("quota cards show each window's share left, pace and reset, the period's sp
   assert.equal(root.hidden, false);
   const cards = app.find(".u-q-card", root);
   assert.equal(cards.length, 3);
-  assert.equal(text(cards[0]), "Claude Code · Work|5 小时|剩余 16%|1 小时 30 分后重置|每周 · Fable|剩余 88%|本周期 ≈$12.35 · 1.23M token");
+  assert.equal(text(cards[0]), "Claude Code · Work|5 小时|剩余 16%|1 小时 30 分后重置|每周 · Fable|剩余 88%|已花费|≈$12.35 · 1.23M token|周期预估额度|≈$41.15 · 4.12M token");
   assert.deepEqual(app.find(".u-q-win", cards[0]).map(w => w.getAttribute("data-tone")), ["warn", "ok"]);
   // 3.5 of 5 hours are gone while 84% is spent: ahead of pace, the even-pace mark at 30%.
   assert.equal(app.find(".u-q-pace", cards[0])[0].getAttribute("data-pace"), "ahead");

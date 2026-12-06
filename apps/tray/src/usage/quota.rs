@@ -1,6 +1,6 @@
 //! Subscription quota as each CLI's own read-only query reports it, or for Grok the billing read
 //! its CLI makes with the sign-in it keeps (ADR-0145). The answers go to the page that asked and
-//! nowhere else: nothing is written to a file or the log.
+//! nowhere else: only each period's estimated quota is kept (see `period`), never the log.
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -174,6 +174,7 @@ fn with_period(target: &Target, mut groups: Vec<Value>) -> Vec<Value> {
     if let Ok(conn) = super::db::open(&crate::data_files::data_root()) {
         let spender = super::period::Spender {
             provider: target.provider,
+            account: &target.account,
             folders: &target.spends,
         };
         super::period::add(&conn, &spender, &mut groups, now_ms());

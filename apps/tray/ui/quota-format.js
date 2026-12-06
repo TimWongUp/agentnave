@@ -52,12 +52,19 @@
     return windows.reduce((low, w) => (low && remaining(low) <= remaining(w) ? low : w), null);
   }
   const compactFormat = new Intl.NumberFormat("en-US", { notation: "compact", maximumSignificantDigits: 3 });
-  // What the account spent since its week began, at list prices: "≈" as an estimate.
-  function periodText(period) {
-    if (!period || !(Number(period.tokens) > 0)) return "";
-    const cost = Number(period.cost_usd) || 0;
+  const amount = item => {
+    const cost = Number(item.cost_usd) || 0;
     const money = cost > 0 && cost < 0.01 ? "<$0.01" : `$${cost.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-    return L(`本周期 ≈${money} · ${compactFormat.format(period.tokens)} token`, `This period ≈${money} · ${compactFormat.format(period.tokens)} tokens`);
+    return `≈${money} · ${compactFormat.format(Number(item.tokens) || 0)} token`;
+  };
+  // What the weekly period has spent at list prices, and the whole period's quota that implies
+  // once enough is used to tell.
+  function periodRows(period) {
+    if (!period || !(Number(period.tokens) > 0)) return [];
+    return [
+      [L("已花费", "Spent"), amount(period)],
+      ...(period.estimate ? [[L("周期预估额度", "Estimated period quota"), amount(period.estimate)]] : []),
+    ];
   }
-  AN.quota = { remaining, timeLeft, pace, paceText, tone, windowName, resetText, tightest, periodText };
+  AN.quota = { remaining, timeLeft, pace, paceText, tone, windowName, resetText, tightest, periodRows };
 }

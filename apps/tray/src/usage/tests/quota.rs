@@ -272,22 +272,23 @@ fn a_period_counts_the_sessions_and_models_the_account_pays_for() {
     ] {
         db::save(&conn, &e).unwrap();
     }
-    let week = |name: Option<&str>| {
+    let end = from + 7 * 24 * 60 * 60_000;
+    let week = |name: Option<&str>, used: f64| {
         json!({"name": name, "windows": [
             {"minutes": 300, "model": null, "used_percent": 1.0, "resets_at": now},
-            {"minutes": 10080, "model": null, "used_percent": 5.0,
-                "resets_at": from + 7 * 24 * 60 * 60_000},
+            {"minutes": 10080, "model": null, "used_percent": used, "resets_at": end},
         ]})
     };
     let folders = [
         std::path::PathBuf::from("/me"),
         std::path::PathBuf::from("/clean"),
     ];
-    let mut claude = vec![week(None)];
+    let mut claude = vec![week(None, 40.0)];
     period::add(
         &conn,
         &period::Spender {
             provider: "claude",
+            account: "personal",
             folders: &folders,
         },
         &mut claude,
@@ -295,16 +296,31 @@ fn a_period_counts_the_sessions_and_models_the_account_pays_for() {
     );
     assert_eq!(claude[0]["period"]["from"], from);
     assert_eq!(claude[0]["period"]["tokens"], 220);
-    let mut codex = vec![week(None), week(Some("GPT Fast"))];
+    // 40% used for 220 tokens: the whole week holds about 550, and the estimate is kept.
+    assert_eq!(claude[0]["period"]["estimate"]["tokens"], 550);
+    let kept: (String, i64, i64) = conn
+        .query_row(
+            "SELECT account, period_end, estimate_tokens FROM quota_periods WHERE provider = 'claude'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(kept, ("personal".to_owned(), end / 60_000 * 60_000, 550));
+    let mut codex = vec![week(None, 5.0), week(Some("GPT Fast"), 5.0)];
     period::add(
         &conn,
         &period::Spender {
             provider: "codex",
+            account: "default",
             folders: &[],
         },
         &mut codex,
         now,
     );
     assert_eq!(codex[0]["period"]["tokens"], 110);
+    assert!(
+        codex[0]["period"]["estimate"].is_null(),
+        "5% used is too little to tell"
+    );
     assert!(codex[1].get("period").is_none());
 }
