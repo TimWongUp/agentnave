@@ -297,7 +297,7 @@ for (const [english, tip] of [[false, "请先在 设置 → 语音 中配置密�
 }
 
 // ---------------------------------------------------------------- quota strip
-test("the panel's quota strip shows each account's tightest share left and refreshes on demand", async () => {
+test("the panel's quota strip shows each CLI's tightest pooled share left and refreshes on demand", async () => {
   const { h, document, elements } = dom();
   const answers = [], posts = [];
   const AN = {
@@ -311,23 +311,27 @@ test("the panel's quota strip shows each account's tightest share left and refre
   vm.runInContext(source("panel-quota.js"), context);
   const now = Date.now();
   answers[0].resolve({ accounts: [
-    { provider: "claude", label: "个人", error: null, running: false, groups: [{ name: null, windows: [
+    { provider: "claude", account: "default", label: null, error: null, running: false, groups: [{ name: null, windows: [
       { minutes: 300, used_percent: 13, resets_at: now + 3600000 },
-      { minutes: 10080, used_percent: 85, resets_at: now + 2 * 86400000 },
+      { minutes: 10080, used_percent: 95, resets_at: now + 2 * 86400000 },
     ] }] },
     { provider: "codex", label: null, error: "查询超时", running: false, groups: [] },
     { provider: "grok", label: null, error: null, running: false, groups: [] },
+    { provider: "claude", account: "personal", label: "个人", error: null, running: false, groups: [{ name: null, windows: [
+      { minutes: 10080, used_percent: 65, resets_at: now + 3 * 86400000 },
+    ] }] },
   ] });
   await flush(); await flush();
   const strip = elements.get("quota");
   assert.equal(strip.hidden, false);
   const items = elements.get("quota-items").children;
-  assert.equal(items.length, 2, "an account never answered stays out");
-  assert.equal(text(items[0]), "|15|%");
+  assert.equal(items.length, 2, "one mark per CLI; a CLI never answered stays out");
+  assert.equal(text(items[0]), "|20|%");
   assert.equal(items[0].getAttribute("data-tone"), "warn");
-  assert.match(items[0].getAttribute("title"), /^Claude Code · 个人：每周剩余 15%，/);
+  assert.match(items[0].getAttribute("title"), /^Claude Code：每周剩余 20%（默认 5%，个人 35%），/);
   assert.equal(items[0].getAttribute("href"), "/usage/");
   assert.equal(text(items[1]), "|—");
+  assert.equal(items[1].getAttribute("title"), "Codex：查询超时");
   elements.get("quota-refresh").listeners.click();
   assert.deepEqual(posts, ["/app/usage/quota/refresh"]);
 });

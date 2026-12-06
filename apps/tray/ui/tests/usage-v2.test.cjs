@@ -398,33 +398,53 @@ test("common.js CLI map covers all new providers cleanly", () => {
   assert.ok(api.L);
 });
 
-test("quota cards show each window's share left, pace and reset, the period's spending, failures and checks", async () => {
+test("quota rows pool each CLI's accounts per window, with pace, next reset, period spending, failures and checks", async () => {
   const app = mountUsage({ quota: true });
   const now = Date.now();
   app.requests.find(r => r.path === "/app/usage/quota").resolve({ accounts: [
     { provider: "claude", account: "work", label: "Work", running: false, error: null, groups: [{ name: null, windows: [
       { minutes: 300, model: null, used_percent: 84.3, resets_at: now + 90 * 60000 },
-      { minutes: 10080, model: "Fable", used_percent: 12, resets_at: null },
+      { minutes: 10080, model: null, used_percent: 30, resets_at: null },
     ], period: { from: now - 86400000, cost_usd: 12.345, tokens: 1234567, unpriced_tokens: 0, estimate: { cost_usd: 41.15, tokens: 4115223 } } }] },
     { provider: "antigravity", account: "default", label: null, running: false, error: "查询超时", groups: [] },
     { provider: "codex", account: "default", label: null, running: true, error: null, groups: [] },
+    { provider: "claude", account: "personal", label: "个人", running: false, error: null, groups: [{ name: null, windows: [
+      { minutes: 300, model: null, used_percent: 20, resets_at: now + 30 * 60000 },
+    ] }] },
   ] });
   await flush(); await flush();
   const root = app.elements.get("u-quota");
   assert.equal(root.hidden, false);
   const cards = app.find(".u-q-card", root);
-  assert.equal(cards.length, 3);
-  assert.equal(text(cards[0]), "Claude Code · Work|5 小时|剩余 16%|1 小时 30 分后重置|每周 · Fable|剩余 88%|已花费|≈$12.35 · 1.23M token|周期预估额度|≈$41.15 · 4.12M token");
-  assert.deepEqual(app.find(".u-q-win", cards[0]).map(w => w.getAttribute("data-tone")), ["warn", "ok"]);
-  // 3.5 of 5 hours are gone while 84% is spent: ahead of pace, the even-pace mark at 30%.
-  assert.equal(app.find(".u-q-pace", cards[0])[0].getAttribute("data-pace"), "ahead");
-  assert.equal(app.find(".u-q-tick", cards[0])[0].style.left, "30%");
-  assert.equal(app.find(".u-q-tick", cards[0]).length, 1, "a window without a reset time has no mark");
+  assert.equal(cards.length, 3, "one row per CLI");
+  // Each window: the accounts' mean share left, their bars side by side, and the sooner reset with
+  // its half of the pool. The weekly window only Work has leaves 个人's place empty, and carries
+  // Work's period spending.
+  assert.equal(text(cards[0]), "Claude Code|5 小时|剩余 48%|Work|16%|个人|80%|30 分钟后恢复 10%|每周|剩余 70%|Work|70%|个人|—|已花费|≈$12.35 · 1.23M token|周期预估额度|≈$41.15 · 4.12M token");
+  assert.deepEqual(app.find(".u-q-win", cards[0]).map(w => w.getAttribute("data-span")), ["2", "2"]);
+  assert.deepEqual(app.find(".u-q-seg", cards[0]).map(s => s.getAttribute("data-tone")), ["warn", "ok", "ok", "none"]);
+  // Work has 30% of its window left and 个人 10%: 52% spent of 80% gone is under pace.
+  assert.equal(app.find(".u-q-pace", cards[0])[0].getAttribute("data-pace"), "under");
+  assert.deepEqual(app.find(".u-q-tick", cards[0]).map(t => t.style.left), ["30%", "10%"], "a window without a reset time has no mark");
   assert.equal(text(cards[1]), "Antigravity|查询超时");
   assert.equal(text(cards[2]), "Codex|查询中…");
   app.clickRefresh();
   await flush();
   assert.ok(app.posts.includes("/app/usage/quota/refresh"));
+});
+
+test("each quota group's windows are windows of their own", async () => {
+  const app = mountUsage({ quota: true });
+  const w = (minutes, used) => ({ minutes, model: null, used_percent: used, resets_at: null });
+  app.requests.find(r => r.path === "/app/usage/quota").resolve({ accounts: [
+    { provider: "antigravity", account: "default", label: null, running: false, error: null, groups: [
+      { name: "Gemini", windows: [w(10080, 12), w(300, 6)] },
+      { name: "Claude and GPT", windows: [w(10080, 46)] },
+    ] },
+  ] });
+  await flush(); await flush();
+  const [card] = app.find(".u-q-card", app.elements.get("u-quota"));
+  assert.equal(text(card), "Antigravity|5 小时 · Gemini|剩余 94%|每周 · Gemini|剩余 88%|每周 · Claude and GPT|剩余 54%");
 });
 
 test("usage HTML, CSS and JS contain zero inline style attributes", () => {

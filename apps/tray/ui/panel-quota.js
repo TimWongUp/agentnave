@@ -1,6 +1,6 @@
 "use strict";
-// The menu bar panel's quota strip (ADR-0145): each account's mark and the share left of the
-// window that stops it first, as the usage page reads them. A mark opens the usage page.
+// The menu bar panel's quota strip (ADR-0145): each CLI's mark and the share left of its tightest
+// window, pooled across its accounts as the usage page reads them. A mark opens the usage page.
 {
   const { h, L, href } = AN;
   const Q = AN.quota;
@@ -8,24 +8,26 @@
   const items = document.getElementById("quota-items");
   let timer = 0, seq = 0, data = null;
 
-  function item(account, now) {
-    const name = [AN.cliName(account.provider), account.label].filter(Boolean).join(" · ");
-    const low = Q.tightest(account);
-    if (account.error || !low) {
-      return h("a.quota-item", { href: href("/usage/"), title: `${name}：${account.error || L("查询中…", "Checking…")}`, "data-tone": "none" },
-        AN.hostTile(account.provider), h("span.quota-pct", {}, "—"));
+  // A CLI's mark and its tightest pooled window; a CLI no account answered for shows why.
+  function item(pool, now) {
+    const name = AN.cliName(pool.provider);
+    const low = pool.windows.reduce((min, r) => (min && min.remaining <= r.remaining ? min : r), null);
+    if (!low) {
+      const why = pool.notes.map(n => (n.name ? `${n.name}：${n.text}` : n.text)).join("；");
+      return h("a.quota-item", { href: href("/usage/"), title: `${name}：${why}`, "data-tone": "none" },
+        AN.hostTile(pool.provider), h("span.quota-pct", {}, "—"));
     }
-    const left = Q.remaining(low), reset = Q.resetText(low.resets_at, now);
-    const title = L(`${name}：${Q.windowName(low)}剩余 ${left}%${reset ? `，${reset}` : ""}`,
-      `${name}: ${Q.windowName(low)} ${left}% left${reset ? `, ${reset}` : ""}`);
-    return h("a.quota-item", { href: href("/usage/"), title, "aria-label": title, "data-tone": Q.tone(left) },
-      AN.hostTile(account.provider), h("span.quota-pct", {}, String(left), h("small", {}, "%")));
+    const each = low.cells.length > 1 ? low.cells.map(c => `${c.name} ${c.window ? `${Q.remaining(c.window)}%` : "—"}`) : [];
+    const title = L(`${name}：${low.label}剩余 ${low.remaining}%${each.length ? `（${each.join("，")}）` : ""}${low.reset ? `，${low.reset}` : ""}`,
+      `${name}: ${low.label} ${low.remaining}% left${each.length ? ` (${each.join(", ")})` : ""}${low.reset ? `, ${low.reset}` : ""}`);
+    return h("a.quota-item", { href: href("/usage/"), title, "aria-label": title, "data-tone": low.tone },
+      AN.hostTile(pool.provider), h("span.quota-pct", {}, String(low.remaining), h("small", {}, "%")));
   }
   function render() {
     const accounts = (data?.accounts || []).filter(a => a.error || a.groups?.length || a.running);
     strip.hidden = !accounts.length;
     const now = Date.now();
-    items.replaceChildren(...accounts.map(account => item(account, now)));
+    items.replaceChildren(...Q.pools(accounts, now).map(pool => item(pool, now)));
   }
   async function load(force = false) {
     clearTimeout(timer);

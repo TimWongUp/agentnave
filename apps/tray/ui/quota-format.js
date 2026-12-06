@@ -1,7 +1,7 @@
 "use strict";
-// Subscription quota as the usage page cards and the menu bar strip both read it (ADR-0145): the
-// share left, the pace against the window's time, window names and reset times. The reading
-// follows T3 Code's (MIT); no code is copied.
+// Subscription quota as the usage page cards and the menu bar strip both read it (ADR-0145): one
+// pool per CLI, the share left, the pace against the window's time, window names and reset times.
+// The reading and the pooling follow T3 Code's (MIT); no code is copied.
 {
   const { L } = AN;
   const pad = v => String(v).padStart(2, "0");
@@ -13,13 +13,6 @@
     if (w.resets_at == null || length <= 0) return null;
     const elapsed = Math.max(0, Math.min(1, (length - (w.resets_at - now)) / length));
     return Math.round((1 - elapsed) * 100);
-  }
-  // Ahead: the quota goes faster than the window's time; under: room to spare.
-  function pace(w, now) {
-    const left = timeLeft(w, now);
-    if (left === null) return null;
-    const gap = used(w) - (100 - left);
-    return gap > 5 ? "ahead" : gap < -5 ? "under" : "on";
   }
   const paceText = p => ({
     ahead: L("消耗偏快：用量消耗进度超过本周期的时间进度", "Ahead of pace: spending faster than the window elapses"),
@@ -35,21 +28,67 @@
         : m % 60 === 0 ? L(`${m / 60} 小时`, `${m / 60} hours`) : L(`${m} 分钟`, `${m} min`);
     return w.model ? `${base} · ${w.model}` : base;
   }
-  function resetText(ms, now) {
+  // When a window resets; with `plus`, the share of a pooled window that comes back then.
+  function resetText(ms, now, plus) {
     if (ms == null) return "";
     if (ms <= now) return L("已到重置时间", "Due to reset");
+    const [zh, en] = plus == null ? ["重置", "Resets"] : [`恢复 ${plus}%`, `+${plus}%`];
     const minutes = Math.max(1, Math.round((ms - now) / 60000));
-    if (minutes < 60) return L(`${minutes} 分钟后重置`, `Resets in ${minutes}m`);
+    if (minutes < 60) return L(`${minutes} 分钟后${zh}`, `${en} in ${minutes}m`);
     const hours = Math.floor(minutes / 60);
-    if (hours < 24) return L(`${hours} 小时 ${minutes % 60} 分后重置`, `Resets in ${hours}h ${minutes % 60}m`);
+    if (hours < 24) return L(`${hours} 小时 ${minutes % 60} 分后${zh}`, `${en} in ${hours}h ${minutes % 60}m`);
     const d = new Date(ms), time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-    return L(`${d.getMonth() + 1} 月 ${d.getDate()} 日 ${time} 重置`,
-      `Resets ${d.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${time}`);
+    return L(`${d.getMonth() + 1} 月 ${d.getDate()} 日 ${time} ${zh}`,
+      `${en} ${d.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${time}`);
   }
-  // The window with the least left of all an account's groups: the one that stops it first.
-  function tightest(account) {
-    const windows = (account.groups || []).flatMap(g => g.windows || []);
-    return windows.reduce((low, w) => (low && remaining(low) <= remaining(w) ? low : w), null);
+  const accountName = a => a.label || (a.account === "default" ? L("默认", "Default") : a.account);
+  // 5 hours, then weekly, then a model's weekly, then the rest.
+  const rank = w => Number(w.minutes) === 300 ? 0 : Number(w.minutes) === 10080 ? (w.model ? 2 : 1) : 3;
+  const mean = values => values.reduce((sum, v) => sum + v, 0) / values.length;
+  // Ahead: the quota goes faster than the window's time; under: room to spare.
+  const paceOf = (usedShare, leftShare) => {
+    const gap = usedShare - (100 - leftShare);
+    return gap > 5 ? "ahead" : gap < -5 ? "under" : "on";
+  };
+
+  // One pool per CLI, as T3 Code pools its accounts: a window for each kind of window of each
+  // quota group, its accounts side by side and the share left their mean, the next reset with the
+  // share it gives back, and under the weekly window each account's period spending. Each
+  // account's failure or check is a note.
+  function pools(accounts, now) {
+    const byCli = new Map();
+    for (const a of accounts) byCli.set(a.provider, [...(byCli.get(a.provider) || []), a]);
+    return [...byCli].map(([provider, members]) => {
+      const answered = members.filter(a => !a.error && a.groups?.length);
+      const many = answered.length > 1;
+      const notes = members.filter(a => !answered.includes(a)).map(a => ({
+        name: members.length > 1 ? accountName(a) : null, text: a.error || L("查询中…", "Checking…"), error: !!a.error,
+      }));
+      const found = new Map();
+      for (const a of answered) for (const g of a.groups) for (const w of g.windows || []) {
+        const key = `${w.minutes}|${w.model || ""}|${g.name || ""}`;
+        if (!found.has(key)) found.set(key, { group: g.name || null, first: w, by: new Map() });
+        // The period follows the group's weekly window (ADR-0145 §4).
+        const period = Number(w.minutes) === 10080 && !w.model ? periodRows(g.period) : [];
+        found.get(key).by.set(a, { window: w, period });
+      }
+      const windows = [...found.values()].sort((x, y) => rank(x.first) - rank(y.first)).map(({ group, first, by }) => {
+        const cells = answered.map(a => ({ name: accountName(a), window: by.get(a)?.window || null, period: by.get(a)?.period || [] }));
+        const present = cells.filter(c => c.window);
+        const usedMean = mean(present.map(c => used(c.window)));
+        const timed = present.map(c => timeLeft(c.window, now)).filter(t => t !== null);
+        const left = Math.round(100 - usedMean);
+        const next = present.filter(c => c.window.resets_at > now).sort((x, y) => x.window.resets_at - y.window.resets_at)[0];
+        return {
+          label: group ? `${windowName(first)} · ${group}` : windowName(first),
+          cells: many ? cells : present, remaining: left, tone: tone(left),
+          pace: timed.length ? paceOf(usedMean, mean(timed)) : null,
+          reset: !next ? "" : many ? resetText(next.window.resets_at, now, Math.round(used(next.window) / present.length))
+            : resetText(next.window.resets_at, now),
+        };
+      });
+      return { provider, windows, notes };
+    });
   }
   const compactFormat = new Intl.NumberFormat("en-US", { notation: "compact", maximumSignificantDigits: 3 });
   const amount = item => {
@@ -66,5 +105,5 @@
       ...(period.estimate ? [[L("周期预估额度", "Estimated period quota"), amount(period.estimate)]] : []),
     ];
   }
-  AN.quota = { remaining, timeLeft, pace, paceText, tone, windowName, resetText, tightest, periodRows };
+  AN.quota = { remaining, timeLeft, paceText, tone, resetText, pools };
 }
