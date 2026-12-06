@@ -1,6 +1,7 @@
 # ADR-0028：默认模型与档位跟随 CLI 自身设置
 
 - 状态：部分取代
+- 由 [ADR-0144](0144-bots-on-clean-accounts.md) 修订：派发 bot 时，服务附上用户为该 bot 写的人设与记忆；用干净账号时按账号设置 CLI 配置目录变量（Antigravity 另设文件存储登录的变量），回执注明；Adapter 仍不增补 prompt、不静默设参数。
 - 工位称呼不再使用当前默认模型补猜历史，由 [ADR-0062](0062-service-owned-member-names.md) 修订。
 - 日期：2026-10-24
 - 取代 [ADR-0020](0020-prefill-main-model-defaults.md)；修订 [ADR-0021](0021-keep-default-models-when-unrestricted.md) 中“重新开启自选时按检测补主力模型”。

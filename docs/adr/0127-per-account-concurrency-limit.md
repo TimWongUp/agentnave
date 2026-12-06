@@ -1,6 +1,7 @@
 # ADR-0127：按 CLI 配置单账号并发上限，跨服务进程计数并在选位时按顺位回退
 
 - 状态：部分修订
+- 由 [ADR-0144](0144-bots-on-clean-accounts.md) 修订：干净账号计入它登记的原账号的单账号并发上限，不单独计数。
 - 计数口径中的派生会话由 [ADR-0139](0139-remove-derived-sessions-plain-terminal.md) 撤掉。
 - 日期：2026-11-26
 - 补充 [ADR-0025](0025-session-desks-and-running-limit.md)：保留单服务进程的全局「同时运行上限」（默认 8）与办公室工位显示上限不变，新增跨服务进程、按账号维度的并发上限。
