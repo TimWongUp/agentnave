@@ -402,7 +402,7 @@ test("quota rows pool each CLI's accounts per window, with pace, next reset, per
   const app = mountUsage({ quota: true });
   const now = Date.now();
   app.requests.find(r => r.path === "/app/usage/quota").resolve({ accounts: [
-    { provider: "claude", account: "work", label: "Work", running: false, error: null, groups: [{ name: null, windows: [
+    { provider: "claude", account: "work", label: "Work", email: "work@corp.com", running: false, error: null, groups: [{ name: null, windows: [
       { minutes: 300, model: null, used_percent: 84.3, resets_at: now + 90 * 60000 },
       { minutes: 10080, model: null, used_percent: 30, resets_at: null },
     ], period: { from: now - 86400000, cost_usd: 12.345, tokens: 1234567, unpriced_tokens: 0, estimate: { cost_usd: 41.15, tokens: 4115223 } } }] },
@@ -419,12 +419,13 @@ test("quota rows pool each CLI's accounts per window, with pace, next reset, per
   assert.equal(pools.length, 3, "one section per CLI");
   const cards = app.find(".u-q-card", pools[0]);
   assert.equal(cards.length, 2, "a card per window");
+  // Several accounts are named as the App names them, with their masked addresses.
   // Each window: the accounts' mean share left and the sooner reset with its half of the pool on
   // the left, their bars side by side with each one's reset on the right. The weekly window only
   // Work has leaves 个人's place empty, and carries Work's period spending.
   // (The test DOM lists an element's own text before its children.)
-  assert.equal(text(cards[0]), "5 小时|48%|剩余| 还需 30 分钟|+10%|Work|16%|1 小时 30 分钟|个人|80%|30 分钟");
-  assert.equal(text(cards[1]), "每周|70%|剩余|Work|70%|—|个人|已花费|≈$12.35 · 1.23M|周期预估额度|≈$41.15 · 4.12M");
+  assert.equal(text(cards[0]), "5 小时|48%|剩余| 还需 30 分钟|+10%|Work wo***@corp.com|16%|1 小时 30 分钟|个人|80%|30 分钟");
+  assert.equal(text(cards[1]), "每周|70%|剩余|Work wo***@corp.com|70%|—|个人|已花费|≈$12.35 · 1.23M|周期预估额度|≈$41.15 · 4.12M");
   assert.deepEqual(app.find(".u-q-seg-text b", pools[0]).map(b => b.getAttribute("data-tone")), ["warn", "ok", "ok"]);
   // Work has 30% of its window left and 个人 10%: 52% spent of 80% gone is under pace.
   assert.equal(app.find(".u-q-pace", cards[0])[0].getAttribute("data-pace"), "under");

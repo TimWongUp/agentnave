@@ -47,7 +47,13 @@
     if (hours < 24) return L(`${hours} 小时 ${minutes % 60} 分钟`, `${hours}h ${minutes % 60}m`);
     return L(`${Math.floor(hours / 24)} 天 ${hours % 24} 小时`, `${Math.floor(hours / 24)}d ${hours % 24}h`);
   }
-  const accountName = a => a.label || (a.account === "default" ? L("默认", "Default") : a.account);
+  // The account as the App names it, and the address it signs in with, masked but for its first
+  // letters and its domain, so accounts of one CLI tell apart.
+  const masked = email => {
+    const at = String(email || "").lastIndexOf("@");
+    return at > 0 ? `${email.slice(0, Math.min(2, at - 1) || 1)}***${email.slice(at)}` : "";
+  };
+  const accountName = a => [a.label || (a.account === "default" ? L("默认", "Default") : a.account), masked(a.email)].filter(Boolean).join(" ");
   // 5 hours, then weekly, then a model's weekly, then the rest.
   const rank = w => Number(w.minutes) === 300 ? 0 : Number(w.minutes) === 10080 ? (w.model ? 2 : 1) : 3;
   const mean = values => values.reduce((sum, v) => sum + v, 0) / values.length;

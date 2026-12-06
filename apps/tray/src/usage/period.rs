@@ -54,15 +54,15 @@ fn weekly(provider: &str, group: &Value) -> Option<(i64, f64)> {
     ))
 }
 
-/// The Claude account a folder signs in to, as its `.claude.json` names it; the default
-/// `~/.claude` signs in through the file beside it, `~/.claude.json`, and may hold a
-/// `.claude.json` of its own that names no account.
-fn account_id(folder: &Path) -> Option<String> {
+/// What a folder's `.claude.json` says of the Claude account it signs in to (`oauthAccount`'s
+/// `field`); the default `~/.claude` signs in through the file beside it, `~/.claude.json`, and
+/// may hold a `.claude.json` of its own that names no account.
+pub(super) fn signed_in(folder: &Path, field: &str) -> Option<String> {
     let named = |file: PathBuf| {
         let config: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
-        config["oauthAccount"]["accountUuid"]
+        config["oauthAccount"][field]
             .as_str()
-            .filter(|id| !id.is_empty())
+            .filter(|value| !value.is_empty())
             .map(str::to_owned)
     };
     named(folder.join(".claude.json")).or_else(|| {
@@ -126,7 +126,7 @@ fn sessions(conn: &Connection, spender: &Spender) -> rusqlite::Result<HashSet<St
     let accounts: HashSet<String> = spender
         .folders
         .iter()
-        .filter_map(|f| account_id(f))
+        .filter_map(|f| signed_in(f, "accountUuid"))
         .collect();
     for (provider, path) in &paths {
         if provider == "claude" {

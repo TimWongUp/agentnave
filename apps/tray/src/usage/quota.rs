@@ -158,6 +158,10 @@ pub(super) fn report(force: bool) -> Value {
                 "provider": target.provider,
                 "account": target.account,
                 "label": target.label,
+                // Named on the page beside the label when a CLI has several accounts.
+                "email": (target.provider == "claude")
+                    .then(|| target.spends.first().and_then(|folder| super::period::signed_in(folder, "emailAddress")))
+                    .flatten(),
                 "checked_at": (entry.checked_at > 0).then_some(entry.checked_at),
                 "running": entry.running,
                 "groups": entry.groups,
