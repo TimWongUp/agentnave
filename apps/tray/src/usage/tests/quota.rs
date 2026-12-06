@@ -171,3 +171,54 @@ fn antigravity_runs_its_usage_command_without_auto_update() {
             .contains("1.5.22")
     );
 }
+
+#[test]
+fn grok_uses_the_xai_sign_in_and_waits_for_the_cli_to_renew_an_expiring_one() {
+    let now = 1_796_502_000_000_i64;
+    let auth = json!({
+        "cursor::session": {"key": "cursor-token"},
+        "https://auth.x.ai::client": {"key": "xai-token", "user_id": "u1",
+            "expires_at": "2026-12-05T21:20:00Z"},
+    });
+    assert_eq!(
+        quota::grok_session(&auth, now).unwrap(),
+        ("xai-token".to_owned(), Some("u1".to_owned()))
+    );
+    let cursor_only = json!({"cursor::session": {"key": "cursor-token"}});
+    assert_eq!(
+        quota::grok_session(&cursor_only, now).unwrap_err(),
+        "没有登录 Grok"
+    );
+    let expiring = json!({"https://auth.x.ai": {"key": "k", "expires_at": "2026-12-05T20:22:00Z"}});
+    assert!(
+        quota::grok_session(&expiring, now)
+            .unwrap_err()
+            .contains("过期")
+    );
+}
+
+#[test]
+fn grok_reads_the_period_credits_or_else_the_monthly_budget() {
+    let weekly = json!({"config": {
+        "currentPeriod": {"type": "USAGE_PERIOD_TYPE_WEEKLY", "end": RESET},
+        "creditUsagePercent": 89.0, "onDemandCap": {"val": 0},
+        "billingPeriodEnd": "2026-12-07T04:30:25.708941+00:00",
+    }});
+    assert_eq!(
+        quota::grok_groups(&weekly).unwrap(),
+        vec![json!({"name": null, "windows": [
+            {"minutes": 10080, "model": null, "used_percent": 89.0, "resets_at": RESET_MS},
+        ]})]
+    );
+    let monthly =
+        json!({"monthlyLimit": {"val": "40"}, "used": {"val": 10}, "billingPeriodEnd": RESET});
+    assert_eq!(
+        quota::grok_groups(&monthly).unwrap()[0]["windows"][0],
+        json!({"minutes": 43200, "model": null, "used_percent": 25.0, "resets_at": RESET_MS})
+    );
+    let nothing = json!({"config": {"onDemandCap": {"val": 0}, "monthlyLimit": {"val": 0}}});
+    assert_eq!(
+        quota::grok_groups(&nothing).unwrap_err(),
+        "Grok 没有给出额度"
+    );
+}

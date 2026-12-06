@@ -1,5 +1,6 @@
-//! Subscription quota as each CLI's own read-only query reports it (ADR-0145). The answers go to
-//! the page that asked and nowhere else: nothing is written to a file or the log.
+//! Subscription quota as each CLI's own read-only query reports it, or for Grok the billing read
+//! its CLI makes with the sign-in it keeps (ADR-0145). The answers go to the page that asked and
+//! nowhere else: nothing is written to a file or the log.
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -15,9 +16,12 @@ const KEEP_MS: i64 = 5 * 60_000;
 /// The shortest gap a refresh may force between two looks at one account.
 const RETRY_MS: i64 = 60_000;
 const SESSION_MINUTES: i64 = 5 * 60;
-const WEEK_MINUTES: i64 = 7 * 24 * 60;
+const DAY_MINUTES: i64 = 24 * 60;
+const WEEK_MINUTES: i64 = 7 * DAY_MINUTES;
+const MONTH_MINUTES: i64 = 30 * DAY_MINUTES;
 
-/// One account of one CLI: `account` is "default" or a named account's id.
+/// One account of one CLI: `account` is "default" or a named account's id. `dir` is a named
+/// Claude account's folder, or Grok's home.
 #[derive(Clone)]
 pub(super) struct Target {
     pub provider: &'static str,
@@ -45,7 +49,8 @@ fn key(target: &Target) -> String {
     format!("{}:{}", target.provider, target.account)
 }
 
-/// The default account of each installed CLI with a query, then each named Claude account.
+/// The default account of each installed CLI with a query, then each named Claude account. A
+/// clean account spends another account's quota, so it is not looked at on its own.
 fn targets() -> Vec<Target> {
     let detected = crate::detect::detected(false, crate::members::codex_source);
     let program = |provider: &str| {
@@ -56,20 +61,24 @@ fn targets() -> Vec<Target> {
             .map(PathBuf::from)
     };
     let mut targets = Vec::new();
-    for provider in ["claude", "codex", "antigravity"] {
+    for provider in ["claude", "codex", "antigravity", "grok"] {
         if let Some(program) = program(provider) {
             targets.push(Target {
                 provider,
                 account: "default".to_owned(),
                 label: None,
-                dir: None,
+                dir: (provider == "grok")
+                    .then(|| dirs::home_dir().unwrap_or_default().join(".grok")),
                 program,
             });
         }
     }
     if let Some(program) = program("claude") {
         let accounts = crate::accounts::read(&crate::data_files::data_root()).unwrap_or_default();
-        targets.extend(accounts.into_iter().map(|account| Target {
+        let named = accounts.into_iter().filter(|account| {
+            account.provider == "claude" && account.kind == crate::accounts::Kind::Named
+        });
+        targets.extend(named.map(|account| Target {
             provider: "claude",
             account: account.id,
             label: Some(account.label),
@@ -132,6 +141,7 @@ pub(super) fn query(target: &Target) -> Result<Vec<Value>, String> {
     match target.provider {
         "claude" => claude(&target.program, target.dir.as_deref()),
         "codex" => codex(&target.program),
+        "grok" => grok(target.dir.as_deref().ok_or("没有登录 Grok")?),
         _ => antigravity(&target.program),
     }
 }
@@ -363,6 +373,106 @@ pub(super) fn antigravity_groups(reply: &Value) -> Result<Vec<Value>, String> {
             group(item["name"].as_str(), windows)
         })
         .collect())
+}
+
+// Grok: `grok usage` needs its background service, so the tray makes the billing read the CLI
+// makes, with the sign-in the CLI keeps in auth.json. The file is only read; the CLI renews it.
+
+const GROK_BILLING: &str = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
+const GROK_ISSUER: &str = "https://auth.x.ai";
+/// A token this close to its end may lapse before the read arrives.
+const GROK_SKEW_MS: i64 = 5 * 60_000;
+
+/// The xAI sign-in in auth.json as the token and its user id; an alternate issuer's token (Grok
+/// Build's Cursor sign-in) is refused by billing, so it is not used.
+pub(super) fn grok_session(auth: &Value, now: i64) -> Result<(String, Option<String>), String> {
+    let entry = auth
+        .as_object()
+        .into_iter()
+        .flatten()
+        .find(|(issuer, entry)| {
+            (*issuer == GROK_ISSUER || issuer.starts_with(&format!("{GROK_ISSUER}::")))
+                && entry["key"].as_str().is_some_and(|key| !key.is_empty())
+        })
+        .map(|(_, entry)| entry)
+        .ok_or("没有登录 Grok")?;
+    if rfc3339(&entry["expires_at"]).is_some_and(|end| end - now < GROK_SKEW_MS) {
+        return Err("Grok 登录已过期，打开一次 grok 就会续期".to_owned());
+    }
+    Ok((
+        entry["key"].as_str().unwrap_or_default().to_owned(),
+        entry["user_id"].as_str().map(str::to_owned),
+    ))
+}
+
+fn grok(home: &Path) -> Result<Vec<Value>, String> {
+    let auth = std::fs::read(home.join("auth.json")).map_err(|_| "没有登录 Grok".to_owned())?;
+    let auth = serde_json::from_slice(&auth).map_err(|_| "Grok 登录文件无法读取".to_owned())?;
+    let (key, user) = grok_session(&auth, now_ms())?;
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let client = reqwest::blocking::Client::builder()
+        .timeout(LIMIT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "无法创建网络连接".to_owned())?;
+    let mut request = client
+        .get(GROK_BILLING)
+        .bearer_auth(key)
+        .header("X-XAI-Token-Auth", "xai-grok-cli")
+        .header("Accept", "application/json");
+    if let Some(user) = user {
+        request = request.header("x-userid", user);
+    }
+    // Errors are worded here: reqwest's own text may carry the request's details.
+    let response = request.send().map_err(|error| {
+        if error.is_timeout() {
+            "查询超时".to_owned()
+        } else {
+            "无法连接 Grok".to_owned()
+        }
+    })?;
+    match response.status().as_u16() {
+        200..=299 => {}
+        401 | 403 => return Err("Grok 登录已失效，打开一次 grok 重新登录".to_owned()),
+        status => return Err(format!("Grok 查询失败（HTTP {status}）")),
+    }
+    let reply = response
+        .json::<Value>()
+        .map_err(|_| "Grok 没有给出额度".to_owned())?;
+    grok_groups(&reply)
+}
+
+/// The current period's credits, else a monthly budget as spent of its limit.
+pub(super) fn grok_groups(reply: &Value) -> Result<Vec<Value>, String> {
+    let config = if reply["config"].is_object() {
+        &reply["config"]
+    } else {
+        reply
+    };
+    let period = &config["currentPeriod"];
+    let end = rfc3339(&period["end"]).or_else(|| rfc3339(&config["billingPeriodEnd"]));
+    let money = |value: &Value| {
+        value["val"]
+            .as_f64()
+            .or_else(|| value["val"].as_str()?.parse().ok())
+    };
+    let found = if let Some(used) = config["creditUsagePercent"].as_f64() {
+        let minutes = match period["type"].as_str() {
+            Some("USAGE_PERIOD_TYPE_DAILY") => DAY_MINUTES,
+            Some("USAGE_PERIOD_TYPE_MONTHLY") => MONTH_MINUTES,
+            _ => WEEK_MINUTES,
+        };
+        window(minutes, None, used, end)
+    } else {
+        match (money(&config["used"]), money(&config["monthlyLimit"])) {
+            (Some(used), Some(limit)) if limit > 0.0 => {
+                window(MONTH_MINUTES, None, used / limit * 100.0, end)
+            }
+            _ => None,
+        }
+    };
+    let window = found.ok_or("Grok 没有给出额度")?;
+    Ok(vec![group(None, vec![window])])
 }
 
 fn rfc3339(value: &Value) -> Option<i64> {
