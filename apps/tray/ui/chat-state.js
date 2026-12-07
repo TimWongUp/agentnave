@@ -161,8 +161,10 @@ const state = {
 
 // ---------------------------------------------------------------- routing
 function groupFromLocation() {
-  if (new URLSearchParams(location.search).has("group"))
-    return new URLSearchParams(location.search).get("group");
+  const params = new URLSearchParams(location.search);
+  if (typeof ChatBotRooms !== "undefined" && params.has("botRoom"))
+    return ChatBotRooms.PREFIX + params.get("botRoom");
+  if (params.has("group")) return params.get("group");
   const m = /^\/chat\/([^/]+)/.exec(location.pathname);
   try {
     return m ? decodeURIComponent(m[1]) : null;
@@ -388,7 +390,8 @@ function renderList() {
     const filtered = Boolean(query.trim()) || prefs.filter === "active" || (prefs.hideEmpty && (groups.length || state.projects.length));
     nodes.push(h("div.gl-empty", {}, filtered ? L("无匹配项", "No matches") : L("还没有 agent", "No agents yet")));
   }
-  reconcile(el.list, nodes);
+  const rooms = typeof ChatBotRooms !== "undefined" ? ChatBotRooms.nodes(query) : [];
+  reconcile(el.list, [...rooms, ...nodes]);
   if (typeof ChatSidebar !== "undefined") {
     ChatSidebar.syncUI?.();
     ChatSidebar.syncActiveHighlight?.();

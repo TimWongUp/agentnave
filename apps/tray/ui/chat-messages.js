@@ -96,12 +96,13 @@ function speakerName(m) {
   if (s.role === "system") return s.label || L("系统", "System");
   if (isUser(m)) return L("用户", "User");
   if (isBoss(m)) return "boss";
+  if (m.bot_name) return m.bot_name; // a bot room's member goes by its bot's name
   // A message signs with the name it was said under, not what its desk goes by now.
   return AN.deskName(s);
 }
 // The role leads the name and the CLI follows it, so several "默认模型" desks stay apart.
 function speakerRole(m) {
-  return isSender(m) ? "" : m.speaker?.identity?.role || "";
+  return isSender(m) || m.bot_name ? "" : m.speaker?.identity?.role || "";
 }
 function speakerSub(m) {
   const s = m.speaker || {};
