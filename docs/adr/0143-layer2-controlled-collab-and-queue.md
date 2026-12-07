@@ -1,7 +1,7 @@
 # ADR-0143：二楼受控协作与高级编排层
 
 - 状态：部分修订
-- 由 [ADR-0144](0144-bots-on-clean-accounts.md) 修订：有团队名单的 bot 在受控通道里多一个单向派活原语；bot 派出的下级没有 `ask`；轮间续接也用于把下级结果送回上级 bot。
+- 由 [ADR-0144](0144-bots-on-clean-accounts.md) 修订：bot 在受控通道里多一个只读 `recall-memory` 原语；有团队名单的 bot 另多一个单向派活原语；bot 派出的下级没有 `ask`；轮间续接也用于把下级结果送回上级 bot。
 - 日期：2026-12-02
 - 修订 [ADR-0019](0019-no-running-messages.md)：新增受控的轮间授权队列与能力声明式实时 `steer`，不向单轮 stdin 硬塞字节。
 - 修订 [ADR-0024](0024-consolidated-tools-and-private-review.md)：新增 `send_to_agent` 与 `workspace_board` 两个 boss MCP 工具，净增工具数严格 ≤ 2。
