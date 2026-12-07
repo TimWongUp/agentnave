@@ -671,9 +671,8 @@ class BotDelegationCoordinator:
         manager.set_awaiting_delegates(invocation_id, False)
         # Re-read the bot within its original bound dir scope before registering the wake-up
         # channel so edits to shared/private profiles or team descriptions propagate cleanly
-        # while a mid-run relocation never leaks another directory into an active session.
+        # while a mid-run relocation never leaks another directory or resurrects removed members.
         refreshed_bot: BotConfig | None = None
-        wake_spec = replace(node.spec, wake_result_ids=frozenset(batch))
         with suppress(ValueError, OSError):
             document = read_bots(self._root)
             bots = document.bots if document is not None else ()
@@ -682,7 +681,8 @@ class BotDelegationCoordinator:
                 node.bot_memory is None or same_local_path(found.local_dir(), node.bot_memory[0])
             ):
                 refreshed_bot = found
-                wake_spec = replace(wake_spec, team=self.roster(found))
+                node.spec = replace(node.spec, team=self.roster(found))
+        wake_spec = replace(node.spec, wake_result_ids=frozenset(batch))
         worker_env = await conversations.collab.register_worker_channel(
             invocation_id=invocation_id,
             workspace_id=node.workspace_id or "",

@@ -1313,3 +1313,50 @@ async def test_wake_up_refreshes_shared_profile_and_team_but_respects_original_d
         assert "REFRESH_PROBE" not in wake["head"]
     else:
         assert "REFRESH_PROBE" in wake["head"]
+
+
+@pytest.mark.asyncio
+async def test_consecutive_wake_relocation_does_not_resurrect_removed_team_member(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtimes: list[Any]
+) -> None:
+    trace, data, work = _setup(tmp_path, monkeypatch)
+    plan = {
+        "dispatch": [{"target": "solo", "plan": {"sleep": 0.4}}],
+        "then": {
+            "dispatch": [
+                {"target": "explore", "source": "$results", "plan": {"sleep": 0.4}},
+            ],
+            "then": {
+                "dispatch": [
+                    {"target": "solo", "source": "$results"},
+                ],
+            },
+        },
+    }
+    async with Client(mcp) as client:
+        parent = await _start(client, "lead", plan, work)
+        # First sleep: remove solo from lead's team before wake #1.
+        await _until(lambda: any(line["me"] == "solo" for line in _traces(trace)))
+        config = data / "bots.json"
+        document = json.loads(config.read_text(encoding="utf-8"))
+        lead = next(bot for bot in document["bots"] if bot["id"] == "lead")
+        lead["team"] = [m for m in lead["team"] if m["id"] != "solo"]
+        config.write_text(json.dumps(document), encoding="utf-8")
+
+        # Second sleep: once wake #1 dispatches explore, relocate lead's dir before wake #2.
+        await _until(lambda: any(line["me"] == "seat" for line in _traces(trace)))
+        new_dir = tmp_path / ".agentnave-bots" / "relocated-lead-2"
+        new_dir.mkdir(parents=True)
+        lead["dir"] = str(new_dir)
+        config.write_text(json.dumps(document), encoding="utf-8")
+
+        done = await runtimes[-1].conversations.manager.wait(parent)
+        assert done is not None and done.status is InvocationStatus.SUCCEEDED
+
+    parent_turns = [line for line in _traces(trace) if line["invocation"] == parent]
+    assert len(parent_turns) == 3
+    # Wake #1 dispatched explore successfully; wake #2 must still reject solo instead of
+    # falling back to the initial Turn 1 team roster.
+    assert "invocation_id" in parent_turns[1]["dispatches"][0]
+    assert parent_turns[2]["dispatches"][0]["code"] == "target_not_in_team"
+    assert len([line for line in _traces(trace) if line["me"] == "solo"]) == 1

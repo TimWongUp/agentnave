@@ -297,6 +297,13 @@ class Conversations(ConversationStore):
             self.adopt(group)
         return super()._group(group_id)
 
+    def check_group_owner(self, group_id: str, manager_session_id: str | None) -> None:
+        """Reject a foreign workspace before acquiring any write lock or persisting crash recovery."""
+        existing = self.record(group_id)
+        session = self._manager_session(manager_session_id)
+        if session is not None and session != existing.state.manager_session:
+            raise ValueError(self._not_yours("Group", existing.state.manager_session))
+
     def migrate_bot_room_seat_cwds(
         self,
         group_id: str,
@@ -306,10 +313,11 @@ class Conversations(ConversationStore):
     ) -> None:
         """Move idle bot-room seats from a legacy shared cwd to their own cwds under lock.
 
-        Validates workspace ownership and re-checks each seat against the freshly loaded DB
-        state so a foreign caller cannot mutate the room and a stale process cannot wipe a
-        seat already migrated by another server.
+        Validates workspace ownership before taking the write lock (so crash recovery cannot
+        persist for a foreign caller) and re-checks each seat against the freshly loaded DB
+        state so a stale process cannot wipe a seat already migrated by another server.
         """
+        self.check_group_owner(group_id, manager_session_id)
         with self._writing(group_id) as record:
             state = record.state
             session = self._manager_session(manager_session_id)

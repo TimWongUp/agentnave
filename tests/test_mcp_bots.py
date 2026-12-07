@@ -1699,6 +1699,26 @@ async def test_bot_context_cache_is_per_account_and_only_for_sessions_that_recei
     assert after_remap.extra_env["CLAUDE_CONFIG_DIR"] == str(remapped_home)
     assert "ALPHA_PERSONA" in (after_remap.stdin or b"").decode()
 
+    # prepare() must resolve the named account directory once so cache lookup and child env
+    # always agree even if accounts.json changes before adapter.prepare finishes.
+    from agentnave import accounts as accounts_mod
+
+    env_calls = 0
+    real_env_for = accounts_mod.env_for
+
+    def counting_env_for(adapter: Any, account: str | None) -> dict[str, str]:
+        nonlocal env_calls
+        env_calls += 1
+        return real_env_for(adapter, account)
+
+    with monkeypatch.context() as single_read:
+        single_read.setattr(accounts_mod, "env_for", counting_env_for)
+        prepared_once = manager.prepare(replace(slow_req, session_id=remapped_done.session_id))
+    assert env_calls == 1
+    assert prepared_once.bot_context_account == accounts_mod.normal_dir(
+        prepared_once.extra_env["CLAUDE_CONFIG_DIR"]
+    )
+
 
 @pytest.mark.asyncio
 async def test_legacy_group_room_migration_checks_owner_and_preserves_concurrent_migration(
@@ -1708,7 +1728,7 @@ async def test_legacy_group_room_migration_checks_owner_and_preserves_concurrent
     from agentnave.conversations import Conversations
     from agentnave.core import InvocationManager
     from agentnave.host import Host
-    from agentnave.store import SessionRecord
+    from agentnave.store import RoundRecord, SeatRunRecord, SessionRecord
 
     _install_bot_fake_claude(tmp_path, monkeypatch)
     data_root, bots_root, _, _ = _setup_bots_fixture(tmp_path, monkeypatch)
@@ -1727,9 +1747,20 @@ async def test_legacy_group_room_migration_checks_owner_and_preserves_concurrent
     with monkeypatch.context() as legacy:
         legacy.setattr(mcp_bots, "_room_seat_cwd", first_bot_dir)
         group_id, _ = mcp_bots._open_bot_room_show(first, room, bots, "owner-room")  # pyright: ignore[reportPrivateUsage]
+    # Simulate an unrecovered crashed round on disk so record.acquire() would persist recovery
+    # if a foreign caller were allowed to take the write lock before ownership validation.
     with first._writing(group_id) as record:  # pyright: ignore[reportPrivateUsage]
         record.state.sessions["alpha"] = SessionRecord(session_id="orig-alpha", cursor=5)
         record.state.sessions["beta"] = SessionRecord(session_id="orig-beta", cursor=5)
+        record.state.rounds.append(
+            RoundRecord(
+                id="crashed-round",
+                number=1,
+                order="parallel",
+                status="running",
+                seats=[SeatRunRecord(seat_id="beta", status="running")],
+            )
+        )
         first._persist(record)  # pyright: ignore[reportPrivateUsage]
 
     before, rev_before = first.db.load(group_id)
@@ -1746,7 +1777,11 @@ async def test_legacy_group_room_migration_checks_owner_and_preserves_concurrent
         )
     assert rejected.is_error
     after, rev_after = first.db.load(group_id)
-    assert (rev_after, after.sessions) == (rev_before, before.sessions)
+    assert (rev_after, after.sessions, after.rounds[0].status) == (
+        rev_before,
+        before.sessions,
+        "running",
+    )
 
     # A stale second server that still holds the pre-migration snapshot in memory must not
     # overwrite a seat already migrated by the first server.

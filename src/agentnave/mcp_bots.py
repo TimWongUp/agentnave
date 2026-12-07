@@ -533,6 +533,7 @@ def _verify_existing_bot_room(
     state = record.state
     if state.kind != "show" or state.host != BOT_ROOM_HOST:
         raise ToolError(f"conversation_id {group_id!r} is not a bot room.")
+    conversations.check_group_owner(group_id, manager_session_id)
     if any(seat.room_id != room.id for seat in state.seats):
         raise ToolError(f"conversation_id {group_id!r} does not belong to bot room {room.id!r}.")
     if conversations.has_running_round(group_id):

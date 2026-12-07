@@ -867,6 +867,9 @@ class InvocationManager:
     def prepare(self, request: InvocationRequest) -> PreparedCommand:
         """Apply the shared task instructions before provider-specific encoding."""
         adapter = get_adapter(request.provider)
+        # Resolve the named account once so the dedup cache and child env always agree on the
+        # exact directory even if accounts.json is rewritten mid-prepare.
+        account_env = accounts.env_for(adapter, request.account)
         question_guidance = (
             QUESTIONS_ALLOWED_INSTRUCTIONS
             if adapter.can_answer_questions(request)
@@ -880,7 +883,10 @@ class InvocationManager:
         bot_context_sent = False
         bot_context_account: str | None = None
         if (digest := _bot_context_digest(request.bot_context)) is not None:
-            bot_context_account = self._bot_context_account_scope(adapter, request.account)
+            if account_env and adapter.account_env and adapter.account_env in account_env:
+                bot_context_account = accounts.normal_dir(account_env[adapter.account_env])
+            else:
+                bot_context_account = self._bot_context_account_scope(adapter, request.account)
             session = (request.session_id or "").strip()
             key = (adapter.name, bot_context_account, session) if session else None
             delivered = self._delivered_bot_context.get(key) if key is not None else None
@@ -902,7 +908,7 @@ class InvocationManager:
         # A named account's directory goes to the child alone, through the whole command chain
         # (the interactive runtime and its permission-mode fallback run inside it); this
         # process's own environment is never touched.
-        if account_env := accounts.env_for(adapter, request.account):
+        if account_env:
             unset = accounts.isolated_home_unset(account_env)
             unkept = prepared.unkept
             if unkept is not None:
