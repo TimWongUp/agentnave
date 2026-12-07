@@ -87,11 +87,8 @@ pub(crate) fn default_bots_root_in(home: &Path) -> PathBuf {
     home.join(BOTS_ROOT_DIR)
 }
 
-pub(crate) fn shared_dir_for_bot(bot: Option<&BotConfig>, home: &Path) -> PathBuf {
-    match bot.and_then(|item| Path::new(&item.dir).parent()) {
-        Some(parent) => parent.join(SHARED_DIR),
-        None => default_bots_root_in(home).join(SHARED_DIR),
-    }
+pub(crate) fn shared_dir_for_bot(_bot: Option<&BotConfig>, home: &Path) -> PathBuf {
+    default_bots_root_in(home).join(SHARED_DIR)
 }
 
 pub(crate) fn plain_entry(meta: &fs::Metadata) -> bool {
@@ -118,6 +115,60 @@ fn real(path: &Path) -> PathBuf {
         return path.to_owned();
     }
     fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
+}
+
+/// Platform-aware physical path segments for overlap & duplicate directory checks.
+/// Canonicalizes the longest existing ancestor (so OS aliases like `/var` -> `/private/var` or
+/// case-different APFS/NTFS spellings resolve to the same prefix), then appends remaining parts.
+fn physical_segments(path: &Path) -> Vec<String> {
+    let mut existing = path.to_path_buf();
+    let mut tail: Vec<String> = Vec::new();
+    while !existing.exists() {
+        let Some(name) = existing.file_name() else {
+            break;
+        };
+        tail.push(name.to_string_lossy().into_owned());
+        let Some(parent) = existing.parent() else {
+            break;
+        };
+        existing = parent.to_path_buf();
+    }
+    let base = fs::canonicalize(&existing).unwrap_or(existing);
+    let mut full = base;
+    for part in tail.into_iter().rev() {
+        full.push(part);
+    }
+    let raw = full.to_string_lossy();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    let case_insensitive = cfg!(any(target_os = "macos", windows));
+    let mut out = Vec::new();
+    if super::is_windows_drive(stripped) {
+        let drive = stripped.as_bytes()[0].to_ascii_lowercase() as char;
+        out.push(format!("{drive}:"));
+    }
+    for seg in super::path_segments(stripped) {
+        out.push(if case_insensitive {
+            seg.to_lowercase()
+        } else {
+            seg.to_owned()
+        });
+    }
+    out
+}
+
+pub(crate) fn dirs_overlap(a: &Path, b: &Path) -> bool {
+    let sa = physical_segments(a);
+    let sb = physical_segments(b);
+    if sa.is_empty() || sb.is_empty() {
+        return false;
+    }
+    sa.starts_with(&sb) || sb.starts_with(&sa)
+}
+
+fn dirs_same(a: &Path, b: &Path) -> bool {
+    let sa = physical_segments(a);
+    let sb = physical_segments(b);
+    !sa.is_empty() && sa == sb
 }
 
 fn check_no_escaping_symlinks(path: &Path, home: &Path) -> Result<(), String> {
@@ -165,8 +216,8 @@ fn check_no_escaping_symlinks(path: &Path, home: &Path) -> Result<(), String> {
 
 pub(crate) fn safe_bot_dir(dir: &Path, home: &Path) -> Result<(), String> {
     let raw = dir.to_string_lossy();
-    if !absolute(&raw) {
-        return Err("Bot 目录必须是无 `.` / `..` 的绝对路径".into());
+    if !dir.is_absolute() || !absolute(&raw) {
+        return Err("Bot 目录必须是当前平台的绝对路径且不含 `.` / `..`".into());
     }
     if dir
         .components()
@@ -176,6 +227,10 @@ pub(crate) fn safe_bot_dir(dir: &Path, home: &Path) -> Result<(), String> {
     }
     if dir_leaf(&raw).eq_ignore_ascii_case(SHARED_DIR) {
         return Err("Bot 目录不能使用保留名称 `_shared`".into());
+    }
+    let shared_dir = default_bots_root_in(home).join(SHARED_DIR);
+    if dirs_overlap(dir, &shared_dir) {
+        return Err("Bot 目录不能与全局共享记忆目录 `_shared` 重叠".into());
     }
     check_no_escaping_symlinks(dir, home)
 }
@@ -323,10 +378,14 @@ fn read_regular_bytes(base: &Path, parts: &[&str]) -> Option<Vec<u8>> {
     fs::read(path).ok()
 }
 
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 pub(crate) fn profile_fingerprint(target_dir: &Path) -> String {
     let bytes = read_regular_bytes(target_dir, &["PROFILE.md"]).unwrap_or_default();
-    let digest = Sha256::digest(&bytes);
-    digest.iter().map(|b| format!("{b:02x}")).collect()
+    sha256_hex(&bytes)
 }
 
 fn log_paths(base: &Path) -> Vec<PathBuf> {
@@ -361,10 +420,7 @@ fn log_paths(base: &Path) -> Vec<PathBuf> {
 pub(crate) fn parse_fact_line(line: &str) -> Option<(String, String, String)> {
     let line = line.trim_end_matches(['\r', '\n']);
     let rest = line.strip_prefix("- [")?;
-    if rest.len() < 10 + 4 + 10 + 2 {
-        return None;
-    }
-    let (date, rest) = rest.split_at(10);
+    let (date, rest) = rest.split_at_checked(10)?;
     let date_bytes = date.as_bytes();
     if !(date_bytes[0..4].iter().all(u8::is_ascii_digit)
         && date_bytes[4] == b'-'
@@ -485,8 +541,88 @@ pub(crate) fn room_view(room: &BotRoomConfig, conversation_id: Option<&str>) -> 
     })
 }
 
-/// Best-effort lookup of the latest `conversation_id` per `room_id` from `agentnave.db`.
-pub(crate) fn room_conversations(root: &Path) -> HashMap<String, String> {
+fn seat_matches_room_config(
+    seat: &Value,
+    room: &BotRoomConfig,
+    bot: &BotConfig,
+    expected_cwd_key: &str,
+) -> bool {
+    if seat["room_id"].as_str() != Some(room.id.as_str()) {
+        return false;
+    }
+    let seat_access = seat["access"].as_str().unwrap_or("read");
+    if seat_access != room.access.as_str() {
+        return false;
+    }
+    if seat["provider"].as_str() != Some(bot.provider.as_str()) {
+        return false;
+    }
+    if seat["account"].as_str() != Some(bot.account.as_str()) {
+        return false;
+    }
+    let seat_cwd = seat["cwd"].as_str().unwrap_or_default();
+    if dir_key(seat_cwd) != expected_cwd_key {
+        return false;
+    }
+    let seat_bot_dir = seat["bot_dir"].as_str().unwrap_or_default();
+    if dir_key(seat_bot_dir) != dir_key(&bot.dir) {
+        return false;
+    }
+    let opts = seat.get("provider_options").and_then(Value::as_object);
+    let model = opts.and_then(|o| o.get("model")).and_then(Value::as_str);
+    if model != Some(bot.model.as_str()) {
+        return false;
+    }
+    let effort_key = match bot.provider {
+        Provider::Claude => "effort",
+        Provider::Codex => "reasoning_effort",
+        Provider::Antigravity => "thought_level",
+    };
+    let seat_effort = opts.and_then(|o| o.get(effort_key)).and_then(Value::as_str);
+    if seat_effort != bot.effort.as_deref() {
+        return false;
+    }
+    true
+}
+
+fn conversation_matches_room(
+    seats: &[Value],
+    room: &BotRoomConfig,
+    bots_by_id: &HashMap<&str, &BotConfig>,
+) -> bool {
+    if seats.len() != room.bots.len() {
+        return false;
+    }
+    let Some(first_bot) = room.bots.first().and_then(|id| bots_by_id.get(id.as_str())) else {
+        return false;
+    };
+    let expected_cwd = room.cwd.as_deref().unwrap_or(first_bot.dir.as_str());
+    let expected_cwd_key = dir_key(expected_cwd);
+    let mut seen = HashSet::new();
+    for seat in seats {
+        let Some(seat_id) = seat["id"].as_str() else {
+            return false;
+        };
+        if !seen.insert(seat_id) {
+            return false;
+        }
+        let Some(bot) = bots_by_id.get(seat_id) else {
+            return false;
+        };
+        if !seat_matches_room_config(seat, room, bot, &expected_cwd_key) {
+            return false;
+        }
+    }
+    room.bots.iter().all(|id| seen.contains(id.as_str()))
+}
+
+/// Best-effort lookup of the latest `conversation_id` per `room_id` from `agentnave.db` whose saved
+/// seats still match the room's and bots' current configuration.
+pub(crate) fn room_conversations(
+    root: &Path,
+    rooms: &[BotRoomConfig],
+    bots: &[BotConfig],
+) -> HashMap<String, String> {
     let mut map = HashMap::new();
     let Ok(Some(conn)) = crate::db::read(root) else {
         return map;
@@ -501,16 +637,28 @@ pub(crate) fn room_conversations(root: &Path) -> HashMap<String, String> {
     }) else {
         return map;
     };
+    let rooms_by_id: HashMap<&str, &BotRoomConfig> =
+        rooms.iter().map(|r| (r.id.as_str(), r)).collect();
+    let bots_by_id: HashMap<&str, &BotConfig> = bots.iter().map(|b| (b.id.as_str(), b)).collect();
     for row in rows.flatten() {
         let (conv_id, seats_raw) = row;
         let Ok(seats) = serde_json::from_str::<Vec<Value>>(&seats_raw) else {
             continue;
         };
-        for seat in seats {
-            if let Some(room_id) = seat["room_id"].as_str().filter(|id| !id.is_empty()) {
-                map.entry(room_id.to_owned())
-                    .or_insert_with(|| conv_id.clone());
-            }
+        let Some(room_id) = seats
+            .first()
+            .and_then(|s| s["room_id"].as_str())
+            .filter(|id| !id.is_empty())
+        else {
+            continue;
+        };
+        if map.contains_key(room_id) {
+            continue;
+        }
+        if let Some(room) = rooms_by_id.get(room_id)
+            && conversation_matches_room(&seats, room, &bots_by_id)
+        {
+            map.insert(room_id.to_owned(), conv_id);
         }
     }
     map
@@ -554,7 +702,7 @@ pub(crate) fn list_state_with(root: &Path, home: &Path, models_by_provider: Valu
     let shared_dir = default_bots_root_in(home).join(SHARED_DIR);
     let shared_pending_count = read_pending(&shared_dir).len();
     let (_, shared_dream_needed) = read_log_facts(&shared_dir);
-    let conv_map = room_conversations(root);
+    let conv_map = room_conversations(root, &rooms_list, &bots_list);
     let rooms: Vec<Value> = rooms_list
         .iter()
         .map(|room| room_view(room, conv_map.get(&room.id).map(String::as_str)))
@@ -719,11 +867,36 @@ pub(crate) fn save_bot(root: &Path, home: &Path, payload: &Value) -> Result<Valu
     safe_bot_dir(dir_path, home).map_err(StoreError::bad_request)?;
     let new_dir_key = dir_key(&dir);
     for (idx, other) in file.bots.iter().enumerate() {
-        if existing_pos != Some(idx) && dir_key(&other.dir) == new_dir_key {
+        if existing_pos != Some(idx)
+            && (dir_key(&other.dir) == new_dir_key || dirs_overlap(dir_path, Path::new(&other.dir)))
+        {
             return Err(StoreError::bad_request(format!(
-                "目录 `{dir}` 已被 Bot `{}` 占用",
+                "目录 `{dir}` 与 Bot `{}` 的目录相同或存在嵌套重叠",
                 other.id
             )));
+        }
+    }
+    // Validate `bot-rooms.json` before modifying `bots.json` when renaming a Bot.
+    let mut renamed_rooms: Option<BotRoomsFile> = None;
+    if let Some(orig) = original_id.as_deref()
+        && orig != id
+    {
+        let mut rooms_doc = read_rooms(root)?;
+        let mut changed = false;
+        for room in &mut rooms_doc.rooms {
+            for member in &mut room.bots {
+                if member == orig {
+                    *member = id.clone();
+                    changed = true;
+                }
+            }
+            if room.lead_bot.as_deref() == Some(orig) {
+                room.lead_bot = Some(id.clone());
+                changed = true;
+            }
+        }
+        if changed {
+            renamed_rooms = Some(rooms_doc);
         }
     }
 
@@ -731,6 +904,18 @@ pub(crate) fn save_bot(root: &Path, home: &Path, payload: &Value) -> Result<Valu
         .map_err(|err| StoreError::internal(format!("无法创建 Bot 目录：{err}")))?;
     if !plain_dir(dir_path) {
         return Err(StoreError::bad_request("Bot 目录不是安全普通目录"));
+    }
+    // Re-check overlap after directory creation resolves the real filesystem identity.
+    for (idx, other) in file.bots.iter().enumerate() {
+        if existing_pos != Some(idx) && dirs_overlap(dir_path, Path::new(&other.dir)) {
+            return Err(StoreError::bad_request(format!(
+                "目录 `{dir}` 与 Bot `{}` 的目录相同或存在嵌套重叠",
+                other.id
+            )));
+        }
+    }
+    if let Some(text) = persona_text {
+        write_persona(dir_path, provider.persona_filename(), text)?;
     }
 
     let bot = BotConfig {
@@ -752,36 +937,14 @@ pub(crate) fn save_bot(root: &Path, home: &Path, payload: &Value) -> Result<Valu
     }
     save_bots_doc(root, &file)?;
 
-    if let Some(orig) = original_id.as_deref()
-        && orig != id
-        && let Ok(mut rooms_doc) = read_rooms(root)
-    {
-        let mut changed = false;
-        for room in &mut rooms_doc.rooms {
-            for member in &mut room.bots {
-                if member == orig {
-                    *member = id.clone();
-                    changed = true;
-                }
-            }
-            if room.lead_bot.as_deref() == Some(orig) {
-                room.lead_bot = Some(id.clone());
-                changed = true;
-            }
-        }
-        if changed {
-            save_rooms_doc(root, &rooms_doc)?;
-        }
-    }
-
-    if let Some(text) = persona_text {
-        write_persona(dir_path, provider.persona_filename(), text)?;
+    if let Some(rooms_doc) = renamed_rooms {
+        save_rooms_doc(root, &rooms_doc)?;
     }
 
     Ok(bot_view(&bot))
 }
 
-fn deletable_bot_dir(bot_dir: &Path, home: &Path) -> Option<PathBuf> {
+fn deletable_bot_dir(bot_dir: &Path, home: &Path, remaining_bots: &[BotConfig]) -> Option<PathBuf> {
     let bots_root = default_bots_root_in(home);
     if !plain_dir(&bots_root) || !plain_dir(bot_dir) {
         return None;
@@ -794,7 +957,17 @@ fn deletable_bot_dir(bot_dir: &Path, home: &Path) -> Option<PathBuf> {
     if !plain_dir(&expected) {
         return None;
     }
-    if real(bot_dir) != real(&expected) || real(&expected) != real(&bots_root).join(name) {
+    if !dirs_same(bot_dir, &expected) || !dirs_same(&expected, &real(&bots_root).join(name)) {
+        return None;
+    }
+    let shared_dir = bots_root.join(SHARED_DIR);
+    if dirs_overlap(&expected, &shared_dir) {
+        return None;
+    }
+    if remaining_bots
+        .iter()
+        .any(|other| dirs_overlap(&expected, Path::new(&other.dir)))
+    {
         return None;
     }
     Some(expected)
@@ -817,10 +990,10 @@ pub(crate) fn delete_bot(
         .iter()
         .position(|b| b.id == id)
         .ok_or_else(|| StoreError::not_found(format!("找不到 Bot `{id}`")))?;
-    let removed = file.bots.remove(pos);
-    save_bots_doc(root, &file)?;
-
+    // Read & validate `bot-rooms.json` before modifying `bots.json` to avoid partial commits.
     let mut rooms_doc = read_rooms(root)?;
+    let removed = file.bots.remove(pos);
+
     let before = rooms_doc.rooms.len();
     let mut rooms_changed = false;
     rooms_doc.rooms.retain_mut(|room| match room.kind {
@@ -838,11 +1011,13 @@ pub(crate) fn delete_bot(
             !room.bots.is_empty()
         }
     });
+    save_bots_doc(root, &file)?;
     if rooms_changed || rooms_doc.rooms.len() != before {
         save_rooms_doc(root, &rooms_doc)?;
     }
 
-    if remove_dir && let Some(target) = deletable_bot_dir(Path::new(&removed.dir), home) {
+    if remove_dir && let Some(target) = deletable_bot_dir(Path::new(&removed.dir), home, &file.bots)
+    {
         fs::remove_dir_all(&target)
             .map_err(|err| StoreError::internal(format!("无法删除 Bot 目录：{err}")))?;
         return Ok(true);
@@ -906,12 +1081,12 @@ pub(crate) fn save_room(root: &Path, payload: &Value) -> Result<Value, StoreErro
     }
     let cwd = opt_nonblank_string(payload, "cwd")?;
     if let Some(path) = &cwd {
-        if !absolute(path) {
+        let dir = Path::new(path);
+        if !dir.is_absolute() || !absolute(path) {
             return Err(StoreError::bad_request(
-                "cwd 必须是无 `.` / `..` 的绝对路径",
+                "cwd 必须是当前平台的绝对路径且不含 `.` / `..`",
             ));
         }
-        let dir = Path::new(path);
         if dir.exists() && !plain_dir(dir) {
             return Err(StoreError::bad_request("cwd 存在但不是安全的普通目录"));
         }
@@ -968,7 +1143,7 @@ pub(crate) fn save_room(root: &Path, payload: &Value) -> Result<Value, StoreErro
         None => rooms_doc.rooms.push(room.clone()),
     }
     save_rooms_doc(root, &rooms_doc)?;
-    let conv_id = room_conversations(root).remove(&room.id);
+    let conv_id = room_conversations(root, &rooms_doc.rooms, &bots_doc.bots).remove(&room.id);
     Ok(room_view(&room, conv_id.as_deref()))
 }
 
@@ -1044,7 +1219,7 @@ pub(crate) fn read_memory_overview(
     let profile_raw = read_regular_bytes(&target_dir, &["PROFILE.md"]).unwrap_or_default();
     let profile_bytes = profile_raw.len();
     let profile = String::from_utf8_lossy(&profile_raw).into_owned();
-    let profile_sha = profile_fingerprint(&target_dir);
+    let profile_sha = sha256_hex(&profile_raw);
     let (facts, dream_needed) = read_log_facts(&target_dir);
     let pending = read_pending(&target_dir);
     let updates = read_updates(&target_dir);

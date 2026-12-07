@@ -18,6 +18,7 @@
   const picked = new Set(); // fact ids checked for promotion
   let recall = { query: "", matches: null };
   let recallTimer = 0;
+  let jobPollTimer = 0;
   let loadSeq = 0, memorySeq = 0;
   let open = null; // the open dialog: { dialog, dirty }
   let view = null; // the page's persistent nodes
@@ -74,6 +75,7 @@
       rooms: h("div.s-card.bot-rooms"),
       tabs: h("div.bot-tabs", { role: "tablist" }),
       memoryError: h("p.s-muted.is-bad", { role: "alert", hidden: true }),
+      dreamProposal: h("div.s-card.bot-dream-proposal"),
       pending: h("div.s-card.bot-pending"),
       usage: h("span.bot-usage"),
       meter: h("i"),
@@ -106,6 +108,7 @@
     });
     v.dreamer.addEventListener("change", () => { dreamBot = v.dreamer.value; });
     v.body = h("div.bot-memory-body", {},
+      v.dreamProposal,
       v.pending,
       h("div.s-card.bot-profile-card", {},
         h("div.bot-card-bar", {}, h("b", {}, L("长期档案", "Profile"), " ", h("code", {}, "PROFILE.md")), v.usage, v.save),
@@ -368,9 +371,13 @@
       confirm: L("删除", "Delete"),
       danger: true,
       submit: async () => {
-        await AN.post("/app/bots/delete", { id: bot.id, remove_dir: Boolean(removeDir.checked) });
+        const wantRemoveDir = Boolean(removeDir.checked);
+        const res = await AN.post("/app/bots/delete", { id: bot.id, remove_dir: wantRemoveDir });
         drafts.delete(bot.id);
         await load();
+        if (wantRemoveDir && res?.removed_dir === false) {
+          say(L("已删除 Bot 配置，非默认目录已保留", "Bot deleted; folder kept"));
+        }
       },
     });
   }
@@ -516,6 +523,7 @@
 
   function renderMemory() {
     const current = memory.view;
+    renderJobs();
     renderPending();
     const text = drafts.get(target)?.text ?? current.profile ?? "";
     if (view.profile.value !== text) view.profile.value = text;
@@ -544,6 +552,67 @@
     view.meter.style.cssText = `width:${Math.min(100, limit ? (bytes / limit) * 100 : 0)}%`;
     view.meter.classList.toggle("over", bytes > limit);
     view.save.disabled = !draft || bytes > limit;
+  }
+
+  function renderJobs() {
+    clearTimeout(jobPollTimer);
+    jobPollTimer = 0;
+    const current = memory?.view;
+    const dreamJob = current?.dream_job || null;
+    const importJob = current?.import_job || null;
+    const rows = [];
+    if (dreamJob?.status === "running") {
+      rows.push(h("div.bot-job-row", {}, h("span.s-muted", {}, L("正在整理记忆…", "Tidying memory…"))));
+    } else if (dreamJob?.status === "ready") {
+      const forgot = (dreamJob.forget_fact_ids || []).length;
+      const where = dreamJob.scope === "shared" ? { scope: "shared" } : { scope: "private", bot: dreamJob.bot };
+      const apply = () => write(async () => {
+        const body = {
+          ...where,
+          new_profile: dreamJob.new_profile ?? undefined,
+          fact_ids: dreamJob.forget_fact_ids || [],
+          summary_text: dreamJob.summary_text || undefined,
+          expected_profile_sha: dreamJob.base_profile_sha || undefined,
+          dream_id: dreamJob.dream_id || undefined,
+          expected_dir: dreamJob.target_dir || undefined,
+        };
+        await AN.post("/app/bots/memory/apply-dream", body);
+        drafts.delete(target);
+        await load();
+        say(L("已应用记忆整理", "Tidy applied"));
+      });
+      const dismiss = () => write(async () => {
+        await AN.post("/app/bots/memory/dismiss-dream", where);
+        await loadMemory();
+      });
+      rows.push(h("div.bot-dream-card", {},
+        h("div.bot-pending-head", {}, L("记忆整理提案", "Tidy proposal"), dreamJob.summary_text ? ` · ${dreamJob.summary_text}` : ""),
+        dreamJob.new_profile ? h("pre.bot-dream-preview", {}, dreamJob.new_profile) : null,
+        forgot > 0 ? h("p.s-muted", {}, L(`拟移除 ${forgot} 条过时日志`, `${forgot} outdated log facts to remove`)) : null,
+        h("div.btn-group", {},
+          button(L("批准应用", "Approve & apply"), apply, {}, ".primary.bot-dream-apply"),
+          button(L("忽略", "Dismiss"), dismiss, {}, ".bot-dream-dismiss"))));
+    } else if (dreamJob?.status === "failed") {
+      const where = dreamJob.scope === "shared" ? { scope: "shared" } : { scope: "private", bot: dreamJob.bot };
+      rows.push(h("div.bot-job-row", {},
+        h("span.is-bad", { role: "alert" }, dreamJob.error || L("整理记忆失败", "Memory tidying failed")),
+        button(L("关闭", "Dismiss"), () => write(async () => {
+          await AN.post("/app/bots/memory/dismiss-dream", where);
+          await loadMemory();
+        }), {}, ".bot-dream-dismiss")));
+    }
+    if (importJob?.status === "running") {
+      rows.push(h("div.bot-job-row", {}, h("span.s-muted", {}, L("正在导入记忆…", "Importing memory…"))));
+    } else if (importJob?.status === "failed") {
+      rows.push(h("div.bot-job-row", {}, h("span.is-bad", { role: "alert" }, importJob.error || L("导入记忆失败", "Memory import failed"))));
+    }
+    view.dreamProposal.replaceChildren(...rows);
+    if (dreamJob?.status === "running" || importJob?.status === "running") {
+      const key = target;
+      jobPollTimer = setTimeout(() => {
+        if (target === key && view) void loadMemory();
+      }, 2000);
+    }
   }
 
   function renderPending() {
@@ -673,6 +742,7 @@
       confirm: L("开始导入", "Import"),
       submit: async () => {
         await AN.post("/app/bots/memory/import", { bot: bot.value, scope: scope.value, raw_text: raw.value });
+        await loadMemory();
         say(L("导入已开始，提议会进入待审", "Import started; proposals will wait for review"));
       },
     }).ok.disabled = true;
@@ -693,6 +763,8 @@
     load,
     hasDrafts: () => drafts.size > 0 || Boolean(open?.dirty),
     discardDrafts() {
+      clearTimeout(jobPollTimer);
+      jobPollTimer = 0;
       drafts.clear();
       closeDialog();
       if (view && memory?.target === target) renderMemory();

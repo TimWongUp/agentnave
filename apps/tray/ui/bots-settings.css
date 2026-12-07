@@ -3,7 +3,7 @@
 .bot-group-head > .s-title { margin: 0 auto 0 2px; }
 .bot-group-head button { height: var(--control-height); padding: 0 12px; font-size: 12.5px; }
 .bot-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
-.bot-cards:empty, .bot-pending:empty { display: none; }
+.bot-cards:empty, .bot-pending:empty, .bot-dream-proposal:empty { display: none; }
 .bot-card { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 14px 16px; }
 .bot-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .bot-name { margin-right: 4px; font-size: 14px; font-weight: 620; overflow-wrap: anywhere; }
@@ -25,6 +25,10 @@
 .bot-pending-item p { flex: 1 1 260px; min-width: 0; font-size: 12.5px; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .bot-pending-item p .badge { margin-right: 6px; }
 .bot-pending-item button { padding: 3px 10px; font-size: 12px; }
+.bot-job-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px var(--row-pad); font-size: 12.5px; }
+.bot-dream-card { display: flex; flex-direction: column; gap: 8px; padding-bottom: 10px; }
+.bot-dream-card > p, .bot-dream-card > .btn-group { padding: 0 var(--row-pad); }
+.bot-dream-preview { max-height: 200px; margin: 0 var(--row-pad); padding: 9px 11px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); font: 11.5px/1.55 var(--mono); white-space: pre-wrap; user-select: text; -webkit-user-select: text; }
 
 .bot-card-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px var(--row-pad); }
 .bot-card-bar b { font-size: 12.5px; }

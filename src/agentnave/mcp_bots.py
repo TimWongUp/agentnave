@@ -39,6 +39,8 @@ from agentnave.bots import (
     BotRoomConfig,
     build_bot_context,
     default_shared_dir,
+    dir_key,
+    ensure_safe_memory_root,
     read_bot_rooms,
     read_bots,
     resolve_within_dir,
@@ -487,7 +489,11 @@ def _select_room_targets(
 
 
 def _verify_existing_bot_room(
-    conversations: Conversations, group_id: str, room: BotRoomConfig, target_ids: list[str]
+    conversations: Conversations,
+    group_id: str,
+    room: BotRoomConfig,
+    bots_by_id: dict[str, BotConfig],
+    target_ids: list[str],
 ) -> None:
     record = conversations.records.get(group_id)
     if record is None:
@@ -500,9 +506,33 @@ def _verify_existing_bot_room(
         raise ToolError(f"conversation_id {group_id!r} is not a bot room.")
     if any(seat.room_id != room.id for seat in state.seats):
         raise ToolError(f"conversation_id {group_id!r} does not belong to bot room {room.id!r}.")
+    if conversations.has_running_round(group_id):
+        raise ToolError("this group already has a running round; wait for or cancel it")
     seat_ids = {seat.id for seat in state.seats}
     if seat_ids != set(room.bots) or not set(target_ids).issubset(seat_ids):
-        raise ToolError(f"conversation_id {group_id!r} members do not match bot room {room.id!r}.")
+        raise ToolError(
+            f"Bot room {room.id!r} configuration changed: members do not match "
+            f"conversation_id {group_id!r}; start a new conversation."
+        )
+    expected_cwd = Path(room.cwd) if room.cwd else bots_by_id[room.bots[0]].local_dir()
+    if not expected_cwd.is_dir():
+        raise ToolError(f"Bot room working directory does not exist: {expected_cwd}")
+    expected_cwd_key = dir_key(str(expected_cwd))
+    for seat in state.seats:
+        bot = bots_by_id[seat.id]
+        expected_options, _ = _bot_provider_options(bot)
+        if (
+            seat.access != room.access
+            or dir_key(seat.cwd) != expected_cwd_key
+            or seat.provider != bot.provider
+            or seat.account != bot.account
+            or dict(seat.provider_options) != expected_options
+            or dir_key(seat.bot_dir or "") != dir_key(str(bot.local_dir()))
+        ):
+            raise ToolError(
+                f"Bot room {room.id!r} configuration changed since conversation {group_id!r} "
+                "was opened; start a new conversation."
+            )
 
 
 async def _prepare_room_seat_channels(
@@ -630,7 +660,7 @@ async def run_bot_room(
     opened: list[GroupSeatPayload] | None = None
     group_id = conversation_id
     if group_id is not None:
-        _verify_existing_bot_room(conversations, group_id, room, target_ids)
+        _verify_existing_bot_room(conversations, group_id, room, bots_by_id, target_ids)
     else:
         group_id, opened = _open_bot_room_show(conversations, room, bots_by_id, manager_session_id)
     bot_contexts, bot_dirs, seat_channels = await _prepare_room_seat_channels(
@@ -747,20 +777,24 @@ async def bot_memory_action(
     root = conversations.root
     if action == "overview":
         target_dir, _scope_key, profile_limit, _ = _memory_target_dir(bot, scope, root)
-        profile_path = resolve_within_dir(target_dir, "PROFILE.md")
-        return {
-            "scope": scope,
-            "bot": bot,
-            "dir": str(target_dir),
-            "profile": _read_optional_text(profile_path),
-            "profile_sha": profile_fingerprint(target_dir),
-            "profile_limit_bytes": profile_limit,
-            "facts": list_log_facts(target_dir),
-            "pending": list_pending(target_dir),
-            "updates": _read_updates(target_dir),
-            "dream_needed": check_dream_needed(target_dir),
-            "export_prompt": IMPORT_EXPORT_PROMPT,
-        }
+        try:
+            ensure_safe_memory_root(target_dir)
+            profile_path = resolve_within_dir(target_dir, "PROFILE.md")
+            return {
+                "scope": scope,
+                "bot": bot,
+                "dir": str(target_dir),
+                "profile": _read_optional_text(profile_path),
+                "profile_sha": profile_fingerprint(target_dir),
+                "profile_limit_bytes": profile_limit,
+                "facts": list_log_facts(target_dir),
+                "pending": list_pending(target_dir),
+                "updates": _read_updates(target_dir),
+                "dream_needed": check_dream_needed(target_dir),
+                "export_prompt": IMPORT_EXPORT_PROMPT,
+            }
+        except (OSError, ValueError) as exc:
+            raise ToolError(str(exc)) from exc
     if action == "resolve_pending":
         if not item_id or decision is None:
             raise ToolError(
@@ -792,9 +826,12 @@ async def bot_memory_action(
         if not bot or not query or not query.strip():
             raise ToolError("recall requires bot and a non-empty query.")
         config = _resolve_registered_bot(bot, root)
-        matches = recall_memories(
-            config.local_dir(), default_shared_dir(config), query, limit=limit
-        )
+        try:
+            matches = recall_memories(
+                config.local_dir(), default_shared_dir(config), query, limit=limit
+            )
+        except (OSError, ValueError) as exc:
+            raise ToolError(str(exc)) from exc
         return {"matches": matches}
     if action == "apply_dream":
         target_dir, scope_key, profile_limit, _ = _memory_target_dir(bot, scope, root)
@@ -841,8 +878,10 @@ async def bot_memory_action(
                 title = f"导入记忆 · {config.name or config.id}"
             else:
                 target_dir, _scope_key, limit_bytes, _ = _memory_target_dir(bot, scope, root)
+                ensure_safe_memory_root(target_dir)
                 if scope == "shared":
                     target_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    ensure_safe_memory_root(target_dir)
                 dream_run_id, backup_dir, base_profile_sha, task_prompt = prepare_dream(
                     target_dir,
                     profile_limit_bytes=limit_bytes,

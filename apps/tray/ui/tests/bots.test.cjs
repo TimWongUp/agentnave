@@ -346,3 +346,43 @@ test("the sidebar lists rooms with their running dot and waiting count, and open
   assert.deepEqual(plain(page.run("went")), ["/chat/?botRoom=squad", "/settings/#bots"]);
   assert.equal(page.rooms.nodes("没有这个").length, 0);
 });
+
+test("memory center renders Dream proposal for explicit approval and warns when folder is kept on delete", async () => {
+  const page = await settings({
+    "/app/bots/memory": () => ({
+      profile: "档案", profile_sha: "sha-shared", profile_bytes: 6, profile_limit_bytes: 4096, dream_needed: false,
+      facts: [{ date: "2026-12-01", fact_id: "f-00000001", text: "旧日志", file: "a" }],
+      pending: [], updates: [], export_prompt: "导出五类记忆",
+      dream_job: {
+        key: "shared",
+        scope: "shared",
+        bot: "reviewer",
+        target_dir: "/tmp/bots/_shared",
+        invocation_id: "inv-dream",
+        dream_id: "dream-1",
+        base_profile_sha: "sha-shared",
+        status: "ready",
+        new_profile: "- 精简后的全局档案\n",
+        forget_fact_ids: ["f-00000001"],
+        summary_text: "合并 2 条全局日志",
+      },
+    }),
+    "/app/bots/memory/apply-dream": { ok: true, profile_updated: true },
+    "/app/bots/delete": { ok: true, removed_dir: false },
+  });
+  assert.match(page.$(".bot-dream-preview").textContent, /精简后的全局档案/);
+  await page.click(".bot-dream-apply");
+  assert.deepEqual(bodies(page, "/app/bots/memory/apply-dream"), [{
+    scope: "shared",
+    new_profile: "- 精简后的全局档案\n",
+    fact_ids: ["f-00000001"],
+    summary_text: "合并 2 条全局日志",
+    expected_profile_sha: "sha-shared",
+    dream_id: "dream-1",
+    expected_dir: "/tmp/bots/_shared",
+  }]);
+  await page.click(".bot-delete");
+  page.$("dialog.bot-dialog input[name=remove_dir]").check();
+  await page.click("dialog.bot-dialog .bot-dialog-ok");
+  assert.match(page.$(".bot-toast").textContent, /已保留/);
+});

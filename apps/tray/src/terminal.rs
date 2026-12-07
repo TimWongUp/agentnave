@@ -76,6 +76,8 @@ struct Running {
     pending: usize,
     /// The named account it runs as; None for the default account.
     account: Option<Active>,
+    /// `(data_root, bot_id)` when this terminal was opened as a Bot tuning terminal.
+    bot: Option<(PathBuf, String)>,
 }
 
 impl Running {
@@ -216,6 +218,7 @@ struct Start<'a> {
     /// The named or clean account to run as; None for the default account.
     account: Option<Active>,
     clean: bool,
+    bot: Option<(PathBuf, String)>,
 }
 
 impl Terminals {
@@ -534,6 +537,7 @@ impl Terminals {
             light: payload["light"].as_bool().unwrap_or(false),
             account,
             clean: false,
+            bot: None,
         })
     }
 
@@ -586,6 +590,7 @@ impl Terminals {
                     dir: clean_account.dir,
                 }),
                 clean: true,
+                bot: Some((root.to_path_buf(), bot_id.to_owned())),
             },
             &[],
             &[],
@@ -672,6 +677,7 @@ impl Terminals {
                 light: payload["light"].as_bool().unwrap_or(false),
                 account,
                 clean: false,
+                bot: None,
             },
             &args,
             &[],
@@ -687,7 +693,7 @@ impl Terminals {
     /// Starts an ended terminal's CLI again in its folder, in its place: continuing the chat it
     /// was the boss of when its CLI can, else afresh as a new agent.
     fn restart(&self, id: Option<u64>, attach: &Attach) -> Response {
-        let (provider, cwd, workspaces, account) = {
+        let (provider, cwd, workspaces, account, bot) = {
             let state = self.lock();
             let Some(running) = state.open.iter().find(|running| Some(running.id) == id) else {
                 return Response::error(404, "找不到这个终端");
@@ -700,38 +706,50 @@ impl Terminals {
                 running.cwd.clone(),
                 running.workspaces.clone(),
                 running.account.clone(),
+                running.bot.clone(),
             )
         };
-        let resume = workspaces
-            .last()
-            .filter(|_| session::resumes(&provider))
-            .map(|workspace| self.continuable_chat(workspace, &provider, account.as_ref()))
-            .transpose();
-        let resume = match resume {
-            Ok(resume) => resume,
-            Err(refusal) => return refusal,
-        };
-        if let Some(chat) = &resume
-            && let Some(refusal) = self.unless_elsewhere(&chat.key, attach)
-        {
-            return refusal;
-        }
-        // Continuing keeps the workspaces it was the boss of; a fresh start is a new agent.
-        let kept = if resume.is_some() {
-            workspaces
+        let reply = if let Some((bot_root, bot_id)) = bot {
+            self.start_bot(
+                &bot_root,
+                &bot_id,
+                Some(u64::from(attach.size.0)),
+                Some(u64::from(attach.size.1)),
+                attach.light,
+            )
         } else {
-            Vec::new()
+            let resume = workspaces
+                .last()
+                .filter(|_| session::resumes(&provider))
+                .map(|workspace| self.continuable_chat(workspace, &provider, account.as_ref()))
+                .transpose();
+            let resume = match resume {
+                Ok(resume) => resume,
+                Err(refusal) => return refusal,
+            };
+            if let Some(chat) = &resume
+                && let Some(refusal) = self.unless_elsewhere(&chat.key, attach)
+            {
+                return refusal;
+            }
+            // Continuing keeps the workspaces it was the boss of; a fresh start is a new agent.
+            let kept = if resume.is_some() {
+                workspaces
+            } else {
+                Vec::new()
+            };
+            self.launch(Start {
+                provider: &provider,
+                cwd,
+                size: attach.size,
+                resume: resume.as_ref().map(|chat| chat.id.as_str()),
+                workspaces: kept,
+                light: attach.light,
+                account,
+                clean: false,
+                bot: None,
+            })
         };
-        let reply = self.launch(Start {
-            provider: &provider,
-            cwd,
-            size: attach.size,
-            resume: resume.as_ref().map(|chat| chat.id.as_str()),
-            workspaces: kept,
-            light: attach.light,
-            account,
-            clean: false,
-        });
         if reply.status == 200 {
             let mut state = self.lock();
             let mut removed = Vec::new();
@@ -798,6 +816,7 @@ impl Terminals {
             light: attach.light,
             account,
             clean: false,
+            bot: None,
         });
         if reply.status == 200 {
             // An ended terminal of this chat gives way to the new one.
@@ -880,6 +899,7 @@ impl Terminals {
             light,
             account,
             clean,
+            bot,
         } = start;
         let Some(program) = installed_path(provider) else {
             return Response::error(400, "这个 CLI 没有安装");
@@ -961,6 +981,7 @@ impl Terminals {
             started: SystemTime::now(),
             pending: 0,
             account,
+            bot,
         };
         let described = running.describe(root);
         state.open.push(running);

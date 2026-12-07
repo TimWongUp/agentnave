@@ -53,6 +53,7 @@ fn test_ctx<'a>(root: &'a Path, home: &Path, runtime: &'a BotRuntime) -> Request
         tool_dirs: None,
         runtime,
         terminals: None,
+        reader: None,
         models_override: Some(json!({
             "claude": [{"id": "sonnet", "label": "Sonnet"}],
             "codex": [{"id": "o3", "label": "o3"}],
@@ -157,7 +158,7 @@ fn bot_crud_validates_clean_accounts_writes_persona_and_safely_deletes_dirs() {
     assert_eq!(resp.status, 200, "{}", String::from_utf8_lossy(&resp.body));
     let created = parse_body(&resp);
     assert_eq!(created["ok"], true);
-    let default_dir = home.join(".agentnave-bots/writer");
+    let default_dir = home.join(".agentnave-bots").join("writer");
     assert!(default_dir.is_dir());
     assert_eq!(created["bot"]["dir"], default_dir.display().to_string());
     assert_eq!(created["bot"]["persona_filename"], "CLAUDE.md");
@@ -396,12 +397,46 @@ fn bot_rooms_crud_cascades_on_bot_delete_and_backfills_conversation_id() {
     );
     assert_eq!(resp.status, 200);
 
-    // Seed agentnave.db with bot-room conversations and verify latest conversation_id backfill.
+    // Seed agentnave.db with bot-room conversations and verify latest matching conversation_id backfill.
     let db = crate::db::create(&root);
-    let seats_old = json!([{"id": "alpha", "room_id": "team-room"}]).to_string();
-    let seats_new =
-        json!([{"id": "alpha", "room_id": "team-room"}, {"id": "beta", "room_id": "team-room"}])
-            .to_string();
+    let alpha_dir = home.join(".agentnave-bots").join("alpha");
+    let beta_dir = home.join(".agentnave-bots").join("beta");
+    let seats_old = json!([
+        {
+            "id": "alpha",
+            "room_id": "team-room",
+            "provider": "claude",
+            "account": "a1",
+            "provider_options": {"model": "sonnet"},
+            "cwd": home,
+            "access": "write",
+            "bot_dir": alpha_dir
+        }
+    ])
+    .to_string();
+    let seats_new = json!([
+        {
+            "id": "alpha",
+            "room_id": "team-room",
+            "provider": "claude",
+            "account": "a1",
+            "provider_options": {"model": "sonnet"},
+            "cwd": home,
+            "access": "write",
+            "bot_dir": alpha_dir
+        },
+        {
+            "id": "beta",
+            "room_id": "team-room",
+            "provider": "codex",
+            "account": "a2",
+            "provider_options": {"model": "o3"},
+            "cwd": home,
+            "access": "write",
+            "bot_dir": beta_dir
+        }
+    ])
+    .to_string();
     db.execute(
         "INSERT INTO conversations (id, kind, title, created, host, host_source, review, isolated, seats, sessions, rev) \
          VALUES ('conv-old', 'show', '团队群', '2026-12-01T00:00:00Z', 'bot-room', 'unknown', 0, 0, ?1, '{}', 1)",
@@ -424,6 +459,50 @@ fn bot_rooms_crud_cascades_on_bot_delete_and_backfills_conversation_id() {
         .find(|r| r["id"] == "team-room")
         .unwrap();
     assert_eq!(team["conversation_id"], "conv-new");
+
+    // Switching `team-room` from write -> read invalidates the stale write conversation backfill.
+    let switched = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/rooms/save",
+        Some("1"),
+        json!({
+            "original_id": "team-room",
+            "id": "team-room",
+            "kind": "group",
+            "title": "团队群",
+            "bots": ["alpha", "beta"],
+            "lead_bot": "alpha",
+            "cwd": home,
+            "access": "read"
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    assert_eq!(switched.status, 200);
+    assert!(parse_body(&switched)["room"]["conversation_id"].is_null());
+
+    // Restore write so subsequent assertions see the room intact before deletion checks.
+    let restored = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/rooms/save",
+        Some("1"),
+        json!({
+            "original_id": "team-room",
+            "id": "team-room",
+            "kind": "group",
+            "title": "团队群",
+            "bots": ["alpha", "beta"],
+            "lead_bot": "alpha",
+            "cwd": home,
+            "access": "write"
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    assert_eq!(restored.status, 200);
+    assert_eq!(parse_body(&restored)["room"]["conversation_id"], "conv-new");
     let dm = state["rooms"]
         .as_array()
         .unwrap()
@@ -1250,7 +1329,7 @@ fn resolve_launcher_prefers_active_launcher_then_uv_tools() {
 }
 
 #[test]
-fn parse_dream_output_handles_fenced_json_and_plain_markdown() {
+fn parse_dream_output_requires_structured_json_and_rejects_plain_text() {
     let fenced = super::client::parse_dream_output(
         "整理完成：\n```json\n{\"new_profile\": \"- 精简档案\", \"forget_fact_ids\": [\"f-12345678\"], \"summary_text\": \"合并 3 条日志\"}\n```",
     )
@@ -1259,10 +1338,211 @@ fn parse_dream_output_handles_fenced_json_and_plain_markdown() {
     assert_eq!(fenced.forget_fact_ids, vec!["f-12345678"]);
     assert_eq!(fenced.summary_text.as_deref(), Some("合并 3 条日志"));
 
-    let plain = super::client::parse_dream_output("- 纯文本新档案\n").unwrap();
-    assert_eq!(plain.new_profile.as_deref(), Some("- 纯文本新档案"));
-    assert!(plain.forget_fact_ids.is_empty());
-    assert!(plain.summary_text.is_some());
-
+    // Plain markdown or non-structured prose must never be treated as a PROFILE.md overwrite.
+    assert!(super::client::parse_dream_output("- 纯文本新档案\n").is_none());
+    assert!(super::client::parse_dream_output("{\"summary_text\": \"only summary\"}").is_none());
     assert!(super::client::parse_dream_output("   ").is_none());
+}
+
+#[test]
+fn store_rejects_overlapping_dirs_corrupt_rooms_on_delete_and_multibyte_log_lines() {
+    // 1. Multi-byte UTF-8 across byte offset 10 must never panic `parse_fact_line`.
+    assert!(store::parse_fact_line("- [中文日期测试长度超过十字节] [f-12345678] text").is_none());
+    assert!(store::parse_fact_line("- [2026-12-01] [f-12345678] 正常记录").is_some());
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    seed_clean_accounts(&root, &home);
+    let runtime = BotRuntime::default();
+    let ctx = test_ctx(&root, &home, &runtime);
+
+    // 2. Reject current-platform non-absolute paths (e.g. Windows drive on Unix).
+    #[cfg(unix)]
+    {
+        let win_bot = json!({
+            "id": "winpath",
+            "description": "bad",
+            "provider": "claude",
+            "account": "a1",
+            "model": "sonnet",
+            "dir": r"C:\bots\winpath",
+        });
+        let resp = request_with(
+            &ctx,
+            "POST",
+            "/app/bots/save",
+            Some("1"),
+            win_bot.to_string().as_bytes(),
+        );
+        assert_eq!(resp.status, 400);
+    }
+
+    // 3. Create parent bot, then verify nested child dir & case-alias dir are rejected.
+    let parent_dir = home.join(".agentnave-bots").join("parent");
+    let r1 = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/save",
+        Some("1"),
+        json!({
+            "id": "parent",
+            "description": "parent",
+            "provider": "claude",
+            "account": "a1",
+            "model": "sonnet",
+            "dir": parent_dir,
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    assert_eq!(r1.status, 200);
+
+    let nested = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/save",
+        Some("1"),
+        json!({
+            "id": "child",
+            "description": "child",
+            "provider": "claude",
+            "account": "a1",
+            "model": "sonnet",
+            "dir": parent_dir.join("nested"),
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    assert_eq!(nested.status, 400);
+
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        let alias = request_with(
+            &ctx,
+            "POST",
+            "/app/bots/save",
+            Some("1"),
+            json!({
+                "id": "parent-alias",
+                "description": "alias",
+                "provider": "claude",
+                "account": "a1",
+                "model": "sonnet",
+                "dir": home.join(".agentnave-bots").join("PARENT"),
+            })
+            .to_string()
+            .as_bytes(),
+        );
+        assert_eq!(alias.status, 400);
+    }
+
+    // 4. Corrupt bot-rooms.json blocks delete_bot before mutating bots.json.
+    fs::write(root.join("bot-rooms.json"), "{corrupt").unwrap();
+    let bad_del = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/delete",
+        Some("1"),
+        json!({ "id": "parent", "remove_dir": true })
+            .to_string()
+            .as_bytes(),
+    );
+    assert_eq!(bad_del.status, 409);
+    assert!(store::find_bot(&root, "parent").is_ok());
+    assert!(parent_dir.is_dir());
+
+    // 5. Custom-dir bot uses the single canonical `_shared` directory.
+    fs::remove_file(root.join("bot-rooms.json")).unwrap();
+    let custom_dir = temp.path().join("elsewhere").join("custom");
+    let r2 = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/save",
+        Some("1"),
+        json!({
+            "id": "custom",
+            "description": "custom dir",
+            "provider": "claude",
+            "account": "a1",
+            "model": "sonnet",
+            "dir": custom_dir,
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    assert_eq!(r2.status, 200);
+    let shared_for_none = parse_body(&request_with(
+        &ctx,
+        "GET",
+        "/app/bots/memory?scope=shared",
+        None,
+        b"",
+    ));
+    let shared_for_custom = parse_body(&request_with(
+        &ctx,
+        "GET",
+        "/app/bots/memory?scope=shared&bot=custom",
+        None,
+        b"",
+    ));
+    assert_eq!(shared_for_none["dir"], shared_for_custom["dir"]);
+}
+
+#[test]
+fn merge_wait_overflow_reassembles_fragmented_prompts_and_live_promotes_stage() {
+    let mut first = json!({
+        "rounds": [{
+            "round_id": "r-1",
+            "status": "running",
+            "seats": [{
+                "seat_id": "alpha",
+                "invocation_id": "inv-1",
+                "status": "running"
+            }]
+        }],
+        "updates": []
+    });
+    let full_overflow = json!({
+        "round_id": "r-1",
+        "seat_id": "alpha",
+        "prompts": [{
+            "prompt_id": "p-long",
+            "kind": "permission",
+            "tool_name": "Bash",
+            "tool_input": "echo very long command"
+        }]
+    })
+    .to_string();
+    let mid = full_overflow.len() / 2;
+    super::client::merge_wait_overflow(
+        &mut first,
+        vec![
+            json!({ "item": 1, "part": 2, "json_fragment": &full_overflow[mid..] }),
+            json!({ "item": 1, "part": 1, "json_fragment": &full_overflow[..mid] }),
+        ],
+    );
+    let prompts = first["rounds"][0]["seats"][0]["prompts"]
+        .as_array()
+        .unwrap();
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts[0]["prompt_id"], "p-long");
+
+    // Live tail promotes running seat stage from reading -> working.
+    let mut room = super::client::RoomRuntime::new("dm");
+    room.conversation_id = Some("conv-live".to_owned());
+    room.running = true;
+    room.seat_stages
+        .insert("alpha".to_owned(), "reading".to_owned());
+    let runtime = BotRuntime::default();
+    runtime.insert_room_for_test("dm", room);
+    let mut live_seats = std::collections::HashMap::new();
+    let mut conv_map = std::collections::HashMap::new();
+    conv_map.insert(
+        "alpha".to_owned(),
+        json!({ "output": "正在回复中...", "doing": "message" }),
+    );
+    live_seats.insert("conv-live".to_owned(), conv_map);
+    let snap = runtime.snapshot_rooms_with_live(&live_seats);
+    assert_eq!(snap["rooms"]["dm"]["seat_stages"]["alpha"], "working");
 }

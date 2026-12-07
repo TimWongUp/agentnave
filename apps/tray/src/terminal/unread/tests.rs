@@ -22,6 +22,7 @@ fn running_terminal(
         started: SystemTime::now(),
         pending: 0,
         account: None,
+        bot: None,
     }
 }
 

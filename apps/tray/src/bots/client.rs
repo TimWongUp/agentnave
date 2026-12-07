@@ -15,7 +15,9 @@ use tauri::{AppHandle, Manager};
 const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(30);
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 const WAIT_TIMEOUT: Duration = Duration::from_secs(330);
-const SHUTDOWN_GRACE: Duration = Duration::from_millis(1500);
+// Exceeds the MCP server's 2s graceful shutdown window so `relay` + inner server exit cleanly.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(4);
+const MAX_WAIT_PAGES: usize = 64;
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct QueuedMessage {
@@ -55,6 +57,8 @@ pub(crate) struct RoomRuntime {
     committed_seats: HashSet<String>,
     #[serde(skip)]
     starting: bool,
+    #[serde(skip)]
+    cancel_pending: bool,
 }
 
 impl RoomRuntime {
@@ -70,7 +74,45 @@ impl RoomRuntime {
             last_error: None,
             committed_seats: HashSet::new(),
             starting: false,
+            cancel_pending: false,
         }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct DreamJob {
+    pub key: String,
+    pub scope: String,
+    pub bot: String,
+    pub target_dir: String,
+    pub invocation_id: String,
+    pub dream_id: Option<String>,
+    pub base_profile_sha: Option<String>,
+    pub backup: Option<String>,
+    pub status: String,
+    pub new_profile: Option<String>,
+    pub forget_fact_ids: Vec<String>,
+    pub summary_text: Option<String>,
+    pub error: Option<String>,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct ImportJob {
+    pub key: String,
+    pub scope: String,
+    pub bot: String,
+    pub invocation_id: String,
+    pub status: String,
+    pub error: Option<String>,
+    pub updated_at: String,
+}
+
+pub(crate) fn memory_job_key(scope: &str, bot: Option<&str>) -> String {
+    if scope == "shared" {
+        "shared".to_owned()
+    } else {
+        format!("private:{}", bot.unwrap_or_default().trim())
     }
 }
 
@@ -92,7 +134,11 @@ impl Default for BotRuntime {
         Self {
             inner: Arc::new(BotRuntimeInner {
                 client: Mutex::new(None),
+                spawn_lock: Mutex::new(()),
+                in_flight_spawns: Mutex::new(Vec::new()),
                 rooms: Mutex::new(HashMap::new()),
+                dream_jobs: Mutex::new(HashMap::new()),
+                import_jobs: Mutex::new(HashMap::new()),
                 stopping: AtomicBool::new(false),
                 next_queue_id: AtomicU64::new(1),
                 launcher_override: Mutex::new(None),
@@ -103,7 +149,11 @@ impl Default for BotRuntime {
 
 struct BotRuntimeInner {
     client: Mutex<Option<Arc<McpClient>>>,
+    spawn_lock: Mutex<()>,
+    in_flight_spawns: Mutex<Vec<Arc<McpClient>>>,
     rooms: Mutex<HashMap<String, RoomRuntime>>,
+    dream_jobs: Mutex<HashMap<String, DreamJob>>,
+    import_jobs: Mutex<HashMap<String, ImportJob>>,
     stopping: AtomicBool,
     next_queue_id: AtomicU64,
     launcher_override: Mutex<Option<PathBuf>>,
@@ -144,7 +194,7 @@ struct McpClient {
 }
 
 impl McpClient {
-    fn spawn(launcher: &Path, data_root: &Path) -> Result<Arc<Self>, String> {
+    fn spawn_process(launcher: &Path, data_root: &Path) -> Result<Arc<Self>, String> {
         let mut cmd = Command::new(launcher);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -212,10 +262,6 @@ impl McpClient {
             }
         });
 
-        if let Err(err) = client.initialize() {
-            client.shutdown();
-            return Err(err);
-        }
         Ok(client)
     }
 
@@ -256,15 +302,15 @@ impl McpClient {
     }
 
     fn request(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, String> {
-        if !self.alive.load(Ordering::SeqCst) {
-            return Err("本地服务连接已断开".to_owned());
-        }
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = mpsc::channel();
-        self.pending
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(id, tx);
+        {
+            let mut pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
+            if !self.alive.load(Ordering::SeqCst) {
+                return Err("本地服务连接已断开".to_owned());
+            }
+            pending.insert(id, tx);
+        }
         let payload = json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -382,6 +428,12 @@ impl McpClient {
     }
 }
 
+impl Drop for McpClient {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
 fn extract_tool_error(result: &Value) -> String {
     let joined: Vec<&str> = result["content"]
         .as_array()
@@ -475,6 +527,15 @@ impl BotRuntime {
         rt
     }
 
+    #[cfg(test)]
+    pub(crate) fn insert_room_for_test(&self, room_id: &str, room: RoomRuntime) {
+        self.inner
+            .rooms
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(room_id.to_owned(), room);
+    }
+
     pub(crate) fn shutdown_now(&self) {
         self.inner.shutdown_now();
     }
@@ -497,15 +558,36 @@ impl BotRuntime {
         app_data: Option<PathBuf>,
         tool_dirs: Option<ToolDirs>,
         bot_id: String,
+        scope: String,
         invocation_id: String,
     ) {
         if crate::PREVIEW || invocation_id.trim().is_empty() {
             return;
         }
+        let key = memory_job_key(&scope, Some(&bot_id));
+        {
+            let mut jobs = self
+                .inner
+                .import_jobs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            jobs.insert(
+                key.clone(),
+                ImportJob {
+                    key: key.clone(),
+                    scope: scope.clone(),
+                    bot: bot_id.clone(),
+                    invocation_id: invocation_id.clone(),
+                    status: "running".to_owned(),
+                    error: None,
+                    updated_at: crate::update::rfc3339(SystemTime::now()),
+                },
+            );
+        }
         let inner = Arc::clone(&self.inner);
         thread::spawn(move || {
             let manager_session_id = format!("tray-bot-memory:{bot_id}");
-            let _ = wait_for_task_output(
+            let outcome = wait_for_task_output(
                 &inner,
                 &root,
                 app_data.as_deref(),
@@ -513,6 +595,22 @@ impl BotRuntime {
                 &invocation_id,
                 &manager_session_id,
             );
+            let mut jobs = inner.import_jobs.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(job) = jobs.get_mut(&key)
+                && job.invocation_id == invocation_id
+            {
+                match outcome {
+                    Ok(_) => {
+                        job.status = "done".to_owned();
+                        job.error = None;
+                    }
+                    Err(err) => {
+                        job.status = "failed".to_owned();
+                        job.error = Some(err);
+                    }
+                }
+                job.updated_at = crate::update::rfc3339(SystemTime::now());
+            }
         });
     }
 
@@ -524,69 +622,175 @@ impl BotRuntime {
         tool_dirs: Option<ToolDirs>,
         bot_id: String,
         scope: String,
+        target_dir: String,
         invocation_id: String,
         dream_id: Option<String>,
         base_profile_sha: Option<String>,
+        backup: Option<String>,
     ) {
         if crate::PREVIEW || invocation_id.trim().is_empty() {
             return;
         }
+        let key = memory_job_key(&scope, Some(&bot_id));
+        {
+            let mut jobs = self
+                .inner
+                .dream_jobs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            jobs.insert(
+                key.clone(),
+                DreamJob {
+                    key: key.clone(),
+                    scope: scope.clone(),
+                    bot: bot_id.clone(),
+                    target_dir,
+                    invocation_id: invocation_id.clone(),
+                    dream_id,
+                    base_profile_sha,
+                    backup,
+                    status: "running".to_owned(),
+                    new_profile: None,
+                    forget_fact_ids: Vec::new(),
+                    summary_text: None,
+                    error: None,
+                    updated_at: crate::update::rfc3339(SystemTime::now()),
+                },
+            );
+        }
         let inner = Arc::clone(&self.inner);
         thread::spawn(move || {
             let manager_session_id = format!("tray-bot-memory:{bot_id}");
-            let Some(output) = wait_for_task_output(
+            let outcome = wait_for_task_output(
                 &inner,
                 &root,
                 app_data.as_deref(),
                 tool_dirs.as_ref(),
                 &invocation_id,
                 &manager_session_id,
-            ) else {
-                return;
-            };
-            let Some(parsed) = parse_dream_output(&output) else {
-                return;
-            };
-            let mut args = Map::new();
-            args.insert("action".into(), json!("apply_dream"));
-            args.insert("scope".into(), json!(scope));
-            args.insert("bot".into(), json!(bot_id));
-            if let Some(profile) = parsed.new_profile {
-                args.insert("new_profile".into(), json!(profile));
-            }
-            if !parsed.forget_fact_ids.is_empty() {
-                args.insert("fact_ids".into(), json!(parsed.forget_fact_ids));
-            }
-            if let Some(summary) = parsed.summary_text {
-                args.insert("summary_text".into(), json!(summary));
-            }
-            if let Some(sha) = base_profile_sha.filter(|s| !s.trim().is_empty()) {
-                args.insert("expected_profile_sha".into(), json!(sha));
-            }
-            if let Some(did) = dream_id.filter(|s| !s.trim().is_empty()) {
-                args.insert("dream_id".into(), json!(did));
-            }
-            let _ = inner.call_tool(
-                &root,
-                app_data.as_deref(),
-                tool_dirs.as_ref(),
-                "bot_memory_action",
-                Value::Object(args),
-                CALL_TIMEOUT,
             );
+            let mut jobs = inner.dream_jobs.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(job) = jobs.get_mut(&key)
+                && job.invocation_id == invocation_id
+            {
+                match outcome {
+                    Ok(output) => match parse_dream_output(&output) {
+                        Some(parsed) => {
+                            // ADR-0144: never silently overwrite PROFILE.md or shared memory;
+                            // stage the parsed proposal for explicit human approval.
+                            job.status = "ready".to_owned();
+                            job.new_profile = parsed.new_profile;
+                            job.forget_fact_ids = parsed.forget_fact_ids;
+                            job.summary_text = parsed.summary_text;
+                            job.error = None;
+                        }
+                        None => {
+                            job.status = "failed".to_owned();
+                            job.error = Some(
+                                "整理结果不是有效的结构化 JSON 提案，已中止自动填充以保护原档案"
+                                    .to_owned(),
+                            );
+                        }
+                    },
+                    Err(err) => {
+                        job.status = "failed".to_owned();
+                        job.error = Some(err);
+                    }
+                }
+                job.updated_at = crate::update::rfc3339(SystemTime::now());
+            }
         });
     }
 
-    pub(crate) fn snapshot_rooms(&self) -> Value {
-        let rooms = self
-            .inner
-            .rooms
+    pub(crate) fn dream_job(&self, scope: &str, bot: Option<&str>) -> Option<DreamJob> {
+        let key = memory_job_key(scope, bot);
+        self.inner
+            .dream_jobs
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .clone();
+            .get(&key)
+            .cloned()
+    }
+
+    pub(crate) fn import_job(&self, scope: &str, bot: Option<&str>) -> Option<ImportJob> {
+        let key = memory_job_key(scope, bot);
+        self.inner
+            .import_jobs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&key)
+            .cloned()
+    }
+
+    pub(crate) fn clear_dream_job(&self, scope: &str, bot: Option<&str>) {
+        let key = memory_job_key(scope, bot);
+        self.inner
+            .dream_jobs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&key);
+    }
+
+    pub(crate) fn clear_room_conversation(&self, room_id: &str) {
+        let mut rooms = self.inner.rooms.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(room) = rooms.get_mut(room_id)
+            && !room.running
+            && !room.starting
+        {
+            room.conversation_id = None;
+        }
+    }
+
+    pub(crate) fn clear_all_idle_room_conversations(&self) {
+        let mut rooms = self.inner.rooms.lock().unwrap_or_else(|p| p.into_inner());
+        for room in rooms.values_mut() {
+            if !room.running && !room.starting {
+                room.conversation_id = None;
+            }
+        }
+    }
+
+    pub(crate) fn snapshot_rooms_with_live(
+        &self,
+        live_seats: &HashMap<String, HashMap<String, Value>>,
+    ) -> Value {
+        let mut rooms = self.inner.rooms.lock().unwrap_or_else(|p| p.into_inner());
+        for room in rooms.values_mut() {
+            if !room.running {
+                continue;
+            }
+            let Some(cid) = room.conversation_id.as_deref() else {
+                continue;
+            };
+            let Some(seats) = live_seats.get(cid) else {
+                continue;
+            };
+            for (seat_id, tail) in seats {
+                let active_output = tail["output"]
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty())
+                    || tail["output_at"]
+                        .as_str()
+                        .is_some_and(|s| !s.trim().is_empty())
+                    || tail["tools"].as_array().is_some_and(|arr| !arr.is_empty())
+                    || tail["doing"]
+                        .as_str()
+                        .is_some_and(|d| !d.trim().is_empty() && d != "reading");
+                if active_output {
+                    let current = room.seat_stages.get(seat_id).map(String::as_str);
+                    if matches!(current, None | Some("reading" | "idle")) {
+                        room.committed_seats.insert(seat_id.clone());
+                        room.seat_stages
+                            .insert(seat_id.clone(), "working".to_owned());
+                    }
+                }
+            }
+        }
+        let snapshot = rooms.clone();
+        drop(rooms);
         json!({
             "preview": crate::PREVIEW,
-            "rooms": rooms,
+            "rooms": snapshot,
         })
     }
 
@@ -618,7 +822,7 @@ impl BotRuntime {
             {
                 room.conversation_id = Some(cid.clone());
             }
-            if room.active_round_id.is_some() || room.starting {
+            if room.active_round_id.is_some() || room.starting || !room.queued_messages.is_empty() {
                 let seq = self.inner.next_queue_id.fetch_add(1, Ordering::SeqCst);
                 let queue_id = format!("q-{seq}");
                 room.queued_messages.push(QueuedMessage {
@@ -629,15 +833,28 @@ impl BotRuntime {
                     is_winding_down,
                     created_at: crate::update::rfc3339(SystemTime::now()),
                 });
+                let runtime_snapshot = room.clone();
+                let need_drain = room.active_round_id.is_none() && !room.starting;
+                drop(rooms);
+                if need_drain {
+                    BotRuntimeInner::maybe_drain_queue(
+                        Arc::clone(&self.inner),
+                        root.to_path_buf(),
+                        app_data,
+                        tool_dirs,
+                        room_id.to_owned(),
+                    );
+                }
                 return Ok(SendOutcome {
                     queued: true,
                     queue_id: Some(queue_id),
-                    group_id: room.conversation_id.clone(),
-                    round_id: room.active_round_id.clone(),
-                    runtime: room.clone(),
+                    group_id: runtime_snapshot.conversation_id.clone(),
+                    round_id: runtime_snapshot.active_round_id.clone(),
+                    runtime: runtime_snapshot,
                 });
             }
             room.starting = true;
+            room.cancel_pending = false;
             room.last_error = None;
         }
 
@@ -680,7 +897,16 @@ impl BotRuntime {
                     runtime,
                 })
             }
-            Err(err) => Err(err),
+            Err(err) => {
+                BotRuntimeInner::maybe_drain_queue(
+                    Arc::clone(&self.inner),
+                    root.to_path_buf(),
+                    app_data,
+                    tool_dirs,
+                    room_id.to_owned(),
+                );
+                Err(err)
+            }
         }
     }
 
@@ -700,17 +926,25 @@ impl BotRuntime {
             let room = rooms
                 .entry(room_id.to_owned())
                 .or_insert_with(|| RoomRuntime::new(room_id));
+            let before = room.queued_messages.len();
             room.queued_messages.retain(|msg| msg.queue_id != qid);
+            if room.queued_messages.len() == before {
+                return Err("该排队消息已开始发送或不存在，如需中止请点击停止当前轮次".into());
+            }
             return Ok(room.clone());
         }
 
-        let active_round_id = {
+        let (active_round_id, was_starting) = {
             let mut rooms = self.inner.rooms.lock().unwrap_or_else(|p| p.into_inner());
             let room = rooms
                 .entry(room_id.to_owned())
                 .or_insert_with(|| RoomRuntime::new(room_id));
             room.queued_messages.clear();
-            room.active_round_id.clone()
+            let starting = room.starting;
+            if starting && room.active_round_id.is_none() {
+                room.cancel_pending = true;
+            }
+            (room.active_round_id.clone(), starting)
         };
 
         if let Some(round_id) = active_round_id {
@@ -737,6 +971,7 @@ impl BotRuntime {
                 }
                 room.active_round_id = None;
                 room.running = false;
+                room.cancel_pending = false;
                 room.pending_prompts.clear();
                 room.committed_seats.clear();
             }
@@ -747,6 +982,9 @@ impl BotRuntime {
         let room = rooms
             .entry(room_id.to_owned())
             .or_insert_with(|| RoomRuntime::new(room_id));
+        if was_starting && room.starting {
+            room.running = false;
+        }
         Ok(room.clone())
     }
 
@@ -812,15 +1050,36 @@ impl BotRuntimeInner {
         if crate::PREVIEW {
             return Err("预览版只读：不会启动本地服务通道".into());
         }
-        if self.stopping.load(Ordering::SeqCst) {
-            return Err("应用正在退出".into());
-        }
-        let mut guard = self.client.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(existing) = guard.as_ref()
-            && existing.is_alive()
         {
-            return Ok(Arc::clone(existing));
+            let guard = self.client.lock().unwrap_or_else(|p| p.into_inner());
+            if self.stopping.load(Ordering::SeqCst) {
+                return Err("应用正在退出".into());
+            }
+            if let Some(existing) = guard.as_ref()
+                && existing.is_alive()
+            {
+                return Ok(Arc::clone(existing));
+            }
         }
+
+        // Serialize cold starts without blocking `shutdown_now()` (which never locks `spawn_lock`).
+        let _spawn_guard = self.spawn_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let dead_client = {
+            let mut guard = self.client.lock().unwrap_or_else(|p| p.into_inner());
+            if self.stopping.load(Ordering::SeqCst) {
+                return Err("应用正在退出".into());
+            }
+            if let Some(existing) = guard.as_ref()
+                && existing.is_alive()
+            {
+                return Ok(Arc::clone(existing));
+            }
+            guard.take()
+        };
+        if let Some(dead) = dead_client {
+            dead.shutdown();
+        }
+
         let override_path = self
             .launcher_override
             .lock()
@@ -830,8 +1089,43 @@ impl BotRuntimeInner {
             Some(path) => path,
             None => resolve_launcher(app_data, tool_dirs)?,
         };
-        let spawned = McpClient::spawn(&launcher, root)?;
-        *guard = Some(Arc::clone(&spawned));
+        let spawned = McpClient::spawn_process(&launcher, root)?;
+        {
+            let mut in_flight = self
+                .in_flight_spawns
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if self.stopping.load(Ordering::SeqCst) {
+                drop(in_flight);
+                spawned.shutdown();
+                return Err("应用正在退出".into());
+            }
+            in_flight.push(Arc::clone(&spawned));
+        }
+        let init_res = spawned.initialize();
+        {
+            let mut in_flight = self
+                .in_flight_spawns
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            in_flight.retain(|c| !Arc::ptr_eq(c, &spawned));
+        }
+        if let Err(err) = init_res {
+            spawned.shutdown();
+            return Err(err);
+        }
+
+        let mut guard = self.client.lock().unwrap_or_else(|p| p.into_inner());
+        if self.stopping.load(Ordering::SeqCst) {
+            drop(guard);
+            spawned.shutdown();
+            return Err("应用正在退出".into());
+        }
+        let replaced = guard.replace(Arc::clone(&spawned));
+        drop(guard);
+        if let Some(old) = replaced {
+            old.shutdown();
+        }
         Ok(spawned)
     }
 
@@ -847,12 +1141,19 @@ impl BotRuntimeInner {
         let client = self.get_client(root, app_data, tool_dirs)?;
         let result = client.call_tool(name, arguments, timeout);
         if result.is_err() && !client.is_alive() {
-            let mut guard = self.client.lock().unwrap_or_else(|p| p.into_inner());
-            if guard
-                .as_ref()
-                .is_some_and(|current| Arc::ptr_eq(current, &client))
-            {
-                *guard = None;
+            let removed = {
+                let mut guard = self.client.lock().unwrap_or_else(|p| p.into_inner());
+                if guard
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &client))
+                {
+                    guard.take()
+                } else {
+                    None
+                }
+            };
+            if let Some(dead) = removed {
+                dead.shutdown();
             }
         }
         result
@@ -861,8 +1162,17 @@ impl BotRuntimeInner {
     fn shutdown_now(&self) {
         self.stopping.store(true, Ordering::SeqCst);
         let client = self.client.lock().unwrap_or_else(|p| p.into_inner()).take();
+        let initializing: Vec<Arc<McpClient>> = self
+            .in_flight_spawns
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .drain(..)
+            .collect();
         if let Some(client) = client {
             client.shutdown();
+        }
+        for pending in initializing {
+            pending.shutdown();
         }
     }
 
@@ -890,32 +1200,71 @@ impl BotRuntimeInner {
                         .and_then(|room| room.conversation_id.clone())
                 })
         };
-        let mut args = Map::new();
-        args.insert("room_id".into(), json!(room_id));
-        args.insert("prompt".into(), json!(prompt));
-        if let Some(list) = mentions.filter(|m| !m.is_empty()) {
-            args.insert("mentions".into(), json!(list));
-        }
-        args.insert("all_members".into(), json!(all_members));
-        args.insert("is_winding_down".into(), json!(is_winding_down));
-        if let Some(cid) = effective_cid {
-            args.insert("conversation_id".into(), json!(cid));
-        }
-        args.insert("wait".into(), json!(false));
-        args.insert(
-            "manager_session_id".into(),
-            json!(format!("tray-bot-room:{room_id}")),
-        );
+        let build_args = |cid: Option<&str>| {
+            let mut args = Map::new();
+            args.insert("room_id".into(), json!(room_id));
+            args.insert("prompt".into(), json!(prompt));
+            if let Some(list) = mentions.as_ref().filter(|m| !m.is_empty()) {
+                args.insert("mentions".into(), json!(list));
+            }
+            args.insert("all_members".into(), json!(all_members));
+            args.insert("is_winding_down".into(), json!(is_winding_down));
+            if let Some(cid) = cid {
+                args.insert("conversation_id".into(), json!(cid));
+            }
+            args.insert("wait".into(), json!(false));
+            args.insert(
+                "manager_session_id".into(),
+                json!(format!("tray-bot-room:{room_id}")),
+            );
+            Value::Object(args)
+        };
 
-        let res = match self.call_tool(
+        let first_attempt = self.call_tool(
             root,
             app_data,
             tool_dirs,
             "run_bot_room",
-            Value::Object(args),
+            build_args(effective_cid.as_deref()),
             CALL_TIMEOUT,
-        ) {
+        );
+        let res = match first_attempt {
             Ok(val) => val,
+            Err(err)
+                if effective_cid.is_some()
+                    && err.to_ascii_lowercase().contains("configuration changed") =>
+            {
+                // Room or Bot config changed since the previous conversation; open a fresh one
+                // so updated read-only permissions, members, cwd, or accounts take effect cleanly.
+                {
+                    let mut rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
+                    if let Some(room) = rooms.get_mut(room_id) {
+                        room.conversation_id = None;
+                    }
+                }
+                match self.call_tool(
+                    root,
+                    app_data,
+                    tool_dirs,
+                    "run_bot_room",
+                    build_args(None),
+                    CALL_TIMEOUT,
+                ) {
+                    Ok(val) => val,
+                    Err(retry_err) => {
+                        let mut rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
+                        let room = rooms
+                            .entry(room_id.to_owned())
+                            .or_insert_with(|| RoomRuntime::new(room_id));
+                        room.starting = false;
+                        room.running = false;
+                        room.cancel_pending = false;
+                        room.active_round_id = None;
+                        room.last_error = Some(retry_err.clone());
+                        return Err(retry_err);
+                    }
+                }
+            }
             Err(err) => {
                 let mut rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
                 let room = rooms
@@ -923,6 +1272,7 @@ impl BotRuntimeInner {
                     .or_insert_with(|| RoomRuntime::new(room_id));
                 room.starting = false;
                 room.running = false;
+                room.cancel_pending = false;
                 room.active_round_id = None;
                 room.last_error = Some(err.clone());
                 return Err(err);
@@ -934,31 +1284,99 @@ impl BotRuntimeInner {
         let round_id = round["round_id"].as_str().map(str::to_owned);
         let finished = is_round_finished(round);
 
-        let mut rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
-        let room = rooms
-            .entry(room_id.to_owned())
-            .or_insert_with(|| RoomRuntime::new(room_id));
-        room.starting = false;
-        if let Some(gid) = &group_id {
-            room.conversation_id = Some(gid.clone());
-        }
-        room.committed_seats.clear();
-        room.pending_prompts.clear();
-        room.seat_stages.clear();
-        room.last_error = None;
-        if round.is_object() {
-            apply_round_update(room, round);
-        }
-        if !finished && let Some(rid) = &round_id {
-            room.active_round_id = Some(rid.clone());
-            room.running = true;
-        } else {
-            room.active_round_id = None;
-            room.running = false;
-            room.pending_prompts.clear();
+        let (cancel_now, snapshot) = {
+            let mut rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
+            let room = rooms
+                .entry(room_id.to_owned())
+                .or_insert_with(|| RoomRuntime::new(room_id));
+            room.starting = false;
+            if let Some(gid) = &group_id {
+                room.conversation_id = Some(gid.clone());
+            }
             room.committed_seats.clear();
+            room.pending_prompts.clear();
+            room.seat_stages.clear();
+            room.last_error = None;
+            if round.is_object() {
+                apply_round_update(room, round);
+            }
+            let cancel_requested = room.cancel_pending;
+            room.cancel_pending = false;
+            if cancel_requested {
+                room.active_round_id = None;
+                room.running = false;
+                room.pending_prompts.clear();
+                room.committed_seats.clear();
+                for stage in room.seat_stages.values_mut() {
+                    if matches!(stage.as_str(), "reading" | "working") {
+                        *stage = "failed".to_owned();
+                    }
+                }
+                (
+                    (!finished).then(|| round_id.clone()).flatten(),
+                    room.clone(),
+                )
+            } else if !finished && let Some(rid) = &round_id {
+                room.active_round_id = Some(rid.clone());
+                room.running = true;
+                (None, room.clone())
+            } else {
+                room.active_round_id = None;
+                room.running = false;
+                room.pending_prompts.clear();
+                room.committed_seats.clear();
+                (None, room.clone())
+            }
+        };
+        if let Some(rid) = cancel_now {
+            let _ = self.call_tool(
+                root,
+                app_data,
+                tool_dirs,
+                "cancel",
+                json!({ "id": rid }),
+                CALL_TIMEOUT,
+            );
         }
-        Ok((group_id, round_id, room.clone()))
+        Ok((group_id, round_id, snapshot))
+    }
+
+    fn take_next_queued(&self, room_id: &str) -> Option<(QueuedMessage, Option<String>)> {
+        let mut rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
+        let room = rooms.get_mut(room_id)?;
+        if room.active_round_id.is_some() || room.starting || room.queued_messages.is_empty() {
+            return None;
+        }
+        room.starting = true;
+        room.cancel_pending = false;
+        Some((room.queued_messages.remove(0), room.conversation_id.clone()))
+    }
+
+    fn drain_until_running(
+        &self,
+        root: &Path,
+        app_data: Option<&Path>,
+        tool_dirs: Option<&ToolDirs>,
+        room_id: &str,
+    ) -> Option<String> {
+        while !self.stopping.load(Ordering::SeqCst) {
+            let (msg, cid) = self.take_next_queued(room_id)?;
+            if let Ok((_, Some(rid), runtime)) = self.start_round(
+                root,
+                app_data,
+                tool_dirs,
+                room_id,
+                &msg.prompt,
+                msg.mentions,
+                msg.all_members,
+                msg.is_winding_down,
+                cid.as_deref(),
+            ) && runtime.running
+            {
+                return Some(rid);
+            }
+        }
+        None
     }
 
     fn maybe_drain_queue(
@@ -968,35 +1386,22 @@ impl BotRuntimeInner {
         tool_dirs: Option<ToolDirs>,
         room_id: String,
     ) {
-        let next = {
-            let mut rooms = inner.rooms.lock().unwrap_or_else(|p| p.into_inner());
-            let Some(room) = rooms.get_mut(&room_id) else {
-                return;
-            };
-            if room.active_round_id.is_some() || room.starting || room.queued_messages.is_empty() {
-                return;
-            }
-            room.starting = true;
-            Some((room.queued_messages.remove(0), room.conversation_id.clone()))
+        let has_work = {
+            let rooms = inner.rooms.lock().unwrap_or_else(|p| p.into_inner());
+            rooms.get(&room_id).is_some_and(|room| {
+                room.active_round_id.is_none() && !room.starting && !room.queued_messages.is_empty()
+            })
         };
-        if let Some((msg, cid)) = next {
-            thread::spawn(move || {
-                if let Ok((_, Some(rid), runtime)) = inner.start_round(
-                    &root,
-                    app_data.as_deref(),
-                    tool_dirs.as_ref(),
-                    &room_id,
-                    &msg.prompt,
-                    msg.mentions,
-                    msg.all_members,
-                    msg.is_winding_down,
-                    cid.as_deref(),
-                ) && runtime.running
-                {
-                    Self::spawn_wait_loop(inner, root, app_data, tool_dirs, room_id, rid);
-                }
-            });
+        if !has_work {
+            return;
         }
+        thread::spawn(move || {
+            if let Some(rid) =
+                inner.drain_until_running(&root, app_data.as_deref(), tool_dirs.as_ref(), &room_id)
+            {
+                Self::spawn_wait_loop(inner, root, app_data, tool_dirs, room_id, rid);
+            }
+        });
     }
 
     fn spawn_wait_loop(
@@ -1023,17 +1428,17 @@ impl BotRuntimeInner {
                         break;
                     }
                 }
-                let waited = inner.call_tool(
+                let waited = wait_and_collect_pages(
+                    &inner,
                     &root,
                     app_data.as_deref(),
                     tool_dirs.as_ref(),
-                    "wait",
                     json!({
                         "ids": [round_id],
                         "wait_seconds": 270,
                         "manager_session_id": manager_session_id,
                     }),
-                    WAIT_TIMEOUT,
+                    &manager_session_id,
                 );
                 let val = match waited {
                     Ok(v) => v,
@@ -1056,11 +1461,21 @@ impl BotRuntimeInner {
                                 }
                             }
                         }
+                        drop(rooms);
+                        if let Some(new_rid) = inner.drain_until_running(
+                            &root,
+                            app_data.as_deref(),
+                            tool_dirs.as_ref(),
+                            &room_id,
+                        ) {
+                            round_id = new_rid;
+                            continue;
+                        }
                         break;
                     }
                 };
 
-                let next_queued = {
+                let finished = {
                     let mut rooms = inner.rooms.lock().unwrap_or_else(|p| p.into_inner());
                     let Some(room) = rooms.get_mut(&room_id) else {
                         break;
@@ -1075,41 +1490,27 @@ impl BotRuntimeInner {
                     if round_obj.is_object() {
                         apply_round_update(room, round_obj);
                     }
-                    let finished = is_round_finished(round_obj) || val["all_finished"] == true;
-                    if !finished {
-                        continue;
+                    let done = is_round_finished(round_obj) || val["all_finished"] == true;
+                    if done {
+                        room.active_round_id = None;
+                        room.running = false;
+                        room.pending_prompts.clear();
+                        room.committed_seats.clear();
                     }
-                    room.active_round_id = None;
-                    room.running = false;
-                    room.pending_prompts.clear();
-                    room.committed_seats.clear();
-                    if room.queued_messages.is_empty() {
-                        None
-                    } else {
-                        room.starting = true;
-                        Some((room.queued_messages.remove(0), room.conversation_id.clone()))
-                    }
+                    done
                 };
 
-                let Some((next_msg, cid)) = next_queued else {
-                    break;
-                };
-                match inner.start_round(
+                if !finished {
+                    continue;
+                }
+                match inner.drain_until_running(
                     &root,
                     app_data.as_deref(),
                     tool_dirs.as_ref(),
                     &room_id,
-                    &next_msg.prompt,
-                    next_msg.mentions,
-                    next_msg.all_members,
-                    next_msg.is_winding_down,
-                    cid.as_deref(),
                 ) {
-                    Ok((_, Some(new_round_id), runtime)) if runtime.running => {
-                        round_id = new_round_id;
-                    }
-                    Ok(_) => break,
-                    Err(_) => break,
+                    Some(new_round_id) => round_id = new_round_id,
+                    None => break,
                 }
             }
         });
@@ -1232,6 +1633,168 @@ pub(crate) struct ParsedDream {
     pub summary_text: Option<String>,
 }
 
+fn merge_object_fields(target: &mut Map<String, Value>, source: &Map<String, Value>) {
+    for (key, value) in source {
+        if matches!(
+            key.as_str(),
+            "round_id" | "seat_id" | "invocation_id" | "field"
+        ) {
+            continue;
+        }
+        if matches!(
+            key.as_str(),
+            "prompts" | "worker_asks" | "follow_up" | "file_conflicts" | "warnings"
+        ) && let Some(src_arr) = value.as_array()
+        {
+            let entry = target
+                .entry(key.clone())
+                .or_insert_with(|| Value::Array(Vec::new()));
+            if let Some(dst_arr) = entry.as_array_mut() {
+                dst_arr.extend(src_arr.iter().cloned());
+                continue;
+            }
+        }
+        target.insert(key.clone(), value.clone());
+    }
+}
+
+pub(crate) fn merge_wait_overflow(first: &mut Value, raw_items: Vec<Value>) {
+    let mut fragments: HashMap<u64, Vec<(u64, String)>> = HashMap::new();
+    let mut items: Vec<Value> = Vec::new();
+    for item in raw_items {
+        if let Some(item_no) = item.get("item").and_then(Value::as_u64)
+            && let Some(part_no) = item.get("part").and_then(Value::as_u64)
+            && let Some(chunk) = item.get("json_fragment").and_then(Value::as_str)
+        {
+            fragments
+                .entry(item_no)
+                .or_default()
+                .push((part_no, chunk.to_owned()));
+        } else {
+            items.push(item);
+        }
+    }
+    let mut ordered_frags: Vec<(u64, Vec<(u64, String)>)> = fragments.into_iter().collect();
+    ordered_frags.sort_by_key(|(no, _)| *no);
+    for (_, mut parts) in ordered_frags {
+        parts.sort_by_key(|(part, _)| *part);
+        let joined: String = parts.into_iter().map(|(_, s)| s).collect();
+        if let Ok(parsed) = serde_json::from_str::<Value>(&joined) {
+            items.push(parsed);
+        }
+    }
+
+    for item in items {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        if let Some(extra_updates) = obj.get("updates").and_then(Value::as_array) {
+            if let Some(dst) = first.get_mut("updates").and_then(Value::as_array_mut) {
+                dst.extend(extra_updates.iter().cloned());
+            }
+            continue;
+        }
+        if let Some(extra_rounds) = obj.get("rounds").and_then(Value::as_array) {
+            if let Some(dst) = first.get_mut("rounds").and_then(Value::as_array_mut) {
+                dst.extend(extra_rounds.iter().cloned());
+            }
+            continue;
+        }
+        if let Some(round_id) = obj.get("round_id").and_then(Value::as_str) {
+            if let Some(rounds) = first.get_mut("rounds").and_then(Value::as_array_mut)
+                && let Some(round) = rounds
+                    .iter_mut()
+                    .find(|r| r["round_id"].as_str() == Some(round_id))
+            {
+                if let Some(seat_id) = obj.get("seat_id").and_then(Value::as_str) {
+                    if let Some(seats) = round.get_mut("seats").and_then(Value::as_array_mut)
+                        && let Some(seat) = seats
+                            .iter_mut()
+                            .find(|s| s["seat_id"].as_str() == Some(seat_id))
+                        && let Some(seat_map) = seat.as_object_mut()
+                    {
+                        merge_object_fields(seat_map, obj);
+                    }
+                } else if let Some(round_map) = round.as_object_mut() {
+                    merge_object_fields(round_map, obj);
+                }
+            }
+            continue;
+        }
+        if let Some(inv_id) = obj.get("invocation_id").and_then(Value::as_str)
+            && let Some(updates) = first.get_mut("updates").and_then(Value::as_array_mut)
+            && let Some(update) = updates
+                .iter_mut()
+                .find(|u| u["invocation_id"].as_str() == Some(inv_id))
+            && let Some(update_map) = update.as_object_mut()
+        {
+            merge_object_fields(update_map, obj);
+        }
+    }
+}
+
+fn wait_and_collect_pages(
+    inner: &BotRuntimeInner,
+    root: &Path,
+    app_data: Option<&Path>,
+    tool_dirs: Option<&ToolDirs>,
+    first_args: Value,
+    manager_session_id: &str,
+) -> Result<Value, String> {
+    let mut first = inner.call_tool(root, app_data, tool_dirs, "wait", first_args, WAIT_TIMEOUT)?;
+    let mut cursor = first["cursor"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let mut overflow = Vec::new();
+    let mut pages = 0usize;
+    while let Some(cur) = cursor {
+        if pages >= MAX_WAIT_PAGES || inner.stopping.load(Ordering::SeqCst) {
+            break;
+        }
+        pages += 1;
+        let page = inner.call_tool(
+            root,
+            app_data,
+            tool_dirs,
+            "wait",
+            json!({
+                "cursor": cur,
+                "manager_session_id": manager_session_id,
+            }),
+            CALL_TIMEOUT,
+        )?;
+        if let Some(items) = page["transport_items"].as_array() {
+            overflow.extend(items.iter().cloned());
+        }
+        cursor = page["cursor"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+    }
+    if !overflow.is_empty() {
+        merge_wait_overflow(&mut first, overflow);
+    }
+    Ok(first)
+}
+
+fn read_attachment_output(root: &Path, attachment_path: &str) -> Result<String, String> {
+    let path = Path::new(attachment_path);
+    if !path.is_absolute() || !super::store::plain_file(path) {
+        return Err("附件结果文件不存在或不可安全读取".into());
+    }
+    let attach_root = root.join("attachments");
+    if !super::store::plain_dir(&attach_root) {
+        return Err("附件根目录不可用".into());
+    }
+    let base_real = std::fs::canonicalize(&attach_root).unwrap_or(attach_root);
+    let file_real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if !file_real.starts_with(&base_real) {
+        return Err("附件结果路径越界".into());
+    }
+    std::fs::read_to_string(path).map_err(|err| format!("无法读取附件结果：{err}"))
+}
+
 fn wait_for_task_output(
     inner: &BotRuntimeInner,
     root: &Path,
@@ -1239,35 +1802,54 @@ fn wait_for_task_output(
     tool_dirs: Option<&ToolDirs>,
     invocation_id: &str,
     manager_session_id: &str,
-) -> Option<String> {
+) -> Result<String, String> {
     loop {
         if inner.stopping.load(Ordering::SeqCst) {
-            return None;
+            return Err("应用正在退出".into());
         }
-        let val = inner
-            .call_tool(
-                root,
-                app_data,
-                tool_dirs,
-                "wait",
-                json!({
-                    "ids": [invocation_id],
-                    "wait_seconds": 270,
-                    "manager_session_id": manager_session_id,
-                }),
-                WAIT_TIMEOUT,
-            )
-            .ok()?;
+        let val = wait_and_collect_pages(
+            inner,
+            root,
+            app_data,
+            tool_dirs,
+            json!({
+                "ids": [invocation_id],
+                "wait_seconds": 270,
+                "manager_session_id": manager_session_id,
+            }),
+            manager_session_id,
+        )?;
         let update = val["updates"]
             .as_array()
-            .and_then(|items| items.first())
+            .and_then(|items| {
+                items
+                    .iter()
+                    .find(|u| u["invocation_id"].as_str() == Some(invocation_id))
+                    .or_else(|| items.first())
+            })
             .unwrap_or(&Value::Null);
         let status = update["status"].as_str().unwrap_or("");
         if status == "succeeded" {
-            return update["output"].as_str().map(str::to_owned);
+            if let Some(text) = update["output"].as_str().filter(|s| !s.trim().is_empty()) {
+                return Ok(text.to_owned());
+            }
+            if let Some(attach) = update["attachment_path"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+            {
+                return read_attachment_output(root, attach);
+            }
+            return Err("任务已完成，但未能读取返回结果".into());
         }
-        if matches!(status, "failed" | "cancelled" | "blocked") || val["all_finished"] == true {
-            return None;
+        if matches!(status, "failed" | "cancelled" | "blocked") {
+            let reason = update["error"]["message"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(status);
+            return Err(format!("后台任务失败：{reason}"));
+        }
+        if val["all_finished"] == true {
+            return Err("后台任务已结束但未返回成功状态".into());
         }
     }
 }
@@ -1338,7 +1920,9 @@ pub(crate) fn parse_dream_output(raw: &str) -> Option<ParsedDream> {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
-        if new_profile.is_some() || !forget_fact_ids.is_empty() || summary_text.is_some() {
+        if new_profile.as_deref().is_some_and(|s| !s.trim().is_empty())
+            || !forget_fact_ids.is_empty()
+        {
             return Some(ParsedDream {
                 new_profile,
                 forget_fact_ids,
@@ -1346,9 +1930,5 @@ pub(crate) fn parse_dream_output(raw: &str) -> Option<ParsedDream> {
             });
         }
     }
-    Some(ParsedDream {
-        new_profile: Some(trimmed.to_owned()),
-        forget_fact_ids: Vec::new(),
-        summary_text: Some("完成长期记忆整理".to_owned()),
-    })
+    None
 }

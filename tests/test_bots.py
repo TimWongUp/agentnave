@@ -241,3 +241,21 @@ def test_bots_file_rejects_dot_segments_and_reserved_shared_dir(bad_dir: str) ->
     }
     with pytest.raises(ValueError):
         BotsFile.model_validate(payload)
+
+
+def test_resolve_within_dir_rejects_symlinked_root_and_ancestor(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    linked_shared = tmp_path / ".agentnave-bots" / "_shared"
+    linked_shared.parent.mkdir(parents=True)
+    try:
+        linked_shared.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("Symlinks are unavailable")
+    with pytest.raises(ValueError, match="symlink"):
+        resolve_within_dir(linked_shared, "PROFILE.md")
+
+    linked_parent = tmp_path / "linked-parent"
+    linked_parent.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(ValueError, match="symlink"):
+        resolve_within_dir(linked_parent / "bot-a", "PROFILE.md")

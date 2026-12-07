@@ -16,6 +16,7 @@ pub(crate) struct RequestContext<'a> {
     pub tool_dirs: Option<ToolDirs>,
     pub runtime: &'a BotRuntime,
     pub terminals: Option<&'a Terminals>,
+    pub reader: Option<&'a Reader>,
     pub models_override: Option<Value>,
 }
 
@@ -40,6 +41,7 @@ pub(crate) fn request(
         tool_dirs: reader.tool_dirs(),
         runtime: &runtime,
         terminals: Some(&terminals),
+        reader: Some(reader),
         models_override: None,
     };
     request_with(&ctx, method, path, action, body)
@@ -66,7 +68,13 @@ pub(crate) fn request_with(
         (_, "/app/bots/memory") => Response::error(405, "此路由只接受 GET"),
         ("GET", "/app/bots/memory/recall") => get_recall(ctx, query),
         (_, "/app/bots/memory/recall") => Response::error(405, "此路由只接受 GET"),
-        ("GET", "/app/bots/rooms/runtime") => Response::json(&ctx.runtime.snapshot_rooms()),
+        ("GET", "/app/bots/rooms/runtime") => {
+            let live_seats = match ctx.reader {
+                Some(reader) => reader.live_conversation_seats(),
+                None => Reader::new(ctx.root.to_path_buf()).live_conversation_seats(),
+            };
+            Response::json(&ctx.runtime.snapshot_rooms_with_live(&live_seats))
+        }
         (_, "/app/bots/rooms/runtime") => Response::error(405, "此路由只接受 GET"),
 
         (_, "/app/bots/save") => {
@@ -110,6 +118,9 @@ pub(crate) fn request_with(
         }),
         (_, "/app/bots/memory/apply-dream") => response::post(method, action, body, |payload| {
             post_memory_apply_dream(ctx, &payload)
+        }),
+        (_, "/app/bots/memory/dismiss-dream") => response::post(method, action, body, |payload| {
+            post_memory_dismiss_dream(ctx, &payload)
         }),
         _ => Response::not_found(),
     }
@@ -170,7 +181,21 @@ fn get_memory(ctx: &RequestContext<'_>, query: &str) -> Response {
     let scope = query_param(query, "scope").unwrap_or_else(|| "private".to_owned());
     let bot = query_param(query, "bot");
     match store::read_memory_overview(ctx.root, &ctx.home, bot.as_deref(), &scope) {
-        Ok(value) => Response::json(&value),
+        Ok(mut value) => {
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert(
+                    "dream_job".into(),
+                    serde_json::to_value(ctx.runtime.dream_job(&scope, bot.as_deref()))
+                        .unwrap_or(Value::Null),
+                );
+                obj.insert(
+                    "import_job".into(),
+                    serde_json::to_value(ctx.runtime.import_job(&scope, bot.as_deref()))
+                        .unwrap_or(Value::Null),
+                );
+            }
+            Response::json(&value)
+        }
         Err(err) => store_error(err),
     }
 }
@@ -195,7 +220,10 @@ fn get_recall(ctx: &RequestContext<'_>, query: &str) -> Response {
 
 fn post_save_bot(ctx: &RequestContext<'_>, payload: &Value) -> Response {
     match store::save_bot(ctx.root, &ctx.home, payload) {
-        Ok(bot) => Response::json(&json!({ "ok": true, "bot": bot })),
+        Ok(bot) => {
+            ctx.runtime.clear_all_idle_room_conversations();
+            Response::json(&json!({ "ok": true, "bot": bot }))
+        }
         Err(err) => store_error(err),
     }
 }
@@ -218,7 +246,15 @@ fn post_delete_bot(ctx: &RequestContext<'_>, payload: &Value) -> Response {
 
 fn post_save_room(ctx: &RequestContext<'_>, payload: &Value) -> Response {
     match store::save_room(ctx.root, payload) {
-        Ok(room) => Response::json(&json!({ "ok": true, "room": room })),
+        Ok(room) => {
+            if let Some(id) = room["id"].as_str() {
+                ctx.runtime.clear_room_conversation(id);
+            }
+            if let Some(orig) = payload["original_id"].as_str() {
+                ctx.runtime.clear_room_conversation(orig);
+            }
+            Response::json(&json!({ "ok": true, "room": room }))
+        }
         Err(err) => store_error(err),
     }
 }
@@ -310,6 +346,7 @@ fn post_rooms_cancel(ctx: &RequestContext<'_>, payload: &Value) -> Response {
         queue_id,
     ) {
         Ok(runtime) => Response::json(&json!({ "ok": true, "runtime": runtime })),
+        Err(err) if queue_id.is_some() => Response::error(409, &err),
         Err(err) => Response::error(500, &err),
     }
 }
@@ -519,6 +556,7 @@ fn post_memory_import(ctx: &RequestContext<'_>, payload: &Value) -> Response {
             ctx.app_data.clone(),
             ctx.tool_dirs.clone(),
             bot.to_owned(),
+            scope.to_owned(),
             inv_id.to_owned(),
         );
     }
@@ -543,6 +581,11 @@ fn post_memory_dream(ctx: &RequestContext<'_>, payload: &Value) -> Response {
     if !matches!(scope, "private" | "shared") {
         return Response::error(400, "scope 仅支持 private 或 shared");
     }
+    let (target_dir, _) = match store::resolve_memory_target(ctx.root, &ctx.home, Some(bot), scope)
+    {
+        Ok(target) => target,
+        Err(err) => return store_error(err),
+    };
     let mut args = Map::new();
     args.insert("action".into(), json!("start_dream"));
     args.insert("bot".into(), json!(bot));
@@ -559,6 +602,7 @@ fn post_memory_dream(ctx: &RequestContext<'_>, payload: &Value) -> Response {
     let invocation_id = res.get("invocation_id").cloned().unwrap_or(Value::Null);
     let dream_id = res.get("dream_id").cloned().unwrap_or(Value::Null);
     let base_profile_sha = res.get("base_profile_sha").cloned().unwrap_or(Value::Null);
+    let backup = res.get("backup").cloned().unwrap_or(Value::Null);
     if let Some(inv_id) = invocation_id.as_str() {
         ctx.runtime.spawn_dream_wait(
             ctx.root.to_path_buf(),
@@ -566,9 +610,11 @@ fn post_memory_dream(ctx: &RequestContext<'_>, payload: &Value) -> Response {
             ctx.tool_dirs.clone(),
             bot.to_owned(),
             scope.to_owned(),
+            target_dir.display().to_string(),
             inv_id.to_owned(),
             dream_id.as_str().map(str::to_owned),
             base_profile_sha.as_str().map(str::to_owned),
+            backup.as_str().map(str::to_owned),
         );
     }
     Response::json(&json!({
@@ -576,7 +622,7 @@ fn post_memory_dream(ctx: &RequestContext<'_>, payload: &Value) -> Response {
         "invocation_id": invocation_id,
         "dream_id": dream_id,
         "base_profile_sha": base_profile_sha,
-        "backup": res.get("backup").cloned().unwrap_or(Value::Null),
+        "backup": backup,
     }))
 }
 
@@ -589,8 +635,18 @@ fn post_memory_apply_dream(ctx: &RequestContext<'_>, payload: &Value) -> Respons
         Ok(b) => b,
         Err(reply) => return reply,
     };
-    if let Err(err) = store::resolve_memory_target(ctx.root, &ctx.home, bot, scope) {
-        return store_error(err);
+    let (target_dir, _) = match store::resolve_memory_target(ctx.root, &ctx.home, bot, scope) {
+        Ok(target) => target,
+        Err(err) => return store_error(err),
+    };
+    let expected_dir = match opt_nonblank(payload, "expected_dir") {
+        Ok(d) => d,
+        Err(reply) => return reply,
+    };
+    if let Some(expected) = expected_dir
+        && super::dir_key(expected) != super::dir_key(&target_dir.display().to_string())
+    {
+        return Response::error(409, "目标记忆目录已变更，请重新整理记忆后再批准");
     }
     let new_profile = match payload.get("new_profile") {
         None | Some(Value::Null) => None,
@@ -639,6 +695,7 @@ fn post_memory_apply_dream(ctx: &RequestContext<'_>, payload: &Value) -> Respons
         Ok(val) => val,
         Err(reply) => return reply,
     };
+    ctx.runtime.clear_dream_job(scope, bot);
     Response::json(&json!({
         "ok": true,
         "already_applied": res["already_applied"].as_bool().unwrap_or(false),
@@ -646,4 +703,20 @@ fn post_memory_apply_dream(ctx: &RequestContext<'_>, payload: &Value) -> Respons
         "forgotten": res.get("forgotten").and_then(Value::as_array).cloned().unwrap_or_default(),
         "backup": res.get("backup").cloned().unwrap_or(Value::Null),
     }))
+}
+
+fn post_memory_dismiss_dream(ctx: &RequestContext<'_>, payload: &Value) -> Response {
+    let scope = match req_nonblank(payload, "scope") {
+        Ok(s) => s,
+        Err(reply) => return reply,
+    };
+    let bot = match opt_nonblank(payload, "bot") {
+        Ok(b) => b,
+        Err(reply) => return reply,
+    };
+    if !matches!(scope, "private" | "shared") {
+        return Response::error(400, "scope 仅支持 private 或 shared");
+    }
+    ctx.runtime.clear_dream_job(scope, bot);
+    Response::json(&json!({ "ok": true }))
 }

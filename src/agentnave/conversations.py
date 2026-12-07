@@ -286,6 +286,10 @@ class Conversations(ConversationStore):
             self.adopt(group)
         return super()._group(group_id)
 
+    def has_running_round(self, group_id: str) -> bool:
+        group = self._groups.get(group_id)
+        return group is not None and group.active is not None
+
     def run(
         self,
         group_id: str,

@@ -63,6 +63,17 @@ def codex_auto_source(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(codex, "_WINDOWS_DESKTOP_CODEX_PATHS", ())
 
 
+@pytest.fixture(autouse=True)
+def isolate_bots_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Never touch the user's real ~/.agentnave-bots during tests.
+    from agentnave import bots
+
+    def _bots_root(home: Path | None = None) -> Path:
+        return (home if home is not None else tmp_path) / ".agentnave-bots"
+
+    monkeypatch.setattr(bots, "default_bots_root", _bots_root)
+
+
 FAKE_AGY_ACP = r"""
 import json, os, sys
 

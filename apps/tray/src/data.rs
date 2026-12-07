@@ -625,6 +625,27 @@ impl Reader {
             .flat_map(|(_, conversations)| conversations)
             .collect()
     }
+
+    /// Active seat live tails from fresh `live/*.json` files, keyed by conversation_id -> seat_id.
+    pub(crate) fn live_conversation_seats(&self) -> HashMap<String, HashMap<String, Value>> {
+        let mut out = HashMap::new();
+        for (conv_id, live) in self.live() {
+            if let Some(seats) = live
+                .payload
+                .get("conversations")
+                .and_then(|c| c.get(&conv_id))
+                .and_then(|v| v.get("seats"))
+                .and_then(Value::as_object)
+            {
+                let map = seats
+                    .iter()
+                    .map(|(seat_id, tail)| (seat_id.clone(), tail.clone()))
+                    .collect();
+                out.insert(conv_id, map);
+            }
+        }
+        out
+    }
 }
 
 fn live_fresh(modified: SystemTime, now: SystemTime) -> bool {

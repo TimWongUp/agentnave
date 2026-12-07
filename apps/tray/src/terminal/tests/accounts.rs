@@ -271,6 +271,7 @@ fn a_named_accounts_terminal_reports_only_its_own_default_model() {
             started: std::time::SystemTime::now(),
             pending: 0,
             account: Some(active(dir.to_str().unwrap())),
+            bot: None,
         });
     }
     let (_, open) = terminals.snapshot(root.path());
@@ -366,4 +367,27 @@ fn bot_launch_injects_clean_account_env_while_normal_resolve_excludes_clean_acco
             .status,
         409
     );
+
+    // Restarting an exited Bot terminal re-enters `start_bot` (never falling back to `clean: false`).
+    let exited = super::Session::start(super::shell("true"), 80, 24).unwrap();
+    assert!(super::exit_of(&exited).is_some());
+    terminals.lock().open.push(super::Running {
+        id: 77,
+        provider: "codex".to_owned(),
+        cwd: bot_dir.clone(),
+        session: exited,
+        workspaces: Vec::new(),
+        native: None,
+        title_located: false,
+        title_searched: None,
+        started: std::time::SystemTime::now(),
+        pending: 0,
+        account: Some(active(clean_codex.to_str().unwrap())),
+        bot: Some((root.path().to_path_buf(), "b1".to_owned())),
+    });
+    let attach = super::super::Attach::of("cols=80&rows=24");
+    // Because b1's clean account is missing, restart must refuse with 409 via `start_bot`
+    // instead of relaunching with `clean: false`.
+    let restarted = terminals.restart(Some(77), &attach);
+    assert_eq!(restarted.status, 409);
 }
