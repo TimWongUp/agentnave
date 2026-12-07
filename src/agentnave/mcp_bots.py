@@ -506,6 +506,15 @@ def _select_room_targets(
     )
 
 
+def _room_seat_cwd(room: BotRoomConfig, bot: BotConfig) -> Path:
+    """Resolve one room seat's cwd: shared room.cwd when configured, else the bot's own home dir
+    so bots in a multi-bot room never inherit another bot's native CLAUDE.md/AGENTS.md."""
+    cwd = Path(room.cwd) if room.cwd else bot.local_dir()
+    if not cwd.is_dir():
+        raise ToolError(f"Bot room working directory does not exist: {cwd}")
+    return cwd
+
+
 def _verify_existing_bot_room(
     conversations: Conversations,
     group_id: str,
@@ -532,11 +541,9 @@ def _verify_existing_bot_room(
             f"Bot room {room.id!r} configuration changed: members do not match "
             f"conversation_id {group_id!r}; start a new conversation."
         )
-    expected_cwd = Path(room.cwd) if room.cwd else bots_by_id[room.bots[0]].local_dir()
-    if not expected_cwd.is_dir():
-        raise ToolError(f"Bot room working directory does not exist: {expected_cwd}")
     for seat in state.seats:
         bot = bots_by_id[seat.id]
+        expected_cwd = _room_seat_cwd(room, bot)
         expected_options, _ = _bot_provider_options(bot)
         if (
             seat.access != room.access
@@ -619,20 +626,19 @@ def _open_bot_room_show(
     bots_by_id: dict[str, BotConfig],
     manager_session_id: str | None,
 ) -> tuple[str, list[GroupSeatPayload]]:
-    cwd = Path(room.cwd) if room.cwd else bots_by_id[room.bots[0]].local_dir()
-    if not cwd.is_dir():
-        raise ToolError(f"Bot room working directory does not exist: {cwd}")
+    room_cwd = _room_seat_cwd(room, bots_by_id[room.bots[0]])
     seats: list[GroupSeat] = []
     opened: list[GroupSeatPayload] = []
     for bot_id in room.bots:
         bot = bots_by_id[bot_id]
+        seat_cwd = _room_seat_cwd(room, bot)
         options, applied = _bot_provider_options(bot)
         seats.append(
             GroupSeat(
                 id=bot.id,
                 provider=bot.provider,
                 provider_options=options,
-                cwd=cwd,
+                cwd=seat_cwd,
                 role=bot.name or bot.id,
                 access=room.access,
                 account=bot.account,
@@ -647,7 +653,7 @@ def _open_bot_room_show(
             "bot": bot.id,
             "provider": bot.provider,
             "account": bot.account,
-            "cwd": str(cwd),
+            "cwd": str(seat_cwd),
             "model": bot.model,
             "role": bot.name or bot.id,
             "access": room.access,
@@ -658,7 +664,7 @@ def _open_bot_room_show(
         opened.append(seat_payload)
     record = conversations.open_show(
         room.title,
-        cwd,
+        room_cwd,
         seats,
         review=False,
         isolated=False,

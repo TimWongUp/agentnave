@@ -1491,3 +1491,59 @@ async def test_room_seat_gets_channel_usage_once_and_skips_unchanged_context(
     assert all(part in head for part in ("- `ask ", "milestone", "note", "fetch-ref"))
     assert "<bot_materials>" not in traces[1]["head"] and "worker_cli" not in traces[1]["head"]
     assert "第二轮" in traces[1]["task"]
+
+
+@pytest.mark.asyncio
+async def test_group_bot_room_without_cwd_keeps_each_bot_in_its_own_home_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trace_file = _install_bot_fake_claude(tmp_path, monkeypatch)
+    data_root, bots_root, _, _ = _setup_bots_fixture(tmp_path, monkeypatch)
+    # Remove explicit cwd from the multi-bot room so each seat falls back to its own bot dir.
+    rooms_path = data_root / "bot-rooms.json"
+    rooms_doc = json.loads(rooms_path.read_text(encoding="utf-8"))
+    for room in rooms_doc["rooms"]:
+        if room["kind"] == "group":
+            room.pop("cwd", None)
+    rooms_path.write_text(json.dumps(rooms_doc), encoding="utf-8")
+    monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
+    async with Client(mcp) as client:
+        res = await client.call_tool(
+            "run_bot_room",
+            {
+                "room_id": "team-room",
+                "all_members": True,
+                "prompt": "各自报一下自己的目录",
+                "wait": True,
+                "manager_session_id": "tray-room-cwd",
+            },
+        )
+        assert not res.is_error, res.content
+        payload = _payload(res.structured_content)
+        members = {m["id"]: m["cwd"] for m in payload["members"]}
+        assert Path(members["alpha"]).resolve() == (bots_root / "alpha").resolve()
+        assert Path(members["beta"]).resolve() == (bots_root / "beta").resolve()
+        group_id = str(payload["group_id"])
+        # Second round in the same conversation passes _verify_existing_bot_room.
+        res2 = await client.call_tool(
+            "run_bot_room",
+            {
+                "room_id": "team-room",
+                "conversation_id": group_id,
+                "mentions": ["beta"],
+                "prompt": "第二轮只问 beta",
+                "wait": True,
+                "manager_session_id": "tray-room-cwd",
+            },
+        )
+        assert not res2.is_error, res2.content
+    traces = [
+        json.loads(line)
+        for line in trace_file.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(traces) == 3
+    by_cwd = [Path(t["cwd"]).resolve() for t in traces]
+    assert (bots_root / "alpha").resolve() in by_cwd
+    assert (bots_root / "beta").resolve() in by_cwd
+    assert by_cwd[-1] == (bots_root / "beta").resolve()
