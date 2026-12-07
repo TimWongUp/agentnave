@@ -251,12 +251,17 @@ impl Group {
             answered.insert(speaker);
             let prompted = entry["round"].as_u64().and_then(|r| show.round_start(r));
             if let (Some(invocation), Some(seat)) = (show.dispatcher(entry), seat) {
+                let message_id = if kind == "answer" {
+                    result_id(&show.item.id, &entry["round"], speaker)
+                } else {
+                    format!("{}:entry:{index}", show.item.id)
+                };
                 self.record_room_delegation(
                     show.item,
                     &RoomRun {
                         invocation: &invocation,
                         seat,
-                        message: &result_id(&show.item.id, &entry["round"], speaker),
+                        message: &message_id,
                         desk: &seat_desk(&show.item.id, speaker),
                         started: prompted,
                         time: &time,
@@ -364,11 +369,12 @@ impl Group {
         }
         if kind == "answer" {
             msg["id"] = json!(result_id(conversation, &entry["round"], speaker_id));
-            if let (Some(invocation), Some(seat)) =
+        }
+        if matches!(kind, "answer" | "absent")
+            && let (Some(invocation), Some(seat)) =
                 (show.dispatcher(entry), show.seats.get(speaker_id))
-            {
-                msg["delegation"] = room_lineage(&invocation, seat);
-            }
+        {
+            msg["delegation"] = room_lineage(&invocation, seat);
         }
         project(&mut msg, entry, Field::Text);
         msg
@@ -520,15 +526,26 @@ impl Group {
             ),
             true,
         );
+        let desk = seat_desk(&item.id, id);
         let dispatcher = show.dispatcher(run).filter(|_| committed.is_none());
         if let Some(invocation) = &dispatcher {
+            let message_id = if status == "running" {
+                format!("typing:{desk}:{}:{id}", item.id)
+            } else {
+                result_id(&item.id, &json!(round), id)
+            };
+            if status == "running"
+                && let Some((_, typing)) = self.typing.get_mut(&message_id)
+            {
+                typing["delegation"] = room_lineage(invocation, seat);
+            }
             self.record_room_delegation(
                 item,
                 &RoomRun {
                     invocation,
                     seat,
-                    message: &result_id(&item.id, &json!(round), id),
-                    desk: &seat_desk(&item.id, id),
+                    message: &message_id,
+                    desk: &desk,
                     started: show.round_start(round),
                     time: &time,
                     status,

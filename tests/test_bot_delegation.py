@@ -51,8 +51,8 @@ if woken:
     session = resume
 else:
     line = next((item for item in task.splitlines() if item.startswith("PLAN=")), None)
-    if line is None:  # a room seat reads the message inside its JSON entries
-        quoted = re.search(r'"text":"(PLAN=(?:[^"\\]|\\.)*)"', task)
+    if line is None:  # a room seat reads the message inside its JSON entries (or folded card)
+        quoted = re.search(r'"(PLAN=(?:[^"\\]|\\.)*?)(?:\\n|")', task)
         line = json.loads('"' + quoted.group(1) + '"') if quoted else "PLAN={}"
     plan = json.loads(line[5:])
     session = resume or f"sess-{me}-{uuid.uuid4().hex[:8]}"
@@ -993,3 +993,134 @@ async def test_cancel_as_the_dispatching_turn_ends_cancels_the_run(
         assert outcome is not None and outcome.status is InvocationStatus.CANCELLED
         await rt.conversations.wait_settled(root)
         assert _task(rt, root).status == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_bot_room_in_isolated_worktree_with_folded_attachment_can_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtimes: list[mcp_runtime.Runtime]
+) -> None:
+    trace, data, _work = _setup(tmp_path, monkeypatch)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git_repo(repo)
+    monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
+    async with Client(mcp) as client:
+        await client.call_tool("list_invocations", {})
+        rt = runtimes[-1]
+        iso = rt.conversations.isolated.create(repo, workspace_id="tray-dm")
+        iso.lease.release()
+        _write_room(data, iso.worktree_path)
+        big = (
+            _plan({"dispatch": [{"target": "solo", "plan": {"delay": 0.4}}]})
+            + "\n\n"
+            + ("section filler line with enough words to fold into a worktree attachment\n" * 1200)
+        )
+        # Launch asynchronously (wait=False) so we also verify invocation_id is saved while running.
+        started = await client.call_tool(
+            "run_bot_room",
+            {
+                "room_id": "dm-lead",
+                "prompt": big,
+                "wait": False,
+                "manager_session_id": "tray-dm",
+            },
+        )
+        assert not started.is_error, started.content
+        started_payload = _payload(started.structured_content)
+        group_id = str(started_payload["group_id"])
+        round_id = str(_payload(started_payload["round"])["round_id"])
+        await _until(
+            lambda: bool(
+                rt.conversations.records[group_id].state.rounds
+                and rt.conversations.records[group_id].state.rounds[-1].seats[0].invocation_id
+            )
+        )
+        running_seat = rt.conversations.records[group_id].state.rounds[-1].seats[0]
+        seat_inv = running_seat.invocation_id
+        assert seat_inv is not None
+        waited = await client.call_tool(
+            "wait",
+            {"ids": [round_id], "wait_seconds": 1500, "manager_session_id": "tray-dm"},
+        )
+        assert not waited.is_error, waited.content
+        final = await rt.conversations.manager.wait(seat_inv)
+        assert final is not None and final.status is InvocationStatus.SUCCEEDED
+        await _until(
+            lambda: rt.conversations.records[group_id].state.rounds[-1].status == "finished"
+        )
+        lead_first = _one(trace, "lead", woken=False)
+        assert ".agentnave-attach" in lead_first["task"]
+        child = str(lead_first["dispatches"][0]["invocation_id"])
+        assert final.output == f"FINAL:lead:{child}=succeeded"
+
+        # A failing room seat commits an absent entry whose director view still carries invocation_id.
+        failed = await client.call_tool(
+            "run_bot_room",
+            {
+                "room_id": "dm-lead",
+                "conversation_id": group_id,
+                "prompt": _plan({"fail": True}),
+                "wait": True,
+                "manager_session_id": "tray-dm",
+            },
+        )
+        assert not failed.is_error, failed.content
+        failed_round_id = str(_payload(_payload(failed.structured_content)["round"])["round_id"])
+        await client.call_tool(
+            "wait",
+            {"ids": [failed_round_id], "wait_seconds": 1500, "manager_session_id": "tray-dm"},
+        )
+        await _until(
+            lambda: rt.conversations.records[group_id].state.rounds[-1].status == "finished"
+        )
+        view = cast(dict[str, Any], snapshot(rt.conversations.records[group_id].state)["director"])
+        absents = [
+            msg
+            for msg in cast(list[dict[str, Any]], view["messages"])
+            if msg["kind"] == "absent" and msg["speaker"] == "lead"
+        ]
+        assert absents, view["messages"]
+        assert absents[-1].get("invocation_id") == (
+            rt.conversations.records[group_id].state.rounds[-1].seats[0].invocation_id
+        )
+        await _until(rt.conversations.restart_safe)
+
+
+@pytest.mark.asyncio
+async def test_parent_crash_before_turn_complete_still_marks_finished_children_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtimes: list[mcp_runtime.Runtime]
+) -> None:
+    trace, _data, work = _setup(tmp_path, monkeypatch)
+    async with Client(mcp) as client:
+        await client.call_tool("list_invocations", {})
+        rt = runtimes[-1]
+        manager = rt.conversations.manager
+        real_settle = manager._settle_session  # pyright: ignore[reportPrivateUsage]
+        crashed = False
+
+        def crash_parent(record: Any, result: Any) -> Any:
+            nonlocal crashed
+            if (
+                not crashed
+                and result.invocation_id
+                not in rt.conversations.collab.delegation.delegated_invocations
+            ):
+                crashed = True
+                raise RuntimeError("boom before on_turn_complete")
+            return real_settle(record, result)
+
+        monkeypatch.setattr(manager, "_settle_session", crash_parent)
+        # Delay parent slightly so the fast child finishes before the parent crashes.
+        root = await _start(
+            client,
+            "lead",
+            {"dispatch": [{"target": "solo"}], "delay": 0.4},
+            work,
+        )
+        final = await manager.wait(root)
+        assert final is not None and final.status is InvocationStatus.FAILED
+        child = str(_one(trace, "lead")["dispatches"][0]["invocation_id"])
+        assert await manager.wait(child) is not None
+        received = await client.call_tool("wait", {"ids": [root], "wait_seconds": 1500})
+        assert not received.is_error, received.content
+        assert _relay_idle(await _listed(client))

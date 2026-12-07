@@ -744,6 +744,8 @@ class Groups:
                     held.lease.release()
 
                 on_settled = release_seat
+            channel_id = seat_channel[0] if seat_channel is not None else None
+            channel_env = seat_channel[1] if seat_channel is not None else None
             seat_prompt = self._prompt(
                 round_.group,
                 run,
@@ -752,6 +754,7 @@ class Groups:
                 allow_pass=round_.allow_pass,
                 is_winding_down=round_.is_winding_down,
                 speaker_label=round_.speaker_label,
+                package_tag=channel_id,
             )
             if round_.board_context:
                 seat_prompt = f"{round_.board_context}\n\n{seat_prompt}"
@@ -767,24 +770,17 @@ class Groups:
             )
             if slot is None:
                 slot = self._claim_accounts([seat])[0]
-            channel_id = seat_channel[0] if seat_channel is not None else None
-            channel_env = seat_channel[1] if seat_channel is not None else None
             hooks = round_.seat_hooks.get(run.seat_id) if channel_id is not None else None
             on_turn_complete, on_cancel = hooks if hooks is not None else (None, None)
-            if run.worktree_attachment is not None:
-                run.invocation_id = self.manager.start(
-                    req,
-                    on_settled=on_settled,
-                    isolated=True,
-                    reserved_id=run.worktree_attachment.name,
-                    extra_env=channel_env,
+            if run.worktree_attachment is not None or on_settled is not None:
+                reserved_id = channel_id or (
+                    run.worktree_attachment.name if run.worktree_attachment is not None else None
                 )
-            elif on_settled is not None:
                 run.invocation_id = self.manager.start(
                     req,
                     on_settled=on_settled,
                     isolated=True,
-                    reserved_id=channel_id,
+                    reserved_id=reserved_id,
                     extra_env=channel_env,
                     on_turn_complete=on_turn_complete,
                     on_cancel=on_cancel,
@@ -808,6 +804,8 @@ class Groups:
             if slot is not None:
                 self.hold_run_slot(run.invocation_id, slot)
                 slot = None
+            # Persist invocation_id immediately so running snapshots can root dispatch trees.
+            self._changed(round_)
         except BaseException as exc:
             if seat_channel is not None:
                 self._release_seat_channel(seat_channel[0])
@@ -835,6 +833,7 @@ class Groups:
         allow_pass: bool = False,
         is_winding_down: bool = False,
         speaker_label: str | None = None,
+        package_tag: str | None = None,
     ) -> str:
         state = group.states[run.seat_id]
         fresh = state.session_id is None
@@ -868,7 +867,9 @@ class Groups:
             )
             for _, entry in selected
         ]
-        attachment = self._pack_entries(group, run, entries, selected, worktree)
+        attachment = self._pack_entries(
+            group, run, entries, selected, worktree, package_tag=package_tag
+        )
         identity = (
             IDENTITY_PREFIX
             + json.dumps(
@@ -905,6 +906,8 @@ class Groups:
         rows: list[dict[str, object]],
         sources: list[tuple[int, Entry]],
         worktree: Path | None,
+        *,
+        package_tag: str | None = None,
     ) -> str:
         if not rows:
             return ""
@@ -936,7 +939,7 @@ class Groups:
         root = getattr(self, "root", None)
         try:
             package = (
-                worktree_package(worktree, material, str(uuid4()))
+                worktree_package(worktree, material, package_tag or str(uuid4()))
                 if worktree is not None and not group.isolated
                 else None
             )

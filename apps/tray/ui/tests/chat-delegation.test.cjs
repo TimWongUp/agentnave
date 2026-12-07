@@ -127,3 +127,39 @@ test("a room bot's answer roots the tree of what it dispatched", () => {
   assert.equal(rec.tree.hidden, false);
   assert.deepEqual(rec.tree.querySelectorAll(".dlg-node").map((row) => row.dataset.inv), ["seat-run", "inv-kid"]);
 });
+
+test("a room bot's running typing bubble and absent notice each render their dispatch tree", () => {
+  const typing = {
+    id: "typing:seat:room:lead:room:lead", kind: "typing", conversation: "room", desk: "seat:room:lead",
+    time: "2026-12-07T01:01:00Z", text: "", speaker: { role: "member", provider: "claude", model: "m", label: "lead" },
+    thread: { kind: "room", id: "room" }, delegation: { invocation_id: "seat-live", depth: 1 },
+  };
+  const absent = {
+    id: "room:entry:1", kind: "notice", conversation: "room", desk: "seat:room:lead",
+    time: "2026-12-07T01:02:00Z", text: "本轮缺席", status: "cancelled",
+    speaker: { role: "member", provider: "claude", model: "m", label: "lead" },
+    thread: { kind: "room", id: "room" }, delegation: { invocation_id: "seat-absent", depth: 1 },
+  };
+  const plainNotice = {
+    id: "room:entry:2", kind: "notice", conversation: "room", desk: "seat:room:lead",
+    time: "2026-12-07T01:03:00Z", text: "本轮缺席", status: "failed",
+    speaker: { role: "member", provider: "claude", model: "m", label: "lead" },
+    thread: { kind: "room", id: "room" },
+  };
+  const office = drawer({
+    delegations: [
+      node("seat-live", { root_invocation_id: "seat-live", status: "running", message: typing.id }),
+      node("kid-live", { parent_invocation_id: "seat-live", root_invocation_id: "seat-live", depth: 2, target: "solo" }),
+      node("seat-absent", { root_invocation_id: "seat-absent", status: "cancelled", message: absent.id }),
+      node("kid-absent", { parent_invocation_id: "seat-absent", root_invocation_id: "seat-absent", depth: 2, target: "solo" }),
+    ],
+    messages: [typing, absent, plainNotice],
+  });
+  const liveRec = office.show(typing.id);
+  assert.equal(liveRec.tree.hidden, false);
+  assert.deepEqual(liveRec.tree.querySelectorAll(".dlg-node").map((row) => row.dataset.inv), ["seat-live", "kid-live"]);
+  const absentRec = office.show(absent.id);
+  assert.equal(absentRec.tree.hidden, false);
+  assert.deepEqual(absentRec.tree.querySelectorAll(".dlg-node").map((row) => row.dataset.inv), ["seat-absent", "kid-absent"]);
+  assert.equal(office.show(plainNotice.id).tree.hidden, true);
+});

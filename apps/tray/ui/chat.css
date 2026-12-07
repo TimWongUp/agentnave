@@ -703,6 +703,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .msg.delegated { margin-left: 14px; }
 .msg.delegated.depth-3 { margin-left: 28px; }
 .dlg-tree { display: flex; flex-direction: column; margin: 6px 0 0 28px; padding: 4px; border: 1px solid var(--line); border-radius: 9px; background: var(--card); }
+.note .dlg-tree { flex-basis: 100%; margin: 6px 0 0; text-align: left; }
 .dlg-tree[hidden] { display: none; }
 .dlg-head { align-self: flex-start; padding: 2px 6px; font-size: 11px; font-weight: 650; color: var(--muted); cursor: pointer; }
 .dlg-head[aria-expanded="false"] { color: var(--faint); }

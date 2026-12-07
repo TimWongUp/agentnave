@@ -295,6 +295,7 @@ function createMessage(m) {
   if (m.kind === "notice" || m.kind === "approval") {
     rec.text_ = h("span.note-text");
     rec.detail = h("small.note-detail");
+    rec.tree = m.kind === "notice" ? h("div.dlg-tree", { hidden: true }) : null;
     rec.el = h(
       "div.note",
       {},
@@ -305,6 +306,7 @@ function createMessage(m) {
       rec.text_,
       rec.time,
       rec.detail,
+      rec.tree,
     );
     return rec;
   }
@@ -516,6 +518,7 @@ function updateMessage(rec, m, ctx, id) {
     setClass(rec.el, `note tone-${tone}${flashing}`);
     setText(rec.text_, approval ? approvalText(m) : m.text);
     setText(rec.detail, approval ? approvalInput(m) : humanNoticeDetail(m.detail));
+    if (rec.tree) renderDelegationTree(rec, m, ctx);
     return;
   }
   AN.voice?.decorate(rec, m, ctx);
@@ -608,9 +611,13 @@ function delegationRow({ node, level }, ctx) {
   return btn;
 }
 function renderDelegationTree(rec, m, ctx) {
-  // Only under the message that opened the run: a task's first turn, or a room seat's answer.
+  // Only under the message that opened the run: a task's first turn, or a room seat's
+  // running, answered, or absent message.
   const node = ctx.delegations?.get(m.delegation?.invocation_id);
-  const root = (m.kind === "prompt" || m.kind === "reply") && node?.message === m.id && node;
+  const root =
+    (m.kind === "prompt" || m.kind === "reply" || m.kind === "typing" || m.kind === "notice") &&
+    node?.message === m.id &&
+    node;
   const rows = root && ctx.delegationChildren?.has(root.invocation_id) ? delegationNodes(root, ctx) : [];
   rec.tree.hidden = !rows.length;
   const key = JSON.stringify([rec.treeShut, ...rows.map(({ node, level }) => [level, node.invocation_id, node.status, node.output_preview, node.turns, ctx.ids?.has(node.message)])]);

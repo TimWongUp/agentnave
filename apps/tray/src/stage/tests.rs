@@ -933,3 +933,126 @@ fn a_room_bot_seat_roots_the_tree_its_children_hang_from() {
     assert_eq!(child["speaker"]["desk"], "seat:room:lead");
     assert_eq!(message("room:entry:0")["delegation"], Value::Null);
 }
+
+#[test]
+fn a_room_bot_seat_roots_its_tree_while_running_and_when_absent() {
+    use serde_json::{Value, json};
+    let child_snap = || {
+        origin_snapshot(
+            "kids",
+            "task",
+            json!({"mode": "task", "tasks": [{
+                "id": "kid", "provider": "claude", "model": "sonnet", "status": "running",
+                "time": "2026-12-07T01:01:00Z", "elapsed_ms": 1_000, "prompt": "find", "output": "",
+                "thread": "th-solo", "bot": "solo", "invocation_id": "inv-kid",
+                "parent_invocation_id": "seat-run", "root_invocation_id": "seat-run",
+                "dispatched_by": "lead", "delegation_depth": 2,
+            }]}),
+        )
+    };
+    let seat_def = json!([{
+        "id": "lead", "label": "lead", "provider": "claude", "model": "sonnet",
+        "role": "领队", "access": "read", "bot": "lead",
+        "identity": {"seat": "lead", "label": "领队"}
+    }]);
+
+    // 1. Running / waiting on children: typing bubble anchors the root.
+    let running = origin_snapshot(
+        "room",
+        "show",
+        json!({
+            "mode": "show",
+            "created": "2026-12-07T00:59:00Z",
+            "seats": seat_def,
+            "messages": [
+                {"kind": "task", "speaker": "@host", "round": 1, "time": "2026-12-07T01:00:00Z", "text": "go"},
+            ],
+            "rounds": [{"number": 1, "seats": [{"seat_id": "lead"}]}],
+            "round": {"number": 1, "status": "running", "seats": [{"seat_id": "lead",
+                "status": "running", "output": "", "invocation_id": "seat-run"}]},
+        }),
+    );
+    let body = delegation_body(vec![running, child_snap()]);
+    assert_eq!(
+        body["delegations"][0]["message"],
+        "typing:seat:room:lead:room:lead"
+    );
+    let typing = body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == "typing:seat:room:lead:room:lead")
+        .expect("running room seat typing bubble");
+    assert_eq!(typing["kind"], "typing");
+    assert_eq!(typing["delegation"]["invocation_id"], "seat-run");
+    assert_eq!(typing["delegation"]["depth"], 1);
+
+    // 2. Uncommitted failure: notice message anchors the root.
+    let failed = origin_snapshot(
+        "room",
+        "show",
+        json!({
+            "mode": "show",
+            "created": "2026-12-07T00:59:00Z",
+            "seats": seat_def,
+            "messages": [
+                {"kind": "task", "speaker": "@host", "round": 1, "time": "2026-12-07T01:00:00Z", "text": "go"},
+            ],
+            "rounds": [{"number": 1, "seats": [{"seat_id": "lead"}]}],
+            "round": {"number": 1, "status": "running", "seats": [{"seat_id": "lead",
+                "status": "failed", "error": "boom", "invocation_id": "seat-run"}]},
+        }),
+    );
+    let body = delegation_body(vec![failed, child_snap()]);
+    assert_eq!(
+        body["delegations"][0]["message"],
+        "room:round:1:lead:result"
+    );
+    let notice = body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == "room:round:1:lead:result")
+        .expect("uncommitted failure notice");
+    assert_eq!(notice["kind"], "notice");
+    assert_eq!(notice["delegation"]["invocation_id"], "seat-run");
+
+    // 3. Committed absence (cancelled/failed): absent notice anchors the root.
+    let absent = origin_snapshot(
+        "room",
+        "show",
+        json!({
+            "mode": "show",
+            "created": "2026-12-07T00:59:00Z",
+            "seats": seat_def,
+            "messages": [
+                {"kind": "task", "speaker": "@host", "round": 1, "time": "2026-12-07T01:00:00Z", "text": "go"},
+                {"kind": "absent", "speaker": "lead", "round": 1, "time": "2026-12-07T01:02:00Z",
+                    "text": "（本轮未作答：已取消）", "invocation_id": "seat-run"},
+            ],
+            "rounds": [{"number": 1, "seats": [{"seat_id": "lead"}]}],
+            "round": {"number": 1, "status": "finished", "seats": [{"seat_id": "lead",
+                "status": "cancelled", "invocation_id": "seat-run"}]},
+        }),
+    );
+    let body = delegation_body(vec![absent, child_snap()]);
+    assert_eq!(body["delegations"][0]["message"], "room:entry:1");
+    assert_eq!(body["delegations"][0]["status"], "cancelled");
+    let absent_msg = body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == "room:entry:1")
+        .expect("committed absent notice");
+    assert_eq!(absent_msg["kind"], "notice");
+    assert_eq!(absent_msg["delegation"]["invocation_id"], "seat-run");
+    assert_eq!(
+        body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == "room:entry:0")
+            .unwrap()["delegation"],
+        Value::Null
+    );
+}

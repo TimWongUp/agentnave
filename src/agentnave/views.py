@@ -65,9 +65,9 @@ def _show(state: Conversation) -> dict[str, object]:
         return recipients
 
     def answered_by(entry: EntryRecord) -> dict[str, object]:
-        """The answering seat run's invocation id, which its delegated children cite."""
+        """The seat run's invocation id (answer or absent), which its delegated children cite."""
         round_ = rounds.get(entry.round)
-        if entry.kind != "answer" or round_ is None:
+        if entry.kind not in ("answer", "absent") or round_ is None:
             return {}
         run = next((item for item in round_.seats if item.seat_id == entry.seat), None)
         return {"invocation_id": run.invocation_id} if run and run.invocation_id else {}

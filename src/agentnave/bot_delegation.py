@@ -780,6 +780,7 @@ class BotDelegationCoordinator:
 
         def ended() -> None:
             self._nodes.pop(node.invocation_id, None)
+            self._mark_read(node.children)
             if self._active_children(node):
                 self._spawn(self._cancel_children(node))
 
