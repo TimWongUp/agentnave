@@ -4,6 +4,7 @@
 mod client;
 mod request;
 pub(crate) mod store;
+mod team;
 #[cfg(test)]
 mod tests;
 

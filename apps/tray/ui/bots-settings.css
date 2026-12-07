@@ -63,6 +63,14 @@ dialog.bot-dialog { width: min(560px, 94vw); max-height: 88vh; }
 .bot-field code, .bot-path { font: 11.5px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
 .bot-form :is(input[type="text"], select) { width: 100%; min-width: 0; }
 .bot-form textarea { box-sizing: border-box; width: 100%; min-height: 130px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); font: 12px/1.6 var(--mono); resize: vertical; }
+.bot-team { display: flex; flex-direction: column; gap: 6px; }
+.bot-team:empty { display: none; }
+.bot-team-row, .bot-team-pick { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.bot-team-name { flex: 0 1 auto; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+.bot-form .bot-team-row input.bot-team-note, .bot-form .bot-team-pick input { flex: 1 1 0; width: auto; }
+.bot-form .bot-team-pick select { flex: 0 1 45%; width: auto; }
+.bot-team-remove { flex: none; width: 26px; padding: 0; }
+.bot-team-add { flex: none; padding: 0 12px; }
 .bot-members { display: flex; flex-wrap: wrap; gap: 6px 14px; max-height: 120px; overflow-y: auto; }
 .bot-check { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; }
 .bot-export { flex: none; max-height: 150px; margin: 0; padding: 10px 12px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); font: 11.5px/1.55 var(--mono); white-space: pre-wrap; user-select: text; -webkit-user-select: text; }

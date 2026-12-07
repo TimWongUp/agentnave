@@ -1,6 +1,6 @@
 use super::{
     Access, BotConfig, BotRoomConfig, BotRoomsFile, BotsFile, Provider, RoomKind, absolute,
-    dir_key, dir_leaf, short, slug, trim, validate, validate_rooms,
+    dir_key, dir_leaf, short, slug, team, trim, validate, validate_rooms,
 };
 use crate::accounts::Kind;
 use crate::data_files::{create_private_dir, write_atomic};
@@ -562,6 +562,7 @@ pub(crate) fn bot_view(bot: &BotConfig) -> Value {
         "profile_limit_bytes": bot.profile_limit_bytes,
         "log_window_bytes": bot.log_window_bytes,
         "references": bot.references,
+        "team": bot.team,
         "persona_filename": persona_filename,
         "persona_text": persona_text,
         "dir_exists": dir_exists,
@@ -752,6 +753,7 @@ pub(crate) fn list_state_with(root: &Path, home: &Path, models_by_provider: Valu
         "shared_pending_count": shared_pending_count,
         "shared_dream_needed": shared_dream_needed,
         "rooms": rooms,
+        "available_seats": team::available_seats(root),
     })
 }
 
@@ -856,6 +858,7 @@ pub(crate) fn save_bot(root: &Path, home: &Path, payload: &Value) -> Result<Valu
         Some(Value::String(text)) => Some(text.as_str()),
         Some(_) => return Err(StoreError::bad_request("persona_text 必须为字符串")),
     };
+    let members = team::parse(payload)?;
 
     let accounts = crate::accounts::read(root).map_err(StoreError::conflict)?;
     let valid_account = accounts.iter().any(|acc| {
@@ -910,6 +913,11 @@ pub(crate) fn save_bot(root: &Path, home: &Path, payload: &Value) -> Result<Valu
             )));
         }
     }
+    let own: Vec<&str> = [Some(id.as_str()), original_id.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    team::check(&members, &own, &file.bots, &team::available_seats(root))?;
     // Validate updated `bot-rooms.json` before modifying `bots.json` when renaming a Bot.
     let mut renamed_rooms: Option<BotRoomsFile> = None;
     if let Some(orig) = original_id.as_deref()
@@ -966,11 +974,17 @@ pub(crate) fn save_bot(root: &Path, home: &Path, payload: &Value) -> Result<Valu
         profile_limit_bytes,
         log_window_bytes,
         references,
-        team: Vec::new(),
+        team: members,
     };
     match existing_pos {
         Some(pos) => file.bots[pos] = bot.clone(),
         None => file.bots.push(bot.clone()),
+    }
+    // Other bots' teams follow a rename in the same write as the bot itself.
+    if let Some(orig) = original_id.as_deref()
+        && orig != id
+    {
+        team::rename(&mut file.bots, orig, &id);
     }
     save_bots_doc(root, &file)?;
 
@@ -1044,6 +1058,7 @@ pub(crate) fn delete_bot(
     let mut rooms_doc = read_rooms(root)?;
     let previous_bots = file.clone();
     let removed = file.bots.remove(pos);
+    team::forget(&mut file.bots, id);
 
     let before = rooms_doc.rooms.len();
     let mut rooms_changed = false;

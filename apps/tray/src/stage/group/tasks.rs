@@ -1,4 +1,5 @@
 //! Saved task prompts and results projected as private messages.
+use super::delegation::{delegator, lineage};
 use super::*;
 use crate::data::body::{Field, project};
 
@@ -8,6 +9,7 @@ struct TaskMessage<'a> {
     time: &'a str,
     status: &'a str,
     message_id: Option<&'a str>,
+    delegation: Option<&'a Value>,
 }
 
 impl Group {
@@ -36,26 +38,41 @@ impl Group {
             let desk = task_desk(&item.id, task, &task_id);
             let desk_ref = (!provider.is_empty()).then_some(desk.as_str());
             let message_id = opt_text(task, "message_id");
+            let delegation = lineage(task);
             let message = TaskMessage {
                 id: &id,
                 desk: &desk,
                 time: &time,
                 status,
                 message_id: message_id.as_deref(),
+                delegation: delegation.as_ref(),
             };
             self.observe_task_desk(item, task, &task_id, raw_start, &message);
+            self.record_delegation(
+                item,
+                task,
+                &format!("{id}:prompt"),
+                raw_start,
+                (&desk, &time, status),
+            );
             self.task_approvals(item, task, &id, &desk, &time);
             if self.include_messages
                 && let Some(prompt) = task["prompt"].as_str()
             {
+                let who = delegator(task).unwrap_or_else(|| {
+                    manager_speaker(task, item.host.as_deref(), self.manager_label())
+                });
                 let mut msg = Self::message(
                     format!("{id}:prompt"),
                     &start,
                     &item.id,
                     "prompt",
-                    manager_speaker(task, item.host.as_deref(), self.manager_label()),
+                    who,
                     prompt,
                 );
+                if let Some(delegation) = &delegation {
+                    msg["delegation"] = delegation.clone();
+                }
                 route_to(&mut msg, vec![recipient(&desk, task)]);
                 annotate(
                     &mut msg,
@@ -143,6 +160,7 @@ impl Group {
             time,
             status,
             message_id,
+            delegation,
         } = *message;
         let desk_ref = (!text(task, "provider").is_empty()).then_some(desk);
         if self.include_messages && status != "running" && status != "pending" {
@@ -159,6 +177,9 @@ impl Group {
                     text(task, "output"),
                 );
                 output["status"] = json!(status);
+                if let Some(delegation) = delegation {
+                    output["delegation"] = delegation.clone();
+                }
                 annotate(
                     &mut output,
                     "private",
@@ -191,6 +212,9 @@ impl Group {
             );
             msg["status"] = json!(status);
             msg["detail"] = json!(text(task, "error"));
+            if let Some(delegation) = delegation {
+                msg["delegation"] = delegation.clone();
+            }
             annotate(
                 &mut msg,
                 "private",

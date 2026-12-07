@@ -625,3 +625,148 @@ fn historical_terminal_mode_tasks_project_as_ordinary_desks() {
 fn bot_room_host_label_is_localized() {
     assert_eq!(super::label(Some("bot-room")), "Bot 房间");
 }
+
+#[test]
+fn dispatch_trees_merge_turns_and_name_the_dispatching_bot() {
+    use serde_json::{Value, json};
+
+    let bot_task = |id: &str, time: &str, extra: Value| {
+        let mut task = json!({
+            "id": id, "provider": "claude", "model": "sonnet", "status": "succeeded",
+            "time": time, "elapsed_ms": 60_000, "prompt": format!("prompt {id}"),
+            "output": format!("output {id}"),
+        });
+        task.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        task
+    };
+    let snapshots = || {
+        vec![
+            origin_snapshot(
+                "c1",
+                "task",
+                json!({"mode": "task", "tasks": [
+                    bot_task("t1", "2026-12-07T01:00:00Z", json!({"thread": "th-video", "bot": "video-bot",
+                        "invocation_id": "inv-1", "root_invocation_id": "inv-1", "delegation_depth": 1})),
+                    bot_task("t2", "2026-12-07T01:10:00Z", json!({"thread": "th-video", "bot": "video-bot",
+                        "status": "running", "output": "", "invocation_id": "inv-1",
+                        "root_invocation_id": "inv-1", "delegation_depth": 1})),
+                    bot_task("plain", "2026-12-07T00:50:00Z", json!({})),
+                    bot_task("solo", "2026-12-07T00:55:00Z", json!({"invocation_id": "inv-solo"})),
+                ]}),
+            ),
+            origin_snapshot(
+                "c2",
+                "task",
+                json!({"mode": "task", "tasks": [
+                    bot_task("t3", "2026-12-07T01:02:00Z", json!({"thread": "th-explore", "bot": "explore-bot",
+                        "invocation_id": "inv-2", "parent_invocation_id": "inv-1",
+                        "root_invocation_id": "inv-1", "dispatched_by": "video-bot", "delegation_depth": 2})),
+                    bot_task("t4", "2026-12-07T01:03:00Z", json!({"thread": "th-seat", "seat": "explorer-easy",
+                        "role": "通用探索", "status": "failed", "error": "boom", "access": "write",
+                        "isolation_branch": "refs/heads/agentnave/x",
+                        "invocation_id": "inv-3", "parent_invocation_id": "inv-2", "root_invocation_id": "inv-1",
+                        "dispatched_by": "explore-bot", "delegation_depth": 3,
+                        "source_result_ids": ["inv-0"]})),
+                ]}),
+            ),
+        ]
+    };
+    let places = super::Places {
+        dirs: &[],
+        origins: &Default::default(),
+        projects: &Default::default(),
+        links: &[],
+        manual_projects: &[],
+        sidebar: &Default::default(),
+        titles: &Default::default(),
+        renamed: &Default::default(),
+    };
+    let res = super::respond(
+        "/app/chats/s-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        snapshots(),
+        true,
+        8,
+        &Default::default(),
+        &Default::default(),
+        &places,
+    );
+    let body: Value = serde_json::from_slice(&res.body).unwrap();
+    let nodes = body["delegations"].as_array().unwrap();
+    let ids: Vec<_> = nodes
+        .iter()
+        .map(|n| n["invocation_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["inv-1", "inv-2", "inv-3"]);
+
+    // One node for both turns: the first turn's dispatch, the latest turn's state.
+    let root = &nodes[0];
+    assert_eq!(root["turns"], 2);
+    assert_eq!(root["status"], "running");
+    assert_eq!(root["time"], "2026-12-07T01:00:00Z");
+    assert_eq!(root["message"], "c1:task:t1:prompt");
+    assert_eq!(root["prompt_preview"], "prompt t1");
+    assert_eq!(root["output_preview"], Value::Null);
+    assert_eq!(root["elapsed_ms"], 660_000);
+    assert_eq!(root["kind"], "bot");
+    assert_eq!(root["target"], "video-bot");
+    assert_eq!(root["desk"], "thread:th-video");
+
+    let seat = &nodes[2];
+    assert_eq!(seat["kind"], "seat");
+    assert_eq!(seat["target"], "explorer-easy");
+    assert_eq!(seat["label"], "通用探索");
+    assert_eq!(seat["depth"], 3);
+    assert_eq!(seat["dispatched_by"], "explore-bot");
+    assert_eq!(seat["access"], "write");
+    assert_eq!(seat["isolation_branch"], "agentnave/x");
+    assert_eq!(seat["source_result_ids"], json!(["inv-0"]));
+    assert_eq!(seat["status"], "failed");
+    assert_eq!(seat["error"], "boom");
+    assert_eq!(seat["conversation"], "c2");
+
+    let message = |id: &str| {
+        body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == id)
+            .unwrap_or_else(|| panic!("missing {id}"))
+            .clone()
+    };
+    let root_prompt = message("c1:task:t1:prompt");
+    assert_eq!(root_prompt["speaker"]["role"], "manager");
+    assert_eq!(root_prompt["delegation"]["invocation_id"], "inv-1");
+
+    // A bot's dispatch speaks as that bot, with its face, and opens its own thread.
+    let child = message("c2:task:t3:prompt");
+    assert_eq!(child["speaker"]["role"], "delegator");
+    assert_eq!(child["speaker"]["label"], "video-bot");
+    assert_eq!(child["speaker"]["provider"], "claude");
+    assert_eq!(child["speaker"]["desk"], "thread:th-video");
+    assert_eq!(child["delegation"]["depth"], 2);
+    assert_eq!(child["delegation"]["dispatched_by"], "video-bot");
+    assert_eq!(child["reply_to"], Value::Null);
+    let reply = message("c2:task:t3:result");
+    assert_eq!(reply["delegation"]["invocation_id"], "inv-2");
+    assert_eq!(reply["reply_to"], "c2:task:t3:prompt");
+
+    // Ordinary tasks carry no lineage and leave the list empty.
+    assert!(message("c1:task:plain:prompt").get("delegation").is_none());
+    let res = super::respond(
+        "/app/chats/s-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        vec![origin_snapshot(
+            "c1",
+            "task",
+            json!({"mode": "task", "tasks": [bot_task("plain", "2026-12-07T00:50:00Z", json!({}))]}),
+        )],
+        true,
+        8,
+        &Default::default(),
+        &Default::default(),
+        &places,
+    );
+    let body: Value = serde_json::from_slice(&res.body).unwrap();
+    assert_eq!(body["delegations"], json!([]));
+}

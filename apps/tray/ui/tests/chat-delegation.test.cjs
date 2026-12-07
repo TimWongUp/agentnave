@@ -1,0 +1,96 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const { createPage } = require("./helpers/dom.cjs");
+
+// The office drawer's bot dispatch tree (ADR-0144 §8), rendered by chat-messages.js from the
+// `delegations` of /app/chats/:id.
+function drawer(chat) {
+  const page = createPage({});
+  const chatSource = readFileSync(`${__dirname}/../chat.js`, "utf8");
+  const start = chatSource.indexOf("function delegationContext");
+  const end = chatSource.indexOf("\n}\n", start) + 3;
+  page.run(`
+    Object.getPrototypeOf(document.body).toggleAttribute = function (key, on) { if (on) this.setAttribute(key, ""); else this.removeAttribute(key); };
+    const { h, L, pick, setText, setAttr, setClass, clock, fullTime, relTime, dayLabel, plain } = AN;
+    const ART = { head: () => document.createElement("span"), character: () => "c", version: () => 1 };
+    const deskChar = () => "c";
+    const state = { expanded: new Set(), messageBodies: new Map(), peers: new Set() };
+    const jumped = [];
+    const jumpToTask = (id) => jumped.push(id);
+    const applyFolds = () => {};
+    ${chatSource.slice(start, end)}
+  `);
+  page.load("chat-messages.js");
+  page.context.chat = chat;
+  page.run(`
+    globalThis.ctx = { c: chat, desks: new Map([["d1", { key: "d1", provider: "claude", model: "m" }]]), rooms: new Map(), sources: new Set(), ...delegationContext(chat) };
+    globalThis.show = (id) => { const m = chat.messages.find((item) => item.id === id); const rec = createMessage(m); updateMessage(rec, m, ctx, id); return rec; };
+    globalThis.jumps = jumped;
+  `);
+  return { show: (id) => page.context.show(id), jumps: page.context.jumps };
+}
+
+const node = (id, extra) => ({
+  invocation_id: id, parent_invocation_id: null, root_invocation_id: "inv-1", dispatched_by: null, depth: 1,
+  kind: "bot", target: id, label: "", status: "succeeded", access: "read", isolation_branch: null,
+  message: `c:task:${id}:prompt`, prompt_preview: `prompt ${id}`, output_preview: null, error: null,
+  source_result_ids: [], turns: 1, ...extra,
+});
+const prompt = (id, extra) => ({
+  id: `c:task:${id}:prompt`, kind: "prompt", conversation: "c", desk: "d1", time: "2026-12-07T01:00:00Z", text: "做事",
+  speaker: { role: "manager", provider: "claude", model: "m", label: "Claude Code" }, thread: { kind: "desk", key: "d1" },
+  ...extra,
+});
+const chat = {
+  delegations: [
+    node("inv-1", { target: "video-bot", status: "running", turns: 2 }),
+    node("inv-2", { parent_invocation_id: "inv-1", dispatched_by: "video-bot", depth: 2, target: "explore-bot", output_preview: "找到三篇" }),
+    node("inv-3", { parent_invocation_id: "inv-2", dispatched_by: "explore-bot", depth: 3, kind: "seat", target: "explorer-easy", status: "failed",
+      access: "write", isolation_branch: "agentnave/x", source_result_ids: ["inv-0abcdef"] }),
+    node("inv-4", { parent_invocation_id: "inv-3", depth: 4, target: "too-deep" }),
+  ],
+  messages: [
+    prompt("inv-1", { delegation: { invocation_id: "inv-1", depth: 1 } }),
+    prompt("inv-2", {
+      speaker: { role: "delegator", provider: "claude", model: "m", label: "video-bot", desk: "d1" },
+      delegation: { invocation_id: "inv-2", parent_invocation_id: "inv-1", dispatched_by: "video-bot", depth: 2 },
+    }),
+    prompt("plain"),
+  ],
+};
+
+test("a bot's task lists what it dispatched, three levels deep, and each node opens its task", () => {
+  const office = drawer(chat);
+  const rec = office.show("c:task:inv-1:prompt");
+  assert.equal(rec.tree.hidden, false);
+  const rows = rec.tree.querySelectorAll(".dlg-node");
+  assert.deepEqual(rows.map((row) => row.dataset.inv), ["inv-1", "inv-2", "inv-3"]);
+  assert.deepEqual(rows.map((row) => row.className), ["dlg-node lvl-1", "dlg-node lvl-2", "dlg-node lvl-3"]);
+  assert.deepEqual(rows.map((row) => row.querySelector(".dlg-dot").className), ["dlg-dot tone-run", "dlg-dot tone-done", "dlg-dot tone-bad"]);
+  assert.match(rows[0].textContent, /2 轮/);
+  assert.match(rows[1].textContent, /explore-bot.*只读.*找到三篇/);
+  assert.match(rows[2].textContent, /explorer-easy.*工位.*写.*隔离.*依据 #abcdef/);
+  rows[1].click();
+  assert.deepEqual([...office.jumps], ["c:task:inv-2:prompt"]);
+  // inv-3's task is no longer listed: its node stays but goes nowhere.
+  assert.equal(rows[2].getAttribute("aria-disabled"), "true");
+  rows[2].click();
+  assert.equal(office.jumps.length, 1);
+  rec.tree.querySelector(".dlg-head").click();
+  assert.equal(rec.tree.querySelectorAll(".dlg-node").length, 0);
+  rec.tree.querySelector(".dlg-head").click();
+  assert.equal(rec.tree.querySelectorAll(".dlg-node").length, 3);
+});
+
+test("a dispatched task names the bot that sent it and sits one level in", () => {
+  const office = drawer(chat);
+  const rec = office.show("c:task:inv-2:prompt");
+  assert.equal(rec.name.textContent, "video-bot");
+  assert.equal(rec.verb.textContent, "派活 · L2");
+  assert.match(rec.el.className, /\bdelegated depth-2\b/);
+  assert.doesNotMatch(rec.el.className, /\bboss\b/);
+  const plain = office.show("c:task:plain:prompt");
+  assert.equal(plain.tree.hidden, true);
+  assert.equal(plain.name.textContent, "boss");
+});

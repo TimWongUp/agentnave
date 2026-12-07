@@ -356,6 +356,8 @@ struct Group {
     handover_to: Vec<Value>,
     handover_from: Vec<Value>,
     handover_links: Vec<links::ClaimCard>,
+    /// Bot dispatch nodes by invocation id (ADR-0144 §8), one per invocation across its turns.
+    delegations: BTreeMap<String, group::Delegation>,
 }
 
 fn boss_label(host: Option<&str>, app: Option<&str>) -> &'static str {
@@ -571,6 +573,7 @@ pub(crate) fn respond(
             value["boss_messages"] = json!(group.boss_messages());
             value["omitted"] = json!(omitted);
             value["threads"] = json!(group.threads());
+            value["delegations"] = json!(group.delegations());
             value
         };
         return Response::json(&value);
