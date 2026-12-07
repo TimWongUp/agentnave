@@ -117,7 +117,12 @@ def _seat_summary(seat_id: str) -> tuple[str, str]:
         document = read_decision_seats()
         for custom in document.seats if document is not None else ():
             if custom.id == seat_id:
-                return custom.role or seat_id, custom.description
+                label = (
+                    f"{custom.role} · {custom.difficulty}"
+                    if custom.role and custom.difficulty
+                    else custom.role or seat_id
+                )
+                return label, custom.description
     if review_slots.is_review_slot(seat_id):
         definition = review_slots.review_slot_definition(cast(review_slots.ReviewSlot, seat_id))
         return definition.name_zh, definition.hint_zh

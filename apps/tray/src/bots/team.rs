@@ -15,9 +15,15 @@ pub(crate) fn available_seats(root: &Path) -> Vec<Value> {
         for seat in document["seats"].as_array().into_iter().flatten() {
             let id = seat["id"].as_str().unwrap_or_default();
             let role = seat["role"].as_str().filter(|role| !role.is_empty());
+            let difficulty = seat["difficulty"].as_str().filter(|diff| !diff.is_empty());
+            let label = match (role, difficulty) {
+                (Some(role), Some(diff)) => format!("{role} · {diff}"),
+                (Some(role), None) => role.to_owned(),
+                (None, _) => id.to_owned(),
+            };
             seats.push(json!({
                 "id": id,
-                "label": role.unwrap_or(id),
+                "label": label,
                 "description": seat["description"],
                 "provider": seat["provider"],
                 "model": seat["model"],

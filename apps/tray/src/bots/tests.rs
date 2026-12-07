@@ -1848,7 +1848,7 @@ fn team_lists_only_agentnave_seats_and_follows_renames_and_deletes() {
             ("image-generator", "orchestration"),
         ]
     );
-    assert_eq!(state["available_seats"][0]["label"], "写代码");
+    assert_eq!(state["available_seats"][0]["label"], "写代码 · hard");
     assert_eq!(state["available_seats"][2]["access"], "read");
 
     for id in ["lead", "helper"] {
