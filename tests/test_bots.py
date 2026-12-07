@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -259,3 +260,16 @@ def test_resolve_within_dir_rejects_symlinked_root_and_ancestor(tmp_path: Path) 
     linked_parent.symlink_to(outside, target_is_directory=True)
     with pytest.raises(ValueError, match="symlink"):
         resolve_within_dir(linked_parent / "bot-a", "PROFILE.md")
+
+
+def test_same_local_path_matches_os_physical_identity(tmp_path: Path) -> None:
+    from agentnave.bots import same_local_path
+
+    nfc = tmp_path / "Café"
+    nfd = tmp_path / "Cafe\u0301"
+    nfc.mkdir()
+    if nfd.exists() and os.path.samefile(nfc, nfd):
+        assert same_local_path(nfc, nfd) is True
+    other = tmp_path / "other"
+    other.mkdir()
+    assert same_local_path(nfc, other) is False

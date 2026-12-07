@@ -862,6 +862,7 @@ async def bot_memory_action(
         backup_path: str | None = None
         base_profile_sha: str | None = None
         dream_run_id: str | None = None
+        dream_target_dir: str | None = None
         memory_mode: BotMemoryMode = "disabled"
         try:
             if action == "start_import":
@@ -890,6 +891,7 @@ async def bot_memory_action(
                     data_root=root,
                 )
                 backup_path = str(backup_dir)
+                dream_target_dir = str(target_dir)
                 memory_mode = "disabled"
                 target_name = "跨 Bot 全局记忆" if scope == "shared" else (config.name or config.id)
                 title = f"整理记忆 · {target_name}"
@@ -922,6 +924,8 @@ async def bot_memory_action(
             out["base_profile_sha"] = base_profile_sha
         if dream_run_id is not None:
             out["dream_id"] = dream_run_id
+        if dream_target_dir is not None:
+            out["target_dir"] = dream_target_dir
         if action == "start_dream":
             out["scope"] = scope
         return out

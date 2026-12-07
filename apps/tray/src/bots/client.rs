@@ -516,7 +516,7 @@ pub fn shutdown(app: &AppHandle) {
 }
 
 impl BotRuntime {
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn with_launcher(launcher: PathBuf) -> Self {
         let rt = Self::default();
         *rt.inner
@@ -773,8 +773,8 @@ impl BotRuntime {
             let Some((live_round_id, seats)) = live_seats.get(cid) else {
                 continue;
             };
-            if let Some(lrid) = live_round_id.as_deref()
-                && room.active_round_id.as_deref() != Some(lrid)
+            if room.active_round_id.is_some()
+                && live_round_id.as_deref() != room.active_round_id.as_deref()
             {
                 continue;
             }

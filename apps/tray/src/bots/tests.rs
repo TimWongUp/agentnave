@@ -4,6 +4,7 @@ use super::store::{self, IMPORT_EXPORT_PROMPT};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 fn seed_clean_accounts(root: &Path, home: &Path) {
@@ -954,7 +955,7 @@ def handle(msg):
             send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": {{"invocation_id": "inv-imp-1"}}}}}})
             return
         if args.get("action") == "start_dream":
-            send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": {{"invocation_id": "inv-drm-1", "dream_id": "dream-1", "base_profile_sha": "abc123", "backup": "/tmp/backup-2"}}}}}})
+            send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": {{"invocation_id": "inv-drm-1", "dream_id": "dream-1", "base_profile_sha": "abc123", "backup": "/tmp/backup-2", "target_dir": {bot_dir_json}}}}}}})
             return
         send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": {{"item": {{"id": args.get("item_id"), "status": "approved"}}}}}}}})
 
@@ -1164,7 +1165,8 @@ log("eof_clean_exit")
             "invocation_id": "inv-drm-1",
             "dream_id": "dream-1",
             "base_profile_sha": "abc123",
-            "backup": "/tmp/backup-2"
+            "backup": "/tmp/backup-2",
+            "target_dir": home.join(".agentnave-bots").join("alpha").display().to_string()
         })
     );
 
@@ -1734,6 +1736,13 @@ fn merge_wait_overflow_reassembles_fragmented_prompts_and_live_promotes_stage() 
     );
     let stale_snap = runtime.snapshot_rooms_with_live(&live_seats);
     assert_eq!(stale_snap["rooms"]["dm"]["seat_stages"]["alpha"], "reading");
+
+    live_seats.insert("conv-live".to_owned(), (None, conv_map.clone()));
+    let missing_round_snap = runtime.snapshot_rooms_with_live(&live_seats);
+    assert_eq!(
+        missing_round_snap["rooms"]["dm"]["seat_stages"]["alpha"],
+        "reading"
+    );
 
     live_seats.insert(
         "conv-live".to_owned(),

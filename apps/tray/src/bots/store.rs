@@ -186,6 +186,20 @@ pub(crate) fn dirs_same(a: &Path, b: &Path) -> bool {
             return ma.dev() == mb.dev() && ma.ino() == mb.ino();
         }
     }
+    #[cfg(windows)]
+    {
+        if let (Ok(ma), Ok(mb)) = (fs::symlink_metadata(a), fs::symlink_metadata(b)) {
+            if !plain_entry(&ma) || !plain_entry(&mb) {
+                return false;
+            }
+            // `fs::canonicalize` uses `GetFinalPathNameByHandleW`, returning the exact NTFS
+            // canonical spelling: identical for case-aliases in case-insensitive dirs, and
+            // distinct for sibling dirs in case-sensitive NTFS dirs.
+            if let (Ok(ca), Ok(cb)) = (fs::canonicalize(a), fs::canonicalize(b)) {
+                return ca == cb;
+            }
+        }
+    }
     let sa = physical_segments(a);
     let sb = physical_segments(b);
     !sa.is_empty() && sa == sb
@@ -603,10 +617,7 @@ fn seat_matches_room_config(
     }
     // Python `_bot_provider_options` stores the reasoning level under `"effort"` for all providers.
     let seat_effort = opts.and_then(|o| o.get("effort")).and_then(Value::as_str);
-    if seat_effort != bot.effort.as_deref() {
-        return false;
-    }
-    true
+    seat_effort == bot.effort.as_deref()
 }
 
 fn conversation_matches_room(
@@ -965,7 +976,12 @@ pub(crate) fn save_bot(root: &Path, home: &Path, payload: &Value) -> Result<Valu
     if let Some(rooms_doc) = renamed_rooms
         && let Err(err) = save_rooms_doc(root, &rooms_doc)
     {
-        let _ = save_bots_doc(root, &previous_bots);
+        if let Err(rb) = save_bots_doc(root, &previous_bots) {
+            return Err(StoreError::internal(format!(
+                "{}（且回滚 {BOTS_FILE} 失败：{}）",
+                err.message, rb.message
+            )));
+        }
         return Err(err);
     }
 
@@ -993,16 +1009,17 @@ fn deletable_bot_dir(bot_dir: &Path, home: &Path, remaining_bots: &[BotConfig]) 
         return None;
     }
     let shared_dir = bots_root.join(SHARED_DIR);
-    if dirs_overlap(&expected, &shared_dir) {
+    if dirs_overlap(bot_dir, &shared_dir) {
         return None;
     }
     if remaining_bots
         .iter()
-        .any(|other| dirs_overlap(&expected, Path::new(&other.dir)))
+        .any(|other| dirs_overlap(bot_dir, Path::new(&other.dir)))
     {
         return None;
     }
-    Some(expected)
+    // Return the exact verified `bot_dir` path rather than an independently joined spelling.
+    Some(bot_dir.to_path_buf())
 }
 
 pub(crate) fn delete_bot(
@@ -1050,7 +1067,12 @@ pub(crate) fn delete_bot(
     }
     save_bots_doc(root, &file)?;
     if write_rooms && let Err(err) = save_rooms_doc(root, &rooms_doc) {
-        let _ = save_bots_doc(root, &previous_bots);
+        if let Err(rb) = save_bots_doc(root, &previous_bots) {
+            return Err(StoreError::internal(format!(
+                "{}（且回滚 {BOTS_FILE} 失败：{}）",
+                err.message, rb.message
+            )));
+        }
         return Err(err);
     }
 

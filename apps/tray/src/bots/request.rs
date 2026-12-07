@@ -584,11 +584,6 @@ fn post_memory_dream(ctx: &RequestContext<'_>, payload: &Value) -> Response {
     if !matches!(scope, "private" | "shared") {
         return Response::error(400, "scope 仅支持 private 或 shared");
     }
-    let (target_dir, _) = match store::resolve_memory_target(ctx.root, &ctx.home, Some(bot), scope)
-    {
-        Ok(target) => target,
-        Err(err) => return store_error(err),
-    };
     let mut args = Map::new();
     args.insert("action".into(), json!("start_dream"));
     args.insert("bot".into(), json!(bot));
@@ -602,6 +597,14 @@ fn post_memory_dream(ctx: &RequestContext<'_>, payload: &Value) -> Response {
         Ok(val) => val,
         Err(reply) => return reply,
     };
+    let Some(target_dir) = res["target_dir"]
+        .as_str()
+        .map(trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+    else {
+        return Response::error(500, "本地服务未返回整理目标目录");
+    };
     let invocation_id = res.get("invocation_id").cloned().unwrap_or(Value::Null);
     let dream_id = res.get("dream_id").cloned().unwrap_or(Value::Null);
     let base_profile_sha = res.get("base_profile_sha").cloned().unwrap_or(Value::Null);
@@ -613,7 +616,7 @@ fn post_memory_dream(ctx: &RequestContext<'_>, payload: &Value) -> Response {
             ctx.tool_dirs.clone(),
             bot.to_owned(),
             scope.to_owned(),
-            target_dir.display().to_string(),
+            target_dir.clone(),
             inv_id.to_owned(),
             dream_id.as_str().map(str::to_owned),
             base_profile_sha.as_str().map(str::to_owned),
@@ -626,6 +629,7 @@ fn post_memory_dream(ctx: &RequestContext<'_>, payload: &Value) -> Response {
         "dream_id": dream_id,
         "base_profile_sha": base_profile_sha,
         "backup": backup,
+        "target_dir": target_dir,
     }))
 }
 

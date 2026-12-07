@@ -350,10 +350,16 @@ def default_shared_dir(bot: BotConfig | None = None, *, home: Path | None = None
 
 
 def same_local_path(a: Path | str, b: Path | str) -> bool:
-    """Compare two local paths with current-OS semantics (preserving literal backslashes on POSIX)."""
+    """Compare two local paths by OS physical identity when both exist (handles APFS NFD/NFC
+    and case-sensitive/insensitive NTFS alike), falling back to resolved native paths."""
     pa, pb = Path(a), Path(b)
     if not pa.is_absolute() or not pb.is_absolute():
         return False
+    try:
+        if pa.exists() and pb.exists():
+            return os.path.samefile(pa, pb)
+    except OSError:
+        pass
     try:
         ra, rb = pa.resolve(), pb.resolve()
     except OSError:
