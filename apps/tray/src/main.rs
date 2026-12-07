@@ -176,6 +176,7 @@ fn main() {
         ))
         .manage(preferences::runtime::Runtime::default())
         .manage(terminal::Terminals::default())
+        .manage(bots::BotRuntime::default())
         .manage(git_pr::GitPr::default());
     let app = register_protocol(builder, reader.clone())
         .manage(Tray {
@@ -207,6 +208,7 @@ fn main() {
             ..
         } if label == TRAY => uninstall::cancel(app),
         RunEvent::Exit => {
+            bots::shutdown(app);
             terminal::shutdown(app);
             preferences::runtime::shutdown(app);
             if let Some(window) = app.get_webview_window(TRAY) {
@@ -273,7 +275,8 @@ fn register_protocol(
             path if matches!(
                 path,
                 "/app/storage/preview" | "/app/accounts/status" | "/app/decision-models"
-            ) || path.starts_with("/app/terminal/") =>
+            ) || path.starts_with("/app/terminal/")
+                || path.starts_with("/app/bots/") =>
             {
                 request
                     .uri()
@@ -474,6 +477,9 @@ impl ProtocolRequest {
             _ if reader.uninstalling() && method != "GET" && !path.starts_with("/app/window/") => {
                 response::Response::error(409, "卸载已开始，请完成卸载或重新打开 App")
             }
+            _ if path == "/app/bots" || path.starts_with("/app/bots/") => {
+                bots::request(app, reader, method, path, action, self.request.body())
+            }
             _ if path.starts_with("/app/terminal/") => {
                 terminal::request(app, method, path, action, self.request.body())
             }
@@ -590,6 +596,20 @@ mod tests {
             ("POST", "/app/isolated/cleanup/run"),
             ("DELETE", "/app/chats/x"),
             ("DELETE", "/settings/members"),
+            ("POST", "/app/bots/save"),
+            ("POST", "/app/bots/delete"),
+            ("POST", "/app/bots/rooms/save"),
+            ("POST", "/app/bots/rooms/delete"),
+            ("POST", "/app/bots/terminal"),
+            ("POST", "/app/bots/rooms/send"),
+            ("POST", "/app/bots/rooms/cancel"),
+            ("POST", "/app/bots/rooms/answer-prompt"),
+            ("POST", "/app/bots/memory/save-profile"),
+            ("POST", "/app/bots/memory/resolve"),
+            ("POST", "/app/bots/memory/promote"),
+            ("POST", "/app/bots/memory/import"),
+            ("POST", "/app/bots/memory/dream"),
+            ("POST", "/app/bots/memory/apply-dream"),
         ] {
             assert!(preview_refuses(true, method, path), "{method} {path}");
             assert!(!preview_refuses(false, method, path), "{method} {path}");
@@ -629,6 +649,18 @@ mod tests {
             "/app/decision-models?provider=ollama"
         ));
         assert!(!preview_refuses(true, "GET", "/app/accounts/status?id=a1"));
+        assert!(!preview_refuses(true, "GET", "/app/bots"));
+        assert!(!preview_refuses(
+            true,
+            "GET",
+            "/app/bots/memory?scope=private&bot=editor"
+        ));
+        assert!(!preview_refuses(
+            true,
+            "GET",
+            "/app/bots/memory/recall?bot=editor&query=rust&limit=20"
+        ));
+        assert!(!preview_refuses(true, "GET", "/app/bots/rooms/runtime"));
         assert!(!preview_refuses(true, "POST", "/app/window/drag"));
         assert!(!preview_refuses(true, "POST", "/app/window/minimize"));
         assert!(!preview_refuses(true, "POST", "/app/window/close"));

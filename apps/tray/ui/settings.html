@@ -10,6 +10,7 @@
 <link rel="stylesheet" href="./settings.css">
 <link rel="stylesheet" href="./hosts.css">
 <link rel="stylesheet" href="./settings-layout.css">
+<link rel="stylesheet" href="./bots-settings.css">
 <script src="/avatars.js" defer></script>
 <script src="/chat/appearance.js" defer></script>
 <script src="./settings-frame.js" defer></script>
@@ -35,6 +36,7 @@
 <script src="./t3-seats-image.js" defer></script>
 <script src="./t3-seats.js" defer></script>
 <script src="./update-settings.js" defer></script>
+<script src="./bots-settings.js" defer></script>
 <script src="./settings.js" defer></script>
 <script src="./about-settings.js" defer></script>
 <script src="./uninstall-settings.js" defer></script>
@@ -58,6 +60,7 @@
   <a draggable="false" id="nav-general" href="#general" data-en="General">常规</a>
   <a draggable="false" id="nav-hosts" href="#hosts">boss<span id="hosts-badge" class="badge-dot" hidden></span></a>
   <a draggable="false" id="nav-members" href="#members" data-en="Employees">员工</a>
+  <a draggable="false" id="nav-bots" href="#bots" data-en="Bots">Bot<span id="bots-pending-badge" class="badge-dot" hidden></span></a>
   <a draggable="false" id="nav-orchestration" href="#orchestration" data-en="Orchestration">编排<span id="advanced-badge" class="badge-dot" title="有未保存的修改" data-en-title="Unsaved changes" hidden></span></a>
   <a draggable="false" id="nav-avatars" href="#avatars" data-en="Characters">角色形象</a>
   <a draggable="false" id="nav-voice" href="#voice" data-en="Voice">语音</a>
@@ -91,6 +94,10 @@
     <div id="provider-health-section" class="s-group" hidden><h2 class="s-title" data-en="Dispatch paused">暂停派活</h2><div id="provider-health" class="s-card" aria-live="polite"></div></div>
 
     <div id="cli-cards"></div>
+  </section>
+
+  <section id="pane-bots" class="tab-pane" hidden aria-labelledby="nav-bots">
+    <div id="bots-settings"></div>
   </section>
 
   <section id="pane-avatars" class="tab-pane" hidden aria-labelledby="nav-avatars">

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import sys
 from html import escape
@@ -105,12 +106,15 @@ class BotConfig(_BotDocument):
         return path
 
 
-def _dir_key(value: str) -> str:
+def dir_key(value: str) -> str:
     """Platform-neutral normalized directory key for cross-end duplicate detection."""
     parts = _path_segments(value)
     if _WINDOWS_DRIVE.match(value):
         return f"{value[0].lower()}:/" + "/".join(p.lower() for p in parts)
     return "/" + "/".join(parts)
+
+
+_dir_key = dir_key
 
 
 def _dir_leaf(value: str) -> str:
@@ -251,12 +255,81 @@ def verify_bot_account(bot: BotConfig, root: Path | None = None) -> Account:
     return resolved
 
 
+def _is_link(path: Path) -> bool:
+    try:
+        if path.is_symlink():
+            return True
+        if hasattr(path, "is_junction") and path.is_junction():
+            return True
+        st = os.lstat(path)
+        if getattr(st, "st_reparse_tag", 0):
+            return True
+    except OSError:
+        return False
+    return False
+
+
+def _is_dir_entry(path: Path) -> bool:
+    try:
+        return not _is_link(path) and path.is_dir()
+    except OSError:
+        return False
+
+
+def ensure_safe_memory_root(base: Path) -> None:
+    """Reject symlinked or escaping memory root directories (matching Tray read-side rules)."""
+    if not base.is_absolute():
+        raise ValueError("Bot memory root must be an absolute path on this platform")
+    if any(part in (".", "..") for part in base.parts):
+        raise ValueError("Bot memory root must not contain '.' or '..' segments")
+    if _is_link(base):
+        raise ValueError("Bot memory directory must not be a symlink")
+    if base.exists() and not base.is_dir():
+        raise ValueError("Bot memory directory must be a plain directory")
+    home = Path.home()
+    try:
+        under_home = base.is_relative_to(home)
+    except ValueError:
+        under_home = False
+    if under_home:
+        for ancestor in base.parents:
+            if ancestor == home:
+                break
+            if _is_link(ancestor) or (ancestor.exists() and not _is_dir_entry(ancestor)):
+                raise ValueError("Bot memory path traverses a symlink")
+        return
+    # Outside $HOME: inspect existing ancestors below top-level OS symlinks
+    # (e.g. macOS /var -> /private/var, /tmp -> /private/tmp).
+    for ancestor in base.parents:
+        if sys.platform != "win32" and len(ancestor.parts) <= 2:
+            break
+        if _is_link(ancestor) or (ancestor.exists() and not _is_dir_entry(ancestor)):
+            raise ValueError("Bot memory path traverses a symlink")
+
+
 def resolve_within_dir(base: Path, *parts: str) -> Path:
-    """Resolve a relative path within base, rejecting traversal in either path syntax."""
+    """Resolve a relative path within base, rejecting symlinks and traversal in either syntax."""
     for part in parts:
         posix, windows = PurePosixPath(part), PureWindowsPath(part)
-        if posix.anchor or windows.anchor or ".." in (*posix.parts, *windows.parts):
+        if (
+            not part
+            or "\0" in part
+            or posix.anchor
+            or windows.anchor
+            or any(seg in (".", "..") for seg in (*posix.parts, *windows.parts))
+        ):
             raise ValueError("Bot memory path must be relative and stay within its directory")
+    ensure_safe_memory_root(base)
+    cur = base
+    segments: list[str] = []
+    for part in parts:
+        segments.extend(seg for seg in part.replace("\\", "/").split("/") if seg)
+    for idx, seg in enumerate(segments):
+        cur = cur / seg
+        if _is_link(cur):
+            raise ValueError("Bot memory path leaves its directory via symlink")
+        if idx + 1 < len(segments) and cur.exists() and not cur.is_dir():
+            raise ValueError("Bot memory parent path must be a directory")
     try:
         root = base.resolve()
         path = root.joinpath(*parts).resolve()
@@ -267,9 +340,33 @@ def resolve_within_dir(base: Path, *parts: str) -> Path:
     return path
 
 
-def default_shared_dir(bot: BotConfig | None = None) -> Path:
-    parent = Path(bot.dir).parent if bot is not None else Path.home() / ".agentnave-bots"
-    return parent / SHARED_DIR_NAME
+def default_bots_root(home: Path | None = None) -> Path:
+    return (home if home is not None else Path.home()) / ".agentnave-bots"
+
+
+def default_shared_dir(bot: BotConfig | None = None, *, home: Path | None = None) -> Path:
+    del bot
+    return default_bots_root(home) / SHARED_DIR_NAME
+
+
+def same_local_path(a: Path | str, b: Path | str) -> bool:
+    """Compare two local paths by OS physical identity when both exist (handles APFS NFD/NFC
+    and case-sensitive/insensitive NTFS alike), falling back to resolved native paths."""
+    pa, pb = Path(a), Path(b)
+    if not pa.is_absolute() or not pb.is_absolute():
+        return False
+    try:
+        if pa.exists() and pb.exists():
+            return os.path.samefile(pa, pb)
+    except OSError:
+        pass
+    try:
+        ra, rb = pa.resolve(), pb.resolve()
+    except OSError:
+        return False
+    if sys.platform in ("darwin", "win32"):
+        return str(ra).casefold() == str(rb).casefold()
+    return ra == rb
 
 
 def log_paths(base: Path) -> list[Path]:

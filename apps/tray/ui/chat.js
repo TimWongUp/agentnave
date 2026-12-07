@@ -755,11 +755,14 @@ async function refresh() {
     }
     el.banner.hidden = true;
     await ChatTerminal.refresh();
+    const bots = typeof ChatBotRooms !== "undefined" ? ChatBotRooms : null;
+    await bots?.refresh();
+    const groups = bots ? bots.agents(chats.groups) : chats.groups;
     state.projects = chats.projects || [];
     state.sidebar = typeof ChatGroups !== "undefined" && ChatGroups.normalizeSidebar
       ? ChatGroups.normalizeSidebar(chats.sidebar)
       : (chats.sidebar || null);
-    state.groupsData = [...chats.groups, ...ChatTerminal.pending()];
+    state.groupsData = [...groups, ...ChatTerminal.pending()];
     const followed = ChatTerminal.follow(state.selected);
     if (followed !== state.selected) {
       state.selected = followed;
@@ -772,7 +775,7 @@ async function refresh() {
     )
       state.selected = state.groupsData[0]?.group ?? null;
     if (!narrow.matches && state.selected) el.app.dataset.view = "chat";
-    const listKey = JSON.stringify([state.groupsData, state.projects, state.sidebar, state.selected, tickOf(), document.documentElement.lang]);
+    const listKey = JSON.stringify([state.groupsData, state.projects, state.sidebar, state.selected, tickOf(), document.documentElement.lang, bots?.listKey()]);
     if (listKey !== state.listKey) {
       state.listKey = listKey;
       renderList();
@@ -780,8 +783,15 @@ async function refresh() {
     if (typeof ChatGit !== "undefined") {
       ChatGit.observe?.(state.groupsData, ChatTerminal.all?.() || [], state.selected);
     }
+    const botRoom = bots?.roomIdOf(state.selected);
+    if (botRoom != null) {
+      await bots.show(botRoom);
+      state.ready = true;
+      return;
+    }
+    bots?.leave();
     if (!state.selected) {
-      showBlank(chats.groups.length ? "pick" : "nogroups");
+      showBlank(groups.length ? "pick" : "nogroups");
       return;
     }
     const selected = state.selected;

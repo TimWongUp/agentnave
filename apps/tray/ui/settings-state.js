@@ -96,7 +96,7 @@
     modes: {},
   };
   let detected = {};
-  let currentTab = "members"; // "general" | "hosts" | "members" | "orchestration" | "avatars" | "voice" | "storage" | "advanced" | "about"
+  let currentTab = "members"; // "general" | "hosts" | "members" | "bots" | "orchestration" | "avatars" | "voice" | "storage" | "advanced" | "about"
   let dirty = false;
   let savedSnapshot = ""; // The document as last loaded or saved; dirty compares against it.
   let savedVersion = 0;
@@ -722,7 +722,8 @@
 
   const unsaved = () => dirty || S.advancedChanges().length > 0
     || Boolean(window.AgentNaveVoiceSettings?.hasDrafts?.())
-    || Boolean(window.AgentNaveDecisionSeats?.hasKeyDraft?.());
+    || Boolean(window.AgentNaveDecisionSeats?.hasKeyDraft?.())
+    || Boolean(window.AgentNaveBotsSettings?.hasDrafts?.());
 
   // Switch tabs
   function setTab(tab) {
@@ -736,7 +737,7 @@
     const hadTab = Boolean(currentTab);
     currentTab = tab;
     window.AgentNavePaneLoader?.show(tab);
-    for (const id of ["general", "hosts", "members", "orchestration", "avatars", "voice", "storage", "advanced", "about"]) {
+    for (const id of ["general", "hosts", "members", "bots", "orchestration", "avatars", "voice", "storage", "advanced", "about"]) {
       if (tab === id) $("nav-" + id).setAttribute("aria-current", "page");
       else $("nav-" + id).removeAttribute("aria-current");
       $("pane-" + id).hidden = tab !== id;
@@ -754,6 +755,7 @@
       window.AgentNaveGeneralSettings?.load();
     }
     if (tab === "voice") window.AgentNaveVoiceSettings?.load();
+    if (tab === "bots") window.AgentNaveBotsSettings?.load();
     if (tab === "about") S.loadStatus().then(S.checkIfStale);
     if (tab === "members") {
       S.loadOrchestration();

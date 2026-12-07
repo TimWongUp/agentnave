@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -134,7 +135,7 @@ def _setup_bots_fixture(
         encoding="utf-8",
     )
 
-    bots_root = tmp_path / "bots"
+    bots_root = tmp_path / ".agentnave-bots"
     alpha_dir = bots_root / "alpha"
     beta_dir = bots_root / "beta"
     shared_dir = bots_root / "_shared"
@@ -1204,3 +1205,194 @@ async def test_room_ownership_recall_channel_import_mode_and_dream_cas(
         )
         assert ok2["already_applied"] is True
         assert shared_profile.read_text(encoding="utf-8") == "- 整理后的全局档案\n"
+
+
+@pytest.mark.asyncio
+async def test_room_config_change_rejected_on_stale_conversation_and_custom_dir_shares_global(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_bot_fake_claude(tmp_path, monkeypatch)
+    data_dir, bots_root, _, work_dir = _setup_bots_fixture(tmp_path, monkeypatch)
+    monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
+
+    # Add a custom-directory bot outside bots_root; its global memory must still share bots_root/_shared.
+    custom_dir = tmp_path / "custom-elsewhere" / "gamma"
+    custom_dir.mkdir(parents=True)
+    (custom_dir / "CLAUDE.md").write_text("GAMMA_PERSONA", encoding="utf-8")
+    (custom_dir / "logs").mkdir()
+    (custom_dir / "logs" / "2026-12.md").write_text(
+        "- [2026-12-01] [f-11223344] 自定义目录事实\n", encoding="utf-8"
+    )
+    bots_doc = json.loads((data_dir / "bots.json").read_text(encoding="utf-8"))
+    bots_doc["bots"].append(
+        {
+            "id": "gamma",
+            "name": "自定义",
+            "description": "自定义目录 Bot",
+            "provider": "claude",
+            "account": "claude-clean",
+            "model": "claude-opus-5-5",
+            "dir": str(custom_dir),
+        }
+    )
+    (data_dir / "bots.json").write_text(json.dumps(bots_doc), encoding="utf-8")
+
+    # Switch dm-alpha to write first, open conversation, then switch to read and verify stale conv rejected.
+    rooms_doc = json.loads((data_dir / "bot-rooms.json").read_text(encoding="utf-8"))
+    for room in rooms_doc["rooms"]:
+        if room["id"] == "dm-alpha":
+            room["access"] = "write"
+            room["cwd"] = str(work_dir)
+    (data_dir / "bot-rooms.json").write_text(json.dumps(rooms_doc), encoding="utf-8")
+
+    async with Client(mcp) as client:
+        first = await client.call_tool(
+            "run_bot_room",
+            {
+                "room_id": "dm-alpha",
+                "prompt": "hello write",
+                "wait": True,
+                "manager_session_id": "tray-config-check",
+            },
+        )
+        assert not first.is_error
+        group_id = str(_payload(first.structured_content)["group_id"])
+
+        for room in rooms_doc["rooms"]:
+            if room["id"] == "dm-alpha":
+                room["access"] = "read"
+        (data_dir / "bot-rooms.json").write_text(json.dumps(rooms_doc), encoding="utf-8")
+
+        stale = await client.call_tool(
+            "run_bot_room",
+            {
+                "room_id": "dm-alpha",
+                "conversation_id": group_id,
+                "prompt": "should reject stale write session",
+                "wait": False,
+                "manager_session_id": "tray-config-check",
+            },
+        )
+        assert stale.is_error
+        assert "configuration changed" in str(stale.content).lower()
+
+        # Starting fresh without stale conversation_id succeeds with the updated read-only config.
+        fresh = await client.call_tool(
+            "run_bot_room",
+            {
+                "room_id": "dm-alpha",
+                "prompt": "fresh read-only turn",
+                "wait": True,
+                "manager_session_id": "tray-config-check",
+            },
+        )
+        assert not fresh.is_error
+        assert str(_payload(fresh.structured_content)["group_id"]) != group_id
+
+        # Custom-dir gamma promotes to the exact same canonical _shared seen by overview(bot=None),
+        # and start_import(scope="shared") settles its global proposals there too.
+        promoted = await client.call_tool(
+            "bot_memory_action",
+            {"action": "promote_to_shared", "bot": "gamma", "fact_ids": ["f-11223344"]},
+        )
+        assert not promoted.is_error
+        imported_shared = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "start_import",
+                "bot": "gamma",
+                "scope": "shared",
+                "raw_text": "IMPORT_UNTAGGED 自定义目录全局导入",
+                "wait": True,
+                "manager_session_id": "tray-config-check",
+            },
+        )
+        assert not imported_shared.is_error
+        shared_ov = _payload(
+            (
+                await client.call_tool(
+                    "bot_memory_action", {"action": "overview", "scope": "shared"}
+                )
+            ).structured_content
+        )
+        assert shared_ov["dir"] == str(bots_root / "_shared")
+        assert any("自定义目录事实" in f["text"] for f in shared_ov["facts"])
+        assert any("未带全局标签的导入条目" in p["text"] for p in shared_ov["pending"])
+        assert not (custom_dir.parent / "_shared").exists()
+
+        # apply_dream rejects mismatched expected_dir inside Python lock.
+        bad_dir_dream = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "apply_dream",
+                "bot": "gamma",
+                "scope": "private",
+                "new_profile": "- 错目录\n",
+                "summary_text": "bad dir",
+                "expected_dir": str(bots_root / "alpha"),
+            },
+        )
+        assert bad_dir_dream.is_error
+        assert "changed" in str(bad_dir_dream.content).lower()
+
+        # POSIX literal backslash in cwd must not alias a nested directory.
+        if sys.platform != "win32":
+            bs_dir = tmp_path / r"a\b"
+            nested_dir = tmp_path / "a" / "b"
+            bs_dir.mkdir(parents=True)
+            nested_dir.mkdir(parents=True)
+            for room in rooms_doc["rooms"]:
+                if room["id"] == "dm-alpha":
+                    room["cwd"] = str(bs_dir)
+            (data_dir / "bot-rooms.json").write_text(json.dumps(rooms_doc), encoding="utf-8")
+            bs_run = await client.call_tool(
+                "run_bot_room",
+                {
+                    "room_id": "dm-alpha",
+                    "prompt": "bs cwd",
+                    "wait": True,
+                    "manager_session_id": "tray-config-check",
+                },
+            )
+            assert not bs_run.is_error
+            bs_gid = str(_payload(bs_run.structured_content)["group_id"])
+            for room in rooms_doc["rooms"]:
+                if room["id"] == "dm-alpha":
+                    room["cwd"] = str(nested_dir)
+            (data_dir / "bot-rooms.json").write_text(json.dumps(rooms_doc), encoding="utf-8")
+            bs_stale = await client.call_tool(
+                "run_bot_room",
+                {
+                    "room_id": "dm-alpha",
+                    "conversation_id": bs_gid,
+                    "prompt": "should reject distinct cwd",
+                    "wait": False,
+                    "manager_session_id": "tray-config-check",
+                },
+            )
+            assert bs_stale.is_error
+            assert "configuration changed" in str(bs_stale.content).lower()
+
+        # Replacing _shared with a symlink to outside must be rejected on both read and write.
+        outside = tmp_path / "outside-shared"
+        outside.mkdir()
+        shutil.rmtree(bots_root / "_shared")
+        try:
+            (bots_root / "_shared").symlink_to(outside, target_is_directory=True)
+        except OSError:
+            return
+        bad_read = await client.call_tool(
+            "bot_memory_action", {"action": "overview", "scope": "shared"}
+        )
+        assert bad_read.is_error
+        bad_write = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "apply_dream",
+                "scope": "shared",
+                "new_profile": "- 越界写入\n",
+                "summary_text": "bad",
+            },
+        )
+        assert bad_write.is_error
+        assert not (outside / "PROFILE.md").exists()

@@ -131,6 +131,24 @@ pub(super) fn launch_in(
     }
 }
 
+/// The program, arguments and extra environment that start a bot's CLI on a clean account
+/// (ADR-0144 §5, §6).
+pub(super) fn bot_launch(
+    provider: &str,
+    dir: &Path,
+    program: PathBuf,
+    args: Vec<String>,
+) -> (PathBuf, Vec<String>, Vec<(String, String)>) {
+    let dir = dir.display().to_string();
+    let mut set = vec![(crate::accounts::config_variable(provider), dir.as_str())];
+    let mut unset = Vec::new();
+    if provider == "antigravity" {
+        set.push((crate::accounts::AGY_FILE_TOKEN_STORAGE, "1"));
+        unset.push("GEMINI_HOME");
+    }
+    launch_in(&set, &unset, program, args)
+}
+
 /// How the sign-in terminal of `provider`'s account in `dir` starts `program`; the default
 /// account (no `dir`) keeps the environment as it is.
 pub(super) fn login_launch(
