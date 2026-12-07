@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
 from agentnave.adapters import get_adapter
-from agentnave.core import InvocationManager, WorkerAskNotice
+from agentnave.core import InvocationManager, TurnCompleteCallback, WorkerAskNotice
 from agentnave.isolated.manager import ClaimedIsolation, IsolatedDirs
 from agentnave.isolated.repo import WORKTREES_DIR_NAME
 from agentnave.models import (
@@ -195,6 +195,10 @@ class Round:
     is_winding_down: bool = False
     speaker_label: str | None = None
     seat_channels: dict[str, tuple[str, dict[str, str]]] = field(default_factory=lambda: {})
+    # Seat id -> (on_turn_complete, on_cancel) for bot seats that may dispatch (ADR-0144 §8).
+    seat_hooks: dict[str, tuple[TurnCompleteCallback, Callable[[str], None]]] = field(
+        default_factory=lambda: {}
+    )
     started_at: float = field(default_factory=time.monotonic)
     finished_at: float | None = None
     cancelling: bool = False
@@ -262,6 +266,9 @@ class Groups:
         self._seat_claims: dict[tuple[str, str], ClaimedIsolation | Exception] = {}
         # Account slots of seats admitted with their round and about to launch.
         self._account_claims: dict[tuple[str, str], AccountSlotClaim] = {}
+        # Invocation id -> the account slot its run holds now; a run waiting on delegated
+        # children gives it back and takes a new one before its next turn (ADR-0144 §8).
+        self.run_slots: dict[str, AccountSlotClaim] = {}
         self._groups: dict[str, Group] = {}
         self._rounds: dict[str, Round] = {}
         self.on_inbox_change: Callable[[], None] | None = None
@@ -335,6 +342,15 @@ class Groups:
                 # One lease that cannot be removed must not keep the others held.
                 logging.getLogger(__name__).exception("Could not release a seat lease")
 
+    def hold_run_slot(self, invocation_id: str, slot: AccountSlotClaim) -> None:
+        """The run owns slot until it ends; release_run_slot gives back whatever it holds."""
+        self.run_slots[invocation_id] = slot
+        self.manager.on_run_end(invocation_id, lambda: self.release_run_slot(invocation_id))
+
+    def release_run_slot(self, invocation_id: str) -> None:
+        if (slot := self.run_slots.pop(invocation_id, None)) is not None:
+            slot.release()
+
     def _claim_accounts(self, seats: list[GroupSeat]) -> list[AccountSlotClaim | None]:
         """Account slots for seats about to start, all or none; these groups keep no limits."""
         return [None] * len(seats)
@@ -376,6 +392,7 @@ class Groups:
         is_winding_down: bool = False,
         speaker_label: str | None = None,
         seat_channels: dict[str, tuple[str, dict[str, str]]] | None = None,
+        seat_hooks: dict[str, tuple[TurnCompleteCallback, Callable[[str], None]]] | None = None,
     ) -> Round:
         group = self._group(group_id)
         if group.active is not None:
@@ -404,6 +421,7 @@ class Groups:
             is_winding_down=is_winding_down,
             speaker_label=speaker_label,
             seat_channels=dict(seat_channels) if seat_channels else {},
+            seat_hooks=dict(seat_hooks) if seat_hooks else {},
         )
         group.entries.append(
             Entry(
@@ -751,6 +769,8 @@ class Groups:
                 slot = self._claim_accounts([seat])[0]
             channel_id = seat_channel[0] if seat_channel is not None else None
             channel_env = seat_channel[1] if seat_channel is not None else None
+            hooks = round_.seat_hooks.get(run.seat_id) if channel_id is not None else None
+            on_turn_complete, on_cancel = hooks if hooks is not None else (None, None)
             if run.worktree_attachment is not None:
                 run.invocation_id = self.manager.start(
                     req,
@@ -766,10 +786,16 @@ class Groups:
                     isolated=True,
                     reserved_id=channel_id,
                     extra_env=channel_env,
+                    on_turn_complete=on_turn_complete,
+                    on_cancel=on_cancel,
                 )
             elif channel_id is not None or channel_env is not None:
                 run.invocation_id = self.manager.start(
-                    req, reserved_id=channel_id, extra_env=channel_env
+                    req,
+                    reserved_id=channel_id,
+                    extra_env=channel_env,
+                    on_turn_complete=on_turn_complete,
+                    on_cancel=on_cancel,
                 )
             else:
                 run.invocation_id = self.manager.start(req)
@@ -780,7 +806,8 @@ class Groups:
 
                 self.manager.on_run_end(run.invocation_id, _release_channel)
             if slot is not None:
-                self.manager.on_run_end(run.invocation_id, slot.release)
+                self.hold_run_slot(run.invocation_id, slot)
+                slot = None
         except BaseException as exc:
             if seat_channel is not None:
                 self._release_seat_channel(seat_channel[0])

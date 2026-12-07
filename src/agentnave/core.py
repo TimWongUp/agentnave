@@ -260,10 +260,7 @@ class _InvocationRecord:
         session_id: str | None,
         extra_secrets: tuple[str, ...],
         keep_stdin_open: bool,
-        prompt_encode: Callable[
-            [NativePrompt, str | None, str | None, dict[str, str] | None], bytes
-        ]
-        | None,
+        prompt_encode: Callable[[dict[str, object]], bytes] | None,
         prompt_changed: Callable[[], None] | None,
     ) -> None:
         self.request = request

@@ -121,7 +121,7 @@ class BotConfig(_BotDocument):
     profile_limit_bytes: MemoryLimit | None = None
     log_window_bytes: MemoryLimit | None = None
     references: list[Nonblank] = Field(default_factory=list, max_length=32)
-    team: list[BotTeamMember] = Field(default_factory=list, max_length=32)
+    team: list[BotTeamMember] = Field(default_factory=lambda: list[BotTeamMember](), max_length=32)
 
     @field_validator("description")
     @classmethod

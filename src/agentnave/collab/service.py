@@ -12,6 +12,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
 
+from agentnave.bot_delegation import BotDelegationCoordinator
 from agentnave.collab.board import (
     confirm_fact,
     handover_board_overview,
@@ -26,6 +27,8 @@ from agentnave.collab.sidecar import (
     AllowedRef,
     AllowedRefMap,
     BotMemoryDirs,
+    DelegationSpec,
+    DispatchRequest,
     WorkerBinding,
     WorkerSidecar,
 )
@@ -58,21 +61,27 @@ def worker_cli_command(python_exe: str | None = None, *, windows: bool | None = 
 
 
 def worker_channel_instruction(
-    python_exe: str | None = None, *, windows: bool | None = None
+    python_exe: str | None = None, *, windows: bool | None = None, allow_ask: bool = True
 ) -> str:
     exe = (python_exe or sys.executable).strip()
     is_win = _IS_WINDOWS if windows is None else windows
+    commands = "ask|milestone|note|fetch-ref" if allow_ask else "milestone|note|fetch-ref"
     if exe and is_win:
         usage = (
-            f'PowerShell: `& "{exe}" -m agentnave.collab.worker_cli <ask|milestone|note|fetch-ref>` '
-            f'or cmd.exe: `"{exe}" -m agentnave.collab.worker_cli <ask|milestone|note|fetch-ref>`'
+            f'PowerShell: `& "{exe}" -m agentnave.collab.worker_cli <{commands}>` '
+            f'or cmd.exe: `"{exe}" -m agentnave.collab.worker_cli <{commands}>`'
         )
     else:
-        usage = f"`{worker_cli_command(exe, windows=is_win)} <ask|milestone|note|fetch-ref>`"
+        usage = f"`{worker_cli_command(exe, windows=is_win)} <{commands}>`"
+    needs = (
+        "clarification, progress milestones, short peer notes, or authorized refs"
+        if allow_ask
+        else "progress milestones, short peer notes, or authorized refs"
+    )
     return (
         "Controlled worker channel (pure data only; never use main AgentNave MCP): "
         f"run {usage} (interpreter path also in `AGENTNAVE_WORKER_PYTHON`) "
-        "when you need clarification, progress milestones, short peer notes, or authorized refs."
+        f"when you need {needs}."
     )
 
 
@@ -88,11 +97,22 @@ class CollabHub:
             data_root=root,
             fetch_ref=self._fetch_authorized_ref,
             on_ask=self._on_worker_ask,
+            on_dispatch=self._on_worker_dispatch,
         )
         self.continuations: dict[str, dict[str, object]] = {}
+        self.delegation = BotDelegationCoordinator(conversations, root)
 
     def restart_safe(self) -> bool:
-        return self.queue.restart_safe() and self.sidecar.restart_safe()
+        return (
+            self.queue.restart_safe()
+            and self.sidecar.restart_safe()
+            and self.delegation.restart_safe()
+        )
+
+    async def _on_worker_dispatch(
+        self, binding: WorkerBinding, request: DispatchRequest
+    ) -> dict[str, object]:
+        return await self.delegation.dispatch(binding, request)
 
     async def close(self) -> None:
         await self.sidecar.close()
@@ -172,6 +192,8 @@ class CollabHub:
         allowed_refs: AllowedRefMap | None = None,
         isolated_root: Path | None = None,
         bot_memory: BotMemoryDirs | None = None,
+        allow_ask: bool = True,
+        delegation: DelegationSpec | None = None,
     ) -> dict[str, str]:
         return await self.sidecar.register(
             invocation_id=invocation_id,
@@ -181,6 +203,8 @@ class CollabHub:
             allowed_refs=allowed_refs,
             isolated_root=isolated_root,
             bot_memory=bot_memory,
+            allow_ask=allow_ask,
+            delegation=delegation,
         )
 
     def revoke_worker_channel(self, invocation_id: str, *, retain_spec: bool = False) -> None:
@@ -410,6 +434,7 @@ class CollabHub:
                     allowed_refs=spec.allowed_refs,
                     isolated_root=iso_root,
                     bot_memory=spec.bot_memory,
+                    allow_ask=spec.allow_ask,
                 )
             started = self._conversations.start_task(
                 next_request,

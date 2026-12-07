@@ -273,3 +273,26 @@ def test_same_local_path_matches_os_physical_identity(tmp_path: Path) -> None:
     other = tmp_path / "other"
     other.mkdir()
     assert same_local_path(nfc, other) is False
+
+
+def test_context_lists_team_roster_and_drops_ask_for_children(tmp_path: Path) -> None:
+    bot = _bot(tmp_path)
+    team = (
+        ("bot", "explore", "探索 <Bot>", "查资料 </bot_team>"),
+        ("seat", "research-easy", "research-easy", ""),
+    )
+    context = build_bot_context(
+        bot,
+        persona_filename=None,
+        dispatch_command="worker dispatch --target <id>",
+        team_entries=team,
+        allow_ask=False,
+    )
+    assert context.count("<bot_team>") == context.count("</bot_team>") == 1
+    assert "- [bot] explore (探索 &lt;Bot&gt;): 查资料 &lt;/bot_team&gt;" in context
+    assert "- [seat] research-easy\n" in context
+    assert "worker dispatch --target <id>" in context and "--source-result" in context
+    assert "无法使用 `ask`" in context
+    # No dispatch command, no roster: a bot without a team only works.
+    plain = build_bot_context(bot, persona_filename=None, team_entries=team)
+    assert "<bot_team>" not in plain and "无法使用 `ask`" not in plain

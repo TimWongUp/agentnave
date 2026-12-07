@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, ClassVar, Literal
@@ -121,6 +122,28 @@ class RoundRecord(BaseModel):
 
     def pending_review(self) -> bool:
         return any(seat.review == "pending" for seat in self.seats)
+
+
+@dataclass(frozen=True, slots=True)
+class TaskLineage:
+    """Where a task sits in a bot delegation tree (ADR-0144 §8); saved on its TaskRecord."""
+
+    invocation_id: str
+    root_invocation_id: str
+    delegation_depth: int
+    parent_invocation_id: str | None = None
+    dispatched_by: str | None = None
+    source_result_ids: tuple[str, ...] = ()
+
+    def fields(self) -> dict[str, object]:
+        return {
+            "invocation_id": self.invocation_id,
+            "parent_invocation_id": self.parent_invocation_id,
+            "root_invocation_id": self.root_invocation_id,
+            "dispatched_by": self.dispatched_by,
+            "delegation_depth": self.delegation_depth,
+            "source_result_ids": list(self.source_result_ids),
+        }
 
 
 class TaskRecord(BaseModel):
