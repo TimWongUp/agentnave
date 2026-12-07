@@ -106,6 +106,7 @@ class SeatRunRecord(BaseModel):
     review: Review | None = None
     committed: bool = False
     skipped: bool = False
+    session_id: str | None = None
     capture_incomplete: bool = False
     prompts: list[dict[str, object]] = Field(default_factory=list[dict[str, object]])
 

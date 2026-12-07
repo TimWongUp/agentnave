@@ -76,10 +76,27 @@ fn v1() -> u8 {
     1
 }
 
+fn is_windows_drive(value: &str) -> bool {
+    matches!(value.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
+}
+
+fn path_segments(value: &str) -> Vec<&str> {
+    let body = if is_windows_drive(value) {
+        &value[2..]
+    } else {
+        value
+    };
+    body.split(['/', '\\'])
+        .filter(|part| !part.is_empty())
+        .collect()
+}
+
 fn absolute(value: &str) -> bool {
     !value.contains('\0')
-        && (value.starts_with('/')
-            || matches!(value.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic()))
+        && (value.starts_with('/') || is_windows_drive(value))
+        && !path_segments(value)
+            .iter()
+            .any(|part| matches!(*part, "." | ".."))
 }
 
 fn slug(value: &str) -> bool {
@@ -106,26 +123,17 @@ fn parse<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, String> {
 }
 
 fn dir_key(value: &str) -> String {
-    if matches!(value.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic()) {
+    let parts = path_segments(value);
+    if is_windows_drive(value) {
         let drive = value.as_bytes()[0].to_ascii_lowercase() as char;
-        let parts: Vec<String> = value[2..]
-            .replace('\\', "/")
-            .split('/')
-            .filter(|part| !part.is_empty() && *part != ".")
-            .map(|part| part.to_lowercase())
-            .collect();
-        return format!("{drive}:/{}", parts.join("/"));
+        let lowered: Vec<String> = parts.into_iter().map(|part| part.to_lowercase()).collect();
+        return format!("{drive}:/{}", lowered.join("/"));
     }
-    let parts: Vec<&str> = value
-        .split('/')
-        .filter(|part| !part.is_empty() && *part != ".")
-        .collect();
     format!("/{}", parts.join("/"))
 }
 
 fn dir_leaf(value: &str) -> &str {
-    let normalized = value.trim_end_matches(['/', '\\']);
-    normalized.rsplit(['/', '\\']).next().unwrap_or(normalized)
+    path_segments(value).pop().unwrap_or("")
 }
 
 pub fn validate(raw: &str) -> Result<(), String> {
@@ -148,7 +156,7 @@ pub fn validate(raw: &str) -> Result<(), String> {
         if !absolute(&bot.dir) {
             return Err(format!("{}: dir must be an absolute path", bot.id));
         }
-        if dir_leaf(&bot.dir) == "_shared" {
+        if dir_leaf(&bot.dir).eq_ignore_ascii_case("_shared") {
             return Err(format!("{}: dir must not use reserved '_shared'", bot.id));
         }
         if !dirs.insert(dir_key(&bot.dir)) {

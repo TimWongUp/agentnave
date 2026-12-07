@@ -129,6 +129,13 @@ def _session_belongs_to_show(conversations: Conversations, session_id: str, prov
             seat = by_seat.get(seat_id)
             if saved.session_id == session_id and (seat is None or seat.provider == provider):
                 return True
+        for saved_round in state.rounds:
+            for seat_run in saved_round.seats:
+                seat = by_seat.get(seat_run.seat_id)
+                if seat_run.session_id == session_id and (
+                    seat is None or seat.provider == provider
+                ):
+                    return True
     return False
 
 

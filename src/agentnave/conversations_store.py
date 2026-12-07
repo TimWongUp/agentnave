@@ -947,6 +947,8 @@ class ConversationStore(Groups):
                 seat.status = run.status
                 if run.result is not None:
                     seat.reported_model = run.result.reported_model or seat.reported_model
+                    if run.result.session_id:
+                        seat.session_id = run.result.session_id
                 elif run.invocation_id is not None:
                     seat.reported_model = (
                         self.manager.reported_model(run.invocation_id) or seat.reported_model

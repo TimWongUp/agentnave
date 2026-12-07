@@ -39,9 +39,16 @@ def _nonblank(value: str) -> str:
     return value
 
 
+def _path_segments(value: str) -> list[str]:
+    body = value[2:] if _WINDOWS_DRIVE.match(value) else value
+    return [part for part in body.replace("\\", "/").split("/") if part]
+
+
 def _absolute(value: str) -> str:
     if "\0" in value or not (value.startswith("/") or _WINDOWS_DRIVE.match(value)):
         raise ValueError("expected an absolute POSIX or Windows drive path")
+    if any(part in (".", "..") for part in _path_segments(value)):
+        raise ValueError("absolute path must not contain '.' or '..' segments")
     return value
 
 
@@ -100,16 +107,15 @@ class BotConfig(_BotDocument):
 
 def _dir_key(value: str) -> str:
     """Platform-neutral normalized directory key for cross-end duplicate detection."""
+    parts = _path_segments(value)
     if _WINDOWS_DRIVE.match(value):
-        parts = [part for part in value[2:].replace("\\", "/").split("/") if part and part != "."]
         return f"{value[0].lower()}:/" + "/".join(p.lower() for p in parts)
-    parts = [part for part in value.split("/") if part and part != "."]
     return "/" + "/".join(parts)
 
 
 def _dir_leaf(value: str) -> str:
-    trimmed = value.replace("\\", "/").rstrip("/")
-    return trimmed.rsplit("/", 1)[-1] if "/" in trimmed else trimmed
+    parts = _path_segments(value)
+    return parts[-1] if parts else ""
 
 
 class BotsFile(_VersionedDocument):
@@ -121,7 +127,7 @@ class BotsFile(_VersionedDocument):
             raise ValueError("bot ids must be unique")
         seen_dirs: set[str] = set()
         for bot in self.bots:
-            if _dir_leaf(bot.dir) == SHARED_DIR_NAME:
+            if _dir_leaf(bot.dir).lower() == SHARED_DIR_NAME:
                 raise ValueError(f"bot {bot.id!r} dir must not use reserved {SHARED_DIR_NAME!r}")
             key = _dir_key(bot.dir)
             if key in seen_dirs:

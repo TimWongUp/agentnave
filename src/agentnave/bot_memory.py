@@ -102,8 +102,32 @@ type MemoryApplyMode = Literal["auto", "shared_pending_only", "private_pending_o
 
 
 def dir_lock_key(target_dir: Path) -> str:
-    """Stable lock key derived from the canonical physical directory path."""
-    digest = hashlib.sha256(str(target_dir.resolve()).encode("utf-8")).hexdigest()[:24]
+    """Stable lock key derived from the physical directory identity across case aliases."""
+    resolved = target_dir.resolve()
+    identity: str | None = None
+    try:
+        st = resolved.stat()
+        if st.st_ino != 0:
+            identity = f"ino:{st.st_dev}:{st.st_ino}"
+    except OSError:
+        pass
+    if identity is None:
+        case_insensitive = sys.platform in ("darwin", "win32")
+        for ancestor in resolved.parents:
+            try:
+                ast = ancestor.stat()
+            except OSError:
+                continue
+            if ast.st_ino != 0:
+                rel_parts = resolved.relative_to(ancestor).parts
+                if case_insensitive:
+                    rel_parts = tuple(part.casefold() for part in rel_parts)
+                identity = f"ino:{ast.st_dev}:{ast.st_ino}/{'/'.join(rel_parts)}"
+                break
+        if identity is None:
+            raw = str(resolved)
+            identity = raw.casefold() if case_insensitive else raw
+    digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
     return f"d-{digest}"
 
 

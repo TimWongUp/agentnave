@@ -353,12 +353,26 @@ def test_prepare_dream_cas_idempotency_and_physical_dir_lock(
     profile = private / "PROFILE.md"
     profile.write_text("- 初始档案\n", encoding="utf-8")
 
-    # Normalized equivalent paths (and symlinks where supported) share the same physical lock key.
+    # Normalized equivalent paths (and symlinks / case aliases where applicable) share one lock.
     assert dir_lock_key(private / ".") == dir_lock_key(private)
     if os.name != "nt":
         alias = tmp_path / "bot-alias"
         alias.symlink_to(private)
         assert dir_lock_key(alias) == dir_lock_key(private)
+
+    cased_upper = tmp_path / "MemoryCase"
+    cased_upper.mkdir()
+    cased_lower = tmp_path / "memorycase"
+    if cased_lower.exists() and os.path.samefile(cased_upper, cased_lower):
+        from agentnave.bot_memory import bot_dir_lock
+
+        assert dir_lock_key(cased_upper) == dir_lock_key(cased_lower)
+        with (
+            bot_dir_lock(cased_upper, tmp_path, timeout=0.5),
+            pytest.raises(TimeoutError),
+            bot_dir_lock(cased_lower, tmp_path, timeout=0.05),
+        ):
+            pass
 
     dream_id, backup, base_sha, prompt = prepare_dream(
         private, profile_limit_bytes=2048, data_root=tmp_path, now=WHEN

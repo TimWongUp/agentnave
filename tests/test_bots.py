@@ -10,6 +10,7 @@ from agentnave.adapters import get_adapter
 from agentnave.bots import (
     BotConfig,
     BotRoomConfig,
+    BotsFile,
     build_bot_context,
     default_shared_dir,
     find_bot,
@@ -210,3 +211,33 @@ def test_memory_proposals_in_opening_and_multiline_label() -> None:
         == []
     )
     assert extract_memory_proposals("完成了\n\nMemory: second paragraph") == []
+
+
+@pytest.mark.parametrize(
+    "bad_dir",
+    [
+        "/tmp/bots/_shared",
+        "/tmp/bots/_SHARED",
+        "/tmp/bots/_shared/.",
+        "/tmp/bots/alpha/../_shared",
+        "/tmp/bots/alpha/./sub",
+        r"C:\bots\_shared\.",
+        r"C:\bots\a\..\b",
+    ],
+)
+def test_bots_file_rejects_dot_segments_and_reserved_shared_dir(bad_dir: str) -> None:
+    payload = {
+        "version": 1,
+        "bots": [
+            {
+                "id": "alpha",
+                "description": "Test",
+                "provider": "claude",
+                "account": "clean-1",
+                "model": "claude-opus-5-5",
+                "dir": bad_dir,
+            }
+        ],
+    }
+    with pytest.raises(ValueError):
+        BotsFile.model_validate(payload)

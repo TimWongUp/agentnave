@@ -769,6 +769,7 @@ async def test_tray_private_tools_rejected_without_env_and_stripped_from_childre
             },
         )
         assert not dm.is_error
+        dm_group_id = str(_payload(dm.structured_content)["group_id"])
     traces = [
         json.loads(line)
         for line in trace_file.read_text(encoding="utf-8").splitlines()
@@ -776,6 +777,32 @@ async def test_tray_private_tools_rejected_without_env_and_stripped_from_childre
     ]
     assert len(traces) == 1
     assert traces[0]["tray_private_env"] is None
+
+    # Public meeting tools (run_round) must never drive a Bot room even with its group_id.
+    monkeypatch.delenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", raising=False)
+    async with Client(mcp) as client:
+        hijack_round = await client.call_tool(
+            "run_round",
+            {
+                "group_id": dm_group_id,
+                "seats": ["alpha"],
+                "prompt": "try driving bot room via run_round",
+                "manager_session_id": "tray-dm-env",
+            },
+        )
+        assert hijack_round.is_error
+        assert "bot room" in str(hijack_round.content).lower()
+
+        hijack_post = await client.call_tool(
+            "run_round",
+            {
+                "group_id": dm_group_id,
+                "prompt": "try posting into bot room via run_round",
+                "manager_session_id": "tray-dm-env",
+            },
+        )
+        assert hijack_post.is_error
+        assert "bot room" in str(hijack_post.content).lower()
 
 
 @pytest.mark.asyncio
@@ -872,6 +899,7 @@ async def test_start_bot_rejects_room_session_and_snapshots_bot_dir_mid_run(
             },
         )
         assert not dm.is_error
+        dm_group_id = str(_payload(dm.structured_content)["group_id"])
         cross_resume = await client.call_tool(
             "start_bot",
             {
@@ -884,6 +912,38 @@ async def test_start_bot_rejects_room_session_and_snapshots_bot_dir_mid_run(
         )
         assert cross_resume.is_error
         assert "meeting or bot room" in str(cross_resume.content).lower()
+
+        # Even if a later room round fails and clears current state.sessions, start_bot must still
+        # refuse resuming the earlier room session_id recorded in round history.
+        failed_round = await client.call_tool(
+            "run_bot_room",
+            {
+                "room_id": "dm-alpha",
+                "conversation_id": dm_group_id,
+                "prompt": "FAIL_NOW",
+                "wait": True,
+                "manager_session_id": "shared-boss",
+            },
+        )
+        assert not failed_round.is_error
+        failed_payload = _payload(failed_round.structured_content)
+        failed_round_id = str(_payload(failed_payload["round"])["round_id"])
+        if _payload(failed_payload["wait"]).get("pending_ids"):
+            await client.call_tool(
+                "wait", {"ids": [failed_round_id], "manager_session_id": "shared-boss"}
+            )
+        after_fail_resume = await client.call_tool(
+            "start_bot",
+            {
+                "bot": "alpha",
+                "prompt": "resume room session after failure cleared active session",
+                "session_id": "sess-alpha",
+                "cwd": str(work_dir),
+                "manager_session_id": "shared-boss",
+            },
+        )
+        assert after_fail_resume.is_error
+        assert "meeting or bot room" in str(after_fail_resume.content).lower()
 
         # 2) Changing alpha's dir in bots.json while a turn is running must still settle into
         # the original launch-time directory, never the newly configured directory.

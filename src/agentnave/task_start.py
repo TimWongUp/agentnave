@@ -117,6 +117,23 @@ def _session_bindings(
                 ):
                     order = (created_key, created_key, state.id, 1, 0, seat_id)
                     bindings.append((seat_provider, order, state.manager_session))
+            for r_index, saved_round in enumerate(state.rounds):
+                for seat_run in saved_round.seats:
+                    seat_provider = by_seat.get(seat_run.seat_id)
+                    if (
+                        seat_run.session_id == session_id
+                        and seat_provider is not None
+                        and (provider is None or seat_provider == provider)
+                    ):
+                        order = (
+                            _timestamp_key(seat_run.finished),
+                            created_key,
+                            state.id,
+                            1,
+                            r_index + 1,
+                            seat_run.seat_id,
+                        )
+                        bindings.append((seat_provider, order, state.manager_session))
     return bindings
 
 
@@ -177,6 +194,13 @@ def check_session_account(
                 (seat.provider, seat.account)
                 for seat_id, saved in state.sessions.items()
                 if saved.session_id == session_id and (seat := by_seat.get(seat_id)) is not None
+            )
+            recorded.update(
+                (seat.provider, seat.account)
+                for saved_round in state.rounds
+                for seat_run in saved_round.seats
+                if seat_run.session_id == session_id
+                and (seat := by_seat.get(seat_run.seat_id)) is not None
             )
     for bound_provider, bound_account in recorded:
         if provider is not None and bound_provider != provider:
