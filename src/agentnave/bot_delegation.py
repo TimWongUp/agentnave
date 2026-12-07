@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections import defaultdict
 from collections.abc import Callable, Coroutine
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
@@ -86,8 +85,8 @@ def resolve_agentnave_seat(seat_id: str, root: Path) -> tuple[ReviewSeat, bool]:
     for custom in document.seats if document is not None else ():
         if custom.id == seat_id:
             return custom.review_seat(), custom.kind == IMAGE_KIND
-    if resolved := review_slots.resolve_review_slot_name(seat_id):
-        slot = resolved[0]
+    if review_slots.is_review_slot(seat_id):
+        slot = cast(review_slots.ReviewSlot, seat_id)
         configured = review_slots.resolve_local_slots()[slot].seat
         if configured is None:
             raise MemberFileError(review_slots.not_configured_message(slot))
@@ -97,12 +96,37 @@ def resolve_agentnave_seat(seat_id: str, root: Path) -> tuple[ReviewSeat, bool]:
         seat: ReviewSeat | None = None
         if roles is not None and seat_id == "image-generator":
             seat = roles.image_generation
-        elif roles is not None and (definition := seat_role(seat_id)) is not None:
+        elif (
+            roles is not None
+            and (definition := seat_role(seat_id)) is not None
+            and roles.group_enabled(definition.group)
+        ):
             difficulty = cast(Difficulty, seat_id.rsplit("-", 1)[1])
             seat = roles.group_seats(definition.group).get(difficulty)
         if seat is not None:
             return seat, seat_id == "image-generator"
     raise MemberFileError(f"Team seat {seat_id!r} is not configured in the App")
+
+
+def _seat_summary(seat_id: str) -> tuple[str, str]:
+    """Best-effort (display_name, description) fallback for a configured non-T3 seat."""
+    from agentnave import review_slots
+    from agentnave.decision_seats import read_decision_seats
+
+    with suppress(ValueError, OSError):
+        document = read_decision_seats()
+        for custom in document.seats if document is not None else ():
+            if custom.id == seat_id:
+                return custom.role or seat_id, custom.description
+    if review_slots.is_review_slot(seat_id):
+        definition = review_slots.review_slot_definition(cast(review_slots.ReviewSlot, seat_id))
+        return definition.name_zh, definition.hint_zh
+    if seat_id == "image-generator":
+        return "生图", ""
+    if (role := seat_role(seat_id)) is not None:
+        difficulty = seat_id.rsplit("-", 1)[1]
+        return f"{role.name_zh} · {difficulty}", role.scope_zh
+    return seat_id, ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,7 +168,6 @@ class BotDelegationCoordinator:
         # Children of a bot; their results go to that bot, never to a boss inbox.
         self.delegated_invocations: set[str] = set()
         self._cascading = 0
-        self._writer_locks: defaultdict[str | None, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._background: set[asyncio.Task[None]] = set()
 
     def restart_safe(self) -> bool:
@@ -171,8 +194,9 @@ class BotDelegationCoordinator:
         entries: list[TeamRosterEntry] = []
         for member in bot.team:
             if member.kind == "seat":
+                label, default_desc = _seat_summary(member.id)
                 entries.append(
-                    TeamRosterEntry("seat", member.id, member.id, member.description or "")
+                    TeamRosterEntry("seat", member.id, label, member.description or default_desc)
                 )
             elif (other := known.get(member.id)) is not None:
                 entries.append(
@@ -280,9 +304,9 @@ class BotDelegationCoordinator:
             )
         try:
             if request.kind == "bot":
-                started, extra = await self._start_bot_child(node, spec, request, cwd)
+                started, extra = await self._start_bot_child(node, spec, binding, request, cwd)
             else:
-                started, extra = await self._start_seat_child(node, spec, request, cwd)
+                started, extra = await self._start_seat_child(node, spec, binding, request, cwd)
         except SidecarError:
             raise
         except ValueError as exc:  # includes CapacityError, MemberFileError, account errors
@@ -305,7 +329,12 @@ class BotDelegationCoordinator:
         }
 
     async def _start_bot_child(
-        self, node: _Node, spec: DelegationSpec, request: DispatchRequest, cwd: str
+        self,
+        node: _Node,
+        spec: DelegationSpec,
+        binding: WorkerBinding,
+        request: DispatchRequest,
+        cwd: str,
     ) -> tuple[str, dict[str, object]]:
         from agentnave.members import apply_permission, read_permissions
 
@@ -338,6 +367,7 @@ class BotDelegationCoordinator:
         return await self._start_child(
             node,
             spec,
+            binding,
             request,
             base,
             bot=bot,
@@ -355,7 +385,12 @@ class BotDelegationCoordinator:
         )
 
     async def _start_seat_child(
-        self, node: _Node, spec: DelegationSpec, request: DispatchRequest, cwd: str
+        self,
+        node: _Node,
+        spec: DelegationSpec,
+        binding: WorkerBinding,
+        request: DispatchRequest,
+        cwd: str,
     ) -> tuple[str, dict[str, object]]:
         from agentnave import seat_fallbacks
         from agentnave.members import apply_member, apply_seat, read_members, read_permissions
@@ -388,7 +423,7 @@ class BotDelegationCoordinator:
             account=choice.account,
         )
         started, extra = await self._start_child(
-            node, spec, request, base, bot=None, child_spec=None
+            node, spec, binding, request, base, bot=None, child_spec=None
         )
         if fallback is not None:
             extra["seat_fallback"] = dict(fallback)
@@ -398,6 +433,7 @@ class BotDelegationCoordinator:
         self,
         node: _Node,
         spec: DelegationSpec,
+        binding: WorkerBinding,
         request: DispatchRequest,
         base: InvocationRequest,
         *,
@@ -409,7 +445,7 @@ class BotDelegationCoordinator:
         workspace = node.workspace_id
         child_id = str(uuid.uuid4())
         writing = request.access == "write"
-        async with self._writer_locks[workspace] if writing else nullcontext():
+        async with conversations.writer_locks[workspace] if writing else nullcontext():
             isolation = False
             if writing:
                 others = conversations.running_writer_cwds(None, workspace=workspace)
@@ -460,6 +496,11 @@ class BotDelegationCoordinator:
                 if hold is not None:
                     hold = replace(
                         hold, request=replace(hold.request, bot_context=launch.bot_context)
+                    )
+                cancel_event = conversations.manager.cancel_event_of(node.invocation_id)
+                if not binding.active or _set(cancel_event):
+                    raise SidecarError(
+                        409, "parent_stopping", "This run is stopping; dispatch nothing"
                     )
                 on_turn_complete = on_cancel = None
                 if child_spec is not None:

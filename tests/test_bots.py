@@ -275,6 +275,26 @@ def test_same_local_path_matches_os_physical_identity(tmp_path: Path) -> None:
     assert same_local_path(nfc, other) is False
 
 
+def test_resolve_within_dir_handles_windows_verbatim_prefix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave import bots as bots_mod
+
+    base = tmp_path / "data"
+    base.mkdir()
+    real_resolve = Path.resolve
+
+    def flaky_resolve(self: Path, strict: bool = False) -> Path:
+        resolved = real_resolve(self, strict=strict)
+        if self.name == "a.lock":
+            return Path("\\\\?\\" + str(resolved))
+        return resolved
+
+    monkeypatch.setattr(bots_mod.sys, "platform", "win32")
+    monkeypatch.setattr(Path, "resolve", flaky_resolve)
+    assert resolve_within_dir(base, "locks", "a.lock") == real_resolve(base) / "locks" / "a.lock"
+
+
 def test_context_lists_team_roster_and_drops_ask_for_children(tmp_path: Path) -> None:
     bot = _bot(tmp_path)
     team = (

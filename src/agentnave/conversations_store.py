@@ -8,6 +8,7 @@ import logging
 import os
 import sys
 import time
+from collections import defaultdict
 from collections.abc import Generator
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
@@ -266,6 +267,8 @@ class ConversationStore(Groups):
         self.manager_started_at = _MANAGER_STARTED_AT
         manager.health_root = self.root
         self.db = Database(self.root)
+        # Serializes write starts per workspace across boss tasks and delegated children (ADR-0085).
+        self.writer_locks: defaultdict[str | None, asyncio.Lock] = defaultdict(asyncio.Lock)
         from agentnave.collab.service import CollabHub
 
         self.collab = CollabHub(cast("Conversations", self), self.root)

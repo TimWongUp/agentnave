@@ -348,6 +348,18 @@ def ensure_safe_memory_root(base: Path) -> None:
             raise ValueError("Bot memory path traverses a symlink")
 
 
+def _strip_win_extended(path: Path) -> Path:
+    """Normalize away Windows `\\\\?\\` extended prefixes CPython's realpath may retain under races."""
+    if sys.platform != "win32":
+        return path
+    raw = str(path)
+    if raw.startswith("\\\\?\\UNC\\"):
+        return Path("\\\\" + raw[8:])
+    if raw.startswith("\\\\?\\"):
+        return Path(raw[4:])
+    return path
+
+
 def resolve_within_dir(base: Path, *parts: str) -> Path:
     """Resolve a relative path within base, rejecting symlinks and traversal in either syntax."""
     for part in parts:
@@ -372,8 +384,8 @@ def resolve_within_dir(base: Path, *parts: str) -> Path:
         if idx + 1 < len(segments) and cur.exists() and not cur.is_dir():
             raise ValueError("Bot memory parent path must be a directory")
     try:
-        root = base.resolve()
-        path = root.joinpath(*parts).resolve()
+        root = _strip_win_extended(base.resolve())
+        path = _strip_win_extended(root.joinpath(*parts).resolve())
     except RuntimeError as exc:
         raise ValueError("Could not resolve bot memory path") from exc
     if not path.is_relative_to(root):

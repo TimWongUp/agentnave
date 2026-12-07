@@ -45,7 +45,6 @@ MAX_MILESTONE_ARTIFACTS = 32
 DEFAULT_ASK_WAIT_SECONDS = 300.0
 MAX_DELEGATION_DEPTH = 3
 MAX_DISPATCH_PROMPT_BYTES = 24 * 1024
-MAX_DISPATCHES_PER_TURN = 8
 MAX_SOURCE_RESULTS = 16
 DROPBOX_POLL_INTERVAL = 0.2
 
@@ -230,7 +229,6 @@ class WorkerBinding:
     bot_memory: BotMemoryDirs | None = None
     allow_ask: bool = True
     delegation: DelegationSpec | None = None
-    dispatch_count: int = 0
     note_count: int = 0
     ask_count: int = 0
     pending_ask_slots: int = 0
@@ -678,18 +676,7 @@ class WorkerSidecar:
                 "invalid_source_result",
                 "--source-result must name a child invocation_id delivered in this turn",
             )
-        if binding.dispatch_count >= MAX_DISPATCHES_PER_TURN:
-            raise SidecarError(
-                429,
-                "quota_exceeded",
-                f"Dispatch limit reached ({MAX_DISPATCHES_PER_TURN} per turn)",
-            )
-        binding.dispatch_count += 1
-        try:
-            result = await self._on_dispatch(binding, replace(request, kind=kind))
-        except BaseException:
-            binding.dispatch_count = max(0, binding.dispatch_count - 1)
-            raise
+        result = await self._on_dispatch(binding, replace(request, kind=kind))
         if not binding.active:
             raise SidecarError(401, "unauthorized", "Worker invocation revoked")
         return result
