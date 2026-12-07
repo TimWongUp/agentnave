@@ -252,6 +252,9 @@ class _InvocationRecord:
     private_secrets: tuple[str, ...] = ()
     awaiting_delegates: bool = False
     on_cancel: Callable[[str], None] | None = None
+    # A later turn under the same invocation id: when it started and, once ended, its length.
+    turn_started_at: float | None = None
+    turn_ms: int | None = None
 
     def reset_for_next_turn(
         self,
@@ -265,6 +268,8 @@ class _InvocationRecord:
     ) -> None:
         self.request = request
         self.session_id = session_id or self.session_id
+        self.turn_started_at = time.monotonic()
+        self.turn_ms = None
         self.phase = InvocationPhase.PREPARING
         self.end_seq = None
         self.awaiting_delegates = False
@@ -1000,6 +1005,24 @@ class InvocationManager:
         if self.on_inbox_change is not None:
             self.on_inbox_change()
 
+    def mark_result_read(self, invocation_id: str) -> None:
+        """Mark an ended run's result as received by its caller (a parent bot, ADR-0144 §8)."""
+        record = self._records.get(invocation_id)
+        if record is not None and record.task is not None and record.task.done():
+            record.result_read = True
+
+    def turn_duration_ms(self, invocation_id: str) -> int | None:
+        """Length of the last ended later turn of a run; None for a run's first turn."""
+        record = self._records.get(invocation_id)
+        return record.turn_ms if record is not None else None
+
+    async def evict_warm_session(self, invocation_id: str) -> None:
+        """End the process kept for this run's native session: its next turn launches
+        differently, so it could never be reused (ADR-0120)."""
+        record = self._records.get(invocation_id)
+        if record is not None and record.session_id:
+            await self._pool.release(record.request.provider, record.session_id)
+
     def cancel_event_of(self, invocation_id: str) -> asyncio.Event | None:
         record = self._records.get(invocation_id)
         return record.cancel_event if record is not None else None
@@ -1420,6 +1443,8 @@ class InvocationManager:
         try:
             while True:
                 result = await self._run(record, adapter, current_prepared, invocation_id)
+                if record.turn_started_at is not None:
+                    record.turn_ms = _duration_ms(record.turn_started_at)
                 result = self._settle_session(record, result)
                 outcome = result.status
                 await self._keep_or_end(record, result)
@@ -1442,6 +1467,30 @@ class InvocationManager:
                 result = replace(result, reported_model=reported)
                 if on_turn_complete is None:
                     return result
+                if (
+                    result.status is InvocationStatus.SUCCEEDED
+                    and result.session_id
+                    and result.session_id != locked_session
+                ):
+                    # Hold the new native session across this server's wait for children and
+                    # the turns after it, so no other server resumes it meanwhile.
+                    try:
+                        claim = self.reserve(
+                            replace(record.request, session_id=result.session_id),
+                            ignore_invocation_id=invocation_id,
+                        )
+                    except (OSError, ValueError) as exc:
+                        result = replace(
+                            result,
+                            status=InvocationStatus.FAILED,
+                            error=InvocationError("session_locked", str(exc)),
+                        )
+                        outcome = result.status
+                    else:
+                        if held_claim is not None:
+                            release_and_remove(held_claim, Path(held_claim.name))
+                        held_claim = claim
+                        locked_session = result.session_id if claim is not None else None
                 continuation = await on_turn_complete(invocation_id, result)
                 if continuation is None:
                     return result
@@ -1488,6 +1537,13 @@ class InvocationManager:
         finally:
             record.awaiting_delegates = False
             await self._keep_or_end(record, None)
+            if (
+                on_turn_complete is not None
+                and record.session_id
+                and (record.cancel_event.is_set() or outcome is not InvocationStatus.SUCCEEDED)
+            ):
+                # A turn kept its process before the run was cancelled or failed after it.
+                await self._pool.release(record.request.provider, record.session_id)
             if held_claim is not None:
                 release_and_remove(held_claim, Path(held_claim.name))
             if on_settled is not None:

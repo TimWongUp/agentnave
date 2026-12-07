@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Iterable
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from html import escape
@@ -583,6 +583,9 @@ class BotDelegationCoordinator:
             if result.status is not InvocationStatus.SUCCEEDED or _set(cancel_event):
                 await self._cancel_children(node)
                 self._nodes.pop(invocation_id, None)
+                if result.status is InvocationStatus.SUCCEEDED:
+                    # Cancelled as the turn ended: the run is cancelled, not done.
+                    return TurnContinuation(terminal_result=_cancelled(result))
                 return None
             if not result.session_id:
                 await self._cancel_children(node)
@@ -608,6 +611,8 @@ class BotDelegationCoordinator:
             node.delivering = False
             node.batch = [item for item in node.batch if item not in batch]
             manager.set_awaiting_delegates(invocation_id, False)
+            # Delivered to this parent, or settled with it: no other caller reads them.
+            self._mark_read(batch)
 
     async def _sleep_and_wake(
         self,
@@ -621,6 +626,9 @@ class BotDelegationCoordinator:
         invocation_id = node.invocation_id
         if node.task_backed and (notes := conversations.record_turn(invocation_id, result)):
             conversations.settlement_warnings.setdefault(invocation_id, []).extend(notes)
+        # The next turn runs under a new channel token, so it can never reuse the process kept
+        # for this one; end it now rather than leave it behind should the parent be cancelled.
+        await manager.evict_warm_session(invocation_id)
         conversations.collab.revoke_worker_channel(invocation_id)
         # Asleep: no CLI process, so give back the account slot children may need.
         conversations.release_run_slot(invocation_id)
@@ -796,6 +804,13 @@ class BotDelegationCoordinator:
             )
         finally:
             self._cascading -= 1
+            self._mark_read(node.children)
+
+    def _mark_read(self, children: Iterable[str]) -> None:
+        """A child's result goes to its parent only, never to a boss wait, so once the parent
+        has it or no longer can, nothing is left unread (the relay may restart)."""
+        for child in children:
+            self._conversations.manager.mark_result_read(child)
 
     async def _cancel_one(self, child: str) -> None:
         conversations = self._conversations

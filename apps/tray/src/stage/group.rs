@@ -3,7 +3,7 @@ use super::*;
 mod delegation;
 mod tasks;
 
-pub(super) use delegation::Delegation;
+pub(super) use delegation::{Delegation, RoomRun, room_lineage};
 
 impl Group {
     pub(super) fn new(id: String) -> Self {

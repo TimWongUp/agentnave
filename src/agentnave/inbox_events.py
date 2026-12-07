@@ -125,6 +125,8 @@ def collect_inbox_state(
     # Workspaces can be handed over, so their IDs are not necessarily the boss chat key.
     owners = conversations._bosses  # pyright: ignore[reportPrivateUsage]
     listings = {item.invocation_id: item for item in conversations.manager.list_invocations()}
+    # Delegated children report to their parent bot, never to a boss (ADR-0144 §8).
+    delegated = conversations.collab.delegation.delegated_invocations
     for workspace, (boss, _) in list(owners.items()):
         entry = states.setdefault(boss, BossInboxState())
         if workspace in waiting:
@@ -138,6 +140,7 @@ def collect_inbox_state(
                 or listing is None
                 or handle in conversations.delivered_tasks
                 or handle in cancelling
+                or handle in delegated
             ):
                 continue
             task = next((task for task in record.state.tasks if task.id == task_id), None)

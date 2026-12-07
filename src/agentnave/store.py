@@ -108,6 +108,8 @@ class SeatRunRecord(BaseModel):
     committed: bool = False
     skipped: bool = False
     session_id: str | None = None
+    # The seat run's invocation; a bot seat's delegated children name it as their parent.
+    invocation_id: str | None = None
     capture_incomplete: bool = False
     prompts: list[dict[str, object]] = Field(default_factory=list[dict[str, object]])
 
@@ -180,6 +182,8 @@ class TaskRecord(BaseModel):
     dispatched_by: str | None = None
     delegation_depth: int | None = None
     source_result_ids: list[str] = Field(default_factory=lambda: [])
+    # Turn of a run that goes on under one invocation id: 2, 3, ... (None: the first).
+    turn_index: int | None = None
     access: Literal["read", "write"] | None = None  # declared, never enforced
     isolation_id: str | None = None
     isolation_path: str | None = None

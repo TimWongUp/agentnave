@@ -94,3 +94,36 @@ test("a dispatched task names the bot that sent it and sits one level in", () =>
   assert.equal(plain.tree.hidden, true);
   assert.equal(plain.name.textContent, "boss");
 });
+
+test("a bot woken twice shows its tree once, under the turn that dispatched", () => {
+  const office = drawer({
+    delegations: [
+      node("inv-1", { turns: 2, message: "c:task:t1:prompt" }),
+      node("inv-2", { parent_invocation_id: "inv-1", depth: 2 }),
+    ],
+    messages: [
+      prompt("t1", { delegation: { invocation_id: "inv-1", depth: 1 } }),
+      prompt("t2", { delegation: { invocation_id: "inv-1", depth: 1 } }),
+    ],
+  });
+  assert.equal(office.show("c:task:t1:prompt").tree.hidden, false);
+  assert.equal(office.show("c:task:t2:prompt").tree.hidden, true);
+});
+
+test("a room bot's answer roots the tree of what it dispatched", () => {
+  const answer = {
+    id: "room:round:1:lead:result", kind: "reply", conversation: "room", desk: "d1", time: "2026-12-07T01:05:00Z",
+    text: "FINAL", status: "succeeded", speaker: { role: "member", provider: "claude", model: "m", label: "lead" },
+    thread: { kind: "room", id: "room" }, delegation: { invocation_id: "seat-run", depth: 1 },
+  };
+  const office = drawer({
+    delegations: [
+      node("seat-run", { root_invocation_id: "seat-run", message: answer.id }),
+      node("inv-kid", { parent_invocation_id: "seat-run", root_invocation_id: "seat-run", depth: 2, target: "solo" }),
+    ],
+    messages: [answer],
+  });
+  const rec = office.show(answer.id);
+  assert.equal(rec.tree.hidden, false);
+  assert.deepEqual(rec.tree.querySelectorAll(".dlg-node").map((row) => row.dataset.inv), ["seat-run", "inv-kid"]);
+});

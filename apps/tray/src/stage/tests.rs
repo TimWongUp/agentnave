@@ -770,3 +770,166 @@ fn dispatch_trees_merge_turns_and_name_the_dispatching_bot() {
     let body: Value = serde_json::from_slice(&res.body).unwrap();
     assert_eq!(body["delegations"], json!([]));
 }
+
+fn delegation_body(snapshots: Vec<crate::data::snapshot::Snapshot>) -> serde_json::Value {
+    let places = super::Places {
+        dirs: &[],
+        origins: &Default::default(),
+        projects: &Default::default(),
+        links: &[],
+        manual_projects: &[],
+        sidebar: &Default::default(),
+        titles: &Default::default(),
+        renamed: &Default::default(),
+    };
+    let res = super::respond(
+        "/app/chats/s-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        snapshots,
+        true,
+        8,
+        &Default::default(),
+        &Default::default(),
+        &places,
+    );
+    serde_json::from_slice(&res.body).unwrap()
+}
+
+#[test]
+fn turns_saved_in_one_instant_order_by_turn_number_whatever_the_list_order() {
+    use serde_json::json;
+    let turn = |id: &str, extra: serde_json::Value| {
+        let mut task = json!({
+            "id": id, "provider": "claude", "model": "sonnet", "thread": "th-lead",
+            "bot": "lead", "time": "2026-12-07T01:00:00Z", "elapsed_ms": 0,
+            "prompt": format!("prompt {id}"), "output": format!("output {id}"),
+            "invocation_id": "inv-1", "root_invocation_id": "inv-1", "delegation_depth": 1,
+        });
+        task.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        task
+    };
+    let child = json!({
+        "id": "kid", "provider": "claude", "model": "sonnet", "status": "succeeded",
+        "time": "2026-12-07T01:00:00Z", "elapsed_ms": 0, "prompt": "p", "output": "o",
+        "bot": "solo", "invocation_id": "inv-2", "parent_invocation_id": "inv-1",
+        "root_invocation_id": "inv-1", "dispatched_by": "lead", "delegation_depth": 2,
+    });
+    let first = turn("t1", json!({"status": "succeeded"}));
+    let second = turn(
+        "t2",
+        json!({"status": "running", "output": "", "turn_index": 2}),
+    );
+    let closing = turn(
+        "t3",
+        json!({"status": "cancelled", "output": "", "prompt": "", "turn_index": 3}),
+    );
+    for tasks in [
+        vec![
+            first.clone(),
+            second.clone(),
+            closing.clone(),
+            child.clone(),
+        ],
+        vec![
+            closing.clone(),
+            second.clone(),
+            first.clone(),
+            child.clone(),
+        ],
+    ] {
+        let body = delegation_body(vec![origin_snapshot(
+            "c1",
+            "task",
+            json!({"mode": "task", "tasks": tasks}),
+        )]);
+        let root = &body["delegations"][0];
+        assert_eq!(root["invocation_id"], "inv-1");
+        assert_eq!(root["message"], "c1:task:t1:prompt");
+        assert_eq!(root["prompt_preview"], "prompt t1");
+        assert_eq!(root["status"], "cancelled");
+        // The closing record ends the run; it is no turn and shows no prompt.
+        assert_eq!(root["turns"], 2);
+        assert!(
+            body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|m| m["id"] != "c1:task:t3:prompt")
+        );
+    }
+}
+
+#[test]
+fn a_room_bot_seat_roots_the_tree_its_children_hang_from() {
+    use serde_json::{Value, json};
+    let room = origin_snapshot(
+        "room",
+        "show",
+        json!({
+            "mode": "show",
+            "created": "2026-12-07T00:59:00Z",
+            "seats": [{"id": "lead", "label": "lead", "provider": "claude", "model": "sonnet",
+                "role": "领队", "access": "read", "bot": "lead",
+                "identity": {"seat": "lead", "label": "领队"}}],
+            "messages": [
+                {"kind": "task", "speaker": "@host", "round": 1, "time": "2026-12-07T01:00:00Z", "text": "go"},
+                {"kind": "answer", "speaker": "lead", "round": 1, "time": "2026-12-07T01:05:00Z",
+                    "text": "FINAL", "invocation_id": "seat-run"},
+            ],
+            "rounds": [{"number": 1, "seats": [{"seat_id": "lead"}]}],
+            "round": {"number": 1, "status": "finished", "seats": [{"seat_id": "lead",
+                "status": "succeeded", "output": "FINAL", "invocation_id": "seat-run"}]},
+        }),
+    );
+    let tasks = origin_snapshot(
+        "kids",
+        "task",
+        json!({"mode": "task", "tasks": [{
+            "id": "kid", "provider": "claude", "model": "sonnet", "status": "succeeded",
+            "time": "2026-12-07T01:01:00Z", "elapsed_ms": 60_000, "prompt": "find", "output": "found",
+            "thread": "th-solo", "bot": "solo", "invocation_id": "inv-kid",
+            "parent_invocation_id": "seat-run", "root_invocation_id": "seat-run",
+            "dispatched_by": "lead", "delegation_depth": 2,
+        }]}),
+    );
+    let body = delegation_body(vec![room, tasks]);
+    let nodes = body["delegations"].as_array().unwrap();
+    let ids: Vec<_> = nodes.iter().map(|n| n["invocation_id"].clone()).collect();
+    assert_eq!(ids, [json!("seat-run"), json!("inv-kid")]);
+    let root = &nodes[0];
+    assert_eq!(root["depth"], 1);
+    assert_eq!(root["kind"], "bot");
+    assert_eq!(root["target"], "lead");
+    assert_eq!(root["conversation"], "room");
+    assert_eq!(root["message"], "room:round:1:lead:result");
+    assert_eq!(root["desk"], "seat:room:lead");
+    assert_eq!(root["status"], "succeeded");
+    // It began with its round.
+    assert!(
+        root["time"]
+            .as_str()
+            .unwrap()
+            .starts_with("2026-12-07T01:00:00")
+    );
+
+    let message = |id: &str| {
+        body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == id)
+            .unwrap_or_else(|| panic!("missing {id}"))
+            .clone()
+    };
+    let answer = message("room:round:1:lead:result");
+    assert_eq!(answer["delegation"]["invocation_id"], "seat-run");
+    assert_eq!(answer["delegation"]["depth"], 1);
+    // The room seat's child speaks as that seat, with its face and desk.
+    let child = message("kids:task:kid:prompt");
+    assert_eq!(child["speaker"]["role"], "delegator");
+    assert_eq!(child["speaker"]["provider"], "claude");
+    assert_eq!(child["speaker"]["model"], "sonnet");
+    assert_eq!(child["speaker"]["desk"], "seat:room:lead");
+    assert_eq!(message("room:entry:0")["delegation"], Value::Null);
+}

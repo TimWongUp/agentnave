@@ -557,6 +557,14 @@ async def test_cancelling_a_waiting_root_cancels_the_whole_tree(
         assert not _alive(_one(trace, "leaf")["pid"])
         await _until(delegation.restart_safe)
         assert await _restart_safe(client)
+        # The saved first turn stays as it ended; the cancel is a record of its own.
+        await rt.conversations.wait_settled(root)
+        turns = rt.conversations.records[rt.conversations.task_invocations[root][0]].state.tasks
+        assert [(task.status, task.output) for task in turns] == [
+            ("succeeded", "DONE:lead"),
+            ("cancelled", ""),
+        ]
+        assert turns[1].invocation_id == root and turns[1].error
 
 
 @pytest.mark.asyncio
@@ -675,6 +683,14 @@ async def test_bot_room_seat_dispatches_and_wakes_within_its_round(
         assert (saved.status, saved.output) == ("succeeded", f"FINAL:lead:{child}=succeeded")
         assert child in runtimes[-1].conversations.collab.delegation.delegated_invocations
         assert await _restart_safe(client)
+        # The seat's run is saved as the parent its child names, for the tray's tree.
+        seat_run = str(_one(trace, "lead")["invocation"])
+        assert saved.invocation_id == seat_run
+        assert _task(runtimes[-1], child).parent_invocation_id == seat_run
+        view = snapshot(runtimes[-1].conversations.records[group_id].state)["director"]
+        assert view["round"]["seats"][0]["invocation_id"] == seat_run  # pyright: ignore[reportIndexIssue]
+        answers = [m for m in view["messages"] if m["kind"] == "answer"]  # pyright: ignore[reportIndexIssue, reportUnknownVariableType]
+        assert [m["invocation_id"] for m in answers] == [seat_run]  # pyright: ignore[reportUnknownVariableType]
 
 
 def test_team_seats_resolve_from_app_seat_files_never_t3(
@@ -711,3 +727,269 @@ def test_team_seats_resolve_from_app_seat_files_never_t3(
     assert resolve_agentnave_seat("review-main", tmp_path)[0].model == "judge"
     with pytest.raises(MemberFileError):
         resolve_agentnave_seat("nobody", tmp_path)
+
+
+def _relay_idle(listed: dict[str, Any]) -> bool:
+    """The relay's restart check, fed this server's real list_invocations reply."""
+    from agentnave import relay
+
+    def ask(*_args: object) -> dict[str, Any]:
+        return {"result": {"structuredContent": listed}}
+
+    probe = object.__new__(relay.Relay)
+    setattr(probe, "_ask", ask)  # noqa: B010
+    return probe._idle(cast(Any, None))  # pyright: ignore[reportPrivateUsage]
+
+
+async def _listed(client: Client) -> dict[str, Any]:
+    return _payload((await client.call_tool("list_invocations", {})).structured_content)
+
+
+@pytest.mark.asyncio
+async def test_children_stay_out_of_the_boss_inbox_and_leave_the_relay_idle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtimes: list[mcp_runtime.Runtime]
+) -> None:
+    from agentnave.inbox_events import collect_inbox_state
+
+    trace, _data, work = _setup(tmp_path, monkeypatch)
+    plan = {"dispatch": [{"target": "solo", "plan": {"sleep": 1}}]}
+    async with Client(mcp) as client:
+        root = await _start(client, "lead", plan, work)
+        rt = runtimes[-1]
+        conversations = rt.conversations
+
+        def inbox() -> tuple[int, set[str]]:
+            states = collect_inbox_state(conversations, set(), set())
+            keys = {item["key"] for state in states.values() for item in state.items}
+            return sum(state.in_flight for state in states.values()), keys
+
+        await _until(lambda: any(item["me"] == "solo" for item in _traces(trace)))
+        child = str(_one(trace, "lead")["dispatches"][0]["invocation_id"])
+        in_flight, keys = inbox()
+        assert in_flight == 1 and not any(child in key for key in keys)
+        await conversations.manager.wait(child)
+        assert not any(child in key for key in inbox()[1])
+        received = await client.call_tool("wait", {"ids": [root], "wait_seconds": 1500})
+        assert not received.is_error, received.content
+        assert inbox() == (0, set())
+        await _until(lambda: _relay_idle_sync(conversations))
+        assert _relay_idle(await _listed(client))
+
+        # A cancelled tree leaves nothing unread either.
+        cancelled_plan = {"dispatch": [{"target": "solo", "plan": {"sleep": 60}}]}
+        doomed = await _start(client, "lead", cancelled_plan, work)
+        await _until(lambda: len([item for item in _traces(trace) if item["me"] == "solo"]) == 2)
+        assert not _relay_idle(await _listed(client))
+        assert not (await client.call_tool("cancel", {"id": doomed})).is_error
+        await _until(conversations.collab.delegation.restart_safe)
+        assert _relay_idle(await _listed(client))
+
+
+def _relay_idle_sync(conversations: Any) -> bool:
+    return all(item.status is not None for item in conversations.manager.list_invocations())
+
+
+@pytest.mark.asyncio
+async def test_write_room_seat_counts_as_a_writer_for_its_children(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtimes: list[mcp_runtime.Runtime]
+) -> None:
+    trace, data, work = _setup(tmp_path, monkeypatch)
+    _write_room(data, work, access="write")
+    monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "run_bot_room",
+            {
+                "room_id": "dm-lead",
+                "prompt": _plan({"dispatch": [{"target": "solo", "access": "write"}]}),
+                "wait": True,
+                "manager_session_id": "tray-dm",
+            },
+        )
+        assert not result.is_error, result.content
+        # Not a Git checkout: the write child cannot be isolated, so it never starts beside
+        # the writing parent.
+        assert _one(trace, "lead")["dispatches"][0]["code"] == "isolation_failed"
+        assert not any(item["me"] == "solo" for item in _traces(trace))
+        assert runtimes[-1].conversations.collab.delegation._nodes == {}  # pyright: ignore[reportPrivateUsage]
+
+
+def _write_room(data: Path, work: Path, *, access: str = "read") -> None:
+    (data / "bot-rooms.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "rooms": [
+                    {
+                        "id": "dm-lead",
+                        "kind": "direct",
+                        "title": "单聊 lead",
+                        "bots": ["lead"],
+                        "cwd": str(work),
+                        "access": access,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.asyncio
+async def test_room_seat_that_fails_to_launch_leaves_no_dispatch_node(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtimes: list[mcp_runtime.Runtime]
+) -> None:
+    _trace, data, work = _setup(tmp_path, monkeypatch)
+    _write_room(data, work)
+    monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
+    async with Client(mcp) as client:
+        await client.call_tool("list_invocations", {})
+        rt = runtimes[-1]
+
+        def refuse(*_args: object, **_kwargs: object) -> str:
+            raise RuntimeError("no CLI today")
+
+        monkeypatch.setattr(rt.conversations.manager, "start", refuse)
+        result = await client.call_tool(
+            "run_bot_room",
+            {
+                "room_id": "dm-lead",
+                "prompt": _plan({}),
+                "wait": True,
+                "manager_session_id": "tray-dm",
+            },
+        )
+        assert not result.is_error, result.content
+        group_id = str(_payload(result.structured_content)["group_id"])
+        assert rt.conversations.records[group_id].state.rounds[-1].seats[0].status == "failed"
+        assert rt.conversations.collab.delegation._nodes == {}  # pyright: ignore[reportPrivateUsage]
+
+
+@pytest.mark.asyncio
+async def test_woken_turn_of_an_isolated_bot_keeps_owning_its_isolation_and_own_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtimes: list[mcp_runtime.Runtime]
+) -> None:
+    _trace, _data, _work = _setup(tmp_path, monkeypatch)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git_repo(repo)
+    async with Client(mcp) as client:
+        busy = await _start(client, "solo", {"sleep": 5}, repo, access="write")
+        root = await _start(
+            client,
+            "lead",
+            {"dispatch": [{"target": "explore", "kind": "seat", "plan": {"delay": 1.5}}]},
+            repo,
+            access="write",
+        )
+        rt = runtimes[-1]
+        final = await rt.conversations.manager.wait(root)
+        assert final is not None and final.status is InvocationStatus.SUCCEEDED
+        turns = rt.conversations.records[rt.conversations.task_invocations[root][0]].state.tasks
+        assert [task.isolation_owned for task in turns] == [True, True]
+        assert turns[0].isolation_path and turns[1].isolation_path == turns[0].isolation_path
+        assert [task.turn_index for task in turns] == [None, 2]
+        # Each turn counts its own run: the woken turn neither the first nor the wait.
+        assert final.duration_ms >= 1500
+        assert turns[1].elapsed_ms < final.duration_ms - 1500
+        assert turns[0].elapsed_ms < final.duration_ms
+        await client.call_tool("cancel", {"id": busy})
+
+
+@pytest.mark.asyncio
+async def test_queued_turn_of_a_team_bot_can_dispatch_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtimes: list[mcp_runtime.Runtime]
+) -> None:
+    trace, _data, work = _setup(tmp_path, monkeypatch)
+    async with Client(mcp) as client:
+        root = await _start(client, "lead", {"delay": 1}, work)
+        rt = runtimes[-1]
+        collab = rt.conversations.collab
+        workspace = rt.conversations.records[
+            rt.conversations.task_invocations[root][0]
+        ].state.manager_session
+        assert workspace is not None
+        collab.queue.enqueue(
+            invocation_id=root,
+            workspace_id=workspace,
+            manager_session_id=BOSS,
+            authorized_by=BOSS,
+            message=_plan({"dispatch": [{"target": "solo"}]}),
+        )
+        await rt.conversations.manager.wait(root)
+        await _until(lambda: root in collab.continuations)
+        follow = str(collab.continuations[root]["next_invocation_id"])
+        final = await rt.conversations.manager.wait(follow)
+        assert final is not None and final.status is InvocationStatus.SUCCEEDED
+        queued = next(
+            item for item in _traces(trace) if item["invocation"] == follow and not item["woken"]
+        )
+        assert queued["has_team"]
+        child = str(queued["dispatches"][0]["invocation_id"])
+        assert queued["dispatches"][0]["depth"] == 2
+        assert final.output == f"FINAL:lead:{child}=succeeded"
+        assert child in collab.delegation.delegated_invocations
+        task = _task(rt, child)
+        assert (task.parent_invocation_id, task.root_invocation_id) == (follow, follow)
+        await rt.conversations.wait_settled(follow)
+        await _until(rt.conversations.restart_safe)
+        assert await _restart_safe(client)
+
+
+@pytest.mark.asyncio
+async def test_waiting_parent_holds_its_new_native_session_against_other_servers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtimes: list[mcp_runtime.Runtime]
+) -> None:
+    from agentnave.core import InvocationManager
+    from agentnave.models import InvocationRequest
+
+    trace, _data, work = _setup(tmp_path, monkeypatch)
+    plan = {"dispatch": [{"target": "solo", "plan": {"sleep": 2}}]}
+    async with Client(mcp) as client:
+        root = await _start(client, "lead", plan, work)
+        rt = runtimes[-1]
+        manager = rt.conversations.manager
+        await _until(lambda: any(item["me"] == "solo" for item in _traces(trace)))
+        await _until(lambda: manager.running_cli_ids() == manager.active_ids() - {root})
+        session = str(_one(trace, "lead")["session"])
+        other = InvocationManager()
+        other.session_locks = manager.session_locks
+        with pytest.raises(ValueError, match="another AgentNave"):
+            other.reserve(InvocationRequest("claude", "x", work, session_id=session))
+        final = await manager.wait(root)
+        assert final is not None and final.status is InvocationStatus.SUCCEEDED
+        assert _one(trace, "lead", woken=True)["session"] == session
+        claim = other.reserve(InvocationRequest("claude", "x", work, session_id=session))
+        assert claim is not None
+        claim.close()
+
+
+@pytest.mark.asyncio
+async def test_cancel_as_the_dispatching_turn_ends_cancels_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtimes: list[mcp_runtime.Runtime]
+) -> None:
+    trace, _data, work = _setup(tmp_path, monkeypatch)
+    async with Client(mcp) as client:
+        await client.call_tool("list_invocations", {})
+        rt = runtimes[-1]
+        manager = rt.conversations.manager
+        delegation = rt.conversations.collab.delegation
+        original = delegation._on_turn_complete  # pyright: ignore[reportPrivateUsage]
+
+        async def cancelled_on_arrival(invocation_id: str, result: Any) -> Any:
+            event = manager.cancel_event_of(invocation_id)
+            assert event is not None
+            event.set()
+            return await original(invocation_id, result)
+
+        monkeypatch.setattr(delegation, "_on_turn_complete", cancelled_on_arrival)
+        root = await _start(
+            client, "lead", {"dispatch": [{"target": "solo", "plan": {"sleep": 60}}]}, work
+        )
+        final = await manager.wait(root)
+        assert final is not None and final.status is InvocationStatus.CANCELLED
+        child = str(_one(trace, "lead")["dispatches"][0]["invocation_id"])
+        outcome = await manager.wait(child)
+        assert outcome is not None and outcome.status is InvocationStatus.CANCELLED
+        await rt.conversations.wait_settled(root)
+        assert _task(rt, root).status == "cancelled"

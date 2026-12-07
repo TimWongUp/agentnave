@@ -1,5 +1,5 @@
 //! Saved task prompts and results projected as private messages.
-use super::delegation::{delegator, lineage};
+use super::delegation::{delegator, lineage, turn_order};
 use super::*;
 use crate::data::body::{Field, project};
 
@@ -51,13 +51,14 @@ impl Group {
             self.record_delegation(
                 item,
                 task,
-                &format!("{id}:prompt"),
+                (&format!("{id}:prompt"), turn_order(task, index)),
                 raw_start,
                 (&desk, &time, status),
             );
             self.task_approvals(item, task, &id, &desk, &time);
+            // A run's closing record (it ended while waiting on its children) has no prompt.
             if self.include_messages
-                && let Some(prompt) = task["prompt"].as_str()
+                && let Some(prompt) = task["prompt"].as_str().filter(|p| !p.is_empty())
             {
                 let who = delegator(task).unwrap_or_else(|| {
                     manager_speaker(task, item.host.as_deref(), self.manager_label())

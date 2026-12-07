@@ -4,8 +4,10 @@ use super::*;
 
 /// One invocation of a dispatch tree, merged over its turns.
 pub(in crate::stage) struct Delegation {
-    first: i64,
-    last: i64,
+    /// (start, turn order) of the first and latest turn: turns saved in the same instant
+    /// still order by their turn number, whatever order they arrive in.
+    first: (i64, Turn),
+    last: (i64, Turn),
     end: i64,
     turns: u64,
     provider: String,
@@ -44,12 +46,95 @@ pub(super) fn delegator(task: &Value) -> Option<Value> {
     )
 }
 
+/// A turn's order within its invocation: its turn number (saved from the second turn on, so
+/// none is the first), then its place in the task list for records older than turn numbers.
+pub(super) type Turn = (i64, i64);
+
+pub(super) fn turn_order(task: &Value, index: usize) -> Turn {
+    (
+        task["turn_index"].as_i64().unwrap_or(1),
+        i64::try_from(index).unwrap_or(i64::MAX),
+    )
+}
+
+/// A room seat's run that may dispatch: the depth-1 root its delegated children name.
+pub(in crate::stage) struct RoomRun<'a> {
+    pub invocation: &'a str,
+    pub seat: &'a Value,
+    pub message: &'a str,
+    pub desk: &'a str,
+    pub started: Option<i64>,
+    pub time: &'a str,
+    pub status: &'a str,
+    pub output: &'a str,
+}
+
+/// The lineage a room seat's message carries: it is the root of its own dispatch tree.
+pub(in crate::stage) fn room_lineage(invocation: &str, seat: &Value) -> Value {
+    json!({
+        "invocation_id": invocation,
+        "parent_invocation_id": Value::Null,
+        "root_invocation_id": invocation,
+        "dispatched_by": Value::Null,
+        "depth": 1,
+        "source_result_ids": [],
+        "bot": seat["bot"],
+        "seat": Value::Null,
+        "access": seat["access"],
+    })
+}
+
 impl Group {
+    pub(in crate::stage) fn record_room_delegation(&mut self, item: &Item, run: &RoomRun<'_>) {
+        let ended = timestamp(run.time).unwrap_or_default();
+        let started = run.started.unwrap_or(ended).min(ended);
+        let seat = run.seat;
+        let output = run.output;
+        let status = run.status;
+        self.delegations.insert(
+            run.invocation.to_owned(),
+            Delegation {
+                first: (started, (0, 0)),
+                last: (started, (0, 0)),
+                end: ended,
+                turns: 1,
+                provider: text(seat, "provider").to_owned(),
+                model: model(seat).to_owned(),
+                value: json!({
+                    "invocation_id": run.invocation,
+                    "parent_invocation_id": Value::Null,
+                    "root_invocation_id": run.invocation,
+                    "dispatched_by": Value::Null,
+                    "depth": 1,
+                    "kind": "bot",
+                    "target": opt_text(seat, "bot").unwrap_or_else(|| text(seat, "id").to_owned()),
+                    "label": desk_role(seat).unwrap_or_else(|| text(seat, "id").to_owned()),
+                    "source_result_ids": [],
+                    "time": iso(started),
+                    "conversation": item.id,
+                    "message": run.message,
+                    "message_id": Value::Null,
+                    "prompt_preview": Value::Null,
+                    "status": status,
+                    "desk": run.desk,
+                    "access": seat["access"],
+                    "isolation_branch": Value::Null,
+                    "output_preview": if output.is_empty() && matches!(status, "running" | "pending") {
+                        Value::Null
+                    } else {
+                        json!(line(status, output, ""))
+                    },
+                    "error": Value::Null,
+                }),
+            },
+        );
+    }
+
     pub(super) fn record_delegation(
         &mut self,
         item: &Item,
         task: &Value,
-        prompt_id: &str,
+        (prompt_id, order): (&str, Turn),
         raw_start: &str,
         (desk, time, status): (&str, &str, &str),
     ) {
@@ -58,6 +143,7 @@ impl Group {
         };
         let started = timestamp(raw_start).unwrap_or_default();
         let ended = timestamp(time).unwrap_or(started);
+        let key = (started, order);
         let (kind, target) = match opt_text(task, "bot") {
             Some(bot) => ("bot", bot),
             None => (
@@ -71,8 +157,8 @@ impl Group {
             .delegations
             .entry(invocation.clone())
             .or_insert_with(|| Delegation {
-                first: i64::MAX,
-                last: i64::MIN,
+                first: (i64::MAX, (i64::MAX, i64::MAX)),
+                last: (i64::MIN, (i64::MIN, i64::MIN)),
                 end: i64::MIN,
                 turns: 0,
                 provider: String::new(),
@@ -89,12 +175,14 @@ impl Group {
                     "source_result_ids": [],
                 }),
             });
-        node.turns += 1;
+        if !text(task, "prompt").is_empty() {
+            node.turns += 1;
+        }
         node.end = node.end.max(ended);
         let value = &mut node.value;
         // The first turn is the dispatch itself; later turns are wake-ups with results.
-        if started < node.first {
-            node.first = started;
+        if key < node.first {
+            node.first = key;
             value["time"] = json!(raw_start);
             value["conversation"] = json!(item.id);
             value["message"] = json!(prompt_id);
@@ -111,8 +199,8 @@ impl Group {
             }
         }
         value["source_result_ids"] = json!(sources);
-        if started >= node.last {
-            node.last = started;
+        if key >= node.last {
+            node.last = key;
             node.provider = text(task, "provider").to_owned();
             node.model = model(task).to_owned();
             value["status"] = json!(status);
@@ -159,7 +247,7 @@ impl Group {
             .map(|node| {
                 let mut value = node.value.clone();
                 value["turns"] = json!(node.turns);
-                value["elapsed_ms"] = json!(node.end.saturating_sub(node.first).max(0) / 1000);
+                value["elapsed_ms"] = json!(node.end.saturating_sub(node.first.0).max(0) / 1000);
                 value
             })
             .collect()

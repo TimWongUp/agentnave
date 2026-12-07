@@ -440,6 +440,7 @@ class Conversations(ConversationStore):
 
     def _release_seat_channel(self, invocation_id: str) -> None:
         self.collab.revoke_worker_channel(invocation_id)
+        self.collab.delegation.untrack(invocation_id)
 
     def post(
         self,
@@ -650,6 +651,19 @@ class Conversations(ConversationStore):
             task = next((item for item in record.state.tasks if item.id == location[1]), None)
             if task is not None and task.access == "write":
                 found.append(listing.cwd)
+        # Write seats of running rounds, such as a bot room seat sleeping on its children.
+        for round_ in list(self._rounds.values()):
+            if round_.finished:
+                continue
+            record = self.records.get(round_.group.id)
+            if workspace is not None and (
+                record is None or record.state.manager_session != workspace
+            ):
+                continue
+            for run in round_.runs:
+                seat = round_.group.seats.get(run.seat_id)
+                if run.status == "running" and seat is not None and seat.access == "write":
+                    found.append(seat.cwd)
         return found
 
     def inbox_key(self, manager_session_id: str | None) -> str | None:
@@ -1486,7 +1500,7 @@ class Conversations(ConversationStore):
         task.output = result.output
         task.capture_incomplete = result.capture_incomplete
         task.session_id = result.session_id or task.session_id
-        task.elapsed_ms = result.duration_ms
+        task.elapsed_ms = self._turn_elapsed_ms(invocation_id, result)
         task.reported_model = result.reported_model or task.reported_model
         task.error = f"{error.code}: {error.message}" if error else None
         task.prompts = self._prompt_audit(task.prompts, invocation_id)
@@ -1504,6 +1518,12 @@ class Conversations(ConversationStore):
             )
         return []
 
+    def _turn_elapsed_ms(self, invocation_id: str, result: InvocationResult) -> int:
+        """How long the turn that produced result ran: a later turn of a run that goes on
+        under one invocation id counts neither earlier turns nor the wait between them."""
+        turn = self.manager.turn_duration_ms(invocation_id)
+        return result.duration_ms if turn is None else turn
+
     def append_turn_task(
         self, invocation_id: str, request: InvocationRequest, prompt: str
     ) -> TaskRecord:
@@ -1512,30 +1532,34 @@ class Conversations(ConversationStore):
         if located is None or (record := self.records.get(located[0])) is None:
             raise KeyError(f"invocation {invocation_id} has no saved task")
         previous = next(item for item in record.state.tasks if item.id == located[1])
-        task = previous.model_copy(
-            update={
-                "id": uuid4().hex,
-                "prompt": prompt,
-                "status": "running",
-                "output": "",
-                "capture_incomplete": False,
-                "session_id": request.session_id,
-                "elapsed_ms": 0,
-                "error": None,
-                "prompts": [],
-                "time": now(),
-                "isolation_owned": False,
-                "isolation_facts": None,
-                "forward": [],
-            },
-            deep=True,
-        )
+        task = self._next_turn_record(previous, prompt, request.session_id)
         record.state.tasks.append(task)
         self._persist(record)
         self.running_tasks.pop(previous.id, None)
         self.running_tasks[task.id] = invocation_id
         self.task_invocations[invocation_id] = (record.state.id, task.id)
         return task
+
+    @staticmethod
+    def _next_turn_record(previous: TaskRecord, prompt: str, session_id: str | None) -> TaskRecord:
+        return previous.model_copy(
+            update={
+                "id": uuid4().hex,
+                "prompt": prompt,
+                "status": "running",
+                "output": "",
+                "capture_incomplete": False,
+                "session_id": session_id,
+                "elapsed_ms": 0,
+                "error": None,
+                "prompts": [],
+                "time": now(),
+                "turn_index": (previous.turn_index or 1) + 1,
+                "isolation_facts": None,
+                "forward": [],
+            },
+            deep=True,
+        )
 
     async def _collect(self, record: Record, task_id: str, invocation_id: str) -> None:
         event = self._settlement_events.get(invocation_id)
@@ -1545,14 +1569,24 @@ class Conversations(ConversationStore):
             # A delegating bot's later turns append their own task records (ADR-0144 §8).
             if (located := self.task_invocations.get(invocation_id)) is not None:
                 task_id = located[1]
+            current = next(item for item in record.state.tasks if item.id == task_id)
+            # Its last turn is saved already: the run ended while it waited on its children,
+            # so its end gets a record of its own rather than overwrite that turn.
+            closing = current.status != "running"
+            if closing:
+                ending = self._next_turn_record(current, "", current.session_id)
+                record.state.tasks.append(ending)
+                self.running_tasks.pop(task_id, None)
+                task_id = ending.id
+                self.task_invocations[invocation_id] = (record.state.id, task_id)
 
             def finish(status: str, error: str | None) -> None:
                 task = next(item for item in record.state.tasks if item.id == task_id)
                 task.status = status
-                task.output = result.output
-                task.capture_incomplete = result.capture_incomplete
+                task.output = "" if closing else result.output
+                task.capture_incomplete = result.capture_incomplete and not closing
                 task.session_id = result.session_id or task.session_id
-                task.elapsed_ms = result.duration_ms
+                task.elapsed_ms = 0 if closing else self._turn_elapsed_ms(invocation_id, result)
                 task.reported_model = result.reported_model or task.reported_model
                 task.error = error
                 task.prompts = self._prompt_audit(task.prompts, invocation_id)
@@ -1576,7 +1610,12 @@ class Conversations(ConversationStore):
             self._ensure_live_writer(record)
             self._release_idle(record)
             settled_task = next(item for item in record.state.tasks if item.id == task_id)
-            if settled_task.bot and result.status is InvocationStatus.SUCCEEDED and result.output:
+            if (
+                settled_task.bot
+                and result.status is InvocationStatus.SUCCEEDED
+                and result.output
+                and not closing
+            ):
                 notes = settle_bot_memory(
                     settled_task.bot,
                     result.output,

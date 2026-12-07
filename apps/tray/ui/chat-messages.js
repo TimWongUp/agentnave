@@ -608,7 +608,9 @@ function delegationRow({ node, level }, ctx) {
   return btn;
 }
 function renderDelegationTree(rec, m, ctx) {
-  const root = m.kind === "prompt" && ctx.delegations?.get(m.delegation?.invocation_id);
+  // Only under the message that opened the run: a task's first turn, or a room seat's answer.
+  const node = ctx.delegations?.get(m.delegation?.invocation_id);
+  const root = (m.kind === "prompt" || m.kind === "reply") && node?.message === m.id && node;
   const rows = root && ctx.delegationChildren?.has(root.invocation_id) ? delegationNodes(root, ctx) : [];
   rec.tree.hidden = !rows.length;
   const key = JSON.stringify([rec.treeShut, ...rows.map(({ node, level }) => [level, node.invocation_id, node.status, node.output_preview, node.turns, ctx.ids?.has(node.message)])]);

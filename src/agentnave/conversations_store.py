@@ -949,6 +949,7 @@ class ConversationStore(Groups):
             saved.error = round_.error
             for run, seat in zip(round_.runs, saved.seats, strict=True):
                 seat.status = run.status
+                seat.invocation_id = run.invocation_id or seat.invocation_id
                 if run.result is not None:
                     seat.reported_model = run.result.reported_model or seat.reported_model
                     if run.result.session_id:
