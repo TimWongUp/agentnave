@@ -13,7 +13,7 @@ import shutil
 import tempfile
 import time
 import uuid
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Awaitable, Callable, Container, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
@@ -798,8 +798,8 @@ def _output_limit_error(
 
 SUBAGENT_INSTRUCTIONS = (
     "Please handle this within your current permissions without bypassing them. Work on it "
-    "yourself, without calling AgentNave tools or passing it on to someone else through "
-    "AgentNave. Keep to the scope I gave you; when something you're looking for isn't where I "
+    "yourself without calling AgentNave's MCP tools; hand parts of it to others only through a "
+    "dispatch command these instructions explicitly give you. Keep to the scope I gave you; when something you're looking for isn't where I "
     "said to look, stop searching further afield for it, note what you ruled out and what's "
     "still missing, and carry on with the rest. In your final reply, let me know about any "
     "unmet requirements, unchecked scope, blockers, or additional permissions needed. "
@@ -821,6 +821,13 @@ READ_ONLY_INSTRUCTIONS = (
     "including any caches and temporary files they create."
 )
 TASK_SEPARATOR = "\n\nHere's the task:\n"
+BOT_CONTEXT_UPDATED = "Bot 材料已更新，以下整体替换之前的版本。"
+_MAX_DELIVERED_BOT_CONTEXTS = 256
+
+
+def _bot_context_digest(bot_context: str | None) -> str | None:
+    text = (bot_context or "").strip()
+    return hashlib.sha256(text.encode("utf-8")).hexdigest() if text else None
 
 
 class InvocationManager:
@@ -847,6 +854,10 @@ class InvocationManager:
         self.health_root: Path | None = None
         self._spawn_locks: dict[str, asyncio.Lock] = {}
         self._last_spawn: dict[str, float] = {}
+        # Digest of the bot context each (provider, session) last received in a succeeded turn,
+        # so a resume leaves out an unchanged copy. A volatile optimisation cache, deliberately
+        # outside restart_safe: after a restart the next turn simply resends the context once.
+        self._delivered_bot_context: OrderedDict[tuple[str, str], str] = OrderedDict()
 
     def _next_seq(self) -> int:
         self._seq += 1
@@ -865,8 +876,17 @@ class InvocationManager:
             instructions += f" {READ_ONLY_INSTRUCTIONS}"
         if request.extra_instructions:
             instructions += f" {request.extra_instructions}"
-        if request.bot_context and (bot_context := request.bot_context.strip()):
-            instructions += f"\n\n{bot_context}"
+        if (digest := _bot_context_digest(request.bot_context)) is not None:
+            delivered = (
+                self._delivered_bot_context.get((request.provider, request.session_id))
+                if request.session_id
+                else None
+            )
+            if delivered != digest:
+                bot_context = (request.bot_context or "").strip()
+                if delivered is not None:
+                    bot_context = f"{BOT_CONTEXT_UPDATED}\n{bot_context}"
+                instructions += f"\n\n{bot_context}"
         prepared = adapter.prepare(
             replace(request, prompt=f"{instructions}{TASK_SEPARATOR}{request.prompt}")
         )
@@ -889,6 +909,19 @@ class InvocationManager:
                 unkept=unkept,
             )
         return prepared
+
+    def _remember_bot_context(self, request: InvocationRequest, result: InvocationResult) -> None:
+        """Record the bot context a succeeded turn delivered to its session (see prepare)."""
+        digest = _bot_context_digest(request.bot_context)
+        if digest is None or result.status is not InvocationStatus.SUCCEEDED:
+            return
+        if not result.session_id:
+            return
+        key = (request.provider, result.session_id)
+        self._delivered_bot_context[key] = digest
+        self._delivered_bot_context.move_to_end(key)
+        while len(self._delivered_bot_context) > _MAX_DELIVERED_BOT_CONTEXTS:
+            self._delivered_bot_context.popitem(last=False)
 
     def start(
         self,
@@ -1447,6 +1480,7 @@ class InvocationManager:
                     record.turn_ms = _duration_ms(record.turn_started_at)
                 result = self._settle_session(record, result)
                 outcome = result.status
+                self._remember_bot_context(record.request, result)
                 await self._keep_or_end(record, result)
                 reported = record.reported_model
                 if (

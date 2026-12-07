@@ -471,11 +471,12 @@ def build_bot_context(
     persona_filename: str | None,
     shared_dir: Path | None = None,
     include_memory_hint: bool = True,
-    recall_command: str | None = None,
-    dispatch_command: str | None = None,
+    worker_command: str | None = None,
     team_entries: tuple[tuple[str, str, str, str], ...] = (),
     allow_ask: bool = True,
 ) -> str:
+    """Persona and memory materials, then the controlled channel command written once: memory
+    recall, dispatch to the team (with team_entries) and the worker subcommands."""
     private = bot.local_dir()
     shared = shared_dir if shared_dir is not None else default_shared_dir(bot)
     materials = (
@@ -501,11 +502,34 @@ def build_bot_context(
     blocks.append("</bot_materials>")
     if include_memory_hint:
         blocks.append(
-            "有值得记下的新信息时，可在交付头写 `记忆：内容` 或 `记忆[全局][档案]：内容`。"
+            "要记住新信息时，在回复最开头单独起行写 `记忆：内容`（记进你自己的日志）；冒号前可加"
+            "标签：`[档案]` 改你的档案、`[全局]` 提给所有 bot 共享（需用户审批）、`[忘记]` 删除"
+            "一条旧记忆，例：`记忆[全局][档案]：…`。没有要记的就不写。"
         )
-        if recall_command:
-            blocks.append(f"需要查找旧记忆时，使用 `{recall_command}`。")
-    if dispatch_command and team_entries:
+    dispatching = bool(worker_command and team_entries)
+    if worker_command:
+        windows_note = "（cmd.exe 下去掉开头的 `& `）" if worker_command.startswith("& ") else ""
+        lines = [
+            f"受控通道命令：`{worker_command} <子命令>`{windows_note}，解释器路径也在 "
+            "`AGENTNAVE_WORKER_PYTHON`。子命令："
+        ]
+        if include_memory_hint:
+            lines.append("- `recall-memory --query <q>`：查找旧记忆")
+        if dispatching:
+            lines.append(
+                '- `dispatch --target <id> --prompt "<brief>"`：派活给下方团队名单成员（可选 '
+                "`--kind bot|seat`、`--cwd <dir>`、`--access read|write`，默认只读；若本轮是被"
+                "下级结果叫醒后再派新活，必须附 `--source-result <child_invocation_id>` 注明依据"
+                "的结果）"
+            )
+        if allow_ask:
+            lines.append("- `ask <问题>`：向 boss 提澄清问题")
+        lines.append(
+            "- `milestone --phase <阶段> --summary <摘要>`、`note <短讯>`、`fetch-ref <引用>`："
+            "记进度里程碑、给同伴留短讯、读取授权引用"
+        )
+        blocks.append("\n".join(lines))
+    if dispatching:
         roster_lines = [
             f"- [{escape(kind, quote=False)}] {escape(target_id, quote=False)}"
             + (
@@ -518,8 +542,7 @@ def build_bot_context(
         ]
         blocks.extend(
             [
-                "你可以将子任务单向派给下方团队名单里的成员（只能派给名单内对象，立即返回子任务号，不提供同步等待；派完本轮所有子任务后请正常结束本轮，待全部下级完成后服务会自动叫醒你并送回结果）。",
-                f"派活命令：`{dispatch_command}`（可选 `--kind bot|seat`、`--cwd <dir>`、`--access read|write`，默认只读；若本轮是被下级结果叫醒后再派新活，必须附 `--source-result <child_invocation_id>` 注明依据的结果）。",
+                "你可以用 `dispatch` 将子任务单向派给下方团队名单里的成员（只能派给名单内对象，立即返回子任务号，不提供同步等待；派完本轮所有子任务后请正常结束本轮，待全部下级完成后服务会自动叫醒你并送回结果）。",
                 "<bot_team>",
                 *roster_lines,
                 "</bot_team>",

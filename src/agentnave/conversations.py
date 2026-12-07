@@ -987,7 +987,8 @@ class Conversations(ConversationStore):
                     startup.transport_warnings = (*startup.transport_warnings, *board_warnings)
                 if board_block is not None:
                     request = replace(request, prompt=f"{board_block}\n\n{request.prompt}")
-            if worker_channel_env:
+            if worker_channel_env and not request.bot_context:
+                # A bot's context already carries the channel usage (build_bot_context).
                 instruction = worker_channel_instruction(
                     worker_channel_env.get(ENV_PYTHON),
                     allow_ask=self.collab.sidecar.allows_ask(reserved_id),

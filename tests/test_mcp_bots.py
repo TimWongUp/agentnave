@@ -37,6 +37,11 @@ def _install_bot_fake_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         "prompt = sys.stdin.buffer.read().decode()\n"
         f"assert prompt.startswith({SUBAGENT_INSTRUCTIONS!r})\n"
         f"head, task = prompt.split({TASK_SEPARATOR!r}, 1)\n"
+        "argv = sys.argv[1:]\n"
+        "resume = next((a.split('=', 1)[1] for a in argv if a.startswith('--resume=')), None)\n"
+        "# A resumed session already holds its bot context, so the service may leave it out.\n"
+        "alpha = 'ALPHA_PERSONA' in head or resume == 'sess-alpha'\n"
+        "beta = 'BETA_PERSONA' in head or resume == 'sess-beta'\n"
         "rec = {\n"
         "    'config_dir': os.environ.get('CLAUDE_CONFIG_DIR'),\n"
         "    'tray_private_env': os.environ.get('AGENTNAVE_TRAY_PRIVATE_CLIENT'),\n"
@@ -55,7 +60,7 @@ def _install_bot_fake_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         "    print(json.dumps({'type': 'result', 'result': '## Summary\\n记忆：失败不应写入', "
         "'session_id': 'sess-fail', 'num_turns': 1, 'is_error': True}))\n"
         "    sys.exit(1)\n"
-        "if 'SAY_PASS_IF_BETA' in task and 'BETA_PERSONA' in head:\n"
+        "if 'SAY_PASS_IF_BETA' in task and beta:\n"
         "    reply = '[PASS]'\n"
         "elif 'RECALL_IN_ROOM' in task:\n"
         "    proc = subprocess.run(\n"
@@ -85,7 +90,7 @@ def _install_bot_fake_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         "    reply = '## Summary\\n记忆：Dream 不应自动写日志\\n'\n"
         "else:\n"
         "    reply = f'OK:{task.splitlines()[-1]}'\n"
-        "sess = 'sess-alpha' if 'ALPHA_PERSONA' in head else 'sess-beta'\n"
+        "sess = 'sess-alpha' if alpha else 'sess-beta'\n"
         "print(json.dumps({'type': 'result', 'result': reply, 'session_id': sess, "
         "'num_turns': 1, 'is_error': False}))\n",
         encoding="utf-8",
@@ -1396,3 +1401,93 @@ async def test_room_config_change_rejected_on_stale_conversation_and_custom_dir_
         )
         assert bad_write.is_error
         assert not (outside / "PROFILE.md").exists()
+
+
+@pytest.mark.asyncio
+async def test_resumed_bot_turn_sends_its_context_only_when_new_or_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trace_file = _install_bot_fake_claude(tmp_path, monkeypatch)
+    _, bots_root, _, work_dir = _setup_bots_fixture(tmp_path, monkeypatch)
+
+    def heads() -> list[str]:
+        lines = trace_file.read_text(encoding="utf-8").splitlines()
+        return [json.loads(line)["head"] for line in lines if line.strip()]
+
+    async def turn(client: Client, prompt: str, session_id: str | None) -> None:
+        args: dict[str, Any] = {
+            "bot": "alpha",
+            "prompt": prompt,
+            "cwd": str(work_dir),
+            "wait": True,
+            "manager_session_id": "boss-dedup",
+        }
+        if session_id is not None:
+            args["session_id"] = session_id
+        result = await client.call_tool("start_bot", args)
+        assert not result.is_error, result.content
+        update = _payload(_payload(_payload(result.structured_content)["wait"])["updates"][0])
+        assert update["status"] == "succeeded"
+
+    async with Client(mcp) as client:
+        await turn(client, "first", None)
+        await turn(client, "second", "sess-alpha")
+        (bots_root / "alpha" / "PROFILE.md").write_text("- 改成先列风险\n", encoding="utf-8")
+        await turn(client, "third", "sess-alpha")
+        await turn(client, "fourth", "sess-alpha")
+    # A restarted service no longer knows what the session holds, so it sends it whole again.
+    async with Client(mcp) as client:
+        await turn(client, "fifth", "sess-alpha")
+
+    first, second, third, fourth, fifth = heads()
+    assert "<bot_materials>" in first and "ALPHA_PERSONA" in first
+    assert first.count("worker_cli") == 1 and "- `ask " in first
+    for unchanged in (second, fourth):
+        assert "<bot_materials>" not in unchanged and "ALPHA_PERSONA" not in unchanged
+        assert "worker_cli" not in unchanged and "Bot 材料已更新" not in unchanged
+    assert third.index("Bot 材料已更新") < third.index("<bot_materials>")
+    assert "改成先列风险" in third and "输出先给结论" not in third
+    assert "<bot_materials>" in fifth and "Bot 材料已更新" not in fifth
+
+
+@pytest.mark.asyncio
+async def test_room_seat_gets_channel_usage_once_and_skips_unchanged_context(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trace_file = _install_bot_fake_claude(tmp_path, monkeypatch)
+    _setup_bots_fixture(tmp_path, monkeypatch)
+    monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
+    async with Client(mcp) as client:
+        first = await client.call_tool(
+            "run_bot_room",
+            {
+                "room_id": "dm-alpha",
+                "prompt": "第一轮",
+                "wait": True,
+                "manager_session_id": "tray-room-dedup",
+            },
+        )
+        assert not first.is_error, first.content
+        group_id = str(_payload(first.structured_content)["group_id"])
+        second = await client.call_tool(
+            "run_bot_room",
+            {
+                "room_id": "dm-alpha",
+                "conversation_id": group_id,
+                "prompt": "第二轮",
+                "wait": True,
+                "manager_session_id": "tray-room-dedup",
+            },
+        )
+        assert not second.is_error, second.content
+    traces = [
+        json.loads(line)
+        for line in trace_file.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(traces) == 2
+    head = traces[0]["head"]
+    assert "<bot_materials>" in head and head.count("worker_cli") == 1
+    assert all(part in head for part in ("- `ask ", "milestone", "note", "fetch-ref"))
+    assert "<bot_materials>" not in traces[1]["head"] and "worker_cli" not in traces[1]["head"]
+    assert "第二轮" in traces[1]["task"]

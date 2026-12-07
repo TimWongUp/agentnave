@@ -35,8 +35,6 @@ from pathlib import Path
 prompt = sys.stdin.buffer.read().decode()
 assert prompt.startswith(SUBAGENT_INSTRUCTIONS)
 head, task = prompt.split(TASK_SEPARATOR, 1)
-found = re.search(r"BOT_ID=([a-z0-9_-]+)", head)
-me = found.group(1) if found else "seat"
 resume = None
 argv = sys.argv[1:]
 for index, arg in enumerate(argv):
@@ -45,6 +43,10 @@ for index, arg in enumerate(argv):
     elif arg == "--resume" and index + 1 < len(argv):
         resume = argv[index + 1]
 state = Path(STATE)
+# A resumed session already holds its bot context, so the service may leave it out.
+found = re.search(r"BOT_ID=([a-z0-9_-]+)", head)
+known = state / f"{resume}.me"
+me = found.group(1) if found else known.read_text() if resume and known.exists() else "seat"
 woken = "<delegated_results>" in task
 if woken:
     plan = json.loads((state / f"{resume}.json").read_text()).get("then") or {}
@@ -57,6 +59,7 @@ else:
     plan = json.loads(line[5:])
     session = resume or f"sess-{me}-{uuid.uuid4().hex[:8]}"
 (state / f"{session}.json").write_text(json.dumps(plan))
+(state / f"{session}.me").write_text(me)
 results = re.findall(r'<result invocation_id="([^"]+)" kind="[^"]*" target="[^"]*" status="([^"]+)"', task)
 
 def channel(*args):
@@ -75,8 +78,9 @@ record = {
     "me": me, "woken": woken, "pid": os.getpid(), "session": session,
     "invocation": os.environ.get("AGENTNAVE_WORKER_INVOCATION"),
     "has_team": "<bot_team>" in head, "no_ask_note": "无法使用 `ask`" in head,
-    "ask_listed": "<ask|" in task, "model_args": argv, "cwd": os.getcwd(),
-    "task": task, "dispatches": [], "asks": [],
+    "ask_listed": "<ask|" in prompt or "- `ask " in head, "model_args": argv,
+    "has_context": "<bot_materials>" in head, "has_channel": "worker_cli" in prompt, "cwd": os.getcwd(),
+    "head": head, "task": task, "dispatches": [], "asks": [],
 }
 for item in plan.get("dispatch", []):
     args = ["dispatch", "--target", item["target"], "--prompt", "PLAN=" + json.dumps(item.get("plan", {}))]
@@ -376,6 +380,16 @@ async def test_three_level_chain_wakes_parents_and_boss_only_sees_the_root(
         assert lead["has_team"] and mid["has_team"] and not leaf["has_team"]
         assert not lead["no_ask_note"] and mid["no_ask_note"] and leaf["no_ask_note"]
         assert lead["ask_listed"] and not mid["ask_listed"] and not seat["ask_listed"]
+        # Instructions let a team bot pass work on through the dispatch command it is given.
+        assert "passing it on to someone else" not in lead["head"]
+        assert "dispatch command these instructions explicitly give you" in lead["head"]
+        # The channel command is written once per bot prompt; a seat child gets it in its task.
+        assert lead["head"].count("worker_cli") == 1 and "worker_cli" not in lead["task"]
+        assert seat["has_channel"] and not seat["has_context"]
+        # A woken turn resumes a session that already holds the bot context and channel usage.
+        woken_lead = _one(trace, "lead", woken=True)
+        assert not woken_lead["has_context"] and not woken_lead["has_channel"]
+        assert "<delegated_results>" in woken_lead["task"]
         assert mid["asks"][0]["code"] == leaf["asks"][0]["code"] == "ask_forbidden"
         assert leaf["dispatches"][0]["code"] == "dispatch_not_authorized"
         assert not any(item["me"] == "deep" for item in _traces(trace))
@@ -446,6 +460,32 @@ async def test_dispatch_gates_team_cycle_ambiguity_and_empty_roster(
         assert not solo["has_team"]
         assert solo["dispatches"][0]["code"] == "dispatch_not_authorized"
         assert await _restart_safe(client)
+
+
+@pytest.mark.asyncio
+async def test_roster_drops_a_deleted_seat_but_keeps_one_behind_a_broken_seat_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtimes: list[mcp_runtime.Runtime]
+) -> None:
+    trace, data, work = _setup(tmp_path, monkeypatch)
+    seats_file = data / "decision-seats.json"
+    document = json.loads(seats_file.read_text(encoding="utf-8"))
+    document["seats"] = [seat for seat in document["seats"] if seat["id"] != "explore"]
+    seats_file.write_text(json.dumps(document), encoding="utf-8")
+    plan = {"dispatch": [{"target": "explore", "kind": "seat"}]}
+    async with Client(mcp) as client:
+        deleted = await _start(client, "lead", plan, work)
+        await runtimes[-1].conversations.manager.wait(deleted)
+        seats_file.write_text("{broken", encoding="utf-8")
+        broken = await _start(client, "lead", plan, work)
+        await runtimes[-1].conversations.manager.wait(broken)
+    by_invocation = {item["invocation"]: item for item in _traces(trace)}
+    # Deleted in the App: gone from the roster, as a deleted bot is.
+    assert "[seat] explore" not in by_invocation[deleted]["head"]
+    assert "[seat] mid" in by_invocation[deleted]["head"]
+    assert by_invocation[deleted]["dispatches"][0]["code"] == "target_not_in_team"
+    # An unreadable seat file keeps the seat listed and the dispatch reports it.
+    assert "[seat] explore" in by_invocation[broken]["head"]
+    assert by_invocation[broken]["dispatches"][0]["code"] == "target_unavailable"
 
 
 @pytest.mark.asyncio
@@ -924,7 +964,8 @@ async def test_queued_turn_of_a_team_bot_can_dispatch_again(
         queued = next(
             item for item in _traces(trace) if item["invocation"] == follow and not item["woken"]
         )
-        assert queued["has_team"]
+        # The resumed session already holds the roster; the channel still dispatches.
+        assert not queued["has_team"] and not queued["has_context"]
         child = str(queued["dispatches"][0]["invocation_id"])
         assert queued["dispatches"][0]["depth"] == 2
         assert final.output == f"FINAL:lead:{child}=succeeded"

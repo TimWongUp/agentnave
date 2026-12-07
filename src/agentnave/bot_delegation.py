@@ -108,13 +108,16 @@ def resolve_agentnave_seat(seat_id: str, root: Path) -> tuple[ReviewSeat, bool]:
     raise MemberFileError(f"Team seat {seat_id!r} is not configured in the App")
 
 
-def _seat_summary(seat_id: str) -> tuple[str, str]:
-    """Best-effort (display_name, description) fallback for a configured non-T3 seat."""
+def _seat_summary(seat_id: str) -> tuple[str, str] | None:
+    """Best-effort (display_name, description) fallback for a non-T3 seat; None for a seat no
+    longer in the App. An unreadable seat file keeps the seat, so dispatch reports it."""
     from agentnave import review_slots
     from agentnave.decision_seats import read_decision_seats
 
+    readable = False
     with suppress(ValueError, OSError):
         document = read_decision_seats()
+        readable = True
         for custom in document.seats if document is not None else ():
             if custom.id == seat_id:
                 label = (
@@ -131,7 +134,7 @@ def _seat_summary(seat_id: str) -> tuple[str, str]:
     if (role := seat_role(seat_id)) is not None:
         difficulty = seat_id.rsplit("-", 1)[1]
         return f"{role.name_zh} · {difficulty}", role.scope_zh
-    return seat_id, ""
+    return None if readable else (seat_id, "")
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,7 +202,9 @@ class BotDelegationCoordinator:
         entries: list[TeamRosterEntry] = []
         for member in bot.team:
             if member.kind == "seat":
-                label, default_desc = _seat_summary(member.id)
+                if (summary := _seat_summary(member.id)) is None:
+                    continue  # deleted in the App, as a deleted bot drops out
+                label, default_desc = summary
                 entries.append(
                     TeamRosterEntry("seat", member.id, label, member.description or default_desc)
                 )
@@ -236,19 +241,15 @@ class BotDelegationCoordinator:
         allow_ask: bool = True,
         include_memory_hint: bool = True,
     ) -> str:
-        """Persona, memory and, with a spec, the dispatch usage and roster for one bot run."""
+        """Persona, memory, the worker channel and, with a spec, the roster for one bot run."""
         from agentnave.collab.service import worker_cli_command
 
-        command = worker_cli_command(worker_env.get(ENV_PYTHON))
         return build_bot_context(
             bot,
             persona_filename=get_adapter(bot.provider).persona_filename,
             shared_dir=default_shared_dir(bot),
             include_memory_hint=include_memory_hint,
-            recall_command=f"{command} recall-memory --query <q>",
-            dispatch_command=(
-                f'{command} dispatch --target <id> --prompt "<brief>"' if spec is not None else None
-            ),
+            worker_command=worker_cli_command(worker_env.get(ENV_PYTHON)),
             team_entries=tuple(
                 (entry.kind, entry.id, entry.display_name, entry.description)
                 for entry in (spec.team if spec is not None else ())
@@ -648,8 +649,6 @@ class BotDelegationCoordinator:
             self._nodes.pop(invocation_id, None)
             return TurnContinuation(terminal_result=_cancelled(result))
         manager.set_awaiting_delegates(invocation_id, False)
-        from agentnave.collab.service import worker_channel_instruction
-
         worker_env = await conversations.collab.register_worker_channel(
             invocation_id=invocation_id,
             workspace_id=node.workspace_id or "",
@@ -660,12 +659,8 @@ class BotDelegationCoordinator:
             delegation=replace(node.spec, wake_result_ids=frozenset(batch)),
         )
         try:
-            instruction = worker_channel_instruction(
-                worker_env.get(ENV_PYTHON), allow_ask=node.allow_ask
-            )
-            next_request = replace(
-                request, prompt=f"{instruction}\n\n{message}", session_id=result.session_id
-            )
+            # The channel usage sits in the bot context, which the session already holds.
+            next_request = replace(request, prompt=message, session_id=result.session_id)
             if node.task_backed:
                 conversations.append_turn_task(invocation_id, next_request, message)
         except BaseException:
