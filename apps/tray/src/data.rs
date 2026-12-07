@@ -105,6 +105,10 @@ pub struct Reader {
 }
 
 impl Reader {
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
     pub fn new(root: PathBuf) -> Self {
         let projects_dir = if cfg!(test) {
             root.join("tray-config")

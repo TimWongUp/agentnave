@@ -213,8 +213,9 @@ struct Start<'a> {
     resume: Option<&'a str>,
     workspaces: Vec<String>,
     light: bool,
-    /// The named account to run as; None for the default account.
+    /// The named or clean account to run as; None for the default account.
     account: Option<Active>,
+    clean: bool,
 }
 
 impl Terminals {
@@ -532,7 +533,63 @@ impl Terminals {
             workspaces: Vec::new(),
             light: payload["light"].as_bool().unwrap_or(false),
             account,
+            clean: false,
         })
+    }
+
+    pub(crate) fn start_bot(
+        &self,
+        root: &Path,
+        bot_id: &str,
+        cols: Option<u64>,
+        rows: Option<u64>,
+        light: bool,
+    ) -> Response {
+        let bot = match crate::bots::store::find_bot(root, bot_id) {
+            Ok(bot) => bot,
+            Err(err) => return Response::error(err.status, &err.message),
+        };
+        let provider = bot.provider.as_str();
+        if cfg!(windows) && provider == "antigravity" {
+            return Response::error(400, "Windows 暂不支持 Antigravity 干净账号");
+        }
+        let accounts = match crate::accounts::read(root) {
+            Ok(list) => list,
+            Err(err) => return Response::error(409, &err),
+        };
+        let Some(clean_account) = accounts.into_iter().find(|account| {
+            account.id == bot.account
+                && account.provider == provider
+                && account.kind == crate::accounts::Kind::Clean
+        }) else {
+            return Response::error(409, "Bot 绑定的干净账号不存在或已被移除");
+        };
+        if !clean_account.dir.is_dir() {
+            return Response::error(409, "干净账号目录不存在");
+        }
+        let cwd = PathBuf::from(&bot.dir);
+        if !cwd.is_absolute() || !cwd.is_dir() {
+            return Response::error(400, "Bot 目录不存在");
+        }
+        self.launch_in_root(
+            root,
+            Start {
+                provider,
+                cwd,
+                size: launch_size(cols, rows),
+                resume: None,
+                workspaces: Vec::new(),
+                light,
+                account: Some(Active {
+                    id: clean_account.id,
+                    label: clean_account.label,
+                    dir: clean_account.dir,
+                }),
+                clean: true,
+            },
+            &[],
+            &[],
+        )
     }
 
     fn handover(&self, payload: &Value) -> Response {
@@ -614,6 +671,7 @@ impl Terminals {
                 workspaces: Vec::new(),
                 light: payload["light"].as_bool().unwrap_or(false),
                 account,
+                clean: false,
             },
             &args,
             &[],
@@ -672,6 +730,7 @@ impl Terminals {
             workspaces: kept,
             light: attach.light,
             account,
+            clean: false,
         });
         if reply.status == 200 {
             let mut state = self.lock();
@@ -738,6 +797,7 @@ impl Terminals {
             workspaces: vec![workspace.to_owned()],
             light: attach.light,
             account,
+            clean: false,
         });
         if reply.status == 200 {
             // An ended terminal of this chat gives way to the new one.
@@ -796,6 +856,21 @@ impl Terminals {
         extra_args: &[String],
         extra_env: &[(&str, &str)],
     ) -> Response {
+        self.launch_in_root(
+            &crate::data_files::data_root(),
+            start,
+            extra_args,
+            extra_env,
+        )
+    }
+
+    fn launch_in_root(
+        &self,
+        root: &Path,
+        start: Start,
+        extra_args: &[String],
+        extra_env: &[(&str, &str)],
+    ) -> Response {
         let Start {
             provider,
             cwd,
@@ -804,6 +879,7 @@ impl Terminals {
             workspaces,
             light,
             account,
+            clean,
         } = start;
         let Some(program) = installed_path(provider) else {
             return Response::error(400, "这个 CLI 没有安装");
@@ -842,6 +918,12 @@ impl Terminals {
             .map(|(k, v)| (k.to_owned(), v.to_owned()))
             .collect();
         let (launch_program, launch_args) = match &account {
+            Some(account) if clean => {
+                let (program, args, more) =
+                    account::bot_launch(provider, &account.dir, launch_program, launch_args);
+                env.extend(more);
+                (program, args)
+            }
             Some(account) => {
                 let (program, args, more) =
                     account::launch_as(account, launch_program, launch_args);
@@ -863,7 +945,9 @@ impl Terminals {
             Err(error) => return Response::error(500, &error),
         };
         let mut state = self.lock();
-        state.cwd = Some(cwd.clone());
+        if !clean {
+            state.cwd = Some(cwd.clone());
+        }
         state.links_checked = None;
         let running = Running {
             id,
@@ -878,7 +962,7 @@ impl Terminals {
             pending: 0,
             account,
         };
-        let described = running.describe(&crate::data_files::data_root());
+        let described = running.describe(root);
         state.open.push(running);
         Response::json(&json!({"session": described}))
     }

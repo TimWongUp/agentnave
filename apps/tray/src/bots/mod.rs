@@ -1,9 +1,19 @@
-//! Bot and room configuration shared with the service's Python models.
+//! Bot and room configuration shared with the service's Python models, plus tray runtime,
+//! local storage, and private STDIO MCP client (ADR-0144).
 
-use serde::Deserialize;
+mod client;
+mod request;
+pub(crate) mod store;
+#[cfg(test)]
+mod tests;
+
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
-#[derive(Debug, Deserialize)]
+pub use client::{BotRuntime, shutdown};
+pub(crate) use request::request;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
     Claude,
@@ -11,14 +21,40 @@ pub enum Provider {
     Antigravity,
 }
 
-#[derive(Debug, Deserialize)]
+impl Provider {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Antigravity => "antigravity",
+        }
+    }
+
+    pub const fn persona_filename(self) -> &'static str {
+        match self {
+            Self::Claude => "CLAUDE.md",
+            Self::Codex | Self::Antigravity => "AGENTS.md",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RoomKind {
     Direct,
     Group,
 }
 
-#[derive(Debug, Default, Deserialize)]
+impl RoomKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Direct => "direct",
+            Self::Group => "group",
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Access {
     #[default]
@@ -26,24 +62,37 @@ pub enum Access {
     Write,
 }
 
-#[derive(Debug, Deserialize)]
+impl Access {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Write => "write",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BotConfig {
     pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub description: String,
     pub provider: Provider,
     pub account: String,
     pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     pub dir: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub profile_limit_bytes: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub log_window_bytes: Option<u32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub references: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BotsFile {
     #[serde(default = "v1")]
@@ -51,20 +100,22 @@ pub struct BotsFile {
     pub bots: Vec<BotConfig>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BotRoomConfig {
     pub id: String,
     pub kind: RoomKind,
     pub title: String,
     pub bots: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub lead_bot: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     #[serde(default)]
     pub access: Access,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BotRoomsFile {
     #[serde(default = "v1")]
@@ -76,11 +127,11 @@ fn v1() -> u8 {
     1
 }
 
-fn is_windows_drive(value: &str) -> bool {
+pub(crate) fn is_windows_drive(value: &str) -> bool {
     matches!(value.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
 }
 
-fn path_segments(value: &str) -> Vec<&str> {
+pub(crate) fn path_segments(value: &str) -> Vec<&str> {
     let body = if is_windows_drive(value) {
         &value[2..]
     } else {
@@ -91,7 +142,7 @@ fn path_segments(value: &str) -> Vec<&str> {
         .collect()
 }
 
-fn absolute(value: &str) -> bool {
+pub(crate) fn absolute(value: &str) -> bool {
     !value.contains('\0')
         && (value.starts_with('/') || is_windows_drive(value))
         && !path_segments(value)
@@ -99,7 +150,7 @@ fn absolute(value: &str) -> bool {
             .any(|part| matches!(*part, "." | ".."))
 }
 
-fn slug(value: &str) -> bool {
+pub(crate) fn slug(value: &str) -> bool {
     !matches!(value, "_shared" | "all" | "everyone")
         && matches!(value.as_bytes(), [first, rest @ ..]
             if (first.is_ascii_lowercase() || first.is_ascii_digit())
@@ -107,12 +158,12 @@ fn slug(value: &str) -> bool {
                 && rest.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-')))
 }
 
-fn trim(value: &str) -> &str {
+pub(crate) fn trim(value: &str) -> &str {
     // Python str.strip also trims these four ASCII information separators.
     value.trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}'))
 }
 
-fn short(value: &str, max: usize) -> bool {
+pub(crate) fn short(value: &str, max: usize) -> bool {
     (1..=max).contains(&trim(value).chars().count())
 }
 
@@ -122,7 +173,7 @@ fn parse<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, String> {
     serde_json::from_value(document).map_err(|e| e.to_string())
 }
 
-fn dir_key(value: &str) -> String {
+pub(crate) fn dir_key(value: &str) -> String {
     let parts = path_segments(value);
     if is_windows_drive(value) {
         let drive = value.as_bytes()[0].to_ascii_lowercase() as char;
@@ -132,7 +183,7 @@ fn dir_key(value: &str) -> String {
     format!("/{}", parts.join("/"))
 }
 
-fn dir_leaf(value: &str) -> &str {
+pub(crate) fn dir_leaf(value: &str) -> &str {
     path_segments(value).pop().unwrap_or("")
 }
 

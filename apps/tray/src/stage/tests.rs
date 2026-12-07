@@ -620,3 +620,8 @@ fn historical_terminal_mode_tasks_project_as_ordinary_desks() {
     assert_eq!(chat_body["optimized"]["desks"][0]["key"], "thread:drv-1");
     assert!(chat_body["optimized"]["desks"][0].get("derived").is_none());
 }
+
+#[test]
+fn bot_room_host_label_is_localized() {
+    assert_eq!(super::label(Some("bot-room")), "Bot 房间");
+}

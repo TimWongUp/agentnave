@@ -278,3 +278,92 @@ fn a_named_accounts_terminal_reports_only_its_own_default_model() {
     assert!(open[1].2["art_model"].is_null());
     session.stop();
 }
+
+#[cfg(unix)]
+#[test]
+fn bot_launch_injects_clean_account_env_while_normal_resolve_excludes_clean_accounts() {
+    let root = tempfile::tempdir().unwrap();
+    let clean_claude = root.path().join("clean-claude");
+    let clean_codex = root.path().join("clean-codex");
+    let clean_agy = root.path().join("clean-agy");
+    let bot_dir = root.path().join("bot-home");
+    for d in [&clean_claude, &clean_codex, &clean_agy, &bot_dir] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(
+        root.path().join("accounts.json"),
+        serde_json::json!({
+            "version": 1,
+            "accounts": [
+                {"id": "c1", "provider": "claude", "label": "C1", "dir": clean_claude, "managed": true, "kind": "clean"},
+                {"id": "c2", "provider": "codex", "label": "C2", "dir": clean_codex, "managed": true, "kind": "clean"},
+                {"id": "c3", "provider": "antigravity", "label": "C3", "dir": clean_agy, "managed": true, "kind": "clean"}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    // Normal terminal resolution still rejects clean accounts.
+    assert!(account::resolve_in(root.path(), "claude", Some("c1")).is_err());
+
+    // Claude clean bot launch
+    let (program, args, _) = account::bot_launch(
+        "claude",
+        &clean_claude,
+        std::path::PathBuf::from("/bin/sh"),
+        vec!["-c".into(), "true".into()],
+    );
+    assert_eq!(program, std::path::PathBuf::from("/usr/bin/env"));
+    assert!(args.contains(&format!("CLAUDE_CONFIG_DIR={}", clean_claude.display())));
+
+    // Codex clean bot launch
+    let (_, args, _) = account::bot_launch(
+        "codex",
+        &clean_codex,
+        std::path::PathBuf::from("/bin/sh"),
+        vec!["-c".into(), "true".into()],
+    );
+    assert!(args.contains(&format!("CODEX_HOME={}", clean_codex.display())));
+
+    // Antigravity clean bot launch sets HOME + AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 and unsets GEMINI_HOME.
+    let (_, args, _) = account::bot_launch(
+        "antigravity",
+        &clean_agy,
+        std::path::PathBuf::from("/bin/sh"),
+        vec!["-c".into(), "true".into()],
+    );
+    assert!(args.contains(&format!("HOME={}", clean_agy.display())));
+    assert!(args.contains(&"AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1".to_owned()));
+    assert!(args.windows(2).any(|w| w == ["-u", "GEMINI_HOME"]));
+
+    // start_bot rejects unknown bot or non-clean account.
+    let terminals = super::super::Terminals::default();
+    assert_eq!(
+        terminals
+            .start_bot(root.path(), "missing", None, None, false)
+            .status,
+        404
+    );
+    std::fs::write(
+        root.path().join("bots.json"),
+        serde_json::json!({
+            "version": 1,
+            "bots": [{
+                "id": "b1",
+                "description": "Bot",
+                "provider": "claude",
+                "account": "missing-acc",
+                "model": "sonnet",
+                "dir": bot_dir
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        terminals
+            .start_bot(root.path(), "b1", None, None, false)
+            .status,
+        409
+    );
+}
