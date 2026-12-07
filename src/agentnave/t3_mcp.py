@@ -14,8 +14,9 @@ from mcp_types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
 
 from agentnave.accounts import AccountListing
+from agentnave.bots import read_bots_safe
 from agentnave.host import Host, HostName, HostSource
-from agentnave.mcp_payloads import ProviderDetails
+from agentnave.mcp_payloads import BotSummary, ProviderDetails
 from agentnave.member_summary import MemberRow, project_members
 from agentnave.members import (
     ListedMember,
@@ -84,6 +85,8 @@ class T3MemberListPayload(BaseModel):
     permissions_error: str | None = None
     accounts: list[AccountListing] = Field(default_factory=list[AccountListing])
     accounts_error: str | None = None
+    bots: list[BotSummary] = Field(default_factory=list[BotSummary])
+    bots_error: str | None = None
     provider_details: ProviderDetails | None = None
 
 
@@ -163,6 +166,12 @@ async def t3_list_members(
             show_permitted=discussion is None or provider in discussion,
             supported_options="model, effort, " + runtime.PROVIDER_OPTIONS[provider],
         )
+    bots_doc, bots_error = read_bots_safe()
+    listed_bots = [
+        BotSummary.from_config(bot)
+        for bot in (bots_doc.bots if bots_doc is not None else ())
+        if provider is None or bot.provider == provider
+    ]
     return T3MemberListPayload(
         configured=base.configured,
         error=base.error,
@@ -176,6 +185,8 @@ async def t3_list_members(
         permissions_error=base.permissions_error,
         accounts=base.accounts,
         accounts_error=base.accounts_error,
+        bots=listed_bots,
+        bots_error=bots_error,
         provider_details=provider_details,
     )
 

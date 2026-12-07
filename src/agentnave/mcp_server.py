@@ -2,6 +2,7 @@
 
 from mcp_types import ToolAnnotations
 
+from agentnave.mcp_bots import bot_memory_action, run_bot_room, start_bot
 from agentnave.mcp_collab import send_to_agent, workspace_board
 from agentnave.mcp_dispatch import start_agent
 from agentnave.mcp_history import (
@@ -122,11 +123,14 @@ __all__ = [
     "_known_round",
     "_ready_handles",
     "answer_prompt",
+    "bot_memory_action",
     "recommend_seat",
+    "run_bot_room",
     "send_to_agent",
     "cancel",
     "list_invocations",
     "start_agent",
+    "start_bot",
     "wait",
     "workspace_board",
 ]
@@ -239,6 +243,36 @@ mcp.tool(
         read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False
     ),
 )(send_to_agent)
+
+mcp.tool(
+    title="Start or resume a configured Bot",
+    annotations=ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=False,
+        open_world_hint=True,
+    ),
+)(start_bot)
+
+mcp.tool(
+    title="Run a direct or group Bot room turn",
+    annotations=ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=False,
+        open_world_hint=True,
+    ),
+)(run_bot_room)
+
+mcp.tool(
+    title="Inspect, review, promote, import, or consolidate Bot memory",
+    annotations=ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=False,
+        open_world_hint=True,
+    ),
+)(bot_memory_action)
 
 mcp.tool(
     title="Read or curate tiered workspace facts",

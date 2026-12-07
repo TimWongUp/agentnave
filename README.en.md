@@ -28,7 +28,7 @@
 
 ### 👯 Private tasks and meetings
 
-Send one employee a task and the result goes back only to the boss, or bring 2–7 employees into a meeting: by default two parallel rounds, where everyone proposes on their own, then revises after reading all the answers, and the boss sums up. Add a serial round to finish in turns. With review on, the boss decides for each answer whether it is published or kept private; other seats never see a private answer. The `start_agent` tool handles private dispatch, and one call can carry up to eight tasks.
+Send one employee a task and the result goes back only to the boss, or bring 2–7 employees into a meeting: by default two parallel rounds, where everyone proposes on their own, then revises after reading all the answers, and the boss sums up. Add a serial round to finish in turns. With review on, the boss decides for each answer whether it is published or kept private; other seats never see a private answer. The `start_agent` tool handles private dispatch, and one call can carry up to eight tasks; when specialist Bots are configured in `bots.json`, the server also publishes `start_bot` on demand to dispatch them on clean accounts with their persona and layered memory.
 
 ### 🏢 An office you can see
 

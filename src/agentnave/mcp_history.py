@@ -13,6 +13,7 @@ from pydantic import Field
 
 from agentnave import accounts, provider_health, views
 from agentnave import mcp_runtime as runtime
+from agentnave.bots import read_bots_safe
 from agentnave.conversations import (
     Conversations,
 )
@@ -20,6 +21,7 @@ from agentnave.conversations_store import naming_peers
 from agentnave.db import Workspace
 from agentnave.mcp_isolated import attach_handover_isolated_dirs
 from agentnave.mcp_payloads import (
+    BotSummary,
     ConversationSummary,
     InvocationListItem,
     ListPayload,
@@ -247,6 +249,12 @@ async def list_members(
             permissions={key: tier for key, tier in members.permissions.items() if key == provider},
             accounts=[item for item in listed["accounts"] if item["provider"] == provider],
         )
+    bots_doc, bots_error = read_bots_safe()
+    listed_bots = [
+        BotSummary.from_config(bot)
+        for bot in (bots_doc.bots if bots_doc is not None else ())
+        if provider is None or bot.provider == provider
+    ]
     payload = MemberListPayload.model_validate(
         {
             **listed,
@@ -255,6 +263,8 @@ async def list_members(
                 for row in project_members(members.members, provider)
                 if provider is None or row.provider == provider
             ],
+            "bots": listed_bots,
+            "bots_error": bots_error,
         }
     )
     from agentnave.t3_mcp import t3_state_for_host
