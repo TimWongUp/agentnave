@@ -422,6 +422,9 @@ class CollabHub:
                 access=task.access,
                 reserved_id=reserved_id,
                 worker_channel_env=worker_env,
+                bot=task.bot,
+                bot_dir=task.bot_dir,
+                bot_memory_mode=task.bot_memory_mode,
             )
             if reserved_id is not None:
                 self.sidecar.bind_conversation(

@@ -22,12 +22,12 @@ from agentnave.adapters import get_adapter
 from agentnave.bot_memory import (
     IMPORT_EXPORT_PROMPT,
     apply_dream_result,
-    backup_bot_memory,
-    build_dream_prompt,
     build_import_prompt,
     check_dream_needed,
     list_log_facts,
     list_pending,
+    prepare_dream,
+    profile_fingerprint,
     promote_facts_to_shared,
     recall_memories,
     resolve_pending,
@@ -81,6 +81,7 @@ from agentnave.task_isolation import check_resumed_cwd_not_redirected, shares_wo
 from agentnave.task_start import READ_ONLY_APPLIED, check_session_account
 
 CLEAN_ACCOUNT_APPLIED = "clean account"
+type BotMemoryMode = Literal["auto", "shared_pending_only", "private_pending_only", "disabled"]
 
 
 def _title_from_prompt(prompt: str) -> str:
@@ -118,6 +119,19 @@ def _bot_provider_options(bot: BotConfig) -> tuple[dict[str, ProviderOption], li
     return options, applied
 
 
+def _session_belongs_to_show(conversations: Conversations, session_id: str, provider: str) -> bool:
+    for record in conversations.records.values():
+        state = record.state
+        if state.kind != "show":
+            continue
+        by_seat = {seat.id: seat for seat in state.seats}
+        for seat_id, saved in state.sessions.items():
+            seat = by_seat.get(seat_id)
+            if saved.session_id == session_id and (seat is None or seat.provider == provider):
+                return True
+    return False
+
+
 def _resolve_bot_resume(
     conversations: Conversations,
     bot: BotConfig,
@@ -128,6 +142,11 @@ def _resolve_bot_resume(
     resumed: TaskRecord | None = None
     if session_id is not None:
         resumed = conversations.resume_task(session_id, bot.provider, manager_session_id)
+        if _session_belongs_to_show(conversations, session_id, bot.provider):
+            raise ValueError(
+                f"session_id {session_id!r} belongs to a meeting or bot room and cannot be resumed "
+                f"via start_bot; omit session_id to start a separate thread for bot {bot.id!r}"
+            )
         if resumed is not None:
             if resumed.bot != bot.id:
                 owner = f"bot {resumed.bot!r}" if resumed.bot else "a non-bot task"
@@ -172,6 +191,7 @@ async def _acquire_and_start_bot_task(
     manager_model: str | None,
     manager_session_id: str | None,
     include_memory_hint: bool = True,
+    bot_memory_mode: BotMemoryMode = "auto",
 ) -> tuple[InvocationRequest, TaskStart]:
     manager_workspace = (
         conversations.new_manager_session(manager_session_id) if session_id is None else None
@@ -258,6 +278,8 @@ async def _acquire_and_start_bot_task(
             reserved_id=reserved_id,
             worker_channel_env=worker_env,
             bot=bot.id,
+            bot_dir=str(bot.local_dir()),
+            bot_memory_mode=bot_memory_mode,
         )
         actual_ws = conversations.records[started.conversation_id].state.manager_session
         conversations.collab.sidecar.bind_conversation(
@@ -286,6 +308,7 @@ async def _launch_bot_task(
     manager_session_id: str | None,
     manager_model: str | None,
     include_memory_hint: bool = True,
+    bot_memory_mode: BotMemoryMode = "auto",
 ) -> TaskStartPayload:
     conversations = _conversations(ctx)
     manager = _manager(ctx)
@@ -319,6 +342,7 @@ async def _launch_bot_task(
                 manager_model=manager_model,
                 manager_session_id=manager_session_id,
                 include_memory_hint=include_memory_hint,
+                bot_memory_mode=bot_memory_mode,
             )
     except ToolError:
         raise
@@ -455,25 +479,80 @@ def _select_room_targets(
     )
 
 
-def _room_bot_contexts(target_ids: list[str], bots_by_id: dict[str, BotConfig]) -> dict[str, str]:
-    contexts: dict[str, str] = {}
-    for bot_id in target_ids:
-        bot = bots_by_id[bot_id]
-        persona_filename = get_adapter(bot.provider).persona_filename
-        contexts[bot_id] = build_bot_context(
-            bot,
-            persona_filename=persona_filename,
-            shared_dir=default_shared_dir(bot),
-            include_memory_hint=True,
-        )
-    return contexts
+def _verify_existing_bot_room(
+    conversations: Conversations, group_id: str, room: BotRoomConfig, target_ids: list[str]
+) -> None:
+    record = conversations.records.get(group_id)
+    if record is None:
+        conversations.scan()
+        record = conversations.records.get(group_id)
+    if record is None:
+        raise ToolError(f"Unknown bot room conversation_id: {group_id}")
+    state = record.state
+    if state.kind != "show" or state.host != BOT_ROOM_HOST:
+        raise ToolError(f"conversation_id {group_id!r} is not a bot room.")
+    if any(seat.room_id != room.id for seat in state.seats):
+        raise ToolError(f"conversation_id {group_id!r} does not belong to bot room {room.id!r}.")
+    seat_ids = {seat.id for seat in state.seats}
+    if seat_ids != set(room.bots) or not set(target_ids).issubset(seat_ids):
+        raise ToolError(f"conversation_id {group_id!r} members do not match bot room {room.id!r}.")
+
+
+async def _prepare_room_seat_channels(
+    conversations: Conversations,
+    group_id: str,
+    target_ids: list[str],
+    bots_by_id: dict[str, BotConfig],
+    manager_session_id: str | None,
+) -> tuple[dict[str, str], dict[str, str], dict[str, tuple[str, dict[str, str]]]]:
+    record = conversations.records.get(group_id)
+    ws_id = (
+        (record.state.manager_session if record is not None else None)
+        or conversations.workspace_id(manager_session_id)
+        or ""
+    )
+    bot_contexts: dict[str, str] = {}
+    bot_dirs: dict[str, str] = {}
+    seat_channels: dict[str, tuple[str, dict[str, str]]] = {}
+    registered_ids: list[str] = []
+    try:
+        for bot_id in target_ids:
+            bot = bots_by_id[bot_id]
+            local_dir = bot.local_dir()
+            shared_dir = default_shared_dir(bot)
+            reserved_id = str(uuid.uuid4())
+            worker_env = await conversations.collab.register_worker_channel(
+                invocation_id=reserved_id,
+                workspace_id=ws_id,
+                conversation_id=group_id,
+                isolated_root=None,
+                bot_memory=(local_dir, shared_dir),
+            )
+            registered_ids.append(reserved_id)
+            recall_cmd = (
+                f"{worker_cli_command(worker_env.get(ENV_PYTHON))} recall-memory --query <q>"
+            )
+            persona_filename = get_adapter(bot.provider).persona_filename
+            bot_contexts[bot_id] = build_bot_context(
+                bot,
+                persona_filename=persona_filename,
+                shared_dir=shared_dir,
+                include_memory_hint=True,
+                recall_command=recall_cmd,
+            )
+            bot_dirs[bot_id] = str(local_dir)
+            seat_channels[bot_id] = (reserved_id, worker_env)
+    except BaseException:
+        for rid in registered_ids:
+            conversations.collab.revoke_worker_channel(rid)
+        raise
+    return bot_contexts, bot_dirs, seat_channels
 
 
 def _open_bot_room_show(
     conversations: Conversations,
     room: BotRoomConfig,
     bots_by_id: dict[str, BotConfig],
-    bot_contexts: dict[str, str],
     manager_session_id: str | None,
 ) -> tuple[str, list[GroupSeatPayload]]:
     cwd = Path(room.cwd) if room.cwd else bots_by_id[room.bots[0]].local_dir()
@@ -495,7 +574,8 @@ def _open_bot_room_show(
                 account=bot.account,
                 account_label=accounts.label_of(bot.account),
                 bot_id=bot.id,
-                bot_context=bot_contexts.get(bot.id),
+                bot_dir=str(bot.local_dir()),
+                room_id=room.id,
             )
         )
         seat_payload: GroupSeatPayload = {
@@ -540,13 +620,15 @@ async def run_bot_room(
     conversations = _conversations(ctx)
     room, bots_by_id = _resolve_room_and_bots(room_id, conversations.root)
     target_ids, allow_pass = _select_room_targets(room, mentions, all_members)
-    bot_contexts = _room_bot_contexts(target_ids, bots_by_id)
     opened: list[GroupSeatPayload] | None = None
     group_id = conversation_id
-    if group_id is None:
-        group_id, opened = _open_bot_room_show(
-            conversations, room, bots_by_id, bot_contexts, manager_session_id
-        )
+    if group_id is not None:
+        _verify_existing_bot_room(conversations, group_id, room, target_ids)
+    else:
+        group_id, opened = _open_bot_room_show(conversations, room, bots_by_id, manager_session_id)
+    bot_contexts, bot_dirs, seat_channels = await _prepare_room_seat_channels(
+        conversations, group_id, target_ids, bots_by_id, manager_session_id
+    )
     try:
         round_ = conversations.run(
             group_id,
@@ -559,11 +641,21 @@ async def run_bot_room(
             is_winding_down=is_winding_down,
             speaker_label="user",
             bot_contexts=bot_contexts,
+            bot_dirs=bot_dirs,
+            seat_channels=seat_channels,
         )
     except KeyError as exc:
+        for reserved_id, _env in seat_channels.values():
+            conversations.collab.revoke_worker_channel(reserved_id)
         raise ToolError(f"Unknown bot room conversation_id: {group_id}") from exc
     except (ValueError, OSError) as exc:
+        for reserved_id, _env in seat_channels.values():
+            conversations.collab.revoke_worker_channel(reserved_id)
         raise ToolError(str(exc)) from exc
+    except BaseException:
+        for reserved_id, _env in seat_channels.values():
+            conversations.collab.revoke_worker_channel(reserved_id)
+        raise
     payload: ShowRunPayload = {
         "group_id": group_id,
         "round": round_payload(round_, _manager(ctx), "started", include_output=False),
@@ -636,6 +728,8 @@ async def bot_memory_action(
     raw_text: str | None = None,
     new_profile: str | None = None,
     summary_text: str | None = None,
+    expected_profile_sha: str | None = None,
+    dream_id: str | None = None,
     wait: bool = False,
     manager_session_id: ManagerSessionId = None,
     *,
@@ -652,11 +746,12 @@ async def bot_memory_action(
             "bot": bot,
             "dir": str(target_dir),
             "profile": _read_optional_text(profile_path),
+            "profile_sha": profile_fingerprint(target_dir),
             "profile_limit_bytes": profile_limit,
             "facts": list_log_facts(target_dir),
             "pending": list_pending(target_dir),
             "updates": _read_updates(target_dir),
-            "dream_needed": check_dream_needed(target_dir) if scope == "private" else False,
+            "dream_needed": check_dream_needed(target_dir),
             "export_prompt": IMPORT_EXPORT_PROMPT,
         }
     if action == "resolve_pending":
@@ -705,6 +800,8 @@ async def bot_memory_action(
                 summary_text=summary_text,
                 profile_limit_bytes=profile_limit,
                 data_root=root,
+                expected_profile_sha=expected_profile_sha,
+                dream_id=dream_id,
             )
         except (OSError, TimeoutError, ValueError) as exc:
             raise ToolError(str(exc)) from exc
@@ -717,6 +814,9 @@ async def bot_memory_action(
         if not bot_dir.is_dir():
             raise ToolError(f"Bot directory does not exist: {bot_dir}")
         backup_path: str | None = None
+        base_profile_sha: str | None = None
+        dream_run_id: str | None = None
+        memory_mode: BotMemoryMode = "disabled"
         try:
             if action == "start_import":
                 if raw_text is None or not raw_text.strip():
@@ -728,13 +828,24 @@ async def bot_memory_action(
                         "\n所有提议写入跨 Bot 全局记忆：请统一使用 `记忆[全局][档案]：内容` "
                         "或 `记忆[全局][日志]：内容`。"
                     )
+                    memory_mode = "shared_pending_only"
+                else:
+                    memory_mode = "private_pending_only"
                 title = f"导入记忆 · {config.name or config.id}"
             else:
-                limit_bytes = config.profile_limit_bytes or DEFAULT_PROFILE_LIMIT_BYTES
-                backup_path = str(backup_bot_memory(bot_dir))
-                task_prompt = build_dream_prompt(bot_dir, limit_bytes)
-                title = f"整理记忆 · {config.name or config.id}"
-        except (OSError, ValueError) as exc:
+                target_dir, _scope_key, limit_bytes, _ = _memory_target_dir(bot, scope, root)
+                if scope == "shared":
+                    target_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+                dream_run_id, backup_dir, base_profile_sha, task_prompt = prepare_dream(
+                    target_dir,
+                    profile_limit_bytes=limit_bytes,
+                    data_root=root,
+                )
+                backup_path = str(backup_dir)
+                memory_mode = "disabled"
+                target_name = "跨 Bot 全局记忆" if scope == "shared" else (config.name or config.id)
+                title = f"整理记忆 · {target_name}"
+        except (OSError, TimeoutError, ValueError) as exc:
             raise ToolError(str(exc)) from exc
         payload = await _launch_bot_task(
             ctx,
@@ -747,6 +858,7 @@ async def bot_memory_action(
             manager_session_id=manager_session_id,
             manager_model=None,
             include_memory_hint=action == "start_import",
+            bot_memory_mode=memory_mode,
         )
         if handle := payload.get("invocation_id"):
             if wait:
@@ -758,5 +870,11 @@ async def bot_memory_action(
         out: dict[str, Any] = dict(payload)
         if backup_path is not None:
             out["backup"] = backup_path
+        if base_profile_sha is not None:
+            out["base_profile_sha"] = base_profile_sha
+        if dream_run_id is not None:
+            out["dream_id"] = dream_run_id
+        if action == "start_dream":
+            out["scope"] = scope
         return out
     raise ToolError(f"Unsupported action: {action}")

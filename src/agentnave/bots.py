@@ -98,6 +98,20 @@ class BotConfig(_BotDocument):
         return path
 
 
+def _dir_key(value: str) -> str:
+    """Platform-neutral normalized directory key for cross-end duplicate detection."""
+    if _WINDOWS_DRIVE.match(value):
+        parts = [part for part in value[2:].replace("\\", "/").split("/") if part and part != "."]
+        return f"{value[0].lower()}:/" + "/".join(p.lower() for p in parts)
+    parts = [part for part in value.split("/") if part and part != "."]
+    return "/" + "/".join(parts)
+
+
+def _dir_leaf(value: str) -> str:
+    trimmed = value.replace("\\", "/").rstrip("/")
+    return trimmed.rsplit("/", 1)[-1] if "/" in trimmed else trimmed
+
+
 class BotsFile(_VersionedDocument):
     bots: list[BotConfig]
 
@@ -105,6 +119,14 @@ class BotsFile(_VersionedDocument):
     def unique_ids(self) -> BotsFile:
         if len({bot.id for bot in self.bots}) != len(self.bots):
             raise ValueError("bot ids must be unique")
+        seen_dirs: set[str] = set()
+        for bot in self.bots:
+            if _dir_leaf(bot.dir) == SHARED_DIR_NAME:
+                raise ValueError(f"bot {bot.id!r} dir must not use reserved {SHARED_DIR_NAME!r}")
+            key = _dir_key(bot.dir)
+            if key in seen_dirs:
+                raise ValueError("each bot must use a distinct dir")
+            seen_dirs.add(key)
         return self
 
 

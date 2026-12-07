@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import stat
 import time
 from collections.abc import Generator, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from html import escape
@@ -93,6 +94,29 @@ class PromotionResult(TypedDict):
 class DreamUpdate(TypedDict):
     created_at: str
     summary: str
+    dream_id: NotRequired[str]
+
+
+type MemoryApplyMode = Literal["auto", "shared_pending_only", "private_pending_only"]
+
+
+def dir_lock_key(target_dir: Path) -> str:
+    """Stable lock key derived from the canonical physical directory path."""
+    digest = hashlib.sha256(str(target_dir.resolve()).encode("utf-8")).hexdigest()[:24]
+    return f"d-{digest}"
+
+
+@contextmanager
+def bot_dir_lock(
+    target_dir: Path, data_root: Path | None = None, timeout: float = 5.0
+) -> Generator[None]:
+    with bot_memory_lock(dir_lock_key(target_dir), data_root, timeout):
+        yield
+
+
+def profile_fingerprint(target_dir: Path) -> str:
+    raw = _read_regular(_profile_path(target_dir))
+    return hashlib.sha256(raw if raw is not None else b"").hexdigest()
 
 
 _PENDING = TypeAdapter(list[PendingMemory])
@@ -220,18 +244,19 @@ def check_dream_needed(bot_dir: Path) -> bool:
     return sum(1 for path in paths for _ in _facts_in_file(path)) >= DEFAULT_DREAM_LOG_ENTRIES
 
 
-def apply_memory_proposals(
-    bot: BotConfig,
+def apply_memory_proposals_to_dir(
+    bot_id: str,
+    private: Path,
     proposals: Sequence[MemoryProposal],
     *,
     shared_dir: Path | None = None,
     data_root: Path | None = None,
     now: datetime | None = None,
+    mode: MemoryApplyMode = "auto",
 ) -> MemoryApplyResult:
     result = MemoryApplyResult()
     when = _now(now)
-    private = bot.local_dir()
-    shared = shared_dir if shared_dir is not None else default_shared_dir(bot)
+    shared = shared_dir if shared_dir is not None else private.parent / SHARED_DIR_NAME
     local_logs: list[str] = []
     queued: dict[Literal["private", "shared"], list[PendingMemory]] = {"private": [], "shared": []}
     for proposal in proposals:
@@ -242,14 +267,25 @@ def apply_memory_proposals(
         cleaned = _one_line(cleaned)
         if not cleaned:
             continue
-        if (proposal.scope, proposal.tier, proposal.action) == ("private", "log", "write"):
+        effective_scope: Literal["private", "shared"] = (
+            "shared"
+            if mode == "shared_pending_only"
+            else "private"
+            if mode == "private_pending_only"
+            else proposal.scope
+        )
+        if mode == "auto" and (effective_scope, proposal.tier, proposal.action) == (
+            "private",
+            "log",
+            "write",
+        ):
             local_logs.append(cleaned)
         else:
-            queued[proposal.scope].append(
+            queued[effective_scope].append(
                 {
                     "id": f"p-{uuid4().hex}",
-                    "source_bot": bot.id,
-                    "scope": proposal.scope,
+                    "source_bot": bot_id,
+                    "scope": effective_scope,
                     "tier": proposal.tier,
                     "action": proposal.action,
                     "text": cleaned,
@@ -258,7 +294,7 @@ def apply_memory_proposals(
                 }
             )
     if local_logs or queued["private"]:
-        with bot_memory_lock(bot.id, data_root):
+        with bot_dir_lock(private, data_root):
             if local_logs:
                 known = {_one_line(fact["text"]) for fact in list_log_facts(private)}
                 additions: list[str] = []
@@ -273,9 +309,30 @@ def apply_memory_proposals(
                 result.dream_recommended = check_dream_needed(private)
             _queue_pending(private, queued["private"], result)
     if queued["shared"]:
-        with bot_memory_lock(SHARED_DIR_NAME, data_root):
+        with bot_dir_lock(shared, data_root):
             _queue_pending(shared, queued["shared"], result)
     return result
+
+
+def apply_memory_proposals(
+    bot: BotConfig,
+    proposals: Sequence[MemoryProposal],
+    *,
+    shared_dir: Path | None = None,
+    data_root: Path | None = None,
+    now: datetime | None = None,
+    mode: MemoryApplyMode = "auto",
+) -> MemoryApplyResult:
+    shared = shared_dir if shared_dir is not None else default_shared_dir(bot)
+    return apply_memory_proposals_to_dir(
+        bot.id,
+        bot.local_dir(),
+        proposals,
+        shared_dir=shared,
+        data_root=data_root,
+        now=now,
+        mode=mode,
+    )
 
 
 def _pending_key(item: PendingMemory) -> tuple[str, str, str, str]:
@@ -372,7 +429,8 @@ def resolve_pending(
 ) -> PendingMemory:
     if decision not in {"approve", "reject"}:
         raise ValueError("Memory decision must be approve or reject")
-    with bot_memory_lock(scope_key, data_root):
+    _ = scope_key
+    with bot_dir_lock(target_dir, data_root):
         path = resolve_within_dir(target_dir, "pending.json")
         items = _read_pending(path)
         item = next((item for item in items if item["id"] == item_id), None)
@@ -406,8 +464,12 @@ def promote_facts_to_shared(
         "skipped_sensitive": [],
         "missing": [],
     }
-    with bot_memory_lock(bot.id, data_root), bot_memory_lock(SHARED_DIR_NAME, data_root):
-        private_facts = {fact["fact_id"]: fact for fact in list_log_facts(bot.local_dir())}
+    private_dir = bot.local_dir()
+    lock_keys = sorted(dict.fromkeys((dir_lock_key(private_dir), dir_lock_key(shared))))
+    with ExitStack() as stack:
+        for key in lock_keys:
+            stack.enter_context(bot_memory_lock(key, data_root))
+        private_facts = {fact["fact_id"]: fact for fact in list_log_facts(private_dir)}
         known = {_one_line(fact["text"]) for fact in list_log_facts(shared)}
         lines: list[str] = []
         for fact_id in dict.fromkeys(fact_ids):
@@ -566,6 +628,22 @@ def build_dream_prompt(bot_dir: Path, profile_limit_bytes: int) -> str:
     )
 
 
+def prepare_dream(
+    target_dir: Path,
+    *,
+    profile_limit_bytes: int,
+    data_root: Path | None = None,
+    now: datetime | None = None,
+) -> tuple[str, Path, str, str]:
+    """Snapshot backup, base profile SHA, dream id, and prompt under one directory lock."""
+    with bot_dir_lock(target_dir, data_root):
+        backup = backup_bot_memory(target_dir, now)
+        base_sha = profile_fingerprint(target_dir)
+        dream_id = f"dream-{uuid4().hex[:12]}"
+        prompt = build_dream_prompt(target_dir, profile_limit_bytes)
+    return dream_id, backup, base_sha, prompt
+
+
 def apply_dream_result(
     bot_dir: Path,
     *,
@@ -575,7 +653,10 @@ def apply_dream_result(
     summary_text: str | None = None,
     profile_limit_bytes: int = DEFAULT_PROFILE_LIMIT_BYTES,
     data_root: Path | None = None,
+    expected_profile_sha: str | None = None,
+    dream_id: str | None = None,
 ) -> dict[str, object]:
+    _ = scope_key
     changes: dict[Path, bytes] = {}
     profile_data: bytes | None = None
     if new_profile is not None:
@@ -591,7 +672,29 @@ def apply_dream_result(
         summary = _one_line(cleaned)
     when = _now()
     forgotten: set[str] = set()
-    with bot_memory_lock(scope_key, data_root):
+    with bot_dir_lock(bot_dir, data_root):
+        updates_path = resolve_within_dir(bot_dir, "updates.json")
+        current_updates = _read_regular(updates_path)
+        updates: list[DreamUpdate] = (
+            _UPDATES.validate_json(current_updates, strict=True)
+            if current_updates is not None
+            else []
+        )
+        if dream_id is not None and any(item.get("dream_id") == dream_id for item in updates):
+            return {
+                "already_applied": True,
+                "backup": None,
+                "profile_updated": False,
+                "forgotten": [],
+                "summary_written": False,
+            }
+        if (
+            expected_profile_sha is not None
+            and profile_fingerprint(bot_dir) != expected_profile_sha
+        ):
+            raise ValueError(
+                "PROFILE.md changed since Dream started; re-run Dream before applying."
+            )
         if profile_data is not None:
             changes[_profile_path(bot_dir)] = profile_data
         ids = set(forget_fact_ids)
@@ -604,18 +707,22 @@ def apply_dream_result(
                     forgotten.update(
                         fact["fact_id"] for fact in _facts_in_file(path) if fact["fact_id"] in ids
                     )
-        if summary:
-            path = resolve_within_dir(bot_dir, "updates.json")
-            current = _read_regular(path)
-            updates = _UPDATES.validate_json(current, strict=True) if current is not None else []
-            updates.append({"created_at": when.isoformat(), "summary": summary})
-            changes[path] = (json.dumps(updates, ensure_ascii=False, indent=2) + "\n").encode(
-                "utf-8"
-            )
+        if summary or dream_id is not None:
+            entry: DreamUpdate = {
+                "created_at": when.isoformat(),
+                "summary": summary or "Dream consolidation applied",
+            }
+            if dream_id is not None:
+                entry["dream_id"] = dream_id
+            updates.append(entry)
+            changes[updates_path] = (
+                json.dumps(updates, ensure_ascii=False, indent=2) + "\n"
+            ).encode("utf-8")
         backup = backup_bot_memory(bot_dir, when)
         for path, data in changes.items():
             _atomic_write(path, data)
     return {
+        "already_applied": False,
         "backup": str(backup),
         "profile_updated": profile_data is not None,
         "forgotten": sorted(forgotten),

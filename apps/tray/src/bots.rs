@@ -105,12 +105,36 @@ fn parse<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, String> {
     serde_json::from_value(document).map_err(|e| e.to_string())
 }
 
+fn dir_key(value: &str) -> String {
+    if matches!(value.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic()) {
+        let drive = value.as_bytes()[0].to_ascii_lowercase() as char;
+        let parts: Vec<String> = value[2..]
+            .replace('\\', "/")
+            .split('/')
+            .filter(|part| !part.is_empty() && *part != ".")
+            .map(|part| part.to_lowercase())
+            .collect();
+        return format!("{drive}:/{}", parts.join("/"));
+    }
+    let parts: Vec<&str> = value
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect();
+    format!("/{}", parts.join("/"))
+}
+
+fn dir_leaf(value: &str) -> &str {
+    let normalized = value.trim_end_matches(['/', '\\']);
+    normalized.rsplit(['/', '\\']).next().unwrap_or(normalized)
+}
+
 pub fn validate(raw: &str) -> Result<(), String> {
     let document: BotsFile = parse(raw)?;
     if document.version != 1 {
         return Err("bots.json needs version 1".into());
     }
     let mut ids = HashSet::new();
+    let mut dirs = HashSet::new();
     for bot in &document.bots {
         if !slug(&bot.id) || !ids.insert(&bot.id) {
             return Err("bot ids must be valid, non-reserved and unique".into());
@@ -123,6 +147,12 @@ pub fn validate(raw: &str) -> Result<(), String> {
         }
         if !absolute(&bot.dir) {
             return Err(format!("{}: dir must be an absolute path", bot.id));
+        }
+        if dir_leaf(&bot.dir) == "_shared" {
+            return Err(format!("{}: dir must not use reserved '_shared'", bot.id));
+        }
+        if !dirs.insert(dir_key(&bot.dir)) {
+            return Err("each bot must use a distinct dir".into());
         }
         if [bot.profile_limit_bytes, bot.log_window_bytes]
             .into_iter()

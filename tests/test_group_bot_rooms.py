@@ -558,3 +558,38 @@ def test_retention_cleanup_deletes_expired_normal_workspaces_but_keeps_bot_rooms
         ws_ids = [r[0] for r in conn.execute("SELECT id FROM workspaces ORDER BY id")]
     assert conv_ids == ["old-bot-room"]
     assert empty_bot_ws in ws_ids
+
+
+@pytest.mark.asyncio
+async def test_parallel_pass_marks_skipped_immediately_before_peer_finishes(tmp_path: Path) -> None:
+    manager = _FakeManager()
+    groups = Groups(cast(InvocationManager, manager), IsolatedDirs(tmp_path))
+    seats = [
+        GroupSeat("alpha", "claude", {}, tmp_path, role="架构师", bot_id="alpha"),
+        GroupSeat("beta", "claude", {}, tmp_path, role="运营", bot_id="beta"),
+    ]
+    group = groups.open(tmp_path, seats, "g-pass-immediate")
+    round_ = groups.run(
+        group.id,
+        ["alpha", "beta"],
+        "parallel",
+        "讨论",
+        {},
+        allow_pass=True,
+        speaker_label="user",
+    )
+    beta_run = next(run for run in round_.runs if run.seat_id == "beta")
+    alpha_run = next(run for run in round_.runs if run.seat_id == "alpha")
+    assert beta_run.invocation_id is not None and alpha_run.invocation_id is not None
+
+    manager.finish(beta_run.invocation_id, output="[PASS]")
+    # Let the event loop process beta's finish while alpha is still running.
+    await asyncio.sleep(0.05)
+    assert beta_run.status == "succeeded"
+    assert beta_run.skipped is True
+    assert alpha_run.status == "running"
+
+    manager.finish(alpha_run.invocation_id, output="架构方案")
+    await _settle(groups, round_.id)
+    assert beta_run.skipped is True
+    assert [e.seat_id for e in group.entries if e.kind == "answer"] == ["alpha"]

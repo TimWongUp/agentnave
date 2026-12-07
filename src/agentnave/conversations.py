@@ -213,6 +213,8 @@ class Conversations(ConversationStore):
                         role=seat.role,
                         access=normalize_access(seat.access),
                         bot=seat.bot_id,
+                        bot_dir=seat.bot_dir,
+                        room_id=seat.room_id,
                     )
                     for seat in group.seats.values()
                 ],
@@ -250,6 +252,8 @@ class Conversations(ConversationStore):
                         seat.account,
                         seat.account_label,
                         bot_id=seat.bot,
+                        bot_dir=seat.bot_dir,
+                        room_id=seat.room_id,
                     )
                     for seat in state.seats
                 },
@@ -301,13 +305,27 @@ class Conversations(ConversationStore):
         is_winding_down: bool = False,
         speaker_label: str | None = None,
         bot_contexts: Mapping[str, str] | None = None,
+        bot_dirs: Mapping[str, str] | None = None,
+        seat_channels: dict[str, tuple[str, dict[str, str]]] | None = None,
     ) -> Round:
         with self._writing(group_id):
             group = self._group(group_id)
-            if bot_contexts:
-                for sid, ctx_text in bot_contexts.items():
+            if bot_contexts or bot_dirs:
+                for sid in set(bot_contexts or ()) | set(bot_dirs or ()):
                     if sid in group.seats:
-                        group.seats[sid] = replace(group.seats[sid], bot_context=ctx_text)
+                        group.seats[sid] = replace(
+                            group.seats[sid],
+                            bot_context=(
+                                bot_contexts[sid]
+                                if bot_contexts and sid in bot_contexts
+                                else group.seats[sid].bot_context
+                            ),
+                            bot_dir=(
+                                bot_dirs[sid]
+                                if bot_dirs and sid in bot_dirs
+                                else group.seats[sid].bot_dir
+                            ),
+                        )
             state = self.records[group_id].state
             # The identity may come from the argument or the injected environment alike.
             session = self._manager_session(manager_session_id)
@@ -361,6 +379,7 @@ class Conversations(ConversationStore):
                     allow_pass=allow_pass,
                     is_winding_down=is_winding_down,
                     speaker_label=speaker_label,
+                    seat_channels=seat_channels,
                 )
             except BaseException:
                 # An input rejection happens before the task entry is appended; keep the rollback
@@ -396,6 +415,9 @@ class Conversations(ConversationStore):
 
     def _claim_accounts(self, seats: list[GroupSeat]) -> list[AccountSlotClaim | None]:
         return claim_known_slots([(seat.provider, seat.account) for seat in seats])
+
+    def _release_seat_channel(self, invocation_id: str) -> None:
+        self.collab.revoke_worker_channel(invocation_id)
 
     def post(
         self,
@@ -841,6 +863,10 @@ class Conversations(ConversationStore):
         reserved_id: str | None = None,
         worker_channel_env: dict[str, str] | None = None,
         bot: str | None = None,
+        bot_dir: str | None = None,
+        bot_memory_mode: (
+            Literal["auto", "shared_pending_only", "private_pending_only", "disabled"] | None
+        ) = None,
     ) -> TaskStart:
         """Start one private task.
 
@@ -933,6 +959,8 @@ class Conversations(ConversationStore):
                 info,
                 forwarded,
                 bot=bot,
+                bot_dir=bot_dir,
+                bot_memory_mode=bot_memory_mode,
             )
             task.isolation_owned = info is not None and startup.hold.owns_isolation
             record.state.tasks.append(task)
@@ -1030,6 +1058,10 @@ class Conversations(ConversationStore):
         forwarded: list[Forwarded],
         *,
         bot: str | None = None,
+        bot_dir: str | None = None,
+        bot_memory_mode: (
+            Literal["auto", "shared_pending_only", "private_pending_only", "disabled"] | None
+        ) = None,
     ) -> TaskRecord:
         return TaskRecord(
             id=uuid4().hex,
@@ -1050,6 +1082,8 @@ class Conversations(ConversationStore):
             role=role,
             seat=seat,
             bot=bot,
+            bot_dir=bot_dir,
+            bot_memory_mode=bot_memory_mode,
             access=declared,
             isolation_id=info.id if info is not None else None,
             isolation_path=info.path if info is not None else None,
@@ -1429,7 +1463,13 @@ class Conversations(ConversationStore):
             self._release_idle(record)
             settled_task = next(item for item in record.state.tasks if item.id == task_id)
             if settled_task.bot and result.status is InvocationStatus.SUCCEEDED and result.output:
-                notes = settle_bot_memory(settled_task.bot, result.output, self.root)
+                notes = settle_bot_memory(
+                    settled_task.bot,
+                    result.output,
+                    self.root,
+                    bot_dir=settled_task.bot_dir,
+                    mode=settled_task.bot_memory_mode,
+                )
                 if notes:
                     existing = self.settlement_warnings.get(invocation_id)
                     self.settlement_warnings[invocation_id] = (

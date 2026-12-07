@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from agentnave.conversations import Conversations
 
 from agentnave import accounts, views
-from agentnave.bot_memory import apply_memory_proposals
+from agentnave.bot_memory import MemoryApplyMode, apply_memory_proposals_to_dir
 from agentnave.bots import read_bots_safe
 from agentnave.core import InvocationManager
 from agentnave.db import ClaimStatus, Database, Workspace
@@ -63,19 +63,38 @@ type Decision = Literal["publish", "private"]
 type Access = Literal["read", "write"]
 
 
-def settle_bot_memory(bot_id: str, output: str, data_root: Path) -> list[str]:
+def settle_bot_memory(
+    bot_id: str,
+    output: str,
+    data_root: Path,
+    *,
+    bot_dir: str | None = None,
+    mode: Literal["auto", "shared_pending_only", "private_pending_only", "disabled"] | None = None,
+) -> list[str]:
     """Extract and apply delivery-header memory proposals for a succeeded bot turn."""
+    if mode == "disabled":
+        return []
     proposals = extract_memory_proposals(output)
     if not proposals:
         return []
-    document, read_error = read_bots_safe(data_root)
-    if read_error is not None:
-        return [f"Bot memory update skipped ({bot_id}): {read_error}"]
-    bot = next((item for item in (document.bots if document else ()) if item.id == bot_id), None)
-    if bot is None:
-        return [f"Bot memory update skipped: bot {bot_id!r} is no longer registered in bots.json."]
+    target_dir: Path | None = Path(bot_dir) if bot_dir else None
+    if target_dir is None:
+        document, read_error = read_bots_safe(data_root)
+        if read_error is not None:
+            return [f"Bot memory update skipped ({bot_id}): {read_error}"]
+        bot = next(
+            (item for item in (document.bots if document else ()) if item.id == bot_id), None
+        )
+        if bot is None:
+            return [
+                f"Bot memory update skipped: bot {bot_id!r} is no longer registered in bots.json."
+            ]
+        target_dir = bot.local_dir()
+    apply_mode: MemoryApplyMode = mode if mode is not None else "auto"
     try:
-        applied = apply_memory_proposals(bot, proposals, data_root=data_root)
+        applied = apply_memory_proposals_to_dir(
+            bot_id, target_dir, proposals, data_root=data_root, mode=apply_mode
+        )
     except (OSError, TimeoutError, ValueError) as exc:
         return [f"Bot memory update failed ({bot_id}): {exc}"]
     notes: list[str] = []
@@ -970,7 +989,9 @@ class ConversationStore(Groups):
         ):
             seat = round_.group.seats.get(run.seat_id)
             if seat is not None and seat.bot_id:
-                notes = settle_bot_memory(seat.bot_id, run.result.output, self.root)
+                notes = settle_bot_memory(
+                    seat.bot_id, run.result.output, self.root, bot_dir=seat.bot_dir
+                )
                 if notes:
                     run.transport_warnings.extend(notes)
 

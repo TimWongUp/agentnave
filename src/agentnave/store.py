@@ -56,6 +56,8 @@ class SeatRecord(BaseModel):
     role: str | None = None
     access: Literal["read", "write"] | None = None  # declared, never enforced
     bot: str | None = None
+    bot_dir: str | None = None
+    room_id: str | None = None
 
 
 class EntryRecord(BaseModel):
@@ -142,6 +144,11 @@ class TaskRecord(BaseModel):
     manager_reported_model: str | None = None
     role: str | None = None
     seat: str | None = None  # a catalog seat, or one of the user's own seats
+    bot: str | None = None
+    bot_dir: str | None = None
+    bot_memory_mode: (
+        Literal["auto", "shared_pending_only", "private_pending_only", "disabled"] | None
+    ) = None
     access: Literal["read", "write"] | None = None  # declared, never enforced
     isolation_id: str | None = None
     isolation_path: str | None = None
@@ -159,6 +166,8 @@ class TaskRecord(BaseModel):
     capture_incomplete: bool = False
     prompts: list[dict[str, object]] = Field(default_factory=list[dict[str, object]])
     bot: str | None = None
+    bot_dir: str | None = None
+    room_id: str | None = None
 
 
 class Conversation(BaseModel):

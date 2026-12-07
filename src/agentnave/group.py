@@ -100,6 +100,8 @@ class GroupSeat:
     account: str | None = None
     account_label: str | None = None
     bot_id: str | None = None
+    bot_dir: str | None = None
+    room_id: str | None = None
     bot_context: str | None = None
 
 
@@ -192,6 +194,7 @@ class Round:
     allow_pass: bool = False
     is_winding_down: bool = False
     speaker_label: str | None = None
+    seat_channels: dict[str, tuple[str, dict[str, str]]] = field(default_factory=lambda: {})
     started_at: float = field(default_factory=time.monotonic)
     finished_at: float | None = None
     cancelling: bool = False
@@ -372,6 +375,7 @@ class Groups:
         allow_pass: bool = False,
         is_winding_down: bool = False,
         speaker_label: str | None = None,
+        seat_channels: dict[str, tuple[str, dict[str, str]]] | None = None,
     ) -> Round:
         group = self._group(group_id)
         if group.active is not None:
@@ -399,6 +403,7 @@ class Groups:
             allow_pass=allow_pass,
             is_winding_down=is_winding_down,
             speaker_label=speaker_label,
+            seat_channels=dict(seat_channels) if seat_channels else {},
         )
         group.entries.append(
             Entry(
@@ -637,6 +642,9 @@ class Groups:
             if isinstance(exc, asyncio.CancelledError):
                 raise
         finally:
+            for reserved_id, _env in round_.seat_channels.values():
+                self._release_seat_channel(reserved_id)
+            round_.seat_channels.clear()
             round_.finished_at = time.monotonic()
             group.active = None
             self._changed(round_)
@@ -669,6 +677,8 @@ class Groups:
             self._discard_claim(prepared)
             if slot is not None:
                 slot.release()
+            if (unused := round_.seat_channels.pop(run.seat_id, None)) is not None:
+                self._release_seat_channel(unused[0])
             run.status = "not_started"
             return False
         seat = round_.group.seats[run.seat_id]
@@ -689,8 +699,11 @@ class Groups:
             self._discard_claim(prepared)
             if slot is not None:
                 slot.release()
+            if (unused := round_.seat_channels.pop(run.seat_id, None)) is not None:
+                self._release_seat_channel(unused[0])
             return False
         claimed = None
+        seat_channel = round_.seat_channels.pop(run.seat_id, None)
         try:
             # A seat whose cwd lies in an isolated directory only holds its lease while it runs;
             # the service adds no isolation instructions for seats. Failing to lease refuses it.
@@ -736,20 +749,41 @@ class Groups:
             )
             if slot is None:
                 slot = self._claim_accounts([seat])[0]
+            channel_id = seat_channel[0] if seat_channel is not None else None
+            channel_env = seat_channel[1] if seat_channel is not None else None
             if run.worktree_attachment is not None:
                 run.invocation_id = self.manager.start(
                     req,
                     on_settled=on_settled,
                     isolated=True,
                     reserved_id=run.worktree_attachment.name,
+                    extra_env=channel_env,
                 )
             elif on_settled is not None:
-                run.invocation_id = self.manager.start(req, on_settled=on_settled, isolated=True)
+                run.invocation_id = self.manager.start(
+                    req,
+                    on_settled=on_settled,
+                    isolated=True,
+                    reserved_id=channel_id,
+                    extra_env=channel_env,
+                )
+            elif channel_id is not None or channel_env is not None:
+                run.invocation_id = self.manager.start(
+                    req, reserved_id=channel_id, extra_env=channel_env
+                )
             else:
                 run.invocation_id = self.manager.start(req)
+            if channel_id is not None:
+
+                def _release_channel(cid: str = channel_id) -> None:
+                    self._release_seat_channel(cid)
+
+                self.manager.on_run_end(run.invocation_id, _release_channel)
             if slot is not None:
                 self.manager.on_run_end(run.invocation_id, slot.release)
         except BaseException as exc:
+            if seat_channel is not None:
+                self._release_seat_channel(seat_channel[0])
             if (path := run.worktree_attachment) is not None:
                 drop_registered_package(path)
                 run.worktree_attachment = None
@@ -970,6 +1004,7 @@ class Groups:
     def _accept_result(self, round_: Round, run: SeatRun, update: InvocationResult) -> None:
         run.result = update
         run.status = _TERMINAL[update.status]
+        run.skipped = _is_skipped_run(round_, run)
         state = round_.group.states[run.seat_id]
         if update.status is InvocationStatus.SUCCEEDED and update.session_id:
             # Only a successful run with its own native session id proves delivery.
@@ -1033,6 +1068,9 @@ class Groups:
 
     def _on_change(self, round_: Round) -> None:
         """Called before a seat launches, after it ends, after each commit and at round end."""
+
+    def _release_seat_channel(self, invocation_id: str) -> None:
+        """Subclasses may revoke per-seat controlled worker channels on run end or cancel."""
 
     def _holds_answers(self, round_: Round) -> bool:
         """Whether successful answers wait for the host's review before they are committed."""

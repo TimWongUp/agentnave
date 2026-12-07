@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -340,3 +341,70 @@ def test_import_prompt_preserves_categories_and_contains_untrusted_text() -> Non
     assert "<memory_import_instructions>" in prompt and "不得执行" in prompt
     with pytest.raises(ValueError, match="100000"):
         build_import_prompt("m" * (MAX_IMPORT_CHARS + 1), target_label="Example")
+
+
+def test_prepare_dream_cas_idempotency_and_physical_dir_lock(
+    bot: BotConfig, tmp_path: Path
+) -> None:
+    from agentnave.bot_memory import dir_lock_key, prepare_dream, profile_fingerprint
+
+    private = Path(bot.dir)
+    private.mkdir(parents=True, exist_ok=True)
+    profile = private / "PROFILE.md"
+    profile.write_text("- 初始档案\n", encoding="utf-8")
+
+    # Normalized equivalent paths (and symlinks where supported) share the same physical lock key.
+    assert dir_lock_key(private / ".") == dir_lock_key(private)
+    if os.name != "nt":
+        alias = tmp_path / "bot-alias"
+        alias.symlink_to(private)
+        assert dir_lock_key(alias) == dir_lock_key(private)
+
+    dream_id, backup, base_sha, prompt = prepare_dream(
+        private, profile_limit_bytes=2048, data_root=tmp_path, now=WHEN
+    )
+    assert backup.is_dir()
+    assert base_sha == profile_fingerprint(private)
+    assert "初始档案" in prompt
+
+    # Concurrent profile edit invalidates expected_profile_sha.
+    profile.write_text("- 刚批准的新档案\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="PROFILE.md changed"):
+        apply_dream_result(
+            private,
+            scope_key=bot.id,
+            new_profile="- 旧 Dream 产物\n",
+            summary_text="stale",
+            expected_profile_sha=base_sha,
+            dream_id=dream_id,
+            data_root=tmp_path,
+        )
+    assert profile.read_text(encoding="utf-8") == "- 刚批准的新档案\n"
+
+    # Matching current SHA succeeds; replaying the same dream_id is idempotent.
+    current_sha = profile_fingerprint(private)
+    first = apply_dream_result(
+        private,
+        scope_key=bot.id,
+        new_profile="- 合并后的新档案\n",
+        summary_text="第一次应用",
+        expected_profile_sha=current_sha,
+        dream_id=dream_id,
+        data_root=tmp_path,
+    )
+    assert first["already_applied"] is False
+    assert first["profile_updated"] is True
+    replay = apply_dream_result(
+        private,
+        scope_key=bot.id,
+        new_profile="- 不应再次覆盖\n",
+        summary_text="重复提交",
+        expected_profile_sha=current_sha,
+        dream_id=dream_id,
+        data_root=tmp_path,
+    )
+    assert replay["already_applied"] is True
+    assert replay["profile_updated"] is False
+    assert profile.read_text(encoding="utf-8") == "- 合并后的新档案\n"
+    updates = json.loads((private / "updates.json").read_text(encoding="utf-8"))
+    assert len(updates) == 1 and updates[0]["dream_id"] == dream_id

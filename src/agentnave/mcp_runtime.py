@@ -538,7 +538,9 @@ async def _lifespan(_server: MCPServer[Runtime]) -> AsyncGenerator[Runtime]:
 
 # Internal tools callable by name (relay idle probe and tray-private Bot room/memory ops),
 # never listed to agent hosts.
-_HIDDEN_TOOLS = frozenset({"list_invocations", "run_bot_room", "bot_memory_action"})
+_TRAY_PRIVATE_TOOLS = frozenset({"run_bot_room", "bot_memory_action"})
+TRAY_PRIVATE_CLIENT_ENV = "AGENTNAVE_TRAY_PRIVATE_CLIENT"
+_HIDDEN_TOOLS = frozenset({"list_invocations", *_TRAY_PRIVATE_TOOLS})
 # Tools that save history or mutate workspace resources under the boss chat.
 _CHAT_TOOLS = frozenset(
     {
@@ -765,6 +767,13 @@ class _Server(MCPServer[Runtime]):
             or (name == "workspace_board" and arguments.get("action") not in ("list", "get"))
         ):
             raise ToolError(t3_child_refusal(name))
+        if (
+            name in _TRAY_PRIVATE_TOOLS
+            and os.environ.get(TRAY_PRIVATE_CLIENT_ENV, "").strip() != "1"
+        ):
+            raise ToolError(
+                f"Refused: {name} is reserved for the AgentNave App private STDIO client."
+            )
         t3_doc, _t3_preset, t3_error = t3_state_for_host(HOST)
         if t3_error is not None:
             if name == "recommend_seat":

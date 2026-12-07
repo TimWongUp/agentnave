@@ -122,6 +122,7 @@ fn claimed_empty_count(connection: &Connection, cutoff: i64) -> Result<usize, St
     let ids: Vec<String> = connection
         .prepare(&format!(
             "SELECT id FROM workspaces WHERE pending = 0 AND title IS NOT NULL \
+             AND coalesce(owner_host, '') != 'bot-room' \
              AND NOT EXISTS (SELECT 1 FROM conversations WHERE manager_session = workspaces.id) \
              AND (owner != {origin} OR previous_host IS NOT NULL{linked}) ORDER BY id",
         ))
