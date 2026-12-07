@@ -983,7 +983,8 @@ log("eof_clean_exit")
             .len(),
         1
     );
-    assert_eq!(del_q2["runtime"]["queued_messages"][0]["prompt"], "keep me");
+    assert_eq!(del_q2["runtime"]["queued_messages"][0]["text"], "keep me");
+    assert!(del_q2["runtime"]["queued_messages"][0]["id"].is_string());
 
     // 4. Wait until background wait loop observes pending prompt `p1` and working stage.
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -1246,4 +1247,22 @@ fn resolve_launcher_prefers_active_launcher_then_uv_tools() {
     .unwrap();
     let active = super::client::resolve_launcher(Some(&app_data), Some(&tool_dirs)).unwrap();
     assert_eq!(active, v_bin);
+}
+
+#[test]
+fn parse_dream_output_handles_fenced_json_and_plain_markdown() {
+    let fenced = super::client::parse_dream_output(
+        "整理完成：\n```json\n{\"new_profile\": \"- 精简档案\", \"forget_fact_ids\": [\"f-12345678\"], \"summary_text\": \"合并 3 条日志\"}\n```",
+    )
+    .unwrap();
+    assert_eq!(fenced.new_profile.as_deref(), Some("- 精简档案"));
+    assert_eq!(fenced.forget_fact_ids, vec!["f-12345678"]);
+    assert_eq!(fenced.summary_text.as_deref(), Some("合并 3 条日志"));
+
+    let plain = super::client::parse_dream_output("- 纯文本新档案\n").unwrap();
+    assert_eq!(plain.new_profile.as_deref(), Some("- 纯文本新档案"));
+    assert!(plain.forget_fact_ids.is_empty());
+    assert!(plain.summary_text.is_some());
+
+    assert!(super::client::parse_dream_output("   ").is_none());
 }

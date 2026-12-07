@@ -290,6 +290,14 @@ fn settings_asset(resource: &str) -> Response {
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/skills.js").to_vec(),
         ),
+        "bots-settings.js" => Response::ok(
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../ui/bots-settings.js").to_vec(),
+        ),
+        "bots-settings.css" => Response::ok(
+            "text/css; charset=utf-8",
+            include_bytes!("../../ui/bots-settings.css").to_vec(),
+        ),
         _ => Response::not_found(),
     }
 }
@@ -347,6 +355,10 @@ fn chat_asset(resource: &str) -> Response {
         "chat-messages.js" => Response::ok(
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/chat-messages.js").to_vec(),
+        ),
+        "chat-bot-rooms.js" => Response::ok(
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../ui/chat-bot-rooms.js").to_vec(),
         ),
         "chat.js" => Response::ok("text/javascript; charset=utf-8", CHAT_JS.to_vec()),
         "chat-groups.js" => Response::ok(

@@ -19,7 +19,9 @@ const SHUTDOWN_GRACE: Duration = Duration::from_millis(1500);
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct QueuedMessage {
+    #[serde(rename = "id")]
     pub queue_id: String,
+    #[serde(rename = "text")]
     pub prompt: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mentions: Option<Vec<String>>,
@@ -487,6 +489,92 @@ impl BotRuntime {
     ) -> Result<Value, String> {
         self.inner
             .call_tool(root, app_data, tool_dirs, name, arguments, CALL_TIMEOUT)
+    }
+
+    pub(crate) fn spawn_import_wait(
+        &self,
+        root: PathBuf,
+        app_data: Option<PathBuf>,
+        tool_dirs: Option<ToolDirs>,
+        bot_id: String,
+        invocation_id: String,
+    ) {
+        if crate::PREVIEW || invocation_id.trim().is_empty() {
+            return;
+        }
+        let inner = Arc::clone(&self.inner);
+        thread::spawn(move || {
+            let manager_session_id = format!("tray-bot-memory:{bot_id}");
+            let _ = wait_for_task_output(
+                &inner,
+                &root,
+                app_data.as_deref(),
+                tool_dirs.as_ref(),
+                &invocation_id,
+                &manager_session_id,
+            );
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn spawn_dream_wait(
+        &self,
+        root: PathBuf,
+        app_data: Option<PathBuf>,
+        tool_dirs: Option<ToolDirs>,
+        bot_id: String,
+        scope: String,
+        invocation_id: String,
+        dream_id: Option<String>,
+        base_profile_sha: Option<String>,
+    ) {
+        if crate::PREVIEW || invocation_id.trim().is_empty() {
+            return;
+        }
+        let inner = Arc::clone(&self.inner);
+        thread::spawn(move || {
+            let manager_session_id = format!("tray-bot-memory:{bot_id}");
+            let Some(output) = wait_for_task_output(
+                &inner,
+                &root,
+                app_data.as_deref(),
+                tool_dirs.as_ref(),
+                &invocation_id,
+                &manager_session_id,
+            ) else {
+                return;
+            };
+            let Some(parsed) = parse_dream_output(&output) else {
+                return;
+            };
+            let mut args = Map::new();
+            args.insert("action".into(), json!("apply_dream"));
+            args.insert("scope".into(), json!(scope));
+            args.insert("bot".into(), json!(bot_id));
+            if let Some(profile) = parsed.new_profile {
+                args.insert("new_profile".into(), json!(profile));
+            }
+            if !parsed.forget_fact_ids.is_empty() {
+                args.insert("fact_ids".into(), json!(parsed.forget_fact_ids));
+            }
+            if let Some(summary) = parsed.summary_text {
+                args.insert("summary_text".into(), json!(summary));
+            }
+            if let Some(sha) = base_profile_sha.filter(|s| !s.trim().is_empty()) {
+                args.insert("expected_profile_sha".into(), json!(sha));
+            }
+            if let Some(did) = dream_id.filter(|s| !s.trim().is_empty()) {
+                args.insert("dream_id".into(), json!(did));
+            }
+            let _ = inner.call_tool(
+                &root,
+                app_data.as_deref(),
+                tool_dirs.as_ref(),
+                "bot_memory_action",
+                Value::Object(args),
+                CALL_TIMEOUT,
+            );
+        });
     }
 
     pub(crate) fn snapshot_rooms(&self) -> Value {
@@ -1135,4 +1223,132 @@ pub(crate) fn apply_round_update(room: &mut RoomRuntime, round: &Value) {
         }
     }
     room.pending_prompts = prompts_out;
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ParsedDream {
+    pub new_profile: Option<String>,
+    pub forget_fact_ids: Vec<String>,
+    pub summary_text: Option<String>,
+}
+
+fn wait_for_task_output(
+    inner: &BotRuntimeInner,
+    root: &Path,
+    app_data: Option<&Path>,
+    tool_dirs: Option<&ToolDirs>,
+    invocation_id: &str,
+    manager_session_id: &str,
+) -> Option<String> {
+    loop {
+        if inner.stopping.load(Ordering::SeqCst) {
+            return None;
+        }
+        let val = inner
+            .call_tool(
+                root,
+                app_data,
+                tool_dirs,
+                "wait",
+                json!({
+                    "ids": [invocation_id],
+                    "wait_seconds": 270,
+                    "manager_session_id": manager_session_id,
+                }),
+                WAIT_TIMEOUT,
+            )
+            .ok()?;
+        let update = val["updates"]
+            .as_array()
+            .and_then(|items| items.first())
+            .unwrap_or(&Value::Null);
+        let status = update["status"].as_str().unwrap_or("");
+        if status == "succeeded" {
+            return update["output"].as_str().map(str::to_owned);
+        }
+        if matches!(status, "failed" | "cancelled" | "blocked") || val["all_finished"] == true {
+            return None;
+        }
+    }
+}
+
+fn extract_json_object(raw: &str) -> Option<Value> {
+    let trimmed = raw.trim();
+    if let Ok(val) = serde_json::from_str::<Value>(trimmed)
+        && val.is_object()
+    {
+        return Some(val);
+    }
+    for fence in ["```json", "```JSON", "```"] {
+        let mut rest = trimmed;
+        while let Some(pos) = rest.find(fence) {
+            let after = &rest[pos + fence.len()..];
+            let body = after.split_once('\n').map(|(_, b)| b).unwrap_or(after);
+            if let Some(end) = body.find("```") {
+                let candidate = body[..end].trim();
+                if let Ok(val) = serde_json::from_str::<Value>(candidate)
+                    && val.is_object()
+                {
+                    return Some(val);
+                }
+                rest = &body[end + 3..];
+            } else {
+                break;
+            }
+        }
+    }
+    let start = trimmed.find('{')?;
+    let end = trimmed.rfind('}')?;
+    if end > start
+        && let Ok(val) = serde_json::from_str::<Value>(&trimmed[start..=end])
+        && val.is_object()
+    {
+        return Some(val);
+    }
+    None
+}
+
+pub(crate) fn parse_dream_output(raw: &str) -> Option<ParsedDream> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(obj) = extract_json_object(trimmed) {
+        let new_profile = obj
+            .get("new_profile")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let forget_fact_ids = obj
+            .get("forget_fact_ids")
+            .or_else(|| obj.get("fact_ids"))
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let summary_text = obj
+            .get("summary_text")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if new_profile.is_some() || !forget_fact_ids.is_empty() || summary_text.is_some() {
+            return Some(ParsedDream {
+                new_profile,
+                forget_fact_ids,
+                summary_text,
+            });
+        }
+    }
+    Some(ParsedDream {
+        new_profile: Some(trimmed.to_owned()),
+        forget_fact_ids: Vec::new(),
+        summary_text: Some("完成长期记忆整理".to_owned()),
+    })
 }

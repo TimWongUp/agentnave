@@ -512,9 +512,19 @@ fn post_memory_import(ctx: &RequestContext<'_>, payload: &Value) -> Response {
         Ok(val) => val,
         Err(reply) => return reply,
     };
+    let invocation_id = res.get("invocation_id").cloned().unwrap_or(Value::Null);
+    if let Some(inv_id) = invocation_id.as_str() {
+        ctx.runtime.spawn_import_wait(
+            ctx.root.to_path_buf(),
+            ctx.app_data.clone(),
+            ctx.tool_dirs.clone(),
+            bot.to_owned(),
+            inv_id.to_owned(),
+        );
+    }
     Response::json(&json!({
         "ok": true,
-        "invocation_id": res.get("invocation_id").cloned().unwrap_or(Value::Null),
+        "invocation_id": invocation_id,
     }))
 }
 
@@ -546,11 +556,26 @@ fn post_memory_dream(ctx: &RequestContext<'_>, payload: &Value) -> Response {
         Ok(val) => val,
         Err(reply) => return reply,
     };
+    let invocation_id = res.get("invocation_id").cloned().unwrap_or(Value::Null);
+    let dream_id = res.get("dream_id").cloned().unwrap_or(Value::Null);
+    let base_profile_sha = res.get("base_profile_sha").cloned().unwrap_or(Value::Null);
+    if let Some(inv_id) = invocation_id.as_str() {
+        ctx.runtime.spawn_dream_wait(
+            ctx.root.to_path_buf(),
+            ctx.app_data.clone(),
+            ctx.tool_dirs.clone(),
+            bot.to_owned(),
+            scope.to_owned(),
+            inv_id.to_owned(),
+            dream_id.as_str().map(str::to_owned),
+            base_profile_sha.as_str().map(str::to_owned),
+        );
+    }
     Response::json(&json!({
         "ok": true,
-        "invocation_id": res.get("invocation_id").cloned().unwrap_or(Value::Null),
-        "dream_id": res.get("dream_id").cloned().unwrap_or(Value::Null),
-        "base_profile_sha": res.get("base_profile_sha").cloned().unwrap_or(Value::Null),
+        "invocation_id": invocation_id,
+        "dream_id": dream_id,
+        "base_profile_sha": base_profile_sha,
         "backup": res.get("backup").cloned().unwrap_or(Value::Null),
     }))
 }
