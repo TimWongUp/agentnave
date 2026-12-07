@@ -20,6 +20,7 @@ from agentnave.account_limits import (
 )
 from agentnave.adapters import get_adapter
 from agentnave.adapters.base import PreparedCommand
+from agentnave.bots import same_local_path
 from agentnave.collab.dropbox import cleanup_invocation_dropbox
 from agentnave.collab.service import worker_channel_instruction
 from agentnave.collab.sidecar import ENV_PYTHON
@@ -296,17 +297,42 @@ class Conversations(ConversationStore):
             self.adopt(group)
         return super()._group(group_id)
 
-    def migrate_bot_room_seat_cwds(self, group_id: str, updates: Mapping[str, Path]) -> None:
-        """Move idle bot-room seats to new cwds. Each moved seat starts a fresh native session
-        (its old one belongs to the old dir) that reads the room history from the start."""
+    def migrate_bot_room_seat_cwds(
+        self,
+        group_id: str,
+        updates: Mapping[str, Path],
+        *,
+        manager_session_id: str | None = None,
+    ) -> None:
+        """Move idle bot-room seats from a legacy shared cwd to their own cwds under lock.
+
+        Validates workspace ownership and re-checks each seat against the freshly loaded DB
+        state so a foreign caller cannot mutate the room and a stale process cannot wipe a
+        seat already migrated by another server.
+        """
         with self._writing(group_id) as record:
             state = record.state
+            session = self._manager_session(manager_session_id)
+            if session is not None and session != state.manager_session:
+                raise ValueError(self._not_yours("Group", state.manager_session))
+            if self.has_running_round(group_id):
+                raise ValueError("this group already has a running round; wait for or cancel it")
+            changed = False
             for seat in state.seats:
-                if seat.id in updates:
-                    seat.cwd = str(updates[seat.id])
-                    state.sessions[seat.id] = SessionRecord()
+                target_cwd = updates.get(seat.id)
+                if target_cwd is None or same_local_path(seat.cwd, target_cwd):
+                    continue
+                if state.cwd is None or not same_local_path(seat.cwd, state.cwd):
+                    raise ValueError(
+                        f"Bot room configuration changed since conversation {group_id!r} "
+                        "was opened; start a new conversation."
+                    )
+                seat.cwd = str(target_cwd)
+                state.sessions[seat.id] = SessionRecord()
+                changed = True
             self._invalidate_group(group_id)
-            self._persist(record)
+            if changed:
+                self._persist(record)
 
     def has_running_round(self, group_id: str) -> bool:
         group = self._groups.get(group_id)

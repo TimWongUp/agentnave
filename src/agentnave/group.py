@@ -1036,9 +1036,10 @@ class Groups:
         run.status = _TERMINAL[update.status]
         run.skipped = _is_skipped_run(round_, run)
         state = round_.group.states[run.seat_id]
-        if update.status is InvocationStatus.SUCCEEDED and update.session_id:
+        session_id = (update.session_id or "").strip()
+        if update.status is InvocationStatus.SUCCEEDED and session_id:
             # Only a successful run with its own native session id proves delivery.
-            state.session_id = update.session_id
+            state.session_id = session_id
             state.cursor = run.snapshot
         elif update.error is None or update.error.code != "launch_error":
             state.session_id = None

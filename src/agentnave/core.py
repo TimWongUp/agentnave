@@ -878,8 +878,11 @@ class InvocationManager:
         if request.extra_instructions:
             instructions += f" {request.extra_instructions}"
         bot_context_sent = False
+        bot_context_account: str | None = None
         if (digest := _bot_context_digest(request.bot_context)) is not None:
-            key = self._bot_context_cache_key(adapter, request.account, request.session_id)
+            bot_context_account = self._bot_context_account_scope(adapter, request.account)
+            session = (request.session_id or "").strip()
+            key = (adapter.name, bot_context_account, session) if session else None
             delivered = self._delivered_bot_context.get(key) if key is not None else None
             if delivered != digest:
                 bot_context = (request.bot_context or "").strip()
@@ -890,8 +893,12 @@ class InvocationManager:
         prepared = adapter.prepare(
             replace(request, prompt=f"{instructions}{TASK_SEPARATOR}{request.prompt}")
         )
-        if bot_context_sent:
-            prepared = replace(prepared, bot_context_sent=True)
+        if bot_context_sent or bot_context_account is not None:
+            prepared = replace(
+                prepared,
+                bot_context_sent=bot_context_sent,
+                bot_context_account=bot_context_account,
+            )
         # A named account's directory goes to the child alone, through the whole command chain
         # (the interactive runtime and its permission-mode fallback run inside it); this
         # process's own environment is never touched.
@@ -913,21 +920,31 @@ class InvocationManager:
         return prepared
 
     @staticmethod
+    def _bot_context_account_scope(adapter: ProviderAdapter, account: str | None) -> str:
+        """Resolved account home (or account id fallback) for scoping native session ids."""
+        try:
+            home = accounts.home_of(adapter, account)
+        except (ValueError, OSError):
+            home = None
+        return home or account or ""
+
+    @classmethod
     def _bot_context_cache_key(
-        adapter: ProviderAdapter, account: str | None, session_id: str | None
+        cls, adapter: ProviderAdapter, account: str | None, session_id: str | None
     ) -> tuple[str, str, str] | None:
         """Native session ids are only unique within one account's home, so the key names it."""
         session = (session_id or "").strip()
         if not session:
             return None
-        try:
-            home = accounts.home_of(adapter, account)
-        except (ValueError, OSError):
-            home = None
-        return adapter.name, home or account or "", session
+        return adapter.name, cls._bot_context_account_scope(adapter, account), session
 
     def _remember_bot_context(
-        self, request: InvocationRequest, result: InvocationResult, *, bot_context_sent: bool
+        self,
+        request: InvocationRequest,
+        result: InvocationResult,
+        *,
+        bot_context_sent: bool,
+        account_scope: str | None = None,
     ) -> None:
         """Record the bot context a succeeded turn delivered to its session (see prepare): one
         this turn sent, or one its resumed session already held. A session the CLI swapped in
@@ -938,9 +955,12 @@ class InvocationManager:
         session = (result.session_id or "").strip()
         if not session or not (bot_context_sent or session == (request.session_id or "").strip()):
             return
-        key = self._bot_context_cache_key(get_adapter(request.provider), request.account, session)
-        if key is None:
-            return
+        scope = (
+            account_scope
+            if account_scope is not None
+            else self._bot_context_account_scope(get_adapter(request.provider), request.account)
+        )
+        key = (request.provider, scope, session)
         self._delivered_bot_context[key] = digest
         self._delivered_bot_context.move_to_end(key)
         while len(self._delivered_bot_context) > _MAX_DELIVERED_BOT_CONTEXTS:
@@ -1504,7 +1524,10 @@ class InvocationManager:
                 result = self._settle_session(record, result)
                 outcome = result.status
                 self._remember_bot_context(
-                    record.request, result, bot_context_sent=current_prepared.bot_context_sent
+                    record.request,
+                    result,
+                    bot_context_sent=current_prepared.bot_context_sent,
+                    account_scope=current_prepared.bot_context_account,
                 )
                 await self._keep_or_end(record, result)
                 reported = record.reported_model

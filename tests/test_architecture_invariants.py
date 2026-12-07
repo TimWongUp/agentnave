@@ -512,19 +512,44 @@ _AUDITED_INVOCATION_MANAGER_ATTRS = frozenset(
 
 
 def test_invocation_manager_state_attributes_audited() -> None:
-    """New volatile state on InvocationManager must be classified for restart_safe."""
-    attrs = _init_attrs("core.py", "InvocationManager")
-    unaccounted = sorted(attrs - _AUDITED_INVOCATION_MANAGER_ATTRS)
+    """New volatile state assigned anywhere on InvocationManager must be classified for restart_safe."""
+    all_attrs = _class_self_attrs("core.py", "InvocationManager")
+    init_attrs = _init_attrs("core.py", "InvocationManager")
+    unaccounted = sorted(all_attrs - _AUDITED_INVOCATION_MANAGER_ATTRS)
     assert not unaccounted, (
-        f"InvocationManager.__init__ added attribute(s) {unaccounted}: gate restart_safe on "
+        f"InvocationManager added attribute(s) {unaccounted}: gate restart_safe on "
         "them or audit why a hot-swap may drop them in _AUDITED_INVOCATION_MANAGER_ATTRS."
     )
-    stale = sorted(_AUDITED_INVOCATION_MANAGER_ATTRS - attrs)
+    stale = sorted(_AUDITED_INVOCATION_MANAGER_ATTRS - init_attrs)
     assert not stale, f"Stale _AUDITED_INVOCATION_MANAGER_ATTRS entries: {stale}"
 
 
 def _runtime_init_attrs() -> set[str]:
     return _init_attrs("mcp_runtime.py", "Runtime")
+
+
+def _class_self_attrs(module: str, class_name: str) -> set[str]:
+    tree = ast.parse((SRC / module).read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef) and node.name == class_name:
+            attrs: set[str] = set()
+            for item in node.body:
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    for sub in ast.walk(item):
+                        targets: list[ast.expr] = []
+                        if isinstance(sub, ast.Assign):
+                            targets = sub.targets
+                        elif isinstance(sub, (ast.AnnAssign, ast.AugAssign)):
+                            targets = [sub.target]
+                        for target in targets:
+                            if (
+                                isinstance(target, ast.Attribute)
+                                and isinstance(target.value, ast.Name)
+                                and target.value.id == "self"
+                            ):
+                                attrs.add(target.attr)
+            return attrs
+    raise AssertionError(f"{class_name} not found in {module}")
 
 
 def _init_attrs(module: str, class_name: str) -> set[str]:

@@ -521,6 +521,8 @@ def _verify_existing_bot_room(
     room: BotRoomConfig,
     bots_by_id: dict[str, BotConfig],
     target_ids: list[str],
+    *,
+    manager_session_id: str | None = None,
 ) -> None:
     record = conversations.records.get(group_id)
     if record is None:
@@ -571,7 +573,9 @@ def _verify_existing_bot_room(
                 "was opened; start a new conversation."
             )
     if migrated_cwds:
-        conversations.migrate_bot_room_seat_cwds(group_id, migrated_cwds)
+        conversations.migrate_bot_room_seat_cwds(
+            group_id, migrated_cwds, manager_session_id=manager_session_id
+        )
 
 
 async def _prepare_room_seat_channels(
@@ -708,7 +712,17 @@ async def run_bot_room(
     opened: list[GroupSeatPayload] | None = None
     group_id = conversation_id
     if group_id is not None:
-        _verify_existing_bot_room(conversations, group_id, room, bots_by_id, target_ids)
+        try:
+            _verify_existing_bot_room(
+                conversations,
+                group_id,
+                room,
+                bots_by_id,
+                target_ids,
+                manager_session_id=manager_session_id,
+            )
+        except (ValueError, OSError) as exc:
+            raise ToolError(str(exc)) from exc
     else:
         group_id, opened = _open_bot_room_show(conversations, room, bots_by_id, manager_session_id)
     bot_contexts, bot_dirs, seat_channels, seat_hooks = await _prepare_room_seat_channels(

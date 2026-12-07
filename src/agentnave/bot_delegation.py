@@ -25,6 +25,7 @@ from agentnave.bots import (
     build_bot_context,
     default_shared_dir,
     read_bots,
+    same_local_path,
     verify_bot_account,
 )
 from agentnave.collab.sidecar import (
@@ -141,9 +142,10 @@ def _seat_summary(seat_id: str) -> tuple[str, str] | None:
                 return label, custom.description
     if not _is_fixed_seat(seat_id):
         return None if custom_readable else (seat_id, "")
-    with suppress(ValueError, OSError):
-        if _configured_fixed_seat(seat_id) is None:
-            return None
+    if custom_readable:
+        with suppress(ValueError, OSError):
+            if _configured_fixed_seat(seat_id) is None:
+                return None
     if review_slots.is_review_slot(seat_id):
         definition = review_slots.review_slot_definition(cast(review_slots.ReviewSlot, seat_id))
         return definition.name_zh, definition.hint_zh
@@ -667,7 +669,20 @@ class BotDelegationCoordinator:
             self._nodes.pop(invocation_id, None)
             return TurnContinuation(terminal_result=_cancelled(result))
         manager.set_awaiting_delegates(invocation_id, False)
+        # Re-read the bot within its original bound dir scope before registering the wake-up
+        # channel so edits to shared/private profiles or team descriptions propagate cleanly
+        # while a mid-run relocation never leaks another directory into an active session.
+        refreshed_bot: BotConfig | None = None
         wake_spec = replace(node.spec, wake_result_ids=frozenset(batch))
+        with suppress(ValueError, OSError):
+            document = read_bots(self._root)
+            bots = document.bots if document is not None else ()
+            found = next((b for b in bots if b.id == node.spec.bot_id), None)
+            if found is not None and (
+                node.bot_memory is None or same_local_path(found.local_dir(), node.bot_memory[0])
+            ):
+                refreshed_bot = found
+                wake_spec = replace(wake_spec, team=self.roster(found))
         worker_env = await conversations.collab.register_worker_channel(
             invocation_id=invocation_id,
             workspace_id=node.workspace_id or "",
@@ -678,17 +693,13 @@ class BotDelegationCoordinator:
             delegation=wake_spec,
         )
         try:
-            # Read the bot's materials again: an unchanged context is left out of the resumed
-            # session, one edited while it slept goes with the results (InvocationManager).
-            bot_context = request.bot_context
-            with suppress(ValueError, OSError):
-                document = read_bots(self._root)
-                bots = document.bots if document is not None else ()
-                bot = next((b for b in bots if b.id == node.spec.bot_id), None)
-                if bot is not None:
-                    bot_context = self.bot_context(
-                        bot, wake_spec, worker_env, allow_ask=node.allow_ask
-                    )
+            # An unchanged context is left out of the resumed session; one edited while it slept
+            # goes with the results (InvocationManager).
+            bot_context = (
+                self.bot_context(refreshed_bot, wake_spec, worker_env, allow_ask=node.allow_ask)
+                if refreshed_bot is not None
+                else request.bot_context
+            )
             next_request = replace(
                 request, prompt=message, session_id=result.session_id, bot_context=bot_context
             )

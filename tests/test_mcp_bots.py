@@ -1622,6 +1622,7 @@ async def test_legacy_group_room_without_cwd_resumes_with_each_seat_moved_home(
 async def test_bot_context_cache_is_per_account_and_only_for_sessions_that_received_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import asyncio
     from dataclasses import replace
 
     from agentnave.core import InvocationManager
@@ -1676,3 +1677,126 @@ async def test_bot_context_cache_is_per_account_and_only_for_sessions_that_recei
     )
     cached = manager._delivered_bot_context  # pyright: ignore[reportPrivateUsage]
     assert all(key[2].strip() for key in cached)
+
+    # Remapping an account's directory mid-run must still record delivery against the original
+    # launch-time directory so a subsequent turn in the new directory receives bot_context.
+    remapped_home = tmp_path / "clean-claude-remapped"
+    remapped_home.mkdir()
+    slow_req = InvocationRequest(
+        "claude", "SLOW_WRITE", work_dir, account="claude-clean", bot_context="ALPHA_PERSONA"
+    )
+    inv_id = manager.start(slow_req)
+    prior_lines = len(trace_file.read_text(encoding="utf-8").splitlines())
+    for _ in range(300):
+        if len(trace_file.read_text(encoding="utf-8").splitlines()) > prior_lines:
+            break
+        await asyncio.sleep(0.01)
+    accounts_doc["accounts"][0]["dir"] = str(remapped_home)
+    accounts_path.write_text(json.dumps(accounts_doc), encoding="utf-8")
+    remapped_done = await manager.wait(inv_id)
+    assert remapped_done is not None and remapped_done.status is InvocationStatus.SUCCEEDED
+    after_remap = manager.prepare(replace(slow_req, session_id=remapped_done.session_id))
+    assert after_remap.extra_env["CLAUDE_CONFIG_DIR"] == str(remapped_home)
+    assert "ALPHA_PERSONA" in (after_remap.stdin or b"").decode()
+
+
+@pytest.mark.asyncio
+async def test_legacy_group_room_migration_checks_owner_and_preserves_concurrent_migration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave import mcp_bots
+    from agentnave.conversations import Conversations
+    from agentnave.core import InvocationManager
+    from agentnave.host import Host
+    from agentnave.store import SessionRecord
+
+    _install_bot_fake_claude(tmp_path, monkeypatch)
+    data_root, bots_root, _, _ = _setup_bots_fixture(tmp_path, monkeypatch)
+    rooms_path = data_root / "bot-rooms.json"
+    rooms_doc = json.loads(rooms_path.read_text(encoding="utf-8"))
+    next(room for room in rooms_doc["rooms"] if room["id"] == "team-room").pop("cwd")
+    rooms_path.write_text(json.dumps(rooms_doc), encoding="utf-8")
+    monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
+
+    first = Conversations(InvocationManager(), data_root, host=Host("claude", "env"))
+    room, bots = mcp_bots._resolve_room_and_bots("team-room", data_root)  # pyright: ignore[reportPrivateUsage]
+
+    def first_bot_dir(_room: object, _bot: object) -> Path:
+        return bots_root / "alpha"
+
+    with monkeypatch.context() as legacy:
+        legacy.setattr(mcp_bots, "_room_seat_cwd", first_bot_dir)
+        group_id, _ = mcp_bots._open_bot_room_show(first, room, bots, "owner-room")  # pyright: ignore[reportPrivateUsage]
+    with first._writing(group_id) as record:  # pyright: ignore[reportPrivateUsage]
+        record.state.sessions["alpha"] = SessionRecord(session_id="orig-alpha", cursor=5)
+        record.state.sessions["beta"] = SessionRecord(session_id="orig-beta", cursor=5)
+        first._persist(record)  # pyright: ignore[reportPrivateUsage]
+
+    before, rev_before = first.db.load(group_id)
+    async with Client(mcp) as client:
+        rejected = await client.call_tool(
+            "run_bot_room",
+            {
+                "room_id": "team-room",
+                "mentions": ["beta"],
+                "prompt": "unauthorized probe",
+                "conversation_id": group_id,
+                "manager_session_id": "different-workspace",
+            },
+        )
+    assert rejected.is_error
+    after, rev_after = first.db.load(group_id)
+    assert (rev_after, after.sessions) == (rev_before, before.sessions)
+
+    # A stale second server that still holds the pre-migration snapshot in memory must not
+    # overwrite a seat already migrated by the first server.
+    stale = Conversations(InvocationManager(), data_root, host=Host("claude", "env"))
+    stale.scan()
+    mcp_bots._verify_existing_bot_room(  # pyright: ignore[reportPrivateUsage]
+        first, group_id, room, bots, ["beta"], manager_session_id="owner-room"
+    )
+    with first._writing(group_id) as record:  # pyright: ignore[reportPrivateUsage]
+        assert record.state.sessions["alpha"].session_id == "orig-alpha"
+        assert record.state.sessions["beta"].session_id is None
+        record.state.sessions["beta"] = SessionRecord(session_id="new-beta", cursor=7)
+        first._persist(record)  # pyright: ignore[reportPrivateUsage]
+    mcp_bots._verify_existing_bot_room(  # pyright: ignore[reportPrivateUsage]
+        stale, group_id, room, bots, ["beta"], manager_session_id="owner-room"
+    )
+    persisted, _ = first.db.load(group_id)
+    assert persisted.sessions["beta"] == SessionRecord(session_id="new-beta", cursor=7)
+
+
+@pytest.mark.asyncio
+async def test_bot_room_does_not_retain_blank_session_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.conversations import Conversations
+    from agentnave.core import InvocationManager
+
+    _install_bot_fake_claude(tmp_path, monkeypatch)
+    data_root, _, _, _ = _setup_bots_fixture(tmp_path, monkeypatch)
+    script = tmp_path / ("claude.py" if os.name == "nt" else "claude")
+    script.write_text(
+        script.read_text(encoding="utf-8").replace(
+            "sess = 'sess-alpha' if alpha else 'sess-beta'",
+            "sess = '   '",
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
+    async with Client(mcp) as client:
+        res = await client.call_tool(
+            "run_bot_room",
+            {
+                "room_id": "dm-alpha",
+                "prompt": "blank session probe",
+                "wait": True,
+                "manager_session_id": "room-blank-probe",
+            },
+        )
+        assert not res.is_error, res.content
+        group_id = str(_payload(res.structured_content)["group_id"])
+    state, _ = Conversations(InvocationManager(), data_root).db.load(group_id)
+    assert state.sessions["alpha"].session_id is None
+    assert state.sessions["alpha"].cursor == 0

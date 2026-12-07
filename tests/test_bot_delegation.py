@@ -1267,3 +1267,49 @@ def test_roster_lists_configured_seats_of_every_kind_and_drops_deleted_ones(
     (data / "orchestration.json").write_text('{"version": 1, "preset": "split"}', encoding="utf-8")
     (data / "review-slots.json").write_text('{"version": 1, "local": {}}', encoding="utf-8")
     assert listed() == ()
+    # A malformed decision-seats.json breaks resolve_agentnave_seat for fixed seats too, so
+    # roster() must keep fixed seats listed rather than silently hiding them.
+    (data / "decision-seats.json").write_text("{broken", encoding="utf-8")
+    assert listed() == ids
+    for seat_id in ids:
+        with pytest.raises(ValueError, match="decision-seats.json"):
+            resolve_agentnave_seat(seat_id, data)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("edit", ["shared_profile", "team_description", "relocate_bot"])
+async def test_wake_up_refreshes_shared_profile_and_team_but_respects_original_dir_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtimes: list[Any], edit: str
+) -> None:
+    trace, data, work = _setup(tmp_path, monkeypatch)
+    async with Client(mcp) as client:
+        parent = await _start(
+            client,
+            "lead",
+            {"dispatch": [{"target": "solo", "plan": {"sleep": 0.4}}]},
+            work,
+        )
+        await _until(lambda: any(line["me"] == "solo" for line in _traces(trace)))
+        if edit == "shared_profile":
+            shared = tmp_path / ".agentnave-bots" / "_shared"
+            shared.mkdir(exist_ok=True)
+            (shared / "PROFILE.md").write_text("REFRESH_PROBE", encoding="utf-8")
+        else:
+            config = data / "bots.json"
+            document = json.loads(config.read_text(encoding="utf-8"))
+            lead = next(bot for bot in document["bots"] if bot["id"] == "lead")
+            if edit == "team_description":
+                next(m for m in lead["team"] if m["id"] == "solo")["description"] = "REFRESH_PROBE"
+            else:
+                new_dir = tmp_path / ".agentnave-bots" / "relocated-lead"
+                new_dir.mkdir(parents=True)
+                (new_dir / "PROFILE.md").write_text("REFRESH_PROBE", encoding="utf-8")
+                lead["dir"] = str(new_dir)
+            config.write_text(json.dumps(document), encoding="utf-8")
+        done = await runtimes[-1].conversations.manager.wait(parent)
+        assert done is not None and done.status is InvocationStatus.SUCCEEDED
+    wake = next(line for line in _traces(trace) if line["invocation"] == parent and line["woken"])
+    if edit == "relocate_bot":
+        assert "REFRESH_PROBE" not in wake["head"]
+    else:
+        assert "REFRESH_PROBE" in wake["head"]
