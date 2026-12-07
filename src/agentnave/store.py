@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from agentnave.db import Database
 
 type Review = Literal["pending", "publish", "private"]
+BOT_ROOM_HOST = "bot-room"
 
 
 def now() -> str:
@@ -54,6 +55,9 @@ class SeatRecord(BaseModel):
     cwd: str
     role: str | None = None
     access: Literal["read", "write"] | None = None  # declared, never enforced
+    bot: str | None = None
+    bot_dir: str | None = None
+    room_id: str | None = None
 
 
 class EntryRecord(BaseModel):
@@ -101,6 +105,8 @@ class SeatRunRecord(BaseModel):
     # Set only in review conversations, once the answer succeeded.
     review: Review | None = None
     committed: bool = False
+    skipped: bool = False
+    session_id: str | None = None
     capture_incomplete: bool = False
     prompts: list[dict[str, object]] = Field(default_factory=list[dict[str, object]])
 
@@ -139,6 +145,11 @@ class TaskRecord(BaseModel):
     manager_reported_model: str | None = None
     role: str | None = None
     seat: str | None = None  # a catalog seat, or one of the user's own seats
+    bot: str | None = None
+    bot_dir: str | None = None
+    bot_memory_mode: (
+        Literal["auto", "shared_pending_only", "private_pending_only", "disabled"] | None
+    ) = None
     access: Literal["read", "write"] | None = None  # declared, never enforced
     isolation_id: str | None = None
     isolation_path: str | None = None
@@ -162,7 +173,7 @@ class Conversation(BaseModel):
     title: str
     kind: Literal["show", "task"]
     created: str = Field(default_factory=now)
-    host: HostName | RetiredHostName | None = None
+    host: HostName | RetiredHostName | Literal["bot-room"] | None = None
     host_source: HostSource = "unknown"
     manager_session: str | None = None
     cwd: str | None = None
@@ -189,7 +200,12 @@ class Conversation(BaseModel):
                     self.sessions[seat.seat_id] = SessionRecord()
                 elif seat.status == "pending":
                     seat.status = "not_started"
-                elif self.review and seat.status == "succeeded" and not seat.committed:
+                elif (
+                    self.review
+                    and seat.status == "succeeded"
+                    and not seat.committed
+                    and not seat.skipped
+                ):
                     if round_.status in ("cancelled", "failed"):
                         if seat.review in (None, "pending"):
                             seat.review = (
@@ -221,6 +237,8 @@ class Conversation(BaseModel):
             if seat.committed or seat.status in ("pending", "running", "not_started"):
                 continue
             seat.committed = True
+            if seat.skipped:
+                continue
             if seat.status != "succeeded":
                 added.append(
                     EntryRecord(

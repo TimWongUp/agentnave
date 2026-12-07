@@ -143,6 +143,7 @@ class ProviderAdapter(Protocol):
     # and where the default account keeps it; None when the CLI takes no named account.
     account_env: str | None
     account_home: str
+    persona_filename: str | None
 
     def unmodeled_options(
         self, options: Mapping[str, ProviderOption]
@@ -206,6 +207,7 @@ class AdapterHooks:
     retired_options: frozenset[str] = frozenset({"restricted_tools"})
     account_env: str | None = None
     account_home = ""
+    persona_filename: str | None = None
 
     def unmodeled_options(self, options: Mapping[str, ProviderOption]) -> dict[str, ProviderOption]:
         """Saved model options that still apply when the CLI chooses the model itself."""

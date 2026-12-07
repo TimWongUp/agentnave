@@ -14,3 +14,4 @@ SELECT conversations.created,
        )
 FROM conversations LEFT JOIN views ON views.conversation_id = conversations.id
 WHERE conversations.id = ?1
+  AND coalesce(conversations.host, '') != 'bot-room'

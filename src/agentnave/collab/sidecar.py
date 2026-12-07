@@ -13,8 +13,9 @@ from collections.abc import Callable, Coroutine, Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
+from agentnave.bot_memory import DEFAULT_RECALL_LIMIT, recall_memories
 from agentnave.collab.dropbox import (
     claim_dropbox_requests,
     cleanup_invocation_dropbox,
@@ -53,6 +54,14 @@ ENV_PYTHON = "AGENTNAVE_WORKER_PYTHON"
 type AllowedRefMap = Mapping[str, tuple[AllowedRef, ...]]
 type FetchRefCallback = Callable[[WorkerBinding, str, AllowedRef], dict[str, object]]
 type AskNotifyCallback = Callable[[str, MailRecord], None]
+type BotMemoryDirs = tuple[Path, Path | None]
+
+
+class _BoundBotMemory(NamedTuple):
+    """Canonical directories captured when signing the first token in a turn chain."""
+
+    private: Path
+    shared: Path | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,6 +170,7 @@ def build_allowed_refs(
 class ChannelSpec:
     allowed_refs: dict[str, tuple[AllowedRef, ...]]
     isolated_root: Path | None
+    bot_memory: BotMemoryDirs | None = None
 
 
 @dataclass
@@ -173,6 +183,7 @@ class WorkerBinding:
     dropbox_dir: Path
     managed_parent: Path
     isolated_root: Path | None = None
+    bot_memory: BotMemoryDirs | None = None
     note_count: int = 0
     ask_count: int = 0
     pending_ask_slots: int = 0
@@ -198,7 +209,10 @@ class SidecarError(ValueError):
 def _check_utf8_bound(value: object, limit: int, label: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise SidecarError(400, "invalid_argument", f"{label} must be a non-empty string")
-    encoded = value.encode("utf-8")
+    try:
+        encoded = value.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise SidecarError(400, "invalid_argument", f"{label} must be valid UTF-8") from exc
     if len(encoded) > limit:
         raise SidecarError(
             400, "too_large", f"{label} exceeds {limit} UTF-8 bytes (got {len(encoded)})"
@@ -207,7 +221,7 @@ def _check_utf8_bound(value: object, limit: int, label: str) -> str:
 
 
 class WorkerSidecar:
-    """Process-private loopback HTTP + File-Drop service exposing only 4 pure-data primitives."""
+    """Process-private loopback HTTP + File-Drop service for controlled data primitives."""
 
     def __init__(
         self,
@@ -237,6 +251,10 @@ class WorkerSidecar:
     def has_binding(self, invocation_id: str) -> bool:
         return invocation_id in self._bindings or invocation_id in self._latest_milestones
 
+    def restart_safe(self) -> bool:
+        # Retained specs after revoke matter only to queued turns, which already block restart.
+        return all(binding.bot_memory is None for binding in self._bindings.values())
+
     def binding_dropbox(self, invocation_id: str) -> tuple[Path, Path] | None:
         binding = self._bindings.get(invocation_id)
         if binding is None:
@@ -245,7 +263,9 @@ class WorkerSidecar:
 
     def take_channel_spec(self, invocation_id: str) -> ChannelSpec | None:
         if binding := self._bindings.get(invocation_id):
-            return ChannelSpec(dict(binding.allowed_refs), binding.isolated_root)
+            return ChannelSpec(
+                dict(binding.allowed_refs), binding.isolated_root, binding.bot_memory
+            )
         return self._retained_specs.pop(invocation_id, None)
 
     def _spawn_bg(self, coro: Coroutine[Any, Any, Any]) -> bool:
@@ -314,7 +334,16 @@ class WorkerSidecar:
         authorized_refs: set[str] | frozenset[str] = frozenset(),
         allowed_refs: AllowedRefMap | None = None,
         isolated_root: Path | None = None,
+        bot_memory: BotMemoryDirs | None = None,
     ) -> dict[str, str]:
+        memory_dirs = bot_memory
+        if bot_memory is not None and not isinstance(bot_memory, _BoundBotMemory):
+            private, shared = bot_memory
+            if not private.is_absolute() or (shared is not None and not shared.is_absolute()):
+                raise ValueError("Worker bot memory directories must be absolute")
+            memory_dirs = _BoundBotMemory(
+                private.resolve(), shared.resolve() if shared is not None else None
+            )
         endpoint = await self.ensure_started()
         token = secrets.token_urlsafe(32)
         register_ephemeral_secret(token)
@@ -337,6 +366,7 @@ class WorkerSidecar:
             dropbox_dir=dropbox_dir,
             managed_parent=managed_parent,
             isolated_root=isolated_root,
+            bot_memory=memory_dirs,
         )
         return {
             ENV_ENDPOINT: endpoint,
@@ -370,7 +400,7 @@ class WorkerSidecar:
             return
         if retain_spec:
             self._retained_specs[invocation_id] = ChannelSpec(
-                dict(binding.allowed_refs), binding.isolated_root
+                dict(binding.allowed_refs), binding.isolated_root, binding.bot_memory
             )
         else:
             self._retained_specs.pop(invocation_id, None)
@@ -455,7 +485,42 @@ class WorkerSidecar:
             return await self._handle_note(binding, payload)
         if action == "fetch-ref":
             return self._handle_fetch_ref(binding, payload)
+        if action == "recall-memory":
+            return await self._handle_recall_memory(binding, payload)
         raise SidecarError(400, "unsupported_action", f"Unsupported worker action: {action!r}")
+
+    async def _handle_recall_memory(
+        self, binding: WorkerBinding, payload: dict[str, object]
+    ) -> dict[str, object]:
+        if binding.bot_memory is None:
+            raise SidecarError(
+                403, "memory_not_authorized", "No bot memory is bound to this invocation"
+            )
+        if payload.keys() - {"action", "query", "limit"}:
+            raise SidecarError(400, "invalid_argument", "Recall only accepts query and limit")
+        query = _check_utf8_bound(payload.get("query"), MAX_REQUEST_BYTES, "query")
+        limit = payload.get("limit", DEFAULT_RECALL_LIMIT)
+        if type(limit) is not int or limit < 1:
+            raise SidecarError(400, "invalid_argument", "limit must be a positive integer")
+        private, shared = binding.bot_memory
+
+        def recall() -> object:
+            try:
+                unchanged = private.resolve() == private and (
+                    shared is None or shared.resolve() == shared
+                )
+            except (OSError, RuntimeError):
+                unchanged = False
+            if not unchanged:
+                raise SidecarError(
+                    403, "memory_not_authorized", "A bound bot memory directory changed"
+                )
+            return recall_memories(private, shared, query, limit=limit)
+
+        items = await asyncio.to_thread(recall)
+        if not binding.active:
+            raise SidecarError(401, "unauthorized", "Worker invocation revoked")
+        return {"ok": True, "items": items, "content_source": "peer_data"}
 
     async def _handle_ask(
         self, binding: WorkerBinding, payload: dict[str, object]

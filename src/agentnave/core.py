@@ -787,6 +787,8 @@ class InvocationManager:
             instructions += f" {READ_ONLY_INSTRUCTIONS}"
         if request.extra_instructions:
             instructions += f" {request.extra_instructions}"
+        if request.bot_context and (bot_context := request.bot_context.strip()):
+            instructions += f"\n\n{bot_context}"
         prepared = adapter.prepare(
             replace(request, prompt=f"{instructions}{TASK_SEPARATOR}{request.prompt}")
         )

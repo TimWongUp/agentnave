@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "bots": [
+    {
+      "id": "editor",
+      "description": "  汇总旧笔记  ",
+      "provider": "claude",
+      "account": "claude-clean",
+      "model": "sonnet",
+      "dir": "/home/user/bots/editor"
+    },
+    {
+      "id": "reviewer-2",
+      "description": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+      "provider": "codex",
+      "account": "codex-clean",
+      "model": "o3",
+      "dir": "C:\\Users\\me\\bots\\reviewer-2",
+      "name": "Reviewer",
+      "effort": "high",
+      "profile_limit_bytes": 512,
+      "log_window_bytes": 65536,
+      "references": [
+        "README.md",
+        "https://example.test/docs"
+      ]
+    },
+    {
+      "id": "atlas",
+      "description": "  汇总旧笔记  ",
+      "provider": "antigravity",
+      "account": "claude-clean",
+      "model": "sonnet",
+      "dir": "D:/atlas",
+      "references": []
+    }
+  ]
+}

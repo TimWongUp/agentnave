@@ -1368,6 +1368,9 @@ async def list_invocations(*, ctx: Context[Runtime]) -> InvocationListPayload:
     }
 
 
+writer_start = _writer_start
+task_start_payload = _task_start_payload
+
 __all__ = [
     "_known_round",
     "_known_invocation",
@@ -1377,4 +1380,6 @@ __all__ = [
     "cancel",
     "_invocation_items",
     "list_invocations",
+    "writer_start",
+    "task_start_payload",
 ]

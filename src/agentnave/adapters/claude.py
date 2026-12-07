@@ -140,6 +140,7 @@ class ClaudeAdapter(AdapterHooks):
     options_description = "permission_mode, permission_fallback (auto or bypassPermissions; set by the permission tier), agent, fallback_model, max_budget_usd"
     executable = "claude"
     account_env: str | None = "CLAUDE_CONFIG_DIR"
+    persona_filename: str | None = "CLAUDE.md"
     account_home = "~/.claude"
     host_session_env: tuple[str, ...] = HOST_SESSION_ENV
     # Dispatch only runs interactively now (ADR-0056); a seat saved with the old switch drops it.

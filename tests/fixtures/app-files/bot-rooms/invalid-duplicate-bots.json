@@ -1,0 +1,13 @@
+{
+  "rooms": [
+    {
+      "id": "daily",
+      "kind": "group",
+      "title": "  日常问答  ",
+      "bots": [
+        "editor",
+        "editor"
+      ]
+    }
+  ]
+}

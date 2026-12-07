@@ -852,6 +852,43 @@ fn claimed_empty_workspaces_expire_by_cutoff_while_pending_ones_stay_until_90d()
 }
 
 #[test]
+fn claimed_empty_bot_room_workspace_is_exempt_from_retention_preview() {
+    let root = tempfile::tempdir().unwrap();
+    fixture(root.path(), "target-conv");
+    let target = "s-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let empty_bot_room = "s-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+    let connection = crate::db::write(root.path()).unwrap().unwrap();
+    connection
+        .execute(
+            "UPDATE conversations SET created = '2026-11-01T00:00:00Z', manager_session = ?1 WHERE id = 'target-conv'",
+            [target],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "UPDATE views SET body = json_set(body, '$.summary.updated', '2026-11-01T00:00:00Z') WHERE conversation_id = 'target-conv'",
+            [],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO workspaces (id, owner, owner_host, pending, note, released, title, cwd) VALUES \
+             (?1, ?1, 'bot-room', 0, 'claimed', '2026-09-01T00:00:00Z', 'Bot Room WS', '/tmp')",
+            [empty_bot_room],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO workspace_links (source_workspace, target_boss, target_workspace, target_host, claimed_at) \
+             VALUES (?1, ?2, ?2, 'codex', '2026-09-15T00:00:00Z')",
+            [empty_bot_room, target],
+        )
+        .unwrap();
+    let cutoff = crate::time_format::timestamp("2026-10-01T00:00:00Z").unwrap() / 1_000;
+    assert_eq!(retention_preview(root.path(), cutoff).unwrap(), 0);
+}
+
+#[test]
 fn cancel_handover_keeps_notes_until_claimed_and_refuses_non_pending_or_boss_only() {
     let root = tempfile::tempdir().unwrap();
     fixture(root.path(), "conv");

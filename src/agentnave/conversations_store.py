@@ -20,6 +20,8 @@ if TYPE_CHECKING:
     from agentnave.conversations import Conversations
 
 from agentnave import accounts, views
+from agentnave.bot_memory import MemoryApplyMode, apply_memory_proposals_to_dir
+from agentnave.bots import read_bots_safe
 from agentnave.core import InvocationManager
 from agentnave.db import ClaimStatus, Database, Workspace
 from agentnave.follow_up import FollowUpLedger
@@ -55,9 +57,61 @@ from agentnave.store import (
     write_file,
 )
 from agentnave.transport.forward import Forwarded
+from agentnave.transport.sections import extract_memory_proposals
 
 type Decision = Literal["publish", "private"]
 type Access = Literal["read", "write"]
+
+
+def settle_bot_memory(
+    bot_id: str,
+    output: str,
+    data_root: Path,
+    *,
+    bot_dir: str | None = None,
+    mode: Literal["auto", "shared_pending_only", "private_pending_only", "disabled"] | None = None,
+) -> list[str]:
+    """Extract and apply delivery-header memory proposals for a succeeded bot turn."""
+    if mode == "disabled":
+        return []
+    proposals = extract_memory_proposals(output)
+    if not proposals:
+        return []
+    target_dir: Path | None = Path(bot_dir) if bot_dir else None
+    if target_dir is None:
+        document, read_error = read_bots_safe(data_root)
+        if read_error is not None:
+            return [f"Bot memory update skipped ({bot_id}): {read_error}"]
+        bot = next(
+            (item for item in (document.bots if document else ()) if item.id == bot_id), None
+        )
+        if bot is None:
+            return [
+                f"Bot memory update skipped: bot {bot_id!r} is no longer registered in bots.json."
+            ]
+        target_dir = bot.local_dir()
+    apply_mode: MemoryApplyMode = mode if mode is not None else "auto"
+    try:
+        applied = apply_memory_proposals_to_dir(
+            bot_id, target_dir, proposals, data_root=data_root, mode=apply_mode
+        )
+    except (OSError, TimeoutError, ValueError) as exc:
+        return [f"Bot memory update failed ({bot_id}): {exc}"]
+    notes: list[str] = []
+    if applied.pending:
+        notes.append(
+            f"Bot {bot_id!r} queued {applied.pending} memory proposal(s) for review in the AgentNave App."
+        )
+    if applied.skipped_secrets:
+        notes.append(
+            f"Bot {bot_id!r} skipped {applied.skipped_secrets} memory entry/entries containing sensitive credentials."
+        )
+    if applied.dream_recommended:
+        notes.append(
+            f"Bot {bot_id!r} memory logs reached the consolidation threshold; run Dream consolidation in the AgentNave App."
+        )
+    return notes
+
 
 _ROLE_MAX_LENGTH = 40
 
@@ -423,6 +477,17 @@ class ConversationStore(Groups):
         )
         return task_identity(state, task, naming_peers(record, state))
 
+    def task_bot(self, invocation_id: str) -> str | None:
+        found = self.task_invocations.get(invocation_id)
+        if found is None:
+            return None
+        conversation_id, task_id = found
+        record = self.records.get(conversation_id)
+        if record is None:
+            return None
+        task = next((t for t in record.state.tasks if t.id == task_id), None)
+        return task.bot if task is not None else None
+
     def _member_identity(
         self, group: Group, seat_id: str, reported: str | None = None, number: int | None = None
     ) -> MemberIdentity:
@@ -668,7 +733,8 @@ class ConversationStore(Groups):
         return None if path is None else str(path)
 
     def _create(self, state: Conversation, manager_session: str | None = None) -> Record:
-        state.host = self.host.name
+        if state.host is None:
+            state.host = self.host.name
         state.host_source = self.host.source
         state.manager_session = manager_session
         boss = self._bosses.get(manager_session or "")
@@ -680,7 +746,7 @@ class ConversationStore(Groups):
                 self.db.register(
                     manager_session,
                     boss[0],
-                    self.host.name,
+                    state.host,
                     self._boss_file(boss[1]),
                     accounts.host_account(self.host),
                 )
@@ -881,6 +947,8 @@ class ConversationStore(Groups):
                 seat.status = run.status
                 if run.result is not None:
                     seat.reported_model = run.result.reported_model or seat.reported_model
+                    if run.result.session_id:
+                        seat.session_id = run.result.session_id
                 elif run.invocation_id is not None:
                     seat.reported_model = (
                         self.manager.reported_model(run.invocation_id) or seat.reported_model
@@ -897,6 +965,7 @@ class ConversationStore(Groups):
                 error = run.result.error if run.result is not None else run.launch_error
                 seat.error = f"{error.code}: {error.message}" if error is not None else None
                 seat.committed = seat.committed or (round_.number, run.seat_id) in committed
+                seat.skipped = run.skipped
                 seat.review = self.reviews.get(round_.id, {}).get(run.seat_id)
                 seat.prompts = self._prompt_audit(seat.prompts, run.invocation_id)
         self._persist(record)
@@ -910,6 +979,23 @@ class ConversationStore(Groups):
                 )
         self._ensure_live_writer(record)
         self._release_idle(record)
+
+    def _commit(self, round_: Round, run: SeatRun, approved: set[str]) -> None:
+        super()._commit(round_, run, approved)
+        if (
+            run.status == "succeeded"
+            and not run.skipped
+            and run.seat_id in approved
+            and run.result is not None
+            and run.result.output
+        ):
+            seat = round_.group.seats.get(run.seat_id)
+            if seat is not None and seat.bot_id:
+                notes = settle_bot_memory(
+                    seat.bot_id, run.result.output, self.root, bot_dir=seat.bot_dir
+                )
+                if notes:
+                    run.transport_warnings.extend(notes)
 
     def _holds_answers(self, round_: Round) -> bool:
         return self.records[round_.group.id].state.review

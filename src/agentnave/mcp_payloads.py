@@ -5,8 +5,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Literal, NotRequired, TypedDict
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
+from agentnave.bots import BotConfig
 from agentnave.member_summary import MemberRow
 from agentnave.members import MemberList, ProviderName
 from agentnave.native_prompts import PromptPayload
@@ -24,10 +25,34 @@ class ProviderDetails(BaseModel):
     supported_options: str
 
 
+class BotSummary(BaseModel):
+    id: str
+    name: str | None = None
+    description: str
+    provider: ProviderName
+    account: str
+    model: str
+    effort: str | None = None
+
+    @classmethod
+    def from_config(cls, bot: BotConfig) -> BotSummary:
+        return cls(
+            id=bot.id,
+            name=bot.name,
+            description=bot.description,
+            provider=bot.provider,
+            account=bot.account,
+            model=bot.model,
+            effort=bot.effort,
+        )
+
+
 class MemberListPayload(MemberList):
     # Summary rows per CLI; the expanded provider's model rows (member_summary).
     members: list[MemberRow]  # pyright: ignore[reportIncompatibleVariableOverride]
     orchestration: OrchestrationStatus | None = None  # pyright: ignore[reportIncompatibleVariableOverride]
+    bots: list[BotSummary] = Field(default_factory=list[BotSummary])
+    bots_error: str | None = None
     provider_details: ProviderDetails | None = None
 
 
@@ -123,7 +148,9 @@ class InvocationFields(DeliveryFields):
     identity: NotRequired[ReplyIdentity]
     elapsed_ms: NotRequired[int]
     provider: NotRequired[str]
+    bot: NotRequired[str]
     account: NotRequired[str]  # a named account's id; the default account has none
+    account_kind: NotRequired[Literal["clean"]]
     model: NotRequired[str]
     effort: NotRequired[str]
     defaults_applied: NotRequired[list[str]]
@@ -232,6 +259,7 @@ class InvocationListPayload(TypedDict):
 class GroupSeatPayload(TypedDict):
     identity: NotRequired[ReplyIdentity]
     id: str
+    bot: NotRequired[str]
     provider: str
     account: NotRequired[str]
     cwd: str
@@ -267,6 +295,7 @@ class SeatRunPayload(DeliveryFields, WaitAttachmentFields):
     progress_heads: NotRequired[list[str]]
     progress_age_ms: NotRequired[int]
     output_returned: NotRequired[bool]
+    skipped: NotRequired[bool]
     message_id: NotRequired[str]
     session_id: NotRequired[str]
 

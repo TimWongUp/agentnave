@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass
+from itertools import chain
 from typing import Literal, TypedDict
 
 _HEAD = re.compile(r"^ {0,3}#{1,4}[ \t]+(.+?)\s*$")
@@ -12,6 +13,28 @@ _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _FAILURE = re.compile(r"\b(?:Traceback|ERROR|FAILED|exit(?:ed)? (?:with )?code)\b", re.I)
 _REF = re.compile(r"(?<![\w/])((?:[\w./\\-]+[/\\])?[\w.-]+\.[\w-]+):([1-9]\d*)")
 _CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\U00020000-\U000323af]")
+_DELIVERY_HEADINGS = {"交付头", "summary", "结论", "delivery summary"}
+_MEMORY_LINE = re.compile(r"(?:记忆|memory)\s*((?:\[[^\[\]]*\]\s*)*)[:：]\s*(.*)", re.I)
+_MEMORY_TAG = re.compile(r"\[([^\[\]]*)\]\s*")
+_BULLET = re.compile(r"\s*[-*]\s+(.*)")
+_MEMORY_SCOPES: dict[str, Literal["private", "shared"]] = {
+    "私域": "private",
+    "private": "private",
+    "全局": "shared",
+    "shared": "shared",
+}
+_MEMORY_TIERS: dict[str, Literal["profile", "log"]] = {
+    "档案": "profile",
+    "profile": "profile",
+    "日志": "log",
+    "log": "log",
+}
+_MEMORY_ACTIONS: dict[str, Literal["write", "forget"]] = {
+    "忘记": "forget",
+    "forget": "forget",
+    "写入": "write",
+    "write": "write",
+}
 _CARD_LABELS = {
     "conclusion": r"conclusion|summary|结论",
     "artifacts": r"artifacts?|deliverables?|changes?|产物|改动(?:与产物)?|交付物",
@@ -42,6 +65,106 @@ class MessageIndex:
     total_chars: int
     total_lines: int
     capture_incomplete: bool = False
+
+
+@dataclass(frozen=True)
+class MemoryProposal:
+    scope: Literal["private", "shared"]
+    tier: Literal["profile", "log"]
+    action: Literal["write", "forget"]
+    text: str
+
+
+def _memory_proposal(body: str, tags: list[str]) -> MemoryProposal | None:
+    scope: Literal["private", "shared"] = "private"
+    tier: Literal["profile", "log"] = "log"
+    action: Literal["write", "forget"] = "write"
+    seen: set[str] = set()
+    for label in tags:
+        tag = label.strip().casefold()
+        if tag in _MEMORY_SCOPES and "scope" not in seen:
+            scope = _MEMORY_SCOPES[tag]
+            seen.add("scope")
+        elif tag in _MEMORY_TIERS and "tier" not in seen:
+            tier = _MEMORY_TIERS[tag]
+            seen.add("tier")
+        elif tag in _MEMORY_ACTIONS and "action" not in seen:
+            action = _MEMORY_ACTIONS[tag]
+            seen.add("action")
+        else:
+            return None
+    return MemoryProposal(scope, tier, action, body.strip()) if body.strip() else None
+
+
+def _heading_title(heading: re.Match[str]) -> str:
+    return heading[1].strip().rstrip("#").rstrip()
+
+
+def _heading_depth(line: str) -> int:
+    heading = line.lstrip(" ")
+    return len(heading) - len(heading.lstrip("#"))
+
+
+def _closes_fence(marker: re.Match[str] | None, fence: str) -> bool:
+    return bool(marker and marker[1].startswith(fence) and not marker[2].strip())
+
+
+def extract_memory_proposals(text: str) -> list[MemoryProposal]:
+    """Read proposals from the original delivery heading or opening paragraph."""
+    lines = iter(text.lstrip("\r\n").splitlines())
+    while (first := next(lines, None)) is not None and not first.strip():
+        pass
+    if first is None:
+        return []
+    opening_heading = _HEAD.match(first)
+    explicit = bool(
+        opening_heading and _heading_title(opening_heading).casefold() in _DELIVERY_HEADINGS
+    )
+    source = lines if explicit else chain((first,), lines)
+    proposals: list[MemoryProposal] = []
+    block_tags: list[str] | None = None
+    fence: str | None = None
+    paragraph_ended = False
+    for line in source:
+        marker = _FENCE.match(line)
+        if fence is not None:
+            if _closes_fence(marker, fence):
+                fence = None
+            continue
+        bullet = _BULLET.fullmatch(line)
+        if paragraph_ended and not (block_tags is not None and (bullet or not line.strip())):
+            break
+        if marker:
+            block_tags = None
+            fence = marker[1]
+            continue
+        if not line.strip():
+            paragraph_ended = not explicit
+            continue
+        if heading := _HEAD.match(line):
+            if _heading_title(heading).casefold() not in {"记忆", "memory"}:
+                break
+            if explicit and _heading_depth(line) <= _heading_depth(first):
+                break
+            block_tags = []
+            continue
+        body = (bullet[1] if bullet else line).strip()
+        if match := _MEMORY_LINE.fullmatch(body):
+            tags = _MEMORY_TAG.findall(match[1])
+            body = match[2]
+            block_tags = tags if not body.strip() else None
+        elif bullet and block_tags is not None:
+            tags = block_tags.copy()
+            while label := _MEMORY_TAG.match(body):
+                tags.append(label[1])
+                body = body[label.end() :]
+            body = body.lstrip(":：").strip()
+        else:
+            block_tags = None
+            continue
+        if proposal := _memory_proposal(body, tags):
+            proposals.append(proposal)
+    return proposals
 
 
 def fingerprint(text: str) -> str:
@@ -75,12 +198,7 @@ def _boundaries(lines: list[str]) -> list[tuple[int, str]]:
     for pos, line in enumerate(lines):
         marker = _FENCE.match(line)
         if fence is not None:
-            if (
-                marker
-                and marker[1][0] == fence[0]
-                and len(marker[1]) >= len(fence)
-                and not marker[2].strip()
-            ):
+            if _closes_fence(marker, fence):
                 fence = None
             size += len(line)
             continue
@@ -88,7 +206,7 @@ def _boundaries(lines: list[str]) -> list[tuple[int, str]]:
         failure = bool(_FAILURE.search(line))
         natural = pos > 0 and not lines[pos - 1].strip()
         if heading:
-            title = heading[1].strip().rstrip("#").rstrip()
+            title = _heading_title(heading)
             heading_seen = True
         elif failure and not in_error:
             title = "Diagnostics"
@@ -145,7 +263,7 @@ def _head(
     if first:
         candidate = text[: first["char_end"]].strip()
         heading = first["heading"].casefold()
-        explicit = heading in {"交付头", "summary", "结论", "delivery summary"}
+        explicit = heading in _DELIVERY_HEADINGS
         compact = len(text) > 600 and len(sections) > 1 and 0 < len(candidate) <= 600
         if explicit or compact:
             author = True

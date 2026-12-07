@@ -1,0 +1,12 @@
+{
+  "bots": [
+    {
+      "id": "everyone",
+      "description": "  汇总旧笔记  ",
+      "provider": "claude",
+      "account": "claude-clean",
+      "model": "sonnet",
+      "dir": "/home/user/bots/editor"
+    }
+  ]
+}

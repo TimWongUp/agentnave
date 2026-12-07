@@ -22,7 +22,13 @@ from agentnave.collab.board import (
 )
 from agentnave.collab.mail_db import FactStatus, MailDB, MailRecord
 from agentnave.collab.queue import TurnQueue
-from agentnave.collab.sidecar import AllowedRef, AllowedRefMap, WorkerBinding, WorkerSidecar
+from agentnave.collab.sidecar import (
+    AllowedRef,
+    AllowedRefMap,
+    BotMemoryDirs,
+    WorkerBinding,
+    WorkerSidecar,
+)
 from agentnave.core import (
     SteerBlockedByPromptError,
     SteerUnsupportedError,
@@ -86,7 +92,7 @@ class CollabHub:
         self.continuations: dict[str, dict[str, object]] = {}
 
     def restart_safe(self) -> bool:
-        return self.queue.restart_safe()
+        return self.queue.restart_safe() and self.sidecar.restart_safe()
 
     async def close(self) -> None:
         await self.sidecar.close()
@@ -165,6 +171,7 @@ class CollabHub:
         authorized_refs: Iterable[str] = (),
         allowed_refs: AllowedRefMap | None = None,
         isolated_root: Path | None = None,
+        bot_memory: BotMemoryDirs | None = None,
     ) -> dict[str, str]:
         return await self.sidecar.register(
             invocation_id=invocation_id,
@@ -173,6 +180,7 @@ class CollabHub:
             authorized_refs=frozenset(authorized_refs),
             allowed_refs=allowed_refs,
             isolated_root=isolated_root,
+            bot_memory=bot_memory,
         )
 
     def revoke_worker_channel(self, invocation_id: str, *, retain_spec: bool = False) -> None:
@@ -401,6 +409,7 @@ class CollabHub:
                     conversation_id=record.state.id,
                     allowed_refs=spec.allowed_refs,
                     isolated_root=iso_root,
+                    bot_memory=spec.bot_memory,
                 )
             started = self._conversations.start_task(
                 next_request,
@@ -413,6 +422,9 @@ class CollabHub:
                 access=task.access,
                 reserved_id=reserved_id,
                 worker_channel_env=worker_env,
+                bot=task.bot,
+                bot_dir=task.bot_dir,
+                bot_memory_mode=task.bot_memory_mode,
             )
             if reserved_id is not None:
                 self.sidecar.bind_conversation(

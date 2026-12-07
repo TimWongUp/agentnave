@@ -59,6 +59,7 @@ from agentnave.members import (
 from agentnave.models import ProviderOption
 from agentnave.orchestration_roles import MeetingSeatChoice
 from agentnave.seat_fallbacks import SeatFallback, select_meeting_choice
+from agentnave.store import BOT_ROOM_HOST
 from agentnave.task_start import (
     READ_ONLY_APPLIED,
 )
@@ -362,6 +363,18 @@ def _open_show(
     return state.id, opened
 
 
+def _reject_bot_room(conversations: Conversations, group_id: str) -> None:
+    record = conversations.records.get(group_id)
+    if record is None:
+        conversations.scan()
+        record = conversations.records.get(group_id)
+    if record is not None and record.state.host == BOT_ROOM_HOST:
+        raise ToolError(
+            "This conversation is a Bot room managed by the AgentNave App and cannot be "
+            "controlled via meeting tools."
+        )
+
+
 async def run_round(
     prompt: Annotated[
         str | None,
@@ -498,6 +511,7 @@ async def run_round(
         )
         if group_id is None or any(extras):
             raise ToolError("retry_seats takes only group_id. Correct the arguments and retry.")
+        _reject_bot_room(conversations, group_id)
         payload, round_id = await _retry_seats(
             conversations, group_id, retry_seats, manager_session_id
         )
@@ -531,6 +545,8 @@ async def run_round(
         raise ToolError("wait needs seats to run a round. Correct the arguments and retry.")
     if prompt is None and (seats or not new):
         raise ToolError("prompt is required unless only opening a new meeting. Correct and retry.")
+    if group_id is not None:
+        _reject_bot_room(conversations, group_id)
     opened: list[GroupSeatPayload] | None = None
     if group_id is None:
         assert title is not None and members is not None
@@ -650,6 +666,12 @@ async def decide_answers(
     """
     try:
         conversations = _conversations(ctx)
+        target_group = conversations.round_conversation(round_id)
+        if target_group is None:
+            conversations.scan()
+            target_group = conversations.round_conversation(round_id)
+        if target_group is not None:
+            _reject_bot_room(conversations, target_group)
         saved = conversations.decide(round_id, decisions)
         try:
             live = conversations.round(round_id)

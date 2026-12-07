@@ -90,3 +90,41 @@ fn open(root: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod bot_room_tests {
+    use super::*;
+    use serde_json::Value;
+
+    #[test]
+    fn storage_preview_exempts_bot_room_conversations() {
+        let root = tempfile::tempdir().unwrap();
+        for (id, host, ws) in [
+            ("old-normal", "claude", "s-11111111111111111111111111111111"),
+            (
+                "old-bot-room",
+                "bot-room",
+                "s-22222222222222222222222222222222",
+            ),
+        ] {
+            crate::db::put(
+                root.path(),
+                id,
+                &json!({"kind": "show", "title": id, "created": "2020-01-01T00:00:00Z"}),
+                &json!({"version": 1, "summary": {"id": id, "title": id, "status": "idle", "updated": "2020-01-01T00:00:00Z"}, "director": {}}),
+            );
+            crate::db::write(root.path())
+                .unwrap()
+                .unwrap()
+                .execute(
+                    "UPDATE conversations SET host = ?1, manager_session = ?2 WHERE id = ?3",
+                    [host, ws, id],
+                )
+                .unwrap();
+        }
+        let resp = request(root.path(), "GET", "/app/storage/preview?days=30", None);
+        assert_eq!(resp.status, 200);
+        let body: Value = serde_json::from_slice(&resp.body).unwrap();
+        assert_eq!(body["workspaces"], 1);
+    }
+}

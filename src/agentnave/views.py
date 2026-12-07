@@ -83,6 +83,7 @@ def _show(state: Conversation) -> dict[str, object]:
                 "role": seat.role,
                 "access": seat.access,
                 "cwd": seat.cwd,
+                **({"bot": seat.bot} if seat.bot is not None else {}),
             }
             for seat in state.seats
         ],
@@ -133,12 +134,13 @@ def _round(state: Conversation, round_: RoundRecord) -> dict[str, object]:
                 ),
                 "status": seat.status,
                 "instruction": seat.instruction,
-                "output": None if seat.status == "running" else seat.output,
+                "output": None if seat.status == "running" or seat.skipped else seat.output,
                 "review": seat.review,
                 "error": seat.error,
                 "reported_model": seat.reported_model,
                 "finished": seat.finished,
                 "prompts": seat.prompts,
+                **({"skipped": True} if seat.skipped else {}),
             }
             for seat in round_.seats
         ],
@@ -187,7 +189,7 @@ def _director(state: Conversation, peers: list[MemberName] | None = None) -> dic
         }
         for round_ in state.rounds
         for seat in round_.seats
-        if seat.review == "private" and seat.output is not None
+        if seat.review == "private" and seat.output is not None and not seat.skipped
     ]
     # Private instructions go to one seat only; the director view shows them to the boss.
     data["rounds"] = [
@@ -277,6 +279,7 @@ def timeline(
                     "model": task.reported_model or task.model or None,
                     "role": task.role,
                     "access": task.access,
+                    "bot": task.bot,
                     "cwd": task.cwd,
                     "isolation_id": task.isolation_id,
                     "isolation_path": task.isolation_path,
@@ -305,6 +308,7 @@ def timeline(
                 "model": seat.provider_options.get("model"),
                 "role": seat.role,
                 "access": seat.access,
+                "bot": seat.bot,
             }
         )
         for seat in state.seats
@@ -347,8 +351,9 @@ def _timeline_messages(
                         ),
                     }
                 )
-            if (include_pending and seat.review == "pending") or (
-                include_private and seat.review == "private"
+            if not seat.skipped and (
+                (include_pending and seat.review == "pending")
+                or (include_private and seat.review == "private")
             ):
                 answers.append(
                     {

@@ -1,6 +1,6 @@
-"""Minimal stdlib-only worker client for AgentNave's 4 controlled data primitives (ADR-0143).
+"""Minimal stdlib-only worker client for AgentNave's controlled data primitives (ADR-0143).
 
-Physically exposes only: ask, milestone, note, fetch-ref.
+Physically exposes only: ask, milestone, note, fetch-ref, recall-memory.
 Imports zero orchestration, MCP, or management code.
 """
 
@@ -96,7 +96,7 @@ def call_channel(payload: dict[str, object], *, timeout: float = 310.0) -> dict[
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m agentnave.collab.worker_cli",
-        description="Controlled pure-data worker channel (ask, milestone, note, fetch-ref).",
+        description="Controlled worker channel for task data and read-only bot memory.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -117,6 +117,10 @@ def _build_parser() -> argparse.ArgumentParser:
 
     fetch = sub.add_parser("fetch-ref", help="Fetch an authorized workspace message reference")
     fetch.add_argument("ref", help="Authorized message_id or section/line reference")
+
+    recall = sub.add_parser("recall-memory", help="Search memory bound to this invocation")
+    recall.add_argument("--query", required=True, help="Search words; all words must match")
+    recall.add_argument("--limit", type=int, help="Maximum number of facts to return")
     return parser
 
 
@@ -141,9 +145,20 @@ def main(argv: list[str] | None = None) -> int:
         response = call_channel(payload, timeout=30.0)
     elif args.command == "note":
         response = call_channel({"action": "note", "body": args.body}, timeout=30.0)
-    else:
+    elif args.command == "fetch-ref":
         response = call_channel({"action": "fetch-ref", "ref": args.ref}, timeout=30.0)
-    sys.stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
+    else:
+        payload = {"action": "recall-memory", "query": args.query}
+        if args.limit is not None:
+            payload["limit"] = args.limit
+        response = call_channel(payload, timeout=30.0)
+    rendered = json.dumps(response, ensure_ascii=False) + "\n"
+    buffer = getattr(sys.stdout, "buffer", None)
+    if buffer is not None:
+        buffer.write(rendered.encode("utf-8"))
+        buffer.flush()
+    else:
+        sys.stdout.write(rendered)
     return 0 if response.get("ok") is True else 1
 
 

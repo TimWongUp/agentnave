@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from agentnave import __version__, provider_health
 from agentnave.adapters import get_adapter
+from agentnave.bots import BotConfig, read_bots_safe
 from agentnave.conversations import (
     CommittedEntry,
     Conversations,
@@ -535,12 +536,17 @@ async def _lifespan(_server: MCPServer[Runtime]) -> AsyncGenerator[Runtime]:
                 await runtime.conversations.close()
 
 
-# The relay's idle probe: callable by name, never listed to agents.
-_HIDDEN_TOOLS = frozenset({"list_invocations"})
+# Internal tools callable by name (relay idle probe and tray-private Bot room/memory ops),
+# never listed to agent hosts.
+_TRAY_PRIVATE_TOOLS = frozenset({"run_bot_room", "bot_memory_action"})
+TRAY_PRIVATE_CLIENT_ENV = "AGENTNAVE_TRAY_PRIVATE_CLIENT"
+_HIDDEN_TOOLS = frozenset({"list_invocations", *_TRAY_PRIVATE_TOOLS})
 # Tools that save history or mutate workspace resources under the boss chat.
 _CHAT_TOOLS = frozenset(
     {
         "start_agent",
+        "start_bot",
+        "run_bot_room",
         "run_round",
         "isolated_dirs",
         "send_to_agent",
@@ -635,6 +641,18 @@ def _project_dispatch_seat(schema: dict[str, Any], *, decision: bool, fixed_seat
         definition["seat"]["anyOf"].remove({"$ref": "#/$defs/OrchestrationRole"})
 
 
+def _project_start_bot(schema: dict[str, Any], bots: list[BotConfig]) -> None:
+    bot_prop = cast(dict[str, Any], schema["properties"]["bot"])
+    bot_prop["enum"] = [item.id for item in bots]
+    catalog = "; ".join(
+        f"{item.id} ({item.name}): {item.description}"
+        if item.name and item.name != item.id
+        else f"{item.id}: {item.description}"
+        for item in bots
+    )
+    bot_prop["description"] = f"Bot id to invoke. Configured bots: {catalog}."
+
+
 def _restrict_wait_windows(schema: dict[str, Any]) -> None:
     """Publish only the windows this host honors: no 1500, and no sentence offering it."""
     wait_seconds = cast(dict[str, Any], schema["properties"]["wait_seconds"])
@@ -674,6 +692,8 @@ def _validation_error(exc: ValidationError) -> str:
 class _Server(MCPServer[Runtime]):
     async def list_tools(self) -> list[Any]:
         t3_doc, t3_preset, t3_error = t3_state_for_host(HOST)
+        bots_doc, _bots_error = read_bots_safe()
+        configured_bots = list(bots_doc.bots) if bots_doc is not None else []
         image_enabled = role_seat("image-generator", HOST) is not None
         groups = visible_role_groups(HOST)
         medium = medium_role_groups(HOST)
@@ -689,6 +709,8 @@ class _Server(MCPServer[Runtime]):
         for tool in await super().list_tools():
             name = tool.name
             if name in _HIDDEN_TOOLS or (mode == "meetings" and name == "send_to_agent"):
+                continue
+            if name == "start_bot" and not configured_bots:
                 continue
             if t3_doc is not None and t3_preset is not None:
                 if name in T3_HIDDEN_DISPATCH_TOOLS:
@@ -706,6 +728,8 @@ class _Server(MCPServer[Runtime]):
                 _project_dispatch_seat(
                     schema, decision=mode == "decision", fixed_seats=bool(groups or image_enabled)
                 )
+            elif name == "start_bot":
+                _project_start_bot(schema, configured_bots)
             if name == "wait":
                 if not long_wait_enabled():
                     _restrict_wait_windows(schema)
@@ -743,6 +767,13 @@ class _Server(MCPServer[Runtime]):
             or (name == "workspace_board" and arguments.get("action") not in ("list", "get"))
         ):
             raise ToolError(t3_child_refusal(name))
+        if (
+            name in _TRAY_PRIVATE_TOOLS
+            and os.environ.get(TRAY_PRIVATE_CLIENT_ENV, "").strip() != "1"
+        ):
+            raise ToolError(
+                f"Refused: {name} is reserved for the AgentNave App private STDIO client."
+            )
         t3_doc, _t3_preset, t3_error = t3_state_for_host(HOST)
         if t3_error is not None:
             if name == "recommend_seat":
@@ -1013,6 +1044,8 @@ def update_payload(
             )
         if identity := conversations.task_identity(invocation_id, update):
             response["identity"] = identity
+        if bot_id := conversations.task_bot(invocation_id):
+            response["bot"] = bot_id
         message_id = conversations.task_message_id(invocation_id)
         if message_id is not None:
             response["message_id"] = message_id
@@ -1198,9 +1231,13 @@ def round_payload(
             seat["identity"] = identities[run.seat_id]
         if run.invocation_id is not None:
             seat["invocation_id"] = run.invocation_id
+        if run.skipped:
+            seat["skipped"] = True
         result = run.result
         if result is not None:
-            if run.output_returned:
+            if run.skipped:
+                pass
+            elif run.output_returned:
                 seat["output_returned"] = True
             elif deliver and include_output and result.output:
                 # Each answer reaches the boss once per round; later payloads only mark it.

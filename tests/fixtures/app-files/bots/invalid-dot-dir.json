@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "bots": [
+    {
+      "id": "alpha",
+      "description": "Shared dot alias should be rejected",
+      "provider": "claude",
+      "account": "clean-1",
+      "model": "claude-opus-5-5",
+      "dir": "/tmp/bots/_shared/."
+    }
+  ]
+}
