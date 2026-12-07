@@ -49,14 +49,13 @@ pub(crate) struct RoomRuntime {
     pub conversation_id: Option<String>,
     pub active_round_id: Option<String>,
     pub running: bool,
+    pub starting: bool,
     pub seat_stages: HashMap<String, String>,
     pub queued_messages: Vec<QueuedMessage>,
     pub pending_prompts: Vec<PendingPrompt>,
     pub last_error: Option<String>,
     #[serde(skip)]
     committed_seats: HashSet<String>,
-    #[serde(skip)]
-    starting: bool,
     #[serde(skip)]
     cancel_pending: bool,
 }
@@ -731,6 +730,15 @@ impl BotRuntime {
             .remove(&key);
     }
 
+    pub(crate) fn clear_import_job(&self, scope: &str, bot: Option<&str>) {
+        let key = memory_job_key(scope, bot);
+        self.inner
+            .import_jobs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&key);
+    }
+
     pub(crate) fn clear_room_conversation(&self, room_id: &str) {
         let mut rooms = self.inner.rooms.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(room) = rooms.get_mut(room_id)
@@ -752,7 +760,7 @@ impl BotRuntime {
 
     pub(crate) fn snapshot_rooms_with_live(
         &self,
-        live_seats: &HashMap<String, HashMap<String, Value>>,
+        live_seats: &HashMap<String, (Option<String>, HashMap<String, Value>)>,
     ) -> Value {
         let mut rooms = self.inner.rooms.lock().unwrap_or_else(|p| p.into_inner());
         for room in rooms.values_mut() {
@@ -762,9 +770,14 @@ impl BotRuntime {
             let Some(cid) = room.conversation_id.as_deref() else {
                 continue;
             };
-            let Some(seats) = live_seats.get(cid) else {
+            let Some((live_round_id, seats)) = live_seats.get(cid) else {
                 continue;
             };
+            if let Some(lrid) = live_round_id.as_deref()
+                && room.active_round_id.as_deref() != Some(lrid)
+            {
+                continue;
+            }
             for (seat_id, tail) in seats {
                 let active_output = tail["output"]
                     .as_str()
@@ -1302,20 +1315,20 @@ impl BotRuntimeInner {
             }
             let cancel_requested = room.cancel_pending;
             room.cancel_pending = false;
-            if cancel_requested {
+            if cancel_requested
+                && !finished
+                && let Some(rid) = &round_id
+            {
+                // Keep the round active until the server actually confirms cancellation.
+                room.active_round_id = Some(rid.clone());
+                room.running = true;
+                (Some(rid.clone()), room.clone())
+            } else if cancel_requested {
                 room.active_round_id = None;
                 room.running = false;
                 room.pending_prompts.clear();
                 room.committed_seats.clear();
-                for stage in room.seat_stages.values_mut() {
-                    if matches!(stage.as_str(), "reading" | "working") {
-                        *stage = "failed".to_owned();
-                    }
-                }
-                (
-                    (!finished).then(|| round_id.clone()).flatten(),
-                    room.clone(),
-                )
+                (None, room.clone())
             } else if !finished && let Some(rid) = &round_id {
                 room.active_round_id = Some(rid.clone());
                 room.running = true;
@@ -1329,14 +1342,44 @@ impl BotRuntimeInner {
             }
         };
         if let Some(rid) = cancel_now {
-            let _ = self.call_tool(
+            match self.call_tool(
                 root,
                 app_data,
                 tool_dirs,
                 "cancel",
                 json!({ "id": rid }),
                 CALL_TIMEOUT,
-            );
+            ) {
+                Ok(res) => {
+                    let mut rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
+                    let room = rooms
+                        .entry(room_id.to_owned())
+                        .or_insert_with(|| RoomRuntime::new(room_id));
+                    if room.active_round_id.as_deref() == Some(rid.as_str()) {
+                        if res["round"].is_object() {
+                            apply_round_update(room, &res["round"]);
+                        }
+                        for stage in room.seat_stages.values_mut() {
+                            if matches!(stage.as_str(), "reading" | "working") {
+                                *stage = "failed".to_owned();
+                            }
+                        }
+                        room.active_round_id = None;
+                        room.running = false;
+                        room.pending_prompts.clear();
+                        room.committed_seats.clear();
+                    }
+                    return Ok((group_id, round_id, room.clone()));
+                }
+                Err(err) => {
+                    let mut rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
+                    let room = rooms
+                        .entry(room_id.to_owned())
+                        .or_insert_with(|| RoomRuntime::new(room_id));
+                    room.last_error = Some(format!("取消启动中的轮次失败：{err}"));
+                    return Ok((group_id, round_id, room.clone()));
+                }
+            }
         }
         Ok((group_id, round_id, snapshot))
     }
@@ -1749,8 +1792,13 @@ fn wait_and_collect_pages(
     let mut overflow = Vec::new();
     let mut pages = 0usize;
     while let Some(cur) = cursor {
-        if pages >= MAX_WAIT_PAGES || inner.stopping.load(Ordering::SeqCst) {
-            break;
+        if inner.stopping.load(Ordering::SeqCst) {
+            return Err("应用正在退出".into());
+        }
+        if pages >= MAX_WAIT_PAGES {
+            return Err(format!(
+                "服务返回分页超过上限（{MAX_WAIT_PAGES} 页），结果未完整收齐"
+            ));
         }
         pages += 1;
         let page = inner.call_tool(
@@ -1899,6 +1947,7 @@ pub(crate) fn parse_dream_output(raw: &str) -> Option<ParsedDream> {
         let new_profile = obj
             .get("new_profile")
             .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
             .map(str::to_owned);
         let forget_fact_ids = obj
             .get("forget_fact_ids")
@@ -1920,9 +1969,7 @@ pub(crate) fn parse_dream_output(raw: &str) -> Option<ParsedDream> {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
-        if new_profile.as_deref().is_some_and(|s| !s.trim().is_empty())
-            || !forget_fact_ids.is_empty()
-        {
+        if new_profile.is_some() || !forget_fact_ids.is_empty() {
             return Some(ParsedDream {
                 new_profile,
                 forget_fact_ids,

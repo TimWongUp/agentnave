@@ -1131,7 +1131,7 @@ class ConversationStore(Groups):
                 "tools": self.manager.recent_tools(invocations[key]),
             }
 
-        return {
+        payload: dict[str, object] = {
             "tasks": {
                 task.id: tail(task.id, task.reported_model)
                 for task in state.tasks
@@ -1143,6 +1143,9 @@ class ConversationStore(Groups):
                 if seat.seat_id in tails
             },
         }
+        if state.kind == "show" and state.rounds:
+            payload["round_id"] = state.rounds[-1].id
+        return payload
 
     async def _write_live(self) -> None:
         """Keep live_path current while work runs; remove it once nothing runs.

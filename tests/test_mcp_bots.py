@@ -1289,12 +1289,25 @@ async def test_room_config_change_rejected_on_stale_conversation_and_custom_dir_
         assert not fresh.is_error
         assert str(_payload(fresh.structured_content)["group_id"]) != group_id
 
-        # Custom-dir gamma promotes to the exact same canonical _shared seen by overview(bot=None).
+        # Custom-dir gamma promotes to the exact same canonical _shared seen by overview(bot=None),
+        # and start_import(scope="shared") settles its global proposals there too.
         promoted = await client.call_tool(
             "bot_memory_action",
             {"action": "promote_to_shared", "bot": "gamma", "fact_ids": ["f-11223344"]},
         )
         assert not promoted.is_error
+        imported_shared = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "start_import",
+                "bot": "gamma",
+                "scope": "shared",
+                "raw_text": "IMPORT_UNTAGGED 自定义目录全局导入",
+                "wait": True,
+                "manager_session_id": "tray-config-check",
+            },
+        )
+        assert not imported_shared.is_error
         shared_ov = _payload(
             (
                 await client.call_tool(
@@ -1304,6 +1317,61 @@ async def test_room_config_change_rejected_on_stale_conversation_and_custom_dir_
         )
         assert shared_ov["dir"] == str(bots_root / "_shared")
         assert any("自定义目录事实" in f["text"] for f in shared_ov["facts"])
+        assert any("未带全局标签的导入条目" in p["text"] for p in shared_ov["pending"])
+        assert not (custom_dir.parent / "_shared").exists()
+
+        # apply_dream rejects mismatched expected_dir inside Python lock.
+        bad_dir_dream = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "apply_dream",
+                "bot": "gamma",
+                "scope": "private",
+                "new_profile": "- 错目录\n",
+                "summary_text": "bad dir",
+                "expected_dir": str(bots_root / "alpha"),
+            },
+        )
+        assert bad_dir_dream.is_error
+        assert "changed" in str(bad_dir_dream.content).lower()
+
+        # POSIX literal backslash in cwd must not alias a nested directory.
+        if sys.platform != "win32":
+            bs_dir = tmp_path / r"a\b"
+            nested_dir = tmp_path / "a" / "b"
+            bs_dir.mkdir(parents=True)
+            nested_dir.mkdir(parents=True)
+            for room in rooms_doc["rooms"]:
+                if room["id"] == "dm-alpha":
+                    room["cwd"] = str(bs_dir)
+            (data_dir / "bot-rooms.json").write_text(json.dumps(rooms_doc), encoding="utf-8")
+            bs_run = await client.call_tool(
+                "run_bot_room",
+                {
+                    "room_id": "dm-alpha",
+                    "prompt": "bs cwd",
+                    "wait": True,
+                    "manager_session_id": "tray-config-check",
+                },
+            )
+            assert not bs_run.is_error
+            bs_gid = str(_payload(bs_run.structured_content)["group_id"])
+            for room in rooms_doc["rooms"]:
+                if room["id"] == "dm-alpha":
+                    room["cwd"] = str(nested_dir)
+            (data_dir / "bot-rooms.json").write_text(json.dumps(rooms_doc), encoding="utf-8")
+            bs_stale = await client.call_tool(
+                "run_bot_room",
+                {
+                    "room_id": "dm-alpha",
+                    "conversation_id": bs_gid,
+                    "prompt": "should reject distinct cwd",
+                    "wait": False,
+                    "manager_session_id": "tray-config-check",
+                },
+            )
+            assert bs_stale.is_error
+            assert "configuration changed" in str(bs_stale.content).lower()
 
         # Replacing _shared with a symlink to outside must be rejected on both read and write.
         outside = tmp_path / "outside-shared"

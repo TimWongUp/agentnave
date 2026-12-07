@@ -122,6 +122,9 @@ pub(crate) fn request_with(
         (_, "/app/bots/memory/dismiss-dream") => response::post(method, action, body, |payload| {
             post_memory_dismiss_dream(ctx, &payload)
         }),
+        (_, "/app/bots/memory/dismiss-import") => response::post(method, action, body, |payload| {
+            post_memory_dismiss_import(ctx, &payload)
+        }),
         _ => Response::not_found(),
     }
 }
@@ -639,17 +642,22 @@ fn post_memory_apply_dream(ctx: &RequestContext<'_>, payload: &Value) -> Respons
         Ok(target) => target,
         Err(err) => return store_error(err),
     };
-    let expected_dir = match opt_nonblank(payload, "expected_dir") {
+    let expected_dir = match req_nonblank(payload, "expected_dir") {
         Ok(d) => d,
         Err(reply) => return reply,
     };
-    if let Some(expected) = expected_dir
-        && super::dir_key(expected) != super::dir_key(&target_dir.display().to_string())
-    {
+    if !store::dirs_same(Path::new(expected_dir), &target_dir) {
         return Response::error(409, "目标记忆目录已变更，请重新整理记忆后再批准");
     }
+    let expected_sha = match req_nonblank(payload, "expected_profile_sha") {
+        Ok(s) => s,
+        Err(reply) => return reply,
+    };
     let new_profile = match payload.get("new_profile") {
         None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s.trim().is_empty() => {
+            return Response::error(400, "new_profile 不能为空，如需清空请直接在档案框保存");
+        }
         Some(Value::String(s)) => Some(s.as_str()),
         Some(_) => return Response::error(400, "new_profile 必须为字符串"),
     };
@@ -658,10 +666,6 @@ fn post_memory_apply_dream(ctx: &RequestContext<'_>, payload: &Value) -> Respons
         Err(reply) => return reply,
     };
     let summary_text = match opt_nonblank(payload, "summary_text") {
-        Ok(s) => s,
-        Err(reply) => return reply,
-    };
-    let expected_sha = match opt_nonblank(payload, "expected_profile_sha") {
         Ok(s) => s,
         Err(reply) => return reply,
     };
@@ -685,9 +689,8 @@ fn post_memory_apply_dream(ctx: &RequestContext<'_>, payload: &Value) -> Respons
     if let Some(summary) = summary_text {
         args.insert("summary_text".into(), json!(summary));
     }
-    if let Some(sha) = expected_sha {
-        args.insert("expected_profile_sha".into(), json!(sha));
-    }
+    args.insert("expected_profile_sha".into(), json!(expected_sha));
+    args.insert("expected_dir".into(), json!(expected_dir));
     if let Some(did) = dream_id {
         args.insert("dream_id".into(), json!(did));
     }
@@ -718,5 +721,21 @@ fn post_memory_dismiss_dream(ctx: &RequestContext<'_>, payload: &Value) -> Respo
         return Response::error(400, "scope 仅支持 private 或 shared");
     }
     ctx.runtime.clear_dream_job(scope, bot);
+    Response::json(&json!({ "ok": true }))
+}
+
+fn post_memory_dismiss_import(ctx: &RequestContext<'_>, payload: &Value) -> Response {
+    let scope = match req_nonblank(payload, "scope") {
+        Ok(s) => s,
+        Err(reply) => return reply,
+    };
+    let bot = match opt_nonblank(payload, "bot") {
+        Ok(b) => b,
+        Err(reply) => return reply,
+    };
+    if !matches!(scope, "private" | "shared") {
+        return Response::error(400, "scope 仅支持 private 或 shared");
+    }
+    ctx.runtime.clear_import_job(scope, bot);
     Response::json(&json!({ "ok": true }))
 }

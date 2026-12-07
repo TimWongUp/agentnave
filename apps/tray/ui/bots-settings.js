@@ -376,7 +376,7 @@
         drafts.delete(bot.id);
         await load();
         if (wantRemoveDir && res?.removed_dir === false) {
-          say(L("已删除 Bot 配置，非默认目录已保留", "Bot deleted; folder kept"));
+          say(L("已删除 Bot 配置，本地目录已保留", "Bot deleted; folder kept"));
         }
       },
     });
@@ -604,7 +604,13 @@
     if (importJob?.status === "running") {
       rows.push(h("div.bot-job-row", {}, h("span.s-muted", {}, L("正在导入记忆…", "Importing memory…"))));
     } else if (importJob?.status === "failed") {
-      rows.push(h("div.bot-job-row", {}, h("span.is-bad", { role: "alert" }, importJob.error || L("导入记忆失败", "Memory import failed"))));
+      const where = importJob.scope === "shared" ? { scope: "shared" } : { scope: "private", bot: importJob.bot };
+      rows.push(h("div.bot-job-row", {},
+        h("span.is-bad", { role: "alert" }, importJob.error || L("导入记忆失败", "Memory import failed")),
+        button(L("关闭", "Dismiss"), () => write(async () => {
+          await AN.post("/app/bots/memory/dismiss-import", where);
+          await loadMemory();
+        }), {}, ".bot-import-dismiss")));
     }
     view.dreamProposal.replaceChildren(...rows);
     if (dreamJob?.status === "running" || importJob?.status === "running") {

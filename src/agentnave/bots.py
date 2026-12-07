@@ -349,6 +349,20 @@ def default_shared_dir(bot: BotConfig | None = None, *, home: Path | None = None
     return default_bots_root(home) / SHARED_DIR_NAME
 
 
+def same_local_path(a: Path | str, b: Path | str) -> bool:
+    """Compare two local paths with current-OS semantics (preserving literal backslashes on POSIX)."""
+    pa, pb = Path(a), Path(b)
+    if not pa.is_absolute() or not pb.is_absolute():
+        return False
+    try:
+        ra, rb = pa.resolve(), pb.resolve()
+    except OSError:
+        return False
+    if sys.platform in ("darwin", "win32"):
+        return str(ra).casefold() == str(rb).casefold()
+    return ra == rb
+
+
 def log_paths(base: Path) -> list[Path]:
     """Regular log files in oldest-to-newest filename order, with escaping links omitted."""
     directory = resolve_within_dir(base, "logs")

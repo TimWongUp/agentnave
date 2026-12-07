@@ -117,17 +117,18 @@ fn real(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
 }
 
-/// Platform-aware physical path segments for overlap & duplicate directory checks.
-/// Canonicalizes the longest existing ancestor (so OS aliases like `/var` -> `/private/var` or
-/// case-different APFS/NTFS spellings resolve to the same prefix), then appends remaining parts.
+/// Platform-aware native OS path components for overlap & equality checks.
+/// Canonicalizes the longest existing ancestor (resolving OS aliases like `/var` -> `/private/var`
+/// and APFS/NTFS case spellings), preserves root components so `/` is never empty, and keeps
+/// literal backslashes intact inside POSIX filenames.
 fn physical_segments(path: &Path) -> Vec<String> {
     let mut existing = path.to_path_buf();
-    let mut tail: Vec<String> = Vec::new();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
     while !existing.exists() {
         let Some(name) = existing.file_name() else {
             break;
         };
-        tail.push(name.to_string_lossy().into_owned());
+        tail.push(name.to_os_string());
         let Some(parent) = existing.parent() else {
             break;
         };
@@ -138,20 +139,26 @@ fn physical_segments(path: &Path) -> Vec<String> {
     for part in tail.into_iter().rev() {
         full.push(part);
     }
-    let raw = full.to_string_lossy();
-    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
     let case_insensitive = cfg!(any(target_os = "macos", windows));
     let mut out = Vec::new();
-    if super::is_windows_drive(stripped) {
-        let drive = stripped.as_bytes()[0].to_ascii_lowercase() as char;
-        out.push(format!("{drive}:"));
-    }
-    for seg in super::path_segments(stripped) {
-        out.push(if case_insensitive {
-            seg.to_lowercase()
-        } else {
-            seg.to_owned()
-        });
+    for comp in full.components() {
+        match comp {
+            Component::Prefix(prefix) => {
+                let raw = prefix.as_os_str().to_string_lossy();
+                let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+                out.push(stripped.to_lowercase());
+            }
+            Component::RootDir => out.push("/".to_owned()),
+            Component::Normal(part) => {
+                let s = part.to_string_lossy();
+                out.push(if case_insensitive {
+                    s.to_lowercase()
+                } else {
+                    s.into_owned()
+                });
+            }
+            Component::CurDir | Component::ParentDir => {}
+        }
     }
     out
 }
@@ -165,7 +172,20 @@ pub(crate) fn dirs_overlap(a: &Path, b: &Path) -> bool {
     sa.starts_with(&sb) || sb.starts_with(&sa)
 }
 
-fn dirs_same(a: &Path, b: &Path) -> bool {
+pub(crate) fn dirs_same(a: &Path, b: &Path) -> bool {
+    if !a.is_absolute() || !b.is_absolute() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(ma), Ok(mb)) = (fs::symlink_metadata(a), fs::symlink_metadata(b)) {
+            if !plain_entry(&ma) || !plain_entry(&mb) {
+                return false;
+            }
+            return ma.dev() == mb.dev() && ma.ino() == mb.ino();
+        }
+    }
     let sa = physical_segments(a);
     let sb = physical_segments(b);
     !sa.is_empty() && sa == sb
@@ -218,6 +238,9 @@ pub(crate) fn safe_bot_dir(dir: &Path, home: &Path) -> Result<(), String> {
     let raw = dir.to_string_lossy();
     if !dir.is_absolute() || !absolute(&raw) {
         return Err("Bot 目录必须是当前平台的绝对路径且不含 `.` / `..`".into());
+    }
+    if dir.parent().is_none() || dir.file_name().is_none() {
+        return Err("Bot 目录不能是文件系统根目录".into());
     }
     if dir
         .components()
@@ -331,12 +354,17 @@ fn save_bots_doc(root: &Path, doc: &BotsFile) -> Result<(), StoreError> {
     write_atomic(root, BOTS_FILE, &value).map_err(StoreError::internal)
 }
 
-fn save_rooms_doc(root: &Path, doc: &BotRoomsFile) -> Result<(), StoreError> {
+fn validate_rooms_doc(doc: &BotRoomsFile) -> Result<Value, StoreError> {
     let value = serde_json::to_value(doc)
         .map_err(|err| StoreError::internal(format!("序列化 {ROOMS_FILE} 失败：{err}")))?;
     let raw = serde_json::to_string_pretty(&value)
         .map_err(|err| StoreError::internal(format!("序列化 {ROOMS_FILE} 失败：{err}")))?;
     validate_rooms(&raw).map_err(StoreError::bad_request)?;
+    Ok(value)
+}
+
+fn save_rooms_doc(root: &Path, doc: &BotRoomsFile) -> Result<(), StoreError> {
+    let value = validate_rooms_doc(doc)?;
     write_atomic(root, ROOMS_FILE, &value).map_err(StoreError::internal)
 }
 
@@ -545,7 +573,7 @@ fn seat_matches_room_config(
     seat: &Value,
     room: &BotRoomConfig,
     bot: &BotConfig,
-    expected_cwd_key: &str,
+    expected_cwd: &Path,
 ) -> bool {
     if seat["room_id"].as_str() != Some(room.id.as_str()) {
         return false;
@@ -561,11 +589,11 @@ fn seat_matches_room_config(
         return false;
     }
     let seat_cwd = seat["cwd"].as_str().unwrap_or_default();
-    if dir_key(seat_cwd) != expected_cwd_key {
+    if !dirs_same(Path::new(seat_cwd), expected_cwd) {
         return false;
     }
     let seat_bot_dir = seat["bot_dir"].as_str().unwrap_or_default();
-    if dir_key(seat_bot_dir) != dir_key(&bot.dir) {
+    if !dirs_same(Path::new(seat_bot_dir), Path::new(&bot.dir)) {
         return false;
     }
     let opts = seat.get("provider_options").and_then(Value::as_object);
@@ -573,12 +601,8 @@ fn seat_matches_room_config(
     if model != Some(bot.model.as_str()) {
         return false;
     }
-    let effort_key = match bot.provider {
-        Provider::Claude => "effort",
-        Provider::Codex => "reasoning_effort",
-        Provider::Antigravity => "thought_level",
-    };
-    let seat_effort = opts.and_then(|o| o.get(effort_key)).and_then(Value::as_str);
+    // Python `_bot_provider_options` stores the reasoning level under `"effort"` for all providers.
+    let seat_effort = opts.and_then(|o| o.get("effort")).and_then(Value::as_str);
     if seat_effort != bot.effort.as_deref() {
         return false;
     }
@@ -596,8 +620,7 @@ fn conversation_matches_room(
     let Some(first_bot) = room.bots.first().and_then(|id| bots_by_id.get(id.as_str())) else {
         return false;
     };
-    let expected_cwd = room.cwd.as_deref().unwrap_or(first_bot.dir.as_str());
-    let expected_cwd_key = dir_key(expected_cwd);
+    let expected_cwd = Path::new(room.cwd.as_deref().unwrap_or(first_bot.dir.as_str()));
     let mut seen = HashSet::new();
     for seat in seats {
         let Some(seat_id) = seat["id"].as_str() else {
@@ -609,7 +632,7 @@ fn conversation_matches_room(
         let Some(bot) = bots_by_id.get(seat_id) else {
             return false;
         };
-        if !seat_matches_room_config(seat, room, bot, &expected_cwd_key) {
+        if !seat_matches_room_config(seat, room, bot, expected_cwd) {
             return false;
         }
     }
@@ -876,7 +899,7 @@ pub(crate) fn save_bot(root: &Path, home: &Path, payload: &Value) -> Result<Valu
             )));
         }
     }
-    // Validate `bot-rooms.json` before modifying `bots.json` when renaming a Bot.
+    // Validate updated `bot-rooms.json` before modifying `bots.json` when renaming a Bot.
     let mut renamed_rooms: Option<BotRoomsFile> = None;
     if let Some(orig) = original_id.as_deref()
         && orig != id
@@ -896,6 +919,7 @@ pub(crate) fn save_bot(root: &Path, home: &Path, payload: &Value) -> Result<Valu
             }
         }
         if changed {
+            validate_rooms_doc(&rooms_doc)?;
             renamed_rooms = Some(rooms_doc);
         }
     }
@@ -918,6 +942,7 @@ pub(crate) fn save_bot(root: &Path, home: &Path, payload: &Value) -> Result<Valu
         write_persona(dir_path, provider.persona_filename(), text)?;
     }
 
+    let previous_bots = file.clone();
     let bot = BotConfig {
         id: id.clone(),
         name,
@@ -937,8 +962,11 @@ pub(crate) fn save_bot(root: &Path, home: &Path, payload: &Value) -> Result<Valu
     }
     save_bots_doc(root, &file)?;
 
-    if let Some(rooms_doc) = renamed_rooms {
-        save_rooms_doc(root, &rooms_doc)?;
+    if let Some(rooms_doc) = renamed_rooms
+        && let Err(err) = save_rooms_doc(root, &rooms_doc)
+    {
+        let _ = save_bots_doc(root, &previous_bots);
+        return Err(err);
     }
 
     Ok(bot_view(&bot))
@@ -947,6 +975,10 @@ pub(crate) fn save_bot(root: &Path, home: &Path, payload: &Value) -> Result<Valu
 fn deletable_bot_dir(bot_dir: &Path, home: &Path, remaining_bots: &[BotConfig]) -> Option<PathBuf> {
     let bots_root = default_bots_root_in(home);
     if !plain_dir(&bots_root) || !plain_dir(bot_dir) {
+        return None;
+    }
+    let parent = bot_dir.parent()?;
+    if !dirs_same(parent, &bots_root) {
         return None;
     }
     let name = bot_dir.file_name()?;
@@ -990,8 +1022,9 @@ pub(crate) fn delete_bot(
         .iter()
         .position(|b| b.id == id)
         .ok_or_else(|| StoreError::not_found(format!("找不到 Bot `{id}`")))?;
-    // Read & validate `bot-rooms.json` before modifying `bots.json` to avoid partial commits.
+    // Read & pre-validate updated `bot-rooms.json` before modifying `bots.json`.
     let mut rooms_doc = read_rooms(root)?;
+    let previous_bots = file.clone();
     let removed = file.bots.remove(pos);
 
     let before = rooms_doc.rooms.len();
@@ -1011,9 +1044,14 @@ pub(crate) fn delete_bot(
             !room.bots.is_empty()
         }
     });
+    let write_rooms = rooms_changed || rooms_doc.rooms.len() != before;
+    if write_rooms {
+        validate_rooms_doc(&rooms_doc)?;
+    }
     save_bots_doc(root, &file)?;
-    if rooms_changed || rooms_doc.rooms.len() != before {
-        save_rooms_doc(root, &rooms_doc)?;
+    if write_rooms && let Err(err) = save_rooms_doc(root, &rooms_doc) {
+        let _ = save_bots_doc(root, &previous_bots);
+        return Err(err);
     }
 
     if remove_dir && let Some(target) = deletable_bot_dir(Path::new(&removed.dir), home, &file.bots)
@@ -1216,6 +1254,7 @@ pub(crate) fn read_memory_overview(
     let normalized_bot = bot_id.map(trim).filter(|s| !s.is_empty());
     let (target_dir, profile_limit_bytes) =
         resolve_memory_target(root, home, normalized_bot, scope)?;
+    check_no_escaping_symlinks(&target_dir, home).map_err(StoreError::bad_request)?;
     let profile_raw = read_regular_bytes(&target_dir, &["PROFILE.md"]).unwrap_or_default();
     let profile_bytes = profile_raw.len();
     let profile = String::from_utf8_lossy(&profile_raw).into_owned();
@@ -1259,6 +1298,8 @@ pub(crate) fn recall_local(
     }
     let private_dir = PathBuf::from(&bot.dir);
     let shared_dir = shared_dir_for_bot(Some(&bot), home);
+    check_no_escaping_symlinks(&private_dir, home).map_err(StoreError::bad_request)?;
+    check_no_escaping_symlinks(&shared_dir, home).map_err(StoreError::bad_request)?;
     let mut matches: Vec<(String, Value)> = Vec::new();
     for (scope, dir) in [("private", private_dir), ("shared", shared_dir)] {
         let paths = log_paths(&dir);

@@ -92,12 +92,13 @@ const ChatBotRooms = (() => {
       r.items.set(room.id, rec);
     }
     const runtime = r.runtime[room.id];
+    const active = Boolean(runtime?.running || runtime?.starting);
     const waiting = runtime?.pending_prompts?.length || 0;
     const on = roomIdOf(state.selected) === room.id;
     AN.setClass(rec.el, `gi bot-room-item${on ? " on" : ""}`);
     AN.setAttr(rec.el, "aria-current", on ? "true" : null);
     // the icon rail has no room for the body, so its icon carries the state
-    AN.setAttr(rec.el, "data-state", waiting ? "waiting" : runtime?.running ? "running" : null);
+    AN.setAttr(rec.el, "data-state", waiting ? "waiting" : active ? "running" : null);
     AN.setAttr(rec.el, "href", AN.href(path(room.id)));
     AN.setAttr(rec.el, "title", `${room.title} · ${kindLabel(room.kind)}`);
     if (rec.kind !== room.kind) {
@@ -107,7 +108,7 @@ const ChatBotRooms = (() => {
     AN.setText(rec.label, room.title);
     rec.count.hidden = room.kind === "direct";
     AN.setText(rec.count, String(room.bots.length));
-    rec.running.hidden = !runtime?.running;
+    rec.running.hidden = !active;
     rec.waiting.hidden = !waiting;
     AN.setText(rec.waiting, String(waiting));
     AN.setAttr(rec.waiting, "title", L(`${waiting} 个权限请求待回答`, `${waiting} permission requests waiting`));
@@ -410,7 +411,7 @@ const ChatBotRooms = (() => {
           button("button.bot-unqueue", { title: label, "aria-label": label }, () => void cancel(message.id), "×"));
       }));
     }
-    d.stop.hidden = !runtime?.running;
+    d.stop.hidden = !(runtime?.running || runtime?.starting);
     d.send.disabled = r.sending;
     const error = r.error || runtime?.last_error || "";
     d.error.hidden = !error;

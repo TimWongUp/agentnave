@@ -366,8 +366,17 @@ test("memory center renders Dream proposal for explicit approval and warns when 
         forget_fact_ids: ["f-00000001"],
         summary_text: "合并 2 条全局日志",
       },
+      import_job: {
+        key: "shared",
+        scope: "shared",
+        bot: "reviewer",
+        invocation_id: "inv-import",
+        status: "failed",
+        error: "导入失败",
+      },
     }),
     "/app/bots/memory/apply-dream": { ok: true, profile_updated: true },
+    "/app/bots/memory/dismiss-import": { ok: true },
     "/app/bots/delete": { ok: true, removed_dir: false },
   });
   assert.match(page.$(".bot-dream-preview").textContent, /精简后的全局档案/);
@@ -381,8 +390,17 @@ test("memory center renders Dream proposal for explicit approval and warns when 
     dream_id: "dream-1",
     expected_dir: "/tmp/bots/_shared",
   }]);
+  await page.click(".bot-import-dismiss");
+  assert.deepEqual(bodies(page, "/app/bots/memory/dismiss-import"), [{ scope: "shared" }]);
   await page.click(".bot-delete");
   page.$("dialog.bot-dialog input[name=remove_dir]").check();
   await page.click("dialog.bot-dialog .bot-dialog-ok");
   assert.match(page.$(".bot-toast").textContent, /已保留/);
+});
+
+test("stop button is shown while a room round is starting", async () => {
+  const page = await office(runtime({ running: false, starting: true }));
+  assert.equal(page.$(".bot-stop").hidden, false);
+  await page.click(".bot-stop");
+  assert.deepEqual(bodies(page, "/app/bots/rooms/cancel"), [{ room_id: "squad" }]);
 });

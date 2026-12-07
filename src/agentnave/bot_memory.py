@@ -31,6 +31,7 @@ from agentnave.bots import (
     ensure_safe_memory_root,
     log_paths,
     resolve_within_dir,
+    same_local_path,
 )
 from agentnave.locks import lock_file
 from agentnave.members import data_root as app_data_root
@@ -290,7 +291,7 @@ def apply_memory_proposals_to_dir(
 ) -> MemoryApplyResult:
     result = MemoryApplyResult()
     when = _now(now)
-    shared = shared_dir if shared_dir is not None else private.parent / SHARED_DIR_NAME
+    shared = shared_dir if shared_dir is not None else default_shared_dir()
     local_logs: list[str] = []
     queued: dict[Literal["private", "shared"], list[PendingMemory]] = {"private": [], "shared": []}
     for proposal in proposals:
@@ -699,6 +700,7 @@ def apply_dream_result(
     data_root: Path | None = None,
     expected_profile_sha: str | None = None,
     dream_id: str | None = None,
+    expected_dir: str | None = None,
 ) -> dict[str, object]:
     _ = scope_key
     changes: dict[Path, bytes] = {}
@@ -717,6 +719,8 @@ def apply_dream_result(
     when = _now()
     forgotten: set[str] = set()
     with bot_dir_lock(bot_dir, data_root):
+        if expected_dir is not None and not same_local_path(bot_dir, expected_dir):
+            raise ValueError("Bot memory directory changed since Dream started; re-run Dream.")
         updates_path = resolve_within_dir(bot_dir, "updates.json")
         current_updates = _read_regular(updates_path)
         updates: list[DreamUpdate] = (

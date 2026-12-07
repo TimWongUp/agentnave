@@ -1168,6 +1168,43 @@ log("eof_clean_exit")
         })
     );
 
+    let alpha_dir = home.join(".agentnave-bots").join("alpha");
+    // Missing expected_dir / expected_profile_sha or blank new_profile must be rejected.
+    let missing_guard = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/memory/apply-dream",
+        Some("1"),
+        json!({
+            "bot": "alpha",
+            "scope": "private",
+            "fact_ids": ["f-00000002"],
+            "dream_id": "dream-1"
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    assert_eq!(missing_guard.status, 400);
+
+    let blank_profile = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/memory/apply-dream",
+        Some("1"),
+        json!({
+            "bot": "alpha",
+            "scope": "private",
+            "new_profile": "   ",
+            "fact_ids": ["f-00000002"],
+            "expected_dir": alpha_dir,
+            "expected_profile_sha": "abc123",
+            "dream_id": "dream-1"
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    assert_eq!(blank_profile.status, 400);
+
     let apply = parse_body(&request_with(
         &ctx,
         "POST",
@@ -1177,6 +1214,8 @@ log("eof_clean_exit")
             "bot": "alpha",
             "scope": "private",
             "fact_ids": ["f-00000002"],
+            "expected_dir": alpha_dir,
+            "expected_profile_sha": "abc123",
             "dream_id": "dream-1"
         })
         .to_string()
@@ -1342,6 +1381,14 @@ fn parse_dream_output_requires_structured_json_and_rejects_plain_text() {
     assert!(super::client::parse_dream_output("- 纯文本新档案\n").is_none());
     assert!(super::client::parse_dream_output("{\"summary_text\": \"only summary\"}").is_none());
     assert!(super::client::parse_dream_output("   ").is_none());
+
+    // Blank new_profile alongside forget_fact_ids normalizes to None so PROFILE.md is never wiped.
+    let forget_only = super::client::parse_dream_output(
+        "{\"new_profile\": \"\", \"forget_fact_ids\": [\"f-12345678\"]}",
+    )
+    .unwrap();
+    assert!(forget_only.new_profile.is_none());
+    assert_eq!(forget_only.forget_fact_ids, vec!["f-12345678"]);
 }
 
 #[test]
@@ -1357,25 +1404,27 @@ fn store_rejects_overlapping_dirs_corrupt_rooms_on_delete_and_multibyte_log_line
     let runtime = BotRuntime::default();
     let ctx = test_ctx(&root, &home, &runtime);
 
-    // 2. Reject current-platform non-absolute paths (e.g. Windows drive on Unix).
+    // 2. Reject filesystem root `/` and current-platform non-absolute paths (e.g. Windows drive on Unix).
     #[cfg(unix)]
     {
-        let win_bot = json!({
-            "id": "winpath",
-            "description": "bad",
-            "provider": "claude",
-            "account": "a1",
-            "model": "sonnet",
-            "dir": r"C:\bots\winpath",
-        });
-        let resp = request_with(
-            &ctx,
-            "POST",
-            "/app/bots/save",
-            Some("1"),
-            win_bot.to_string().as_bytes(),
-        );
-        assert_eq!(resp.status, 400);
+        for bad_path in ["/", r"C:\bots\winpath"] {
+            let bad_bot = json!({
+                "id": "badpath",
+                "description": "bad",
+                "provider": "claude",
+                "account": "a1",
+                "model": "sonnet",
+                "dir": bad_path,
+            });
+            let resp = request_with(
+                &ctx,
+                "POST",
+                "/app/bots/save",
+                Some("1"),
+                bad_bot.to_string().as_bytes(),
+            );
+            assert_eq!(resp.status, 400, "bad_path={bad_path}");
+        }
     }
 
     // 3. Create parent bot, then verify nested child dir & case-alias dir are rejected.
@@ -1487,6 +1536,142 @@ fn store_rejects_overlapping_dirs_corrupt_rooms_on_delete_and_multibyte_log_line
         b"",
     ));
     assert_eq!(shared_for_none["dir"], shared_for_custom["dir"]);
+
+    // 6. POSIX literal backslash in a custom parent directory must never alias a default bot dir.
+    #[cfg(unix)]
+    {
+        let victim_dir = home.join(".agentnave-bots").join("victim");
+        fs::create_dir_all(&victim_dir).unwrap();
+        let weird_parent = home.join(r".agentnave-bots\");
+        let weird_dir = weird_parent.join("victim");
+        fs::create_dir_all(&weird_dir).unwrap();
+        assert!(!store::dirs_same(&weird_dir, &victim_dir));
+        let r3 = request_with(
+            &ctx,
+            "POST",
+            "/app/bots/save",
+            Some("1"),
+            json!({
+                "id": "weird",
+                "description": "backslash parent",
+                "provider": "claude",
+                "account": "a1",
+                "model": "sonnet",
+                "dir": weird_dir,
+            })
+            .to_string()
+            .as_bytes(),
+        );
+        assert_eq!(r3.status, 200);
+        let del = parse_body(&request_with(
+            &ctx,
+            "POST",
+            "/app/bots/delete",
+            Some("1"),
+            json!({ "id": "weird", "remove_dir": true })
+                .to_string()
+                .as_bytes(),
+        ));
+        assert_eq!(del["removed_dir"], false);
+        assert!(
+            victim_dir.is_dir(),
+            "unrelated default dir must never be deleted"
+        );
+        assert!(weird_dir.is_dir());
+
+        // Symlinked ancestor directory is rejected by read_memory_overview & recall_local.
+        let outside = temp.path().join("outside-parent");
+        fs::create_dir_all(outside.join("secret-bot")).unwrap();
+        fs::write(outside.join("secret-bot").join("PROFILE.md"), "secret").unwrap();
+        let linked_root = home.join("linked-anc");
+        std::os::unix::fs::symlink(&outside, &linked_root).unwrap();
+        let linked_bot_dir = linked_root.join("secret-bot");
+        fs::write(
+            root.join("bots.json"),
+            json!({
+                "version": 1,
+                "bots": [{
+                    "id": "linkedbot",
+                    "description": "linked",
+                    "provider": "claude",
+                    "account": "a1",
+                    "model": "sonnet",
+                    "dir": linked_bot_dir
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mem_resp = request_with(
+            &ctx,
+            "GET",
+            "/app/bots/memory?scope=private&bot=linkedbot",
+            None,
+            b"",
+        );
+        assert_eq!(mem_resp.status, 400);
+        let rec_resp = request_with(
+            &ctx,
+            "GET",
+            "/app/bots/memory/recall?bot=linkedbot&query=secret",
+            None,
+            b"",
+        );
+        assert_eq!(rec_resp.status, 400);
+    }
+
+    // 7. Rename that would produce duplicate room members fails BEFORE mutating bots.json.
+    fs::write(
+        root.join("bots.json"),
+        json!({
+            "version": 1,
+            "bots": [{
+                "id": "old-bot",
+                "description": "old",
+                "provider": "claude",
+                "account": "a1",
+                "model": "sonnet",
+                "dir": home.join(".agentnave-bots").join("old-bot")
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        root.join("bot-rooms.json"),
+        json!({
+            "version": 1,
+            "rooms": [{
+                "id": "dup-room",
+                "kind": "group",
+                "title": "Dup",
+                "bots": ["old-bot", "target-bot"],
+                "access": "read"
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let bad_rename = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/save",
+        Some("1"),
+        json!({
+            "original_id": "old-bot",
+            "id": "target-bot",
+            "description": "renamed",
+            "provider": "claude",
+            "account": "a1",
+            "model": "sonnet",
+            "dir": home.join(".agentnave-bots").join("old-bot")
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    assert_eq!(bad_rename.status, 400);
+    assert!(store::find_bot(&root, "old-bot").is_ok());
+    assert!(store::find_bot(&root, "target-bot").is_err());
 }
 
 #[test]
@@ -1528,9 +1713,10 @@ fn merge_wait_overflow_reassembles_fragmented_prompts_and_live_promotes_stage() 
     assert_eq!(prompts.len(), 1);
     assert_eq!(prompts[0]["prompt_id"], "p-long");
 
-    // Live tail promotes running seat stage from reading -> working.
+    // Live tail promotes running seat stage from reading -> working ONLY when round_id matches.
     let mut room = super::client::RoomRuntime::new("dm");
     room.conversation_id = Some("conv-live".to_owned());
+    room.active_round_id = Some("round-2".to_owned());
     room.running = true;
     room.seat_stages
         .insert("alpha".to_owned(), "reading".to_owned());
@@ -1540,9 +1726,19 @@ fn merge_wait_overflow_reassembles_fragmented_prompts_and_live_promotes_stage() 
     let mut conv_map = std::collections::HashMap::new();
     conv_map.insert(
         "alpha".to_owned(),
-        json!({ "output": "正在回复中...", "doing": "message" }),
+        json!({ "output": "上轮残留...", "doing": "message" }),
     );
-    live_seats.insert("conv-live".to_owned(), conv_map);
+    live_seats.insert(
+        "conv-live".to_owned(),
+        (Some("round-1".to_owned()), conv_map.clone()),
+    );
+    let stale_snap = runtime.snapshot_rooms_with_live(&live_seats);
+    assert_eq!(stale_snap["rooms"]["dm"]["seat_stages"]["alpha"], "reading");
+
+    live_seats.insert(
+        "conv-live".to_owned(),
+        (Some("round-2".to_owned()), conv_map),
+    );
     let snap = runtime.snapshot_rooms_with_live(&live_seats);
     assert_eq!(snap["rooms"]["dm"]["seat_stages"]["alpha"], "working");
 }

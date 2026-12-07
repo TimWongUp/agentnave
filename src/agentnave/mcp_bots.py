@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import uuid
 from dataclasses import replace
@@ -27,7 +28,6 @@ from agentnave.bot_memory import (
     list_log_facts,
     list_pending,
     prepare_dream,
-    profile_fingerprint,
     promote_facts_to_shared,
     recall_memories,
     resolve_pending,
@@ -39,11 +39,11 @@ from agentnave.bots import (
     BotRoomConfig,
     build_bot_context,
     default_shared_dir,
-    dir_key,
     ensure_safe_memory_root,
     read_bot_rooms,
     read_bots,
     resolve_within_dir,
+    same_local_path,
     verify_bot_account,
 )
 from agentnave.collab.service import worker_cli_command
@@ -517,17 +517,16 @@ def _verify_existing_bot_room(
     expected_cwd = Path(room.cwd) if room.cwd else bots_by_id[room.bots[0]].local_dir()
     if not expected_cwd.is_dir():
         raise ToolError(f"Bot room working directory does not exist: {expected_cwd}")
-    expected_cwd_key = dir_key(str(expected_cwd))
     for seat in state.seats:
         bot = bots_by_id[seat.id]
         expected_options, _ = _bot_provider_options(bot)
         if (
             seat.access != room.access
-            or dir_key(seat.cwd) != expected_cwd_key
+            or not same_local_path(seat.cwd, expected_cwd)
             or seat.provider != bot.provider
             or seat.account != bot.account
             or dict(seat.provider_options) != expected_options
-            or dir_key(seat.bot_dir or "") != dir_key(str(bot.local_dir()))
+            or not same_local_path(seat.bot_dir or "", bot.local_dir())
         ):
             raise ToolError(
                 f"Bot room {room.id!r} configuration changed since conversation {group_id!r} "
@@ -721,11 +720,11 @@ def _memory_target_dir(
     return bot_cfg.local_dir(), bot_cfg.id, limit, bot_cfg
 
 
-def _read_optional_text(path: Path) -> str:
+def _read_optional_bytes(path: Path) -> bytes:
     try:
-        return path.read_text(encoding="utf-8") if path.is_file() else ""
+        return path.read_bytes() if path.is_file() else b""
     except OSError:
-        return ""
+        return b""
 
 
 def _read_updates(target_dir: Path) -> list[dict[str, object]]:
@@ -767,6 +766,7 @@ async def bot_memory_action(
     summary_text: str | None = None,
     expected_profile_sha: str | None = None,
     dream_id: str | None = None,
+    expected_dir: str | None = None,
     wait: bool = False,
     manager_session_id: ManagerSessionId = None,
     *,
@@ -780,12 +780,13 @@ async def bot_memory_action(
         try:
             ensure_safe_memory_root(target_dir)
             profile_path = resolve_within_dir(target_dir, "PROFILE.md")
+            profile_raw = _read_optional_bytes(profile_path)
             return {
                 "scope": scope,
                 "bot": bot,
                 "dir": str(target_dir),
-                "profile": _read_optional_text(profile_path),
-                "profile_sha": profile_fingerprint(target_dir),
+                "profile": profile_raw.decode("utf-8", "ignore"),
+                "profile_sha": hashlib.sha256(profile_raw).hexdigest(),
                 "profile_limit_bytes": profile_limit,
                 "facts": list_log_facts(target_dir),
                 "pending": list_pending(target_dir),
@@ -846,6 +847,7 @@ async def bot_memory_action(
                 data_root=root,
                 expected_profile_sha=expected_profile_sha,
                 dream_id=dream_id,
+                expected_dir=expected_dir,
             )
         except (OSError, TimeoutError, ValueError) as exc:
             raise ToolError(str(exc)) from exc
