@@ -1207,6 +1207,28 @@ log("eof_clean_exit")
     );
     assert_eq!(blank_profile.status, 400);
 
+    // Trailing space in expected_dir must be preserved verbatim (never trimmed to match `alpha`).
+    #[cfg(unix)]
+    {
+        let trailing_space = request_with(
+            &ctx,
+            "POST",
+            "/app/bots/memory/apply-dream",
+            Some("1"),
+            json!({
+                "bot": "alpha",
+                "scope": "private",
+                "fact_ids": ["f-00000002"],
+                "expected_dir": format!("{} ", alpha_dir.display()),
+                "expected_profile_sha": "abc123",
+                "dream_id": "dream-1"
+            })
+            .to_string()
+            .as_bytes(),
+        );
+        assert_eq!(trailing_space.status, 409);
+    }
+
     let apply = parse_body(&request_with(
         &ctx,
         "POST",

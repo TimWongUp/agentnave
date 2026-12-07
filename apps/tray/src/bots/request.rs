@@ -599,8 +599,7 @@ fn post_memory_dream(ctx: &RequestContext<'_>, payload: &Value) -> Response {
     };
     let Some(target_dir) = res["target_dir"]
         .as_str()
-        .map(trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| !trim(s).is_empty())
         .map(str::to_owned)
     else {
         return Response::error(500, "本地服务未返回整理目标目录");
@@ -646,9 +645,11 @@ fn post_memory_apply_dream(ctx: &RequestContext<'_>, payload: &Value) -> Respons
         Ok(target) => target,
         Err(err) => return store_error(err),
     };
-    let expected_dir = match req_nonblank(payload, "expected_dir") {
-        Ok(d) => d,
-        Err(reply) => return reply,
+    let Some(expected_dir) = payload["expected_dir"]
+        .as_str()
+        .filter(|s| !trim(s).is_empty())
+    else {
+        return Response::error(400, "缺少有效参数 `expected_dir`");
     };
     if !store::dirs_same(Path::new(expected_dir), &target_dir) {
         return Response::error(409, "目标记忆目录已变更，请重新整理记忆后再批准");
