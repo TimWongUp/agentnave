@@ -310,27 +310,13 @@ class Conversations(ConversationStore):
     ) -> Round:
         with self._writing(group_id):
             group = self._group(group_id)
-            if bot_contexts or bot_dirs:
-                for sid in set(bot_contexts or ()) | set(bot_dirs or ()):
-                    if sid in group.seats:
-                        group.seats[sid] = replace(
-                            group.seats[sid],
-                            bot_context=(
-                                bot_contexts[sid]
-                                if bot_contexts and sid in bot_contexts
-                                else group.seats[sid].bot_context
-                            ),
-                            bot_dir=(
-                                bot_dirs[sid]
-                                if bot_dirs and sid in bot_dirs
-                                else group.seats[sid].bot_dir
-                            ),
-                        )
             state = self.records[group_id].state
             # The identity may come from the argument or the injected environment alike.
             session = self._manager_session(manager_session_id)
             if session is not None and session != state.manager_session:
                 raise ValueError(self._not_yours("Group", state.manager_session))
+            if group.active is not None:
+                raise ValueError("this group already has a running round; wait for or cancel it")
             if state.pending_review():
                 raise ValueError("answers are waiting for review; call decide_answers first")
             provider_health.check(
@@ -364,6 +350,23 @@ class Conversations(ConversationStore):
                 )
                 for item in self._resolve_forwards(forward, session)
             ]
+            previous_seats = dict(group.seats) if (bot_contexts or bot_dirs) else None
+            if bot_contexts or bot_dirs:
+                for sid in set(bot_contexts or ()) | set(bot_dirs or ()):
+                    if sid in group.seats:
+                        group.seats[sid] = replace(
+                            group.seats[sid],
+                            bot_context=(
+                                bot_contexts[sid]
+                                if bot_contexts and sid in bot_contexts
+                                else group.seats[sid].bot_context
+                            ),
+                            bot_dir=(
+                                bot_dirs[sid]
+                                if bot_dirs and sid in bot_dirs
+                                else group.seats[sid].bot_dir
+                            ),
+                        )
             group.entries.extend(added)
             try:
                 return super().run(
@@ -384,6 +387,9 @@ class Conversations(ConversationStore):
             except BaseException:
                 # An input rejection happens before the task entry is appended; keep the rollback
                 # conservative so a later failure could never drop committed entries.
+                if previous_seats is not None:
+                    group.seats.clear()
+                    group.seats.update(previous_seats)
                 if added and group.entries[-len(added) :] == added:
                     del group.entries[-len(added) :]
                 raise

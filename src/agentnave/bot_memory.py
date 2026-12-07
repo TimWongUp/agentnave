@@ -7,6 +7,7 @@ import json
 import os
 import re
 import stat
+import sys
 import time
 from collections.abc import Generator, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
@@ -492,31 +493,37 @@ def promote_facts_to_shared(
     return result
 
 
-def _open_recall_file(path: str, flags: int) -> int:
-    """Walk every directory by descriptor so a swapped symlink cannot redirect the open."""
-    anchor, *parents, leaf = Path(path).parts
-    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    directory = os.open(anchor, directory_flags)
-    try:
-        for part in parents:
-            child = os.open(part, directory_flags, dir_fd=directory)
+if sys.platform != "win32":
+
+    def _open_recall_file(path: str, flags: int) -> int:
+        """Walk every directory by descriptor so a swapped symlink cannot redirect the open."""
+        anchor, *parents, leaf = Path(path).parts
+        directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        directory = os.open(anchor, directory_flags)
+        try:
+            for part in parents:
+                child = os.open(part, directory_flags, dir_fd=directory)
+                os.close(directory)
+                directory = child
+            return os.open(leaf, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        finally:
             os.close(directory)
-            directory = child
-        return os.open(leaf, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-    finally:
-        os.close(directory)
 
 
 def _recall_file(path: Path) -> list[LogFact]:
-    if os.name == "nt" and path.resolve() != path:
-        return []
-    with open(path, "rb", opener=_open_recall_file if os.name != "nt" else None) as stream:
+    if sys.platform == "win32":
+        if path.resolve() != path:
+            return []
+        with open(path, "rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1:
+                return []
+            if path.resolve() != path or not os.path.samestat(opened, path.stat()):
+                return []
+            return list(_parse_facts(stream.read().decode("utf-8"), path))
+    with open(path, "rb", opener=_open_recall_file) as stream:
         opened = os.fstat(stream.fileno())
         if not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1:
-            return []
-        if os.name == "nt" and (
-            path.resolve() != path or not os.path.samestat(opened, path.stat())
-        ):
             return []
         return list(_parse_facts(stream.read().decode("utf-8"), path))
 

@@ -59,7 +59,8 @@ def _install_bot_fake_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         "elif 'RECALL_IN_ROOM' in task:\n"
         "    proc = subprocess.run(\n"
         "        [sys.executable, '-m', 'agentnave.collab.worker_cli', 'recall-memory', '--query', 'uv'],\n"
-        "        capture_output=True, text=True, check=False,\n"
+        "        capture_output=True, text=True, encoding='utf-8', errors='replace',\n"
+        "        env={**os.environ, 'PYTHONUTF8': '1'}, check=False,\n"
         "    )\n"
         "    reply = f'RECALL:{proc.returncode}:{proc.stdout.strip()}:{proc.stderr.strip()}'\n"
         "elif 'WRITE_MEMORIES' in task:\n"
@@ -915,6 +916,51 @@ async def test_start_bot_rejects_room_session_and_snapshots_bot_dir_mid_run(
         assert _payload(waited["updates"][0])["status"] == "succeeded"
         assert any("uv 管理环境" in f["text"] for f in list_log_facts(bots_root / "alpha"))
         assert list_log_facts(relocated_dir) == []
+
+        # 3) A rejected run_bot_room while a round is busy must not overwrite the running seat's
+        # bot_dir snapshot or leak its worker channel.
+        relocated_dir_2 = bots_root / "alpha-relocated-2"
+        relocated_dir_2.mkdir(parents=True)
+        (relocated_dir / "CLAUDE.md").write_text("ALPHA_PERSONA: relocated", encoding="utf-8")
+        (relocated_dir_2 / "CLAUDE.md").write_text("ALPHA_PERSONA: relocated2", encoding="utf-8")
+        busy_start = await client.call_tool(
+            "run_bot_room",
+            {
+                "room_id": "dm-alpha",
+                "prompt": "SLOW_WRITE WRITE_MEMORIES",
+                "wait": False,
+                "manager_session_id": "tray-busy-room",
+            },
+        )
+        assert not busy_start.is_error
+        busy_payload = _payload(busy_start.structured_content)
+        busy_group_id = str(busy_payload["group_id"])
+        busy_round_id = str(_payload(busy_payload["round"])["round_id"])
+
+        bots_doc["bots"][0]["dir"] = str(relocated_dir_2)
+        (data_dir / "bots.json").write_text(json.dumps(bots_doc), encoding="utf-8")
+
+        rejected_busy = await client.call_tool(
+            "run_bot_room",
+            {
+                "room_id": "dm-alpha",
+                "conversation_id": busy_group_id,
+                "prompt": "concurrent rejected turn",
+                "wait": False,
+                "manager_session_id": "tray-busy-room",
+            },
+        )
+        assert rejected_busy.is_error
+        assert "running round" in str(rejected_busy.content).lower()
+
+        busy_done = await client.call_tool(
+            "wait", {"ids": [busy_round_id], "manager_session_id": "tray-busy-room"}
+        )
+        assert not busy_done.is_error
+        assert any("uv 管理环境" in f["text"] for f in list_log_facts(relocated_dir))
+        assert list_log_facts(relocated_dir_2) == []
+        inv_list = _payload((await client.call_tool("list_invocations", {})).structured_content)
+        assert inv_list["restart_safe"] is True
 
 
 @pytest.mark.asyncio

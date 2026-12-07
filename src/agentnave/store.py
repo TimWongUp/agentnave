@@ -165,9 +165,6 @@ class TaskRecord(BaseModel):
     forward: list[str] = Field(default_factory=lambda: [])
     capture_incomplete: bool = False
     prompts: list[dict[str, object]] = Field(default_factory=list[dict[str, object]])
-    bot: str | None = None
-    bot_dir: str | None = None
-    room_id: str | None = None
 
 
 class Conversation(BaseModel):
