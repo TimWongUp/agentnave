@@ -24,6 +24,7 @@ DEFAULT_DREAM_LOG_BYTES = 12288
 SHARED_DIR_NAME = "_shared"
 _SHARED_LOG_WINDOW_BYTES = 2048
 _SLUG = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+_SEAT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 _RESERVED = {SHARED_DIR_NAME, "all", "everyone"}
 _WINDOWS_DRIVE = re.compile(r"[A-Za-z]:[/\\]")
 
@@ -31,6 +32,12 @@ _WINDOWS_DRIVE = re.compile(r"[A-Za-z]:[/\\]")
 def _slug(value: str) -> str:
     if not _SLUG.fullmatch(value) or value in _RESERVED:
         raise ValueError("expected a non-reserved slug of 1–64 lowercase ASCII characters")
+    return value
+
+
+def _seat_id(value: str) -> str:
+    if not _SEAT_ID.fullmatch(value) or value == "auto":
+        raise ValueError("expected a valid non-auto seat id of 1–128 ASCII characters")
     return value
 
 
@@ -81,6 +88,27 @@ class _VersionedDocument(_BotDocument):
         return value
 
 
+class BotTeamMember(_BotDocument):
+    kind: Literal["bot", "seat"]
+    id: Nonblank
+    description: str | None = None
+
+    @field_validator("description")
+    @classmethod
+    def short_description(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _short_text(value, 200)
+
+    @model_validator(mode="after")
+    def target_id_shape(self) -> BotTeamMember:
+        if self.kind == "bot":
+            _slug(self.id)
+        else:
+            _seat_id(self.id)
+        return self
+
+
 class BotConfig(_BotDocument):
     id: Slug
     name: str | None = None
@@ -93,11 +121,24 @@ class BotConfig(_BotDocument):
     profile_limit_bytes: MemoryLimit | None = None
     log_window_bytes: MemoryLimit | None = None
     references: list[Nonblank] = Field(default_factory=list, max_length=32)
+    team: list[BotTeamMember] = Field(default_factory=list, max_length=32)
 
     @field_validator("description")
     @classmethod
     def short_description(cls, value: str) -> str:
         return _short_text(value, 200)
+
+    @model_validator(mode="after")
+    def valid_team(self) -> BotConfig:
+        seen: set[tuple[str, str]] = set()
+        for member in self.team:
+            if member.kind == "bot" and member.id == self.id:
+                raise ValueError(f"bot {self.id!r} cannot list itself in team")
+            key = (member.kind, member.id)
+            if key in seen:
+                raise ValueError(f"duplicate team member {member.kind}:{member.id}")
+            seen.add(key)
+        return self
 
     def local_dir(self) -> Path:
         path = Path(self.dir)
@@ -419,6 +460,9 @@ def build_bot_context(
     shared_dir: Path | None = None,
     include_memory_hint: bool = True,
     recall_command: str | None = None,
+    dispatch_command: str | None = None,
+    team_entries: tuple[tuple[str, str, str, str], ...] = (),
+    allow_ask: bool = True,
 ) -> str:
     private = bot.local_dir()
     shared = shared_dir if shared_dir is not None else default_shared_dir(bot)
@@ -449,4 +493,28 @@ def build_bot_context(
         )
         if recall_command:
             blocks.append(f"需要查找旧记忆时，使用 `{recall_command}`。")
+    if dispatch_command and team_entries:
+        roster_lines = [
+            f"- [{escape(kind, quote=False)}] {escape(target_id, quote=False)}"
+            + (
+                f" ({escape(display_name, quote=False)})"
+                if display_name and display_name != target_id
+                else ""
+            )
+            + (f": {escape(desc, quote=False)}" if desc else "")
+            for kind, target_id, display_name, desc in team_entries
+        ]
+        blocks.extend(
+            [
+                "你可以将子任务单向派给下方团队名单里的成员（只能派给名单内对象，立即返回子任务号，不提供同步等待；派完本轮所有子任务后请正常结束本轮，待全部下级完成后服务会自动叫醒你并送回结果）。",
+                f"派活命令：`{dispatch_command}`（可选 `--kind bot|seat`、`--cwd <dir>`、`--access read|write`，默认只读；若本轮是被下级结果叫醒后再派新活，必须附 `--source-result <child_invocation_id>` 注明依据的结果）。",
+                "<bot_team>",
+                *roster_lines,
+                "</bot_team>",
+            ]
+        )
+    if not allow_ask:
+        blocks.append(
+            "注意：你作为被派出的下级任务，无法使用 `ask` 向 boss 提问；遇到信息不足时请做合理假设完成工作，并在结果中明确列出假设与阻塞项。"
+        )
     return "\n".join(blocks)

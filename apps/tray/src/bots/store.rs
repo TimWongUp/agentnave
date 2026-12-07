@@ -966,6 +966,7 @@ pub(crate) fn save_bot(root: &Path, home: &Path, payload: &Value) -> Result<Valu
         profile_limit_bytes,
         log_window_bytes,
         references,
+        team: Vec::new(),
     };
     match existing_pos {
         Some(pos) => file.bots[pos] = bot.clone(),

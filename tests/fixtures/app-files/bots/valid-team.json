@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "bots": [
+    {
+      "id": "video-bot",
+      "name": "视频 Bot",
+      "description": "负责统筹视频制作流程",
+      "provider": "claude",
+      "account": "clean-claude",
+      "model": "sonnet",
+      "dir": "/tmp/bots/video-bot",
+      "team": [
+        {
+          "kind": "bot",
+          "id": "explore-bot",
+          "description": "查资料与素材搜集"
+        },
+        {
+          "kind": "seat",
+          "id": "research-easy"
+        }
+      ]
+    },
+    {
+      "id": "explore-bot",
+      "name": "探索 Bot",
+      "description": "检索外部与仓库资料",
+      "provider": "codex",
+      "account": "clean-codex",
+      "model": "gpt-5.4",
+      "dir": "/tmp/bots/explore-bot"
+    }
+  ]
+}

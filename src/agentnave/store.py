@@ -150,6 +150,13 @@ class TaskRecord(BaseModel):
     bot_memory_mode: (
         Literal["auto", "shared_pending_only", "private_pending_only", "disabled"] | None
     ) = None
+    # Delegation tree lineage (ADR-0144 §8); None/empty on ordinary tasks.
+    invocation_id: str | None = None
+    parent_invocation_id: str | None = None
+    root_invocation_id: str | None = None
+    dispatched_by: str | None = None
+    delegation_depth: int | None = None
+    source_result_ids: list[str] = Field(default_factory=lambda: [])
     access: Literal["read", "write"] | None = None  # declared, never enforced
     isolation_id: str | None = None
     isolation_path: str | None = None

@@ -14,7 +14,7 @@ import tempfile
 import time
 import uuid
 from collections import deque
-from collections.abc import Callable, Container, Sequence
+from collections.abc import Awaitable, Callable, Container, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -158,6 +158,38 @@ class SteerBlockedByPromptError(ValueError):
 type InvocationUpdate = InvocationResult | InvocationError | NativePrompt | WorkerAskNotice
 
 
+@dataclass(frozen=True, slots=True)
+class TurnContinuation:
+    """Next turn to run under the same invocation_id, or an explicit terminal outcome."""
+
+    request: InvocationRequest | None = None
+    extra_env: dict[str, str] | None = None
+    terminal_result: InvocationResult | None = None
+
+
+type TurnCompleteCallback = Callable[[str, InvocationResult], Awaitable[TurnContinuation | None]]
+
+
+def _extract_private_secrets(extra_env: dict[str, str] | None) -> tuple[str, ...]:
+    return tuple(
+        value
+        for key, value in (extra_env or {}).items()
+        if len(value) >= 8
+        and re.search(r"TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIAL|AUTH", key, re.I)
+    )
+
+
+def _apply_extra_env(
+    prepared: PreparedCommand, extra_env: dict[str, str] | None
+) -> PreparedCommand:
+    if not extra_env:
+        return prepared
+    unkept = prepared.unkept
+    if unkept is not None:
+        unkept = replace(unkept, extra_env={**unkept.extra_env, **extra_env})
+    return replace(prepared, extra_env={**prepared.extra_env, **extra_env}, unkept=unkept)
+
+
 @dataclass(slots=True)
 class _InvocationRecord:
     request: InvocationRequest
@@ -218,6 +250,45 @@ class _InvocationRecord:
     encode_steer: Callable[[str], bytes] | None = None
     steer_audit: list[dict[str, object]] = field(default_factory=lambda: [])
     private_secrets: tuple[str, ...] = ()
+    awaiting_delegates: bool = False
+    on_cancel: Callable[[str], None] | None = None
+
+    def reset_for_next_turn(
+        self,
+        request: InvocationRequest,
+        *,
+        session_id: str | None,
+        extra_secrets: tuple[str, ...],
+        keep_stdin_open: bool,
+        prompt_encode: Callable[
+            [NativePrompt, str | None, str | None, dict[str, str] | None], bytes
+        ]
+        | None,
+        prompt_changed: Callable[[], None] | None,
+    ) -> None:
+        self.request = request
+        self.session_id = session_id or self.session_id
+        self.phase = InvocationPhase.PREPARING
+        self.end_seq = None
+        self.awaiting_delegates = False
+        self.terminal_event = asyncio.Event()
+        self.background_wait = BackgroundWaitTracker()
+        self.background_wait_changed = asyncio.Event()
+        self.background_only = False
+        self.background_reply = None
+        self.background_reminder_sent = False
+        self.progress = ProgressTracker()
+        self.prompts = PromptChannel()
+        if keep_stdin_open:
+            self.prompts.encode = prompt_encode
+            self.prompts.changed = prompt_changed
+        self.retry_since = None
+        self.retry_at = None
+        self.output_tail = ""
+        self.raw_progress_head = ""
+        self.output_event_type = None
+        if extra_secrets:
+            self.private_secrets = tuple(dict.fromkeys((*self.private_secrets, *extra_secrets)))
 
     def raise_worker_ask(self, notice: WorkerAskNotice) -> None:
         """Queue a controlled worker ask for the next wait and wake the inbox."""
@@ -236,14 +307,19 @@ class _InvocationRecord:
     def accepts_reminders(self) -> bool:
         """Whether a one-shot reminder still makes sense: the run is live and unsettled."""
         return (
-            self.phase != InvocationPhase.STOPPING
+            not self.awaiting_delegates
+            and self.phase != InvocationPhase.STOPPING
             and not self.terminal_event.is_set()
             and (self.task is None or not self.task.done())
         )
 
     def counts_silence(self) -> bool:
         """Whether quiet time counts toward the no-progress reminder (ADR-0116)."""
-        return not self.prompts.pending() and not self.background_wait.waiting
+        return (
+            not self.awaiting_delegates
+            and not self.prompts.pending()
+            and not self.background_wait.waiting
+        )
 
     def observe_background_tasks(self, state: BackgroundTasksState) -> None:
         if state.session_id:
@@ -822,6 +898,8 @@ class InvocationManager:
         isolated: bool = False,
         reserved_id: str | None = None,
         extra_env: dict[str, str] | None = None,
+        on_turn_complete: TurnCompleteCallback | None = None,
+        on_cancel: Callable[[str], None] | None = None,
     ) -> str:
         """Start one run; it owns claim (a reserve() result, taken here when omitted) from this
         call on and releases it once its process tree has ended. An isolated run (in an
@@ -831,23 +909,12 @@ class InvocationManager:
         try:
             adapter = get_adapter(request.provider)
             prepared = prepared if prepared is not None else self.prepare(request)
-            if extra_env:
-                unkept = prepared.unkept
-                if unkept is not None:
-                    unkept = replace(unkept, extra_env={**unkept.extra_env, **extra_env})
-                prepared = replace(
-                    prepared, extra_env={**prepared.extra_env, **extra_env}, unkept=unkept
-                )
+            prepared = _apply_extra_env(prepared, extra_env)
             supports_steer = adapter.supports_steer(request)
             if supports_steer and not prepared.keep_stdin_open:
                 prepared = replace(prepared, keep_stdin_open=True)
             invocation_id = reserved_id or str(uuid.uuid4())
-            private_secrets = tuple(
-                value
-                for key, value in (extra_env or {}).items()
-                if len(value) >= 8
-                and re.search(r"TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIAL|AUTH", key, re.I)
-            )
+            private_secrets = _extract_private_secrets(extra_env)
             record = _InvocationRecord(
                 request,
                 health_root=self.health_root,
@@ -858,21 +925,27 @@ class InvocationManager:
                 supports_steer=supports_steer,
                 encode_steer=adapter.encode_steer if supports_steer else None,
                 private_secrets=private_secrets,
+                on_cancel=on_cancel,
             )
             if prepared.keep_stdin_open:
                 record.prompts.encode = adapter.encode_prompt_answer
                 record.prompts.changed = lambda: self._prompts_changed(invocation_id)
             self._records[invocation_id] = record
             record.task = asyncio.create_task(
-                self._execute(record, adapter, prepared, invocation_id, on_settled)
+                self._execute(
+                    record,
+                    adapter,
+                    prepared,
+                    invocation_id,
+                    on_settled,
+                    initial_claim=claim,
+                    on_turn_complete=on_turn_complete,
+                )
             )
         except BaseException:
             if claim is not None:
                 release_and_remove(claim, Path(claim.name))
             raise
-        if claim is not None:
-            held = claim
-            record.task.add_done_callback(lambda _: release_and_remove(held, Path(held.name)))
         record.task.add_done_callback(lambda _: self._schedule_cleanup(invocation_id))
         if self.on_inbox_change is not None:
             record.task.add_done_callback(lambda _: self.on_inbox_change and self.on_inbox_change())
@@ -884,10 +957,12 @@ class InvocationManager:
         assert task is not None
         task.add_done_callback(lambda _: callback())
 
-    def reserve(self, request: InvocationRequest) -> IO[bytes] | None:
+    def reserve(
+        self, request: InvocationRequest, *, ignore_invocation_id: str | None = None
+    ) -> IO[bytes] | None:
         """Claim the request's native session for one run, across every server sharing the
         lock directory; release_and_remove removes it once the run ends."""
-        self.check_start(request)
+        self.check_start(request, ignore_invocation_id=ignore_invocation_id)
         if request.session_id is None or self.session_locks is None:
             return None
         identity = json.dumps([request.provider, request.session_id]).encode()
@@ -906,18 +981,47 @@ class InvocationManager:
             if record.task is not None and not record.task.done()
         }
 
-    def check_start(self, request: InvocationRequest) -> None:
+    def running_cli_ids(self) -> set[str]:
+        """Active invocations currently occupying a CLI slot (excludes parents sleeping on children)."""
+        return {
+            invocation_id
+            for invocation_id, record in self._records.items()
+            if record.task is not None and not record.task.done() and not record.awaiting_delegates
+        }
+
+    def set_awaiting_delegates(
+        self, invocation_id: str, awaiting: bool, *, doing: str | None = None
+    ) -> None:
+        record = self._records.get(invocation_id)
+        if record is None:
+            return
+        record.awaiting_delegates = awaiting
+        if awaiting:
+            record.doing = doing
+            record.doing_since = time.monotonic() if doing else None
+            record.progress.hold()
+        if self.on_inbox_change is not None:
+            self.on_inbox_change()
+
+    def cancel_event_of(self, invocation_id: str) -> asyncio.Event | None:
+        record = self._records.get(invocation_id)
+        return record.cancel_event if record is not None else None
+
+    def check_start(
+        self, request: InvocationRequest, *, ignore_invocation_id: str | None = None
+    ) -> None:
         if self._closed:
             raise RuntimeError("invocation manager is closed")
         if request.session_id is not None and any(
-            record.request.provider == request.provider
+            inv_id != ignore_invocation_id
+            and record.request.provider == request.provider
             and (
                 record.request.session_id == request.session_id
                 or record.session_id == request.session_id
             )
             and record.task is not None
             and not record.task.done()
-            for record in self._records.values()
+            for inv_id, record in self._records.items()
         ):
             raise ValueError(
                 "This native session already has an active invocation; wait or cancel it"
@@ -1223,6 +1327,9 @@ class InvocationManager:
                     "Could not deliver native prompt cancellation"
                 )
         record.cancel_event.set()
+        if record.on_cancel is not None:
+            with suppress(Exception):
+                record.on_cancel(invocation_id)
         result = await self.wait(invocation_id)
         if result is None:
             raise RuntimeError("cancelled invocation did not terminate")
@@ -1305,30 +1412,68 @@ class InvocationManager:
         prepared: PreparedCommand,
         invocation_id: str,
         on_settled: Callable[[str, InvocationStatus], None] | None = None,
+        *,
+        initial_claim: IO[bytes] | None = None,
+        on_turn_complete: TurnCompleteCallback | None = None,
     ) -> InvocationResult:
         outcome = InvocationStatus.FAILED
+        current_prepared = prepared
+        held_claim = initial_claim
+        locked_session = record.request.session_id if held_claim is not None else None
         try:
-            result = await self._run(record, adapter, prepared, invocation_id)
-            result = self._settle_session(record, result)
-            outcome = result.status
-            await self._keep_or_end(record, result)
-            reported = record.reported_model
-            if (
-                not reported
-                and not prepared.model_from_result_only
-                and getattr(adapter.session_model, "__func__", None)
-                is not AdapterHooks.session_model
-            ):
-                reported = await asyncio.to_thread(
-                    adapter.session_model,
-                    result.session_id,
-                    since=record.started_wall_at,
-                    home=Path(home)
-                    if (home := prepared.extra_env.get(adapter.account_env or ""))
-                    else None,
+            while True:
+                result = await self._run(record, adapter, current_prepared, invocation_id)
+                result = self._settle_session(record, result)
+                outcome = result.status
+                await self._keep_or_end(record, result)
+                reported = record.reported_model
+                if (
+                    not reported
+                    and not current_prepared.model_from_result_only
+                    and getattr(adapter.session_model, "__func__", None)
+                    is not AdapterHooks.session_model
+                ):
+                    reported = await asyncio.to_thread(
+                        adapter.session_model,
+                        result.session_id,
+                        since=record.started_wall_at,
+                        home=Path(home)
+                        if (home := current_prepared.extra_env.get(adapter.account_env or ""))
+                        else None,
+                    )
+                record.reported_model = reported
+                result = replace(result, reported_model=reported)
+                if on_turn_complete is None:
+                    return result
+                continuation = await on_turn_complete(invocation_id, result)
+                if continuation is None:
+                    return result
+                if continuation.terminal_result is not None:
+                    outcome = continuation.terminal_result.status
+                    return continuation.terminal_result
+                next_request = continuation.request
+                if next_request is None:
+                    return result
+                if next_request.session_id != locked_session:
+                    if held_claim is not None:
+                        release_and_remove(held_claim, Path(held_claim.name))
+                        held_claim = None
+                        locked_session = None
+                    held_claim = self.reserve(next_request, ignore_invocation_id=invocation_id)
+                    locked_session = next_request.session_id if held_claim is not None else None
+                next_prepared = self.prepare(next_request)
+                next_prepared = _apply_extra_env(next_prepared, continuation.extra_env)
+                if record.supports_steer and not next_prepared.keep_stdin_open:
+                    next_prepared = replace(next_prepared, keep_stdin_open=True)
+                record.reset_for_next_turn(
+                    next_request,
+                    session_id=next_request.session_id or next_prepared.session_id,
+                    extra_secrets=_extract_private_secrets(continuation.extra_env),
+                    keep_stdin_open=next_prepared.keep_stdin_open,
+                    prompt_encode=adapter.encode_prompt_answer,
+                    prompt_changed=lambda: self._prompts_changed(invocation_id),
                 )
-            record.reported_model = reported
-            return replace(result, reported_model=reported)
+                current_prepared = next_prepared
         except Exception:
             record.end_seq = record.end_seq or self._next_seq()
             logging.getLogger(__name__).exception("Unexpected invocation failure")
@@ -1344,7 +1489,10 @@ class InvocationManager:
                 ),
             )
         finally:
+            record.awaiting_delegates = False
             await self._keep_or_end(record, None)
+            if held_claim is not None:
+                release_and_remove(held_claim, Path(held_claim.name))
             if on_settled is not None:
                 try:
                     # Off the event loop: settlement runs git and takes repository locks.

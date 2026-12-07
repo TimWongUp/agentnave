@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "bots": [
+    {
+      "id": "video-bot",
+      "description": "负责统筹视频制作",
+      "provider": "claude",
+      "account": "clean-claude",
+      "model": "sonnet",
+      "dir": "/tmp/bots/video-bot",
+      "team": [
+        { "kind": "seat", "id": "research-easy" },
+        { "kind": "seat", "id": "research-easy" }
+      ]
+    }
+  ]
+}
