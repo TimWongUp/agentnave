@@ -4,6 +4,7 @@
 mod client;
 mod request;
 pub(crate) mod store;
+mod team;
 #[cfg(test)]
 mod tests;
 
@@ -71,6 +72,31 @@ impl Access {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TeamTargetKind {
+    Bot,
+    Seat,
+}
+
+impl TeamTargetKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Bot => "bot",
+            Self::Seat => "seat",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BotTeamMember {
+    pub kind: TeamTargetKind,
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BotConfig {
@@ -90,6 +116,8 @@ pub struct BotConfig {
     pub log_window_bytes: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub references: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub team: Vec<BotTeamMember>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -222,6 +250,49 @@ pub fn validate(raw: &str) -> Result<(), String> {
         }
         if bot.references.len() > 32 || bot.references.iter().any(|s| trim(s).is_empty()) {
             return Err(format!("{}: expected up to 32 nonblank references", bot.id));
+        }
+        if bot.team.len() > 32 {
+            return Err(format!("{}: expected up to 32 team members", bot.id));
+        }
+        let mut team_seen = HashSet::new();
+        for member in &bot.team {
+            match member.kind {
+                TeamTargetKind::Bot => {
+                    if !slug(&member.id) {
+                        return Err(format!(
+                            "{}: team bot id '{}' must be a valid slug",
+                            bot.id, member.id
+                        ));
+                    }
+                    if member.id == bot.id {
+                        return Err(format!("{}: bot cannot list itself in team", bot.id));
+                    }
+                }
+                TeamTargetKind::Seat => {
+                    if !crate::orchestration_roles::valid_id(&member.id) || member.id == "auto" {
+                        return Err(format!(
+                            "{}: team seat id '{}' must be a valid non-auto seat id",
+                            bot.id, member.id
+                        ));
+                    }
+                }
+            }
+            if let Some(desc) = &member.description
+                && !short(desc, 200)
+            {
+                return Err(format!(
+                    "{}: team member description must be 1–200 characters",
+                    bot.id
+                ));
+            }
+            if !team_seen.insert((member.kind, member.id.as_str())) {
+                return Err(format!(
+                    "{}: duplicate team member {}:{}",
+                    bot.id,
+                    member.kind.as_str(),
+                    member.id
+                ));
+            }
         }
     }
     Ok(())

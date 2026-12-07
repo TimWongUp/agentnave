@@ -625,3 +625,434 @@ fn historical_terminal_mode_tasks_project_as_ordinary_desks() {
 fn bot_room_host_label_is_localized() {
     assert_eq!(super::label(Some("bot-room")), "Bot 房间");
 }
+
+#[test]
+fn dispatch_trees_merge_turns_and_name_the_dispatching_bot() {
+    use serde_json::{Value, json};
+
+    let bot_task = |id: &str, time: &str, extra: Value| {
+        let mut task = json!({
+            "id": id, "provider": "claude", "model": "sonnet", "status": "succeeded",
+            "time": time, "elapsed_ms": 60_000, "prompt": format!("prompt {id}"),
+            "output": format!("output {id}"),
+        });
+        task.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        task
+    };
+    let snapshots = || {
+        vec![
+            origin_snapshot(
+                "c1",
+                "task",
+                json!({"mode": "task", "tasks": [
+                    bot_task("t1", "2026-12-07T01:00:00Z", json!({"thread": "th-video", "bot": "video-bot",
+                        "invocation_id": "inv-1", "root_invocation_id": "inv-1", "delegation_depth": 1})),
+                    bot_task("t2", "2026-12-07T01:10:00Z", json!({"thread": "th-video", "bot": "video-bot",
+                        "status": "running", "output": "", "invocation_id": "inv-1",
+                        "root_invocation_id": "inv-1", "delegation_depth": 1})),
+                    bot_task("plain", "2026-12-07T00:50:00Z", json!({})),
+                    bot_task("solo", "2026-12-07T00:55:00Z", json!({"invocation_id": "inv-solo"})),
+                ]}),
+            ),
+            origin_snapshot(
+                "c2",
+                "task",
+                json!({"mode": "task", "tasks": [
+                    bot_task("t3", "2026-12-07T01:02:00Z", json!({"thread": "th-explore", "bot": "explore-bot",
+                        "invocation_id": "inv-2", "parent_invocation_id": "inv-1",
+                        "root_invocation_id": "inv-1", "dispatched_by": "video-bot", "delegation_depth": 2})),
+                    bot_task("t4", "2026-12-07T01:03:00Z", json!({"thread": "th-seat", "seat": "explorer-easy",
+                        "role": "通用探索", "status": "failed", "error": "boom", "access": "write",
+                        "isolation_branch": "refs/heads/agentnave/x",
+                        "invocation_id": "inv-3", "parent_invocation_id": "inv-2", "root_invocation_id": "inv-1",
+                        "dispatched_by": "explore-bot", "delegation_depth": 3,
+                        "source_result_ids": ["inv-0"]})),
+                ]}),
+            ),
+        ]
+    };
+    let places = super::Places {
+        dirs: &[],
+        origins: &Default::default(),
+        projects: &Default::default(),
+        links: &[],
+        manual_projects: &[],
+        sidebar: &Default::default(),
+        titles: &Default::default(),
+        renamed: &Default::default(),
+    };
+    let res = super::respond(
+        "/app/chats/s-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        snapshots(),
+        true,
+        8,
+        &Default::default(),
+        &Default::default(),
+        &places,
+    );
+    let body: Value = serde_json::from_slice(&res.body).unwrap();
+    let nodes = body["delegations"].as_array().unwrap();
+    let ids: Vec<_> = nodes
+        .iter()
+        .map(|n| n["invocation_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["inv-1", "inv-2", "inv-3"]);
+
+    // One node for both turns: the first turn's dispatch, the latest turn's state.
+    let root = &nodes[0];
+    assert_eq!(root["turns"], 2);
+    assert_eq!(root["status"], "running");
+    assert_eq!(root["time"], "2026-12-07T01:00:00Z");
+    assert_eq!(root["message"], "c1:task:t1:prompt");
+    assert_eq!(root["prompt_preview"], "prompt t1");
+    assert_eq!(root["output_preview"], Value::Null);
+    assert_eq!(root["elapsed_ms"], 660_000);
+    assert_eq!(root["kind"], "bot");
+    assert_eq!(root["target"], "video-bot");
+    assert_eq!(root["desk"], "thread:th-video");
+
+    let seat = &nodes[2];
+    assert_eq!(seat["kind"], "seat");
+    assert_eq!(seat["target"], "explorer-easy");
+    assert_eq!(seat["label"], "通用探索");
+    assert_eq!(seat["depth"], 3);
+    assert_eq!(seat["dispatched_by"], "explore-bot");
+    assert_eq!(seat["access"], "write");
+    assert_eq!(seat["isolation_branch"], "agentnave/x");
+    assert_eq!(seat["source_result_ids"], json!(["inv-0"]));
+    assert_eq!(seat["status"], "failed");
+    assert_eq!(seat["error"], "boom");
+    assert_eq!(seat["conversation"], "c2");
+
+    let message = |id: &str| {
+        body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == id)
+            .unwrap_or_else(|| panic!("missing {id}"))
+            .clone()
+    };
+    let root_prompt = message("c1:task:t1:prompt");
+    assert_eq!(root_prompt["speaker"]["role"], "manager");
+    assert_eq!(root_prompt["delegation"]["invocation_id"], "inv-1");
+
+    // A bot's dispatch speaks as that bot, with its face, and opens its own thread.
+    let child = message("c2:task:t3:prompt");
+    assert_eq!(child["speaker"]["role"], "delegator");
+    assert_eq!(child["speaker"]["label"], "video-bot");
+    assert_eq!(child["speaker"]["provider"], "claude");
+    assert_eq!(child["speaker"]["desk"], "thread:th-video");
+    assert_eq!(child["delegation"]["depth"], 2);
+    assert_eq!(child["delegation"]["dispatched_by"], "video-bot");
+    assert_eq!(child["reply_to"], Value::Null);
+    let reply = message("c2:task:t3:result");
+    assert_eq!(reply["delegation"]["invocation_id"], "inv-2");
+    assert_eq!(reply["reply_to"], "c2:task:t3:prompt");
+
+    // Ordinary tasks carry no lineage and leave the list empty.
+    assert!(message("c1:task:plain:prompt").get("delegation").is_none());
+    let res = super::respond(
+        "/app/chats/s-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        vec![origin_snapshot(
+            "c1",
+            "task",
+            json!({"mode": "task", "tasks": [bot_task("plain", "2026-12-07T00:50:00Z", json!({}))]}),
+        )],
+        true,
+        8,
+        &Default::default(),
+        &Default::default(),
+        &places,
+    );
+    let body: Value = serde_json::from_slice(&res.body).unwrap();
+    assert_eq!(body["delegations"], json!([]));
+}
+
+fn delegation_body(snapshots: Vec<crate::data::snapshot::Snapshot>) -> serde_json::Value {
+    let places = super::Places {
+        dirs: &[],
+        origins: &Default::default(),
+        projects: &Default::default(),
+        links: &[],
+        manual_projects: &[],
+        sidebar: &Default::default(),
+        titles: &Default::default(),
+        renamed: &Default::default(),
+    };
+    let res = super::respond(
+        "/app/chats/s-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        snapshots,
+        true,
+        8,
+        &Default::default(),
+        &Default::default(),
+        &places,
+    );
+    serde_json::from_slice(&res.body).unwrap()
+}
+
+#[test]
+fn turns_saved_in_one_instant_order_by_turn_number_whatever_the_list_order() {
+    use serde_json::json;
+    let turn = |id: &str, extra: serde_json::Value| {
+        let mut task = json!({
+            "id": id, "provider": "claude", "model": "sonnet", "thread": "th-lead",
+            "bot": "lead", "time": "2026-12-07T01:00:00Z", "elapsed_ms": 0,
+            "prompt": format!("prompt {id}"), "output": format!("output {id}"),
+            "invocation_id": "inv-1", "root_invocation_id": "inv-1", "delegation_depth": 1,
+        });
+        task.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        task
+    };
+    let child = json!({
+        "id": "kid", "provider": "claude", "model": "sonnet", "status": "succeeded",
+        "time": "2026-12-07T01:00:00Z", "elapsed_ms": 0, "prompt": "p", "output": "o",
+        "bot": "solo", "invocation_id": "inv-2", "parent_invocation_id": "inv-1",
+        "root_invocation_id": "inv-1", "dispatched_by": "lead", "delegation_depth": 2,
+    });
+    let first = turn("t1", json!({"status": "succeeded"}));
+    let second = turn(
+        "t2",
+        json!({"status": "running", "output": "", "turn_index": 2}),
+    );
+    let closing = turn(
+        "t3",
+        json!({"status": "cancelled", "output": "", "prompt": "", "turn_index": 3}),
+    );
+    for tasks in [
+        vec![
+            first.clone(),
+            second.clone(),
+            closing.clone(),
+            child.clone(),
+        ],
+        vec![
+            closing.clone(),
+            second.clone(),
+            first.clone(),
+            child.clone(),
+        ],
+    ] {
+        let body = delegation_body(vec![origin_snapshot(
+            "c1",
+            "task",
+            json!({"mode": "task", "tasks": tasks}),
+        )]);
+        let root = &body["delegations"][0];
+        assert_eq!(root["invocation_id"], "inv-1");
+        assert_eq!(root["message"], "c1:task:t1:prompt");
+        assert_eq!(root["prompt_preview"], "prompt t1");
+        assert_eq!(root["status"], "cancelled");
+        // The closing record ends the run; it is no turn and shows no prompt.
+        assert_eq!(root["turns"], 2);
+        assert!(
+            body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|m| m["id"] != "c1:task:t3:prompt")
+        );
+    }
+}
+
+#[test]
+fn a_room_bot_seat_roots_the_tree_its_children_hang_from() {
+    use serde_json::{Value, json};
+    let room = origin_snapshot(
+        "room",
+        "show",
+        json!({
+            "mode": "show",
+            "created": "2026-12-07T00:59:00Z",
+            "seats": [{"id": "lead", "label": "lead", "provider": "claude", "model": "sonnet",
+                "role": "领队", "access": "read", "bot": "lead",
+                "identity": {"seat": "lead", "label": "领队"}}],
+            "messages": [
+                {"kind": "task", "speaker": "@host", "round": 1, "time": "2026-12-07T01:00:00Z", "text": "go"},
+                {"kind": "answer", "speaker": "lead", "round": 1, "time": "2026-12-07T01:05:00Z",
+                    "text": "FINAL", "invocation_id": "seat-run"},
+            ],
+            "rounds": [{"number": 1, "seats": [{"seat_id": "lead"}]}],
+            "round": {"number": 1, "status": "finished", "seats": [{"seat_id": "lead",
+                "status": "succeeded", "output": "FINAL", "invocation_id": "seat-run"}]},
+        }),
+    );
+    let tasks = origin_snapshot(
+        "kids",
+        "task",
+        json!({"mode": "task", "tasks": [{
+            "id": "kid", "provider": "claude", "model": "sonnet", "status": "succeeded",
+            "time": "2026-12-07T01:01:00Z", "elapsed_ms": 60_000, "prompt": "find", "output": "found",
+            "thread": "th-solo", "bot": "solo", "invocation_id": "inv-kid",
+            "parent_invocation_id": "seat-run", "root_invocation_id": "seat-run",
+            "dispatched_by": "lead", "delegation_depth": 2,
+        }]}),
+    );
+    let body = delegation_body(vec![room, tasks]);
+    let nodes = body["delegations"].as_array().unwrap();
+    let ids: Vec<_> = nodes.iter().map(|n| n["invocation_id"].clone()).collect();
+    assert_eq!(ids, [json!("seat-run"), json!("inv-kid")]);
+    let root = &nodes[0];
+    assert_eq!(root["depth"], 1);
+    assert_eq!(root["kind"], "bot");
+    assert_eq!(root["target"], "lead");
+    assert_eq!(root["conversation"], "room");
+    assert_eq!(root["message"], "room:round:1:lead:result");
+    assert_eq!(root["desk"], "seat:room:lead");
+    assert_eq!(root["status"], "succeeded");
+    // It began with its round.
+    assert!(
+        root["time"]
+            .as_str()
+            .unwrap()
+            .starts_with("2026-12-07T01:00:00")
+    );
+
+    let message = |id: &str| {
+        body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == id)
+            .unwrap_or_else(|| panic!("missing {id}"))
+            .clone()
+    };
+    let answer = message("room:round:1:lead:result");
+    assert_eq!(answer["delegation"]["invocation_id"], "seat-run");
+    assert_eq!(answer["delegation"]["depth"], 1);
+    // The room seat's child speaks as that seat, with its face and desk.
+    let child = message("kids:task:kid:prompt");
+    assert_eq!(child["speaker"]["role"], "delegator");
+    assert_eq!(child["speaker"]["provider"], "claude");
+    assert_eq!(child["speaker"]["model"], "sonnet");
+    assert_eq!(child["speaker"]["desk"], "seat:room:lead");
+    assert_eq!(message("room:entry:0")["delegation"], Value::Null);
+}
+
+#[test]
+fn a_room_bot_seat_roots_its_tree_while_running_and_when_absent() {
+    use serde_json::{Value, json};
+    let child_snap = || {
+        origin_snapshot(
+            "kids",
+            "task",
+            json!({"mode": "task", "tasks": [{
+                "id": "kid", "provider": "claude", "model": "sonnet", "status": "running",
+                "time": "2026-12-07T01:01:00Z", "elapsed_ms": 1_000, "prompt": "find", "output": "",
+                "thread": "th-solo", "bot": "solo", "invocation_id": "inv-kid",
+                "parent_invocation_id": "seat-run", "root_invocation_id": "seat-run",
+                "dispatched_by": "lead", "delegation_depth": 2,
+            }]}),
+        )
+    };
+    let seat_def = json!([{
+        "id": "lead", "label": "lead", "provider": "claude", "model": "sonnet",
+        "role": "领队", "access": "read", "bot": "lead",
+        "identity": {"seat": "lead", "label": "领队"}
+    }]);
+
+    // 1. Running / waiting on children: typing bubble anchors the root.
+    let running = origin_snapshot(
+        "room",
+        "show",
+        json!({
+            "mode": "show",
+            "created": "2026-12-07T00:59:00Z",
+            "seats": seat_def,
+            "messages": [
+                {"kind": "task", "speaker": "@host", "round": 1, "time": "2026-12-07T01:00:00Z", "text": "go"},
+            ],
+            "rounds": [{"number": 1, "seats": [{"seat_id": "lead"}]}],
+            "round": {"number": 1, "status": "running", "seats": [{"seat_id": "lead",
+                "status": "running", "output": "", "invocation_id": "seat-run"}]},
+        }),
+    );
+    let body = delegation_body(vec![running, child_snap()]);
+    assert_eq!(
+        body["delegations"][0]["message"],
+        "typing:seat:room:lead:room:lead"
+    );
+    let typing = body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == "typing:seat:room:lead:room:lead")
+        .expect("running room seat typing bubble");
+    assert_eq!(typing["kind"], "typing");
+    assert_eq!(typing["delegation"]["invocation_id"], "seat-run");
+    assert_eq!(typing["delegation"]["depth"], 1);
+
+    // 2. Uncommitted failure: notice message anchors the root.
+    let failed = origin_snapshot(
+        "room",
+        "show",
+        json!({
+            "mode": "show",
+            "created": "2026-12-07T00:59:00Z",
+            "seats": seat_def,
+            "messages": [
+                {"kind": "task", "speaker": "@host", "round": 1, "time": "2026-12-07T01:00:00Z", "text": "go"},
+            ],
+            "rounds": [{"number": 1, "seats": [{"seat_id": "lead"}]}],
+            "round": {"number": 1, "status": "running", "seats": [{"seat_id": "lead",
+                "status": "failed", "error": "boom", "invocation_id": "seat-run"}]},
+        }),
+    );
+    let body = delegation_body(vec![failed, child_snap()]);
+    assert_eq!(
+        body["delegations"][0]["message"],
+        "room:round:1:lead:result"
+    );
+    let notice = body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == "room:round:1:lead:result")
+        .expect("uncommitted failure notice");
+    assert_eq!(notice["kind"], "notice");
+    assert_eq!(notice["delegation"]["invocation_id"], "seat-run");
+
+    // 3. Committed absence (cancelled/failed): absent notice anchors the root.
+    let absent = origin_snapshot(
+        "room",
+        "show",
+        json!({
+            "mode": "show",
+            "created": "2026-12-07T00:59:00Z",
+            "seats": seat_def,
+            "messages": [
+                {"kind": "task", "speaker": "@host", "round": 1, "time": "2026-12-07T01:00:00Z", "text": "go"},
+                {"kind": "absent", "speaker": "lead", "round": 1, "time": "2026-12-07T01:02:00Z",
+                    "text": "（本轮未作答：已取消）", "invocation_id": "seat-run"},
+            ],
+            "rounds": [{"number": 1, "seats": [{"seat_id": "lead"}]}],
+            "round": {"number": 1, "status": "finished", "seats": [{"seat_id": "lead",
+                "status": "cancelled", "invocation_id": "seat-run"}]},
+        }),
+    );
+    let body = delegation_body(vec![absent, child_snap()]);
+    assert_eq!(body["delegations"][0]["message"], "room:entry:1");
+    assert_eq!(body["delegations"][0]["status"], "cancelled");
+    let absent_msg = body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == "room:entry:1")
+        .expect("committed absent notice");
+    assert_eq!(absent_msg["kind"], "notice");
+    assert_eq!(absent_msg["delegation"]["invocation_id"], "seat-run");
+    assert_eq!(
+        body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == "room:entry:0")
+            .unwrap()["delegation"],
+        Value::Null
+    );
+}

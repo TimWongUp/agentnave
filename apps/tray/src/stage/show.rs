@@ -1,4 +1,5 @@
 //! One meeting's director view projected onto members, desks, messages and its room.
+use super::group::{RoomRun, room_lineage};
 use super::*;
 use crate::data::body::{Field, project};
 
@@ -89,6 +90,19 @@ impl<'a> Show<'a> {
         (answering.len() < self.seats.len()).then_some(answering)
     }
 
+    /// The invocation of a bot seat's answer or run, which its delegated children name as
+    /// their parent (ADR-0144 §8); None for a seat that is no bot.
+    fn dispatcher(&self, run: &Value) -> Option<String> {
+        let seat = text(run, "seat_id");
+        let seat = if seat.is_empty() {
+            text(run, "speaker")
+        } else {
+            seat
+        };
+        self.seats.get(seat).and_then(|s| opt_text(s, "bot"))?;
+        opt_text(run, "invocation_id")
+    }
+
     /// What a seat goes by now: a running seat's tail may already name a newer model.
     fn current(&self, id: &str, seat: &'a Value) -> &'a Value {
         array(&self.view["round"], "seats")
@@ -118,6 +132,11 @@ fn entry_identity(seat: &Value, id: &str, entry: &Value) -> Value {
     let mut identity = identity_of(seat, id, entry);
     identity["identity"] = entry["identity"].clone();
     identity
+}
+
+/// A seat's answer to one round.
+fn result_id(conversation: &str, round: &Value, seat: &str) -> String {
+    format!("{conversation}:round:{round}:{seat}:result")
 }
 
 /// The status an absence reports, recognised from its text.
@@ -231,6 +250,26 @@ impl Group {
             );
             answered.insert(speaker);
             let prompted = entry["round"].as_u64().and_then(|r| show.round_start(r));
+            if let (Some(invocation), Some(seat)) = (show.dispatcher(entry), seat) {
+                let message_id = if kind == "answer" {
+                    result_id(&show.item.id, &entry["round"], speaker)
+                } else {
+                    format!("{}:entry:{index}", show.item.id)
+                };
+                self.record_room_delegation(
+                    show.item,
+                    &RoomRun {
+                        invocation: &invocation,
+                        seat,
+                        message: &message_id,
+                        desk: &seat_desk(&show.item.id, speaker),
+                        started: prompted,
+                        time: &time,
+                        status,
+                        output: text(entry, "text"),
+                    },
+                );
+            }
             self.desk_seat(
                 (&show.item.id, speaker),
                 &identity,
@@ -329,10 +368,13 @@ impl Group {
             }
         }
         if kind == "answer" {
-            msg["id"] = json!(format!(
-                "{conversation}:round:{}:{speaker_id}:result",
-                entry["round"],
-            ));
+            msg["id"] = json!(result_id(conversation, &entry["round"], speaker_id));
+        }
+        if matches!(kind, "answer" | "absent")
+            && let (Some(invocation), Some(seat)) =
+                (show.dispatcher(entry), show.seats.get(speaker_id))
+        {
+            msg["delegation"] = room_lineage(&invocation, seat);
         }
         project(&mut msg, entry, Field::Text);
         msg
@@ -484,6 +526,33 @@ impl Group {
             ),
             true,
         );
+        let desk = seat_desk(&item.id, id);
+        let dispatcher = show.dispatcher(run).filter(|_| committed.is_none());
+        if let Some(invocation) = &dispatcher {
+            let message_id = if status == "running" {
+                format!("typing:{desk}:{}:{id}", item.id)
+            } else {
+                result_id(&item.id, &json!(round), id)
+            };
+            if status == "running"
+                && let Some((_, typing)) = self.typing.get_mut(&message_id)
+            {
+                typing["delegation"] = room_lineage(invocation, seat);
+            }
+            self.record_room_delegation(
+                item,
+                &RoomRun {
+                    invocation,
+                    seat,
+                    message: &message_id,
+                    desk: &desk,
+                    started: show.round_start(round),
+                    time: &time,
+                    status,
+                    output: if skipped { "" } else { text(run, "output") },
+                },
+            );
+        }
         if self.include_messages
             && !skipped
             && (status == "review"
@@ -511,6 +580,9 @@ impl Group {
             msg["round"] = json!(round);
             msg["detail"] = json!(text(run, "error"));
             msg["focus"] = show.focus(id);
+            if let Some(invocation) = &dispatcher {
+                msg["delegation"] = room_lineage(invocation, seat);
+            }
             annotate_private(&mut msg, show, &identity);
             if answered {
                 project(&mut msg, run, Field::Output);

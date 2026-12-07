@@ -173,6 +173,7 @@
         badge(AN.cliName(bot.provider)),
         badge(bot.effort ? `${AN.modelName(bot.model)} · ${bot.effort}` : AN.modelName(bot.model)),
         account ? badge(account.label) : badge(L("账号缺失", "Account missing"), "bad"),
+        bot.team?.length > 0 && badge(L(`团队 ${bot.team.length}`, `Team ${bot.team.length}`)),
         bot.dir_exists === false && badge(L("目录缺失", "Folder missing"), "warning")),
       h("p.bot-persona", { title: bot.description }, line || bot.description),
       h("div.bot-actions", {},
@@ -298,6 +299,7 @@
     const persona = h("textarea", { name: "persona", spellcheck: "false" });
     persona.value = bot?.persona_text || "";
     const file = h("code");
+    const team = teamEditor(bot, () => id.value);
     // Typed once, an ID or folder stays as typed; until then they follow the name.
     let idTyped = Boolean(bot), dirTyped = Boolean(bot);
     const followDir = () => { if (!dirTyped) dir.value = id.value ? `${data.default_bots_root}/${id.value}` : ""; };
@@ -324,7 +326,7 @@
       if (open) open.ok.disabled = !valid;
     };
     name.addEventListener("input", () => { followName(); ready(); });
-    id.addEventListener("input", () => { idTyped = true; followDir(); ready(); });
+    id.addEventListener("input", () => { idTyped = true; followDir(); team.refresh(); ready(); });
     dir.addEventListener("input", () => { dirTyped = true; ready(); });
     description.addEventListener("input", ready);
     provider.addEventListener("change", () => { model.value = ""; effort.value = ""; followProvider(); ready(); });
@@ -343,13 +345,14 @@
         models,
         effortField,
         field(L("工作目录", "Folder"), dir),
+        team.node,
         h("label.bot-field.is-block", {}, h("span", {}, L("人设", "Persona"), " ", file), persona),
       ],
       confirm: L("保存", "Save"),
       submit: async () => {
         const body = {
           id: id.value, description: description.value.trim(), provider: provider.value, account: account.value,
-          model: model.value.trim(), dir: dir.value.trim(), persona_text: persona.value,
+          model: model.value.trim(), dir: dir.value.trim(), persona_text: persona.value, team: team.value(),
         };
         if (bot) body.original_id = bot.id;
         if (name.value.trim()) body.name = name.value.trim();
@@ -361,6 +364,61 @@
       },
     });
     ready();
+  }
+
+  // Whom the bot may dispatch to (ADR-0144 §8): other bots and AgentNave's own seats, never itself.
+  function teamEditor(bot, currentId) {
+    const members = (bot?.team || []).map((member) => ({ ...member }));
+    const seats = data.available_seats || [];
+    const key = (member) => `${member.kind}:${member.id}`;
+    const name = (member) => (member.kind === "bot" ? botName(member.id) : seats.find((seat) => seat.id === member.id)?.label || member.id);
+    const list = h("div.bot-team");
+    const target = h("select.bot-team-target", { name: "team_target", "aria-label": L("成员", "Member") });
+    const note = input("", { name: "team_note", maxlength: "200", placeholder: L("一句话简介", "One-line note"), "aria-label": L("一句话简介", "One-line note") });
+    const dirty = () => { if (open) open.dirty = true; };
+    const add = button(L("添加", "Add"), () => {
+      const [kind, ...rest] = target.value.split(":");
+      if (!target.value || !rest.length) return;
+      const text = note.value.trim();
+      members.push({ kind, id: rest.join(":"), ...(text ? { description: text } : {}) });
+      note.value = "";
+      dirty();
+      refresh();
+    }, {}, ".bot-team-add");
+    function row(member) {
+      const text = input(member.description, { maxlength: "200", placeholder: L("一句话简介", "One-line note"), "aria-label": L("一句话简介", "One-line note") });
+      text.className = "bot-team-note";
+      text.addEventListener("input", () => { member.description = text.value; });
+      return h("div.bot-team-row", { "data-member": key(member) },
+        badge(member.kind === "bot" ? "Bot" : L("工位", "Seat")),
+        h("span.bot-team-name", { title: member.id }, name(member)),
+        text,
+        button("×", () => {
+          members.splice(members.indexOf(member), 1);
+          dirty();
+          refresh();
+        }, { "aria-label": L("移除", "Remove") }, ".bot-team-remove"));
+    }
+    function refresh() {
+      list.replaceChildren(...members.map(row));
+      const own = new Set([bot?.id, currentId()].filter(Boolean));
+      const taken = new Set(members.map(key));
+      const bots = data.bots.filter((item) => !own.has(item.id) && !taken.has(`bot:${item.id}`));
+      const free = seats.filter((seat) => !taken.has(`seat:${seat.id}`));
+      const kept = target.value;
+      target.replaceChildren(
+        ...(bots.length ? [h("optgroup", { label: "Bot" }, ...bots.map((item) => h("option", { value: `bot:${item.id}` }, item.name || item.id)))] : []),
+        ...(free.length ? [h("optgroup", { label: L("AgentNave 工位", "AgentNave seats") }, ...free.map((seat) => h("option", { value: `seat:${seat.id}` }, seat.label || seat.id)))] : []));
+      const values = [...bots.map((item) => `bot:${item.id}`), ...free.map((seat) => `seat:${seat.id}`)];
+      target.value = values.includes(kept) ? kept : values[0] || "";
+      target.disabled = add.disabled = !values.length;
+    }
+    refresh();
+    return {
+      node: h("div.bot-field.is-block", {}, h("span", {}, L("团队名单", "Team")), list, h("div.bot-team-pick", {}, target, note, add)),
+      refresh,
+      value: () => members.map(({ kind, id, description }) => (description?.trim() ? { kind, id, description: description.trim() } : { kind, id })),
+    };
   }
 
   function deleteBot(bot) {

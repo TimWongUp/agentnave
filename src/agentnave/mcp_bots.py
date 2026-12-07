@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import uuid
+from collections.abc import Iterable
 from dataclasses import replace
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
@@ -19,7 +20,7 @@ from pydantic import AfterValidator, Field
 from agentnave import accounts, provider_health
 from agentnave import mcp_runtime as runtime
 from agentnave.account_limits import AccountCapacityError
-from agentnave.adapters import get_adapter
+from agentnave.bot_delegation import Hooks
 from agentnave.bot_memory import (
     IMPORT_EXPORT_PROMPT,
     apply_dream_result,
@@ -37,7 +38,6 @@ from agentnave.bots import (
     SHARED_DIR_NAME,
     BotConfig,
     BotRoomConfig,
-    build_bot_context,
     default_shared_dir,
     ensure_safe_memory_root,
     read_bot_rooms,
@@ -46,8 +46,6 @@ from agentnave.bots import (
     same_local_path,
     verify_bot_account,
 )
-from agentnave.collab.service import worker_cli_command
-from agentnave.collab.sidecar import ENV_PYTHON
 from agentnave.conversations import Conversations, TaskStart
 from agentnave.group import GroupSeat
 from agentnave.mcp_gather import deliver_gathered, gather_wait, until_gathered
@@ -78,7 +76,7 @@ from agentnave.members import (
     validate_provider_options,
 )
 from agentnave.models import InvocationRequest, validate_invocation_inputs
-from agentnave.store import BOT_ROOM_HOST, TaskRecord
+from agentnave.store import BOT_ROOM_HOST, TaskLineage, TaskRecord
 from agentnave.task_isolation import check_resumed_cwd_not_redirected, shares_work_tree
 from agentnave.task_start import READ_ONLY_APPLIED, check_session_account
 
@@ -254,24 +252,39 @@ async def _acquire_and_start_bot_task(
         reserved_id = str(uuid.uuid4())
         ws_id = manager_workspace or conversations.new_manager_session(manager_session_id) or ""
         shared_dir = default_shared_dir(bot)
+        delegation = conversations.collab.delegation
+        # Memory import and Dream runs only do their own work; they never dispatch.
+        spec = delegation.root_spec(bot, reserved_id) if bot_memory_mode == "auto" else None
+        memory_dirs = (bot.local_dir(), shared_dir)
         worker_env = await conversations.collab.register_worker_channel(
             invocation_id=reserved_id,
             workspace_id=ws_id,
             conversation_id="",
             isolated_root=isolated_root,
-            bot_memory=(bot.local_dir(), shared_dir),
+            bot_memory=memory_dirs,
+            delegation=spec,
         )
-        recall_cmd = f"{worker_cli_command(worker_env.get(ENV_PYTHON))} recall-memory --query <q>"
-        persona_filename = get_adapter(bot.provider).persona_filename
-        bot_context = build_bot_context(
-            bot,
-            persona_filename=persona_filename,
-            shared_dir=shared_dir,
-            include_memory_hint=include_memory_hint,
-            recall_command=recall_cmd,
+        bot_context = delegation.bot_context(
+            bot, spec, worker_env, include_memory_hint=include_memory_hint
         )
         request = replace(base_request, bot_context=bot_context)
         hold = replace(hold, request=replace(hold.request, bot_context=bot_context))
+        on_turn_complete = on_cancel = None
+        lineage = None
+        if spec is not None:
+            on_turn_complete, on_cancel = delegation.track(
+                reserved_id,
+                spec,
+                workspace_id=ws_id,
+                conversation_id="",
+                bot_memory=memory_dirs,
+                isolated_root=isolated_root,
+                allow_ask=True,
+                task_backed=True,
+            )
+            lineage = TaskLineage(
+                invocation_id=reserved_id, root_invocation_id=reserved_id, delegation_depth=1
+            )
         started = conversations.start_task(
             request,
             title if title is not None else _title_from_prompt(prompt),
@@ -289,13 +302,18 @@ async def _acquire_and_start_bot_task(
             bot=bot.id,
             bot_dir=str(bot.local_dir()),
             bot_memory_mode=bot_memory_mode,
+            lineage=lineage,
+            on_turn_complete=on_turn_complete,
+            on_cancel=on_cancel,
         )
         actual_ws = conversations.records[started.conversation_id].state.manager_session
         conversations.collab.sidecar.bind_conversation(
             started.invocation_id, started.conversation_id, workspace_id=actual_ws
         )
+        delegation.bind_conversation(started.invocation_id, started.conversation_id)
     except BaseException:
         if reserved_id is not None:
+            conversations.collab.delegation.untrack(reserved_id)
             conversations.collab.revoke_worker_channel(reserved_id)
         if hold is not None:
             await conversations.give_back_isolation(hold)
@@ -540,7 +558,7 @@ async def _prepare_room_seat_channels(
     target_ids: list[str],
     bots_by_id: dict[str, BotConfig],
     manager_session_id: str | None,
-) -> tuple[dict[str, str], dict[str, str], dict[str, tuple[str, dict[str, str]]]]:
+) -> tuple[dict[str, str], dict[str, str], dict[str, tuple[str, dict[str, str]]], dict[str, Hooks]]:
     record = conversations.records.get(group_id)
     ws_id = (
         (record.state.manager_session if record is not None else None)
@@ -550,39 +568,49 @@ async def _prepare_room_seat_channels(
     bot_contexts: dict[str, str] = {}
     bot_dirs: dict[str, str] = {}
     seat_channels: dict[str, tuple[str, dict[str, str]]] = {}
+    seat_hooks: dict[str, Hooks] = {}
     registered_ids: list[str] = []
+    delegation = conversations.collab.delegation
     try:
         for bot_id in target_ids:
             bot = bots_by_id[bot_id]
             local_dir = bot.local_dir()
-            shared_dir = default_shared_dir(bot)
+            memory_dirs = (local_dir, default_shared_dir(bot))
             reserved_id = str(uuid.uuid4())
+            spec = delegation.root_spec(bot, reserved_id)
             worker_env = await conversations.collab.register_worker_channel(
                 invocation_id=reserved_id,
                 workspace_id=ws_id,
                 conversation_id=group_id,
                 isolated_root=None,
-                bot_memory=(local_dir, shared_dir),
+                bot_memory=memory_dirs,
+                delegation=spec,
             )
             registered_ids.append(reserved_id)
-            recall_cmd = (
-                f"{worker_cli_command(worker_env.get(ENV_PYTHON))} recall-memory --query <q>"
-            )
-            persona_filename = get_adapter(bot.provider).persona_filename
-            bot_contexts[bot_id] = build_bot_context(
-                bot,
-                persona_filename=persona_filename,
-                shared_dir=shared_dir,
-                include_memory_hint=True,
-                recall_command=recall_cmd,
-            )
+            bot_contexts[bot_id] = delegation.bot_context(bot, spec, worker_env)
             bot_dirs[bot_id] = str(local_dir)
             seat_channels[bot_id] = (reserved_id, worker_env)
+            if spec is not None:
+                seat_hooks[bot_id] = delegation.track(
+                    reserved_id,
+                    spec,
+                    workspace_id=ws_id,
+                    conversation_id=group_id,
+                    bot_memory=memory_dirs,
+                    isolated_root=None,
+                    allow_ask=True,
+                    task_backed=False,
+                )
     except BaseException:
-        for rid in registered_ids:
-            conversations.collab.revoke_worker_channel(rid)
+        _release_room_channels(conversations, registered_ids)
         raise
-    return bot_contexts, bot_dirs, seat_channels
+    return bot_contexts, bot_dirs, seat_channels, seat_hooks
+
+
+def _release_room_channels(conversations: Conversations, reserved_ids: Iterable[str]) -> None:
+    for reserved_id in reserved_ids:
+        conversations.collab.delegation.untrack(reserved_id)
+        conversations.collab.revoke_worker_channel(reserved_id)
 
 
 def _open_bot_room_show(
@@ -662,9 +690,10 @@ async def run_bot_room(
         _verify_existing_bot_room(conversations, group_id, room, bots_by_id, target_ids)
     else:
         group_id, opened = _open_bot_room_show(conversations, room, bots_by_id, manager_session_id)
-    bot_contexts, bot_dirs, seat_channels = await _prepare_room_seat_channels(
+    bot_contexts, bot_dirs, seat_channels, seat_hooks = await _prepare_room_seat_channels(
         conversations, group_id, target_ids, bots_by_id, manager_session_id
     )
+    reserved_ids = [reserved_id for reserved_id, _env in seat_channels.values()]
     try:
         round_ = conversations.run(
             group_id,
@@ -679,18 +708,16 @@ async def run_bot_room(
             bot_contexts=bot_contexts,
             bot_dirs=bot_dirs,
             seat_channels=seat_channels,
+            seat_hooks=seat_hooks,
         )
     except KeyError as exc:
-        for reserved_id, _env in seat_channels.values():
-            conversations.collab.revoke_worker_channel(reserved_id)
+        _release_room_channels(conversations, reserved_ids)
         raise ToolError(f"Unknown bot room conversation_id: {group_id}") from exc
     except (ValueError, OSError) as exc:
-        for reserved_id, _env in seat_channels.values():
-            conversations.collab.revoke_worker_channel(reserved_id)
+        _release_room_channels(conversations, reserved_ids)
         raise ToolError(str(exc)) from exc
     except BaseException:
-        for reserved_id, _env in seat_channels.values():
-            conversations.collab.revoke_worker_channel(reserved_id)
+        _release_room_channels(conversations, reserved_ids)
         raise
     payload: ShowRunPayload = {
         "group_id": group_id,

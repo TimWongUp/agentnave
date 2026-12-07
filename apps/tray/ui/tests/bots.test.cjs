@@ -73,7 +73,7 @@ test("bots are listed, and a new one is saved with the folder and ID that follow
   await page.click(".bot-dialog-ok");
   assert.deepEqual(bodies(page, "/app/bots/save"), [{
     id: "doc-writer", description: "写文档", provider: "claude", account: "c1", model: "opus",
-    dir: "/home/.agentnave-bots/doc-writer", persona_text: "", name: "Doc Writer",
+    dir: "/home/.agentnave-bots/doc-writer", persona_text: "", team: [], name: "Doc Writer",
   }]);
   assert.equal(page.posts("/app/bots/save")[0].action, "1");
   assert.equal(page.api.hasDrafts(), false);
@@ -87,6 +87,43 @@ test("editing a bot keeps the settings the form does not show", async () => {
   assert.equal(body.original_id, "reviewer");
   assert.equal(body.profile_limit_bytes, 8192);
   assert.deepEqual(body.references, ["/notes.md"]);
+});
+
+test("a bot's team is picked from other bots and AgentNave seats, edited and saved", async () => {
+  const seats = [
+    { id: "doc-seat", label: "文档", source: "decision" },
+    { id: "review-main", label: "主审", source: "review" },
+  ];
+  const page = await settings({ "/app/bots": botsView({
+    available_seats: seats,
+    bots: [bot("reviewer", "老王", { team: [{ kind: "seat", id: "review-main", description: "主审" }] }), bot("coder", "小码")],
+  }) });
+  assert.match(page.$('.bot-card[data-bot="reviewer"] .bot-card-head').textContent, /团队 1/);
+  assert.doesNotMatch(page.$('.bot-card[data-bot="coder"] .bot-card-head').textContent, /团队/);
+  await page.click('.bot-card[data-bot="reviewer"] .bot-edit');
+  const options = () => page.$("dialog .bot-team-target").querySelectorAll("option").map((node) => node.value);
+  // Never itself, and nothing already listed.
+  assert.deepEqual(options(), ["bot:coder", "seat:doc-seat"]);
+  assert.equal(page.$('dialog .bot-team-row[data-member="seat:review-main"] .bot-team-name').textContent, "主审");
+  page.$('dialog .bot-team-row[data-member="seat:review-main"] .bot-team-note').type("看完整 diff");
+  page.$("dialog .bot-team-target").value = "bot:coder";
+  page.$("dialog [name=team_note]").type("写代码");
+  await page.click("dialog .bot-team-add");
+  assert.deepEqual(options(), ["seat:doc-seat"]);
+  await page.click('dialog .bot-team-row[data-member="seat:review-main"] .bot-team-remove');
+  assert.deepEqual(options(), ["seat:doc-seat", "seat:review-main"]);
+  page.$("dialog .bot-team-target").value = "seat:doc-seat";
+  await page.click("dialog .bot-team-add");
+  await page.click(".bot-dialog-ok");
+  assert.deepEqual(bodies(page, "/app/bots/save")[0].team, [
+    { kind: "bot", id: "coder", description: "写代码" },
+    { kind: "seat", id: "doc-seat" },
+  ]);
+  // Emptied, the team is saved as an empty list.
+  await page.click('.bot-card[data-bot="reviewer"] .bot-edit');
+  await page.click('dialog .bot-team-row[data-member="seat:review-main"] .bot-team-remove');
+  await page.click(".bot-dialog-ok");
+  assert.deepEqual(bodies(page, "/app/bots/save")[1].team, []);
 });
 
 test("deleting a bot keeps its folder unless the box is ticked", async () => {

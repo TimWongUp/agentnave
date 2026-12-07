@@ -1,6 +1,9 @@
 use super::*;
 
+mod delegation;
 mod tasks;
+
+pub(super) use delegation::{Delegation, RoomRun, room_lineage};
 
 impl Group {
     pub(super) fn new(id: String) -> Self {
@@ -38,6 +41,7 @@ impl Group {
             handover_to: Vec::new(),
             handover_from: Vec::new(),
             handover_links: Vec::new(),
+            delegations: BTreeMap::new(),
         }
     }
     /// A workspace a boss opened by handing over: only that boss, no desks or conversations yet.
@@ -433,6 +437,7 @@ impl Group {
         self.messages.clear();
         self.typing.clear();
         self.rooms.clear();
+        self.delegations.clear();
         for index in 0..self.sources.len() {
             let snapshot = &snapshots[self.sources[index]];
             if snapshot.item.mode == "task" {
@@ -441,6 +446,7 @@ impl Group {
                 self.show(snapshot);
             }
         }
+        self.name_delegators();
         self.finish_messages();
         if include_messages {
             self.push_handover_messages();
@@ -727,7 +733,12 @@ fn finish_message(msg: &mut Value, prompts: &BTreeMap<(String, String), Value>) 
             json!([{"key": "@boss", "handle": "@boss"}])
         };
     }
-    if msg["speaker"]["role"] != "manager" || msg["kind"] == "instruction" {
+    // A bot's dispatch opens its thread just as boss's task does.
+    let sender = matches!(
+        msg["speaker"]["role"].as_str(),
+        Some("manager" | "delegator")
+    );
+    if !sender || msg["kind"] == "instruction" {
         if msg["thread"]["kind"] == "room" {
             msg["reply_to"] = prompts
                 .get(&(conversation, msg["round"].to_string()))

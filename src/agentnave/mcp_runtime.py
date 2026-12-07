@@ -9,7 +9,7 @@ import os
 import shutil
 import sys
 import time
-from collections import Counter, defaultdict
+from collections import Counter
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -434,8 +434,8 @@ class Runtime:
         self.active_inbox_waits: set[str | None] = set()
         self.active_waits: Counter[str | None] = Counter()
         self.cancelling: set[str] = set()
-        # Serializes each boss's write starts across auto isolation (keyed by inbox key).
-        self.writer_starts: defaultdict[str | None, asyncio.Lock] = defaultdict(asyncio.Lock)
+        # Serializes each boss's write starts across auto isolation (shared with bot delegation).
+        self.writer_starts = self.conversations.writer_locks
         self.inbox_snapshot = InboxSnapshot(data_root(), os.getpid())
         self.inbox_tracker = InboxTracker()
         self.wait_tasks = WaitTaskStore()

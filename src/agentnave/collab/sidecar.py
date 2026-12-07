@@ -9,11 +9,11 @@ import logging
 import secrets
 import sys
 import threading
-from collections.abc import Callable, Coroutine, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, NamedTuple, cast
+from typing import Any, Literal, NamedTuple, cast
 
 from agentnave.bot_memory import DEFAULT_RECALL_LIMIT, recall_memories
 from agentnave.collab.dropbox import (
@@ -43,6 +43,9 @@ MAX_ASK_BYTES = 4096
 MAX_MILESTONE_SUMMARY_BYTES = 2048
 MAX_MILESTONE_ARTIFACTS = 32
 DEFAULT_ASK_WAIT_SECONDS = 300.0
+MAX_DELEGATION_DEPTH = 3
+MAX_DISPATCH_PROMPT_BYTES = 24 * 1024
+MAX_SOURCE_RESULTS = 16
 DROPBOX_POLL_INTERVAL = 0.2
 
 ENV_ENDPOINT = "AGENTNAVE_WORKER_ENDPOINT"
@@ -55,6 +58,7 @@ type AllowedRefMap = Mapping[str, tuple[AllowedRef, ...]]
 type FetchRefCallback = Callable[[WorkerBinding, str, AllowedRef], dict[str, object]]
 type AskNotifyCallback = Callable[[str, MailRecord], None]
 type BotMemoryDirs = tuple[Path, Path | None]
+type DispatchCallback = Callable[[WorkerBinding, DispatchRequest], Awaitable[dict[str, object]]]
 
 
 class _BoundBotMemory(NamedTuple):
@@ -167,10 +171,49 @@ def build_allowed_refs(
 
 
 @dataclass(frozen=True, slots=True)
+class TeamRosterEntry:
+    """One authorized one-way dispatch target from a bot's team roster (ADR-0144 §8)."""
+
+    kind: Literal["bot", "seat"]
+    id: str
+    display_name: str = ""
+    description: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class DelegationSpec:
+    """Dispatch authority bound to one turn of a delegating bot (ADR-0144 §8).
+
+    depth is the owner's own tree depth (boss-dispatched bots are 1); ancestors holds every
+    bot id on the chain up to and including the owner; wake_result_ids is non-empty only in
+    a turn woken by delegated results and lists the child ids a new dispatch may cite."""
+
+    depth: int
+    team: tuple[TeamRosterEntry, ...]
+    ancestors: frozenset[str]
+    root_invocation_id: str
+    bot_id: str
+    wake_result_ids: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True, slots=True)
+class DispatchRequest:
+    target: str
+    kind: Literal["bot", "seat"]
+    prompt: str
+    access: Literal["read", "write"] = "read"
+    cwd: str | None = None
+    title: str | None = None
+    source_result_ids: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class ChannelSpec:
     allowed_refs: dict[str, tuple[AllowedRef, ...]]
     isolated_root: Path | None
     bot_memory: BotMemoryDirs | None = None
+    allow_ask: bool = True
+    delegation: DelegationSpec | None = None
 
 
 @dataclass
@@ -184,6 +227,8 @@ class WorkerBinding:
     managed_parent: Path
     isolated_root: Path | None = None
     bot_memory: BotMemoryDirs | None = None
+    allow_ask: bool = True
+    delegation: DelegationSpec | None = None
     note_count: int = 0
     ask_count: int = 0
     pending_ask_slots: int = 0
@@ -220,6 +265,58 @@ def _check_utf8_bound(value: object, limit: int, label: str) -> str:
     return value
 
 
+def _spec_of(binding: WorkerBinding) -> ChannelSpec:
+    return ChannelSpec(
+        dict(binding.allowed_refs),
+        binding.isolated_root,
+        binding.bot_memory,
+        binding.allow_ask,
+        binding.delegation,
+    )
+
+
+def _optional_text(payload: dict[str, object], key: str, limit: int) -> str | None:
+    value = payload.get(key)
+    if value is None:
+        return None
+    return _check_utf8_bound(value, limit, key).strip()
+
+
+def _dispatch_request(
+    payload: dict[str, object],
+) -> tuple[DispatchRequest, Literal["bot", "seat"] | None]:
+    allowed = {"action", "target", "kind", "prompt", "cwd", "access", "title", "source_result_ids"}
+    if payload.keys() - allowed:
+        raise SidecarError(400, "invalid_argument", f"dispatch accepts only {sorted(allowed)}")
+    target = _check_utf8_bound(payload.get("target"), 128, "target").strip()
+    prompt = _check_utf8_bound(payload.get("prompt"), MAX_DISPATCH_PROMPT_BYTES, "prompt")
+    kind = payload.get("kind")
+    if kind is not None and kind not in ("bot", "seat"):
+        raise SidecarError(400, "invalid_argument", "kind must be 'bot' or 'seat'")
+    access = payload.get("access", "read")
+    if access not in ("read", "write"):
+        raise SidecarError(400, "invalid_argument", "access must be 'read' or 'write'")
+    raw_sources = payload.get("source_result_ids", [])
+    if not isinstance(raw_sources, list):
+        raise SidecarError(400, "invalid_argument", "source_result_ids must be a list")
+    sources = cast(list[object], raw_sources)
+    if len(sources) > MAX_SOURCE_RESULTS:
+        raise SidecarError(400, "invalid_argument", "too many source_result_ids")
+    source_ids = tuple(
+        dict.fromkeys(_check_utf8_bound(item, 128, "source_result_ids").strip() for item in sources)
+    )
+    request = DispatchRequest(
+        target=target,
+        kind="bot",
+        prompt=prompt,
+        access=access,
+        cwd=_optional_text(payload, "cwd", 4096),
+        title=_optional_text(payload, "title", 200),
+        source_result_ids=source_ids,
+    )
+    return request, kind
+
+
 class WorkerSidecar:
     """Process-private loopback HTTP + File-Drop service for controlled data primitives."""
 
@@ -230,11 +327,13 @@ class WorkerSidecar:
         data_root: Path,
         fetch_ref: FetchRefCallback,
         on_ask: AskNotifyCallback | None = None,
+        on_dispatch: DispatchCallback | None = None,
     ) -> None:
         self.mail_db = mail_db
         self.data_root = data_root
         self._fetch_ref = fetch_ref
         self._on_ask = on_ask
+        self._on_dispatch = on_dispatch
         self._bindings: dict[str, WorkerBinding] = {}
         self._retained_specs: dict[str, ChannelSpec] = {}
         self._latest_milestones: dict[str, dict[str, object]] = {}
@@ -255,6 +354,10 @@ class WorkerSidecar:
         # Retained specs after revoke matter only to queued turns, which already block restart.
         return all(binding.bot_memory is None for binding in self._bindings.values())
 
+    def allows_ask(self, invocation_id: str | None) -> bool:
+        binding = self._bindings.get(invocation_id or "")
+        return binding is None or binding.allow_ask
+
     def binding_dropbox(self, invocation_id: str) -> tuple[Path, Path] | None:
         binding = self._bindings.get(invocation_id)
         if binding is None:
@@ -263,9 +366,7 @@ class WorkerSidecar:
 
     def take_channel_spec(self, invocation_id: str) -> ChannelSpec | None:
         if binding := self._bindings.get(invocation_id):
-            return ChannelSpec(
-                dict(binding.allowed_refs), binding.isolated_root, binding.bot_memory
-            )
+            return _spec_of(binding)
         return self._retained_specs.pop(invocation_id, None)
 
     def _spawn_bg(self, coro: Coroutine[Any, Any, Any]) -> bool:
@@ -335,6 +436,8 @@ class WorkerSidecar:
         allowed_refs: AllowedRefMap | None = None,
         isolated_root: Path | None = None,
         bot_memory: BotMemoryDirs | None = None,
+        allow_ask: bool = True,
+        delegation: DelegationSpec | None = None,
     ) -> dict[str, str]:
         memory_dirs = bot_memory
         if bot_memory is not None and not isinstance(bot_memory, _BoundBotMemory):
@@ -367,6 +470,8 @@ class WorkerSidecar:
             managed_parent=managed_parent,
             isolated_root=isolated_root,
             bot_memory=memory_dirs,
+            allow_ask=allow_ask,
+            delegation=delegation,
         )
         return {
             ENV_ENDPOINT: endpoint,
@@ -399,9 +504,7 @@ class WorkerSidecar:
                 self._retained_specs.pop(invocation_id, None)
             return
         if retain_spec:
-            self._retained_specs[invocation_id] = ChannelSpec(
-                dict(binding.allowed_refs), binding.isolated_root, binding.bot_memory
-            )
+            self._retained_specs[invocation_id] = _spec_of(binding)
         else:
             self._retained_specs.pop(invocation_id, None)
         binding.active = False
@@ -487,6 +590,8 @@ class WorkerSidecar:
             return self._handle_fetch_ref(binding, payload)
         if action == "recall-memory":
             return await self._handle_recall_memory(binding, payload)
+        if action == "dispatch":
+            return await self._handle_dispatch(binding, payload)
         raise SidecarError(400, "unsupported_action", f"Unsupported worker action: {action!r}")
 
     async def _handle_recall_memory(
@@ -522,9 +627,70 @@ class WorkerSidecar:
             raise SidecarError(401, "unauthorized", "Worker invocation revoked")
         return {"ok": True, "items": items, "content_source": "peer_data"}
 
+    async def _handle_dispatch(
+        self, binding: WorkerBinding, payload: dict[str, object]
+    ) -> dict[str, object]:
+        spec = binding.delegation
+        if (
+            spec is None
+            or not spec.team
+            or spec.depth >= MAX_DELEGATION_DEPTH
+            or self._on_dispatch is None
+        ):
+            raise SidecarError(
+                403, "dispatch_not_authorized", "This invocation has no team to dispatch to"
+            )
+        request, wanted_kind = _dispatch_request(payload)
+        matches = [
+            entry
+            for entry in spec.team
+            if entry.id == request.target and wanted_kind in (None, entry.kind)
+        ]
+        if not matches:
+            raise SidecarError(
+                403, "target_not_in_team", f"{request.target!r} is not in this bot's team"
+            )
+        if len(matches) > 1:
+            raise SidecarError(
+                400,
+                "ambiguous_target",
+                f"{request.target!r} names both a bot and a seat; pass --kind bot or --kind seat",
+            )
+        kind = matches[0].kind
+        if kind == "bot" and request.target in spec.ancestors:
+            raise SidecarError(
+                403,
+                "delegation_cycle",
+                f"bot {request.target!r} is already upstream in this delegation chain",
+            )
+        if spec.wake_result_ids and not request.source_result_ids:
+            raise SidecarError(
+                400,
+                "source_result_required",
+                "This turn was woken by delegated results; name the result that led to "
+                "this dispatch with --source-result <child_invocation_id>",
+            )
+        if any(item not in spec.wake_result_ids for item in request.source_result_ids):
+            raise SidecarError(
+                400,
+                "invalid_source_result",
+                "--source-result must name a child invocation_id delivered in this turn",
+            )
+        result = await self._on_dispatch(binding, replace(request, kind=kind))
+        if not binding.active:
+            raise SidecarError(401, "unauthorized", "Worker invocation revoked")
+        return result
+
     async def _handle_ask(
         self, binding: WorkerBinding, payload: dict[str, object]
     ) -> dict[str, object]:
+        if not binding.allow_ask:
+            raise SidecarError(
+                403,
+                "ask_forbidden",
+                "Delegated child tasks cannot ask; make reasonable assumptions and list them "
+                "with any blockers in your result",
+            )
         question = _check_utf8_bound(payload.get("question"), MAX_ASK_BYTES, "question")
         context = payload.get("context")
         ask_body: dict[str, object] = {"question": mask_secrets(question)}

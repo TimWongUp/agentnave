@@ -560,6 +560,18 @@ function jumpToMessage(mid) {
   }
   if (target) flash(target);
 }
+// Open a dispatched task where it is read and point at its prompt.
+function jumpToTask(id) {
+  const message = state.chat?.messages.find((m) => m.id === id);
+  if (!message) return;
+  const scope = tpScopeOf(message, state.ctx);
+  if (JSON.stringify(scope) !== JSON.stringify(state.drawer)) {
+    state.drawer = scope;
+    renderAll(state.chat);
+  }
+  const target = state.nodes.get(id)?.el;
+  if (target) flash(target);
+}
 // Scroll to the message playing, once its workspace and conversation are on screen.
 function playingMessage() {
   const job = state.locate;
@@ -672,12 +684,28 @@ function contextOf(c) {
       [...c.desks, ...(c.optimized?.desks || [])].flatMap((d) => (d.aliases || []).map((a) => [a, d.key])),
     ),
     rooms: new Map(c.rooms.map((r) => [r.id, r])),
+    ...delegationContext(c),
     fullRooms: new Set(c.rooms.filter(fullRoom).map((r) => r.id)),
     sources: new Set(
       c.messages
         .filter((m) => m.message_id)
         .map((m) => m.message_id),
     ),
+  };
+}
+// Bot dispatch trees (ADR-0144 §8): nodes by invocation, children by parent, and which of their
+// messages the window still lists.
+function delegationContext(c) {
+  const nodes = c.delegations || [];
+  const delegationChildren = new Map();
+  for (const node of nodes) {
+    const parent = node.parent_invocation_id;
+    if (parent) delegationChildren.set(parent, [...(delegationChildren.get(parent) || []), node]);
+  }
+  return {
+    delegations: new Map(nodes.map((node) => [node.invocation_id, node])),
+    delegationChildren,
+    ids: new Set(nodes.length ? c.messages.map((m) => m.id) : []),
   };
 }
 // A task desk that gained its native session comes back under its thread key: keep it open where it was.

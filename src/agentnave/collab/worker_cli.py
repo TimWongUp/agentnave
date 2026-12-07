@@ -1,6 +1,6 @@
-"""Minimal stdlib-only worker client for AgentNave's controlled data primitives (ADR-0143).
+"""Minimal stdlib-only worker client for AgentNave's controlled data primitives (ADR-0143, ADR-0144).
 
-Physically exposes only: ask, milestone, note, fetch-ref, recall-memory.
+Physically exposes only: ask, milestone, note, fetch-ref, recall-memory, dispatch.
 Imports zero orchestration, MCP, or management code.
 """
 
@@ -121,6 +121,35 @@ def _build_parser() -> argparse.ArgumentParser:
     recall = sub.add_parser("recall-memory", help="Search memory bound to this invocation")
     recall.add_argument("--query", required=True, help="Search words; all words must match")
     recall.add_argument("--limit", type=int, help="Maximum number of facts to return")
+
+    dispatch = sub.add_parser(
+        "dispatch",
+        help="Dispatch a one-way child task to a configured bot team member (returns immediately)",
+    )
+    dispatch.add_argument(
+        "--target", required=True, help="Authorized team member bot id or seat id"
+    )
+    dispatch.add_argument(
+        "--kind",
+        choices=("bot", "seat"),
+        default=None,
+        help="Target kind (optional when id is unambiguous in your team roster)",
+    )
+    dispatch.add_argument("--prompt", required=True, help="Self-contained brief for the child task")
+    dispatch.add_argument("--cwd", default=None, help="Optional absolute working directory")
+    dispatch.add_argument(
+        "--access",
+        choices=("read", "write"),
+        default="read",
+        help="Declared access tier (default read; write auto-isolates on concurrent checkouts)",
+    )
+    dispatch.add_argument("--title", default=None, help="Optional short task title")
+    dispatch.add_argument(
+        "--source-result",
+        action="append",
+        default=[],
+        help="Child invocation_id from the woken results that triggered this dispatch (repeatable)",
+    )
     return parser
 
 
@@ -147,11 +176,27 @@ def main(argv: list[str] | None = None) -> int:
         response = call_channel({"action": "note", "body": args.body}, timeout=30.0)
     elif args.command == "fetch-ref":
         response = call_channel({"action": "fetch-ref", "ref": args.ref}, timeout=30.0)
-    else:
+    elif args.command == "recall-memory":
         payload = {"action": "recall-memory", "query": args.query}
         if args.limit is not None:
             payload["limit"] = args.limit
         response = call_channel(payload, timeout=30.0)
+    else:
+        payload = {
+            "action": "dispatch",
+            "target": args.target,
+            "prompt": args.prompt,
+            "access": args.access,
+        }
+        if args.kind is not None:
+            payload["kind"] = args.kind
+        if args.cwd is not None:
+            payload["cwd"] = args.cwd
+        if args.title is not None:
+            payload["title"] = args.title
+        if args.source_result:
+            payload["source_result_ids"] = list(args.source_result)
+        response = call_channel(payload, timeout=60.0)
     rendered = json.dumps(response, ensure_ascii=False) + "\n"
     buffer = getattr(sys.stdout, "buffer", None)
     if buffer is not None:

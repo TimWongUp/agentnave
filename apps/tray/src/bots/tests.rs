@@ -1773,3 +1773,172 @@ fn merge_wait_overflow_reassembles_fragmented_prompts_and_live_promotes_stage() 
     let snap = runtime.snapshot_rooms_with_live(&live_seats);
     assert_eq!(snap["rooms"]["dm"]["seat_stages"]["alpha"], "working");
 }
+
+fn post(ctx: &RequestContext<'_>, path: &str, body: &Value) -> crate::response::Response {
+    request_with(ctx, "POST", path, Some("1"), body.to_string().as_bytes())
+}
+
+fn team_bot(id: &str, team: Value) -> Value {
+    json!({
+        "id": id,
+        "description": "团队成员",
+        "provider": "claude",
+        "account": "a1",
+        "model": "sonnet",
+        "team": team,
+    })
+}
+
+#[test]
+fn team_lists_only_agentnave_seats_and_follows_renames_and_deletes() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    seed_clean_accounts(&root, &home);
+    fs::write(
+        root.join("decision-seats.json"),
+        json!({"version": 1, "seats": [{"id": "s-1a2b3c", "kind": "custom", "role": "写代码",
+            "description": "写代码", "provider": "codex", "model": "gpt-6.1-sol",
+            "access": "write", "difficulty": "hard"}]})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        root.join("review-slots.json"),
+        json!({"version": 1, "local": {"review-main": {"provider": "claude", "model": "opus"}}, "t3": {}})
+            .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        root.join("orchestration.json"),
+        json!({"version": 1, "preset": "off", "enabled_roles": ["explorer"],
+            "explorer": {"easy": {"provider": "claude", "model": "sonnet"}},
+            "worker": {"hard": {"provider": "codex", "model": "gpt-6.1-sol"}},
+            "image_generation": {"provider": "codex", "model": "gpt-image"}})
+        .to_string(),
+    )
+    .unwrap();
+    // T3 seats are never a bot's to dispatch to, however the file reads.
+    fs::write(
+        root.join("t3-seats.json"),
+        json!({"version": 1, "seats": [{"id": "t3-only"}]}).to_string(),
+    )
+    .unwrap();
+    let runtime = BotRuntime::default();
+    let ctx = test_ctx(&root, &home, &runtime);
+
+    let state = parse_body(&request_with(&ctx, "GET", "/app/bots", None, b""));
+    let seats: Vec<_> = state["available_seats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|seat| {
+            (
+                seat["id"].as_str().unwrap(),
+                seat["source"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seats,
+        [
+            ("s-1a2b3c", "decision"),
+            ("review-main", "review"),
+            ("explorer-easy", "orchestration"),
+            ("image-generator", "orchestration"),
+        ]
+    );
+    assert_eq!(state["available_seats"][0]["label"], "写代码 · hard");
+    assert_eq!(state["available_seats"][2]["access"], "read");
+
+    for id in ["lead", "helper"] {
+        let resp = post(&ctx, "/app/bots/save", &team_bot(id, Value::Null));
+        assert_eq!(resp.status, 200, "{}", String::from_utf8_lossy(&resp.body));
+    }
+    let team = json!([
+        {"kind": "bot", "id": "helper", "description": " 找资料 "},
+        {"kind": "seat", "id": "review-main", "description": ""},
+    ]);
+    let mut lead = team_bot("lead", team);
+    lead["original_id"] = json!("lead");
+    let resp = post(&ctx, "/app/bots/save", &lead);
+    assert_eq!(resp.status, 200, "{}", String::from_utf8_lossy(&resp.body));
+    assert_eq!(
+        parse_body(&resp)["bot"]["team"],
+        json!([{"kind": "bot", "id": "helper", "description": "找资料"},
+            {"kind": "seat", "id": "review-main"}])
+    );
+
+    for bad in [
+        json!([{"kind": "bot", "id": "lead"}]),
+        json!([{"kind": "bot", "id": "ghost"}]),
+        json!([{"kind": "seat", "id": "t3-only"}]),
+        json!([{"kind": "seat", "id": "worker-hard"}]),
+        json!([{"kind": "seat", "id": "auto"}]),
+        json!([{"kind": "robot", "id": "helper"}]),
+        json!([{"kind": "bot", "id": "helper"}, {"kind": "bot", "id": "helper"}]),
+        json!([{"kind": "bot", "id": "helper", "description": "长".repeat(201)}]),
+    ] {
+        let mut payload = team_bot("lead", bad.clone());
+        payload["original_id"] = json!("lead");
+        let resp = post(&ctx, "/app/bots/save", &payload);
+        assert_eq!(resp.status, 400, "{bad}");
+    }
+    // Renaming to a new id still refuses the bot's own old id.
+    let mut payload = team_bot("chief", json!([{"kind": "bot", "id": "lead"}]));
+    payload["original_id"] = json!("lead");
+    assert_eq!(post(&ctx, "/app/bots/save", &payload).status, 400);
+    let saved = store::read_bots(&root).unwrap();
+    assert_eq!(
+        saved.bots[0].team.len(),
+        2,
+        "a refused save changes nothing"
+    );
+
+    let mut rename = team_bot("scout", Value::Null);
+    rename["original_id"] = json!("helper");
+    assert_eq!(post(&ctx, "/app/bots/save", &rename).status, 200);
+    let saved = store::read_bots(&root).unwrap();
+    let lead = saved.bots.iter().find(|bot| bot.id == "lead").unwrap();
+    assert_eq!(lead.team[0].id, "scout");
+    assert_eq!(lead.team[0].description.as_deref(), Some("找资料"));
+
+    let resp = post(&ctx, "/app/bots/delete", &json!({"id": "scout"}));
+    assert_eq!(resp.status, 200);
+    let saved = store::read_bots(&root).unwrap();
+    let ids: Vec<_> = saved.bots[0]
+        .team
+        .iter()
+        .map(|member| member.id.as_str())
+        .collect();
+    assert_eq!(ids, ["review-main"]);
+
+    // An emptied team is saved as none.
+    let mut cleared = team_bot("lead", json!([]));
+    cleared["original_id"] = json!("lead");
+    assert_eq!(post(&ctx, "/app/bots/save", &cleared).status, 200);
+    assert!(store::read_bots(&root).unwrap().bots[0].team.is_empty());
+}
+
+#[test]
+fn review_seats_come_from_legacy_review_json_without_t3_seats() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(
+        root.join("review.json"),
+        json!({"version": 1, "seats": {"correctness-reviewer-easy": {"provider": "codex", "model": "o3"}}})
+            .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        root.join("t3-seats.json"),
+        json!({"version": 1, "review": {"correctness-reviewer": [{"provider": "codex", "model": "o3"}]}})
+            .to_string(),
+    )
+    .unwrap();
+    let ids: Vec<_> = super::team::available_seats(root)
+        .into_iter()
+        .map(|seat| seat["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(ids, ["review-quick"]);
+}

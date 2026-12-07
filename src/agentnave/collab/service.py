@@ -12,6 +12,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
 
+from agentnave.bot_delegation import BotDelegationCoordinator
 from agentnave.collab.board import (
     confirm_fact,
     handover_board_overview,
@@ -26,6 +27,8 @@ from agentnave.collab.sidecar import (
     AllowedRef,
     AllowedRefMap,
     BotMemoryDirs,
+    DelegationSpec,
+    DispatchRequest,
     WorkerBinding,
     WorkerSidecar,
 )
@@ -35,6 +38,7 @@ from agentnave.core import (
     WorkerAskNotice,
 )
 from agentnave.models import InvocationRequest, InvocationResult, InvocationStatus
+from agentnave.store import TaskLineage
 from agentnave.transport.read_api import reading_scope
 from agentnave.transport.references import check_version, extract, parse_reference
 
@@ -58,21 +62,27 @@ def worker_cli_command(python_exe: str | None = None, *, windows: bool | None = 
 
 
 def worker_channel_instruction(
-    python_exe: str | None = None, *, windows: bool | None = None
+    python_exe: str | None = None, *, windows: bool | None = None, allow_ask: bool = True
 ) -> str:
     exe = (python_exe or sys.executable).strip()
     is_win = _IS_WINDOWS if windows is None else windows
+    commands = "ask|milestone|note|fetch-ref" if allow_ask else "milestone|note|fetch-ref"
     if exe and is_win:
         usage = (
-            f'PowerShell: `& "{exe}" -m agentnave.collab.worker_cli <ask|milestone|note|fetch-ref>` '
-            f'or cmd.exe: `"{exe}" -m agentnave.collab.worker_cli <ask|milestone|note|fetch-ref>`'
+            f'PowerShell: `& "{exe}" -m agentnave.collab.worker_cli <{commands}>` '
+            f'or cmd.exe: `"{exe}" -m agentnave.collab.worker_cli <{commands}>`'
         )
     else:
-        usage = f"`{worker_cli_command(exe, windows=is_win)} <ask|milestone|note|fetch-ref>`"
+        usage = f"`{worker_cli_command(exe, windows=is_win)} <{commands}>`"
+    needs = (
+        "clarification, progress milestones, short peer notes, or authorized refs"
+        if allow_ask
+        else "progress milestones, short peer notes, or authorized refs"
+    )
     return (
         "Controlled worker channel (pure data only; never use main AgentNave MCP): "
         f"run {usage} (interpreter path also in `AGENTNAVE_WORKER_PYTHON`) "
-        "when you need clarification, progress milestones, short peer notes, or authorized refs."
+        f"when you need {needs}."
     )
 
 
@@ -88,11 +98,22 @@ class CollabHub:
             data_root=root,
             fetch_ref=self._fetch_authorized_ref,
             on_ask=self._on_worker_ask,
+            on_dispatch=self._on_worker_dispatch,
         )
         self.continuations: dict[str, dict[str, object]] = {}
+        self.delegation = BotDelegationCoordinator(conversations, root)
 
     def restart_safe(self) -> bool:
-        return self.queue.restart_safe() and self.sidecar.restart_safe()
+        return (
+            self.queue.restart_safe()
+            and self.sidecar.restart_safe()
+            and self.delegation.restart_safe()
+        )
+
+    async def _on_worker_dispatch(
+        self, binding: WorkerBinding, request: DispatchRequest
+    ) -> dict[str, object]:
+        return await self.delegation.dispatch(binding, request)
 
     async def close(self) -> None:
         await self.sidecar.close()
@@ -172,6 +193,8 @@ class CollabHub:
         allowed_refs: AllowedRefMap | None = None,
         isolated_root: Path | None = None,
         bot_memory: BotMemoryDirs | None = None,
+        allow_ask: bool = True,
+        delegation: DelegationSpec | None = None,
     ) -> dict[str, str]:
         return await self.sidecar.register(
             invocation_id=invocation_id,
@@ -181,6 +204,8 @@ class CollabHub:
             allowed_refs=allowed_refs,
             isolated_root=isolated_root,
             bot_memory=bot_memory,
+            allow_ask=allow_ask,
+            delegation=delegation,
         )
 
     def revoke_worker_channel(self, invocation_id: str, *, retain_spec: bool = False) -> None:
@@ -397,12 +422,28 @@ class CollabHub:
                 record, task, session_id, queued.message
             )
             worker_env: dict[str, str] | None = None
+            on_turn_complete = on_cancel = None
+            lineage: TaskLineage | None = None
             if spec is not None:
                 reserved_id = str(uuid.uuid4())
                 ws_id = record.state.manager_session or queued.workspace_id
                 iso_root = Path(task.isolation_path) if task.isolation_path else spec.isolated_root
                 if iso_root is not None and not iso_root.is_dir():
                     iso_root = None
+                # A team bot keeps its dispatch authority, re-bound to the new run (ADR-0144 §8).
+                delegation = (
+                    replace(
+                        spec.delegation,
+                        wake_result_ids=frozenset(),
+                        root_invocation_id=(
+                            reserved_id
+                            if spec.delegation.depth == 1
+                            else spec.delegation.root_invocation_id
+                        ),
+                    )
+                    if spec.delegation is not None
+                    else None
+                )
                 worker_env = await self.register_worker_channel(
                     invocation_id=reserved_id,
                     workspace_id=ws_id,
@@ -410,7 +451,27 @@ class CollabHub:
                     allowed_refs=spec.allowed_refs,
                     isolated_root=iso_root,
                     bot_memory=spec.bot_memory,
+                    allow_ask=spec.allow_ask,
+                    delegation=delegation,
                 )
+                if delegation is not None:
+                    on_turn_complete, on_cancel = self.delegation.track(
+                        reserved_id,
+                        delegation,
+                        workspace_id=ws_id,
+                        conversation_id=record.state.id,
+                        bot_memory=spec.bot_memory,
+                        isolated_root=iso_root,
+                        allow_ask=spec.allow_ask,
+                        task_backed=True,
+                    )
+                    lineage = TaskLineage(
+                        invocation_id=reserved_id,
+                        root_invocation_id=delegation.root_invocation_id,
+                        delegation_depth=delegation.depth,
+                        parent_invocation_id=task.parent_invocation_id,
+                        dispatched_by=task.dispatched_by,
+                    )
             started = self._conversations.start_task(
                 next_request,
                 None,
@@ -425,6 +486,9 @@ class CollabHub:
                 bot=task.bot,
                 bot_dir=task.bot_dir,
                 bot_memory_mode=task.bot_memory_mode,
+                lineage=lineage,
+                on_turn_complete=on_turn_complete,
+                on_cancel=on_cancel,
             )
             if reserved_id is not None:
                 self.sidecar.bind_conversation(
@@ -432,6 +496,7 @@ class CollabHub:
                     started.conversation_id,
                     workspace_id=record.state.manager_session,
                 )
+                self.delegation.bind_conversation(started.invocation_id, started.conversation_id)
             self.queue.transfer(invocation_id, started.invocation_id)
             self.continuations[invocation_id] = {
                 "next_invocation_id": started.invocation_id,
@@ -441,6 +506,7 @@ class CollabHub:
             }
         except Exception as exc:
             if reserved_id is not None:
+                self.delegation.untrack(reserved_id)
                 self.revoke_worker_channel(reserved_id)
             _LOG.warning("Auto-continuation of queued turn failed for %s: %s", invocation_id, exc)
             reason = f"auto_resume_failed: {exc}"

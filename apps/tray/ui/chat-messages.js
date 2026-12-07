@@ -87,7 +87,9 @@ function renderMarkdown(root, text) {
 // ctx = lookup tables of the payload being rendered (see contextOf).
 const isBoss = (m) => m.speaker?.role === "manager";
 const isUser = (m) => m.speaker?.role === "user";
-const isSender = (m) => isBoss(m) || isUser(m);
+// A task a bot dispatched (ADR-0144 §8) speaks as that bot.
+const isDelegator = (m) => m.speaker?.role === "delegator";
+const isSender = (m) => isBoss(m) || isUser(m) || isDelegator(m);
 function speakerDesk(m, ctx) {
   return m.desk && ctx.desks.get(m.desk);
 }
@@ -96,6 +98,7 @@ function speakerName(m) {
   if (s.role === "system") return s.label || L("系统", "System");
   if (isUser(m)) return L("用户", "User");
   if (isBoss(m)) return "boss";
+  if (isDelegator(m)) return s.label;
   if (m.bot_name) return m.bot_name; // a bot room's member goes by its bot's name
   // A message signs with the name it was said under, not what its desk goes by now.
   return AN.deskName(s);
@@ -106,7 +109,7 @@ function speakerRole(m) {
 }
 function speakerSub(m) {
   const s = m.speaker || {};
-  if (s.role === "system" || isSender(m)) return "";
+  if (s.role === "system" || isBoss(m) || isUser(m)) return "";
   return AN.cliOf(s);
 }
 function speakerFace(m, ctx) {
@@ -115,7 +118,7 @@ function speakerFace(m, ctx) {
   if (isUser(m)) return h("span.avatar.user-ava", {}, L("用", "U"));
   // A boss wears the character of the model it ran when it spoke, a former boss included.
   if (isBoss(m)) return ART.head(ART.character(s.provider || ctx.c.host, s.model), "idle");
-  const d = speakerDesk(m, ctx);
+  const d = isDelegator(m) ? ctx.desks.get(s.desk) : speakerDesk(m, ctx);
   return ART.head(d ? deskChar(d) : ART.character(s.provider, s.model), "idle");
 }
 // Recipients as chips. New payloads carry `to: [{key, handle, identity}]`; older ones only `recipients`.
@@ -174,6 +177,11 @@ function verbOf(m, ctx) {
   // A private task has one recipient, so only a meeting names who a message is for.
   const to = t?.kind === "room" ? targets(m, ctx) : [];
   if (m.kind === "forward") return [L("转发", "Forward"), to];
+  if (isDelegator(m)) {
+    const depth = m.delegation?.depth;
+    const branch = m.isolation_branch ? L(`隔离目录 · ${m.isolation_branch}`, `Isolated dir · ${m.isolation_branch}`) : "";
+    return [depth ? L(`派活 · L${depth}`, `Dispatch · L${depth}`) : L("派活", "Dispatch"), [], branch];
+  }
   if (isBoss(m)) {
     if (t?.kind !== "room") return [L("任务", "Task"), to, m.isolation_branch ? L(`隔离目录 · ${m.isolation_branch}`, `Isolated dir · ${m.isolation_branch}`) : ""];
     const round = m.round > 0 ? L(`第 ${m.round} 轮`, `Round ${m.round}`) : "";
@@ -260,6 +268,8 @@ function eventText(m, ctx) {
       ? `boss @${to}`
       : m.kind === "forward"
         ? L(`boss 转发了一条消息${room ? `到「${room.title}」` : ""}`, `boss forwarded a message${room ? ` to "${room.title}"` : ""}`)
+        : isDelegator(m)
+          ? L(`${who} 派活`, `${who} dispatched a task`)
         : isBoss(m)
           ? room
             ? L(`boss 在「${room.title}」提出议题`, `boss raised a topic in "${room.title}"`)
@@ -285,6 +295,7 @@ function createMessage(m) {
   if (m.kind === "notice" || m.kind === "approval") {
     rec.text_ = h("span.note-text");
     rec.detail = h("small.note-detail");
+    rec.tree = m.kind === "notice" ? h("div.dlg-tree", { hidden: true }) : null;
     rec.el = h(
       "div.note",
       {},
@@ -295,6 +306,7 @@ function createMessage(m) {
       rec.text_,
       rec.time,
       rec.detail,
+      rec.tree,
     );
     return rec;
   }
@@ -309,6 +321,7 @@ function createMessage(m) {
   rec.tail = h("div.tail");
   rec.trail = h("div.tool-trail", { hidden: true });
   rec.status = h("div.typing-status", { hidden: true });
+  rec.tree = h("div.dlg-tree", { hidden: true });
   const expanded = typeof state !== "undefined" && state?.expanded?.has?.(m.id);
   rec.bub = h(
     m.kind === "typing" || expanded ? "div.bub" : "div.bub.fold",
@@ -340,12 +353,13 @@ function createMessage(m) {
     rec.bub,
     rec.meta,
     rec.more || null,
+    rec.tree,
   );
   return rec;
 }
 function setFace(rec, m, ctx) {
   const s = m.speaker || {};
-  const key = `${s.role}|${s.provider}|${s.model}|${m.desk}|${isBoss(m) ? `${ctx.c.host}|${ctx.c.app || ""}` : ""}|${ART.version()}`;
+  const key = `${s.role}|${s.provider}|${s.model}|${m.desk}|${s.desk || ""}|${isBoss(m) ? `${ctx.c.host}|${ctx.c.app || ""}` : ""}|${ART.version()}`;
   if (rec.avKey === key) return;
   rec.avKey = key;
   const face = speakerFace(m, ctx);
@@ -504,6 +518,7 @@ function updateMessage(rec, m, ctx, id) {
     setClass(rec.el, `note tone-${tone}${flashing}`);
     setText(rec.text_, approval ? approvalText(m) : m.text);
     setText(rec.detail, approval ? approvalInput(m) : humanNoticeDetail(m.detail));
+    if (rec.tree) renderDelegationTree(rec, m, ctx);
     return;
   }
   AN.voice?.decorate(rec, m, ctx);
@@ -512,9 +527,10 @@ function updateMessage(rec, m, ctx, id) {
   const priv =
     m.kind === "instruction" ||
     (m.thread?.kind === "room" && m.visibility !== "public" && !isBoss(m));
+  const depth = Number(m.delegation?.depth) || 0;
   setClass(
     rec.el,
-    `msg${isBoss(m) ? " boss" : ""}${isUser(m) ? " user" : ""}${priv ? " private" : ""}${m.status === "review" ? " pending" : ""}${m.reply_to ? " reply" : ""}${m.kind === "typing" ? " typing-msg" : ""}${m.kind === "forward" ? " forward" : ""}${flashing}`,
+    `msg${isBoss(m) ? " boss" : ""}${isUser(m) ? " user" : ""}${depth > 1 ? ` delegated depth-${Math.min(depth, 3)}` : ""}${priv ? " private" : ""}${m.status === "review" ? " pending" : ""}${m.reply_to ? " reply" : ""}${m.kind === "typing" ? " typing-msg" : ""}${m.kind === "forward" ? " forward" : ""}${flashing}`,
   );
   setText(rec.verb, verb);
   setText(rec.verb2, verb2);
@@ -555,6 +571,66 @@ function updateMessage(rec, m, ctx, id) {
     rec.dots.hidden = !!m.text || !!trail.length;
   }
   renderMessageBody(rec, m, peer);
+  if (rec.tree) renderDelegationTree(rec, m, ctx);
+}
+
+// ---------------------------------------------------------------- dispatch tree
+// Under a bot's task: what it dispatched, and what those dispatched, three levels at most. Each
+// node opens its own task.
+function delegationNodes(root, ctx) {
+  const rows = [];
+  const walk = (node, level) => {
+    rows.push({ node, level });
+    if (level < 3) for (const child of ctx.delegationChildren?.get(node.invocation_id) || []) walk(child, level + 1);
+  };
+  walk(root, 1);
+  return rows;
+}
+function delegationRow({ node, level }, ctx) {
+  const tone = pick(AN.MEMBER, node.status)[1];
+  const live = ctx.ids?.has(node.message);
+  const badges = [
+    node.access === "write" ? L("写", "Write") : L("只读", "Read"),
+    node.isolation_branch ? L("隔离", "Isolated") : "",
+    node.turns > 1 ? L(`${node.turns} 轮`, `${node.turns} turns`) : "",
+  ].filter(Boolean);
+  const sources = (node.source_result_ids || []).map((id) => `#${String(id).slice(-6)}`).join(" ");
+  const btn = h(
+    `button.dlg-node.lvl-${level}`,
+    { type: "button", title: node.prompt_preview || "" },
+    h(`span.dlg-dot.tone-${tone}`, { title: pick(AN.MEMBER, node.status)[0] }),
+    h("b.dlg-name", {}, node.target || node.label || ""),
+    node.kind === "seat" ? h("span.dlg-kind", {}, L("工位", "Seat")) : null,
+    ...badges.map((text) => h("span.dlg-badge", {}, text)),
+    h("span.dlg-line", {}, node.output_preview || node.prompt_preview || ""),
+    sources ? h("span.dlg-src", {}, L(`依据 ${sources}`, `From ${sources}`)) : null,
+  );
+  setAttr(btn, "data-inv", node.invocation_id);
+  if (live) btn.addEventListener("click", () => jumpToTask(node.message));
+  else setAttr(btn, "aria-disabled", "true");
+  return btn;
+}
+function renderDelegationTree(rec, m, ctx) {
+  // Only under the message that opened the run: a task's first turn, or a room seat's
+  // running, answered, or absent message.
+  const node = ctx.delegations?.get(m.delegation?.invocation_id);
+  const root =
+    (m.kind === "prompt" || m.kind === "reply" || m.kind === "typing" || m.kind === "notice") &&
+    node?.message === m.id &&
+    node;
+  const rows = root && ctx.delegationChildren?.has(root.invocation_id) ? delegationNodes(root, ctx) : [];
+  rec.tree.hidden = !rows.length;
+  const key = JSON.stringify([rec.treeShut, ...rows.map(({ node, level }) => [level, node.invocation_id, node.status, node.output_preview, node.turns, ctx.ids?.has(node.message)])]);
+  if (rec.treeKey === key) return;
+  rec.treeKey = key;
+  if (!rows.length) return rec.tree.replaceChildren();
+  const toggle = h("button.dlg-head", { type: "button", "aria-expanded": rec.treeShut ? "false" : "true" },
+    L(`派活树 · ${rows.length - 1}`, `Dispatch tree · ${rows.length - 1}`));
+  toggle.addEventListener("click", () => {
+    rec.treeShut = !rec.treeShut;
+    renderDelegationTree(rec, m, ctx);
+  });
+  rec.tree.replaceChildren(toggle, ...(rec.treeShut ? [] : rows.map((row) => delegationRow(row, ctx))));
 }
 
 function renderMessageBody(rec, m, peer) {

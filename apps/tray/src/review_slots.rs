@@ -180,6 +180,20 @@ fn derive_t3(root: &Path) -> Map<String, Value> {
     }
 }
 
+/// The local review seats alone: `review-slots.json` when present, else derived from legacy
+/// `review.json`. Never reads `t3-seats.json`.
+pub(crate) fn local_slots(root: &Path) -> Map<String, Value> {
+    match read_raw(root) {
+        Ok(Some(document)) => document
+            .get("local")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default(),
+        Ok(None) => derive_local(root),
+        Err(_) => Map::new(),
+    }
+}
+
 /// Whether a standalone legacy `t3-seats.json` document yields at least one derived T3 review slot.
 pub fn has_derived_t3_candidates(t3_doc: &Value) -> bool {
     !derive_t3_from_doc(t3_doc).is_empty()

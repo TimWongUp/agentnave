@@ -8,6 +8,7 @@ import logging
 import os
 import sys
 import time
+from collections import defaultdict
 from collections.abc import Generator
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
@@ -266,6 +267,8 @@ class ConversationStore(Groups):
         self.manager_started_at = _MANAGER_STARTED_AT
         manager.health_root = self.root
         self.db = Database(self.root)
+        # Serializes write starts per workspace across boss tasks and delegated children (ADR-0085).
+        self.writer_locks: defaultdict[str | None, asyncio.Lock] = defaultdict(asyncio.Lock)
         from agentnave.collab.service import CollabHub
 
         self.collab = CollabHub(cast("Conversations", self), self.root)
@@ -624,6 +627,7 @@ class ConversationStore(Groups):
         await self.manager.answer_prompt(invocation_id, prompt_id, decision, reason, answers)
 
     def _forget_invocation(self, invocation_id: str) -> None:
+        self.collab.delegation.forget(invocation_id)
         self.task_invocations.pop(invocation_id, None)
         self.delivered_tasks.discard(invocation_id)
         self.isolation_summaries.pop(invocation_id, None)
@@ -945,6 +949,7 @@ class ConversationStore(Groups):
             saved.error = round_.error
             for run, seat in zip(round_.runs, saved.seats, strict=True):
                 seat.status = run.status
+                seat.invocation_id = run.invocation_id or seat.invocation_id
                 if run.result is not None:
                     seat.reported_model = run.result.reported_model or seat.reported_model
                     if run.result.session_id:

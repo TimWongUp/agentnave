@@ -52,6 +52,7 @@ from agentnave.conversations_store import (
     settle_bot_memory,
     task_message_id,
 )
+from agentnave.core import TurnCompleteCallback
 from agentnave.group import (
     Entry,
     Group,
@@ -76,7 +77,13 @@ from agentnave.members import (
     read_permissions,
     validate_provider_options,
 )
-from agentnave.models import InvocationRequest, InvocationStatus, ProviderOption, RoundOrder
+from agentnave.models import (
+    InvocationRequest,
+    InvocationResult,
+    InvocationStatus,
+    ProviderOption,
+    RoundOrder,
+)
 from agentnave.orchestration_roles import SeatChoice
 from agentnave.store import (
     Conversation,
@@ -86,6 +93,7 @@ from agentnave.store import (
     RoundRecord,
     SeatRecord,
     SessionRecord,
+    TaskLineage,
     TaskRecord,
     now,
 )
@@ -129,6 +137,8 @@ class _TaskStartup:
     attachment: Path | None = None
     transport_warnings: tuple[str, ...] = ()
     worker_channel_env: dict[str, str] | None = None
+    on_turn_complete: TurnCompleteCallback | None = None
+    on_cancel: Callable[[str], None] | None = None
 
 
 def _saved_seat_options(seat: SeatRecord) -> dict[str, ProviderOption]:
@@ -311,6 +321,7 @@ class Conversations(ConversationStore):
         bot_contexts: Mapping[str, str] | None = None,
         bot_dirs: Mapping[str, str] | None = None,
         seat_channels: dict[str, tuple[str, dict[str, str]]] | None = None,
+        seat_hooks: dict[str, tuple[TurnCompleteCallback, Callable[[str], None]]] | None = None,
     ) -> Round:
         with self._writing(group_id):
             group = self._group(group_id)
@@ -387,6 +398,7 @@ class Conversations(ConversationStore):
                     is_winding_down=is_winding_down,
                     speaker_label=speaker_label,
                     seat_channels=seat_channels,
+                    seat_hooks=seat_hooks,
                 )
             except BaseException:
                 # An input rejection happens before the task entry is appended; keep the rollback
@@ -428,6 +440,7 @@ class Conversations(ConversationStore):
 
     def _release_seat_channel(self, invocation_id: str) -> None:
         self.collab.revoke_worker_channel(invocation_id)
+        self.collab.delegation.untrack(invocation_id)
 
     def post(
         self,
@@ -615,13 +628,16 @@ class Conversations(ConversationStore):
                 in_use.add((task.provider, task.account, task.model))
         return in_use
 
-    def running_writer_cwds(self, manager_session_id: str | None) -> list[Path]:
+    def running_writer_cwds(
+        self, manager_session_id: str | None, *, workspace: str | None = None
+    ) -> list[Path]:
         """Where this boss's running private write tasks work; every boss's without an identity,
-        as with the inbox."""
-        try:
-            workspace = self.inbox_key(manager_session_id)
-        except ValueError:
-            workspace = None
+        as with the inbox. workspace names the boss's workspace directly instead."""
+        if workspace is None:
+            try:
+                workspace = self.inbox_key(manager_session_id)
+            except ValueError:
+                workspace = None
         found: list[Path] = []
         for listing in self.manager.list_invocations():
             location = self.task_invocations.get(listing.invocation_id)
@@ -635,6 +651,19 @@ class Conversations(ConversationStore):
             task = next((item for item in record.state.tasks if item.id == location[1]), None)
             if task is not None and task.access == "write":
                 found.append(listing.cwd)
+        # Write seats of running rounds, such as a bot room seat sleeping on its children.
+        for round_ in list(self._rounds.values()):
+            if round_.finished:
+                continue
+            record = self.records.get(round_.group.id)
+            if workspace is not None and (
+                record is None or record.state.manager_session != workspace
+            ):
+                continue
+            for run in round_.runs:
+                seat = round_.group.seats.get(run.seat_id)
+                if run.status == "running" and seat is not None and seat.access == "write":
+                    found.append(seat.cwd)
         return found
 
     def inbox_key(self, manager_session_id: str | None) -> str | None:
@@ -657,11 +686,14 @@ class Conversations(ConversationStore):
 
         known = {listing.invocation_id for listing in self.manager.list_invocations()}
         self.delivered_tasks &= known
+        # Delegated children report to their parent bot, never to a boss (ADR-0144 §8).
+        delegated = self.collab.delegation.delegated_invocations
         tasks = [
             invocation_id
             for invocation_id, (conversation_id, _) in self.task_invocations.items()
             if invocation_id in known
             and invocation_id not in self.delivered_tasks
+            and invocation_id not in delegated
             and mine(conversation_id)
         ]
         rounds = {**self._completed_rounds, **self._rounds}
@@ -811,6 +843,8 @@ class Conversations(ConversationStore):
     def capacity(self) -> tuple[int, int]:
         """CLI runs active or held for a serial round's next seat, and the App's limit."""
         active = self.manager.active_ids()
+        # A bot asleep while its delegated children run holds no CLI process (ADR-0144 §8).
+        running = self.manager.running_cli_ids()
         # A serial round between seats, or waiting on a review, keeps a slot for its next seat.
         held = sum(
             1
@@ -821,7 +855,7 @@ class Conversations(ConversationStore):
             and any(run.status == "pending" for run in round_.runs)
             and not any(run.invocation_id in active for run in round_.runs)
         )
-        return len(active) + held, read_max_running()
+        return len(running) + held, read_max_running()
 
     def _check_capacity(self, needed: int) -> None:
         """Refuse work that would run more CLI processes at once than the App allows."""
@@ -877,6 +911,9 @@ class Conversations(ConversationStore):
         bot_memory_mode: (
             Literal["auto", "shared_pending_only", "private_pending_only", "disabled"] | None
         ) = None,
+        lineage: TaskLineage | None = None,
+        on_turn_complete: TurnCompleteCallback | None = None,
+        on_cancel: Callable[[str], None] | None = None,
     ) -> TaskStart:
         """Start one private task.
 
@@ -887,7 +924,9 @@ class Conversations(ConversationStore):
         declared = normalize_access(access)
         if isolation_requested and request.session_id is not None:
             raise ValueError("isolation cannot be combined with session_id")
-        if manager_workspace is not None:
+        # A delegated child inherits its parent's already validated workspace (ADR-0144 §8).
+        inherited = lineage is not None and lineage.parent_invocation_id is not None
+        if manager_workspace is not None and not inherited:
             self.validate_manager_workspace(manager_session_id, manager_workspace)
         manager_session = manager_workspace or (
             self.new_manager_session(manager_session_id)
@@ -908,6 +947,8 @@ class Conversations(ConversationStore):
             owns_hold=hold is None,
             reserved_id=reserved_id,
             worker_channel_env=worker_channel_env,
+            on_turn_complete=on_turn_complete,
+            on_cancel=on_cancel,
         )
         try:
             if conversation_id:
@@ -947,7 +988,10 @@ class Conversations(ConversationStore):
                 if board_block is not None:
                     request = replace(request, prompt=f"{board_block}\n\n{request.prompt}")
             if worker_channel_env:
-                instruction = worker_channel_instruction(worker_channel_env.get(ENV_PYTHON))
+                instruction = worker_channel_instruction(
+                    worker_channel_env.get(ENV_PYTHON),
+                    allow_ask=self.collab.sidecar.allows_ask(reserved_id),
+                )
                 request = replace(request, prompt=f"{instruction}\n\n{request.prompt}")
             prepared = self.manager.prepare(request)
             startup.cleanup_paths = tuple(Path(path) for path in prepared.cleanup_paths)
@@ -972,6 +1016,9 @@ class Conversations(ConversationStore):
                 bot_dir=bot_dir,
                 bot_memory_mode=bot_memory_mode,
             )
+            if lineage is not None:
+                for name, value in lineage.fields().items():
+                    setattr(task, name, value)
             task.isolation_owned = info is not None and startup.hold.owns_isolation
             record.state.tasks.append(task)
             self._persist(record)
@@ -990,7 +1037,7 @@ class Conversations(ConversationStore):
         hold, slot = startup.hold, startup.slot
         assert hold is not None and slot is not None
         invocation_id = self._launch_prepared_task(startup, record, task, request, prepared)
-        self.manager.on_run_end(invocation_id, slot.release)
+        self.hold_run_slot(invocation_id, slot)
         if startup.worker_channel_env is not None:
             self.manager.on_run_end(
                 invocation_id,
@@ -1128,6 +1175,8 @@ class Conversations(ConversationStore):
                     isolated=True,
                     reserved_id=startup.reserved_id,
                     extra_env=startup.worker_channel_env,
+                    on_turn_complete=startup.on_turn_complete,
+                    on_cancel=startup.on_cancel,
                 )
             if startup.reserved_id is not None or startup.worker_channel_env is not None:
                 return self.manager.start(
@@ -1136,6 +1185,8 @@ class Conversations(ConversationStore):
                     claim=startup.native_lock,
                     reserved_id=startup.reserved_id,
                     extra_env=startup.worker_channel_env,
+                    on_turn_complete=startup.on_turn_complete,
+                    on_cancel=startup.on_cancel,
                 )
             return self.manager.start(
                 request,
@@ -1436,19 +1487,106 @@ class Conversations(ConversationStore):
             raise ValueError("Tasks need a task conversation")
         return startup.record
 
+    def record_turn(self, invocation_id: str, result: InvocationResult) -> list[str]:
+        """Save one finished turn of a run that goes on under the same invocation id, and settle
+        that turn's bot memory; returns the memory notes (ADR-0144 §8)."""
+        located = self.task_invocations.get(invocation_id)
+        record = self.records.get(located[0]) if located is not None else None
+        if located is None or record is None:
+            return []
+        task = next(item for item in record.state.tasks if item.id == located[1])
+        error = result.error
+        task.status = result.status.value
+        task.output = result.output
+        task.capture_incomplete = result.capture_incomplete
+        task.session_id = result.session_id or task.session_id
+        task.elapsed_ms = self._turn_elapsed_ms(invocation_id, result)
+        task.reported_model = result.reported_model or task.reported_model
+        task.error = f"{error.code}: {error.message}" if error else None
+        task.prompts = self._prompt_audit(task.prompts, invocation_id)
+        try:
+            self._persist(record)
+        except OSError:
+            logging.getLogger(__name__).warning("Could not save turn of %s", invocation_id)
+        if task.bot and result.status is InvocationStatus.SUCCEEDED and result.output:
+            return settle_bot_memory(
+                task.bot,
+                result.output,
+                self.root,
+                bot_dir=task.bot_dir,
+                mode=task.bot_memory_mode,
+            )
+        return []
+
+    def _turn_elapsed_ms(self, invocation_id: str, result: InvocationResult) -> int:
+        """How long the turn that produced result ran: a later turn of a run that goes on
+        under one invocation id counts neither earlier turns nor the wait between them."""
+        turn = self.manager.turn_duration_ms(invocation_id)
+        return result.duration_ms if turn is None else turn
+
+    def append_turn_task(
+        self, invocation_id: str, request: InvocationRequest, prompt: str
+    ) -> TaskRecord:
+        """Add the task record of the next turn a run takes under the same invocation id."""
+        located = self.task_invocations.get(invocation_id)
+        if located is None or (record := self.records.get(located[0])) is None:
+            raise KeyError(f"invocation {invocation_id} has no saved task")
+        previous = next(item for item in record.state.tasks if item.id == located[1])
+        task = self._next_turn_record(previous, prompt, request.session_id)
+        record.state.tasks.append(task)
+        self._persist(record)
+        self.running_tasks.pop(previous.id, None)
+        self.running_tasks[task.id] = invocation_id
+        self.task_invocations[invocation_id] = (record.state.id, task.id)
+        return task
+
+    @staticmethod
+    def _next_turn_record(previous: TaskRecord, prompt: str, session_id: str | None) -> TaskRecord:
+        return previous.model_copy(
+            update={
+                "id": uuid4().hex,
+                "prompt": prompt,
+                "status": "running",
+                "output": "",
+                "capture_incomplete": False,
+                "session_id": session_id,
+                "elapsed_ms": 0,
+                "error": None,
+                "prompts": [],
+                "time": now(),
+                "turn_index": (previous.turn_index or 1) + 1,
+                "isolation_facts": None,
+                "forward": [],
+            },
+            deep=True,
+        )
+
     async def _collect(self, record: Record, task_id: str, invocation_id: str) -> None:
         event = self._settlement_events.get(invocation_id)
         try:
             result = await self.manager.wait(invocation_id)
             assert result is not None
+            # A delegating bot's later turns append their own task records (ADR-0144 §8).
+            if (located := self.task_invocations.get(invocation_id)) is not None:
+                task_id = located[1]
+            current = next(item for item in record.state.tasks if item.id == task_id)
+            # Its last turn is saved already: the run ended while it waited on its children,
+            # so its end gets a record of its own rather than overwrite that turn.
+            closing = current.status != "running"
+            if closing:
+                ending = self._next_turn_record(current, "", current.session_id)
+                record.state.tasks.append(ending)
+                self.running_tasks.pop(task_id, None)
+                task_id = ending.id
+                self.task_invocations[invocation_id] = (record.state.id, task_id)
 
             def finish(status: str, error: str | None) -> None:
                 task = next(item for item in record.state.tasks if item.id == task_id)
                 task.status = status
-                task.output = result.output
-                task.capture_incomplete = result.capture_incomplete
+                task.output = "" if closing else result.output
+                task.capture_incomplete = result.capture_incomplete and not closing
                 task.session_id = result.session_id or task.session_id
-                task.elapsed_ms = result.duration_ms
+                task.elapsed_ms = 0 if closing else self._turn_elapsed_ms(invocation_id, result)
                 task.reported_model = result.reported_model or task.reported_model
                 task.error = error
                 task.prompts = self._prompt_audit(task.prompts, invocation_id)
@@ -1472,7 +1610,12 @@ class Conversations(ConversationStore):
             self._ensure_live_writer(record)
             self._release_idle(record)
             settled_task = next(item for item in record.state.tasks if item.id == task_id)
-            if settled_task.bot and result.status is InvocationStatus.SUCCEEDED and result.output:
+            if (
+                settled_task.bot
+                and result.status is InvocationStatus.SUCCEEDED
+                and result.output
+                and not closing
+            ):
                 notes = settle_bot_memory(
                     settled_task.bot,
                     result.output,

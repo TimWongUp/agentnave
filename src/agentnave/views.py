@@ -64,6 +64,14 @@ def _show(state: Conversation) -> dict[str, object]:
             )
         return recipients
 
+    def answered_by(entry: EntryRecord) -> dict[str, object]:
+        """The seat run's invocation id (answer or absent), which its delegated children cite."""
+        round_ = rounds.get(entry.round)
+        if entry.kind not in ("answer", "absent") or round_ is None:
+            return {}
+        run = next((item for item in round_.seats if item.seat_id == entry.seat), None)
+        return {"invocation_id": run.invocation_id} if run and run.invocation_id else {}
+
     return {
         "view": "director",
         "host": state.host,
@@ -114,6 +122,7 @@ def _show(state: Conversation) -> dict[str, object]:
                     if entry.kind in ("task", "host")
                     else {}
                 ),
+                **answered_by(entry),
             }
             for index, entry in enumerate(state.entries)
         ],
@@ -141,6 +150,7 @@ def _round(state: Conversation, round_: RoundRecord) -> dict[str, object]:
                 "finished": seat.finished,
                 "prompts": seat.prompts,
                 **({"skipped": True} if seat.skipped else {}),
+                **({"invocation_id": seat.invocation_id} if seat.invocation_id else {}),
             }
             for seat in round_.seats
         ],

@@ -17,7 +17,7 @@ import pytest
 
 from agentnave import warm_pool
 from agentnave.adapters.base import PreparedCommand
-from agentnave.core import InvocationManager
+from agentnave.core import InvocationManager, TurnContinuation
 from agentnave.models import InvocationRequest, InvocationResult, InvocationStatus
 from agentnave.processes import spawn_process
 from agentnave.warm_pool import KeptProcess, WarmPool
@@ -388,6 +388,63 @@ async def test_cancelled_or_failed_turn_does_not_keep_the_process(tmp_path: Path
         assert failed.status is InvocationStatus.FAILED
         after = await _run(manager, tmp_path, "again", resumed.session_id)
         assert _pid(after) != _pid(resumed)
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+@posix_only
+async def test_parent_cancelled_while_waiting_on_children_ends_its_kept_process(
+    tmp_path: Path,
+) -> None:
+    """A delegating bot's first turn keeps its process; cancelling the bot while it waits for
+    its children (ADR-0144 §8) must not leave that process in the pool."""
+    manager = InvocationManager()
+    waiting = asyncio.Event()
+    first: list[InvocationResult] = []
+
+    async def wait_for_children(invocation_id: str, result: InvocationResult) -> TurnContinuation:
+        first.append(result)
+        waiting.set()
+        cancel = manager.cancel_event_of(invocation_id)
+        assert cancel is not None
+        await cancel.wait()
+        return TurnContinuation(terminal_result=replace(result, status=InvocationStatus.CANCELLED))
+
+    try:
+        request = InvocationRequest("codex", "work", tmp_path)
+        parent = manager.start(
+            request, prepared=_turn(tmp_path, "work", None), on_turn_complete=wait_for_children
+        )
+        await asyncio.wait_for(waiting.wait(), 30)
+        assert len(manager._pool) == 1  # pyright: ignore[reportPrivateUsage]
+        cancelled = await manager.cancel(parent)
+        assert cancelled.status is InvocationStatus.CANCELLED
+        assert len(manager._pool) == 0  # pyright: ignore[reportPrivateUsage]
+        assert await _gone(_pid(first[0]))
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+@posix_only
+async def test_evicting_a_waiting_parents_session_ends_its_kept_process(tmp_path: Path) -> None:
+    manager = InvocationManager()
+    first: list[InvocationResult] = []
+
+    async def fall_asleep(invocation_id: str, result: InvocationResult) -> None:
+        first.append(result)
+        await manager.evict_warm_session(invocation_id)
+
+    try:
+        request = InvocationRequest("codex", "work", tmp_path)
+        parent = manager.start(
+            request, prepared=_turn(tmp_path, "work", None), on_turn_complete=fall_asleep
+        )
+        result = await manager.wait(parent, 30)
+        assert result is not None and result.status is InvocationStatus.SUCCEEDED
+        assert len(manager._pool) == 0  # pyright: ignore[reportPrivateUsage]
+        assert await _gone(_pid(first[0]))
     finally:
         await manager.shutdown()
 
