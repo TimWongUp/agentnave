@@ -666,7 +666,11 @@ async def decide_answers(
     """
     try:
         conversations = _conversations(ctx)
-        if (target_group := conversations.round_conversation(round_id)) is not None:
+        target_group = conversations.round_conversation(round_id)
+        if target_group is None:
+            conversations.scan()
+            target_group = conversations.round_conversation(round_id)
+        if target_group is not None:
             _reject_bot_room(conversations, target_group)
         saved = conversations.decide(round_id, decisions)
         try:

@@ -769,7 +769,9 @@ async def test_tray_private_tools_rejected_without_env_and_stripped_from_childre
             },
         )
         assert not dm.is_error
-        dm_group_id = str(_payload(dm.structured_content)["group_id"])
+        dm_payload = _payload(dm.structured_content)
+        dm_group_id = str(dm_payload["group_id"])
+        dm_round_id = str(_payload(dm_payload["round"])["round_id"])
     traces = [
         json.loads(line)
         for line in trace_file.read_text(encoding="utf-8").splitlines()
@@ -778,9 +780,17 @@ async def test_tray_private_tools_rejected_without_env_and_stripped_from_childre
     assert len(traces) == 1
     assert traces[0]["tray_private_env"] is None
 
-    # Public meeting tools (run_round) must never drive a Bot room even with its group_id.
+    # Public meeting tools (run_round / decide_answers, even on a fresh server restart before any
+    # in-memory load) must never control a Bot room.
     monkeypatch.delenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", raising=False)
     async with Client(mcp) as client:
+        hijack_decide = await client.call_tool(
+            "decide_answers",
+            {"round_id": dm_round_id, "decisions": {"alpha": "publish"}},
+        )
+        assert hijack_decide.is_error
+        assert "bot room" in str(hijack_decide.content).lower()
+
         hijack_round = await client.call_tool(
             "run_round",
             {

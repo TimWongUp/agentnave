@@ -131,11 +131,17 @@ def dir_lock_key(target_dir: Path) -> str:
     return f"d-{digest}"
 
 
+def _ensure_lock_key(target_dir: Path) -> str:
+    """Create target_dir before resolving its physical inode so first-write racers share one lock."""
+    target_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return dir_lock_key(target_dir)
+
+
 @contextmanager
 def bot_dir_lock(
     target_dir: Path, data_root: Path | None = None, timeout: float = 5.0
 ) -> Generator[None]:
-    with bot_memory_lock(dir_lock_key(target_dir), data_root, timeout):
+    with bot_memory_lock(_ensure_lock_key(target_dir), data_root, timeout):
         yield
 
 
@@ -490,7 +496,7 @@ def promote_facts_to_shared(
         "missing": [],
     }
     private_dir = bot.local_dir()
-    lock_keys = sorted(dict.fromkeys((dir_lock_key(private_dir), dir_lock_key(shared))))
+    lock_keys = sorted(dict.fromkeys((_ensure_lock_key(private_dir), _ensure_lock_key(shared))))
     with ExitStack() as stack:
         for key in lock_keys:
             stack.enter_context(bot_memory_lock(key, data_root))

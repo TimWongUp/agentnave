@@ -422,3 +422,30 @@ def test_prepare_dream_cas_idempotency_and_physical_dir_lock(
     assert profile.read_text(encoding="utf-8") == "- 合并后的新档案\n"
     updates = json.loads((private / "updates.json").read_text(encoding="utf-8"))
     assert len(updates) == 1 and updates[0]["dream_id"] == dream_id
+
+
+def test_concurrent_first_write_to_uncreated_shared_dir_loses_no_pending(
+    bot: BotConfig, tmp_path: Path
+) -> None:
+    import threading
+
+    shared = tmp_path / "brand-new-shared"
+    assert not shared.exists()
+    barrier = threading.Barrier(6)
+
+    def write_one(index: int) -> None:
+        barrier.wait()
+        res = apply_memory_proposals(
+            bot,
+            [MemoryProposal("shared", "profile", "write", f"first-write-{index}")],
+            shared_dir=shared,
+            data_root=tmp_path,
+            now=WHEN,
+        )
+        assert res.pending == 1
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        list(pool.map(write_one, range(6)))
+
+    saved = {item["text"] for item in list_pending(shared)}
+    assert saved == {f"first-write-{i}" for i in range(6)}
