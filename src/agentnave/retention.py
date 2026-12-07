@@ -30,6 +30,7 @@ from agentnave.locks import (
     remove_seats,
 )
 from agentnave.members import read_history_retention_days
+from agentnave.store import BOT_ROOM_HOST
 
 _LOG = logging.getLogger(__name__)
 _CANDIDATE = Path(__file__).with_name("retention-candidate.sql").read_text(encoding="utf-8")
@@ -121,19 +122,23 @@ def _expire_handovers(connection: sqlite3.Connection, cutoff: int) -> tuple[list
     try:
         # Read and delete under the same write transaction, excluding a concurrent claim.
         for id_, released in connection.execute(
-            "SELECT id, released FROM workspaces WHERE pending = 1 AND NOT EXISTS "
-            "(SELECT 1 FROM conversations WHERE manager_session = workspaces.id)"
+            "SELECT id, released FROM workspaces WHERE pending = 1 AND coalesce(owner_host, '') != ? "
+            "AND NOT EXISTS "
+            "(SELECT 1 FROM conversations WHERE manager_session = workspaces.id)",
+            (BOT_ROOM_HOST,),
         ).fetchall():
             timestamp = _timestamp(released)
             if timestamp is not None and timestamp < cutoff:
                 connection.execute("DELETE FROM workspaces WHERE id = ?", (id_,))
                 expired_handovers.append(str(id_))
         for (id_,) in connection.execute(
-            "SELECT id FROM workspaces WHERE pending = 0 AND NOT EXISTS "
+            "SELECT id FROM workspaces WHERE pending = 0 AND coalesce(owner_host, '') != ? "
+            "AND NOT EXISTS "
             "(SELECT 1 FROM conversations WHERE manager_session = workspaces.id) "
             "AND (title IS NULL OR NOT ("
             "owner != coalesce(origin, id) OR previous_host IS NOT NULL "
-            "OR EXISTS (SELECT 1 FROM workspace_links WHERE source_workspace = workspaces.id)))"
+            "OR EXISTS (SELECT 1 FROM workspace_links WHERE source_workspace = workspaces.id)))",
+            (BOT_ROOM_HOST,),
         ).fetchall():
             connection.execute("DELETE FROM workspaces WHERE id = ?", (id_,))
             pruned_empty.append(str(id_))
@@ -269,12 +274,13 @@ def _remove_locked(connection: sqlite3.Connection, root: Path, ids: list[str], c
             ).fetchone()[0]
             remove_conversations(connection, ids)
             connection.execute(
-                "DELETE FROM workspaces WHERE pending != 1 AND NOT EXISTS "
+                "DELETE FROM workspaces WHERE pending != 1 AND coalesce(owner_host, '') != ? "
+                "AND NOT EXISTS "
                 "(SELECT 1 FROM conversations WHERE manager_session = workspaces.id) "
                 "AND (id IS ? OR title IS NULL "
                 "OR NOT (pending = 1 OR owner != coalesce(origin, id) OR previous_host IS NOT NULL "
                 "OR EXISTS (SELECT 1 FROM workspace_links WHERE source_workspace = workspaces.id)))",
-                (group,),
+                (BOT_ROOM_HOST, group),
             )
             connection.execute(
                 "DELETE FROM former_bosses WHERE workspace NOT IN (SELECT id FROM workspaces)"
@@ -308,10 +314,12 @@ def _cleanup_claimed_empty_workspaces(
     removed: list[str] = []
     rows = connection.execute(
         "SELECT id FROM workspaces WHERE pending = 0 AND title IS NOT NULL "
+        "AND coalesce(owner_host, '') != ? "
         "AND NOT EXISTS (SELECT 1 FROM conversations WHERE manager_session = workspaces.id) "
         "AND (owner != coalesce(origin, id) OR previous_host IS NOT NULL "
         "OR EXISTS (SELECT 1 FROM workspace_links WHERE source_workspace = workspaces.id)) "
-        "ORDER BY id"
+        "ORDER BY id",
+        (BOT_ROOM_HOST,),
     ).fetchall()
     for (id_,) in rows:
         if stopped():

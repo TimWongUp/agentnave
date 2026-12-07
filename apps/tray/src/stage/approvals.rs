@@ -24,6 +24,8 @@ pub(super) fn messages(source: &Value, prefix: &str, template: &Value) -> Vec<Va
             message["time"] = json!(time);
             let answer = &prompt["answer"];
             message["approval"] = json!({
+                "prompt_id": prompt["prompt_id"],
+                "invocation_id": prompt["invocation_id"],
                 "kind": prompt["kind"], "tool_name": prompt["tool_name"],
                 "tool_input": prompt["tool_input"], "questions": prompt["questions"],
                 "status": prompt["status"],
@@ -110,5 +112,36 @@ impl Group {
         );
         template["reply_to"] = json!(format!("{prefix}:prompt"));
         self.messages.extend(messages(task, prefix, &template));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn approval_payload_forwards_prompt_and_invocation_ids() {
+        let source = json!({
+            "prompts": [{
+                "prompt_id": "p-123",
+                "invocation_id": "inv-456",
+                "kind": "permission",
+                "tool_name": "Bash",
+                "tool_input": "{\"command\":\"ls\"}",
+                "status": "pending",
+                "created_at": "2026-10-15T00:00:01Z",
+                "answer": {"actor": "boss", "decision": "allow"}
+            }]
+        });
+        let template = json!({"kind": "approval", "time": "2026-10-15T00:00:00Z"});
+        let out = messages(&source, "c:task:t1", &template);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0]["id"], "c:task:t1:approval:inv-456:p-123");
+        assert_eq!(out[0]["approval"]["prompt_id"], "p-123");
+        assert_eq!(out[0]["approval"]["invocation_id"], "inv-456");
+        assert_eq!(out[0]["approval"]["kind"], "permission");
+        assert_eq!(out[0]["approval"]["tool_name"], "Bash");
+        assert_eq!(out[0]["approval"]["status"], "pending");
+        assert_eq!(out[0]["approval"]["answer"]["decision"], "allow");
     }
 }

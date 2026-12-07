@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from agentnave.db import Database
 
 type Review = Literal["pending", "publish", "private"]
+BOT_ROOM_HOST = "bot-room"
 
 
 def now() -> str:
@@ -54,6 +55,7 @@ class SeatRecord(BaseModel):
     cwd: str
     role: str | None = None
     access: Literal["read", "write"] | None = None  # declared, never enforced
+    bot: str | None = None
 
 
 class EntryRecord(BaseModel):
@@ -101,6 +103,7 @@ class SeatRunRecord(BaseModel):
     # Set only in review conversations, once the answer succeeded.
     review: Review | None = None
     committed: bool = False
+    skipped: bool = False
     capture_incomplete: bool = False
     prompts: list[dict[str, object]] = Field(default_factory=list[dict[str, object]])
 
@@ -155,6 +158,7 @@ class TaskRecord(BaseModel):
     forward: list[str] = Field(default_factory=lambda: [])
     capture_incomplete: bool = False
     prompts: list[dict[str, object]] = Field(default_factory=list[dict[str, object]])
+    bot: str | None = None
 
 
 class Conversation(BaseModel):
@@ -162,7 +166,7 @@ class Conversation(BaseModel):
     title: str
     kind: Literal["show", "task"]
     created: str = Field(default_factory=now)
-    host: HostName | RetiredHostName | None = None
+    host: HostName | RetiredHostName | Literal["bot-room"] | None = None
     host_source: HostSource = "unknown"
     manager_session: str | None = None
     cwd: str | None = None
@@ -189,7 +193,12 @@ class Conversation(BaseModel):
                     self.sessions[seat.seat_id] = SessionRecord()
                 elif seat.status == "pending":
                     seat.status = "not_started"
-                elif self.review and seat.status == "succeeded" and not seat.committed:
+                elif (
+                    self.review
+                    and seat.status == "succeeded"
+                    and not seat.committed
+                    and not seat.skipped
+                ):
                     if round_.status in ("cancelled", "failed"):
                         if seat.review in (None, "pending"):
                             seat.review = (
@@ -221,6 +230,8 @@ class Conversation(BaseModel):
             if seat.committed or seat.status in ("pending", "running", "not_started"):
                 continue
             seat.committed = True
+            if seat.skipped:
+                continue
             if seat.status != "succeeded":
                 added.append(
                     EntryRecord(

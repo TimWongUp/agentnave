@@ -442,7 +442,8 @@ impl Group {
     fn show_run(&mut self, show: &Show<'_>, id: &str, seat: &Value, run: &Value) {
         let item = show.item;
         let identity = identity_of(seat, id, run);
-        let status = if run["review"] == "pending" {
+        let skipped = run["skipped"].as_bool().unwrap_or(false);
+        let status = if run["review"] == "pending" && !skipped {
             "review"
         } else {
             member_status(text(run, "status"))
@@ -468,7 +469,7 @@ impl Group {
             show.snapshot,
             (&seat_desk(&item.id, id), &identity),
             status,
-            text(run, "output"),
+            if skipped { "" } else { text(run, "output") },
             text(run, "error"),
             &time,
         );
@@ -484,6 +485,7 @@ impl Group {
             true,
         );
         if self.include_messages
+            && !skipped
             && (status == "review"
                 || (committed.is_none()
                     && matches!(
@@ -526,7 +528,11 @@ impl Group {
             .filter(|seat| !text(seat, "provider").is_empty())
             .map(|seat| {
                 let id = text(seat, "id");
-                json!({"seat": id, "desk": seat_desk(&item.id, id), "identity": show.current(id, seat)})
+                let mut entry = json!({"seat": id, "desk": seat_desk(&item.id, id), "identity": show.current(id, seat)});
+                if let Some(bot) = opt_text(seat, "bot") {
+                    entry["bot"] = json!(bot);
+                }
+                entry
             })
             .collect();
         self.rooms.push((
@@ -538,10 +544,61 @@ impl Group {
                 "status": conversation_status(show.snapshot),
                 "last_active": item.updated,
                 "seats": room_seats,
-                "pending_review": array(&view["round"], "seats").filter(|run| run["review"] == "pending").count(),
+                "pending_review": array(&view["round"], "seats")
+                    .filter(|run| run["review"] == "pending" && !run["skipped"].as_bool().unwrap_or(false))
+                    .count(),
                 "round": view["round"].as_object().map(|r| json!({"number": r.get("number"), "order": r.get("order"), "status": r.get("status")})),
                 "board": array(view, "messages").filter(|entry| text(entry, "kind") != "absent").count(),
             }),
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::snapshot::{Item, Snapshot};
+    use std::sync::Arc;
+
+    #[test]
+    fn skipped_seat_emits_no_reply_or_notice_and_room_preserves_bot() {
+        let mut group = Group::new("s-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned());
+        group.include_messages = true;
+        let snapshot = Snapshot {
+            item: Item {
+                id: "room-1".to_owned(),
+                title: "Bot Room".to_owned(),
+                mode: "show".to_owned(),
+                host: Some("bot-room".to_owned()),
+                manager_session: Some("s-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned()),
+                status: "finished".to_owned(),
+                updated: "2026-10-15T00:00:01Z".to_owned(),
+            },
+            view: Arc::new(json!({
+                "director": {
+                    "mode": "show",
+                    "created": "2026-10-15T00:00:00Z",
+                    "seats": [{"id": "a", "provider": "claude", "model": "m", "bot": "bot-alpha"}],
+                    "messages": [{"kind": "task", "speaker": "@host", "round": 1, "time": "2026-10-15T00:00:00Z", "text": "hi"}],
+                    "round": {
+                        "number": 1,
+                        "order": "parallel",
+                        "status": "finished",
+                        "seats": [{"seat_id": "a", "status": "succeeded", "output": null, "skipped": true, "finished": "2026-10-15T00:00:01Z"}]
+                    }
+                }
+            })),
+            live: false,
+            live_updated: None,
+        };
+        group.show(&snapshot);
+        assert!(
+            group
+                .messages
+                .iter()
+                .all(|m| m["kind"] != "reply" && m["kind"] != "notice")
+        );
+        assert_eq!(group.rooms[0].2["seats"][0]["bot"], "bot-alpha");
+        assert_eq!(group.rooms[0].2["pending_review"], 0);
     }
 }
