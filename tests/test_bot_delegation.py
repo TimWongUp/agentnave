@@ -1096,31 +1096,34 @@ async def test_parent_crash_before_turn_complete_still_marks_finished_children_r
         rt = runtimes[-1]
         manager = rt.conversations.manager
         real_settle = manager._settle_session  # pyright: ignore[reportPrivateUsage]
+        root_box: list[str] = []
         crashed = False
 
         def crash_parent(record: Any, result: Any) -> Any:
             nonlocal crashed
-            if (
-                not crashed
-                and result.invocation_id
-                not in rt.conversations.collab.delegation.delegated_invocations
-            ):
+            if not crashed and root_box and record is manager._records.get(root_box[0]):  # pyright: ignore[reportPrivateUsage]
                 crashed = True
                 raise RuntimeError("boom before on_turn_complete")
             return real_settle(record, result)
 
         monkeypatch.setattr(manager, "_settle_session", crash_parent)
-        # Delay parent slightly so the fast child finishes before the parent crashes.
+        # Sleep after dispatching so the fast child succeeds before the parent crashes.
         root = await _start(
             client,
             "lead",
-            {"dispatch": [{"target": "solo"}], "delay": 0.4},
+            {"dispatch": [{"target": "solo"}], "sleep": 1.0},
             work,
         )
-        final = await manager.wait(root)
-        assert final is not None and final.status is InvocationStatus.FAILED
+        root_box.append(root)
+        await _until(lambda: any(item["me"] == "lead" for item in _traces(trace)))
         child = str(_one(trace, "lead")["dispatches"][0]["invocation_id"])
-        assert await manager.wait(child) is not None
+        child_res = await manager.wait(child)
+        assert child_res is not None and child_res.status is InvocationStatus.SUCCEEDED
+        assert not manager._records[child].result_read  # pyright: ignore[reportPrivateUsage]
+        final = await manager.wait(root)
+        assert crashed
+        assert final is not None and final.status is InvocationStatus.FAILED
         received = await client.call_tool("wait", {"ids": [root], "wait_seconds": 1500})
         assert not received.is_error, received.content
+        assert manager._records[child].result_read  # pyright: ignore[reportPrivateUsage]
         assert _relay_idle(await _listed(client))
