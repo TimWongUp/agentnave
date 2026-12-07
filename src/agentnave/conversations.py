@@ -315,10 +315,10 @@ class Conversations(ConversationStore):
             session = self._manager_session(manager_session_id)
             if session is not None and session != state.manager_session:
                 raise ValueError(self._not_yours("Group", state.manager_session))
-            if group.active is not None:
-                raise ValueError("this group already has a running round; wait for or cancel it")
             if state.pending_review():
                 raise ValueError("answers are waiting for review; call decide_answers first")
+            if group.active is not None:
+                raise ValueError("this group already has a running round; wait for or cancel it")
             provider_health.check(
                 self.root,
                 (

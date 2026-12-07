@@ -152,7 +152,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.limit is not None:
             payload["limit"] = args.limit
         response = call_channel(payload, timeout=30.0)
-    sys.stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
+    rendered = json.dumps(response, ensure_ascii=False) + "\n"
+    buffer = getattr(sys.stdout, "buffer", None)
+    if buffer is not None:
+        buffer.write(rendered.encode("utf-8"))
+        buffer.flush()
+    else:
+        sys.stdout.write(rendered)
     return 0 if response.get("ok") is True else 1
 
 

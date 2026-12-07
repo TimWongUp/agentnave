@@ -23,6 +23,7 @@ from agentnave.group import (
     _is_pass_reply,  # pyright: ignore[reportPrivateUsage]
 )
 from agentnave.isolated import CreatedIsolation, IsolatedDirs, IsolationLease
+from agentnave.locks import lock_file
 from agentnave.models import (
     InvocationRequest,
     InvocationResult,
@@ -159,8 +160,7 @@ def test_isolation_hold_preserves_bot_context_when_overwriting_extra_instruction
     worktree = tmp_path / "wt"
     worktree.mkdir()
     lease_path = tmp_path / "lease"
-    lease_path.write_text("", encoding="utf-8")
-    lease = IsolationLease("iso-1", lease_path, lease_path.open("rb"))
+    lease = IsolationLease("iso-1", lease_path, lock_file(lease_path, "test"))
     try:
         created = CreatedIsolation(
             id="iso-1",
