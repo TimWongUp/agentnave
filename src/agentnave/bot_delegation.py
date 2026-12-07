@@ -66,6 +66,35 @@ _CAPACITY_POLL_SECONDS = 0.2
 _NO_HOST = Host(None, "unknown")
 
 
+def _is_fixed_seat(seat_id: str) -> bool:
+    from agentnave import review_slots
+
+    return review_slots.is_review_slot(seat_id) or seat_id in get_args(OrchestrationRole.__value__)
+
+
+def _configured_fixed_seat(seat_id: str) -> ReviewSeat | None:
+    """The seat the App configures for a review slot or orchestration role id; None when it
+    has none. A settings file that cannot be read raises ValueError or OSError."""
+    from agentnave import review_slots
+    from agentnave.members import (
+        MemberFileError,
+        OrchestrationFile,
+        _read_app_file,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    if review_slots.is_review_slot(seat_id):
+        return review_slots.resolve_local_slots()[cast(review_slots.ReviewSlot, seat_id)].seat
+    roles = _read_app_file("orchestration.json", OrchestrationFile, MemberFileError)
+    if roles is None:
+        return None
+    if seat_id == "image-generator":
+        return roles.image_generation
+    if (definition := seat_role(seat_id)) is not None and roles.group_enabled(definition.group):
+        difficulty = cast(Difficulty, seat_id.rsplit("-", 1)[1])
+        return roles.group_seats(definition.group).get(difficulty)
+    return None
+
+
 def resolve_agentnave_seat(seat_id: str, root: Path) -> tuple[ReviewSeat, bool]:
     """A team seat by id: decision-seats.json, then review slots, then orchestration.json.
 
@@ -74,11 +103,7 @@ def resolve_agentnave_seat(seat_id: str, root: Path) -> tuple[ReviewSeat, bool]:
     root the App files live in."""
     from agentnave import review_slots
     from agentnave.decision_seats import read_decision_seats
-    from agentnave.members import (
-        MemberFileError,
-        OrchestrationFile,
-        _read_app_file,  # pyright: ignore[reportPrivateUsage]
-    )
+    from agentnave.members import MemberFileError
 
     del root  # App files are read from the process data root, as every other dispatch does.
     document = read_decision_seats()
@@ -87,37 +112,25 @@ def resolve_agentnave_seat(seat_id: str, root: Path) -> tuple[ReviewSeat, bool]:
             return custom.review_seat(), custom.kind == IMAGE_KIND
     if review_slots.is_review_slot(seat_id):
         slot = cast(review_slots.ReviewSlot, seat_id)
-        configured = review_slots.resolve_local_slots()[slot].seat
+        configured = _configured_fixed_seat(seat_id)
         if configured is None:
             raise MemberFileError(review_slots.not_configured_message(slot))
         return configured, False
-    if seat_id in get_args(OrchestrationRole.__value__):
-        roles = _read_app_file("orchestration.json", OrchestrationFile, MemberFileError)
-        seat: ReviewSeat | None = None
-        if roles is not None and seat_id == "image-generator":
-            seat = roles.image_generation
-        elif (
-            roles is not None
-            and (definition := seat_role(seat_id)) is not None
-            and roles.group_enabled(definition.group)
-        ):
-            difficulty = cast(Difficulty, seat_id.rsplit("-", 1)[1])
-            seat = roles.group_seats(definition.group).get(difficulty)
-        if seat is not None:
-            return seat, seat_id == "image-generator"
+    if _is_fixed_seat(seat_id) and (seat := _configured_fixed_seat(seat_id)) is not None:
+        return seat, seat_id == "image-generator"
     raise MemberFileError(f"Team seat {seat_id!r} is not configured in the App")
 
 
 def _seat_summary(seat_id: str) -> tuple[str, str] | None:
     """Best-effort (display_name, description) fallback for a non-T3 seat; None for a seat no
-    longer in the App. An unreadable seat file keeps the seat, so dispatch reports it."""
+    longer in the App. An unreadable settings file keeps the seat, so dispatch reports it."""
     from agentnave import review_slots
     from agentnave.decision_seats import read_decision_seats
 
-    readable = False
+    custom_readable = False
     with suppress(ValueError, OSError):
         document = read_decision_seats()
-        readable = True
+        custom_readable = True
         for custom in document.seats if document is not None else ():
             if custom.id == seat_id:
                 label = (
@@ -126,6 +139,11 @@ def _seat_summary(seat_id: str) -> tuple[str, str] | None:
                     else custom.role or seat_id
                 )
                 return label, custom.description
+    if not _is_fixed_seat(seat_id):
+        return None if custom_readable else (seat_id, "")
+    with suppress(ValueError, OSError):
+        if _configured_fixed_seat(seat_id) is None:
+            return None
     if review_slots.is_review_slot(seat_id):
         definition = review_slots.review_slot_definition(cast(review_slots.ReviewSlot, seat_id))
         return definition.name_zh, definition.hint_zh
@@ -134,7 +152,7 @@ def _seat_summary(seat_id: str) -> tuple[str, str] | None:
     if (role := seat_role(seat_id)) is not None:
         difficulty = seat_id.rsplit("-", 1)[1]
         return f"{role.name_zh} · {difficulty}", role.scope_zh
-    return None if readable else (seat_id, "")
+    return seat_id, ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -649,6 +667,7 @@ class BotDelegationCoordinator:
             self._nodes.pop(invocation_id, None)
             return TurnContinuation(terminal_result=_cancelled(result))
         manager.set_awaiting_delegates(invocation_id, False)
+        wake_spec = replace(node.spec, wake_result_ids=frozenset(batch))
         worker_env = await conversations.collab.register_worker_channel(
             invocation_id=invocation_id,
             workspace_id=node.workspace_id or "",
@@ -656,11 +675,23 @@ class BotDelegationCoordinator:
             isolated_root=node.isolated_root,
             bot_memory=node.bot_memory,
             allow_ask=node.allow_ask,
-            delegation=replace(node.spec, wake_result_ids=frozenset(batch)),
+            delegation=wake_spec,
         )
         try:
-            # The channel usage sits in the bot context, which the session already holds.
-            next_request = replace(request, prompt=message, session_id=result.session_id)
+            # Read the bot's materials again: an unchanged context is left out of the resumed
+            # session, one edited while it slept goes with the results (InvocationManager).
+            bot_context = request.bot_context
+            with suppress(ValueError, OSError):
+                document = read_bots(self._root)
+                bots = document.bots if document is not None else ()
+                bot = next((b for b in bots if b.id == node.spec.bot_id), None)
+                if bot is not None:
+                    bot_context = self.bot_context(
+                        bot, wake_spec, worker_env, allow_ask=node.allow_ask
+                    )
+            next_request = replace(
+                request, prompt=message, session_id=result.session_id, bot_context=bot_context
+            )
             if node.task_backed:
                 conversations.append_turn_task(invocation_id, next_request, message)
         except BaseException:

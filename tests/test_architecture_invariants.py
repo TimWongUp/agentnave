@@ -491,10 +491,46 @@ _NON_RESTART_GATING_RUNTIME_ATTRS = frozenset(
 )
 
 
+# Every attribute InvocationManager.__init__ sets, with why a relay hot-swap may (or may not)
+# drop it. Live invocations gate the swap through list_invocations["invocations"].
+_AUDITED_INVOCATION_MANAGER_ATTRS = frozenset(
+    {
+        "_records",  # live invocations, reported in list_invocations["invocations"]
+        "_pool",  # kept idle processes: retained only for reuse, safe to cold start
+        "_seq",  # per-process event ordering counter
+        "_closed",  # shutdown flag
+        "on_forget",  # wiring callback set by the runtime
+        "on_prompt_change",  # wiring callback set by the runtime
+        "on_inbox_change",  # wiring callback set by the runtime
+        "session_locks",  # configuration: on-disk lock directory
+        "health_root",  # configuration: provider health data root
+        "_spawn_locks",  # in-flight spawn serialisation, held only while an invocation starts
+        "_last_spawn",  # spawn pacing timestamps; losing them only skips one pause
+        "_delivered_bot_context",  # dedup cache: a loss only resends a bot context once
+    }
+)
+
+
+def test_invocation_manager_state_attributes_audited() -> None:
+    """New volatile state on InvocationManager must be classified for restart_safe."""
+    attrs = _init_attrs("core.py", "InvocationManager")
+    unaccounted = sorted(attrs - _AUDITED_INVOCATION_MANAGER_ATTRS)
+    assert not unaccounted, (
+        f"InvocationManager.__init__ added attribute(s) {unaccounted}: gate restart_safe on "
+        "them or audit why a hot-swap may drop them in _AUDITED_INVOCATION_MANAGER_ATTRS."
+    )
+    stale = sorted(_AUDITED_INVOCATION_MANAGER_ATTRS - attrs)
+    assert not stale, f"Stale _AUDITED_INVOCATION_MANAGER_ATTRS entries: {stale}"
+
+
 def _runtime_init_attrs() -> set[str]:
-    tree = ast.parse((SRC / "mcp_runtime.py").read_text(encoding="utf-8"))
+    return _init_attrs("mcp_runtime.py", "Runtime")
+
+
+def _init_attrs(module: str, class_name: str) -> set[str]:
+    tree = ast.parse((SRC / module).read_text(encoding="utf-8"))
     for node in tree.body:
-        if isinstance(node, ast.ClassDef) and node.name == "Runtime":
+        if isinstance(node, ast.ClassDef) and node.name == class_name:
             for item in node.body:
                 if isinstance(item, ast.FunctionDef) and item.name == "__init__":
                     attrs: set[str] = set()
@@ -512,7 +548,7 @@ def _runtime_init_attrs() -> set[str]:
                             ):
                                 attrs.add(target.attr)
                     return attrs
-    raise AssertionError("Runtime.__init__ not found in mcp_runtime.py")
+    raise AssertionError(f"{class_name}.__init__ not found in {module}")
 
 
 def _attr_chain(expr: ast.expr) -> list[str]:

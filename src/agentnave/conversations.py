@@ -296,6 +296,18 @@ class Conversations(ConversationStore):
             self.adopt(group)
         return super()._group(group_id)
 
+    def migrate_bot_room_seat_cwds(self, group_id: str, updates: Mapping[str, Path]) -> None:
+        """Move idle bot-room seats to new cwds. Each moved seat starts a fresh native session
+        (its old one belongs to the old dir) that reads the room history from the start."""
+        with self._writing(group_id) as record:
+            state = record.state
+            for seat in state.seats:
+                if seat.id in updates:
+                    seat.cwd = str(updates[seat.id])
+                    state.sessions[seat.id] = SessionRecord()
+            self._invalidate_group(group_id)
+            self._persist(record)
+
     def has_running_round(self, group_id: str) -> bool:
         group = self._groups.get(group_id)
         return group is not None and group.active is not None

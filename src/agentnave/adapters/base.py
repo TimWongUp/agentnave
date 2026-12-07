@@ -103,6 +103,9 @@ class PreparedCommand:
     # For a keep_alive command: the one-off command to run when its process would not be kept
     # (an isolated run) or a resume that no kept process serves.
     unkept: PreparedCommand | None = None
+    # Set by the service when this command's prompt carries the bot context, so only a session
+    # that received it is recorded as holding it.
+    bot_context_sent: bool = False
 
 
 @dataclass(frozen=True, slots=True)

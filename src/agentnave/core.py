@@ -854,10 +854,11 @@ class InvocationManager:
         self.health_root: Path | None = None
         self._spawn_locks: dict[str, asyncio.Lock] = {}
         self._last_spawn: dict[str, float] = {}
-        # Digest of the bot context each (provider, session) last received in a succeeded turn,
-        # so a resume leaves out an unchanged copy. A volatile optimisation cache, deliberately
-        # outside restart_safe: after a restart the next turn simply resends the context once.
-        self._delivered_bot_context: OrderedDict[tuple[str, str], str] = OrderedDict()
+        # Digest of the bot context each (provider, account home, session) last received in a
+        # succeeded turn, so a resume leaves out an unchanged copy. A volatile optimisation
+        # cache, deliberately outside restart_safe: after a restart the next turn simply
+        # resends the context once.
+        self._delivered_bot_context: OrderedDict[tuple[str, str, str], str] = OrderedDict()
 
     def _next_seq(self) -> int:
         self._seq += 1
@@ -876,20 +877,21 @@ class InvocationManager:
             instructions += f" {READ_ONLY_INSTRUCTIONS}"
         if request.extra_instructions:
             instructions += f" {request.extra_instructions}"
+        bot_context_sent = False
         if (digest := _bot_context_digest(request.bot_context)) is not None:
-            delivered = (
-                self._delivered_bot_context.get((request.provider, request.session_id))
-                if request.session_id
-                else None
-            )
+            key = self._bot_context_cache_key(adapter, request.account, request.session_id)
+            delivered = self._delivered_bot_context.get(key) if key is not None else None
             if delivered != digest:
                 bot_context = (request.bot_context or "").strip()
                 if delivered is not None:
                     bot_context = f"{BOT_CONTEXT_UPDATED}\n{bot_context}"
                 instructions += f"\n\n{bot_context}"
+                bot_context_sent = True
         prepared = adapter.prepare(
             replace(request, prompt=f"{instructions}{TASK_SEPARATOR}{request.prompt}")
         )
+        if bot_context_sent:
+            prepared = replace(prepared, bot_context_sent=True)
         # A named account's directory goes to the child alone, through the whole command chain
         # (the interactive runtime and its permission-mode fallback run inside it); this
         # process's own environment is never touched.
@@ -910,14 +912,35 @@ class InvocationManager:
             )
         return prepared
 
-    def _remember_bot_context(self, request: InvocationRequest, result: InvocationResult) -> None:
-        """Record the bot context a succeeded turn delivered to its session (see prepare)."""
+    @staticmethod
+    def _bot_context_cache_key(
+        adapter: ProviderAdapter, account: str | None, session_id: str | None
+    ) -> tuple[str, str, str] | None:
+        """Native session ids are only unique within one account's home, so the key names it."""
+        session = (session_id or "").strip()
+        if not session:
+            return None
+        try:
+            home = accounts.home_of(adapter, account)
+        except (ValueError, OSError):
+            home = None
+        return adapter.name, home or account or "", session
+
+    def _remember_bot_context(
+        self, request: InvocationRequest, result: InvocationResult, *, bot_context_sent: bool
+    ) -> None:
+        """Record the bot context a succeeded turn delivered to its session (see prepare): one
+        this turn sent, or one its resumed session already held. A session the CLI swapped in
+        without this turn sending the context never received it."""
         digest = _bot_context_digest(request.bot_context)
         if digest is None or result.status is not InvocationStatus.SUCCEEDED:
             return
-        if not result.session_id:
+        session = (result.session_id or "").strip()
+        if not session or not (bot_context_sent or session == (request.session_id or "").strip()):
             return
-        key = (request.provider, result.session_id)
+        key = self._bot_context_cache_key(get_adapter(request.provider), request.account, session)
+        if key is None:
+            return
         self._delivered_bot_context[key] = digest
         self._delivered_bot_context.move_to_end(key)
         while len(self._delivered_bot_context) > _MAX_DELIVERED_BOT_CONTEXTS:
@@ -1480,7 +1503,9 @@ class InvocationManager:
                     record.turn_ms = _duration_ms(record.turn_started_at)
                 result = self._settle_session(record, result)
                 outcome = result.status
-                self._remember_bot_context(record.request, result)
+                self._remember_bot_context(
+                    record.request, result, bot_context_sent=current_prepared.bot_context_sent
+                )
                 await self._keep_or_end(record, result)
                 reported = record.reported_model
                 if (

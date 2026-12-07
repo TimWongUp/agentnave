@@ -502,9 +502,10 @@ def build_bot_context(
     blocks.append("</bot_materials>")
     if include_memory_hint:
         blocks.append(
-            "要记住新信息时，在回复最开头单独起行写 `记忆：内容`（记进你自己的日志）；冒号前可加"
-            "标签：`[档案]` 改你的档案、`[全局]` 提给所有 bot 共享（需用户审批）、`[忘记]` 删除"
-            "一条旧记忆，例：`记忆[全局][档案]：…`。没有要记的就不写。"
+            "要记住新信息时，在回复最开头单独起行写 `记忆：内容`（直接记进你自己的日志）；冒号前"
+            "可加标签：`[档案]` 改你的档案、`[全局]` 提给所有 bot 共享、`[忘记]` 删旧记忆（写原"
+            "内容或 `fact_id`），带标签的条目均进待审队列、用户批准后生效，例："
+            "`记忆[全局][档案]：…`。没有要记的就不写。"
         )
     dispatching = bool(worker_command and team_entries)
     if worker_command:

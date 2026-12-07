@@ -541,22 +541,37 @@ def _verify_existing_bot_room(
             f"Bot room {room.id!r} configuration changed: members do not match "
             f"conversation_id {group_id!r}; start a new conversation."
         )
+    # Before per-seat home dirs, a room without its own cwd ran every seat in the first bot's
+    # dir (state.cwd); such seats move to their own dir instead of failing the resume.
+    legacy_shared_cwd = (
+        room.cwd is None
+        and state.cwd is not None
+        and any(same_local_path(state.cwd, bot.local_dir()) for bot in bots_by_id.values())
+    )
+    migrated_cwds: dict[str, Path] = {}
     for seat in state.seats:
         bot = bots_by_id[seat.id]
         expected_cwd = _room_seat_cwd(room, bot)
         expected_options, _ = _bot_provider_options(bot)
-        if (
+        changed = (
             seat.access != room.access
-            or not same_local_path(seat.cwd, expected_cwd)
             or seat.provider != bot.provider
             or seat.account != bot.account
             or dict(seat.provider_options) != expected_options
             or not same_local_path(seat.bot_dir or "", bot.local_dir())
-        ):
+        )
+        if not changed and not same_local_path(seat.cwd, expected_cwd):
+            if legacy_shared_cwd and same_local_path(seat.cwd, state.cwd or ""):
+                migrated_cwds[seat.id] = expected_cwd
+            else:
+                changed = True
+        if changed:
             raise ToolError(
                 f"Bot room {room.id!r} configuration changed since conversation {group_id!r} "
                 "was opened; start a new conversation."
             )
+    if migrated_cwds:
+        conversations.migrate_bot_room_seat_cwds(group_id, migrated_cwds)
 
 
 async def _prepare_room_seat_channels(

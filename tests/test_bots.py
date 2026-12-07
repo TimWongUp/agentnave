@@ -148,6 +148,8 @@ def test_context_uses_adapter_persona_and_bounded_materials(tmp_path: Path) -> N
     # One memory line names the four markers and where they go.
     assert "回复最开头单独起行写 `记忆：内容`" in context
     assert all(tag in context for tag in ("`[档案]`", "`[全局]`", "`[忘记]`"))
+    # Every tagged entry waits for the user's approval; a forget names the text or fact_id.
+    assert "带标签的条目均进待审队列" in context and "`fact_id`" in context
     # The channel command is written once, with every subcommand this run may use.
     assert context.count("py -m worker") == 1
     assert "- `ask " in context and "fetch-ref" in context and "dispatch" not in context

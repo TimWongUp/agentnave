@@ -16,7 +16,9 @@ from mcp.client import Client
 
 from agentnave import mcp_runtime, provider_health
 from agentnave.adapters.base import AdapterHooks
-from agentnave.core import SUBAGENT_INSTRUCTIONS, TASK_SEPARATOR
+from agentnave.bot_delegation import BotDelegationCoordinator, resolve_agentnave_seat
+from agentnave.bots import read_bots
+from agentnave.core import BOT_CONTEXT_UPDATED, SUBAGENT_INSTRUCTIONS, TASK_SEPARATOR
 from agentnave.host import Host
 from agentnave.mcp_server import mcp
 from agentnave.models import InvocationStatus
@@ -1168,3 +1170,100 @@ async def test_parent_crash_before_turn_complete_still_marks_finished_children_r
         assert not received.is_error, received.content
         assert manager._records[child].result_read  # pyright: ignore[reportPrivateUsage]
         assert _relay_idle(await _listed(client))
+
+
+@pytest.mark.asyncio
+async def test_woken_turn_resends_the_bot_context_only_after_it_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtimes: list[mcp_runtime.Runtime]
+) -> None:
+    trace, _data, work = _setup(tmp_path, monkeypatch)
+    profile = tmp_path / ".agentnave-bots" / "lead" / "PROFILE.md"
+    plan = {"dispatch": [{"target": "solo", "plan": {"sleep": 0.5}}]}
+    async with Client(mcp) as client:
+        unchanged = await _start(client, "lead", plan, work)
+        done = await runtimes[-1].conversations.manager.wait(unchanged)
+        assert done is not None and done.status is InvocationStatus.SUCCEEDED
+        changed = await _start(client, "lead", plan, work)
+        await _until(lambda: sum(item["me"] == "solo" for item in _traces(trace)) == 2)
+        # Edited while the lead sleeps on its child.
+        profile.write_text("- 改成先列风险\n", encoding="utf-8")
+        done = await runtimes[-1].conversations.manager.wait(changed)
+        assert done is not None and done.status is InvocationStatus.SUCCEEDED
+    turns = {
+        run: [item for item in _traces(trace) if item["invocation"] == run]
+        for run in (unchanged, changed)
+    }
+    for run in (unchanged, changed):
+        assert [item["woken"] for item in turns[run]] == [False, True]
+        assert turns[run][0]["has_context"]
+    assert not turns[unchanged][1]["has_context"]
+    woken = turns[changed][1]["head"]
+    assert BOT_CONTEXT_UPDATED in woken and "改成先列风险" in woken
+
+
+def test_roster_lists_configured_seats_of_every_kind_and_drops_deleted_ones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _trace, data, _work = _setup(tmp_path, monkeypatch)
+    (data / "decision-seats.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "seats": [
+                    {
+                        "id": "custom",
+                        "kind": "custom",
+                        "role": "探索",
+                        "description": "探索",
+                        "provider": "claude",
+                        "model": "m",
+                        "access": "read",
+                        "difficulty": "easy",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (data / "orchestration.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "preset": "split",
+                "explorer": {"easy": {"provider": "claude", "model": "fixed"}},
+                "image_generation": {"provider": "pi", "model": "draw"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (data / "review-slots.json").write_text(
+        json.dumps(
+            {"version": 1, "local": {"review-main": {"provider": "claude", "model": "review"}}}
+        ),
+        encoding="utf-8",
+    )
+    ids = ("custom", "explorer-easy", "review-main", "image-generator")
+    lead = next(bot for bot in read_bots(data).bots if bot.id == "lead")  # type: ignore[union-attr]
+    bot = lead.model_validate(
+        {**lead.model_dump(), "team": [{"kind": "seat", "id": i} for i in ids]}
+    )
+    coordinator = BotDelegationCoordinator(cast(Any, None), data)
+
+    def listed() -> tuple[str, ...]:
+        return tuple(entry.id for entry in coordinator.roster(bot))
+
+    assert listed() == ids
+    for seat_id in ids:
+        resolve_agentnave_seat(seat_id, data)
+    # Seat files that cannot be read keep their seats listed; dispatch reports the file.
+    (data / "orchestration.json").write_text("{broken", encoding="utf-8")
+    (data / "review-slots.json").write_text("{broken", encoding="utf-8")
+    assert listed() == ids
+    for seat_id in ids[1:]:
+        with pytest.raises(ValueError):
+            resolve_agentnave_seat(seat_id, data)
+    # Deleted in the App: each kind drops out, as a deleted bot does.
+    (data / "decision-seats.json").write_text('{"version": 1, "seats": []}', encoding="utf-8")
+    (data / "orchestration.json").write_text('{"version": 1, "preset": "split"}', encoding="utf-8")
+    (data / "review-slots.json").write_text('{"version": 1, "local": {}}', encoding="utf-8")
+    assert listed() == ()
