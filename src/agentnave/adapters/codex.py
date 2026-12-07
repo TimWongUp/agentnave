@@ -284,6 +284,7 @@ def _bundled_paths() -> tuple[str, ...]:
 class CodexAdapter(AdapterHooks):
     name = "codex"
     account_env: str | None = "CODEX_HOME"
+    persona_filename: str | None = "AGENTS.md"
     account_home = "~/.codex"
 
     def quota_group(self, model: str) -> str | None:

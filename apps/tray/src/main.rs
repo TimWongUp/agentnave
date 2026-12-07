@@ -5,6 +5,7 @@ mod accounts;
 mod alerts;
 mod avatars;
 mod badge;
+pub mod bots;
 mod characters;
 mod config_paths;
 mod data;

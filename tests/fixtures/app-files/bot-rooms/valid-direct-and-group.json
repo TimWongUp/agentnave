@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "rooms": [
+    {
+      "id": "daily",
+      "kind": "direct",
+      "title": "  日常问答  ",
+      "bots": [
+        "editor"
+      ]
+    },
+    {
+      "id": "planning",
+      "kind": "group",
+      "title": "计划",
+      "bots": [
+        "reviewer-2",
+        "editor"
+      ],
+      "lead_bot": "editor",
+      "cwd": "C:/workspace",
+      "access": "write"
+    },
+    {
+      "id": "empty-optionals",
+      "kind": "direct",
+      "title": "  日常问答  ",
+      "bots": [
+        "editor"
+      ],
+      "lead_bot": "",
+      "cwd": ""
+    }
+  ]
+}

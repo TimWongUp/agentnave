@@ -174,6 +174,7 @@ def _session_state(env: Mapping[str, str], session_id: str) -> tuple[object, ...
 class AntigravityAdapter(AdapterHooks):
     name = "antigravity"
     account_env: str | None = "HOME"
+    persona_filename: str | None = "AGENTS.md"
     account_home = "~"
     default_host_cli_mode: Literal["subagent", "launch"] = "launch"
 

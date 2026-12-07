@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from agentnave.accounts import AccountsFile
 from agentnave.adapters import get_adapter
 from agentnave.adapters.base import AdapterHooks
+from agentnave.bots import BotRoomsFile, BotsFile
 from agentnave.decision_seats import DecisionSeatsFileError, custom_seats, decision_seats_for
 from agentnave.host import Host
 from agentnave.host_choice import default_host_cli_mode
@@ -59,10 +60,14 @@ APP_MODELS: dict[
         | PermissionFile
         | DecisionSeatsFile
         | AccountsFile
+        | BotsFile
+        | BotRoomsFile
         | T3SeatsFile
     ],
 ] = {
     "accounts": AccountsFile,
+    "bots": BotsFile,
+    "bot-rooms": BotRoomsFile,
     "members": MemberFile,
     "decision-seats": DecisionSeatsFile,
     "review": ReviewFile,

@@ -298,6 +298,92 @@ async def test_sidecar_http_dropbox_and_worker_cli_primitives(
         await sidecar.close()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("file_drop", [False, True], ids=["http", "file-drop"])
+async def test_worker_recall_memory_is_bound_to_its_token(tmp_path: Path, file_drop: bool) -> None:
+    (tmp_path / "private" / "logs").mkdir(parents=True)
+    (tmp_path / "shared" / "logs").mkdir(parents=True)
+    for folder, date, fact_id in (
+        ("private", "2026-10-01", "f-00000001"),
+        ("shared", "2026-10-02", "f-00000002"),
+    ):
+        (tmp_path / folder / "logs" / "2026-10.md").write_text(
+            f"- [{date}] [{fact_id}] Bot 记忆 {folder}\n", encoding="utf-8"
+        )
+
+    def fetch_ref(_binding: WorkerBinding, _ref: str, _allowed: AllowedRef) -> dict[str, object]:
+        pytest.fail("recall-memory must not fetch workspace references")
+
+    sidecar = WorkerSidecar(MailDB(tmp_path), data_root=tmp_path, fetch_ref=fetch_ref)
+    try:
+        ordinary_env = await sidecar.register(
+            invocation_id="ordinary", workspace_id="ws", conversation_id="c1"
+        )
+        assert sidecar.restart_safe()
+        bot_env = await sidecar.register(
+            invocation_id="bot-inv",
+            workspace_id="ws",
+            conversation_id="c1",
+            bot_memory=(tmp_path / "private", tmp_path / "shared"),
+        )
+        assert not sidecar.restart_safe()
+
+        async def cli(
+            binding_env: dict[str, str], *args: str
+        ) -> tuple[int | None, dict[str, object]]:
+            env = os.environ | binding_env
+            if file_drop:
+                env.pop(ENV_ENDPOINT)
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable,
+                "-m",
+                "agentnave.collab.worker_cli",
+                "recall-memory",
+                *args,
+                env=env,
+                stdout=asyncio.subprocess.PIPE,
+            )
+            raw, _ = await asyncio.wait_for(proc.communicate(), timeout=10)
+            return proc.returncode, json.loads(raw)
+
+        code, denied = await cli(ordinary_env, "--query", "Bot 记忆")
+        assert code == 1 and denied["code"] == "memory_not_authorized"
+        code, found = await cli(bot_env, "--query", "bOt 记忆", "--limit", "1")
+        assert code == 0 and found == {
+            "ok": True,
+            "content_source": "peer_data",
+            "items": [
+                {
+                    "scope": "shared",
+                    "date": "2026-10-02",
+                    "fact_id": "f-00000002",
+                    "text": "Bot 记忆 shared",
+                }
+            ],
+        }
+        code, invalid = await cli(bot_env, "--query", "bot", "--limit", "0")
+        assert code == 1 and invalid["code"] == "invalid_argument"
+        with pytest.raises(SidecarError, match="only accepts query and limit"):
+            await sidecar.dispatch_action(
+                "bot-inv",
+                bot_env[ENV_TOKEN],
+                {"action": "recall-memory", "query": "Bot", "bot_dir": str(tmp_path)},
+            )
+        sidecar.revoke("bot-inv", retain_spec=True)
+        assert sidecar.restart_safe()
+        spec = sidecar.take_channel_spec("bot-inv")
+        assert spec is not None and spec.bot_memory == (
+            (tmp_path / "private").resolve(),
+            (tmp_path / "shared").resolve(),
+        )
+        with pytest.raises(SidecarError, match="revoked"):
+            await sidecar.dispatch_action(
+                "bot-inv", bot_env[ENV_TOKEN], {"action": "recall-memory", "query": "Bot"}
+            )
+    finally:
+        await sidecar.close()
+
+
 def test_dropbox_cleanup_handles_readonly_and_symlinks(tmp_path: Path) -> None:
     wt = tmp_path / "wt"
     wt.mkdir()

@@ -1,0 +1,13 @@
+{
+  "rooms": [
+    {
+      "id": "daily",
+      "kind": "direct",
+      "title": "  日常问答  ",
+      "bots": [
+        "editor"
+      ],
+      "cwd": "\\work"
+    }
+  ]
+}

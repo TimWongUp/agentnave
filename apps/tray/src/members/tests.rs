@@ -685,6 +685,8 @@ fn app_file_samples_agree_with_the_server() {
         let kind = kind.unwrap().path();
         let name = kind.file_name().unwrap().to_string_lossy().into_owned();
         let check: fn(&Value) -> Result<(), String> = match name.as_str() {
+            "bots" => |document| crate::bots::validate(&document.to_string()),
+            "bot-rooms" => |document| crate::bots::validate_rooms(&document.to_string()),
             "members" => validate,
             "review" => validate_review,
             "review-slots" => crate::review_slots::validate,
