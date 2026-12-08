@@ -1259,7 +1259,9 @@ async def test_early_reply_before_insert_mail_returns_and_pending_asks_filters_s
 
     from agentnave.conversations import Conversations
     from agentnave.core import InvocationManager, WorkerAskNotice
-    from agentnave.mcp_runtime import _pending_worker_asks
+    from agentnave.mcp_runtime import _pending_worker_asks, update_payload
+    from agentnave.mcp_tasks import _drop_stale_worker_asks
+    from agentnave.models import InvocationRequest
 
     manager = InvocationManager()
     conversations = Conversations(manager, tmp_path / "data")
@@ -1304,9 +1306,34 @@ async def test_early_reply_before_insert_mail_returns_and_pending_asks_filters_s
         res = await asyncio.wait_for(ask_task, timeout=5.0)
         assert res == {"ok": True, "ask_id": ask_id, "status": "replied", "reply": "instant answer"}
         assert sidecar._bindings["inv-fast"].pending_ask_slots == 0
+
+        # V6: Same early-reply window with wait_reply=False reports status='replied' accurately.
+        committed.clear()
+        release_insert.clear()
+        inserted_id.clear()
+        nowait_task = asyncio.create_task(
+            sidecar.dispatch_action(
+                "inv-fast",
+                env[ENV_AUTH],
+                {"action": "ask", "question": "no-wait?", "wait_reply": False},
+            )
+        )
+        await _until(committed.is_set, timeout=5.0)
+        nowait_id = inserted_id[0]
+        db.reply_ask(nowait_id, "no-wait early", "boss")
+        sidecar.deliver_ask_reply("inv-fast", nowait_id, "no-wait early")
+        release_insert.set()
+        nowait_res = await asyncio.wait_for(nowait_task, timeout=5.0)
+        assert nowait_res == {
+            "ok": True,
+            "ask_id": nowait_id,
+            "status": "replied",
+            "reply": "no-wait early",
+        }
         sidecar.revoke("inv-fast")
 
-        # 2) V5: _pending_worker_asks hides stale DB rows and unread notices from prior turns.
+        # 2) V5: _pending_worker_asks, update_payload, and _drop_stale_worker_asks never emit
+        #    worker_ask_pending or stale asks after a turn closes.
         monkeypatch.setattr(db, "insert_mail", orig_insert)
 
         def fail_close(_inv_id: str) -> int:
@@ -1323,10 +1350,22 @@ async def test_early_reply_before_insert_mail_returns_and_pending_asks_filters_s
         stale_notice = WorkerAskNotice(
             ask_id=old_id, question="old?", context=None, created_at="2026-01-01T00:00:00Z"
         )
+        from agentnave.core import _InvocationRecord
+
+        manager._records["inv-v5"] = _InvocationRecord(
+            InvocationRequest("antigravity", "p", tmp_path),
+            health_root=None,
+            start_seq=1,
+            session_id="s-v5",
+        )
         sidecar.pause_turn("inv-v5")
         sidecar.revoke("inv-v5")
         await _until(sidecar.restart_safe, timeout=5.0)
         assert _pending_worker_asks(conversations, "inv-v5", leading=stale_notice) == []
+        assert _drop_stale_worker_asks(conversations, {"inv-v5": stale_notice}) == {}
+        stale_payload = update_payload(manager, conversations, "inv-v5", stale_notice)
+        assert stale_payload["reason"] == "wait_elapsed"
+        assert "worker_asks" not in stale_payload
 
         env2 = await sidecar.register(
             invocation_id="inv-v5", workspace_id="ws", conversation_id="c"
@@ -1337,6 +1376,16 @@ async def test_early_reply_before_insert_mail_returns_and_pending_asks_filters_s
         fresh_id = str(fresh["ask_id"])
         visible = _pending_worker_asks(conversations, "inv-v5", leading=stale_notice)
         assert [item["ask_id"] for item in visible] == [fresh_id]
+        assert _drop_stale_worker_asks(conversations, {"inv-v5": stale_notice}) == {}
+        fresh_notice = WorkerAskNotice(
+            ask_id=fresh_id, question="new?", context=None, created_at="2026-01-01T00:00:01Z"
+        )
+        assert _drop_stale_worker_asks(conversations, {"inv-v5": fresh_notice}) == {
+            "inv-v5": fresh_notice
+        }
+        fresh_payload = update_payload(manager, conversations, "inv-v5", fresh_notice)
+        assert fresh_payload["reason"] == "worker_ask_pending"
+        assert [item["ask_id"] for item in fresh_payload.get("worker_asks", [])] == [fresh_id]
         sidecar.revoke("inv-v5")
     finally:
         release_insert.set()

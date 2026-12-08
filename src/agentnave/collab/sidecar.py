@@ -1093,6 +1093,8 @@ class WorkerSidecar:
             self._on_ask(binding.invocation_id, record)
         wait_reply = payload.get("wait_reply", True)
         if not wait_reply:
+            if waiter.done() and (early := waiter.result()):
+                return {"ok": True, "ask_id": record.id, "status": "replied", "reply": early}
             return {"ok": True, "ask_id": record.id, "status": "pending"}
         raw_timeout = payload.get("timeout_seconds", DEFAULT_ASK_WAIT_SECONDS)
         timeout = (

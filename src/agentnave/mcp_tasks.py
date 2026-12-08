@@ -21,7 +21,7 @@ from agentnave.conversations import (
     Conversations,
     TaskStart,
 )
-from agentnave.core import InvocationManager, InvocationUpdate
+from agentnave.core import InvocationManager, InvocationUpdate, WorkerAskNotice
 from agentnave.group import Round
 from agentnave.handover import handover_dispatch_warning
 from agentnave.inbox_events import review_event_key
@@ -1044,6 +1044,19 @@ def _wait_window(wait_seconds: Literal[0, 270, 1500] | None, window: float | Non
     return float(wait_seconds)
 
 
+def _drop_stale_worker_asks(
+    conversations: Conversations, ready: dict[str, InvocationUpdate]
+) -> dict[str, InvocationUpdate]:
+    """Drop WorkerAskNotice entries whose turn already closed before receipt assembly (ADR-0146)."""
+    sidecar = conversations.collab.sidecar
+    return {
+        handle: update
+        for handle, update in ready.items()
+        if not isinstance(update, WorkerAskNotice)
+        or sidecar.accepts_ask_reply(handle, update.ask_id)
+    }
+
+
 async def _receive(
     ids: list[str] | None,
     include_output: bool,
@@ -1101,17 +1114,23 @@ async def _receive(
                 for handle, update in ready_invocations.items():
                     if isinstance(update, InvocationResult):
                         await conversations.wait_settled(handle)
-                break
+                ready_invocations = _drop_stale_worker_asks(conversations, ready_invocations)
+                if ready_invocations or ready_rounds or time.monotonic() >= deadline:
+                    break
+                continue
             for handle, update in ready_invocations.items():
                 if isinstance(update, InvocationResult):
                     await conversations.wait_settled(handle)
             # Re-filter AFTER wait_settled so nothing awaits between filtering and marking
             # delivered_tasks inside _wait_payload (prevents duplicate delivery across concurrent waits).
-            ready_invocations = {
-                handle: update
-                for handle, update in ready_invocations.items()
-                if handle not in conversations.delivered_tasks
-            }
+            ready_invocations = _drop_stale_worker_asks(
+                conversations,
+                {
+                    handle: update
+                    for handle, update in ready_invocations.items()
+                    if handle not in conversations.delivered_tasks
+                },
+            )
             ready_rounds = {
                 handle: found
                 for handle, found in ready_rounds.items()

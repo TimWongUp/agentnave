@@ -1061,15 +1061,20 @@ def update_payload(
             response["queued_continuation"] = continuation
         return response
     snapshot = manager.snapshot(invocation_id)
+    worker_asks = (
+        _pending_worker_asks(conversations, invocation_id, leading=update, mark_notified=True)
+        if isinstance(update, WorkerAskNotice)
+        else None
+    )
     response: InvocationPayload = {
         "invocation_id": invocation_id,
         "status": "running",
         "reason": "prompt_pending"
         if isinstance(update, NativePrompt)
         else "worker_ask_pending"
-        if isinstance(update, WorkerAskNotice)
+        if worker_asks
         else "execution_blocked"
-        if update is not None
+        if update is not None and not isinstance(update, WorkerAskNotice)
         else "wait_elapsed",
         "elapsed_ms": snapshot.elapsed_ms,
     }
@@ -1105,10 +1110,8 @@ def update_payload(
             prompt.payload() for prompt in others if prompt.prompt_id != update.prompt_id
         ]
     elif isinstance(update, WorkerAskNotice):
-        if asks := _pending_worker_asks(
-            conversations, invocation_id, leading=update, mark_notified=True
-        ):
-            response["worker_asks"] = asks
+        if worker_asks:
+            response["worker_asks"] = worker_asks
     else:
         if update is not None:
             response["error"] = {"code": update.code, "message": update.message}
