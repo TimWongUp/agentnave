@@ -332,39 +332,87 @@ def _flush_screen(terminal: Terminal) -> None:
         terminal.flush_outgoing()
 
 
+def _has_pending_outgoing(terminal: Terminal) -> bool:
+    if hasattr(terminal, "has_pending_outgoing"):
+        return terminal.has_pending_outgoing()
+    return bool(terminal.outgoing)
+
+
+def _cancel_pending_enter(terminal: Terminal) -> None:
+    if hasattr(terminal, "cancel_pending_enter"):
+        terminal.cancel_pending_enter()
+    elif bytes(terminal.outgoing) == b"\r":
+        terminal.outgoing.clear()
+
+
+def _cancel_unsent_paste(terminal: Terminal, expected: bytes) -> bool:
+    if hasattr(terminal, "cancel_unsent_paste"):
+        return terminal.cancel_unsent_paste(expected)
+    if expected and bytes(terminal.outgoing) == expected:
+        terminal.outgoing.clear()
+        return True
+    return False
+
+
 @dataclass(slots=True)
 class _SteerSender:
     """Delivers boss-authorized mid-turn steers via PTY paste without touching open dialogs."""
 
     steer_id: str | None = None
+    paste_frame: bytes = b""
     payload_len: int = 0
     pasted_at: float | None = None
     submitted_at: float | None = None
     retried: bool = False
+    aborted_submit: bool = False
 
     def _reset(self) -> None:
         self.steer_id = None
+        self.paste_frame = b""
         self.payload_len = 0
         self.pasted_at = None
         self.submitted_at = None
         self.retried = False
+        self.aborted_submit = False
 
-    def on_dialog_pause(self, terminal: Terminal) -> None:
-        """Cancel any pending/retry Enter across a dialog or hook prompt so a stale timer can
-        never blind-press Enter once the menu closes; never emits rejected after paste bytes."""
-        if self.steer_id is not None:
-            if bytes(terminal.outgoing) == b"\r":
-                terminal.outgoing.clear()
+    def on_dialog_pause(self, terminal: Terminal, turn: Turn) -> None:
+        """Pause or abort pending steer submission across a dialog or hook prompt.
+
+        If zero bytes of the paste were ever sent to PTY (e.g. queued behind cursor replies),
+        cancel cleanly and emit rejected. Once any paste bytes have touched PTY, never emit
+        rejected; cancel any unsent bare Enter and stop blind submit/retry timers.
+        """
+        if self.steer_id is None:
+            return
+        if self.pasted_at is None and _cancel_unsent_paste(terminal, self.paste_frame):
+            turn.cancel_unsent_steer(self.steer_id)
+            emit_steer_ack(
+                self.steer_id,
+                "rejected",
+                reason="Claude interactive dialog opened before steer was sent",
+            )
             self._reset()
+            return
+        _cancel_pending_enter(terminal)
+        if self.pasted_at is None and _has_pending_outgoing(terminal):
+            # A multi-chunk paste was partially written: wait for the closing bracketed-paste
+            # trailer to finish draining after the dialog closes, without sending blind Enter.
+            self.aborted_submit = True
+            return
+        self._reset()
 
     def step(self, terminal: Terminal, turn: Turn, answers: Answers, now: float) -> None:
         if terminal.screen.incomplete():
             return
         if self.steer_id is not None:
+            if self.aborted_submit:
+                if not _has_pending_outgoing(terminal):
+                    self._reset()
+                return
             if turn.is_steer_confirmed(self.steer_id):
                 self._reset()
             else:
-                if not terminal.outgoing and self.pasted_at is None:
+                if not _has_pending_outgoing(terminal) and self.pasted_at is None:
                     self.pasted_at = now
                 if self.submitted_at is None and self.pasted_at is not None:
                     settle = max(0.2, self.payload_len / (64 * 1024))
@@ -374,7 +422,7 @@ class _SteerSender:
                 elif (
                     self.submitted_at is not None
                     and not self.retried
-                    and not terminal.outgoing
+                    and not _has_pending_outgoing(terminal)
                     and now - self.submitted_at >= 1.5
                 ):
                     terminal.outgoing.extend(b"\r")
@@ -385,8 +433,8 @@ class _SteerSender:
                     and now - self.submitted_at >= 3.5
                 ):
                     self._reset()
-        if self.steer_id is None and answers.steers and not terminal.outgoing:
-            if turn._deferred_end is not None:  # pyright: ignore[reportPrivateUsage]
+        if self.steer_id is None and answers.steers and not _has_pending_outgoing(terminal):
+            if turn.has_ending_hold():
                 answers.reject_all("Current turn is ending")
                 return
             steer_id, message = answers.steers.popleft()
@@ -397,13 +445,16 @@ class _SteerSender:
                 )
                 return
             payload = cleaned.encode("utf-8")
+            frame = b"\x1b[200~" + payload + b"\x1b[201~"
             turn.register_steer_sent(steer_id, cleaned, now)
-            terminal.outgoing.extend(b"\x1b[200~" + payload + b"\x1b[201~")
+            terminal.outgoing.extend(frame)
             self.steer_id = steer_id
+            self.paste_frame = frame
             self.payload_len = len(payload)
             self.pasted_at = None
             self.submitted_at = None
             self.retried = False
+            self.aborted_submit = False
 
 
 @dataclass(slots=True)
@@ -515,13 +566,13 @@ def await_turn(
             answers.reject_all(
                 "A native CLI prompt is pending; answer it before sending a live steer"
             )
-            steer_sender.on_dialog_pause(terminal)
+            steer_sender.on_dialog_pause(terminal, turn)
             dialog_since = None
             delivery.echoed_at = None
             continue
         if dialog_open(screen):
             answers.reject_all("Claude interactive dialog is open; cannot send live steer")
-            steer_sender.on_dialog_pause(terminal)
+            steer_sender.on_dialog_pause(terminal, turn)
             dialog_since = dialog_since or now
             delivery.echoed_at = None
             if now - dialog_since > 1:

@@ -117,6 +117,19 @@ class Terminal:
             except BlockingIOError:
                 pass
 
+    def has_pending_outgoing(self) -> bool:
+        return bool(self.outgoing)
+
+    def cancel_pending_enter(self) -> None:
+        if bytes(self.outgoing) == b"\r":
+            self.outgoing.clear()
+
+    def cancel_unsent_paste(self, expected: bytes) -> bool:
+        if expected and bytes(self.outgoing) == expected:
+            self.outgoing.clear()
+            return True
+        return False
+
     def flush_outgoing(self) -> None:
         """Write pending keystrokes/pastes only after hooks and screen state allow input."""
         if not self.outgoing and not self._cursor_replies:

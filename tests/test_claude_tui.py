@@ -2040,7 +2040,7 @@ def test_turn_steer_c1_absorbed_mid_turn_dedupes_remove_and_attachment(
     turn.transcript({"type": "system", "subtype": "turn_duration"}, now=5.2)
     assert turn.done is False  # s2 is still queued
 
-    # Now s2 runs via remove -> Stop #2 finishes the turn.
+    # Now s2 runs via remove -> poll_timeout in same tick must NOT kill sub-turn #2 (R2).
     turn.transcript(
         {
             "type": "queue-operation",
@@ -2051,6 +2051,8 @@ def test_turn_steer_c1_absorbed_mid_turn_dedupes_remove_and_attachment(
         },
         now=6.0,
     )
+    turn.poll_timeout(now=6.0)
+    assert turn.done is False
     turn.transcript(
         {
             "type": "assistant",
@@ -2526,7 +2528,7 @@ def test_terminal_poll_write_false_does_not_flush_enter_into_dialog_and_pause_re
         sender = tui._SteerSender(  # pyright: ignore[reportPrivateUsage]
             steer_id="s-1", payload_len=10, pasted_at=1.0, submitted_at=None, retried=False
         )
-        sender.on_dialog_pause(term)
+        sender.on_dialog_pause(term, tui.Turn("s"))
         assert term.outgoing == bytearray()
         assert sender.steer_id is None
         # After a 10s dialog pause ends, stepping the sender must NOT blind-emit b"\r".
@@ -2681,7 +2683,7 @@ def test_turn_steer_queued_liveness_timeout_popall_and_no_delivery_id_dedup(
     assert t_hang.done is True
     assert any("did not start a follow-up sub-turn" in w for w in t_hang.warnings)
 
-    # 2) popAll clears queued steers immediately on next poll_timeout.
+    # 2) popAll clears queued steers and finishes after STEER_END_GRACE without false timeout warning.
     t_pop = tui.Turn("sess-pop")
     t_pop.transcript({"type": "user", "message": {"role": "user", "content": "q1"}}, now=1.0)
     t_pop.register_steer_sent("s1", "drop me", now=2.0)
@@ -2700,7 +2702,10 @@ def test_turn_steer_queued_liveness_timeout_popall_and_no_delivery_id_dedup(
     assert t_pop.done is False
     t_pop.transcript({"type": "queue-operation", "operation": "popAll"}, now=4.2)
     t_pop.poll_timeout(now=4.2)
+    assert t_pop.done is False  # short grace in case Claude emits a continuation row
+    t_pop.poll_timeout(now=4.2 + tui.STEER_END_GRACE)
     assert t_pop.done is True
+    assert not t_pop.warnings
 
     # 3) Two identical steers with NO deliveryId: remove + queued_command only pops ONE.
     t_dup = tui.Turn("sess-dup")
@@ -2728,7 +2733,7 @@ def test_turn_steer_queued_liveness_timeout_popall_and_no_delivery_id_dedup(
     t_dup.transcript({"type": "system", "subtype": "turn_duration"}, now=4.1)
     assert t_dup.done is False  # second identical steer is still queued
     t_dup.transcript({"type": "queue-operation", "operation": "remove", "content": ""}, now=4.2)
-    t_dup.poll_timeout(now=4.2)
+    t_dup.poll_timeout(now=4.2 + tui.STEER_END_GRACE)
     assert t_dup.done is True
 
 
@@ -2849,3 +2854,291 @@ def test_answers_drain_and_reject_and_task_notification_and_codebuddy_guards(
         cb.steer_ack_event({"type": "agentnave_steer_ack", "steer_id": "s1", "status": "accepted"})
         is None
     )
+
+
+def test_round2_state_machine_regressions_r1_r3_r5_r6_and_tool_result_subturn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cover PR #617 Round 2 findings: R1 (deferred->queued hold handoff), R3 (stale s-lost
+    not falsely ACKed on s-retry dequeue), R5 (PAIR_TIMEOUT + late other half), R6 (remove
+    does not mask user dequeue), and R2-F1 (tool_result + text does not inflate _active_subturns)."""
+    emitted: list[dict[str, object]] = []
+    monkeypatch.setattr("agentnave.claude_tui.turn.emit", emitted.append)
+
+    # R1: enqueue arriving during unconfirmed hold upgrades to queued grace instead of hanging.
+    t1 = tui.Turn("sess-r1")
+    t1.transcript({"type": "user", "message": {"role": "user", "content": "q1"}}, now=1.0)
+    t1.transcript(
+        {
+            "type": "assistant",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "a1"}]},
+        },
+        now=9.8,
+    )
+    t1.register_steer_sent("s1", "late enqueue", now=9.9)
+    t1.hook({"hook_event_name": "Stop", "background_tasks": []}, now=10.0)
+    t1.transcript({"type": "system", "subtype": "turn_duration"}, now=10.0)
+    assert t1.done is False
+    t1.transcript(
+        {"type": "queue-operation", "operation": "enqueue", "content": "late enqueue"},
+        now=10.2,
+    )
+    t1.poll_timeout(now=15.0)
+    assert t1.done is False
+    t1.poll_timeout(now=10.2 + tui.QUEUED_STEER_GRACE)
+    assert t1.done is True
+    assert any("did not start a follow-up sub-turn" in w for w in t1.warnings)
+
+    # R3: s-lost timed out -> s-retry enqueued -> s-retry dequeues user row: s-lost gets NO fake ACK
+    # and _queued_steers is cleanly consumed (no 8s hang).
+    emitted.clear()
+    t3 = tui.Turn("sess-r3")
+    t3.transcript(
+        {
+            "type": "user",
+            "uuid": "u1",
+            "promptId": "p1",
+            "message": {"role": "user", "content": "q1"},
+        },
+        now=1.0,
+    )
+    t3.register_steer_sent("s-lost", "same retry text", now=2.0)
+    t3.register_steer_sent("s-retry", "same retry text", now=7.0)
+    t3.transcript(
+        {"type": "queue-operation", "operation": "enqueue", "content": "same retry text"},
+        now=7.2,
+    )
+    t3.transcript(
+        {
+            "type": "assistant",
+            "uuid": "a1",
+            "parentUuid": "u1",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "r1"}]},
+        },
+        now=9.0,
+    )
+    t3.hook({"hook_event_name": "Stop", "prompt_id": "p1", "background_tasks": []}, now=9.1)
+    t3.transcript({"type": "queue-operation", "operation": "dequeue"}, now=9.1)
+    t3.transcript({"type": "system", "subtype": "turn_duration", "parentUuid": "a1"}, now=9.1)
+    t3.transcript(
+        {
+            "type": "user",
+            "uuid": "u2",
+            "promptId": "p2",
+            "turnOrigin": "human",
+            "message": {"role": "user", "content": "same retry text"},
+        },
+        now=9.3,
+    )
+    t3.transcript(
+        {
+            "type": "assistant",
+            "uuid": "a2",
+            "parentUuid": "u2",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "r2"}]},
+        },
+        now=10.0,
+    )
+    t3.hook({"hook_event_name": "Stop", "prompt_id": "p2", "background_tasks": []}, now=10.1)
+    t3.transcript({"type": "system", "subtype": "turn_duration", "parentUuid": "a2"}, now=10.1)
+    assert t3.done is True
+    assert not t3.warnings
+    acks3 = [e for e in emitted if e.get("type") == "agentnave_steer_ack"]
+    assert [(a["steer_id"], a["provider_ref"]) for a in acks3] == [("s-retry", "queue_enqueue")]
+
+    # R5: PAIR_TIMEOUT settles p1, then late Stop(p1) arrives while p2 runs -> must NOT kill p2.
+    t5 = tui.Turn("sess-r5")
+    t5.transcript(
+        {
+            "type": "user",
+            "uuid": "u1",
+            "promptId": "p1",
+            "message": {"role": "user", "content": "q1"},
+        },
+        now=1.0,
+    )
+    t5.transcript(
+        {
+            "type": "assistant",
+            "uuid": "a1",
+            "parentUuid": "u1",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "r1"}]},
+        },
+        now=4.9,
+    )
+    t5.transcript({"type": "system", "subtype": "turn_duration", "parentUuid": "a1"}, now=5.0)
+    t5.transcript(
+        {
+            "type": "user",
+            "uuid": "u2",
+            "promptId": "p2",
+            "turnOrigin": "human",
+            "message": {"role": "user", "content": "steer"},
+        },
+        now=5.1,
+    )
+    t5.poll_timeout(now=9.0)  # Duration(p1) times out -> p1 settled, p2 still running
+    assert t5.done is False
+    t5.hook({"hook_event_name": "Stop", "prompt_id": "p1", "background_tasks": []}, now=9.5)
+    t5.poll_timeout(now=15.0)  # late Stop(p1) was ignored, p2 still alive
+    assert t5.done is False
+    t5.transcript(
+        {
+            "type": "assistant",
+            "uuid": "a2",
+            "parentUuid": "u2",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "r2"}]},
+        },
+        now=16.0,
+    )
+    t5.hook({"hook_event_name": "Stop", "prompt_id": "p2", "background_tasks": []}, now=16.1)
+    t5.transcript({"type": "system", "subtype": "turn_duration", "parentUuid": "a2"}, now=16.1)
+    assert t5.done is True
+    assert t5.reply_text() == "r1\n\nr2"
+
+    # R6: remove(s1) without attachment does NOT mask user(s2) within 1s.
+    t6 = tui.Turn("sess-r6")
+    t6.transcript(
+        {
+            "type": "user",
+            "uuid": "u1",
+            "promptId": "p1",
+            "message": {"role": "user", "content": "q1"},
+        },
+        now=1.0,
+    )
+    for sid in ("g1", "g2"):
+        t6.register_steer_sent(sid, "go", now=2.0)
+        t6.transcript({"type": "queue-operation", "operation": "enqueue", "content": "go"}, now=2.1)
+    t6.transcript({"type": "queue-operation", "operation": "remove", "content": "go"}, now=3.0)
+    t6.transcript(
+        {
+            "type": "assistant",
+            "uuid": "a1",
+            "parentUuid": "u1",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "r1"}]},
+        },
+        now=3.2,
+    )
+    t6.hook({"hook_event_name": "Stop", "prompt_id": "p1", "background_tasks": []}, now=3.3)
+    t6.transcript({"type": "system", "subtype": "turn_duration", "parentUuid": "a1"}, now=3.3)
+    t6.transcript(
+        {
+            "type": "user",
+            "uuid": "u2",
+            "promptId": "p2",
+            "turnOrigin": "human",
+            "message": {"role": "user", "content": "go"},
+        },
+        now=3.5,
+    )
+    t6.transcript(
+        {
+            "type": "assistant",
+            "uuid": "a2",
+            "parentUuid": "u2",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "r2"}]},
+        },
+        now=4.0,
+    )
+    t6.hook({"hook_event_name": "Stop", "prompt_id": "p2", "background_tasks": []}, now=4.1)
+    t6.transcript({"type": "system", "subtype": "turn_duration", "parentUuid": "a2"}, now=4.1)
+    assert t6.done is True
+    assert not t6.warnings
+
+    # R2-F1: tool_result + accompanying text block (and duplicate promptId) do NOT inflate _active_subturns.
+    t_tr = tui.Turn("sess-tool-text")
+    t_tr.transcript(
+        {
+            "type": "user",
+            "uuid": "u1",
+            "promptId": "p1",
+            "message": {"role": "user", "content": "q1"},
+        },
+        now=1.0,
+    )
+    t_tr.transcript(
+        {
+            "type": "user",
+            "uuid": "u1b",
+            "promptId": "p1",
+            "message": {
+                "role": "user",
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "t1", "content": "ok"},
+                    {"type": "text", "text": "hook note"},
+                ],
+            },
+        },
+        now=2.0,
+    )
+    t_tr.transcript(
+        {
+            "type": "assistant",
+            "uuid": "a1",
+            "parentUuid": "u1",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "done"}]},
+        },
+        now=3.0,
+    )
+    t_tr.hook({"hook_event_name": "Stop", "prompt_id": "p1", "background_tasks": []}, now=3.1)
+    t_tr.transcript({"type": "system", "subtype": "turn_duration", "parentUuid": "a1"}, now=3.1)
+    assert t_tr.done is True
+
+
+def test_round2_dialog_pause_unsent_paste_and_windows_writing_guard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cover R4 / R2-F2: unsent paste cancels cleanly with rejected ACK; Windows in-flight
+    _writing_kind='outgoing' protects outgoing from truncation by on_dialog_pause."""
+    emitted: list[dict[str, object]] = []
+    monkeypatch.setattr("agentnave.claude_tui.turn.emit", emitted.append)
+
+    # 1) Unsent paste blocked behind cursor replies cancels cleanly with rejected ACK.
+    frame = b"\x1b[200~hello\x1b[201~"
+    out_buf = bytearray(frame)
+
+    def _has_out() -> bool:
+        return bool(out_buf)
+
+    def _no_enter() -> None:
+        return None
+
+    def _cancel_paste(exp: bytes) -> bool:
+        if bytes(out_buf) == exp:
+            out_buf.clear()
+            return True
+        return False
+
+    term_unsent = SimpleNamespace(
+        outgoing=out_buf,
+        screen=tui.Screen(),
+        has_pending_outgoing=_has_out,
+        cancel_pending_enter=_no_enter,
+        cancel_unsent_paste=_cancel_paste,
+    )
+    turn_u = tui.Turn("sess-unsent")
+    turn_u.register_steer_sent("s-unsent", "hello", now=1.0)
+    sender_u = tui._SteerSender(  # pyright: ignore[reportPrivateUsage]
+        steer_id="s-unsent", paste_frame=frame, payload_len=5, pasted_at=None
+    )
+    sender_u.on_dialog_pause(cast(tui.Terminal, term_unsent), turn_u)
+    assert out_buf == bytearray()
+    assert sender_u.steer_id is None
+    assert turn_u.is_steer_confirmed("s-unsent")
+    acks = [e for e in emitted if e.get("type") == "agentnave_steer_ack"]
+    assert len(acks) == 1 and acks[0]["steer_id"] == "s-unsent" and acks[0]["status"] == "rejected"
+
+    # 2) WindowsTerminal in-flight outgoing write: cancel_pending_enter must NOT clear outgoing
+    # while _writing_kind == "outgoing", and has_pending_outgoing stays True until harvested.
+    from agentnave.claude_tui.windows_terminal import WindowsTerminal
+
+    win = object.__new__(WindowsTerminal)
+    win.outgoing = bytearray(b"\r")
+    win._cursor_replies = bytearray()  # pyright: ignore[reportPrivateUsage]
+    win._writing = True  # pyright: ignore[reportPrivateUsage]
+    win._writing_kind = "outgoing"  # pyright: ignore[reportPrivateUsage]
+    win.cancel_pending_enter()
+    assert bytes(win.outgoing) == b"\r"
+    assert win.has_pending_outgoing() is True
+    assert win.cancel_unsent_paste(b"\r") is False

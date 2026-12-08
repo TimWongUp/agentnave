@@ -288,6 +288,26 @@ class WindowsTerminal:
             self._writing = True
             self._writing_kind = "outgoing"
 
+    def has_pending_outgoing(self) -> bool:
+        return bool(self.outgoing) or (self._writing and self._writing_kind == "outgoing")
+
+    def cancel_pending_enter(self) -> None:
+        if (
+            not (self._writing and self._writing_kind == "outgoing")
+            and bytes(self.outgoing) == b"\r"
+        ):
+            self.outgoing.clear()
+
+    def cancel_unsent_paste(self, expected: bytes) -> bool:
+        if (
+            expected
+            and not (self._writing and self._writing_kind == "outgoing")
+            and bytes(self.outgoing) == expected
+        ):
+            self.outgoing.clear()
+            return True
+        return False
+
     def flush_outgoing(self) -> None:
         """Start writing queued keystrokes/pastes only after hooks and screen state allow input."""
         self._harvest_write()
