@@ -295,7 +295,7 @@
     return h("article.s-card.bot-card", { "data-bot": bot.id },
       h("div.bot-card-head", {},
         h("b.bot-name", {}, bot.name || (isSteward ? L("总管", "Steward") : bot.id)),
-        isSteward && badge(L("内置总管", "Steward"), "run"),
+        isSteward && badge(L("内置", "Built-in"), "run"),
         badge(AN.cliName(bot.provider)),
         badge(bot.effort ? `${AN.modelName(bot.model)} · ${bot.effort}` : AN.modelName(bot.model)),
         account ? badge(account.label) : badge(L("账号缺失", "Account missing"), "bad"),
