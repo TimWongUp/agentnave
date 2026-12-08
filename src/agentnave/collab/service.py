@@ -295,6 +295,8 @@ class CollabHub:
                 or mail.workspace_id != workspace_id
             ):
                 raise KeyError(f"Unknown ask_id {ask_id} for invocation {invocation_id}")
+            if not self.sidecar.accepts_ask_reply(invocation_id):
+                raise ValueError(f"Ask {ask_id} is already closed")
             replied = self.mail_db.reply_ask(ask_id, message, boss_key)
             self.sidecar.deliver_ask_reply(invocation_id, ask_id, replied.reply_text or message)
             return {

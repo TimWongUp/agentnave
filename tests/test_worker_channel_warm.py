@@ -952,3 +952,128 @@ def test_cleanup_invocation_dropbox_dir_fd_handles_symlinks_and_readonly_subdirs
             for p in (dropbox / "inbox", nested):
                 if p.exists():
                     os.chmod(p, 0o700)
+
+
+@pytest.mark.asyncio
+async def test_inflight_dropbox_write_holds_lock_and_revoke_clears_idle_outbox(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from agentnave.collab import sidecar as sidecar_mod
+
+    sidecar = WorkerSidecar(
+        MailDB(tmp_path / "data"), data_root=tmp_path / "data", fetch_ref=_no_refs
+    )
+    owner = object()
+    write_entered = threading.Event()
+    write_release = threading.Event()
+    real_write = sidecar_mod.write_dropbox_response
+    block_first = True
+
+    def gated_write(*args: Any, **kwargs: Any) -> bool:
+        nonlocal block_first
+        if block_first:
+            block_first = False
+            write_entered.set()
+            write_release.wait(timeout=10.0)
+        return real_write(*args, **kwargs)
+
+    monkeypatch.setattr(sidecar_mod, "write_dropbox_response", gated_write)
+    try:
+        env1 = await sidecar.register(invocation_id="inv-1", workspace_id="ws", conversation_id="c")
+        tok1 = env1[ENV_AUTH]
+        drop1 = Path(env1[ENV_DROPBOX])
+        sidecar.attach_kept_process(tok1, owner)
+        (drop1 / "inbox" / "req1.json").write_text(
+            json.dumps({"token": tok1, "payload": {"action": "note", "body": "turn 1"}}),
+            encoding="utf-8",
+        )
+        await _until(write_entered.is_set, timeout=5.0)
+        # Revoke while Turn 1's response writer still holds dropbox_lock in a worker thread.
+        sidecar.revoke("inv-1")
+        assert not sidecar.restart_safe()
+
+        # A concurrent Turn 2 cannot overlap with the in-flight writer thread on drop1.
+        env2 = await sidecar.register(
+            invocation_id="inv-2", workspace_id="ws", conversation_id="c", reuse_token=tok1
+        )
+        assert env2[ENV_AUTH] != tok1 and env2[ENV_DROPBOX] != str(drop1)
+        sidecar.revoke("inv-2")
+
+        # Once Turn 1's blocked writer finishes, the deferred idle cleaner wipes its stale outbox.
+        write_release.set()
+        await _until(lambda: not (drop1 / "outbox" / "req1.json").exists(), timeout=5.0)
+        await _until(sidecar.restart_safe, timeout=5.0)
+    finally:
+        write_release.set()
+        await sidecar.close()
+
+
+@pytest.mark.asyncio
+async def test_pause_turn_closes_pending_ask_and_refuses_reply_during_warm_sampling(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_agy: str,
+    runtimes: list[mcp_runtime.Runtime],
+) -> None:
+    import threading
+
+    _data, work = _setup(tmp_path, monkeypatch, fake_agy, {"solo": []})
+    sampling_entered = threading.Event()
+    sampling_release = threading.Event()
+    close_entered = threading.Event()
+    close_release = threading.Event()
+
+    async with Client(mcp) as client:
+        rt = runtimes[-1]
+        manager = rt.conversations.manager
+        mail_db = rt.conversations.collab.mail_db
+        real_close_asks = mail_db.close_pending_asks
+
+        def gated_close_asks(invocation_id: str) -> int:
+            close_entered.set()
+            close_release.wait(timeout=10.0)
+            return real_close_asks(invocation_id)
+
+        monkeypatch.setattr(mail_db, "close_pending_asks", gated_close_asks)
+
+        def blocking_sampler(pids: Any) -> dict[int, int]:
+            sampling_entered.set()
+            sampling_release.wait(timeout=10.0)
+            return {pid: 1024 for pid in pids}
+
+        manager._pool._memory_sampler = blocking_sampler
+        ask_id = ""
+        try:
+            inv_id = await _start(
+                client, "solo", {"actions": [["ask", "--no-wait", "need input?"]]}, work
+            )
+            await _until(sampling_entered.is_set, timeout=5.0)
+            await _until(close_entered.is_set, timeout=5.0)
+            asks = mail_db.pending_asks(inv_id)
+            assert len(asks) == 1
+            ask_id = asks[0].id
+            reply = await client.call_tool(
+                "send_to_agent",
+                {
+                    "invocation_id": inv_id,
+                    "mode": "reply",
+                    "ask_id": ask_id,
+                    "message": "late answer",
+                    "manager_session_id": BOSS,
+                },
+            )
+            assert reply.is_error
+            # Ask row must remain un-replied while closing and finish in closed status.
+            row_before = mail_db.get_mail(ask_id)
+            assert row_before is not None and row_before.status == "pending"
+        finally:
+            close_release.set()
+            sampling_release.set()
+            manager._pool._memory_sampler = None
+        await _finished(rt, inv_id)
+        await _until(
+            lambda: (row := mail_db.get_mail(ask_id)) is not None and row.status == "closed",
+            timeout=5.0,
+        )

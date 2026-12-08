@@ -230,27 +230,27 @@ class KeptProcess:
     async def end(self) -> None:
         """Stop the process tree through its supervisor, as any other run's cleanup does."""
         try:
-            if self.supervised.process.returncode is None:
-                await terminate_process_tree(
-                    self.supervised.process, completion=self.supervised.completion
-                )
-        finally:
-            await self.stderr.close()
-            # A process kept and then ended has nobody left to collect its stdin writer.
-            stdin = self.supervised.process.stdin
             try:
+                if self.supervised.process.returncode is None:
+                    await terminate_process_tree(
+                        self.supervised.process, completion=self.supervised.completion
+                    )
+            finally:
+                await self.stderr.close()
+                # A process kept and then ended has nobody left to collect its stdin writer.
+                stdin = self.supervised.process.stdin
                 if stdin is not None:
                     stdin.close()
                     with suppress(BrokenPipeError, ConnectionResetError):
                         await stdin.wait_closed()
-            finally:
-                if not self._ended:
-                    self._ended = True
-                    if self.on_end is not None:
-                        try:
-                            self.on_end(self)
-                        except Exception:
-                            logger.debug("Kept process end callback failed", exc_info=True)
+        finally:
+            if not self._ended:
+                self._ended = True
+                if self.on_end is not None:
+                    try:
+                        self.on_end(self)
+                    except Exception:
+                        logger.debug("Kept process end callback failed", exc_info=True)
 
 
 @dataclass(slots=True)

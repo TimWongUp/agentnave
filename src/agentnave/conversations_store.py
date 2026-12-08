@@ -1240,6 +1240,8 @@ class ConversationStore(Groups):
             self.manager.on_forget = None
             self.manager.on_warm_admit = None
             self.manager.on_warm_end = None
+            self.manager.on_turn_channel_activate = None
+            self.manager.on_turn_channel_pause = None
             self.isolated.close()
             self.db.close()
 
