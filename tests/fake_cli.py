@@ -29,4 +29,5 @@ CLAUDE_OVER_PRINT = (
     "from agentnave.adapters.claude import ClaudeAdapter, print_command\n"
     "ClaudeAdapter.prepare = print_command\n"
     "ClaudeAdapter.can_answer_questions = lambda _self, _request: False\n"
+    "ClaudeAdapter.supports_steer = lambda _self, _request: False\n"
 )

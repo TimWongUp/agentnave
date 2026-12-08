@@ -4,7 +4,7 @@ import os
 from dataclasses import replace
 from datetime import datetime
 
-from agentnave.adapters.base import PreparedCommand, option_args
+from agentnave.adapters.base import PreparedCommand, SteerAck, option_args
 from agentnave.adapters.claude import ClaudeAdapter, print_command
 from agentnave.models import InvocationRequest
 
@@ -36,6 +36,15 @@ class CodeBuddyAdapter(ClaudeAdapter):
 
     def can_answer_questions(self, request: InvocationRequest) -> bool:
         return False
+
+    def supports_steer(self, request: InvocationRequest) -> bool:
+        return False
+
+    def encode_steer(self, message: str, *, steer_id: str, turn_seq: int) -> bytes:
+        raise ValueError("codebuddy does not support live steer")
+
+    def steer_ack_event(self, event: dict[str, object]) -> SteerAck | None:
+        return None
 
     def prepare(self, request: InvocationRequest) -> PreparedCommand:
         prepared = print_command(self, request)

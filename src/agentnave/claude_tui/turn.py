@@ -8,13 +8,20 @@ import os
 import re
 import sys
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 
 # Seconds to wait for the second half of a (Stop hook, system/turn_duration) pair before
 # falling back to transcript background-task tracking (ADR-0114 section 4).
 PAIR_TIMEOUT = 4.0
+# Seconds to hold turn end when a steer was just pasted to PTY and awaits transcript confirmation.
+STEER_END_GRACE = 3.0
+# Seconds to wait for a confirmed queued steer to start its follow-up sub-turn after Stop+duration.
+QUEUED_STEER_GRACE = 8.0
+# Seconds to retain unconfirmed steers for late ACK matching before pruning.
+_STEER_LATE_ACK_RETENTION = 30.0
 _MAX_BG_REPLY_CHARS = 512 * 1024
 
 # Background task types reported by Claude Code's Stop.background_tasks that wake the main turn.
@@ -57,6 +64,9 @@ _DURATION_MISSING_WARNING = (
     "Claude turn_duration did not arrive after Stop hook; "
     "fell back to transcript background-task tracking"
 )
+_QUEUED_STEER_TIMEOUT_WARNING = (
+    "Claude queued steer did not start a follow-up sub-turn; ending turn"
+)
 
 
 def object_dict(value: object) -> dict[str, object]:
@@ -67,6 +77,30 @@ def emit(event: dict[str, object]) -> None:
     # UTF-8 bytes whatever the console code page, without escaping, which would double CJK output.
     sys.stdout.buffer.write((json.dumps(event, ensure_ascii=False) + "\n").encode())
     sys.stdout.buffer.flush()
+
+
+def emit_steer_ack(
+    steer_id: str,
+    status: Literal["accepted", "rejected"],
+    *,
+    reason: str | None = None,
+    provider_ref: str | None = None,
+) -> None:
+    emit(
+        {
+            "type": "agentnave_steer_ack",
+            "steer_id": steer_id,
+            "status": status,
+            "reason": reason,
+            "provider_ref": provider_ref,
+        }
+    )
+
+
+def steer_fingerprint(text: str) -> str:
+    """Whitespace- and Unicode-Cf-normalized text used to match steered transcript rows."""
+    stripped = "".join(c for c in text if unicodedata.category(c) != "Cf")
+    return " ".join(stripped.split())
 
 
 def transcript_event(row: dict[str, object], session_id: str) -> dict[str, object] | None:
@@ -128,9 +162,21 @@ def is_user_prompt(event: dict[str, object]) -> bool:
     )
 
 
+def _has_tool_result(event: dict[str, object]) -> bool:
+    if event.get("type") != "user":
+        return False
+    content = cast(dict[str, object], event["message"]).get("content")
+    return isinstance(content, list) and any(
+        isinstance(b, dict) and cast(dict[str, object], b).get("type") == "tool_result"
+        for b in cast(list[object], content)
+    )
+
+
 def is_task_notification(row: dict[str, object], event: dict[str, object]) -> bool:
     """Whether a user transcript row is a system-injected <task-notification> wake."""
     if event.get("type") != "user":
+        return False
+    if row.get("turnOrigin") == "human":
         return False
     if row.get("turnOrigin") == "task_notification":
         return True
@@ -184,6 +230,21 @@ class _DurationSignal:
     received_at: float
 
 
+@dataclass(slots=True)
+class _InFlightSteer:
+    steer_id: str
+    fingerprint: str
+    sent_at: float
+
+
+@dataclass(slots=True)
+class _HoldEnd:
+    has_duration: bool
+    since: float
+    deadline: float
+    reason: Literal["unconfirmed", "queued", "removed"]
+
+
 def _match_signal[T: (_StopSignal, _DurationSignal)](
     queue: list[T], prompt_id: str | None
 ) -> int | None:
@@ -233,6 +294,129 @@ class Turn:
     _stop_bg_active: tuple[str, ...] | None = None
     _bg_wait_active: bool = False
     _subturn_idle: bool = False
+    _unconfirmed_steers: list[_InFlightSteer] = field(default_factory=list[_InFlightSteer])
+    _queued_steers: list[str] = field(default_factory=list[str])
+    _seen_steer_delivery_ids: set[str] = field(default_factory=set[str])
+    _last_removed_steer: tuple[str, float] | None = None
+    _hold_end: _HoldEnd | None = None
+    _active_subturns: int = 0
+    _seen_subturn_prompt_ids: set[str] = field(default_factory=set[str])
+    _settled_prompt_ids: set[str] = field(default_factory=set[str])
+
+    def register_steer_sent(self, steer_id: str, paste: str, now: float | None = None) -> None:
+        current = time.monotonic() if now is None else now
+        self._unconfirmed_steers.append(_InFlightSteer(steer_id, steer_fingerprint(paste), current))
+
+    def cancel_unsent_steer(self, steer_id: str) -> bool:
+        for idx, item in enumerate(self._unconfirmed_steers):
+            if item.steer_id == steer_id:
+                self._unconfirmed_steers.pop(idx)
+                return True
+        return False
+
+    def is_steer_confirmed(self, steer_id: str) -> bool:
+        return not any(item.steer_id == steer_id for item in self._unconfirmed_steers)
+
+    def has_ending_hold(self) -> bool:
+        return self._hold_end is not None
+
+    def _has_fresh_unconfirmed_steer(self, now: float) -> bool:
+        return any(now - item.sent_at < STEER_END_GRACE for item in self._unconfirmed_steers)
+
+    def has_pending_steer(self, now: float | None = None) -> bool:
+        current = time.monotonic() if now is None else now
+        return bool(self._queued_steers) or self._has_fresh_unconfirmed_steer(current)
+
+    def _start_subturn(self, prompt_id: str | None) -> bool:
+        if prompt_id:
+            if prompt_id in self._seen_subturn_prompt_ids:
+                return False
+            self._seen_subturn_prompt_ids.add(prompt_id)
+        self._active_subturns += 1
+        return True
+
+    def _confirm_steer(
+        self,
+        fingerprint: str,
+        *,
+        provider_ref: Literal["queue_enqueue", "subturn_user"],
+        now: float,
+    ) -> bool:
+        if not fingerprint:
+            return False
+        # Match newest-first so a fresh retry with the same text is never hijacked by an older
+        # unconfirmed steer that timed out.
+        for idx in range(len(self._unconfirmed_steers) - 1, -1, -1):
+            item = self._unconfirmed_steers[idx]
+            if item.fingerprint == fingerprint:
+                self._unconfirmed_steers.pop(idx)
+                # Drop older stale entries with the same fingerprint so they cannot claim a later
+                # dequeued user row.
+                self._unconfirmed_steers = [
+                    other
+                    for other in self._unconfirmed_steers
+                    if not (
+                        other.fingerprint == fingerprint and now - other.sent_at >= STEER_END_GRACE
+                    )
+                ]
+                emit_steer_ack(item.steer_id, "accepted", provider_ref=provider_ref)
+                if provider_ref == "queue_enqueue":
+                    self._queued_steers.append(fingerprint)
+                    # Preserve any active end hold by upgrading it to queued-steer grace.
+                    if self._hold_end is not None:
+                        self._hold_end = _HoldEnd(
+                            self._hold_end.has_duration,
+                            now,
+                            now + QUEUED_STEER_GRACE,
+                            "queued",
+                        )
+                else:
+                    self._hold_end = None
+                return True
+        return False
+
+    def _consume_queued_steer(
+        self,
+        fingerprint: str,
+        delivery_id: str | None = None,
+        *,
+        from_remove: bool = False,
+        from_attachment: bool = False,
+        now: float | None = None,
+    ) -> None:
+        if not fingerprint:
+            return
+        if delivery_id and delivery_id in self._seen_steer_delivery_ids:
+            return
+        current = time.monotonic() if now is None else now
+        if from_attachment and not delivery_id and self._last_removed_steer is not None:
+            prev_fp, prev_at = self._last_removed_steer
+            if prev_fp == fingerprint and current - prev_at <= 1.0:
+                self._last_removed_steer = None
+                return
+        try:
+            self._queued_steers.remove(fingerprint)
+        except ValueError:
+            return
+        if delivery_id:
+            self._seen_steer_delivery_ids.add(delivery_id)
+        elif from_remove:
+            self._last_removed_steer = (fingerprint, current)
+
+    def _on_queue_emptied(self, now: float) -> None:
+        if (
+            self._hold_end is not None
+            and self._hold_end.reason == "queued"
+            and not self._queued_steers
+        ):
+            # Keep a short grace window after remove/popAll so an immediately following user or
+            # assistant row is not killed on the same loop tick.
+            self._hold_end = _HoldEnd(
+                self._hold_end.has_duration,
+                now,
+                min(self._hold_end.deadline, now + STEER_END_GRACE),
+                "removed",
+            )
 
     def _note_warning(self, message: str) -> None:
         if message not in self.warnings:
@@ -308,6 +492,31 @@ class Turn:
 
     def transcript(self, row: dict[str, object], now: float | None = None) -> None:
         self._index_row(row)
+        current = time.monotonic() if now is None else now
+        if not row.get("isSidechain") and row.get("type") == "queue-operation":
+            op = row.get("operation")
+            raw_content = _user_text(row.get("content"))
+            fp = steer_fingerprint(raw_content)
+            if op == "enqueue":
+                is_sys_notif = object_dict(row.get("origin")).get(
+                    "kind"
+                ) == "task-notification" or raw_content.lstrip().startswith("<task-notification>")
+                if not is_sys_notif:
+                    self._confirm_steer(fp, provider_ref="queue_enqueue", now=current)
+            elif op == "remove":
+                raw_delivery = row.get("deliveryId") or row.get("commandUuid")
+                delivery_id = (
+                    raw_delivery if isinstance(raw_delivery, str) and raw_delivery else None
+                )
+                if fp:
+                    self._consume_queued_steer(fp, delivery_id, from_remove=True, now=current)
+                elif self._queued_steers:
+                    self._queued_steers.pop(0)
+                self._on_queue_emptied(current)
+            elif op == "popAll":
+                self._queued_steers.clear()
+                self._last_removed_steer = None
+                self._on_queue_emptied(current)
         event = transcript_event(row, self.session_id)
         if event is not None:
             emit(event)
@@ -316,16 +525,48 @@ class Turn:
                 if self.user_seen and user_text.strip() in _INTERRUPTED_TEXTS:
                     self.error = "Claude turn was interrupted"
                     return
+                row_pid = row.get("promptId")
+                prompt_id = row_pid if isinstance(row_pid, str) and row_pid else None
                 if is_task_notification(row, event):
                     self._commit_subturn_reply()
+                    if self.user_seen:
+                        self._start_subturn(prompt_id)
+                    self._subturn_idle = False
+                    self._hold_end = None
+                elif _has_tool_result(event):
+                    # Tool results (even with accompanying text/image blocks) belong to the
+                    # current sub-turn and must not increment _active_subturns.
                     self._subturn_idle = False
                 elif is_user_prompt(event):
-                    self.user_seen = True
+                    fp = steer_fingerprint(user_text)
+                    if not self.user_seen:
+                        self.user_seen = True
+                        self._start_subturn(prompt_id)
+                    else:
+                        self._commit_subturn_reply()
+                        self._start_subturn(prompt_id)
+                        self._subturn_idle = False
+                        self._hold_end = None
+                        # Prefer consuming an already-enqueued steer before matching unconfirmed
+                        # entries so a stale lost steer can never claim a dequeued retry.
+                        if fp in self._queued_steers:
+                            self._consume_queued_steer(fp, now=current)
+                        else:
+                            self._confirm_steer(fp, provider_ref="subturn_user", now=current)
                 else:
                     self._subturn_idle = False
             elif event["type"] == "assistant":
                 self.assistant = cast(dict[str, object], event["message"])
                 self._subturn_idle = False
+                if (
+                    self._hold_end is not None
+                    and self._hold_end.reason == "removed"
+                    and self._active_subturns == 0
+                ):
+                    # A removed/absorbed steer began producing assistant output without a new
+                    # user row; treat it as an active continuation sub-turn.
+                    self._hold_end = None
+                    self._active_subturns = 1
                 if text := _assistant_text(self.assistant):
                     self._current_reply = text
             self.track_background(event, row)
@@ -333,13 +574,23 @@ class Turn:
         # instead of starting one; it still settles that background call.
         attachment = object_dict(row.get("attachment"))
         if not row.get("isSidechain") and attachment.get("type") == "queued_command":
-            self.settle(str(attachment.get("prompt", "")))
+            prompt_text = str(attachment.get("prompt", ""))
+            self.settle(prompt_text)
+            raw_delivery = attachment.get("delivery_id") or attachment.get("source_uuid")
+            delivery_id = raw_delivery if isinstance(raw_delivery, str) and raw_delivery else None
+            self._consume_queued_steer(
+                steer_fingerprint(prompt_text),
+                delivery_id,
+                from_attachment=True,
+                now=current,
+            )
+            self._on_queue_emptied(current)
         if (
             not row.get("isSidechain")
             and row.get("type") == "system"
             and row.get("subtype") == "turn_duration"
         ):
-            self._on_turn_duration(self._resolve_prompt_id(row), now)
+            self._on_turn_duration(self._resolve_prompt_id(row), current)
 
     def track_background(
         self, event: dict[str, object], row: dict[str, object] | None = None
@@ -446,65 +697,139 @@ class Turn:
             if not remaining:
                 self._bg_wait_active = False
 
-    def _settle_subturn(self, stop: _StopSignal | None, *, has_duration: bool) -> None:
+    def _settle_subturn(
+        self,
+        stop: _StopSignal | None,
+        *,
+        has_duration: bool,
+        now: float | None = None,
+        prompt_id: str | None = None,
+    ) -> None:
         if not self.user_seen:
             return
-        self._commit_subturn_reply()
+        if prompt_id:
+            self._settled_prompt_ids.add(prompt_id)
+        self._active_subturns = max(0, self._active_subturns - 1)
         if stop is not None and stop.has_bg_field:
             self._stop_bg_active = stop.waking_tasks
             active = stop.waking_tasks
         else:
             self._stop_bg_active = None
             active = tuple(sorted(self.background))
-        self.done = not active
-        self.transcript_finished = self.done and has_duration
-        if self.done:
+        if self._active_subturns > 0:
+            # Another sub-turn is already running (its preceding user row already committed the
+            # previous reply); do not slice the active sub-turn's partial reply or end the turn.
+            self.done = False
+            self.transcript_finished = False
+            self._hold_end = None
             self._bg_wait_active = False
             self._subturn_idle = False
             return
-        self._subturn_idle = True
-        if self.reply_text().strip():
-            self._bg_wait_active = True
+        self._commit_subturn_reply()
+        if active:
+            self.done = False
+            self.transcript_finished = False
+            self._hold_end = None
+            self._subturn_idle = True
+            if self.reply_text().strip():
+                self._bg_wait_active = True
+            return
+        self._bg_wait_active = False
+        self._subturn_idle = False
+        current = time.monotonic() if now is None else now
+        if self._queued_steers:
+            self.done = False
+            self.transcript_finished = False
+            self._hold_end = _HoldEnd(has_duration, current, current + QUEUED_STEER_GRACE, "queued")
+            return
+        if self._has_fresh_unconfirmed_steer(current):
+            self.done = False
+            self.transcript_finished = False
+            self._hold_end = _HoldEnd(
+                has_duration, current, current + STEER_END_GRACE, "unconfirmed"
+            )
+            return
+        self._hold_end = None
+        self.done = True
+        self.transcript_finished = has_duration
 
     def _on_stop(self, signal: _StopSignal) -> None:
+        if signal.prompt_id and signal.prompt_id in self._settled_prompt_ids:
+            return
         idx = _match_signal(self._pending_durations, signal.prompt_id)
         if idx is not None:
-            self._pending_durations.pop(idx)
-            self._settle_subturn(signal, has_duration=True)
+            dur = self._pending_durations.pop(idx)
+            pid = signal.prompt_id or dur.prompt_id
+            self._settle_subturn(signal, has_duration=True, now=signal.received_at, prompt_id=pid)
             return
         self._pending_stops.append(signal)
 
     def _on_turn_duration(self, prompt_id: str | None, now: float | None = None) -> None:
+        if prompt_id and prompt_id in self._settled_prompt_ids:
+            return
+        current = time.monotonic() if now is None else now
         idx = _match_signal(self._pending_stops, prompt_id)
         if idx is not None:
             stop = self._pending_stops.pop(idx)
-            self._settle_subturn(stop, has_duration=True)
+            pid = prompt_id or stop.prompt_id
+            self._settle_subturn(stop, has_duration=True, now=current, prompt_id=pid)
             return
-        current = time.monotonic() if now is None else now
         self._pending_durations.append(_DurationSignal(prompt_id, current))
 
     def poll_timeout(self, now: float | None = None) -> None:
         """Fall back to transcript tracking when one half of Stop/turn_duration never arrives."""
         current = time.monotonic() if now is None else now
+        if self._unconfirmed_steers:
+            self._unconfirmed_steers = [
+                item
+                for item in self._unconfirmed_steers
+                if current - item.sent_at < _STEER_LATE_ACK_RETENTION
+            ]
         while self._pending_durations and current - self._pending_durations[0].received_at >= (
             PAIR_TIMEOUT
         ):
-            self._pending_durations.pop(0)
+            dur = self._pending_durations.pop(0)
             if self.user_seen:
                 self._note_warning(_STOP_MISSING_WARNING)
-                self._settle_subturn(None, has_duration=True)
+                self._settle_subturn(None, has_duration=True, now=current, prompt_id=dur.prompt_id)
         while self._pending_stops and current - self._pending_stops[0].received_at >= PAIR_TIMEOUT:
-            self._pending_stops.pop(0)
+            stop = self._pending_stops.pop(0)
             if self.user_seen:
                 self._note_warning(_DURATION_MISSING_WARNING)
-                self._settle_subturn(None, has_duration=False)
+                self._settle_subturn(
+                    None, has_duration=False, now=current, prompt_id=stop.prompt_id
+                )
+        if self._hold_end is not None and not self.done:
+            hold = self._hold_end
+            expired = current >= hold.deadline or (
+                hold.reason == "unconfirmed" and not self._has_fresh_unconfirmed_steer(current)
+            )
+            if expired:
+                if hold.reason == "queued" and self._queued_steers:
+                    self._queued_steers.clear()
+                    self._note_warning(_QUEUED_STEER_TIMEOUT_WARNING)
+                self._hold_end = None
+                if (
+                    self._active_subturns == 0
+                    and not self.active_background_ids()
+                    and not self._queued_steers
+                ):
+                    if hold.reason != "unconfirmed" and self._has_fresh_unconfirmed_steer(current):
+                        self._hold_end = _HoldEnd(
+                            hold.has_duration, current, current + STEER_END_GRACE, "unconfirmed"
+                        )
+                    else:
+                        self.done = True
+                        self.transcript_finished = hold.has_duration
+                        self._bg_wait_active = False
+                        self._subturn_idle = False
 
     def active_background_ids(self) -> tuple[str, ...]:
         if self._stop_bg_active is not None:
             return self._stop_bg_active
         return tuple(sorted(self.background))
 
-    def background_state_event(self) -> dict[str, object]:
+    def background_state_event(self, now: float | None = None) -> dict[str, object]:
         active_ids = self.active_background_ids()
         reply = self.reply_text()
         waiting = (
@@ -514,7 +839,12 @@ class Turn:
             and bool(active_ids)
             and bool(reply.strip())
         )
-        only_background = waiting and self._subturn_idle and not self.pending_prompts
+        only_background = (
+            waiting
+            and self._subturn_idle
+            and not self.pending_prompts
+            and not self.has_pending_steer(now)
+        )
         return {
             "type": "agentnave_background_tasks",
             "waiting": waiting,
