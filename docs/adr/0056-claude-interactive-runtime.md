@@ -3,6 +3,7 @@
 - 状态：部分修订
 - 日期：2026-11-04
 - 修订（2026-12-03）：去掉 `-p` 派发路径、App「交互模式」开关与 `interactive` 选项，Claude 派发在所有平台只走交互模式；`claude -p /usage` 额度查询不是派发，保持不变。
+- 修订（2026-12-08）：从摘要恢复框改为与冷恢复框一致按 `Esc` 原样恢复并记入 `warnings`（Claude Code 2.1.316–2.1.337 已核实 `Esc` 等同 dismiss），同步 `yetone/magpie`（MIT，commits `6d80765ef`、`180ef1abb`、`34eb9db4d`、`85cdca969`、`e07ea01f3`、`7a7a01a0c`）的交互终端兼容加固。
 - 后台任务判定改用 `Stop.background_tasks` 并加等待提醒，派发说明改用户口吻，由 [ADR-0114](0114-tui-runtime-like-a-user.md) 修订。
 - 启动信任与外部导入确认修订见 [ADR-0078](0078-startup-confirmations.md)。
 - Windows 交互运行的修订见 [ADR-0086](0086-windows-claude-interactive.md)。
@@ -22,7 +23,7 @@ PTY 驱动交互 Claude Code 的 spike 已跑通：bracketed paste 投递任务�
 
 - **只走交互模式**。Claude 的派发（私聊、会议席位、各平台，Windows 见 [ADR-0086](0086-windows-claude-interactive.md)）一律走交互模式，没有 `-p` 派发路径，也没有开关或 `interactive` 选项。订阅登录和 API key 一样走交互模式；长期 token 不传给子代理（[ADR-0058](0058-claude-stored-login.md)）。数据根 `settings.json` 里旧版留下的 `claude_interactive` 键与其他未知键一样被忽略；旧会议席位记录里保存的 `interactive` 选项在续接时丢弃，与 ADR-0136 对 agy 已退役选项的处理相同。`claude -p /usage` 只用来查额度，不是派发。
 - **形状**。Claude Adapter 的 Provider argv 换成 AgentNave 自带的 helper，由 helper 在同一 supervisor 进程组里建 PTY、启动 `claude`；进程所有权、取消和清理与现在相同。helper 就是 Provider 进程：它把 transcript 和 hooks 归一成事件写到 stdout，由 Claude Adapter 解析；hooks 与 helper 之间的通道是 helper 私有的，只在该调用自己的临时目录里。核心看到的仍是一个 Provider 进程和一串事件。一次调用一个进程，回合结束即退出，不保活。模型、档位、权限档位的映射与 `-p` 相同；hooks 设置文件属于协议必需参数，与用户自己的 hooks 合并生效。
-- **投递内容不变**。服务追加的派发前缀和任务原文与 `-p` 完全相同，整段 bracketed paste 投递，不拆成按键加粘贴，也不放进系统提示。粘贴前清理控制字符和会提前结束粘贴的转义序列；以 `/`、`!`、`#`、`&` 开头时加防护，不被当作斜杠命令、Bash 模式或记忆写入。
+- **投递内容不变**。服务追加的派发前缀和任务原文与 `-p` 完全相同，整段 bracketed paste 投递，不拆成按键加粘贴，也不放进系统提示。粘贴前清理控制字符和会提前结束粘贴的转义序列；以 `/`、`!`、`#`、`&` 开头或整段为退出词（含被零宽字符遮挡时）加前导换行防护，不被当作斜杠命令、Bash 模式、记忆写入或退出指令，正文中的零宽连接符保持不变。
 - **环境**。AgentNave 不设置 `CLAUDE_CODE_ENTRYPOINT`。服务现在已对所有路径清掉宿主会话 ID `CLAUDE_CODE_SESSION_ID`；交互路径另由 helper 在启动 `claude` 前清掉宿主带下来的其余 Claude 变量（`CLAUDECODE`、`CLAUDE_CODE_ENTRYPOINT`、`CLAUDE_CODE_CHILD_SESSION` 等具名清单）：继承 `CLAUDE_CODE_CHILD_SESSION` 会关掉 transcript，属于协议必需。服务的进程环境不变。不使用 `CLAUDE_CODE_SKIP_PROMPT_HISTORY`，它会同时关掉 transcript 和续接。
 - **启动阶段**。粘贴前必须先排除已知启动屏，就绪判定不能只看提示符：
   - 首次引导（文字风格、安全须知、终端设置）：按默认走完。文字风格和安全须知回车，终端设置按 Esc 跳过，不改用户的终端；同一屏应答三次仍在，报 BLOCKED。
@@ -31,7 +32,7 @@ PTY 驱动交互 Claude Code 的 spike 已跑通：bracketed paste 投递任务�
   - 权限档位的确认框（完全放开档的免责框、自动档的启用确认）：用户在 App 选档位就是同意；helper 在自己的 `--settings` 里写 `skipDangerousModePermissionPrompt`、`skipAutoPermissionPrompt`，属于协议必需参数，不写用户配置。仍然出现就报 BLOCKED。
   - 项目 `.mcp.json` 的新服务确认框：`-p` 在已信任的目录里直接启动这些服务；helper 在自己的 `--settings` 里写 `enableAllProjectMcpServers`，不弹框，也不写用户配置。
   - 冷恢复额度框（「Resume this conversation? … will use about N% of your 5-hour usage limit」）：调用方传了 `session_id` 就是要续接，按 Esc 原样恢复，回执 `warnings` 写明闲置时长、token 数和额度百分比。
-  - 从摘要恢复框：报 BLOCKED。永不选摘要（会改上下文），永不选「不再询问」（会写用户配置）；能实测后再评估是否改为只选原样恢复。
+  - 从摘要恢复框：按 Esc 原样恢复完整会话，不压缩、不写用户配置，回执 `warnings` 注明，与冷恢复框一致。Claude Code 2.1.316–2.1.337 已核实 Esc 等同 dismiss（含 2.1.332 新文案 `Resuming from a summary uses less.`）；Esc 后仍停留则最多重试 3 次，仍停留才报 BLOCKED。
   - 登录或不认识的屏：报 BLOCKED，不按键。
   - 投递顺序：确认弹框已消失、输入框为空后粘贴；确认粘贴在输入框里后回车；回车后用 transcript 核对 user 行。
 - **运行阶段不按键**。弹框只经 hooks 应答（ADR-0057）。画面出现弹框而 hook 没收到，按通道异常报 BLOCKED；hook 待答期间不向终端写任何键。
@@ -60,4 +61,4 @@ PTY 驱动交互 Claude Code 的 spike 已跑通：bracketed paste 投递任务�
 
 ## 尚未真实验收
 
-用户在 2026-11-05 定为默认打开，以下情形尚未真实验收，出现时按上面的规则报 BLOCKED 或按现有映射处理：真实限流菜单（只观察不操作）；auto 模式分类器连续拦截后的恢复提示；冷恢复额度框原样恢复后的完整回合；从摘要恢复框；Linux。
+用户在 2026-11-05 定为默认打开，以下情形尚未真实验收，出现时按上面的规则报 BLOCKED 或按现有映射处理：真实限流菜单（只观察不操作）；auto 模式分类器连续拦截后的恢复提示；冷恢复额度框原样恢复后的完整回合；从摘要恢复框按 Esc 原样恢复（仅静态核实 2.1.337 行为，尚未真机触发）；Linux。

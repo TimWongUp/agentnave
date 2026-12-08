@@ -30,6 +30,25 @@ def test_paste_sanitizes_controls_and_protects_commands(prefix: str) -> None:
     assert tui.clean_paste("中文\ttext\nline") == "中文\ttext\nline"
 
 
+def test_paste_normalizes_newlines_filters_controls_and_bidi() -> None:
+    # U+2028/U+2029 and C1 controls never reach Claude Code; bidi controls are refused.
+    assert tui.clean_paste("a\u2028b\u2029c\x85d\x9be") == "a\nb\ncde"
+    assert tui.clean_paste("left\u202eright") == "leftright"
+
+
+def test_paste_protects_zero_width_commands_and_exit_words_while_keeping_prose_zwj() -> None:
+    # Leading zero-width format characters must not bypass newline protection for any command
+    # prefix or exit word, and body ZWJ emoji joiners must stay intact even after a leading path.
+    for prefix in ("/", "!", "#", "&"):
+        assert tui.clean_paste(f"\u200b{prefix}cmd") == f"\n\u200b{prefix}cmd"
+    assert tui.clean_paste("exit") == "\nexit"
+    assert tui.clean_paste("e\u200bxit") == "\ne\u200bxit"
+    assert tui.clean_paste("  QUIT ") == "\n  QUIT "
+    assert tui.clean_paste("/path/to/file\nhello 👨‍👩‍👧‍👦") == "\n/path/to/file\nhello 👨‍👩‍👧‍👦"
+    # Prose keeps its format characters, such as an emoji's zero-width joiner.
+    assert tui.clean_paste("a\u200db") == "a\u200db"
+
+
 @pytest.mark.parametrize(
     ("text", "kind"),
     [
@@ -38,6 +57,7 @@ def test_paste_sanitizes_controls_and_protects_commands(prefix: str) -> None:
         ("❯ Resume this conversation?", "cold_resume"),
         ("❯ Resume from summary", "summary"),
         ("Resume full session as-is", "summary"),
+        ("Resuming from a summary uses less.", "summary"),
         ("❯ Select login method", "login"),
         ("Choose the text style\n❯ ✔ Dark mode", "onboarding_enter"),
         ("Security notes:\nPress Enter to continue…", "onboarding_enter"),
@@ -194,6 +214,69 @@ def test_login_screen_blocks_as_unauthenticated_and_cools_the_account() -> None:
     )
 
 
+def test_blocked_keeps_screen_out_of_error_and_provider_health() -> None:
+    from agentnave import provider_health
+
+    turn = tui.Turn("sid")
+    screen = "─" * 40 + "\nusage limit reached\nAPI Usage Billing\n" + "─" * 40
+    tui.blocked(turn, "unexpected startup permission dialog", screen)
+    assert turn.error == (
+        "permission required: Claude interactive runtime blocked: "
+        "unexpected startup permission dialog"
+    )
+    assert "usage limit" not in str(turn.error) and "Billing" not in str(turn.error)
+    excerpt = next(w for w in turn.warnings if w.startswith("Claude interactive runtime screen:"))
+    # Box characters are flattened away, so words in the excerpt are not split by borders.
+    assert "usage limit reached" in excerpt and "─" not in excerpt
+    tui.blocked(turn, "another reason", screen)
+    assert (
+        len([w for w in turn.warnings if w.startswith("Claude interactive runtime screen:")]) == 1
+    )
+    parsed = ClaudeAdapter().parse(1, json.dumps(turn.result()).encode(), b"")
+    assert parsed.status is InvocationStatus.BLOCKED
+    assert (
+        provider_health.classify(
+            parsed.status,
+            "provider_error",
+            parsed.error_message,
+            ["provider_failed"],
+        )
+        is None
+    )
+
+
+def test_fatal_startup_screen_waits_for_end_settle(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = 1.0
+    monkeypatch.setattr(tui.time, "monotonic", lambda: clock)
+    screen = "Select login method:\n❯ 1. Claude account with subscription"
+    terminal = SimpleNamespace(outgoing=bytearray(), screen=tui.Screen())
+    turn = tui.Turn("sid")
+    startup = tui.Startup(cast(tui.Terminal, terminal), turn, previous=screen, stable_since=1.0)
+    clock = 1.5  # Past SETTLE but not END_SETTLE: a redraw may still be painting the resume text.
+    assert startup.step(screen) is None
+    assert turn.error is None and not terminal.outgoing
+    clock = 2.05
+    assert startup.step(screen) is False
+    assert "not logged in" in str(turn.error)
+
+
+def test_summary_resume_retries_esc_then_blocks(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = 5.0
+    monkeypatch.setattr(tui.time, "monotonic", lambda: clock)
+    screen = "Resume from summary\nResuming from a summary uses less."
+    terminal = SimpleNamespace(outgoing=bytearray(), screen=tui.Screen())
+    turn = tui.Turn("sid")
+    startup = tui.Startup(cast(tui.Terminal, terminal), turn, previous=screen, stable_since=0.0)
+    for _ in range(tui.STARTUP_TRIES):
+        assert startup.step(screen) is None
+        assert bytes(terminal.outgoing) == b"\x1b"  # Esc resumes the full session as-is.
+        terminal.outgoing.clear()
+        clock += 0.5
+    assert startup.step(screen) is False
+    assert "summary screen stayed after answering it" in str(turn.error)
+    assert any("Esc to resume the full session as-is" in w for w in turn.warnings)
+
+
 @pytest.mark.parametrize(
     "screen",
     [
@@ -348,15 +431,17 @@ def test_startup_timeout_diagnostics_survive_adapter_truncation(
     assert not ready
     result = ClaudeAdapter().parse(1, json.dumps(turn.result()).encode(), b"")
     assert result.status is InvocationStatus.BLOCKED
-    assert result.error_message and len(result.error_message) == 512
-    diagnosis, separator, excerpt = result.error_message.partition(". Screen: ")
-    assert separator and excerpt
+    # The screen excerpt rides in warnings, not in the error provider_health classifies.
+    assert result.error_message and ". Screen: " not in result.error_message
+    assert result.error_message and len(result.error_message) < 512
+    diagnosis = result.error_message
     assert "startup timed out without becoming ready" in diagnosis
     fields = f"(kind=ready, input_ready={redraw}, menu=False, frame_complete=True, quiet_ms="
     assert fields in diagnosis
-    quiet_ms = int(diagnosis.split(fields, 1)[1].removesuffix(")"))
+    quiet_ms = int(diagnosis.split("quiet_ms=", 1)[1].split(")", 1)[0])
     assert quiet_ms >= 0
     assert (quiet_ms < tui.READY_SETTLE * 1000) is redraw
+    assert any(w.startswith("Claude interactive runtime screen:") for w in result.warnings)
 
 
 @pytest.mark.parametrize(
@@ -462,6 +547,22 @@ def test_screen_skips_short_escapes_claude_emits_at_startup() -> None:
     screen.feed(b"\x1b7\x1b[r\x1b8\x1b=\x1b(B\x1bP>|xterm\x1b\\\x1b[?2004h")
     screen.feed("❯ ready".encode())
     assert screen.text() == "❯ ready"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX PTY runtime")
+@pytest.mark.parametrize(
+    "exc",
+    [subprocess.TimeoutExpired("ps", 5), OSError("ps unavailable")],
+    ids=["timeout", "oserror"],
+)
+def test_spawned_groups_returns_empty_when_ps_fails(
+    exc: BaseException, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise exc
+
+    monkeypatch.setattr("agentnave.claude_tui.terminal.subprocess.run", fail)
+    assert tui.spawned_groups(os.getpid()) == set()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX PTY runtime")

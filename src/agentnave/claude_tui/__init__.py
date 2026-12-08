@@ -133,6 +133,9 @@ STARTUP_TIMEOUT = 60.0
 # A startup screen is answered once it has stayed drawn this long: a key sent while a menu is
 # first drawn can be lost to its redraw, and Enter on the trust menu's default exits.
 SETTLE = 0.3
+# Screens that end the run must stay drawn longer still: while a resume redraws in pieces, the
+# assistant text still scrolling in can quote `/login` or trust words before the real frame.
+END_SETTLE = 1.0
 # The empty input must survive several 50 ms polls without even a text-identical redraw.
 READY_SETTLE = 0.35
 
@@ -159,7 +162,6 @@ def read_initial_prompt() -> str:
 
 
 BLOCKING_SCREENS = {
-    "summary": "summary resume selection is not supported",
     "mode_consent": "permission tier confirmation dialog is still shown",
     "permission": "unexpected startup permission dialog; handle it in Claude Code",
 }
@@ -220,13 +222,21 @@ class Startup:
             )
         if now - self.stable_since < SETTLE:
             return None  # Half-drawn frames can show any text.
+        # Fatal screens wait out the longer settle so a redraw in pieces cannot trip them.
+        settled_end = now - self.stable_since >= END_SETTLE
         if kind == "login":
+            if not settled_end:
+                return None
             unauthenticated(self.turn)
             return False
         if kind in BLOCKING_SCREENS:
+            if not settled_end:
+                return None
             blocked(self.turn, BLOCKING_SCREENS[kind])
             return False
         if kind == "trust" and not workspace_matches(dialog_region(screen), os.getcwd()):
+            if not settled_end:
+                return None
             blocked(self.turn, "workspace trust screen does not match cwd", screen)
             return False
         if kind in ("trust", "external_imports"):
@@ -235,7 +245,11 @@ class Startup:
             choices = "" if in_input_box(screen) else bottom_choices(dialog_region(screen))
             affirmatives = {CHOICES[kind][0], *((TRUST_REPOSITORY,) if kind == "trust" else ())}
             negatives = (
-                ("no, exit", "no, continue without these permissions")
+                (
+                    "no, exit",
+                    "no, continue without these permissions",
+                    "no, continue without this folder's plugins and agent hooks",
+                )
                 if kind == "trust"
                 else ("no, disable external imports",)
             )
@@ -247,6 +261,8 @@ class Startup:
                 or not set(labels) & set(negatives)
                 or not any(selected(choices, label) for label in labels)
             ):
+                if not settled_end:
+                    return None
                 blocked(self.turn, "unrecognized startup confirmation choice", screen)
                 return False
             return None if self.choose(kind, choices, affirmative) else False
@@ -254,8 +270,18 @@ class Startup:
             return None if self.choose(kind, screen) else False
         if kind in ONBOARDING_KEYS:
             return None if self.press(kind, ONBOARDING_KEYS[kind]) else False
-        if kind == "cold_resume" and "cold_resume" not in self.tries:
+        if kind == "cold_resume":
             if (warning := cold_resume_warning(screen)) not in self.turn.warnings:
+                self.turn.warnings.append(warning)
+            return None if self.press(kind, b"\x1b") else False
+        if kind == "summary":
+            # Esc on the summary resume menu resumes the full session as-is, exactly like a cold
+            # resume prompt: nothing is compressed and no preference is written.
+            warning = (
+                "Claude Code offered to resume from a summary; dismissed with Esc to resume the "
+                "full session as-is"
+            )
+            if warning not in self.turn.warnings:
                 self.turn.warnings.append(warning)
             return None if self.press(kind, b"\x1b") else False
         return None
@@ -305,7 +331,7 @@ def await_turn(
     pasted_at: float | None = None
     echoed_at: float | None = None
     submitted_at: float | None = None
-    retried = False
+    last_submit_at: float | None = None
     dialog_since: float | None = None
     answers = Answers()
     last_bg: dict[str, object] | None = None
@@ -367,16 +393,19 @@ def await_turn(
                 if now >= max(echoed_at + 0.15, pasted_at + paste_delay):
                     terminal.outgoing.extend(b"\r")
                     submitted_at = now
+                    last_submit_at = now
             else:
                 echoed_at = None
         elif (
             submitted_at is not None
             and not turn.user_seen
-            and now - submitted_at >= 3
-            and not retried
+            and last_submit_at is not None
+            and now - last_submit_at >= 3
         ):
+            # Resend Enter every 3 s until the transcript acknowledges it, within the overall
+            # timeout: a submit lost to a redraw never otherwise reaches the transcript.
             terminal.outgoing.extend(b"\r")
-            retried = True
+            last_submit_at = now
         if not turn.user_seen and now - started > 30 + 2 * size_delay:
             blocked(turn, "task delivery was not confirmed in the transcript")
             return

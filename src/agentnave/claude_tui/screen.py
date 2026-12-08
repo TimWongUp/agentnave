@@ -5,6 +5,7 @@ from __future__ import annotations
 import codecs
 import os
 import re
+import unicodedata
 from pathlib import Path
 
 # CSI, OSC and DCS strings, then any other escape: optional intermediates and a final byte
@@ -13,11 +14,40 @@ ANSI = re.compile(
     r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|P[^\x1b]*\x1b\\|(?![\[\]P])[ -/]*[0-~])"
 )
 
+# Bidi controls Claude Code 2.1.332+ rejects inside a paste.
+_BIDI = frozenset({0x061C, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A)})
+# Messages typed as a command rather than prose: `!` is Bash mode, the rest quit Claude Code.
+_EXIT_WORDS = frozenset({"exit", "quit", ":q", ":q!", ":wq", ":wq!"})
+
+
+def _strip_format(text: str) -> str:
+    """Drop every Unicode Cf character (zero-width joiners, marks and bidi controls)."""
+    return "".join(c for c in text if unicodedata.category(c) != "Cf")
+
+
+def _keep_paste_char(c: str) -> bool:
+    if c in "\n\t":
+        return True
+    value = ord(c)
+    # C0 controls, DEL, C1 controls and the bidi controls Claude Code refuses in a paste.
+    return value >= 32 and not 0x7F <= value <= 0x9F and value not in _BIDI
+
 
 def clean_paste(text: str) -> str:
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    text = "".join(c for c in text if c in "\n\t" or (ord(c) >= 32 and ord(c) != 127))
-    return "\n" + text if text.lstrip().startswith(("/", "!", "#", "&")) else text
+    text = (
+        text.replace("\r\n", "\n")
+        .replace("\r", "\n")
+        .replace("\u2028", "\n")
+        .replace("\u2029", "\n")
+    )
+    text = "".join(c for c in text if _keep_paste_char(c))
+    # Inspect with Unicode Cf stripped so zero-width characters cannot disguise a command prefix
+    # or exit word (Claude Code strips Cf internally), while keeping Cf (such as emoji ZWJ) intact
+    # in the pasted body and always protecting command/exit inputs with a leading newline.
+    head = _strip_format(text).strip()
+    if head.startswith(("/", "!", "#", "&")) or head.lower() in _EXIT_WORDS:
+        return "\n" + text
+    return text
 
 
 RULE = re.compile(r"─{20,}")
@@ -202,7 +232,11 @@ def classify_screen(text: str) -> str:
         return "external_imports"
     if "trust this folder" in lowered or "do you trust" in lowered:
         return "trust"
-    if "resume from summary" in lowered or "resume full session as-is" in lowered:
+    if (
+        "resume from summary" in lowered
+        or "resume full session as-is" in lowered
+        or "resuming from a summary uses less" in lowered
+    ):
         return "summary"
     if "resume this conversation?" in lowered:
         return "cold_resume"
