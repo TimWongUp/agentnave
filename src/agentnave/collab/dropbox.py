@@ -326,6 +326,29 @@ def write_dropbox_response(dropbox: Path, managed_parent: Path, req_id: str, dat
         return False
 
 
+def clear_dropbox_contents(dropbox: Path, managed_parent: Path) -> None:
+    """Empty inbox/ and outbox/ of an idle channel, keeping the directories for its next turn.
+
+    Links are unlinked, never followed; anything that is not a regular file or link stays."""
+    if not validate_dropbox_tree(dropbox, managed_parent):
+        return
+    for leaf in ("inbox", "outbox"):
+        folder = dropbox / leaf
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            continue
+        for name in names:
+            item = folder / name
+            try:
+                mode = item.lstat().st_mode
+            except OSError:
+                continue
+            if stat.S_ISLNK(mode) or stat.S_ISREG(mode) or is_link(item):
+                with suppress(OSError):
+                    item.unlink()
+
+
 def cleanup_invocation_dropbox(dropbox: Path, managed_parent: Path) -> bool:
     """Remove only this invocation's registered dropbox leaf and rmdir parent if empty."""
     try:

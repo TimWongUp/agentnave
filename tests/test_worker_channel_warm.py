@@ -1,0 +1,511 @@
+# pyright: reportPrivateUsage=false
+"""Worker channel slots that follow a kept process across turns (ADR-0146).
+
+End-to-end cases run bots on the fake agy ACP process, whose `worker` case calls worker_cli."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+from mcp.client import Client
+
+from agentnave import mcp_runtime, native_prompts
+from agentnave.adapters.antigravity import AntigravityAdapter
+from agentnave.adapters.base import AdapterHooks
+from agentnave.collab.mail_db import MailDB
+from agentnave.collab.sidecar import (
+    ENV_AUTH,
+    ENV_DROPBOX,
+    ENV_ENDPOINT,
+    ENV_PYTHON,
+    BotMemoryDirs,
+    SidecarError,
+    WorkerSidecar,
+)
+from agentnave.host import Host
+from agentnave.mcp_server import mcp
+from agentnave.models import InvocationResult, InvocationStatus
+from agentnave.t3 import reset_t3_mode_cache
+
+BOSS = "boss-warm"
+ENV_NAMES = sorted([ENV_ENDPOINT, ENV_AUTH, ENV_DROPBOX, ENV_PYTHON])
+
+
+def _payload(value: object) -> dict[str, Any]:
+    return cast(dict[str, Any], value)
+
+
+def _plan(plan: dict[str, Any]) -> str:
+    return "PLAN=" + json.dumps(plan)
+
+
+_ACTIONS = [
+    ["note", "warm note"],
+    ["milestone", "--phase", "p", "--summary", "s"],
+    ["recall-memory", "--query", "anything"],
+]
+
+
+def _setup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_agy: str,
+    teams: dict[str, list[dict[str, str]]],
+) -> tuple[Path, Path]:
+    program = tmp_path / ("agy.py" if os.name == "nt" else "agy")
+    program.write_text(f"#!{sys.executable}\n" + fake_agy, encoding="utf-8")
+    program.chmod(0o755)
+    executable = program
+    if os.name == "nt":
+        executable = tmp_path / "agy.cmd"
+        executable.write_text(f'@"{sys.executable}" "{program}" %*\r\n', encoding="utf-8")
+
+    def resolve(_adapter: AntigravityAdapter) -> str:
+        return str(executable)
+
+    def installed(_self: object) -> bool:
+        return True
+
+    monkeypatch.setattr(AntigravityAdapter, "executable_path", resolve)
+    monkeypatch.setattr(AdapterHooks, "is_installed", installed)
+    monkeypatch.setenv("FAKE_AGY_CASE", "worker")
+    monkeypatch.setenv("FAKE_AGY_SID", "pid")
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.delenv("GEMINI_HOME", raising=False)
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(data_dir))
+    monkeypatch.setattr(mcp_runtime, "HOST", Host("claude", "env"))
+    monkeypatch.setattr(mcp_runtime, "EXCLUDED_PROVIDERS", frozenset({"claude"}))
+    monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
+    reset_t3_mode_cache()
+    clean_dir = tmp_path / "clean-agy"
+    clean_dir.mkdir()
+    account = {
+        "id": "agy-clean",
+        "provider": "antigravity",
+        "label": "干净",
+        "dir": str(clean_dir),
+        "managed": True,
+        "kind": "clean",
+    }
+    (data_dir / "accounts.json").write_text(
+        json.dumps({"version": 1, "accounts": [account]}), encoding="utf-8"
+    )
+    bots: list[dict[str, Any]] = []
+    for bot_id, team in teams.items():
+        bot_dir = tmp_path / ".agentnave-bots" / bot_id
+        bot_dir.mkdir(parents=True)
+        bots.append(
+            {
+                "id": bot_id,
+                "description": f"{bot_id} bot",
+                "provider": "antigravity",
+                "account": "agy-clean",
+                "model": "gemini-example-low",
+                "dir": str(bot_dir),
+                "team": team,
+            }
+        )
+    (data_dir / "bots.json").write_text(json.dumps({"version": 1, "bots": bots}), encoding="utf-8")
+    work = tmp_path / "work"
+    work.mkdir()
+    rooms = {
+        "version": 1,
+        "rooms": [
+            {
+                "id": "dm-solo",
+                "kind": "direct",
+                "title": "单聊",
+                "bots": [next(iter(teams))],
+                "cwd": str(work),
+                "access": "read",
+            }
+        ],
+    }
+    (data_dir / "bot-rooms.json").write_text(json.dumps(rooms), encoding="utf-8")
+    return data_dir, work
+
+
+@pytest.fixture
+def runtimes(monkeypatch: pytest.MonkeyPatch) -> list[mcp_runtime.Runtime]:
+    created: list[mcp_runtime.Runtime] = []
+    original = mcp_runtime.Runtime.__init__
+
+    def init(self: mcp_runtime.Runtime) -> None:
+        original(self)
+        created.append(self)
+
+    monkeypatch.setattr(mcp_runtime.Runtime, "__init__", init)
+    return created
+
+
+async def _start(client: Client, bot: str, plan: dict[str, Any], cwd: Path, **extra: Any) -> str:
+    result = await client.call_tool(
+        "start_bot",
+        {
+            "bot": bot,
+            "prompt": f"warm task\n{_plan(plan)}",
+            "cwd": str(cwd),
+            "manager_session_id": BOSS,
+            **extra,
+        },
+    )
+    assert not result.is_error, result.content
+    return str(_payload(result.structured_content)["invocation_id"])
+
+
+async def _finished(rt: mcp_runtime.Runtime, invocation_id: str) -> InvocationResult:
+    result = await rt.conversations.manager.wait(invocation_id, 30)
+    assert result is not None
+    await rt.conversations.wait_settled(invocation_id)
+    return result
+
+
+def _turn(result: InvocationResult) -> dict[str, Any]:
+    assert result.status is InvocationStatus.SUCCEEDED, result
+    return json.loads(result.output)
+
+
+def _assert_channel_ok(turn: dict[str, Any]) -> None:
+    assert turn["env"] == ENV_NAMES
+    assert turn["calls"] and all(call.get("ok") is True for call in turn["calls"]), turn["calls"]
+
+
+def _child(rt: mcp_runtime.Runtime, bot: str) -> str:
+    conversations = rt.conversations
+    for invocation_id in conversations.collab.delegation.delegated_invocations:
+        conversation_id, task_id = conversations.task_invocations[invocation_id]
+        record = conversations.records[conversation_id]
+        if any(task.id == task_id and task.bot == bot for task in record.state.tasks):
+            return invocation_id
+    raise AssertionError(f"no delegated {bot}")
+
+
+async def _until(predicate: Any, timeout: float = 30.0) -> None:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while not predicate():
+        assert asyncio.get_running_loop().time() < deadline, "condition not reached"
+        await asyncio.sleep(0.05)
+
+
+def _post(endpoint: str, token: str) -> int:
+    request = urllib.request.Request(
+        endpoint,
+        data=json.dumps({"action": "note", "body": "idle"}).encode(),
+        method="POST",
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=10) as response:
+            return int(response.status)
+    except urllib.error.HTTPError as exc:
+        return exc.code
+
+
+async def _assert_idle(sidecar: WorkerSidecar, token: str) -> None:
+    assert sidecar.endpoint is not None
+    assert await asyncio.to_thread(_post, sidecar.endpoint, token) == 401
+    with pytest.raises(SidecarError) as refused:
+        await sidecar.dispatch_action(None, token, {"action": "note", "body": "idle"})
+    assert refused.value.status == 401
+
+
+@pytest.mark.asyncio
+async def test_bot_resume_reuses_kept_process_and_its_idle_channel(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_agy: str,
+    runtimes: list[mcp_runtime.Runtime],
+) -> None:
+    data_dir, work = _setup(tmp_path, monkeypatch, fake_agy, {"solo": []})
+    async with Client(mcp) as client:
+        rt = runtimes[-1]
+        manager = rt.conversations.manager
+        sidecar = rt.conversations.collab.sidecar
+        first_id = await _start(client, "solo", {"actions": _ACTIONS}, work)
+        first_result = await _finished(rt, first_id)
+        first = _turn(first_result)
+        _assert_channel_ok(first)
+        assert first["dropbox"] == first_id
+        token = manager.warm_channel_auth("antigravity", first["sid"])
+        assert token is not None and token in native_prompts._EPHEMERAL_SECRETS
+        assert token not in first_result.output and first["auth"] != token
+        # Idle between turns: the kept process holds the slot, but nothing is served.
+        await _assert_idle(sidecar, token)
+        dropbox = data_dir / "mail-drop" / first["dropbox"]
+        (dropbox / "inbox" / "stale.json").write_text(
+            json.dumps({"token": token, "payload": {"action": "note", "body": "stale"}}),
+            encoding="utf-8",
+        )
+        await asyncio.sleep(0.5)
+        assert (dropbox / "inbox" / "stale.json").exists()
+        assert not (dropbox / "outbox" / "stale.json").exists()
+        assert sidecar.restart_safe()
+
+        second_id = await _start(
+            client, "solo", {"actions": _ACTIONS}, work, session_id=first["sid"]
+        )
+        second = _turn(await _finished(rt, second_id))
+        _assert_channel_ok(second)
+        # The same process served the resume, through the same channel slot with fresh quotas.
+        assert (second["pid"], second["turn"]) == (first["pid"], 2)
+        assert second["dropbox"] == first["dropbox"] and second["sid"] == first["sid"]
+        assert second["calls"][0]["remaining"] == first["calls"][0]["remaining"]
+        assert not (dropbox / "outbox" / "stale.json").exists()
+        assert manager.warm_channel_auth("antigravity", first["sid"]) == token
+        await _assert_idle(sidecar, token)
+
+        # Once the kept process is gone, so is its slot: secret, directory and token.
+        await manager.evict_warm_session(second_id)
+        assert token not in native_prompts._EPHEMERAL_SECRETS
+        assert not dropbox.exists()
+        with pytest.raises(SidecarError):
+            await sidecar.dispatch_action(None, token, {"action": "note", "body": "x"})
+
+
+@pytest.mark.asyncio
+async def test_queued_turn_and_room_resume_reuse_the_kept_process(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_agy: str,
+    runtimes: list[mcp_runtime.Runtime],
+) -> None:
+    _data, work = _setup(tmp_path, monkeypatch, fake_agy, {"solo": []})
+    monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
+    async with Client(mcp) as client:
+        rt = runtimes[-1]
+        first_id = await _start(client, "solo", {"actions": _ACTIONS, "sleep": 1.0}, work)
+        queued = await client.call_tool(
+            "send_to_agent",
+            {
+                "invocation_id": first_id,
+                "mode": "queue",
+                "message": "follow up\n" + _plan({"actions": _ACTIONS}),
+                "manager_session_id": BOSS,
+            },
+        )
+        assert not queued.is_error, queued.content
+        first = _turn(await _finished(rt, first_id))
+        _assert_channel_ok(first)
+        follow_id = str(rt.conversations.collab.continuations[first_id]["next_invocation_id"])
+        follow = _turn(await _finished(rt, follow_id))
+        _assert_channel_ok(follow)
+        assert (follow["pid"], follow["turn"], follow["dropbox"]) == (
+            first["pid"],
+            2,
+            first["dropbox"],
+        )
+
+        room = {"room_id": "dm-solo", "wait": True, "manager_session_id": "tray-dm"}
+        opened = await client.call_tool(
+            "run_bot_room", {**room, "prompt": "hi\n" + _plan({"actions": _ACTIONS})}
+        )
+        assert not opened.is_error, opened.content
+        group_id = str(_payload(opened.structured_content)["group_id"])
+        again = await client.call_tool(
+            "run_bot_room",
+            {
+                **room,
+                "conversation_id": group_id,
+                "prompt": "more\n" + _plan({"actions": _ACTIONS}),
+            },
+        )
+        assert not again.is_error, again.content
+        outputs = [
+            json.loads(seat.output)
+            for round_ in rt.conversations.records[group_id].state.rounds
+            for seat in round_.seats
+            if seat.output
+        ]
+        assert len(outputs) == 2
+        for turn in outputs:
+            _assert_channel_ok(turn)
+        assert outputs[1]["pid"] == outputs[0]["pid"] and outputs[1]["turn"] == 2
+        assert outputs[1]["dropbox"] == outputs[0]["dropbox"]
+
+
+_TREE = {
+    "lead": [{"kind": "bot", "id": "mid"}, {"kind": "bot", "id": "leaf"}],
+    "mid": [{"kind": "bot", "id": "leaf"}],
+    "leaf": [],
+}
+
+
+@pytest.mark.asyncio
+async def test_sleeping_parent_stays_warm_and_wakes_on_its_process(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_agy: str,
+    runtimes: list[mcp_runtime.Runtime],
+) -> None:
+    _data, work = _setup(tmp_path, monkeypatch, fake_agy, _TREE)
+    async with Client(mcp) as client:
+        rt = runtimes[-1]
+        manager = rt.conversations.manager
+        sidecar = rt.conversations.collab.sidecar
+        plan = {
+            "dispatch": [{"target": "leaf", "plan": {"actions": [["note", "leaf"]], "sleep": 1.5}}],
+            "woken": [["note", "woken"]],
+        }
+        lead = await _start(client, "lead", plan, work)
+        await _until(lambda: manager._records[lead].awaiting_delegates)
+        lead_session = manager._records[lead].session_id
+        token = manager.warm_channel_auth("antigravity", lead_session)
+        assert token is not None
+        # Asleep: no CLI or account slot is held, the process stays kept, the channel is idle.
+        assert lead not in manager.running_cli_ids()
+        await _assert_idle(sidecar, token)
+        final = _turn(await _finished(rt, lead))
+        # Turn 2 of the same fake process: the wake-up resumed the kept process.
+        assert final["woken"] and final["turn"] == 2
+        _assert_channel_ok(final)
+        assert final["dropbox"] == lead
+        leaf = _child(rt, "leaf")
+        leaf_session = manager._records[leaf].session_id
+        # A leaf child is never resumed, so it never takes a WarmPool place.
+        assert manager.warm_channel_auth("antigravity", leaf_session) is None
+        assert ("antigravity", leaf_session) not in manager._pool._entries
+        assert manager.warm_channel_auth("antigravity", lead_session) == token
+
+
+@pytest.mark.asyncio
+async def test_cancelled_sleeping_parent_is_evicted_and_relay_child_leaves_the_pool(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_agy: str,
+    runtimes: list[mcp_runtime.Runtime],
+) -> None:
+    _data, work = _setup(tmp_path, monkeypatch, fake_agy, _TREE)
+    async with Client(mcp) as client:
+        rt = runtimes[-1]
+        manager = rt.conversations.manager
+        sidecar = rt.conversations.collab.sidecar
+        doomed = await _start(
+            client, "lead", {"dispatch": [{"target": "leaf", "plan": {"sleep": 30}}]}, work
+        )
+        await _until(lambda: manager._records[doomed].awaiting_delegates)
+        session = manager._records[doomed].session_id
+        token = manager.warm_channel_auth("antigravity", session)
+        assert token is not None
+        assert not (await client.call_tool("cancel", {"id": doomed})).is_error
+        result = await _finished(rt, doomed)
+        assert result.status is InvocationStatus.CANCELLED
+        assert manager.warm_channel_auth("antigravity", session) is None
+        assert token not in native_prompts._EPHEMERAL_SECRETS
+        assert token not in sidecar._token_to_slot
+
+        relay_plan: dict[str, Any] = {
+            "dispatch": [
+                {
+                    "target": "mid",
+                    "plan": {
+                        "dispatch": [{"target": "leaf", "plan": {}}],
+                        "woken": [["note", "mid woken"]],
+                    },
+                }
+            ],
+            "woken": [["note", "lead woken"]],
+        }
+        lead = await _start(client, "lead", relay_plan, work)
+        final = _turn(await _finished(rt, lead))
+        assert final["woken"] and final["turn"] == 2
+        _assert_channel_ok(final)
+        mid = _child(rt, "mid")
+        mid_result = _turn(await _finished(rt, mid))
+        assert mid_result["woken"] and mid_result["turn"] == 2
+        mid_session = manager._records[mid].session_id
+        # The relay child woke once on its own process, then left the WarmPool for good.
+        assert manager.warm_channel_auth("antigravity", mid_session) is None
+        lead_session = manager._records[lead].session_id
+        assert manager.warm_channel_auth("antigravity", lead_session) is not None
+
+
+def _no_refs(*_: object) -> dict[str, object]:
+    return {}
+
+
+@pytest.mark.asyncio
+async def test_slot_reuse_needs_an_idle_kept_owner_and_the_same_scope(tmp_path: Path) -> None:
+    sidecar = WorkerSidecar(MailDB(tmp_path), data_root=tmp_path, fetch_ref=_no_refs, on_ask=None)
+    memory: BotMemoryDirs = (tmp_path / "private", tmp_path / "shared")
+    owner = object()
+    try:
+        env = await sidecar.register(
+            invocation_id="inv-1", workspace_id="ws", conversation_id="c", bot_memory=memory
+        )
+        token = env[ENV_AUTH]
+        dropbox = Path(env[ENV_DROPBOX])
+        # Still running: a resume cannot take the slot of an active turn.
+        busy = await sidecar.register(
+            invocation_id="inv-x", workspace_id="ws", conversation_id="c", reuse_token=token
+        )
+        assert busy[ENV_AUTH] != token
+        sidecar.revoke("inv-x")
+        sidecar.attach_kept_process(token, owner)
+        sidecar.revoke("inv-1")
+        assert dropbox.is_dir() and token in native_prompts._EPHEMERAL_SECRETS
+        scopes: list[tuple[str, BotMemoryDirs, Path | None]] = [
+            ("other", memory, None),
+            ("ws", (tmp_path / "elsewhere", None), None),
+            ("ws", memory, tmp_path),
+        ]
+        for workspace, bot_memory, isolated_root in scopes:
+            other = await sidecar.register(
+                invocation_id="inv-y",
+                workspace_id=workspace,
+                conversation_id="c",
+                bot_memory=bot_memory,
+                isolated_root=isolated_root,
+                reuse_token=token,
+            )
+            assert other[ENV_AUTH] != token and other[ENV_DROPBOX] != str(dropbox)
+            sidecar.revoke("inv-y")
+            assert not Path(other[ENV_DROPBOX]).exists()
+        reused = await sidecar.register(
+            invocation_id="inv-2",
+            workspace_id="ws",
+            conversation_id="c",
+            bot_memory=memory,
+            reuse_token=token,
+        )
+        assert reused[ENV_AUTH] == token and reused[ENV_DROPBOX] == str(dropbox)
+        # A changed launch replaces the kept process mid-turn: its end keeps the active slot.
+        sidecar.detach_kept_process(token, owner)
+        assert (await sidecar.dispatch_action(None, token, {"action": "note", "body": "n"}))["ok"]
+        sidecar.revoke("inv-2")
+        assert token not in native_prompts._EPHEMERAL_SECRETS and not dropbox.exists()
+    finally:
+        await sidecar.close()
+
+
+@pytest.mark.asyncio
+async def test_isolated_channel_is_destroyed_on_revoke(tmp_path: Path) -> None:
+    sidecar = WorkerSidecar(
+        MailDB(tmp_path / "data"), data_root=tmp_path / "data", fetch_ref=_no_refs
+    )
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    try:
+        env = await sidecar.register(
+            invocation_id="inv-iso", workspace_id="ws", conversation_id="c", isolated_root=worktree
+        )
+        dropbox = Path(env[ENV_DROPBOX])
+        assert dropbox == worktree / ".agentnave-mail" / "inv-iso"
+        sidecar.revoke("inv-iso")
+        assert not dropbox.exists()
+        assert env[ENV_AUTH] not in native_prompts._EPHEMERAL_SECRETS
+    finally:
+        await sidecar.close()

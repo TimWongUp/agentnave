@@ -31,6 +31,7 @@ from agentnave.background_tasks import (
     background_cancel_warning,
     background_tasks_pending_error,
 )
+from agentnave.collab.sidecar import ENV_AUTH
 from agentnave.locks import lock_file, release_and_remove
 from agentnave.models import (
     InvocationError,
@@ -243,6 +244,8 @@ class _InvocationRecord:
     kept: KeptProcess | None = None
     # Runs in an isolated dir, which is released after the run: its process is never kept.
     isolated: bool = False
+    # False for a one-off run nobody resumes (a delegated leaf child): never kept (ADR-0146).
+    keep_warm: bool = True
     pending_worker_asks: deque[WorkerAskNotice] = field(
         default_factory=lambda: deque[WorkerAskNotice]()
     )
@@ -849,6 +852,10 @@ class InvocationManager:
         self.on_forget: Callable[[str], None] | None = None
         self.on_prompt_change: Callable[[str], None] | None = None
         self.on_inbox_change: Callable[[], None] | None = None
+        # Told when a process is about to be kept between turns and when a kept one ends, so
+        # its worker channel slot lives exactly as long (ADR-0146).
+        self.on_warm_admit: Callable[[KeptProcess], None] | None = None
+        self.on_warm_end: Callable[[KeptProcess], None] | None = None
         # Lock directory shared by every server on one data root; None claims in-process only.
         self.session_locks: Path | None = None
         self.health_root: Path | None = None
@@ -984,10 +991,12 @@ class InvocationManager:
         extra_env: dict[str, str] | None = None,
         on_turn_complete: TurnCompleteCallback | None = None,
         on_cancel: Callable[[str], None] | None = None,
+        keep_warm: bool = True,
     ) -> str:
         """Start one run; it owns claim (a reserve() result, taken here when omitted) from this
         call on and releases it once its process tree has ended. An isolated run (in an
-        isolated dir) never keeps its process (ADR-0120)."""
+        isolated dir) or one started with keep_warm=False never keeps its process (ADR-0120,
+        ADR-0146)."""
         if claim is None:
             claim = self.reserve(request)
         try:
@@ -1006,6 +1015,7 @@ class InvocationManager:
                 session_id=request.session_id or prepared.session_id,
                 on_inbox_change=self.on_inbox_change,
                 isolated=isolated,
+                keep_warm=keep_warm,
                 supports_steer=supports_steer,
                 encode_steer=adapter.encode_steer if supports_steer else None,
                 private_secrets=private_secrets,
@@ -1097,6 +1107,12 @@ class InvocationManager:
         """Length of the last ended later turn of a run; None for a run's first turn."""
         record = self._records.get(invocation_id)
         return record.turn_ms if record is not None else None
+
+    def warm_channel_auth(self, provider: str, session_id: str | None) -> str | None:
+        """The worker channel token of the process kept for this session, if one is kept."""
+        if not session_id:
+            return None
+        return self._pool.peek_env(provider, session_id, ENV_AUTH)
 
     async def evict_warm_session(self, invocation_id: str) -> None:
         """End the process kept for this run's native session: its next turn launches
@@ -1659,6 +1675,9 @@ class InvocationManager:
         ):
             try:
                 kept.settle(result.session_id)
+                if self.on_warm_admit is not None:
+                    # A refused admission ends the process, which calls on_warm_end back.
+                    self.on_warm_admit(kept)
                 admitted = await self._pool.admit(
                     record.request.provider,
                     result.session_id,
@@ -1819,6 +1838,7 @@ class InvocationManager:
         if (
             can_keep(prepared)
             and not record.isolated
+            and record.keep_warm
             and (
                 request.session_id is None
                 or self._pool.serves(request.provider, request.session_id, signature)
@@ -1837,7 +1857,7 @@ class InvocationManager:
         new process runs the Adapter's one-off command when the kept process turned out
         unusable or the run cannot keep a long connection (ADR-0120). None: cancelled first."""
         request = record.request
-        keepable = can_keep(prepared) and not record.isolated
+        keepable = can_keep(prepared) and not record.isolated and record.keep_warm
         if record.cancel_event.is_set():
             return None
         if request.session_id is not None:
@@ -1853,7 +1873,7 @@ class InvocationManager:
                 # ask a process that starts a new thread to resume the session (ADR-0120).
                 prepared = prepared.unkept
                 signature = launch_signature(prepared, request.account, request.session_id)
-                keepable = can_keep(prepared) and not record.isolated
+                keepable = can_keep(prepared) and not record.isolated and record.keep_warm
             await self._pool.ended(request.provider, request.session_id)
         if not await self._wait_to_spawn(record):
             return None
@@ -1885,7 +1905,7 @@ class InvocationManager:
             self._spawn_locks[request.provider].release()
         if not keepable:
             return _Launched(supervised, None, prepared, scratch)
-        kept = KeptProcess.adopt(supervised, signature, prepared)
+        kept = KeptProcess.adopt(supervised, signature, prepared, on_end=self.on_warm_end)
         return _Launched(supervised, kept, prepared, scratch)
 
     async def _collect_run(

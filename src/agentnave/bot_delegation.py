@@ -565,6 +565,8 @@ class BotDelegationCoordinator:
                     ),
                     on_turn_complete=on_turn_complete,
                     on_cancel=on_cancel,
+                    # A leaf child is never resumed: it ends when it answers (ADR-0146).
+                    keep_warm=child_spec is not None,
                 )
             except BaseException:
                 self.untrack(child_id)
@@ -594,10 +596,13 @@ class BotDelegationCoordinator:
         node = self._nodes.get(invocation_id)
         if node is None:
             return None
+        manager = self._conversations.manager
         if not node.batch:
             self._nodes.pop(invocation_id, None)
+            if node.spec.depth > 1:
+                # A relay child's last turn: nobody resumes it, so free the WarmPool now.
+                await manager.evict_warm_session(invocation_id)
             return None
-        manager = self._conversations.manager
         cancel_event = manager.cancel_event_of(invocation_id)
         batch = list(node.batch)
         try:
@@ -647,15 +652,15 @@ class BotDelegationCoordinator:
         invocation_id = node.invocation_id
         if node.task_backed and (notes := conversations.record_turn(invocation_id, result)):
             conversations.settlement_warnings.setdefault(invocation_id, []).extend(notes)
-        # The next turn runs under a new channel token, so it can never reuse the process kept
-        # for this one; end it now rather than leave it behind should the parent be cancelled.
-        await manager.evict_warm_session(invocation_id)
+        # The process stays in the WarmPool under its budget for a hot wake-up, while its
+        # channel turns idle (401) until then (ADR-0146).
         conversations.collab.revoke_worker_channel(invocation_id)
-        # Asleep: no CLI process, so give back the account slot children may need.
+        # Asleep: not running a turn, so give back the account slot children may need.
         conversations.release_run_slot(invocation_id)
         node.awaiting = True
         manager.set_awaiting_delegates(invocation_id, True, doing="waiting_children")
         if not await self._wait_children(batch, cancel_event):
+            await manager.evict_warm_session(invocation_id)
             await self._cancel_children(node)
             self._nodes.pop(invocation_id, None)
             return TurnContinuation(terminal_result=_cancelled(result))
@@ -666,6 +671,7 @@ class BotDelegationCoordinator:
         message = await self._results_message(node, batch)
         request = manager.request_of(invocation_id)
         if request is None or not await self._reacquire(node, request, cancel_event):
+            await manager.evict_warm_session(invocation_id)
             self._nodes.pop(invocation_id, None)
             return TurnContinuation(terminal_result=_cancelled(result))
         manager.set_awaiting_delegates(invocation_id, False)
@@ -691,6 +697,7 @@ class BotDelegationCoordinator:
             bot_memory=node.bot_memory,
             allow_ask=node.allow_ask,
             delegation=wake_spec,
+            resume_session=((request.provider, result.session_id) if result.session_id else None),
         )
         try:
             # An unchanged context is left out of the resumed session; one edited while it slept

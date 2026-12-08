@@ -250,7 +250,12 @@ async def _acquire_and_start_bot_task(
                 ) from exc
         isolated_root = Path(hold.info.path) if hold.info is not None else None
         reserved_id = str(uuid.uuid4())
-        ws_id = manager_workspace or conversations.new_manager_session(manager_session_id) or ""
+        ws_id = (
+            (conversations.task_workspace(resumed) if resumed is not None else None)
+            or manager_workspace
+            or conversations.new_manager_session(manager_session_id)
+            or ""
+        )
         shared_dir = default_shared_dir(bot)
         delegation = conversations.collab.delegation
         # Memory import and Dream runs only do their own work; they never dispatch.
@@ -263,6 +268,7 @@ async def _acquire_and_start_bot_task(
             isolated_root=isolated_root,
             bot_memory=memory_dirs,
             delegation=spec,
+            resume_session=(bot.provider, session_id) if session_id else None,
         )
         bot_context = delegation.bot_context(
             bot, spec, worker_env, include_memory_hint=include_memory_hint
@@ -605,6 +611,8 @@ async def _prepare_room_seat_channels(
             memory_dirs = (local_dir, default_shared_dir(bot))
             reserved_id = str(uuid.uuid4())
             spec = delegation.root_spec(bot, reserved_id)
+            seat_session = record.state.sessions.get(bot_id) if record is not None else None
+            seat_session_id = (seat_session.session_id or "").strip() if seat_session else ""
             worker_env = await conversations.collab.register_worker_channel(
                 invocation_id=reserved_id,
                 workspace_id=ws_id,
@@ -612,6 +620,7 @@ async def _prepare_room_seat_channels(
                 isolated_root=None,
                 bot_memory=memory_dirs,
                 delegation=spec,
+                resume_session=(bot.provider, seat_session_id) if seat_session_id else None,
             )
             registered_ids.append(reserved_id)
             bot_contexts[bot_id] = delegation.bot_context(bot, spec, worker_env)

@@ -9,6 +9,7 @@ import logging
 import secrets
 import sys
 import threading
+import uuid
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
@@ -17,9 +18,12 @@ from typing import Any, Literal, NamedTuple, cast
 
 from agentnave.bot_memory import DEFAULT_RECALL_LIMIT, recall_memories
 from agentnave.collab.dropbox import (
+    SAFE_DROP_ID,
     claim_dropbox_requests,
     cleanup_invocation_dropbox,
+    clear_dropbox_contents,
     ensure_dropbox_dir,
+    validate_dropbox_tree,
     write_dropbox_response,
 )
 from agentnave.collab.mail_db import MailDB, MailRecord
@@ -49,8 +53,8 @@ MAX_SOURCE_RESULTS = 16
 DROPBOX_POLL_INTERVAL = 0.2
 
 ENV_ENDPOINT = "AGENTNAVE_WORKER_ENDPOINT"
-ENV_TOKEN = "AGENTNAVE_WORKER_TOKEN"
-ENV_INVOCATION = "AGENTNAVE_WORKER_INVOCATION"
+# Not *TOKEN*: Codex filters such names from shell commands; AUTH still marks it a secret.
+ENV_AUTH = "AGENTNAVE_WORKER_AUTH"
 ENV_DROPBOX = "AGENTNAVE_WORKER_DROPBOX"
 ENV_PYTHON = "AGENTNAVE_WORKER_PYTHON"
 
@@ -62,7 +66,7 @@ type DispatchCallback = Callable[[WorkerBinding, DispatchRequest], Awaitable[dic
 
 
 class _BoundBotMemory(NamedTuple):
-    """Canonical directories captured when signing the first token in a turn chain."""
+    """Canonical directories captured when signing a channel slot's token."""
 
     private: Path
     shared: Path | None
@@ -243,6 +247,24 @@ class WorkerBinding:
     )
 
 
+@dataclass(eq=False, slots=True)
+class _ChannelSlot:
+    """Fixed credentials of one provider process across its turns (ADR-0146).
+
+    Only active_binding (the running turn) may use them; kept_owner is the WarmPool process
+    holding them between turns. The slot is destroyed once both are gone."""
+
+    channel_id: str
+    token: str
+    dropbox_dir: Path
+    managed_parent: Path
+    workspace_id: str
+    bot_memory: _BoundBotMemory | None
+    isolated_root: Path | None
+    active_binding: WorkerBinding | None = None
+    kept_owner: object | None = None
+
+
 class SidecarError(ValueError):
     def __init__(self, status: int, code: str, message: str) -> None:
         super().__init__(message)
@@ -334,7 +356,10 @@ class WorkerSidecar:
         self._fetch_ref = fetch_ref
         self._on_ask = on_ask
         self._on_dispatch = on_dispatch
+        # Active turns only: restart_safe and polling look at these, never at idle slots.
         self._bindings: dict[str, WorkerBinding] = {}
+        self._slots: dict[str, _ChannelSlot] = {}
+        self._token_to_slot: dict[str, _ChannelSlot] = {}
         self._retained_specs: dict[str, ChannelSpec] = {}
         self._latest_milestones: dict[str, dict[str, object]] = {}
         self._notified_asks: set[str] = set()
@@ -411,6 +436,8 @@ class WorkerSidecar:
     async def close(self) -> None:
         for inv_id in list(self._bindings):
             self.revoke(inv_id)
+        for slot in list(self._slots.values()):
+            self._destroy_slot(slot)
         self._retained_specs.clear()
         if self._poll_task is not None:
             self._poll_task.cancel()
@@ -438,9 +465,17 @@ class WorkerSidecar:
         bot_memory: BotMemoryDirs | None = None,
         allow_ask: bool = True,
         delegation: DelegationSpec | None = None,
+        reuse_token: str | None = None,
     ) -> dict[str, str]:
-        memory_dirs = bot_memory
-        if bot_memory is not None and not isinstance(bot_memory, _BoundBotMemory):
+        """Bind this turn to a channel slot and return the slot's environment.
+
+        reuse_token names the slot of the kept process this turn resumes; it is reused only
+        when that process still holds it idle and the turn has the same scope (ADR-0146)."""
+        memory_dirs: _BoundBotMemory | None = None
+        if isinstance(bot_memory, _BoundBotMemory):
+            # Already captured by an earlier turn: keep it, so a swapped link stays detected.
+            memory_dirs = bot_memory
+        elif bot_memory is not None:
             private, shared = bot_memory
             if not private.is_absolute() or (shared is not None and not shared.is_absolute()):
                 raise ValueError("Worker bot memory directories must be absolute")
@@ -448,39 +483,87 @@ class WorkerSidecar:
                 private.resolve(), shared.resolve() if shared is not None else None
             )
         endpoint = await self.ensure_started()
-        token = secrets.token_urlsafe(32)
-        register_ephemeral_secret(token)
-        dropbox_dir, managed_parent = ensure_dropbox_dir(
-            data_root=self.data_root,
-            invocation_id=invocation_id,
-            isolated_root=isolated_root,
-        )
+        slot = self._reusable_slot(reuse_token, workspace_id, memory_dirs, isolated_root)
+        if slot is not None:
+            # Nothing dropped while the slot was idle is served by this turn.
+            with suppress(OSError, ValueError):
+                clear_dropbox_contents(slot.dropbox_dir, slot.managed_parent)
+        else:
+            channel_id = (
+                invocation_id
+                if SAFE_DROP_ID.fullmatch(invocation_id) and invocation_id not in self._slots
+                else uuid.uuid4().hex
+            )
+            dropbox_dir, managed_parent = ensure_dropbox_dir(
+                data_root=self.data_root,
+                invocation_id=channel_id,
+                isolated_root=isolated_root,
+            )
+            token = secrets.token_urlsafe(32)
+            register_ephemeral_secret(token)
+            slot = _ChannelSlot(
+                channel_id=channel_id,
+                token=token,
+                dropbox_dir=dropbox_dir,
+                managed_parent=managed_parent,
+                workspace_id=workspace_id,
+                bot_memory=memory_dirs,
+                isolated_root=isolated_root,
+            )
+            self._slots[channel_id] = slot
+            self._token_to_slot[token] = slot
         resolved_refs = (
             {k: tuple(v) for k, v in allowed_refs.items()}
             if allowed_refs is not None
             else build_allowed_refs(authorized_refs)
         )
-        self._bindings[invocation_id] = WorkerBinding(
+        binding = WorkerBinding(
             invocation_id=invocation_id,
             workspace_id=workspace_id,
             conversation_id=conversation_id,
-            token=token,
+            token=slot.token,
             allowed_refs=resolved_refs,
-            dropbox_dir=dropbox_dir,
-            managed_parent=managed_parent,
+            dropbox_dir=slot.dropbox_dir,
+            managed_parent=slot.managed_parent,
             isolated_root=isolated_root,
             bot_memory=memory_dirs,
             allow_ask=allow_ask,
             delegation=delegation,
         )
+        slot.active_binding = binding
+        self._bindings[invocation_id] = binding
         return {
             ENV_ENDPOINT: endpoint,
-            ENV_TOKEN: token,
-            ENV_INVOCATION: invocation_id,
-            ENV_DROPBOX: str(dropbox_dir),
+            ENV_AUTH: slot.token,
+            ENV_DROPBOX: str(slot.dropbox_dir),
             # Preserve unresolved sys.executable so venv pyvenv.cfg/site-packages stay active.
             ENV_PYTHON: sys.executable,
         }
+
+    def _reusable_slot(
+        self,
+        token: str | None,
+        workspace_id: str,
+        bot_memory: _BoundBotMemory | None,
+        isolated_root: Path | None,
+    ) -> _ChannelSlot | None:
+        slot = self._token_to_slot.get(token) if token else None
+        if (
+            slot is None
+            or slot.kept_owner is None
+            or slot.active_binding is not None
+            or slot.isolated_root is not None
+            or isolated_root is not None
+            or slot.workspace_id != workspace_id
+            or slot.bot_memory != bot_memory
+            or not validate_dropbox_tree(slot.dropbox_dir, slot.managed_parent)
+        ):
+            return None
+        return slot
+
+    def _slot_of(self, binding: WorkerBinding) -> _ChannelSlot | None:
+        slot = self._token_to_slot.get(binding.token)
+        return slot if slot is not None and slot.active_binding is binding else None
 
     def bind_conversation(
         self,
@@ -496,6 +579,34 @@ class WorkerSidecar:
             binding.conversation_id = conversation_id
         if workspace_id:
             binding.workspace_id = workspace_id
+            slot = self._slot_of(binding)
+            # Only fill an unknown scope; a slot never moves to another workspace.
+            if slot is not None and not slot.workspace_id:
+                slot.workspace_id = workspace_id
+
+    def attach_kept_process(self, token: str, owner: object) -> None:
+        """Record the WarmPool process that now holds this slot between turns."""
+        if slot := self._token_to_slot.get(token):
+            slot.kept_owner = owner
+
+    def detach_kept_process(self, token: str, owner: object) -> None:
+        """The kept process ended: destroy its slot unless a turn still uses it."""
+        slot = self._token_to_slot.get(token)
+        if slot is None or slot.kept_owner is not owner:
+            return
+        slot.kept_owner = None
+        if slot.active_binding is None:
+            self._destroy_slot(slot)
+
+    def _destroy_slot(self, slot: _ChannelSlot) -> None:
+        if self._slots.get(slot.channel_id) is slot:
+            del self._slots[slot.channel_id]
+        if self._token_to_slot.get(slot.token) is slot:
+            del self._token_to_slot[slot.token]
+        slot.kept_owner = None
+        unregister_ephemeral_secret(slot.token)
+        with suppress(OSError, ValueError):
+            cleanup_invocation_dropbox(slot.dropbox_dir, slot.managed_parent)
 
     def revoke(self, invocation_id: str, *, retain_spec: bool = False) -> None:
         binding = self._bindings.pop(invocation_id, None)
@@ -507,6 +618,7 @@ class WorkerSidecar:
             self._retained_specs[invocation_id] = _spec_of(binding)
         else:
             self._retained_specs.pop(invocation_id, None)
+        slot = self._slot_of(binding)
         binding.active = False
         binding.revoked.set()
         for task in list(binding.inflight_tasks):
@@ -534,9 +646,14 @@ class WorkerSidecar:
                 with suppress(Exception):
                     self.mail_db.close_pending_asks(invocation_id)
         finally:
-            unregister_ephemeral_secret(binding.token)
-            with suppress(OSError, ValueError):
-                cleanup_invocation_dropbox(binding.dropbox_dir, binding.managed_parent)
+            if slot is not None:
+                slot.active_binding = None
+                if slot.kept_owner is None:
+                    self._destroy_slot(slot)
+                else:
+                    # Idle in the WarmPool: every request is refused until the next turn.
+                    with suppress(OSError, ValueError):
+                        clear_dropbox_contents(slot.dropbox_dir, slot.managed_parent)
 
     def deliver_ask_reply(self, invocation_id: str, ask_id: str, reply_text: str) -> None:
         binding = self._bindings.get(invocation_id)
@@ -567,16 +684,20 @@ class WorkerSidecar:
             "content_source": record.content_source,
         }
 
-    def _authenticate(self, invocation_id: str, token: str) -> WorkerBinding:
-        binding = self._bindings.get(invocation_id)
-        if binding is None or not binding.active:
-            raise SidecarError(401, "unauthorized", "Unknown or revoked worker invocation")
-        if not token or not hmac.compare_digest(binding.token, token):
-            raise SidecarError(401, "unauthorized", "Invalid worker token")
+    def _authenticate(self, invocation_id: str | None, token: str) -> WorkerBinding:
+        """The active turn of the token's slot; an idle or unknown slot is unauthorized."""
+        slot = self._token_to_slot.get(token) if token else None
+        if slot is None or not hmac.compare_digest(slot.token, token):
+            raise SidecarError(401, "unauthorized", "Unknown or revoked worker token")
+        binding = slot.active_binding
+        if binding is None or not binding.active or binding.revoked.is_set():
+            raise SidecarError(401, "unauthorized", "Worker channel revoked until its next turn")
+        if invocation_id and invocation_id != binding.invocation_id:
+            raise SidecarError(401, "unauthorized", "Invocation mismatch for this worker channel")
         return binding
 
     async def dispatch_action(
-        self, invocation_id: str, token: str, payload: dict[str, object]
+        self, invocation_id: str | None, token: str, payload: dict[str, object]
     ) -> dict[str, object]:
         binding = self._authenticate(invocation_id, token)
         action = payload.get("action")
@@ -964,9 +1085,8 @@ class WorkerSidecar:
         payload = cast(dict[str, object], parsed)
         auth = headers.get("authorization", "")
         token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
-        inv_id = headers.get("x-agentnave-invocation", "").strip()
         try:
-            result = await self.dispatch_action(inv_id, token, payload)
+            result = await self.dispatch_action(None, token, payload)
             return 200, result
         except SidecarError as exc:
             return exc.status, {"ok": False, "code": exc.code, "error": exc.message}
@@ -1033,12 +1153,10 @@ class WorkerSidecar:
                 payload = envelope.get("payload")
                 if not isinstance(payload, dict):
                     raise SidecarError(400, "bad_json", "Dropbox payload must be an object")
-                if inv_id != binding.invocation_id:
-                    raise SidecarError(
-                        401, "unauthorized", "Invocation mismatch in dropbox request"
-                    )
+                if not token or not hmac.compare_digest(binding.token, token):
+                    raise SidecarError(401, "unauthorized", "Invalid worker token")
                 response = await self.dispatch_action(
-                    inv_id, token, cast(dict[str, object], payload)
+                    inv_id or binding.invocation_id, token, cast(dict[str, object], payload)
                 )
         except SidecarError as exc:
             response = {"ok": False, "code": exc.code, "error": exc.message}

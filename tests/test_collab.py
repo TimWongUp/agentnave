@@ -32,9 +32,9 @@ from agentnave.collab.dropbox import (
 from agentnave.collab.mail_db import MAIL_DB_NAME, MAIL_SCHEMA_VERSION, MailDB
 from agentnave.collab.queue import MAX_QUEUE_PER_TASK, TurnQueue
 from agentnave.collab.sidecar import (
+    ENV_AUTH,
     ENV_DROPBOX,
     ENV_ENDPOINT,
-    ENV_TOKEN,
     MAX_MILESTONES_PER_INVOCATION,
     MAX_NOTES_PER_INVOCATION,
     MAX_PENDING_ASKS_PER_INVOCATION,
@@ -229,7 +229,7 @@ async def test_sidecar_http_dropbox_and_worker_cli_primitives(
             authorized_refs={"c1:t:1"},
             isolated_root=None,
         )
-        token = env[ENV_TOKEN]
+        token = env[ENV_AUTH]
         # Ephemeral token must be masked by mask_secrets.
         assert token not in mask_secrets(f"leaked {token} value")
 
@@ -366,7 +366,7 @@ async def test_worker_recall_memory_is_bound_to_its_token(tmp_path: Path, file_d
         with pytest.raises(SidecarError, match="only accepts query and limit"):
             await sidecar.dispatch_action(
                 "bot-inv",
-                bot_env[ENV_TOKEN],
+                bot_env[ENV_AUTH],
                 {"action": "recall-memory", "query": "Bot", "bot_dir": str(tmp_path)},
             )
         sidecar.revoke("bot-inv", retain_spec=True)
@@ -378,7 +378,7 @@ async def test_worker_recall_memory_is_bound_to_its_token(tmp_path: Path, file_d
         )
         with pytest.raises(SidecarError, match="revoked"):
             await sidecar.dispatch_action(
-                "bot-inv", bot_env[ENV_TOKEN], {"action": "recall-memory", "query": "Bot"}
+                "bot-inv", bot_env[ENV_AUTH], {"action": "recall-memory", "query": "Bot"}
             )
     finally:
         await sidecar.close()
@@ -787,7 +787,7 @@ async def test_v1_slice_forward_cannot_escalate_to_full_or_other_section(tmp_pat
             conversation_id="c1",
             allowed_refs=allowed,
         )
-        token = env[ENV_TOKEN]
+        token = env[ENV_AUTH]
         # Full message denied.
         with pytest.raises(SidecarError) as exc_full:
             await sidecar.dispatch_action("inv-v1", token, {"action": "fetch-ref", "ref": "c1:t:1"})
@@ -862,7 +862,7 @@ async def test_v4_v5_v11_concurrent_dropbox_revoke_resilience_and_quotas(
             json.dumps(
                 {
                     "invocation_id": "inv-a1",
-                    "token": env1[ENV_TOKEN],
+                    "token": env1[ENV_AUTH],
                     "payload": {"action": "ask", "question": "wait?", "timeout_seconds": 30},
                 }
             ),
@@ -872,7 +872,7 @@ async def test_v4_v5_v11_concurrent_dropbox_revoke_resilience_and_quotas(
             json.dumps(
                 {
                     "invocation_id": "inv-a2",
-                    "token": env2[ENV_TOKEN],
+                    "token": env2[ENV_AUTH],
                     "payload": {"action": "milestone", "phase": "p1", "summary": "fast"},
                 }
             ),
@@ -892,12 +892,12 @@ async def test_v4_v5_v11_concurrent_dropbox_revoke_resilience_and_quotas(
         for idx in range(MAX_MILESTONES_PER_INVOCATION - 1):
             await sidecar.dispatch_action(
                 "inv-a2",
-                env2[ENV_TOKEN],
+                env2[ENV_AUTH],
                 {"action": "milestone", "phase": f"p{idx}", "summary": "s"},
             )
         with pytest.raises(SidecarError) as exc_ms:
             await sidecar.dispatch_action(
-                "inv-a2", env2[ENV_TOKEN], {"action": "milestone", "phase": "over", "summary": "s"}
+                "inv-a2", env2[ENV_AUTH], {"action": "milestone", "phase": "over", "summary": "s"}
             )
         assert exc_ms.value.code == "quota_exceeded"
 
@@ -905,13 +905,13 @@ async def test_v4_v5_v11_concurrent_dropbox_revoke_resilience_and_quotas(
         for idx in range(MAX_PENDING_ASKS_PER_INVOCATION):
             await sidecar.dispatch_action(
                 "inv-a2",
-                env2[ENV_TOKEN],
+                env2[ENV_AUTH],
                 {"action": "ask", "question": f"q{idx}", "wait_reply": False},
             )
         with pytest.raises(SidecarError) as exc_ask:
             await sidecar.dispatch_action(
                 "inv-a2",
-                env2[ENV_TOKEN],
+                env2[ENV_AUTH],
                 {"action": "ask", "question": "overflow", "wait_reply": False},
             )
         assert exc_ask.value.code == "quota_exceeded"
@@ -935,7 +935,7 @@ async def test_v6_worker_token_masked_in_output_error_and_history(
     script = tmp_path / "leak_token.py"
     script.write_text(
         "import os, sys\n"
-        "tok = os.environ.get('AGENTNAVE_WORKER_TOKEN', '')\n"
+        "tok = os.environ.get('AGENTNAVE_WORKER_AUTH', '')\n"
         "print(f'leaked:{tok}', flush=True)\n",
         encoding="utf-8",
     )
@@ -956,7 +956,7 @@ async def test_v6_worker_token_masked_in_output_error_and_history(
             workspace_id="ws-leak",
             conversation_id="",
         )
-        token = env[ENV_TOKEN]
+        token = env[ENV_AUTH]
         started = conv.start_task(
             InvocationRequest(provider="claude", prompt="run", cwd=tmp_path),
             "leak-test",
@@ -1096,7 +1096,7 @@ async def test_m5_bind_conversation_updates_workspace_after_handover(tmp_path: P
         )
         sidecar.bind_conversation("inv-m5", "conv-new", workspace_id="ws-new")
         res = await sidecar.dispatch_action(
-            "inv-m5", env[ENV_TOKEN], {"action": "note", "body": "bound to ws-new"}
+            "inv-m5", env[ENV_AUTH], {"action": "note", "body": "bound to ws-new"}
         )
         assert res["ok"] is True
         assert len(db.list_notes(workspace_id="ws-new")) == 1
@@ -1151,7 +1151,7 @@ async def test_real_e2e_fetch_ref_against_real_conversations_db(
         # No mocked callback: goes through CollabService._fetch_authorized_ref -> real SQLite DB.
         reply = await conv.collab.sidecar.dispatch_action(
             "inv-reader",
-            env[ENV_TOKEN],
+            env[ENV_AUTH],
             {"action": "fetch-ref", "ref": msg_id},
         )
         assert reply["ok"] is True
@@ -1271,10 +1271,10 @@ async def test_v1_independent_slice_rules_and_line_range_max_chars(
             allowed_refs=allowed,
         )
         r_s1 = await sidecar.dispatch_action(
-            "inv-split", env[ENV_TOKEN], {"action": "fetch-ref", "ref": "c1:t:1#s1"}
+            "inv-split", env[ENV_AUTH], {"action": "fetch-ref", "ref": "c1:t:1#s1"}
         )
         r_s2 = await sidecar.dispatch_action(
-            "inv-split", env[ENV_TOKEN], {"action": "fetch-ref", "ref": "c1:t:1#s2"}
+            "inv-split", env[ENV_AUTH], {"action": "fetch-ref", "ref": "c1:t:1#s2"}
         )
         assert r_s1["item"]["text"] == "01234"  # type: ignore[index]
         assert len(str(r_s2["item"]["text"])) == 36  # type: ignore[index]
@@ -1324,7 +1324,7 @@ async def test_v1_independent_slice_rules_and_line_range_max_chars(
             allowed_refs=lr_allowed,
         )
         sub = await conv.collab.sidecar.dispatch_action(
-            "inv-lr", env2[ENV_TOKEN], {"action": "fetch-ref", "ref": f"{msg_id}#L3-4"}
+            "inv-lr", env2[ENV_AUTH], {"action": "fetch-ref", "ref": f"{msg_id}#L3-4"}
         )
         assert sub["ok"] is True
         # First 12 chars of "line1-aaaa\nline2-bbbb\n..." end on line 2, so lines 3-4 are empty.
@@ -1386,7 +1386,7 @@ async def test_v5_revoke_during_inflight_ask_closes_ask_and_rejects(
         with pytest.raises(SidecarError) as exc:
             await sidecar.dispatch_action(
                 "inv-race-ask",
-                env[ENV_TOKEN],
+                env[ENV_AUTH],
                 {"action": "ask", "question": "late?", "wait_reply": False},
             )
         assert exc.value.status == 401
@@ -1418,7 +1418,7 @@ async def test_v6_bg_cancel_reply_and_cross_boundary_progress_masking(
     try:
         inv_id = manager.start(
             InvocationRequest(provider="claude", prompt="wait", cwd=tmp_path),
-            extra_env={ENV_TOKEN: secret},
+            extra_env={ENV_AUTH: secret},
         )
         record = manager._records[inv_id]  # pyright: ignore[reportPrivateUsage]
         # Place secret straddling the 200-char progress_heads boundary (starts at index 185).
@@ -1456,7 +1456,7 @@ async def test_v11_concurrent_quota_reservation_prevents_overshoot(tmp_path: Pat
             workspace_id="ws-burst",
             conversation_id="c-burst",
         )
-        token = env[ENV_TOKEN]
+        token = env[ENV_AUTH]
 
         async def _try(payload: dict[str, object]) -> bool:
             try:
@@ -1567,7 +1567,7 @@ async def test_v5_revoke_cancels_inflight_dropbox_to_thread_without_zombie_ask(
             json.dumps(
                 {
                     "invocation_id": "inv-cancel-race",
-                    "token": env[ENV_TOKEN],
+                    "token": env[ENV_AUTH],
                     "payload": {"action": "ask", "question": "late?", "wait_reply": False},
                 }
             ),
@@ -1616,7 +1616,7 @@ async def test_v6_two_chunk_streaming_progress_head_masks_straddling_secret(
     try:
         inv_id = manager.start(
             InvocationRequest(provider="claude", prompt="wait", cwd=tmp_path),
-            extra_env={ENV_TOKEN: secret},
+            extra_env={ENV_AUTH: secret},
         )
         record = manager._records[inv_id]  # pyright: ignore[reportPrivateUsage]
         chunk1 = ProviderActivity(

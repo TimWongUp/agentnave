@@ -289,6 +289,8 @@ class ConversationStore(Groups):
         self._seat_model_claims: dict[tuple[str, str, str | None, str], int] = {}
         manager.on_forget = self._forget_invocation
         manager.on_prompt_change = self._save_prompts
+        manager.on_warm_admit = self.collab.on_warm_admit
+        manager.on_warm_end = self.collab.on_warm_end
         self.collectors: set[asyncio.Task[None]] = set()
         self._settlement_events: dict[str, asyncio.Event] = {}
         # Workspace key -> (the boss key now writing it, that boss's own chat id as passed).
@@ -1234,6 +1236,8 @@ class ConversationStore(Groups):
             for record in self.records.values():
                 record.release()
             self.manager.on_forget = None
+            self.manager.on_warm_admit = None
+            self.manager.on_warm_end = None
             self.isolated.close()
             self.db.close()
 

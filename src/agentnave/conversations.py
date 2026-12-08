@@ -140,6 +140,7 @@ class _TaskStartup:
     worker_channel_env: dict[str, str] | None = None
     on_turn_complete: TurnCompleteCallback | None = None
     on_cancel: Callable[[str], None] | None = None
+    keep_warm: bool = True
 
 
 def _saved_seat_options(seat: SeatRecord) -> dict[str, ProviderOption]:
@@ -932,6 +933,17 @@ class Conversations(ConversationStore):
             manager_session,
         )
 
+    def task_workspace(self, task: TaskRecord) -> str | None:
+        """The workspace of the conversation that holds this task record."""
+        return next(
+            (
+                record.state.manager_session
+                for record in self.records.values()
+                if any(item is task for item in record.state.tasks)
+            ),
+            None,
+        )
+
     def start_task(
         self,
         request: InvocationRequest,
@@ -960,11 +972,13 @@ class Conversations(ConversationStore):
         lineage: TaskLineage | None = None,
         on_turn_complete: TurnCompleteCallback | None = None,
         on_cancel: Callable[[str], None] | None = None,
+        keep_warm: bool = True,
     ) -> TaskStart:
         """Start one private task.
 
         hold is an isolated directory the caller acquired ahead (see acquire_task_isolation);
         the caller then also gives it back when this raises. Without one, it is acquired here.
+        keep_warm=False: a one-off run nobody resumes never keeps its process (ADR-0146).
         """
         role = normalize_role(role)
         declared = normalize_access(access)
@@ -995,6 +1009,7 @@ class Conversations(ConversationStore):
             worker_channel_env=worker_channel_env,
             on_turn_complete=on_turn_complete,
             on_cancel=on_cancel,
+            keep_warm=keep_warm,
         )
         try:
             if conversation_id:
@@ -1234,6 +1249,7 @@ class Conversations(ConversationStore):
                     extra_env=startup.worker_channel_env,
                     on_turn_complete=startup.on_turn_complete,
                     on_cancel=startup.on_cancel,
+                    keep_warm=startup.keep_warm,
                 )
             return self.manager.start(
                 request,

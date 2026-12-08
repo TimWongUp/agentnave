@@ -78,7 +78,7 @@ def channel(*args):
 time.sleep(plan.get("delay", 0))
 record = {
     "me": me, "woken": woken, "pid": os.getpid(), "session": session,
-    "invocation": os.environ.get("AGENTNAVE_WORKER_INVOCATION"),
+    "invocation": Path(os.environ["AGENTNAVE_WORKER_DROPBOX"]).name if os.environ.get("AGENTNAVE_WORKER_DROPBOX") else None,
     "has_team": "<bot_team>" in head, "no_ask_note": "无法使用 `ask`" in head,
     "ask_listed": "<ask|" in prompt or "- `ask " in head, "model_args": argv,
     "has_context": "<bot_materials>" in head, "has_channel": "worker_cli" in prompt, "cwd": os.getcwd(),
