@@ -239,6 +239,8 @@ class WorkerBinding:
     milestone_count: int = 0
     active: bool = True
     asks_closed: bool = False
+    revoke_called: bool = False
+    ask_close_task: asyncio.Task[None] | None = None
     revoked: threading.Event = field(default_factory=threading.Event)
     ask_waiters: dict[str, asyncio.Future[str]] = field(
         default_factory=lambda: dict[str, asyncio.Future[str]]()
@@ -363,8 +365,8 @@ class WorkerSidecar:
         self._bindings: dict[str, WorkerBinding] = {}
         self._slots: dict[str, _ChannelSlot] = {}
         self._token_to_slot: dict[str, _ChannelSlot] = {}
-        self._busy_dropboxes: set[str] = set()
-        self._closing_ask_invocations: set[str] = set()
+        self._busy_dropbox_counts: dict[str, int] = {}
+        self._pending_ask_closes: dict[str, asyncio.Task[None]] = {}
         self._retained_specs: dict[str, ChannelSpec] = {}
         self._latest_milestones: dict[str, dict[str, object]] = {}
         self._notified_asks: set[str] = set()
@@ -382,18 +384,33 @@ class WorkerSidecar:
 
     def restart_safe(self) -> bool:
         # Retained specs after revoke matter only to queued turns, which already block restart.
-        return not self._busy_dropboxes and all(
-            binding.bot_memory is None for binding in self._bindings.values()
+        return (
+            not self._busy_dropbox_counts
+            and not self._pending_ask_closes
+            and all(binding.bot_memory is None for binding in self._bindings.values())
         )
 
     def accepts_ask_reply(self, invocation_id: str) -> bool:
         """False once a turn is paused/revoked or its pending asks are closing (ADR-0146)."""
-        if invocation_id in self._closing_ask_invocations:
+        if invocation_id in self._pending_ask_closes:
             return False
         binding = self._bindings.get(invocation_id)
         if binding is None:
             return True
         return binding.active and not binding.revoked.is_set()
+
+    def _enter_busy_dropbox(self, channel_id: str) -> None:
+        self._busy_dropbox_counts[channel_id] = self._busy_dropbox_counts.get(channel_id, 0) + 1
+
+    def _leave_busy_dropbox(self, slot: _ChannelSlot) -> None:
+        remaining = self._busy_dropbox_counts.get(slot.channel_id, 0) - 1
+        if remaining > 0:
+            self._busy_dropbox_counts[slot.channel_id] = remaining
+            return
+        self._busy_dropbox_counts.pop(slot.channel_id, None)
+        if slot.pending_destroy:
+            with suppress(OSError, ValueError):
+                cleanup_invocation_dropbox(slot.dropbox_dir, slot.managed_parent)
 
     def allows_ask(self, invocation_id: str | None) -> bool:
         binding = self._bindings.get(invocation_id or "")
@@ -503,6 +520,10 @@ class WorkerSidecar:
                 private.resolve(), shared.resolve() if shared is not None else None
             )
         endpoint = await self.ensure_started()
+        # Wait for any prior turn with the same invocation_id (e.g. a woken parent bot) to finish
+        # closing its pending asks before the new turn can accept or create asks.
+        while (prior_close := self._pending_ask_closes.get(invocation_id)) is not None:
+            await asyncio.shield(prior_close)
         resolved_refs = (
             {k: tuple(v) for k, v in allowed_refs.items()}
             if allowed_refs is not None
@@ -525,7 +546,7 @@ class WorkerSidecar:
                 invocation_id
                 if SAFE_DROP_ID.fullmatch(invocation_id)
                 and invocation_id not in self._slots
-                and invocation_id not in self._busy_dropboxes
+                and invocation_id not in self._busy_dropbox_counts
                 else uuid.uuid4().hex
             )
             dropbox_dir, managed_parent = ensure_dropbox_dir(
@@ -602,10 +623,7 @@ class WorkerSidecar:
                     clear_dropbox_contents, candidate.dropbox_dir, candidate.managed_parent
                 )
             finally:
-                if candidate.pending_destroy:
-                    with suppress(OSError, ValueError):
-                        cleanup_invocation_dropbox(candidate.dropbox_dir, candidate.managed_parent)
-                self._busy_dropboxes.discard(candidate.channel_id)
+                self._leave_busy_dropbox(candidate)
                 if lock_owned_by_clear:
                     candidate.dropbox_lock.release()
 
@@ -615,7 +633,7 @@ class WorkerSidecar:
                 is not candidate
             ):
                 return None
-            self._busy_dropboxes.add(candidate.channel_id)
+            self._enter_busy_dropbox(candidate.channel_id)
             clear_task = asyncio.create_task(_run_clear())
             self._bg_tasks.add(clear_task)
             clear_task.add_done_callback(self._bg_tasks.discard)
@@ -715,51 +733,71 @@ class WorkerSidecar:
             del self._token_to_slot[slot.token]
         slot.kept_owner = None
         unregister_ephemeral_secret(slot.token)
-        if slot.channel_id in self._busy_dropboxes:
+        if slot.channel_id in self._busy_dropbox_counts:
             slot.pending_destroy = True
             return
         with suppress(OSError, ValueError):
             cleanup_invocation_dropbox(slot.dropbox_dir, slot.managed_parent)
 
-    def _schedule_close_pending_asks(self, invocation_id: str) -> None:
+    def _schedule_close_pending_asks(self, invocation_id: str, binding: WorkerBinding) -> None:
+        if binding.asks_closed:
+            return
+        if binding.ask_count == 0:
+            binding.asks_closed = True
+            return
+        if binding.ask_close_task is not None and not binding.ask_close_task.done():
+            return
+
         async def _close_asks() -> None:
             try:
-                await asyncio.to_thread(self.mail_db.close_pending_asks, invocation_id)
-            except Exception:
-                _LOG.debug(
-                    "Background close_pending_asks failed for %s", invocation_id, exc_info=True
-                )
+                while True:
+                    revoked_before = binding.revoke_called
+                    try:
+                        await asyncio.to_thread(self.mail_db.close_pending_asks, invocation_id)
+                        binding.asks_closed = True
+                        return
+                    except Exception:
+                        _LOG.debug(
+                            "Background close_pending_asks failed for %s",
+                            invocation_id,
+                            exc_info=True,
+                        )
+                        # If revoke() ran while pause_turn()'s DB close was failing, retry once.
+                        if not revoked_before and binding.revoke_called:
+                            continue
+                        return
             finally:
-                self._closing_ask_invocations.discard(invocation_id)
+                if self._pending_ask_closes.get(invocation_id) is task:
+                    del self._pending_ask_closes[invocation_id]
 
         try:
-            asyncio.get_running_loop()
-            self._closing_ask_invocations.add(invocation_id)
-            if not self._spawn_bg(_close_asks()):
-                self._closing_ask_invocations.discard(invocation_id)
+            loop = asyncio.get_running_loop()
         except RuntimeError:
             with suppress(Exception):
                 self.mail_db.close_pending_asks(invocation_id)
+                binding.asks_closed = True
+            return
+        task = loop.create_task(_close_asks())
+        binding.ask_close_task = task
+        self._pending_ask_closes[invocation_id] = task
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
 
     async def _clear_idle_slot(self, slot: _ChannelSlot) -> None:
-        async with slot.dropbox_lock:
-            if (
-                slot.active_binding is not None
-                or slot.kept_owner is None
-                or slot.pending_destroy
-                or self._slots.get(slot.channel_id) is not slot
-            ):
-                return
-            self._busy_dropboxes.add(slot.channel_id)
-            try:
+        try:
+            async with slot.dropbox_lock:
+                if (
+                    slot.active_binding is not None
+                    or slot.kept_owner is None
+                    or slot.pending_destroy
+                    or self._slots.get(slot.channel_id) is not slot
+                ):
+                    return
                 await asyncio.to_thread(
                     clear_dropbox_contents, slot.dropbox_dir, slot.managed_parent
                 )
-            finally:
-                if slot.pending_destroy:
-                    with suppress(OSError, ValueError):
-                        cleanup_invocation_dropbox(slot.dropbox_dir, slot.managed_parent)
-                self._busy_dropboxes.discard(slot.channel_id)
+        finally:
+            self._leave_busy_dropbox(slot)
 
     def activate_turn(self, invocation_id: str) -> None:
         """Open a deferred reused channel once _launch has verified or replaced the kept process."""
@@ -787,9 +825,7 @@ class WorkerSidecar:
                 future.set_result("")
         binding.ask_waiters.clear()
         binding.pending_ask_slots = 0
-        if not binding.asks_closed:
-            binding.asks_closed = True
-            self._schedule_close_pending_asks(invocation_id)
+        self._schedule_close_pending_asks(invocation_id, binding)
 
     def revoke(self, invocation_id: str, *, retain_spec: bool = False) -> None:
         binding = self._bindings.pop(invocation_id, None)
@@ -803,6 +839,7 @@ class WorkerSidecar:
             self._retained_specs.pop(invocation_id, None)
         slot = self._slot_of(binding)
         binding.active = False
+        binding.revoke_called = True
         binding.revoked.set()
         for task in list(binding.inflight_tasks):
             task.cancel()
@@ -813,9 +850,7 @@ class WorkerSidecar:
         binding.ask_waiters.clear()
         binding.pending_ask_slots = 0
         try:
-            if not binding.asks_closed:
-                binding.asks_closed = True
-                self._schedule_close_pending_asks(invocation_id)
+            self._schedule_close_pending_asks(invocation_id, binding)
         finally:
             if slot is not None:
                 slot.active_binding = None
@@ -827,7 +862,9 @@ class WorkerSidecar:
                         clear_dropbox_contents(slot.dropbox_dir, slot.managed_parent)
                 else:
                     # Wait for the in-flight dropbox poller/writer to release the lock, then clear.
-                    self._spawn_bg(self._clear_idle_slot(slot))
+                    self._enter_busy_dropbox(slot.channel_id)
+                    if not self._spawn_bg(self._clear_idle_slot(slot)):
+                        self._leave_busy_dropbox(slot)
 
     def deliver_ask_reply(self, invocation_id: str, ask_id: str, reply_text: str) -> None:
         binding = self._bindings.get(invocation_id)
@@ -1367,17 +1404,14 @@ class WorkerSidecar:
                     encoded,
                 )
             finally:
-                if slot.pending_destroy:
-                    with suppress(OSError, ValueError):
-                        cleanup_invocation_dropbox(slot.dropbox_dir, slot.managed_parent)
-                self._busy_dropboxes.discard(slot.channel_id)
+                self._leave_busy_dropbox(slot)
                 if lock_owned_by_writer:
                     slot.dropbox_lock.release()
 
         try:
             if not binding.active or slot.active_binding is not binding:
                 return
-            self._busy_dropboxes.add(slot.channel_id)
+            self._enter_busy_dropbox(slot.channel_id)
             write_task = asyncio.create_task(_run_write())
             self._bg_tasks.add(write_task)
             write_task.add_done_callback(self._bg_tasks.discard)

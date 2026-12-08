@@ -1077,3 +1077,138 @@ async def test_pause_turn_closes_pending_ask_and_refuses_reply_during_warm_sampl
             lambda: (row := mail_db.get_mail(ask_id)) is not None and row.status == "closed",
             timeout=5.0,
         )
+
+
+@pytest.mark.asyncio
+async def test_same_id_reregister_waits_for_prior_ask_close_and_tracks_restart_safe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    db = MailDB(tmp_path / "data")
+    sidecar = WorkerSidecar(db, data_root=tmp_path / "data", fetch_ref=_no_refs)
+    close_entered = threading.Event()
+    close_release = threading.Event()
+    real_close = db.close_pending_asks
+    block_first = True
+
+    def gated_close(inv_id: str) -> int:
+        nonlocal block_first
+        if block_first:
+            block_first = False
+            close_entered.set()
+            close_release.wait(timeout=10.0)
+        return real_close(inv_id)
+
+    monkeypatch.setattr(db, "close_pending_asks", gated_close)
+    try:
+        env1 = await sidecar.register(
+            invocation_id="inv-parent", workspace_id="ws", conversation_id="c"
+        )
+        ask1 = await sidecar.dispatch_action(
+            "inv-parent",
+            env1[ENV_AUTH],
+            {"action": "ask", "question": "turn 1?", "wait_reply": False},
+        )
+        ask1_id = str(ask1["ask_id"])
+        sidecar.revoke("inv-parent")
+        assert not sidecar.restart_safe()
+        assert not sidecar.accepts_ask_reply("inv-parent")
+        await _until(close_entered.is_set, timeout=5.0)
+
+        # Waking up with the same invocation_id must wait for Turn 1's ask close to complete.
+        reg2 = asyncio.create_task(
+            sidecar.register(invocation_id="inv-parent", workspace_id="ws", conversation_id="c")
+        )
+        await asyncio.sleep(0.05)
+        assert not reg2.done()
+
+        close_release.set()
+        env2 = await reg2
+        assert sidecar.accepts_ask_reply("inv-parent")
+        ask2 = await sidecar.dispatch_action(
+            "inv-parent",
+            env2[ENV_AUTH],
+            {"action": "ask", "question": "turn 2?", "wait_reply": False},
+        )
+        ask2_id = str(ask2["ask_id"])
+        row1 = db.get_mail(ask1_id)
+        row2 = db.get_mail(ask2_id)
+        assert row1 is not None and row1.status == "closed"
+        assert row2 is not None and row2.status == "pending"
+        assert sidecar.accepts_ask_reply("inv-parent")
+        sidecar.revoke("inv-parent")
+        await _until(sidecar.restart_safe, timeout=5.0)
+    finally:
+        close_release.set()
+        await sidecar.close()
+
+
+@pytest.mark.asyncio
+async def test_pause_turn_transient_db_failure_retries_on_revoke_and_queued_idle_clear_blocks_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from agentnave.collab import sidecar as sidecar_mod
+
+    db = MailDB(tmp_path / "data")
+    sidecar = WorkerSidecar(db, data_root=tmp_path / "data", fetch_ref=_no_refs)
+    real_close = db.close_pending_asks
+    attempts = 0
+
+    def flaky_close(inv_id: str) -> int:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("transient sqlite lock")
+        return real_close(inv_id)
+
+    monkeypatch.setattr(db, "close_pending_asks", flaky_close)
+    claim_entered = threading.Event()
+    claim_release = threading.Event()
+    real_claim = sidecar_mod.claim_dropbox_requests
+    block_claim = False
+
+    def gated_claim(*args: Any, **kwargs: Any) -> Any:
+        nonlocal block_claim
+        if block_claim:
+            block_claim = False
+            claim_entered.set()
+            claim_release.wait(timeout=10.0)
+        return real_claim(*args, **kwargs)
+
+    monkeypatch.setattr(sidecar_mod, "claim_dropbox_requests", gated_claim)
+    owner = object()
+    try:
+        # 1) V2: transient failure during pause_turn must retry on revoke().
+        env1 = await sidecar.register(
+            invocation_id="inv-retry", workspace_id="ws", conversation_id="c"
+        )
+        await sidecar.dispatch_action(
+            "inv-retry",
+            env1[ENV_AUTH],
+            {"action": "ask", "question": "retry?", "wait_reply": False},
+        )
+        sidecar.pause_turn("inv-retry")
+        await _until(lambda: attempts == 1 and sidecar.restart_safe(), timeout=5.0)
+        assert len(db.pending_asks("inv-retry")) == 1
+        assert not sidecar.accepts_ask_reply("inv-retry")
+        sidecar.revoke("inv-retry")
+        await _until(lambda: attempts == 2 and sidecar.restart_safe(), timeout=5.0)
+        assert db.pending_asks("inv-retry") == []
+
+        # 2) V3: revoke() while poller holds dropbox_lock marks restart_safe=False immediately.
+        block_claim = True
+        env2 = await sidecar.register(
+            invocation_id="inv-poll", workspace_id="ws", conversation_id="c"
+        )
+        sidecar.attach_kept_process(env2[ENV_AUTH], owner)
+        await _until(claim_entered.is_set, timeout=5.0)
+        sidecar.revoke("inv-poll")
+        assert not sidecar.restart_safe()
+        claim_release.set()
+        await _until(sidecar.restart_safe, timeout=5.0)
+    finally:
+        claim_release.set()
+        await sidecar.close()
