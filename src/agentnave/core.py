@@ -1515,40 +1515,58 @@ class InvocationManager:
         record.steer_audit.append(entry)
         self._late_steer_ack(invocation_id, entry)
 
+    @staticmethod
+    def _check_steer_preconditions(record: _InvocationRecord, turn: asyncio.Event) -> None:
+        if record.task is None or record.task.done() or record.cancel_event.is_set():
+            raise ValueError("invocation has ended or is stopping")
+        if record.awaiting_delegates:
+            raise SteerAwaitingDelegatesError("Invocation is awaiting delegated children")
+        if record.prompts.pending():
+            raise SteerBlockedByPromptError(
+                "A native CLI prompt is pending; answer it before sending a live steer"
+            )
+        if not record.supports_steer:
+            raise SteerUnsupportedError(
+                f"Provider {record.request.provider} does not declare live steer support"
+            )
+        if record.terminal_event is not turn or turn.is_set():
+            raise SteerRejectedError("Current turn has already ended")
+        if record.phase == InvocationPhase.STOPPING:
+            raise ValueError("invocation has ended or is stopping")
+
     async def steer(
         self, invocation_id: str, message: str, *, timeout: float = 5.0, task_id: str | None = None
     ) -> dict[str, object]:
         """Send one steer and wait for a matching ACK without timing out its audit entry."""
         record = self._record(invocation_id)
         turn = record.terminal_event
-        deadline = asyncio.get_running_loop().time() + timeout
         async with record.steer_lock:
-            if not record.stdin_ready.is_set() and not turn.is_set():
-                with suppress(TimeoutError):
+            self._check_steer_preconditions(record, turn)
+            deadline = asyncio.get_running_loop().time() + timeout
+            if not record.stdin_ready.is_set():
+                try:
                     async with asyncio.timeout_at(deadline):
                         await record.stdin_ready.wait()
-            async with record.stdin_lock:
-                if record.task is None or record.task.done() or record.cancel_event.is_set():
-                    raise ValueError("invocation has ended or is stopping")
-                if record.awaiting_delegates:
-                    raise SteerAwaitingDelegatesError("Invocation is awaiting delegated children")
-                if record.prompts.pending():
-                    raise SteerBlockedByPromptError(
-                        "A native CLI prompt is pending; answer it before sending a live steer"
-                    )
-                if not record.supports_steer:
-                    raise SteerUnsupportedError(
-                        f"Provider {record.request.provider} does not declare live steer support"
-                    )
-                if record.terminal_event is not turn or turn.is_set():
-                    raise SteerRejectedError("Current turn has already ended")
-                if record.phase == InvocationPhase.STOPPING:
-                    raise ValueError("invocation has ended or is stopping")
+                except TimeoutError as exc:
+                    self._check_steer_preconditions(record, turn)
+                    raise SteerRejectedError("Current turn has not started yet") from exc
+            try:
+                async with asyncio.timeout_at(deadline):
+                    await record.stdin_lock.acquire()
+            except TimeoutError as exc:
+                self._check_steer_preconditions(record, turn)
+                if not record.stdin_ready.is_set():
+                    raise SteerRejectedError("Current turn has not started yet") from exc
+                raise SteerRejectedError("Runtime stdin channel is busy") from exc
+            try:
+                self._check_steer_preconditions(record, turn)
                 if not record.stdin_ready.is_set():
                     raise SteerRejectedError("Current turn has not started yet")
                 stdin = record.process.stdin if record.process is not None else None
                 if record.phase != InvocationPhase.RUNNING or stdin is None or stdin.is_closing():
                     raise SteerUnsupportedError("Runtime stdin channel is not open for live steer")
+                if asyncio.get_running_loop().time() >= deadline:
+                    raise SteerRejectedError("Timed out before sending steer to runtime")
                 steer_id = uuid.uuid4().hex
                 encoded = get_adapter(record.request.provider).encode_steer(
                     message, steer_id=steer_id, turn_seq=record.turn_seq
@@ -1579,6 +1597,8 @@ class InvocationManager:
                     raise
                 else:
                     wait_for_ack = True
+            finally:
+                record.stdin_lock.release()
             try:
                 if wait_for_ack:
                     async with asyncio.timeout_at(deadline):
@@ -2017,7 +2037,12 @@ class InvocationManager:
 
     def _late_steer_ack(self, invocation_id: str, entry: dict[str, object]) -> None:
         if self.on_late_steer_ack is not None:
-            self.on_late_steer_ack(invocation_id, entry)
+            try:
+                self.on_late_steer_ack(invocation_id, entry)
+            except Exception:
+                logging.getLogger(__name__).exception(
+                    "Late steer ACK callback failed for %s", invocation_id
+                )
 
     def _command_for(
         self, record: _InvocationRecord, prepared: PreparedCommand

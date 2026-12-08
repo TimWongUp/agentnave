@@ -2257,11 +2257,29 @@ async def test_steer_fallback_queue_and_stdin_ready_and_forget_pending_steers(
             await asyncio.sleep(0.02)
 
         record = manager._record(inv_id)  # pyright: ignore[reportPrivateUsage]
-        # M1: steer must wait for stdin_ready before acquiring stdin_lock and fail cleanly if timed out.
+        # R2-1 scenario 1: even when _write_stdin holds stdin_lock past timeout, steer must
+        # reject cleanly at timeout with zero writes instead of blocking on stdin_lock.
         record.stdin_ready.clear()
-        with pytest.raises(SteerRejectedError, match="has not started yet"):
-            await manager.steer(inv_id, "too fast", timeout=0.05)
-        record.stdin_ready.set()
+        hold_release = asyncio.Event()
+
+        async def _hold_stdin_lock() -> None:
+            async with record.stdin_lock:
+                await hold_release.wait()
+
+        holder = asyncio.create_task(_hold_stdin_lock())
+        while not record.stdin_lock.locked():
+            await asyncio.sleep(0.005)
+        try:
+            t0 = asyncio.get_running_loop().time()
+            with pytest.raises(SteerRejectedError, match="has not started yet"):
+                await manager.steer(inv_id, "too fast", timeout=0.05)
+            elapsed = asyncio.get_running_loop().time() - t0
+            assert elapsed < 0.25
+            assert manager.steer_audit(inv_id) == []
+        finally:
+            hold_release.set()
+            await holder
+            record.stdin_ready.set()
 
         # V2: normal turn ended (terminal_event set) while phase already moved to STOPPING
         # must still raise SteerRejectedError so fallback='queue' can enqueue safely.
@@ -2304,3 +2322,88 @@ async def test_steer_fallback_queue_and_stdin_ready_and_forget_pending_steers(
     finally:
         await manager.shutdown()
         await conv.close()
+        assert manager.on_late_steer_ack is None
+
+
+@pytest.mark.asyncio
+async def test_concurrent_steers_get_independent_timeouts_and_callback_error_preserves_cancel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R2-1 scenario 2: queued steer gets a fresh deadline after steer_lock; R2-2: callback error
+    in _late_steer_ack never swallows CancelledError."""
+    seen_file = tmp_path / "seen_count.txt"
+    script = tmp_path / "two_steer_worker.py"
+    script.write_text(
+        "import json, pathlib, sys\n"
+        f"seen = pathlib.Path({str(seen_file)!r})\n"
+        "count = 0\n"
+        "for raw in sys.stdin:\n"
+        '    if not raw.startswith(\'{"type": "agentnave_steer",\'):\n'
+        "        continue\n"
+        "    frame = json.loads(raw)\n"
+        "    count += 1\n"
+        "    seen.write_text(str(count), encoding='utf-8')\n"
+        "    if frame['message'] == 'second-fast':\n"
+        "        print(json.dumps({\n"
+        "            'type': 'agentnave_steer_ack',\n"
+        "            'steer_id': frame['steer_id'],\n"
+        "            'status': 'accepted',\n"
+        "            'provider_ref': 'turn-2',\n"
+        "        }), flush=True)\n"
+        "    elif frame['message'] == 'finish':\n"
+        "        print('ok', flush=True)\n"
+        "        break\n",
+        encoding="utf-8",
+    )
+    fake = _SteerFakeAdapter(allow_steer=True, script=script)
+
+    def _get_fake(_name: str) -> _SteerFakeAdapter:
+        return fake
+
+    monkeypatch.setattr("agentnave.core.get_adapter", _get_fake)
+    monkeypatch.setattr("agentnave.conversations.get_adapter", _get_fake)
+    monkeypatch.setattr("agentnave.members.get_adapter", _get_fake)
+
+    manager = InvocationManager()
+    conv = Conversations(manager, tmp_path / "data")
+    try:
+        started = conv.start_task(
+            InvocationRequest(provider="codex", prompt="init", cwd=tmp_path),
+            "r2-concurrent",
+            None,
+            manager_session_id="boss-r2",
+            access="read",
+        )
+        inv_id = started.invocation_id
+        for _ in range(100):
+            if manager.snapshot(inv_id).phase.value == "running":
+                break
+            await asyncio.sleep(0.02)
+
+        # First steer exhausts 0.25s while holding steer_lock; second starts at +0.02s with a
+        # 0.20s timeout so a pre-lock deadline would already be expired when it acquires the lock.
+        first = asyncio.create_task(manager.steer(inv_id, "first-no-ack", timeout=0.25))
+        await asyncio.sleep(0.02)
+        second = asyncio.create_task(manager.steer(inv_id, "second-fast", timeout=0.20))
+        res1, res2 = await asyncio.gather(first, second)
+        assert res1["delivery_status"] == "delivery_unknown"
+        assert res2["delivery_status"] == "delivered_to_runtime"
+        assert res2["provider_ref"] == "turn-2"
+
+        # R2-2: a broken on_late_steer_ack hook must never swallow CancelledError.
+        def _boom(_inv: str, _entry: dict[str, object]) -> None:
+            raise AssertionError("only the lock holder saves")
+
+        manager.on_late_steer_ack = _boom
+        third = asyncio.create_task(manager.steer(inv_id, "third-cancel", timeout=2.0))
+        for _ in range(100):
+            if seen_file.exists() and int(seen_file.read_text(encoding="utf-8")) >= 3:
+                break
+            await asyncio.sleep(0.02)
+        third.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await third
+    finally:
+        await manager.shutdown()
+        await conv.close()
+        assert manager.on_late_steer_ack is None

@@ -1283,6 +1283,7 @@ class ConversationStore(Groups):
                     self._persist(record)
                 except OSError as exc:
                     print(f"agentnave: could not save {conversation_id}: {exc}", file=sys.stderr)
+            self.manager.on_late_steer_ack = None
             for record in self.records.values():
                 record.release()
             self.manager.on_forget = None
