@@ -41,13 +41,13 @@ def clean_paste(text: str) -> str:
         .replace("\u2029", "\n")
     )
     text = "".join(c for c in text if _keep_paste_char(c))
-    # A command stays a command only if its Cf characters are gone too: a zero-width space
-    # before `/help` must not hide it from Claude Code's slash-command or hold handling,
-    # while prose keeps its Cf characters (an emoji's zero-width joiner).
+    # Inspect with Unicode Cf stripped so zero-width characters cannot disguise a command prefix
+    # or exit word (Claude Code strips Cf internally), while keeping Cf (such as emoji ZWJ) intact
+    # in the pasted body and always protecting command/exit inputs with a leading newline.
     head = _strip_format(text).strip()
-    if head.startswith(("/", "!")) or head in _EXIT_WORDS:
-        text = _strip_format(text)
-    return "\n" + text if text.lstrip().startswith(("/", "!", "#", "&")) else text
+    if head.startswith(("/", "!", "#", "&")) or head.lower() in _EXIT_WORDS:
+        return "\n" + text
+    return text
 
 
 RULE = re.compile(r"─{20,}")

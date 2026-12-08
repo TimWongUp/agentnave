@@ -36,10 +36,15 @@ def test_paste_normalizes_newlines_filters_controls_and_bidi() -> None:
     assert tui.clean_paste("left\u202eright") == "leftright"
 
 
-def test_paste_strips_format_chars_only_in_commands() -> None:
-    # A zero-width space before `/help` must not hide it from Claude Code's command handling.
-    assert tui.clean_paste("\u200b/help") == "\n/help"
-    assert tui.clean_paste("e\u200bxit") == "exit"
+def test_paste_protects_zero_width_commands_and_exit_words_while_keeping_prose_zwj() -> None:
+    # Leading zero-width format characters must not bypass newline protection for any command
+    # prefix or exit word, and body ZWJ emoji joiners must stay intact even after a leading path.
+    for prefix in ("/", "!", "#", "&"):
+        assert tui.clean_paste(f"\u200b{prefix}cmd") == f"\n\u200b{prefix}cmd"
+    assert tui.clean_paste("exit") == "\nexit"
+    assert tui.clean_paste("e\u200bxit") == "\ne\u200bxit"
+    assert tui.clean_paste("  QUIT ") == "\n  QUIT "
+    assert tui.clean_paste("/path/to/file\nhello 👨‍👩‍👧‍👦") == "\n/path/to/file\nhello 👨‍👩‍👧‍👦"
     # Prose keeps its format characters, such as an emoji's zero-width joiner.
     assert tui.clean_paste("a\u200db") == "a\u200db"
 
