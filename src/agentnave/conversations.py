@@ -1227,34 +1227,18 @@ class Conversations(ConversationStore):
     ) -> str:
         on_settled = self._task_settlement(startup)
         try:
-            if on_settled is not None:
-                return self.manager.start(
-                    request,
-                    prepared=prepared,
-                    claim=startup.native_lock,
-                    on_settled=on_settled,
-                    # Settlement exists only for a run in an isolated dir.
-                    isolated=True,
-                    reserved_id=startup.reserved_id,
-                    extra_env=startup.worker_channel_env,
-                    on_turn_complete=startup.on_turn_complete,
-                    on_cancel=startup.on_cancel,
-                )
-            if startup.reserved_id is not None or startup.worker_channel_env is not None:
-                return self.manager.start(
-                    request,
-                    prepared=prepared,
-                    claim=startup.native_lock,
-                    reserved_id=startup.reserved_id,
-                    extra_env=startup.worker_channel_env,
-                    on_turn_complete=startup.on_turn_complete,
-                    on_cancel=startup.on_cancel,
-                    keep_warm=startup.keep_warm,
-                )
             return self.manager.start(
                 request,
                 prepared=prepared,
                 claim=startup.native_lock,
+                on_settled=on_settled,
+                # Settlement exists only for a run in an isolated dir.
+                isolated=on_settled is not None,
+                reserved_id=startup.reserved_id,
+                extra_env=startup.worker_channel_env,
+                on_turn_complete=startup.on_turn_complete,
+                on_cancel=startup.on_cancel,
+                keep_warm=startup.keep_warm,
             )
         except Exception:
             if startup.hold is not None and startup.hold.rebuilt:

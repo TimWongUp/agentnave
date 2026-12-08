@@ -199,6 +199,7 @@ async def _acquire_and_start_bot_task(
     manager_session_id: str | None,
     include_memory_hint: bool = True,
     bot_memory_mode: BotMemoryMode = "auto",
+    keep_warm: bool = True,
 ) -> tuple[InvocationRequest, TaskStart]:
     manager_workspace = (
         conversations.new_manager_session(manager_session_id) if session_id is None else None
@@ -311,6 +312,7 @@ async def _acquire_and_start_bot_task(
             lineage=lineage,
             on_turn_complete=on_turn_complete,
             on_cancel=on_cancel,
+            keep_warm=keep_warm,
         )
         actual_ws = conversations.records[started.conversation_id].state.manager_session
         conversations.collab.sidecar.bind_conversation(
@@ -342,6 +344,7 @@ async def _launch_bot_task(
     manager_model: str | None,
     include_memory_hint: bool = True,
     bot_memory_mode: BotMemoryMode = "auto",
+    keep_warm: bool = True,
 ) -> TaskStartPayload:
     conversations = _conversations(ctx)
     manager = _manager(ctx)
@@ -376,6 +379,7 @@ async def _launch_bot_task(
                 manager_session_id=manager_session_id,
                 include_memory_hint=include_memory_hint,
                 bot_memory_mode=bot_memory_mode,
+                keep_warm=keep_warm,
             )
     except ToolError:
         raise
@@ -981,6 +985,7 @@ async def bot_memory_action(
             manager_model=None,
             include_memory_hint=action == "start_import",
             bot_memory_mode=memory_mode,
+            keep_warm=False,
         )
         if handle := payload.get("invocation_id"):
             if wait:

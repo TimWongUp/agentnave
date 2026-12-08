@@ -44,15 +44,83 @@ def _clear_readonly(path: Path) -> None:
         pass
 
 
+def _ensure_posix_fd_writable(fd: int) -> None:
+    fchmod = getattr(os, "fchmod", None)
+    if fchmod is None:
+        return
+    with suppress(OSError):
+        mode = os.fstat(fd).st_mode
+        rw_exec = stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR
+        if (mode & rw_exec) != rw_exec:
+            fchmod(fd, mode | rw_exec)
+
+
+def _rmtree_posix_fd(parent_fd: int, name: str, *, dir_flags: int) -> None:
+    """Recursively remove one entry under parent_fd via O_DIRECTORY|O_NOFOLLOW dir_fd handles."""
+    try:
+        st = os.lstat(name, dir_fd=parent_fd)
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(st.st_mode):
+        _ensure_posix_fd_writable(parent_fd)
+        with suppress(FileNotFoundError):
+            os.unlink(name, dir_fd=parent_fd)
+        return
+    if not stat.S_ISDIR(st.st_mode):
+        raise NotADirectoryError(f"Expected dropbox directory, found non-directory: {name}")
+    try:
+        child_fd = os.open(name, dir_flags, dir_fd=parent_fd)
+    except FileNotFoundError:
+        return
+    except OSError:
+        try:
+            re_st = os.lstat(name, dir_fd=parent_fd)
+        except FileNotFoundError:
+            return
+        if stat.S_ISLNK(re_st.st_mode):
+            _ensure_posix_fd_writable(parent_fd)
+            with suppress(FileNotFoundError):
+                os.unlink(name, dir_fd=parent_fd)
+            return
+        raise
+    try:
+        _ensure_posix_fd_writable(child_fd)
+        for entry in os.listdir(child_fd):
+            try:
+                entry_st = os.lstat(entry, dir_fd=child_fd)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISDIR(entry_st.st_mode):
+                _rmtree_posix_fd(child_fd, entry, dir_flags=dir_flags)
+            else:
+                with suppress(FileNotFoundError):
+                    os.unlink(entry, dir_fd=child_fd)
+    finally:
+        os.close(child_fd)
+    _ensure_posix_fd_writable(parent_fd)
+    with suppress(FileNotFoundError):
+        os.rmdir(name, dir_fd=parent_fd)
+
+
 def safe_rmtree(target: Path, *, expected_parent: Path) -> None:
     """Remove a managed dropbox directory safely without following symlinks or junctions."""
     # Validate managed parent BEFORE unlinking or removing anything (V2).
     if not contained_directory(expected_parent) or not expected_parent.is_dir():
         raise ValueError(f"Refusing to remove dropbox under unsafe parent: {expected_parent}")
-    if not target.exists() and not is_link(target):
-        return
     if target.parent.resolve() != expected_parent.resolve():
         raise ValueError(f"Refusing to remove dropbox outside managed parent: {target}")
+    if os.name != "nt":
+        if not target.name or target.name in (".", ".."):
+            raise ValueError(f"Refusing to remove unsafe dropbox leaf: {target}")
+        dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        parent_fd = os.open(expected_parent, dir_flags)
+        try:
+            _rmtree_posix_fd(parent_fd, target.name, dir_flags=dir_flags)
+        finally:
+            os.close(parent_fd)
+        return
+    if not target.exists() and not is_link(target):
+        return
     if is_link(target):
         target.unlink(missing_ok=True)
         return

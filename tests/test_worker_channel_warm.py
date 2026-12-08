@@ -840,3 +840,115 @@ async def test_cancelled_register_keeps_dropbox_lock_until_clear_thread_exits(
     finally:
         clear_release.set()
         await sidecar.close()
+
+
+@pytest.mark.asyncio
+async def test_memory_import_and_dream_and_non_channel_keep_warm_false_skip_warm_pool(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_agy: str,
+    runtimes: list[mcp_runtime.Runtime],
+) -> None:
+    from agentnave.models import InvocationRequest
+
+    data_dir, work = _setup(tmp_path, monkeypatch, fake_agy, {"solo": []})
+    monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
+    async with Client(mcp) as client:
+        rt = runtimes[-1]
+        manager = rt.conversations.manager
+
+        # 1) One-shot start_import and start_dream must never keep processes in WarmPool.
+        imp = _payload(
+            (
+                await client.call_tool(
+                    "bot_memory_action",
+                    {
+                        "action": "start_import",
+                        "bot": "solo",
+                        "raw_text": "- prefers concise replies",
+                        "wait": True,
+                        "manager_session_id": BOSS,
+                    },
+                )
+            ).structured_content
+        )
+        assert (await _finished(rt, str(imp["invocation_id"]))).status is InvocationStatus.SUCCEEDED
+        assert len(manager._pool) == 0
+
+        dream = _payload(
+            (
+                await client.call_tool(
+                    "bot_memory_action",
+                    {
+                        "action": "start_dream",
+                        "bot": "solo",
+                        "wait": True,
+                        "manager_session_id": BOSS,
+                    },
+                )
+            ).structured_content
+        )
+        assert (
+            await _finished(rt, str(dream["invocation_id"]))
+        ).status is InvocationStatus.SUCCEEDED
+        assert len(manager._pool) == 0
+        mail_drop = data_dir / "mail-drop"
+        assert not mail_drop.exists() or list(mail_drop.iterdir()) == []
+
+        # 2) Unified _launch_prepared_task propagates keep_warm=False even without a worker channel.
+        plain_req = InvocationRequest(
+            provider="antigravity",
+            prompt=_plan({"actions": []}),
+            cwd=work,
+            provider_options={"model": "gemini-3-flash"},
+            read_only=True,
+            account="agy-clean",
+        )
+        started = rt.conversations.start_task(
+            plain_req,
+            "plain no-warm",
+            None,
+            manager_session_id=BOSS,
+            access="read",
+            keep_warm=False,
+        )
+        plain_result = await _finished(rt, started.invocation_id)
+        assert plain_result.status is InvocationStatus.SUCCEEDED
+        assert len(manager._pool) == 0
+
+
+def test_cleanup_invocation_dropbox_dir_fd_handles_symlinks_and_readonly_subdirs(
+    tmp_path: Path,
+) -> None:
+    from agentnave.collab.dropbox import cleanup_invocation_dropbox, ensure_dropbox_dir
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    victim = outside / "victim.txt"
+    victim.write_text("safe", encoding="utf-8")
+
+    dropbox, parent = ensure_dropbox_dir(
+        data_root=tmp_path / "data", invocation_id="inv-clean", isolated_root=None
+    )
+    nested = dropbox / "inbox" / "ro-sub"
+    nested.mkdir()
+    ro_file = nested / "file.txt"
+    ro_file.write_text("x", encoding="utf-8")
+    if os.name != "nt":
+        (nested / "escape-link").symlink_to(outside)
+        (dropbox / "outbox").rmdir()
+        (dropbox / "outbox").symlink_to(outside)
+    os.chmod(ro_file, 0o444)
+    if os.name != "nt":
+        os.chmod(nested, 0o500)
+        os.chmod(dropbox / "inbox", 0o500)
+
+    try:
+        assert cleanup_invocation_dropbox(dropbox, parent) is True
+        assert not dropbox.exists()
+        assert victim.read_text(encoding="utf-8") == "safe"
+    finally:
+        if os.name != "nt":
+            for p in (dropbox / "inbox", nested):
+                if p.exists():
+                    os.chmod(p, 0o700)

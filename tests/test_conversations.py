@@ -2198,7 +2198,11 @@ async def test_task_start_failure_does_not_leave_a_running_record(
     studio = Conversations(InvocationManager(), data_root)
 
     def fail_start(
-        _request: InvocationRequest, *, prepared: object = None, claim: object = None
+        _request: InvocationRequest,
+        *,
+        prepared: object = None,
+        claim: object = None,
+        **_kwargs: object,
     ) -> str:
         raise RuntimeError("start failed")
 

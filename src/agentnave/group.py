@@ -772,29 +772,19 @@ class Groups:
                 slot = self._claim_accounts([seat])[0]
             hooks = round_.seat_hooks.get(run.seat_id) if channel_id is not None else None
             on_turn_complete, on_cancel = hooks if hooks is not None else (None, None)
-            if run.worktree_attachment is not None or on_settled is not None:
-                reserved_id = channel_id or (
-                    run.worktree_attachment.name if run.worktree_attachment is not None else None
-                )
-                run.invocation_id = self.manager.start(
-                    req,
-                    on_settled=on_settled,
-                    isolated=True,
-                    reserved_id=reserved_id,
-                    extra_env=channel_env,
-                    on_turn_complete=on_turn_complete,
-                    on_cancel=on_cancel,
-                )
-            elif channel_id is not None or channel_env is not None:
-                run.invocation_id = self.manager.start(
-                    req,
-                    reserved_id=channel_id,
-                    extra_env=channel_env,
-                    on_turn_complete=on_turn_complete,
-                    on_cancel=on_cancel,
-                )
-            else:
-                run.invocation_id = self.manager.start(req)
+            isolated = run.worktree_attachment is not None or on_settled is not None
+            reserved_id = channel_id or (
+                run.worktree_attachment.name if run.worktree_attachment is not None else None
+            )
+            run.invocation_id = self.manager.start(
+                req,
+                on_settled=on_settled,
+                isolated=isolated,
+                reserved_id=reserved_id,
+                extra_env=channel_env,
+                on_turn_complete=on_turn_complete,
+                on_cancel=on_cancel,
+            )
             if channel_id is not None:
 
                 def _release_channel(cid: str = channel_id) -> None:

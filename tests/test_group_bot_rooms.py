@@ -47,7 +47,7 @@ class _FakeManager:
         self.requests: dict[str, InvocationRequest] = {}
         self.results: dict[str, asyncio.Future[InvocationResult]] = {}
 
-    def start(self, request: InvocationRequest) -> str:
+    def start(self, request: InvocationRequest, **_kwargs: object) -> str:
         invocation_id = str(len(self.requests) + 1)
         self.requests[invocation_id] = request
         self.results[invocation_id] = asyncio.get_running_loop().create_future()
