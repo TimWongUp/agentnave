@@ -17,12 +17,12 @@ from agentnave.mcp_runtime import ManagerSessionId, Runtime, _conversations
 async def send_to_agent(
     invocation_id: Annotated[str, Field(min_length=1, description="Running task invocation_id.")],
     mode: Annotated[
-        Literal["queue", "steer", "reply", "cancel_queue"],
+        Literal["steer", "queue", "reply", "cancel_queue"],
         Field(
             description=(
-                "queue: enqueue an authorized follow-up turn; steer: deliver a live steer frame "
-                "only when the adapter supports it and no native prompt is pending; reply: answer "
-                "a worker ask_id (never a native permission prompt); cancel_queue: clear queued turns."
+                "steer: send guidance to the current turn of a supporting provider; queue: "
+                "start a follow-up only after the current turn succeeds, with no effect on the "
+                "current turn; reply: answer a worker ask_id; cancel_queue: clear queued turns."
             )
         ),
     ],
@@ -42,15 +42,16 @@ async def send_to_agent(
         Literal["error", "queue"],
         Field(
             description=(
-                "For mode='steer': 'error' (default) refuses unsupported or prompt-blocked steer; "
-                "'queue' falls back to enqueueing the message for the next turn."
+                "For mode='steer', 'error' is the default. Use 'queue' to enqueue for the next "
+                "turn when live delivery is unavailable or explicitly rejected. An unknown "
+                "delivery status never triggers automatic fallback."
             )
         ),
     ] = "error",
     *,
     ctx: Context[Runtime],
 ) -> dict[str, object]:
-    """Send a boss-authorized queued turn, capability-declared live steer, worker ask reply, or queue cancellation."""
+    """Steer a running task, queue a follow-up after success, reply to a worker ask, or clear its queue."""
     if manager_session_id is None:
         manager_session_id = host_session_id(runtime.HOST)
     if not manager_session_id or not manager_session_id.strip():
@@ -63,6 +64,7 @@ async def send_to_agent(
             message=message,
             ask_id=ask_id,
             fallback=fallback,
+            boss_bot_only=runtime.bot_scoped_messaging(),
         )
     except (KeyError, ValueError, OSError) as exc:
         raise ToolError(f"send_to_agent failed: {exc}") from exc

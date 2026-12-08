@@ -21,6 +21,7 @@ from agentnave.adapters.base import (
     AdapterHooks,
     ParsedProviderResult,
     PreparedCommand,
+    SteerAck,
     UsageQuery,
     brief,
     error_summary,
@@ -385,11 +386,12 @@ class CodexAdapter(AdapterHooks):
             # The saved name as the current list spells it; the run reports what Codex ran.
             listed = codex_models.listed_models(model_list_home(request.cwd))
             turn["model"] = listed_spelling(self, model, listed)
-        argv.extend(("--", executable, "app-server", *overrides))
+        server = ("--", executable, "app-server", *overrides)
         once = PreparedCommand(
-            tuple(argv),
+            (*argv, "--one-shot", *server),
             request.cwd,
             json.dumps(turn, ensure_ascii=False).encode() + b"\n",
+            keep_stdin_open=True,
             capture_line=_capture_line,
             skip_oversized_line=_skip_oversized_line,
         )
@@ -397,10 +399,42 @@ class CodexAdapter(AdapterHooks):
             return once
         return replace(
             once,
+            argv=(*argv, "--keep-alive", *server),
             keep_alive=True,
             launch_inputs=partial(_launch_inputs, request.cwd, executable),
             session_state=partial(_rollout_state, request.cwd),
             unkept=once,
+        )
+
+    def supports_steer(self, request: InvocationRequest) -> bool:
+        return True
+
+    def encode_steer(self, message: str, *, steer_id: str, turn_seq: int) -> bytes:
+        return (
+            json.dumps(
+                {
+                    "type": "agentnave_steer",
+                    "steer_id": steer_id,
+                    "turn_seq": turn_seq,
+                    "message": message,
+                },
+                ensure_ascii=False,
+            ).encode()
+            + b"\n"
+        )
+
+    def steer_ack_event(self, event: dict[str, object]) -> SteerAck | None:
+        if event.get("type") != "agentnave_steer_ack":
+            return None
+        steer_id, status = event.get("steer_id"), event.get("status")
+        if not isinstance(steer_id, str) or status not in ("accepted", "rejected"):
+            return None
+        reason, provider_ref = event.get("reason"), event.get("provider_ref")
+        return SteerAck(
+            steer_id,
+            status,
+            reason if isinstance(reason, str) else None,
+            provider_ref if isinstance(provider_ref, str) else None,
         )
 
     def session_model(

@@ -7,7 +7,8 @@ stdin carries one JSON turn per line: {"session_id", "cwd", "prompt", "model", "
 first line starts a thread, or resumes the one it names; later lines must name the thread. Only
 the options named by --turn-option may be set, so a process is reused only by turns that set the
 same ones: a value can change between turns, but a setting cannot be cleared once a turn set it.
-The bridge serves turns until stdin ends, so a run that is not kept writes one turn and closes it.
+--one-shot exits after one turn without closing the input channel during that turn. The default
+--keep-alive serves turns until stdin ends. Live steer frames can arrive while a turn is running.
 
 --permissions is `approve-for-me` or `bypass` when the dispatch fixed approval, reviewer and
 sandbox, and `config` when the app-server resolves them from its config layers (ADR-0120);
@@ -87,13 +88,15 @@ _PAGINATED_UNSUPPORTED = "paginated threads require thread/turns/list and thread
 _CAMEL = re.compile(r"(?<=[a-z0-9])([A-Z])")
 _USAGE = (
     "usage: codex_app_server.py --permissions MODE [--sandbox MODE] [--turn-option NAME]... "
-    "-- <app-server argv>"
+    "[--one-shot | --keep-alive] -- <app-server argv>"
 )
+_STDOUT_LOCK = threading.Lock()
 
 
 def emit(event: dict[str, Any]) -> None:
-    sys.stdout.buffer.write(json.dumps(event, ensure_ascii=False).encode("utf-8") + b"\n")
-    sys.stdout.buffer.flush()
+    with _STDOUT_LOCK:
+        sys.stdout.buffer.write(json.dumps(event, ensure_ascii=False).encode("utf-8") + b"\n")
+        sys.stdout.buffer.flush()
 
 
 def _snake(name: str) -> str:
@@ -130,6 +133,7 @@ class Connection:
         self._backlog: list[dict[str, Any]] = []
         self._closed = False
         self._counter = 0
+        self._responses: dict[int, queue.Queue[dict[str, Any] | None]] = {}
         # A connection is opened for a turn; between turns the reader alone can see it end.
         self._state = threading.Lock()
         self._in_turn = True
@@ -158,6 +162,10 @@ class Connection:
                 message = _object(raw)
                 if "method" in message and "id" in message:
                     self._answer(message)
+                elif type(request_id := message.get("id")) is int:
+                    with self._state:
+                        if response := self._responses.pop(request_id, None):
+                            response.put(message)
                 elif message:
                     self._messages.put(message)
         except (OSError, ValueError):
@@ -177,6 +185,9 @@ class Connection:
             if self._gone:
                 return
             self._gone = True
+            for response in self._responses.values():
+                response.put(None)
+            self._responses.clear()
             if not self._in_turn:
                 # Idle, with no turn to fail: end, so the kept process is not left dead.
                 os._exit(1)
@@ -219,19 +230,26 @@ class Connection:
         return message
 
     def request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
-        """Send a request and wait for its reply; what arrives first is kept for the turn."""
-        self._counter += 1
-        request_id = self._counter
-        self.send({"id": request_id, "method": method, "params": params})
-        while True:
-            message = self._receive()
-            if message.get("id") != request_id or "method" in message:
-                self._backlog.append(message)
-                continue
-            if "error" in message:
-                error = _object(message.get("error"))
-                raise RequestError(method, error.get("code"), error.get("message"))
-            return _object(message.get("result"))
+        """Replies go only to their requester; notifications stay in arrival order."""
+        response: queue.Queue[dict[str, Any] | None] = queue.Queue()
+        with self._state:
+            if self._gone:
+                raise RuntimeError("codex app-server exited")
+            self._counter += 1
+            request_id = self._counter
+            self._responses[request_id] = response
+        try:
+            self.send({"id": request_id, "method": method, "params": params})
+            message = response.get()
+        finally:
+            with self._state:
+                self._responses.pop(request_id, None)
+        if message is None:
+            raise RuntimeError("codex app-server exited")
+        if "error" in message:
+            error = _object(message.get("error"))
+            raise RequestError(method, error.get("code"), error.get("message"))
+        return _object(message.get("result"))
 
     def arrived(self) -> list[dict[str, Any]]:
         """What has arrived and not been read yet, kept for the turn."""
@@ -431,7 +449,9 @@ def fail_on_rules_error(connection: Connection) -> None:
             raise RuntimeError(f"Error loading rules:\n{details}" if details else _RULES_ERROR)
 
 
-def run_turn(connection: Connection, thread: Thread, turn: dict[str, Any]) -> None:
+def run_turn(
+    connection: Connection, thread: Thread, turn: dict[str, Any], inputs: TurnInput
+) -> dict[str, Any]:
     """turn/start as exec sends it: the approval policy and a started thread's cwd, nothing
     else on permissions."""
     emit({"type": "thread.started", "thread_id": thread.id})
@@ -453,6 +473,7 @@ def run_turn(connection: Connection, thread: Thread, turn: dict[str, Any]) -> No
     turn_id = _object(started.get("turn")).get("id")
     if not isinstance(turn_id, str) or not turn_id:
         raise RuntimeError("codex app-server returned no turn id")
+    inputs.set_target(connection, thread.id, turn_id)
     usage: dict[str, Any] | None = None
     while True:
         message = connection.notification()
@@ -479,15 +500,10 @@ def run_turn(connection: Connection, thread: Thread, turn: dict[str, Any]) -> No
         elif method == "thread/tokenUsage/updated":
             usage = _usage(_object(params.get("tokenUsage")))
         elif method == "turn/completed":
-            emit(turn_end(turn_payload, usage))
-            return
+            return turn_end(turn_payload, usage)
 
 
-def read_turn(allowed: frozenset[str]) -> dict[str, Any] | None:
-    line = sys.stdin.buffer.readline()
-    if not line:
-        return None
-    turn = _object(json.loads(line.decode("utf-8")))
+def validate_turn(turn: dict[str, Any], allowed: frozenset[str]) -> None:
     if not isinstance(turn.get("prompt"), str) or not isinstance(turn.get("cwd"), str):
         raise ValueError("a turn needs a prompt and a cwd")
     for name in TURN_OPTIONS:
@@ -495,7 +511,105 @@ def read_turn(allowed: frozenset[str]) -> dict[str, Any] | None:
             raise ValueError(
                 f"this Codex process was started for turns that set: {sorted(allowed)}"
             )
-    return turn
+
+
+class TurnInput:
+    """Read turns and steer frames while the main thread consumes Codex notifications."""
+
+    def __init__(self) -> None:
+        self.turns: queue.Queue[dict[str, Any] | ValueError | OSError | None] = queue.Queue()
+        self._condition = threading.Condition()
+        self._active = False
+        self._seq = 0
+        self._target: tuple[Connection, str, str] | None = None
+        self._in_flight = 0
+        # Use a separate stream so one-shot shutdown never waits on the stdin buffer's lock.
+        fd = os.dup(sys.stdin.fileno())
+        threading.Thread(target=self._read, args=(fd,), daemon=True).start()
+
+    def _read(self, fd: int) -> None:
+        try:
+            with os.fdopen(fd, "rb") as stream:
+                for line in stream:
+                    frame = _object(json.loads(line))
+                    if frame.get("type") == "agentnave_steer":
+                        self._steer(frame)
+                    else:
+                        with self._condition:
+                            self._seq += 1
+                            self._active = True
+                            self._target = None
+                        self.turns.put(frame)
+        except (ValueError, OSError) as exc:
+            self.turns.put(exc)
+        finally:
+            self.turns.put(None)
+
+    def read_turn(self) -> dict[str, Any] | None:
+        turn = self.turns.get()
+        if isinstance(turn, (ValueError, OSError)):
+            raise turn
+        return turn
+
+    def set_target(self, connection: Connection, thread_id: str, turn_id: str) -> None:
+        with self._condition:
+            self._target = (connection, thread_id, turn_id)
+
+    def end_turn(self) -> None:
+        with self._condition:
+            self._active = False
+            self._target = None
+            self._condition.wait_for(lambda: self._in_flight == 0)
+
+    def _steer(self, frame: dict[str, Any]) -> None:
+        steer_id, message = frame.get("steer_id"), frame.get("message")
+        if not isinstance(steer_id, str) or not isinstance(message, str):
+            return
+        ack = {"type": "agentnave_steer_ack", "steer_id": steer_id}
+        with self._condition:
+            if not self._active:
+                return
+            if frame.get("turn_seq") != self._seq or self._target is None:
+                reason = (
+                    "stale turn sequence"
+                    if frame.get("turn_seq") != self._seq
+                    else "no active turn to steer"
+                )
+                emit({**ack, "status": "rejected", "reason": reason})
+                return
+            self._in_flight += 1
+            threading.Thread(
+                target=self._send_steer, args=(*self._target, message, ack), daemon=True
+            ).start()
+
+    def _send_steer(
+        self,
+        connection: Connection,
+        thread_id: str,
+        turn_id: str,
+        message: str,
+        ack: dict[str, str],
+    ) -> None:
+        try:
+            result = connection.request(
+                "turn/steer",
+                {
+                    "threadId": thread_id,
+                    "expectedTurnId": turn_id,
+                    "input": [{"type": "text", "text": message, "text_elements": []}],
+                },
+            )
+            if isinstance(provider_ref := result.get("turnId"), str) and provider_ref:
+                emit({**ack, "status": "accepted", "provider_ref": provider_ref})
+        except RequestError as exc:
+            emit({**ack, "status": "rejected", "reason": str(exc.message)})
+        except (OSError, RuntimeError):
+            # Losing the transport does not prove that Codex rejected the steer.
+            pass
+        finally:
+            with self._condition:
+                self._in_flight -= 1
+                self._condition.notify_all()
 
 
 @dataclass(frozen=True, slots=True)
@@ -504,6 +618,7 @@ class Args:
     sandbox: str | None
     allowed: frozenset[str]
     command: list[str]
+    one_shot: bool = False
 
 
 def parse_args(argv: list[str]) -> Args:
@@ -511,12 +626,15 @@ def parse_args(argv: list[str]) -> Args:
         raise ValueError(_USAGE)
     split = argv.index("--")
     options, command = argv[:split], argv[split + 1 :]
+    lifecycle = [flag for flag in options if flag in ("--one-shot", "--keep-alive")]
+    options = [flag for flag in options if flag not in lifecycle]
     pairs = list(zip(options[::2], options[1::2], strict=False))
     names = [value for flag, value in pairs if flag == "--turn-option"]
     modes = [value for flag, value in pairs if flag == "--permissions"]
     sandboxes = [value for flag, value in pairs if flag == "--sandbox"]
     if (
         not command
+        or len(lifecycle) > 1
         or len(options) != 2 * (len(names) + len(modes) + len(sandboxes))
         or set(names) - set(TURN_OPTIONS)
         or len(modes) != 1
@@ -525,14 +643,22 @@ def parse_args(argv: list[str]) -> Args:
         or (sandboxes and (modes[0] != "config" or sandboxes[0] not in _SANDBOXES))
     ):
         raise ValueError(_USAGE)
-    return Args(modes[0], sandboxes[0] if sandboxes else None, frozenset(names), command)
+    return Args(
+        modes[0],
+        sandboxes[0] if sandboxes else None,
+        frozenset(names),
+        command,
+        lifecycle == ["--one-shot"],
+    )
 
 
 def serve(args: Args) -> int:
     connection: Connection | None = None
     thread: Thread | None = None
+    inputs = TurnInput()
     try:
-        while (turn := read_turn(args.allowed)) is not None:
+        while (turn := inputs.read_turn()) is not None:
+            validate_turn(turn, args.allowed)
             if connection is None:
                 connection = Connection(args.command)
                 handshake(connection)
@@ -544,11 +670,16 @@ def serve(args: Args) -> int:
                 fail_on_rules_error(connection)
             elif turn.get("session_id") != thread.id:
                 raise ValueError(f"this Codex process serves thread {thread.id} only")
-            run_turn(connection, thread, turn)
+            end = run_turn(connection, thread, turn, inputs)
+            inputs.end_turn()
+            emit(end)
+            if args.one_shot:
+                return 0
             if not connection.end_turn():
                 return 1
         return 0
     except (OSError, ValueError, RuntimeError) as exc:
+        inputs.end_turn()
         emit({"type": "turn.failed", "error": {"message": str(exc)}})
         return 1
     finally:

@@ -12,7 +12,7 @@ import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import pytest
 from mcp.client import Client
@@ -41,6 +41,10 @@ _POSIX_AGY_CLEAN = pytest.mark.skipif(
     sys.platform == "win32",
     reason="Antigravity clean accounts are unsupported on Windows (ADR-0144)",
 )
+
+
+def _meetings_mode(_host: Host) -> Literal["meetings"]:
+    return "meetings"
 
 
 def _payload(value: object) -> dict[str, Any]:
@@ -291,6 +295,7 @@ async def test_queued_turn_and_room_resume_reuse_the_kept_process(
 ) -> None:
     _data, work = _setup(tmp_path, monkeypatch, fake_agy, {"solo": []})
     monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
+    monkeypatch.setattr(mcp_runtime, "orchestration_mode", _meetings_mode)
     async with Client(mcp) as client:
         rt = runtimes[-1]
         first_id = await _start(client, "solo", {"actions": _ACTIONS, "sleep": 1.0}, work)
@@ -320,6 +325,16 @@ async def test_queued_turn_and_room_resume_reuse_the_kept_process(
             "run_bot_room", {**room, "prompt": "hi\n" + _plan({"actions": _ACTIONS})}
         )
         assert not opened.is_error, opened.content
+        room_invocation = _payload(opened.structured_content)["round"]["seats"][0]["invocation_id"]
+        refused = await client.call_tool(
+            "send_to_agent",
+            {
+                "invocation_id": room_invocation,
+                "mode": "cancel_queue",
+                "manager_session_id": "tray-dm",
+            },
+        )
+        assert refused.is_error and "non-task invocation" in str(refused.content)
         group_id = str(_payload(opened.structured_content)["group_id"])
         again = await client.call_tool(
             "run_bot_room",
@@ -359,6 +374,7 @@ async def test_sleeping_parent_stays_warm_and_wakes_on_its_process(
     runtimes: list[mcp_runtime.Runtime],
 ) -> None:
     _data, work = _setup(tmp_path, monkeypatch, fake_agy, _TREE)
+    monkeypatch.setattr(mcp_runtime, "orchestration_mode", _meetings_mode)
     async with Client(mcp) as client:
         rt = runtimes[-1]
         manager = rt.conversations.manager
@@ -372,6 +388,24 @@ async def test_sleeping_parent_stays_warm_and_wakes_on_its_process(
         }
         lead = await _start(client, "lead", plan, work)
         await _until(lambda: manager._records[lead].awaiting_delegates)
+        leaf = _child(rt, "leaf")
+        send_args = {"mode": "steer", "message": "follow-up", "manager_session_id": BOSS}
+        parked = await client.call_tool("send_to_agent", {**send_args, "invocation_id": lead})
+        assert parked.is_error and "awaiting delegated children" in str(parked.content)
+        queued = await client.call_tool(
+            "send_to_agent", {**send_args, "invocation_id": lead, "fallback": "queue"}
+        )
+        assert not queued.is_error
+        assert _payload(queued.structured_content)["takes_effect"] == "next_turn"
+        child = await client.call_tool(
+            "send_to_agent", {**send_args, "invocation_id": leaf, "fallback": "queue"}
+        )
+        assert child.is_error and "delegated child" in str(child.content)
+        cleared = await client.call_tool(
+            "send_to_agent",
+            {"mode": "cancel_queue", "invocation_id": lead, "manager_session_id": BOSS},
+        )
+        assert not cleared.is_error
         lead_session = manager._records[lead].session_id
         token = manager.warm_channel_auth("antigravity", lead_session)
         assert token is not None
@@ -386,7 +420,6 @@ async def test_sleeping_parent_stays_warm_and_wakes_on_its_process(
         assert final["calls"][0]["ok"] is True
         assert final["calls"][1]["code"] == "source_result_required"
         assert final["dropbox"] == lead
-        leaf = _child(rt, "leaf")
         leaf_session = manager._records[leaf].session_id
         # A leaf child is never resumed, so it never takes a WarmPool place.
         assert manager.warm_channel_auth("antigravity", leaf_session) is None
@@ -864,6 +897,7 @@ async def test_memory_import_and_dream_and_non_channel_keep_warm_false_skip_warm
 
     data_dir, work = _setup(tmp_path, monkeypatch, fake_agy, {"solo": []})
     monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
+    monkeypatch.setattr(mcp_runtime, "orchestration_mode", _meetings_mode)
     async with Client(mcp) as client:
         rt = runtimes[-1]
         manager = rt.conversations.manager
@@ -882,6 +916,17 @@ async def test_memory_import_and_dream_and_non_channel_keep_warm_false_skip_warm
                     },
                 )
             ).structured_content
+        )
+        refused = await client.call_tool(
+            "send_to_agent",
+            {
+                "invocation_id": imp["invocation_id"],
+                "mode": "cancel_queue",
+                "manager_session_id": BOSS,
+            },
+        )
+        assert refused.is_error and "only accepts invocations from start_bot" in str(
+            refused.content
         )
         assert (await _finished(rt, str(imp["invocation_id"]))).status is InvocationStatus.SUCCEEDED
         assert len(manager._pool) == 0
@@ -922,6 +967,17 @@ async def test_memory_import_and_dream_and_non_channel_keep_warm_false_skip_warm
             manager_session_id=BOSS,
             access="read",
             keep_warm=False,
+        )
+        refused = await client.call_tool(
+            "send_to_agent",
+            {
+                "invocation_id": started.invocation_id,
+                "mode": "cancel_queue",
+                "manager_session_id": BOSS,
+            },
+        )
+        assert refused.is_error and "only accepts invocations from start_bot" in str(
+            refused.content
         )
         plain_result = await _finished(rt, started.invocation_id)
         assert plain_result.status is InvocationStatus.SUCCEEDED

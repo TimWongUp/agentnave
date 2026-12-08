@@ -583,6 +583,7 @@ async def _task_start_payload(
         **started_payload(started.invocation_id, request, defaults),
         "conversation_id": started.conversation_id,
         "access": started.access,
+        "supports_steer": manager.supports_steer(started.invocation_id),
     }
     if started.isolation is not None:
         payload["isolation"] = start_isolation_payload(started.isolation)
@@ -1397,10 +1398,12 @@ def _invocation_items(manager: InvocationManager) -> list[InvocationListItem]:
 async def list_invocations(*, ctx: Context[Runtime]) -> InvocationListPayload:
     """Unlisted: the relay asks this before swapping servers; agents use list."""
     conversations = _conversations(ctx)
+    manager = _manager(ctx)
     return {
-        "invocations": _invocation_items(_manager(ctx)),
+        "invocations": _invocation_items(manager),
         "restart_safe": (
-            conversations.restart_safe()
+            manager.restart_safe()
+            and conversations.restart_safe()
             and conversations.isolated.restart_safe()
             and ctx.request_context.lifespan_context.retention.restart_safe()
             and ctx.request_context.lifespan_context.wait_tasks.restart_safe()

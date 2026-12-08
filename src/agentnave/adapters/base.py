@@ -112,6 +112,14 @@ class PreparedCommand:
 
 
 @dataclass(frozen=True, slots=True)
+class SteerAck:
+    steer_id: str
+    status: Literal["accepted", "rejected"]
+    reason: str | None = None
+    provider_ref: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class UsageQuery:
     """A CLI's own command that reports its quota windows, run by the service (ADR-0081)."""
 
@@ -197,7 +205,9 @@ class ProviderAdapter(Protocol):
 
     def supports_steer(self, request: InvocationRequest) -> bool: ...
 
-    def encode_steer(self, message: str) -> bytes: ...
+    def encode_steer(self, message: str, *, steer_id: str, turn_seq: int) -> bytes: ...
+
+    def steer_ack_event(self, event: dict[str, object]) -> SteerAck | None: ...
 
     def account_warnings(self, environment: Mapping[str, str]) -> list[str]: ...
 
@@ -296,8 +306,11 @@ class AdapterHooks:
         """Whether this adapter supports safe live steering frames without breaking turn/prompt semantics (ADR-0143)."""
         return False
 
-    def encode_steer(self, message: str) -> bytes:
+    def encode_steer(self, message: str, *, steer_id: str, turn_seq: int) -> bytes:
         raise ValueError("this adapter does not support live steer")
+
+    def steer_ack_event(self, event: dict[str, object]) -> SteerAck | None:
+        return None
 
     def account_warnings(self, environment: Mapping[str, str]) -> list[str]:
         """What in the inherited environment may decide the login instead of the account's."""

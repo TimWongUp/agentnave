@@ -689,19 +689,28 @@ def _validation_error(exc: ValidationError) -> str:
     return " ".join(messages)
 
 
+def _configured_bots() -> list[BotConfig]:
+    document, _error = read_bots_safe()
+    return [
+        item
+        for item in (document.bots if document is not None else ())
+        if item.id != STEWARD_BOT_ID
+    ]
+
+
+def bot_scoped_messaging() -> bool:
+    return t3_state_for_host(HOST)[0] is not None or orchestration_mode(HOST) == "meetings"
+
+
 class _Server(MCPServer[Runtime]):
     async def list_tools(self) -> list[Any]:
         t3_doc, t3_preset, t3_error = t3_state_for_host(HOST)
-        bots_doc, _bots_error = read_bots_safe()
-        configured_bots = [
-            item
-            for item in (bots_doc.bots if bots_doc is not None else ())
-            if item.id != STEWARD_BOT_ID
-        ]
+        configured_bots = _configured_bots()
         image_enabled = role_seat("image-generator", HOST) is not None
         groups = visible_role_groups(HOST)
         medium = medium_role_groups(HOST)
         mode = orchestration_mode(HOST)
+        bot_only = t3_doc is not None or mode == "meetings"
         dispatch_entry = (
             "recommend_seat"
             if t3_preset is not None
@@ -712,9 +721,11 @@ class _Server(MCPServer[Runtime]):
         published: list[Any] = []
         for tool in await super().list_tools():
             name = tool.name
-            if name in _HIDDEN_TOOLS or (mode == "meetings" and name == "send_to_agent"):
+            if name in _HIDDEN_TOOLS:
                 continue
-            if name == "start_bot" and not configured_bots:
+            if not configured_bots and (
+                name == "start_bot" or (name == "send_to_agent" and bot_only)
+            ):
                 continue
             if t3_doc is not None and t3_preset is not None:
                 if name in T3_HIDDEN_DISPATCH_TOOLS:
@@ -757,7 +768,15 @@ class _Server(MCPServer[Runtime]):
                 required = schema.get("required", [])
                 if "manager_session_id" not in required:
                     schema["required"] = [*required, "manager_session_id"]
-            update = {"input_schema": compact_input_schema(schema), "output_schema": None}
+            update: dict[str, Any] = {
+                "input_schema": compact_input_schema(schema),
+                "output_schema": None,
+            }
+            if name == "send_to_agent" and bot_only:
+                update["description"] = (
+                    "Send only to a running Bot in your workspace started via start_bot "
+                    "or its queued continuation. " + (tool.description or "")
+                )
             if HOST.name == "claude" and name == dispatch_entry:
                 update["meta"] = {**(tool.meta or {}), "anthropic/alwaysLoad": True}
             published.append(tool.model_copy(update=update))
@@ -782,10 +801,20 @@ class _Server(MCPServer[Runtime]):
         if t3_error is not None:
             if name == "recommend_seat":
                 raise ToolError(f"config_error: {t3_error}")
-            if name in T3_HIDDEN_DISPATCH_TOOLS:
+            if name in T3_HIDDEN_DISPATCH_TOOLS or name == "send_to_agent":
                 raise ToolError(str(t3_error))
         if t3_doc is not None and name in T3_HIDDEN_DISPATCH_TOOLS:
             raise ToolError(t3_dispatch_refusal(name, arguments))
+        if (
+            name == "send_to_agent"
+            and (t3_doc is not None or orchestration_mode(HOST) == "meetings")
+            and not _configured_bots()
+        ):
+            if t3_doc is not None:
+                raise ToolError(t3_dispatch_refusal(name, arguments))
+            raise ToolError(
+                "Refused: send_to_agent is disabled in meetings mode without configured Bots."
+            )
         if t3_doc is not None and name in ("recommend_seat", "list_members"):
             t3_tool = T3_RECOMMEND_SEAT_TOOL if name == "recommend_seat" else T3_LIST_MEMBERS_TOOL
             ctx = (
@@ -1081,6 +1110,7 @@ def update_payload(
         if update is not None and not isinstance(update, WorkerAskNotice)
         else "wait_elapsed",
         "elapsed_ms": snapshot.elapsed_ms,
+        "supports_steer": manager.supports_steer(invocation_id),
     }
     if identity := conversations.task_identity(invocation_id):
         response["identity"] = identity

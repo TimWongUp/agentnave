@@ -201,6 +201,7 @@ class TaskRecord(BaseModel):
     forward: list[str] = Field(default_factory=lambda: [])
     capture_incomplete: bool = False
     prompts: list[dict[str, object]] = Field(default_factory=list[dict[str, object]])
+    steers: list[dict[str, object]] = Field(default_factory=list[dict[str, object]])
 
 
 class Conversation(BaseModel):

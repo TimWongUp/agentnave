@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import shlex
 import sys
 import uuid
-from collections.abc import Iterable, Sequence
-from contextlib import suppress
+from collections.abc import Generator, Iterable, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
@@ -38,7 +39,9 @@ from agentnave.collab.sidecar import (
     WorkerSidecar,
 )
 from agentnave.core import (
+    SteerAwaitingDelegatesError,
     SteerBlockedByPromptError,
+    SteerRejectedError,
     SteerUnsupportedError,
     WorkerAskNotice,
 )
@@ -93,6 +96,34 @@ def worker_channel_instruction(
     )
 
 
+def _steer_receipt(
+    invocation_id: str, audit: dict[str, object], history_saved: bool
+) -> dict[str, object]:
+    receipt: dict[str, object] = {
+        "invocation_id": invocation_id,
+        "mode": "steer",
+        "delivery_status": audit["delivery_status"],
+        "steer_id": audit["steer_id"],
+        "sent_at": audit["sent_at"],
+        "history_saved": history_saved,
+    }
+    if audit["delivery_status"] == "delivery_unknown":
+        receipt.update(
+            takes_effect="unknown",
+            auto_fallback=False,
+            next="Do NOT resend or queue blindly; call wait to inspect the task.",
+        )
+    else:
+        receipt.update(
+            takes_effect="current_turn",
+            accepted_at=audit["accepted_at"],
+            next="Call wait to receive the updated result.",
+        )
+    if not history_saved:
+        receipt["warnings"] = ["Could not save the steer in history; will retry at settlement."]
+    return receipt
+
+
 class CollabHub:
     """Process-local coordinator for layer-2 controlled collaboration."""
 
@@ -110,13 +141,47 @@ class CollabHub:
         )
         self.continuations: dict[str, dict[str, object]] = {}
         self.delegation = BotDelegationCoordinator(conversations, root)
+        self.in_flight_steers: dict[str, tuple[int, asyncio.Event]] = {}
+        self._boss_bot_invocations: set[str] = set()
 
     def restart_safe(self) -> bool:
         return (
             self.queue.restart_safe()
             and self.sidecar.restart_safe()
             and self.delegation.restart_safe()
+            and not self.in_flight_steers
+            and not self._boss_bot_invocations.intersection(
+                self._conversations.manager.active_ids()
+            )
         )
+
+    def register_boss_bot_invocation(self, invocation_id: str) -> None:
+        self._boss_bot_invocations.add(invocation_id)
+
+    def forget_boss_bot_invocation(self, invocation_id: str) -> None:
+        self._boss_bot_invocations.discard(invocation_id)
+
+    def is_boss_bot_invocation(self, invocation_id: str) -> bool:
+        return invocation_id in self._boss_bot_invocations
+
+    async def wait_for_steers(self, invocation_id: str) -> None:
+        while (pending := self.in_flight_steers.get(invocation_id)) is not None:
+            await pending[1].wait()
+
+    @contextmanager
+    def _track_in_flight_steer(self, invocation_id: str) -> Generator[None]:
+        pending = self.in_flight_steers.get(invocation_id)
+        count, cleared = pending if pending is not None else (0, asyncio.Event())
+        self.in_flight_steers[invocation_id] = (count + 1, cleared)
+        try:
+            yield
+        finally:
+            count, cleared = self.in_flight_steers[invocation_id]
+            if count == 1:
+                del self.in_flight_steers[invocation_id]
+                cleared.set()
+            else:
+                self.in_flight_steers[invocation_id] = (count - 1, cleared)
 
     async def _on_worker_dispatch(
         self, binding: WorkerBinding, request: DispatchRequest
@@ -349,6 +414,37 @@ class CollabHub:
         boss_key = self._conversations.boss_key_of(manager_session_id) or session
         return record, session, boss_key
 
+    def _reply_ask(
+        self,
+        *,
+        invocation_id: str,
+        workspace_id: str,
+        boss_key: str,
+        ask_id: str | None,
+        message: str,
+    ) -> dict[str, object]:
+        if not ask_id or not ask_id.strip():
+            raise ValueError("send_to_agent(mode='reply') requires ask_id")
+        mail = self.mail_db.get_mail(ask_id)
+        if mail is None or mail.invocation_id != invocation_id or mail.workspace_id != workspace_id:
+            raise KeyError(f"Unknown ask_id {ask_id} for invocation {invocation_id}")
+        if mail.kind != "ask":
+            raise ValueError(f"Message {ask_id} is not a worker ask")
+        if not self.sidecar.accepts_ask_reply(invocation_id, ask_id):
+            if mail.status == "pending":
+                with suppress(Exception):
+                    self.mail_db.close_ask(ask_id)
+                raise ValueError(f"Ask {ask_id} is already closed")
+            raise ValueError(f"Ask {ask_id} is already {mail.status}")
+        replied = self.mail_db.reply_ask(ask_id, message, boss_key)
+        self.sidecar.deliver_ask_reply(invocation_id, ask_id, replied.reply_text or message)
+        return {
+            "invocation_id": invocation_id,
+            "mode": "reply",
+            "ask_id": ask_id,
+            "delivery_status": "replied",
+        }
+
     async def send_to_agent(
         self,
         *,
@@ -358,10 +454,17 @@ class CollabHub:
         message: str | None = None,
         ask_id: str | None = None,
         fallback: Literal["error", "queue"] = "error",
+        boss_bot_only: bool = False,
     ) -> dict[str, object]:
-        _record, workspace_id, boss_key = self._require_task_owner(
-            invocation_id, manager_session_id
-        )
+        if invocation_id in self.delegation.delegated_invocations:
+            raise ValueError("Cannot send directly to a bot's delegated child")
+        record, workspace_id, boss_key = self._require_task_owner(invocation_id, manager_session_id)
+        if boss_bot_only:
+            if not self.is_boss_bot_invocation(invocation_id):
+                raise ValueError(
+                    "send_to_agent in this mode only accepts invocations from start_bot"
+                )
+            self._require_running(invocation_id)
         if mode == "cancel_queue":
             voided = self.queue.cancel_all(invocation_id, "cancelled_by_boss")
             return {
@@ -374,77 +477,60 @@ class CollabHub:
         if not message or not message.strip():
             raise ValueError(f"send_to_agent(mode={mode!r}) requires a non-empty message")
         if mode == "reply":
-            if not ask_id or not ask_id.strip():
-                raise ValueError("send_to_agent(mode='reply') requires ask_id")
-            mail = self.mail_db.get_mail(ask_id)
-            if (
-                mail is None
-                or mail.invocation_id != invocation_id
-                or mail.workspace_id != workspace_id
-            ):
-                raise KeyError(f"Unknown ask_id {ask_id} for invocation {invocation_id}")
-            if mail.kind != "ask":
-                raise ValueError(f"Message {ask_id} is not a worker ask")
-            if not self.sidecar.accepts_ask_reply(invocation_id, ask_id):
-                if mail.status == "pending":
-                    with suppress(Exception):
-                        self.mail_db.close_ask(ask_id)
-                    raise ValueError(f"Ask {ask_id} is already closed")
-                raise ValueError(f"Ask {ask_id} is already {mail.status}")
-            replied = self.mail_db.reply_ask(ask_id, message, boss_key)
-            self.sidecar.deliver_ask_reply(invocation_id, ask_id, replied.reply_text or message)
-            return {
-                "invocation_id": invocation_id,
-                "mode": mode,
-                "ask_id": ask_id,
-                "delivery_status": "replied",
-            }
-        self._require_running(invocation_id)
-        if mode == "queue":
+            return self._reply_ask(
+                invocation_id=invocation_id,
+                workspace_id=workspace_id,
+                boss_key=boss_key,
+                ask_id=ask_id,
+                message=message,
+            )
+        if not boss_bot_only:
+            self._require_running(invocation_id)
+
+        def enqueue(exc: ValueError | None = None) -> dict[str, object]:
             queued = self.queue.enqueue(
                 invocation_id=invocation_id,
                 workspace_id=workspace_id,
                 manager_session_id=manager_session_id,
                 authorized_by=boss_key,
                 message=message,
-                source="queue",
+                source="queue" if exc is None else "steer_fallback",
             )
-            return {
+            receipt: dict[str, object] = {
                 "invocation_id": invocation_id,
                 "mode": mode,
                 "delivery_status": "queued",
                 "queue_id": queued.queue_id,
                 "queue_depth": self.queue.pending_count(invocation_id),
-                "authorized_by": queued.authorized_by,
+                "takes_effect": "next_turn",
+                "next": "Call wait to receive the current result and any queued continuation.",
             }
-        try:
-            audit = await self._conversations.manager.steer(invocation_id, message)
-            return {
-                "invocation_id": invocation_id,
-                "mode": mode,
-                "delivery_status": "delivered_to_runtime",
-                "sent_at": audit["sent_at"],
-            }
-        except (SteerUnsupportedError, SteerBlockedByPromptError) as exc:
-            if fallback == "queue":
-                queued = self.queue.enqueue(
-                    invocation_id=invocation_id,
-                    workspace_id=workspace_id,
-                    manager_session_id=manager_session_id,
-                    authorized_by=boss_key,
-                    message=message,
-                    source="steer_fallback",
+            if exc is None:
+                receipt["authorized_by"] = queued.authorized_by
+            else:
+                receipt.update(fallback_used="queue", fallback_reason=str(exc))
+            return receipt
+
+        if mode == "queue":
+            return enqueue()
+        task_id = self._conversations.task_invocations[invocation_id][1]
+        with self._track_in_flight_steer(invocation_id):
+            try:
+                audit = await self._conversations.manager.steer(
+                    invocation_id, message, task_id=task_id
                 )
-                return {
-                    "invocation_id": invocation_id,
-                    "mode": mode,
-                    "delivery_status": "queued",
-                    "fallback_used": "queue",
-                    "fallback_reason": str(exc),
-                    "queue_id": queued.queue_id,
-                    "queue_depth": self.queue.pending_count(invocation_id),
-                }
-            raise ValueError(str(exc)) from exc
+            except (
+                SteerUnsupportedError,
+                SteerBlockedByPromptError,
+                SteerAwaitingDelegatesError,
+                SteerRejectedError,
+            ) as exc:
+                if fallback == "queue":
+                    self._require_task_owner(invocation_id, manager_session_id)
+                    return enqueue(exc)
+                raise
+            history_saved = self._conversations.save_steer(record, task_id, audit)
+        return _steer_receipt(invocation_id, audit, history_saved)
 
     def _require_running(self, invocation_id: str) -> None:
         if invocation_id not in self._conversations.manager.active_ids():
@@ -516,6 +602,7 @@ class CollabHub:
         result: InvocationResult,
     ) -> None:
         """Revoke worker channel and either auto-continue queued turns or void them explicitly."""
+        await self.wait_for_steers(invocation_id)
         spec = self.sidecar.take_channel_spec(invocation_id)
         self.revoke_worker_channel(invocation_id)
         if self.queue.pending_count(invocation_id) == 0:
@@ -615,6 +702,8 @@ class CollabHub:
                 )
                 self.delegation.bind_conversation(started.invocation_id, started.conversation_id)
             self.queue.transfer(invocation_id, started.invocation_id)
+            if self.is_boss_bot_invocation(invocation_id):
+                self._boss_bot_invocations.add(started.invocation_id)
             self.continuations[invocation_id] = {
                 "next_invocation_id": started.invocation_id,
                 "queue_id": queued.queue_id,
