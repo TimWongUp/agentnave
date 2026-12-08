@@ -37,6 +37,10 @@ from agentnave.t3 import reset_t3_mode_cache
 
 BOSS = "boss-warm"
 ENV_NAMES = sorted([ENV_ENDPOINT, ENV_AUTH, ENV_DROPBOX, ENV_PYTHON])
+_POSIX_AGY_CLEAN = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Antigravity clean accounts are unsupported on Windows (ADR-0144)",
+)
 
 
 def _payload(value: object) -> dict[str, Any]:
@@ -223,6 +227,7 @@ async def _assert_idle(sidecar: WorkerSidecar, token: str) -> None:
     assert refused.value.status == 401
 
 
+@_POSIX_AGY_CLEAN
 @pytest.mark.asyncio
 async def test_bot_resume_reuses_kept_process_and_its_idle_channel(
     tmp_path: Path,
@@ -276,6 +281,7 @@ async def test_bot_resume_reuses_kept_process_and_its_idle_channel(
             await sidecar.dispatch_action(None, token, {"action": "note", "body": "x"})
 
 
+@_POSIX_AGY_CLEAN
 @pytest.mark.asyncio
 async def test_queued_turn_and_room_resume_reuse_the_kept_process(
     tmp_path: Path,
@@ -344,6 +350,7 @@ _TREE = {
 }
 
 
+@_POSIX_AGY_CLEAN
 @pytest.mark.asyncio
 async def test_sleeping_parent_stays_warm_and_wakes_on_its_process(
     tmp_path: Path,
@@ -387,6 +394,7 @@ async def test_sleeping_parent_stays_warm_and_wakes_on_its_process(
         assert manager.warm_channel_auth("antigravity", lead_session) == token
 
 
+@_POSIX_AGY_CLEAN
 @pytest.mark.asyncio
 async def test_cancelled_sleeping_parent_is_evicted_and_relay_child_leaves_the_pool(
     tmp_path: Path,
@@ -517,6 +525,7 @@ async def test_isolated_channel_is_destroyed_on_revoke(tmp_path: Path) -> None:
         await sidecar.close()
 
 
+@_POSIX_AGY_CLEAN
 @pytest.mark.asyncio
 async def test_channel_stays_closed_before_launch_and_during_warm_pool_sampling(
     tmp_path: Path,
@@ -713,6 +722,7 @@ async def test_stale_dropbox_poller_does_not_steal_next_turn_request(
         await sidecar.close()
 
 
+@_POSIX_AGY_CLEAN
 @pytest.mark.asyncio
 async def test_activate_turn_cleanup_failure_fails_launch_and_evicts_kept_process(
     tmp_path: Path,
@@ -842,6 +852,7 @@ async def test_cancelled_register_keeps_dropbox_lock_until_clear_thread_exits(
         await sidecar.close()
 
 
+@_POSIX_AGY_CLEAN
 @pytest.mark.asyncio
 async def test_memory_import_and_dream_and_non_channel_keep_warm_false_skip_warm_pool(
     tmp_path: Path,
@@ -1010,6 +1021,7 @@ async def test_inflight_dropbox_write_holds_lock_and_revoke_clears_idle_outbox(
         await sidecar.close()
 
 
+@_POSIX_AGY_CLEAN
 @pytest.mark.asyncio
 async def test_pause_turn_closes_pending_ask_and_refuses_reply_during_warm_sampling(
     tmp_path: Path,
