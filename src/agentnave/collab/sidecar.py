@@ -264,6 +264,7 @@ class _ChannelSlot:
     active_binding: WorkerBinding | None = None
     kept_owner: object | None = None
     dropbox_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    pending_destroy: bool = False
 
 
 class SidecarError(ValueError):
@@ -361,6 +362,7 @@ class WorkerSidecar:
         self._bindings: dict[str, WorkerBinding] = {}
         self._slots: dict[str, _ChannelSlot] = {}
         self._token_to_slot: dict[str, _ChannelSlot] = {}
+        self._clearing_channels: set[str] = set()
         self._retained_specs: dict[str, ChannelSpec] = {}
         self._latest_milestones: dict[str, dict[str, object]] = {}
         self._notified_asks: set[str] = set()
@@ -378,7 +380,9 @@ class WorkerSidecar:
 
     def restart_safe(self) -> bool:
         # Retained specs after revoke matter only to queued turns, which already block restart.
-        return all(binding.bot_memory is None for binding in self._bindings.values())
+        return not self._clearing_channels and all(
+            binding.bot_memory is None for binding in self._bindings.values()
+        )
 
     def allows_ask(self, invocation_id: str | None) -> bool:
         binding = self._bindings.get(invocation_id or "")
@@ -508,7 +512,9 @@ class WorkerSidecar:
         if slot is None:
             channel_id = (
                 invocation_id
-                if SAFE_DROP_ID.fullmatch(invocation_id) and invocation_id not in self._slots
+                if SAFE_DROP_ID.fullmatch(invocation_id)
+                and invocation_id not in self._slots
+                and invocation_id not in self._clearing_channels
                 else uuid.uuid4().hex
             )
             dropbox_dir, managed_parent = ensure_dropbox_dir(
@@ -577,18 +583,29 @@ class WorkerSidecar:
         except TimeoutError:
             return None
         clear_task: asyncio.Task[bool] | None = None
-        lock_handed_off = False
+        lock_owned_by_clear = False
+
+        async def _run_clear() -> bool:
+            try:
+                return await asyncio.to_thread(
+                    clear_dropbox_contents, candidate.dropbox_dir, candidate.managed_parent
+                )
+            finally:
+                if candidate.pending_destroy:
+                    with suppress(OSError, ValueError):
+                        cleanup_invocation_dropbox(candidate.dropbox_dir, candidate.managed_parent)
+                self._clearing_channels.discard(candidate.channel_id)
+                if lock_owned_by_clear:
+                    candidate.dropbox_lock.release()
+
         try:
             if (
                 self._reusable_slot(reuse_token, workspace_id, memory_dirs, isolated_root)
                 is not candidate
             ):
                 return None
-            clear_task = asyncio.create_task(
-                asyncio.to_thread(
-                    clear_dropbox_contents, candidate.dropbox_dir, candidate.managed_parent
-                )
-            )
+            self._clearing_channels.add(candidate.channel_id)
+            clear_task = asyncio.create_task(_run_clear())
             self._bg_tasks.add(clear_task)
             clear_task.add_done_callback(self._bg_tasks.discard)
             cleaned = await asyncio.shield(clear_task)
@@ -618,9 +635,8 @@ class WorkerSidecar:
             if clear_task is not None and not clear_task.done():
                 # Hold dropbox_lock until the background cleanup thread actually finishes so a
                 # cancelled register() never lets a later turn overlap with the still-running clear.
-                lock_handed_off = True
-                clear_task.add_done_callback(lambda _done: candidate.dropbox_lock.release())
-            if not lock_handed_off:
+                lock_owned_by_clear = True
+            else:
                 candidate.dropbox_lock.release()
 
     def _reusable_slot(
@@ -688,6 +704,9 @@ class WorkerSidecar:
             del self._token_to_slot[slot.token]
         slot.kept_owner = None
         unregister_ephemeral_secret(slot.token)
+        if slot.channel_id in self._clearing_channels:
+            slot.pending_destroy = True
+            return
         with suppress(OSError, ValueError):
             cleanup_invocation_dropbox(slot.dropbox_dir, slot.managed_parent)
 

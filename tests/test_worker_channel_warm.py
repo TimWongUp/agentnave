@@ -802,6 +802,7 @@ async def test_cancelled_register_keeps_dropbox_lock_until_clear_thread_exits(
         cancelled_reg.cancel()
         with pytest.raises(asyncio.CancelledError):
             await cancelled_reg
+        assert not sidecar.restart_safe()
 
         env2 = await sidecar.register(
             invocation_id="inv-2",
@@ -811,8 +812,31 @@ async def test_cancelled_register_keeps_dropbox_lock_until_clear_thread_exits(
         )
         assert env2[ENV_AUTH] != tok1
         assert env2[ENV_DROPBOX] != env1[ENV_DROPBOX]
-        clear_release.set()
         sidecar.revoke("inv-2")
+
+        # Even if the kept process ends while the old cleanup thread is still active, a new turn
+        # with the exact same invocation_id must not reuse the clearing directory, and the old
+        # directory is removed once the cleanup thread exits.
+        sidecar.detach_kept_process(tok1, owner)
+        assert not sidecar.restart_safe()
+        env3 = await sidecar.register(
+            invocation_id="inv-1",
+            workspace_id="ws",
+            conversation_id="c",
+        )
+        assert env3[ENV_DROPBOX] != env1[ENV_DROPBOX]
+        drop3 = Path(env3[ENV_DROPBOX])
+        (drop3 / "inbox" / "fresh.json").write_text(
+            json.dumps({"token": env3[ENV_AUTH], "payload": {"action": "note", "body": "ok"}}),
+            encoding="utf-8",
+        )
+        clear_release.set()
+        await _until(sidecar.restart_safe, timeout=5.0)
+        assert not Path(env1[ENV_DROPBOX]).exists()
+        reply3 = drop3 / "outbox" / "fresh.json"
+        await _until(reply3.is_file, timeout=5.0)
+        assert json.loads(reply3.read_text(encoding="utf-8")).get("ok") is True
+        sidecar.revoke("inv-1")
     finally:
         clear_release.set()
         await sidecar.close()
