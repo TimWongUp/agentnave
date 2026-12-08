@@ -62,6 +62,7 @@ class Terminal:
     # Declared here: Windows type checking treats the POSIX-only __init__ as unreachable.
     screen: Screen
     outgoing: bytearray
+    _cursor_replies: bytearray
     master: int
     process: subprocess.Popen[bytes]
     groups: set[int]

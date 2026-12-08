@@ -2503,6 +2503,7 @@ def test_terminal_poll_write_false_does_not_flush_enter_into_dialog_and_pause_re
 ):
     """V-F1: poll(write=False) reads a freshly drawn menu without flushing outgoing \\r,
     and on_dialog_pause cancels pending/retry Enter so a stale timer never blind-submits."""
+    assert sys.platform != "win32"
     import select
 
     master, slave = os.openpty()
