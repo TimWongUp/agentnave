@@ -602,11 +602,20 @@ class Transcript:
         return rows, offset
 
 
+# Box-drawing runs (Claude Code's dialog borders) read as words to `.split()` and drown the
+# excerpt in line characters; blank them before flattening the screen.
+_BORDER_RUN = re.compile(r"[\u2500-\u259f\u23ba-\u23bd]+")
+
+
 def blocked(turn: Turn, reason: str, screen: str = "") -> None:
-    excerpt = " ".join(screen.split())[-600:]
     turn.error = f"permission required: Claude interactive runtime blocked: {reason}"
+    excerpt = " ".join(_BORDER_RUN.sub(" ", screen).split())[-600:]
     if excerpt:
-        turn.error += f". Screen: {excerpt}"
+        # Keep the screen out of `.error`: phrases like "usage limit" or "API Usage Billing" that
+        # scroll past could make provider_health cool the account as a quota or billing block.
+        warning = f"Claude interactive runtime screen: {excerpt}"
+        if warning not in turn.warnings:
+            turn.warnings.append(warning)
 
 
 def unauthenticated(turn: Turn) -> None:

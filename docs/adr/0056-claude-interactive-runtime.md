@@ -3,6 +3,7 @@
 - 状态：部分修订
 - 日期：2026-11-04
 - 修订（2026-12-03）：去掉 `-p` 派发路径、App「交互模式」开关与 `interactive` 选项，Claude 派发在所有平台只走交互模式；`claude -p /usage` 额度查询不是派发，保持不变。
+- 修订（2026-12-08）：从摘要恢复框改为与冷恢复框一致按 `Esc` 原样恢复并记入 `warnings`（Claude Code 2.1.316–2.1.337 已核实 `Esc` 等同 dismiss），同步 `yetone/magpie`（MIT，commits `6d80765ef`、`180ef1abb`、`34eb9db4d`、`85cdca969`、`e07ea01f3`、`7a7a01a0c`）的交互终端兼容加固。
 - 后台任务判定改用 `Stop.background_tasks` 并加等待提醒，派发说明改用户口吻，由 [ADR-0114](0114-tui-runtime-like-a-user.md) 修订。
 - 启动信任与外部导入确认修订见 [ADR-0078](0078-startup-confirmations.md)。
 - Windows 交互运行的修订见 [ADR-0086](0086-windows-claude-interactive.md)。
@@ -31,7 +32,7 @@ PTY 驱动交互 Claude Code 的 spike 已跑通：bracketed paste 投递任务�
   - 权限档位的确认框（完全放开档的免责框、自动档的启用确认）：用户在 App 选档位就是同意；helper 在自己的 `--settings` 里写 `skipDangerousModePermissionPrompt`、`skipAutoPermissionPrompt`，属于协议必需参数，不写用户配置。仍然出现就报 BLOCKED。
   - 项目 `.mcp.json` 的新服务确认框：`-p` 在已信任的目录里直接启动这些服务；helper 在自己的 `--settings` 里写 `enableAllProjectMcpServers`，不弹框，也不写用户配置。
   - 冷恢复额度框（「Resume this conversation? … will use about N% of your 5-hour usage limit」）：调用方传了 `session_id` 就是要续接，按 Esc 原样恢复，回执 `warnings` 写明闲置时长、token 数和额度百分比。
-  - 从摘要恢复框：报 BLOCKED。永不选摘要（会改上下文），永不选「不再询问」（会写用户配置）；能实测后再评估是否改为只选原样恢复。
+  - 从摘要恢复框：按 Esc 原样恢复完整会话，不压缩、不写用户配置，回执 `warnings` 注明，与冷恢复框一致。Claude Code 2.1.316–2.1.337 已核实 Esc 等同 dismiss（含 2.1.332 新文案 `Resuming from a summary uses less.`）；Esc 后仍停留则最多重试 3 次，仍停留才报 BLOCKED。
   - 登录或不认识的屏：报 BLOCKED，不按键。
   - 投递顺序：确认弹框已消失、输入框为空后粘贴；确认粘贴在输入框里后回车；回车后用 transcript 核对 user 行。
 - **运行阶段不按键**。弹框只经 hooks 应答（ADR-0057）。画面出现弹框而 hook 没收到，按通道异常报 BLOCKED；hook 待答期间不向终端写任何键。
@@ -60,4 +61,4 @@ PTY 驱动交互 Claude Code 的 spike 已跑通：bracketed paste 投递任务�
 
 ## 尚未真实验收
 
-用户在 2026-11-05 定为默认打开，以下情形尚未真实验收，出现时按上面的规则报 BLOCKED 或按现有映射处理：真实限流菜单（只观察不操作）；auto 模式分类器连续拦截后的恢复提示；冷恢复额度框原样恢复后的完整回合；从摘要恢复框；Linux。
+用户在 2026-11-05 定为默认打开，以下情形尚未真实验收，出现时按上面的规则报 BLOCKED 或按现有映射处理：真实限流菜单（只观察不操作）；auto 模式分类器连续拦截后的恢复提示；冷恢复额度框原样恢复后的完整回合；从摘要恢复框按 Esc 原样恢复（仅静态核实 2.1.337 行为，尚未真机触发）；Linux。

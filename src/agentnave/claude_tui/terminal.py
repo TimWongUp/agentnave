@@ -173,9 +173,17 @@ class Terminal:
 def spawned_groups(root: int, *, session: int | None = None) -> set[int]:
     """Groups containing descendants of root, other than this helper's own group."""
     assert sys.platform != "win32"  # POSIX PTY runtime.
-    listing = subprocess.run(
-        ["ps", "-A", "-o", "pid=,ppid=,pgid="], capture_output=True, text=True, check=False
-    ).stdout
+    try:
+        listing = subprocess.run(
+            ["ps", "-A", "-o", "pid=,ppid=,pgid="],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+        ).stdout
+    except (subprocess.TimeoutExpired, OSError):
+        # A wedged ps must not hang cleanup; the tree is best-effort here.
+        return set()
     children: dict[int, list[int]] = {}
     groups: dict[int, int] = {}
     for line in listing.splitlines():
