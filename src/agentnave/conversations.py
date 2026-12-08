@@ -1638,6 +1638,7 @@ class Conversations(ConversationStore):
                 "elapsed_ms": 0,
                 "error": None,
                 "prompts": [],
+                "steers": [],
                 "time": now(),
                 "turn_index": (previous.turn_index or 1) + 1,
                 "isolation_facts": None,
@@ -1651,6 +1652,7 @@ class Conversations(ConversationStore):
         try:
             result = await self.manager.wait(invocation_id)
             assert result is not None
+            await self.collab.wait_for_steers(invocation_id)
             # A delegating bot's later turns append their own task records (ADR-0144 §8).
             if (located := self.task_invocations.get(invocation_id)) is not None:
                 task_id = located[1]

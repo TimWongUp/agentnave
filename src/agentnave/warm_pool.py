@@ -199,6 +199,7 @@ class KeptProcess:
     # Called once when the process ends, however it ends (ADR-0146 channel slots).
     on_end: Callable[[KeptProcess], None] | None = None
     _ended: bool = False
+    turn_seq: int = 0
 
     @property
     def pid(self) -> int | None:

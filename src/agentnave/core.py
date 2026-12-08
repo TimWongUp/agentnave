@@ -23,7 +23,7 @@ from typing import IO
 
 from agentnave import accounts, provider_health
 from agentnave.adapters import ProviderAdapter, get_adapter
-from agentnave.adapters.base import AdapterHooks, PreparedCommand, parse_json_object
+from agentnave.adapters.base import AdapterHooks, PreparedCommand, SteerAck, parse_json_object
 from agentnave.background_tasks import (
     BACKGROUND_WAIT_REMINDER_SECONDS,
     BackgroundTasksState,
@@ -156,6 +156,14 @@ class SteerBlockedByPromptError(ValueError):
     """Raised when a pending native prompt blocks live steer delivery."""
 
 
+class SteerAwaitingDelegatesError(ValueError):
+    """The invocation is parked between provider turns, waiting for its children."""
+
+
+class SteerRejectedError(ValueError):
+    """The provider explicitly confirmed the message was not delivered."""
+
+
 type InvocationUpdate = InvocationResult | InvocationError | NativePrompt | WorkerAskNotice
 
 
@@ -189,6 +197,24 @@ def _apply_extra_env(
     if unkept is not None:
         unkept = replace(unkept, extra_env={**unkept.extra_env, **extra_env})
     return replace(prepared, extra_env={**prepared.extra_env, **extra_env}, unkept=unkept)
+
+
+def _keep_steer_stdin_open(prepared: PreparedCommand) -> PreparedCommand:
+    unkept = prepared.unkept
+    if unkept is not None and not unkept.keep_stdin_open:
+        unkept = replace(unkept, keep_stdin_open=True)
+    return replace(prepared, keep_stdin_open=True, unkept=unkept)
+
+
+def _apply_steer_ack(entry: dict[str, object], ack: SteerAck) -> None:
+    if ack.status == "accepted":
+        entry.update(
+            delivery_status="delivered_to_runtime",
+            accepted_at=datetime.now(UTC).isoformat(),
+            provider_ref=ack.provider_ref,
+        )
+    else:
+        entry.update(delivery_status="rejected", reason=ack.reason)
 
 
 @dataclass(slots=True)
@@ -250,7 +276,15 @@ class _InvocationRecord:
         default_factory=lambda: deque[WorkerAskNotice]()
     )
     supports_steer: bool = False
-    encode_steer: Callable[[str], bytes] | None = None
+    stdin_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    steer_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    turn_seq: int = 1
+    steer_waiters: dict[str, asyncio.Future[SteerAck | None]] = field(
+        default_factory=dict[str, asyncio.Future[SteerAck | None]]
+    )
+    unknown_steers: dict[str, dict[str, object]] = field(
+        default_factory=dict[str, dict[str, object]]
+    )
     steer_audit: list[dict[str, object]] = field(default_factory=lambda: [])
     private_secrets: tuple[str, ...] = ()
     awaiting_delegates: bool = False
@@ -339,13 +373,40 @@ class _InvocationRecord:
         if was_waiting != self.background_wait.waiting:
             self.progress.hold()
 
-    def observe_event(self, line: bytes, adapter: ProviderAdapter) -> None:
+    def finish_steers(self) -> None:
+        self.terminal_event.set()
+        for waiter in self.steer_waiters.values():
+            if not waiter.done():
+                waiter.set_result(None)
+        self.unknown_steers.clear()
+
+    def observe_event(
+        self,
+        line: bytes,
+        adapter: ProviderAdapter,
+        on_late_steer_ack: Callable[[dict[str, object]], None] | None = None,
+    ) -> None:
         event = parse_json_object(line.decode(errors="replace"))
         if event is None:
             return
+        if self.supports_steer and (ack := adapter.steer_ack_event(event)) is not None:
+            if not self.terminal_event.is_set():
+                if ack.reason:
+                    ack = replace(
+                        ack,
+                        reason=mask_secrets(mask_values(ack.reason, self.private_secrets))[:500],
+                    )
+                if (waiter := self.steer_waiters.get(ack.steer_id)) is not None:
+                    if not waiter.done():
+                        waiter.set_result(ack)
+                elif (entry := self.unknown_steers.pop(ack.steer_id, None)) is not None:
+                    _apply_steer_ack(entry, ack)
+                    if on_late_steer_ack is not None:
+                        on_late_steer_ack(entry)
+            return
         self.last_event_at = time.monotonic()
         if adapter.terminal_event(event):
-            self.terminal_event.set()
+            self.finish_steers()
         # Once the final outcome is known, the task's end is reported once by its settlement;
         # a blocker in that outcome is not announced as a running blocker first.
         finished = self.terminal_event.is_set()
@@ -670,6 +731,7 @@ def _start_run_io(
     supervised: SupervisedProcess,
     bg_reminder_task: asyncio.Task[None],
     progress_task: asyncio.Task[None],
+    on_late_steer_ack: Callable[[dict[str, object]], None],
     kept: KeptProcess | None = None,
 ) -> _RunIO:
     """Start one run's readers, stdin writer and guards. A kept process runs one turn: its
@@ -684,7 +746,7 @@ def _start_run_io(
             process.stdout,
             _MAX_STDOUT_BYTES,
             output_exceeded,
-            lambda line: record.observe_event(line, adapter),
+            lambda line: record.observe_event(line, adapter, on_late_steer_ack),
             prepared.capture_line or (_retain_line if kept is not None else None),
             prepared.skip_oversized_line,
             event_limit=_MAX_EVENT_BYTES,
@@ -708,6 +770,7 @@ def _start_run_io(
         _write_stdin(
             process.stdin,
             prepared.stdin,
+            record.stdin_lock,
             keep_open=prepared.keep_stdin_open or kept is not None,
         )
     )
@@ -851,6 +914,7 @@ class InvocationManager:
         self._closed = False
         self.on_forget: Callable[[str], None] | None = None
         self.on_prompt_change: Callable[[str], None] | None = None
+        self.on_late_steer_ack: Callable[[str, dict[str, object]], None] | None = None
         self.on_inbox_change: Callable[[], None] | None = None
         # Told when a process is about to be kept between turns and when a kept one ends, so
         # its worker channel slot lives exactly as long (ADR-0146).
@@ -1006,8 +1070,8 @@ class InvocationManager:
             prepared = prepared if prepared is not None else self.prepare(request)
             prepared = _apply_extra_env(prepared, extra_env)
             supports_steer = adapter.supports_steer(request)
-            if supports_steer and not prepared.keep_stdin_open:
-                prepared = replace(prepared, keep_stdin_open=True)
+            if supports_steer:
+                prepared = _keep_steer_stdin_open(prepared)
             invocation_id = reserved_id or str(uuid.uuid4())
             private_secrets = _extract_private_secrets(extra_env)
             record = _InvocationRecord(
@@ -1019,7 +1083,6 @@ class InvocationManager:
                 isolated=isolated,
                 keep_warm=keep_warm,
                 supports_steer=supports_steer,
-                encode_steer=adapter.encode_steer if supports_steer else None,
                 private_secrets=private_secrets,
                 on_cancel=on_cancel,
             )
@@ -1076,6 +1139,9 @@ class InvocationManager:
             for invocation_id, record in self._records.items()
             if record.task is not None and not record.task.done()
         }
+
+    def restart_safe(self) -> bool:
+        return not any(record.steer_lock.locked() for record in self._records.values())
 
     def running_cli_ids(self) -> set[str]:
         """Active invocations currently occupying a CLI slot (excludes parents sleeping on children)."""
@@ -1383,9 +1449,14 @@ class InvocationManager:
         answers: dict[str, str] | None = None,
     ) -> NativePrompt:
         record = self._record(invocation_id)
-        if record.task is None or record.task.done() or record.phase == InvocationPhase.STOPPING:
-            raise ValueError("invocation has ended or is stopping; its prompts are closed")
-        return await record.prompts.answer(prompt_id, decision, reason, answers)
+        async with record.stdin_lock:
+            if (
+                record.task is None
+                or record.task.done()
+                or record.phase == InvocationPhase.STOPPING
+            ):
+                raise ValueError("invocation has ended or is stopping; its prompts are closed")
+            return await record.prompts.answer(prompt_id, decision, reason, answers)
 
     def notify_worker_ask(self, invocation_id: str, notice: WorkerAskNotice) -> None:
         record = self._records.get(invocation_id)
@@ -1407,41 +1478,85 @@ class InvocationManager:
     def steer_audit(self, invocation_id: str) -> list[dict[str, object]]:
         return list(self._record(invocation_id).steer_audit)
 
-    async def steer(self, invocation_id: str, message: str) -> dict[str, object]:
-        """Deliver a live steer frame when the adapter supports it and no native prompt is pending."""
+    async def steer(
+        self, invocation_id: str, message: str, *, timeout: float = 5.0, task_id: str | None = None
+    ) -> dict[str, object]:
+        """Send one steer and wait for a matching ACK without timing out its audit entry."""
         record = self._record(invocation_id)
-        if record.task is None or record.task.done() or record.phase == InvocationPhase.STOPPING:
-            raise ValueError("invocation has ended or is stopping")
-        if record.prompts.pending():
-            raise SteerBlockedByPromptError(
-                "A native CLI prompt is pending; answer it first instead of steering into the prompt channel"
-            )
-        if not record.supports_steer or record.encode_steer is None:
-            raise SteerUnsupportedError(
-                f"Provider {record.request.provider} does not declare live steer support"
-            )
-        process = record.process
-        if process is None or process.stdin is None or process.stdin.is_closing():
-            raise SteerUnsupportedError("Runtime stdin channel is not open for live steer")
-        encoded = record.encode_steer(message)
-        process.stdin.write(encoded)
-        await process.stdin.drain()
-        entry: dict[str, object] = {
-            "sent_at": datetime.now(UTC).isoformat(),
-            "message": mask_secrets(message)[:500],
-            "delivery_status": "delivered_to_runtime",
-        }
-        record.steer_audit.append(entry)
-        return entry
+        turn = record.terminal_event
+        async with record.steer_lock:
+            async with record.stdin_lock:
+                if record.task is None or record.task.done() or record.cancel_event.is_set():
+                    raise ValueError("invocation has ended or is stopping")
+                if record.awaiting_delegates:
+                    raise SteerAwaitingDelegatesError("Invocation is awaiting delegated children")
+                if record.phase == InvocationPhase.STOPPING:
+                    raise ValueError("invocation has ended or is stopping")
+                if record.prompts.pending():
+                    raise SteerBlockedByPromptError(
+                        "A native CLI prompt is pending; answer it before sending a live steer"
+                    )
+                if not record.supports_steer:
+                    raise SteerUnsupportedError(
+                        f"Provider {record.request.provider} does not declare live steer support"
+                    )
+                if record.terminal_event is not turn or turn.is_set():
+                    raise SteerRejectedError("Current turn has already ended")
+                stdin = record.process.stdin if record.process is not None else None
+                if record.phase != InvocationPhase.RUNNING or stdin is None or stdin.is_closing():
+                    raise SteerUnsupportedError("Runtime stdin channel is not open for live steer")
+                steer_id = uuid.uuid4().hex
+                encoded = get_adapter(record.request.provider).encode_steer(
+                    message, steer_id=steer_id, turn_seq=record.turn_seq
+                )
+                waiter = asyncio.get_running_loop().create_future()
+                record.steer_waiters[steer_id] = waiter
+                entry: dict[str, object] = {
+                    "steer_id": steer_id,
+                    "task_id": task_id,
+                    "sent_at": datetime.now(UTC).isoformat(),
+                    "message": mask_secrets(mask_values(message, record.private_secrets))[:500],
+                    "delivery_status": "delivery_unknown",
+                }
+                deadline = asyncio.get_running_loop().time() + timeout
+                try:
+                    async with asyncio.timeout_at(deadline):
+                        stdin.write(encoded)
+                        await stdin.drain()
+                except (OSError, TimeoutError):
+                    wait_for_ack = False
+                except BaseException:
+                    record.steer_waiters.pop(steer_id)
+                    raise
+                else:
+                    wait_for_ack = True
+            try:
+                if wait_for_ack:
+                    async with asyncio.timeout_at(deadline):
+                        await asyncio.shield(waiter)
+            except TimeoutError:
+                pass
+            finally:
+                record.steer_waiters.pop(steer_id)
+            ack = waiter.result() if waiter.done() else None
+            if ack is not None:
+                if ack.status == "rejected":
+                    raise SteerRejectedError(ack.reason or "provider rejected live steer")
+                _apply_steer_ack(entry, ack)
+            elif not turn.is_set():
+                record.unknown_steers[steer_id] = entry
+            record.steer_audit.append(entry)
+            return entry
 
     async def cancel(self, invocation_id: str) -> InvocationResult:
         record = self._record(invocation_id)
         record.phase = InvocationPhase.STOPPING
         for prompt in record.prompts.pending():
             try:
-                await record.prompts.answer(
-                    prompt.prompt_id, "deny", "Invocation cancelled", None, cancel=True
-                )
+                async with record.stdin_lock:
+                    await record.prompts.answer(
+                        prompt.prompt_id, "deny", "Invocation cancelled", None, cancel=True
+                    )
             except (OSError, ValueError):
                 logging.getLogger(__name__).exception(
                     "Could not deliver native prompt cancellation"
@@ -1623,8 +1738,8 @@ class InvocationManager:
                     locked_session = next_request.session_id if held_claim is not None else None
                 next_prepared = self.prepare(next_request)
                 next_prepared = _apply_extra_env(next_prepared, continuation.extra_env)
-                if record.supports_steer and not next_prepared.keep_stdin_open:
-                    next_prepared = replace(next_prepared, keep_stdin_open=True)
+                if record.supports_steer:
+                    next_prepared = _keep_steer_stdin_open(next_prepared)
                 record.reset_for_next_turn(
                     next_request,
                     session_id=next_request.session_id or next_prepared.session_id,
@@ -1765,6 +1880,9 @@ class InvocationManager:
             supervised, kept = launched.supervised, launched.kept
             prepared, scratch = launched.prepared, launched.scratch
             process = supervised.process
+            if kept is not None:
+                kept.turn_seq += 1
+            record.turn_seq = kept.turn_seq if kept is not None else 1
             record.process = process
             if prepared.keep_stdin_open:
                 record.prompts.writer = process.stdin
@@ -1790,7 +1908,14 @@ class InvocationManager:
                 )
             )
             io = _start_run_io(
-                record, adapter, prepared, supervised, bg_reminder_task, progress_task, kept
+                record,
+                adapter,
+                prepared,
+                supervised,
+                bg_reminder_task,
+                progress_task,
+                lambda entry: self._late_steer_ack(invocation_id, entry),
+                kept,
             )
             tasks.extend(io.tasks)
 
@@ -1805,6 +1930,7 @@ class InvocationManager:
                 InvocationError("launch_error", str(exc)),
             )
         finally:
+            record.finish_steers()
             try:
                 try:
                     if record.kept is not None:
@@ -1834,6 +1960,10 @@ class InvocationManager:
                     record.process = None
                     record.tool_names.clear()
                     record.prompts.close()
+
+    def _late_steer_ack(self, invocation_id: str, entry: dict[str, object]) -> None:
+        if self.on_late_steer_ack is not None:
+            self.on_late_steer_ack(invocation_id, entry)
 
     def _command_for(
         self, record: _InvocationRecord, prepared: PreparedCommand
@@ -2240,19 +2370,20 @@ async def _read_filtered(
 
 
 async def _write_stdin(
-    writer: asyncio.StreamWriter, data: bytes | None, *, keep_open: bool = False
+    writer: asyncio.StreamWriter, data: bytes | None, lock: asyncio.Lock, *, keep_open: bool = False
 ) -> None:
-    try:
-        if data is not None:
-            writer.write(data)
-            await writer.drain()
-    except (BrokenPipeError, ConnectionResetError):
-        pass
-    finally:
-        if not keep_open:
-            writer.close()
-            with suppress(BrokenPipeError, ConnectionResetError):
-                await writer.wait_closed()
+    async with lock:
+        try:
+            if data is not None:
+                writer.write(data)
+                await writer.drain()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            if not keep_open:
+                writer.close()
+                with suppress(BrokenPipeError, ConnectionResetError):
+                    await writer.wait_closed()
 
 
 async def _end_streams(

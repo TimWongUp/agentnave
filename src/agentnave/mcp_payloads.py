@@ -164,6 +164,7 @@ class InvocationFields(DeliveryFields):
     voided_queue: NotRequired[list[dict[str, object]]]
     queued_continuation: NotRequired[dict[str, object]]
     queue_depth: NotRequired[int]
+    supports_steer: NotRequired[bool]
     output_age_ms: NotRequired[int]
     progress_heads: NotRequired[list[str]]
     progress_age_ms: NotRequired[int]

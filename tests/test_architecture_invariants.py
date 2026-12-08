@@ -477,7 +477,6 @@ def test_skills_and_rules_do_not_reference_removed_mcp_tools() -> None:
 _NON_RESTART_GATING_RUNTIME_ATTRS = frozenset(
     {
         "transport_snapshots",  # ephemeral per-call delivery snapshots
-        "manager",  # active invocations reported directly in list_invocations["invocations"]
         "active_inbox_waits",  # live call-scoped wait sets (blocked by in-flight RPCs)
         "active_waits",  # live call-scoped wait counters (blocked by in-flight RPCs)
         "cancelling",  # active cancel RPC markers
@@ -495,12 +494,13 @@ _NON_RESTART_GATING_RUNTIME_ATTRS = frozenset(
 # drop it. Live invocations gate the swap through list_invocations["invocations"].
 _AUDITED_INVOCATION_MANAGER_ATTRS = frozenset(
     {
-        "_records",  # live invocations, reported in list_invocations["invocations"]
+        "_records",  # live invocations and in-flight steer writes checked by restart_safe()
         "_pool",  # kept idle processes: retained only for reuse, safe to cold start
         "_seq",  # per-process event ordering counter
         "_closed",  # shutdown flag
         "on_forget",  # wiring callback set by the runtime
         "on_prompt_change",  # wiring callback set by the runtime
+        "on_late_steer_ack",  # wiring callback set by the runtime to update saved history
         "on_inbox_change",  # wiring callback set by the runtime
         "on_warm_admit",  # wiring callback set by the runtime (worker channel slots)
         "on_warm_end",  # wiring callback set by the runtime (worker channel slots)

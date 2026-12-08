@@ -607,7 +607,9 @@ def test_codex_fixed_permissions_keep_an_app_server_on_every_turn(tmp_path: Path
             # app-server bridge, ended with its turn.
             unkept = prepared.unkept
             assert unkept is not None and not unkept.keep_alive and unkept.unkept is None
-            assert unkept.argv == prepared.argv and unkept.stdin == prepared.stdin
+            assert _bridge_flags(unkept) == _bridge_flags(prepared)
+            assert _app_server(unkept) == _app_server(prepared)
+            assert unkept.stdin == prepared.stdin
             if mode == "approve-for-me":
                 assert _app_server(prepared)[2:] == (
                     "--config",
@@ -860,7 +862,10 @@ def _bridge_flags(prepared: base.PreparedCommand) -> list[tuple[str, str]]:
         "-I",
         str(Path(codex.__file__).with_name("codex_app_server.py")),
     )
-    flags = argv[3 : argv.index("--")]
+    separator = argv.index("--")
+    assert argv[separator - 1] == ("--keep-alive" if prepared.keep_alive else "--one-shot")
+    assert prepared.keep_stdin_open
+    flags = argv[3 : separator - 1]
     return list(zip(flags[::2], flags[1::2], strict=True))
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -66,8 +67,28 @@ for line in sys.stdin:
         started = {} if os.environ.get("FAKE_CODEX_NO_TURN_ID") else {"id": turn}
         out({"id": message["id"], "result": {"turn": started}})
         out({"method": "turn/started", "params": {"threadId": thread, "turn": {"id": turn}}})
-        out({"id": "ask-1", "method": "item/commandExecution/requestApproval",
-             "params": {"threadId": thread, "turnId": turn, "itemId": "c1"}})
+        if not os.environ.get("FAKE_CODEX_STEER"):
+            out({"id": "ask-1", "method": "item/commandExecution/requestApproval",
+                 "params": {"threadId": thread, "turnId": turn, "itemId": "c1"}})
+    elif method == "turn/steer":
+        turn, _ = pending
+        params = message["params"]
+        assert params["threadId"] == thread and params["expectedTurnId"] == turn
+        text = params["input"][0]["text"]
+        for phase, reply in (("commentary", "working"), ("final_answer", text)):
+            out({"method": "item/completed", "params": {
+                "threadId": thread, "turnId": turn, "item": {
+                    "type": "agentMessage", "id": phase, "phase": phase, "text": reply}}})
+        # Deliver the notification first to exercise the bridge's ACK ordering barrier.
+        out({"method": "turn/completed", "params": {
+            "threadId": thread, "turn": {"id": turn, "status": "completed"}}})
+        time.sleep(0.05)
+        if text == "reject":
+            out({"id": message["id"], "error": {
+                "code": -32600, "message": "no active turn to steer"}})
+        else:
+            out({"id": message["id"], "result": {"turnId": turn}})
+        pending = None
     elif "id" in message and "method" not in message and pending is not None:
         turn, params = pending
         base = {"threadId": thread, "turnId": turn}
@@ -138,6 +159,122 @@ async def _codex(
     result = await manager.wait(manager.start(request), 30)
     assert result is not None
     return result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("keep_alive", [True, False])
+async def test_codex_bridge_steer_ack_order_idle_and_one_shot(
+    fake_codex: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, keep_alive: bool
+) -> None:
+    monkeypatch.setenv("FAKE_CODEX_STEER", "1")
+    adapter = codex.CodexAdapter()
+    prepared = adapter.prepare(
+        InvocationRequest("codex", "first", tmp_path, provider_options={"approve_for_me": True})
+    )
+    assert prepared.unkept is not None
+    command = prepared if keep_alive else prepared.unkept
+    assert command.keep_stdin_open
+    assert ("--keep-alive" if keep_alive else "--one-shot") in command.argv
+    process = await asyncio.create_subprocess_exec(
+        *command.argv, cwd=tmp_path, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE
+    )
+    stdin, stdout = process.stdin, process.stdout
+    assert stdin is not None and stdout is not None and command.stdin is not None
+
+    async def event() -> dict[str, Any]:
+        line = await asyncio.wait_for(stdout.readline(), 5)
+        assert line
+        return json.loads(line)
+
+    try:
+        stdin.write(command.stdin)
+        start = await event()
+        assert start["type"] == "thread.started"
+        assert (await event())["type"] == "turn.started"
+        stdin.write(adapter.encode_steer("stale", steer_id="stale", turn_seq=2))
+        assert await event() == {
+            "type": "agentnave_steer_ack",
+            "steer_id": "stale",
+            "status": "rejected",
+            "reason": "stale turn sequence",
+        }
+        text = "reject" if keep_alive else "steered final"
+        stdin.write(adapter.encode_steer(text, steer_id="first", turn_seq=1))
+        assert (await event())["item"]["text"] == "working"
+        assert (await event())["item"]["text"] == text
+        ack = await event()
+        assert ack["type"] == "agentnave_steer_ack" and ack["steer_id"] == "first"
+        if keep_alive:
+            assert (ack["status"], ack["reason"]) == ("rejected", "no active turn to steer")
+        else:
+            assert (ack["status"], ack["provider_ref"]) == ("accepted", "turn-1")
+        assert command.capture_line is not None
+        assert command.capture_line(json.dumps(ack).encode()) == b""
+        assert (await event())["type"] == "turn.completed"
+        assert _sent(fake_codex, "turn/steer") == [
+            {
+                "threadId": start["thread_id"],
+                "expectedTurnId": "turn-1",
+                "input": [{"type": "text", "text": text, "text_elements": []}],
+            }
+        ]
+        if keep_alive:
+            stdin.write(adapter.encode_steer("idle", steer_id="idle", turn_seq=1))
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(stdout.read(1), 0.15)
+            resumed = {"session_id": start["thread_id"], "cwd": str(tmp_path), "prompt": "second"}
+            stdin.write(json.dumps(resumed).encode() + b"\n")
+            assert (await event())["type"] == "thread.started"
+            assert (await event())["type"] == "turn.started"
+            stdin.write(adapter.encode_steer("second answer", steer_id="second", turn_seq=2))
+            assert (await event())["item"]["text"] == "working"
+            assert (await event())["item"]["text"] == "second answer"
+            assert (await event())["provider_ref"] == "turn-2"
+            assert (await event())["type"] == "turn.completed"
+            stdin.close()
+        assert await asyncio.wait_for(process.wait(), 5) == 0
+        assert await stdout.read() == b""
+    finally:
+        stdin.close()
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("run_kind", ["warm", "config", "isolated", "cold_resume"])
+async def test_codex_manager_steers_and_keeps_final_answer(
+    fake_codex: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run_kind: str
+) -> None:
+    monkeypatch.setenv("FAKE_CODEX_STEER", "1")
+    manager = InvocationManager()
+    request = InvocationRequest(
+        "codex",
+        "first",
+        tmp_path,
+        provider_options={} if run_kind == "config" else {"approve_for_me": True},
+    )
+    try:
+        session_id = "thread-existing" if run_kind == "cold_resume" else None
+        for seq in range(1, 3 if run_kind == "warm" else 2):
+            invocation_id = manager.start(
+                replace(request, session_id=session_id), isolated=run_kind == "isolated"
+            )
+            async with asyncio.timeout(5):
+                while (snapshot := manager.snapshot(invocation_id)).last_activity is None or (
+                    snapshot.last_activity.event_type != "turn.started"
+                ):
+                    await asyncio.sleep(0.01)
+            ack = await manager.steer(invocation_id, f"final {seq}")
+            assert ack["provider_ref"] == f"turn-{seq}"
+            assert ack["delivery_status"] == "delivered_to_runtime"
+            result = await manager.wait(invocation_id, 5)
+            assert result is not None and result.status is InvocationStatus.SUCCEEDED
+            assert result.output == f"final {seq}"
+            session_id = result.session_id
+        assert len([item for item in _logged(fake_codex) if "argv" in item]) == 1
+    finally:
+        await manager.shutdown()
 
 
 @pytest.mark.asyncio

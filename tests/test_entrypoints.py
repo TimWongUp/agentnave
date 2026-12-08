@@ -749,7 +749,9 @@ async def test_mcp_blocker_interrupts_default_wait_with_bounded_public_output(
             "start_agent",
             {"tasks": [{"provider": "claude", "prompt": "blocker"}], "cwd": str(tmp_path)},
         )
-        invocation_id = _payload(started.structured_content)["invocation_id"]
+        receipt = _payload(started.structured_content)
+        assert receipt["supports_steer"] is False
+        invocation_id = receipt["invocation_id"]
         # A later dispatch lists the blocker without taking it from wait.
         blocked = {"id": invocation_id, "kind": "task", "status": "execution_blocked"}
         async with asyncio.timeout(10):
@@ -772,6 +774,7 @@ async def test_mcp_blocker_interrupts_default_wait_with_bounded_public_output(
         payload = _first(response)
         assert payload["status"] == "running"
         assert payload["reason"] == "execution_blocked"
+        assert payload["supports_steer"] is False
         assert _payload(payload["error"])["code"] == "authentication_failed"
         assert "output" not in payload and "output_age_ms" not in payload
         assert "kind" in _payload(payload["activity"])
@@ -3699,6 +3702,11 @@ async def test_own_seats_stay_unpublished_and_recommend_refuses_while_off(
                 else EXPECTED_TOOLS
             )
             assert [tool.name for tool in tools.tools] == expected
+            if inactive == {"preset": "meetings"}:
+                refused = await client.call_tool(
+                    "send_to_agent", {"invocation_id": "any", "mode": "cancel_queue"}
+                )
+                assert refused.is_error and "without configured Bots" in str(refused.content)
             dumped = json.dumps([tool.model_dump() for tool in tools.tools])
             assert "CustomSeat" not in dumped and "recommendation" not in dumped
             start = next(tool for tool in tools.tools if tool.name == "start_agent")
@@ -7958,6 +7966,7 @@ for line in sys.stdin:
             list[dict[str, object]], _payload(started.structured_content)["results"]
         )
         assert receipt["account"] == "clean-codex"
+        assert receipt["supports_steer"] is True and default_receipt["supports_steer"] is True
         assert "account" not in default_receipt
         result = _first(await client.call_tool("wait", {"ids": [receipt["invocation_id"]]}))
         assert result["session_id"] == session_id

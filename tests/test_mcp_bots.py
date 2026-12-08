@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import pytest
 from mcp.client import Client
@@ -21,6 +21,10 @@ from agentnave.host import Host
 from agentnave.mcp_server import mcp
 from agentnave.retention import cleanup as cleanup_expired
 from agentnave.t3 import reset_t3_mode_cache
+
+
+def _meetings_mode(_host: Host) -> Literal["meetings"]:
+    return "meetings"
 
 
 def _payload(value: object) -> dict[str, Any]:
@@ -325,20 +329,56 @@ async def test_start_bot_conditional_discovery_and_t3_routing(
         main_names = [tool.name for tool in main_tools.tools]
         assert "start_agent" not in main_names
         assert "start_bot" in main_names
+        send_tool = next(t for t in main_tools.tools if t.name == "send_to_agent")
+        assert "only to a running Bot" in (send_tool.description or "")
         t3_members = _payload((await client.call_tool("list_members", {})).structured_content)
         assert [item["id"] for item in t3_members["bots"]] == ["alpha", "beta"]
         t3_bot_res = await client.call_tool(
             "start_bot",
             {
                 "bot": "alpha",
-                "prompt": "t3 main dispatch",
+                "prompt": "SLOW_WRITE t3 main dispatch",
                 "cwd": str(work_dir),
-                "wait": True,
                 "manager_session_id": "t3-main-1",
             },
         )
         assert not t3_bot_res.is_error
-        assert _payload(t3_bot_res.structured_content)["bot"] == "alpha"
+        receipt = _payload(t3_bot_res.structured_content)
+        assert receipt["bot"] == "alpha" and receipt["supports_steer"] is False
+        invocation_id = receipt["invocation_id"]
+        send_args = {
+            "invocation_id": invocation_id,
+            "mode": "queue",
+            "message": "SLOW_WRITE follow-up",
+        }
+        refused = await client.call_tool(
+            "send_to_agent", {**send_args, "manager_session_id": "other-t3-workspace"}
+        )
+        assert refused.is_error
+        sent = await client.call_tool(
+            "send_to_agent", {**send_args, "manager_session_id": "t3-main-1"}
+        )
+        assert (
+            not sent.is_error and _payload(sent.structured_content)["takes_effect"] == "next_turn"
+        )
+        done = await client.call_tool(
+            "wait", {"ids": [invocation_id], "manager_session_id": "t3-main-1"}
+        )
+        continuation_id = _payload(done.structured_content)["updates"][0]["queued_continuation"][
+            "next_invocation_id"
+        ]
+        continued = await client.call_tool(
+            "send_to_agent",
+            {
+                "invocation_id": continuation_id,
+                "mode": "cancel_queue",
+                "manager_session_id": "t3-main-1",
+            },
+        )
+        assert not continued.is_error, continued.content
+        await client.call_tool(
+            "wait", {"ids": [continuation_id], "manager_session_id": "t3-main-1"}
+        )
 
     monkeypatch.setenv("T3CODE_THREAD_ID", "thread:delegated-task:abc")
     reset_t3_mode_cache()
@@ -351,6 +391,14 @@ async def test_start_bot_conditional_discovery_and_t3_routing(
             (
                 "start_bot",
                 {"bot": "alpha", "prompt": "hi", "cwd": str(work_dir), "manager_session_id": "s"},
+            ),
+            (
+                "send_to_agent",
+                {
+                    "invocation_id": invocation_id,
+                    "mode": "cancel_queue",
+                    "manager_session_id": "t3-main-1",
+                },
             ),
             (
                 "run_bot_room",
@@ -827,8 +875,12 @@ async def test_queued_continuation_preserves_bot_identity_and_memory(
 ) -> None:
     _install_bot_fake_claude(tmp_path, monkeypatch)
     _, bots_root, _, work_dir = _setup_bots_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(mcp_runtime, "orchestration_mode", _meetings_mode)
 
     async with Client(mcp) as client:
+        tools = await client.list_tools()
+        send_tool = next(t for t in tools.tools if t.name == "send_to_agent")
+        assert "only to a running Bot" in (send_tool.description or "")
         first = await client.call_tool(
             "start_bot",
             {
@@ -847,7 +899,7 @@ async def test_queued_continuation_preserves_bot_identity_and_memory(
             {
                 "invocation_id": first_id,
                 "mode": "queue",
-                "message": "WRITE_MEMORIES queued follow-up",
+                "message": "SLOW_WRITE WRITE_MEMORIES queued follow-up",
                 "manager_session_id": "boss-queue",
             },
         )
@@ -864,6 +916,11 @@ async def test_queued_continuation_preserves_bot_identity_and_memory(
         assert update1["status"] == "succeeded"
         cont = _payload(update1.get("queued_continuation"))
         next_id = str(cont["next_invocation_id"])
+        accepted = await client.call_tool(
+            "send_to_agent",
+            {"invocation_id": next_id, "mode": "cancel_queue", "manager_session_id": "boss-queue"},
+        )
+        assert not accepted.is_error, accepted.content
 
         w2 = _payload(
             (

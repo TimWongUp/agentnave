@@ -289,6 +289,10 @@ class ConversationStore(Groups):
         self._seat_model_claims: dict[tuple[str, str, str | None, str], int] = {}
         manager.on_forget = self._forget_invocation
         manager.on_prompt_change = self._save_prompts
+        manager.on_late_steer_ack = self._save_late_steer_ack
+        # Record.save rolls state back on failure. Keep acknowledged and uncertain writes here
+        # until their task has been saved, including when it rolls over under the same handle.
+        self._pending_steers: dict[tuple[str, str, str], dict[str, object]] = {}
         manager.on_warm_admit = self.collab.on_warm_admit
         manager.on_warm_end = self.collab.on_warm_end
         manager.on_turn_channel_activate = self.collab.sidecar.activate_turn
@@ -433,13 +437,51 @@ class ConversationStore(Groups):
     @naming_scope()
     def _persist(self, record: Record) -> None:
         self._unsaved.add(record.state.id)
+        applied: list[tuple[str, str, str]] = []
+        if self._pending_steers:
+            tasks = {task.id: task for task in record.state.tasks}
+            for key, entry in self._pending_steers.items():
+                conversation_id, task_id, steer_id = key
+                if conversation_id != record.state.id or (task := tasks.get(task_id)) is None:
+                    continue
+                for index, saved in enumerate(task.steers):
+                    if saved.get("steer_id") == steer_id:
+                        task.steers[index] = entry
+                        break
+                else:
+                    task.steers.append(entry)
+                applied.append(key)
         record.save()
+        for key in applied:
+            del self._pending_steers[key]
         self._unsaved.discard(record.state.id)
         if record.state.kind == "task":
             try:
                 self._refresh_private_views(record)
             except (OSError, ValueError):
                 logging.getLogger(__name__).warning("Could not refresh workspace member names")
+
+    def save_steer(self, record: Record, task_id: str, entry: dict[str, object]) -> bool:
+        key = (record.state.id, task_id, str(entry["steer_id"]))
+        self._pending_steers[key] = dict(entry)
+        try:
+            self._persist(record)
+        except OSError:
+            logging.getLogger(__name__).warning(
+                "Could not save steer %s for task %s", key[2], task_id
+            )
+            return False
+        return True
+
+    def _save_late_steer_ack(self, invocation_id: str, entry: dict[str, object]) -> None:
+        located = self.task_invocations.get(invocation_id)
+        task_id = entry.get("task_id")
+        if (
+            located is not None
+            and isinstance(task_id, str)
+            and (record := self.records.get(located[0])) is not None
+        ):
+            self.save_steer(record, task_id, entry)
 
     def _refresh_private_views(self, changed: Record) -> None:
         """Never wait on another conversation while holding ours: probes are nonblocking."""
@@ -632,6 +674,7 @@ class ConversationStore(Groups):
 
     def _forget_invocation(self, invocation_id: str) -> None:
         self.collab.delegation.forget(invocation_id)
+        self.collab.forget_boss_bot_invocation(invocation_id)
         self.task_invocations.pop(invocation_id, None)
         self.delivered_tasks.discard(invocation_id)
         self.isolation_summaries.pop(invocation_id, None)
@@ -864,6 +907,7 @@ class ConversationStore(Groups):
         cutoff = time.monotonic() - _UNRECEIVED_ROUND_SECONDS
         return (
             not self._unsaved
+            and not self._pending_steers
             and self.collab.restart_safe()
             and all(record.lock is None for record in self.records.values())
             and not any(

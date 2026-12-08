@@ -46,7 +46,7 @@ from agentnave.t3_seats import (
     t3_host_mode,
 )
 
-T3_HIDDEN_DISPATCH_TOOLS = frozenset({"start_agent", "send_to_agent"})
+T3_HIDDEN_DISPATCH_TOOLS = frozenset({"start_agent"})
 
 _RECOMMEND_DESC = (
     "Omit tasks to list this machine's T3 seats and review slots. Pass 1–8 tasks to resolve "

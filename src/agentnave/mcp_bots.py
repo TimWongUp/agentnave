@@ -213,6 +213,7 @@ async def _acquire_and_start_bot_task(
     include_memory_hint: bool = True,
     bot_memory_mode: BotMemoryMode = "auto",
     keep_warm: bool = True,
+    boss_bot: bool = False,
 ) -> tuple[InvocationRequest, TaskStart]:
     manager_workspace = (
         conversations.new_manager_session(manager_session_id) if session_id is None else None
@@ -332,6 +333,8 @@ async def _acquire_and_start_bot_task(
             started.invocation_id, started.conversation_id, workspace_id=actual_ws
         )
         delegation.bind_conversation(started.invocation_id, started.conversation_id)
+        if boss_bot:
+            conversations.collab.register_boss_bot_invocation(started.invocation_id)
     except BaseException:
         if reserved_id is not None:
             conversations.collab.delegation.untrack(reserved_id)
@@ -358,6 +361,7 @@ async def _launch_bot_task(
     include_memory_hint: bool = True,
     bot_memory_mode: BotMemoryMode = "auto",
     keep_warm: bool = True,
+    boss_bot: bool = False,
 ) -> TaskStartPayload:
     conversations = _conversations(ctx)
     manager = _manager(ctx)
@@ -393,6 +397,7 @@ async def _launch_bot_task(
                 include_memory_hint=include_memory_hint,
                 bot_memory_mode=bot_memory_mode,
                 keep_warm=keep_warm,
+                boss_bot=boss_bot,
             )
     except ToolError:
         raise
@@ -487,6 +492,7 @@ async def start_bot(
         access=access,
         manager_session_id=manager_session_id,
         manager_model=manager_model,
+        boss_bot=True,
     )
     if handle := payload.get("invocation_id"):
         if wait:

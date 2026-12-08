@@ -680,6 +680,7 @@ class BotDelegationCoordinator:
         conversations = self._conversations
         manager = conversations.manager
         invocation_id = node.invocation_id
+        await conversations.collab.wait_for_steers(invocation_id)
         if node.task_backed and (notes := conversations.record_turn(invocation_id, result)):
             conversations.settlement_warnings.setdefault(invocation_id, []).extend(notes)
         # The process stays in the WarmPool under its budget for a hot wake-up, while its
