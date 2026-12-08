@@ -1114,8 +1114,14 @@ async def _receive(
                 for handle, update in ready_invocations.items():
                     if isinstance(update, InvocationResult):
                         await conversations.wait_settled(handle)
+                had_ready = bool(ready_invocations)
                 ready_invocations = _drop_stale_worker_asks(conversations, ready_invocations)
-                if ready_invocations or ready_rounds or time.monotonic() >= deadline:
+                if (
+                    not had_ready
+                    or ready_invocations
+                    or ready_rounds
+                    or time.monotonic() >= deadline
+                ):
                     break
                 continue
             for handle, update in ready_invocations.items():
