@@ -856,6 +856,8 @@ class InvocationManager:
         # its worker channel slot lives exactly as long (ADR-0146).
         self.on_warm_admit: Callable[[KeptProcess], None] | None = None
         self.on_warm_end: Callable[[KeptProcess], None] | None = None
+        self.on_turn_channel_activate: Callable[[str], None] | None = None
+        self.on_turn_channel_pause: Callable[[str], None] | None = None
         # Lock directory shared by every server on one data root; None claims in-process only.
         self.session_locks: Path | None = None
         self.health_root: Path | None = None
@@ -1541,6 +1543,11 @@ class InvocationManager:
         try:
             while True:
                 result = await self._run(record, adapter, current_prepared, invocation_id)
+                # Close the worker channel immediately when the turn finishes — before async
+                # WarmPool memory sampling or session_model I/O — so an idle process never keeps
+                # channel access past its turn (ADR-0146).
+                if self.on_turn_channel_pause is not None:
+                    self.on_turn_channel_pause(invocation_id)
                 if record.turn_started_at is not None:
                     record.turn_ms = _duration_ms(record.turn_started_at)
                 result = self._settle_session(record, result)
@@ -1639,6 +1646,8 @@ class InvocationManager:
                 ),
             )
         finally:
+            if self.on_turn_channel_pause is not None:
+                self.on_turn_channel_pause(invocation_id)
             record.awaiting_delegates = False
             await self._keep_or_end(record, None)
             if (
@@ -1747,7 +1756,7 @@ class InvocationManager:
         scratch = None
         prepared, signature = self._command_for(record, prepared)
         try:
-            launched = await self._launch(record, prepared, signature)
+            launched = await self._launch(record, prepared, signature, invocation_id)
             if launched is None:
                 return _cancelled_before_spawn(record, prepared)
             supervised, kept = launched.supervised, launched.kept
@@ -1852,6 +1861,7 @@ class InvocationManager:
         record: _InvocationRecord,
         prepared: PreparedCommand,
         signature: LaunchSignature,
+        invocation_id: str,
     ) -> _Launched | None:
         """The session's kept process when it was started the same way, else a new process. A
         new process runs the Adapter's one-off command when the kept process turned out
@@ -1864,6 +1874,8 @@ class InvocationManager:
             kept = self._pool.take(request.provider, request.session_id)
             if kept is not None:
                 if keepable and kept.signature == signature and kept.alive():
+                    if self.on_turn_channel_activate is not None:
+                        self.on_turn_channel_activate(invocation_id)
                     return _Launched(kept.supervised, kept, prepared)
                 # Started differently or gone: it must not share the native session with a new
                 # process.
@@ -1883,6 +1895,9 @@ class InvocationManager:
                 return None
             if prepared.temp_dir_env:
                 scratch = tempfile.mkdtemp(prefix="agentnave-invocation-", dir=usable_temp_dir())
+            # Any prior mismatched kept process has already ended; safe to open this turn's channel.
+            if self.on_turn_channel_activate is not None:
+                self.on_turn_channel_activate(invocation_id)
             supervised = await spawn_process(
                 prepared.argv,
                 prepared.cwd,

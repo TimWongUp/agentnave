@@ -504,6 +504,8 @@ _AUDITED_INVOCATION_MANAGER_ATTRS = frozenset(
         "on_inbox_change",  # wiring callback set by the runtime
         "on_warm_admit",  # wiring callback set by the runtime (worker channel slots)
         "on_warm_end",  # wiring callback set by the runtime (worker channel slots)
+        "on_turn_channel_activate",  # wiring callback set by the runtime (worker channel gating)
+        "on_turn_channel_pause",  # wiring callback set by the runtime (worker channel gating)
         "session_locks",  # configuration: on-disk lock directory
         "health_root",  # configuration: provider health data root
         "_spawn_locks",  # in-flight spawn serialisation, held only while an invocation starts

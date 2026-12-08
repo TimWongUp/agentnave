@@ -263,6 +263,7 @@ class _ChannelSlot:
     isolated_root: Path | None
     active_binding: WorkerBinding | None = None
     kept_owner: object | None = None
+    dropbox_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 class SidecarError(ValueError):
@@ -466,11 +467,15 @@ class WorkerSidecar:
         allow_ask: bool = True,
         delegation: DelegationSpec | None = None,
         reuse_token: str | None = None,
+        defer_activate: bool = False,
     ) -> dict[str, str]:
         """Bind this turn to a channel slot and return the slot's environment.
 
         reuse_token names the slot of the kept process this turn resumes; it is reused only
-        when that process still holds it idle and the turn has the same scope (ADR-0146)."""
+        when that process still holds it idle, its dropbox clears cleanly, no prior poller holds
+        it, and the turn has the same scope (ADR-0146). With defer_activate=True on a reused
+        slot, the binding stays inactive (401) until activate_turn runs after _launch confirms
+        or replaces the kept process."""
         memory_dirs: _BoundBotMemory | None = None
         if isinstance(bot_memory, _BoundBotMemory):
             # Already captured by an earlier turn: keep it, so a swapped link stays detected.
@@ -483,12 +488,58 @@ class WorkerSidecar:
                 private.resolve(), shared.resolve() if shared is not None else None
             )
         endpoint = await self.ensure_started()
-        slot = self._reusable_slot(reuse_token, workspace_id, memory_dirs, isolated_root)
-        if slot is not None:
-            # Nothing dropped while the slot was idle is served by this turn.
-            with suppress(OSError, ValueError):
-                clear_dropbox_contents(slot.dropbox_dir, slot.managed_parent)
-        else:
+        resolved_refs = (
+            {k: tuple(v) for k, v in allowed_refs.items()}
+            if allowed_refs is not None
+            else build_allowed_refs(authorized_refs)
+        )
+        slot: _ChannelSlot | None = None
+        candidate = self._reusable_slot(reuse_token, workspace_id, memory_dirs, isolated_root)
+        if candidate is not None:
+            # Wait briefly for any in-flight prior-turn dropbox poller on this slot; if still
+            # busy (e.g., slow I/O), fall back to a fresh slot so the old poller can never steal
+            # a new-turn request.
+            acquired = False
+            try:
+                await asyncio.wait_for(candidate.dropbox_lock.acquire(), timeout=0.1)
+                acquired = True
+            except TimeoutError:
+                acquired = False
+            if acquired:
+                try:
+                    if (
+                        self._reusable_slot(reuse_token, workspace_id, memory_dirs, isolated_root)
+                        is candidate
+                    ):
+                        cleaned = await asyncio.to_thread(
+                            clear_dropbox_contents, candidate.dropbox_dir, candidate.managed_parent
+                        )
+                        if cleaned and (
+                            self._reusable_slot(
+                                reuse_token, workspace_id, memory_dirs, isolated_root
+                            )
+                            is candidate
+                        ):
+                            slot = candidate
+                            binding = WorkerBinding(
+                                invocation_id=invocation_id,
+                                workspace_id=workspace_id,
+                                conversation_id=conversation_id,
+                                token=slot.token,
+                                allowed_refs=resolved_refs,
+                                dropbox_dir=slot.dropbox_dir,
+                                managed_parent=slot.managed_parent,
+                                isolated_root=isolated_root,
+                                bot_memory=memory_dirs,
+                                allow_ask=allow_ask,
+                                delegation=delegation,
+                                active=not defer_activate,
+                            )
+                            slot.active_binding = binding
+                            self._bindings[invocation_id] = binding
+                finally:
+                    candidate.dropbox_lock.release()
+        if slot is None:
             channel_id = (
                 invocation_id
                 if SAFE_DROP_ID.fullmatch(invocation_id) and invocation_id not in self._slots
@@ -512,26 +563,21 @@ class WorkerSidecar:
             )
             self._slots[channel_id] = slot
             self._token_to_slot[token] = slot
-        resolved_refs = (
-            {k: tuple(v) for k, v in allowed_refs.items()}
-            if allowed_refs is not None
-            else build_allowed_refs(authorized_refs)
-        )
-        binding = WorkerBinding(
-            invocation_id=invocation_id,
-            workspace_id=workspace_id,
-            conversation_id=conversation_id,
-            token=slot.token,
-            allowed_refs=resolved_refs,
-            dropbox_dir=slot.dropbox_dir,
-            managed_parent=slot.managed_parent,
-            isolated_root=isolated_root,
-            bot_memory=memory_dirs,
-            allow_ask=allow_ask,
-            delegation=delegation,
-        )
-        slot.active_binding = binding
-        self._bindings[invocation_id] = binding
+            binding = WorkerBinding(
+                invocation_id=invocation_id,
+                workspace_id=workspace_id,
+                conversation_id=conversation_id,
+                token=slot.token,
+                allowed_refs=resolved_refs,
+                dropbox_dir=slot.dropbox_dir,
+                managed_parent=slot.managed_parent,
+                isolated_root=isolated_root,
+                bot_memory=memory_dirs,
+                allow_ask=allow_ask,
+                delegation=delegation,
+            )
+            slot.active_binding = binding
+            self._bindings[invocation_id] = binding
         return {
             ENV_ENDPOINT: endpoint,
             ENV_AUTH: slot.token,
@@ -608,6 +654,29 @@ class WorkerSidecar:
         with suppress(OSError, ValueError):
             cleanup_invocation_dropbox(slot.dropbox_dir, slot.managed_parent)
 
+    def activate_turn(self, invocation_id: str) -> None:
+        """Open a deferred reused channel once _launch has verified or replaced the kept process."""
+        binding = self._bindings.get(invocation_id)
+        if binding is not None and not binding.revoked.is_set():
+            binding.active = True
+
+    def pause_turn(self, invocation_id: str) -> None:
+        """Close the active turn binding as soon as the CLI turn ends (before WarmPool sampling),
+        while keeping the binding record until revoke() settles or hands off the slot."""
+        binding = self._bindings.get(invocation_id)
+        if binding is None:
+            return
+        binding.active = False
+        binding.revoked.set()
+        for task in list(binding.inflight_tasks):
+            task.cancel()
+        binding.inflight_tasks.clear()
+        for future in binding.ask_waiters.values():
+            if not future.done():
+                future.set_result("")
+        binding.ask_waiters.clear()
+        binding.pending_ask_slots = 0
+
     def revoke(self, invocation_id: str, *, retain_spec: bool = False) -> None:
         binding = self._bindings.pop(invocation_id, None)
         if binding is None:
@@ -650,7 +719,7 @@ class WorkerSidecar:
                 slot.active_binding = None
                 if slot.kept_owner is None:
                     self._destroy_slot(slot)
-                else:
+                elif not slot.dropbox_lock.locked():
                     # Idle in the WarmPool: every request is refused until the next turn.
                     with suppress(OSError, ValueError):
                         clear_dropbox_contents(slot.dropbox_dir, slot.managed_parent)
@@ -1094,38 +1163,45 @@ class WorkerSidecar:
     async def _poll_dropboxes(self) -> None:
         while True:
             await asyncio.sleep(DROPBOX_POLL_INTERVAL)
-            for binding in list(self._bindings.values()):
-                if not binding.active:
+            for slot in list(self._slots.values()):
+                binding = slot.active_binding
+                if binding is None or not binding.active:
                     continue
-                claimed = await asyncio.to_thread(
-                    claim_dropbox_requests,
-                    binding.dropbox_dir,
-                    binding.managed_parent,
-                    max_bytes=MAX_REQUEST_BYTES,
-                )
-                for req_id, raw, err in claimed:
-                    if not binding.active:
-                        break
-                    if len(binding.inflight_tasks) >= MAX_INFLIGHT_DROPBOX_TASKS:
-                        resp = json.dumps(
-                            {
-                                "ok": False,
-                                "code": "busy",
-                                "error": "Too many concurrent dropbox requests",
-                            },
-                            ensure_ascii=False,
-                        ).encode("utf-8")
-                        await asyncio.to_thread(
-                            write_dropbox_response,
-                            binding.dropbox_dir,
-                            binding.managed_parent,
-                            req_id,
-                            resp,
-                        )
+                async with slot.dropbox_lock:
+                    binding = slot.active_binding
+                    if binding is None or not binding.active:
                         continue
-                    task = asyncio.create_task(self._run_dropbox_request(binding, req_id, raw, err))
-                    binding.inflight_tasks.add(task)
-                    task.add_done_callback(binding.inflight_tasks.discard)
+                    claimed = await asyncio.to_thread(
+                        claim_dropbox_requests,
+                        slot.dropbox_dir,
+                        slot.managed_parent,
+                        max_bytes=MAX_REQUEST_BYTES,
+                    )
+                    for req_id, raw, err in claimed:
+                        if not binding.active or slot.active_binding is not binding:
+                            break
+                        if len(binding.inflight_tasks) >= MAX_INFLIGHT_DROPBOX_TASKS:
+                            resp = json.dumps(
+                                {
+                                    "ok": False,
+                                    "code": "busy",
+                                    "error": "Too many concurrent dropbox requests",
+                                },
+                                ensure_ascii=False,
+                            ).encode("utf-8")
+                            await asyncio.to_thread(
+                                write_dropbox_response,
+                                slot.dropbox_dir,
+                                slot.managed_parent,
+                                req_id,
+                                resp,
+                            )
+                            continue
+                        task = asyncio.create_task(
+                            self._run_dropbox_request(binding, req_id, raw, err)
+                        )
+                        binding.inflight_tasks.add(task)
+                        task.add_done_callback(binding.inflight_tasks.discard)
 
     async def _run_dropbox_request(
         self, binding: WorkerBinding, req_id: str, raw: bytes | None, err: str | None

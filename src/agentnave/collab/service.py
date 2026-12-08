@@ -225,6 +225,7 @@ class CollabHub:
             allow_ask=allow_ask,
             delegation=delegation,
             reuse_token=reuse_token,
+            defer_activate=reuse_token is not None,
         )
 
     def revoke_worker_channel(self, invocation_id: str, *, retain_spec: bool = False) -> None:

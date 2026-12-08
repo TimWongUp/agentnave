@@ -326,27 +326,74 @@ def write_dropbox_response(dropbox: Path, managed_parent: Path, req_id: str, dat
         return False
 
 
-def clear_dropbox_contents(dropbox: Path, managed_parent: Path) -> None:
+def _clear_posix_leaf(dropbox: Path, managed_parent: Path, leaf: str) -> bool:
+    leaf_fd = _open_posix_subdir_fd(dropbox, managed_parent, leaf)
+    if leaf_fd is None:
+        return False
+    try:
+        try:
+            names = os.listdir(leaf_fd)
+        except OSError:
+            return False
+        for name in names:
+            try:
+                st = os.lstat(name, dir_fd=leaf_fd)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                return False
+            if stat.S_ISLNK(st.st_mode) or stat.S_ISREG(st.st_mode):
+                try:
+                    os.unlink(name, dir_fd=leaf_fd)
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    return False
+            else:
+                return False
+        return True
+    finally:
+        os.close(leaf_fd)
+
+
+def clear_dropbox_contents(dropbox: Path, managed_parent: Path) -> bool:
     """Empty inbox/ and outbox/ of an idle channel, keeping the directories for its next turn.
 
-    Links are unlinked, never followed; anything that is not a regular file or link stays."""
+    Returns True only when both directories are verified link-free and completely emptied.
+    POSIX traverses exclusively through O_DIRECTORY|O_NOFOLLOW dir_fd handles so an intermediate
+    symlink swap can never escape the managed dropbox tree."""
+    if os.name != "nt":
+        return _clear_posix_leaf(dropbox, managed_parent, "inbox") and _clear_posix_leaf(
+            dropbox, managed_parent, "outbox"
+        )
     if not validate_dropbox_tree(dropbox, managed_parent):
-        return
+        return False
     for leaf in ("inbox", "outbox"):
         folder = dropbox / leaf
+        if is_link(folder) or not contained_directory(folder):
+            return False
         try:
             names = os.listdir(folder)
         except OSError:
-            continue
+            return False
         for name in names:
             item = folder / name
             try:
                 mode = item.lstat().st_mode
-            except OSError:
+            except FileNotFoundError:
                 continue
+            except OSError:
+                return False
             if stat.S_ISLNK(mode) or stat.S_ISREG(mode) or is_link(item):
-                with suppress(OSError):
+                try:
                     item.unlink()
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    return False
+            else:
+                return False
+    return True
 
 
 def cleanup_invocation_dropbox(dropbox: Path, managed_parent: Path) -> bool:

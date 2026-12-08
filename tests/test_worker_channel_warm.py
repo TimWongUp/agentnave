@@ -515,3 +515,188 @@ async def test_isolated_channel_is_destroyed_on_revoke(tmp_path: Path) -> None:
         assert env[ENV_AUTH] not in native_prompts._EPHEMERAL_SECRETS
     finally:
         await sidecar.close()
+
+
+@pytest.mark.asyncio
+async def test_channel_stays_closed_before_launch_and_during_warm_pool_sampling(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_agy: str,
+    runtimes: list[mcp_runtime.Runtime],
+) -> None:
+    import threading
+
+    data_dir, work = _setup(tmp_path, monkeypatch, fake_agy, {"solo": []})
+    sampling_entered = threading.Event()
+    sampling_release = threading.Event()
+    launch_entered = asyncio.Event()
+    launch_release = asyncio.Event()
+
+    async with Client(mcp) as client:
+        rt = runtimes[-1]
+        manager = rt.conversations.manager
+        sidecar = rt.conversations.collab.sidecar
+
+        def blocking_sampler(pids: Any) -> dict[int, int]:
+            sampling_entered.set()
+            sampling_release.wait(timeout=10.0)
+            return {pid: 1024 for pid in pids}
+
+        manager._pool._memory_sampler = blocking_sampler
+
+        # 1) Turn 1 ends -> channel must already return 401 while WarmPool is sampling memory.
+        first_id = await _start(client, "solo", {"actions": _ACTIONS}, work)
+        await _until(sampling_entered.is_set)
+        first_token = sidecar._bindings[first_id].token
+        await _assert_idle(sidecar, first_token)
+        sampling_release.set()
+        first = _turn(await _finished(rt, first_id))
+        _assert_channel_ok(first)
+        manager._pool._memory_sampler = None
+
+        # 2) Swap the account dir and pause _launch before signature check: old kept process
+        #    must still get 401 (never 200) while waiting for _launch to replace it.
+        new_home = tmp_path / "clean-agy-2"
+        new_home.mkdir()
+        acc_path = data_dir / "accounts.json"
+        acc_doc = json.loads(acc_path.read_text(encoding="utf-8"))
+        acc_doc["accounts"][0]["dir"] = str(new_home)
+        acc_path.write_text(json.dumps(acc_doc), encoding="utf-8")
+
+        orig_launch = manager._launch
+
+        async def gated_launch(*args: Any, **kwargs: Any) -> Any:
+            launch_entered.set()
+            await launch_release.wait()
+            return await orig_launch(*args, **kwargs)
+
+        monkeypatch.setattr(manager, "_launch", gated_launch)
+        second_id = await _start(
+            client, "solo", {"actions": _ACTIONS}, work, session_id=first["sid"]
+        )
+        await asyncio.wait_for(launch_entered.wait(), timeout=5.0)
+        await _assert_idle(sidecar, first_token)
+        launch_release.set()
+        second = _turn(await _finished(rt, second_id))
+        _assert_channel_ok(second)
+        assert second["pid"] != first["pid"]
+
+
+@pytest.mark.asyncio
+async def test_clear_dropbox_blocks_symlink_escape_and_failed_cleanup_forbids_reuse(
+    tmp_path: Path,
+) -> None:
+    import os
+
+    from agentnave.collab.dropbox import clear_dropbox_contents
+
+    sidecar = WorkerSidecar(
+        MailDB(tmp_path / "data"), data_root=tmp_path / "data", fetch_ref=_no_refs
+    )
+    owner = object()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    victim = outside / "victim.txt"
+    victim.write_text("keep me", encoding="utf-8")
+    try:
+        env = await sidecar.register(invocation_id="inv-1", workspace_id="ws", conversation_id="c")
+        token = env[ENV_AUTH]
+        dropbox = Path(env[ENV_DROPBOX])
+        sidecar.attach_kept_process(token, owner)
+        sidecar.revoke("inv-1")
+
+        # 1) Replacing inbox with a symlink must return False and never touch outside files.
+        if os.name != "nt":
+            inbox = dropbox / "inbox"
+            inbox.rmdir()
+            inbox.symlink_to(outside)
+            assert clear_dropbox_contents(dropbox, dropbox.parent) is False
+            assert victim.exists()
+            inbox.unlink()
+            inbox.mkdir(mode=0o700)
+
+        # 2) Unremovable stale file in inbox must refuse slot reuse and mint a clean slot.
+        if os.name != "nt" and os.geteuid() != 0:
+            inbox = dropbox / "inbox"
+            stale = inbox / "stale.json"
+            stale.write_text(
+                json.dumps({"token": token, "payload": {"action": "note", "body": "stale"}}),
+                encoding="utf-8",
+            )
+            inbox.chmod(0o500)
+            try:
+                second = await sidecar.register(
+                    invocation_id="inv-2",
+                    workspace_id="ws",
+                    conversation_id="c",
+                    reuse_token=token,
+                )
+            finally:
+                inbox.chmod(0o700)
+            assert second[ENV_AUTH] != token
+            assert second[ENV_DROPBOX] != str(dropbox)
+            await asyncio.sleep(0.4)
+            assert not (dropbox / "outbox" / "stale.json").exists()
+            sidecar.revoke("inv-2")
+    finally:
+        await sidecar.close()
+
+
+@pytest.mark.asyncio
+async def test_stale_dropbox_poller_does_not_steal_next_turn_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from agentnave.collab import sidecar as sidecar_mod
+
+    sidecar = WorkerSidecar(
+        MailDB(tmp_path / "data"), data_root=tmp_path / "data", fetch_ref=_no_refs
+    )
+    owner = object()
+    claim_entered = threading.Event()
+    claim_release = threading.Event()
+    real_claim = sidecar_mod.claim_dropbox_requests
+    first_call = True
+
+    def slow_first_claim(*args: Any, **kwargs: Any) -> Any:
+        nonlocal first_call
+        if first_call:
+            first_call = False
+            claim_entered.set()
+            claim_release.wait(timeout=10.0)
+        return real_claim(*args, **kwargs)
+
+    monkeypatch.setattr(sidecar_mod, "claim_dropbox_requests", slow_first_claim)
+    try:
+        env1 = await sidecar.register(invocation_id="inv-1", workspace_id="ws", conversation_id="c")
+        tok1 = env1[ENV_AUTH]
+        sidecar.attach_kept_process(tok1, owner)
+        await _until(claim_entered.is_set)
+        sidecar.revoke("inv-1")
+
+        # Turn 2 registers while Turn 1's dropbox poller is still blocked in a thread:
+        # register must not let Turn 1's poller steal Turn 2's request.
+        env2 = await sidecar.register(
+            invocation_id="inv-2",
+            workspace_id="ws",
+            conversation_id="c",
+            reuse_token=tok1,
+        )
+        drop2 = Path(env2[ENV_DROPBOX])
+        req_file = drop2 / "inbox" / "req2.json"
+        req_file.write_text(
+            json.dumps(
+                {"token": env2[ENV_AUTH], "payload": {"action": "note", "body": "turn 2 note"}}
+            ),
+            encoding="utf-8",
+        )
+        claim_release.set()
+        reply_file = drop2 / "outbox" / "req2.json"
+        await _until(reply_file.is_file, timeout=5.0)
+        reply = json.loads(reply_file.read_text(encoding="utf-8"))
+        assert reply.get("ok") is True, reply
+        sidecar.revoke("inv-2")
+    finally:
+        claim_release.set()
+        await sidecar.close()

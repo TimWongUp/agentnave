@@ -291,6 +291,8 @@ class ConversationStore(Groups):
         manager.on_prompt_change = self._save_prompts
         manager.on_warm_admit = self.collab.on_warm_admit
         manager.on_warm_end = self.collab.on_warm_end
+        manager.on_turn_channel_activate = self.collab.sidecar.activate_turn
+        manager.on_turn_channel_pause = self.collab.sidecar.pause_turn
         self.collectors: set[asyncio.Task[None]] = set()
         self._settlement_events: dict[str, asyncio.Event] = {}
         # Workspace key -> (the boss key now writing it, that boss's own chat id as passed).
