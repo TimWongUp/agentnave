@@ -41,6 +41,7 @@ def claude_over_print(request: pytest.FixtureRequest, monkeypatch: pytest.Monkey
     if node.get_closest_marker("claude_tui") is None:
         monkeypatch.setattr(ClaudeAdapter, "prepare", print_command)
         monkeypatch.setattr(ClaudeAdapter, "can_answer_questions", _no_questions)
+        monkeypatch.setattr(ClaudeAdapter, "supports_steer", _no_questions)
 
 
 @pytest.fixture(autouse=True)

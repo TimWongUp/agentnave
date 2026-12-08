@@ -12,7 +12,7 @@
 - 修订 [ADR-0046](0046-service-history-retention.md)、[ADR-0012](0012-tray-conversation-cleanup.md)：服务自动清理与托盘手动清理删除会话或工作区时同步清理 `mail.db` 对应记录；预览版对 `mail.db` 严格只读隔离。
 - 修订 [ADR-0121](0121-t3-code-orchestration.md)：T3 编排模式下 `send_to_agent` 限主线程对自己经 `start_bot` 发起的 Bot 使用，子线程在调用入口硬拒绝。
 - 2026-12-04 修订：私聊派发入口按 [ADR-0117](0117-private-dispatch-without-skill.md) 合并。
-- 2026-12-08 修订：第 4 节落地 Codex 原生实时投递、确认与历史写回，并开放 T3 主线程和只开会档的 Bot 专用入口。
+- 2026-12-08 修订：第 4 节落地 Codex 原生实时投递、确认与历史写回，开放 T3 主线程和只开会档的 Bot 专用入口；同日二期接入 Claude Code 交互 TUI（[ADR-0056](0056-claude-interactive-runtime.md)）的原生实时引导、弹框互斥与子回合确认。
 
 ## 背景
 
@@ -53,7 +53,7 @@
 
 ### 4. 能力声明式实时 `steer` 与动态工具投影（Phase 2D）
 
-- `CodexAdapter` 声明 `supports_steer=True`。`codex_app_server` 经标准输入接收带 `steer_id` 与进程内轮次的 `agentnave_steer` 帧，调用带 `expectedTurnId` 的原生 `turn/steer`，在终态事件前输出 `agentnave_steer_ack`。轮间空闲时静默丢弃迟到帧。Claude、Antigravity、DeepSeek、Grok、Pi、ZCode 与 CodeBuddy 均为 `supports_steer=False`。
+- `CodexAdapter` 与 `ClaudeAdapter` 声明 `supports_steer=True`。Codex 侧由 `codex_app_server` 经标准输入接收带 `steer_id` 与进程内轮次的 `agentnave_steer` 帧，调用带 `expectedTurnId` 的原生 `turn/steer`，在终态事件前输出 `agentnave_steer_ack`，轮间空闲时静默丢弃迟到帧。Claude 侧由 `claude_tui` helper 经同一 stdin 管道接收 `agentnave_steer`，在启动中、首条 prompt 未确认、待答原生弹框、画面出现菜单或回合已结束时立即显式拒绝；仅在活跃且无弹框时做 busy 态粘贴清洗（`[user message]\n` 前缀）后投递 PTY，通过规范化正文匹配 transcript 的 `queue-operation(enqueue)` 或后台等待／末刻空闲边界的 `user` 行发出 `agentnave_steer_ack`，并追踪 `absorbed_mid_turn` 与 `dequeue` 后续子回合直至全部完成。`CodeBuddyAdapter`（走 `--print`）及 Antigravity、DeepSeek、Grok、Pi、ZCode 均为 `supports_steer=False`。
 - 待答原生弹框、等待下级结果与不支持实时投递分别报错；等待下级期间可显式指定 `fallback="queue"`，在委派结束后的任务结算时再处理。所有模式均拒绝直接向 Bot 委派的下级发送消息。
 - 同步等待确认最多 5.0 秒。写入尝试后超时、断管或终态先到，返回正常回执 `delivery_status="delivery_unknown"`，立即记入 `TaskRecord.steers`。轮次结束前收到匹配的迟到确认时原位更新。此情形绝不自动排队，避免重复执行。
 - 原生明确拒绝（例如轮次已结束）保证未送达，可按 `fallback="queue"` 入队。任务结算等在途 steer 调用完成后才检查队列，保证拒绝后的入队不会错过续接。

@@ -15,14 +15,17 @@ from agentnave.adapters.base import (
     AdapterHooks,
     ParsedProviderResult,
     PreparedCommand,
+    SteerAck,
     UsageQuery,
     brief,
+    encode_steer_frame,
     error_summary,
     failure_status,
     object_dict,
     option_args,
     parse_json_lines,
     parse_json_object,
+    parse_steer_ack_event,
     resolve_executable,
 )
 from agentnave.adapters.quota_reset import parse_reset
@@ -209,6 +212,15 @@ class ClaudeAdapter(AdapterHooks):
 
     def encode_prompt_answer(self, answer: dict[str, object]) -> bytes:
         return encode_answer(answer)
+
+    def supports_steer(self, request: InvocationRequest) -> bool:
+        return True
+
+    def encode_steer(self, message: str, *, steer_id: str, turn_seq: int) -> bytes:
+        return encode_steer_frame(message, steer_id=steer_id, turn_seq=turn_seq)
+
+    def steer_ack_event(self, event: dict[str, object]) -> SteerAck | None:
+        return parse_steer_ack_event(event)
 
     def event_model(self, event: dict[str, object]) -> str | None:
         return assistant_model(event)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 from collections.abc import Callable, Collection, Iterable, Mapping
@@ -117,6 +118,38 @@ class SteerAck:
     status: Literal["accepted", "rejected"]
     reason: str | None = None
     provider_ref: str | None = None
+
+
+def encode_steer_frame(message: str, *, steer_id: str, turn_seq: int) -> bytes:
+    """Wire format shared by adapters that accept live steer frames over helper stdin."""
+    return (
+        json.dumps(
+            {
+                "type": "agentnave_steer",
+                "steer_id": steer_id,
+                "turn_seq": turn_seq,
+                "message": message,
+            },
+            ensure_ascii=False,
+        ).encode()
+        + b"\n"
+    )
+
+
+def parse_steer_ack_event(event: dict[str, object]) -> SteerAck | None:
+    """Parse an `agentnave_steer_ack` helper event into a validated SteerAck."""
+    if event.get("type") != "agentnave_steer_ack":
+        return None
+    steer_id, status = event.get("steer_id"), event.get("status")
+    if not isinstance(steer_id, str) or status not in ("accepted", "rejected"):
+        return None
+    reason, provider_ref = event.get("reason"), event.get("provider_ref")
+    return SteerAck(
+        steer_id,
+        status,
+        reason if isinstance(reason, str) else None,
+        provider_ref if isinstance(provider_ref, str) else None,
+    )
 
 
 @dataclass(frozen=True, slots=True)

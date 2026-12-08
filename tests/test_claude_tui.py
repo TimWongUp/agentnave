@@ -1965,3 +1965,531 @@ def test_terminal_close_does_not_double_close_master_on_interrupt(
         term.close(turn_finished=True)
     assert closed == [777]
     assert killed is True
+
+
+def test_clean_paste_busy_mode_guards_commands_and_preserves_zwj() -> None:
+    zwj = "👨\u200d👩\u200d👧"
+    assert tui.clean_paste("/compact", busy=True) == "[user message]\n/compact"
+    assert tui.clean_paste("!ls", busy=True) == "[user message]\n!ls"
+    assert tui.clean_paste("#memo", busy=True) == "[user message]\n#memo"
+    assert tui.clean_paste("&bg", busy=True) == "[user message]\n&bg"
+    assert tui.clean_paste("exit", busy=True) == "[user message]\nexit"
+    assert tui.clean_paste("\u200b/clear", busy=True) == "[user message]\n\u200b/clear"
+    assert tui.clean_paste("\u200bQUIT", busy=True) == "[user message]\n\u200bQUIT"
+    assert tui.clean_paste(f"/note {zwj}", busy=True) == f"[user message]\n/note {zwj}"
+    assert tui.clean_paste(f"plain {zwj}", busy=True) == f"plain {zwj}"
+    assert tui.clean_paste("/compact", busy=False) == "\n/compact"
+
+
+def test_turn_steer_c1_absorbed_mid_turn_dedupes_remove_and_attachment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    emitted: list[dict[str, object]] = []
+    monkeypatch.setattr("agentnave.claude_tui.turn.emit", emitted.append)
+
+    turn = tui.Turn("sess-c1")
+    turn.transcript({"type": "user", "message": {"role": "user", "content": "initial"}}, now=1.0)
+    # Two identical mid-turn steers queued before absorption.
+    turn.register_steer_sent("s1", "switch to CLAUDE_BETA", now=2.0)
+    turn.transcript(
+        {"type": "queue-operation", "operation": "enqueue", "content": "switch to CLAUDE_BETA"},
+        now=2.2,
+    )
+    turn.register_steer_sent("s2", "switch to CLAUDE_BETA", now=2.5)
+    turn.transcript(
+        {"type": "queue-operation", "operation": "enqueue", "content": "switch to CLAUDE_BETA"},
+        now=2.7,
+    )
+    acks = [e for e in emitted if e.get("type") == "agentnave_steer_ack"]
+    assert [(a["steer_id"], a["status"], a["provider_ref"]) for a in acks] == [
+        ("s1", "accepted", "queue_enqueue"),
+        ("s2", "accepted", "queue_enqueue"),
+    ]
+
+    # Claude emits both queue-operation(remove) and attachment(queued_command) with the same
+    # delivery id for s1; that must pop only ONE queued entry, leaving s2 still pending.
+    turn.transcript(
+        {
+            "type": "queue-operation",
+            "operation": "remove",
+            "reason": "absorbed_mid_turn",
+            "content": "switch to CLAUDE_BETA",
+            "deliveryId": "deliv-1",
+        },
+        now=4.0,
+    )
+    turn.transcript(
+        {
+            "type": "attachment",
+            "attachment": {
+                "type": "queued_command",
+                "prompt": "switch to CLAUDE_BETA",
+                "delivery_id": "deliv-1",
+            },
+        },
+        now=4.0,
+    )
+    turn.transcript(
+        {
+            "type": "assistant",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "part1"}]},
+        },
+        now=5.0,
+    )
+    turn.hook({"hook_event_name": "Stop", "background_tasks": []}, now=5.1)
+    turn.transcript({"type": "system", "subtype": "turn_duration"}, now=5.2)
+    assert turn.done is False  # s2 is still queued
+
+    # Now s2 runs via remove -> Stop #2 finishes the turn.
+    turn.transcript(
+        {
+            "type": "queue-operation",
+            "operation": "remove",
+            "reason": "absorbed_mid_turn",
+            "content": "switch to CLAUDE_BETA",
+            "deliveryId": "deliv-2",
+        },
+        now=6.0,
+    )
+    turn.transcript(
+        {
+            "type": "assistant",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "CLAUDE_BETA"}]},
+        },
+        now=6.5,
+    )
+    turn.hook({"hook_event_name": "Stop", "background_tasks": []}, now=6.6)
+    turn.transcript({"type": "system", "subtype": "turn_duration"}, now=6.7)
+    assert turn.done is True
+    assert turn.transcript_finished is True
+    assert turn.reply_text() == "part1\n\nCLAUDE_BETA"
+
+
+def test_turn_steer_c4_pure_text_dequeue_waits_for_followup_subturn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    emitted: list[dict[str, object]] = []
+    monkeypatch.setattr("agentnave.claude_tui.turn.emit", emitted.append)
+
+    turn = tui.Turn("sess-c4")
+    turn.transcript(
+        {"type": "user", "message": {"role": "user", "content": "write long text"}}, now=1.0
+    )
+    turn.register_steer_sent("s-c4", "reply TEXT_BETA_AFTER_QUEUE", now=2.0)
+    turn.transcript(
+        {
+            "type": "queue-operation",
+            "operation": "enqueue",
+            "content": "reply TEXT_BETA_AFTER_QUEUE",
+        },
+        now=2.3,
+    )
+    assert turn.is_steer_confirmed("s-c4")
+
+    # Pure-text sub-turn #1 ends with Stop #1 -> queue-operation(dequeue) -> turn_duration #1.
+    turn.hook({"hook_event_name": "Stop", "background_tasks": []}, now=10.0)
+    turn.transcript(
+        {
+            "type": "assistant",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "TEXT_ALPHA"}]},
+        },
+        now=10.1,
+    )
+    turn.transcript({"type": "queue-operation", "operation": "dequeue"}, now=10.1)
+    turn.transcript({"type": "system", "subtype": "turn_duration"}, now=10.1)
+    assert turn.done is False
+    assert turn.background_state_event()["waiting"] is False
+
+    # Dequeued user sub-turn #2 runs and finishes.
+    turn.transcript(
+        {
+            "type": "user",
+            "turnOrigin": "human",
+            "message": {"role": "user", "content": "reply TEXT_BETA_AFTER_QUEUE"},
+        },
+        now=10.2,
+    )
+    turn.hook({"hook_event_name": "Stop", "background_tasks": []}, now=11.0)
+    turn.transcript(
+        {
+            "type": "assistant",
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "TEXT_BETA_AFTER_QUEUE"}],
+            },
+        },
+        now=11.1,
+    )
+    turn.transcript({"type": "system", "subtype": "turn_duration"}, now=11.1)
+    assert turn.done is True
+    assert turn.transcript_finished is True
+    assert turn.reply_text() == "TEXT_ALPHA\n\nTEXT_BETA_AFTER_QUEUE"
+    acks = [e for e in emitted if e.get("type") == "agentnave_steer_ack"]
+    assert len(acks) == 1 and acks[0]["provider_ref"] == "queue_enqueue"
+
+
+def test_turn_steer_c3_background_wait_and_task_notification_guard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    emitted: list[dict[str, object]] = []
+    monkeypatch.setattr("agentnave.claude_tui.turn.emit", emitted.append)
+
+    turn = tui.Turn("sess-c3")
+    turn.transcript({"type": "user", "message": {"role": "user", "content": "start bg"}}, now=1.0)
+    turn.transcript(
+        {
+            "type": "assistant",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "bg started"}]},
+        },
+        now=2.0,
+    )
+    turn.hook(
+        {
+            "hook_event_name": "Stop",
+            "background_tasks": [{"id": "b1", "type": "shell", "status": "running"}],
+        },
+        now=2.1,
+    )
+    turn.transcript({"type": "system", "subtype": "turn_duration"}, now=2.2)
+    assert turn.done is False
+    assert turn.background_state_event()["only_background"] is True
+
+    # Register an in-flight steer; a <task-notification> enqueue MUST NOT falsely ACK it.
+    turn.register_steer_sent("s-c3", "[user message]\n/note reply CLAUDE_BG_BETA", now=3.0)
+    assert turn.background_state_event()["only_background"] is False
+    turn.transcript(
+        {
+            "type": "queue-operation",
+            "operation": "enqueue",
+            "content": "<task-notification><task-id>other</task-id></task-notification>",
+        },
+        now=3.1,
+    )
+    assert not turn.is_steer_confirmed("s-c3")
+
+    # Paused background steer arrives directly as a human user row -> subturn_user ACK.
+    turn.transcript(
+        {
+            "type": "user",
+            "turnOrigin": "human",
+            "message": {"role": "user", "content": "[user message]\n/note reply CLAUDE_BG_BETA"},
+        },
+        now=3.3,
+    )
+    assert turn.is_steer_confirmed("s-c3")
+    acks = [e for e in emitted if e.get("type") == "agentnave_steer_ack"]
+    assert [(a["steer_id"], a["status"], a["provider_ref"]) for a in acks] == [
+        ("s-c3", "accepted", "subturn_user")
+    ]
+    assert turn.background_state_event()["only_background"] is False
+
+    # Steer sub-turn finishes while b1 is still running -> keep waiting.
+    turn.transcript(
+        {
+            "type": "assistant",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "noted"}]},
+        },
+        now=4.0,
+    )
+    turn.hook(
+        {
+            "hook_event_name": "Stop",
+            "background_tasks": [{"id": "b1", "type": "shell", "status": "running"}],
+        },
+        now=4.1,
+    )
+    turn.transcript({"type": "system", "subtype": "turn_duration"}, now=4.2)
+    assert turn.done is False
+    assert turn.background_state_event()["only_background"] is True
+
+    # Background task finishes -> final Stop settles the turn.
+    turn.transcript(
+        {
+            "type": "user",
+            "turnOrigin": "task_notification",
+            "message": {
+                "role": "user",
+                "content": "<task-notification><task-id>b1</task-id><status>completed</status></task-notification>",
+            },
+        },
+        now=6.0,
+    )
+    turn.transcript(
+        {
+            "type": "assistant",
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "CLAUDE_BG_BETA"}],
+            },
+        },
+        now=6.5,
+    )
+    turn.hook({"hook_event_name": "Stop", "background_tasks": []}, now=6.6)
+    turn.transcript({"type": "system", "subtype": "turn_duration"}, now=6.7)
+    assert turn.done is True
+    assert "CLAUDE_BG_BETA" in turn.reply_text()
+
+
+def test_turn_steer_c2_deferred_end_grace_confirm_and_expiry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    emitted: list[dict[str, object]] = []
+    monkeypatch.setattr("agentnave.claude_tui.turn.emit", emitted.append)
+
+    # Branch A: steer pasted right as Stop #1 + turn_duration #1 land; user row arrives 0.3s later.
+    turn_a = tui.Turn("sess-c2a")
+    turn_a.transcript({"type": "user", "message": {"role": "user", "content": "first"}}, now=1.0)
+    turn_a.transcript(
+        {
+            "type": "assistant",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "r1"}]},
+        },
+        now=9.9,
+    )
+    turn_a.register_steer_sent("s-c2a", "late steer", now=10.0)
+    turn_a.hook({"hook_event_name": "Stop", "background_tasks": []}, now=10.05)
+    turn_a.transcript({"type": "system", "subtype": "turn_duration"}, now=10.1)
+    assert turn_a.done is False
+    turn_a.transcript(
+        {
+            "type": "user",
+            "turnOrigin": "human",
+            "message": {"role": "user", "content": "late steer"},
+        },
+        now=10.3,
+    )
+    assert turn_a.is_steer_confirmed("s-c2a")
+    turn_a.transcript(
+        {
+            "type": "assistant",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "r2"}]},
+        },
+        now=11.0,
+    )
+    turn_a.hook({"hook_event_name": "Stop", "background_tasks": []}, now=11.1)
+    turn_a.transcript({"type": "system", "subtype": "turn_duration"}, now=11.1)
+    assert turn_a.done is True
+    assert turn_a.reply_text() == "r1\n\nr2"
+
+    # Branch B: paste never reaches transcript -> STEER_END_GRACE expires and turn finishes without
+    # fabricating a rejected ACK.
+    emitted.clear()
+    turn_b = tui.Turn("sess-c2b")
+    turn_b.transcript({"type": "user", "message": {"role": "user", "content": "first"}}, now=1.0)
+    turn_b.transcript(
+        {
+            "type": "assistant",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "r1"}]},
+        },
+        now=9.9,
+    )
+    turn_b.register_steer_sent("s-c2b", "dropped steer", now=10.0)
+    turn_b.hook({"hook_event_name": "Stop", "background_tasks": []}, now=10.05)
+    turn_b.transcript({"type": "system", "subtype": "turn_duration"}, now=10.1)
+    assert turn_b.done is False
+    turn_b.poll_timeout(now=12.0)
+    assert turn_b.done is False
+    turn_b.poll_timeout(now=10.1 + tui.STEER_END_GRACE)
+    assert turn_b.done is True
+    assert turn_b.transcript_finished is True
+    assert not any(e.get("type") == "agentnave_steer_ack" for e in emitted)
+
+
+def test_await_ready_and_await_turn_reject_steers_during_startup_dialogs_and_empty_paste(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    emitted: list[dict[str, object]] = []
+    monkeypatch.setattr("agentnave.claude_tui.turn.emit", emitted.append)
+    monkeypatch.setattr("agentnave.claude_tui.emit", emitted.append)
+
+    # 1) Startup rejects steers immediately without writing to PTY.
+    def _ignore_poll(_self: tui.Answers, _directory: Path | None, _turn: tui.Turn) -> None:
+        return None
+
+    def _ignore_hooks(_directory: Path, _turn: tui.Turn, _now: float | None = None) -> None:
+        return None
+
+    answers = tui.Answers()
+    answers.steers.append(("s-startup", "too early"))
+    monkeypatch.setattr(tui.Answers, "poll", _ignore_poll)
+    ready_screen = tui.Screen()
+    ready_screen.feed(b"\xe2\x9d\xaf\n")
+    outgoing = bytearray()
+    tick = 0
+    monkeypatch.setattr(tui.time, "monotonic", lambda: tick / 100)
+
+    def poll_ready() -> str:
+        nonlocal tick
+        tick += 20
+        return ready_screen.text()
+
+    terminal = SimpleNamespace(
+        outgoing=outgoing,
+        poll=poll_ready,
+        screen=ready_screen,
+        process=SimpleNamespace(poll=lambda: None),
+    )
+    turn = tui.Turn("sess-mutex")
+    assert tui.await_ready(cast(tui.Terminal, terminal), turn, answers) is True
+    assert outgoing == bytearray()
+    startup_acks = [e for e in emitted if e.get("type") == "agentnave_steer_ack"]
+    assert len(startup_acks) == 1 and startup_acks[0]["status"] == "rejected"
+    assert startup_acks[0]["steer_id"] == "s-startup"
+
+    # 2) Mid-turn: reject before user_seen, during pending_prompts, during dialog_open, and for
+    # zero-width-only empty steers — never writing steer bytes to PTY.
+    emitted.clear()
+    outgoing.clear()
+    transcript = tui.Transcript("sess-mutex")
+    rows_queue: list[list[dict[str, object]]] = []
+    monkeypatch.setattr(transcript, "read", lambda: rows_queue.pop(0) if rows_queue else [])
+    monkeypatch.setattr("agentnave.claude_tui.read_hooks", _ignore_hooks)
+    step = 0
+    screen_text = "❯"
+    pasted_bytes: list[bytes] = []
+
+    def poll_turn() -> str:
+        nonlocal step, tick, screen_text
+        step += 1
+        tick += 10
+        if outgoing:
+            pasted_bytes.append(bytes(outgoing))
+            outgoing.clear()
+        if step == 1:
+            answers.steers.append(("s-before-user", "wait for initial"))
+        elif step == 2:
+            rows_queue.append([{"type": "user", "message": {"role": "user", "content": "init"}}])
+        elif step == 3:
+            turn.pending_prompts.add("p-1")
+            answers.steers.append(("s-hook-prompt", "blocked by hook"))
+        elif step == 4:
+            turn.pending_prompts.clear()
+            screen_text = "─" * 30 + "\n❯ 1. Yes\n2. No\nEnter to confirm"
+            answers.steers.append(("s-dialog", "blocked by menu"))
+        elif step == 5:
+            screen_text = "❯"
+            answers.steers.append(("s-empty", "\u200b   \u200d"))
+        elif step >= 6:
+            turn.error = "done-checking"
+        return screen_text
+
+    terminal_turn = SimpleNamespace(
+        outgoing=outgoing,
+        poll=poll_turn,
+        screen=ready_screen,
+        process=SimpleNamespace(poll=lambda: None),
+    )
+    tui.await_turn(cast(tui.Terminal, terminal_turn), turn, transcript, tmp_path, "init", answers)
+    acks = {
+        str(e["steer_id"]): (e["status"], str(e["reason"]))
+        for e in emitted
+        if e.get("type") == "agentnave_steer_ack"
+    }
+    assert acks["s-before-user"][0] == "rejected"
+    assert acks["s-hook-prompt"][0] == "rejected"
+    assert acks["s-dialog"][0] == "rejected"
+    assert acks["s-empty"][0] == "rejected"
+    # Only the initial prompt paste touched PTY; none of the 4 rejected steers were written.
+    assert len(pasted_bytes) == 1 and b"init" in pasted_bytes[0]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX PTY runtime")
+@pytest.mark.asyncio
+async def test_fake_claude_live_steer_end_to_end_through_invocation_manager(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Real InvocationManager + ClaudeAdapter + standalone claude_tui helper + fake claude PTY."""
+    from agentnave.core import InvocationManager
+
+    fake_script = tmp_path / "claude"
+    fake_script.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, select, subprocess, sys, termios, time\n"
+        "from pathlib import Path\n"
+        "args = sys.argv[1:]\n"
+        "sid = args[args.index('--session-id') + 1]\n"
+        "settings = json.loads(Path(args[args.index('--settings') + 1]).read_text(encoding='utf-8'))\n"
+        "stop_cmd = settings['hooks']['Stop'][0]['hooks'][0]\n"
+        "transcript = Path(os.environ['CLAUDE_CONFIG_DIR']) / 'projects/p' / f'{sid}.jsonl'\n"
+        "transcript.parent.mkdir(parents=True, exist_ok=True)\n"
+        "def write_row(obj):\n"
+        "    with transcript.open('a', encoding='utf-8') as f:\n"
+        "        f.write(json.dumps(obj, ensure_ascii=False) + '\\n')\n"
+        "def fire_stop():\n"
+        "    subprocess.run([stop_cmd['command'], *stop_cmd['args']],\n"
+        "        input=json.dumps({'hook_event_name': 'Stop', 'background_tasks': []}).encode(),\n"
+        "        check=True)\n"
+        "fd = sys.stdin.fileno()\n"
+        "attrs = termios.tcgetattr(fd)\n"
+        "attrs[0] &= ~termios.ICRNL\n"
+        "attrs[3] &= ~(termios.ICANON | termios.ECHO)\n"
+        "termios.tcsetattr(fd, termios.TCSANOW, attrs)\n"
+        "sys.stdout.write('─' * 30 + '\\n❯ \\n' + '─' * 30 + '\\n')\n"
+        "sys.stdout.flush()\n"
+        "buf = b''\n"
+        "def read_pasted_submit():\n"
+        "    global buf\n"
+        "    while True:\n"
+        "        r, _, _ = select.select([fd], [], [], 0.05)\n"
+        "        if r:\n"
+        "            chunk = os.read(fd, 4096)\n"
+        "            if not chunk: break\n"
+        "            buf += chunk\n"
+        "            if b'\\x1b[200~' in buf and b'\\x1b[201~' in buf:\n"
+        "                s = buf.index(b'\\x1b[200~') + 6\n"
+        "                e = buf.index(b'\\x1b[201~')\n"
+        "                text = buf[s:e].decode('utf-8')\n"
+        "                sys.stdout.write('\\x1b[2J\\x1b[H' + '─' * 30 + '\\n❯ ' + text + '\\n' + '─' * 30 + '\\n')\n"
+        "                sys.stdout.flush()\n"
+        "                if b'\\r' in buf[e + 6:]:\n"
+        "                    buf = buf[e + 6:].split(b'\\r', 1)[1]\n"
+        "                    return text\n"
+        "initial = read_pasted_submit()\n"
+        "write_row({'type': 'user', 'turnOrigin': 'human', 'message': {'role': 'user', 'content': initial}})\n"
+        "write_row({'type': 'assistant', 'message': {'role': 'assistant', 'model': 'fake-haiku', 'content': [{'type': 'text', 'text': 'TEXT_ALPHA'}]}})\n"
+        "steered = read_pasted_submit()\n"
+        "write_row({'type': 'queue-operation', 'operation': 'enqueue', 'content': steered})\n"
+        "fire_stop()\n"
+        "write_row({'type': 'queue-operation', 'operation': 'dequeue'})\n"
+        "write_row({'type': 'system', 'subtype': 'turn_duration', 'durationMs': 100})\n"
+        "write_row({'type': 'user', 'turnOrigin': 'human', 'message': {'role': 'user', 'content': steered}})\n"
+        "write_row({'type': 'assistant', 'message': {'role': 'assistant', 'model': 'fake-haiku', 'content': [{'type': 'text', 'text': 'CLAUDE_BETA:' + steered}]}})\n"
+        "fire_stop()\n"
+        "write_row({'type': 'system', 'subtype': 'turn_duration', 'durationMs': 50})\n"
+        "time.sleep(0.5)\n",
+        encoding="utf-8",
+    )
+    fake_script.chmod(0o755)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))
+    adapter = ClaudeAdapter()
+    monkeypatch.setattr(adapter, "executable_path", lambda: str(fake_script))
+
+    def _get_adapter(_name: str) -> ClaudeAdapter:
+        return adapter
+
+    monkeypatch.setattr("agentnave.core.get_adapter", _get_adapter)
+
+    manager = InvocationManager()
+    try:
+        inv_id = manager.start(
+            InvocationRequest(provider="claude", prompt="start work", cwd=tmp_path)
+        )
+        assert manager.supports_steer(inv_id) is True
+        # Wait until initial user/assistant event arrives so user_seen is True.
+        for _ in range(200):
+            snap = manager.snapshot(inv_id)
+            if snap.last_activity and snap.last_activity.kind == "message":
+                break
+            await asyncio.sleep(0.05)
+
+        entry = await manager.steer(inv_id, "/note switch to beta", timeout=5.0)
+        assert entry["delivery_status"] == "delivered_to_runtime"
+        assert entry["provider_ref"] == "queue_enqueue"
+
+        result = await manager.wait(inv_id, timeout_seconds=15)
+        assert result is not None
+        assert result.status == InvocationStatus.SUCCEEDED, result.error
+        assert "TEXT_ALPHA" in result.output
+        assert "CLAUDE_BETA:[user message]\n/note switch to beta" in result.output
+    finally:
+        await manager.shutdown()

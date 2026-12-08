@@ -70,11 +70,12 @@ def test_worker_cli_imports_only_stdlib() -> None:
             assert node.module is None or not node.module.startswith("agentnave")
 
 
-def test_only_codex_declares_supports_steer(tmp_path: Path) -> None:
+@pytest.mark.claude_tui
+def test_only_codex_and_claude_declare_supports_steer(tmp_path: Path) -> None:
     for name in ("claude", "codex", "deepseek", "grok", "pi", "zcode", "codebuddy", "antigravity"):
         adapter = adapters.get_adapter(name)
         req = InvocationRequest(provider=name, prompt="hello", cwd=tmp_path)
-        assert adapter.supports_steer(req) is (name == "codex")
+        assert adapter.supports_steer(req) is (name in ("codex", "claude"))
 
 
 def test_mail_db_schema_and_cleanup(tmp_path: Path) -> None:

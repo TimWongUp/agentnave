@@ -33,7 +33,7 @@ def _keep_paste_char(c: str) -> bool:
     return value >= 32 and not 0x7F <= value <= 0x9F and value not in _BIDI
 
 
-def clean_paste(text: str) -> str:
+def clean_paste(text: str, *, busy: bool = False) -> str:
     text = (
         text.replace("\r\n", "\n")
         .replace("\r", "\n")
@@ -43,10 +43,11 @@ def clean_paste(text: str) -> str:
     text = "".join(c for c in text if _keep_paste_char(c))
     # Inspect with Unicode Cf stripped so zero-width characters cannot disguise a command prefix
     # or exit word (Claude Code strips Cf internally), while keeping Cf (such as emoji ZWJ) intact
-    # in the pasted body and always protecting command/exit inputs with a leading newline.
+    # in the pasted body. Mid-turn queued messages have leading whitespace trimmed by Claude Code,
+    # so busy steers use a plain header line instead of a bare newline (from yetone/magpie, MIT).
     head = _strip_format(text).strip()
     if head.startswith(("/", "!", "#", "&")) or head.lower() in _EXIT_WORDS:
-        return "\n" + text
+        return ("[user message]\n" if busy else "\n") + text
     return text
 
 

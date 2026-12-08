@@ -8,9 +8,10 @@ import select
 import sys
 import time
 import uuid
+from collections import deque
 from pathlib import Path
 
-from agentnave.claude_tui.turn import Turn, emit, object_dict
+from agentnave.claude_tui.turn import Turn, emit, emit_steer_ack, object_dict
 from agentnave.native_prompts import mask_secrets
 
 
@@ -252,13 +253,14 @@ def prompt_event(prompt_id: str, event: dict[str, object]) -> dict[str, object]:
 
 
 class Answers:
-    """Read complete JSON lines without blocking PTY/transcript polling."""
+    """Read complete JSON lines (native prompt answers and live steers) without blocking."""
 
     def __init__(self) -> None:
         self.pending = bytearray()
         self.open = True
+        self.steers: deque[tuple[str, str]] = deque()
 
-    def poll(self, directory: Path, turn: Turn) -> None:
+    def poll(self, directory: Path | None, turn: Turn) -> None:
         if not self.open or not _input_ready():
             return
         chunk = os.read(0, 65536)
@@ -271,15 +273,26 @@ class Answers:
         while b"\n" in self.pending:
             line, _, remainder = self.pending.partition(b"\n")
             self.pending = bytearray(remainder)
-            answer = object_dict(json.loads(line))
-            prompt_id = answer.get("prompt_id")
-            if (
-                answer.get("type") == "agentnave_answer"
-                and isinstance(prompt_id, str)
-                and prompt_id in turn.pending_prompts
-                and answer.get("decision") in ("allow", "deny")
-            ):
-                atomic_json(directory / f"answer-{prompt_id}.json", answer)
+            frame = object_dict(json.loads(line))
+            kind = frame.get("type")
+            if kind == "agentnave_answer" and directory is not None:
+                prompt_id = frame.get("prompt_id")
+                if (
+                    isinstance(prompt_id, str)
+                    and prompt_id in turn.pending_prompts
+                    and frame.get("decision") in ("allow", "deny")
+                ):
+                    atomic_json(directory / f"answer-{prompt_id}.json", frame)
+            elif kind == "agentnave_steer":
+                steer_id = frame.get("steer_id")
+                message = frame.get("message")
+                if isinstance(steer_id, str) and steer_id and isinstance(message, str):
+                    self.steers.append((steer_id, message))
+
+    def reject_all(self, reason: str) -> None:
+        while self.steers:
+            steer_id, _ = self.steers.popleft()
+            emit_steer_ack(steer_id, "rejected", reason=reason)
 
 
 def read_hooks(directory: Path, turn: Turn, now: float | None = None) -> None:

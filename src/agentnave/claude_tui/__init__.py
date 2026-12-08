@@ -67,14 +67,17 @@ from agentnave.claude_tui.terminal import (
 )
 from agentnave.claude_tui.turn import (
     PAIR_TIMEOUT,
+    STEER_END_GRACE,
     Transcript,
     Turn,
     blocked,
     drop_empty_session,
     emit,
+    emit_steer_ack,
     is_task_notification,
     is_user_prompt,
     object_dict,
+    steer_fingerprint,
     transcript_event,
     unauthenticated,
 )
@@ -91,6 +94,7 @@ __all__ = [
     "PAIR_TIMEOUT",
     "PRINT_PARITY",
     "RULE",
+    "STEER_END_GRACE",
     "STRIP_ENV",
     "Screen",
     "Terminal",
@@ -106,6 +110,7 @@ __all__ = [
     "dialog_region",
     "drop_empty_session",
     "emit",
+    "emit_steer_ack",
     "hook_main",
     "hook_reply",
     "is_task_notification",
@@ -120,6 +125,7 @@ __all__ = [
     "selected",
     "signal_groups",
     "spawned_groups",
+    "steer_fingerprint",
     "tier_consent",
     "transcript_event",
     "unauthenticated",
@@ -287,11 +293,14 @@ class Startup:
         return None
 
 
-def await_ready(terminal: Terminal, turn: Turn) -> bool:
+def await_ready(terminal: Terminal, turn: Turn, answers: Answers | None = None) -> bool:
     deadline = time.monotonic() + STARTUP_TIMEOUT
     startup = Startup(terminal, turn, stable_since=time.monotonic())
     while time.monotonic() < deadline:
         state = startup.step(terminal.poll())
+        if answers is not None:
+            answers.poll(None, turn)
+            answers.reject_all("Claude interactive runtime is still starting up")
         if state is not None:
             return state
         if terminal.process.poll() is not None:
@@ -310,8 +319,77 @@ def await_ready(terminal: Terminal, turn: Turn) -> bool:
     return False
 
 
+@dataclass(slots=True)
+class _SteerSender:
+    """Delivers boss-authorized mid-turn steers via PTY paste without touching open dialogs."""
+
+    steer_id: str | None = None
+    payload_len: int = 0
+    pasted_at: float | None = None
+    submitted_at: float | None = None
+    retried: bool = False
+
+    def _reset(self) -> None:
+        self.steer_id = None
+        self.payload_len = 0
+        self.pasted_at = None
+        self.submitted_at = None
+        self.retried = False
+
+    def step(self, terminal: Terminal, turn: Turn, answers: Answers, now: float) -> None:
+        if self.steer_id is not None:
+            if turn.is_steer_confirmed(self.steer_id):
+                self._reset()
+            else:
+                if not terminal.outgoing and self.pasted_at is None:
+                    self.pasted_at = now
+                if self.submitted_at is None and self.pasted_at is not None:
+                    settle = max(0.2, self.payload_len / (64 * 1024))
+                    if now >= self.pasted_at + settle:
+                        terminal.outgoing.extend(b"\r")
+                        self.submitted_at = now
+                elif (
+                    self.submitted_at is not None
+                    and not self.retried
+                    and not terminal.outgoing
+                    and now - self.submitted_at >= 1.5
+                ):
+                    terminal.outgoing.extend(b"\r")
+                    self.retried = True
+                elif (
+                    self.submitted_at is not None
+                    and self.retried
+                    and now - self.submitted_at >= 3.5
+                ):
+                    self._reset()
+        if self.steer_id is None and answers.steers and not terminal.outgoing:
+            if turn._deferred_end is not None:  # pyright: ignore[reportPrivateUsage]
+                answers.reject_all("Current turn is ending")
+                return
+            steer_id, message = answers.steers.popleft()
+            cleaned = clean_paste(message, busy=True)
+            if not steer_fingerprint(cleaned):
+                emit_steer_ack(
+                    steer_id, "rejected", reason="steer message is empty after sanitization"
+                )
+                return
+            payload = cleaned.encode("utf-8")
+            turn.register_steer_sent(steer_id, cleaned, now)
+            terminal.outgoing.extend(b"\x1b[200~" + payload + b"\x1b[201~")
+            self.steer_id = steer_id
+            self.payload_len = len(payload)
+            self.pasted_at = None
+            self.submitted_at = None
+            self.retried = False
+
+
 def await_turn(
-    terminal: Terminal, turn: Turn, transcript: Transcript, directory: Path, prompt: str
+    terminal: Terminal,
+    turn: Turn,
+    transcript: Transcript,
+    directory: Path,
+    prompt: str,
+    answers: Answers | None = None,
 ) -> None:
     paste = clean_paste(prompt)
     payload = paste.encode()
@@ -333,7 +411,8 @@ def await_turn(
     submitted_at: float | None = None
     last_submit_at: float | None = None
     dialog_since: float | None = None
-    answers = Answers()
+    answers = answers or Answers()
+    steer_sender = _SteerSender()
     last_bg: dict[str, object] | None = None
     while True:
         screen = terminal.poll()
@@ -348,22 +427,31 @@ def await_turn(
             emit(bg)
             last_bg = bg
         if turn.mode_blocked:
+            answers.reject_all(
+                "Claude interactive runtime is restarting in fallback permission mode"
+            )
             return
         if turn.error or (turn.done and not turn.pending_prompts):
+            answers.reject_all("Current turn has already ended")
             if turn.done and not turn.has_reply() and not turn.error:
                 turn.error = "Claude turn ended without an assistant message"
             return
         if terminal.process.poll() is not None:
             for row in transcript.read():
                 turn.transcript(row, now)
+            answers.reject_all("Claude exited before steer could be sent")
             turn.error = f"Claude exited unexpectedly with status {terminal.process.returncode}"
             return
         if turn.pending_prompts:
+            answers.reject_all(
+                "A native CLI prompt is pending; answer it before sending a live steer"
+            )
             dialog_since = None
             echoed_at = None
             continue
         # Mid-turn, any confirm menu is a dialog no hook answered.
         if dialog_open(screen):
+            answers.reject_all("Claude interactive dialog is open; cannot send live steer")
             dialog_since = dialog_since or now
             echoed_at = None
             if now - dialog_since > 1:
@@ -406,9 +494,13 @@ def await_turn(
             # timeout: a submit lost to a redraw never otherwise reaches the transcript.
             terminal.outgoing.extend(b"\r")
             last_submit_at = now
-        if not turn.user_seen and now - started > 30 + 2 * size_delay:
-            blocked(turn, "task delivery was not confirmed in the transcript")
-            return
+        if not turn.user_seen:
+            answers.reject_all("Initial prompt has not been confirmed in the transcript yet")
+            if now - started > 30 + 2 * size_delay:
+                blocked(turn, "task delivery was not confirmed in the transcript")
+                return
+            continue
+        steer_sender.step(terminal, turn, answers, now)
 
 
 def run_attempt(
@@ -418,6 +510,7 @@ def run_attempt(
     args: list[str],
     prompt: str,
     check_mode: bool,
+    answers: Answers | None = None,
 ) -> None:
     terminal: Terminal | None = None
     turn_finished = False
@@ -434,8 +527,8 @@ def run_attempt(
             terminal = cast(Terminal, WindowsTerminal(executable, args))
         else:
             terminal = Terminal(executable, args)
-        if await_ready(terminal, turn):
-            await_turn(terminal, turn, transcript, directory, prompt)
+        if await_ready(terminal, turn, answers):
+            await_turn(terminal, turn, transcript, directory, prompt, answers)
         read_hooks(directory, turn)
         turn_finished = (
             turn.transcript_finished
@@ -460,6 +553,7 @@ def run_main(
     fallback: str | None = None,
 ) -> int:
     turn = Turn(session_id or str(uuid.uuid4()))
+    answers = Answers()
     emit({"type": "system", "subtype": "init", "session_id": turn.session_id})
     transcript: Transcript | None = None
     try:
@@ -473,7 +567,7 @@ def run_main(
         for mode in modes:
             session = ["--resume" if session_id else "--session-id", turn.session_id]
             args = [*session, *(with_mode(extra, mode) if mode != requested else extra)]
-            run_attempt(executable, turn, transcript, args, prompt, fallback is not None)
+            run_attempt(executable, turn, transcript, args, prompt, fallback is not None, answers)
             if not turn.mode_blocked or mode == modes[-1]:
                 break
             if session_id is None:
@@ -493,6 +587,7 @@ def run_main(
             turn.warnings.append(warning)
     except (OSError, ValueError) as exc:
         blocked(turn, str(exc))
+    answers.reject_all("Current turn has already ended")
     # A new session that never got its prompt leaves nothing to resume.
     if session_id is None and turn.error and transcript and drop_empty_session(transcript):
         turn.session_id = ""

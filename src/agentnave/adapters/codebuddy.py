@@ -37,6 +37,9 @@ class CodeBuddyAdapter(ClaudeAdapter):
     def can_answer_questions(self, request: InvocationRequest) -> bool:
         return False
 
+    def supports_steer(self, request: InvocationRequest) -> bool:
+        return False
+
     def prepare(self, request: InvocationRequest) -> PreparedCommand:
         prepared = print_command(self, request)
         if os.environ.get("CODEBUDDY_HOST") != "workbuddy-desktop":

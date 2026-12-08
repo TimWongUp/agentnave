@@ -24,12 +24,14 @@ from agentnave.adapters.base import (
     SteerAck,
     UsageQuery,
     brief,
+    encode_steer_frame,
     error_summary,
     failure_status,
     listed_spelling,
     object_dict,
     parse_json_lines,
     parse_json_object,
+    parse_steer_ack_event,
     provider_bin_dirs,
     resolve_executable,
 )
@@ -410,32 +412,10 @@ class CodexAdapter(AdapterHooks):
         return True
 
     def encode_steer(self, message: str, *, steer_id: str, turn_seq: int) -> bytes:
-        return (
-            json.dumps(
-                {
-                    "type": "agentnave_steer",
-                    "steer_id": steer_id,
-                    "turn_seq": turn_seq,
-                    "message": message,
-                },
-                ensure_ascii=False,
-            ).encode()
-            + b"\n"
-        )
+        return encode_steer_frame(message, steer_id=steer_id, turn_seq=turn_seq)
 
     def steer_ack_event(self, event: dict[str, object]) -> SteerAck | None:
-        if event.get("type") != "agentnave_steer_ack":
-            return None
-        steer_id, status = event.get("steer_id"), event.get("status")
-        if not isinstance(steer_id, str) or status not in ("accepted", "rejected"):
-            return None
-        reason, provider_ref = event.get("reason"), event.get("provider_ref")
-        return SteerAck(
-            steer_id,
-            status,
-            reason if isinstance(reason, str) else None,
-            provider_ref if isinstance(provider_ref, str) else None,
-        )
+        return parse_steer_ack_event(event)
 
     def session_model(
         self, session_id: str | None, *, since: datetime, home: Path | None = None
