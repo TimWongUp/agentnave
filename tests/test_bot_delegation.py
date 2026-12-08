@@ -16,7 +16,9 @@ from mcp.client import Client
 
 from agentnave import mcp_runtime, provider_health
 from agentnave.adapters.base import AdapterHooks
-from agentnave.core import SUBAGENT_INSTRUCTIONS, TASK_SEPARATOR
+from agentnave.bot_delegation import BotDelegationCoordinator, resolve_agentnave_seat
+from agentnave.bots import read_bots
+from agentnave.core import BOT_CONTEXT_UPDATED, SUBAGENT_INSTRUCTIONS, TASK_SEPARATOR
 from agentnave.host import Host
 from agentnave.mcp_server import mcp
 from agentnave.models import InvocationStatus
@@ -35,8 +37,6 @@ from pathlib import Path
 prompt = sys.stdin.buffer.read().decode()
 assert prompt.startswith(SUBAGENT_INSTRUCTIONS)
 head, task = prompt.split(TASK_SEPARATOR, 1)
-found = re.search(r"BOT_ID=([a-z0-9_-]+)", head)
-me = found.group(1) if found else "seat"
 resume = None
 argv = sys.argv[1:]
 for index, arg in enumerate(argv):
@@ -45,6 +45,10 @@ for index, arg in enumerate(argv):
     elif arg == "--resume" and index + 1 < len(argv):
         resume = argv[index + 1]
 state = Path(STATE)
+# A resumed session already holds its bot context, so the service may leave it out.
+found = re.search(r"BOT_ID=([a-z0-9_-]+)", head)
+known = state / f"{resume}.me"
+me = found.group(1) if found else known.read_text() if resume and known.exists() else "seat"
 woken = "<delegated_results>" in task
 if woken:
     plan = json.loads((state / f"{resume}.json").read_text()).get("then") or {}
@@ -57,6 +61,7 @@ else:
     plan = json.loads(line[5:])
     session = resume or f"sess-{me}-{uuid.uuid4().hex[:8]}"
 (state / f"{session}.json").write_text(json.dumps(plan))
+(state / f"{session}.me").write_text(me)
 results = re.findall(r'<result invocation_id="([^"]+)" kind="[^"]*" target="[^"]*" status="([^"]+)"', task)
 
 def channel(*args):
@@ -73,10 +78,11 @@ def channel(*args):
 time.sleep(plan.get("delay", 0))
 record = {
     "me": me, "woken": woken, "pid": os.getpid(), "session": session,
-    "invocation": os.environ.get("AGENTNAVE_WORKER_INVOCATION"),
+    "invocation": Path(os.environ["AGENTNAVE_WORKER_DROPBOX"]).name if os.environ.get("AGENTNAVE_WORKER_DROPBOX") else None,
     "has_team": "<bot_team>" in head, "no_ask_note": "无法使用 `ask`" in head,
-    "ask_listed": "<ask|" in task, "model_args": argv, "cwd": os.getcwd(),
-    "task": task, "dispatches": [], "asks": [],
+    "ask_listed": "<ask|" in prompt or "- `ask " in head, "model_args": argv,
+    "has_context": "<bot_materials>" in head, "has_channel": "worker_cli" in prompt, "cwd": os.getcwd(),
+    "head": head, "task": task, "dispatches": [], "asks": [],
 }
 for item in plan.get("dispatch", []):
     args = ["dispatch", "--target", item["target"], "--prompt", "PLAN=" + json.dumps(item.get("plan", {}))]
@@ -376,6 +382,16 @@ async def test_three_level_chain_wakes_parents_and_boss_only_sees_the_root(
         assert lead["has_team"] and mid["has_team"] and not leaf["has_team"]
         assert not lead["no_ask_note"] and mid["no_ask_note"] and leaf["no_ask_note"]
         assert lead["ask_listed"] and not mid["ask_listed"] and not seat["ask_listed"]
+        # Instructions let a team bot pass work on through the dispatch command it is given.
+        assert "passing it on to someone else" not in lead["head"]
+        assert "dispatch command these instructions explicitly give you" in lead["head"]
+        # The channel command is written once per bot prompt; a seat child gets it in its task.
+        assert lead["head"].count("worker_cli") == 1 and "worker_cli" not in lead["task"]
+        assert seat["has_channel"] and not seat["has_context"]
+        # A woken turn resumes a session that already holds the bot context and channel usage.
+        woken_lead = _one(trace, "lead", woken=True)
+        assert not woken_lead["has_context"] and not woken_lead["has_channel"]
+        assert "<delegated_results>" in woken_lead["task"]
         assert mid["asks"][0]["code"] == leaf["asks"][0]["code"] == "ask_forbidden"
         assert leaf["dispatches"][0]["code"] == "dispatch_not_authorized"
         assert not any(item["me"] == "deep" for item in _traces(trace))
@@ -446,6 +462,32 @@ async def test_dispatch_gates_team_cycle_ambiguity_and_empty_roster(
         assert not solo["has_team"]
         assert solo["dispatches"][0]["code"] == "dispatch_not_authorized"
         assert await _restart_safe(client)
+
+
+@pytest.mark.asyncio
+async def test_roster_drops_a_deleted_seat_but_keeps_one_behind_a_broken_seat_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtimes: list[mcp_runtime.Runtime]
+) -> None:
+    trace, data, work = _setup(tmp_path, monkeypatch)
+    seats_file = data / "decision-seats.json"
+    document = json.loads(seats_file.read_text(encoding="utf-8"))
+    document["seats"] = [seat for seat in document["seats"] if seat["id"] != "explore"]
+    seats_file.write_text(json.dumps(document), encoding="utf-8")
+    plan = {"dispatch": [{"target": "explore", "kind": "seat"}]}
+    async with Client(mcp) as client:
+        deleted = await _start(client, "lead", plan, work)
+        await runtimes[-1].conversations.manager.wait(deleted)
+        seats_file.write_text("{broken", encoding="utf-8")
+        broken = await _start(client, "lead", plan, work)
+        await runtimes[-1].conversations.manager.wait(broken)
+    by_invocation = {item["invocation"]: item for item in _traces(trace)}
+    # Deleted in the App: gone from the roster, as a deleted bot is.
+    assert "[seat] explore" not in by_invocation[deleted]["head"]
+    assert "[seat] mid" in by_invocation[deleted]["head"]
+    assert by_invocation[deleted]["dispatches"][0]["code"] == "target_not_in_team"
+    # An unreadable seat file keeps the seat listed and the dispatch reports it.
+    assert "[seat] explore" in by_invocation[broken]["head"]
+    assert by_invocation[broken]["dispatches"][0]["code"] == "target_unavailable"
 
 
 @pytest.mark.asyncio
@@ -924,7 +966,8 @@ async def test_queued_turn_of_a_team_bot_can_dispatch_again(
         queued = next(
             item for item in _traces(trace) if item["invocation"] == follow and not item["woken"]
         )
-        assert queued["has_team"]
+        # The resumed session already holds the roster; the channel still dispatches.
+        assert not queued["has_team"] and not queued["has_context"]
         child = str(queued["dispatches"][0]["invocation_id"])
         assert queued["dispatches"][0]["depth"] == 2
         assert final.output == f"FINAL:lead:{child}=succeeded"
@@ -1127,3 +1170,193 @@ async def test_parent_crash_before_turn_complete_still_marks_finished_children_r
         assert not received.is_error, received.content
         assert manager._records[child].result_read  # pyright: ignore[reportPrivateUsage]
         assert _relay_idle(await _listed(client))
+
+
+@pytest.mark.asyncio
+async def test_woken_turn_resends_the_bot_context_only_after_it_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtimes: list[mcp_runtime.Runtime]
+) -> None:
+    trace, _data, work = _setup(tmp_path, monkeypatch)
+    profile = tmp_path / ".agentnave-bots" / "lead" / "PROFILE.md"
+    plan = {"dispatch": [{"target": "solo", "plan": {"sleep": 0.5}}]}
+    async with Client(mcp) as client:
+        unchanged = await _start(client, "lead", plan, work)
+        done = await runtimes[-1].conversations.manager.wait(unchanged)
+        assert done is not None and done.status is InvocationStatus.SUCCEEDED
+        changed = await _start(client, "lead", plan, work)
+        await _until(lambda: sum(item["me"] == "solo" for item in _traces(trace)) == 2)
+        # Edited while the lead sleeps on its child.
+        profile.write_text("- 改成先列风险\n", encoding="utf-8")
+        done = await runtimes[-1].conversations.manager.wait(changed)
+        assert done is not None and done.status is InvocationStatus.SUCCEEDED
+    turns = {
+        run: [item for item in _traces(trace) if item["invocation"] == run]
+        for run in (unchanged, changed)
+    }
+    for run in (unchanged, changed):
+        assert [item["woken"] for item in turns[run]] == [False, True]
+        assert turns[run][0]["has_context"]
+    assert not turns[unchanged][1]["has_context"]
+    woken = turns[changed][1]["head"]
+    assert BOT_CONTEXT_UPDATED in woken and "改成先列风险" in woken
+
+
+def test_roster_lists_configured_seats_of_every_kind_and_drops_deleted_ones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _trace, data, _work = _setup(tmp_path, monkeypatch)
+    (data / "decision-seats.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "seats": [
+                    {
+                        "id": "custom",
+                        "kind": "custom",
+                        "role": "探索",
+                        "description": "探索",
+                        "provider": "claude",
+                        "model": "m",
+                        "access": "read",
+                        "difficulty": "easy",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (data / "orchestration.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "preset": "split",
+                "explorer": {"easy": {"provider": "claude", "model": "fixed"}},
+                "image_generation": {"provider": "pi", "model": "draw"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (data / "review-slots.json").write_text(
+        json.dumps(
+            {"version": 1, "local": {"review-main": {"provider": "claude", "model": "review"}}}
+        ),
+        encoding="utf-8",
+    )
+    ids = ("custom", "explorer-easy", "review-main", "image-generator")
+    lead = next(bot for bot in read_bots(data).bots if bot.id == "lead")  # type: ignore[union-attr]
+    bot = lead.model_validate(
+        {**lead.model_dump(), "team": [{"kind": "seat", "id": i} for i in ids]}
+    )
+    coordinator = BotDelegationCoordinator(cast(Any, None), data)
+
+    def listed() -> tuple[str, ...]:
+        return tuple(entry.id for entry in coordinator.roster(bot))
+
+    assert listed() == ids
+    for seat_id in ids:
+        resolve_agentnave_seat(seat_id, data)
+    # Seat files that cannot be read keep their seats listed; dispatch reports the file.
+    (data / "orchestration.json").write_text("{broken", encoding="utf-8")
+    (data / "review-slots.json").write_text("{broken", encoding="utf-8")
+    assert listed() == ids
+    for seat_id in ids[1:]:
+        with pytest.raises(ValueError):
+            resolve_agentnave_seat(seat_id, data)
+    # Deleted in the App: each kind drops out, as a deleted bot does.
+    (data / "decision-seats.json").write_text('{"version": 1, "seats": []}', encoding="utf-8")
+    (data / "orchestration.json").write_text('{"version": 1, "preset": "split"}', encoding="utf-8")
+    (data / "review-slots.json").write_text('{"version": 1, "local": {}}', encoding="utf-8")
+    assert listed() == ()
+    # A malformed decision-seats.json breaks resolve_agentnave_seat for fixed seats too, so
+    # roster() must keep fixed seats listed rather than silently hiding them.
+    (data / "decision-seats.json").write_text("{broken", encoding="utf-8")
+    assert listed() == ids
+    for seat_id in ids:
+        with pytest.raises(ValueError, match="decision-seats.json"):
+            resolve_agentnave_seat(seat_id, data)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("edit", ["shared_profile", "team_description", "relocate_bot"])
+async def test_wake_up_refreshes_shared_profile_and_team_but_respects_original_dir_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtimes: list[Any], edit: str
+) -> None:
+    trace, data, work = _setup(tmp_path, monkeypatch)
+    async with Client(mcp) as client:
+        parent = await _start(
+            client,
+            "lead",
+            {"dispatch": [{"target": "solo", "plan": {"sleep": 0.4}}]},
+            work,
+        )
+        await _until(lambda: any(line["me"] == "solo" for line in _traces(trace)))
+        if edit == "shared_profile":
+            shared = tmp_path / ".agentnave-bots" / "_shared"
+            shared.mkdir(exist_ok=True)
+            (shared / "PROFILE.md").write_text("REFRESH_PROBE", encoding="utf-8")
+        else:
+            config = data / "bots.json"
+            document = json.loads(config.read_text(encoding="utf-8"))
+            lead = next(bot for bot in document["bots"] if bot["id"] == "lead")
+            if edit == "team_description":
+                next(m for m in lead["team"] if m["id"] == "solo")["description"] = "REFRESH_PROBE"
+            else:
+                new_dir = tmp_path / ".agentnave-bots" / "relocated-lead"
+                new_dir.mkdir(parents=True)
+                (new_dir / "PROFILE.md").write_text("REFRESH_PROBE", encoding="utf-8")
+                lead["dir"] = str(new_dir)
+            config.write_text(json.dumps(document), encoding="utf-8")
+        done = await runtimes[-1].conversations.manager.wait(parent)
+        assert done is not None and done.status is InvocationStatus.SUCCEEDED
+    wake = next(line for line in _traces(trace) if line["invocation"] == parent and line["woken"])
+    if edit == "relocate_bot":
+        assert "REFRESH_PROBE" not in wake["head"]
+    else:
+        assert "REFRESH_PROBE" in wake["head"]
+
+
+@pytest.mark.asyncio
+async def test_consecutive_wake_relocation_does_not_resurrect_removed_team_member(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtimes: list[Any]
+) -> None:
+    trace, data, work = _setup(tmp_path, monkeypatch)
+    plan = {
+        "dispatch": [{"target": "solo", "plan": {"sleep": 0.4}}],
+        "then": {
+            "dispatch": [
+                {"target": "explore", "source": "$results", "plan": {"sleep": 0.4}},
+            ],
+            "then": {
+                "dispatch": [
+                    {"target": "solo", "source": "$results"},
+                ],
+            },
+        },
+    }
+    async with Client(mcp) as client:
+        parent = await _start(client, "lead", plan, work)
+        # First sleep: remove solo from lead's team before wake #1.
+        await _until(lambda: any(line["me"] == "solo" for line in _traces(trace)))
+        config = data / "bots.json"
+        document = json.loads(config.read_text(encoding="utf-8"))
+        lead = next(bot for bot in document["bots"] if bot["id"] == "lead")
+        lead["team"] = [m for m in lead["team"] if m["id"] != "solo"]
+        config.write_text(json.dumps(document), encoding="utf-8")
+
+        # Second sleep: once wake #1 dispatches explore, relocate lead's dir before wake #2.
+        await _until(lambda: any(line["me"] == "seat" for line in _traces(trace)))
+        new_dir = tmp_path / ".agentnave-bots" / "relocated-lead-2"
+        new_dir.mkdir(parents=True)
+        lead["dir"] = str(new_dir)
+        config.write_text(json.dumps(document), encoding="utf-8")
+
+        done = await runtimes[-1].conversations.manager.wait(parent)
+        assert done is not None and done.status is InvocationStatus.SUCCEEDED
+
+    parent_turns = [line for line in _traces(trace) if line["invocation"] == parent]
+    assert len(parent_turns) == 3
+    # Wake #1 dispatched explore successfully; wake #2 must still reject solo instead of
+    # falling back to the initial Turn 1 team roster.
+    assert "invocation_id" in parent_turns[1]["dispatches"][0]
+    assert parent_turns[2]["dispatches"][0]["code"] == "target_not_in_team"
+    assert len([line for line in _traces(trace) if line["me"] == "solo"]) == 1

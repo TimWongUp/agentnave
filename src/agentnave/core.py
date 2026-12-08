@@ -13,7 +13,7 @@ import shutil
 import tempfile
 import time
 import uuid
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Awaitable, Callable, Container, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
@@ -31,6 +31,7 @@ from agentnave.background_tasks import (
     background_cancel_warning,
     background_tasks_pending_error,
 )
+from agentnave.collab.sidecar import ENV_AUTH
 from agentnave.locks import lock_file, release_and_remove
 from agentnave.models import (
     InvocationError,
@@ -243,6 +244,8 @@ class _InvocationRecord:
     kept: KeptProcess | None = None
     # Runs in an isolated dir, which is released after the run: its process is never kept.
     isolated: bool = False
+    # False for a one-off run nobody resumes (a delegated leaf child): never kept (ADR-0146).
+    keep_warm: bool = True
     pending_worker_asks: deque[WorkerAskNotice] = field(
         default_factory=lambda: deque[WorkerAskNotice]()
     )
@@ -798,8 +801,8 @@ def _output_limit_error(
 
 SUBAGENT_INSTRUCTIONS = (
     "Please handle this within your current permissions without bypassing them. Work on it "
-    "yourself, without calling AgentNave tools or passing it on to someone else through "
-    "AgentNave. Keep to the scope I gave you; when something you're looking for isn't where I "
+    "yourself without calling AgentNave's MCP tools; hand parts of it to others only through a "
+    "dispatch command these instructions explicitly give you. Keep to the scope I gave you; when something you're looking for isn't where I "
     "said to look, stop searching further afield for it, note what you ruled out and what's "
     "still missing, and carry on with the rest. In your final reply, let me know about any "
     "unmet requirements, unchecked scope, blockers, or additional permissions needed. "
@@ -821,6 +824,13 @@ READ_ONLY_INSTRUCTIONS = (
     "including any caches and temporary files they create."
 )
 TASK_SEPARATOR = "\n\nHere's the task:\n"
+BOT_CONTEXT_UPDATED = "Bot 材料已更新，以下整体替换之前的版本。"
+_MAX_DELIVERED_BOT_CONTEXTS = 256
+
+
+def _bot_context_digest(bot_context: str | None) -> str | None:
+    text = (bot_context or "").strip()
+    return hashlib.sha256(text.encode("utf-8")).hexdigest() if text else None
 
 
 class InvocationManager:
@@ -842,11 +852,22 @@ class InvocationManager:
         self.on_forget: Callable[[str], None] | None = None
         self.on_prompt_change: Callable[[str], None] | None = None
         self.on_inbox_change: Callable[[], None] | None = None
+        # Told when a process is about to be kept between turns and when a kept one ends, so
+        # its worker channel slot lives exactly as long (ADR-0146).
+        self.on_warm_admit: Callable[[KeptProcess], None] | None = None
+        self.on_warm_end: Callable[[KeptProcess], None] | None = None
+        self.on_turn_channel_activate: Callable[[str], None] | None = None
+        self.on_turn_channel_pause: Callable[[str], None] | None = None
         # Lock directory shared by every server on one data root; None claims in-process only.
         self.session_locks: Path | None = None
         self.health_root: Path | None = None
         self._spawn_locks: dict[str, asyncio.Lock] = {}
         self._last_spawn: dict[str, float] = {}
+        # Digest of the bot context each (provider, account home, session) last received in a
+        # succeeded turn, so a resume leaves out an unchanged copy. A volatile optimisation
+        # cache, deliberately outside restart_safe: after a restart the next turn simply
+        # resends the context once.
+        self._delivered_bot_context: OrderedDict[tuple[str, str, str], str] = OrderedDict()
 
     def _next_seq(self) -> int:
         self._seq += 1
@@ -855,6 +876,9 @@ class InvocationManager:
     def prepare(self, request: InvocationRequest) -> PreparedCommand:
         """Apply the shared task instructions before provider-specific encoding."""
         adapter = get_adapter(request.provider)
+        # Resolve the named account once so the dedup cache and child env always agree on the
+        # exact directory even if accounts.json is rewritten mid-prepare.
+        account_env = accounts.env_for(adapter, request.account)
         question_guidance = (
             QUESTIONS_ALLOWED_INSTRUCTIONS
             if adapter.can_answer_questions(request)
@@ -865,15 +889,35 @@ class InvocationManager:
             instructions += f" {READ_ONLY_INSTRUCTIONS}"
         if request.extra_instructions:
             instructions += f" {request.extra_instructions}"
-        if request.bot_context and (bot_context := request.bot_context.strip()):
-            instructions += f"\n\n{bot_context}"
+        bot_context_sent = False
+        bot_context_account: str | None = None
+        if (digest := _bot_context_digest(request.bot_context)) is not None:
+            if account_env and adapter.account_env and adapter.account_env in account_env:
+                bot_context_account = accounts.normal_dir(account_env[adapter.account_env])
+            else:
+                bot_context_account = self._bot_context_account_scope(adapter, request.account)
+            session = (request.session_id or "").strip()
+            key = (adapter.name, bot_context_account, session) if session else None
+            delivered = self._delivered_bot_context.get(key) if key is not None else None
+            if delivered != digest:
+                bot_context = (request.bot_context or "").strip()
+                if delivered is not None:
+                    bot_context = f"{BOT_CONTEXT_UPDATED}\n{bot_context}"
+                instructions += f"\n\n{bot_context}"
+                bot_context_sent = True
         prepared = adapter.prepare(
             replace(request, prompt=f"{instructions}{TASK_SEPARATOR}{request.prompt}")
         )
+        if bot_context_sent or bot_context_account is not None:
+            prepared = replace(
+                prepared,
+                bot_context_sent=bot_context_sent,
+                bot_context_account=bot_context_account,
+            )
         # A named account's directory goes to the child alone, through the whole command chain
         # (the interactive runtime and its permission-mode fallback run inside it); this
         # process's own environment is never touched.
-        if account_env := accounts.env_for(adapter, request.account):
+        if account_env:
             unset = accounts.isolated_home_unset(account_env)
             unkept = prepared.unkept
             if unkept is not None:
@@ -890,6 +934,53 @@ class InvocationManager:
             )
         return prepared
 
+    @staticmethod
+    def _bot_context_account_scope(adapter: ProviderAdapter, account: str | None) -> str:
+        """Resolved account home (or account id fallback) for scoping native session ids."""
+        try:
+            home = accounts.home_of(adapter, account)
+        except (ValueError, OSError):
+            home = None
+        return home or account or ""
+
+    @classmethod
+    def _bot_context_cache_key(
+        cls, adapter: ProviderAdapter, account: str | None, session_id: str | None
+    ) -> tuple[str, str, str] | None:
+        """Native session ids are only unique within one account's home, so the key names it."""
+        session = (session_id or "").strip()
+        if not session:
+            return None
+        return adapter.name, cls._bot_context_account_scope(adapter, account), session
+
+    def _remember_bot_context(
+        self,
+        request: InvocationRequest,
+        result: InvocationResult,
+        *,
+        bot_context_sent: bool,
+        account_scope: str | None = None,
+    ) -> None:
+        """Record the bot context a succeeded turn delivered to its session (see prepare): one
+        this turn sent, or one its resumed session already held. A session the CLI swapped in
+        without this turn sending the context never received it."""
+        digest = _bot_context_digest(request.bot_context)
+        if digest is None or result.status is not InvocationStatus.SUCCEEDED:
+            return
+        session = (result.session_id or "").strip()
+        if not session or not (bot_context_sent or session == (request.session_id or "").strip()):
+            return
+        scope = (
+            account_scope
+            if account_scope is not None
+            else self._bot_context_account_scope(get_adapter(request.provider), request.account)
+        )
+        key = (request.provider, scope, session)
+        self._delivered_bot_context[key] = digest
+        self._delivered_bot_context.move_to_end(key)
+        while len(self._delivered_bot_context) > _MAX_DELIVERED_BOT_CONTEXTS:
+            self._delivered_bot_context.popitem(last=False)
+
     def start(
         self,
         request: InvocationRequest,
@@ -902,10 +993,12 @@ class InvocationManager:
         extra_env: dict[str, str] | None = None,
         on_turn_complete: TurnCompleteCallback | None = None,
         on_cancel: Callable[[str], None] | None = None,
+        keep_warm: bool = True,
     ) -> str:
         """Start one run; it owns claim (a reserve() result, taken here when omitted) from this
         call on and releases it once its process tree has ended. An isolated run (in an
-        isolated dir) never keeps its process (ADR-0120)."""
+        isolated dir) or one started with keep_warm=False never keeps its process (ADR-0120,
+        ADR-0146)."""
         if claim is None:
             claim = self.reserve(request)
         try:
@@ -924,6 +1017,7 @@ class InvocationManager:
                 session_id=request.session_id or prepared.session_id,
                 on_inbox_change=self.on_inbox_change,
                 isolated=isolated,
+                keep_warm=keep_warm,
                 supports_steer=supports_steer,
                 encode_steer=adapter.encode_steer if supports_steer else None,
                 private_secrets=private_secrets,
@@ -1015,6 +1109,12 @@ class InvocationManager:
         """Length of the last ended later turn of a run; None for a run's first turn."""
         record = self._records.get(invocation_id)
         return record.turn_ms if record is not None else None
+
+    def warm_channel_auth(self, provider: str, session_id: str | None) -> str | None:
+        """The worker channel token of the process kept for this session, if one is kept."""
+        if not session_id:
+            return None
+        return self._pool.peek_env(provider, session_id, ENV_AUTH)
 
     async def evict_warm_session(self, invocation_id: str) -> None:
         """End the process kept for this run's native session: its next turn launches
@@ -1443,10 +1543,24 @@ class InvocationManager:
         try:
             while True:
                 result = await self._run(record, adapter, current_prepared, invocation_id)
+                # Close the worker channel immediately when the turn finishes — before async
+                # WarmPool memory sampling or session_model I/O — so an idle process never keeps
+                # channel access past its turn (ADR-0146).
+                record.pending_worker_asks.clear()
+                if not record.pending_attention:
+                    record.attention_event.clear()
+                if self.on_turn_channel_pause is not None:
+                    self.on_turn_channel_pause(invocation_id)
                 if record.turn_started_at is not None:
                     record.turn_ms = _duration_ms(record.turn_started_at)
                 result = self._settle_session(record, result)
                 outcome = result.status
+                self._remember_bot_context(
+                    record.request,
+                    result,
+                    bot_context_sent=current_prepared.bot_context_sent,
+                    account_scope=current_prepared.bot_context_account,
+                )
                 await self._keep_or_end(record, result)
                 reported = record.reported_model
                 if (
@@ -1535,6 +1649,8 @@ class InvocationManager:
                 ),
             )
         finally:
+            if self.on_turn_channel_pause is not None:
+                self.on_turn_channel_pause(invocation_id)
             record.awaiting_delegates = False
             await self._keep_or_end(record, None)
             if (
@@ -1571,6 +1687,9 @@ class InvocationManager:
         ):
             try:
                 kept.settle(result.session_id)
+                if self.on_warm_admit is not None:
+                    # A refused admission ends the process, which calls on_warm_end back.
+                    self.on_warm_admit(kept)
                 admitted = await self._pool.admit(
                     record.request.provider,
                     result.session_id,
@@ -1640,7 +1759,7 @@ class InvocationManager:
         scratch = None
         prepared, signature = self._command_for(record, prepared)
         try:
-            launched = await self._launch(record, prepared, signature)
+            launched = await self._launch(record, prepared, signature, invocation_id)
             if launched is None:
                 return _cancelled_before_spawn(record, prepared)
             supervised, kept = launched.supervised, launched.kept
@@ -1731,6 +1850,7 @@ class InvocationManager:
         if (
             can_keep(prepared)
             and not record.isolated
+            and record.keep_warm
             and (
                 request.session_id is None
                 or self._pool.serves(request.provider, request.session_id, signature)
@@ -1744,18 +1864,25 @@ class InvocationManager:
         record: _InvocationRecord,
         prepared: PreparedCommand,
         signature: LaunchSignature,
+        invocation_id: str,
     ) -> _Launched | None:
         """The session's kept process when it was started the same way, else a new process. A
         new process runs the Adapter's one-off command when the kept process turned out
         unusable or the run cannot keep a long connection (ADR-0120). None: cancelled first."""
         request = record.request
-        keepable = can_keep(prepared) and not record.isolated
+        keepable = can_keep(prepared) and not record.isolated and record.keep_warm
         if record.cancel_event.is_set():
             return None
         if request.session_id is not None:
             kept = self._pool.take(request.provider, request.session_id)
             if kept is not None:
                 if keepable and kept.signature == signature and kept.alive():
+                    if self.on_turn_channel_activate is not None:
+                        try:
+                            self.on_turn_channel_activate(invocation_id)
+                        except BaseException:
+                            await kept.end()
+                            raise
                     return _Launched(kept.supervised, kept, prepared)
                 # Started differently or gone: it must not share the native session with a new
                 # process.
@@ -1765,7 +1892,7 @@ class InvocationManager:
                 # ask a process that starts a new thread to resume the session (ADR-0120).
                 prepared = prepared.unkept
                 signature = launch_signature(prepared, request.account, request.session_id)
-                keepable = can_keep(prepared) and not record.isolated
+                keepable = can_keep(prepared) and not record.isolated and record.keep_warm
             await self._pool.ended(request.provider, request.session_id)
         if not await self._wait_to_spawn(record):
             return None
@@ -1775,6 +1902,9 @@ class InvocationManager:
                 return None
             if prepared.temp_dir_env:
                 scratch = tempfile.mkdtemp(prefix="agentnave-invocation-", dir=usable_temp_dir())
+            # Any prior mismatched kept process has already ended; safe to open this turn's channel.
+            if self.on_turn_channel_activate is not None:
+                self.on_turn_channel_activate(invocation_id)
             supervised = await spawn_process(
                 prepared.argv,
                 prepared.cwd,
@@ -1797,7 +1927,7 @@ class InvocationManager:
             self._spawn_locks[request.provider].release()
         if not keepable:
             return _Launched(supervised, None, prepared, scratch)
-        kept = KeptProcess.adopt(supervised, signature, prepared)
+        kept = KeptProcess.adopt(supervised, signature, prepared, on_end=self.on_warm_end)
         return _Launched(supervised, kept, prepared, scratch)
 
     async def _collect_run(

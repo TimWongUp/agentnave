@@ -199,6 +199,7 @@ async def _acquire_and_start_bot_task(
     manager_session_id: str | None,
     include_memory_hint: bool = True,
     bot_memory_mode: BotMemoryMode = "auto",
+    keep_warm: bool = True,
 ) -> tuple[InvocationRequest, TaskStart]:
     manager_workspace = (
         conversations.new_manager_session(manager_session_id) if session_id is None else None
@@ -250,7 +251,12 @@ async def _acquire_and_start_bot_task(
                 ) from exc
         isolated_root = Path(hold.info.path) if hold.info is not None else None
         reserved_id = str(uuid.uuid4())
-        ws_id = manager_workspace or conversations.new_manager_session(manager_session_id) or ""
+        ws_id = (
+            (conversations.task_workspace(resumed) if resumed is not None else None)
+            or manager_workspace
+            or conversations.new_manager_session(manager_session_id)
+            or ""
+        )
         shared_dir = default_shared_dir(bot)
         delegation = conversations.collab.delegation
         # Memory import and Dream runs only do their own work; they never dispatch.
@@ -263,6 +269,7 @@ async def _acquire_and_start_bot_task(
             isolated_root=isolated_root,
             bot_memory=memory_dirs,
             delegation=spec,
+            resume_session=(bot.provider, session_id) if session_id else None,
         )
         bot_context = delegation.bot_context(
             bot, spec, worker_env, include_memory_hint=include_memory_hint
@@ -305,6 +312,7 @@ async def _acquire_and_start_bot_task(
             lineage=lineage,
             on_turn_complete=on_turn_complete,
             on_cancel=on_cancel,
+            keep_warm=keep_warm,
         )
         actual_ws = conversations.records[started.conversation_id].state.manager_session
         conversations.collab.sidecar.bind_conversation(
@@ -336,6 +344,7 @@ async def _launch_bot_task(
     manager_model: str | None,
     include_memory_hint: bool = True,
     bot_memory_mode: BotMemoryMode = "auto",
+    keep_warm: bool = True,
 ) -> TaskStartPayload:
     conversations = _conversations(ctx)
     manager = _manager(ctx)
@@ -370,6 +379,7 @@ async def _launch_bot_task(
                 manager_session_id=manager_session_id,
                 include_memory_hint=include_memory_hint,
                 bot_memory_mode=bot_memory_mode,
+                keep_warm=keep_warm,
             )
     except ToolError:
         raise
@@ -506,12 +516,23 @@ def _select_room_targets(
     )
 
 
+def _room_seat_cwd(room: BotRoomConfig, bot: BotConfig) -> Path:
+    """Resolve one room seat's cwd: shared room.cwd when configured, else the bot's own home dir
+    so bots in a multi-bot room never inherit another bot's native CLAUDE.md/AGENTS.md."""
+    cwd = Path(room.cwd) if room.cwd else bot.local_dir()
+    if not cwd.is_dir():
+        raise ToolError(f"Bot room working directory does not exist: {cwd}")
+    return cwd
+
+
 def _verify_existing_bot_room(
     conversations: Conversations,
     group_id: str,
     room: BotRoomConfig,
     bots_by_id: dict[str, BotConfig],
     target_ids: list[str],
+    *,
+    manager_session_id: str | None = None,
 ) -> None:
     record = conversations.records.get(group_id)
     if record is None:
@@ -522,6 +543,7 @@ def _verify_existing_bot_room(
     state = record.state
     if state.kind != "show" or state.host != BOT_ROOM_HOST:
         raise ToolError(f"conversation_id {group_id!r} is not a bot room.")
+    conversations.check_group_owner(group_id, manager_session_id)
     if any(seat.room_id != room.id for seat in state.seats):
         raise ToolError(f"conversation_id {group_id!r} does not belong to bot room {room.id!r}.")
     if conversations.has_running_round(group_id):
@@ -532,24 +554,39 @@ def _verify_existing_bot_room(
             f"Bot room {room.id!r} configuration changed: members do not match "
             f"conversation_id {group_id!r}; start a new conversation."
         )
-    expected_cwd = Path(room.cwd) if room.cwd else bots_by_id[room.bots[0]].local_dir()
-    if not expected_cwd.is_dir():
-        raise ToolError(f"Bot room working directory does not exist: {expected_cwd}")
+    # Before per-seat home dirs, a room without its own cwd ran every seat in the first bot's
+    # dir (state.cwd); such seats move to their own dir instead of failing the resume.
+    legacy_shared_cwd = (
+        room.cwd is None
+        and state.cwd is not None
+        and any(same_local_path(state.cwd, bot.local_dir()) for bot in bots_by_id.values())
+    )
+    migrated_cwds: dict[str, Path] = {}
     for seat in state.seats:
         bot = bots_by_id[seat.id]
+        expected_cwd = _room_seat_cwd(room, bot)
         expected_options, _ = _bot_provider_options(bot)
-        if (
+        changed = (
             seat.access != room.access
-            or not same_local_path(seat.cwd, expected_cwd)
             or seat.provider != bot.provider
             or seat.account != bot.account
             or dict(seat.provider_options) != expected_options
             or not same_local_path(seat.bot_dir or "", bot.local_dir())
-        ):
+        )
+        if not changed and not same_local_path(seat.cwd, expected_cwd):
+            if legacy_shared_cwd and same_local_path(seat.cwd, state.cwd or ""):
+                migrated_cwds[seat.id] = expected_cwd
+            else:
+                changed = True
+        if changed:
             raise ToolError(
                 f"Bot room {room.id!r} configuration changed since conversation {group_id!r} "
                 "was opened; start a new conversation."
             )
+    if migrated_cwds:
+        conversations.migrate_bot_room_seat_cwds(
+            group_id, migrated_cwds, manager_session_id=manager_session_id
+        )
 
 
 async def _prepare_room_seat_channels(
@@ -578,6 +615,8 @@ async def _prepare_room_seat_channels(
             memory_dirs = (local_dir, default_shared_dir(bot))
             reserved_id = str(uuid.uuid4())
             spec = delegation.root_spec(bot, reserved_id)
+            seat_session = record.state.sessions.get(bot_id) if record is not None else None
+            seat_session_id = (seat_session.session_id or "").strip() if seat_session else ""
             worker_env = await conversations.collab.register_worker_channel(
                 invocation_id=reserved_id,
                 workspace_id=ws_id,
@@ -585,6 +624,7 @@ async def _prepare_room_seat_channels(
                 isolated_root=None,
                 bot_memory=memory_dirs,
                 delegation=spec,
+                resume_session=(bot.provider, seat_session_id) if seat_session_id else None,
             )
             registered_ids.append(reserved_id)
             bot_contexts[bot_id] = delegation.bot_context(bot, spec, worker_env)
@@ -619,20 +659,19 @@ def _open_bot_room_show(
     bots_by_id: dict[str, BotConfig],
     manager_session_id: str | None,
 ) -> tuple[str, list[GroupSeatPayload]]:
-    cwd = Path(room.cwd) if room.cwd else bots_by_id[room.bots[0]].local_dir()
-    if not cwd.is_dir():
-        raise ToolError(f"Bot room working directory does not exist: {cwd}")
+    room_cwd = _room_seat_cwd(room, bots_by_id[room.bots[0]])
     seats: list[GroupSeat] = []
     opened: list[GroupSeatPayload] = []
     for bot_id in room.bots:
         bot = bots_by_id[bot_id]
+        seat_cwd = _room_seat_cwd(room, bot)
         options, applied = _bot_provider_options(bot)
         seats.append(
             GroupSeat(
                 id=bot.id,
                 provider=bot.provider,
                 provider_options=options,
-                cwd=cwd,
+                cwd=seat_cwd,
                 role=bot.name or bot.id,
                 access=room.access,
                 account=bot.account,
@@ -647,7 +686,7 @@ def _open_bot_room_show(
             "bot": bot.id,
             "provider": bot.provider,
             "account": bot.account,
-            "cwd": str(cwd),
+            "cwd": str(seat_cwd),
             "model": bot.model,
             "role": bot.name or bot.id,
             "access": room.access,
@@ -658,7 +697,7 @@ def _open_bot_room_show(
         opened.append(seat_payload)
     record = conversations.open_show(
         room.title,
-        cwd,
+        room_cwd,
         seats,
         review=False,
         isolated=False,
@@ -687,7 +726,17 @@ async def run_bot_room(
     opened: list[GroupSeatPayload] | None = None
     group_id = conversation_id
     if group_id is not None:
-        _verify_existing_bot_room(conversations, group_id, room, bots_by_id, target_ids)
+        try:
+            _verify_existing_bot_room(
+                conversations,
+                group_id,
+                room,
+                bots_by_id,
+                target_ids,
+                manager_session_id=manager_session_id,
+            )
+        except (ValueError, OSError) as exc:
+            raise ToolError(str(exc)) from exc
     else:
         group_id, opened = _open_bot_room_show(conversations, room, bots_by_id, manager_session_id)
     bot_contexts, bot_dirs, seat_channels, seat_hooks = await _prepare_room_seat_channels(
@@ -936,6 +985,7 @@ async def bot_memory_action(
             manager_model=None,
             include_memory_hint=action == "start_import",
             bot_memory_mode=memory_mode,
+            keep_warm=False,
         )
         if handle := payload.get("invocation_id"):
             if wait:

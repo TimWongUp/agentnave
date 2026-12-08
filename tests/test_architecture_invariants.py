@@ -491,10 +491,75 @@ _NON_RESTART_GATING_RUNTIME_ATTRS = frozenset(
 )
 
 
+# Every attribute InvocationManager.__init__ sets, with why a relay hot-swap may (or may not)
+# drop it. Live invocations gate the swap through list_invocations["invocations"].
+_AUDITED_INVOCATION_MANAGER_ATTRS = frozenset(
+    {
+        "_records",  # live invocations, reported in list_invocations["invocations"]
+        "_pool",  # kept idle processes: retained only for reuse, safe to cold start
+        "_seq",  # per-process event ordering counter
+        "_closed",  # shutdown flag
+        "on_forget",  # wiring callback set by the runtime
+        "on_prompt_change",  # wiring callback set by the runtime
+        "on_inbox_change",  # wiring callback set by the runtime
+        "on_warm_admit",  # wiring callback set by the runtime (worker channel slots)
+        "on_warm_end",  # wiring callback set by the runtime (worker channel slots)
+        "on_turn_channel_activate",  # wiring callback set by the runtime (worker channel gating)
+        "on_turn_channel_pause",  # wiring callback set by the runtime (worker channel gating)
+        "session_locks",  # configuration: on-disk lock directory
+        "health_root",  # configuration: provider health data root
+        "_spawn_locks",  # in-flight spawn serialisation, held only while an invocation starts
+        "_last_spawn",  # spawn pacing timestamps; losing them only skips one pause
+        "_delivered_bot_context",  # dedup cache: a loss only resends a bot context once
+    }
+)
+
+
+def test_invocation_manager_state_attributes_audited() -> None:
+    """New volatile state assigned anywhere on InvocationManager must be classified for restart_safe."""
+    all_attrs = _class_self_attrs("core.py", "InvocationManager")
+    init_attrs = _init_attrs("core.py", "InvocationManager")
+    unaccounted = sorted(all_attrs - _AUDITED_INVOCATION_MANAGER_ATTRS)
+    assert not unaccounted, (
+        f"InvocationManager added attribute(s) {unaccounted}: gate restart_safe on "
+        "them or audit why a hot-swap may drop them in _AUDITED_INVOCATION_MANAGER_ATTRS."
+    )
+    stale = sorted(_AUDITED_INVOCATION_MANAGER_ATTRS - init_attrs)
+    assert not stale, f"Stale _AUDITED_INVOCATION_MANAGER_ATTRS entries: {stale}"
+
+
 def _runtime_init_attrs() -> set[str]:
-    tree = ast.parse((SRC / "mcp_runtime.py").read_text(encoding="utf-8"))
+    return _init_attrs("mcp_runtime.py", "Runtime")
+
+
+def _class_self_attrs(module: str, class_name: str) -> set[str]:
+    tree = ast.parse((SRC / module).read_text(encoding="utf-8"))
     for node in tree.body:
-        if isinstance(node, ast.ClassDef) and node.name == "Runtime":
+        if isinstance(node, ast.ClassDef) and node.name == class_name:
+            attrs: set[str] = set()
+            for item in node.body:
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    for sub in ast.walk(item):
+                        targets: list[ast.expr] = []
+                        if isinstance(sub, ast.Assign):
+                            targets = sub.targets
+                        elif isinstance(sub, (ast.AnnAssign, ast.AugAssign)):
+                            targets = [sub.target]
+                        for target in targets:
+                            if (
+                                isinstance(target, ast.Attribute)
+                                and isinstance(target.value, ast.Name)
+                                and target.value.id == "self"
+                            ):
+                                attrs.add(target.attr)
+            return attrs
+    raise AssertionError(f"{class_name} not found in {module}")
+
+
+def _init_attrs(module: str, class_name: str) -> set[str]:
+    tree = ast.parse((SRC / module).read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef) and node.name == class_name:
             for item in node.body:
                 if isinstance(item, ast.FunctionDef) and item.name == "__init__":
                     attrs: set[str] = set()
@@ -512,7 +577,7 @@ def _runtime_init_attrs() -> set[str]:
                             ):
                                 attrs.add(target.attr)
                     return attrs
-    raise AssertionError("Runtime.__init__ not found in mcp_runtime.py")
+    raise AssertionError(f"{class_name}.__init__ not found in {module}")
 
 
 def _attr_chain(expr: ast.expr) -> list[str]:

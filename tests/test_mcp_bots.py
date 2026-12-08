@@ -37,6 +37,11 @@ def _install_bot_fake_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         "prompt = sys.stdin.buffer.read().decode()\n"
         f"assert prompt.startswith({SUBAGENT_INSTRUCTIONS!r})\n"
         f"head, task = prompt.split({TASK_SEPARATOR!r}, 1)\n"
+        "argv = sys.argv[1:]\n"
+        "resume = next((a.split('=', 1)[1] for a in argv if a.startswith('--resume=')), None)\n"
+        "# A resumed session already holds its bot context, so the service may leave it out.\n"
+        "alpha = 'ALPHA_PERSONA' in head or resume == 'sess-alpha'\n"
+        "beta = 'BETA_PERSONA' in head or resume == 'sess-beta'\n"
         "rec = {\n"
         "    'config_dir': os.environ.get('CLAUDE_CONFIG_DIR'),\n"
         "    'tray_private_env': os.environ.get('AGENTNAVE_TRAY_PRIVATE_CLIENT'),\n"
@@ -55,7 +60,7 @@ def _install_bot_fake_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         "    print(json.dumps({'type': 'result', 'result': '## Summary\\n记忆：失败不应写入', "
         "'session_id': 'sess-fail', 'num_turns': 1, 'is_error': True}))\n"
         "    sys.exit(1)\n"
-        "if 'SAY_PASS_IF_BETA' in task and 'BETA_PERSONA' in head:\n"
+        "if 'SAY_PASS_IF_BETA' in task and beta:\n"
         "    reply = '[PASS]'\n"
         "elif 'RECALL_IN_ROOM' in task:\n"
         "    proc = subprocess.run(\n"
@@ -85,7 +90,7 @@ def _install_bot_fake_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         "    reply = '## Summary\\n记忆：Dream 不应自动写日志\\n'\n"
         "else:\n"
         "    reply = f'OK:{task.splitlines()[-1]}'\n"
-        "sess = 'sess-alpha' if 'ALPHA_PERSONA' in head else 'sess-beta'\n"
+        "sess = 'sess-alpha' if alpha else 'sess-beta'\n"
         "print(json.dumps({'type': 'result', 'result': reply, 'session_id': sess, "
         "'num_turns': 1, 'is_error': False}))\n",
         encoding="utf-8",
@@ -1396,3 +1401,437 @@ async def test_room_config_change_rejected_on_stale_conversation_and_custom_dir_
         )
         assert bad_write.is_error
         assert not (outside / "PROFILE.md").exists()
+
+
+@pytest.mark.asyncio
+async def test_resumed_bot_turn_sends_its_context_only_when_new_or_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trace_file = _install_bot_fake_claude(tmp_path, monkeypatch)
+    _, bots_root, _, work_dir = _setup_bots_fixture(tmp_path, monkeypatch)
+
+    def heads() -> list[str]:
+        lines = trace_file.read_text(encoding="utf-8").splitlines()
+        return [json.loads(line)["head"] for line in lines if line.strip()]
+
+    async def turn(client: Client, prompt: str, session_id: str | None) -> None:
+        args: dict[str, Any] = {
+            "bot": "alpha",
+            "prompt": prompt,
+            "cwd": str(work_dir),
+            "wait": True,
+            "manager_session_id": "boss-dedup",
+        }
+        if session_id is not None:
+            args["session_id"] = session_id
+        result = await client.call_tool("start_bot", args)
+        assert not result.is_error, result.content
+        update = _payload(_payload(_payload(result.structured_content)["wait"])["updates"][0])
+        assert update["status"] == "succeeded"
+
+    async with Client(mcp) as client:
+        await turn(client, "first", None)
+        await turn(client, "second", "sess-alpha")
+        (bots_root / "alpha" / "PROFILE.md").write_text("- 改成先列风险\n", encoding="utf-8")
+        await turn(client, "third", "sess-alpha")
+        await turn(client, "fourth", "sess-alpha")
+    # A restarted service no longer knows what the session holds, so it sends it whole again.
+    async with Client(mcp) as client:
+        await turn(client, "fifth", "sess-alpha")
+
+    first, second, third, fourth, fifth = heads()
+    assert "<bot_materials>" in first and "ALPHA_PERSONA" in first
+    assert first.count("worker_cli") == 1 and "- `ask " in first
+    for unchanged in (second, fourth):
+        assert "<bot_materials>" not in unchanged and "ALPHA_PERSONA" not in unchanged
+        assert "worker_cli" not in unchanged and "Bot 材料已更新" not in unchanged
+    assert third.index("Bot 材料已更新") < third.index("<bot_materials>")
+    assert "改成先列风险" in third and "输出先给结论" not in third
+    assert "<bot_materials>" in fifth and "Bot 材料已更新" not in fifth
+
+
+@pytest.mark.asyncio
+async def test_room_seat_gets_channel_usage_once_and_skips_unchanged_context(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trace_file = _install_bot_fake_claude(tmp_path, monkeypatch)
+    _setup_bots_fixture(tmp_path, monkeypatch)
+    monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
+    async with Client(mcp) as client:
+        first = await client.call_tool(
+            "run_bot_room",
+            {
+                "room_id": "dm-alpha",
+                "prompt": "第一轮",
+                "wait": True,
+                "manager_session_id": "tray-room-dedup",
+            },
+        )
+        assert not first.is_error, first.content
+        group_id = str(_payload(first.structured_content)["group_id"])
+        second = await client.call_tool(
+            "run_bot_room",
+            {
+                "room_id": "dm-alpha",
+                "conversation_id": group_id,
+                "prompt": "第二轮",
+                "wait": True,
+                "manager_session_id": "tray-room-dedup",
+            },
+        )
+        assert not second.is_error, second.content
+    traces = [
+        json.loads(line)
+        for line in trace_file.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(traces) == 2
+    head = traces[0]["head"]
+    assert "<bot_materials>" in head and head.count("worker_cli") == 1
+    assert all(part in head for part in ("- `ask ", "milestone", "note", "fetch-ref"))
+    assert "<bot_materials>" not in traces[1]["head"] and "worker_cli" not in traces[1]["head"]
+    assert "第二轮" in traces[1]["task"]
+
+
+@pytest.mark.asyncio
+async def test_group_bot_room_without_cwd_keeps_each_bot_in_its_own_home_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trace_file = _install_bot_fake_claude(tmp_path, monkeypatch)
+    data_root, bots_root, _, _ = _setup_bots_fixture(tmp_path, monkeypatch)
+    # Remove explicit cwd from the multi-bot room so each seat falls back to its own bot dir.
+    rooms_path = data_root / "bot-rooms.json"
+    rooms_doc = json.loads(rooms_path.read_text(encoding="utf-8"))
+    for room in rooms_doc["rooms"]:
+        if room["kind"] == "group":
+            room.pop("cwd", None)
+    rooms_path.write_text(json.dumps(rooms_doc), encoding="utf-8")
+    monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
+    async with Client(mcp) as client:
+        res = await client.call_tool(
+            "run_bot_room",
+            {
+                "room_id": "team-room",
+                "all_members": True,
+                "prompt": "各自报一下自己的目录",
+                "wait": True,
+                "manager_session_id": "tray-room-cwd",
+            },
+        )
+        assert not res.is_error, res.content
+        payload = _payload(res.structured_content)
+        members = {m["id"]: m["cwd"] for m in payload["members"]}
+        assert Path(members["alpha"]).resolve() == (bots_root / "alpha").resolve()
+        assert Path(members["beta"]).resolve() == (bots_root / "beta").resolve()
+        group_id = str(payload["group_id"])
+        # Second round in the same conversation passes _verify_existing_bot_room.
+        res2 = await client.call_tool(
+            "run_bot_room",
+            {
+                "room_id": "team-room",
+                "conversation_id": group_id,
+                "mentions": ["beta"],
+                "prompt": "第二轮只问 beta",
+                "wait": True,
+                "manager_session_id": "tray-room-cwd",
+            },
+        )
+        assert not res2.is_error, res2.content
+    traces = [
+        json.loads(line)
+        for line in trace_file.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(traces) == 3
+    by_cwd = [Path(t["cwd"]).resolve() for t in traces]
+    assert (bots_root / "alpha").resolve() in by_cwd
+    assert (bots_root / "beta").resolve() in by_cwd
+    assert by_cwd[-1] == (bots_root / "beta").resolve()
+
+
+@pytest.mark.asyncio
+async def test_legacy_group_room_without_cwd_resumes_with_each_seat_moved_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave import mcp_bots
+
+    trace_file = _install_bot_fake_claude(tmp_path, monkeypatch)
+    data_root, bots_root, _, _ = _setup_bots_fixture(tmp_path, monkeypatch)
+    rooms_path = data_root / "bot-rooms.json"
+    rooms_doc = json.loads(rooms_path.read_text(encoding="utf-8"))
+    team_room = next(room for room in rooms_doc["rooms"] if room["id"] == "team-room")
+    external_cwd = team_room.pop("cwd")
+    rooms_path.write_text(json.dumps(rooms_doc), encoding="utf-8")
+    monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
+    args: dict[str, Any] = {
+        "room_id": "team-room",
+        "all_members": True,
+        "wait": True,
+        "manager_session_id": "tray-legacy-room",
+    }
+
+    def traces() -> list[dict[str, Any]]:
+        lines = trace_file.read_text(encoding="utf-8").splitlines()
+        return [json.loads(line) for line in lines if line.strip()]
+
+    async with Client(mcp) as client:
+        # Opened before per-seat home dirs: every seat ran in the first bot's dir.
+        def first_bot_dir(room: object, bot: object) -> Path:
+            return bots_root / "alpha"
+
+        with monkeypatch.context() as legacy:
+            legacy.setattr(mcp_bots, "_room_seat_cwd", first_bot_dir)
+            first = await client.call_tool("run_bot_room", {**args, "prompt": "LEGACY_FIRST"})
+            assert not first.is_error, first.content
+        group_id = str(_payload(first.structured_content)["group_id"])
+        assert {Path(t["cwd"]).resolve() for t in traces()} == {(bots_root / "alpha").resolve()}
+        resumed = await client.call_tool(
+            "run_bot_room", {**args, "prompt": "AFTER_UPGRADE", "conversation_id": group_id}
+        )
+        assert not resumed.is_error, resumed.content
+
+        # A room that ran in an external project dir and later dropped it is a real change.
+        team_room["cwd"] = external_cwd
+        rooms_path.write_text(json.dumps(rooms_doc), encoding="utf-8")
+        project = await client.call_tool("run_bot_room", {**args, "prompt": "IN_PROJECT"})
+        assert not project.is_error, project.content
+        team_room.pop("cwd")
+        rooms_path.write_text(json.dumps(rooms_doc), encoding="utf-8")
+        changed = await client.call_tool(
+            "run_bot_room",
+            {
+                **args,
+                "prompt": "DROPPED_CWD",
+                "conversation_id": str(_payload(project.structured_content)["group_id"]),
+            },
+        )
+        assert changed.is_error and "configuration changed" in str(changed.content)
+
+    upgraded = [t for t in traces() if "AFTER_UPGRADE" in t["task"]]
+    assert len(upgraded) == 2
+    by_cwd = {Path(t["cwd"]).resolve(): t for t in upgraded}
+    alpha, beta = by_cwd[(bots_root / "alpha").resolve()], by_cwd[(bots_root / "beta").resolve()]
+    # alpha keeps its dir and native session; beta starts afresh at home with the room history.
+    assert "--resume=sess-alpha" in alpha["argv"]
+    assert not any(arg.startswith("--resume") for arg in beta["argv"])
+    assert "LEGACY_FIRST" in beta["task"]
+    assert not any("DROPPED_CWD" in t["task"] for t in traces())
+
+
+@pytest.mark.asyncio
+async def test_bot_context_cache_is_per_account_and_only_for_sessions_that_received_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    from dataclasses import replace
+
+    from agentnave.core import InvocationManager
+    from agentnave.models import InvocationRequest, InvocationResult, InvocationStatus
+
+    trace_file = _install_bot_fake_claude(tmp_path, monkeypatch)
+    data_root, _, _, work_dir = _setup_bots_fixture(tmp_path, monkeypatch, with_rooms=False)
+    accounts_path = data_root / "accounts.json"
+    accounts_doc = json.loads(accounts_path.read_text(encoding="utf-8"))
+    other_home = tmp_path / "clean-claude-b"
+    other_home.mkdir()
+    accounts_doc["accounts"].append(
+        {**accounts_doc["accounts"][0], "id": "claude-clean-b", "dir": str(other_home)}
+    )
+    accounts_path.write_text(json.dumps(accounts_doc), encoding="utf-8")
+    manager = InvocationManager()
+    first = InvocationRequest(
+        "claude", "first", work_dir, account="claude-clean", bot_context="ALPHA_PERSONA"
+    )
+    done = await manager.wait(manager.start(first))
+    assert done is not None
+    assert (done.status, done.session_id) == (InvocationStatus.SUCCEEDED, "sess-alpha")
+    resumed = replace(first, prompt="next", session_id="sess-alpha")
+    assert "ALPHA_PERSONA" not in (manager.prepare(resumed).stdin or b"").decode()
+    # Another account's home may hold a session with the same native id.
+    other = replace(resumed, account="claude-clean-b")
+    assert "ALPHA_PERSONA" in (manager.prepare(other).stdin or b"").decode()
+
+    # The CLI swapped in a new session on a resume that left the context out: that session
+    # never received it, so the next turn on it sends it.
+    script = tmp_path / ("claude.py" if os.name == "nt" else "claude")
+    script.write_text(
+        script.read_text(encoding="utf-8").replace(
+            "sess = 'sess-alpha' if alpha else 'sess-beta'",
+            "sess = 'sess-new' if 'ROTATE' in task else ('sess-alpha' if alpha else 'sess-beta')",
+        ),
+        encoding="utf-8",
+    )
+    rotated = await manager.wait(manager.start(replace(resumed, prompt="ROTATE")))
+    assert rotated is not None
+    assert (rotated.status, rotated.session_id) == (InvocationStatus.SUCCEEDED, "sess-new")
+    rotated_head = json.loads(trace_file.read_text(encoding="utf-8").splitlines()[-1])["head"]
+    assert "ALPHA_PERSONA" not in rotated_head
+    on_new = replace(resumed, session_id="sess-new")
+    assert "ALPHA_PERSONA" in (manager.prepare(on_new).stdin or b"").decode()
+
+    # A blank session id names no session.
+    manager._remember_bot_context(  # pyright: ignore[reportPrivateUsage]
+        first,
+        InvocationResult(InvocationStatus.SUCCEEDED, "claude", "", "   ", 1),
+        bot_context_sent=True,
+    )
+    cached = manager._delivered_bot_context  # pyright: ignore[reportPrivateUsage]
+    assert all(key[2].strip() for key in cached)
+
+    # Remapping an account's directory mid-run must still record delivery against the original
+    # launch-time directory so a subsequent turn in the new directory receives bot_context.
+    remapped_home = tmp_path / "clean-claude-remapped"
+    remapped_home.mkdir()
+    slow_req = InvocationRequest(
+        "claude", "SLOW_WRITE", work_dir, account="claude-clean", bot_context="ALPHA_PERSONA"
+    )
+    inv_id = manager.start(slow_req)
+    prior_lines = len(trace_file.read_text(encoding="utf-8").splitlines())
+    for _ in range(300):
+        if len(trace_file.read_text(encoding="utf-8").splitlines()) > prior_lines:
+            break
+        await asyncio.sleep(0.01)
+    accounts_doc["accounts"][0]["dir"] = str(remapped_home)
+    accounts_path.write_text(json.dumps(accounts_doc), encoding="utf-8")
+    remapped_done = await manager.wait(inv_id)
+    assert remapped_done is not None and remapped_done.status is InvocationStatus.SUCCEEDED
+    after_remap = manager.prepare(replace(slow_req, session_id=remapped_done.session_id))
+    assert after_remap.extra_env["CLAUDE_CONFIG_DIR"] == str(remapped_home)
+    assert "ALPHA_PERSONA" in (after_remap.stdin or b"").decode()
+
+    # prepare() must resolve the named account directory once so cache lookup and child env
+    # always agree even if accounts.json changes before adapter.prepare finishes.
+    from agentnave import accounts as accounts_mod
+
+    env_calls = 0
+    real_env_for = accounts_mod.env_for
+
+    def counting_env_for(adapter: Any, account: str | None) -> dict[str, str]:
+        nonlocal env_calls
+        env_calls += 1
+        return real_env_for(adapter, account)
+
+    with monkeypatch.context() as single_read:
+        single_read.setattr(accounts_mod, "env_for", counting_env_for)
+        prepared_once = manager.prepare(replace(slow_req, session_id=remapped_done.session_id))
+    assert env_calls == 1
+    assert prepared_once.bot_context_account == accounts_mod.normal_dir(
+        prepared_once.extra_env["CLAUDE_CONFIG_DIR"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_legacy_group_room_migration_checks_owner_and_preserves_concurrent_migration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave import mcp_bots
+    from agentnave.conversations import Conversations
+    from agentnave.core import InvocationManager
+    from agentnave.host import Host
+    from agentnave.store import RoundRecord, SeatRunRecord, SessionRecord
+
+    _install_bot_fake_claude(tmp_path, monkeypatch)
+    data_root, bots_root, _, _ = _setup_bots_fixture(tmp_path, monkeypatch)
+    rooms_path = data_root / "bot-rooms.json"
+    rooms_doc = json.loads(rooms_path.read_text(encoding="utf-8"))
+    next(room for room in rooms_doc["rooms"] if room["id"] == "team-room").pop("cwd")
+    rooms_path.write_text(json.dumps(rooms_doc), encoding="utf-8")
+    monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
+
+    first = Conversations(InvocationManager(), data_root, host=Host("claude", "env"))
+    room, bots = mcp_bots._resolve_room_and_bots("team-room", data_root)  # pyright: ignore[reportPrivateUsage]
+
+    def first_bot_dir(_room: object, _bot: object) -> Path:
+        return bots_root / "alpha"
+
+    with monkeypatch.context() as legacy:
+        legacy.setattr(mcp_bots, "_room_seat_cwd", first_bot_dir)
+        group_id, _ = mcp_bots._open_bot_room_show(first, room, bots, "owner-room")  # pyright: ignore[reportPrivateUsage]
+    # Simulate an unrecovered crashed round on disk so record.acquire() would persist recovery
+    # if a foreign caller were allowed to take the write lock before ownership validation.
+    with first._writing(group_id) as record:  # pyright: ignore[reportPrivateUsage]
+        record.state.sessions["alpha"] = SessionRecord(session_id="orig-alpha", cursor=5)
+        record.state.sessions["beta"] = SessionRecord(session_id="orig-beta", cursor=5)
+        record.state.rounds.append(
+            RoundRecord(
+                id="crashed-round",
+                number=1,
+                order="parallel",
+                status="running",
+                seats=[SeatRunRecord(seat_id="beta", status="running")],
+            )
+        )
+        first._persist(record)  # pyright: ignore[reportPrivateUsage]
+
+    before, rev_before = first.db.load(group_id)
+    async with Client(mcp) as client:
+        rejected = await client.call_tool(
+            "run_bot_room",
+            {
+                "room_id": "team-room",
+                "mentions": ["beta"],
+                "prompt": "unauthorized probe",
+                "conversation_id": group_id,
+                "manager_session_id": "different-workspace",
+            },
+        )
+    assert rejected.is_error
+    after, rev_after = first.db.load(group_id)
+    assert (rev_after, after.sessions, after.rounds[0].status) == (
+        rev_before,
+        before.sessions,
+        "running",
+    )
+
+    # A stale second server that still holds the pre-migration snapshot in memory must not
+    # overwrite a seat already migrated by the first server.
+    stale = Conversations(InvocationManager(), data_root, host=Host("claude", "env"))
+    stale.scan()
+    mcp_bots._verify_existing_bot_room(  # pyright: ignore[reportPrivateUsage]
+        first, group_id, room, bots, ["beta"], manager_session_id="owner-room"
+    )
+    with first._writing(group_id) as record:  # pyright: ignore[reportPrivateUsage]
+        assert record.state.sessions["alpha"].session_id == "orig-alpha"
+        assert record.state.sessions["beta"].session_id is None
+        record.state.sessions["beta"] = SessionRecord(session_id="new-beta", cursor=7)
+        first._persist(record)  # pyright: ignore[reportPrivateUsage]
+    mcp_bots._verify_existing_bot_room(  # pyright: ignore[reportPrivateUsage]
+        stale, group_id, room, bots, ["beta"], manager_session_id="owner-room"
+    )
+    persisted, _ = first.db.load(group_id)
+    assert persisted.sessions["beta"] == SessionRecord(session_id="new-beta", cursor=7)
+
+
+@pytest.mark.asyncio
+async def test_bot_room_does_not_retain_blank_session_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.conversations import Conversations
+    from agentnave.core import InvocationManager
+
+    _install_bot_fake_claude(tmp_path, monkeypatch)
+    data_root, _, _, _ = _setup_bots_fixture(tmp_path, monkeypatch)
+    script = tmp_path / ("claude.py" if os.name == "nt" else "claude")
+    script.write_text(
+        script.read_text(encoding="utf-8").replace(
+            "sess = 'sess-alpha' if alpha else 'sess-beta'",
+            "sess = '   '",
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
+    async with Client(mcp) as client:
+        res = await client.call_tool(
+            "run_bot_room",
+            {
+                "room_id": "dm-alpha",
+                "prompt": "blank session probe",
+                "wait": True,
+                "manager_session_id": "room-blank-probe",
+            },
+        )
+        assert not res.is_error, res.content
+        group_id = str(_payload(res.structured_content)["group_id"])
+    state, _ = Conversations(InvocationManager(), data_root).db.load(group_id)
+    assert state.sessions["alpha"].session_id is None
+    assert state.sessions["alpha"].cursor == 0

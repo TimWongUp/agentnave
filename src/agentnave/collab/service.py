@@ -8,6 +8,7 @@ import shlex
 import sys
 import uuid
 from collections.abc import Iterable, Sequence
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
@@ -24,6 +25,7 @@ from agentnave.collab.board import (
 from agentnave.collab.mail_db import FactStatus, MailDB, MailRecord
 from agentnave.collab.queue import TurnQueue
 from agentnave.collab.sidecar import (
+    ENV_AUTH,
     AllowedRef,
     AllowedRefMap,
     BotMemoryDirs,
@@ -45,6 +47,7 @@ from agentnave.transport.references import check_version, extract, parse_referen
 if TYPE_CHECKING:
     from agentnave.conversations import Conversations
     from agentnave.store import Record, TaskRecord
+    from agentnave.warm_pool import KeptProcess
 
 _LOG = logging.getLogger(__name__)
 _IS_WINDOWS = os.name == "nt"
@@ -117,6 +120,14 @@ class CollabHub:
 
     async def close(self) -> None:
         await self.sidecar.close()
+
+    def on_warm_admit(self, kept: KeptProcess) -> None:
+        if token := kept.prepared.extra_env.get(ENV_AUTH):
+            self.sidecar.attach_kept_process(token, kept)
+
+    def on_warm_end(self, kept: KeptProcess) -> None:
+        if token := kept.prepared.extra_env.get(ENV_AUTH):
+            self.sidecar.detach_kept_process(token, kept)
 
     def _on_worker_ask(self, invocation_id: str, record: MailRecord) -> None:
         question = str(record.payload.get("question", ""))
@@ -195,7 +206,15 @@ class CollabHub:
         bot_memory: BotMemoryDirs | None = None,
         allow_ask: bool = True,
         delegation: DelegationSpec | None = None,
+        resume_session: tuple[str, str] | None = None,
     ) -> dict[str, str]:
+        """resume_session is the (provider, native session) this turn resumes: its kept
+        process, if any, keeps its channel slot (ADR-0146)."""
+        reuse_token = (
+            self._conversations.manager.warm_channel_auth(*resume_session)
+            if resume_session is not None and isolated_root is None
+            else None
+        )
         return await self.sidecar.register(
             invocation_id=invocation_id,
             workspace_id=workspace_id,
@@ -206,6 +225,8 @@ class CollabHub:
             bot_memory=bot_memory,
             allow_ask=allow_ask,
             delegation=delegation,
+            reuse_token=reuse_token,
+            defer_activate=reuse_token is not None,
         )
 
     def revoke_worker_channel(self, invocation_id: str, *, retain_spec: bool = False) -> None:
@@ -275,6 +296,14 @@ class CollabHub:
                 or mail.workspace_id != workspace_id
             ):
                 raise KeyError(f"Unknown ask_id {ask_id} for invocation {invocation_id}")
+            if mail.kind != "ask":
+                raise ValueError(f"Message {ask_id} is not a worker ask")
+            if not self.sidecar.accepts_ask_reply(invocation_id, ask_id):
+                if mail.status == "pending":
+                    with suppress(Exception):
+                        self.mail_db.close_ask(ask_id)
+                    raise ValueError(f"Ask {ask_id} is already closed")
+                raise ValueError(f"Ask {ask_id} is already {mail.status}")
             replied = self.mail_db.reply_ask(ask_id, message, boss_key)
             self.sidecar.deliver_ask_reply(invocation_id, ask_id, replied.reply_text or message)
             return {
@@ -453,6 +482,7 @@ class CollabHub:
                     bot_memory=spec.bot_memory,
                     allow_ask=spec.allow_ask,
                     delegation=delegation,
+                    resume_session=(next_request.provider, session_id),
                 )
                 if delegation is not None:
                     on_turn_complete, on_cancel = self.delegation.track(

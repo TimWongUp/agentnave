@@ -1,6 +1,7 @@
 # ADR-0144：bot 是带人设与记忆的专项子代理，跑在干净账号里
 
-- 状态：已接受
+- 状态：部分修订
+- 由 [ADR-0146](0146-process-scoped-worker-channel-for-warm-reuse.md) 修订：Bot 续接与结果叫醒复用进程级通道槽位与 `WarmPool`，父 Bot 等待下级期间保留在暖池（仍释放并发槽位），一次性下级不入暖池。
 - 日期：2026-12-05（2026-12-07 修订：升级双层记忆、待审跨 bot 全局记忆、本地版 Dream、导入记忆、`start_bot` 的 `access` 与发现机制，以及无 boss 直接单聊与按需唤醒群聊房）
 - 修订 [ADR-0028](0028-follow-cli-default-model.md)、[ADR-0043](0043-service-prompt-instructions.md)：派发 bot 或在 Bot 房间发言时，服务在共用派发说明之外通过独立字段附上用户为这个 bot 写的人设与双层记忆，标为 bot 材料与数据边界；bot 有团队名单时另附派活用法与名单（第 8 节）。用干净账号时服务按账号设置 CLI 配置目录变量，回执注明；Adapter 仍不增补 prompt（仅声明原生人设文件名属性）。
 - 修订 [ADR-0108](0108-multi-account-isolation.md)：新增**干净账号**，托管目录扩展到 Codex 与 Antigravity；干净账号的目录不同步 AgentNave 接入，也不同步个人配置；bot 与任何工位、会议成员都可以选用，默认不变。

@@ -1163,7 +1163,7 @@ for line in sys.stdin:
         thought = True
     elif method == 'session/send':
         assert selected and thought
-        assert 'AgentNave tools' in p['content']
+        assert "AgentNave's MCP tools" in p['content']
     print(json.dumps({'id':m['id'],'result':result}), flush=True)
     if method == 'session/send':
         failed = 'fail-task' in p['content']

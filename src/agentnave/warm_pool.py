@@ -196,6 +196,9 @@ class KeptProcess:
     signature: LaunchSignature
     stderr: StderrDrain
     prepared: PreparedCommand
+    # Called once when the process ends, however it ends (ADR-0146 channel slots).
+    on_end: Callable[[KeptProcess], None] | None = None
+    _ended: bool = False
 
     @property
     def pid(self) -> int | None:
@@ -203,12 +206,17 @@ class KeptProcess:
 
     @classmethod
     def adopt(
-        cls, supervised: SupervisedProcess, signature: LaunchSignature, prepared: PreparedCommand
+        cls,
+        supervised: SupervisedProcess,
+        signature: LaunchSignature,
+        prepared: PreparedCommand,
+        *,
+        on_end: Callable[[KeptProcess], None] | None = None,
     ) -> KeptProcess:
         stream = supervised.process.stderr
         if stream is None:
             raise RuntimeError("provider subprocess pipes were not created")
-        return cls(supervised, signature, StderrDrain(stream), prepared)
+        return cls(supervised, signature, StderrDrain(stream), prepared, on_end)
 
     def settle(self, session_id: str) -> None:
         """Record the session's stored state as this process leaves it, so a resume finds out
@@ -222,18 +230,27 @@ class KeptProcess:
     async def end(self) -> None:
         """Stop the process tree through its supervisor, as any other run's cleanup does."""
         try:
-            if self.supervised.process.returncode is None:
-                await terminate_process_tree(
-                    self.supervised.process, completion=self.supervised.completion
-                )
+            try:
+                if self.supervised.process.returncode is None:
+                    await terminate_process_tree(
+                        self.supervised.process, completion=self.supervised.completion
+                    )
+            finally:
+                await self.stderr.close()
+                # A process kept and then ended has nobody left to collect its stdin writer.
+                stdin = self.supervised.process.stdin
+                if stdin is not None:
+                    stdin.close()
+                    with suppress(BrokenPipeError, ConnectionResetError):
+                        await stdin.wait_closed()
         finally:
-            await self.stderr.close()
-            # A process kept and then ended has nobody left to collect its stdin writer.
-            stdin = self.supervised.process.stdin
-            if stdin is not None:
-                stdin.close()
-                with suppress(BrokenPipeError, ConnectionResetError):
-                    await stdin.wait_closed()
+            if not self._ended:
+                self._ended = True
+                if self.on_end is not None:
+                    try:
+                        self.on_end(self)
+                    except Exception:
+                        logger.debug("Kept process end callback failed", exc_info=True)
 
 
 @dataclass(slots=True)
@@ -313,6 +330,18 @@ class WarmPool:
             and not _is_expired(entry, time.monotonic(), _wall_now())
             and entry.kept.alive()
         )
+
+    def peek_env(self, provider: str, session_id: str, key: str) -> str | None:
+        """An environment value of the session's kept process while it can still be reused,
+        without taking it."""
+        entry = self._entries.get((provider, session_id))
+        if (
+            entry is None
+            or _is_expired(entry, time.monotonic(), _wall_now())
+            or not entry.kept.alive()
+        ):
+            return None
+        return entry.kept.prepared.extra_env.get(key)
 
     async def ended(self, provider: str, session_id: str) -> None:
         """Wait until no process of the session is still ending, so a new one never shares the

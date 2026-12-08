@@ -18,13 +18,12 @@ import uuid
 from pathlib import Path
 
 ENV_ENDPOINT = "AGENTNAVE_WORKER_ENDPOINT"
-ENV_TOKEN = "AGENTNAVE_WORKER_TOKEN"
-ENV_INVOCATION = "AGENTNAVE_WORKER_INVOCATION"
+ENV_AUTH = "AGENTNAVE_WORKER_AUTH"
 ENV_DROPBOX = "AGENTNAVE_WORKER_DROPBOX"
 
 
 def _send_http(
-    endpoint: str, invocation_id: str, token: str, payload: dict[str, object], timeout: float
+    endpoint: str, token: str, payload: dict[str, object], timeout: float
 ) -> dict[str, object]:
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
@@ -34,7 +33,6 @@ def _send_http(
         headers={
             "Content-Type": "application/json; charset=utf-8",
             "Authorization": f"Bearer {token}",
-            "X-AgentNave-Invocation": invocation_id,
         },
     )
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -43,13 +41,13 @@ def _send_http(
 
 
 def _send_dropbox(
-    dropbox: Path, invocation_id: str, token: str, payload: dict[str, object], timeout: float
+    dropbox: Path, token: str, payload: dict[str, object], timeout: float
 ) -> dict[str, object]:
     inbox = dropbox / "inbox"
     outbox = dropbox / "outbox"
     inbox.mkdir(parents=True, exist_ok=True)
     req_id = uuid.uuid4().hex
-    envelope = {"invocation_id": invocation_id, "token": token, "payload": payload}
+    envelope = {"token": token, "payload": payload}
     tmp = inbox / f".{req_id}.tmp"
     final = inbox / f"{req_id}.json"
     tmp.write_text(json.dumps(envelope, ensure_ascii=False), encoding="utf-8")
@@ -68,10 +66,9 @@ def _send_dropbox(
 
 def call_channel(payload: dict[str, object], *, timeout: float = 310.0) -> dict[str, object]:
     endpoint = os.environ.get(ENV_ENDPOINT, "").strip()
-    token = os.environ.get(ENV_TOKEN, "").strip()
-    invocation_id = os.environ.get(ENV_INVOCATION, "").strip()
+    token = os.environ.get(ENV_AUTH, "").strip()
     dropbox_raw = os.environ.get(ENV_DROPBOX, "").strip()
-    if not token or not invocation_id:
+    if not token:
         return {
             "ok": False,
             "code": "not_configured",
@@ -79,7 +76,7 @@ def call_channel(payload: dict[str, object], *, timeout: float = 310.0) -> dict[
         }
     if endpoint:
         try:
-            return _send_http(endpoint, invocation_id, token, payload, timeout=timeout)
+            return _send_http(endpoint, token, payload, timeout=timeout)
         except urllib.error.HTTPError as exc:
             try:
                 return json.loads(exc.read().decode("utf-8"))
@@ -89,7 +86,7 @@ def call_channel(payload: dict[str, object], *, timeout: float = 310.0) -> dict[
             if not dropbox_raw:
                 return {"ok": False, "code": "unreachable", "error": "Worker endpoint unreachable"}
     if dropbox_raw:
-        return _send_dropbox(Path(dropbox_raw), invocation_id, token, payload, timeout=timeout)
+        return _send_dropbox(Path(dropbox_raw), token, payload, timeout=timeout)
     return {"ok": False, "code": "not_configured", "error": "No worker transport configured"}
 
 

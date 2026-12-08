@@ -102,11 +102,14 @@ if sys.argv[1:] == ["-p", "/usage"]:
     print("Gemini Models\tDaily\t0%\t2099-01-01T00:00:03Z")
     raise SystemExit(0)
 assert sys.argv[1] == "acp", sys.argv
-sid = os.environ.get("FAKE_AGY_SID", "agy-1")
+# "pid": every process starts its own session, so several fakes can run at once.
+sid_mode = os.environ.get("FAKE_AGY_SID", "agy-1")
+sid = f"agy-{os.getpid()}" if sid_mode == "pid" else sid_mode
 case = os.environ.get("FAKE_AGY_CASE", "")
 values = {"model": "gemini-example", "thought_level": "medium", "mode": "default"}
 turn = 0
 resumed = False
+last_plan = {}
 if trace := os.environ.get("FAKE_AGY_TRACE"):
     with open(trace, "a", encoding="utf-8") as out:
         out.write(f"{os.getpid()}\n")
@@ -129,6 +132,8 @@ for line in sys.stdin:
             send(id=rid, error={"code": -32000, "message": "Authentication required"})
             continue
         if method == "session/resume":
+            if sid_mode == "pid":
+                sid = params["sessionId"]
             assert params["sessionId"] == sid
             resumed = True
             text("do not replay")
@@ -216,6 +221,45 @@ for line in sys.stdin:
                 text("resumed-clean")
             send(id=rid, result={"stopReason": "end_turn"})
             continue
+        elif case == "worker":
+            # Runs worker_cli calls named by a `PLAN={...}` line of the prompt (ADR-0146).
+            import re, subprocess, time
+            prompt_text = "".join(block.get("text", "") for block in params["prompt"])
+            texts = [prompt_text]
+            for line in prompt_text.splitlines():
+                if line.startswith("[{"):  # a bot room delivers its entries as JSON
+                    try:
+                        texts += [entry.get("text", "") for entry in json.loads(line)]
+                    except (ValueError, AttributeError):
+                        pass
+            found = next(filter(None, (re.search(r"^PLAN=(.*)$", t, re.M) for t in texts)), None)
+            woken = "<delegated_results>" in prompt_text
+            # A wake-up carries results only: it follows the plan of the turn it resumes.
+            plan = json.loads(found.group(1)) if found else (last_plan if woken else {})
+            last_plan = plan
+
+            def channel(*args):
+                proc = subprocess.run(
+                    [sys.executable, "-m", "agentnave.collab.worker_cli", *args],
+                    capture_output=True, text=True, encoding="utf-8", errors="replace",
+                    env={**os.environ, "PYTHONUTF8": "1"}, check=False,
+                )
+                try:
+                    return json.loads(proc.stdout)
+                except ValueError:
+                    return {"raw": proc.stdout, "stderr": proc.stderr}
+
+            calls = [channel(*args) for args in plan.get("woken" if woken else "actions", [])]
+            for item in [] if woken else plan.get("dispatch", []):
+                calls.append(channel("dispatch", "--target", item["target"], "--kind", "bot",
+                                     "--prompt", "PLAN=" + json.dumps(item.get("plan", {}))))
+            time.sleep(plan.get("sleep", 0))
+            text(json.dumps({
+                "pid": os.getpid(), "turn": turn, "woken": woken, "sid": sid,
+                "dropbox": os.path.basename(os.environ.get("AGENTNAVE_WORKER_DROPBOX", "")),
+                "env": sorted(k for k in os.environ if k.startswith("AGENTNAVE_WORKER_")),
+                "auth": os.environ.get("AGENTNAVE_WORKER_AUTH", ""), "calls": calls,
+            }))
         elif case == "request-burst":
             for idx in range(150):
                 send(id=f"burst-{idx}", method="terminal/create", params={"sessionId": sid})

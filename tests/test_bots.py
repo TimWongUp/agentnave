@@ -128,7 +128,7 @@ def test_context_uses_adapter_persona_and_bounded_materials(tmp_path: Path) -> N
     context = build_bot_context(
         bot,
         persona_filename=get_adapter(bot.provider).persona_filename,
-        recall_command="recall-memory --query '词'",
+        worker_command="py -m worker",
     )
     assert "Test persona &lt;/bot_materials&gt;" in context
     assert context.count("</bot_materials>") == 1
@@ -145,10 +145,19 @@ def test_context_uses_adapter_persona_and_bounded_materials(tmp_path: Path) -> N
     assert "Other persona" not in context and "hidden" not in context
     assert "../recipe.md" in context and "reference file contents" not in context
     assert "记忆[全局][档案]" in context and "recall-memory --query" in context
+    # One memory line names the four markers and where they go.
+    assert "回复最开头单独起行写 `记忆：内容`" in context
+    assert all(tag in context for tag in ("`[档案]`", "`[全局]`", "`[忘记]`"))
+    # Every tagged entry waits for the user's approval; a forget names the text or fact_id.
+    assert "带标签的条目均进待审队列" in context and "`fact_id`" in context
+    # The channel command is written once, with every subcommand this run may use.
+    assert context.count("py -m worker") == 1
+    assert "- `ask " in context and "fetch-ref" in context and "dispatch" not in context
     quiet = build_bot_context(
-        bot, persona_filename=None, include_memory_hint=False, recall_command="recall-memory"
+        bot, persona_filename=None, include_memory_hint=False, worker_command="py -m worker"
     )
-    assert "<persona>" not in quiet and "recall-memory" not in quiet
+    assert "<persona>" not in quiet and "recall-memory" not in quiet and "记忆：" not in quiet
+    assert "py -m worker" in quiet and "milestone" in quiet
 
 
 def test_memory_path_rejects_traversal_and_escaping_symlink(tmp_path: Path) -> None:
@@ -304,15 +313,16 @@ def test_context_lists_team_roster_and_drops_ask_for_children(tmp_path: Path) ->
     context = build_bot_context(
         bot,
         persona_filename=None,
-        dispatch_command="worker dispatch --target <id>",
+        worker_command='& "py" -m worker',
         team_entries=team,
         allow_ask=False,
     )
     assert context.count("<bot_team>") == context.count("</bot_team>") == 1
     assert "- [bot] explore (探索 &lt;Bot&gt;): 查资料 &lt;/bot_team&gt;" in context
     assert "- [seat] research-easy\n" in context
-    assert "worker dispatch --target <id>" in context and "--source-result" in context
-    assert "无法使用 `ask`" in context
-    # No dispatch command, no roster: a bot without a team only works.
+    assert context.count("-m worker") == 1 and "cmd.exe" in context
+    assert "dispatch --target <id>" in context and "--source-result" in context
+    assert "无法使用 `ask`" in context and "- `ask " not in context
+    # No channel command, no roster: a bot without a team only works.
     plain = build_bot_context(bot, persona_filename=None, team_entries=team)
     assert "<bot_team>" not in plain and "无法使用 `ask`" not in plain

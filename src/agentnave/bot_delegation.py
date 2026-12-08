@@ -25,6 +25,7 @@ from agentnave.bots import (
     build_bot_context,
     default_shared_dir,
     read_bots,
+    same_local_path,
     verify_bot_account,
 )
 from agentnave.collab.sidecar import (
@@ -66,6 +67,35 @@ _CAPACITY_POLL_SECONDS = 0.2
 _NO_HOST = Host(None, "unknown")
 
 
+def _is_fixed_seat(seat_id: str) -> bool:
+    from agentnave import review_slots
+
+    return review_slots.is_review_slot(seat_id) or seat_id in get_args(OrchestrationRole.__value__)
+
+
+def _configured_fixed_seat(seat_id: str) -> ReviewSeat | None:
+    """The seat the App configures for a review slot or orchestration role id; None when it
+    has none. A settings file that cannot be read raises ValueError or OSError."""
+    from agentnave import review_slots
+    from agentnave.members import (
+        MemberFileError,
+        OrchestrationFile,
+        _read_app_file,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    if review_slots.is_review_slot(seat_id):
+        return review_slots.resolve_local_slots()[cast(review_slots.ReviewSlot, seat_id)].seat
+    roles = _read_app_file("orchestration.json", OrchestrationFile, MemberFileError)
+    if roles is None:
+        return None
+    if seat_id == "image-generator":
+        return roles.image_generation
+    if (definition := seat_role(seat_id)) is not None and roles.group_enabled(definition.group):
+        difficulty = cast(Difficulty, seat_id.rsplit("-", 1)[1])
+        return roles.group_seats(definition.group).get(difficulty)
+    return None
+
+
 def resolve_agentnave_seat(seat_id: str, root: Path) -> tuple[ReviewSeat, bool]:
     """A team seat by id: decision-seats.json, then review slots, then orchestration.json.
 
@@ -74,11 +104,7 @@ def resolve_agentnave_seat(seat_id: str, root: Path) -> tuple[ReviewSeat, bool]:
     root the App files live in."""
     from agentnave import review_slots
     from agentnave.decision_seats import read_decision_seats
-    from agentnave.members import (
-        MemberFileError,
-        OrchestrationFile,
-        _read_app_file,  # pyright: ignore[reportPrivateUsage]
-    )
+    from agentnave.members import MemberFileError
 
     del root  # App files are read from the process data root, as every other dispatch does.
     document = read_decision_seats()
@@ -87,34 +113,25 @@ def resolve_agentnave_seat(seat_id: str, root: Path) -> tuple[ReviewSeat, bool]:
             return custom.review_seat(), custom.kind == IMAGE_KIND
     if review_slots.is_review_slot(seat_id):
         slot = cast(review_slots.ReviewSlot, seat_id)
-        configured = review_slots.resolve_local_slots()[slot].seat
+        configured = _configured_fixed_seat(seat_id)
         if configured is None:
             raise MemberFileError(review_slots.not_configured_message(slot))
         return configured, False
-    if seat_id in get_args(OrchestrationRole.__value__):
-        roles = _read_app_file("orchestration.json", OrchestrationFile, MemberFileError)
-        seat: ReviewSeat | None = None
-        if roles is not None and seat_id == "image-generator":
-            seat = roles.image_generation
-        elif (
-            roles is not None
-            and (definition := seat_role(seat_id)) is not None
-            and roles.group_enabled(definition.group)
-        ):
-            difficulty = cast(Difficulty, seat_id.rsplit("-", 1)[1])
-            seat = roles.group_seats(definition.group).get(difficulty)
-        if seat is not None:
-            return seat, seat_id == "image-generator"
+    if _is_fixed_seat(seat_id) and (seat := _configured_fixed_seat(seat_id)) is not None:
+        return seat, seat_id == "image-generator"
     raise MemberFileError(f"Team seat {seat_id!r} is not configured in the App")
 
 
-def _seat_summary(seat_id: str) -> tuple[str, str]:
-    """Best-effort (display_name, description) fallback for a configured non-T3 seat."""
+def _seat_summary(seat_id: str) -> tuple[str, str] | None:
+    """Best-effort (display_name, description) fallback for a non-T3 seat; None for a seat no
+    longer in the App. An unreadable settings file keeps the seat, so dispatch reports it."""
     from agentnave import review_slots
     from agentnave.decision_seats import read_decision_seats
 
+    custom_readable = False
     with suppress(ValueError, OSError):
         document = read_decision_seats()
+        custom_readable = True
         for custom in document.seats if document is not None else ():
             if custom.id == seat_id:
                 label = (
@@ -123,6 +140,12 @@ def _seat_summary(seat_id: str) -> tuple[str, str]:
                     else custom.role or seat_id
                 )
                 return label, custom.description
+    if not _is_fixed_seat(seat_id):
+        return None if custom_readable else (seat_id, "")
+    if custom_readable:
+        with suppress(ValueError, OSError):
+            if _configured_fixed_seat(seat_id) is None:
+                return None
     if review_slots.is_review_slot(seat_id):
         definition = review_slots.review_slot_definition(cast(review_slots.ReviewSlot, seat_id))
         return definition.name_zh, definition.hint_zh
@@ -199,7 +222,9 @@ class BotDelegationCoordinator:
         entries: list[TeamRosterEntry] = []
         for member in bot.team:
             if member.kind == "seat":
-                label, default_desc = _seat_summary(member.id)
+                if (summary := _seat_summary(member.id)) is None:
+                    continue  # deleted in the App, as a deleted bot drops out
+                label, default_desc = summary
                 entries.append(
                     TeamRosterEntry("seat", member.id, label, member.description or default_desc)
                 )
@@ -236,19 +261,15 @@ class BotDelegationCoordinator:
         allow_ask: bool = True,
         include_memory_hint: bool = True,
     ) -> str:
-        """Persona, memory and, with a spec, the dispatch usage and roster for one bot run."""
+        """Persona, memory, the worker channel and, with a spec, the roster for one bot run."""
         from agentnave.collab.service import worker_cli_command
 
-        command = worker_cli_command(worker_env.get(ENV_PYTHON))
         return build_bot_context(
             bot,
             persona_filename=get_adapter(bot.provider).persona_filename,
             shared_dir=default_shared_dir(bot),
             include_memory_hint=include_memory_hint,
-            recall_command=f"{command} recall-memory --query <q>",
-            dispatch_command=(
-                f'{command} dispatch --target <id> --prompt "<brief>"' if spec is not None else None
-            ),
+            worker_command=worker_cli_command(worker_env.get(ENV_PYTHON)),
             team_entries=tuple(
                 (entry.kind, entry.id, entry.display_name, entry.description)
                 for entry in (spec.team if spec is not None else ())
@@ -544,6 +565,8 @@ class BotDelegationCoordinator:
                     ),
                     on_turn_complete=on_turn_complete,
                     on_cancel=on_cancel,
+                    # A leaf child is never resumed: it ends when it answers (ADR-0146).
+                    keep_warm=child_spec is not None,
                 )
             except BaseException:
                 self.untrack(child_id)
@@ -573,10 +596,13 @@ class BotDelegationCoordinator:
         node = self._nodes.get(invocation_id)
         if node is None:
             return None
+        manager = self._conversations.manager
         if not node.batch:
             self._nodes.pop(invocation_id, None)
+            if node.spec.depth > 1:
+                # A relay child's last turn: nobody resumes it, so free the WarmPool now.
+                await manager.evict_warm_session(invocation_id)
             return None
-        manager = self._conversations.manager
         cancel_event = manager.cancel_event_of(invocation_id)
         batch = list(node.batch)
         try:
@@ -626,15 +652,15 @@ class BotDelegationCoordinator:
         invocation_id = node.invocation_id
         if node.task_backed and (notes := conversations.record_turn(invocation_id, result)):
             conversations.settlement_warnings.setdefault(invocation_id, []).extend(notes)
-        # The next turn runs under a new channel token, so it can never reuse the process kept
-        # for this one; end it now rather than leave it behind should the parent be cancelled.
-        await manager.evict_warm_session(invocation_id)
+        # The process stays in the WarmPool under its budget for a hot wake-up, while its
+        # channel turns idle (401) until then (ADR-0146).
         conversations.collab.revoke_worker_channel(invocation_id)
-        # Asleep: no CLI process, so give back the account slot children may need.
+        # Asleep: not running a turn, so give back the account slot children may need.
         conversations.release_run_slot(invocation_id)
         node.awaiting = True
         manager.set_awaiting_delegates(invocation_id, True, doing="waiting_children")
         if not await self._wait_children(batch, cancel_event):
+            await manager.evict_warm_session(invocation_id)
             await self._cancel_children(node)
             self._nodes.pop(invocation_id, None)
             return TurnContinuation(terminal_result=_cancelled(result))
@@ -645,11 +671,24 @@ class BotDelegationCoordinator:
         message = await self._results_message(node, batch)
         request = manager.request_of(invocation_id)
         if request is None or not await self._reacquire(node, request, cancel_event):
+            await manager.evict_warm_session(invocation_id)
             self._nodes.pop(invocation_id, None)
             return TurnContinuation(terminal_result=_cancelled(result))
         manager.set_awaiting_delegates(invocation_id, False)
-        from agentnave.collab.service import worker_channel_instruction
-
+        # Re-read the bot within its original bound dir scope before registering the wake-up
+        # channel so edits to shared/private profiles or team descriptions propagate cleanly
+        # while a mid-run relocation never leaks another directory or resurrects removed members.
+        refreshed_bot: BotConfig | None = None
+        with suppress(ValueError, OSError):
+            document = read_bots(self._root)
+            bots = document.bots if document is not None else ()
+            found = next((b for b in bots if b.id == node.spec.bot_id), None)
+            if found is not None and (
+                node.bot_memory is None or same_local_path(found.local_dir(), node.bot_memory[0])
+            ):
+                refreshed_bot = found
+                node.spec = replace(node.spec, team=self.roster(found))
+        wake_spec = replace(node.spec, wake_result_ids=frozenset(batch))
         worker_env = await conversations.collab.register_worker_channel(
             invocation_id=invocation_id,
             workspace_id=node.workspace_id or "",
@@ -657,14 +696,19 @@ class BotDelegationCoordinator:
             isolated_root=node.isolated_root,
             bot_memory=node.bot_memory,
             allow_ask=node.allow_ask,
-            delegation=replace(node.spec, wake_result_ids=frozenset(batch)),
+            delegation=wake_spec,
+            resume_session=((request.provider, result.session_id) if result.session_id else None),
         )
         try:
-            instruction = worker_channel_instruction(
-                worker_env.get(ENV_PYTHON), allow_ask=node.allow_ask
+            # An unchanged context is left out of the resumed session; one edited while it slept
+            # goes with the results (InvocationManager).
+            bot_context = (
+                self.bot_context(refreshed_bot, wake_spec, worker_env, allow_ask=node.allow_ask)
+                if refreshed_bot is not None
+                else request.bot_context
             )
             next_request = replace(
-                request, prompt=f"{instruction}\n\n{message}", session_id=result.session_id
+                request, prompt=message, session_id=result.session_id, bot_context=bot_context
             )
             if node.task_backed:
                 conversations.append_turn_task(invocation_id, next_request, message)

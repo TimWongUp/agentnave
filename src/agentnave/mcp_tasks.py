@@ -21,7 +21,7 @@ from agentnave.conversations import (
     Conversations,
     TaskStart,
 )
-from agentnave.core import InvocationManager, InvocationUpdate
+from agentnave.core import InvocationManager, InvocationUpdate, WorkerAskNotice
 from agentnave.group import Round
 from agentnave.handover import handover_dispatch_warning
 from agentnave.inbox_events import review_event_key
@@ -81,6 +81,7 @@ from agentnave.orchestration_roles import ReviewSeat, ReviewSlot
 from agentnave.review_slots import is_review_slot, resolve_local_slots
 from agentnave.seat_fallbacks import SeatFallback
 from agentnave.seat_recommendation import Recommendation
+from agentnave.store import TaskRecord
 from agentnave.task_isolation import check_resumed_cwd_not_redirected, shares_work_tree
 from agentnave.task_start import (
     NativeSeat,
@@ -275,6 +276,8 @@ async def _register_task_channel(
     manager_workspace: str | None,
     manager_session_id: str | None,
     isolated_root: Path | None,
+    provider: str,
+    resumed: TaskRecord | None,
 ) -> tuple[str | None, dict[str, str] | None]:
     if not (launch.enable_worker_channel or launch.authorized_refs):
         return None, None
@@ -284,13 +287,19 @@ async def _register_task_channel(
 
     reserved_id = str(_uuid.uuid4())
     allowed_refs = build_allowed_refs(launch.authorized_refs or (), launch.forward or ())
-    ws_id = manager_workspace or conversations.new_manager_session(manager_session_id) or ""
+    ws_id = (
+        (conversations.task_workspace(resumed) if resumed is not None else None)
+        or manager_workspace
+        or conversations.new_manager_session(manager_session_id)
+        or ""
+    )
     worker_env = await conversations.collab.register_worker_channel(
         invocation_id=reserved_id,
         workspace_id=ws_id,
         conversation_id=launch.conversation_id or "",
         allowed_refs=allowed_refs,
         isolated_root=isolated_root,
+        resume_session=(provider, launch.session_id) if launch.session_id else None,
     )
     return reserved_id, worker_env
 
@@ -362,7 +371,13 @@ async def _acquire_and_start_task(
                 ) from exc
         isolated_root = Path(hold.info.path) if hold.info is not None else None
         reserved_id, worker_env = await _register_task_channel(
-            conversations, launch, manager_workspace, manager_session_id, isolated_root
+            conversations,
+            launch,
+            manager_workspace,
+            manager_session_id,
+            isolated_root,
+            provider,
+            arguments.resumed_task,
         )
         started = conversations.start_task(
             request,
@@ -1029,6 +1044,19 @@ def _wait_window(wait_seconds: Literal[0, 270, 1500] | None, window: float | Non
     return float(wait_seconds)
 
 
+def _drop_stale_worker_asks(
+    conversations: Conversations, ready: dict[str, InvocationUpdate]
+) -> dict[str, InvocationUpdate]:
+    """Drop WorkerAskNotice entries whose turn already closed before receipt assembly (ADR-0146)."""
+    sidecar = conversations.collab.sidecar
+    return {
+        handle: update
+        for handle, update in ready.items()
+        if not isinstance(update, WorkerAskNotice)
+        or sidecar.accepts_ask_reply(handle, update.ask_id)
+    }
+
+
 async def _receive(
     ids: list[str] | None,
     include_output: bool,
@@ -1086,17 +1114,29 @@ async def _receive(
                 for handle, update in ready_invocations.items():
                     if isinstance(update, InvocationResult):
                         await conversations.wait_settled(handle)
-                break
+                had_ready = bool(ready_invocations)
+                ready_invocations = _drop_stale_worker_asks(conversations, ready_invocations)
+                if (
+                    not had_ready
+                    or ready_invocations
+                    or ready_rounds
+                    or time.monotonic() >= deadline
+                ):
+                    break
+                continue
             for handle, update in ready_invocations.items():
                 if isinstance(update, InvocationResult):
                     await conversations.wait_settled(handle)
             # Re-filter AFTER wait_settled so nothing awaits between filtering and marking
             # delivered_tasks inside _wait_payload (prevents duplicate delivery across concurrent waits).
-            ready_invocations = {
-                handle: update
-                for handle, update in ready_invocations.items()
-                if handle not in conversations.delivered_tasks
-            }
+            ready_invocations = _drop_stale_worker_asks(
+                conversations,
+                {
+                    handle: update
+                    for handle, update in ready_invocations.items()
+                    if handle not in conversations.delivered_tasks
+                },
+            )
             ready_rounds = {
                 handle: found
                 for handle, found in ready_rounds.items()

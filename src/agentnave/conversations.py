@@ -20,6 +20,7 @@ from agentnave.account_limits import (
 )
 from agentnave.adapters import get_adapter
 from agentnave.adapters.base import PreparedCommand
+from agentnave.bots import same_local_path
 from agentnave.collab.dropbox import cleanup_invocation_dropbox
 from agentnave.collab.service import worker_channel_instruction
 from agentnave.collab.sidecar import ENV_PYTHON
@@ -139,6 +140,7 @@ class _TaskStartup:
     worker_channel_env: dict[str, str] | None = None
     on_turn_complete: TurnCompleteCallback | None = None
     on_cancel: Callable[[str], None] | None = None
+    keep_warm: bool = True
 
 
 def _saved_seat_options(seat: SeatRecord) -> dict[str, ProviderOption]:
@@ -295,6 +297,51 @@ class Conversations(ConversationStore):
             )
             self.adopt(group)
         return super()._group(group_id)
+
+    def check_group_owner(self, group_id: str, manager_session_id: str | None) -> None:
+        """Reject a foreign workspace before acquiring any write lock or persisting crash recovery."""
+        existing = self.record(group_id)
+        session = self._manager_session(manager_session_id)
+        if session is not None and session != existing.state.manager_session:
+            raise ValueError(self._not_yours("Group", existing.state.manager_session))
+
+    def migrate_bot_room_seat_cwds(
+        self,
+        group_id: str,
+        updates: Mapping[str, Path],
+        *,
+        manager_session_id: str | None = None,
+    ) -> None:
+        """Move idle bot-room seats from a legacy shared cwd to their own cwds under lock.
+
+        Validates workspace ownership before taking the write lock (so crash recovery cannot
+        persist for a foreign caller) and re-checks each seat against the freshly loaded DB
+        state so a stale process cannot wipe a seat already migrated by another server.
+        """
+        self.check_group_owner(group_id, manager_session_id)
+        with self._writing(group_id) as record:
+            state = record.state
+            session = self._manager_session(manager_session_id)
+            if session is not None and session != state.manager_session:
+                raise ValueError(self._not_yours("Group", state.manager_session))
+            if self.has_running_round(group_id):
+                raise ValueError("this group already has a running round; wait for or cancel it")
+            changed = False
+            for seat in state.seats:
+                target_cwd = updates.get(seat.id)
+                if target_cwd is None or same_local_path(seat.cwd, target_cwd):
+                    continue
+                if state.cwd is None or not same_local_path(seat.cwd, state.cwd):
+                    raise ValueError(
+                        f"Bot room configuration changed since conversation {group_id!r} "
+                        "was opened; start a new conversation."
+                    )
+                seat.cwd = str(target_cwd)
+                state.sessions[seat.id] = SessionRecord()
+                changed = True
+            self._invalidate_group(group_id)
+            if changed:
+                self._persist(record)
 
     def has_running_round(self, group_id: str) -> bool:
         group = self._groups.get(group_id)
@@ -886,6 +933,17 @@ class Conversations(ConversationStore):
             manager_session,
         )
 
+    def task_workspace(self, task: TaskRecord) -> str | None:
+        """The workspace of the conversation that holds this task record."""
+        return next(
+            (
+                record.state.manager_session
+                for record in self.records.values()
+                if any(item is task for item in record.state.tasks)
+            ),
+            None,
+        )
+
     def start_task(
         self,
         request: InvocationRequest,
@@ -914,11 +972,13 @@ class Conversations(ConversationStore):
         lineage: TaskLineage | None = None,
         on_turn_complete: TurnCompleteCallback | None = None,
         on_cancel: Callable[[str], None] | None = None,
+        keep_warm: bool = True,
     ) -> TaskStart:
         """Start one private task.
 
         hold is an isolated directory the caller acquired ahead (see acquire_task_isolation);
         the caller then also gives it back when this raises. Without one, it is acquired here.
+        keep_warm=False: a one-off run nobody resumes never keeps its process (ADR-0146).
         """
         role = normalize_role(role)
         declared = normalize_access(access)
@@ -949,6 +1009,7 @@ class Conversations(ConversationStore):
             worker_channel_env=worker_channel_env,
             on_turn_complete=on_turn_complete,
             on_cancel=on_cancel,
+            keep_warm=keep_warm,
         )
         try:
             if conversation_id:
@@ -987,7 +1048,8 @@ class Conversations(ConversationStore):
                     startup.transport_warnings = (*startup.transport_warnings, *board_warnings)
                 if board_block is not None:
                     request = replace(request, prompt=f"{board_block}\n\n{request.prompt}")
-            if worker_channel_env:
+            if worker_channel_env and not request.bot_context:
+                # A bot's context already carries the channel usage (build_bot_context).
                 instruction = worker_channel_instruction(
                     worker_channel_env.get(ENV_PYTHON),
                     allow_ask=self.collab.sidecar.allows_ask(reserved_id),
@@ -1165,33 +1227,18 @@ class Conversations(ConversationStore):
     ) -> str:
         on_settled = self._task_settlement(startup)
         try:
-            if on_settled is not None:
-                return self.manager.start(
-                    request,
-                    prepared=prepared,
-                    claim=startup.native_lock,
-                    on_settled=on_settled,
-                    # Settlement exists only for a run in an isolated dir.
-                    isolated=True,
-                    reserved_id=startup.reserved_id,
-                    extra_env=startup.worker_channel_env,
-                    on_turn_complete=startup.on_turn_complete,
-                    on_cancel=startup.on_cancel,
-                )
-            if startup.reserved_id is not None or startup.worker_channel_env is not None:
-                return self.manager.start(
-                    request,
-                    prepared=prepared,
-                    claim=startup.native_lock,
-                    reserved_id=startup.reserved_id,
-                    extra_env=startup.worker_channel_env,
-                    on_turn_complete=startup.on_turn_complete,
-                    on_cancel=startup.on_cancel,
-                )
             return self.manager.start(
                 request,
                 prepared=prepared,
                 claim=startup.native_lock,
+                on_settled=on_settled,
+                # Settlement exists only for a run in an isolated dir.
+                isolated=on_settled is not None,
+                reserved_id=startup.reserved_id,
+                extra_env=startup.worker_channel_env,
+                on_turn_complete=startup.on_turn_complete,
+                on_cancel=startup.on_cancel,
+                keep_warm=startup.keep_warm,
             )
         except Exception:
             if startup.hold is not None and startup.hold.rebuilt:

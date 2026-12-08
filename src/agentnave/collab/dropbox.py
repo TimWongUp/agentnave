@@ -44,15 +44,83 @@ def _clear_readonly(path: Path) -> None:
         pass
 
 
+def _ensure_posix_fd_writable(fd: int) -> None:
+    fchmod = getattr(os, "fchmod", None)
+    if fchmod is None:
+        return
+    with suppress(OSError):
+        mode = os.fstat(fd).st_mode
+        rw_exec = stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR
+        if (mode & rw_exec) != rw_exec:
+            fchmod(fd, mode | rw_exec)
+
+
+def _rmtree_posix_fd(parent_fd: int, name: str, *, dir_flags: int) -> None:
+    """Recursively remove one entry under parent_fd via O_DIRECTORY|O_NOFOLLOW dir_fd handles."""
+    try:
+        st = os.lstat(name, dir_fd=parent_fd)
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(st.st_mode):
+        _ensure_posix_fd_writable(parent_fd)
+        with suppress(FileNotFoundError):
+            os.unlink(name, dir_fd=parent_fd)
+        return
+    if not stat.S_ISDIR(st.st_mode):
+        raise NotADirectoryError(f"Expected dropbox directory, found non-directory: {name}")
+    try:
+        child_fd = os.open(name, dir_flags, dir_fd=parent_fd)
+    except FileNotFoundError:
+        return
+    except OSError:
+        try:
+            re_st = os.lstat(name, dir_fd=parent_fd)
+        except FileNotFoundError:
+            return
+        if stat.S_ISLNK(re_st.st_mode):
+            _ensure_posix_fd_writable(parent_fd)
+            with suppress(FileNotFoundError):
+                os.unlink(name, dir_fd=parent_fd)
+            return
+        raise
+    try:
+        _ensure_posix_fd_writable(child_fd)
+        for entry in os.listdir(child_fd):
+            try:
+                entry_st = os.lstat(entry, dir_fd=child_fd)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISDIR(entry_st.st_mode):
+                _rmtree_posix_fd(child_fd, entry, dir_flags=dir_flags)
+            else:
+                with suppress(FileNotFoundError):
+                    os.unlink(entry, dir_fd=child_fd)
+    finally:
+        os.close(child_fd)
+    _ensure_posix_fd_writable(parent_fd)
+    with suppress(FileNotFoundError):
+        os.rmdir(name, dir_fd=parent_fd)
+
+
 def safe_rmtree(target: Path, *, expected_parent: Path) -> None:
     """Remove a managed dropbox directory safely without following symlinks or junctions."""
     # Validate managed parent BEFORE unlinking or removing anything (V2).
     if not contained_directory(expected_parent) or not expected_parent.is_dir():
         raise ValueError(f"Refusing to remove dropbox under unsafe parent: {expected_parent}")
-    if not target.exists() and not is_link(target):
-        return
     if target.parent.resolve() != expected_parent.resolve():
         raise ValueError(f"Refusing to remove dropbox outside managed parent: {target}")
+    if os.name != "nt":
+        if not target.name or target.name in (".", ".."):
+            raise ValueError(f"Refusing to remove unsafe dropbox leaf: {target}")
+        dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        parent_fd = os.open(expected_parent, dir_flags)
+        try:
+            _rmtree_posix_fd(parent_fd, target.name, dir_flags=dir_flags)
+        finally:
+            os.close(parent_fd)
+        return
+    if not target.exists() and not is_link(target):
+        return
     if is_link(target):
         target.unlink(missing_ok=True)
         return
@@ -324,6 +392,76 @@ def write_dropbox_response(dropbox: Path, managed_parent: Path, req_id: str, dat
         with suppress(OSError):
             tmp.unlink()
         return False
+
+
+def _clear_posix_leaf(dropbox: Path, managed_parent: Path, leaf: str) -> bool:
+    leaf_fd = _open_posix_subdir_fd(dropbox, managed_parent, leaf)
+    if leaf_fd is None:
+        return False
+    try:
+        try:
+            names = os.listdir(leaf_fd)
+        except OSError:
+            return False
+        for name in names:
+            try:
+                st = os.lstat(name, dir_fd=leaf_fd)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                return False
+            if stat.S_ISLNK(st.st_mode) or stat.S_ISREG(st.st_mode):
+                try:
+                    os.unlink(name, dir_fd=leaf_fd)
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    return False
+            else:
+                return False
+        return True
+    finally:
+        os.close(leaf_fd)
+
+
+def clear_dropbox_contents(dropbox: Path, managed_parent: Path) -> bool:
+    """Empty inbox/ and outbox/ of an idle channel, keeping the directories for its next turn.
+
+    Returns True only when both directories are verified link-free and completely emptied.
+    POSIX traverses exclusively through O_DIRECTORY|O_NOFOLLOW dir_fd handles so an intermediate
+    symlink swap can never escape the managed dropbox tree."""
+    if os.name != "nt":
+        return _clear_posix_leaf(dropbox, managed_parent, "inbox") and _clear_posix_leaf(
+            dropbox, managed_parent, "outbox"
+        )
+    if not validate_dropbox_tree(dropbox, managed_parent):
+        return False
+    for leaf in ("inbox", "outbox"):
+        folder = dropbox / leaf
+        if is_link(folder) or not contained_directory(folder):
+            return False
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            return False
+        for name in names:
+            item = folder / name
+            try:
+                mode = item.lstat().st_mode
+            except FileNotFoundError:
+                continue
+            except OSError:
+                return False
+            if stat.S_ISLNK(mode) or stat.S_ISREG(mode) or is_link(item):
+                try:
+                    item.unlink()
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    return False
+            else:
+                return False
+    return True
 
 
 def cleanup_invocation_dropbox(dropbox: Path, managed_parent: Path) -> bool:
