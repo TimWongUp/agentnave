@@ -26,7 +26,7 @@
 - 不再通过子进程环境变量传递每轮变化的 `AGENTNAVE_WORKER_INVOCATION`：`worker_cli` 仅凭 `Authorization: Bearer <token>`（及 File-Drop 信封中的 `token`）访问 Sidecar，由服务端映射到该槽位**当前活跃**的 `WorkerBinding`（含本轮真实的 `invocation_id`、`allowed_refs`、`delegation`/`wake_result_ids` 与归零后的本轮配额计数）。
 - `AGENTNAVE_WORKER_AUTH` 仍匹配 `mask_secrets` 与 `_extract_private_secrets` 的 `AUTH` 规则，并在槽位整个存活期内登记于 `_EPHEMERAL_SECRETS`，输出、进度、错误与历史打码边界不变。
 - **回合结束即停用，双归零才销毁**：
-  - 回合结束或父 Bot 进入等待态时，服务端立即解除槽位上的 `active_binding`（空闲与等待期所有 HTTP／File-Drop 请求一律返回 `401 unauthorized`，取消在途投递箱任务、关闭未答 `ask` 并清空投递箱内残留文件）。
+  - 回合结束或父 Bot 进入等待态时，服务端立即解除槽位上的 `active_binding`（空闲与等待期所有 HTTP 请求一律返回 `401 unauthorized`，取消在途投递箱任务、关闭未答 `ask`；File-Drop 休眠期不轮询，并于回合停用与下次复用激活前清空投递箱内残留文件）。
   - 槽位同时记录当前在 `WarmPool` 中持有它的 `KeptProcess`（`kept_owner`）。仅当 `active_binding` 与 `kept_owner` **同时为空**时，才永久注销 `_EPHEMERAL_SECRETS` 中的令牌并删除 `dropbox_dir`：
     - 隔离目录运行（`isolated=True`）、失败／取消／阻断、非 `keep_alive` CLI 以及一次性下级子任务永不进入 `WarmPool`（`kept_owner` 恒为空），回合结束立刻彻底销毁，完全保留隔离工作树在 `auto_release` 前回收 `.agentnave-mail/<id>` 的契约。
     - 复用保活进程续接时，仅当存在同 `(provider, session_id)` 的在池保活进程且其通道槽位作用域 `(workspace_id, bot_memory)` 完全一致、且本轮非隔离运行时，才复用该槽位并挂载本轮全新 `WorkerBinding`；否则签发全新槽位，自然触发 `LaunchSignature` 不匹配而冷启动新进程。

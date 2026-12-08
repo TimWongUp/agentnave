@@ -358,7 +358,10 @@ async def test_sleeping_parent_stays_warm_and_wakes_on_its_process(
         sidecar = rt.conversations.collab.sidecar
         plan = {
             "dispatch": [{"target": "leaf", "plan": {"actions": [["note", "leaf"]], "sleep": 1.5}}],
-            "woken": [["note", "woken"]],
+            "woken": [
+                ["note", "woken"],
+                ["dispatch", "--target", "leaf", "--prompt", "missing source"],
+            ],
         }
         lead = await _start(client, "lead", plan, work)
         await _until(lambda: manager._records[lead].awaiting_delegates)
@@ -369,9 +372,12 @@ async def test_sleeping_parent_stays_warm_and_wakes_on_its_process(
         assert lead not in manager.running_cli_ids()
         await _assert_idle(sidecar, token)
         final = _turn(await _finished(rt, lead))
-        # Turn 2 of the same fake process: the wake-up resumed the kept process.
+        # Turn 2 of the same fake process: the wake-up resumed the kept process with fresh
+        # wake_result_ids enforcement on the reused channel slot.
         assert final["woken"] and final["turn"] == 2
-        _assert_channel_ok(final)
+        assert final["env"] == ENV_NAMES
+        assert final["calls"][0]["ok"] is True
+        assert final["calls"][1]["code"] == "source_result_required"
         assert final["dropbox"] == lead
         leaf = _child(rt, "leaf")
         leaf_session = manager._records[leaf].session_id
