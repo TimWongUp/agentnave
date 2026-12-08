@@ -711,3 +711,108 @@ async def test_stale_dropbox_poller_does_not_steal_next_turn_request(
     finally:
         claim_release.set()
         await sidecar.close()
+
+
+@pytest.mark.asyncio
+async def test_activate_turn_cleanup_failure_fails_launch_and_evicts_kept_process(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_agy: str,
+    runtimes: list[mcp_runtime.Runtime],
+) -> None:
+    from agentnave.collab import sidecar as sidecar_mod
+
+    _data, work = _setup(tmp_path, monkeypatch, fake_agy, {"solo": []})
+    async with Client(mcp) as client:
+        rt = runtimes[-1]
+        manager = rt.conversations.manager
+        first_id = await _start(client, "solo", {"actions": _ACTIONS}, work)
+        first = _turn(await _finished(rt, first_id))
+        _assert_channel_ok(first)
+        token = manager.warm_channel_auth("antigravity", first["sid"])
+        assert token is not None
+
+        real_clear = sidecar_mod.clear_dropbox_contents
+        clear_calls = 0
+
+        def fail_on_activate(dropbox: Path, managed_parent: Path) -> bool:
+            nonlocal clear_calls
+            clear_calls += 1
+            # First call is inside register(); second call is inside activate_turn().
+            if clear_calls == 2:
+                return False
+            return real_clear(dropbox, managed_parent)
+
+        monkeypatch.setattr(sidecar_mod, "clear_dropbox_contents", fail_on_activate)
+        second_id = await _start(
+            client, "solo", {"actions": _ACTIONS}, work, session_id=first["sid"]
+        )
+        second_result = await _finished(rt, second_id)
+        assert second_result.status is InvocationStatus.FAILED
+        assert second_result.error is not None and second_result.error.code == "launch_error"
+        assert manager.warm_channel_auth("antigravity", first["sid"]) is None
+        assert token not in native_prompts._EPHEMERAL_SECRETS
+
+
+@pytest.mark.asyncio
+async def test_cancelled_register_keeps_dropbox_lock_until_clear_thread_exits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from agentnave.collab import sidecar as sidecar_mod
+
+    sidecar = WorkerSidecar(
+        MailDB(tmp_path / "data"), data_root=tmp_path / "data", fetch_ref=_no_refs
+    )
+    owner = object()
+    clear_entered = threading.Event()
+    clear_release = threading.Event()
+    real_clear = sidecar_mod.clear_dropbox_contents
+    block_next = False
+
+    def gated_clear(dropbox: Path, managed_parent: Path) -> bool:
+        nonlocal block_next
+        if block_next:
+            block_next = False
+            clear_entered.set()
+            clear_release.wait(timeout=10.0)
+        return real_clear(dropbox, managed_parent)
+
+    monkeypatch.setattr(sidecar_mod, "clear_dropbox_contents", gated_clear)
+    try:
+        env1 = await sidecar.register(invocation_id="inv-1", workspace_id="ws", conversation_id="c")
+        tok1 = env1[ENV_AUTH]
+        sidecar.attach_kept_process(tok1, owner)
+        sidecar.revoke("inv-1")
+
+        # Start a reuse register(), cancel it while clear_dropbox_contents is still running in
+        # its worker thread, and ensure a concurrent next register() cannot reuse the same slot
+        # while the old cleanup thread is still active.
+        block_next = True
+        cancelled_reg = asyncio.create_task(
+            sidecar.register(
+                invocation_id="inv-cancelled",
+                workspace_id="ws",
+                conversation_id="c",
+                reuse_token=tok1,
+            )
+        )
+        await _until(clear_entered.is_set)
+        cancelled_reg.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled_reg
+
+        env2 = await sidecar.register(
+            invocation_id="inv-2",
+            workspace_id="ws",
+            conversation_id="c",
+            reuse_token=tok1,
+        )
+        assert env2[ENV_AUTH] != tok1
+        assert env2[ENV_DROPBOX] != env1[ENV_DROPBOX]
+        clear_release.set()
+        sidecar.revoke("inv-2")
+    finally:
+        clear_release.set()
+        await sidecar.close()

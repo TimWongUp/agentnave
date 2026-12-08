@@ -1875,7 +1875,11 @@ class InvocationManager:
             if kept is not None:
                 if keepable and kept.signature == signature and kept.alive():
                     if self.on_turn_channel_activate is not None:
-                        self.on_turn_channel_activate(invocation_id)
+                        try:
+                            self.on_turn_channel_activate(invocation_id)
+                        except BaseException:
+                            await kept.end()
+                            raise
                     return _Launched(kept.supervised, kept, prepared)
                 # Started differently or gone: it must not share the native session with a new
                 # process.
