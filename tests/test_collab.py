@@ -2257,6 +2257,8 @@ async def test_steer_fallback_queue_and_stdin_ready_and_forget_pending_steers(
             await asyncio.sleep(0.02)
 
         record = manager._record(inv_id)  # pyright: ignore[reportPrivateUsage]
+        # Wait for the initial prompt write to finish so it cannot race and re-set stdin_ready.
+        await asyncio.wait_for(record.stdin_ready.wait(), timeout=5)
         # R2-1 scenario 1: even when _write_stdin holds stdin_lock past timeout, steer must
         # reject cleanly at timeout with zero writes instead of blocking on stdin_lock.
         record.stdin_ready.clear()
