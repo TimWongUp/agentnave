@@ -1065,9 +1065,9 @@ async def test_pause_turn_closes_pending_ask_and_refuses_reply_during_warm_sampl
                 },
             )
             assert reply.is_error
-            # Ask row must remain un-replied while closing and finish in closed status.
+            # Late reply is rejected and lazily self-heals the stale DB row to closed.
             row_before = mail_db.get_mail(ask_id)
-            assert row_before is not None and row_before.status == "pending"
+            assert row_before is not None and row_before.status == "closed"
         finally:
             close_release.set()
             sampling_release.set()
@@ -1111,9 +1111,10 @@ async def test_same_id_reregister_waits_for_prior_ask_close_and_tracks_restart_s
             {"action": "ask", "question": "turn 1?", "wait_reply": False},
         )
         ask1_id = str(ask1["ask_id"])
+        assert sidecar.accepts_ask_reply("inv-parent", ask1_id)
         sidecar.revoke("inv-parent")
         assert not sidecar.restart_safe()
-        assert not sidecar.accepts_ask_reply("inv-parent")
+        assert not sidecar.accepts_ask_reply("inv-parent", ask1_id)
         await _until(close_entered.is_set, timeout=5.0)
 
         # Waking up with the same invocation_id must wait for Turn 1's ask close to complete.
@@ -1125,7 +1126,8 @@ async def test_same_id_reregister_waits_for_prior_ask_close_and_tracks_restart_s
 
         close_release.set()
         env2 = await reg2
-        assert sidecar.accepts_ask_reply("inv-parent")
+        # Even after Turn 2 wakes up with the same invocation_id, Turn 1's ask is never replyable.
+        assert not sidecar.accepts_ask_reply("inv-parent", ask1_id)
         ask2 = await sidecar.dispatch_action(
             "inv-parent",
             env2[ENV_AUTH],
@@ -1136,7 +1138,8 @@ async def test_same_id_reregister_waits_for_prior_ask_close_and_tracks_restart_s
         row2 = db.get_mail(ask2_id)
         assert row1 is not None and row1.status == "closed"
         assert row2 is not None and row2.status == "pending"
-        assert sidecar.accepts_ask_reply("inv-parent")
+        assert not sidecar.accepts_ask_reply("inv-parent", ask1_id)
+        assert sidecar.accepts_ask_reply("inv-parent", ask2_id)
         sidecar.revoke("inv-parent")
         await _until(sidecar.restart_safe, timeout=5.0)
     finally:
@@ -1145,7 +1148,7 @@ async def test_same_id_reregister_waits_for_prior_ask_close_and_tracks_restart_s
 
 
 @pytest.mark.asyncio
-async def test_pause_turn_transient_db_failure_retries_on_revoke_and_queued_idle_clear_blocks_restart(
+async def test_pause_and_revoke_back_to_back_retries_and_blocks_stale_ask_even_on_db_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import threading
@@ -1156,11 +1159,12 @@ async def test_pause_turn_transient_db_failure_retries_on_revoke_and_queued_idle
     sidecar = WorkerSidecar(db, data_root=tmp_path / "data", fetch_ref=_no_refs)
     real_close = db.close_pending_asks
     attempts = 0
+    always_fail = False
 
     def flaky_close(inv_id: str) -> int:
         nonlocal attempts
         attempts += 1
-        if attempts == 1:
+        if always_fail or attempts == 1:
             raise RuntimeError("transient sqlite lock")
         return real_close(inv_id)
 
@@ -1181,24 +1185,57 @@ async def test_pause_turn_transient_db_failure_retries_on_revoke_and_queued_idle
     monkeypatch.setattr(sidecar_mod, "claim_dropbox_requests", gated_claim)
     owner = object()
     try:
-        # 1) V2: transient failure during pause_turn must retry on revoke().
+        # 1) Back-to-back pause_turn() + revoke() before first DB attempt still retries once and
+        #    closes SQLite when attempt #1 hits a transient lock.
         env1 = await sidecar.register(
             invocation_id="inv-retry", workspace_id="ws", conversation_id="c"
         )
-        await sidecar.dispatch_action(
+        ask1 = await sidecar.dispatch_action(
             "inv-retry",
             env1[ENV_AUTH],
             {"action": "ask", "question": "retry?", "wait_reply": False},
         )
+        ask1_id = str(ask1["ask_id"])
         sidecar.pause_turn("inv-retry")
-        await _until(lambda: attempts == 1 and sidecar.restart_safe(), timeout=5.0)
-        assert len(db.pending_asks("inv-retry")) == 1
-        assert not sidecar.accepts_ask_reply("inv-retry")
         sidecar.revoke("inv-retry")
+        assert not sidecar.accepts_ask_reply("inv-retry", ask1_id)
         await _until(lambda: attempts == 2 and sidecar.restart_safe(), timeout=5.0)
         assert db.pending_asks("inv-retry") == []
 
-        # 2) V3: revoke() while poller holds dropbox_lock marks restart_safe=False immediately.
+        # 2) Even if DB close fails permanently, a woken Turn 2 with the same invocation_id
+        #    cannot accept replies to Turn 1's stale ask_id, only to Turn 2's own ask_id.
+        always_fail = True
+        env_p1 = await sidecar.register(
+            invocation_id="inv-wake", workspace_id="ws", conversation_id="c"
+        )
+        stale_ask = await sidecar.dispatch_action(
+            "inv-wake",
+            env_p1[ENV_AUTH],
+            {"action": "ask", "question": "old turn?", "wait_reply": False},
+        )
+        stale_id = str(stale_ask["ask_id"])
+        sidecar.pause_turn("inv-wake")
+        sidecar.revoke("inv-wake")
+        await _until(sidecar.restart_safe, timeout=5.0)
+        assert len(db.pending_asks("inv-wake")) == 1
+        assert not sidecar.accepts_ask_reply("inv-wake", stale_id)
+
+        env_p2 = await sidecar.register(
+            invocation_id="inv-wake", workspace_id="ws", conversation_id="c"
+        )
+        fresh_ask = await sidecar.dispatch_action(
+            "inv-wake",
+            env_p2[ENV_AUTH],
+            {"action": "ask", "question": "new turn?", "wait_reply": False},
+        )
+        fresh_id = str(fresh_ask["ask_id"])
+        assert not sidecar.accepts_ask_reply("inv-wake", stale_id)
+        assert sidecar.accepts_ask_reply("inv-wake", fresh_id)
+        always_fail = False
+        sidecar.revoke("inv-wake")
+        await _until(sidecar.restart_safe, timeout=5.0)
+
+        # 3) V3: revoke() while poller holds dropbox_lock marks restart_safe=False immediately.
         block_claim = True
         env2 = await sidecar.register(
             invocation_id="inv-poll", workspace_id="ws", conversation_id="c"

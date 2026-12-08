@@ -239,8 +239,8 @@ class WorkerBinding:
     milestone_count: int = 0
     active: bool = True
     asks_closed: bool = False
-    revoke_called: bool = False
     ask_close_task: asyncio.Task[None] | None = None
+    ask_ids: set[str] = field(default_factory=lambda: set[str]())
     revoked: threading.Event = field(default_factory=threading.Event)
     ask_waiters: dict[str, asyncio.Future[str]] = field(
         default_factory=lambda: dict[str, asyncio.Future[str]]()
@@ -390,14 +390,15 @@ class WorkerSidecar:
             and all(binding.bot_memory is None for binding in self._bindings.values())
         )
 
-    def accepts_ask_reply(self, invocation_id: str) -> bool:
-        """False once a turn is paused/revoked or its pending asks are closing (ADR-0146)."""
-        if invocation_id in self._pending_ask_closes:
-            return False
+    def accepts_ask_reply(self, invocation_id: str, ask_id: str) -> bool:
+        """True only while an active turn owns this exact ask_id (ADR-0146)."""
         binding = self._bindings.get(invocation_id)
-        if binding is None:
-            return True
-        return binding.active and not binding.revoked.is_set()
+        return (
+            binding is not None
+            and binding.active
+            and not binding.revoked.is_set()
+            and ask_id in binding.ask_ids
+        )
 
     def _enter_busy_dropbox(self, channel_id: str) -> None:
         self._busy_dropbox_counts[channel_id] = self._busy_dropbox_counts.get(channel_id, 0) + 1
@@ -501,16 +502,10 @@ class WorkerSidecar:
         reuse_token: str | None = None,
         defer_activate: bool = False,
     ) -> dict[str, str]:
-        """Bind this turn to a channel slot and return the slot's environment.
-
-        reuse_token names the slot of the kept process this turn resumes; it is reused only
-        when that process still holds it idle, its dropbox clears cleanly, no prior poller holds
-        it, and the turn has the same scope (ADR-0146). With defer_activate=True on a reused
-        slot, the binding stays inactive (401) until activate_turn runs after _launch confirms
-        or replaces the kept process."""
+        """Bind this turn to a channel slot (reusing an idle kept slot when reuse_token matches
+        and scope/dropbox check out, ADR-0146; defer_activate keeps it 401 until activate_turn)."""
         memory_dirs: _BoundBotMemory | None = None
         if isinstance(bot_memory, _BoundBotMemory):
-            # Already captured by an earlier turn: keep it, so a swapped link stays detected.
             memory_dirs = bot_memory
         elif bot_memory is not None:
             private, shared = bot_memory
@@ -520,8 +515,6 @@ class WorkerSidecar:
                 private.resolve(), shared.resolve() if shared is not None else None
             )
         endpoint = await self.ensure_started()
-        # Wait for any prior turn with the same invocation_id (e.g. a woken parent bot) to finish
-        # closing its pending asks before the new turn can accept or create asks.
         while (prior_close := self._pending_ask_closes.get(invocation_id)) is not None:
             await asyncio.shield(prior_close)
         resolved_refs = (
@@ -750,22 +743,20 @@ class WorkerSidecar:
 
         async def _close_asks() -> None:
             try:
-                while True:
-                    revoked_before = binding.revoke_called
+                for attempt in range(2):
                     try:
                         await asyncio.to_thread(self.mail_db.close_pending_asks, invocation_id)
                         binding.asks_closed = True
                         return
                     except Exception:
                         _LOG.debug(
-                            "Background close_pending_asks failed for %s",
+                            "Background close_pending_asks failed for %s (attempt %d)",
                             invocation_id,
+                            attempt + 1,
                             exc_info=True,
                         )
-                        # If revoke() ran while pause_turn()'s DB close was failing, retry once.
-                        if not revoked_before and binding.revoke_called:
-                            continue
-                        return
+                        if attempt == 0:
+                            await asyncio.sleep(0.05)
             finally:
                 if self._pending_ask_closes.get(invocation_id) is task:
                     del self._pending_ask_closes[invocation_id]
@@ -824,6 +815,7 @@ class WorkerSidecar:
             if not future.done():
                 future.set_result("")
         binding.ask_waiters.clear()
+        binding.ask_ids.clear()
         binding.pending_ask_slots = 0
         self._schedule_close_pending_asks(invocation_id, binding)
 
@@ -839,7 +831,6 @@ class WorkerSidecar:
             self._retained_specs.pop(invocation_id, None)
         slot = self._slot_of(binding)
         binding.active = False
-        binding.revoke_called = True
         binding.revoked.set()
         for task in list(binding.inflight_tasks):
             task.cancel()
@@ -848,6 +839,7 @@ class WorkerSidecar:
             if not future.done():
                 future.set_result("")
         binding.ask_waiters.clear()
+        binding.ask_ids.clear()
         binding.pending_ask_slots = 0
         try:
             self._schedule_close_pending_asks(invocation_id, binding)
@@ -1079,6 +1071,7 @@ class WorkerSidecar:
         loop = asyncio.get_running_loop()
         waiter: asyncio.Future[str] = loop.create_future()
         binding.ask_waiters[record.id] = waiter
+        binding.ask_ids.add(record.id)
         if self._on_ask is not None:
             self._on_ask(binding.invocation_id, record)
         wait_reply = payload.get("wait_reply", True)

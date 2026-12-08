@@ -8,6 +8,7 @@ import shlex
 import sys
 import uuid
 from collections.abc import Iterable, Sequence
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
@@ -295,8 +296,14 @@ class CollabHub:
                 or mail.workspace_id != workspace_id
             ):
                 raise KeyError(f"Unknown ask_id {ask_id} for invocation {invocation_id}")
-            if not self.sidecar.accepts_ask_reply(invocation_id):
-                raise ValueError(f"Ask {ask_id} is already closed")
+            if mail.kind != "ask":
+                raise ValueError(f"Message {ask_id} is not a worker ask")
+            if not self.sidecar.accepts_ask_reply(invocation_id, ask_id):
+                if mail.status == "pending":
+                    with suppress(Exception):
+                        self.mail_db.close_ask(ask_id)
+                    raise ValueError(f"Ask {ask_id} is already closed")
+                raise ValueError(f"Ask {ask_id} is already {mail.status}")
             replied = self.mail_db.reply_ask(ask_id, message, boss_key)
             self.sidecar.deliver_ask_reply(invocation_id, ask_id, replied.reply_text or message)
             return {
