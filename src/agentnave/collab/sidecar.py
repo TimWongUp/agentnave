@@ -657,8 +657,14 @@ class WorkerSidecar:
     def activate_turn(self, invocation_id: str) -> None:
         """Open a deferred reused channel once _launch has verified or replaced the kept process."""
         binding = self._bindings.get(invocation_id)
-        if binding is not None and not binding.revoked.is_set():
-            binding.active = True
+        if binding is None or binding.revoked.is_set() or binding.active:
+            return
+        slot = self._slot_of(binding)
+        if slot is not None and not clear_dropbox_contents(slot.dropbox_dir, slot.managed_parent):
+            # Refuse to open a reused channel if anything dropped before _launch could not be
+            # cleared cleanly.
+            return
+        binding.active = True
 
     def pause_turn(self, invocation_id: str) -> None:
         """Close the active turn binding as soon as the CLI turn ends (before WarmPool sampling),

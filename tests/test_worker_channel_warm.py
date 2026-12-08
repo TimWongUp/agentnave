@@ -576,10 +576,21 @@ async def test_channel_stays_closed_before_launch_and_during_warm_pool_sampling(
         )
         await asyncio.wait_for(launch_entered.wait(), timeout=5.0)
         await _assert_idle(sidecar, first_token)
+        # Even a File-Drop request dropped by the old kept process between register() and
+        # _launch() must be cleared before activate_turn opens the channel for the new process.
+        pre_launch_drop = data_dir / "mail-drop" / first["dropbox"] / "inbox" / "prelaunch.json"
+        pre_launch_drop.write_text(
+            json.dumps({"token": first_token, "payload": {"action": "note", "body": "prelaunch"}}),
+            encoding="utf-8",
+        )
         launch_release.set()
         second = _turn(await _finished(rt, second_id))
         _assert_channel_ok(second)
         assert second["pid"] != first["pid"]
+        assert not pre_launch_drop.exists()
+        assert not (
+            data_dir / "mail-drop" / first["dropbox"] / "outbox" / "prelaunch.json"
+        ).exists()
 
 
 @pytest.mark.asyncio
