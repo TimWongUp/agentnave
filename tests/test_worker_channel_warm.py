@@ -1249,3 +1249,96 @@ async def test_pause_and_revoke_back_to_back_retries_and_blocks_stale_ask_even_o
     finally:
         claim_release.set()
         await sidecar.close()
+
+
+@pytest.mark.asyncio
+async def test_early_reply_before_insert_mail_returns_and_pending_asks_filters_stale_turns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from agentnave.conversations import Conversations
+    from agentnave.core import InvocationManager, WorkerAskNotice
+    from agentnave.mcp_runtime import _pending_worker_asks
+
+    manager = InvocationManager()
+    conversations = Conversations(manager, tmp_path / "data")
+    sidecar = conversations.collab.sidecar
+    db = conversations.collab.mail_db
+    committed = threading.Event()
+    release_insert = threading.Event()
+    orig_insert = db.insert_mail
+    inserted_id: list[str] = []
+
+    def paused_after_commit(**kwargs: Any) -> Any:
+        row = orig_insert(**kwargs)
+        inserted_id.append(row.id)
+        committed.set()
+        release_insert.wait(timeout=10.0)
+        return row
+
+    monkeypatch.setattr(db, "insert_mail", paused_after_commit)
+    try:
+        # 1) V4: Boss replies right after SQLite commit before _handle_ask resumes from to_thread.
+        env = await sidecar.register(
+            invocation_id="inv-fast", workspace_id="ws", conversation_id="c"
+        )
+        ask_task = asyncio.create_task(
+            sidecar.dispatch_action(
+                "inv-fast",
+                env[ENV_AUTH],
+                {
+                    "action": "ask",
+                    "question": "fast?",
+                    "wait_reply": True,
+                    "timeout_seconds": 5,
+                },
+            )
+        )
+        await _until(committed.is_set, timeout=5.0)
+        ask_id = inserted_id[0]
+        assert sidecar.accepts_ask_reply("inv-fast", ask_id)
+        db.reply_ask(ask_id, "instant answer", "boss")
+        sidecar.deliver_ask_reply("inv-fast", ask_id, "instant answer")
+        release_insert.set()
+        res = await asyncio.wait_for(ask_task, timeout=5.0)
+        assert res == {"ok": True, "ask_id": ask_id, "status": "replied", "reply": "instant answer"}
+        assert sidecar._bindings["inv-fast"].pending_ask_slots == 0
+        sidecar.revoke("inv-fast")
+
+        # 2) V5: _pending_worker_asks hides stale DB rows and unread notices from prior turns.
+        monkeypatch.setattr(db, "insert_mail", orig_insert)
+
+        def fail_close(_inv_id: str) -> int:
+            raise RuntimeError("db locked")
+
+        monkeypatch.setattr(db, "close_pending_asks", fail_close)
+        env1 = await sidecar.register(
+            invocation_id="inv-v5", workspace_id="ws", conversation_id="c"
+        )
+        old = await sidecar.dispatch_action(
+            "inv-v5", env1[ENV_AUTH], {"action": "ask", "question": "old?", "wait_reply": False}
+        )
+        old_id = str(old["ask_id"])
+        stale_notice = WorkerAskNotice(
+            ask_id=old_id, question="old?", context=None, created_at="2026-01-01T00:00:00Z"
+        )
+        sidecar.pause_turn("inv-v5")
+        sidecar.revoke("inv-v5")
+        await _until(sidecar.restart_safe, timeout=5.0)
+        assert _pending_worker_asks(conversations, "inv-v5", leading=stale_notice) == []
+
+        env2 = await sidecar.register(
+            invocation_id="inv-v5", workspace_id="ws", conversation_id="c"
+        )
+        fresh = await sidecar.dispatch_action(
+            "inv-v5", env2[ENV_AUTH], {"action": "ask", "question": "new?", "wait_reply": False}
+        )
+        fresh_id = str(fresh["ask_id"])
+        visible = _pending_worker_asks(conversations, "inv-v5", leading=stale_notice)
+        assert [item["ask_id"] for item in visible] == [fresh_id]
+        sidecar.revoke("inv-v5")
+    finally:
+        release_insert.set()
+        await manager.shutdown()
+        await conversations.close()

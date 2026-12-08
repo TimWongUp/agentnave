@@ -400,6 +400,15 @@ class WorkerSidecar:
             and ask_id in binding.ask_ids
         )
 
+    def has_active_asks(self, invocation_id: str) -> bool:
+        binding = self._bindings.get(invocation_id)
+        return (
+            binding is not None
+            and binding.active
+            and not binding.revoked.is_set()
+            and bool(binding.ask_ids)
+        )
+
     def _enter_busy_dropbox(self, channel_id: str) -> None:
         self._busy_dropbox_counts[channel_id] = self._busy_dropbox_counts.get(channel_id, 0) + 1
 
@@ -1034,8 +1043,13 @@ class WorkerSidecar:
                 "quota_exceeded",
                 f"Too many concurrent pending asks (limit {MAX_PENDING_ASKS_PER_INVOCATION})",
             )
+        loop = asyncio.get_running_loop()
+        ask_id = uuid.uuid4().hex
+        waiter: asyncio.Future[str] = loop.create_future()
         binding.ask_count += 1
         binding.pending_ask_slots += 1
+        binding.ask_ids.add(ask_id)
+        binding.ask_waiters[ask_id] = waiter
         try:
             record = await asyncio.to_thread(
                 self.mail_db.insert_mail,
@@ -1047,16 +1061,21 @@ class WorkerSidecar:
                 content_source="peer_data",
                 payload=ask_body,
                 cancel_check=binding.revoked.is_set,
+                record_id=ask_id,
             )
         except RuntimeError as exc:
             binding.ask_count = max(0, binding.ask_count - 1)
-            binding.pending_ask_slots = max(0, binding.pending_ask_slots - 1)
+            binding.ask_ids.discard(ask_id)
+            if binding.ask_waiters.pop(ask_id, None) is not None:
+                binding.pending_ask_slots = max(0, binding.pending_ask_slots - 1)
             if binding.revoked.is_set():
                 raise SidecarError(401, "unauthorized", "Worker invocation revoked") from exc
             raise
         except BaseException:
             binding.ask_count = max(0, binding.ask_count - 1)
-            binding.pending_ask_slots = max(0, binding.pending_ask_slots - 1)
+            binding.ask_ids.discard(ask_id)
+            if binding.ask_waiters.pop(ask_id, None) is not None:
+                binding.pending_ask_slots = max(0, binding.pending_ask_slots - 1)
             raise
         # Re-check revocation after the async DB write (V5).
         if (
@@ -1064,15 +1083,13 @@ class WorkerSidecar:
             or binding.revoked.is_set()
             or binding.invocation_id not in self._bindings
         ):
-            binding.pending_ask_slots = max(0, binding.pending_ask_slots - 1)
+            binding.ask_ids.discard(ask_id)
+            if binding.ask_waiters.pop(ask_id, None) is not None:
+                binding.pending_ask_slots = max(0, binding.pending_ask_slots - 1)
             with suppress(Exception):
                 await asyncio.to_thread(self.mail_db.close_ask, record.id)
             raise SidecarError(401, "unauthorized", "Worker invocation revoked")
-        loop = asyncio.get_running_loop()
-        waiter: asyncio.Future[str] = loop.create_future()
-        binding.ask_waiters[record.id] = waiter
-        binding.ask_ids.add(record.id)
-        if self._on_ask is not None:
+        if self._on_ask is not None and not waiter.done():
             self._on_ask(binding.invocation_id, record)
         wait_reply = payload.get("wait_reply", True)
         if not wait_reply:

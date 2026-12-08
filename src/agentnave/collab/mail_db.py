@@ -262,8 +262,9 @@ class MailDB:
         status: MailStatus = "recorded",
         content_source: str = "peer_data",
         cancel_check: Callable[[], bool] | None = None,
+        record_id: str | None = None,
     ) -> MailRecord:
-        record_id = uuid.uuid4().hex
+        record_id = record_id or uuid.uuid4().hex
         now = _now()
         masked = cast(dict[str, object], _mask_payload(payload))
         encoded = json.dumps(masked, ensure_ascii=False, separators=(",", ":"))

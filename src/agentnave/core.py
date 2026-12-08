@@ -1546,6 +1546,9 @@ class InvocationManager:
                 # Close the worker channel immediately when the turn finishes — before async
                 # WarmPool memory sampling or session_model I/O — so an idle process never keeps
                 # channel access past its turn (ADR-0146).
+                record.pending_worker_asks.clear()
+                if not record.pending_attention:
+                    record.attention_event.clear()
                 if self.on_turn_channel_pause is not None:
                     self.on_turn_channel_pause(invocation_id)
                 if record.turn_started_at is not None:

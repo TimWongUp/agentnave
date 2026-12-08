@@ -992,18 +992,20 @@ def _pending_worker_asks(
     leading: WorkerAskNotice | None = None,
     mark_notified: bool = False,
 ) -> list[dict[str, object]]:
-    """Read pending worker asks without ever letting mail.db failures block wait() (V7)."""
-    asks: list[dict[str, object]] = [leading.payload()] if leading is not None else []
-    seen: set[str] = {leading.ask_id} if leading is not None else set()
-    if leading is None and not (
-        conversations.collab.sidecar.has_binding(invocation_id)
-        or conversations.collab.mail_db.exists()
-    ):
+    """Read pending worker asks owned by the active turn without letting mail.db failures block
+    wait() (V7 / ADR-0146)."""
+    sidecar = conversations.collab.sidecar
+    asks: list[dict[str, object]] = []
+    seen: set[str] = set()
+    if leading is not None and sidecar.accepts_ask_reply(invocation_id, leading.ask_id):
+        asks.append(leading.payload())
+        seen.add(leading.ask_id)
+    if not sidecar.has_active_asks(invocation_id):
         return asks
     try:
         pending = conversations.collab.mail_db.pending_asks(invocation_id)
         for item in pending:
-            if item.id in seen:
+            if item.id in seen or not sidecar.accepts_ask_reply(invocation_id, item.id):
                 continue
             asks.append(
                 {
@@ -1103,9 +1105,10 @@ def update_payload(
             prompt.payload() for prompt in others if prompt.prompt_id != update.prompt_id
         ]
     elif isinstance(update, WorkerAskNotice):
-        response["worker_asks"] = _pending_worker_asks(
+        if asks := _pending_worker_asks(
             conversations, invocation_id, leading=update, mark_notified=True
-        )
+        ):
+            response["worker_asks"] = asks
     else:
         if update is not None:
             response["error"] = {"code": update.code, "message": update.message}
