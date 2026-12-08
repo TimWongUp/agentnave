@@ -1930,6 +1930,12 @@ async def test_steward_excluded_from_start_bot_and_list_members_and_disabled_gat
             },
         )
         assert disabled_res.is_error
+        # Nor through the memory center.
+        dream_res = await client.call_tool(
+            "bot_memory_action",
+            {"action": "start_dream", "bot": "steward", "manager_session_id": "tray-1"},
+        )
+        assert dream_res.is_error
 
 
 @pytest.mark.asyncio

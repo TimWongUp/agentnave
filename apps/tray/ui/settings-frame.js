@@ -13,7 +13,10 @@ if (window.parent !== window && new URLSearchParams(location.search).get("embedd
     return true;
   }
   function section(hash) {
-    location.hash = hash === "#voice-settings" ? "#voice" : hash;
+    const next = hash === "#voice-settings" ? "#voice" : hash;
+    // Reopening the section already showing still reloads it (e.g. a bot offer draft to open).
+    if (location.hash === next) dispatchEvent(new HashChangeEvent("hashchange"));
+    else location.hash = next;
   }
   window.AgentNaveSettingsFrame = { navigate, changed: () => send({ action: "changed" }) };
   document.addEventListener("click", event => {

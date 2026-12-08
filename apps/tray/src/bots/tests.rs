@@ -1973,6 +1973,13 @@ fn steward_setup_toggle_rooms_delete_protection_and_offer_once() {
     assert_eq!(post(&ctx, "/app/bots/save", &setup).status, 200);
     assert!(home.join(".agentnave-bots/steward").is_dir());
 
+    // No ordinary bot may list the steward in its team; nothing is written for it.
+    let mut teamed = ordinary_steward.clone();
+    teamed["id"] = json!("teamed");
+    teamed["team"] = json!([{"kind": "bot", "id": "steward"}]);
+    assert_eq!(post(&ctx, "/app/bots/save", &teamed).status, 400);
+    assert!(!home.join(".agentnave-bots/teamed").exists());
+
     // Steward cannot be deleted.
     assert_eq!(
         post(&ctx, "/app/bots/delete", &json!({"id": "steward"})).status,

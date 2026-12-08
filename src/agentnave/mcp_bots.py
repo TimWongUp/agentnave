@@ -90,6 +90,18 @@ def _title_from_prompt(prompt: str) -> str:
     return first[:30]
 
 
+def _require_steward_enabled(bot_id: str, root: Path) -> None:
+    """A turned-off Steward keeps its data but never runs (ADR-0147)."""
+    if bot_id != STEWARD_BOT_ID:
+        return
+    try:
+        document = read_bots(root)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    if document is not None and not document.steward_enabled:
+        raise ToolError("Steward is disabled in bots.json. Enable Steward in Settings -> Bot.")
+
+
 def _resolve_registered_bot(bot_id: str, root: Path) -> BotConfig:
     try:
         document = read_bots(root)
@@ -494,13 +506,8 @@ def _resolve_room_and_bots(room_id: str, root: Path) -> tuple[BotRoomConfig, dic
     room = next((item for item in rooms_doc.rooms if item.id == room_id), None)
     if room is None:
         raise ToolError(f"Unknown bot room {room_id!r}.")
-    if STEWARD_BOT_ID in room.bots:
-        try:
-            bots_doc = read_bots(root)
-        except ValueError as exc:
-            raise ToolError(str(exc)) from exc
-        if bots_doc is not None and not bots_doc.steward_enabled:
-            raise ToolError("Steward is disabled in bots.json. Enable Steward in Settings -> Bot.")
+    for bot_id in room.bots:
+        _require_steward_enabled(bot_id, root)
     bots_by_id = {bot_id: _resolve_registered_bot(bot_id, root) for bot_id in room.bots}
     return room, bots_by_id
 
@@ -949,6 +956,7 @@ async def bot_memory_action(
     if action in ("start_import", "start_dream"):
         if not bot:
             raise ToolError(f"{action} requires bot.")
+        _require_steward_enabled(bot, root)
         config = _resolve_registered_bot(bot, root)
         bot_dir = config.local_dir()
         if not bot_dir.is_dir():

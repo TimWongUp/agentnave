@@ -337,7 +337,7 @@
         const id = freeId(`dm-${botId}`, new Set(data.rooms.map((item) => item.id)));
         ({ room } = await AN.post("/app/bots/rooms/save", { id, kind: "direct", title: botName(botId).slice(0, 120), bots: [botId] }));
         data.rooms.push(room);
-        view.rooms.replaceChildren(...data.rooms.map(roomRow));
+        view.rooms.replaceChildren(...visibleRooms().map(roomRow));
       }
       visit(roomPath(room.id, draft));
     });
@@ -535,7 +535,7 @@
       list.replaceChildren(...members.map(row));
       const own = new Set([bot?.id, currentId(), STEWARD].filter(Boolean));
       const taken = new Set(members.map(key));
-      const bots = data.bots.filter((item) => !own.has(item.id) && !taken.has(`bot:${item.id}`));
+      const bots = data.bots.filter((item) => item.id !== STEWARD && !own.has(item.id) && !taken.has(`bot:${item.id}`));
       const free = seats.filter((seat) => !taken.has(`seat:${seat.id}`));
       const kept = target.value;
       target.replaceChildren(
@@ -724,9 +724,10 @@
     renderUsage();
     const shared = target === SHARED;
     view.recall.hidden = view.promote.hidden = shared;
-    view.dreamer.hidden = !shared || data.bots.length < 2;
-    setOptions(view.dreamer, data.bots.map((bot) => [bot.id, bot.name || bot.id]), dreamBot);
-    view.importer.disabled = view.dream.disabled = !data.bots.length;
+    const runnable = visibleBots();
+    view.dreamer.hidden = !shared || runnable.length < 2;
+    setOptions(view.dreamer, runnable.map((bot) => [bot.id, bot.name || bot.id]), dreamBot);
+    view.importer.disabled = view.dream.disabled = !runnable.length;
     view.dreamDot.hidden = !current.dream_needed;
     view.dream.classList.toggle("needed", Boolean(current.dream_needed));
     renderFacts();
@@ -918,7 +919,7 @@
 
   function importForm() {
     const prompt = memory?.view.export_prompt || "";
-    const bot = select(data.bots.map((item) => [item.id, item.name || item.id]), target === SHARED ? dreamBot : target, { name: "bot" });
+    const bot = select(visibleBots().map((item) => [item.id, item.name || item.id]), target === SHARED ? dreamBot : target, { name: "bot" });
     const scope = select([["private", L("私域", "Private")], ["shared", L("全局", "Shared")]], target === SHARED ? "shared" : "private", { name: "scope" });
     const raw = h("textarea", { name: "raw_text", maxlength: String(IMPORT_MAX), spellcheck: "false", "aria-label": L("粘贴导出的记忆", "Paste exported memory"), placeholder: L("粘贴导出的记忆", "Paste exported memory") });
     const copy = button(L("一键复制提示词", "Copy prompt"), async () => {
@@ -950,7 +951,7 @@
 
   function dream() {
     const key = target;
-    const bot = key === SHARED ? view.dreamer.value || data.bots[0]?.id : key;
+    const bot = key === SHARED ? view.dreamer.value || visibleBots()[0]?.id : key;
     if (!bot) return;
     return write(async () => {
       await AN.post("/app/bots/memory/dream", { bot, scope: scopeOf(key).scope });

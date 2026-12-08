@@ -212,6 +212,13 @@ class BotDelegationCoordinator:
 
     # Roots and rosters
 
+    def _steward_enabled(self) -> bool:
+        try:
+            document = read_bots(self._root)
+        except ValueError:
+            return False
+        return document is not None and document.steward_enabled
+
     def roster(self, bot: BotConfig) -> tuple[TeamRosterEntry, ...]:
         """The team a bot may dispatch to: name and the user's one-line description only."""
         if bot.id == STEWARD_BOT_ID:
@@ -689,6 +696,11 @@ class BotDelegationCoordinator:
             return TurnContinuation(terminal_result=_cancelled(result))
         for child in batch:
             await conversations.wait_settled(child)
+        if node.spec.bot_id == STEWARD_BOT_ID and not self._steward_enabled():
+            # Turned off while it slept: the results stay recorded, the Steward is not woken.
+            await manager.evict_warm_session(invocation_id)
+            self._nodes.pop(invocation_id, None)
+            return TurnContinuation(terminal_result=_cancelled(result))
         node.awaiting = False
         node.delivering = True
         message = await self._results_message(node, batch)
