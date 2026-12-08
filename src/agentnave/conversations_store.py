@@ -164,7 +164,7 @@ class CommittedEntry(NamedTuple):
     """One committed entry with its stable, opaque workspace message id."""
 
     message_id: str
-    kind: Literal["task", "host", "answer", "absent", "forward"]
+    kind: Literal["task", "host", "answer", "absent", "forward", "bot_offer"]
     round: int
     seat: str | None = None
     identity: MemberIdentity | None = None
@@ -916,6 +916,7 @@ class ConversationStore(Groups):
                 forward_max_chars=item.forward_max_chars,
                 capture_incomplete=item.capture_incomplete,
                 checkpoint=item.checkpoint,
+                bot_offer=item.bot_offer,
             )
             for item in group.entries[len(state.entries) :]
         )

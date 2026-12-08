@@ -87,6 +87,7 @@ from agentnave.models import (
 )
 from agentnave.orchestration_roles import SeatChoice
 from agentnave.store import (
+    BOT_ROOM_HOST,
     Conversation,
     EntryRecord,
     Record,
@@ -285,6 +286,7 @@ class Conversations(ConversationStore):
                         capture_incomplete=item.capture_incomplete,
                         forward_mode=item.forward_mode,
                         forward_max_chars=item.forward_max_chars,
+                        bot_offer=item.bot_offer,
                     )
                     for item in state.entries
                 ],
@@ -346,6 +348,41 @@ class Conversations(ConversationStore):
     def has_running_round(self, group_id: str) -> bool:
         group = self._groups.get(group_id)
         return group is not None and group.active is not None
+
+    def append_bot_offer(
+        self, conversation_id: str, seat_id: str, offer: dict[str, object]
+    ) -> None:
+        """Persist a steward propose-bot structured message into the direct chat room."""
+        summary = f"提议新建 Bot：{offer['name']} ({offer['id']}) — {offer['description']}"
+        group = self._groups.get(conversation_id)
+        if group is not None:
+            group.entries.append(
+                Entry(
+                    round=group.rounds,
+                    kind="bot_offer",
+                    seat_id=seat_id,
+                    text=summary,
+                    bot_offer=dict(offer),
+                )
+            )
+            self._save(group)
+            return
+        with self._writing(conversation_id) as record:
+            state = record.state
+            if state.kind != "show" or state.host != BOT_ROOM_HOST:
+                raise ValueError(f"Conversation {conversation_id!r} is not a bot room")
+            round_number = max((r.number for r in state.rounds), default=0)
+            state.entries.append(
+                EntryRecord(
+                    round=round_number,
+                    kind="bot_offer",
+                    seat=seat_id,
+                    text=summary,
+                    time=now(),
+                    bot_offer=dict(offer),
+                )
+            )
+            self._persist(record)
 
     def run(
         self,
@@ -593,6 +630,7 @@ class Conversations(ConversationStore):
                             capture_incomplete=item.capture_incomplete,
                             forward_mode=item.forward_mode,
                             forward_max_chars=item.forward_max_chars,
+                            bot_offer=item.bot_offer,
                         )
                         for item in added
                     )

@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "bots": [
+    {
+      "id": "writer",
+      "name": "写作 Bot",
+      "description": "整理文稿",
+      "provider": "claude",
+      "account": "clean-claude",
+      "model": "sonnet",
+      "dir": "/tmp/bots/writer",
+      "team": [
+        {
+          "kind": "bot",
+          "id": "steward"
+        }
+      ]
+    }
+  ]
+}

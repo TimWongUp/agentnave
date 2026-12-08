@@ -161,6 +161,9 @@ pub(crate) fn check(
             TeamTargetKind::Bot if own.contains(&id) => {
                 return Err(StoreError::bad_request("团队名单不能包含自己"));
             }
+            TeamTargetKind::Bot if id == super::STEWARD_BOT_ID => {
+                return Err(StoreError::bad_request("团队名单不能包含总管"));
+            }
             TeamTargetKind::Bot if !bots.iter().any(|bot| bot.id == id) => {
                 return Err(StoreError::bad_request(format!(
                     "找不到团队成员 Bot `{id}`"

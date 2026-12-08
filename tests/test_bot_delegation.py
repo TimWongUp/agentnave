@@ -1360,3 +1360,64 @@ async def test_consecutive_wake_relocation_does_not_resurrect_removed_team_membe
     assert "invocation_id" in parent_turns[1]["dispatches"][0]
     assert parent_turns[2]["dispatches"][0]["code"] == "target_not_in_team"
     assert len([line for line in _traces(trace) if line["me"] == "solo"]) == 1
+
+
+def test_steward_auto_roster_excludes_self_and_seats_and_respects_enabled(tmp_path: Path) -> None:
+    from agentnave.bot_delegation import BotDelegationCoordinator
+    from agentnave.bots import BotConfig
+    from agentnave.conversations import Conversations
+    from agentnave.core import InvocationManager
+
+    data = tmp_path / "data"
+    data.mkdir()
+    steward_dir = tmp_path / "steward"
+    alpha_dir = tmp_path / "alpha"
+    beta_dir = tmp_path / "beta"
+    for d in (steward_dir, alpha_dir, beta_dir):
+        d.mkdir()
+    steward = BotConfig(
+        id="steward",
+        name="总管",
+        description="总管",
+        provider="claude",
+        account="c1",
+        model="sonnet",
+        dir=str(steward_dir),
+    )
+    bots_doc = {
+        "version": 1,
+        "steward_enabled": True,
+        "bots": [
+            steward.model_dump(),
+            {
+                "id": "alpha",
+                "name": "架构师",
+                "description": "负责架构",
+                "provider": "claude",
+                "account": "c1",
+                "model": "sonnet",
+                "dir": str(alpha_dir),
+            },
+            {
+                "id": "beta",
+                "description": "负责文案",
+                "provider": "claude",
+                "account": "c1",
+                "model": "sonnet",
+                "dir": str(beta_dir),
+            },
+        ],
+    }
+    (data / "bots.json").write_text(json.dumps(bots_doc), encoding="utf-8")
+    coord = BotDelegationCoordinator(Conversations(InvocationManager(), data), data)
+
+    roster = coord.roster(steward)
+    assert [(e.kind, e.id, e.display_name, e.description) for e in roster] == [
+        ("bot", "alpha", "架构师", "负责架构"),
+        ("bot", "beta", "beta", "负责文案"),
+    ]
+
+    # Disabling steward empties its auto roster.
+    bots_doc["steward_enabled"] = False
+    (data / "bots.json").write_text(json.dumps(bots_doc), encoding="utf-8")
+    assert coord.roster(steward) == ()

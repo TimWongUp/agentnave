@@ -1,6 +1,6 @@
 use super::{
-    Access, BotConfig, BotRoomConfig, BotRoomsFile, BotsFile, Provider, RoomKind, absolute,
-    dir_key, dir_leaf, short, slug, team, trim, validate, validate_rooms,
+    Access, BotConfig, BotRoomConfig, BotRoomsFile, BotsFile, Provider, RoomKind, STEWARD_BOT_ID,
+    absolute, dir_key, dir_leaf, short, slug, team, trim, validate, validate_rooms,
 };
 use crate::accounts::Kind;
 use crate::data_files::{create_private_dir, write_atomic};
@@ -14,6 +14,7 @@ use std::sync::{Mutex, MutexGuard};
 
 pub(crate) const BOTS_FILE: &str = "bots.json";
 pub(crate) const ROOMS_FILE: &str = "bot-rooms.json";
+const STEWARD_OFFERS_FILE: &str = "steward-offers.json";
 const BOTS_ROOT_DIR: &str = ".agentnave-bots";
 const SHARED_DIR: &str = "_shared";
 pub(crate) const DEFAULT_PROFILE_LIMIT_BYTES: u32 = 4096;
@@ -327,6 +328,7 @@ pub(crate) fn read_bots(root: &Path) -> Result<BotsFile, StoreError> {
         Err(err) if err.kind() == ErrorKind::NotFound => {
             return Ok(BotsFile {
                 version: 1,
+                steward_enabled: true,
                 bots: Vec::new(),
             });
         }
@@ -711,10 +713,36 @@ pub(crate) fn models_by_provider_from_detected(detected: &Value) -> Value {
     Value::Object(map)
 }
 
+fn read_created_offers(root: &Path) -> HashMap<String, String> {
+    let Ok(content) = fs::read_to_string(root.join(STEWARD_OFFERS_FILE)) else {
+        return HashMap::new();
+    };
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&content) else {
+        return HashMap::new();
+    };
+    map.into_iter()
+        .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_owned())))
+        .collect()
+}
+
+fn save_created_offers(root: &Path, offers: &HashMap<String, String>) -> Result<(), StoreError> {
+    let value = serde_json::to_value(offers)
+        .map_err(|err| StoreError::internal(format!("序列化 {STEWARD_OFFERS_FILE} 失败：{err}")))?;
+    write_atomic(root, STEWARD_OFFERS_FILE, &value).map_err(StoreError::internal)
+}
+
+pub(crate) fn set_steward_enabled(root: &Path, enabled: bool) -> Result<bool, StoreError> {
+    let _guard = writing();
+    let mut file = read_bots(root)?;
+    file.steward_enabled = enabled;
+    save_bots_doc(root, &file)?;
+    Ok(enabled)
+}
+
 pub(crate) fn list_state_with(root: &Path, home: &Path, models_by_provider: Value) -> Value {
-    let (bots_list, bots_error) = match read_bots(root) {
-        Ok(file) => (file.bots, Value::Null),
-        Err(err) => (Vec::new(), json!(err.message)),
+    let (bots_list, steward_enabled, bots_error) = match read_bots(root) {
+        Ok(file) => (file.bots, file.steward_enabled, Value::Null),
+        Err(err) => (Vec::new(), true, json!(err.message)),
     };
     let (rooms_list, rooms_error) = match read_rooms(root) {
         Ok(file) => (file.rooms, Value::Null),
@@ -742,9 +770,12 @@ pub(crate) fn list_state_with(root: &Path, home: &Path, models_by_provider: Valu
         .iter()
         .map(|room| room_view(room, conv_map.get(&room.id).map(String::as_str)))
         .collect();
+    let created_offers = read_created_offers(root);
     json!({
         "preview": crate::PREVIEW,
         "default_bots_root": default_bots_root_in(home).display().to_string(),
+        "steward_enabled": steward_enabled,
+        "created_offers": created_offers,
         "bots_error": bots_error,
         "rooms_error": rooms_error,
         "clean_accounts": clean_accounts,
@@ -794,16 +825,30 @@ fn opt_u32(value: &Value, key: &str) -> Result<Option<u32>, StoreError> {
 
 pub(crate) fn save_bot(root: &Path, home: &Path, payload: &Value) -> Result<Value, StoreError> {
     let original_id = opt_nonblank_string(payload, "original_id")?;
+    let setup_steward = payload["setup_steward"].as_bool().unwrap_or(false);
+    let offer_id = opt_nonblank_string(payload, "offer_id")?;
     let id = payload["id"]
         .as_str()
         .map(trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| StoreError::bad_request("请填写 Bot ID"))?
         .to_owned();
-    if !slug(&id) {
-        return Err(StoreError::bad_request(
-            "Bot ID 须为 1–64 位小写字母、数字、`-` 或 `_`，且不能使用保留词",
-        ));
+    let is_steward = id == STEWARD_BOT_ID;
+    if is_steward {
+        if original_id.as_deref() != Some(STEWARD_BOT_ID) && !setup_steward {
+            return Err(StoreError::bad_request(
+                "Bot ID `steward` 为内置总管保留词，不能用于普通新建",
+            ));
+        }
+    } else {
+        if original_id.as_deref() == Some(STEWARD_BOT_ID) {
+            return Err(StoreError::bad_request("内置总管的 ID 不能修改"));
+        }
+        if !slug(&id) {
+            return Err(StoreError::bad_request(
+                "Bot ID 须为 1–64 位小写字母、数字、`-` 或 `_`，且不能使用保留词",
+            ));
+        }
     }
     let name = opt_nonblank_string(payload, "name")?;
     let description = payload["description"]
@@ -859,6 +904,11 @@ pub(crate) fn save_bot(root: &Path, home: &Path, payload: &Value) -> Result<Valu
         Some(_) => return Err(StoreError::bad_request("persona_text 必须为字符串")),
     };
     let members = team::parse(payload)?;
+    if is_steward && !members.is_empty() {
+        return Err(StoreError::bad_request(
+            "总管自动使用全员名单，不能手动配置团队",
+        ));
+    }
 
     let accounts = crate::accounts::read(root).map_err(StoreError::conflict)?;
     let valid_account = accounts.iter().any(|acc| {
@@ -872,6 +922,18 @@ pub(crate) fn save_bot(root: &Path, home: &Path, payload: &Value) -> Result<Valu
     }
 
     let _guard = writing();
+    let mut created_offers = if offer_id.is_some() {
+        Some(read_created_offers(root))
+    } else {
+        None
+    };
+    if let (Some(oid), Some(offers)) = (offer_id.as_deref(), created_offers.as_ref())
+        && offers.contains_key(oid)
+    {
+        return Err(StoreError::conflict(
+            "该提议已创建过 Bot，同一提议只能创建一次",
+        ));
+    }
     let mut file = read_bots(root)?;
     let existing_pos = match original_id.as_deref() {
         Some(orig) => {
@@ -1000,6 +1062,11 @@ pub(crate) fn save_bot(root: &Path, home: &Path, payload: &Value) -> Result<Valu
         return Err(err);
     }
 
+    if let (Some(oid), Some(mut offers)) = (offer_id, created_offers.take()) {
+        offers.insert(oid, id.clone());
+        save_created_offers(root, &offers)?;
+    }
+
     Ok(bot_view(&bot))
 }
 
@@ -1046,6 +1113,9 @@ pub(crate) fn delete_bot(
     let id = trim(id);
     if id.is_empty() {
         return Err(StoreError::bad_request("缺少 Bot ID"));
+    }
+    if id == STEWARD_BOT_ID {
+        return Err(StoreError::bad_request("总管不可删除，可在设置中关闭"));
     }
     let _guard = writing();
     let mut file = read_bots(root)?;
@@ -1128,17 +1198,21 @@ pub(crate) fn save_room(root: &Path, payload: &Value) -> Result<Value, StoreErro
     let mut bots = Vec::with_capacity(bots_arr.len());
     let mut seen = HashSet::new();
     for item in bots_arr {
-        let bot_id = item
+        let member_id = item
             .as_str()
             .map(trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| StoreError::bad_request("房间成员必须为 Bot ID"))?;
-        if !slug(bot_id) || !seen.insert(bot_id.to_owned()) {
+        let valid_member = match kind {
+            RoomKind::Direct => super::bot_id(member_id),
+            RoomKind::Group => slug(member_id),
+        };
+        if !valid_member || !seen.insert(member_id.to_owned()) {
             return Err(StoreError::bad_request(format!(
-                "房间成员 `{bot_id}` 无效或重复"
+                "房间成员 `{member_id}` 无效或重复"
             )));
         }
-        bots.push(bot_id.to_owned());
+        bots.push(member_id.to_owned());
     }
     match kind {
         RoomKind::Direct if bots.len() != 1 => {
@@ -1150,10 +1224,13 @@ pub(crate) fn save_room(root: &Path, payload: &Value) -> Result<Value, StoreErro
         _ => {}
     }
     let lead_bot = opt_nonblank_string(payload, "lead_bot")?;
-    if let Some(lead) = &lead_bot
-        && !bots.contains(lead)
-    {
-        return Err(StoreError::bad_request("lead_bot 必须是房间成员"));
+    if let Some(lead) = &lead_bot {
+        if lead == STEWARD_BOT_ID {
+            return Err(StoreError::bad_request("总管不能设为默认响应成员"));
+        }
+        if !bots.contains(lead) {
+            return Err(StoreError::bad_request("lead_bot 必须是房间成员"));
+        }
     }
     let cwd = opt_nonblank_string(payload, "cwd")?;
     if let Some(path) = &cwd {

@@ -381,7 +381,10 @@
     }
     if (dialog.open) dialog.close();
     dialog.remove();
-    if (account) void readState(account.id, true);
+    if (account) {
+      void readState(account.id, true);
+      window.dispatchEvent(new CustomEvent("agentnave:accounts-changed", { detail: { account } }));
+    }
   }
 
   async function enterWizardLoginStep(account) {

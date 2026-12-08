@@ -14,6 +14,8 @@ use std::collections::HashSet;
 pub use client::{BotRuntime, shutdown};
 pub(crate) use request::request;
 
+pub(crate) const STEWARD_BOT_ID: &str = "steward";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
@@ -125,6 +127,8 @@ pub struct BotConfig {
 pub struct BotsFile {
     #[serde(default = "v1")]
     pub version: u8,
+    #[serde(default = "default_true")]
+    pub steward_enabled: bool,
     pub bots: Vec<BotConfig>,
 }
 
@@ -155,6 +159,10 @@ fn v1() -> u8 {
     1
 }
 
+fn default_true() -> bool {
+    true
+}
+
 pub(crate) fn is_windows_drive(value: &str) -> bool {
     matches!(value.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
 }
@@ -179,11 +187,15 @@ pub(crate) fn absolute(value: &str) -> bool {
 }
 
 pub(crate) fn slug(value: &str) -> bool {
-    !matches!(value, "_shared" | "all" | "everyone")
+    !matches!(value, "_shared" | "all" | "everyone" | STEWARD_BOT_ID)
         && matches!(value.as_bytes(), [first, rest @ ..]
             if (first.is_ascii_lowercase() || first.is_ascii_digit())
                 && rest.len() <= 63
                 && rest.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-')))
+}
+
+pub(crate) fn bot_id(value: &str) -> bool {
+    value == STEWARD_BOT_ID || slug(value)
 }
 
 pub(crate) fn trim(value: &str) -> &str {
@@ -223,8 +235,11 @@ pub fn validate(raw: &str) -> Result<(), String> {
     let mut ids = HashSet::new();
     let mut dirs = HashSet::new();
     for bot in &document.bots {
-        if !slug(&bot.id) || !ids.insert(&bot.id) {
+        if !bot_id(&bot.id) || !ids.insert(&bot.id) {
             return Err("bot ids must be valid, non-reserved and unique".into());
+        }
+        if bot.id == STEWARD_BOT_ID && !bot.team.is_empty() {
+            return Err("steward bot must not configure a manual team".into());
         }
         if !short(&bot.description, 200) {
             return Err(format!("{}: description must be 1–200 characters", bot.id));
@@ -319,7 +334,15 @@ pub fn validate_rooms(raw: &str) -> Result<(), String> {
             return Err(format!("{}: invalid bot count for room kind", room.id));
         }
         let mut bots = HashSet::new();
-        if room.bots.iter().any(|id| !slug(id) || !bots.insert(id)) {
+        let valid_member = |id: &str| match room.kind {
+            RoomKind::Direct => bot_id(id),
+            RoomKind::Group => slug(id),
+        };
+        if room
+            .bots
+            .iter()
+            .any(|id| !valid_member(id) || !bots.insert(id))
+        {
             return Err(format!(
                 "{}: room bot ids must be valid and unique",
                 room.id
@@ -327,9 +350,13 @@ pub fn validate_rooms(raw: &str) -> Result<(), String> {
         }
         if let Some(lead) = &room.lead_bot
             && !lead.is_empty()
-            && !bots.contains(lead)
         {
-            return Err(format!("{}: lead_bot must be listed in bots", room.id));
+            if lead == STEWARD_BOT_ID {
+                return Err(format!("{}: steward cannot be lead_bot", room.id));
+            }
+            if !bots.contains(lead) {
+                return Err(format!("{}: lead_bot must be listed in bots", room.id));
+            }
         }
         if let Some(cwd) = &room.cwd
             && !cwd.is_empty()

@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "steward_enabled": false,
+  "bots": [
+    {
+      "id": "steward",
+      "name": "总管",
+      "description": "引导建 Bot 并按全员名单转交",
+      "provider": "claude",
+      "account": "clean-claude",
+      "model": "sonnet",
+      "dir": "/tmp/bots/steward",
+      "team": []
+    },
+    {
+      "id": "writer",
+      "name": "写作 Bot",
+      "description": "整理文稿",
+      "provider": "codex",
+      "account": "clean-codex",
+      "model": "gpt-5.4",
+      "dir": "/tmp/bots/writer"
+    }
+  ]
+}

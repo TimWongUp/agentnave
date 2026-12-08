@@ -118,6 +118,11 @@ def _show(state: Conversation) -> dict[str, object]:
                     else {}
                 ),
                 **(
+                    {"bot_offer": entry.bot_offer}
+                    if entry.kind == "bot_offer" and entry.bot_offer is not None
+                    else {}
+                ),
+                **(
                     {"recipients": recipients(entry.round, entry.kind)}
                     if entry.kind in ("task", "host")
                     else {}

@@ -21,6 +21,7 @@ from agentnave import accounts, provider_health
 from agentnave.account_limits import acquire_slot
 from agentnave.adapters import get_adapter
 from agentnave.bots import (
+    STEWARD_BOT_ID,
     BotConfig,
     build_bot_context,
     default_shared_dir,
@@ -176,6 +177,7 @@ class _Node:
     isolated_root: Path | None
     allow_ask: bool
     task_backed: bool
+    allow_propose_bot: bool = False
     children: dict[str, _Child] = field(default_factory=lambda: dict[str, _Child]())
     batch: list[str] = field(default_factory=lambda: list[str]())
     awaiting: bool = False
@@ -210,8 +212,32 @@ class BotDelegationCoordinator:
 
     # Roots and rosters
 
+    def _steward_enabled(self) -> bool:
+        try:
+            document = read_bots(self._root)
+        except ValueError:
+            return False
+        return document is not None and document.steward_enabled
+
     def roster(self, bot: BotConfig) -> tuple[TeamRosterEntry, ...]:
         """The team a bot may dispatch to: name and the user's one-line description only."""
+        if bot.id == STEWARD_BOT_ID:
+            try:
+                document = read_bots(self._root)
+            except ValueError:
+                return ()
+            if document is None or not document.steward_enabled:
+                return ()
+            return tuple(
+                TeamRosterEntry(
+                    "bot",
+                    item.id,
+                    item.name or item.id,
+                    item.description,
+                )
+                for item in document.bots
+                if item.id != STEWARD_BOT_ID
+            )
         if not bot.team:
             return ()
         try:
@@ -260,6 +286,7 @@ class BotDelegationCoordinator:
         *,
         allow_ask: bool = True,
         include_memory_hint: bool = True,
+        allow_propose_bot: bool = False,
     ) -> str:
         """Persona, memory, the worker channel and, with a spec, the roster for one bot run."""
         from agentnave.collab.service import worker_cli_command
@@ -275,6 +302,7 @@ class BotDelegationCoordinator:
                 for entry in (spec.team if spec is not None else ())
             ),
             allow_ask=allow_ask,
+            allow_propose_bot=allow_propose_bot,
         )
 
     def track(
@@ -288,6 +316,7 @@ class BotDelegationCoordinator:
         isolated_root: Path | None,
         allow_ask: bool,
         task_backed: bool,
+        allow_propose_bot: bool = False,
     ) -> Hooks:
         """Register a run that may dispatch; returns its on_turn_complete and on_cancel."""
         self._nodes[invocation_id] = _Node(
@@ -299,6 +328,7 @@ class BotDelegationCoordinator:
             isolated_root,
             allow_ask,
             task_backed,
+            allow_propose_bot=allow_propose_bot,
         )
         return self._on_turn_complete, self._on_cancel
 
@@ -666,6 +696,11 @@ class BotDelegationCoordinator:
             return TurnContinuation(terminal_result=_cancelled(result))
         for child in batch:
             await conversations.wait_settled(child)
+        if node.spec.bot_id == STEWARD_BOT_ID and not self._steward_enabled():
+            # Turned off while it slept: the results stay recorded, the Steward is not woken.
+            await manager.evict_warm_session(invocation_id)
+            self._nodes.pop(invocation_id, None)
+            return TurnContinuation(terminal_result=_cancelled(result))
         node.awaiting = False
         node.delivering = True
         message = await self._results_message(node, batch)
@@ -697,13 +732,20 @@ class BotDelegationCoordinator:
             bot_memory=node.bot_memory,
             allow_ask=node.allow_ask,
             delegation=wake_spec,
+            allow_propose_bot=node.allow_propose_bot,
             resume_session=((request.provider, result.session_id) if result.session_id else None),
         )
         try:
             # An unchanged context is left out of the resumed session; one edited while it slept
             # goes with the results (InvocationManager).
             bot_context = (
-                self.bot_context(refreshed_bot, wake_spec, worker_env, allow_ask=node.allow_ask)
+                self.bot_context(
+                    refreshed_bot,
+                    wake_spec,
+                    worker_env,
+                    allow_ask=node.allow_ask,
+                    allow_propose_bot=node.allow_propose_bot,
+                )
                 if refreshed_bot is not None
                 else request.bot_context
             )

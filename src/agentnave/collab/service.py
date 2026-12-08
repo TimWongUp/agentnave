@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
 
 from agentnave.bot_delegation import BotDelegationCoordinator
+from agentnave.bots import read_bots
 from agentnave.collab.board import (
     confirm_fact,
     handover_board_overview,
@@ -31,6 +32,8 @@ from agentnave.collab.sidecar import (
     BotMemoryDirs,
     DelegationSpec,
     DispatchRequest,
+    ProposeBotRequest,
+    SidecarError,
     WorkerBinding,
     WorkerSidecar,
 )
@@ -40,6 +43,7 @@ from agentnave.core import (
     WorkerAskNotice,
 )
 from agentnave.models import InvocationRequest, InvocationResult, InvocationStatus
+from agentnave.native_prompts import mask_secrets
 from agentnave.store import TaskLineage
 from agentnave.transport.read_api import reading_scope
 from agentnave.transport.references import check_version, extract, parse_reference
@@ -102,6 +106,7 @@ class CollabHub:
             fetch_ref=self._fetch_authorized_ref,
             on_ask=self._on_worker_ask,
             on_dispatch=self._on_worker_dispatch,
+            on_propose_bot=self._on_worker_propose_bot,
         )
         self.continuations: dict[str, dict[str, object]] = {}
         self.delegation = BotDelegationCoordinator(conversations, root)
@@ -117,6 +122,86 @@ class CollabHub:
         self, binding: WorkerBinding, request: DispatchRequest
     ) -> dict[str, object]:
         return await self.delegation.dispatch(binding, request)
+
+    async def _on_worker_propose_bot(
+        self, binding: WorkerBinding, request: ProposeBotRequest
+    ) -> dict[str, object]:
+        from agentnave.accounts import AccountsFile
+        from agentnave.bots import _read_config  # pyright: ignore[reportPrivateUsage]
+
+        root = self._conversations.root
+        try:
+            bots_doc = read_bots(root)
+        except ValueError as exc:
+            raise SidecarError(409, "bots_config_invalid", str(exc)) from exc
+        if bots_doc is not None and not bots_doc.steward_enabled:
+            raise SidecarError(403, "steward_disabled", "Steward is disabled in bots.json")
+        if bots_doc is not None and any(bot.id == request.id for bot in bots_doc.bots):
+            raise SidecarError(
+                409,
+                "bot_id_taken",
+                f"Bot id {request.id!r} already exists in bots.json; choose another id",
+            )
+        provider = request.provider
+        if provider == "antigravity" and sys.platform == "win32":
+            raise SidecarError(
+                400, "invalid_argument", "Antigravity clean accounts are unsupported on Windows"
+            )
+        if request.account is not None:
+            try:
+                accounts_doc = _read_config("accounts.json", AccountsFile, root)
+            except ValueError as exc:
+                raise SidecarError(409, "accounts_config_invalid", str(exc)) from exc
+            clean_matches = [
+                acc
+                for acc in (accounts_doc.accounts if accounts_doc is not None else ())
+                if acc.id == request.account
+                and acc.kind == "clean"
+                and (provider is None or acc.provider == provider)
+            ]
+            if not clean_matches:
+                raise SidecarError(
+                    400,
+                    "invalid_account",
+                    f"Account {request.account!r} is not a registered clean account"
+                    + (f" for {provider}" if provider else ""),
+                )
+            matched = clean_matches[0]
+            if matched.provider == "antigravity" and sys.platform == "win32":
+                raise SidecarError(
+                    400, "invalid_argument", "Antigravity clean accounts are unsupported on Windows"
+                )
+            provider = matched.provider
+        if not binding.conversation_id:
+            raise SidecarError(
+                409, "no_conversation", "Steward propose-bot requires an active direct chat room"
+            )
+        offer_id = uuid.uuid4().hex
+        offer: dict[str, object] = {
+            "offer_id": offer_id,
+            "id": request.id,
+            "name": request.name,
+            "description": request.description,
+        }
+        if request.persona is not None:
+            offer["persona"] = mask_secrets(request.persona)
+        if provider is not None:
+            offer["provider"] = provider
+        if request.account is not None:
+            offer["account"] = request.account
+        if request.model is not None:
+            offer["model"] = request.model
+        try:
+            self._conversations.append_bot_offer(binding.conversation_id, "steward", offer)
+        except (KeyError, ValueError, OSError) as exc:
+            raise SidecarError(409, "offer_persist_failed", str(exc)) from exc
+        return {
+            "ok": True,
+            "offer_id": offer_id,
+            "offer": offer,
+            "next": "Proposal card posted to the direct chat. Do not create files yourself; "
+            "wait for the user to click Create, Edit, or Ignore.",
+        }
 
     async def close(self) -> None:
         await self.sidecar.close()
@@ -206,6 +291,7 @@ class CollabHub:
         bot_memory: BotMemoryDirs | None = None,
         allow_ask: bool = True,
         delegation: DelegationSpec | None = None,
+        allow_propose_bot: bool = False,
         resume_session: tuple[str, str] | None = None,
     ) -> dict[str, str]:
         """resume_session is the (provider, native session) this turn resumes: its kept
@@ -225,6 +311,7 @@ class CollabHub:
             bot_memory=bot_memory,
             allow_ask=allow_ask,
             delegation=delegation,
+            allow_propose_bot=allow_propose_bot,
             reuse_token=reuse_token,
             defer_activate=reuse_token is not None,
         )

@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "bots": [
+    {
+      "id": "steward",
+      "name": "总管",
+      "description": "引导建 Bot",
+      "provider": "claude",
+      "account": "clean-claude",
+      "model": "sonnet",
+      "dir": "/tmp/bots/steward",
+      "team": [
+        {
+          "kind": "bot",
+          "id": "writer"
+        }
+      ]
+    }
+  ]
+}

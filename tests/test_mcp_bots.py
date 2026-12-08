@@ -1835,3 +1835,273 @@ async def test_bot_room_does_not_retain_blank_session_id(
     state, _ = Conversations(InvocationManager(), data_root).db.load(group_id)
     assert state.sessions["alpha"].session_id is None
     assert state.sessions["alpha"].cursor == 0
+
+
+@pytest.mark.asyncio
+async def test_steward_excluded_from_start_bot_and_list_members_and_disabled_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_bot_fake_claude(tmp_path, monkeypatch)
+    data_dir, bots_root, _clean_dir, work_dir = _setup_bots_fixture(tmp_path, monkeypatch)
+    steward_dir = bots_root / "steward"
+    steward_dir.mkdir(parents=True)
+    steward_entry = {
+        "id": "steward",
+        "name": "总管",
+        "description": "引导建 Bot 并转交",
+        "provider": "claude",
+        "account": "claude-clean",
+        "model": "claude-sonnet-4-6",
+        "dir": str(steward_dir),
+    }
+
+    # Only steward configured -> start_bot must NOT be published and list_members.bots is empty.
+    (data_dir / "bots.json").write_text(
+        json.dumps({"version": 1, "steward_enabled": True, "bots": [steward_entry]}),
+        encoding="utf-8",
+    )
+    async with Client(mcp) as client:
+        tools = await client.list_tools()
+        assert "start_bot" not in [tool.name for tool in tools.tools]
+        listed = await client.call_tool("list_members", {})
+        assert _payload(listed.structured_content).get("bots", []) == []
+
+    # Steward + alpha -> start_bot & list_members only expose alpha; direct start_bot(steward) fails.
+    alpha_entry = {
+        "id": "alpha",
+        "name": "架构师",
+        "description": "负责架构",
+        "provider": "claude",
+        "account": "claude-clean",
+        "model": "claude-sonnet-4-6",
+        "dir": str(bots_root / "alpha"),
+    }
+    (data_dir / "bots.json").write_text(
+        json.dumps({"version": 1, "steward_enabled": True, "bots": [steward_entry, alpha_entry]}),
+        encoding="utf-8",
+    )
+    async with Client(mcp) as client:
+        tools = await client.list_tools()
+        start_bot_tool = next(tool for tool in tools.tools if tool.name == "start_bot")
+        assert start_bot_tool.input_schema["properties"]["bot"]["enum"] == ["alpha"]
+        listed = await client.call_tool("list_members", {})
+        assert [b["id"] for b in _payload(listed.structured_content)["bots"]] == ["alpha"]
+        err = await client.call_tool(
+            "start_bot",
+            {
+                "bot": "steward",
+                "prompt": "hi",
+                "cwd": str(work_dir),
+                "manager_session_id": "boss-1",
+            },
+        )
+        assert err.is_error
+
+    # Disabled steward cannot run in its direct room.
+    (data_dir / "bots.json").write_text(
+        json.dumps({"version": 1, "steward_enabled": False, "bots": [steward_entry]}),
+        encoding="utf-8",
+    )
+    (data_dir / "bot-rooms.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "rooms": [
+                    {
+                        "id": "dm-steward",
+                        "kind": "direct",
+                        "title": "总管",
+                        "bots": ["steward"],
+                        "cwd": str(work_dir),
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
+    async with Client(mcp) as client:
+        disabled_res = await client.call_tool(
+            "run_bot_room",
+            {
+                "room_id": "dm-steward",
+                "prompt": "帮我建一个 bot",
+                "manager_session_id": "tray-1",
+            },
+        )
+        assert disabled_res.is_error
+        # Nor through the memory center.
+        dream_res = await client.call_tool(
+            "bot_memory_action",
+            {"action": "start_dream", "bot": "steward", "manager_session_id": "tray-1"},
+        )
+        assert dream_res.is_error
+
+
+@pytest.mark.asyncio
+async def test_steward_propose_bot_sidecar_validation_and_persistence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.collab.sidecar import ENV_AUTH, SidecarError
+    from agentnave.conversations import Conversations
+    from agentnave.core import InvocationManager
+    from agentnave.group import GroupSeat
+    from agentnave.store import BOT_ROOM_HOST
+
+    data_dir, bots_root, _clean_dir, work_dir = _setup_bots_fixture(tmp_path, monkeypatch)
+    steward_dir = bots_root / "steward"
+    steward_dir.mkdir(parents=True)
+    bots_doc = json.loads((data_dir / "bots.json").read_text(encoding="utf-8"))
+    bots_doc["bots"].insert(
+        0,
+        {
+            "id": "steward",
+            "name": "总管",
+            "description": "引导建 Bot",
+            "provider": "claude",
+            "account": "claude-clean",
+            "model": "claude-sonnet-4-6",
+            "dir": str(steward_dir),
+        },
+    )
+    (data_dir / "bots.json").write_text(json.dumps(bots_doc), encoding="utf-8")
+
+    convs = Conversations(InvocationManager(), data_dir)
+    try:
+        record = convs.open_show(
+            "总管",
+            work_dir,
+            [
+                GroupSeat(
+                    id="steward",
+                    provider="claude",
+                    provider_options={"model": "claude-sonnet-4-6"},
+                    cwd=work_dir,
+                    role="总管",
+                    access="read",
+                    account="claude-clean",
+                    bot_id="steward",
+                    bot_dir=str(steward_dir),
+                    room_id="dm-steward",
+                )
+            ],
+            review=False,
+            isolated=False,
+            manager_session_id="tray-steward",
+            host=BOT_ROOM_HOST,
+        )
+        conv_id = record.state.id
+
+        # Non-steward binding is refused with 403.
+        other_env = await convs.collab.register_worker_channel(
+            invocation_id="inv-other",
+            workspace_id="ws-1",
+            conversation_id=conv_id,
+            allow_propose_bot=False,
+        )
+        with pytest.raises(SidecarError) as exc_info:
+            await convs.collab.sidecar.dispatch_action(
+                "inv-other",
+                other_env[ENV_AUTH],
+                {
+                    "action": "propose-bot",
+                    "id": "reviewer",
+                    "name": "评审员",
+                    "description": "做代码评审",
+                },
+            )
+        assert exc_info.value.status == 403
+
+        # Steward binding validates duplicate id, reserved id, invalid account, and persists valid offer.
+        steward_env = await convs.collab.register_worker_channel(
+            invocation_id="inv-steward",
+            workspace_id="ws-1",
+            conversation_id=conv_id,
+            allow_propose_bot=True,
+        )
+        token = steward_env[ENV_AUTH]
+
+        with pytest.raises(SidecarError) as dup_exc:
+            await convs.collab.sidecar.dispatch_action(
+                "inv-steward",
+                token,
+                {
+                    "action": "propose-bot",
+                    "id": "alpha",
+                    "name": "重名",
+                    "description": "重名测试",
+                },
+            )
+        assert dup_exc.value.code == "bot_id_taken"
+
+        with pytest.raises(SidecarError) as res_exc:
+            await convs.collab.sidecar.dispatch_action(
+                "inv-steward",
+                token,
+                {
+                    "action": "propose-bot",
+                    "id": "steward",
+                    "name": "保留字",
+                    "description": "保留字测试",
+                },
+            )
+        assert res_exc.value.status == 400
+
+        with pytest.raises(SidecarError) as acc_exc:
+            await convs.collab.sidecar.dispatch_action(
+                "inv-steward",
+                token,
+                {
+                    "action": "propose-bot",
+                    "id": "reviewer",
+                    "name": "评审员",
+                    "description": "做代码评审",
+                    "provider": "claude",
+                    "account": "missing-clean",
+                },
+            )
+        assert acc_exc.value.code == "invalid_account"
+
+        ok = await convs.collab.sidecar.dispatch_action(
+            "inv-steward",
+            token,
+            {
+                "action": "propose-bot",
+                "id": "reviewer",
+                "name": "评审员",
+                "description": "专注代码评审",
+                "persona": "严格审查边界条件。",
+                "provider": "claude",
+                "account": "claude-clean",
+                "model": "claude-sonnet-4-6",
+            },
+        )
+        assert ok["ok"] is True
+        offer_id = str(ok["offer_id"])
+        assert offer_id
+
+        # Persisted in SQLite room entries without volatile in-process state.
+        persisted, _ = convs.db.load(conv_id)
+        offer_entries = [e for e in persisted.entries if e.kind == "bot_offer"]
+        assert len(offer_entries) == 1
+        assert offer_entries[0].bot_offer is not None
+        assert offer_entries[0].bot_offer["offer_id"] == offer_id
+        assert offer_entries[0].bot_offer["id"] == "reviewer"
+
+        # Disabling steward blocks further propose-bot calls.
+        bots_doc["steward_enabled"] = False
+        (data_dir / "bots.json").write_text(json.dumps(bots_doc), encoding="utf-8")
+        with pytest.raises(SidecarError) as off_exc:
+            await convs.collab.sidecar.dispatch_action(
+                "inv-steward",
+                token,
+                {
+                    "action": "propose-bot",
+                    "id": "another",
+                    "name": "另一个",
+                    "description": "关闭后不可提议",
+                },
+            )
+        assert off_exc.value.code == "steward_disabled"
+    finally:
+        await convs.collab.close()

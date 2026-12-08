@@ -303,7 +303,7 @@ class SeatRunPayload(DeliveryFields, WaitAttachmentFields):
 class CommittedEntryPayload(TypedDict):
     identity: NotRequired[ReplyIdentity]
     message_id: str
-    kind: Literal["task", "answer", "absent", "forward", "host"]
+    kind: Literal["task", "answer", "absent", "forward", "host", "bot_offer"]
     round: int
     seat: NotRequired[str]
 
