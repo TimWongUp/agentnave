@@ -535,6 +535,10 @@ class TurnInput:
                     if frame.get("type") == "agentnave_steer":
                         self._steer(frame)
                     else:
+                        with self._condition:
+                            self._seq += 1
+                            self._active = True
+                            self._target = None
                         self.turns.put(frame)
         except (ValueError, OSError) as exc:
             self.turns.put(exc)
@@ -545,10 +549,6 @@ class TurnInput:
         turn = self.turns.get()
         if isinstance(turn, (ValueError, OSError)):
             raise turn
-        if turn is not None:
-            with self._condition:
-                self._seq += 1
-                self._active = True
         return turn
 
     def set_target(self, connection: Connection, thread_id: str, turn_id: str) -> None:

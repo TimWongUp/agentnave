@@ -2119,3 +2119,188 @@ def test_worker_cli_command_executes_in_windows_powershell_and_cmd() -> None:
     cmd_proc = subprocess.run(cmd_line, shell=True, capture_output=True, text=True, check=False)
     assert cmd_proc.returncode == 0, cmd_proc.stderr
     assert "fetch-ref" in cmd_proc.stdout
+
+
+@pytest.mark.asyncio
+async def test_cancelled_steer_after_write_persists_unknown_and_updates_on_late_ack(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cancelling steer() after stdin.write still records delivery_unknown and accepts a late ACK."""
+    seen_file = tmp_path / "steer_seen.txt"
+    release_file = tmp_path / "release_ack.txt"
+    script = tmp_path / "delayed_ack_worker.py"
+    script.write_text(
+        "import json, pathlib, sys, time\n"
+        f"seen = pathlib.Path({str(seen_file)!r})\n"
+        f"release = pathlib.Path({str(release_file)!r})\n"
+        "for raw in sys.stdin:\n"
+        '    if not raw.startswith(\'{"type": "agentnave_steer",\'):\n'
+        "        continue\n"
+        "    frame = json.loads(raw)\n"
+        "    seen.write_text(frame['steer_id'], encoding='utf-8')\n"
+        "    while not release.exists():\n"
+        "        time.sleep(0.02)\n"
+        "    print(json.dumps({\n"
+        "        'type': 'agentnave_steer_ack',\n"
+        "        'steer_id': frame['steer_id'],\n"
+        "        'status': 'accepted',\n"
+        "        'provider_ref': 'turn-ok-' + ('x' * 250),\n"
+        "    }), flush=True)\n"
+        "    print('steered-final', flush=True)\n"
+        "    break\n",
+        encoding="utf-8",
+    )
+    fake = _SteerFakeAdapter(allow_steer=True, script=script)
+
+    def _get_fake(_name: str) -> _SteerFakeAdapter:
+        return fake
+
+    monkeypatch.setattr("agentnave.core.get_adapter", _get_fake)
+    monkeypatch.setattr("agentnave.conversations.get_adapter", _get_fake)
+    monkeypatch.setattr("agentnave.members.get_adapter", _get_fake)
+
+    manager = InvocationManager()
+    conv = Conversations(manager, tmp_path / "data")
+    try:
+        started = conv.start_task(
+            InvocationRequest(provider="codex", prompt="init", cwd=tmp_path),
+            "cancel-after-write",
+            None,
+            manager_session_id="boss-cancel",
+            access="read",
+        )
+        inv_id = started.invocation_id
+        for _ in range(100):
+            if manager.snapshot(inv_id).phase.value == "running":
+                break
+            await asyncio.sleep(0.02)
+
+        steer_task = asyncio.create_task(
+            conv.collab.send_to_agent(
+                invocation_id=inv_id,
+                mode="steer",
+                manager_session_id="boss-cancel",
+                message="keep tracking after cancel",
+            )
+        )
+        for _ in range(100):
+            if seen_file.exists():
+                break
+            await asyncio.sleep(0.02)
+        assert seen_file.exists()
+        steer_id = seen_file.read_text(encoding="utf-8")
+
+        steer_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await steer_task
+
+        rec = conv.records[started.conversation_id]
+        assert len(rec.state.tasks[0].steers) == 1
+        assert rec.state.tasks[0].steers[0]["steer_id"] == steer_id
+        assert rec.state.tasks[0].steers[0]["delivery_status"] == "delivery_unknown"
+
+        release_file.write_text("go", encoding="utf-8")
+        res = await manager.wait(inv_id, timeout_seconds=5)
+        await conv.wait_settled(inv_id)
+        assert res is not None and res.status == InvocationStatus.SUCCEEDED
+        saved_steer = rec.state.tasks[0].steers[0]
+        assert saved_steer["steer_id"] == steer_id
+        assert saved_steer["delivery_status"] == "delivered_to_runtime"
+        assert len(str(saved_steer["provider_ref"])) == 200
+    finally:
+        await manager.shutdown()
+        await conv.close()
+
+
+@pytest.mark.asyncio
+async def test_steer_fallback_queue_and_stdin_ready_and_forget_pending_steers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cover V2 (STOPPING after terminal_event -> SteerRejectedError), M1 (stdin_ready wait),
+    and M2/V4 (_forget purges _pending_steers for restart_safe)."""
+    from agentnave.core import SteerRejectedError
+    from agentnave.models import InvocationPhase
+
+    script = tmp_path / "hold_worker.py"
+    release_file = tmp_path / "hold_release.txt"
+    script.write_text(
+        "import pathlib, time\n"
+        f"release = pathlib.Path({str(release_file)!r})\n"
+        "while not release.exists():\n"
+        "    time.sleep(0.02)\n"
+        "print('done', flush=True)\n",
+        encoding="utf-8",
+    )
+    fake = _SteerFakeAdapter(allow_steer=True, script=script)
+
+    def _get_fake(_name: str) -> _SteerFakeAdapter:
+        return fake
+
+    monkeypatch.setattr("agentnave.core.get_adapter", _get_fake)
+    monkeypatch.setattr("agentnave.conversations.get_adapter", _get_fake)
+    monkeypatch.setattr("agentnave.members.get_adapter", _get_fake)
+
+    manager = InvocationManager()
+    conv = Conversations(manager, tmp_path / "data")
+    try:
+        started = conv.start_task(
+            InvocationRequest(provider="codex", prompt="hold", cwd=tmp_path),
+            "edge-checks",
+            None,
+            manager_session_id="boss-edge",
+            access="read",
+        )
+        inv_id = started.invocation_id
+        for _ in range(100):
+            if manager.snapshot(inv_id).phase.value == "running":
+                break
+            await asyncio.sleep(0.02)
+
+        record = manager._record(inv_id)  # pyright: ignore[reportPrivateUsage]
+        # M1: steer must wait for stdin_ready before acquiring stdin_lock and fail cleanly if timed out.
+        record.stdin_ready.clear()
+        with pytest.raises(SteerRejectedError, match="has not started yet"):
+            await manager.steer(inv_id, "too fast", timeout=0.05)
+        record.stdin_ready.set()
+
+        # V2: normal turn ended (terminal_event set) while phase already moved to STOPPING
+        # must still raise SteerRejectedError so fallback='queue' can enqueue safely.
+        record.terminal_event.set()
+        record.phase = InvocationPhase.STOPPING
+        queued = await conv.collab.send_to_agent(
+            invocation_id=inv_id,
+            mode="steer",
+            manager_session_id="boss-edge",
+            message="next turn please",
+            fallback="queue",
+        )
+        assert queued["delivery_status"] == "queued"
+        assert queued["fallback_used"] == "queue"
+        conv.collab.queue.cancel_all(inv_id, "test_cleanup")
+
+        release_file.write_text("go", encoding="utf-8")
+        await manager.wait(inv_id, timeout_seconds=5)
+        await conv.wait_settled(inv_id)
+
+        # M2/V4: _forget() must clear orphaned _pending_steers so restart_safe() recovers.
+        conv_record = conv.records[started.conversation_id]
+        orig_save = conv_record.save
+        monkeypatch.setattr(conv_record, "save", lambda: (_ for _ in ()).throw(OSError("disk")))
+        saved = conv.save_steer(
+            conv_record,
+            conv_record.state.tasks[0].id,
+            {
+                "steer_id": "orphan-1",
+                "sent_at": "2026-12-08T00:00:00+00:00",
+                "message": "m",
+                "delivery_status": "delivery_unknown",
+            },
+        )
+        assert saved is False
+        assert conv.restart_safe() is False
+        monkeypatch.setattr(conv_record, "save", orig_save)
+        conv._forget(started.conversation_id)  # pyright: ignore[reportPrivateUsage]
+        assert conv.restart_safe() is True
+    finally:
+        await manager.shutdown()
+        await conv.close()

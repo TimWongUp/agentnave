@@ -206,6 +206,12 @@ def _keep_steer_stdin_open(prepared: PreparedCommand) -> PreparedCommand:
     return replace(prepared, keep_stdin_open=True, unkept=unkept)
 
 
+def _set_event() -> asyncio.Event:
+    event = asyncio.Event()
+    event.set()
+    return event
+
+
 def _apply_steer_ack(entry: dict[str, object], ack: SteerAck) -> None:
     if ack.status == "accepted":
         entry.update(
@@ -278,6 +284,7 @@ class _InvocationRecord:
     supports_steer: bool = False
     stdin_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     steer_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    stdin_ready: asyncio.Event = field(default_factory=lambda: _set_event())
     turn_seq: int = 1
     steer_waiters: dict[str, asyncio.Future[SteerAck | None]] = field(
         default_factory=dict[str, asyncio.Future[SteerAck | None]]
@@ -375,6 +382,7 @@ class _InvocationRecord:
 
     def finish_steers(self) -> None:
         self.terminal_event.set()
+        self.stdin_ready.set()
         for waiter in self.steer_waiters.values():
             if not waiter.done():
                 waiter.set_result(None)
@@ -391,10 +399,19 @@ class _InvocationRecord:
             return
         if self.supports_steer and (ack := adapter.steer_ack_event(event)) is not None:
             if not self.terminal_event.is_set():
-                if ack.reason:
+                if ack.reason or ack.provider_ref:
                     ack = replace(
                         ack,
-                        reason=mask_secrets(mask_values(ack.reason, self.private_secrets))[:500],
+                        reason=(
+                            mask_secrets(mask_values(ack.reason, self.private_secrets))[:500]
+                            if ack.reason
+                            else None
+                        ),
+                        provider_ref=(
+                            mask_secrets(mask_values(ack.provider_ref, self.private_secrets))[:200]
+                            if ack.provider_ref
+                            else None
+                        ),
                     )
                 if (waiter := self.steer_waiters.get(ack.steer_id)) is not None:
                     if not waiter.done():
@@ -772,6 +789,7 @@ def _start_run_io(
             prepared.stdin,
             record.stdin_lock,
             keep_open=prepared.keep_stdin_open or kept is not None,
+            on_done=record.stdin_ready.set,
         )
     )
     completion_task = supervised.completion
@@ -1478,20 +1496,42 @@ class InvocationManager:
     def steer_audit(self, invocation_id: str) -> list[dict[str, object]]:
         return list(self._record(invocation_id).steer_audit)
 
+    def _record_cancelled_steer(
+        self,
+        invocation_id: str,
+        record: _InvocationRecord,
+        turn: asyncio.Event,
+        steer_id: str,
+        waiter: asyncio.Future[SteerAck | None],
+        entry: dict[str, object],
+    ) -> None:
+        ack = waiter.result() if waiter.done() else None
+        if ack is not None:
+            if ack.status == "rejected":
+                return
+            _apply_steer_ack(entry, ack)
+        elif not turn.is_set():
+            record.unknown_steers[steer_id] = entry
+        record.steer_audit.append(entry)
+        self._late_steer_ack(invocation_id, entry)
+
     async def steer(
         self, invocation_id: str, message: str, *, timeout: float = 5.0, task_id: str | None = None
     ) -> dict[str, object]:
         """Send one steer and wait for a matching ACK without timing out its audit entry."""
         record = self._record(invocation_id)
         turn = record.terminal_event
+        deadline = asyncio.get_running_loop().time() + timeout
         async with record.steer_lock:
+            if not record.stdin_ready.is_set() and not turn.is_set():
+                with suppress(TimeoutError):
+                    async with asyncio.timeout_at(deadline):
+                        await record.stdin_ready.wait()
             async with record.stdin_lock:
                 if record.task is None or record.task.done() or record.cancel_event.is_set():
                     raise ValueError("invocation has ended or is stopping")
                 if record.awaiting_delegates:
                     raise SteerAwaitingDelegatesError("Invocation is awaiting delegated children")
-                if record.phase == InvocationPhase.STOPPING:
-                    raise ValueError("invocation has ended or is stopping")
                 if record.prompts.pending():
                     raise SteerBlockedByPromptError(
                         "A native CLI prompt is pending; answer it before sending a live steer"
@@ -1502,6 +1542,10 @@ class InvocationManager:
                     )
                 if record.terminal_event is not turn or turn.is_set():
                     raise SteerRejectedError("Current turn has already ended")
+                if record.phase == InvocationPhase.STOPPING:
+                    raise ValueError("invocation has ended or is stopping")
+                if not record.stdin_ready.is_set():
+                    raise SteerRejectedError("Current turn has not started yet")
                 stdin = record.process.stdin if record.process is not None else None
                 if record.phase != InvocationPhase.RUNNING or stdin is None or stdin.is_closing():
                     raise SteerUnsupportedError("Runtime stdin channel is not open for live steer")
@@ -1518,15 +1562,20 @@ class InvocationManager:
                     "message": mask_secrets(mask_values(message, record.private_secrets))[:500],
                     "delivery_status": "delivery_unknown",
                 }
-                deadline = asyncio.get_running_loop().time() + timeout
+                written = False
                 try:
                     async with asyncio.timeout_at(deadline):
                         stdin.write(encoded)
+                        written = True
                         await stdin.drain()
                 except (OSError, TimeoutError):
                     wait_for_ack = False
                 except BaseException:
-                    record.steer_waiters.pop(steer_id)
+                    record.steer_waiters.pop(steer_id, None)
+                    if written:
+                        self._record_cancelled_steer(
+                            invocation_id, record, turn, steer_id, waiter, entry
+                        )
                     raise
                 else:
                     wait_for_ack = True
@@ -1536,8 +1585,12 @@ class InvocationManager:
                         await asyncio.shield(waiter)
             except TimeoutError:
                 pass
+            except BaseException:
+                record.steer_waiters.pop(steer_id, None)
+                self._record_cancelled_steer(invocation_id, record, turn, steer_id, waiter, entry)
+                raise
             finally:
-                record.steer_waiters.pop(steer_id)
+                record.steer_waiters.pop(steer_id, None)
             ack = waiter.result() if waiter.done() else None
             if ack is not None:
                 if ack.status == "rejected":
@@ -1884,6 +1937,7 @@ class InvocationManager:
                 kept.turn_seq += 1
             record.turn_seq = kept.turn_seq if kept is not None else 1
             record.process = process
+            record.stdin_ready = asyncio.Event()
             if prepared.keep_stdin_open:
                 record.prompts.writer = process.stdin
             record.phase = InvocationPhase.RUNNING
@@ -2370,7 +2424,12 @@ async def _read_filtered(
 
 
 async def _write_stdin(
-    writer: asyncio.StreamWriter, data: bytes | None, lock: asyncio.Lock, *, keep_open: bool = False
+    writer: asyncio.StreamWriter,
+    data: bytes | None,
+    lock: asyncio.Lock,
+    *,
+    keep_open: bool = False,
+    on_done: Callable[[], None] | None = None,
 ) -> None:
     async with lock:
         try:
@@ -2380,6 +2439,8 @@ async def _write_stdin(
         except (BrokenPipeError, ConnectionResetError):
             pass
         finally:
+            if on_done is not None:
+                on_done()
             if not keep_open:
                 writer.close()
                 with suppress(BrokenPipeError, ConnectionResetError):

@@ -608,6 +608,9 @@ class ConversationStore(Groups):
         }
         self.records.pop(conversation_id, None)
         self._unsaved.discard(conversation_id)
+        self._pending_steers = {
+            key: entry for key, entry in self._pending_steers.items() if key[0] != conversation_id
+        }
         self.task_invocations = {
             key: value
             for key, value in self.task_invocations.items()

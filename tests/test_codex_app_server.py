@@ -628,3 +628,49 @@ def test_elicitation_is_cancelled_as_non_interactive_for_tool_approvals() -> Non
         "_meta": {"codex_approval_cancellation_reason": "non_interactive"},
     }
     assert cancelled_elicitation({"mode": "form"}) == {"action": "cancel", "content": None}
+
+
+def test_codex_early_steer_bundled_with_turn_rejects_promptly(
+    fake_codex: Path, tmp_path: Path
+) -> None:
+    """A steer frame arriving right behind the turn line must be explicitly rejected, not dropped."""
+    import subprocess
+    import sys
+
+    from agentnave.adapters.codex import CodexAdapter
+
+    bridge = Path(__file__).resolve().parents[1] / "src/agentnave/adapters/codex_app_server.py"
+    turn = {"session_id": None, "cwd": str(tmp_path), "prompt": "work"}
+    early_steer = {
+        "type": "agentnave_steer",
+        "steer_id": "early-1",
+        "turn_seq": 1,
+        "message": "too early",
+    }
+    payload = json.dumps(turn) + "\n" + json.dumps(early_steer) + "\n"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(bridge),
+            "--permissions",
+            "bypass",
+            "--one-shot",
+            "--",
+            CodexAdapter().executable_path(),
+            "app-server",
+        ],
+        input=payload.encode("utf-8"),
+        capture_output=True,
+        timeout=20,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr.decode(errors="replace")
+    events = [json.loads(line) for line in proc.stdout.decode("utf-8").splitlines() if line.strip()]
+    acks = [ev for ev in events if ev.get("type") == "agentnave_steer_ack"]
+    assert len(acks) == 1
+    assert acks[0]["steer_id"] == "early-1"
+    assert acks[0]["status"] == "rejected"
+    assert events.index(acks[0]) < next(
+        idx for idx, ev in enumerate(events) if ev.get("type") == "turn.completed"
+    )
