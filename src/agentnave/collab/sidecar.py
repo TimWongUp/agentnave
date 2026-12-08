@@ -17,6 +17,11 @@ from pathlib import Path
 from typing import Any, Literal, NamedTuple, cast
 
 from agentnave.bot_memory import DEFAULT_RECALL_LIMIT, recall_memories
+from agentnave.bots import (
+    MAX_PROPOSE_PERSONA_BYTES,
+    validate_short_text,
+    validate_slug,
+)
 from agentnave.collab.dropbox import (
     SAFE_DROP_ID,
     claim_dropbox_requests,
@@ -63,6 +68,7 @@ type FetchRefCallback = Callable[[WorkerBinding, str, AllowedRef], dict[str, obj
 type AskNotifyCallback = Callable[[str, MailRecord], None]
 type BotMemoryDirs = tuple[Path, Path | None]
 type DispatchCallback = Callable[[WorkerBinding, DispatchRequest], Awaitable[dict[str, object]]]
+type ProposeBotCallback = Callable[[WorkerBinding, ProposeBotRequest], Awaitable[dict[str, object]]]
 
 
 class _BoundBotMemory(NamedTuple):
@@ -212,12 +218,24 @@ class DispatchRequest:
 
 
 @dataclass(frozen=True, slots=True)
+class ProposeBotRequest:
+    id: str
+    name: str
+    description: str
+    persona: str | None = None
+    provider: Literal["claude", "codex", "antigravity"] | None = None
+    account: str | None = None
+    model: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class ChannelSpec:
     allowed_refs: dict[str, tuple[AllowedRef, ...]]
     isolated_root: Path | None
     bot_memory: BotMemoryDirs | None = None
     allow_ask: bool = True
     delegation: DelegationSpec | None = None
+    allow_propose_bot: bool = False
 
 
 @dataclass
@@ -233,6 +251,7 @@ class WorkerBinding:
     bot_memory: BotMemoryDirs | None = None
     allow_ask: bool = True
     delegation: DelegationSpec | None = None
+    allow_propose_bot: bool = False
     note_count: int = 0
     ask_count: int = 0
     pending_ask_slots: int = 0
@@ -299,6 +318,7 @@ def _spec_of(binding: WorkerBinding) -> ChannelSpec:
         binding.bot_memory,
         binding.allow_ask,
         binding.delegation,
+        binding.allow_propose_bot,
     )
 
 
@@ -344,6 +364,47 @@ def _dispatch_request(
     return request, kind
 
 
+def _propose_bot_request(payload: dict[str, object]) -> ProposeBotRequest:
+    allowed = {"action", "id", "name", "description", "persona", "provider", "account", "model"}
+    if payload.keys() - allowed:
+        raise SidecarError(400, "invalid_argument", f"propose-bot accepts only {sorted(allowed)}")
+    raw_id = _check_utf8_bound(payload.get("id"), 64, "id").strip()
+    try:
+        bot_id = validate_slug(raw_id)
+    except ValueError as exc:
+        raise SidecarError(400, "invalid_bot_id", str(exc)) from exc
+    raw_name = _check_utf8_bound(payload.get("name"), 240, "name").strip()
+    try:
+        name = validate_short_text(raw_name, 80)
+    except ValueError as exc:
+        raise SidecarError(400, "invalid_argument", f"name: {exc}") from exc
+    raw_desc = _check_utf8_bound(payload.get("description"), 800, "description").strip()
+    try:
+        description = validate_short_text(raw_desc, 200)
+    except ValueError as exc:
+        raise SidecarError(400, "invalid_argument", f"description: {exc}") from exc
+    persona = _optional_text(payload, "persona", MAX_PROPOSE_PERSONA_BYTES)
+    raw_provider = _optional_text(payload, "provider", 32)
+    provider: Literal["claude", "codex", "antigravity"] | None = None
+    if raw_provider is not None:
+        if raw_provider not in ("claude", "codex", "antigravity"):
+            raise SidecarError(
+                400, "invalid_argument", "provider must be 'claude', 'codex', or 'antigravity'"
+            )
+        provider = raw_provider
+    account = _optional_text(payload, "account", 128)
+    model = _optional_text(payload, "model", 128)
+    return ProposeBotRequest(
+        id=bot_id,
+        name=name,
+        description=description,
+        persona=persona,
+        provider=provider,
+        account=account,
+        model=model,
+    )
+
+
 class WorkerSidecar:
     """Process-private loopback HTTP + File-Drop service for controlled data primitives."""
 
@@ -355,12 +416,14 @@ class WorkerSidecar:
         fetch_ref: FetchRefCallback,
         on_ask: AskNotifyCallback | None = None,
         on_dispatch: DispatchCallback | None = None,
+        on_propose_bot: ProposeBotCallback | None = None,
     ) -> None:
         self.mail_db = mail_db
         self.data_root = data_root
         self._fetch_ref = fetch_ref
         self._on_ask = on_ask
         self._on_dispatch = on_dispatch
+        self._on_propose_bot = on_propose_bot
         # Active turns only: restart_safe and polling look at these, never at idle slots.
         self._bindings: dict[str, WorkerBinding] = {}
         self._slots: dict[str, _ChannelSlot] = {}
@@ -508,6 +571,7 @@ class WorkerSidecar:
         bot_memory: BotMemoryDirs | None = None,
         allow_ask: bool = True,
         delegation: DelegationSpec | None = None,
+        allow_propose_bot: bool = False,
         reuse_token: str | None = None,
         defer_activate: bool = False,
     ) -> dict[str, str]:
@@ -541,6 +605,7 @@ class WorkerSidecar:
             memory_dirs=memory_dirs,
             allow_ask=allow_ask,
             delegation=delegation,
+            allow_propose_bot=allow_propose_bot,
             defer_activate=defer_activate,
         )
         if slot is None:
@@ -581,6 +646,7 @@ class WorkerSidecar:
                 bot_memory=memory_dirs,
                 allow_ask=allow_ask,
                 delegation=delegation,
+                allow_propose_bot=allow_propose_bot,
             )
             slot.active_binding = binding
             self._bindings[invocation_id] = binding
@@ -604,6 +670,7 @@ class WorkerSidecar:
         memory_dirs: _BoundBotMemory | None,
         allow_ask: bool,
         delegation: DelegationSpec | None,
+        allow_propose_bot: bool,
         defer_activate: bool,
     ) -> _ChannelSlot | None:
         candidate = self._reusable_slot(reuse_token, workspace_id, memory_dirs, isolated_root)
@@ -657,6 +724,7 @@ class WorkerSidecar:
                 bot_memory=memory_dirs,
                 allow_ask=allow_ask,
                 delegation=delegation,
+                allow_propose_bot=allow_propose_bot,
                 active=not defer_activate,
             )
             candidate.active_binding = binding
@@ -925,7 +993,24 @@ class WorkerSidecar:
             return await self._handle_recall_memory(binding, payload)
         if action == "dispatch":
             return await self._handle_dispatch(binding, payload)
+        if action == "propose-bot":
+            return await self._handle_propose_bot(binding, payload)
         raise SidecarError(400, "unsupported_action", f"Unsupported worker action: {action!r}")
+
+    async def _handle_propose_bot(
+        self, binding: WorkerBinding, payload: dict[str, object]
+    ) -> dict[str, object]:
+        if not binding.allow_propose_bot or self._on_propose_bot is None:
+            raise SidecarError(
+                403,
+                "propose_bot_not_authorized",
+                "Only the built-in steward bot in its direct chat may use propose-bot",
+            )
+        request = _propose_bot_request(payload)
+        result = await self._on_propose_bot(binding, request)
+        if not binding.active:
+            raise SidecarError(401, "unauthorized", "Worker invocation revoked")
+        return result
 
     async def _handle_recall_memory(
         self, binding: WorkerBinding, payload: dict[str, object]

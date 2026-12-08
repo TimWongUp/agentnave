@@ -7,6 +7,8 @@ const ChatBotRooms = (() => {
   const { h, L } = AN;
   const PREFIX = "botroom-";
   const HOST = "bot-room";
+  const STEWARD = "steward";
+  const OFFER_DRAFT_KEY = "agentnave:bot-offer-draft";
   const INFO_MS = 10e3; // how often the bots and rooms themselves are read again
   // A seat only moves forward within a round, so a late or partial reading never flickers it back.
   const RANK = { reading: 1, working: 2, done: 3, skipped: 3, failed: 3 };
@@ -39,7 +41,9 @@ const ChatBotRooms = (() => {
 
   const roomIdOf = (group) => (typeof group === "string" && group.startsWith(PREFIX) ? group.slice(PREFIX.length) : null);
   const path = (id) => `/chat/?botRoom=${encodeURIComponent(id)}`;
-  const roomOf = (id) => r.info?.rooms.find((room) => room.id === id);
+  const stewardEnabled = () => r.info?.steward_enabled !== false;
+  const roomVisible = (room) => stewardEnabled() || !(room.bots || []).includes(STEWARD);
+  const roomOf = (id) => r.info?.rooms.find((room) => room.id === id && roomVisible(room));
   const botOf = (id) => r.info?.bots.find((bot) => bot.id === id);
   const botName = (id) => botOf(id)?.name || id;
   const conversationOf = (room) => r.runtime[room.id]?.conversation_id || room.conversation_id || null;
@@ -71,7 +75,7 @@ const ChatBotRooms = (() => {
   }
 
   // ---------------------------------------------------------------- sidebar
-  const listKey = () => (r.info?.rooms || []).map((room) => [room.id, room.title, room.kind, room.bots, r.runtime[room.id]?.running, r.runtime[room.id]?.pending_prompts?.length]);
+  const listKey = () => [stewardEnabled(), ...(r.info?.rooms || []).filter(roomVisible).map((room) => [room.id, room.title, room.kind, room.bots, r.runtime[room.id]?.running, r.runtime[room.id]?.pending_prompts?.length])];
 
   function item(room) {
     let rec = r.items.get(room.id);
@@ -118,6 +122,7 @@ const ChatBotRooms = (() => {
   function nodes(query = "") {
     const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const rooms = (r.info?.rooms || []).filter((room) => {
+      if (!roomVisible(room)) return false;
       const text = [room.title, ...room.bots, ...room.bots.map(botName)].join(" ").toLowerCase();
       return terms.every((term) => text.includes(term));
     });
@@ -620,5 +625,140 @@ const ChatBotRooms = (() => {
     renderConversationMessages(shown, ctx, reset);
   }
 
-  return { PREFIX, roomIdOf, refresh: update, agents, listKey, nodes, show, leave, mentionsIn };
+  // ---------------------------------------------------------------- propose-bot cards
+  function offerStatus(offer) {
+    const createdOffers = r.info?.created_offers || {};
+    const bots = r.info?.bots || [];
+    const createdBotId = createdOffers[offer.offer_id];
+    if (createdBotId) {
+      return bots.some((bot) => bot.id === createdBotId) ? "created" : "deleted";
+    }
+    if (bots.some((bot) => bot.id === offer.id)) return "name_taken";
+    return "pending";
+  }
+
+  function offerRenderKey(offer) {
+    return JSON.stringify([offer.offer_id, offerStatus(offer), r.sending]);
+  }
+
+  function resolveOfferDefaults(offer) {
+    const steward = botOf(STEWARD);
+    const clean = r.info?.clean_accounts || [];
+    const modelsMap = r.info?.models_by_provider || {};
+    const provider = offer.provider || steward?.provider || clean[0]?.provider || "";
+    const matchingAccounts = clean.filter((acc) => acc.provider === provider);
+    const account = offer.account && matchingAccounts.some((acc) => acc.id === offer.account)
+      ? offer.account
+      : (steward?.provider === provider && steward?.account && matchingAccounts.some((acc) => acc.id === steward.account)
+        ? steward.account
+        : matchingAccounts[0]?.id || "");
+    const providerModels = (modelsMap[provider] || []).map((m) => (typeof m === "string" ? m : m.id));
+    const model = offer.model || (steward?.provider === provider ? steward.model : "") || providerModels[0] || "";
+    return { provider, account, model };
+  }
+
+  function openOfferEditor(offer) {
+    try {
+      sessionStorage.setItem(OFFER_DRAFT_KEY, JSON.stringify(offer));
+    } catch { /* ignore storage errors */ }
+    go("/settings/#bots");
+  }
+
+  async function createFromOffer(offer) {
+    const { provider, account, model } = resolveOfferDefaults(offer);
+    if (!provider || !account || !model) {
+      openOfferEditor(offer);
+      return;
+    }
+    try {
+      await AN.post("/app/bots/save", {
+        id: offer.id,
+        name: offer.name,
+        description: offer.description,
+        provider,
+        account,
+        model,
+        persona_text: offer.persona || "",
+        offer_id: offer.offer_id,
+        team: [],
+      });
+      r.info = await AN.load("/app/bots");
+      r.infoAt = Date.now();
+      r.error = "";
+    } catch (error) {
+      r.error = error.message;
+    }
+    paint();
+    const room = roomOf(r.open);
+    if (room) await timeline(room);
+  }
+
+  async function ignoreOffer(offer) {
+    const room = roomOf(r.open);
+    if (!room || r.sending) return;
+    const text = L(`已忽略新建 Bot 提议：${offer.name} (${offer.id})`, `Ignored create-bot proposal: ${offer.name} (${offer.id})`);
+    const body = { room_id: room.id, prompt: text };
+    const conversation = conversationOf(room);
+    if (conversation) body.conversation_id = conversation;
+    r.sending = true;
+    r.error = "";
+    composer(room);
+    try {
+      const result = await AN.post("/app/bots/rooms/send", body);
+      apply(room.id, result.runtime);
+    } catch (error) {
+      if (r.open === room.id) r.error = error.message;
+    } finally {
+      r.sending = false;
+    }
+    paint();
+    void window.refresh?.();
+  }
+
+  function renderOfferCard(rec, m) {
+    const offer = m.bot_offer;
+    if (!offer) return false;
+    const status = offerStatus(offer);
+    const key = offerRenderKey(offer);
+    if (rec.offerKey === key) return true;
+    rec.offerKey = key;
+    const statusLabels = {
+      pending: [L("新建 Bot 提议", "Create bot proposal"), "muted"],
+      created: [L("已创建", "Created"), "run"],
+      deleted: [L("已创建后删除", "Created then deleted"), "warning"],
+      name_taken: [L("名字被占", "ID already taken"), "bad"],
+    };
+    const [statusText, tone] = statusLabels[status];
+    const meta = [
+      offer.provider && AN.cliName(offer.provider),
+      offer.model && AN.modelName(offer.model),
+      offer.account && (r.info?.clean_accounts || []).find((a) => a.id === offer.account)?.label,
+    ].filter(Boolean);
+    const actions = status === "pending"
+      ? h("div.bot-offer-actions", {},
+          button("button.bot-offer-create", {}, () => void createFromOffer(offer), L("创建", "Create")),
+          button("button.bot-offer-edit", {}, () => openOfferEditor(offer), L("编辑", "Edit")),
+          button("button.bot-offer-ignore", {}, () => void ignoreOffer(offer), L("忽略", "Ignore")))
+      : null;
+    rec.md.replaceChildren(
+      h("div.bot-offer-card", { "data-offer": offer.offer_id, "data-status": status },
+        h("div.bot-offer-head", {},
+          h("b.bot-offer-name", {}, offer.name || offer.id),
+          h("code.bot-offer-id", {}, offer.id),
+          h(`span.badge.badge-${tone}`, {}, statusText)),
+        h("p.bot-offer-desc", {}, offer.description || ""),
+        meta.length ? h("div.bot-offer-meta", {}, ...meta.map((t) => h("span.badge.badge-muted", {}, t))) : null,
+        offer.persona
+          ? h("details.bot-offer-persona", {},
+              h("summary", {}, L("人设草稿", "Persona draft")),
+              h("pre", {}, offer.persona))
+          : null,
+        actions),
+    );
+    rec.dirty = true;
+    rec.bub?.classList?.remove?.("fold");
+    return true;
+  }
+
+  return { PREFIX, roomIdOf, refresh: update, agents, listKey, nodes, show, leave, mentionsIn, renderOfferCard };
 })();

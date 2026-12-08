@@ -326,3 +326,58 @@ def test_context_lists_team_roster_and_drops_ask_for_children(tmp_path: Path) ->
     # No channel command, no roster: a bot without a team only works.
     plain = build_bot_context(bot, persona_filename=None, team_entries=team)
     assert "<bot_team>" not in plain and "无法使用 `ask`" not in plain
+
+
+def test_steward_builtin_instructions_and_validation(tmp_path: Path) -> None:
+    steward_dir = tmp_path / "steward"
+    steward_dir.mkdir()
+    (steward_dir / "CLAUDE.md").write_text("USER_EXTRA_PERSONA: 说话简短。", encoding="utf-8")
+    steward = BotConfig(
+        id="steward",
+        name="总管",
+        description="引导建 Bot 与转交",
+        provider="claude",
+        account="clean-claude",
+        model="sonnet",
+        dir=str(steward_dir),
+    )
+    doc = BotsFile(bots=[steward])
+    assert doc.steward_enabled is True
+
+    ctx = build_bot_context(
+        steward,
+        persona_filename="CLAUDE.md",
+        shared_dir=tmp_path / "_shared",
+        worker_command="py -m agentnave.collab.worker_cli",
+        allow_propose_bot=True,
+    )
+    assert "<steward_builtin_instructions>" in ctx
+    assert ctx.index("<steward_builtin_instructions>") < ctx.index("<bot_materials>")
+    assert ctx.index("<steward_builtin_instructions>") < ctx.index("USER_EXTRA_PERSONA")
+    assert "propose-bot --id <slug>" in ctx
+
+    ordinary_ctx = build_bot_context(
+        _bot(tmp_path),
+        persona_filename=None,
+        shared_dir=tmp_path / "_shared",
+        worker_command="py -m agentnave.collab.worker_cli",
+    )
+    assert "<steward_builtin_instructions>" not in ordinary_ctx
+    assert "propose-bot" not in ordinary_ctx
+
+    # Steward team must be empty; other bots cannot list steward in team.
+    with pytest.raises(ValidationError):
+        BotConfig.model_validate(steward.model_dump() | {"team": [{"kind": "bot", "id": "writer"}]})
+    with pytest.raises(ValidationError):
+        BotConfig.model_validate(
+            _bot(tmp_path).model_dump() | {"team": [{"kind": "bot", "id": "steward"}]}
+        )
+    # Direct room allows steward; group room and lead_bot forbid steward.
+    dm = BotRoomConfig(id="dm-steward", kind="direct", title="总管", bots=["steward"])
+    assert dm.bots == ["steward"]
+    with pytest.raises(ValidationError):
+        BotRoomConfig(id="grp", kind="group", title="群", bots=["steward", "writer"])
+    with pytest.raises(ValidationError):
+        BotRoomConfig(
+            id="dm-lead", kind="direct", title="总管", bots=["steward"], lead_bot="steward"
+        )

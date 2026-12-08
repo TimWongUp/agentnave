@@ -1,6 +1,6 @@
 use super::client::{AnswerPromptParams, BotRuntime, SendRoomParams};
 use super::store::{self, DEFAULT_RECALL_LIMIT, StoreError};
-use super::trim;
+use super::{STEWARD_BOT_ID, trim};
 use crate::data::Reader;
 use crate::response::{self, Response};
 use crate::terminal::Terminals;
@@ -82,6 +82,9 @@ pub(crate) fn request_with(
         }
         (_, "/app/bots/delete") => response::post(method, action, body, |payload| {
             post_delete_bot(ctx, &payload)
+        }),
+        (_, "/app/bots/steward/toggle") => response::post(method, action, body, |payload| {
+            post_steward_toggle(ctx, &payload)
         }),
         (_, "/app/bots/rooms/save") => response::post(method, action, body, |payload| {
             post_save_room(ctx, &payload)
@@ -247,6 +250,16 @@ fn post_delete_bot(ctx: &RequestContext<'_>, payload: &Value) -> Response {
     }
 }
 
+fn post_steward_toggle(ctx: &RequestContext<'_>, payload: &Value) -> Response {
+    let Some(enabled) = payload["enabled"].as_bool() else {
+        return Response::error(400, "enabled 必须为布尔值");
+    };
+    match store::set_steward_enabled(ctx.root, enabled) {
+        Ok(value) => Response::json(&json!({ "ok": true, "steward_enabled": value })),
+        Err(err) => store_error(err),
+    }
+}
+
 fn post_save_room(ctx: &RequestContext<'_>, payload: &Value) -> Response {
     match store::save_room(ctx.root, payload) {
         Ok(room) => {
@@ -296,8 +309,16 @@ fn post_rooms_send(ctx: &RequestContext<'_>, payload: &Value) -> Response {
         Ok(text) => text,
         Err(reply) => return reply,
     };
-    if let Err(err) = store::find_room(ctx.root, room_id) {
-        return store_error(err);
+    let room = match store::find_room(ctx.root, room_id) {
+        Ok(room) => room,
+        Err(err) => return store_error(err),
+    };
+    if room.bots.iter().any(|b| b == STEWARD_BOT_ID)
+        && !store::read_bots(ctx.root)
+            .map(|f| f.steward_enabled)
+            .unwrap_or(true)
+    {
+        return Response::error(403, "总管已关闭，请先在设置 → Bot 中开启总管");
     }
     let mentions = match opt_string_list(payload, "mentions") {
         Ok(list) => list,

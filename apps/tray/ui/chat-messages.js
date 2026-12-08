@@ -634,6 +634,9 @@ function renderDelegationTree(rec, m, ctx) {
 }
 
 function renderMessageBody(rec, m, peer) {
+  if (m.kind === "bot_offer" && m.bot_offer && typeof ChatBotRooms !== "undefined" && ChatBotRooms.renderOfferCard?.(rec, m)) {
+    return;
+  }
   const id = rec.id;
   const open = state.expanded.has(id);
   const text = open ? cachedMessage(rec) ?? m.text : m.text;

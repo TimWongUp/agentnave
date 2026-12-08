@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "rooms": [
+    {
+      "id": "group-with-steward",
+      "kind": "group",
+      "title": "讨论组",
+      "bots": [
+        "steward",
+        "writer"
+      ]
+    }
+  ]
+}

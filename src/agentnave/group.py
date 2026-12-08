@@ -108,7 +108,7 @@ class GroupSeat:
 @dataclass(frozen=True, slots=True)
 class Entry:
     round: int
-    kind: Literal["task", "host", "answer", "absent", "forward"]
+    kind: Literal["task", "host", "answer", "absent", "forward", "bot_offer"]
     seat_id: str | None = None
     text: str | None = None
     manager_host: str | None = None
@@ -121,6 +121,7 @@ class Entry:
     capture_incomplete: bool = False
     forward_mode: ForwardMode = "auto"
     forward_max_chars: int | None = None
+    bot_offer: dict[str, object] | None = None
 
     def to_dict(self) -> dict[str, object]:
         data: dict[str, object] = {"round": self.round, "kind": self.kind}
@@ -133,6 +134,11 @@ class Entry:
                 data["text"] = self.text
         elif self.kind == "absent":
             data["reason"] = self.text
+        elif self.kind == "bot_offer":
+            if self.text is not None:
+                data["text"] = self.text
+            if self.bot_offer is not None:
+                data["bot_offer"] = self.bot_offer
         elif self.text is not None:
             data["text"] = self.text
         if self.checkpoint:

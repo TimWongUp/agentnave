@@ -14,7 +14,7 @@ from mcp_types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
 
 from agentnave.accounts import AccountListing
-from agentnave.bots import read_bots_safe
+from agentnave.bots import STEWARD_BOT_ID, read_bots_safe
 from agentnave.host import Host, HostName, HostSource
 from agentnave.mcp_payloads import BotSummary, ProviderDetails
 from agentnave.member_summary import MemberRow, project_members
@@ -170,7 +170,7 @@ async def t3_list_members(
     listed_bots = [
         BotSummary.from_config(bot)
         for bot in (bots_doc.bots if bots_doc is not None else ())
-        if provider is None or bot.provider == provider
+        if bot.id != STEWARD_BOT_ID and (provider is None or bot.provider == provider)
     ]
     return T3MemberListPayload(
         configured=base.configured,

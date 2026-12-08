@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from agentnave import __version__, provider_health
 from agentnave.adapters import get_adapter
-from agentnave.bots import BotConfig, read_bots_safe
+from agentnave.bots import STEWARD_BOT_ID, BotConfig, read_bots_safe
 from agentnave.conversations import (
     CommittedEntry,
     Conversations,
@@ -693,7 +693,11 @@ class _Server(MCPServer[Runtime]):
     async def list_tools(self) -> list[Any]:
         t3_doc, t3_preset, t3_error = t3_state_for_host(HOST)
         bots_doc, _bots_error = read_bots_safe()
-        configured_bots = list(bots_doc.bots) if bots_doc is not None else []
+        configured_bots = [
+            item
+            for item in (bots_doc.bots if bots_doc is not None else ())
+            if item.id != STEWARD_BOT_ID
+        ]
         image_enabled = role_seat("image-generator", HOST) is not None
         groups = visible_role_groups(HOST)
         medium = medium_role_groups(HOST)

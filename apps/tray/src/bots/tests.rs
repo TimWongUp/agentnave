@@ -1942,3 +1942,110 @@ fn review_seats_come_from_legacy_review_json_without_t3_seats() {
         .collect();
     assert_eq!(ids, ["review-quick"]);
 }
+
+#[test]
+fn steward_setup_toggle_rooms_delete_protection_and_offer_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    seed_clean_accounts(&root, &home);
+    let runtime = BotRuntime::default();
+    let ctx = test_ctx(&root, &home, &runtime);
+
+    // Ordinary creation cannot reserve id "steward".
+    let ordinary_steward = json!({
+        "id": "steward",
+        "name": "总管",
+        "description": "普通新建撞保留字",
+        "provider": "claude",
+        "account": "a1",
+        "model": "sonnet"
+    });
+    assert_eq!(post(&ctx, "/app/bots/save", &ordinary_steward).status, 400);
+
+    // Steward setup succeeds, creates ~/.agentnave-bots/steward, and rejects manual team.
+    let mut setup = ordinary_steward.clone();
+    setup["setup_steward"] = json!(true);
+    setup["team"] = json!([{"kind": "seat", "id": "research-easy"}]);
+    assert_eq!(post(&ctx, "/app/bots/save", &setup).status, 400);
+
+    setup["team"] = json!([]);
+    assert_eq!(post(&ctx, "/app/bots/save", &setup).status, 200);
+    assert!(home.join(".agentnave-bots/steward").is_dir());
+
+    // Steward cannot be deleted.
+    assert_eq!(
+        post(&ctx, "/app/bots/delete", &json!({"id": "steward"})).status,
+        400
+    );
+
+    // Direct room for steward is allowed; group room or lead_bot with steward is rejected.
+    assert_eq!(
+        post(
+            &ctx,
+            "/app/bots/rooms/save",
+            &json!({"id": "dm-steward", "kind": "direct", "title": "总管", "bots": ["steward"]})
+        )
+        .status,
+        200
+    );
+    assert_eq!(
+        post(
+            &ctx,
+            "/app/bots/rooms/save",
+            &json!({"id": "grp-bad", "kind": "group", "title": "群", "bots": ["steward"]})
+        )
+        .status,
+        400
+    );
+    assert_eq!(
+        post(
+            &ctx,
+            "/app/bots/rooms/save",
+            &json!({"id": "dm-lead-bad", "kind": "direct", "title": "总管", "bots": ["steward"], "lead_bot": "steward"})
+        )
+        .status,
+        400
+    );
+
+    // Toggle steward off -> reflected in GET /app/bots and blocks sending to dm-steward.
+    let toggle_off = post(&ctx, "/app/bots/steward/toggle", &json!({"enabled": false}));
+    assert_eq!(toggle_off.status, 200);
+    let state = parse_body(&request_with(&ctx, "GET", "/app/bots", None, b""));
+    assert_eq!(state["steward_enabled"], false);
+    assert_eq!(
+        post(
+            &ctx,
+            "/app/bots/rooms/send",
+            &json!({"room_id": "dm-steward", "prompt": "hi"})
+        )
+        .status,
+        403
+    );
+
+    // Creating a bot from an offer_id works once and rejects duplicate creation with 409.
+    let from_offer = json!({
+        "id": "reviewer",
+        "name": "评审员",
+        "description": "专注代码评审",
+        "provider": "claude",
+        "account": "a1",
+        "model": "sonnet",
+        "persona_text": "严格审查边界。",
+        "offer_id": "offer-123"
+    });
+    assert_eq!(post(&ctx, "/app/bots/save", &from_offer).status, 200);
+    let state_after = parse_body(&request_with(&ctx, "GET", "/app/bots", None, b""));
+    assert_eq!(state_after["created_offers"]["offer-123"], "reviewer");
+
+    let dup_offer = json!({
+        "id": "reviewer-2",
+        "name": "评审员2",
+        "description": "重复使用同一提议",
+        "provider": "claude",
+        "account": "a1",
+        "model": "sonnet",
+        "offer_id": "offer-123"
+    });
+    assert_eq!(post(&ctx, "/app/bots/save", &dup_offer).status, 409);
+}

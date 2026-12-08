@@ -239,7 +239,7 @@ impl Group {
         } else {
             "succeeded"
         };
-        if !matches!(kind, "task" | "host" | "forward") && seat.is_some() {
+        if !matches!(kind, "task" | "host" | "forward" | "bot_offer") && seat.is_some() {
             self.member(
                 show.snapshot,
                 (&seat_desk(&show.item.id, speaker), &identity),
@@ -321,6 +321,8 @@ impl Group {
             conversation,
             if forwarded {
                 "forward"
+            } else if kind == "bot_offer" {
+                "bot_offer"
             } else if manager {
                 "prompt"
             } else if absent {
@@ -369,6 +371,11 @@ impl Group {
         }
         if kind == "answer" {
             msg["id"] = json!(result_id(conversation, &entry["round"], speaker_id));
+        }
+        if kind == "bot_offer"
+            && let Some(offer) = entry.get("bot_offer").filter(|v| v.is_object())
+        {
+            msg["bot_offer"] = offer.clone();
         }
         if matches!(kind, "answer" | "absent")
             && let (Some(invocation), Some(seat)) =

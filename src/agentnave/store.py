@@ -63,7 +63,7 @@ class SeatRecord(BaseModel):
 
 class EntryRecord(BaseModel):
     round: int
-    kind: Literal["task", "host", "answer", "absent", "forward"]
+    kind: Literal["task", "host", "answer", "absent", "forward", "bot_offer"]
     seat: str | None = None
     text: str | None = None
     time: str
@@ -78,6 +78,7 @@ class EntryRecord(BaseModel):
     forward_max_chars: int | None = None
     checkpoint: bool = False
     capture_incomplete: bool = False
+    bot_offer: dict[str, object] | None = None
 
 
 class SessionRecord(BaseModel):

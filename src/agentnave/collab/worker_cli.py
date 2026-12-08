@@ -1,6 +1,6 @@
-"""Minimal stdlib-only worker client for AgentNave's controlled data primitives (ADR-0143, ADR-0144).
+"""Minimal stdlib-only worker client for AgentNave's controlled data primitives (ADR-0143, ADR-0144, ADR-0147).
 
-Physically exposes only: ask, milestone, note, fetch-ref, recall-memory, dispatch.
+Physically exposes only: ask, milestone, note, fetch-ref, recall-memory, dispatch, propose-bot.
 Imports zero orchestration, MCP, or management code.
 """
 
@@ -147,6 +147,23 @@ def _build_parser() -> argparse.ArgumentParser:
         default=[],
         help="Child invocation_id from the woken results that triggered this dispatch (repeatable)",
     )
+
+    propose = sub.add_parser(
+        "propose-bot",
+        help="Post a Create-Bot proposal card to the steward direct chat (steward only; never writes disk)",
+    )
+    propose.add_argument("--id", required=True, help="Suggested bot slug id")
+    propose.add_argument("--name", required=True, help="Suggested bot display name")
+    propose.add_argument("--description", required=True, help="One-line description (<= 200 chars)")
+    propose.add_argument("--persona", default=None, help="Optional persona draft text")
+    propose.add_argument(
+        "--provider",
+        choices=("claude", "codex", "antigravity"),
+        default=None,
+        help="Optional suggested CLI provider",
+    )
+    propose.add_argument("--account", default=None, help="Optional suggested clean account id")
+    propose.add_argument("--model", default=None, help="Optional suggested model id")
     return parser
 
 
@@ -177,6 +194,22 @@ def main(argv: list[str] | None = None) -> int:
         payload = {"action": "recall-memory", "query": args.query}
         if args.limit is not None:
             payload["limit"] = args.limit
+        response = call_channel(payload, timeout=30.0)
+    elif args.command == "propose-bot":
+        payload = {
+            "action": "propose-bot",
+            "id": args.id,
+            "name": args.name,
+            "description": args.description,
+        }
+        if args.persona is not None:
+            payload["persona"] = args.persona
+        if args.provider is not None:
+            payload["provider"] = args.provider
+        if args.account is not None:
+            payload["account"] = args.account
+        if args.model is not None:
+            payload["model"] = args.model
         response = call_channel(payload, timeout=30.0)
     else:
         payload = {

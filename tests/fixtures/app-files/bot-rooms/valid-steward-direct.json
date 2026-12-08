@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "rooms": [
+    {
+      "id": "dm-steward",
+      "kind": "direct",
+      "title": "总管",
+      "bots": [
+        "steward"
+      ]
+    }
+  ]
+}

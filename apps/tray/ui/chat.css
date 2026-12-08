@@ -1172,3 +1172,15 @@ a.gp-chip:hover { text-decoration: underline; }
 .bot-mention code { font: 11.5px var(--mono); color: var(--muted); }
 .conv.bot-mode .jump { bottom: calc(var(--bot-foot, 80px) + 12px); }
 .conv.term-mode .bot-composer { display: none; }
+
+.bot-offer-card { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface); }
+.bot-offer-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.bot-offer-name { font-size: 13.5px; font-weight: 620; color: var(--ink); }
+.bot-offer-id { font: 11.5px var(--mono); color: var(--muted); }
+.bot-offer-desc { margin: 0; font-size: 12.5px; color: var(--ink); }
+.bot-offer-meta { display: flex; flex-wrap: wrap; gap: 6px; }
+.bot-offer-persona { font-size: 12px; color: var(--muted); }
+.bot-offer-persona pre { margin: 6px 0 0; max-height: 160px; overflow: auto; padding: 8px 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); font: 11.5px/1.5 var(--mono); white-space: pre-wrap; }
+.bot-offer-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.chat-page .bot-offer-actions button { padding: 5px 12px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); font-size: 12.5px; cursor: pointer; }
+.chat-page .bot-offer-actions .bot-offer-create { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); font-weight: 600; }

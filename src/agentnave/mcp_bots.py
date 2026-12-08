@@ -36,6 +36,7 @@ from agentnave.bot_memory import (
 from agentnave.bots import (
     DEFAULT_PROFILE_LIMIT_BYTES,
     SHARED_DIR_NAME,
+    STEWARD_BOT_ID,
     BotConfig,
     BotRoomConfig,
     default_shared_dir,
@@ -459,6 +460,10 @@ async def start_bot(
     this bot's session_id). Set access='write' for file edits so concurrent writes auto-isolate.
     Receive results, cancel, or answer native prompts with wait, cancel, and answer_prompt."""
     conversations = _conversations(ctx)
+    if bot == STEWARD_BOT_ID:
+        raise ToolError(
+            "Steward bot is only available in the AgentNave App direct chat, not via start_bot."
+        )
     config = _resolve_registered_bot(bot, conversations.root)
     payload = await _launch_bot_task(
         ctx,
@@ -489,6 +494,13 @@ def _resolve_room_and_bots(room_id: str, root: Path) -> tuple[BotRoomConfig, dic
     room = next((item for item in rooms_doc.rooms if item.id == room_id), None)
     if room is None:
         raise ToolError(f"Unknown bot room {room_id!r}.")
+    if STEWARD_BOT_ID in room.bots:
+        try:
+            bots_doc = read_bots(root)
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
+        if bots_doc is not None and not bots_doc.steward_enabled:
+            raise ToolError("Steward is disabled in bots.json. Enable Steward in Settings -> Bot.")
     bots_by_id = {bot_id: _resolve_registered_bot(bot_id, root) for bot_id in room.bots}
     return room, bots_by_id
 
@@ -592,6 +604,7 @@ def _verify_existing_bot_room(
 async def _prepare_room_seat_channels(
     conversations: Conversations,
     group_id: str,
+    room: BotRoomConfig,
     target_ids: list[str],
     bots_by_id: dict[str, BotConfig],
     manager_session_id: str | None,
@@ -615,6 +628,7 @@ async def _prepare_room_seat_channels(
             memory_dirs = (local_dir, default_shared_dir(bot))
             reserved_id = str(uuid.uuid4())
             spec = delegation.root_spec(bot, reserved_id)
+            allow_propose_bot = bot_id == STEWARD_BOT_ID and room.kind == "direct"
             seat_session = record.state.sessions.get(bot_id) if record is not None else None
             seat_session_id = (seat_session.session_id or "").strip() if seat_session else ""
             worker_env = await conversations.collab.register_worker_channel(
@@ -624,10 +638,13 @@ async def _prepare_room_seat_channels(
                 isolated_root=None,
                 bot_memory=memory_dirs,
                 delegation=spec,
+                allow_propose_bot=allow_propose_bot,
                 resume_session=(bot.provider, seat_session_id) if seat_session_id else None,
             )
             registered_ids.append(reserved_id)
-            bot_contexts[bot_id] = delegation.bot_context(bot, spec, worker_env)
+            bot_contexts[bot_id] = delegation.bot_context(
+                bot, spec, worker_env, allow_propose_bot=allow_propose_bot
+            )
             bot_dirs[bot_id] = str(local_dir)
             seat_channels[bot_id] = (reserved_id, worker_env)
             if spec is not None:
@@ -640,6 +657,7 @@ async def _prepare_room_seat_channels(
                     isolated_root=None,
                     allow_ask=True,
                     task_backed=False,
+                    allow_propose_bot=allow_propose_bot,
                 )
     except BaseException:
         _release_room_channels(conversations, registered_ids)
@@ -740,7 +758,7 @@ async def run_bot_room(
     else:
         group_id, opened = _open_bot_room_show(conversations, room, bots_by_id, manager_session_id)
     bot_contexts, bot_dirs, seat_channels, seat_hooks = await _prepare_room_seat_channels(
-        conversations, group_id, target_ids, bots_by_id, manager_session_id
+        conversations, group_id, room, target_ids, bots_by_id, manager_session_id
     )
     reserved_ids = [reserved_id for reserved_id, _env in seat_channels.values()]
     try:
