@@ -156,7 +156,11 @@ uv run pytest
 
 ## 🙏 致谢
 
-托盘查看会话的思路，以及读取 Claude、Codex 会话记录判断 boss 所在应用的做法，参考了 [magpie](https://github.com/yetone/magpie)。bot 与干净账号的设计参考了 [Orca](https://github.com/stablyai/orca)（MIT）、[DS-Bot](https://github.com/Fei-Craft/DS-Bot)（Apache-2.0）与 [T3 Code](https://github.com/pingdotgg/t3code)（MIT）：bot 由预设加长期会话组成、派活后由系统叫醒上级送回结果、被结果叫醒后再派活须注明来源，以及各 CLI 换配置目录时的登录隔离做法。CLI 图标来自 [LobeHub Icons](https://github.com/lobehub/lobe-icons)（MIT）。
+- [magpie](https://github.com/yetone/magpie)（MIT）：托盘查看会话的思路、读取 Claude／Codex 会话记录判断 boss 所在应用的做法，以及 Claude 交互终端（`claude_tui`）的兼容加固与运行中实时引导的粘贴前缀／转录队列确认做法。
+- [T3 Code](https://github.com/pingdotgg/t3code)（MIT）：Antigravity ACP（`agy_acp`）协议驱动、后台唤醒判定、并发 `session/prompt` 实时引导与避坑实践，以及 bot、干净账号与各 CLI 换配置目录时的登录隔离做法。
+- [Orca](https://github.com/stablyai/orca)（MIT）：bot 与干净账号设计，以及实时引导与轮后排队分离、当前回合历史落盘的交互语义。
+- [DS-Bot](https://github.com/Fei-Craft/DS-Bot)（Apache-2.0）：bot 预设、长期会话与单向派活叫醒设计参考。
+- [LobeHub Icons](https://github.com/lobehub/lobe-icons)（MIT）：CLI 图标。
 
 ## 📄 许可证
 

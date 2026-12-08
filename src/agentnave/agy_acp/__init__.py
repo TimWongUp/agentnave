@@ -1,4 +1,8 @@
-"""One or more turns over the native agy ACP stdio connection (ADR-0141)."""
+"""One or more turns over the native agy ACP stdio connection (ADR-0141).
+
+Concurrent session/prompt live-steer handoff adapted from T3 Code (MIT,
+LICENSE-t3code.txt).
+"""
 
 from __future__ import annotations
 
@@ -8,6 +12,7 @@ import os
 import sys
 import time
 from dataclasses import dataclass, field
+from typing import Literal
 
 from agentnave.agy_acp.background import (
     QUIET_SECONDS,
@@ -15,7 +20,14 @@ from agentnave.agy_acp.background import (
     WAKE_GRACE_SECONDS,
     Work,
 )
-from agentnave.agy_acp.connection import AuthenticationError, Connection, Message, obj, response
+from agentnave.agy_acp.connection import (
+    AuthenticationError,
+    Connection,
+    Message,
+    RpcError,
+    obj,
+    response,
+)
 from agentnave.agy_acp.native import NativeTurn
 from agentnave.agy_acp.outcome import failure
 from agentnave.agy_acp.prompts import Prompts
@@ -148,13 +160,147 @@ class Turn:
         }
 
 
-def run_turn(turn: Turn, prompt: str) -> Message:
+def _emit_steer_ack(
+    steer_id: str,
+    status: Literal["accepted", "rejected"],
+    *,
+    reason: str | None = None,
+    provider_ref: str | None = None,
+) -> None:
+    event: Message = {"type": "agentnave_steer_ack", "steer_id": steer_id, "status": status}
+    if reason is not None:
+        event["reason"] = reason
+    if provider_ref is not None:
+        event["provider_ref"] = provider_ref
+    emit(event)
+
+
+def _reject_startup_steer(message: Message) -> bool:
+    kind = message.get("type")
+    if kind == "agentnave_steer":
+        steer_id = message.get("steer_id")
+        if isinstance(steer_id, str) and steer_id:
+            _emit_steer_ack(steer_id, "rejected", reason="no active turn to steer")
+        return True
+    return kind == "agentnave_answer"
+
+
+@dataclass
+class _SteerState:
+    turn_seq: int
+    latest_request_id: int
+    superseded_ids: set[int] = field(default_factory=set[int])
+    pending_handoffs: dict[int, tuple[str, int]] = field(default_factory=dict[int, tuple[str, int]])
+    pending_by_new: dict[int, tuple[str, int]] = field(default_factory=dict[int, tuple[str, int]])
+    awaiting_liveness: dict[int, str] = field(default_factory=dict[int, str])
+    waiting_suppressed: bool = False
+
+    def handle(
+        self,
+        turn: Turn,
+        message: Message,
+        *,
+        stopped: float | None,
+        background_active: bool,
+    ) -> bool:
+        steer_id = message.get("steer_id")
+        if not isinstance(steer_id, str) or not steer_id:
+            return False
+        text = message.get("message")
+        if not isinstance(text, str) or not text.strip():
+            _emit_steer_ack(steer_id, "rejected", reason="empty steer message")
+            return False
+        seq = message.get("turn_seq")
+        if type(seq) is not int or seq != self.turn_seq:
+            _emit_steer_ack(steer_id, "rejected", reason="stale turn sequence")
+            return False
+        if turn.prompts.pending:
+            _emit_steer_ack(steer_id, "rejected", reason="native prompt pending")
+            return False
+        if stopped is not None and not background_active:
+            _emit_steer_ack(steer_id, "rejected", reason="turn already ended")
+            return False
+        new_id = turn.connection.request(
+            "session/prompt",
+            {"sessionId": turn.sid, "prompt": [{"type": "text", "text": text}]},
+        )
+        if not turn.connection.flush_writes():
+            raise RuntimeError("Antigravity ACP stdin failed")
+        if stopped is None:
+            old_id = self.latest_request_id
+            self.superseded_ids.add(old_id)
+            self.pending_handoffs[old_id] = (steer_id, new_id)
+            self.pending_by_new[new_id] = (steer_id, old_id)
+            self.latest_request_id = new_id
+            if turn.waiting:
+                self.waiting_suppressed = True
+                turn.background(set(), False)
+        else:
+            self.latest_request_id = new_id
+            self.waiting_suppressed = True
+            turn.background(set(), False)
+            _emit_steer_ack(steer_id, "accepted", provider_ref=str(new_id))
+        return True
+
+    def on_update(self) -> None:
+        if not self.awaiting_liveness:
+            return
+        for new_id, steer_id in list(self.awaiting_liveness.items()):
+            _emit_steer_ack(steer_id, "accepted", provider_ref=str(new_id))
+        self.awaiting_liveness.clear()
+
+    def on_response(self, message: Message) -> Literal["ignored", "latest", "other"]:
+        rid = message.get("id")
+        if not isinstance(rid, int):
+            return "other"
+        if rid in self.superseded_ids:
+            self.superseded_ids.discard(rid)
+            self.pending_by_new.pop(rid, None)
+            if (handoff := self.pending_handoffs.pop(rid, None)) is not None:
+                steer_id, new_id = handoff
+                self.pending_by_new.pop(new_id, None)
+                if "error" not in message and isinstance(message.get("result"), dict):
+                    _emit_steer_ack(steer_id, "accepted", provider_ref=str(new_id))
+                else:
+                    self.awaiting_liveness[new_id] = steer_id
+            return "ignored"
+        if rid != self.latest_request_id:
+            return "other"
+        if "error" in message and rid in self.pending_by_new:
+            steer_id, old_id = self.pending_by_new.pop(rid)
+            self.pending_handoffs.pop(old_id, None)
+            self.superseded_ids.discard(old_id)
+            self.latest_request_id = old_id
+            err = RpcError("session/prompt", obj(message["error"]))
+            _emit_steer_ack(steer_id, "rejected", reason=err.detail)
+            return "ignored"
+        if "error" not in message and isinstance(message.get("result"), dict):
+            for steer_id, new_id in list(self.pending_handoffs.values()):
+                _emit_steer_ack(steer_id, "accepted", provider_ref=str(new_id))
+            self.pending_handoffs.clear()
+            self.pending_by_new.clear()
+            self.on_update()
+        self.waiting_suppressed = False
+        return "latest"
+
+
+def _finish_stopped_turn(turn: Turn) -> Message:
+    error = turn.native.steps.last_error() if turn.native.steps is not None else None
+    if outcome := failure("end_turn", error):
+        return turn.result(*outcome)
+    if not turn.reply:
+        return turn.result("FAILED", "Antigravity ended without a reply")
+    return turn.result("SUCCESS")
+
+
+def run_turn(turn: Turn, prompt: str, *, turn_seq: int = 1) -> Message:
     conn = turn.connection
     # Discard any stray frames queued from the previous turn before starting this one.
     conn.drain_agy(conn.reject)
     request_id = conn.request(
         "session/prompt", {"sessionId": turn.sid, "prompt": [{"type": "text", "text": prompt}]}
     )
+    steer = _SteerState(turn_seq=turn_seq, latest_request_id=request_id)
     stopped: float | None = None
     quiet = time.monotonic()
     previous_wake = False
@@ -170,18 +316,36 @@ def run_turn(turn: Turn, prompt: str) -> Message:
             if message is None:
                 raise RuntimeError("Antigravity ACP input closed during the turn")
             if source == "stdin":
-                turn.prompts.answer(message)
-            elif "method" not in message and message.get("id") == request_id:
-                stop = response("session/prompt", message).get("stopReason")
-                error = turn.native.steps.last_error() if turn.native.steps is not None else None
-                if outcome := failure(stop, error):
-                    return turn.result(*outcome)
-                stopped = quiet = now
-                turn.work.at_boundary = True
+                if message.get("type") == "agentnave_steer":
+                    bg_active = stopped is not None and bool(
+                        any(turn.work.task_state(now))
+                        or queued_reply
+                        or (wake_grace_until is not None and now < wake_grace_until)
+                        or waking_reply
+                    )
+                    if steer.handle(turn, message, stopped=stopped, background_active=bg_active):
+                        stopped = wake_grace_until = None
+                        quiet = now
+                        had_post_tasks = queued_reply = waking_reply = False
+                else:
+                    turn.prompts.answer(message)
+            elif "method" not in message:
+                if steer.on_response(message) == "latest":
+                    stop = response("session/prompt", message).get("stopReason")
+                    error = (
+                        turn.native.steps.last_error() if turn.native.steps is not None else None
+                    )
+                    if outcome := failure(stop, error):
+                        return turn.result(*outcome)
+                    stopped = quiet = now
+                    turn.work.at_boundary = True
             elif turn.message(message):
+                steer.on_update()
                 quiet = now
                 kind = obj(obj(message.get("params")).get("update")).get("sessionUpdate")
                 if kind == "usage_update":
+                    if not steer.pending_handoffs:
+                        steer.waiting_suppressed = False
                     waking_reply = queued_reply = False
                     wake_grace_until = None
                 elif stopped is not None and kind in ("agent_thought_chunk", "agent_message_chunk"):
@@ -209,18 +373,16 @@ def run_turn(turn: Turn, prompt: str) -> Message:
             ):
                 waking_reply = False
         awaiting_wake = wake_grace_until is not None and now < wake_grace_until
-        turn.background(tasks, wake or queued_reply or awaiting_wake)
+        turn.background(
+            set() if steer.waiting_suppressed else tasks,
+            False if steer.waiting_suppressed else (wake or queued_reply or awaiting_wake),
+        )
         if stopped is None:
             continue
         if tasks or wake or queued_reply or awaiting_wake or turn.prompts.pending:
             quiet = now
         if not waking_reply and now - quiet >= QUIET_SECONDS:
-            error = turn.native.steps.last_error() if turn.native.steps is not None else None
-            if outcome := failure("end_turn", error):
-                return turn.result(*outcome)
-            if not turn.reply:
-                return turn.result("FAILED", "Antigravity ended without a reply")
-            return turn.result("SUCCESS")
+            return _finish_stopped_turn(turn)
 
 
 def _read_first_turn() -> Message:
@@ -239,18 +401,26 @@ def _check_turn(turn: Message, allowed: frozenset[str]) -> None:
 
 
 def _next_turn(connection: Connection) -> Message | None:
-    while (frame := connection.frame()) is None or frame[0] != "stdin":
+    while True:
         # Between turns, the bridge never writes events to its stdout. Unexpected requests
         # still get a protocol reply so the agent cannot stall; stray live updates mean
         # leftover background work woke the session, so abandon the warm process.
-        if frame is None or frame[1] is None:
+        frame = connection.frame()
+        if frame is None:
             continue
-        message = frame[1]
+        source, message = frame
+        if source == "stdin":
+            if message is None:
+                return None
+            if message.get("type") in ("agentnave_steer", "agentnave_answer"):
+                continue
+            return message
+        if message is None:
+            continue
         update = obj(obj(message.get("params")).get("update")).get("sessionUpdate")
         if message.get("method") == "session/update" and update in _IDLE_LIVE_UPDATES:
             return None
         connection.reject(message)
-    return frame[1]
 
 
 def serve(command: list[str], allowed: frozenset[str], keep_alive: bool) -> int:
@@ -259,18 +429,22 @@ def serve(command: list[str], allowed: frozenset[str], keep_alive: bool) -> int:
     connection = Connection(command, data["cwd"])
     sid, session = data.get("session_id"), None
     turn = None
+    turn_seq = 0
     try:
         while data is not None:
             _check_turn(data, allowed)
+            turn_seq += 1
             if session is None:
-                sid, session = open_session(connection, data["cwd"], sid)
+                sid, session = open_session(
+                    connection, data["cwd"], sid, on_stdin=_reject_startup_steer
+                )
             if data.get("session_id") not in (None, sid):
                 raise ValueError("Antigravity ACP helper serves only its original session")
             assert isinstance(sid, str)
             emit({"event": "init", "conversation_id": sid})
-            configure(connection, sid, session, data)
+            configure(connection, sid, session, data, on_stdin=_reject_startup_steer)
             turn = Turn(sid, connection, NativeTurn.before(sid), current_model(session))
-            result = run_turn(turn, data["prompt"])
+            result = run_turn(turn, data["prompt"], turn_seq=turn_seq)
             turn.prompts.close()
             okay = obj(result["result"])["status"] == "SUCCESS"
             has_daemon = any(

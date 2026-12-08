@@ -7,6 +7,7 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable
 from contextlib import suppress
 from typing import IO, Any, Literal, cast
@@ -68,7 +69,7 @@ class Connection:
         )
         assert self.process.stdout is not None and self.process.stdin is not None
         self.inbox: queue.Queue[Frame] = queue.Queue()
-        self._outbox: queue.Queue[bytes | None] = queue.Queue()
+        self._outbox: queue.Queue[bytes | threading.Event | None] = queue.Queue()
         self._closing = threading.Event()
         self._write_error: RuntimeError | None = None
         self.counter = 0
@@ -80,6 +81,9 @@ class Connection:
     def _write(self, stream: IO[bytes]) -> None:
         try:
             while (payload := self._outbox.get()) is not None:
+                if isinstance(payload, threading.Event):
+                    payload.set()
+                    continue
                 stream.write(payload)
                 stream.flush()
         except OSError as exc:
@@ -88,8 +92,32 @@ class Connection:
                 self._write_error = err
                 self.inbox.put(("agy", err))
         finally:
+            while True:
+                try:
+                    pending = self._outbox.get_nowait()
+                except queue.Empty:
+                    break
+                if isinstance(pending, threading.Event):
+                    pending.set()
             with suppress(OSError):
                 stream.close()
+
+    def flush_writes(self, timeout: float = 2.0) -> bool:
+        if self._closing.is_set() or self._write_error is not None or not self._writer.is_alive():
+            return False
+        done = threading.Event()
+        self._outbox.put(done)
+        deadline = time.monotonic() + timeout
+        while not done.wait(0.05):
+            if (
+                not self._writer.is_alive()
+                or self._write_error is not None
+                or self._closing.is_set()
+            ):
+                return False
+            if time.monotonic() >= deadline:
+                return False
+        return self._write_error is None and not self._closing.is_set()
 
     def frame(self, timeout: float = 0.2) -> tuple[Source, Message | None] | None:
         try:
@@ -143,17 +171,34 @@ class Connection:
         self.send(id=self.counter, method=method, params=params)
         return self.counter
 
-    def call(self, method: str, params: Message, incoming: Callable[[Message], None]) -> Message:
+    def call(
+        self,
+        method: str,
+        params: Message,
+        incoming: Callable[[Message], None],
+        *,
+        on_stdin: Callable[[Message], bool] | None = None,
+    ) -> Message:
         request_id = self.request(method, params)
-        while (frame := self.frame()) is None or frame[1] is not None:
-            if frame is None or frame[0] != "agy":
-                continue
-            message = frame[1]
-            assert message is not None
-            if "method" not in message and message.get("id") == request_id:
-                return response(method, message)
-            incoming(message)
-        raise RuntimeError("Antigravity ACP input closed")
+        deferred: list[Frame] = []
+        try:
+            while (frame := self.frame()) is None or frame[1] is not None:
+                if frame is None:
+                    continue
+                if frame[0] == "stdin":
+                    assert frame[1] is not None
+                    if on_stdin is None or not on_stdin(frame[1]):
+                        deferred.append(frame)
+                    continue
+                message = frame[1]
+                assert message is not None
+                if "method" not in message and message.get("id") == request_id:
+                    return response(method, message)
+                incoming(message)
+            raise RuntimeError("Antigravity ACP input closed")
+        finally:
+            for item in deferred:
+                self.inbox.put(item)
 
     def reject(self, message: Message) -> None:
         if "method" in message and "id" in message:

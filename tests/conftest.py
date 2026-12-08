@@ -332,8 +332,12 @@ def agy_tui_adapter(monkeypatch: pytest.MonkeyPatch) -> None:
             timeout=45.0,
         )
 
+    def no_steer(_self: AntigravityAdapter, _request: InvocationRequest) -> bool:
+        return False
+
     monkeypatch.setattr(AntigravityAdapter, "prepare", tui)
     monkeypatch.setattr(AntigravityAdapter, "usage_query", quota)
+    monkeypatch.setattr(AntigravityAdapter, "supports_steer", no_steer)
 
 
 @pytest.fixture(autouse=True)
