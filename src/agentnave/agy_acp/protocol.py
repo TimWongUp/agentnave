@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 
 from agentnave import __version__
 from agentnave.agy_acp.connection import (
@@ -18,7 +19,13 @@ _VERSION = re.compile(r"^(?:v|agy_acp_server_)?(\d+)\.(\d+)\.(\d+)")
 TURN_OPTIONS = ("model", "effort", "mode")
 
 
-def open_session(connection: Connection, cwd: str, session_id: str | None) -> tuple[str, Message]:
+def open_session(
+    connection: Connection,
+    cwd: str,
+    session_id: str | None,
+    *,
+    on_stdin: Callable[[Message], bool] | None = None,
+) -> tuple[str, Message]:
     initialized = connection.call(
         "initialize",
         {
@@ -31,6 +38,7 @@ def open_session(connection: Connection, cwd: str, session_id: str | None) -> tu
             },
         },
         connection.reject,
+        on_stdin=on_stdin,
     )
     version = obj(initialized.get("agentInfo")).get("version")
     parts = _VERSION.match(str(version))
@@ -45,11 +53,14 @@ def open_session(connection: Connection, cwd: str, session_id: str | None) -> tu
     params: Message = {"cwd": cwd, "mcpServers": []}
     try:
         if session_id is None:
-            session = connection.call("session/new", params, connection.reject)
+            session = connection.call("session/new", params, connection.reject, on_stdin=on_stdin)
             session_id = session.get("sessionId")
         else:
             session = connection.call(
-                "session/resume", {**params, "sessionId": session_id}, connection.reject
+                "session/resume",
+                {**params, "sessionId": session_id},
+                connection.reject,
+                on_stdin=on_stdin,
             )
     except RpcError as exc:
         if exc.code == -32000 or "no browser is available here" in exc.detail.lower():
@@ -122,7 +133,15 @@ def _selected(session: Message, key: str, wanted: str) -> bool:
     return _value(session, key) == wanted
 
 
-def _set_config(connection: Connection, sid: str, session: Message, key: str, wanted: str) -> None:
+def _set_config(
+    connection: Connection,
+    sid: str,
+    session: Message,
+    key: str,
+    wanted: str,
+    *,
+    on_stdin: Callable[[Message], bool] | None = None,
+) -> None:
     entry = _config(session, key)
     if key != "model" and _selected(session, key, wanted):
         return
@@ -138,7 +157,9 @@ def _set_config(connection: Connection, sid: str, session: Message, key: str, wa
             if available_modes and wanted not in available_modes:
                 raise ValueError(invalid)
             parameters = {"sessionId": sid, "modeId": wanted}
-            result = connection.call("session/set_mode", parameters, connection.reject)
+            result = connection.call(
+                "session/set_mode", parameters, connection.reject, on_stdin=on_stdin
+            )
             current = obj(result.get("modes")).get("currentModeId", result.get("currentModeId"))
             if current is not None and current != wanted:
                 raise ValueError(invalid)
@@ -148,6 +169,7 @@ def _set_config(connection: Connection, sid: str, session: Message, key: str, wa
             "session/set_config_option",
             {"sessionId": sid, "configId": entry.get("id", key), "value": wanted},
             connection.reject,
+            on_stdin=on_stdin,
         )
     except RpcError as exc:
         if exc.code != -32602:
@@ -160,7 +182,14 @@ def _set_config(connection: Connection, sid: str, session: Message, key: str, wa
             session[field] = changed[field]
 
 
-def configure(connection: Connection, sid: str, session: Message, turn: Message) -> None:
+def configure(
+    connection: Connection,
+    sid: str,
+    session: Message,
+    turn: Message,
+    *,
+    on_stdin: Callable[[Message], bool] | None = None,
+) -> None:
     for key, field in (("model", "model"), ("effort", "thought_level"), ("mode", "mode")):
         if isinstance(value := turn.get(key), str):
-            _set_config(connection, sid, session, field, value)
+            _set_config(connection, sid, session, field, value, on_stdin=on_stdin)

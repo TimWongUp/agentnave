@@ -166,13 +166,11 @@ workflow and validation requirements. Do not report security vulnerabilities in 
 
 ## 🙏 Acknowledgements
 
-Viewing sessions from the tray, and reading Claude and Codex session records to tell which app a boss
-chats in, follow approaches from [magpie](https://github.com/yetone/magpie). The design of bots and clean accounts draws on
-[Orca](https://github.com/stablyai/orca) (MIT), [DS-Bot](https://github.com/Fei-Craft/DS-Bot) (Apache-2.0), and
-[T3 Code](https://github.com/pingdotgg/t3code) (MIT): a bot as a preset plus a long-lived session, delegation that
-returns at once and wakes the parent with results, requiring a re-delegation woken by results to cite its source, and
-how each CLI keeps logins apart when its config directory is swapped. CLI icons come from
-[LobeHub Icons](https://github.com/lobehub/lobe-icons) (MIT).
+- [magpie](https://github.com/yetone/magpie) (MIT): viewing sessions from the tray, reading Claude and Codex session records to tell which app a boss chats in, and Claude interactive TUI (`claude_tui`) compatibility hardening plus busy-mode paste prefixing and transcript queue acknowledgement for live steer.
+- [T3 Code](https://github.com/pingdotgg/t3code) (MIT): Antigravity ACP (`agy_acp`) protocol driving, background wakeup tracking, concurrent `session/prompt` live steering and edge-case mitigations, as well as bots, clean accounts, and login isolation when swapping CLI config directories.
+- [Orca](https://github.com/stablyai/orca) (MIT): bot and clean-account design, plus separating mid-turn live steer from post-turn queueing and recording steers in the current turn's history.
+- [DS-Bot](https://github.com/Fei-Craft/DS-Bot) (Apache-2.0): bot presets, long-lived sessions, and delegation that wakes the parent with results.
+- [LobeHub Icons](https://github.com/lobehub/lobe-icons) (MIT): CLI icons.
 
 ## 📄 License
 

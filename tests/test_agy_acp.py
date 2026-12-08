@@ -796,3 +796,528 @@ async def test_clean_account_reads_native_turn_from_its_home(
         assert os.environ["HOME"] == str(acp.parent.parent)
     finally:
         await manager.shutdown()
+
+
+_FAKE_STEER_AGY = r"""
+import json, os, queue, sys, threading, time
+
+case = os.environ.get("FAKE_AGY_STEER_CASE", "double")
+sid = "agy-steer-1"
+inbox = queue.Queue()
+values = {"model": "gemini-example", "thought_level": "low", "mode": "default"}
+
+def reader():
+    for raw in sys.stdin:
+        if raw.strip():
+            inbox.put(json.loads(raw))
+    inbox.put(None)
+
+threading.Thread(target=reader, daemon=True).start()
+
+def send(**body):
+    print(json.dumps({"jsonrpc": "2.0", **body}), flush=True)
+
+def update(_update_kind, **body):
+    send(method="session/update", params={"sessionId": sid, "update": {"sessionUpdate": _update_kind, **body}})
+
+def text(value):
+    update("agent_message_chunk", content={"type": "text", "text": value})
+
+def config():
+    return [
+        {"id": "model", "category": "model", "currentValue": values["model"],
+         "options": [{"value": "gemini-example"}]},
+        {"id": "thought_level", "currentValue": values["thought_level"],
+         "options": [{"value": "low"}]},
+        {"id": "mode", "category": "mode", "currentValue": values["mode"],
+         "options": [{"value": "default"}]},
+    ]
+
+def prompt_text(params):
+    return "".join(block.get("text", "") for block in params.get("prompt", []))
+
+turn = 0
+while (req := inbox.get()) is not None:
+    method, rid, params = req.get("method"), req.get("id"), req.get("params", {})
+    if method == "initialize":
+        send(id=rid, result={"protocolVersion": 1, "agentInfo": {"version": "1.5.26"}})
+    elif method in ("session/new", "session/resume"):
+        send(id=rid, result={"sessionId": sid, "configOptions": config(),
+             "models": {"availableModels": [{"modelId": "gemini-example-low"}]}})
+    elif method == "session/set_config_option":
+        key, val = params["configId"], params["value"]
+        if key == "model" and val.endswith("-low"):
+            values.update(model=val.removesuffix("-low"), thought_level="low")
+        else:
+            values[key] = val
+        send(id=rid, result={"configOptions": config()})
+    elif method == "session/prompt":
+        turn += 1
+        body = prompt_text(params)
+        if case == "double":
+            update("tool_call", toolCallId="cmd-1", kind="execute", title="run_command",
+                   status="in_progress", rawInput={"IsDaemon": False})
+            steer1 = inbox.get(timeout=5)
+            assert steer1["method"] == "session/prompt"
+            send(id=rid, result={"stopReason": "end_turn"})
+            steer2 = inbox.get(timeout=5)
+            assert steer2["method"] == "session/prompt"
+            send(id=steer1["id"], result={"stopReason": "end_turn"})
+            update("tool_call_update", toolCallId="cmd-1", status="completed")
+            text("FINAL:" + prompt_text(steer2["params"]))
+            update("usage_update")
+            send(id=steer2["id"], result={"stopReason": "end_turn"})
+        elif case == "mid-reply":
+            text("first answer part 1")
+            steer = inbox.get(timeout=5)
+            assert steer["method"] == "session/prompt"
+            send(id=rid, result={"stopReason": "end_turn"})
+            text(" part 2")
+            update("usage_update")
+            text("steered:" + prompt_text(steer["params"]))
+            update("usage_update")
+            send(id=steer["id"], result={"stopReason": "end_turn"})
+        elif case == "permission-then-steer":
+            send(id="perm-1", method="session/request_permission", params={
+                "sessionId": sid,
+                "toolCall": {"toolCallId": "tool-1", "kind": "execute", "rawInput": {"cmd": "echo"}},
+                "options": [{"kind": "allow_once", "optionId": "once"}],
+            })
+            answer = inbox.get(timeout=5)
+            assert answer["id"] == "perm-1"
+            update("tool_call", toolCallId="tool-1", kind="execute", title="run_command",
+                   status="in_progress", rawInput={"IsDaemon": False})
+            steer = inbox.get(timeout=5)
+            assert steer["method"] == "session/prompt"
+            send(id=rid, result={"stopReason": "end_turn"})
+            update("tool_call_update", toolCallId="tool-1", status="completed")
+            text("AFTER_PERM:" + prompt_text(steer["params"]))
+            update("usage_update")
+            send(id=steer["id"], result={"stopReason": "end_turn"})
+        elif case == "background-wait":
+            update("tool_call", toolCallId="bg-1", kind="execute", title="run_command",
+                   status="in_progress", rawInput={"IsDaemon": False})
+            text("waiting-bg")
+            update("usage_update")
+            send(id=rid, result={"stopReason": "end_turn"})
+            steer = inbox.get(timeout=5)
+            assert steer["method"] == "session/prompt"
+            update("tool_call_update", toolCallId="bg-1", status="completed")
+            text("BG_STEER:" + prompt_text(steer["params"]))
+            update("usage_update")
+            send(id=steer["id"], result={"stopReason": "end_turn"})
+        elif case == "warm-turns":
+            if turn == 1:
+                text(json.dumps({"pid": os.getpid(), "turn": 1, "body": body}))
+                update("usage_update")
+                send(id=rid, result={"stopReason": "end_turn"})
+            else:
+                update("tool_call", toolCallId="t2", kind="execute", title="run_command",
+                       status="in_progress", rawInput={"IsDaemon": False})
+                steer = inbox.get(timeout=5)
+                assert steer["method"] == "session/prompt"
+                send(id=rid, result={"stopReason": "end_turn"})
+                update("tool_call_update", toolCallId="t2", status="completed")
+                text(json.dumps({"pid": os.getpid(), "turn": 2, "steered": prompt_text(steer["params"])}))
+                update("usage_update")
+                send(id=steer["id"], result={"stopReason": "end_turn"})
+    else:
+        send(id=rid, error={"code": -32601, "message": "Method not found"})
+"""
+
+
+def _install_fake_steer_agy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    program = tmp_path / ("agy.py" if os.name == "nt" else "agy")
+    program.write_text(f"#!{sys.executable}\n" + _FAKE_STEER_AGY, encoding="utf-8")
+    program.chmod(0o755)
+    executable = program
+    if os.name == "nt":
+        executable = tmp_path / "agy.cmd"
+        executable.write_text(f'@"{sys.executable}" "{program}" %*\r\n', encoding="utf-8")
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.delenv("GEMINI_HOME", raising=False)
+
+    def resolve(_self: AntigravityAdapter) -> str:
+        return str(executable)
+
+    monkeypatch.setattr(AntigravityAdapter, "executable_path", resolve)
+
+
+@pytest.mark.asyncio
+async def test_live_steer_handoff_and_rapid_double_steer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_fake_steer_agy(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_AGY_STEER_CASE", "double")
+    manager = InvocationManager()
+    try:
+        inv = manager.start(InvocationRequest("antigravity", "initial", tmp_path))
+        assert manager.supports_steer(inv) is True
+        async with asyncio.timeout(5):
+            while manager.snapshot(inv).last_activity is None:
+                await asyncio.sleep(0.02)
+        ack1 = await manager.steer(inv, "steer one")
+        assert ack1["delivery_status"] == "delivered_to_runtime"
+        assert isinstance(ack1.get("provider_ref"), str) and ack1["provider_ref"]
+        ack2 = await manager.steer(inv, "steer two")
+        assert ack2["delivery_status"] == "delivered_to_runtime"
+        assert ack2["provider_ref"] != ack1["provider_ref"]
+        result = await finished(manager, inv)
+        assert result.status is InvocationStatus.SUCCEEDED
+        assert result.output == "FINAL:steer two"
+        assert manager.restart_safe() is True
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_live_steer_mid_reply_preserves_usage_boundary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_fake_steer_agy(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_AGY_STEER_CASE", "mid-reply")
+    manager = InvocationManager()
+    try:
+        inv = manager.start(InvocationRequest("antigravity", "initial", tmp_path))
+        async with asyncio.timeout(5):
+            while manager.snapshot(inv).last_activity is None:
+                await asyncio.sleep(0.02)
+        ack = await manager.steer(inv, "pivot now")
+        assert ack["delivery_status"] == "delivered_to_runtime"
+        result = await finished(manager, inv)
+        assert result.status is InvocationStatus.SUCCEEDED
+        assert result.output == "steered:pivot now"
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_live_steer_blocked_by_pending_permission_prompt_and_allowed_after_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.core import SteerBlockedByPromptError
+
+    _install_fake_steer_agy(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_AGY_STEER_CASE", "permission-then-steer")
+    manager = InvocationManager()
+    try:
+        inv = manager.start(InvocationRequest("antigravity", "initial", tmp_path))
+        prompt = await manager.wait_for_update(inv, 5)
+        assert isinstance(prompt, NativePrompt) and prompt.kind == "permission"
+        with pytest.raises(SteerBlockedByPromptError):
+            await manager.steer(inv, "should be blocked")
+        await manager.answer_prompt(inv, prompt.prompt_id, decision="allow")
+        async with asyncio.timeout(5):
+            while manager.snapshot(inv).last_activity is None:
+                await asyncio.sleep(0.02)
+        ack = await manager.steer(inv, "now steer")
+        assert ack["delivery_status"] == "delivered_to_runtime"
+        result = await finished(manager, inv)
+        assert result.status is InvocationStatus.SUCCEEDED
+        assert result.output == "AFTER_PERM:now steer"
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_live_steer_during_background_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_fake_steer_agy(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_AGY_STEER_CASE", "background-wait")
+    manager = InvocationManager()
+    manager.background_wait_reminder_seconds = 0.05
+    try:
+        inv = manager.start(InvocationRequest("antigravity", "initial", tmp_path))
+        reminder = await manager.wait_for_update(inv, 4)
+        assert isinstance(reminder, InvocationError) and reminder.code == "background_tasks_pending"
+        ack = await manager.steer(inv, "continue with bg")
+        assert ack["delivery_status"] == "delivered_to_runtime"
+        result = await finished(manager, inv)
+        assert result.status is InvocationStatus.SUCCEEDED
+        assert result.output == "BG_STEER:continue with bg"
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_live_steer_warm_pool_turn_seq_and_late_frame_discard(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    full_options: dict[str, str | bool],
+) -> None:
+    _install_fake_steer_agy(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_AGY_STEER_CASE", "warm-turns")
+    manager = InvocationManager()
+    try:
+        req1 = InvocationRequest("antigravity", "turn1", tmp_path, provider_options=full_options)
+        first = await finished(manager, manager.start(req1))
+        assert first.status is InvocationStatus.SUCCEEDED and first.session_id == "agy-steer-1"
+        pid1 = json.loads(first.output)["pid"]
+
+        # Inject a late steer and late answer while the warm agy_acp process sits in _next_turn.
+        entry = next(
+            iter(manager._pool._entries.values())  # pyright: ignore[reportPrivateUsage]
+        )
+        stdin = entry.kept.supervised.process.stdin
+        assert stdin is not None
+        late_steer = AntigravityAdapter().encode_steer("late", steer_id="late-1", turn_seq=1)
+        late_answer = (
+            json.dumps({"type": "agentnave_answer", "prompt_id": "p-late"}) + "\n"
+        ).encode()
+        stdin.write(late_steer + late_answer)
+        await stdin.drain()
+        await asyncio.sleep(0.1)
+
+        req2 = InvocationRequest(
+            "antigravity",
+            "turn2",
+            tmp_path,
+            session_id=first.session_id,
+            provider_options=full_options,
+        )
+        inv2 = manager.start(req2)
+        async with asyncio.timeout(5):
+            while manager.snapshot(inv2).last_activity is None:
+                await asyncio.sleep(0.02)
+        ack = await manager.steer(inv2, "warm steer")
+        assert ack["delivery_status"] == "delivered_to_runtime"
+        second = await finished(manager, inv2)
+        assert second.status is InvocationStatus.SUCCEEDED
+        payload = json.loads(second.output)
+        assert payload["pid"] == pid1
+        assert payload["steered"] == "warm steer"
+    finally:
+        await manager.shutdown()
+
+
+def test_agy_acp_steer_helper_edge_cases(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import queue as stdlib_queue
+    import threading
+    from collections.abc import Callable
+
+    from agentnave import agy_acp
+    from agentnave.agy_acp.connection import Connection, Message
+
+    emitted: list[dict[str, object]] = []
+    monkeypatch.setattr(agy_acp, "emit", emitted.append)
+
+    # 1. Post-turn quiet tail rejects steer without sending a second session/prompt;
+    #    stale turn_seq and pending prompts also reject cleanly.
+    real_frame = Connection.frame
+    sent_requests: list[tuple[str, dict[str, object]]] = []
+    conn = object.__new__(Connection)
+    now = 100.0
+
+    def fake_monotonic() -> float:
+        return now
+
+    def fake_drain(_self: Connection, _fn: Callable[[Message], None]) -> list[Message | None]:
+        return []
+
+    def fake_flush(_self: Connection, timeout: float = 2.0) -> bool:
+        return True
+
+    monkeypatch.setattr(agy_acp.time, "monotonic", fake_monotonic)
+    monkeypatch.setattr(Connection, "drain_agy", fake_drain)
+    monkeypatch.setattr(Connection, "flush_writes", fake_flush)
+
+    def fake_request(_self: Connection, method: str, params: dict[str, object]) -> int:
+        sent_requests.append((method, params))
+        return len(sent_requests)
+
+    frames: list[tuple[str, dict[str, object]] | None] = [
+        # Stale turn_seq while running
+        (
+            "stdin",
+            {"type": "agentnave_steer", "steer_id": "s-stale", "turn_seq": 99, "message": "x"},
+        ),
+        # Prompt #1 emits reply and ends normally
+        (
+            "agy",
+            {
+                "method": "session/update",
+                "params": {
+                    "sessionId": "agy-edge",
+                    "update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "done"}},
+                },
+            },
+        ),
+        ("agy", {"id": 1, "result": {"stopReason": "end_turn"}}),
+        # Steer arriving during post-turn QUIET_SECONDS with no background work
+        (
+            "stdin",
+            {"type": "agentnave_steer", "steer_id": "s-ended", "turn_seq": 2, "message": "late"},
+        ),
+    ]
+    step = 0
+
+    def fake_frame(
+        _self: Connection, _timeout: float = 0.2
+    ) -> tuple[str, dict[str, object]] | None:
+        nonlocal now, step
+        step += 1
+        if step <= len(frames):
+            now += 0.1
+            return frames[step - 1]
+        now += 1.0
+        return None
+
+    monkeypatch.setattr(Connection, "request", fake_request)
+    monkeypatch.setattr(Connection, "frame", fake_frame)
+    turn = agy_acp.Turn("agy-edge", conn, NativeTurn.before("agy-edge"), "gemini")
+    result = agy_acp.run_turn(turn, "go", turn_seq=2)
+    assert result["result"]["status"] == "SUCCESS"
+    assert len(sent_requests) == 1  # Never sent a second session/prompt!
+    acks = [e for e in emitted if e.get("type") == "agentnave_steer_ack"]
+    assert acks == [
+        {
+            "type": "agentnave_steer_ack",
+            "steer_id": "s-stale",
+            "status": "rejected",
+            "reason": "stale turn sequence",
+        },
+        {
+            "type": "agentnave_steer_ack",
+            "steer_id": "s-ended",
+            "status": "rejected",
+            "reason": "turn already ended",
+        },
+    ]
+
+    # 2. Helper-level native prompt pending guard + immediate RPC error rollback +
+    #    superseded old_id error leaving new_id to confirm on liveness update.
+    emitted.clear()
+    sent_requests.clear()
+    state = agy_acp._SteerState(  # pyright: ignore[reportPrivateUsage]
+        turn_seq=1, latest_request_id=5
+    )
+
+    def noop_reply(_m: Message) -> Message:
+        return {}
+
+    turn.prompts.pending["p-1"] = ("req-p", noop_reply)
+    assert not state.handle(
+        turn,
+        {"type": "agentnave_steer", "steer_id": "s-prompt", "turn_seq": 1, "message": "wait"},
+        stopped=None,
+        background_active=False,
+    )
+    assert emitted == [
+        {
+            "type": "agentnave_steer_ack",
+            "steer_id": "s-prompt",
+            "status": "rejected",
+            "reason": "native prompt pending",
+        }
+    ]
+    turn.prompts.pending.clear()
+
+    emitted.clear()
+
+    def req_six(_s: Connection, _m: str, _p: Message) -> int:
+        return 6
+
+    monkeypatch.setattr(Connection, "request", req_six)
+    assert state.handle(
+        turn,
+        {"type": "agentnave_steer", "steer_id": "s-busy", "turn_seq": 1, "message": "try"},
+        stopped=None,
+        background_active=False,
+    )
+    assert state.latest_request_id == 6
+    assert state.on_response({"id": 6, "error": {"code": -32000, "message": "busy"}}) == "ignored"
+    assert state.latest_request_id == 5
+    assert emitted[-1] == {
+        "type": "agentnave_steer_ack",
+        "steer_id": "s-busy",
+        "status": "rejected",
+        "reason": "busy",
+    }
+
+    # Superseded old_id error -> new_id confirms on update
+    emitted.clear()
+
+    def req_seven(_s: Connection, _m: str, _p: Message) -> int:
+        return 7
+
+    monkeypatch.setattr(Connection, "request", req_seven)
+    assert state.handle(
+        turn,
+        {"type": "agentnave_steer", "steer_id": "s-live", "turn_seq": 1, "message": "try2"},
+        stopped=None,
+        background_active=False,
+    )
+    assert (
+        state.on_response({"id": 5, "error": {"code": -32001, "message": "old failed"}})
+        == "ignored"
+    )
+    assert emitted == []
+    state.on_update()
+    assert emitted == [
+        {
+            "type": "agentnave_steer_ack",
+            "steer_id": "s-live",
+            "status": "accepted",
+            "provider_ref": "7",
+        }
+    ]
+
+    # 3. Startup Connection.call rejects steers without dropping buffered non-steer stdin frames.
+    emitted.clear()
+    call_conn = object.__new__(Connection)
+    call_conn.inbox = stdlib_queue.Queue()
+    call_conn.inbox.put(
+        (
+            "stdin",
+            {"type": "agentnave_steer", "steer_id": "s-boot", "turn_seq": 1, "message": "early"},
+        )
+    )
+    call_conn.inbox.put(("stdin", {"prompt": "queued-next", "cwd": str(tmp_path)}))
+    call_conn.inbox.put(("agy", {"id": 9, "result": {"ok": True}}))
+    call_conn._closing = threading.Event()  # pyright: ignore[reportPrivateUsage]
+    call_conn._write_error = None  # pyright: ignore[reportPrivateUsage]
+
+    def req_nine(_s: Connection, _m: str, _p: Message) -> int:
+        return 9
+
+    def noop_incoming(_m: Message) -> None:
+        return None
+
+    monkeypatch.setattr(Connection, "request", req_nine)
+    monkeypatch.setattr(Connection, "frame", real_frame)
+    res = call_conn.call(
+        "initialize",
+        {},
+        noop_incoming,
+        on_stdin=agy_acp._reject_startup_steer,  # pyright: ignore[reportPrivateUsage]
+    )
+    assert res == {"ok": True}
+    assert emitted == [
+        {
+            "type": "agentnave_steer_ack",
+            "steer_id": "s-boot",
+            "status": "rejected",
+            "reason": "no active turn to steer",
+        }
+    ]
+    assert call_conn.inbox.get_nowait() == (
+        "stdin",
+        {"prompt": "queued-next", "cwd": str(tmp_path)},
+    )
+
+
+def test_outcome_json_quota_reset_time() -> None:
+    from agentnave.agy_acp.outcome import failure, reset_at
+
+    json_err = (
+        '{"error": {"code": 429, "details": [{"reason": "QUOTA_EXHAUSTED", '
+        '"metadata": {"quotaResetTimeStamp": "2026-12-08T18:30:00Z"}}]}}'
+    )
+    outcome = failure("end_turn", json_err)
+    assert outcome is not None and outcome[0] == "BLOCKED" and "QUOTA_EXHAUSTED" in outcome[1]
+    ts = reset_at(json_err, datetime(2026, 12, 8, 12, 0, tzinfo=UTC))
+    assert ts == datetime(2026, 12, 8, 18, 30, tzinfo=UTC)
