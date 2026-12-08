@@ -2156,7 +2156,7 @@ def test_turn_steer_c3_background_wait_and_task_notification_guard(
 
     # Register an in-flight steer; a <task-notification> enqueue MUST NOT falsely ACK it.
     turn.register_steer_sent("s-c3", "[user message]\n/note reply CLAUDE_BG_BETA", now=3.0)
-    assert turn.background_state_event()["only_background"] is False
+    assert turn.background_state_event(now=3.0)["only_background"] is False
     turn.transcript(
         {
             "type": "queue-operation",
@@ -2493,3 +2493,359 @@ async def test_fake_claude_live_steer_end_to_end_through_invocation_manager(
         assert "CLAUDE_BETA:[user message]\n/note switch to beta" in result.output
     finally:
         await manager.shutdown()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX PTY dialog mutex path")
+def test_terminal_poll_write_false_does_not_flush_enter_into_dialog_and_pause_resets_timer() -> (
+    None
+):
+    """V-F1: poll(write=False) reads a freshly drawn menu without flushing outgoing \\r,
+    and on_dialog_pause cancels pending/retry Enter so a stale timer never blind-submits."""
+    import select
+
+    master, slave = os.openpty()
+    try:
+        os.set_blocking(master, False)
+        os.set_blocking(slave, False)
+        term = object.__new__(tui.Terminal)
+        term.master = master
+        term.screen = tui.Screen()
+        term.outgoing = bytearray(b"\r")
+        term._cursor_replies = bytearray()  # pyright: ignore[reportPrivateUsage]
+        term.groups = set()
+        term.groups_at = time.monotonic()
+        term.process = cast(subprocess.Popen[bytes], SimpleNamespace(pid=os.getpid()))
+
+        os.write(slave, ("─" * 30 + "\n❯ 1. Yes\n2. No\nEnter to confirm\n").encode("utf-8"))
+        screen = term.poll(write=False)
+        assert tui.dialog_open(screen) is True
+        # Zero bytes were flushed to the PTY slave while reading the permission menu.
+        assert select.select([slave], [], [], 0.05)[0] == []
+        assert bytes(term.outgoing) == b"\r"
+
+        sender = tui._SteerSender(  # pyright: ignore[reportPrivateUsage]
+            steer_id="s-1", payload_len=10, pasted_at=1.0, submitted_at=None, retried=False
+        )
+        sender.on_dialog_pause(term)
+        assert term.outgoing == bytearray()
+        assert sender.steer_id is None
+        # After a 10s dialog pause ends, stepping the sender must NOT blind-emit b"\r".
+        sender.step(term, tui.Turn("s"), tui.Answers(), now=15.0)
+        assert term.outgoing == bytearray()
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
+def test_turn_steer_interleaved_stop_duration_does_not_kill_subturn_two(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """V-F2: C4 & C2 interleaved Stop/turn_duration from sub-turn #1 must never finish sub-turn #2."""
+    emitted: list[dict[str, object]] = []
+    monkeypatch.setattr("agentnave.claude_tui.turn.emit", emitted.append)
+
+    # C4 interleaved: Duration #1 -> user(steer) -> late Stop #1 -> Stop #2 + Duration #2.
+    t4 = tui.Turn("sess-c4-interleave")
+    t4.transcript(
+        {
+            "type": "user",
+            "uuid": "u1",
+            "promptId": "p1",
+            "message": {"role": "user", "content": "q1"},
+        },
+        now=1.0,
+    )
+    t4.register_steer_sent("s-c4", "follow up", now=2.0)
+    t4.transcript(
+        {"type": "queue-operation", "operation": "enqueue", "content": "follow up"}, now=2.2
+    )
+    t4.transcript(
+        {
+            "type": "assistant",
+            "uuid": "a1",
+            "parentUuid": "u1",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "ALPHA"}]},
+        },
+        now=5.0,
+    )
+    t4.transcript({"type": "queue-operation", "operation": "dequeue"}, now=5.1)
+    t4.transcript(
+        {"type": "system", "subtype": "turn_duration", "parentUuid": "a1"},
+        now=5.1,
+    )
+    t4.transcript(
+        {
+            "type": "user",
+            "uuid": "u2",
+            "promptId": "p2",
+            "turnOrigin": "human",
+            "message": {"role": "user", "content": "follow up"},
+        },
+        now=5.12,
+    )
+    # Late Stop #1 arrives AFTER user(steer) consumed _queued_steers.
+    t4.hook({"hook_event_name": "Stop", "prompt_id": "p1", "background_tasks": []}, now=5.2)
+    assert t4.done is False
+
+    t4.transcript(
+        {
+            "type": "assistant",
+            "uuid": "a2",
+            "parentUuid": "u2",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "BETA"}]},
+        },
+        now=6.0,
+    )
+    t4.hook({"hook_event_name": "Stop", "prompt_id": "p2", "background_tasks": []}, now=6.1)
+    t4.transcript({"type": "system", "subtype": "turn_duration", "parentUuid": "a2"}, now=6.1)
+    assert t4.done is True
+    assert t4.reply_text() == "ALPHA\n\nBETA"
+
+    # C2 interleaved: Stop #1 -> user(late steer) -> Duration #1 -> Stop #2 + Duration #2.
+    t2 = tui.Turn("sess-c2-interleave")
+    t2.transcript(
+        {
+            "type": "user",
+            "uuid": "u1",
+            "promptId": "p1",
+            "message": {"role": "user", "content": "q1"},
+        },
+        now=1.0,
+    )
+    t2.transcript(
+        {
+            "type": "assistant",
+            "uuid": "a1",
+            "parentUuid": "u1",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "FIRST"}]},
+        },
+        now=4.9,
+    )
+    t2.register_steer_sent("s-c2", "late steer", now=5.0)
+    t2.hook({"hook_event_name": "Stop", "prompt_id": "p1", "background_tasks": []}, now=5.05)
+    t2.transcript(
+        {
+            "type": "user",
+            "uuid": "u2",
+            "promptId": "p2",
+            "turnOrigin": "human",
+            "message": {"role": "user", "content": "late steer"},
+        },
+        now=5.1,
+    )
+    t2.transcript({"type": "system", "subtype": "turn_duration", "parentUuid": "a1"}, now=5.15)
+    assert t2.done is False
+    t2.transcript(
+        {
+            "type": "assistant",
+            "uuid": "a2",
+            "parentUuid": "u2",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "LATE_OK"}]},
+        },
+        now=6.0,
+    )
+    t2.hook({"hook_event_name": "Stop", "prompt_id": "p2", "background_tasks": []}, now=6.1)
+    t2.transcript({"type": "system", "subtype": "turn_duration", "parentUuid": "a2"}, now=6.1)
+    assert t2.done is True
+    assert t2.reply_text() == "FIRST\n\nLATE_OK"
+
+
+def test_turn_steer_queued_liveness_timeout_popall_and_no_delivery_id_dedup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """V-F3: queued steers cannot hang forever, popAll/empty remove clear queue, and missing
+    deliveryId does not double-pop identical queued steers."""
+    emitted: list[dict[str, object]] = []
+    monkeypatch.setattr("agentnave.claude_tui.turn.emit", emitted.append)
+
+    # 1) Queued steer never starts -> QUEUED_STEER_GRACE expires with warning and finishes cleanly.
+    t_hang = tui.Turn("sess-hang")
+    t_hang.transcript({"type": "user", "message": {"role": "user", "content": "q1"}}, now=1.0)
+    t_hang.register_steer_sent("s1", "never consumed", now=2.0)
+    t_hang.transcript(
+        {"type": "queue-operation", "operation": "enqueue", "content": "never consumed"}, now=2.2
+    )
+    t_hang.transcript(
+        {
+            "type": "assistant",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "r1"}]},
+        },
+        now=5.0,
+    )
+    t_hang.hook({"hook_event_name": "Stop", "background_tasks": []}, now=5.1)
+    t_hang.transcript({"type": "system", "subtype": "turn_duration"}, now=5.1)
+    assert t_hang.done is False
+    t_hang.poll_timeout(now=5.1 + tui.QUEUED_STEER_GRACE - 0.5)
+    assert t_hang.done is False
+    t_hang.poll_timeout(now=5.1 + tui.QUEUED_STEER_GRACE)
+    assert t_hang.done is True
+    assert any("did not start a follow-up sub-turn" in w for w in t_hang.warnings)
+
+    # 2) popAll clears queued steers immediately on next poll_timeout.
+    t_pop = tui.Turn("sess-pop")
+    t_pop.transcript({"type": "user", "message": {"role": "user", "content": "q1"}}, now=1.0)
+    t_pop.register_steer_sent("s1", "drop me", now=2.0)
+    t_pop.transcript(
+        {"type": "queue-operation", "operation": "enqueue", "content": "drop me"}, now=2.2
+    )
+    t_pop.transcript(
+        {
+            "type": "assistant",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "r1"}]},
+        },
+        now=4.0,
+    )
+    t_pop.hook({"hook_event_name": "Stop", "background_tasks": []}, now=4.1)
+    t_pop.transcript({"type": "system", "subtype": "turn_duration"}, now=4.1)
+    assert t_pop.done is False
+    t_pop.transcript({"type": "queue-operation", "operation": "popAll"}, now=4.2)
+    t_pop.poll_timeout(now=4.2)
+    assert t_pop.done is True
+
+    # 3) Two identical steers with NO deliveryId: remove + queued_command only pops ONE.
+    t_dup = tui.Turn("sess-dup")
+    t_dup.transcript({"type": "user", "message": {"role": "user", "content": "q1"}}, now=1.0)
+    for sid in ("d1", "d2"):
+        t_dup.register_steer_sent(sid, "same text", now=2.0)
+        t_dup.transcript(
+            {"type": "queue-operation", "operation": "enqueue", "content": "same text"}, now=2.1
+        )
+    t_dup.transcript(
+        {"type": "queue-operation", "operation": "remove", "content": "same text"}, now=3.0
+    )
+    t_dup.transcript(
+        {"type": "attachment", "attachment": {"type": "queued_command", "prompt": "same text"}},
+        now=3.01,
+    )
+    t_dup.transcript(
+        {
+            "type": "assistant",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "r1"}]},
+        },
+        now=4.0,
+    )
+    t_dup.hook({"hook_event_name": "Stop", "background_tasks": []}, now=4.1)
+    t_dup.transcript({"type": "system", "subtype": "turn_duration"}, now=4.1)
+    assert t_dup.done is False  # second identical steer is still queued
+    t_dup.transcript({"type": "queue-operation", "operation": "remove", "content": ""}, now=4.2)
+    t_dup.poll_timeout(now=4.2)
+    assert t_dup.done is True
+
+
+def test_turn_steer_stale_unconfirmed_does_not_hijack_retry_or_lock_only_background(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """V-F4 & M-F1: stale unconfirmed steer recovers only_background after grace and never hijacks
+    a fresh retry with identical text."""
+    emitted: list[dict[str, object]] = []
+    monkeypatch.setattr("agentnave.claude_tui.turn.emit", emitted.append)
+
+    turn = tui.Turn("sess-retry")
+    turn.transcript({"type": "user", "message": {"role": "user", "content": "bg"}}, now=1.0)
+    turn.transcript(
+        {
+            "type": "assistant",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "started"}]},
+        },
+        now=1.5,
+    )
+    turn.hook(
+        {
+            "hook_event_name": "Stop",
+            "background_tasks": [{"id": "b1", "type": "shell", "status": "running"}],
+        },
+        now=1.6,
+    )
+    turn.transcript({"type": "system", "subtype": "turn_duration"}, now=1.7)
+    turn.register_steer_sent("s-lost", "same retry text", now=2.0)
+    assert turn.background_state_event(now=2.5)["only_background"] is False
+    # After STEER_END_GRACE elapses without confirmation, only_background recovers to True.
+    assert (
+        turn.background_state_event(now=2.0 + tui.STEER_END_GRACE + 0.1)["only_background"] is True
+    )
+
+    # Boss retries with the exact same text -> newest-first matching confirms s-retry, not s-lost.
+    turn.register_steer_sent("s-retry", "same retry text", now=7.0)
+    turn.transcript(
+        {"type": "queue-operation", "operation": "enqueue", "content": "same retry text"},
+        now=7.2,
+    )
+    acks = [e for e in emitted if e.get("type") == "agentnave_steer_ack"]
+    assert len(acks) == 1 and acks[0]["steer_id"] == "s-retry"
+    assert turn.is_steer_confirmed("s-retry") is True
+
+
+def test_answers_drain_and_reject_and_task_notification_and_codebuddy_guards(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """V-F5, V-S1, M-Low: drain_and_reject drains multi-chunk stdin before rejecting; system
+    <task-notification> enqueue is explicitly filtered; CodeBuddy rejects direct steer calls."""
+    from agentnave.adapters.codebuddy import CodeBuddyAdapter
+
+    emitted: list[dict[str, object]] = []
+    monkeypatch.setattr("agentnave.claude_tui.turn.emit", emitted.append)
+
+    # 1) Multi-frame + >64KiB drain_and_reject across multiple read chunks (cross-platform).
+    big_msg = "A" * 70000
+    payload = (
+        json.dumps({"type": "agentnave_steer", "steer_id": "s-big", "message": big_msg})
+        + "\n"
+        + json.dumps({"type": "agentnave_steer", "steer_id": "s-tail", "message": "tail"})
+        + "\n"
+    ).encode("utf-8")
+    stream = bytearray(payload)
+
+    def _pipe_ready() -> bool:
+        return bool(stream)
+
+    def _read_pipe(_fd: int, n: int) -> bytes:
+        chunk = bytes(stream[:n])
+        del stream[:n]
+        return chunk
+
+    monkeypatch.setattr("agentnave.claude_tui.hooks._input_ready", _pipe_ready)
+    monkeypatch.setattr("agentnave.claude_tui.hooks.os.read", _read_pipe)
+    answers = tui.Answers()
+    turn = tui.Turn("sess-drain")
+    answers.drain_and_reject(turn, "Current turn has already ended")
+    acks = [e for e in emitted if e.get("type") == "agentnave_steer_ack"]
+    assert [(a["steer_id"], a["status"]) for a in acks] == [
+        ("s-big", "rejected"),
+        ("s-tail", "rejected"),
+    ]
+
+    # 2) V-S1: queue-operation(enqueue) carrying <task-notification> is explicitly skipped even
+    # if an unconfirmed steer somehow shares the same text; human user row with turnOrigin=human
+    # is NOT misclassified as a task notification.
+    emitted.clear()
+    t_notif = tui.Turn("sess-notif")
+    t_notif.transcript({"type": "user", "message": {"role": "user", "content": "init"}}, now=1.0)
+    t_notif.register_steer_sent("s-notif", "<task-notification>hi</task-notification>", now=2.0)
+    t_notif.transcript(
+        {
+            "type": "queue-operation",
+            "operation": "enqueue",
+            "content": "<task-notification>hi</task-notification>",
+        },
+        now=2.1,
+    )
+    assert not t_notif.is_steer_confirmed("s-notif")
+    t_notif.transcript(
+        {
+            "type": "user",
+            "turnOrigin": "human",
+            "message": {"role": "user", "content": "<task-notification>hi</task-notification>"},
+        },
+        now=2.2,
+    )
+    assert t_notif.is_steer_confirmed("s-notif")
+
+    # 3) CodeBuddyAdapter blocks direct encode_steer / steer_ack_event calls too.
+    cb = CodeBuddyAdapter()
+    assert cb.supports_steer(InvocationRequest("codebuddy", "hi", tmp_path)) is False
+    with pytest.raises(ValueError, match="does not support live steer"):
+        cb.encode_steer("hi", steer_id="s1", turn_seq=1)
+    assert (
+        cb.steer_ack_event({"type": "agentnave_steer_ack", "steer_id": "s1", "status": "accepted"})
+        is None
+    )

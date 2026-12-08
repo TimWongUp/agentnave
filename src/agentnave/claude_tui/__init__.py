@@ -67,6 +67,7 @@ from agentnave.claude_tui.terminal import (
 )
 from agentnave.claude_tui.turn import (
     PAIR_TIMEOUT,
+    QUEUED_STEER_GRACE,
     STEER_END_GRACE,
     Transcript,
     Turn,
@@ -93,6 +94,7 @@ __all__ = [
     "MODE_HELD",
     "PAIR_TIMEOUT",
     "PRINT_PARITY",
+    "QUEUED_STEER_GRACE",
     "RULE",
     "STEER_END_GRACE",
     "STRIP_ENV",
@@ -319,6 +321,17 @@ def await_ready(terminal: Terminal, turn: Turn, answers: Answers | None = None) 
     return False
 
 
+def _poll_screen(terminal: Terminal) -> str:
+    if hasattr(terminal, "flush_outgoing"):
+        return terminal.poll(write=False)
+    return terminal.poll()
+
+
+def _flush_screen(terminal: Terminal) -> None:
+    if hasattr(terminal, "flush_outgoing"):
+        terminal.flush_outgoing()
+
+
 @dataclass(slots=True)
 class _SteerSender:
     """Delivers boss-authorized mid-turn steers via PTY paste without touching open dialogs."""
@@ -336,7 +349,17 @@ class _SteerSender:
         self.submitted_at = None
         self.retried = False
 
+    def on_dialog_pause(self, terminal: Terminal) -> None:
+        """Cancel any pending/retry Enter across a dialog or hook prompt so a stale timer can
+        never blind-press Enter once the menu closes; never emits rejected after paste bytes."""
+        if self.steer_id is not None:
+            if bytes(terminal.outgoing) == b"\r":
+                terminal.outgoing.clear()
+            self._reset()
+
     def step(self, terminal: Terminal, turn: Turn, answers: Answers, now: float) -> None:
+        if terminal.screen.incomplete():
+            return
         if self.steer_id is not None:
             if turn.is_steer_confirmed(self.steer_id):
                 self._reset()
@@ -383,6 +406,56 @@ class _SteerSender:
             self.retried = False
 
 
+@dataclass(slots=True)
+class _InitialDelivery:
+    """Delivers the initial task prompt and retries Enter until confirmed in transcript."""
+
+    before_paste: str | None
+    before_history: tuple[str, ...]
+    allow_embedded_rules: bool
+    size_delay: float
+    short: bool
+    evidence: str
+    started: float
+    pasted_at: float | None = None
+    echoed_at: float | None = None
+    submitted_at: float | None = None
+    last_submit_at: float | None = None
+
+    def step(self, terminal: Terminal, turn: Turn, screen: str, now: float) -> bool:
+        if not terminal.outgoing and self.pasted_at is None:
+            self.pasted_at = now
+        if self.submitted_at is None and self.pasted_at is not None:
+            echo = input_text(
+                screen,
+                history=self.before_history,
+                allow_embedded_rules=self.allow_embedded_rules,
+            )
+            if echo is None or echo == self.before_paste:
+                echo = ""
+            badge = has_paste_badge(echo)
+            if badge or (self.evidence and self.evidence in "".join(echo.split())):
+                self.echoed_at = now if self.echoed_at is None else self.echoed_at
+                paste_delay = 0.0 if self.short and not badge else max(0.6, self.size_delay)
+                if now >= max(self.echoed_at + 0.15, self.pasted_at + paste_delay):
+                    terminal.outgoing.extend(b"\r")
+                    self.submitted_at = now
+                    self.last_submit_at = now
+            else:
+                self.echoed_at = None
+        elif (
+            self.submitted_at is not None
+            and self.last_submit_at is not None
+            and now - self.last_submit_at >= 3
+        ):
+            terminal.outgoing.extend(b"\r")
+            self.last_submit_at = now
+        if now - self.started > 30 + 2 * self.size_delay:
+            blocked(turn, "task delivery was not confirmed in the transcript")
+            return False
+        return True
+
+
 def await_turn(
     terminal: Terminal,
     turn: Turn,
@@ -394,113 +467,78 @@ def await_turn(
     paste = clean_paste(prompt)
     payload = paste.encode()
     before_screen = terminal.screen.text()
-    before_paste = input_text(before_screen)
-    before_history = input_history(before_screen)
-    allow_embedded_rules = RULE.search(paste) is not None
-    terminal.outgoing.extend(b"\x1b[200~" + payload + b"\x1b[201~")
-    # As in magpie's Claude driver, let the rendered paste settle before sending Enter
-    # and budget more time for big pastes (about one second per 64 KiB).
-    size_delay = len(payload) / (64 * 1024)
     short = len(payload) <= 1024 and "\n" not in paste
     evidence = "".join(paste.split())
-    if not short:
-        evidence = evidence[-40:]
-    started = time.monotonic()
-    pasted_at: float | None = None
-    echoed_at: float | None = None
-    submitted_at: float | None = None
-    last_submit_at: float | None = None
+    delivery = _InitialDelivery(
+        before_paste=input_text(before_screen),
+        before_history=input_history(before_screen),
+        allow_embedded_rules=RULE.search(paste) is not None,
+        size_delay=len(payload) / (64 * 1024),
+        short=short,
+        evidence=evidence if short else evidence[-40:],
+        started=time.monotonic(),
+    )
+    terminal.outgoing.extend(b"\x1b[200~" + payload + b"\x1b[201~")
     dialog_since: float | None = None
     answers = answers or Answers()
     steer_sender = _SteerSender()
     last_bg: dict[str, object] | None = None
     while True:
-        screen = terminal.poll()
+        screen = _poll_screen(terminal)
         now = time.monotonic()
         read_hooks(directory, turn, now)
         answers.poll(directory, turn)
         for row in transcript.read():
             turn.transcript(row, now)
         turn.poll_timeout(now)
-        bg = turn.background_state_event()
+        bg = turn.background_state_event(now)
         if bg != last_bg and (last_bg is not None or bg["waiting"]):
             emit(bg)
             last_bg = bg
         if turn.mode_blocked:
-            answers.reject_all(
-                "Claude interactive runtime is restarting in fallback permission mode"
+            answers.drain_and_reject(
+                turn, "Claude interactive runtime is restarting in fallback permission mode"
             )
             return
         if turn.error or (turn.done and not turn.pending_prompts):
-            answers.reject_all("Current turn has already ended")
+            answers.drain_and_reject(turn, "Current turn has already ended")
             if turn.done and not turn.has_reply() and not turn.error:
                 turn.error = "Claude turn ended without an assistant message"
             return
         if terminal.process.poll() is not None:
             for row in transcript.read():
                 turn.transcript(row, now)
-            answers.reject_all("Claude exited before steer could be sent")
+            answers.drain_and_reject(turn, "Claude exited before steer could be sent")
             turn.error = f"Claude exited unexpectedly with status {terminal.process.returncode}"
             return
         if turn.pending_prompts:
             answers.reject_all(
                 "A native CLI prompt is pending; answer it before sending a live steer"
             )
+            steer_sender.on_dialog_pause(terminal)
             dialog_since = None
-            echoed_at = None
+            delivery.echoed_at = None
             continue
-        # Mid-turn, any confirm menu is a dialog no hook answered.
         if dialog_open(screen):
             answers.reject_all("Claude interactive dialog is open; cannot send live steer")
+            steer_sender.on_dialog_pause(terminal)
             dialog_since = dialog_since or now
-            echoed_at = None
+            delivery.echoed_at = None
             if now - dialog_since > 1:
-                reason = "permission dialog without a corresponding hook request"
-                blocked(turn, reason)
+                blocked(turn, "permission dialog without a corresponding hook request")
                 return
-            # Delivery retries must never confirm a native permission menu, even
-            # if the user transcript row has not been flushed yet.
             continue
-        else:
-            dialog_since = None
-        if not terminal.outgoing and pasted_at is None:
-            pasted_at = now
-        if submitted_at is None and pasted_at is not None:
-            echo = input_text(
-                screen,
-                history=before_history,
-                allow_embedded_rules=allow_embedded_rules,
-            )
-            if echo is None or echo == before_paste:
-                echo = ""
-            badge = has_paste_badge(echo)
-            # PTY wrapping can split a single word across rows.
-            if badge or (evidence and evidence in "".join(echo.split())):
-                echoed_at = now if echoed_at is None else echoed_at
-                paste_delay = 0.0 if short and not badge else max(0.6, size_delay)
-                if now >= max(echoed_at + 0.15, pasted_at + paste_delay):
-                    terminal.outgoing.extend(b"\r")
-                    submitted_at = now
-                    last_submit_at = now
-            else:
-                echoed_at = None
-        elif (
-            submitted_at is not None
-            and not turn.user_seen
-            and last_submit_at is not None
-            and now - last_submit_at >= 3
-        ):
-            # Resend Enter every 3 s until the transcript acknowledges it, within the overall
-            # timeout: a submit lost to a redraw never otherwise reaches the transcript.
-            terminal.outgoing.extend(b"\r")
-            last_submit_at = now
+        dialog_since = None
+        if not terminal.screen.incomplete():
+            _flush_screen(terminal)
         if not turn.user_seen:
             answers.reject_all("Initial prompt has not been confirmed in the transcript yet")
-            if now - started > 30 + 2 * size_delay:
-                blocked(turn, "task delivery was not confirmed in the transcript")
+            if not delivery.step(terminal, turn, screen, now):
                 return
-            continue
-        steer_sender.step(terminal, turn, answers, now)
+        else:
+            steer_sender.step(terminal, turn, answers, now)
+        if not terminal.screen.incomplete():
+            _flush_screen(terminal)
 
 
 def run_attempt(
@@ -587,7 +625,7 @@ def run_main(
             turn.warnings.append(warning)
     except (OSError, ValueError) as exc:
         blocked(turn, str(exc))
-    answers.reject_all("Current turn has already ended")
+    answers.drain_and_reject(turn, "Current turn has already ended")
     # A new session that never got its prompt leaves nothing to resume.
     if session_id is None and turn.error and transcript and drop_empty_session(transcript):
         turn.session_id = ""

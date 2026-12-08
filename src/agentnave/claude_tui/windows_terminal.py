@@ -235,7 +235,9 @@ class WindowsTerminal:
         self._received: queue.Queue[bytes] = queue.Queue()
         self._send: queue.Queue[bytes | None] = queue.Queue()
         self._written: queue.Queue[tuple[int, OSError | None]] = queue.Queue()
+        self._cursor_replies = bytearray()
         self._writing = False
+        self._writing_kind: str | None = None
         threading.Thread(target=self._read, daemon=True).start()
         threading.Thread(target=self._write, daemon=True).start()
 
@@ -257,25 +259,48 @@ class WindowsTerminal:
                 return
             self._written.put((count, None))
 
-    def poll(self) -> str:
+    def _harvest_write(self) -> None:
+        if not self._writing:
+            return
+        try:
+            count, error = self._written.get_nowait()
+        except queue.Empty:
+            return
+        if error:
+            raise error
+        if self._writing_kind == "cursor":
+            del self._cursor_replies[:count]
+        else:
+            del self.outgoing[:count]
+        self._writing = False
+        self._writing_kind = None
+
+    def _start_write(self, *, write_outgoing: bool) -> None:
         if self._writing:
-            try:
-                count, error = self._written.get_nowait()
-            except queue.Empty:
-                pass
-            else:
-                if error:
-                    raise error
-                del self.outgoing[:count]
-                self._writing = False
-        if self.outgoing and not self._writing:
+            return
+        if self._cursor_replies:
+            self._send.put(bytes(self._cursor_replies))
+            self._writing = True
+            self._writing_kind = "cursor"
+            return
+        if write_outgoing and self.outgoing:
             self._send.put(bytes(self.outgoing))
             self._writing = True
+            self._writing_kind = "outgoing"
+
+    def flush_outgoing(self) -> None:
+        """Start writing queued keystrokes/pastes only after hooks and screen state allow input."""
+        self._harvest_write()
+        self._start_write(write_outgoing=True)
+
+    def poll(self, *, write: bool = True) -> str:
+        self._harvest_write()
         try:
             data = self._received.get(timeout=0.05)
         except queue.Empty:
             data = b""
-        self.outgoing.extend(b"\x1b[1;1R" * self.screen.feed(data))
+        self._cursor_replies.extend(b"\x1b[1;1R" * self.screen.feed(data))
+        self._start_write(write_outgoing=write)
         return self.screen.text()
 
     def close(self, *, turn_finished: bool = False) -> None:

@@ -98,17 +98,41 @@ class Terminal:
         finally:
             os.close(slave)
         os.set_blocking(self.master, False)
+        self._cursor_replies = bytearray()
         # Refreshed while running: on cancellation Claude may exit before close() looks.
         self.groups = set()
         self.groups_at = 0.0
 
-    def poll(self) -> str:
+    def _drain_pty(self, *, write_outgoing: bool) -> None:
+        if self._cursor_replies:
+            try:
+                count = os.write(self.master, self._cursor_replies[:65536])
+                del self._cursor_replies[:count]
+            except BlockingIOError:
+                return
+        if write_outgoing and self.outgoing and not self._cursor_replies:
+            try:
+                count = os.write(self.master, self.outgoing[:65536])
+                del self.outgoing[:count]
+            except BlockingIOError:
+                pass
+
+    def flush_outgoing(self) -> None:
+        """Write pending keystrokes/pastes only after hooks and screen state allow input."""
+        if not self.outgoing and not self._cursor_replies:
+            return
+        _, writable, _ = select.select([], [self.master], [], 0)
+        if writable:
+            self._drain_pty(write_outgoing=True)
+
+    def poll(self, *, write: bool = True) -> str:
         if time.monotonic() - self.groups_at >= 2:
             self.groups |= spawned_groups(self.process.pid)
             self.groups_at = time.monotonic()
+        want_write = (write and bool(self.outgoing)) or bool(self._cursor_replies)
         readable, writable, _ = select.select(
             [self.master],
-            [self.master] if self.outgoing else [],
+            [self.master] if want_write else [],
             [],
             0.05,
         )
@@ -117,13 +141,9 @@ class Terminal:
                 data = os.read(self.master, 65536)
             except OSError:
                 data = b""
-            self.outgoing.extend(b"\x1b[1;1R" * self.screen.feed(data))
+            self._cursor_replies.extend(b"\x1b[1;1R" * self.screen.feed(data))
         if writable:
-            try:
-                count = os.write(self.master, self.outgoing[:65536])
-                del self.outgoing[:count]
-            except BlockingIOError:
-                pass
+            self._drain_pty(write_outgoing=write)
         return self.screen.text()
 
     def close(self, *, turn_finished: bool = False) -> None:
