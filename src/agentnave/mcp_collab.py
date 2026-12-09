@@ -20,9 +20,10 @@ async def send_to_agent(
         Literal["steer", "queue", "reply", "cancel_queue"],
         Field(
             description=(
-                "steer: send guidance to the current turn of a supporting provider; queue: "
-                "start a follow-up only after the current turn succeeds, with no effect on the "
-                "current turn; reply: answer a worker ask_id; cancel_queue: clear queued turns."
+                "steer: guide a running task (live on supporting CLIs; cancels the current turn "
+                "and restarts the same session with this message on others); queue: start a "
+                "follow-up only after the current turn succeeds, with no effect on the current "
+                "turn; reply: answer a worker ask_id; cancel_queue: clear queued turns."
             )
         ),
     ],
@@ -43,8 +44,9 @@ async def send_to_agent(
         Field(
             description=(
                 "For mode='steer', 'error' is the default. Use 'queue' to enqueue for the next "
-                "turn when live delivery is unavailable or explicitly rejected. An unknown "
-                "delivery status never triggers automatic fallback."
+                "turn when steer is blocked (pending native prompt or awaiting delegates) or "
+                "rejected by a live-steer CLI. Does not apply when restarting an unsupported CLI "
+                "or on an unknown delivery status."
             )
         ),
     ] = "error",

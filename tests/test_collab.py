@@ -10,6 +10,7 @@ import subprocess
 import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Literal
 
 import pytest
 import pytest_asyncio
@@ -53,8 +54,9 @@ from agentnave.core import (
     SteerAwaitingDelegatesError,
     SteerBlockedByPromptError,
     SteerRejectedError,
+    SteerUnsupportedError,
 )
-from agentnave.models import InvocationRequest, InvocationStatus
+from agentnave.models import InvocationRequest, InvocationResult, InvocationStatus
 from agentnave.native_prompts import NativePrompt, encode_answer, mask_secrets
 from agentnave.store import Conversation, TaskRecord
 
@@ -203,6 +205,39 @@ def test_turn_queue_bounds_restart_safe_and_voiding() -> None:
     assert q.restart_safe() is True
     assert len(q.take_voided("inv1")) == MAX_QUEUE_PER_TASK - 1
     assert q.take_voided("inv1") == []
+
+    # front=True places steer_restart ahead of existing queued turns while preserving order.
+    q.enqueue(
+        invocation_id="inv2",
+        workspace_id="ws1",
+        manager_session_id="sess1",
+        authorized_by="boss1",
+        message="queued-1",
+    )
+    q.enqueue(
+        invocation_id="inv2",
+        workspace_id="ws1",
+        manager_session_id="sess1",
+        authorized_by="boss1",
+        message="queued-2",
+    )
+    head_item = q.enqueue(
+        invocation_id="inv2",
+        workspace_id="ws1",
+        manager_session_id="sess1",
+        authorized_by="boss1",
+        message="urgent-restart",
+        source="steer_restart",
+        front=True,
+    )
+    assert q.peek_next("inv2") == head_item
+    assert [item.message for item in q.pending_for("inv2")] == [
+        "urgent-restart",
+        "queued-1",
+        "queued-2",
+    ]
+    q.cancel_all("inv2", "cleanup")
+    assert q.restart_safe() is True
 
 
 @pytest.mark.asyncio
@@ -851,25 +886,19 @@ async def test_steer_unsupported_and_queue_fallback(
             manager_session_id="boss-chat-1",
             access="read",
         )
-        # Unsupported steer with fallback='error' raises.
-        with pytest.raises(ValueError, match="does not declare live steer support"):
-            await conv.collab.send_to_agent(
-                invocation_id=started.invocation_id,
-                mode="steer",
-                manager_session_id="boss-chat-1",
-                message="turn2",
-                fallback="error",
-            )
-        # Unsupported steer with fallback='queue' queues cleanly and marks restart_safe=False.
+        # Direct manager.steer still rejects adapters that do not support live steer.
+        with pytest.raises(SteerUnsupportedError, match="does not declare live steer support"):
+            await manager.steer(started.invocation_id, "turn2")
+
+        # mode='queue' queues cleanly and marks restart_safe=False.
         queued = await conv.collab.send_to_agent(
             invocation_id=started.invocation_id,
-            mode="steer",
+            mode="queue",
             manager_session_id="boss-chat-1",
             message="turn2",
-            fallback="queue",
         )
         assert queued["delivery_status"] == "queued"
-        assert queued["fallback_used"] == "queue"
+        assert queued["takes_effect"] == "next_turn"
         assert conv.restart_safe() is False
 
         # Wrong boss is refused.
@@ -896,6 +925,387 @@ async def test_steer_unsupported_and_queue_fallback(
     finally:
         await manager.shutdown()
         await conv.close()
+
+
+class _ConfigurableSessionAdapter(_SteerFakeAdapter):
+    def __init__(
+        self,
+        *,
+        allow_steer: bool,
+        script: Path,
+        session_id: str | None = "sess-steer-1",
+    ) -> None:
+        super().__init__(allow_steer=allow_steer, script=script)
+        self._session_id = session_id
+        self.prepared_requests: list[InvocationRequest] = []
+
+    def prepare(self, request: InvocationRequest) -> PreparedCommand:
+        self.prepared_requests.append(request)
+        return super().prepare(request)
+
+    def parse(self, returncode: int, stdout: bytes, stderr: bytes) -> ParsedProviderResult:
+        text = stdout.decode("utf-8", errors="replace").strip()
+        return ParsedProviderResult(
+            status=InvocationStatus.SUCCEEDED if returncode == 0 else InvocationStatus.FAILED,
+            output=text,
+            session_id=self._session_id,
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fallback_mode", ["error", "queue"])
+async def test_steer_unsupported_stops_turn_restarts_before_queued_items(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fallback_mode: Literal["error", "queue"]
+) -> None:
+    gate = tmp_path / "release_turn1.txt"
+    script = tmp_path / "restart_worker.py"
+    script.write_text(
+        "import pathlib, sys, time\n"
+        "prompt = sys.stdin.read().strip()\n"
+        f"gate = pathlib.Path({str(gate)!r})\n"
+        "if 'turn1' in prompt:\n"
+        "    while not gate.exists():\n"
+        "        time.sleep(0.02)\n"
+        "print(f'done:{prompt}', flush=True)\n",
+        encoding="utf-8",
+    )
+    fake = _ConfigurableSessionAdapter(allow_steer=False, script=script)
+
+    def _get_fake(_name: str) -> _ConfigurableSessionAdapter:
+        return fake
+
+    for mod in ("core", "conversations", "members"):
+        monkeypatch.setattr(f"agentnave.{mod}.get_adapter", _get_fake)
+
+    manager = InvocationManager()
+    conv = Conversations(manager, tmp_path / "data")
+    try:
+        started = conv.start_task(
+            InvocationRequest(provider="claude", prompt="turn1", cwd=tmp_path),
+            "restart-order",
+            None,
+            manager_session_id="boss-restart",
+            access="read",
+        )
+        inv1 = started.invocation_id
+        for _ in range(100):
+            if manager.snapshot(inv1).phase.value == "running":
+                break
+            await asyncio.sleep(0.02)
+
+        q1 = await conv.collab.send_to_agent(
+            invocation_id=inv1,
+            mode="queue",
+            manager_session_id="boss-restart",
+            message="queued-1",
+        )
+        q2 = await conv.collab.send_to_agent(
+            invocation_id=inv1,
+            mode="queue",
+            manager_session_id="boss-restart",
+            message="queued-2",
+        )
+        assert q1["queue_depth"] == 1 and q2["queue_depth"] == 2
+
+        # Unsupported steer restarts immediately regardless of fallback='error'/'queue',
+        # placing the steer message ahead of queued-1 and queued-2.
+        receipt = await conv.collab.send_to_agent(
+            invocation_id=inv1,
+            mode="steer",
+            manager_session_id="boss-restart",
+            message="steer-redirect",
+            fallback=fallback_mode,
+        )
+        assert receipt["delivery_status"] == "restarted"
+        assert receipt["takes_effect"] == "restarted_turn"
+        assert receipt["queue_id"]
+        assert "wait" in str(receipt["next"]).lower()
+
+        res1 = await manager.wait(inv1, timeout_seconds=5)
+        assert res1 is not None and res1.status == InvocationStatus.CANCELLED
+        # Boss still needs wait to collect the cancelled turn, so result_read stays False.
+        listing1 = next(x for x in manager.list_invocations() if x.invocation_id == inv1)
+        assert listing1.result_read is False
+
+        cont1 = conv.collab.continuations[inv1]
+        assert cont1["source"] == "steer_restart"
+        assert cont1["queue_id"] == receipt["queue_id"]
+        inv2 = str(cont1["next_invocation_id"])
+
+        res2 = await manager.wait(inv2, timeout_seconds=5)
+        await conv.wait_settled(inv2)
+        assert res2 is not None and res2.status == InvocationStatus.SUCCEEDED
+        assert "steer-redirect" in res2.output
+        assert fake.prepared_requests[1].session_id == "sess-steer-1"
+
+        inv3 = str(conv.collab.continuations[inv2]["next_invocation_id"])
+        res3 = await manager.wait(inv3, timeout_seconds=5)
+        await conv.wait_settled(inv3)
+        assert res3 is not None and "queued-1" in res3.output
+
+        inv4 = str(conv.collab.continuations[inv3]["next_invocation_id"])
+        res4 = await manager.wait(inv4, timeout_seconds=5)
+        await conv.wait_settled(inv4)
+        assert res4 is not None and "queued-2" in res4.output
+        assert conv.restart_safe() is True
+    finally:
+        await manager.shutdown()
+        await conv.close()
+
+
+@pytest.mark.asyncio
+async def test_steer_unsupported_second_steer_during_restart_queues_without_second_cancel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate = tmp_path / "never_releases.txt"
+    script = tmp_path / "hold_for_cancel.py"
+    script.write_text(
+        "import pathlib, sys, time\n"
+        "prompt = sys.stdin.read().strip()\n"
+        f"gate = pathlib.Path({str(gate)!r})\n"
+        "if 'turn1' in prompt:\n"
+        "    while not gate.exists():\n"
+        "        time.sleep(0.02)\n"
+        "print(f'done:{prompt}', flush=True)\n",
+        encoding="utf-8",
+    )
+    fake = _ConfigurableSessionAdapter(allow_steer=False, script=script)
+
+    def _get_fake(_name: str) -> _ConfigurableSessionAdapter:
+        return fake
+
+    for mod in ("core", "conversations", "members"):
+        monkeypatch.setattr(f"agentnave.{mod}.get_adapter", _get_fake)
+
+    manager = InvocationManager()
+    conv = Conversations(manager, tmp_path / "data")
+    try:
+        started = conv.start_task(
+            InvocationRequest(provider="claude", prompt="turn1", cwd=tmp_path),
+            "concurrent-restart",
+            None,
+            manager_session_id="boss-conc",
+            access="read",
+        )
+        inv1 = started.invocation_id
+        for _ in range(100):
+            if manager.snapshot(inv1).phase.value == "running":
+                break
+            await asyncio.sleep(0.02)
+
+        orig_cancel = manager.cancel
+        cancel_entered = asyncio.Event()
+        release_cancel = asyncio.Event()
+        cancel_calls: list[str] = []
+
+        async def gated_cancel(invocation_id: str, *, mark_read: bool = True) -> InvocationResult:
+            cancel_calls.append(invocation_id)
+            cancel_entered.set()
+            await release_cancel.wait()
+            return await orig_cancel(invocation_id, mark_read=mark_read)
+
+        monkeypatch.setattr(manager, "cancel", gated_cancel)
+
+        first = asyncio.create_task(
+            conv.collab.send_to_agent(
+                invocation_id=inv1,
+                mode="steer",
+                manager_session_id="boss-conc",
+                message="restart-1",
+            )
+        )
+        await asyncio.wait_for(cancel_entered.wait(), timeout=5)
+        assert conv.restart_safe() is False
+
+        second = await conv.collab.send_to_agent(
+            invocation_id=inv1,
+            mode="steer",
+            manager_session_id="boss-conc",
+            message="follow-up-2",
+        )
+        assert cancel_calls == [inv1]
+        assert second["delivery_status"] == "queued"
+        assert second["takes_effect"] == "next_turn"
+        assert second["restart_in_progress"] is True
+        assert "already in progress" in str(second["note"])
+
+        release_cancel.set()
+        first_receipt = await asyncio.wait_for(first, timeout=5)
+        assert first_receipt["delivery_status"] == "restarted"
+        assert cancel_calls == [inv1]
+
+        inv2 = str(conv.collab.continuations[inv1]["next_invocation_id"])
+        res2 = await manager.wait(inv2, timeout_seconds=5)
+        await conv.wait_settled(inv2)
+        assert res2 is not None and "restart-1" in res2.output
+
+        inv3 = str(conv.collab.continuations[inv2]["next_invocation_id"])
+        res3 = await manager.wait(inv3, timeout_seconds=5)
+        await conv.wait_settled(inv3)
+        assert res3 is not None and "follow-up-2" in res3.output
+        assert conv.restart_safe() is True
+    finally:
+        await manager.shutdown()
+        await conv.close()
+
+
+@pytest.mark.asyncio
+async def test_steer_unsupported_respects_prompt_and_awaiting_delegates_preconditions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate = tmp_path / "done.txt"
+    script = tmp_path / "blocked_worker.py"
+    script.write_text(
+        "import pathlib, sys, time\n"
+        "prompt = sys.stdin.read().strip()\n"
+        f"gate = pathlib.Path({str(gate)!r})\n"
+        "while not gate.exists():\n"
+        "    time.sleep(0.02)\n"
+        "print(f'done:{prompt}', flush=True)\n",
+        encoding="utf-8",
+    )
+    fake = _ConfigurableSessionAdapter(allow_steer=False, script=script)
+
+    def _get_fake(_name: str) -> _ConfigurableSessionAdapter:
+        return fake
+
+    for mod in ("core", "conversations", "members"):
+        monkeypatch.setattr(f"agentnave.{mod}.get_adapter", _get_fake)
+
+    manager = InvocationManager()
+    conv = Conversations(manager, tmp_path / "data")
+    try:
+        started = conv.start_task(
+            InvocationRequest(provider="claude", prompt="turn1", cwd=tmp_path),
+            "preconditions",
+            None,
+            manager_session_id="boss-pre",
+            access="read",
+        )
+        inv1 = started.invocation_id
+        for _ in range(100):
+            if manager.snapshot(inv1).phase.value == "running":
+                break
+            await asyncio.sleep(0.02)
+
+        rec = manager._records[inv1]  # pyright: ignore[reportPrivateUsage]
+        rec.prompts.receive(NativePrompt("p" * 32, "permission", "Bash", "rm -rf"))
+        with pytest.raises(SteerBlockedByPromptError):
+            await conv.collab.send_to_agent(
+                invocation_id=inv1,
+                mode="steer",
+                manager_session_id="boss-pre",
+                message="blocked by prompt",
+                fallback="error",
+            )
+        assert inv1 in manager.active_ids()
+        queued_prompt = await conv.collab.send_to_agent(
+            invocation_id=inv1,
+            mode="steer",
+            manager_session_id="boss-pre",
+            message="queued during prompt",
+            fallback="queue",
+        )
+        assert queued_prompt["delivery_status"] == "queued"
+        assert "pending" in str(queued_prompt["fallback_reason"]).lower()
+        assert inv1 in manager.active_ids()
+        conv.collab.queue.cancel_all(inv1, "test_cleanup")
+        conv.collab.queue.take_voided(inv1)
+        rec.prompts.prompts["p" * 32].status = "closed"
+
+        manager.set_awaiting_delegates(inv1, True)
+        with pytest.raises(SteerAwaitingDelegatesError):
+            await conv.collab.send_to_agent(
+                invocation_id=inv1,
+                mode="steer",
+                manager_session_id="boss-pre",
+                message="blocked by delegates",
+                fallback="error",
+            )
+        assert inv1 in manager.active_ids()
+        queued_del = await conv.collab.send_to_agent(
+            invocation_id=inv1,
+            mode="steer",
+            manager_session_id="boss-pre",
+            message="queued during delegates",
+            fallback="queue",
+        )
+        assert queued_del["delivery_status"] == "queued"
+        assert "awaiting delegated children" in str(queued_del["fallback_reason"])
+        assert inv1 in manager.active_ids()
+
+        # Normal cancel still voids non-steer_restart queue items.
+        manager.set_awaiting_delegates(inv1, False)
+        await manager.cancel(inv1)
+        await conv.wait_settled(inv1)
+        voided = conv.collab.queue.take_voided(inv1)
+        assert len(voided) == 1 and voided[0]["reason"] == "prior_turn_cancelled"
+        assert conv.restart_safe() is True
+    finally:
+        await manager.shutdown()
+        await conv.close()
+
+
+@pytest.mark.asyncio
+async def test_steer_unsupported_without_session_id_voids_and_reports_in_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mcp.client import Client
+
+    from agentnave import mcp_runtime
+    from agentnave.host import Host
+    from agentnave.mcp_server import mcp
+
+    gate = tmp_path / "done.txt"
+    script = tmp_path / "no_session.py"
+    script.write_text(
+        "import pathlib, time\n"
+        f"gate = pathlib.Path({str(gate)!r})\n"
+        "while not gate.exists():\n"
+        "    time.sleep(0.02)\n",
+        encoding="utf-8",
+    )
+    fake = _ConfigurableSessionAdapter(allow_steer=False, script=script, session_id=None)
+
+    def _get_fake(_name: str) -> _ConfigurableSessionAdapter:
+        return fake
+
+    for mod in ("core", "conversations", "members"):
+        monkeypatch.setattr(f"agentnave.{mod}.get_adapter", _get_fake)
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("AGENTNAVE_HOST_SESSION_ID", "boss-nosess")
+    monkeypatch.setattr(mcp_runtime, "HOST", Host("claude", "env"))
+
+    async with Client(mcp) as client:
+        started = await client.call_tool(
+            "start_agent",
+            {"tasks": [{"provider": "claude", "prompt": "turn1"}], "cwd": str(tmp_path)},
+        )
+        assert not started.is_error, started.content
+        assert started.structured_content is not None
+        inv1 = str(started.structured_content["invocation_id"])
+        assert started.structured_content["supports_steer"] is False
+
+        restarted = await client.call_tool(
+            "send_to_agent",
+            {"invocation_id": inv1, "mode": "steer", "message": "try restart"},
+        )
+        assert not restarted.is_error, restarted.content
+        assert restarted.structured_content is not None
+        assert restarted.structured_content["delivery_status"] == "restarted"
+        assert restarted.structured_content["takes_effect"] == "restarted_turn"
+
+        waited = await client.call_tool("wait", {})
+        assert not waited.is_error, waited.content
+        assert waited.structured_content is not None
+        (update,) = waited.structured_content["updates"]
+        assert update["invocation_id"] == inv1
+        assert update["status"] == "cancelled"
+        assert [item["reason"] for item in update["voided_queue"]] == ["no_resumable_session_id"]
+
+        listed = await client.call_tool("list_invocations", {})
+        assert not listed.is_error and listed.structured_content is not None
+        assert listed.structured_content["restart_safe"] is True
 
 
 def test_worker_cli_subprocess_help() -> None:
