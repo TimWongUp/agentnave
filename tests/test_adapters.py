@@ -212,6 +212,8 @@ def test_codebuddy_adapter_only_passes_transport_and_explicit_options(tmp_path: 
     assert prepared.argv == (
         "codebuddy",
         "--print",
+        "--input-format",
+        "stream-json",
         "--output-format",
         "stream-json",
         "--verbose",
@@ -222,7 +224,11 @@ def test_codebuddy_adapter_only_passes_transport_and_explicit_options(tmp_path: 
         "--effort",
         "high",
     )
-    assert prepared.stdin == b"do the task"
+    assert prepared.stdin is not None and prepared.keep_stdin_open and not prepared.keep_alive
+    assert json.loads(prepared.stdin) == {
+        "type": "user",
+        "message": {"role": "user", "content": [{"type": "text", "text": "do the task"}]},
+    }
 
 
 def test_codebuddy_adapter_parses_documented_result_contract() -> None:

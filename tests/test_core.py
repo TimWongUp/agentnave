@@ -109,6 +109,105 @@ async def test_workbuddy_product_config_does_not_change_child_codebuddy_login(
         await manager.shutdown()
 
 
+_FAKE_CODEBUDDY = """
+import json, os, sys
+with open(os.environ["CB_ARGV"], "a", encoding="utf-8") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\\n")
+first = json.loads(sys.stdin.readline())
+prompt = first["message"]["content"][0]["text"]
+def out(event):
+    print(json.dumps(event), flush=True)
+out({"type": "system", "subtype": "init", "session_id": "cb-session"})
+out({"type": "assistant", "session_id": "cb-session",
+     "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {}}]}})
+done = False
+for line in sys.stdin:
+    frame = json.loads(line)
+    request = frame["request"]
+    text = request["content_blocks"][0]["text"]
+    rid = frame["request_id"]
+    assert request == {"subtype": "steer", "content_blocks": [{"type": "text", "text": text}],
+                       "client_user_message_id": rid}
+    if text == "error":
+        out({"type": "control_response",
+             "response": {"subtype": "error", "request_id": rid, "error": "Session not found"}})
+        continue
+    if done or text in ("idle", "stale"):
+        reason = "idle" if done else text
+        out({"type": "control_response", "response": {"subtype": "success", "request_id": rid,
+             "response": {"session_id": "cb-session", "steered": False, "reason": reason}}})
+        continue
+    out({"type": "control_response", "response": {"subtype": "success", "request_id": rid,
+         "response": {"session_id": "cb-session", "steered": True}}})
+    out({"type": "result", "subtype": "success", "is_error": False,
+         "result": prompt + "->" + text, "session_id": "cb-session"})
+    done = True
+"""
+
+
+@pytest.mark.asyncio
+async def test_codebuddy_live_steer_acks_and_result_ends_the_kept_open_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fake_cli import write_fake_cli
+
+    from agentnave.core import SteerRejectedError
+
+    write_fake_cli(tmp_path, "codebuddy", _FAKE_CODEBUDDY)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    argv_log = tmp_path / "argv.jsonl"
+    monkeypatch.setenv("CB_ARGV", str(argv_log))
+    manager = InvocationManager()
+
+    async def running_tool(invocation: str) -> None:
+        async with asyncio.timeout(10):
+            while (activity := manager.snapshot(invocation).last_activity) is None or (
+                activity.kind != "tool"
+            ):
+                await asyncio.sleep(0.02)
+
+    try:
+        invocation = manager.start(InvocationRequest("codebuddy", "first", tmp_path))
+        assert manager.supports_steer(invocation)
+        await running_tool(invocation)
+        for message, reason in (
+            ("idle", "idle"),
+            ("stale", "stale"),
+            ("error", "Session not found"),
+        ):
+            with pytest.raises(SteerRejectedError, match=reason):
+                await manager.steer(invocation, message)
+        entry = await manager.steer(invocation, "switch")
+        assert entry["delivery_status"] == "delivered_to_runtime"
+        assert entry["provider_ref"] == "cb-session"
+        # The CLI never exits on its own while stdin stays open; its result ends the run.
+        result = await manager.wait(invocation, 10)
+        assert result is not None and result.status is InvocationStatus.SUCCEEDED, result
+        assert result.session_id == "cb-session"
+        assert result.output.endswith("->switch")
+        assert [audit["delivery_status"] for audit in manager.steer_audit(invocation)] == [
+            "delivered_to_runtime"
+        ]
+
+        resumed = manager.start(InvocationRequest("codebuddy", "again", tmp_path, "cb-session"))
+        await running_tool(resumed)
+        entry = await manager.steer(resumed, "more")
+        assert entry["delivery_status"] == "delivered_to_runtime"
+        result = await manager.wait(resumed, 10)
+        assert result is not None and result.status is InvocationStatus.SUCCEEDED, result
+    finally:
+        await manager.shutdown()
+    first, second = (json.loads(line) for line in argv_log.read_text().splitlines())
+    assert first[:5] == [
+        "--print",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+    ]
+    assert "--resume=cb-session" not in first and "--resume=cb-session" in second
+
+
 @pytest.mark.asyncio
 async def test_failed_codex_resume_does_not_reuse_old_turn_model(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
