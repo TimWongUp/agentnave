@@ -1,16 +1,20 @@
-"""Safe local image reading within the caller-declared workspace (ADR-0149 §5).
+r"""Safe local image reading within the caller-declared workspace (ADR-0149 §5).
 
 The workspace (`cwd`) is declared by the caller; the service is not a sandbox and enforces
-guardrails against overly broad directories, symlink escape, credential/data-root denylists,
-special files (FIFOs/devices), and oversized or non-image inputs:
-- Reject overly broad workspaces (filesystem root, home dir, any ancestor of home, drive/UNC root).
-- On Windows, reject UNC/device prefixes, NTFS ADS, reserved names (incl. COM¹–COM³/LPT¹–LPT³),
-  and trailing dot/space components syntactically before any stat/realpath.
-- Fold case on both sides for containment and denylist checks on macOS and Windows; keep Linux
-  case-sensitive.
-- Re-run full containment + denylist resolution right before opening, opening the exact checked
-  path string with O_NOFOLLOW | O_NONBLOCK (POSIX) and verifying S_ISREG + bounded read.
-- Accept only PNG, JPEG, GIF, and WebP by full magic-byte signatures.
+guardrails via filesystem identity `(st_dev, st_ino)` plus pre-stat Windows syntax checks:
+- Before any stat/realpath, reject Windows UNC/device namespaces (`\\?\`, `\\.\`, `\??\`,
+  `/\srv\share`, `\/srv/share`), NTFS ADS, reserved device names (incl. COM¹–COM³/LPT¹–LPT³),
+  trailing dot/space components, and syntactic filesystem/drive roots.
+- Resolve broad-workspace roots (filesystem root, macOS data volume root, home dir and all its
+  ancestors) and denied roots (active data_dir, default ~/.agentnave, credential dirs, and
+  accounts.json registered dirs) to `(st_dev, st_ino)` identities.
+- Walk ancestor `(st_dev, st_ino)` chains for both raw and realpath forms: reject any hit on a
+  denied identity, reject cwd matching any broad identity, and require the workspace identity to
+  appear in the image's strict ancestor chain.
+- Fail closed (ScorePathError without echoing data_dir realpath) if data_dir or accounts.json is
+  unreadable or malformed.
+- Re-verify right before opening, opening the exact checked path with O_NOFOLLOW | O_NONBLOCK
+  (POSIX), verifying S_ISREG + bounded read + full PNG/JPEG/GIF/WebP magic signatures.
 - Echo only the caller-supplied path in errors, never resolved realpaths or symlink targets.
 """
 
@@ -18,21 +22,23 @@ from __future__ import annotations
 
 import errno
 import json
+import ntpath
 import os
-import re
 import stat
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from typing import cast
 
 from agentnave.decision_model import ImageInput
 
+type FileIdentity = tuple[int, int]  # (st_dev, st_ino)
+type StatFn = Callable[[str], os.stat_result]
+
 _HEADER_BYTES = 32
 _CHUNK_BYTES = 64 * 1024
 
-_WINDOWS_DRIVE = re.compile(r"^[A-Za-z]:$")
-_WINDOWS_DRIVE_ROOT = re.compile(r"^[A-Za-z]:[\\/]*$")
 _WINDOWS_RESERVED = frozenset(
     {
         "CON",
@@ -120,33 +126,24 @@ class CheckedImagePath:
     data_dir: Path
     home_dir: Path | None = None
     is_windows: bool | None = None
-    case_insensitive: bool | None = None
-
-
-def _default_case_insensitive() -> bool:
-    return sys.platform in ("darwin", "win32")
-
-
-def _fold_path(path_str: str, *, case_insensitive: bool) -> str:
-    normalized = os.path.normpath(path_str)
-    if case_insensitive:
-        return os.path.normcase(normalized).casefold()
-    return normalized
 
 
 def check_windows_path_syntax(raw_path: str) -> str | None:
-    """Pure check for Windows UNC/device paths, ADS, reserved names, and trailing dots/spaces.
+    """Pure check for Windows UNC/device namespaces, ADS, reserved names, and trailing dots/spaces.
 
-    Returns a short reason when rejected, or None when clean. Callable on any OS for testing.
+    Normalizes '/' to '\\' and uses ntpath.splitdrive so mixed-slash UNC and device prefixes
+    (`/\\srv\\share`, `\\/srv/share`, `\\??\\...`) are rejected before any stat/realpath.
     """
     if not raw_path:
         return "empty path"
-    if raw_path.startswith(("\\\\", "//")):
+    win = raw_path.replace("/", "\\")
+    drive, rest = ntpath.splitdrive(win)
+    if win.startswith(("\\\\", "\\??\\")) or drive.startswith("\\\\"):
         return "Windows UNC and device paths are not allowed"
-    parts = [part for part in re.split(r"[\\/]+", raw_path) if part]
-    for index, part in enumerate(parts):
-        if index == 0 and _WINDOWS_DRIVE.fullmatch(part):
-            continue
+    if drive and rest and not rest.startswith("\\"):
+        return "drive-relative paths and NTFS alternate data streams are not allowed"
+    parts = [part for part in rest.split("\\") if part]
+    for part in parts:
         if ":" in part:
             return "NTFS alternate data streams are not allowed"
         if part in (".", ".."):
@@ -159,17 +156,28 @@ def check_windows_path_syntax(raw_path: str) -> str | None:
     return None
 
 
-def is_path_within_dir(
-    candidate: str, allowed_dir: str, *, case_insensitive: bool | None = None
-) -> bool:
-    """True iff candidate equals allowed_dir or lies strictly inside it (dir + sep prefix)."""
-    ci = _default_case_insensitive() if case_insensitive is None else case_insensitive
-    root = _fold_path(allowed_dir, case_insensitive=ci)
-    target = _fold_path(candidate, case_insensitive=ci)
-    if target == root:
-        return True
-    prefix = root if root.endswith(os.sep) else root + os.sep
-    return target.startswith(prefix)
+def _check_path_syntax(raw_path: str, *, is_windows: bool, label: str) -> None:
+    if not raw_path or any(ord(ch) < 0x20 or ch == "\x00" for ch in raw_path):
+        raise ScorePathError(f"Invalid {label}.")
+    if is_windows:
+        if reason := check_windows_path_syntax(raw_path):
+            raise ScorePathError(f"Rejected {label}: {reason}.")
+        return
+    normalized_slashes = raw_path.replace("/", "\\")
+    if normalized_slashes.startswith(("\\\\", "\\??\\")):
+        raise ScorePathError(f"Rejected {label}: UNC and device paths are not allowed.")
+
+
+def _check_workspace_root_syntax(cwd: str, *, is_windows: bool) -> None:
+    """Reject syntactic filesystem or drive roots before calling stat/realpath."""
+    if is_windows:
+        win = cwd.replace("/", "\\")
+        drive, rest = ntpath.splitdrive(win)
+        if drive and rest.strip("\\") == "":
+            raise ScorePathError("cwd is too broad: drive root is not allowed.")
+    normalized = os.path.normpath(cwd)
+    if normalized in ("/", "\\") or os.path.dirname(normalized) == normalized:
+        raise ScorePathError("cwd is too broad: filesystem root is not allowed.")
 
 
 def _is_denied_filename(path_str: str) -> bool:
@@ -182,93 +190,139 @@ def _is_denied_filename(path_str: str) -> bool:
     return ext in _DENIED_EXTENSIONS
 
 
+def _identity_of(
+    path: str | Path,
+    *,
+    stat_fn: StatFn = os.stat,
+    fail_on_os_error: str | None = None,
+) -> FileIdentity | None:
+    """Return `(st_dev, st_ino)` for path, None if missing, or raise ScorePathError on error."""
+    try:
+        st = stat_fn(str(path))
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError:
+        if fail_on_os_error is not None:
+            raise ScorePathError(fail_on_os_error) from None
+        return None
+    if st.st_ino == 0:
+        return None
+    return (st.st_dev, st.st_ino)
+
+
+def _walk_ancestor_identities(
+    path: str | Path,
+    *,
+    stat_fn: StatFn = os.stat,
+    fail_on_os_error: str | None = None,
+) -> list[FileIdentity]:
+    """Walk from path up to filesystem root collecting `(st_dev, st_ino)` of existing levels."""
+    identities: list[FileIdentity] = []
+    cur = os.path.abspath(str(path))
+    while True:
+        ident = _identity_of(cur, stat_fn=stat_fn, fail_on_os_error=fail_on_os_error)
+        if ident is not None and ident not in identities:
+            identities.append(ident)
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    return identities
+
+
 def _registered_account_dirs(data_dir: Path, home_dir: Path) -> list[Path]:
-    """Read registered external account dirs from accounts.json (both active and default roots)."""
+    """Read registered external account dirs from accounts.json; fail closed on bad/unreadable data."""
     found: list[Path] = []
-    seen_files: set[str] = set()
+    seen_bases: set[str] = set()
     for base in (data_dir, home_dir / ".agentnave"):
-        accounts_path = base / "accounts.json"
-        key = str(accounts_path)
-        if key in seen_files or not accounts_path.is_file() or accounts_path.is_symlink():
+        base_key = os.path.abspath(str(base))
+        if base_key in seen_bases:
             continue
-        seen_files.add(key)
+        seen_bases.add(base_key)
+        accounts_path = base / "accounts.json"
+        try:
+            info = os.lstat(accounts_path)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            raise ScorePathError(
+                "Unable to verify registered account directories; refusing local image access."
+            ) from None
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+            raise ScorePathError("Invalid accounts.json; refusing local image access.")
         try:
             raw: object = json.loads(accounts_path.read_text(encoding="utf-8"))
         except (OSError, ValueError, RecursionError):
-            continue
-        if not isinstance(raw, dict):
-            continue
-        entries = cast(dict[str, object], raw).get("accounts")
-        if not isinstance(entries, list):
-            continue
-        for entry in cast(list[object], entries):
-            if isinstance(entry, dict):
-                dir_val = cast(dict[str, object], entry).get("dir")
-                if isinstance(dir_val, str) and dir_val.strip():
-                    found.append(Path(dir_val.strip()))
+            raise ScorePathError(
+                "Invalid or unreadable accounts.json; refusing local image access."
+            ) from None
+        if (
+            not isinstance(raw, dict)
+            or cast(dict[str, object], raw).get("version") != 1
+            or type(cast(dict[str, object], raw).get("version")) is not int
+            or not isinstance(cast(dict[str, object], raw).get("accounts"), list)
+        ):
+            raise ScorePathError("Invalid accounts.json; refusing local image access.")
+        for entry in cast(list[object], cast(dict[str, object], raw)["accounts"]):
+            if not isinstance(entry, dict):
+                raise ScorePathError("Invalid accounts.json; refusing local image access.")
+            dir_val = cast(dict[str, object], entry).get("dir")
+            if not isinstance(dir_val, str) or not dir_val.strip():
+                raise ScorePathError("Invalid accounts.json; refusing local image access.")
+            found.append(Path(dir_val.strip()))
     return found
 
 
-def _denied_roots(data_dir: Path, home_dir: Path, *, case_insensitive: bool) -> list[str]:
-    candidates: list[Path] = [data_dir]
+def _broad_workspace_identities(home_dir: Path, *, stat_fn: StatFn = os.stat) -> set[FileIdentity]:
+    """Identities of filesystem roots, macOS data volume root, home_dir, and all its ancestors."""
+    broad: set[FileIdentity] = set()
+    for variant in (os.path.abspath(str(home_dir)), os.path.realpath(str(home_dir))):
+        broad.update(_walk_ancestor_identities(variant, stat_fn=stat_fn))
+    if root_id := _identity_of(os.path.abspath(os.sep), stat_fn=stat_fn):
+        broad.add(root_id)
+    if sys.platform == "darwin":
+        if data_vol_id := _identity_of("/System/Volumes/Data", stat_fn=stat_fn):
+            broad.add(data_vol_id)
+    return broad
+
+
+def _denied_identities(
+    data_dir: Path, home_dir: Path, *, stat_fn: StatFn = os.stat
+) -> set[FileIdentity]:
+    """Identities of data_dir, default ~/.agentnave, credential dirs, and registered accounts."""
+    denied: set[FileIdentity] = set()
+    # Active data_dir: fail closed if unreadable (e.g. PermissionError), skip if not created yet.
+    if data_id := _identity_of(
+        data_dir,
+        stat_fn=stat_fn,
+        fail_on_os_error="Unable to verify AgentNave data directory; refusing local image access.",
+    ):
+        denied.add(data_id)
     for parts in _DENIED_HOME_DIRS:
-        candidates.append(home_dir.joinpath(*parts))
-    candidates.extend(_registered_account_dirs(data_dir, home_dir))
-    roots: list[str] = []
-    seen: set[str] = set()
-    for item in candidates:
-        for variant in (os.path.abspath(str(item)), os.path.realpath(str(item))):
-            key = _fold_path(variant, case_insensitive=case_insensitive)
-            if key not in seen:
-                seen.add(key)
-                roots.append(variant)
-    return roots
+        if ident := _identity_of(home_dir.joinpath(*parts), stat_fn=stat_fn):
+            denied.add(ident)
+    for account_dir in _registered_account_dirs(data_dir, home_dir):
+        if ident := _identity_of(
+            account_dir,
+            stat_fn=stat_fn,
+            fail_on_os_error=(
+                "Unable to verify registered account directory; refusing local image access."
+            ),
+        ):
+            denied.add(ident)
+    return denied
 
 
-def is_denied_path(
-    path_str: str,
-    *,
-    data_dir: Path,
-    home_dir: Path | None = None,
-    case_insensitive: bool | None = None,
-) -> bool:
-    """True when path_str hits data_root, default ~/.agentnave, credential dirs, accounts, or keys."""
-    if _is_denied_filename(path_str):
-        return True
-    ci = _default_case_insensitive() if case_insensitive is None else case_insensitive
-    resolved_home = Path.home() if home_dir is None else home_dir
-    for root in _denied_roots(data_dir, resolved_home, case_insensitive=ci):
-        if is_path_within_dir(path_str, root, case_insensitive=ci):
+def _has_denied_component(path_str: str) -> bool:
+    cur = os.path.abspath(path_str)
+    while True:
+        if _is_denied_filename(cur):
             return True
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
     return False
-
-
-def check_workspace_too_broad(
-    workspace_path: str,
-    *,
-    home_dir: Path | None = None,
-    is_windows: bool | None = None,
-    case_insensitive: bool | None = None,
-) -> str | None:
-    """Reject filesystem root, Windows drive/UNC roots, home dir, and any ancestor of home."""
-    windows = os.name == "nt" if is_windows is None else is_windows
-    ci = _default_case_insensitive() if case_insensitive is None else case_insensitive
-    if workspace_path.startswith(("\\\\", "//")):
-        return "cwd must not be a UNC or device path"
-    if windows:
-        if _WINDOWS_DRIVE_ROOT.fullmatch(workspace_path.strip()):
-            return "cwd is too broad: drive root is not allowed"
-        win_path = PureWindowsPath(workspace_path)
-        if win_path.drive and len(win_path.parts) <= 1:
-            return "cwd is too broad: drive root is not allowed"
-    normalized = os.path.normpath(workspace_path)
-    if normalized in ("/", "\\") or os.path.dirname(normalized) == normalized:
-        return "cwd is too broad: filesystem root is not allowed"
-    resolved_home = Path.home() if home_dir is None else home_dir
-    for home_variant in (os.path.abspath(str(resolved_home)), os.path.realpath(str(resolved_home))):
-        if is_path_within_dir(home_variant, normalized, case_insensitive=ci):
-            return "cwd is too broad: home directory and its parent directories are not allowed"
-    return None
 
 
 def detect_image_mime(header: bytes) -> str | None:
@@ -329,52 +383,65 @@ def _format_size_mb(size_bytes: int) -> str:
     return f"{mb:.0f} MiB" if mb.is_integer() else f"{mb:.1f} MiB"
 
 
+def _validate_workspace_identity(
+    cwd: str,
+    *,
+    data_dir: Path | None = None,
+    home_dir: Path | None = None,
+    is_windows: bool | None = None,
+    stat_fn: StatFn = os.stat,
+) -> tuple[str, FileIdentity, set[FileIdentity]]:
+    """Validate cwd by syntax + `(st_dev, st_ino)` broad/denylist checks; return (realpath, id, denied)."""
+    windows = os.name == "nt" if is_windows is None else is_windows
+    _check_path_syntax(cwd, is_windows=windows, label="cwd")
+    _check_workspace_root_syntax(cwd, is_windows=windows)
+    if not os.path.isabs(cwd):
+        raise ScorePathError("cwd must be an absolute existing directory.")
+    try:
+        info = stat_fn(cwd)
+    except OSError:
+        raise ScorePathError("cwd must be an absolute existing directory.") from None
+    if not stat.S_ISDIR(info.st_mode) or info.st_ino == 0:
+        raise ScorePathError("cwd must be an absolute existing directory.")
+
+    resolved_home = Path.home() if home_dir is None else home_dir
+    broad_ids = _broad_workspace_identities(resolved_home, stat_fn=stat_fn)
+    denied_ids = (
+        _denied_identities(data_dir, resolved_home, stat_fn=stat_fn)
+        if data_dir is not None
+        else set[FileIdentity]()
+    )
+    raw_abs = os.path.abspath(cwd)
+    resolved = os.path.realpath(raw_abs)
+    cwd_id: FileIdentity = (info.st_dev, info.st_ino)
+    resolved_id = _identity_of(resolved, stat_fn=stat_fn)
+    if cwd_id in broad_ids or (resolved_id is not None and resolved_id in broad_ids):
+        raise ScorePathError(
+            "cwd is too broad: filesystem root, home directory, and its ancestors are not allowed."
+        )
+    for candidate in (raw_abs, resolved):
+        if _has_denied_component(candidate):
+            raise ScorePathError("Access denied for cwd.")
+        chain = _walk_ancestor_identities(
+            candidate, stat_fn=stat_fn, fail_on_os_error="Access denied for cwd."
+        )
+        if any(ident in denied_ids for ident in chain):
+            raise ScorePathError("Access denied for cwd.")
+    return resolved, cwd_id if resolved_id is None else resolved_id, denied_ids
+
+
 def validate_workspace_dir(
     cwd: str,
     *,
     data_dir: Path | None = None,
     home_dir: Path | None = None,
     is_windows: bool | None = None,
-    case_insensitive: bool | None = None,
+    stat_fn: StatFn = os.stat,
 ) -> str:
     """Validate syntax, broadness, denylist, and existence of cwd before returning realpath."""
-    if not cwd or any(ord(ch) < 0x20 or ch == "\x00" for ch in cwd):
-        raise ScorePathError("cwd must be an absolute existing directory.")
-    windows = os.name == "nt" if is_windows is None else is_windows
-    ci = _default_case_insensitive() if case_insensitive is None else case_insensitive
-    # Syntax checks run BEFORE any stat/realpath to prevent UNC/device probing.
-    if windows:
-        reason = check_windows_path_syntax(cwd)
-        if reason is not None:
-            raise ScorePathError(f"Rejected cwd: {reason}.")
-    elif cwd.startswith(("\\\\", "//")):
-        raise ScorePathError("Rejected cwd: UNC and device paths are not allowed.")
-    if not os.path.isabs(cwd):
-        raise ScorePathError("cwd must be an absolute existing directory.")
-    raw_abs = os.path.abspath(cwd)
-    if broad := check_workspace_too_broad(
-        raw_abs, home_dir=home_dir, is_windows=windows, case_insensitive=ci
-    ):
-        raise ScorePathError(f"{broad}.")
-    if data_dir is not None and is_denied_path(
-        raw_abs, data_dir=data_dir, home_dir=home_dir, case_insensitive=ci
-    ):
-        raise ScorePathError("Access denied for cwd.")
-    try:
-        info = os.stat(cwd)
-    except OSError:
-        raise ScorePathError("cwd must be an absolute existing directory.") from None
-    if not stat.S_ISDIR(info.st_mode):
-        raise ScorePathError("cwd must be an absolute existing directory.")
-    resolved = os.path.realpath(raw_abs)
-    if broad := check_workspace_too_broad(
-        resolved, home_dir=home_dir, is_windows=windows, case_insensitive=ci
-    ):
-        raise ScorePathError(f"{broad}.")
-    if data_dir is not None and is_denied_path(
-        resolved, data_dir=data_dir, home_dir=home_dir, case_insensitive=ci
-    ):
-        raise ScorePathError("Access denied for cwd.")
+    resolved, _cwd_id, _denied = _validate_workspace_identity(
+        cwd, data_dir=data_dir, home_dir=home_dir, is_windows=is_windows, stat_fn=stat_fn
+    )
     return resolved
 
 
@@ -385,41 +452,37 @@ def _resolve_verified_path(
     data_dir: Path,
     home_dir: Path | None,
     is_windows: bool | None,
-    case_insensitive: bool | None,
+    stat_fn: StatFn = os.stat,
 ) -> str:
-    if not caller_path or any(ord(ch) < 0x20 or ch == "\x00" for ch in caller_path):
-        raise ScorePathError(f"Invalid image path: {caller_path!r}.")
     windows = os.name == "nt" if is_windows is None else is_windows
-    ci = _default_case_insensitive() if case_insensitive is None else case_insensitive
-    # Syntax checks run BEFORE any stat/realpath.
-    if windows:
-        reason = check_windows_path_syntax(caller_path)
-        if reason is not None:
-            raise ScorePathError(f"Rejected image path {caller_path!r}: {reason}.")
-    elif caller_path.startswith(("\\\\", "//")):
-        raise ScorePathError(
-            f"Rejected image path {caller_path!r}: UNC and device paths are not allowed."
-        )
-    allowed_real = validate_workspace_dir(
-        workspace_dir,
-        data_dir=data_dir,
-        home_dir=home_dir,
-        is_windows=windows,
-        case_insensitive=ci,
+    _check_path_syntax(caller_path, is_windows=windows, label=f"image path {caller_path!r}")
+    _allowed_real, workspace_id, denied_ids = _validate_workspace_identity(
+        workspace_dir, data_dir=data_dir, home_dir=home_dir, is_windows=windows, stat_fn=stat_fn
     )
     raw_abs = (
         os.path.abspath(caller_path)
         if os.path.isabs(caller_path)
         else os.path.abspath(os.path.join(os.path.abspath(workspace_dir), caller_path))
     )
-    if is_denied_path(raw_abs, data_dir=data_dir, home_dir=home_dir, case_insensitive=ci):
-        raise ScorePathError(f"Access denied for image path: {caller_path!r}.")
     checked_path = os.path.realpath(raw_abs)
-    if is_denied_path(checked_path, data_dir=data_dir, home_dir=home_dir, case_insensitive=ci):
+
+    if _has_denied_component(raw_abs) or _has_denied_component(checked_path):
         raise ScorePathError(f"Access denied for image path: {caller_path!r}.")
-    if not is_path_within_dir(checked_path, allowed_real, case_insensitive=ci) or _fold_path(
-        checked_path, case_insensitive=ci
-    ) == _fold_path(allowed_real, case_insensitive=ci):
+    deny_msg = f"Access denied for image path: {caller_path!r}."
+    raw_chain = _walk_ancestor_identities(raw_abs, stat_fn=stat_fn, fail_on_os_error=deny_msg)
+    if any(ident in denied_ids for ident in raw_chain):
+        raise ScorePathError(deny_msg)
+    checked_chain = _walk_ancestor_identities(
+        checked_path, stat_fn=stat_fn, fail_on_os_error=deny_msg
+    )
+    if any(ident in denied_ids for ident in checked_chain):
+        raise ScorePathError(deny_msg)
+
+    target_id = _identity_of(checked_path, stat_fn=stat_fn, fail_on_os_error=deny_msg)
+    parent_chain = _walk_ancestor_identities(
+        os.path.dirname(checked_path), stat_fn=stat_fn, fail_on_os_error=deny_msg
+    )
+    if target_id == workspace_id or workspace_id not in parent_chain:
         raise ScorePathError(f"Image path is outside the allowed workspace: {caller_path!r}.")
     return checked_path
 
@@ -434,7 +497,7 @@ def check_image_path(
     source_name: str,
     home_dir: Path | None = None,
     is_windows: bool | None = None,
-    case_insensitive: bool | None = None,
+    stat_fn: StatFn = os.stat,
 ) -> CheckedImagePath:
     """Verify caller_path is a readable, allowed local image inside workspace_dir.
 
@@ -446,7 +509,7 @@ def check_image_path(
         data_dir=data_dir,
         home_dir=home_dir,
         is_windows=is_windows,
-        case_insensitive=case_insensitive,
+        stat_fn=stat_fn,
     )
     fd = _open_nofollow_readonly(checked_path, caller_path)
     try:
@@ -481,7 +544,6 @@ def check_image_path(
         data_dir=data_dir,
         home_dir=home_dir,
         is_windows=is_windows,
-        case_insensitive=case_insensitive,
     )
 
 
@@ -492,14 +554,13 @@ def read_checked_image(
     allowed_mimes: frozenset[str],
     source_name: str,
 ) -> ImageInput:
-    """Re-verify containment + denylist, then open the exact checked path with O_NOFOLLOW | O_NONBLOCK."""
+    """Re-verify containment + denylist by file identity, then open exact checked path with O_NOFOLLOW."""
     checked_path = _resolve_verified_path(
         checked.caller_path,
         checked.workspace_dir,
         data_dir=checked.data_dir,
         home_dir=checked.home_dir,
         is_windows=checked.is_windows,
-        case_insensitive=checked.case_insensitive,
     )
     fd = _open_nofollow_readonly(checked_path, checked.caller_path)
     try:

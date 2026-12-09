@@ -9,6 +9,7 @@ import os
 import sys
 import threading
 import time
+import unicodedata
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -47,10 +48,7 @@ from agentnave.score_paths import (
     ScorePathError,
     check_image_path,
     check_windows_path_syntax,
-    check_workspace_too_broad,
     detect_image_mime,
-    is_denied_path,
-    is_path_within_dir,
     read_checked_image,
     validate_workspace_dir,
 )
@@ -283,10 +281,7 @@ def test_path_boundary_prefix_trap_symlinks_denylist_and_size(tmp_path: Path) ->
     data_dir.mkdir()
     (home_dir / ".ssh").mkdir(parents=True)
 
-    # CVE-2025-53110 prefix trap: /a/foo must NOT contain /a/foobar/a.png.
-    assert is_path_within_dir(str(workspace / "a.png"), str(workspace)) is True
-    assert is_path_within_dir(str(sibling / "a.png"), str(workspace)) is False
-
+    # Prefix trap: /a/foo must NOT contain /a/foobar/leak.png (checked by (st_dev, st_ino) chain).
     sibling_img = sibling / "leak.png"
     sibling_img.write_bytes(PNG_BYTES)
     with pytest.raises(ScorePathError) as trap_err:
@@ -348,25 +343,34 @@ def test_path_boundary_prefix_trap_symlinks_denylist_and_size(tmp_path: Path) ->
     # Denylist: data_root, ~/.ssh, decision-keys.json, .env, *.pem (both raw and symlink target).
     ssh_file = home_dir / ".ssh" / "id_ed25519"
     ssh_file.write_bytes(PNG_BYTES)
-    assert is_denied_path(str(ssh_file), data_dir=data_dir, home_dir=home_dir) is True
-    assert is_denied_path(
-        str(data_dir / "decision-keys.json"), data_dir=data_dir, home_dir=home_dir
-    )
-    assert is_denied_path(str(workspace / ".env.local"), data_dir=data_dir, home_dir=home_dir)
-    assert is_denied_path(str(workspace / "tls.pem"), data_dir=data_dir, home_dir=home_dir)
-
+    ssh_link = workspace / "ssh_alias.png"
+    ssh_link.symlink_to(ssh_file)
+    for bad_path in ("ssh_alias.png", str(data_dir / "decision-keys.json")):
+        with pytest.raises(ScorePathError, match="Access denied"):
+            check_image_path(
+                bad_path,
+                str(workspace),
+                data_dir=data_dir,
+                max_bytes=1024 * 1024,
+                allowed_mimes=frozenset({"image/png"}),
+                source_name="gemini",
+                home_dir=home_dir,
+            )
+    env_in_ws = workspace / ".env.local"
+    env_in_ws.write_bytes(PNG_BYTES)
     pem_in_ws = workspace / "cert.pem"
     pem_in_ws.write_bytes(PNG_BYTES)
-    with pytest.raises(ScorePathError, match="Access denied"):
-        check_image_path(
-            "cert.pem",
-            str(workspace),
-            data_dir=data_dir,
-            max_bytes=1024 * 1024,
-            allowed_mimes=frozenset({"image/png"}),
-            source_name="gemini",
-            home_dir=home_dir,
-        )
+    for secret_name in (".env.local", "cert.pem"):
+        with pytest.raises(ScorePathError, match="Access denied"):
+            check_image_path(
+                secret_name,
+                str(workspace),
+                data_dir=data_dir,
+                max_bytes=1024 * 1024,
+                allowed_mimes=frozenset({"image/png"}),
+                source_name="gemini",
+                home_dir=home_dir,
+            )
 
     # Oversized image rejected before reading entire file into memory.
     big = workspace / "big.png"
@@ -452,64 +456,106 @@ def test_broad_workspace_case_folding_denylist_signatures_and_fifo(tmp_path: Pat
         encoding="utf-8",
     )
 
-    # 1. Overly broad workspaces rejected: /, home, parent of home, Windows drive root, UNC root.
-    assert check_workspace_too_broad("/", home_dir=home_dir) is not None
-    assert check_workspace_too_broad(str(home_dir), home_dir=home_dir) is not None
-    assert check_workspace_too_broad(str(home_dir.parent), home_dir=home_dir) is not None
-    assert check_workspace_too_broad(r"C:\\", home_dir=home_dir, is_windows=True) is not None
-    assert check_workspace_too_broad("C:/", home_dir=home_dir, is_windows=True) is not None
-    assert (
-        check_workspace_too_broad(r"\\server\share", home_dir=home_dir, is_windows=True) is not None
-    )
+    # 1. Overly broad workspaces rejected by identity/syntax: /, home, parent of home, drive/UNC root.
+    for broad_dir in ("/", str(home_dir), str(home_dir.parent)):
+        with pytest.raises(ScorePathError, match="too broad"):
+            validate_workspace_dir(broad_dir, data_dir=data_dir, home_dir=home_dir)
+    for win_broad in (r"C:\\", "C:/"):
+        with pytest.raises(ScorePathError, match="too broad"):
+            validate_workspace_dir(win_broad, data_dir=data_dir, home_dir=home_dir, is_windows=True)
+    for win_unc in (r"\\server\share", r"/\server\share", r"\/server/share", r"\??\C:\work"):
+        with pytest.raises(ScorePathError, match="UNC"):
+            validate_workspace_dir(win_unc, data_dir=data_dir, home_dir=home_dir, is_windows=True)
     home_link = tmp_path / "home_alias"
     home_link.symlink_to(home_dir)
     with pytest.raises(ScorePathError, match="too broad"):
         validate_workspace_dir(str(home_link), data_dir=data_dir, home_dir=home_dir)
 
-    # 2. Case-folding on macOS/Windows vs case-sensitive on Linux.
-    assert is_denied_path(
-        str(home_dir / ".SSH" / "pic.png"),
-        data_dir=data_dir,
-        home_dir=home_dir,
-        case_insensitive=True,
-    )
-    assert is_denied_path(
-        str(home_dir / ".AgentNave" / "pic.png"),
-        data_dir=data_dir,
-        home_dir=home_dir,
-        case_insensitive=True,
-    )
-    assert not is_denied_path(
-        str(home_dir / ".SSH" / "pic.png"),
-        data_dir=data_dir,
-        home_dir=home_dir,
-        case_insensitive=False,
-    )
-    assert is_path_within_dir("/Work/Sub/a.png", "/work/sub", case_insensitive=True) is True
-    assert is_path_within_dir("/Work/Sub/a.png", "/work/sub", case_insensitive=False) is False
-    ssh_upper = home_dir / ".SSH"
-    ssh_upper.mkdir(exist_ok=True)
+    # 2. Identity-based checks defeat macOS firmlinks, case variants, and NFC/NFD paths.
+    ssh_dir = home_dir / ".ssh"
+    ssh_dir.mkdir(exist_ok=True)
+    ssh_img = ssh_dir / "pic.png"
+    ssh_img.write_bytes(PNG_BYTES)
+
+    # Simulate a macOS firmlink (/System/Volumes/Data/...) or alias sharing (st_dev, st_ino).
+    firmlink_home = tmp_path / "firmlink_data" / "Users" / "alice"
+    firmlink_ssh = firmlink_home / ".ssh"
+    firmlink_ssh.mkdir(parents=True)
+    firmlink_img = firmlink_ssh / "pic.png"
+    firmlink_img.write_bytes(PNG_BYTES)
+    home_stat = os.stat(home_dir)
+    ssh_stat = os.stat(ssh_dir)
+
+    def firmlink_stat(path: str) -> os.stat_result:
+        norm = os.path.normpath(path)
+        if norm == os.path.normpath(str(firmlink_home)):
+            return home_stat
+        if norm == os.path.normpath(str(firmlink_ssh)):
+            return ssh_stat
+        return os.stat(path)
+
+    with pytest.raises(ScorePathError, match="too broad"):
+        validate_workspace_dir(
+            str(firmlink_home), data_dir=data_dir, home_dir=home_dir, stat_fn=firmlink_stat
+        )
     with pytest.raises(ScorePathError, match="Access denied"):
         validate_workspace_dir(
-            str(ssh_upper), data_dir=data_dir, home_dir=home_dir, case_insensitive=True
+            str(firmlink_ssh), data_dir=data_dir, home_dir=home_dir, stat_fn=firmlink_stat
         )
+
+    # Alternate path to the same directory (e.g. macOS /var vs /private/var) shares (st_dev, st_ino).
+    ws_proj = home_dir / "proj_real"
+    ws_proj.mkdir()
+    nfc_dir = ws_proj / unicodedata.normalize("NFC", "caf\u00e9")
+    nfc_dir.mkdir()
+    nfc_img = nfc_dir / "shot.png"
+    nfc_img.write_bytes(PNG_BYTES)
+    if sys.platform == "darwin":
+        # APFS treats NFC and NFD as the same (st_dev, st_ino); also verify /var vs /private/var.
+        nfd_rel = unicodedata.normalize("NFD", "caf\u00e9") + "/shot.png"
+        checked_nfd = check_image_path(
+            nfd_rel,
+            str(ws_proj),
+            data_dir=data_dir,
+            max_bytes=1024 * 1024,
+            allowed_mimes=frozenset({"image/png"}),
+            source_name="gemini",
+            home_dir=home_dir,
+        )
+        assert checked_nfd.mime_type == "image/png"
+        # Case-insensitive APFS: ~/.SSH shares identity with ~/.ssh and is rejected automatically.
+        with pytest.raises(ScorePathError, match="Access denied"):
+            validate_workspace_dir(str(home_dir / ".SSH"), data_dir=data_dir, home_dir=home_dir)
+        ws_str = str(ws_proj)
+        if ws_str.startswith("/private/var/"):
+            alt_ws = ws_str.removeprefix("/private")
+            checked_alt = check_image_path(
+                str(nfc_img),
+                alt_ws,
+                data_dir=data_dir,
+                max_bytes=1024 * 1024,
+                allowed_mimes=frozenset({"image/png"}),
+                source_name="gemini",
+                home_dir=home_dir,
+            )
+            assert checked_alt.mime_type == "image/png"
 
     # 3. Expanded denylist: AI CLI dirs, Keychains, default ~/.agentnave, registered account dir.
     for rel in (
-        ".codex/auth.png",
-        ".claude/pic.png",
-        ".gemini/pic.png",
-        ".aws/pic.png",
-        ".gnupg/pic.png",
-        "Library/Keychains/pic.png",
-        ".agentnave/pic.png",
+        ".codex",
+        ".claude",
+        ".gemini",
+        ".aws",
+        ".gnupg",
+        "Library/Keychains",
+        ".agentnave",
     ):
-        assert is_denied_path(
-            str(home_dir / rel), data_dir=data_dir, home_dir=home_dir, case_insensitive=True
-        ), rel
-    assert is_denied_path(
-        str(ext_account / "pic.png"), data_dir=data_dir, home_dir=home_dir, case_insensitive=True
-    )
+        denied_dir = home_dir / rel
+        denied_dir.mkdir(parents=True, exist_ok=True)
+        with pytest.raises(ScorePathError, match="Access denied"):
+            validate_workspace_dir(str(denied_dir), data_dir=data_dir, home_dir=home_dir)
+    with pytest.raises(ScorePathError, match="Access denied"):
+        validate_workspace_dir(str(ext_account), data_dir=data_dir, home_dir=home_dir)
 
     # 6. Full image signatures: PNG/JPEG/GIF/WebP accepted; BMP/TIFF/weak headers rejected.
     assert detect_image_mime(PNG_BYTES) == "image/png"
@@ -539,15 +585,85 @@ def test_broad_workspace_case_folding_denylist_signatures_and_fifo(tmp_path: Pat
             )
 
 
+def test_accounts_json_corrupt_or_unreadable_fails_closed(tmp_path: Path) -> None:
+    home_dir = tmp_path / "home"
+    ws = home_dir / "proj"
+    ws.mkdir(parents=True)
+    img = ws / "ok.png"
+    img.write_bytes(PNG_BYTES)
+
+    # Corrupt accounts.json -> ScorePathError without leaking data_dir realpath.
+    bad_data = tmp_path / "secret_data_root_bad"
+    bad_data.mkdir()
+    (bad_data / "accounts.json").write_text("{not valid json", encoding="utf-8")
+    with pytest.raises(ScorePathError) as bad_err:
+        check_image_path(
+            "ok.png",
+            str(ws),
+            data_dir=bad_data,
+            max_bytes=1024 * 1024,
+            allowed_mimes=frozenset({"image/png"}),
+            source_name="gemini",
+            home_dir=home_dir,
+        )
+    assert "secret_data_root_bad" not in str(bad_err.value)
+
+    # Wrong schema in accounts.json -> ScorePathError without leaking data_dir realpath.
+    (bad_data / "accounts.json").write_text(json.dumps({"version": 1, "accounts": [{}]}), "utf-8")
+    with pytest.raises(ScorePathError) as schema_err:
+        check_image_path(
+            "ok.png",
+            str(ws),
+            data_dir=bad_data,
+            max_bytes=1024 * 1024,
+            allowed_mimes=frozenset({"image/png"}),
+            source_name="gemini",
+            home_dir=home_dir,
+        )
+    assert "secret_data_root_bad" not in str(schema_err.value)
+
+    # Unreadable data_dir -> ScorePathError (never raw PermissionError) and no path leak.
+    if sys.platform != "win32" and os.geteuid() != 0:
+        locked_data = tmp_path / "secret_locked_data"
+        locked_data.mkdir()
+        (locked_data / "accounts.json").write_text(
+            json.dumps({"version": 1, "accounts": []}), encoding="utf-8"
+        )
+        locked_data.chmod(0o000)
+        try:
+            with pytest.raises(ScorePathError) as perm_err:
+                check_image_path(
+                    "ok.png",
+                    str(ws),
+                    data_dir=locked_data,
+                    max_bytes=1024 * 1024,
+                    allowed_mimes=frozenset({"image/png"}),
+                    source_name="gemini",
+                    home_dir=home_dir,
+                )
+            assert "secret_locked_data" not in str(perm_err.value)
+        finally:
+            locked_data.chmod(0o700)
+
+
 def test_windows_path_syntax_pure_checks() -> None:
     assert check_windows_path_syntax(r"C:\work\photos\cat.png") is None
     assert check_windows_path_syntax("photos/cat.png") is None
     assert check_windows_path_syntax(r"photos\cat.png:hidden_stream") is not None
     assert check_windows_path_syntax("cat.png:$DATA") is not None
-    assert check_windows_path_syntax(r"\\?\C:\work\cat.png") is not None
-    assert check_windows_path_syntax(r"\\.\NUL") is not None
-    assert check_windows_path_syntax(r"\\server\share\cat.png") is not None
-    assert check_windows_path_syntax("//server/share/cat.png") is not None
+    assert check_windows_path_syntax("a:stream") is not None
+    assert check_windows_path_syntax("C:relative.png") is not None
+    for unc_or_dev in (
+        r"\\?\C:\work\cat.png",
+        r"\\.\NUL",
+        r"\??\C:\work\cat.png",
+        "/??/C:/work/cat.png",
+        r"\\server\share\cat.png",
+        "//server/share/cat.png",
+        r"/\srv\share\a.png",
+        r"\/srv/share/a.png",
+    ):
+        assert check_windows_path_syntax(unc_or_dev) is not None, unc_or_dev
     for reserved in (
         "CON",
         "con.png",
@@ -567,9 +683,10 @@ def test_windows_path_syntax_pure_checks() -> None:
         assert check_windows_path_syntax(f"dir/{reserved}") is not None, reserved
     assert check_windows_path_syntax("dir/photo.png ") is not None
     assert check_windows_path_syntax("dir/photo.") is not None
-    # cwd UNC path rejected syntactically before any stat/realpath.
-    with pytest.raises(ScorePathError, match="UNC"):
-        validate_workspace_dir(r"\\attacker\share", is_windows=True)
+    # cwd UNC / mixed-slash / device paths rejected syntactically before any stat/realpath.
+    for bad_cwd in (r"\\attacker\share", r"/\srv\share", r"\/srv/share", r"\??\C:\work"):
+        with pytest.raises(ScorePathError, match="UNC"):
+            validate_workspace_dir(bad_cwd, is_windows=True)
 
 
 # --- 4. MCP tool end-to-end: inline small batch, async wait, image scoring, modality & URL refusal ---
@@ -1261,3 +1378,71 @@ async def test_score_progress_write_failure_retries_on_next_tick(
     assert json.loads(job.status_path.read_text(encoding="utf-8"))["completed"] == 1
     gate.set()
     await manager.wait(job.score_id, 5.0)
+
+
+@pytest.mark.asyncio
+async def test_wait_reads_finished_score_from_disk_after_hot_swap_and_blocks_injection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _FakeClient:
+        def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> Answers:
+            assert isinstance(request.input, str)
+            return {"quality": ScoreAnswer(2.8 if "best" in request.input else 1.5, confidence=0.9)}
+
+    def make_client(_cfg: DecisionModelConfig) -> _FakeClient:
+        return _FakeClient()
+
+    monkeypatch.setattr(decision_engine, "client_for_config", make_client)
+
+    # Session 1 runs an async batch (>5 items) and finishes; we close the server without calling wait.
+    items = [
+        {"id": f"i{i}", "kind": "text", "text": "best text" if i == 3 else f"plain {i}"}
+        for i in range(6)
+    ]
+    async with Client(mcp) as client1:
+        started = _payload(
+            (
+                await client1.call_tool(
+                    "score",
+                    {
+                        "items": items,
+                        "checks": {
+                            "quality": {
+                                "type": "score",
+                                "instructions": "Quality?",
+                                "levels": ["0", "1", "2", "3"],
+                            }
+                        },
+                        "top_n": 1,
+                    },
+                )
+            ).structured_content
+        )
+        score_id = str(started["score_id"])
+        inv: dict[str, Any] = {}
+        for _ in range(100):
+            inv = _payload((await client1.call_tool("list_invocations", {})).structured_content)
+            if inv["restart_safe"] is True:
+                break
+            await asyncio.sleep(0.02)
+        assert inv["restart_safe"] is True
+
+    # Session 2 simulates a fresh server after relay hot-swap (empty in-memory ScoreManager).
+    async with Client(mcp) as client2:
+        waited_res = await client2.call_tool("wait", {"ids": [score_id]})
+        assert not waited_res.is_error, waited_res.content
+        waited = _payload(waited_res.structured_content)
+        assert waited["reason"] == "ready"
+        assert waited["all_finished"] is True
+        assert waited["pending_ids"] == []
+        entry = waited["scores"][0]
+        assert entry["score_id"] == score_id
+        assert entry["status"] == "finished"
+        assert entry["counts"] == {"keep": 6, "drop": 0, "review": 0}
+        assert entry["top"][0]["id"] == "i3"
+
+        # Unknown id and path-injection attempts are rejected.
+        for bad_id in ("score-000000000000", "../decision-keys", "score-../etc/passwd"):
+            rejected = await client2.call_tool("wait", {"ids": [bad_id]})
+            assert rejected.is_error
+            assert "Unknown or expired id" in str(rejected.content)

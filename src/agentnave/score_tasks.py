@@ -14,6 +14,7 @@ import heapq
 import json
 import logging
 import os
+import re
 import sys
 import threading
 import time
@@ -46,6 +47,7 @@ from agentnave.store import write_file
 SCORES_DIR = "scores"
 PROGRESS_INTERVAL_SECONDS = 1.0
 _TOP_TEXT_PREVIEW_CHARS = 160
+_SCORE_ID_RE = re.compile(r"^score-[0-9a-f]{12}$")
 _LOG = logging.getLogger(__name__)
 
 type ScoreJobStatus = Literal["running", "finished", "cancelled", "interrupted", "error"]
@@ -192,49 +194,91 @@ def _top_from_jsonl(results_path: Path, top_n: int) -> list[ScoreTopItemPayload]
     return [item[2] for item in ordered]
 
 
-def _payload_from_disk(entry: _FinishedScore) -> ScoreTaskPayload:
-    """Reconstruct a finished ScoreTaskPayload from status_path + results_path."""
+def _int_field(mapping: Mapping[str, Any], key: str, default: int | None = None) -> int:
+    value = mapping.get(key)
+    if value is None:
+        if default is not None:
+            return default
+        raise ValueError(f"missing {key}")
+    if isinstance(value, bool):
+        raise TypeError(f"bool for {key}")
+    return int(value)
+
+
+def _parse_disk_payload(
+    score_id: str,
+    status_path: Path,
+    results_path: Path,
+    *,
+    fallback: ScoreTaskPayload | None = None,
+    pid_alive: Callable[[int], bool] = is_pid_alive,
+) -> ScoreTaskPayload | None:
+    """Parse a terminal ScoreTaskPayload from status_path + results_path.
+
+    When fallback is given (in-memory finished job), any read/format error returns fallback.
+    When fallback is None (post-restart disk lookup), missing, corrupt, or live-running files
+    return None so the caller treats the id as unknown.
+    """
     try:
-        raw: object = json.loads(entry.status_path.read_text(encoding="utf-8"))
+        if status_path.is_symlink() or not status_path.is_file():
+            return dict(fallback) if fallback is not None else None  # type: ignore[return-value]
+        raw: object = json.loads(status_path.read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
-        return dict(entry.fallback)  # type: ignore[return-value]
+        return dict(fallback) if fallback is not None else None  # type: ignore[return-value]
     if not isinstance(raw, dict):
-        return dict(entry.fallback)  # type: ignore[return-value]
+        return dict(fallback) if fallback is not None else None  # type: ignore[return-value]
     doc = cast(dict[str, Any], raw)
     raw_counts = doc.get("counts")
-    counts_map = cast(dict[str, Any], raw_counts) if isinstance(raw_counts, dict) else {}
+    if not isinstance(raw_counts, dict):
+        if fallback is None:
+            return None
+        counts_map: dict[str, Any] = {}
+    else:
+        counts_map = cast(dict[str, Any], raw_counts)
     raw_source = doc.get("source")
-    source_map = cast(dict[str, Any], raw_source) if isinstance(raw_source, dict) else {}
-    status_val = str(doc.get("status", entry.fallback["status"]))
-    status: ScoreJobStatus = (
-        status_val
-        if status_val in ("running", "finished", "cancelled", "interrupted", "error")
-        else entry.fallback["status"]
-    )
+    if not isinstance(raw_source, dict):
+        if fallback is None:
+            return None
+        source_map: dict[str, Any] = {}
+    else:
+        source_map = cast(dict[str, Any], raw_source)
+    raw_status = doc.get("status")
+    if raw_status == "running" and fallback is None:
+        pid = doc.get("pid")
+        if isinstance(pid, int) and not isinstance(pid, bool) and pid_alive(pid):
+            return None
+        status: ScoreJobStatus = "interrupted"
+    elif raw_status in ("running", "finished", "cancelled", "interrupted", "error"):
+        status = raw_status
+    elif fallback is not None:
+        status = fallback["status"]
+    else:
+        return None
     try:
+        provider = source_map.get(
+            "provider", fallback["source"].get("provider") if fallback else None
+        )
+        model = source_map.get("model", fallback["source"].get("model") if fallback else None)
+        if not isinstance(provider, str) or not isinstance(model, str):
+            raise TypeError("invalid source")
         payload: ScoreTaskPayload = {
-            "score_id": str(doc.get("score_id", entry.score_id)),
+            "score_id": str(doc.get("score_id", score_id)),
             "status": status,
             "reason": "finished",
-            "source": {
-                "provider": str(
-                    source_map.get("provider", entry.fallback["source"].get("provider", ""))
-                ),
-                "model": str(source_map.get("model", entry.fallback["source"].get("model", ""))),
-            },
-            "total": int(doc.get("total", entry.fallback["total"])),
-            "completed": int(doc.get("completed", entry.fallback["completed"])),
+            "source": {"provider": provider, "model": model},
+            "total": _int_field(doc, "total", fallback["total"] if fallback else None),
+            "completed": _int_field(doc, "completed", fallback["completed"] if fallback else None),
             "counts": {
-                "keep": int(counts_map.get("keep", 0)),
-                "drop": int(counts_map.get("drop", 0)),
-                "review": int(counts_map.get("review", 0)),
+                "keep": _int_field(counts_map, "keep", 0 if fallback else None),
+                "drop": _int_field(counts_map, "drop", 0 if fallback else None),
+                "review": _int_field(counts_map, "review", 0 if fallback else None),
             },
-            "errors": int(doc.get("errors", 0)),
-            "results_path": str(doc.get("results_path", entry.results_path)),
-            "status_path": str(entry.status_path),
+            "errors": _int_field(doc, "errors", 0 if fallback else None),
+            "results_path": str(results_path),
+            "status_path": str(status_path),
         }
     except (TypeError, ValueError, OverflowError):  # a damaged count reads as the fallback
-        return dict(entry.fallback)  # type: ignore[return-value]
+        return dict(fallback) if fallback is not None else None  # type: ignore[return-value]
     elapsed_ms = doc.get("elapsed_ms")
     if isinstance(elapsed_ms, int) and not isinstance(elapsed_ms, bool):
         payload["elapsed_ms"] = elapsed_ms
@@ -243,8 +287,17 @@ def _payload_from_disk(entry: _FinishedScore) -> ScoreTaskPayload:
         payload["error"] = error_msg
     top_n = doc.get("top_n")
     if isinstance(top_n, int) and not isinstance(top_n, bool) and top_n > 0:
-        payload["top"] = _top_from_jsonl(entry.results_path, top_n)
+        payload["top"] = _top_from_jsonl(results_path, top_n)
     return payload
+
+
+def _payload_from_disk(entry: _FinishedScore) -> ScoreTaskPayload:
+    """Reconstruct a finished ScoreTaskPayload from status_path + results_path."""
+    found = _parse_disk_payload(
+        entry.score_id, entry.status_path, entry.results_path, fallback=entry.fallback
+    )
+    assert found is not None
+    return found
 
 
 @dataclass
@@ -621,21 +674,42 @@ class ScoreManager:
         job.start()
         return job
 
+    def _disk_payload(self, handle: str) -> ScoreTaskPayload | None:
+        """Read a terminal score payload from disk by strictly validated score_id (post-restart)."""
+        if not _SCORE_ID_RE.fullmatch(handle):
+            return None
+        return _parse_disk_payload(
+            handle,
+            self.scores_dir / f"{handle}.json",
+            self.scores_dir / f"{handle}.jsonl",
+            fallback=None,
+        )
+
     def known(self, handle: str) -> bool:
-        return handle in self._jobs or handle in self._finished
+        return (
+            handle in self._jobs
+            or handle in self._finished
+            or self._disk_payload(handle) is not None
+        )
 
     def is_finished(self, score_id: str) -> bool:
         if score_id in self._finished:
             return True
-        job = self._jobs.get(score_id)
-        return job is not None and job.finished
+        if (job := self._jobs.get(score_id)) is not None:
+            return job.finished
+        return self._disk_payload(score_id) is not None
 
     def payload(
         self, score_id: str, *, reason: Literal["started", "wait_elapsed", "finished"] | None = None
     ) -> ScoreTaskPayload:
         if (job := self._jobs.get(score_id)) is not None:
             return job.payload(reason=reason)
-        return _payload_from_disk(self._finished[score_id])
+        if (entry := self._finished.get(score_id)) is not None:
+            return _payload_from_disk(entry)
+        disk = self._disk_payload(score_id)
+        if disk is None:
+            raise KeyError(score_id)
+        return disk
 
     def mark_delivered(self, score_id: str) -> None:
         if self.is_finished(score_id):
@@ -664,12 +738,15 @@ class ScoreManager:
         """Wait up to timeout_seconds for score_id to finish; return True if finished."""
         if score_id in self._finished:
             return True
-        job = self._jobs[score_id]
-        if job.finished or timeout_seconds <= 0:
-            return job.finished
-        with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(job.done.wait(), timeout_seconds)
-        return self.is_finished(score_id)
+        if (job := self._jobs.get(score_id)) is not None:
+            if job.finished or timeout_seconds <= 0:
+                return job.finished
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(job.done.wait(), timeout_seconds)
+            return self.is_finished(score_id)
+        if self._disk_payload(score_id) is not None:
+            return True
+        raise KeyError(score_id)
 
     async def cancel(self, score_id: str) -> ScoreTaskPayload:
         if (job := self._jobs.get(score_id)) is not None and not job.finished:

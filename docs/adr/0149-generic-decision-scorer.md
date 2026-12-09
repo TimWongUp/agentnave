@@ -89,7 +89,7 @@
 
 - **执行**：每个对象发一次请求，所有检查项挂在同一个请求里（超限时由引擎自动拆分）；对象之间的并发由挂在任务上的信号量按来源能力表 `max_concurrency` 限制，不做自适应调度。
 - **任务一个只用一个来源**，这样结果才可比。开跑前先按能力表检查对象的模态（以及图片 MIME 与字节上限），不支持的直接拒绝，并在报错里写明哪个来源支持。不按模态自动换来源。
-- **进行中**：仅**运行中**的打分任务计入 `restart_safe`，期间不允许中继自动换新服务；任务进入终态（`finished`/`cancelled`/`interrupted`/`error`）后结果已落盘，立即释放内存中的输入原文与规则等大数据，不再阻挡 `restart_safe`，后续 `wait`/状态查询从进度与结果文件读取。
+- **进行中**：仅**运行中**的打分任务计入 `restart_safe`，期间不允许中继自动换新服务；任务进入终态（`finished`/`cancelled`/`interrupted`/`error`）后结果已落盘，立即释放内存中的输入原文与规则等大数据，不再阻挡 `restart_safe`，后续 `wait`/状态查询从进度与结果文件读取。中继热切换或重启后，新服务收到 `wait(ids=[score-...])` 时先按严格编号格式（`^score-[0-9a-f]{12}$`）校验，内存中没有则回读 `scores/<score_id>.json` 终态，文件不存在或损坏时才报未知编号。
 - **实时进度**：数据根 `scores/<score_id>.json` 按现有 `live/*.json` 的思路写实时状态（总数、已完成、各判定数、出错数、状态、更新时间与 `pid`），约 1 秒检查一次，内容没变时不重写文件（写盘成功后再更新指纹），供后续托盘只读轮询。
 - **结果**：每个任务一个 JSONL 文件放在数据根 `scores/<score_id>.jsonl`，每完成一个对象立即追加一行（`id`、`object`、`source`、`status`、`answers`、`verdict`、`reasons`、可选 `score`；图片对象只记调用方传入路径，不记真实路径）。不进 SQLite。`wait` 回执遵循 8000 字节上限，`scores` 的 `top` 预览超预算时优先裁剪并指向 `results_path`，不挤占同次 `wait` 的 `pending_ids`、`updates` 与 `rounds`。
 - **取消、异常、中断与保留期**：取消时停止发新请求，已写行保留，任务标为 `cancelled`；任一 worker 发生未预期异常（含写盘 `OSError`）时取消其余 worker、停止进度任务并将任务标为 `error`（附原因）以恢复 `restart_safe`；服务关闭或崩溃重启后未完成任务标为 `interrupted`，已写结果保留，不做跨重启续跑。`scores/` 下非运行中的结果与状态文件沿用 `settings.json` 的历史保留天数由服务 `retention` 自动清理（ADR-0046）。
@@ -97,11 +97,11 @@
 ### 5. 文件读取边界（第 2 期）
 
 - 第 2 期只允许读取调用方声明的当前工作区（`cwd`）内的本地图片；「用户在设置里允许的目录」留给第 5 期。**工作区由调用方声明，服务只拦过宽目录和拒绝名单，不是沙箱**。
-- 过宽目录一律拒绝：文件系统根、用户主目录本身、主目录的任何上级目录、Windows 盘符根与 UNC 根。
-- 按 `modelcontextprotocol/servers` filesystem server 2.4.2 规则在 Python 实现：允许目录与目标路径均先 `realpath` 解析符号链接，再用「目录 + 分隔符」前缀判断归属（防 `/a/foo` 放行 `/a/foobar`）；macOS 与 Windows 上归属与拒绝名单比较前对两侧做大小写折叠，Linux 保持区分大小写；拒绝名单对原始路径和解析后路径同时生效，涵盖当前数据根与默认 `~/.agentnave`、外部账号/Bot 目录（含托盘 `accounts.json` 已登记目录）、`~/.ssh` / `~/.gnupg` / `~/.aws` / `~/.codex` / `~/.claude` / `~/.gemini` / `~/Library/Keychains` 等凭据目录及密钥文件；报错只回显调用方传入的路径，不暴露真实路径或链接目标。
-- 真正读取前再次执行完整路径校验（归属 + 拒绝名单），校验与打开使用同一个字符串，POSIX 打开时同时加 `O_NOFOLLOW | O_NONBLOCK` 防止检查后被替换或 FIFO/慢设备阻塞事件循环，同步文件预检放入后台线程执行；经 `fstat` 确认普通文件且不超过来源图片字节上限后有界读入，不把超大文件整段读进内存。
+- 过宽目录一律拒绝：文件系统根（含 macOS APFS 数据卷根 `/System/Volumes/Data`）、用户主目录本身、主目录的任何上级目录、Windows 盘符根与 UNC 根。
+- **基于文件身份 `(st_dev, st_ino)` 的单一路线判断**（根治 macOS firmlink 如 `/System/Volumes/Data/Users/...`、APFS/Windows 大小写差异、NFC/NFD 归一化差异与前缀陷阱）：预先 `stat` 出文件系统根、主目录及其各级上级、以及拒绝名单中已存在目录的身份；对 `cwd` 与图片路径（原始路径与 `realpath`）逐级向上 `stat` 每一层目录——`cwd` 命中过宽身份即拒，任一层命中拒绝身份（或敏感文件名/后缀）即拒，图片路径的严格上级链中必须出现 `cwd` 的身份才算在工作区内。拒绝名单涵盖当前数据根与默认 `~/.agentnave`、外部账号/Bot 目录（含托盘 `accounts.json` 已登记目录）、`~/.ssh` / `~/.gnupg` / `~/.aws` / `~/.codex` / `~/.claude` / `~/.gemini` / `~/Library/Keychains` 等凭据目录及密钥文件；**`data_dir` 或 `accounts.json` 不可读或格式损坏时宁拒勿放**，直接以 `ScorePathError` 拒绝且不回显数据目录真实路径；其余报错也只回显调用方传入路径。
+- 真正读取前再次执行完整路径校验（归属 + 拒绝名单），校验与打开使用同一个字符串，POSIX 打开时同时加 `O_NOFOLLOW | O_NONBLOCK` 防止检查后末段被替换或 FIFO/慢设备阻塞事件循环，同步文件预检放入后台线程执行；经 `fstat` 确认普通文件且不超过来源图片字节上限后有界读入，不把超大文件整段读进内存。**已知局限**：`O_NOFOLLOW` 只防护路径最后一段，若同目录下存在恶意本地进程在校验与打开的窄窗口内将中间父目录替换成指向外部的符号链接，护栏无法阻断——服务不是沙箱，不为此引入平台相关的 fd 反查代码。
 - 图片格式仅接受 **PNG、JPEG、GIF、WebP**，按完整魔数签名判定（不接受 BMP、TIFF 等过弱魔数）。
-- Windows 在任何 `stat`/`realpath` 之前先对 `cwd` 与目标路径做语法检查：拒绝 UNC（`\\server\share`）与设备路径前缀、NTFS 备用数据流（`name:stream`）、保留设备名（含 `CON`/`NUL`/`COM0`–`COM9`/`LPT0`–`LPT9` 及上标形式 `COM¹`–`COM³`/`LPT¹`–`LPT³`）及末尾为点或空格的组件。
+- Windows 在任何 `stat`/`realpath` 之前先将 `/` 统一为 `\` 并经 `ntpath.splitdrive` 对 `cwd` 与目标路径做语法检查：拒绝一切 UNC 共享（含 `/\srv\share`、`\/srv/share` 等混合斜杠写法）与设备命名空间（`\\?\`、`\\.\`、`\??\`）、驱动器相对路径、NTFS 备用数据流（`name:stream`）、保留设备名（含 `CON`/`NUL`/`COM0`–`COM9`/`LPT0`–`LPT9` 及上标形式 `COM¹`–`COM³`/`LPT¹`–`LPT³`）及末尾为点或空格的组件。
 - 大的媒体文件（音频、视频、PDF）在第 4 期走来源上传接口。
 
 ### 6. 托盘「打分」页（第 3 期）
