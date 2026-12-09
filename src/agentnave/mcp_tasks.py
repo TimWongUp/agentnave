@@ -81,7 +81,7 @@ from agentnave.models import (
 )
 from agentnave.orchestration_roles import ReviewSeat, ReviewSlot
 from agentnave.review_slots import is_review_slot, resolve_local_slots
-from agentnave.score_tasks import ScoreJob, ScoreManager
+from agentnave.score_tasks import ScoreManager
 from agentnave.seat_fallbacks import SeatFallback
 from agentnave.seat_recommendation import Recommendation
 from agentnave.store import TaskRecord
@@ -750,13 +750,13 @@ async def _ready_all_handles(
 ) -> tuple[
     dict[str, InvocationUpdate],
     dict[str, tuple[Round, str | None]],
-    dict[str, ScoreJob],
+    set[str],
 ]:
     if not score_ids:
         ready_invocations, ready_rounds = await _ready_handles(
             manager, conversations, invocation_ids, round_ids, timeout_seconds
         )
-        return ready_invocations, ready_rounds, {}
+        return ready_invocations, ready_rounds, set()
     base_task: (
         asyncio.Task[tuple[dict[str, InvocationUpdate], dict[str, tuple[Round, str | None]]]] | None
     ) = (
@@ -787,11 +787,11 @@ async def _ready_all_handles(
             if base_task.cancelled()
             else base_task.result()
         )
-    ready_scores: dict[str, ScoreJob] = {}
+    ready_scores: set[str] = set()
     for item, task in score_waiters.items():
-        job = await scores.wait(item, 0) if task.cancelled() else task.result()
-        if job.finished:
-            ready_scores[item] = job
+        done = await scores.wait(item, 0) if task.cancelled() else task.result()
+        if done:
+            ready_scores.add(item)
     return ready_invocations, ready_rounds, ready_scores
 
 
@@ -1220,9 +1220,7 @@ async def _receive(
                 for handle, found in ready_rounds.items()
                 if handle not in conversations.delivered_rounds
             }
-            ready_scores = {
-                handle: job for handle, job in ready_scores.items() if not scores.delivered(handle)
-            }
+            ready_scores = {handle for handle in ready_scores if not scores.delivered(handle)}
             if ready_invocations or ready_rounds or ready_scores or time.monotonic() >= deadline:
                 break
             invocation_ids, round_ids = conversations.inbox(manager_session_id)
@@ -1304,7 +1302,7 @@ class _WaitResults:
     score_ids: list[str]
     invocations: dict[str, InvocationUpdate]
     rounds: dict[str, tuple[Round, str | None]]
-    scores: dict[str, ScoreJob]
+    scores: set[str]
 
 
 def _pending_wait_ids(
@@ -1325,18 +1323,16 @@ def _pending_wait_ids(
 
 
 def _score_wait_items(
-    scores: ScoreManager, score_ids: list[str], ready_scores: dict[str, ScoreJob], *, elapsed: bool
+    scores: ScoreManager, score_ids: list[str], ready_scores: set[str], *, elapsed: bool
 ) -> list[ScoreTaskPayload]:
     items: list[ScoreTaskPayload] = []
     for handle in score_ids:
         if not elapsed and handle not in ready_scores:
             continue
-        job = ready_scores.get(handle) or scores.get(handle)
-        if job.finished and not elapsed:
+        finished = scores.is_finished(handle)
+        if finished:
             scores.mark_delivered(handle)
-        items.append(
-            job.payload(reason="finished" if job.finished and not elapsed else "wait_elapsed")
-        )
+        items.append(scores.payload(handle, reason="finished" if finished else "wait_elapsed"))
     return items
 
 
@@ -1420,6 +1416,8 @@ def _wait_payload(
             update.pop("progress_heads", None)
             update.pop("progress_age_ms", None)
     score_items = _score_wait_items(scores, score_ids, ready_scores, elapsed=elapsed)
+    if any(item["reason"] == "finished" for item in score_items):
+        elapsed = False
     pending_ids = _pending_wait_ids(conversations, scores, ids, manager_session_id)
     payload: WaitPayload = {
         "reason": "wait_elapsed" if elapsed else "ready",
@@ -1465,9 +1463,9 @@ async def cancel(
     state.refresh_inbox()
     try:
         if scores.known(id):
-            job = await scores.cancel(id)
+            payload = await scores.cancel(id)
             delivered = True
-            return {"score": job.payload()}
+            return {"score": payload}
         if _known_invocation(manager, id):
             conversations.collab.revoke_worker_channel(id)
             conversations.collab.queue.cancel_all(id, "cancelled")

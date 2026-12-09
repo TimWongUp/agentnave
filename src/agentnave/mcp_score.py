@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
 from typing import Annotated
 
@@ -149,7 +150,7 @@ async def _execute_score(
 
     config = resolve_score_source(source)
     _check_modalities(normalized, config)
-    prepared = _prepare_items(normalized, config, cwd)
+    prepared = await asyncio.to_thread(_prepare_items, normalized, config, cwd)
 
     try:
         client = decision_engine.client_for_config(config)
@@ -172,22 +173,23 @@ async def _execute_score(
         rank_by=resolved_rank_by,
         inbox_key=inbox_key,
     )
+    score_id = job.score_id
 
     inline_eligible = len(prepared) <= INLINE_MAX_TEXT_ITEMS and all(
         item.kind == "text" for item in prepared
     )
     if inline_eligible:
-        await scores.wait(job.score_id, INLINE_WAIT_SECONDS)
-        if job.finished:
-            scores.mark_delivered(job.score_id)
-            return job.payload()
+        finished = await scores.wait(score_id, INLINE_WAIT_SECONDS)
+        if finished:
+            scores.mark_delivered(score_id)
+            return scores.payload(score_id, reason="finished")
 
     ctx.request_context.lifespan_context.refresh_inbox()
-    payload = job.payload(reason="started")
+    payload = scores.payload(score_id, reason="started")
     payload["next"] = (
         f"Scoring is running in the background. Collect stats, top_n, and results_path with "
-        f"wait(ids=[{job.score_id!r}]) (pass wait_seconds=0 to check progress), or stop early "
-        f"with cancel(id={job.score_id!r})."
+        f"wait(ids=[{score_id!r}]) (pass wait_seconds=0 to check progress), or stop early "
+        f"with cancel(id={score_id!r})."
     )
     return payload
 

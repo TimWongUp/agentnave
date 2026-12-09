@@ -40,18 +40,22 @@ from agentnave.decision_systemone import (
 )
 from agentnave.decision_systemone import build_request as build_systemone_request
 from agentnave.host import Host
+from agentnave.mcp_projection import compact_json, without_empty_fields
 from agentnave.mcp_server import mcp
 from agentnave.score_paths import (
     ScorePathError,
     check_image_path,
     check_windows_path_syntax,
+    check_workspace_too_broad,
     detect_image_mime,
     is_denied_path,
     is_path_within_dir,
     read_checked_image,
+    validate_workspace_dir,
 )
 from agentnave.score_rules import ScoreRuleInput, evaluate_item
 from agentnave.score_tasks import ScoreManager, mark_orphaned_scores_interrupted
+from agentnave.transport.wait_delivery import WAIT_BYTES
 
 # Minimal valid PNG / JPEG / WebP headers for fake local image files.
 PNG_BYTES = (
@@ -392,27 +396,145 @@ def test_path_boundary_prefix_trap_symlinks_denylist_and_size(tmp_path: Path) ->
             home_dir=home_dir,
         )
 
-    # Swapping checked_path to a symlink after check is caught by POSIX O_NOFOLLOW.
-    if hasattr(os, "O_NOFOLLOW"):
-        swappable = workspace / "swap.png"
-        swappable.write_bytes(PNG_BYTES)
-        checked_swap = check_image_path(
-            "swap.png",
-            str(workspace),
-            data_dir=data_dir,
+    # Re-verification before read catches intermediate parent-dir symlink swap escaping workspace.
+    nested = workspace / "sub"
+    nested.mkdir()
+    nested_img = nested / "swap.png"
+    nested_img.write_bytes(PNG_BYTES)
+    checked_swap = check_image_path(
+        "sub/swap.png",
+        str(workspace),
+        data_dir=data_dir,
+        max_bytes=1024 * 1024,
+        allowed_mimes=frozenset({"image/png"}),
+        source_name="gemini",
+        home_dir=home_dir,
+    )
+    nested_img.unlink()
+    nested.rmdir()
+    nested.symlink_to(secret_outside.parent)
+    (secret_outside.parent / "swap.png").write_bytes(PNG_BYTES)
+    with pytest.raises(ScorePathError) as swap_err:
+        read_checked_image(
+            checked_swap,
             max_bytes=1024 * 1024,
             allowed_mimes=frozenset({"image/png"}),
             source_name="gemini",
-            home_dir=home_dir,
         )
-        swappable.unlink()
-        swappable.symlink_to(valid_img)
-        with pytest.raises(ScorePathError, match="changed to a symlink"):
-            read_checked_image(
-                checked_swap,
+    assert "outside the allowed workspace" in str(swap_err.value)
+    assert "sub/swap.png" in str(swap_err.value)
+    assert "top_secret_folder" not in str(swap_err.value)
+
+
+def test_broad_workspace_case_folding_denylist_signatures_and_fifo(tmp_path: Path) -> None:
+    home_dir = tmp_path / "Users" / "alice"
+    home_dir.mkdir(parents=True)
+    data_dir = tmp_path / "custom-data"
+    data_dir.mkdir()
+    ext_account = tmp_path / "external-claude-acct"
+    ext_account.mkdir()
+    (data_dir / "accounts.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "accounts": [
+                    {
+                        "id": "work",
+                        "provider": "claude",
+                        "label": "Work",
+                        "dir": str(ext_account),
+                        "managed": False,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # 1. Overly broad workspaces rejected: /, home, parent of home, Windows drive root, UNC root.
+    assert check_workspace_too_broad("/", home_dir=home_dir) is not None
+    assert check_workspace_too_broad(str(home_dir), home_dir=home_dir) is not None
+    assert check_workspace_too_broad(str(home_dir.parent), home_dir=home_dir) is not None
+    assert check_workspace_too_broad(r"C:\\", home_dir=home_dir, is_windows=True) is not None
+    assert check_workspace_too_broad("C:/", home_dir=home_dir, is_windows=True) is not None
+    assert (
+        check_workspace_too_broad(r"\\server\share", home_dir=home_dir, is_windows=True) is not None
+    )
+    home_link = tmp_path / "home_alias"
+    home_link.symlink_to(home_dir)
+    with pytest.raises(ScorePathError, match="too broad"):
+        validate_workspace_dir(str(home_link), data_dir=data_dir, home_dir=home_dir)
+
+    # 2. Case-folding on macOS/Windows vs case-sensitive on Linux.
+    assert is_denied_path(
+        str(home_dir / ".SSH" / "pic.png"),
+        data_dir=data_dir,
+        home_dir=home_dir,
+        case_insensitive=True,
+    )
+    assert is_denied_path(
+        str(home_dir / ".AgentNave" / "pic.png"),
+        data_dir=data_dir,
+        home_dir=home_dir,
+        case_insensitive=True,
+    )
+    assert not is_denied_path(
+        str(home_dir / ".SSH" / "pic.png"),
+        data_dir=data_dir,
+        home_dir=home_dir,
+        case_insensitive=False,
+    )
+    assert is_path_within_dir("/Work/Sub/a.png", "/work/sub", case_insensitive=True) is True
+    assert is_path_within_dir("/Work/Sub/a.png", "/work/sub", case_insensitive=False) is False
+    ssh_upper = home_dir / ".SSH"
+    ssh_upper.mkdir(exist_ok=True)
+    with pytest.raises(ScorePathError, match="Access denied"):
+        validate_workspace_dir(
+            str(ssh_upper), data_dir=data_dir, home_dir=home_dir, case_insensitive=True
+        )
+
+    # 3. Expanded denylist: AI CLI dirs, Keychains, default ~/.agentnave, registered account dir.
+    for rel in (
+        ".codex/auth.png",
+        ".claude/pic.png",
+        ".gemini/pic.png",
+        ".aws/pic.png",
+        ".gnupg/pic.png",
+        "Library/Keychains/pic.png",
+        ".agentnave/pic.png",
+    ):
+        assert is_denied_path(
+            str(home_dir / rel), data_dir=data_dir, home_dir=home_dir, case_insensitive=True
+        ), rel
+    assert is_denied_path(
+        str(ext_account / "pic.png"), data_dir=data_dir, home_dir=home_dir, case_insensitive=True
+    )
+
+    # 6. Full image signatures: PNG/JPEG/GIF/WebP accepted; BMP/TIFF/weak headers rejected.
+    assert detect_image_mime(PNG_BYTES) == "image/png"
+    assert detect_image_mime(JPEG_BYTES) == "image/jpeg"
+    assert detect_image_mime(b"GIF89a\x01\x00\x01\x00\x00\x00\x00\x00") == "image/gif"
+    assert detect_image_mime(WEBP_BYTES) == "image/webp"
+    assert detect_image_mime(b"BM" + b"\x00" * 30) is None
+    assert detect_image_mime(b"II*\x00" + b"\x00" * 30) is None
+    assert detect_image_mime(b"\xff\xd8\xff\x00" + b"\x00" * 20) is None
+    assert detect_image_mime(b"\x89PNG\r\n\x1a\n" + b"\x00" * 20) is None
+
+    # 4. POSIX FIFO rejected immediately with O_NONBLOCK without hanging.
+    if hasattr(os, "mkfifo"):
+        ws = home_dir / "proj"
+        ws.mkdir()
+        fifo = ws / "pipe.png"
+        os.mkfifo(fifo)
+        with pytest.raises(ScorePathError, match="not a regular file"):
+            check_image_path(
+                "pipe.png",
+                str(ws),
+                data_dir=data_dir,
                 max_bytes=1024 * 1024,
                 allowed_mimes=frozenset({"image/png"}),
                 source_name="gemini",
+                home_dir=home_dir,
             )
 
 
@@ -423,10 +545,30 @@ def test_windows_path_syntax_pure_checks() -> None:
     assert check_windows_path_syntax("cat.png:$DATA") is not None
     assert check_windows_path_syntax(r"\\?\C:\work\cat.png") is not None
     assert check_windows_path_syntax(r"\\.\NUL") is not None
-    for reserved in ("CON", "con.png", "NUL", "AUX.jpg", "PRN", "COM1", "com9.png", "LPT1.webp"):
+    assert check_windows_path_syntax(r"\\server\share\cat.png") is not None
+    assert check_windows_path_syntax("//server/share/cat.png") is not None
+    for reserved in (
+        "CON",
+        "con.png",
+        "NUL",
+        "AUX.jpg",
+        "PRN",
+        "COM1",
+        "com9.png",
+        "LPT1.webp",
+        "COM\u00b9",
+        "COM\u00b2.png",
+        "COM\u00b3",
+        "LPT\u00b9.jpg",
+        "LPT\u00b2",
+        "LPT\u00b3.webp",
+    ):
         assert check_windows_path_syntax(f"dir/{reserved}") is not None, reserved
     assert check_windows_path_syntax("dir/photo.png ") is not None
     assert check_windows_path_syntax("dir/photo.") is not None
+    # cwd UNC path rejected syntactically before any stat/realpath.
+    with pytest.raises(ScorePathError, match="UNC"):
+        validate_workspace_dir(r"\\attacker\share", is_windows=True)
 
 
 # --- 4. MCP tool end-to-end: inline small batch, async wait, image scoring, modality & URL refusal ---
@@ -620,6 +762,17 @@ async def test_score_image_async_wait_restart_safe_and_no_realpath_leak(
         assert peek["scores"][0]["score_id"] == score_id
 
         gate.set()
+        # Even before wait() collects the result, finished job releases memory and restores restart_safe.
+        inv_after_finish: dict[str, Any] = {}
+        for _ in range(100):
+            inv_after_finish = _payload(
+                (await client.call_tool("list_invocations", {})).structured_content
+            )
+            if inv_after_finish["restart_safe"] is True:
+                break
+            await asyncio.sleep(0.02)
+        assert inv_after_finish["restart_safe"] is True
+
         waited = _payload((await client.call_tool("wait", {"ids": [score_id]})).structured_content)
         assert waited["reason"] == "ready"
         assert waited["all_finished"] is True
@@ -630,10 +783,6 @@ async def test_score_image_async_wait_restart_safe_and_no_realpath_leak(
         # JSONL records only caller path ("photo.png"), never resolved absolute workspace path.
         row = json.loads(Path(finished["results_path"]).read_text(encoding="utf-8").strip())
         assert row["object"] == {"kind": "image", "path": "photo.png"}
-
-        # After delivery -> restart_safe returns True.
-        inv_done = _payload((await client.call_tool("list_invocations", {})).structured_content)
-        assert inv_done["restart_safe"] is True
 
 
 @pytest.mark.asyncio
@@ -924,3 +1073,166 @@ def test_score_retention_cleanup(tmp_path: Path) -> None:
     assert not (scores_dir / "score-old.json").exists()
     assert (scores_dir / "score-fresh.jsonl").exists()
     assert (scores_dir / "score-active.jsonl").exists()
+
+
+@pytest.mark.asyncio
+async def test_wait_budget_trims_score_top_and_preserves_pending_ids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pending_gate = threading.Event()
+
+    class _MixedClient:
+        def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> Answers:
+            assert isinstance(request.input, str)
+            if request.input.startswith("PENDING:"):
+                pending_gate.wait(timeout=10)
+                return {"quality": ScoreAnswer(1.0)}
+            return {"quality": ScoreAnswer(3.0, confidence=0.95)}
+
+    def make_mixed(_cfg: DecisionModelConfig) -> _MixedClient:
+        return _MixedClient()
+
+    monkeypatch.setattr(decision_engine, "client_for_config", make_mixed)
+
+    long_items = [
+        {"id": f"doc-{i:02d}", "kind": "text", "text": f"Long document #{i:02d} " + ("x" * 240)}
+        for i in range(60)
+    ]
+    pending_items = [
+        {"id": f"p-{i}", "kind": "text", "text": f"PENDING: slow item {i}"} for i in range(6)
+    ]
+    checks = {
+        "quality": {
+            "type": "score",
+            "instructions": "Quality?",
+            "levels": ["0", "1", "2", "3"],
+        }
+    }
+
+    try:
+        async with Client(mcp) as client:
+            big_res = await client.call_tool(
+                "score",
+                {"items": long_items, "checks": checks, "top_n": 60},
+            )
+            assert not big_res.is_error, big_res.content
+            big_id = str(_payload(big_res.structured_content)["score_id"])
+
+            pend_res = await client.call_tool(
+                "score",
+                {"items": pending_items, "checks": checks},
+            )
+            assert not pend_res.is_error, pend_res.content
+            pend_id = str(_payload(pend_res.structured_content)["score_id"])
+
+            # Wait for the 60-item job while pend_id stays running -> returns big_id with pend_id in pending_ids.
+            waited_res = await client.call_tool("wait", {"ids": [big_id, pend_id]})
+            assert not waited_res.is_error, waited_res.content
+            waited = _payload(waited_res.structured_content)
+            encoded = compact_json(without_empty_fields(waited)).encode("utf-8")
+            assert len(encoded) <= WAIT_BYTES
+            assert waited["pending_ids"] == [pend_id]
+            assert waited["reason"] == "ready"
+            score_entry = waited["scores"][0]
+            assert score_entry["score_id"] == big_id
+            assert "results_path" in score_entry
+            assert "results_path" in str(score_entry.get("top_note", ""))
+            assert len(score_entry.get("top", [])) < 60
+    finally:
+        pending_gate.set()
+
+
+@pytest.mark.asyncio
+async def test_score_worker_unexpected_exception_marks_error_and_restores_restart_safe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = threading.Event()
+    release_peer = threading.Event()
+
+    class _Client:
+        def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> Answers:
+            if request.input == "first":
+                return {"ok": YesNoAnswer(0.9)}
+            started.set()
+            release_peer.wait(timeout=5)
+            return {"ok": YesNoAnswer(0.9)}
+
+    from agentnave.score_tasks import PreparedScoreItem, ScoreJob
+
+    root = tmp_path / "data"
+    manager = ScoreManager(root, progress_interval=0.05)
+
+    def fail_write(
+        self: ScoreJob, line_doc: dict[str, Any], verdict: str, *, had_error: bool
+    ) -> None:
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(ScoreJob, "_record_line", fail_write)
+
+    job = manager.start_job(
+        config=DecisionModelConfig("gemini", "gemini-decision-1"),
+        client=_Client(),
+        items=[
+            PreparedScoreItem(index=0, id="1", kind="text", text="first"),
+            PreparedScoreItem(index=1, id="2", kind="text", text="second"),
+        ],
+        questions={"ok": YesNo("ok?")},
+        rules={},
+    )
+    finished = await manager.wait(job.score_id, 5.0)
+    release_peer.set()
+    assert finished is True
+    assert manager.restart_safe() is True
+    payload = manager.payload(job.score_id)
+    assert payload["status"] == "error"
+    assert "No space left on device" in str(payload.get("error", ""))
+    assert job.items == ()  # released memory on finish
+
+
+@pytest.mark.asyncio
+async def test_score_progress_write_failure_retries_on_next_tick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_write = score_tasks.write_file
+    attempts = 0
+
+    def flaky_write(path: Path, data: bytes) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 2:
+            raise OSError("transient disk error")
+        real_write(path, data)
+
+    monkeypatch.setattr(score_tasks, "write_file", flaky_write)
+
+    gate = threading.Event()
+
+    class _Client:
+        def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> Answers:
+            if request.input == "second":
+                gate.wait(timeout=5)
+            return {"ok": YesNoAnswer(0.9)}
+
+    from agentnave.score_tasks import PreparedScoreItem
+
+    manager = ScoreManager(tmp_path / "data", progress_interval=0.05)
+    job = manager.start_job(
+        config=DecisionModelConfig("gemini", "gemini-decision-1"),
+        client=_Client(),
+        items=[
+            PreparedScoreItem(index=0, id="1", kind="text", text="first"),
+            PreparedScoreItem(index=1, id="2", kind="text", text="second"),
+        ],
+        questions={"ok": YesNo("ok?")},
+        rules={},
+    )
+    # Wait until first item finishes and progress loop hits the transient error and retries.
+    for _ in range(60):
+        doc = json.loads(job.status_path.read_text(encoding="utf-8"))
+        if doc["completed"] >= 1:
+            break
+        await asyncio.sleep(0.03)
+    assert attempts >= 3
+    assert json.loads(job.status_path.read_text(encoding="utf-8"))["completed"] == 1
+    gate.set()
+    await manager.wait(job.score_id, 5.0)

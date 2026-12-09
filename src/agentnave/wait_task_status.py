@@ -84,8 +84,7 @@ def scan_wait(
         _scan_round(scan, conversations, round_)
     if scores is not None:
         for handle in score_ids:
-            job = scores.get(handle)
-            if job.finished:
+            if scores.is_finished(handle):
                 scan.ready = True
             else:
                 scan.scoring += 1

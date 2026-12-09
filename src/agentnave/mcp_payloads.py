@@ -349,7 +349,7 @@ class ScoreTopItemPayload(TypedDict):
 
 class ScoreTaskPayload(TypedDict):
     score_id: str
-    status: Literal["running", "finished", "cancelled", "interrupted"]
+    status: Literal["running", "finished", "cancelled", "interrupted", "error"]
     reason: Literal["started", "wait_elapsed", "finished"]
     source: dict[str, str]
     total: int
@@ -359,7 +359,9 @@ class ScoreTaskPayload(TypedDict):
     results_path: str
     status_path: str
     elapsed_ms: NotRequired[int]
+    error: NotRequired[str]
     top: NotRequired[list[ScoreTopItemPayload]]
+    top_note: NotRequired[str]
     next: NotRequired[str]
 
 

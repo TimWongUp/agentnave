@@ -65,18 +65,6 @@ class SourceCapabilities:
 
 _TEXT_IMAGE: frozenset[Modality] = frozenset({"text", "image"})
 _MB = 1024 * 1024
-_GEMINI_IMAGE_MIMES: frozenset[str] = frozenset(
-    {
-        "image/png",
-        "image/jpeg",
-        "image/webp",
-        "image/gif",
-        "image/heic",
-        "image/heif",
-        "image/bmp",
-        "image/tiff",
-    }
-)
 _COMMON_IMAGE_MIMES: frozenset[str] = frozenset(
     {"image/png", "image/jpeg", "image/webp", "image/gif"}
 )
@@ -88,13 +76,14 @@ _PERPLEXITY_IMAGE_MIMES: frozenset[str] = frozenset({"image/png", "image/jpeg", 
 # TypeSafe: PNG/JPEG images up to 16 MiB via assets + TypeSafe-Danger-Zone-Images header.
 # Perplexity groups an oversized request itself, so it is never split here (decisions docs).
 # OpenRouter's modalities depend on the model; a custom endpoint promises only text.
+# Local image scoring accepts only PNG, JPEG, GIF, and WebP (full magic-byte signatures).
 CAPABILITIES: dict[DecisionProvider, SourceCapabilities] = {
     "gemini": SourceCapabilities(
         frozenset({"text", "image", "audio", "video", "pdf"}),
         max_questions=1000,
         max_concurrency=8,
         max_image_bytes=20 * _MB,
-        image_mime_types=_GEMINI_IMAGE_MIMES,
+        image_mime_types=_COMMON_IMAGE_MIMES,
     ),
     "openai": SourceCapabilities(
         _TEXT_IMAGE,
