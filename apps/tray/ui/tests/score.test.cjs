@@ -301,3 +301,38 @@ test("the ranking sizes include the task's own top_n and start on it", async () 
   assert.deepEqual([...logic.topChoices({ top_n: 10 })], [5, 10, 20, 50]);
   assert.deepEqual([...logic.topChoices({})], [5, 10, 20, 50]);
 });
+
+test("switching tasks by itself redraws with the new task's questions, though both have as many rows", async () => {
+  const quality = rows => rows.map(r => r);
+  const mk = (id, key, created, scores) => ({
+    doc: task(id, { created_at: created, rank_by: key, total: 2, completed: 2, counts: { keep: 2, drop: 0, review: 0 } }),
+    rows: scores.map((score, index) => ({ id: String(index), verdict: "keep", status: "scored", reasons: [], object: { kind: "text", text: `${key} ${index}` }, answers: { [key]: { type: "score", score, probabilities: {} } }, score })),
+  });
+  const a = mk("score-aaaaaaaaaaaa", "quality", "2026-12-10T08:00:00.000Z", [1, 2]);
+  const b = mk("score-bbbbbbbbbbbb", "depth", "2026-12-10T09:00:00.000Z", [8, 9]);
+  let tasks = [a.doc];
+  const p = mount({ tasks: () => tasks, details: () => ({ [a.doc.score_id]: { task: a.doc, rows: quality(a.rows) }, [b.doc.score_id]: { task: b.doc, rows: b.rows } }) });
+  await settle();
+  assert.equal(p.document.querySelector(".s-main-label").textContent, "quality");
+  tasks = [b.doc, a.doc];
+  for (let i = 0; i < 5; i++) await p.next();
+  assert.equal(p.document.querySelector(".s-main-label").textContent, "depth");
+  assert.deepEqual(cells(p).map(cell => cell.querySelector(".s-pill").textContent), ["8", "9"]);
+  assert.equal(p.document.querySelector(".s-slider").getAttribute("max"), "9");
+  p.document.querySelector('.s-seg[aria-label="视图"] button[data-value="top"]').emit("click");
+  assert.deepEqual(p.document.querySelectorAll(".s-top .s-pill").map(pill => pill.textContent), ["9", "8"]);
+});
+
+test("a read that does not move on is not repeated at once", async () => {
+  const doc = task("score-bbbbbbbbbbbb");
+  let reads = 0;
+  const page = createPage({
+    "/app/scores": { tasks: [doc] },
+    "/app/scores/score-bbbbbbbbbbbb": () => { reads++; return { task: doc, rows: [], next: 0, more: true, skipped: 0, truncated: false }; },
+  }, { setTimeout: () => 1, clearTimeout() {} });
+  page.add("div", { id: "s-head" });
+  page.add("div", { id: "s-body" });
+  for (const file of ["score-logic.js", "score-chart.js", "score.js"]) page.load(file);
+  await settle();
+  assert.equal(reads, 1);
+});

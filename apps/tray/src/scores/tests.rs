@@ -304,3 +304,76 @@ fn the_routes_answer_reads_only_and_refuse_other_names() {
         assert_eq!(request(&reader, "GET", path, None).status, 404, "{path}");
     }
 }
+
+#[test]
+fn long_ids_count_characters_like_the_service() {
+    let id: String = "编".repeat(128); // 384 bytes, 128 characters
+    assert!(row(line(&id, "keep", "t").as_bytes()).is_some());
+    assert!(row(line(&"编".repeat(129), "keep", "t").as_bytes()).is_none());
+}
+
+#[test]
+fn a_running_task_without_a_usable_process_id_reads_as_interrupted() {
+    for pid in [json!(null), json!(0), json!(-4), json!("12")] {
+        let mut document: Value =
+            serde_json::from_str(&status(ID, "2026-12-01T00:00:00Z", "running")).unwrap();
+        document["pid"] = pid.clone();
+        assert_eq!(
+            project_status(ID, &document, &|_| true).unwrap()["status"],
+            "interrupted",
+            "{pid}"
+        );
+    }
+    let mut document: Value =
+        serde_json::from_str(&status(ID, "2026-12-01T00:00:00Z", "running")).unwrap();
+    document.as_object_mut().unwrap().remove("pid");
+    assert_eq!(
+        project_status(ID, &document, &|_| true).unwrap()["status"],
+        "interrupted"
+    );
+}
+
+#[test]
+fn past_the_scan_cap_the_newest_files_are_the_ones_listed() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join(DIR);
+    fs::create_dir_all(&dir).unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    for n in 0..=MAX_SCANNED_TASKS {
+        let id = format!("score-{n:012x}");
+        let path = dir.join(format!("{id}.json"));
+        fs::write(&path, status(&id, "2026-12-01T00:00:00Z", "finished")).unwrap();
+        if n != MAX_SCANNED_TASKS {
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+    }
+    // The last-written file sorts last by name, so a name cut would drop it.
+    let listed = list(root.path());
+    let ids: Vec<&str> = listed["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["score_id"].as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&format!("score-{MAX_SCANNED_TASKS:012x}").as_str()));
+}
+
+#[test]
+fn a_file_cut_short_since_it_was_measured_does_not_ask_to_be_read_again() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("r.jsonl");
+    fs::write(&path, "").unwrap();
+    let (rows, next, more, skipped, _) = read_rows(File::open(&path).unwrap(), 0);
+    assert!(rows.is_empty() && !more && skipped == 0);
+    assert_eq!(next, 0);
+    // Without a single line end in a whole chunk the read still moves on.
+    let chunk = "x".repeat(MAX_CHUNK_BYTES as usize + 10);
+    fs::write(&path, chunk).unwrap();
+    let (_, next, more, skipped, _) = read_rows(File::open(&path).unwrap(), 0);
+    assert!(next > 0 && more && skipped == 1);
+}

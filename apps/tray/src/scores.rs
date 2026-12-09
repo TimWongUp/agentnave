@@ -23,6 +23,8 @@ const MAX_CHUNK_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_RESULT_BYTES: u64 = 32 * 1024 * 1024;
 /// A longer result line is skipped like a damaged one.
 const MAX_LINE_BYTES: usize = 256 * 1024;
+/// The service takes ids of up to 128 characters (not bytes).
+const MAX_ID_CHARS: usize = 128;
 const MAX_TEXT_CHARS: usize = 4000;
 const MAX_ERROR_CHARS: usize = 500;
 const STATUSES: [&str; 5] = ["running", "finished", "cancelled", "interrupted", "error"];
@@ -126,10 +128,8 @@ fn project_status(id: &str, document: &Value, alive: &dyn Fn(u64) -> bool) -> Op
     if !STATUSES.contains(&status) {
         return None;
     }
-    if status == "running"
-        && let Some(pid) = count(document, "pid")
-        && !alive(pid)
-    {
+    // Running without a usable process id is as good as running without a process.
+    if status == "running" && !count(document, "pid").is_some_and(|pid| pid > 0 && alive(pid)) {
         status = "interrupted";
     }
     let source = document.get("source")?;
@@ -185,18 +185,21 @@ fn list(root: &Path) -> Value {
     let Some(dir) = scores_dir(root) else {
         return json!({ "tasks": [] });
     };
-    let mut ids: Vec<String> = fs::read_dir(&dir)
+    let mut found: Vec<(std::time::SystemTime, String)> = fs::read_dir(&dir)
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
             let id = name.strip_suffix(".json")?;
-            valid_id(id).then(|| id.to_owned())
+            let modified = entry.metadata().ok()?.modified().ok()?;
+            valid_id(id).then(|| (modified, id.to_owned()))
         })
         .collect();
-    ids.sort();
-    ids.truncate(MAX_SCANNED_TASKS);
+    // The newest files are the ones worth reading when there are more than the cap.
+    found.sort_by(|a, b| b.cmp(a));
+    found.truncate(MAX_SCANNED_TASKS);
+    let ids: Vec<String> = found.into_iter().map(|(_, id)| id).collect();
     let mut tasks: Vec<Value> = ids.iter().filter_map(|id| read_status(&dir, id)).collect();
     tasks.sort_by(|a, b| {
         let key = |task: &Value| task["created_at"].as_str().unwrap_or("").to_owned();
@@ -235,12 +238,19 @@ fn read_rows(mut file: File, from: u64) -> (Vec<Value>, u64, bool, u64, bool) {
     }
     let end = limit.min(from + MAX_CHUNK_BYTES);
     let mut buffer = Vec::new();
-    if file.take(end - from).read_to_end(&mut buffer).is_err() {
+    // A file cut short since it was measured reads as nothing more for now.
+    if file.take(end - from).read_to_end(&mut buffer).is_err() || buffer.is_empty() {
         return (Vec::new(), from, false, 0, truncated);
     }
     let (rows, used, skipped) = parse_rows(&buffer, end < limit);
     let next = from + used as u64;
-    (rows, next, next < limit && end < limit, skipped, truncated)
+    (
+        rows,
+        next,
+        next > from && next < limit && end < limit,
+        skipped,
+        truncated,
+    )
 }
 
 /// Rows from the complete lines of `buffer`; a trailing partial line waits for the next read,
@@ -272,7 +282,10 @@ fn parse_rows(buffer: &[u8], chunk_full: bool) -> (Vec<Value>, usize, u64) {
 /// One result line reduced to what the page draws; a line that does not fit the shape is `None`.
 fn row(line: &[u8]) -> Option<Value> {
     let document: Value = serde_json::from_slice(line).ok()?;
-    let id = document.get("id")?.as_str().filter(|id| id.len() <= 256)?;
+    let id = document
+        .get("id")?
+        .as_str()
+        .filter(|id| id.chars().count() <= MAX_ID_CHARS)?;
     let verdict = document
         .get("verdict")?
         .as_str()

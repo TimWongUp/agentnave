@@ -17,14 +17,15 @@
   };
   const ui = {};
   let seq = 0, grid = { sig: "", rendered: 0, nodes: [], tail: [] };
-  let derived = { count: -1, checks: [] };
+  let derived = { id: null, count: -1, checks: [] };
 
   // ---- reading ------------------------------------------------------------------------
   const rows = () => state.detail?.rows || [];
   const task = () => (state.detail?.id === state.id ? state.detail.task : null) || state.tasks?.find(item => item.score_id === state.id) || null;
   function checks() {
     const all = rows();
-    if (derived.count !== all.length) derived = { count: all.length, checks: Logic.checkList(all) };
+    const id = state.detail?.id || null;
+    if (derived.id !== id || derived.count !== all.length) derived = { id, count: all.length, checks: Logic.checkList(all) };
     return derived.checks;
   }
   const mainKey = () => Logic.mainKey(task(), checks(), state.mainPick);
@@ -72,7 +73,8 @@
         skipped: base.skipped + (data.skipped || 0), truncated: data.truncated === true, more: data.more === true,
       };
       render();
-      if (!data.more) return;
+      // A read that did not move on would repeat itself at once.
+      if (!data.more || data.next <= from) return;
     }
   }
 
@@ -89,6 +91,7 @@
     state.picked = byUser || state.picked;
     state.detail = null; state.filter = "all"; state.view = "grid"; state.topN = null;
     state.mainPick = null; state.thresholdSet = false; state.selected = null;
+    derived = { id: null, count: -1, checks: [] };
     seq++;
   }
 
