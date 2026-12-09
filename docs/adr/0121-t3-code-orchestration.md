@@ -1,6 +1,7 @@
 # ADR-0121：接入 T3 Code：T3 里由 T3 执行单独指派，AgentNave 只选工位、开会和转交
 
 - 状态：部分修订；第 5 节 T3 规则句中的参数与隔离细则移到 `recommend_seat` 描述与回执，见 [ADR-0137](0137-rule-block-budget-and-on-demand-members.md)；工位只对本机有效，派到其他机器时按那台的模型列表选，见 [ADR-0138](0138-t3-seats-are-per-machine.md)；T3 编排模式通常隐藏 `send_to_agent`，配置 Bot 时有专用入口；保留 `workspace_board` 给主线程使用且子线程拒绝写入，见 [ADR-0143](0143-layer2-controlled-collab-and-queue.md)
+- 由 [ADR-0149](0149-generic-decision-scorer.md) 修订：T3 主线程可调用 `score`；T3 子线程在调用入口硬拒绝 `score`，工具列表与主线程保持一致。
 - 由 [ADR-0144](0144-bots-on-clean-accounts.md) 修订：T3 主线程可以用 `start_bot` 派 bot，由 AgentNave 派发并写入历史；`start_agent` 仍隐藏。
 - 2026-12-08 修订：配置 Bot 后主、子线程同样发布 Bot 专用 `send_to_agent`。仅主线程可调用，且只限同工作区的活跃 `start_bot` 调用及其排队续接。子线程仍硬拒绝，`start_agent` 仍隐藏并拒绝。见 [ADR-0143](0143-layer2-controlled-collab-and-queue.md)。
 - 内置终端条款中的派生会话由 [ADR-0139](0139-remove-derived-sessions-plain-terminal.md) 撤掉。

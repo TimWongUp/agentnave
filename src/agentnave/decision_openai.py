@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
@@ -23,6 +24,7 @@ from agentnave.decision_model import (
     ChoiceAnswer,
     DecisionError,
     DecisionRequest,
+    ImageInput,
     Question,
     Score,
     ScoreAnswer,
@@ -54,9 +56,23 @@ def _question(key: str, question: Question) -> dict[str, Any]:
 
 def build_request(request: DecisionRequest, *, model: str = OPENAI_MODEL) -> dict[str, Any]:
     """input, and an array of named predicate, choice (choices) or score (levels) questions."""
+    if isinstance(request.input, ImageInput):
+        encoded = base64.b64encode(request.input.data).decode("ascii")
+        content: list[dict[str, Any]] = []
+        if request.input.text:
+            content.append({"type": "input_text", "text": request.input.text})
+        content.append(
+            {
+                "type": "input_image",
+                "image_url": f"data:{request.input.mime_type};base64,{encoded}",
+            }
+        )
+        wire_input: Any = [{"role": "user", "content": content}]
+    else:
+        wire_input = request.input
     return {
         "model": model,
-        "input": request.input,
+        "input": wire_input,
         "questions": [_question(key, one) for key, one in request.questions.items()],
     }
 

@@ -13,13 +13,16 @@ import os
 import sys
 from dataclasses import dataclass, field
 from functools import cache
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from agentnave.conversations import Conversations
 from agentnave.group import Round
 from agentnave.inbox_events import round_events, task_events
 from agentnave.models import InvocationStatus
 from agentnave.naming import MemberIdentity, cli_label
+
+if TYPE_CHECKING:
+    from agentnave.score_tasks import ScoreManager
 
 type Language = Literal["zh", "en"]
 
@@ -38,22 +41,38 @@ class WaitScan:
     stalled: list[str] = field(default_factory=_names)
     working: list[str] = field(default_factory=_names)
     meeting_seats: int = 0
+    scoring: int = 0
 
 
 def scan_wait(
-    conversations: Conversations, ids: list[str] | None, manager_session_id: str | None
+    conversations: Conversations,
+    ids: list[str] | None,
+    manager_session_id: str | None,
+    scores: ScoreManager | None = None,
 ) -> WaitScan:
     """Whether a blocking wait over these handles would return now, and who is doing what.
 
     An empty inbox counts as ready: the wait would answer nothing_pending.
     """
     listings = {item.invocation_id: item for item in conversations.manager.list_invocations()}
+    score_ids: list[str] = []
     if ids is None:
         tasks, rounds = conversations.inbox(manager_session_id)
+        if scores is not None:
+            try:
+                key = conversations.inbox_key(manager_session_id)
+            except ValueError:
+                key = None
+            score_ids = scores.inbox(key)
     else:
         tasks = [handle for handle in ids if handle in listings]
-        rounds = [handle for handle in ids if handle not in listings]
-    scan = WaitScan(ready=not tasks and not rounds)
+        score_ids = [
+            handle
+            for handle in ids
+            if handle not in listings and scores is not None and scores.known(handle)
+        ]
+        rounds = [handle for handle in ids if handle not in listings and handle not in score_ids]
+    scan = WaitScan(ready=not tasks and not rounds and not score_ids)
     for handle in tasks:
         listing = listings[handle]
         _scan_task(scan, conversations, handle, listing.provider, listing.status)
@@ -63,6 +82,13 @@ def scan_wait(
         except KeyError:
             continue
         _scan_round(scan, conversations, round_)
+    if scores is not None:
+        for handle in score_ids:
+            job = scores.get(handle)
+            if job.finished:
+                scan.ready = True
+            else:
+                scan.scoring += 1
     return scan
 
 
@@ -131,6 +157,7 @@ _ZH = {
     "working_many": "💻 {names}正在赶活…",
     "meeting": "💬 {count} 位席位正在会议室讨论…",
     "busy_and_meeting": "💻 {names} 在忙，另有会议讨论中…",
+    "scoring": "📊 正在批量打分…",
     "idle": "💻 员工们正在赶活…",
 }
 _EN = {
@@ -142,6 +169,7 @@ _EN = {
     "working_many": "💻 {names} typing away…",
     "meeting": "💬 {count} {seats} chatting in the meeting room…",
     "busy_and_meeting": "💻 {names} {is} busy, plus a meeting in progress…",
+    "scoring": "📊 Scoring items…",
     "idle": "💻 The team is working on it…",
 }
 
@@ -190,6 +218,8 @@ def status_message(scan: WaitScan, language: Language) -> str:
     if scan.meeting_seats:
         count = scan.meeting_seats
         return texts["meeting"].format(count=count, seats="seats" if count > 1 else "seat")
+    if scan.scoring:
+        return texts["scoring"]
     return texts["idle"]
 
 

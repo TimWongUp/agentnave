@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import base64
 from typing import Any
 
 from agentnave.decision_http import (
     TIMEOUT_SECONDS,
     build_keyed_request,
+    keyed_question,
     parse_keyed_response,
     post_json,
 )
-from agentnave.decision_model import Answers, DecisionRequest
+from agentnave.decision_model import Answers, DecisionRequest, ImageInput
 from agentnave.decision_sources import GEMINI_MODEL
 
 ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/decisions"
@@ -18,6 +20,22 @@ ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/decisions"
 
 def build_request(request: DecisionRequest) -> dict[str, Any]:
     """input, and questions by key: noul, choice (criteria by option) or score (criteria list)."""
+    if isinstance(request.input, ImageInput):
+        parts: list[dict[str, Any]] = []
+        if request.input.text:
+            parts.append({"type": "text", "text": request.input.text})
+        parts.append(
+            {
+                "type": "image",
+                "data": base64.b64encode(request.input.data).decode("ascii"),
+                "mime_type": request.input.mime_type,
+            }
+        )
+        return {
+            "model": GEMINI_MODEL,
+            "input": parts,
+            "questions": {key: keyed_question(one) for key, one in request.questions.items()},
+        }
     return build_keyed_request(GEMINI_MODEL, request, text_key="input")
 
 

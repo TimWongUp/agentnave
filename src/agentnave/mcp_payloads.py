@@ -334,12 +334,42 @@ class FollowUpPayload(TypedDict):
     branch: NotRequired[str]
 
 
+class ScoreCountsPayload(TypedDict):
+    keep: int
+    drop: int
+    review: int
+
+
+class ScoreTopItemPayload(TypedDict):
+    id: str
+    score: float
+    object: dict[str, str]
+    verdict: Literal["keep", "drop", "review"]
+
+
+class ScoreTaskPayload(TypedDict):
+    score_id: str
+    status: Literal["running", "finished", "cancelled", "interrupted"]
+    reason: Literal["started", "wait_elapsed", "finished"]
+    source: dict[str, str]
+    total: int
+    completed: int
+    counts: ScoreCountsPayload
+    errors: int
+    results_path: str
+    status_path: str
+    elapsed_ms: NotRequired[int]
+    top: NotRequired[list[ScoreTopItemPayload]]
+    next: NotRequired[str]
+
+
 class WaitPayload(TypedDict):
     reason: Literal["ready", "wait_elapsed", "nothing_pending", "already_waiting"]
     pending_ids: list[str]
     all_finished: bool
     updates: list[InvocationPayload]
     rounds: list[RoundPayload]
+    scores: NotRequired[list[ScoreTaskPayload]]
     # Only when all_finished closes an inbox wait: ends delivered by earlier waits that still need
     # the boss, and isolated directories still unreleased. Each item is listed once.
     follow_up: NotRequired[list[FollowUpPayload]]
@@ -355,6 +385,7 @@ class WaitPayload(TypedDict):
 class CancelPayload(TypedDict):
     invocation: NotRequired[InvocationPayload]
     round: NotRequired[RoundPayload]
+    score: NotRequired[ScoreTaskPayload]
 
 
 class ShowRunPayload(TypedDict):

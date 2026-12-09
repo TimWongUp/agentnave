@@ -80,6 +80,7 @@ from agentnave.naming import MemberIdentity
 from agentnave.native_prompts import NativePrompt
 from agentnave.orchestration_roles import MeetingSeatChoice, seat_role
 from agentnave.retention import Retention
+from agentnave.score_tasks import ScoreManager
 from agentnave.store import Review
 from agentnave.t3 import (
     T3_CHILD_REFUSED_TOOLS,
@@ -431,6 +432,7 @@ class Runtime:
         self.manager = InvocationManager()
         self.conversations = Conversations(self.manager, data_root(), host=HOST)
         self.retention = Retention(data_root())
+        self.scores = ScoreManager(data_root(), on_change=self.schedule_inbox)
         self.active_inbox_waits: set[str | None] = set()
         self.active_waits: Counter[str | None] = Counter()
         self.cancelling: set[str] = set()
@@ -522,11 +524,16 @@ async def _lifespan(_server: MCPServer[Runtime]) -> AsyncGenerator[Runtime]:
     except OSError:
         logging.getLogger(__name__).warning("Could not remove spawn-requests", exc_info=True)
     try:
+        await asyncio.to_thread(runtime.scores.recover_interrupted)
+    except OSError:
+        logging.getLogger(__name__).warning("Score interruption recovery failed", exc_info=True)
+    try:
         yield runtime
     finally:
         runtime.wait_tasks.close()
         runtime.close_inbox()
         try:
+            await runtime.scores.shutdown()
             await runtime.retention.close()
             await runtime.conversations.shutdown()
         finally:
@@ -911,6 +918,10 @@ def _conversations(ctx: Context[Runtime]) -> Conversations:
     return ctx.request_context.lifespan_context.conversations
 
 
+def _scores(ctx: Context[Runtime]) -> ScoreManager:
+    return ctx.request_context.lifespan_context.scores
+
+
 def _active_inbox_waits(ctx: Context[Runtime]) -> set[str | None]:
     return ctx.request_context.lifespan_context.active_inbox_waits
 
@@ -1158,9 +1169,10 @@ def update_payload(
 
 def _unknown_handle(handle: str) -> ToolError:
     return ToolError(
-        f"Unknown or expired id {handle}. Use an invocation_id from start_agent or a round_id "
-        "from run_round of this MCP server session; invocation handles expire seven days after "
-        "completion, and saved rounds of earlier servers are read with read_conversation."
+        f"Unknown or expired id {handle}. Use an invocation_id from start_agent, a round_id "
+        "from run_round, or a score_id from score of this MCP server session; invocation handles "
+        "expire seven days after completion, and saved rounds of earlier servers are read with "
+        "read_conversation."
     )
 
 
@@ -1384,6 +1396,7 @@ __all__ = [
     "_Server",
     "_manager",
     "_conversations",
+    "_scores",
     "_active_inbox_waits",
     "_active_waits",
     "_rejected",

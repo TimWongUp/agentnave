@@ -1,0 +1,926 @@
+"""Tests for the Stage 2 `score` MCP tool, file boundary, verdicts, progress, and lifecycle."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import os
+import threading
+import time
+from collections.abc import Callable, Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+from mcp import Client
+
+from agentnave import decision_engine, mcp_runtime, retention, score_tasks, t3
+from agentnave.decision_engine import DecisionModelConfig
+from agentnave.decision_gemini import build_request as build_gemini_request
+from agentnave.decision_model import (
+    Answers,
+    Choice,
+    ChoiceAnswer,
+    DecisionError,
+    DecisionRequest,
+    ImageInput,
+    Score,
+    ScoreAnswer,
+    YesNo,
+    YesNoAnswer,
+)
+from agentnave.decision_openai import build_request as build_openai_request
+from agentnave.decision_systemone import (
+    OPENROUTER_ENDPOINT,
+    PERPLEXITY_ENDPOINT,
+    TYPESAFE_ENDPOINT,
+    SystemOneDecisionClient,
+)
+from agentnave.decision_systemone import build_request as build_systemone_request
+from agentnave.host import Host
+from agentnave.mcp_server import mcp
+from agentnave.score_paths import (
+    ScorePathError,
+    check_image_path,
+    check_windows_path_syntax,
+    detect_image_mime,
+    is_denied_path,
+    is_path_within_dir,
+    read_checked_image,
+)
+from agentnave.score_rules import ScoreRuleInput, evaluate_item
+from agentnave.score_tasks import ScoreManager, mark_orphaned_scores_interrupted
+
+# Minimal valid PNG / JPEG / WebP headers for fake local image files.
+PNG_BYTES = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+    b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc`\x00\x00\x00\x02\x00\x01"
+    b"\xe2!\xbc3\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+JPEG_BYTES = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
+WEBP_BYTES = b"RIFF\x18\x00\x00\x00WEBPVP8 \x0c\x00\x00\x00\x00\x00\x00\x00"
+
+
+@pytest.fixture(autouse=True)
+def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
+    monkeypatch.delenv("CLAUDE_CODE_ENTRYPOINT", raising=False)
+    monkeypatch.delenv("TERM_PROGRAM", raising=False)
+    monkeypatch.setattr(mcp_runtime, "HOST", Host())
+    t3.reset_t3_mode_cache()
+
+
+def _payload(value: object) -> dict[str, Any]:
+    assert isinstance(value, dict)
+    return cast(dict[str, Any], value)
+
+
+class _FakeHTTP:
+    """Local loopback HTTP endpoint capturing decision requests (no outbound network)."""
+
+    def __init__(self, handler: Callable[[dict[str, str], Any], tuple[int, Any]]) -> None:
+        self.requests: list[tuple[dict[str, str], Any]] = []
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                raw = self.rfile.read(int(self.headers["content-length"]))
+                headers = {k.lower(): v for k, v in self.headers.items()}
+                body = json.loads(raw)
+                owner.requests.append((headers, body))
+                status, response = handler(headers, body)
+                encoded = json.dumps(response).encode("utf-8")
+                self.send_response(status)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(encoded)))
+                self.end_headers()
+                self.wfile.write(encoded)
+
+            def log_message(self, format: str, *args: Any) -> None:
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.server.server_port}/v1/decisions"
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def fake_http_factory(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., _FakeHTTP]]:
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    created: list[_FakeHTTP] = []
+
+    def make(handler: Callable[[dict[str, str], Any], tuple[int, Any]]) -> _FakeHTTP:
+        srv = _FakeHTTP(handler)
+        created.append(srv)
+        return srv
+
+    yield make
+    for srv in created:
+        srv.close()
+
+
+# --- 1. Provider image wire formats ---
+
+
+def test_provider_image_wire_formats(fake_http_factory: Callable[..., _FakeHTTP]) -> None:
+    image = ImageInput(data=PNG_BYTES, mime_type="image/png")
+    req = DecisionRequest(image, {"is_ok": YesNo("Is this image ok?")})
+    b64 = base64.b64encode(PNG_BYTES).decode("ascii")
+
+    gem = build_gemini_request(req)
+    assert gem["input"] == [{"type": "image", "data": b64, "mime_type": "image/png"}]
+
+    oai = build_openai_request(req)
+    assert oai["input"] == [
+        {
+            "role": "user",
+            "content": [{"type": "input_image", "image_url": f"data:image/png;base64,{b64}"}],
+        }
+    ]
+
+    ts = build_systemone_request("jev-latest", req, image_mode="typesafe_assets")
+    assert ts["state"] == {"image": "img_0"}
+    assert ts["assets"] == {"img_0": {"type": "image", "format": "png", "data_base64": b64}}
+
+    pplx = build_systemone_request("pplx-decider-v1.3", req, image_mode="image_url")
+    assert pplx["state"] == [
+        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}}
+    ]
+
+    # TypeSafe client sends TypeSafe-Danger-Zone-Images header only for images.
+    def reply_ok(_headers: dict[str, str], _body: Any) -> tuple[int, Any]:
+        return 200, {"answers": {"is_ok": {"noul": 0.9}}}
+
+    srv = fake_http_factory(reply_ok)
+    client = SystemOneDecisionClient(
+        srv.url, "jev-latest", api_key="ts-key", image_mode="typesafe_assets"
+    )
+    client.evaluate(DecisionRequest("plain text", {"is_ok": YesNo("ok?")}))
+    client.evaluate(req)
+    assert "typesafe-danger-zone-images" not in srv.requests[0][0]
+    assert srv.requests[1][0].get("typesafe-danger-zone-images") == "true"
+
+    # Default mode inference matches known endpoints.
+    assert SystemOneDecisionClient(TYPESAFE_ENDPOINT, "jev-latest").image_mode == "typesafe_assets"
+    assert SystemOneDecisionClient(OPENROUTER_ENDPOINT, "m").image_mode == "image_url"
+    assert SystemOneDecisionClient(PERPLEXITY_ENDPOINT, "m").image_mode == "image_url"
+    assert SystemOneDecisionClient("http://127.0.0.1:9999/v1/systemone", "m").image_mode == "none"
+
+
+# --- 2. Verdict evaluation (keep / drop / review, bad answers never become keep/drop) ---
+
+
+def test_verdict_evaluation_keep_drop_and_review() -> None:
+    questions = {
+        "safe": YesNo("Is it safe?"),
+        "topic": Choice("Which topic?", {"tech": "Tech", "spam": "Spam"}),
+        "quality": Score("Rate quality", ("bad", "ok", "good", "great")),
+    }
+    rules = {
+        "safe": ScoreRuleInput(min_probability=0.8, min_confidence=0.7),
+        "topic": ScoreRuleInput(allowed=["tech"], min_probability=0.6),
+        "quality": ScoreRuleInput(min_score=2.0),
+    }
+
+    # All checks answered & passed -> keep.
+    kept = evaluate_item(
+        questions,
+        {
+            "safe": YesNoAnswer(0.92, confidence=0.9),
+            "topic": ChoiceAnswer("tech", {"tech": 0.85, "spam": 0.15}, confidence=0.88),
+            "quality": ScoreAnswer(2.7, {0: 0.0, 1: 0.1, 2: 0.2, 3: 0.7}, confidence=0.8),
+        },
+        rules,
+        rank_by="quality",
+    )
+    assert kept.verdict == "keep"
+    assert kept.reasons == ()
+    assert kept.score == pytest.approx(2.7)
+    assert kept.has_error is False
+
+    # All checks answered validly, one fails threshold -> drop.
+    dropped = evaluate_item(
+        questions,
+        {
+            "safe": YesNoAnswer(0.95, confidence=0.9),
+            "topic": ChoiceAnswer("spam", {"tech": 0.1, "spam": 0.9}),
+            "quality": ScoreAnswer(1.2),
+        },
+        rules,
+        rank_by="quality",
+    )
+    assert dropped.verdict == "drop"
+    assert any("topic" in reason for reason in dropped.reasons)
+    assert any("quality" in reason for reason in dropped.reasons)
+    assert dropped.has_error is False
+
+    # Refusal / bad answer alongside a failing check -> MUST be review, never drop or keep.
+    refused = evaluate_item(
+        questions,
+        {
+            "safe": DecisionError("bad_response", "The decision model refused to answer safe."),
+            "topic": ChoiceAnswer("spam", {"tech": 0.1, "spam": 0.9}),
+            "quality": ScoreAnswer(0.5),
+        },
+        rules,
+        rank_by="quality",
+    )
+    assert refused.verdict == "review"
+    assert refused.has_error is True
+
+    # Missing answer -> review.
+    missing = evaluate_item(
+        questions,
+        {
+            "safe": YesNoAnswer(0.95, confidence=0.9),
+            "topic": ChoiceAnswer("tech", {"tech": 0.9, "spam": 0.1}),
+        },
+        rules,
+    )
+    assert missing.verdict == "review"
+    assert any("missing answer" in reason for reason in missing.reasons)
+
+    # Low confidence -> review.
+    low_conf = evaluate_item(
+        questions,
+        {
+            "safe": YesNoAnswer(0.95, confidence=0.4),
+            "topic": ChoiceAnswer("tech", {"tech": 0.9, "spam": 0.1}),
+            "quality": ScoreAnswer(3.0),
+        },
+        rules,
+    )
+    assert low_conf.verdict == "review"
+    assert any("confidence" in reason for reason in low_conf.reasons)
+
+
+# --- 3. File reading security boundary ---
+
+
+def test_path_boundary_prefix_trap_symlinks_denylist_and_size(tmp_path: Path) -> None:
+    workspace = tmp_path / "foo"
+    sibling = tmp_path / "foobar"
+    data_dir = tmp_path / "data"
+    home_dir = tmp_path / "home"
+    workspace.mkdir()
+    sibling.mkdir()
+    data_dir.mkdir()
+    (home_dir / ".ssh").mkdir(parents=True)
+
+    # CVE-2025-53110 prefix trap: /a/foo must NOT contain /a/foobar/a.png.
+    assert is_path_within_dir(str(workspace / "a.png"), str(workspace)) is True
+    assert is_path_within_dir(str(sibling / "a.png"), str(workspace)) is False
+
+    sibling_img = sibling / "leak.png"
+    sibling_img.write_bytes(PNG_BYTES)
+    with pytest.raises(ScorePathError) as trap_err:
+        check_image_path(
+            str(sibling_img),
+            str(workspace),
+            data_dir=data_dir,
+            max_bytes=1024 * 1024,
+            allowed_mimes=frozenset({"image/png"}),
+            source_name="gemini",
+            home_dir=home_dir,
+        )
+    assert "outside the allowed workspace" in str(trap_err.value)
+
+    # Symlink escaping workspace: error must echo caller path ONLY, never realpath target.
+    secret_outside = tmp_path / "top_secret_folder" / "hidden_target.png"
+    secret_outside.parent.mkdir()
+    secret_outside.write_bytes(PNG_BYTES)
+    escape_link = workspace / "innocent.png"
+    escape_link.symlink_to(secret_outside)
+    with pytest.raises(ScorePathError) as escape_err:
+        check_image_path(
+            "innocent.png",
+            str(workspace),
+            data_dir=data_dir,
+            max_bytes=1024 * 1024,
+            allowed_mimes=frozenset({"image/png"}),
+            source_name="gemini",
+            home_dir=home_dir,
+        )
+    assert "innocent.png" in str(escape_err.value)
+    assert "top_secret_folder" not in str(escape_err.value)
+    assert "hidden_target.png" not in str(escape_err.value)
+
+    # Workspace itself being a symlink still works for real files inside it.
+    ws_link = tmp_path / "ws_alias"
+    ws_link.symlink_to(workspace)
+    valid_img = workspace / "ok.png"
+    valid_img.write_bytes(PNG_BYTES)
+    checked = check_image_path(
+        "ok.png",
+        str(ws_link),
+        data_dir=data_dir,
+        max_bytes=1024 * 1024,
+        allowed_mimes=frozenset({"image/png"}),
+        source_name="gemini",
+        home_dir=home_dir,
+    )
+    assert checked.caller_path == "ok.png"
+    assert checked.mime_type == "image/png"
+    loaded = read_checked_image(
+        checked,
+        max_bytes=1024 * 1024,
+        allowed_mimes=frozenset({"image/png"}),
+        source_name="gemini",
+    )
+    assert loaded.data == PNG_BYTES
+
+    # Denylist: data_root, ~/.ssh, decision-keys.json, .env, *.pem (both raw and symlink target).
+    ssh_file = home_dir / ".ssh" / "id_ed25519"
+    ssh_file.write_bytes(PNG_BYTES)
+    assert is_denied_path(str(ssh_file), data_dir=data_dir, home_dir=home_dir) is True
+    assert is_denied_path(
+        str(data_dir / "decision-keys.json"), data_dir=data_dir, home_dir=home_dir
+    )
+    assert is_denied_path(str(workspace / ".env.local"), data_dir=data_dir, home_dir=home_dir)
+    assert is_denied_path(str(workspace / "tls.pem"), data_dir=data_dir, home_dir=home_dir)
+
+    pem_in_ws = workspace / "cert.pem"
+    pem_in_ws.write_bytes(PNG_BYTES)
+    with pytest.raises(ScorePathError, match="Access denied"):
+        check_image_path(
+            "cert.pem",
+            str(workspace),
+            data_dir=data_dir,
+            max_bytes=1024 * 1024,
+            allowed_mimes=frozenset({"image/png"}),
+            source_name="gemini",
+            home_dir=home_dir,
+        )
+
+    # Oversized image rejected before reading entire file into memory.
+    big = workspace / "big.png"
+    big.write_bytes(PNG_BYTES + b"\x00" * 500)
+    with pytest.raises(ScorePathError, match="exceeds"):
+        check_image_path(
+            "big.png",
+            str(workspace),
+            data_dir=data_dir,
+            max_bytes=100,
+            allowed_mimes=frozenset({"image/png"}),
+            source_name="gemini",
+            home_dir=home_dir,
+        )
+
+    # Unsupported MIME for source (e.g. WebP on TypeSafe which allows PNG/JPEG only).
+    webp = workspace / "pic.webp"
+    webp.write_bytes(WEBP_BYTES)
+    assert detect_image_mime(WEBP_BYTES) == "image/webp"
+    with pytest.raises(ScorePathError, match="not supported by source 'typesafe'"):
+        check_image_path(
+            "pic.webp",
+            str(workspace),
+            data_dir=data_dir,
+            max_bytes=1024 * 1024,
+            allowed_mimes=frozenset({"image/png", "image/jpeg"}),
+            source_name="typesafe",
+            home_dir=home_dir,
+        )
+
+    # Swapping checked_path to a symlink after check is caught by POSIX O_NOFOLLOW.
+    if hasattr(os, "O_NOFOLLOW"):
+        swappable = workspace / "swap.png"
+        swappable.write_bytes(PNG_BYTES)
+        checked_swap = check_image_path(
+            "swap.png",
+            str(workspace),
+            data_dir=data_dir,
+            max_bytes=1024 * 1024,
+            allowed_mimes=frozenset({"image/png"}),
+            source_name="gemini",
+            home_dir=home_dir,
+        )
+        swappable.unlink()
+        swappable.symlink_to(valid_img)
+        with pytest.raises(ScorePathError, match="changed to a symlink"):
+            read_checked_image(
+                checked_swap,
+                max_bytes=1024 * 1024,
+                allowed_mimes=frozenset({"image/png"}),
+                source_name="gemini",
+            )
+
+
+def test_windows_path_syntax_pure_checks() -> None:
+    assert check_windows_path_syntax(r"C:\work\photos\cat.png") is None
+    assert check_windows_path_syntax("photos/cat.png") is None
+    assert check_windows_path_syntax(r"photos\cat.png:hidden_stream") is not None
+    assert check_windows_path_syntax("cat.png:$DATA") is not None
+    assert check_windows_path_syntax(r"\\?\C:\work\cat.png") is not None
+    assert check_windows_path_syntax(r"\\.\NUL") is not None
+    for reserved in ("CON", "con.png", "NUL", "AUX.jpg", "PRN", "COM1", "com9.png", "LPT1.webp"):
+        assert check_windows_path_syntax(f"dir/{reserved}") is not None, reserved
+    assert check_windows_path_syntax("dir/photo.png ") is not None
+    assert check_windows_path_syntax("dir/photo.") is not None
+
+
+# --- 4. MCP tool end-to-end: inline small batch, async wait, image scoring, modality & URL refusal ---
+
+
+@pytest.mark.asyncio
+async def test_score_inline_small_text_batch_and_jsonl_format(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _FakeClient:
+        def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> Answers:
+            assert isinstance(request.input, str)
+            if "bad" in request.input:
+                return {
+                    "ok": YesNoAnswer(0.2, confidence=0.9),
+                    "quality": ScoreAnswer(0.5, {0: 0.5, 1: 0.5}, confidence=0.9),
+                }
+            if "refuse" in request.input:
+                return {
+                    "ok": DecisionError("bad_response", "The decision model refused to answer ok."),
+                    "quality": ScoreAnswer(2.5, confidence=0.8),
+                }
+            if "boom" in request.input:
+                raise DecisionError("network", "The decision model is unreachable: reset")
+            score_val = 2.9 if "best" in request.input else 2.2
+            return {
+                "ok": YesNoAnswer(0.95, confidence=0.95),
+                "quality": ScoreAnswer(score_val, {0: 0.0, 1: 0.1, 2: 0.3, 3: 0.6}, confidence=0.9),
+            }
+
+    def make_client(_cfg: DecisionModelConfig) -> _FakeClient:
+        return _FakeClient()
+
+    monkeypatch.setattr(decision_engine, "client_for_config", make_client)
+
+    async with Client(mcp) as client:
+        res = await client.call_tool(
+            "score",
+            {
+                "items": [
+                    {"id": "a", "kind": "text", "text": "good item"},
+                    {"id": "b", "kind": "text", "text": "best item"},
+                    {"id": "c", "kind": "text", "text": "bad item"},
+                    {"id": "d", "kind": "text", "text": "refuse item"},
+                    {"id": "e", "kind": "text", "text": "boom item"},
+                ],
+                "checks": {
+                    "ok": {"type": "yes_no", "instructions": "Is it ok?"},
+                    "quality": {
+                        "type": "score",
+                        "instructions": "Quality?",
+                        "levels": ["0", "1", "2", "3"],
+                    },
+                },
+                "rules": {
+                    "ok": {"min_probability": 0.7},
+                    "quality": {"min_score": 1.5},
+                },
+                "top_n": 1,
+            },
+        )
+        assert not res.is_error, res.content
+        payload = _payload(res.structured_content)
+        # <= 5 text-only items complete inline!
+        assert payload["status"] == "finished"
+        assert payload["total"] == 5
+        assert payload["completed"] == 5
+        assert payload["counts"] == {"keep": 2, "drop": 1, "review": 2}
+        assert payload["errors"] == 2
+        assert len(payload["top"]) == 1
+        assert payload["top"][0]["id"] == "b"
+        assert payload["top"][0]["score"] == pytest.approx(2.9)
+
+        # Verify JSONL lines.
+        results_path = Path(payload["results_path"])
+        lines = [json.loads(line) for line in results_path.read_text(encoding="utf-8").splitlines()]
+        assert len(lines) == 5
+        by_id = {row["id"]: row for row in lines}
+        assert by_id["b"]["verdict"] == "keep"
+        assert by_id["b"]["status"] == "scored"
+        assert by_id["b"]["score"] == pytest.approx(2.9)
+        assert by_id["c"]["verdict"] == "drop"
+        assert by_id["d"]["verdict"] == "review"
+        assert by_id["d"]["answers"]["ok"]["error"]["code"] == "bad_response"
+        assert by_id["e"]["verdict"] == "review"
+        assert by_id["e"]["status"] == "error"
+
+        # Inline delivery already settled: restart_safe is True.
+        inv = _payload((await client.call_tool("list_invocations", {})).structured_content)
+        assert inv["restart_safe"] is True
+
+
+@pytest.mark.asyncio
+async def test_score_rejects_url_and_unsupported_modality_without_switching(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    img = workspace / "sample.png"
+    img.write_bytes(PNG_BYTES)
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "decision-seats.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "decision_provider": "custom",
+                "decision_model": "local-s1",
+                "decision_base_url": "http://127.0.0.1:9999",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    async with Client(mcp) as client:
+        url_res = await client.call_tool(
+            "score",
+            {
+                "items": [{"kind": "url", "url": "https://example.com/a.png"}],
+                "checks": {"ok": {"type": "yes_no", "instructions": "ok?"}},
+            },
+        )
+        assert url_res.is_error
+        assert "暂不支持网址" in str(url_res.content)
+
+        # Custom source supports text only -> image batch rejected before starting, listing supporting sources.
+        mod_res = await client.call_tool(
+            "score",
+            {
+                "items": [{"kind": "image", "path": "sample.png"}],
+                "checks": {"ok": {"type": "yes_no", "instructions": "ok?"}},
+                "cwd": str(workspace),
+            },
+        )
+        assert mod_res.is_error
+        msg = str(mod_res.content)
+        assert "custom" in msg and "image" in msg and "gemini" in msg
+
+
+@pytest.mark.asyncio
+async def test_score_image_async_wait_restart_safe_and_no_realpath_leak(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    img = workspace / "photo.png"
+    img.write_bytes(PNG_BYTES)
+
+    gate = threading.Event()
+
+    class _SlowImageClient:
+        def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> Answers:
+            assert isinstance(request.input, ImageInput)
+            assert request.input.mime_type == "image/png"
+            gate.wait(timeout=5)
+            return {"sharp": YesNoAnswer(0.88, confidence=0.9)}
+
+    def make_slow(_cfg: DecisionModelConfig) -> _SlowImageClient:
+        return _SlowImageClient()
+
+    monkeypatch.setattr(decision_engine, "client_for_config", make_slow)
+
+    async with Client(mcp) as client:
+        started_res = await client.call_tool(
+            "score",
+            {
+                "items": [{"id": "img-1", "kind": "image", "path": "photo.png"}],
+                "checks": {"sharp": {"type": "yes_no", "instructions": "Is photo sharp?"}},
+                "rules": {"sharp": {"min_probability": 0.7}},
+                "cwd": str(workspace),
+            },
+        )
+        assert not started_res.is_error, started_res.content
+        started = _payload(started_res.structured_content)
+        score_id = str(started["score_id"])
+        assert started["status"] == "running"
+        assert "wait(" in str(started["next"])
+
+        # While running -> restart_safe must be False.
+        inv_running = _payload((await client.call_tool("list_invocations", {})).structured_content)
+        assert inv_running["restart_safe"] is False
+
+        # wait_seconds=0 peeks without blocking.
+        peek = _payload(
+            (
+                await client.call_tool("wait", {"ids": [score_id], "wait_seconds": 0})
+            ).structured_content
+        )
+        assert peek["reason"] == "wait_elapsed"
+        assert peek["all_finished"] is False
+        assert peek["scores"][0]["score_id"] == score_id
+
+        gate.set()
+        waited = _payload((await client.call_tool("wait", {"ids": [score_id]})).structured_content)
+        assert waited["reason"] == "ready"
+        assert waited["all_finished"] is True
+        finished = waited["scores"][0]
+        assert finished["status"] == "finished"
+        assert finished["counts"] == {"keep": 1, "drop": 0, "review": 0}
+
+        # JSONL records only caller path ("photo.png"), never resolved absolute workspace path.
+        row = json.loads(Path(finished["results_path"]).read_text(encoding="utf-8").strip())
+        assert row["object"] == {"kind": "image", "path": "photo.png"}
+
+        # After delivery -> restart_safe returns True.
+        inv_done = _payload((await client.call_tool("list_invocations", {})).structured_content)
+        assert inv_done["restart_safe"] is True
+
+
+@pytest.mark.asyncio
+async def test_score_cancel_stops_new_requests_and_preserves_written_lines(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started_count = 0
+    first_done = threading.Event()
+    release_rest = threading.Event()
+    lock = threading.Lock()
+
+    class _StepClient:
+        def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> Answers:
+            nonlocal started_count
+            assert isinstance(request.input, str)
+            with lock:
+                started_count += 1
+            if request.input == "item-1":
+                return {"ok": YesNoAnswer(0.95, confidence=0.95)}
+            first_done.wait(timeout=5)
+            release_rest.wait(timeout=5)
+            return {"ok": YesNoAnswer(0.95, confidence=0.95)}
+
+    def make_step(_cfg: DecisionModelConfig) -> _StepClient:
+        return _StepClient()
+
+    monkeypatch.setattr(decision_engine, "client_for_config", make_step)
+    # Force concurrency=1 for deterministic cancellation after item-1 finishes.
+    from agentnave import decision_sources
+
+    orig_caps = decision_sources.CAPABILITIES["gemini"]
+    monkeypatch.setitem(
+        decision_sources.CAPABILITIES,
+        "gemini",
+        decision_sources.SourceCapabilities(
+            orig_caps.modalities,
+            max_questions=orig_caps.max_questions,
+            max_concurrency=1,
+            max_image_bytes=orig_caps.max_image_bytes,
+            image_mime_types=orig_caps.image_mime_types,
+        ),
+    )
+
+    items = [{"id": f"i{i}", "kind": "text", "text": f"item-{i}"} for i in range(1, 9)]
+    async with Client(mcp) as client:
+        res = await client.call_tool(
+            "score",
+            {
+                "items": items,
+                "checks": {"ok": {"type": "yes_no", "instructions": "ok?"}},
+            },
+        )
+        assert not res.is_error, res.content
+        started = _payload(res.structured_content)
+        score_id = str(started["score_id"])
+        results_path = Path(started["results_path"])
+        status_path = Path(started["status_path"])
+
+        # Wait until item-1 is written to JSONL.
+        for _ in range(100):
+            if results_path.is_file() and results_path.read_text(encoding="utf-8").strip():
+                break
+            await asyncio.sleep(0.02)
+        first_done.set()
+
+        cancelled_res = await client.call_tool("cancel", {"id": score_id})
+        assert not cancelled_res.is_error, cancelled_res.content
+        cancelled = _payload(cancelled_res.structured_content)["score"]
+        assert cancelled["status"] == "cancelled"
+        assert cancelled["completed"] >= 1
+        assert cancelled["completed"] < 8
+
+        release_rest.set()
+        await asyncio.sleep(0.05)
+        # Written lines are preserved and no new lines are added after cancel.
+        written_lines = [
+            json.loads(line)
+            for line in results_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        assert len(written_lines) == cancelled["completed"]
+        assert written_lines[0]["id"] == "i1"
+        assert json.loads(status_path.read_text(encoding="utf-8"))["status"] == "cancelled"
+        assert started_count <= 2  # stopped issuing new requests for remaining items
+
+
+@pytest.mark.asyncio
+async def test_score_progress_file_not_rewritten_when_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    writes: list[Path] = []
+    real_write = score_tasks.write_file
+
+    def tracked_write(path: Path, data: bytes) -> None:
+        writes.append(path)
+        real_write(path, data)
+
+    monkeypatch.setattr(score_tasks, "write_file", tracked_write)
+
+    gate = threading.Event()
+
+    class _WaitClient:
+        def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> Answers:
+            gate.wait(timeout=5)
+            return {"ok": YesNoAnswer(0.9)}
+
+    manager = ScoreManager(tmp_path / "data", progress_interval=0.05)
+    from agentnave.decision_engine import DecisionModelConfig
+    from agentnave.score_tasks import PreparedScoreItem
+
+    job = manager.start_job(
+        config=DecisionModelConfig("gemini", "gemini-decision-1"),
+        client=_WaitClient(),
+        items=[PreparedScoreItem(index=0, id="1", kind="text", text="hello")],
+        questions={"ok": YesNo("ok?")},
+        rules={},
+    )
+    assert len(writes) == 1  # initial write only
+    mtime_before = job.status_path.stat().st_mtime_ns
+    updated_before = json.loads(job.status_path.read_text(encoding="utf-8"))["updated_at"]
+
+    # Wait across several progress ticks with no state change -> zero rewrites!
+    await asyncio.sleep(0.22)
+    assert len(writes) == 1
+    assert job.status_path.stat().st_mtime_ns == mtime_before
+    assert json.loads(job.status_path.read_text(encoding="utf-8"))["updated_at"] == updated_before
+
+    gate.set()
+    await manager.wait(job.score_id, 5.0)
+    assert len(writes) == 2  # written once more on terminal transition
+    assert json.loads(job.status_path.read_text(encoding="utf-8"))["status"] == "finished"
+
+
+@pytest.mark.asyncio
+async def test_score_interrupted_on_shutdown_and_crash_recovery(tmp_path: Path) -> None:
+    gate = threading.Event()
+    first_written = threading.Event()
+
+    class _PartialClient:
+        def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> Answers:
+            if request.input == "one":
+                return {"ok": YesNoAnswer(0.9)}
+            first_written.set()
+            gate.wait(timeout=5)
+            return {"ok": YesNoAnswer(0.9)}
+
+    from agentnave.decision_engine import DecisionModelConfig
+    from agentnave.score_tasks import PreparedScoreItem
+
+    root = tmp_path / "data"
+    manager = ScoreManager(root, progress_interval=0.05)
+    job = manager.start_job(
+        config=DecisionModelConfig("gemini", "gemini-decision-1"),
+        client=_PartialClient(),
+        items=[
+            PreparedScoreItem(index=0, id="1", kind="text", text="one"),
+            PreparedScoreItem(index=1, id="2", kind="text", text="two"),
+        ],
+        questions={"ok": YesNo("ok?")},
+        rules={},
+    )
+    # Wait until item 1 is flushed.
+    for _ in range(100):
+        if job.completed >= 1:
+            break
+        await asyncio.sleep(0.02)
+    assert manager.restart_safe() is False
+
+    # Graceful server shutdown marks running job as interrupted and preserves written JSONL.
+    await manager.shutdown()
+    gate.set()
+    assert job.status == "interrupted"
+    status_doc = json.loads(job.status_path.read_text(encoding="utf-8"))
+    assert status_doc["status"] == "interrupted"
+    lines = job.results_path.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1 and json.loads(lines[0])["id"] == "1"
+
+    # Crash recovery: dead-pid "running" file becomes "interrupted"; live-pid stays "running".
+    dead_file = root / "scores" / "score-dead.json"
+    live_file = root / "scores" / "score-live.json"
+    dead_file.write_text(
+        json.dumps({"version": 1, "score_id": "score-dead", "pid": 999999, "status": "running"}),
+        encoding="utf-8",
+    )
+    live_file.write_text(
+        json.dumps(
+            {"version": 1, "score_id": "score-live", "pid": os.getpid(), "status": "running"}
+        ),
+        encoding="utf-8",
+    )
+    recovered = mark_orphaned_scores_interrupted(
+        root / "scores", pid_alive=lambda pid: pid == os.getpid()
+    )
+    assert recovered == ["score-dead"]
+    assert json.loads(dead_file.read_text(encoding="utf-8"))["status"] == "interrupted"
+    assert json.loads(live_file.read_text(encoding="utf-8"))["status"] == "running"
+
+
+@pytest.mark.asyncio
+async def test_score_t3_main_allowed_and_child_refused_with_identical_tool_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _FakeClient:
+        def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> Answers:
+            return {"ok": YesNoAnswer(0.95, confidence=0.95)}
+
+    def make_client(_cfg: DecisionModelConfig) -> _FakeClient:
+        return _FakeClient()
+
+    monkeypatch.setattr(decision_engine, "client_for_config", make_client)
+    monkeypatch.setattr(mcp_runtime, "HOST", Host("claude", "env"))
+    monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "t3-code")
+
+    # T3 main thread: `score` is listed and callable.
+    monkeypatch.setenv("T3CODE_THREAD_ID", "thread:main-123")
+    t3.reset_t3_mode_cache()
+    async with Client(mcp) as client:
+        main_tools = [
+            tool.model_dump() for tool in (await client.list_tools(cache_mode="refresh")).tools
+        ]
+        assert any(tool["name"] == "score" for tool in main_tools)
+        ok_res = await client.call_tool(
+            "score",
+            {
+                "items": [{"kind": "text", "text": "hello"}],
+                "checks": {"ok": {"type": "yes_no", "instructions": "ok?"}},
+            },
+        )
+        assert not ok_res.is_error, ok_res.content
+
+    # T3 delegated child thread: identical tool list, but `score` is hard-refused at entry.
+    monkeypatch.setenv("T3CODE_THREAD_ID", "thread:delegated-task:abc")
+    t3.reset_t3_mode_cache()
+    async with Client(mcp) as client:
+        child_tools = [
+            tool.model_dump() for tool in (await client.list_tools(cache_mode="refresh")).tools
+        ]
+        assert child_tools == main_tools
+        refused = await client.call_tool(
+            "score",
+            {
+                "items": [{"kind": "text", "text": "hello"}],
+                "checks": {"ok": {"type": "yes_no", "instructions": "ok?"}},
+            },
+        )
+        assert refused.is_error
+        assert "T3 Code delegated child thread" in str(refused.content)
+        assert "score" in str(refused.content)
+
+
+def test_score_retention_cleanup(tmp_path: Path) -> None:
+    root = tmp_path / "data"
+    scores_dir = root / "scores"
+    scores_dir.mkdir(parents=True)
+
+    now = time.time()
+    old_ts = now - 40 * 86400
+    fresh_ts = now - 5 * 86400
+
+    # Expired finished job -> deleted when retention is 30 days.
+    for ext in (".json", ".jsonl"):
+        p = scores_dir / f"score-old{ext}"
+        p.write_text(json.dumps({"status": "finished", "pid": 1}), encoding="utf-8")
+        os.utime(p, (old_ts, old_ts))
+
+    # Recent finished job -> preserved.
+    for ext in (".json", ".jsonl"):
+        p = scores_dir / f"score-fresh{ext}"
+        p.write_text(json.dumps({"status": "finished", "pid": 1}), encoding="utf-8")
+        os.utime(p, (fresh_ts, fresh_ts))
+
+    # Active running job with live PID -> never deleted even if mtime is old.
+    for ext in (".json", ".jsonl"):
+        p = scores_dir / f"score-active{ext}"
+        p.write_text(json.dumps({"status": "running", "pid": os.getpid()}), encoding="utf-8")
+        os.utime(p, (old_ts, old_ts))
+
+    # Default retention = forever -> nothing deleted.
+    assert retention.cleanup(root, now=now) == 0
+    assert (scores_dir / "score-old.jsonl").exists()
+
+    # Configure 30-day history retention -> expired pair deleted, fresh and active preserved.
+    (root / "settings.json").write_text(
+        json.dumps({"version": 1, "history_retention_days": 30}), encoding="utf-8"
+    )
+    assert retention.cleanup(root, now=now) == 1
+    assert not (scores_dir / "score-old.jsonl").exists()
+    assert not (scores_dir / "score-old.json").exists()
+    assert (scores_dir / "score-fresh.jsonl").exists()
+    assert (scores_dir / "score-active.jsonl").exists()

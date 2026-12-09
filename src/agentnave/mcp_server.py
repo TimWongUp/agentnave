@@ -60,6 +60,7 @@ from agentnave.mcp_runtime import (
     started_payload,
     update_payload,
 )
+from agentnave.mcp_score import score
 from agentnave.mcp_tasks import (
     _invocation_items,
     _known_invocation,
@@ -126,6 +127,7 @@ __all__ = [
     "bot_memory_action",
     "recommend_seat",
     "run_bot_room",
+    "score",
     "send_to_agent",
     "cancel",
     "list_invocations",
@@ -280,6 +282,13 @@ mcp.tool(
         read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False
     ),
 )(workspace_board)
+
+mcp.tool(
+    title="Score text or local images with the decision engine",
+    annotations=ToolAnnotations(
+        read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=True
+    ),
+)(score)
 
 
 def main() -> None:
