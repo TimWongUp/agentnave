@@ -26,16 +26,24 @@ from typing import Any, Literal, cast
 from uuid import uuid4
 
 from agentnave.decision_engine import DecisionModelConfig
+from agentnave.decision_gemini import GeminiFiles, UploadCancelled
 from agentnave.decision_model import (
+    Answers,
     DecisionClient,
     DecisionError,
-    DecisionInput,
     DecisionRequest,
+    FileInput,
     Question,
 )
-from agentnave.decision_sources import CAPABILITIES
+from agentnave.decision_sources import CAPABILITIES, MediaModality
 from agentnave.mcp_payloads import ScoreCountsPayload, ScoreTaskPayload, ScoreTopItemPayload
-from agentnave.score_paths import CheckedImagePath, ScorePathError, read_checked_image
+from agentnave.score_paths import (
+    CheckedFile,
+    LocalFileKind,
+    ScorePathError,
+    open_checked_file,
+    read_checked_image,
+)
 from agentnave.score_rules import (
     ScoreRuleInput,
     Verdict,
@@ -71,8 +79,8 @@ def _preview_text(text: str) -> str:
 
 def _preview_object(raw_object: Mapping[str, Any]) -> dict[str, str]:
     kind = str(raw_object.get("kind", "text"))
-    if kind == "image":
-        return {"kind": "image", "path": str(raw_object.get("path", ""))}
+    if kind in ("image", "audio", "video", "pdf"):
+        return {"kind": kind, "path": str(raw_object.get("path", ""))}
     return {"kind": "text", "text": _preview_text(str(raw_object.get("text", "")))}
 
 
@@ -123,17 +131,17 @@ class PreparedScoreItem:
 
     index: int
     id: str
-    kind: Literal["text", "image"]
+    kind: Literal["text"] | LocalFileKind
     text: str | None = None
-    image: CheckedImagePath | None = None
+    file: CheckedFile | None = None
 
     def object_field(self, *, preview: bool = False) -> dict[str, str]:
         if self.kind == "text":
             assert self.text is not None
             return {"kind": "text", "text": _preview_text(self.text) if preview else self.text}
-        assert self.image is not None
+        assert self.file is not None
         # Never record resolved realpaths or symlink targets; record only caller's path string.
-        return {"kind": "image", "path": self.image.caller_path}
+        return {"kind": self.kind, "path": self.file.caller_path}
 
 
 @dataclass(frozen=True)
@@ -318,6 +326,8 @@ class ScoreJob:
     progress_interval: float = PROGRESS_INTERVAL_SECONDS
     on_change: Callable[[], None] | None = None
     on_finish: Callable[[ScoreJob], None] | None = None
+    # Files API uploads for audio, video and PDF items (Gemini only); None for other batches.
+    uploader: GeminiFiles | None = None
 
     total: int = 0
     status: ScoreJobStatus = "running"
@@ -333,6 +343,8 @@ class ScoreJob:
     finished_at: float | None = None
     done: asyncio.Event = field(default_factory=asyncio.Event)
     cancel_requested: bool = False
+    # Set when the job ends: worker threads stop uploading and polling, then delete remote files.
+    _cancel_event: threading.Event = field(default_factory=threading.Event)
     _stopped: bool = False
     _write_lock: threading.Lock = field(default_factory=threading.Lock)
     _last_progress_key: _ProgressKey | None = None
@@ -439,19 +451,57 @@ class ScoreJob:
         except asyncio.CancelledError:
             return
 
-    def _load_item_input(self, item: PreparedScoreItem) -> DecisionInput:
-        if item.kind == "text":
-            assert item.text is not None
-            return item.text
-        assert item.image is not None
+    def _evaluate(
+        self,
+        item: PreparedScoreItem,
+        client: DecisionClient,
+        uploader: GeminiFiles | None,
+        questions: Mapping[str, Question],
+    ) -> Answers:
         caps = CAPABILITIES[self.config.provider]
-        assert caps.max_image_bytes is not None
-        return read_checked_image(
-            item.image,
-            max_bytes=caps.max_image_bytes,
-            allowed_mimes=caps.image_mime_types,
+        kind = item.kind
+        if kind == "text":
+            assert item.text is not None
+            return client.evaluate(DecisionRequest(item.text, questions))
+        assert item.file is not None
+        if kind == "image":
+            assert caps.max_image_bytes is not None
+            image = read_checked_image(
+                item.file,
+                max_bytes=caps.max_image_bytes,
+                allowed_mimes=caps.image_mime_types,
+                source_name=self.config.provider,
+            )
+            return client.evaluate(DecisionRequest(image, questions))
+        assert uploader is not None
+        return self._evaluate_uploaded(kind, item.file, client, uploader, questions)
+
+    def _evaluate_uploaded(
+        self,
+        kind: MediaModality,
+        file: CheckedFile,
+        client: DecisionClient,
+        uploader: GeminiFiles,
+        questions: Mapping[str, Question],
+    ) -> Answers:
+        """Upload from the O_NOFOLLOW fd, wait until ACTIVE, score, and always delete the file."""
+        limit = CAPABILITIES[self.config.provider].media[kind]
+        with open_checked_file(
+            file,
+            max_bytes=limit.max_bytes,
+            allowed_mimes=limit.mime_types,
             source_name=self.config.provider,
-        )
+        ) as (fd, size, mime_type):
+            uploaded = uploader.upload(fd, size, mime_type, cancel=self._cancel_event)
+        try:
+            active = uploader.wait_active(uploaded, cancel=self._cancel_event)
+            if self._cancel_event.is_set():
+                raise UploadCancelled
+            return client.evaluate(
+                DecisionRequest(FileInput(kind, active.uri, mime_type), questions)
+            )
+        finally:
+            uploader.delete(uploaded.name)
 
     def _record_line(self, line_doc: dict[str, Any], verdict: Verdict, *, had_error: bool) -> None:
         encoded = json.dumps(line_doc, ensure_ascii=False, separators=(",", ":")) + "\n"
@@ -475,15 +525,19 @@ class ScoreJob:
         self,
         item: PreparedScoreItem,
         client: DecisionClient,
+        uploader: GeminiFiles | None,
         questions: Mapping[str, Question],
         rules: Mapping[str, ScoreRuleInput],
     ) -> tuple[dict[str, Any], Verdict, bool]:
         try:
-            payload_input = self._load_item_input(item)
-            request = DecisionRequest(payload_input, questions)
-            answers = client.evaluate(request)
-        except (DecisionError, ScorePathError, ValueError, OSError) as exc:
-            reason = f"{exc.code}: {exc.message}" if isinstance(exc, DecisionError) else str(exc)
+            answers = self._evaluate(item, client, uploader, questions)
+        except (DecisionError, ScorePathError, UploadCancelled, ValueError, OSError) as exc:
+            if isinstance(exc, DecisionError):
+                reason = f"{exc.code}: {exc.message}"
+            elif isinstance(exc, UploadCancelled):
+                reason = "cancelled"
+            else:
+                reason = str(exc)
             line: dict[str, Any] = {
                 "id": item.id,
                 "object": item.object_field(),
@@ -515,6 +569,7 @@ class ScoreJob:
         semaphore = asyncio.Semaphore(limit)
         client = self.client
         assert client is not None
+        uploader = self.uploader
         questions = self.questions
         rules = self.rules
 
@@ -525,7 +580,7 @@ class ScoreJob:
                 if self.cancel_requested or self._stopped:
                     return
                 line, verdict, had_error = await asyncio.to_thread(
-                    self._score_one_sync, item, client, questions, rules
+                    self._score_one_sync, item, client, uploader, questions, rules
                 )
                 self._record_line(line, verdict, had_error=had_error)
 
@@ -554,12 +609,14 @@ class ScoreJob:
         self.questions = {}
         self.rules = {}
         self.client = None
+        self.uploader = None
 
     def _finish(self, final_status: _TerminalStatus, *, error: str | None = None) -> None:
         with self._write_lock:
             if self._stopped:
                 return
             self._stopped = True
+            self._cancel_event.set()
             self.status = final_status
             self.error_message = error
             self.finished_at = time.monotonic()
@@ -577,6 +634,7 @@ class ScoreJob:
     async def stop(self, final_status: Literal["cancelled", "interrupted"]) -> None:
         """Stop issuing new requests, preserve written JSONL lines, and mark terminal status."""
         self.cancel_requested = True
+        self._cancel_event.set()
         self._finish(final_status)
         if self._runner is not None and not self._runner.done():
             self._runner.cancel()
@@ -652,6 +710,7 @@ class ScoreManager:
         top_n: int | None = None,
         rank_by: str | None = None,
         inbox_key: str | None = None,
+        uploader: GeminiFiles | None = None,
     ) -> ScoreJob:
         score_id = f"score-{uuid4().hex[:12]}"
         job = ScoreJob(
@@ -669,6 +728,7 @@ class ScoreManager:
             progress_interval=self._progress_interval,
             on_change=self._on_change,
             on_finish=self._on_job_finished,
+            uploader=uploader,
         )
         self._jobs[score_id] = job
         job.start()

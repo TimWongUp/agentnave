@@ -42,7 +42,7 @@ class ScoreItemInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: Annotated[str | None, Field(min_length=1, max_length=128)] = None
-    kind: Literal["text", "image", "url"]
+    kind: Literal["text", "image", "audio", "video", "pdf", "url"]
     text: Annotated[str | None, Field(min_length=1)] = None
     path: Annotated[str | None, Field(min_length=1)] = None
     url: Annotated[str | None, Field(min_length=1)] = None
@@ -51,7 +51,7 @@ class ScoreItemInput(BaseModel):
     def _validate_kind(self) -> ScoreItemInput:
         if self.kind == "url":
             raise ValueError(
-                "暂不支持网址 (URL items are not supported yet; pass text or a local image path "
+                "暂不支持网址 (URL items are not supported; pass text or a local file path "
                 "inside cwd)"
             )
         if self.kind == "text":
@@ -59,11 +59,11 @@ class ScoreItemInput(BaseModel):
                 raise ValueError("text item requires text")
             if self.path is not None or self.url is not None:
                 raise ValueError("text item must not set path or url")
-        elif self.kind == "image":
+        else:
             if self.path is None:
-                raise ValueError("image item requires path")
+                raise ValueError(f"{self.kind} item requires path")
             if self.text is not None or self.url is not None:
-                raise ValueError("image item must not set text or url")
+                raise ValueError(f"{self.kind} item must not set text or url")
         return self
 
 

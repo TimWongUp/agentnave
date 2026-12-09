@@ -85,15 +85,17 @@ def _http_error(
     return DecisionError("rejected", f"The decision model refused (HTTP {status}): {message}")
 
 
-def _send_once(
+def send(
+    method: str,
     endpoint: str,
-    data: bytes,
+    data: bytes | None,
     headers: Mapping[str, str],
     *,
     timeout: float,
     api_key: str | None,
-    auth_on_400_api_key: bool,
-) -> bytes:
+    auth_on_400_api_key: bool = False,
+) -> tuple[bytes, dict[str, str]]:
+    """One HTTP request, no redirects, no retry; the body and lower-cased response headers."""
     parsed = urllib.parse.urlsplit(endpoint)
     handlers: list[urllib.request.BaseHandler] = (
         [urllib.request.ProxyHandler({}), NoRedirect()]
@@ -101,7 +103,7 @@ def _send_once(
         else [NoRedirect()]
     )
     try:
-        request = urllib.request.Request(endpoint, data=data, headers=dict(headers), method="POST")
+        request = urllib.request.Request(endpoint, data=data, headers=dict(headers), method=method)
         with urllib.request.build_opener(*handlers).open(request, timeout=timeout) as response:
             raw = response.read(MAX_RESPONSE_BYTES + 1)
             if len(raw) > MAX_RESPONSE_BYTES:
@@ -109,7 +111,7 @@ def _send_once(
             remaining = getattr(response, "length", None)
             if isinstance(remaining, int) and remaining > 0:
                 raise http.client.IncompleteRead(raw, remaining)
-            return raw
+            return raw, {key.lower(): value for key, value in response.headers.items()}
     except urllib.error.HTTPError as exc:
         raise _http_error(exc, api_key=api_key, auth_on_400_api_key=auth_on_400_api_key) from None
     except (OSError, http.client.HTTPException) as exc:
@@ -135,7 +137,8 @@ def post_json(
     """POST JSON with stdlib urllib, no redirects, loopback proxy bypass, and 1 network retry."""
     data = json.dumps(document).encode()
     try:
-        raw = _send_once(
+        raw, _headers = send(
+            "POST",
             endpoint,
             data,
             headers,
@@ -146,7 +149,8 @@ def post_json(
     except DecisionError as exc:
         if exc.code != "network":
             raise
-        raw = _send_once(
+        raw, _headers = send(
+            "POST",
             endpoint,
             data,
             headers,
@@ -154,6 +158,10 @@ def post_json(
             api_key=api_key,
             auth_on_400_api_key=auth_on_400_api_key,
         )
+    return parse_json(raw)
+
+
+def parse_json(raw: bytes) -> object:
     try:
         body: object = json.loads(raw)
     except (ValueError, RecursionError):

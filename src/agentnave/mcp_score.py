@@ -1,4 +1,5 @@
-"""MCP tool `score`: batch text and local image scoring over the decision engine (ADR-0149)."""
+"""MCP tool `score`: batch scoring of text and local image, audio, video and PDF files over the
+decision engine (ADR-0149)."""
 
 from __future__ import annotations
 
@@ -24,7 +25,7 @@ from agentnave.decision_sources import (
 from agentnave.mcp_payloads import ScoreTaskPayload
 from agentnave.mcp_runtime import ManagerSessionId, Runtime, _conversations, _scores
 from agentnave.members import data_root
-from agentnave.score_paths import ScorePathError, check_image_path
+from agentnave.score_paths import ScorePathError, check_local_file
 from agentnave.score_rules import (
     MAX_SCORE_ITEMS,
     MAX_TOP_N,
@@ -82,7 +83,8 @@ def _check_modalities(
     caps = CAPABILITIES[config.provider]
     required: list[Modality] = []
     for _, item in items:
-        modality: Modality = "image" if item.kind == "image" else "text"
+        assert item.kind != "url"  # rejected while validating the item
+        modality: Modality = item.kind
         if modality not in required:
             required.append(modality)
     for modality in required:
@@ -100,32 +102,40 @@ def _prepare_items(
     config: DecisionModelConfig,
     cwd: str | None,
 ) -> list[PreparedScoreItem]:
-    has_images = any(item.kind == "image" for _, item in normalized)
-    if has_images and not cwd:
+    has_files = any(item.kind != "text" for _, item in normalized)
+    if has_files and not cwd:
         raise ToolError(
-            "cwd is required when items include local images; pass your absolute workspace directory."
+            "cwd is required when items include local files; pass your absolute workspace directory."
         )
     caps = CAPABILITIES[config.provider]
     root = data_root()
     prepared: list[PreparedScoreItem] = []
     for index, (item_id, item) in enumerate(normalized):
-        if item.kind == "text":
+        kind = item.kind
+        if kind == "text":
             assert item.text is not None
             prepared.append(PreparedScoreItem(index=index, id=item_id, kind="text", text=item.text))
             continue
-        assert item.path is not None and cwd is not None and caps.max_image_bytes is not None
+        assert kind != "url" and item.path is not None and cwd is not None
+        if kind == "image":
+            assert caps.max_image_bytes is not None
+            max_bytes, allowed_mimes = caps.max_image_bytes, caps.image_mime_types
+        else:
+            limit = caps.media[kind]
+            max_bytes, allowed_mimes = limit.max_bytes, limit.mime_types
         try:
-            checked = check_image_path(
+            checked = check_local_file(
                 item.path,
                 cwd,
+                kind=kind,
                 data_dir=root,
-                max_bytes=caps.max_image_bytes,
-                allowed_mimes=caps.image_mime_types,
+                max_bytes=max_bytes,
+                allowed_mimes=allowed_mimes,
                 source_name=config.provider,
             )
         except ScorePathError as exc:
             raise ToolError(str(exc)) from None
-        prepared.append(PreparedScoreItem(index=index, id=item_id, kind="image", image=checked))
+        prepared.append(PreparedScoreItem(index=index, id=item_id, kind=kind, file=checked))
     return prepared
 
 
@@ -154,6 +164,11 @@ async def _execute_score(
 
     try:
         client = decision_engine.client_for_config(config)
+        uploader = (
+            decision_engine.files_for_config(config)
+            if any(item.kind in ("audio", "video", "pdf") for item in prepared)
+            else None
+        )
     except DecisionError as exc:
         raise ToolError(f"{exc.code}: {exc.message}") from None
 
@@ -172,6 +187,7 @@ async def _execute_score(
         top_n=top_n,
         rank_by=resolved_rank_by,
         inbox_key=inbox_key,
+        uploader=uploader,
     )
     score_id = job.score_id
 
@@ -201,8 +217,10 @@ async def score(
             min_length=1,
             max_length=MAX_SCORE_ITEMS,
             description=(
-                "Objects to evaluate: {kind:'text', text:...} or {kind:'image', path:...} "
-                "inside cwd (optional id). URLs are not supported yet."
+                "Objects to evaluate: {kind:'text', text:...} or {kind:'image'|'audio'|'video'|"
+                "'pdf', path:...} inside cwd (optional id). Format is read from the file header "
+                "and must match kind. audio/video/pdf need source gemini (uploaded via its Files "
+                "API; up to 2 GiB, PDF 50 MiB). URLs are not supported."
             ),
         ),
     ],
@@ -250,17 +268,17 @@ async def score(
     ] = None,
     cwd: Annotated[
         str | None,
-        Field(min_length=1, description="Absolute workspace directory; required for local images."),
+        Field(min_length=1, description="Absolute workspace directory; required for local files."),
     ] = None,
     manager_session_id: ManagerSessionId = None,
     *,
     ctx: Context[Runtime],
 ) -> ScoreTaskPayload:
-    """Evaluate a batch of text or local image items with the decision engine and classify each
-    as keep, drop, or review.
+    """Evaluate a batch of text or local image, audio, video or PDF items with the decision
+    engine and classify each as keep, drop, or review.
 
     Small text-only batches (up to 5 items) wait briefly inline and return the finished summary;
-    larger or image batches return a score_id immediately. Collect finished stats, top_n, and
+    larger or file batches return a score_id immediately. Collect finished stats, top_n, and
     the JSONL results_path with wait(ids=[score_id]), or stop early with cancel(id=score_id).
     """
     return await _execute_score(

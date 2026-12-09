@@ -4,7 +4,7 @@
 - 日期：2026-08-30
 - 服务包内新增 boss 可在后台运行的只读等待模块（不是 MCP 入口），由 [ADR-0114](0114-tui-runtime-like-a-user.md) 修订。
 - 三个 MCP 工具的名称与工具集合由 [ADR-0024](0024-consolidated-tools-and-private-review.md) 修订
-- 由 [ADR-0149](0149-generic-decision-scorer.md) 修订：服务通过 `score` 工具读取调用方工作区内的本地图片并并发调用通用打分器。
+- 由 [ADR-0149](0149-generic-decision-scorer.md) 修订：服务通过 `score` 工具读取调用方工作区内的本地图片并并发调用通用打分器；第 4 期起也读取本地音频、视频与 PDF，经 Gemini Files API 上传、打分后删除远端文件。
 
 AgentNave 的唯一用户是上层 Agent Manager。公开接口因此只保留 STDIO MCP 的 `start_agent`、`wait_agent` 和 `cancel_agent`，不再维护面向人的前台 `run` 命令；`agentnave-mcp` 仅是 MCP Host 启动 server 进程的入口。
 

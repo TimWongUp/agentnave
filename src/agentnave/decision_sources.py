@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import ipaddress
 import urllib.parse
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import Literal, get_args
 
 from typing_extensions import TypeIs
@@ -22,6 +23,8 @@ type DecisionProvider = Literal[
 # but every decision call refuses it until the user chooses another source.
 type RetiredDecisionProvider = Literal["ollama"]
 type Modality = Literal["text", "image", "audio", "video", "pdf"]
+# Local files sent through the source's file upload API rather than inline (ADR-0149 §5).
+type MediaModality = Literal["audio", "video", "pdf"]
 
 DEFAULT_DECISION_PROVIDER: DecisionProvider = "gemini"
 GEMINI_MODEL = "gemini-decision-1"
@@ -47,6 +50,14 @@ OPTIONAL_KEY_PROVIDERS: frozenset[DecisionProvider] = frozenset({"custom"})
 
 
 @dataclass(frozen=True)
+class MediaLimit:
+    """One uploaded media modality: its size ceiling and the MIME types the source lists."""
+
+    max_bytes: int
+    mime_types: frozenset[str]
+
+
+@dataclass(frozen=True)
 class SourceCapabilities:
     """What one request to a source may carry, from its official documentation.
 
@@ -54,6 +65,7 @@ class SourceCapabilities:
     max_concurrency: per-task ceiling on concurrent item requests to this source.
     max_image_bytes: raw local image size ceiling before base64 encoding; None when images are unsupported.
     image_mime_types: accepted image MIME types when "image" is in modalities.
+    media: audio, video and PDF limits for sources that take them through file upload.
     """
 
     modalities: frozenset[Modality]
@@ -61,6 +73,9 @@ class SourceCapabilities:
     max_concurrency: int = 8
     max_image_bytes: int | None = None
     image_mime_types: frozenset[str] = frozenset()
+    media: Mapping[MediaModality, MediaLimit] = field(
+        default_factory=lambda: dict[MediaModality, MediaLimit]()
+    )
 
 
 _TEXT_IMAGE: frozenset[Modality] = frozenset({"text", "image"})
@@ -70,6 +85,17 @@ _COMMON_IMAGE_MIMES: frozenset[str] = frozenset(
 )
 _PNG_JPEG_MIMES: frozenset[str] = frozenset({"image/png", "image/jpeg"})
 _PERPLEXITY_IMAGE_MIMES: frozenset[str] = frozenset({"image/png", "image/jpeg", "image/webp"})
+_GB = 1024 * _MB
+# Gemini media through the Files API: 2 GB per file; PDFs 50 MB (its 1,000-page limit is left to
+# Gemini). MIME types are the subset of the Decisions API lists the service recognizes by header.
+_GEMINI_MEDIA: dict[MediaModality, MediaLimit] = {
+    "audio": MediaLimit(
+        2 * _GB,
+        frozenset({"audio/wav", "audio/mp3", "audio/flac", "audio/ogg", "audio/m4a", "audio/aac"}),
+    ),
+    "video": MediaLimit(2 * _GB, frozenset({"video/mp4", "video/mov", "video/webm"})),
+    "pdf": MediaLimit(50 * _MB, frozenset({"application/pdf"})),
+}
 
 # Gemini: 1 to 1,000 questions; text, image, audio, video and PDF (aistudio decisions-api).
 # OpenAI: 1 to 400 questions; text and images (Decisions API reference).
@@ -84,6 +110,7 @@ CAPABILITIES: dict[DecisionProvider, SourceCapabilities] = {
         max_concurrency=8,
         max_image_bytes=20 * _MB,
         image_mime_types=_COMMON_IMAGE_MIMES,
+        media=_GEMINI_MEDIA,
     ),
     "openai": SourceCapabilities(
         _TEXT_IMAGE,

@@ -24,6 +24,7 @@ from agentnave.decision_model import (
     ChoiceAnswer,
     DecisionError,
     DecisionRequest,
+    FileInput,
     ImageInput,
     Question,
     Score,
@@ -56,6 +57,10 @@ def _question(key: str, question: Question) -> dict[str, Any]:
 
 def build_request(request: DecisionRequest, *, model: str = OPENAI_MODEL) -> dict[str, Any]:
     """input, and an array of named predicate, choice (choices) or score (levels) questions."""
+    if isinstance(request.input, FileInput):
+        raise DecisionError(
+            "rejected", "OpenAI does not accept uploaded audio, video or PDF files."
+        )
     if isinstance(request.input, ImageInput):
         encoded = base64.b64encode(request.input.data).decode("ascii")
         content: list[dict[str, Any]] = []

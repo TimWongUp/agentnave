@@ -19,7 +19,10 @@
 - 第 3 期修订与补充：
   - [ADR-0113](0113-chat-desktop-split-out.md)、[ADR-0139](0139-remove-derived-sessions-plain-terminal.md)：托盘新增只读「打分」页。它是数据视图，不是对话视图，不发起任务，不为托盘增加宿主职责。
   - [ADR-0144](0144-bots-on-clean-accounts.md)：「打分」页只读数据根 `scores/`，不走私有 STDIO 通道，也不调用 MCP。
-- 本篇分期落地。各期落地时，在被修订的 ADR 头部补注；第 1 期修订 0087、0123 和架构文档，第 2 期修订 0002、0003、0024、0046、0067、0121、0131、0137 和架构文档，第 3 期修订 0113、0139、0144 和架构文档。
+- 第 4 期服务端部分（4a）修订与补充：
+  - [ADR-0002](0002-lightweight-cli-subagent-adapter.md)、[ADR-0003](0003-agent-only-stdio-mcp-server.md)：服务也读取允许工作区内的本地音频、视频与 PDF，经 Gemini Files API 上传后打分，用完删除远端文件。
+  - [架构文档](../context/architecture.md)「对外调用与本地文件读取边界」：补媒体上传的做法与边界。
+- 本篇分期落地。各期落地时，在被修订的 ADR 头部补注；第 1 期修订 0087、0123 和架构文档，第 2 期修订 0002、0003、0024、0046、0067、0121、0131、0137 和架构文档，第 3 期修订 0113、0139、0144 和架构文档，第 4a 期修订 0002、0003 和架构文档。
 
 ## 背景
 
@@ -70,41 +73,51 @@
 
 - **来源**：原有的 `gemini`、`openai`、`typesafe`、`openrouter`、`custom`，再加云端的 `perplexity`（要密钥）。
 - **不支持本地决策模型**（用户的决定）：移除 `ollama` 来源。仍写着 `ollama` 的 `decision-seats.json` 照常读取，工位照常可用；所有决策模型调用（选工位、打分）都以 `config_error` 拒绝，提示到 设置 → 编排 → 决策模型 重新选择，绝不改用别的来源；设置页显示为未选来源，选定并保存后才写回，保存 `ollama` 仍被拒绝。其他不认识的来源名照旧判为坏文件。
-- **能力表**：每个来源可接受的模态、单次请求的题数上限，集中写在一处。
+- **能力表**：每个来源可接受的模态、单次请求的题数上限、图片与媒体的 MIME 和大小上限，集中写在一处。
+  - 只有 `gemini` 接受音频、视频、PDF（第 4 期）。PDF 单文件 50 MiB，页数上限 1000 交给 Gemini 自己报错，服务不解析页数；音频、视频单文件 2 GiB（Files API 上限）。超限开跑前拒绝，不做切分。
+  - 媒体 MIME 只收 Gemini Decisions API 官方列表里、服务能按文件头认出的几种：视频 `video/mp4`、`video/mov`、`video/webm`；音频 `audio/wav`、`audio/mp3`、`audio/flac`、`audio/ogg`、`audio/m4a`、`audio/aac`；文档 `application/pdf`。
 - **拆分**：题数超过上限时，按上限拆成几次请求，每次带同一份输入，结果按原来的键合并；任何一次失败，整次调用就失败。
 - **配置**：来源配置和密钥仍在 `decision-seats.json` 和 `decision-keys.json`，格式不变。打分器不要求哪个 boss 开着"决策模型档"。预览版不读正式密钥的规则不变（另见 #621）。
 
 ### 3. agent 用的 `score` 工具（第 2 期）
 
 - **传入**：
-  - 一批对象（`items`）：文字（`kind="text"`）或调用方工作区 `cwd` 内的本地图片路径（`kind="image"`）。**网址对象（`kind="url"`）第 2 期暂不支持**，传入即报错「暂不支持网址」（由服务主动拉取任意网址属于新的出网边界，留待后续分期）；
+  - 一批对象（`items`）：文字（`kind="text"`），或调用方工作区 `cwd` 内的本地文件路径：图片（`kind="image"`），以及第 4 期起的音频（`kind="audio"`）、视频（`kind="video"`）、PDF（`kind="pdf"`）。**网址对象（`kind="url"`）不支持**，传入即报错「暂不支持网址」（见 §8 第 4 期的评估结论）；
   - 检查项（`checks`）：沿用引擎的是/否（`yes_no`）、单选（`choice`）、打分（`score`）三种题；
   - 判定规则（`rules`）：按检查项名配置最少门槛——是/否题给 `min_probability`，单选题给 `allowed` 集合与可选 `min_probability`，打分题给 `min_score`，三类均支持可选 `min_confidence`。逐项先得出是否通过与失败原因（区分断言不通过与模型坏答案/未作答）：全部检查项有效作答且通过 → `keep`；全部有效作答但存在不通过 → `drop`；任一题未答、拒答、缺字段、把握度不足或对象整次请求出错 → `review`。坏答案绝不落入 `keep` 或 `drop`；
   - 取前 N（`top_n` + 可选 `rank_by`，仅有一个 `score` 题时自动选用），仅对 `keep` 且有有效分数的对象按降序排；
   - 可选：指定来源（`source`），缺省用用户已配置的决策来源（不要求 boss 开启决策模型档）。
 - **返回**：一个任务编号（`score_id`）。
-- **收结果和停止**：用现有的 `wait` 收（统计、各判定数量、前 N 和完整结果文件路径 `results_path`）；用现有的 `cancel` 停。不超过 5 条的纯文字小任务当场短暂等待（最多 15 秒），在窗口内完成则直接返回完整结果，未完成则退回 `score_id` 供 `wait`/`cancel` 收取。
+- **收结果和停止**：用现有的 `wait` 收（统计、各判定数量、前 N 和完整结果文件路径 `results_path`）；用现有的 `cancel` 停。不超过 5 条的纯文字小任务当场短暂等待（最多 15 秒；含图片或媒体对象的任务一律不当场等待），在窗口内完成则直接返回完整结果，未完成则退回 `score_id` 供 `wait`/`cancel` 收取。
 - **用法说明**：写在工具描述和回执里，不进规则块。
 - **T3**：主线程可以调用。子线程在调用入口硬拒，工具列表仍按 ADR-0121 主、子线程保持一致。
 
 ### 4. 任务、实时进度与结果
 
 - **执行**：每个对象发一次请求，所有检查项挂在同一个请求里（超限时由引擎自动拆分）；对象之间的并发由挂在任务上的信号量按来源能力表 `max_concurrency` 限制，不做自适应调度。
-- **任务一个只用一个来源**，这样结果才可比。开跑前先按能力表检查对象的模态（以及图片 MIME 与字节上限），不支持的直接拒绝，并在报错里写明哪个来源支持。不按模态自动换来源。
+- **任务一个只用一个来源**，这样结果才可比。开跑前先按能力表检查对象的模态（以及图片、媒体的 MIME 与字节上限），不支持的直接拒绝，并在报错里写明哪个来源支持（音频、视频、PDF 只写 `gemini`）。不按模态自动换来源。
+- **媒体对象（第 4 期）**：上传与打分都在该对象自己的 worker 里，受同一个信号量限制。取消时不再发起新的上传；正在上传或等待处理的对象在下一个分块或下一次轮询前停下，并删除已建好的远端文件。
 - **进行中**：仅**运行中**的打分任务计入 `restart_safe`，期间不允许中继自动换新服务；任务进入终态（`finished`/`cancelled`/`interrupted`/`error`）后结果已落盘，立即释放内存中的输入原文与规则等大数据，不再阻挡 `restart_safe`，后续 `wait`/状态查询从进度与结果文件读取。中继热切换或重启后，新服务收到 `wait(ids=[score-...])` 时先按严格编号格式（`^score-[0-9a-f]{12}$`）校验，内存中没有则回读 `scores/<score_id>.json` 终态，文件不存在或损坏时才报未知编号。
 - **实时进度**：数据根 `scores/<score_id>.json` 按现有 `live/*.json` 的思路写实时状态（总数、已完成、各判定数、出错数、状态、更新时间与 `pid`），约 1 秒检查一次，内容没变时不重写文件（写盘成功后再更新指纹），供后续托盘只读轮询。
-- **结果**：每个任务一个 JSONL 文件放在数据根 `scores/<score_id>.jsonl`，每完成一个对象立即追加一行（`id`、`object`、`source`、`status`、`answers`、`verdict`、`reasons`、可选 `score`；图片对象只记调用方传入路径，不记真实路径）。不进 SQLite。`wait` 回执遵循 8000 字节上限，`scores` 的 `top` 预览超预算时优先裁剪并指向 `results_path`，不挤占同次 `wait` 的 `pending_ids`、`updates` 与 `rounds`。
+- **结果**：每个任务一个 JSONL 文件放在数据根 `scores/<score_id>.jsonl`，每完成一个对象立即追加一行（`id`、`object`、`source`、`status`、`answers`、`verdict`、`reasons`、可选 `score`；图片、音频、视频、PDF 对象的 `object` 只记 `{kind, path}`，`path` 是调用方传入路径，不记真实路径）。不进 SQLite。`wait` 回执遵循 8000 字节上限，`scores` 的 `top` 预览超预算时优先裁剪并指向 `results_path`，不挤占同次 `wait` 的 `pending_ids`、`updates` 与 `rounds`。
 - **取消、异常、中断与保留期**：取消时停止发新请求，已写行保留，任务标为 `cancelled`；任一 worker 发生未预期异常（含写盘 `OSError`）时取消其余 worker、停止进度任务并将任务标为 `error`（附原因）以恢复 `restart_safe`；服务关闭或崩溃重启后未完成任务标为 `interrupted`，已写结果保留，不做跨重启续跑。`scores/` 下非运行中的结果与状态文件沿用 `settings.json` 的历史保留天数由服务 `retention` 自动清理（ADR-0046）。
 
 ### 5. 文件读取边界（第 2 期）
 
-- 第 2 期只允许读取调用方声明的当前工作区（`cwd`）内的本地图片；「用户在设置里允许的目录」留给第 5 期。**工作区由调用方声明，服务只拦过宽目录和拒绝名单，不是沙箱**。
+- 第 2 期只允许读取调用方声明的当前工作区（`cwd`）内的本地图片，第 4 期起同一套边界也用于音频、视频、PDF（一份通用检查，不另立第二套）；「用户在设置里允许的目录」留给第 5 期。**工作区由调用方声明，服务只拦过宽目录和拒绝名单，不是沙箱**。
 - 过宽目录一律拒绝：文件系统根（含 macOS APFS 数据卷根 `/System/Volumes/Data`）、用户主目录本身、主目录的任何上级目录、Windows 盘符根与 UNC 根。
 - **基于文件身份 `(st_dev, st_ino)` 的单一路线判断**（根治 macOS firmlink 如 `/System/Volumes/Data/Users/...`、APFS/Windows 大小写差异、NFC/NFD 归一化差异与前缀陷阱）：预先 `stat` 出文件系统根、主目录及其各级上级、以及拒绝名单中已存在目录的身份；对 `cwd` 与图片路径（原始路径与 `realpath`）逐级向上 `stat` 每一层目录——`cwd` 命中过宽身份即拒，任一层命中拒绝身份（或敏感文件名/后缀）即拒，图片路径的严格上级链中必须出现 `cwd` 的身份才算在工作区内。拒绝名单涵盖当前数据根与默认 `~/.agentnave`、外部账号/Bot 目录（含托盘 `accounts.json` 已登记目录）、`~/.ssh` / `~/.gnupg` / `~/.aws` / `~/.codex` / `~/.claude` / `~/.gemini` / `~/Library/Keychains` 等凭据目录及密钥文件；**`data_dir` 或 `accounts.json` 不可读或格式损坏时宁拒勿放**，直接以 `ScorePathError` 拒绝且不回显数据目录真实路径；其余报错也只回显调用方传入路径。
 - 真正读取前再次执行完整路径校验（归属 + 拒绝名单），校验与打开使用同一个字符串，POSIX 打开时同时加 `O_NOFOLLOW | O_NONBLOCK` 防止检查后末段被替换或 FIFO/慢设备阻塞事件循环，同步文件预检放入后台线程执行；经 `fstat` 确认普通文件且不超过来源图片字节上限后有界读入，不把超大文件整段读进内存。**已知局限**：`O_NOFOLLOW` 只防护路径最后一段，若同目录下存在恶意本地进程在校验与打开的窄窗口内将中间父目录替换成指向外部的符号链接，护栏无法阻断——服务不是沙箱，不为此引入平台相关的 fd 反查代码。
 - 图片格式仅接受 **PNG、JPEG、GIF、WebP**，按完整魔数签名判定（不接受 BMP、TIFF 等过弱魔数）。
+- 媒体格式同样只看文件头、不信扩展名：PDF 认 `%PDF-`；视频认 MP4/MOV（`ftyp` 按品牌区分）与 WebM（EBML 头且 DocType 为 `webm`）；音频认 WAV（RIFF…WAVE）、MP3（ID3 或帧同步）、FLAC（`fLaC`）、OGG（`OggS`）、M4A（`ftyp` 的 `M4A ` 品牌）与 AAC（ADTS）。认不出，或声明的 `kind` 与实际格式不符（例如 `kind="pdf"` 但文件是 MP4），都在开跑前拒绝。
 - Windows 在任何 `stat`/`realpath` 之前先将 `/` 统一为 `\` 并经 `ntpath.splitdrive` 对 `cwd` 与目标路径做语法检查：拒绝一切 UNC 共享（含 `/\srv\share`、`\/srv/share` 等混合斜杠写法）与设备命名空间（`\\?\`、`\\.\`、`\??\`）、驱动器相对路径、NTFS 备用数据流（`name:stream`）、保留设备名（含 `CON`/`NUL`/`COM0`–`COM9`/`LPT0`–`LPT9` 及上标形式 `COM¹`–`COM³`/`LPT¹`–`LPT³`）及末尾为点或空格的组件。
-- 大的媒体文件（音频、视频、PDF）在第 4 期走来源上传接口。
+- **音频、视频、PDF 统一走 Gemini Files API，只有这一条路，不做内联分支**（第 4 期）：
+  - 可续传上传：先 `POST https://generativelanguage.googleapis.com/upload/v1beta/files`（`X-Goog-Upload-Protocol: resumable`、`X-Goog-Upload-Command: start`，声明长度与 MIME），从响应头 `x-goog-upload-url` 取上传地址，再按 8 MiB 分块 `upload`，最后一块 `upload, finalize`；
+  - 上传地址由服务端返回，只接受与 API 同协议、同主机、同端口（即 `https://generativelanguage.googleapis.com`）的地址，否则拒绝；沿用 stdlib 客户端：不跟随重定向、有超时、报错不含密钥，不引入新依赖；
+  - 字节从 `O_NOFOLLOW` 打开的同一个 fd 分块流式读取，不整段读进内存；读之前按上面的做法再完整校验一次路径；
+  - 轮询 `files.get` 约每 2 秒一次，等 `state` 从 `PROCESSING` 变成 `ACTIVE`，总超时 10 分钟；`FAILED` 或超时时该对象记为出错（`review`）；
+  - 打分请求仍是 Decisions API，只把输入换成 `{"type": "audio"|"video"|"document", "uri": <文件 URI>, "mime_type": ...}`，题目与其余构造不变；
+  - 无论成功、出错、超时还是取消，都在 `finally` 里调 `files.delete`；删除失败只记日志，不影响结果（Files API 也会在 48 小时后自动删除）。
 
 ### 6. 托盘「打分」页（第 3 期）
 
@@ -135,6 +148,9 @@
 2. **`score` 工具**：支持文字与工作区内本地图片（网址对象留待后续期，本期明确报错「暂不支持网址」），加上文件读取边界、数据根 `scores/` 实时状态与 JSONL 结果、按历史保留天数清理，以及与 `wait`、`cancel`、`restart_safe` 的衔接。
 3. **托盘「打分」页**。
 4. **音频、视频、PDF（及可选网址边界评估）**：经 Gemini 上传，页面里视频可以拖进度。
+   - 4a（服务端，已落地）：`score` 支持 `audio`、`video`、`pdf` 对象，按 §2、§3、§5 的做法上传打分。
+   - 4b（托盘里拖视频进度）：待做。
+   - 网址边界评估结论：本期不做。由服务主动拉取任意网址是新的出网边界，而目前没有需求；`kind="url"` 继续报「暂不支持网址」。
 5. **设置独立成「打分器」一节**：允许目录、默认来源。打分任务使用用户已配置的决策来源；音频、视频、PDF 走 Gemini。
 
 ## 取舍

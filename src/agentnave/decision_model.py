@@ -91,12 +91,25 @@ class ImageInput:
             raise ValueError(f"unsupported image MIME type {self.mime_type!r}")
 
 
-type DecisionInput = str | ImageInput
+@dataclass(frozen=True)
+class FileInput:
+    """One audio, video or PDF file already uploaded to the source, by URI (ADR-0149 §5)."""
+
+    kind: Literal["audio", "video", "pdf"]
+    uri: str
+    mime_type: str
+
+    def __post_init__(self) -> None:
+        if not self.uri:
+            raise ValueError("file input needs an uploaded file URI")
+
+
+type DecisionInput = str | ImageInput | FileInput
 
 
 @dataclass(frozen=True)
 class DecisionRequest:
-    """One shared input (text or local image) and the questions asked about it, by key."""
+    """One shared input (text, local image or uploaded file) and the questions asked about it, by key."""
 
     input: DecisionInput
     questions: Mapping[str, Question]
