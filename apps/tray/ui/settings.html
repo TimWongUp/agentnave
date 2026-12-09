@@ -57,16 +57,28 @@
 </header>
 <div class="settings-shell">
 <nav class="nav subnav" aria-label="设置分区" data-en-label="Settings sections">
-  <a draggable="false" id="nav-general" href="#general" data-en="General">常规</a>
-  <a draggable="false" id="nav-hosts" href="#hosts">boss<span id="hosts-badge" class="badge-dot" hidden></span></a>
-  <a draggable="false" id="nav-members" href="#members" data-en="Employees">员工</a>
-  <a draggable="false" id="nav-bots" href="#bots" data-en="Bots">Bot<span id="bots-pending-badge" class="badge-dot" hidden></span></a>
-  <a draggable="false" id="nav-orchestration" href="#orchestration" data-en="Orchestration">编排<span id="advanced-badge" class="badge-dot" title="有未保存的修改" data-en-title="Unsaved changes" hidden></span></a>
-  <a draggable="false" id="nav-avatars" href="#avatars" data-en="Characters">角色形象</a>
-  <a draggable="false" id="nav-voice" href="#voice" data-en="Voice">语音</a>
-  <a draggable="false" id="nav-storage" href="#storage" data-en="Data & Storage">数据与存储</a>
-  <a draggable="false" id="nav-advanced" href="#advanced" data-en="Review">评审设置<span id="skills-badge" class="badge-dot" title="有未保存的修改" data-en-title="Unsaved changes" hidden></span></a>
-  <a draggable="false" id="nav-about" href="#about" data-en="About">关于<span id="update-badge" class="badge-dot" title="有新版本" data-en-title="Update available" aria-label="有新版本" data-en-label="Update available" hidden></span></a>
+  <div class="subnav-set" role="group" aria-labelledby="nav-set-team">
+    <span id="nav-set-team" class="subnav-title" data-en="Team">团队</span>
+    <a draggable="false" id="nav-hosts" href="#hosts">boss<span id="hosts-badge" class="badge-dot" hidden></span></a>
+    <a draggable="false" id="nav-members" href="#members" data-en="Employees">员工</a>
+    <a draggable="false" id="nav-bots" href="#bots" data-en="Bots">Bot<span id="bots-pending-badge" class="badge-dot" hidden></span></a>
+  </div>
+  <div class="subnav-set" role="group" aria-labelledby="nav-set-work">
+    <span id="nav-set-work" class="subnav-title" data-en="Collaboration">协作</span>
+    <a draggable="false" id="nav-orchestration" href="#orchestration" data-en="Orchestration">编排<span id="advanced-badge" class="badge-dot" title="有未保存的修改" data-en-title="Unsaved changes" hidden></span></a>
+    <a draggable="false" id="nav-advanced" href="#advanced" data-en="Review">评审设置<span id="skills-badge" class="badge-dot" title="有未保存的修改" data-en-title="Unsaved changes" hidden></span></a>
+  </div>
+  <div class="subnav-set" role="group" aria-labelledby="nav-set-personal">
+    <span id="nav-set-personal" class="subnav-title" data-en="Personalize">个性化</span>
+    <a draggable="false" id="nav-general" href="#general" data-en="General">常规</a>
+    <a draggable="false" id="nav-avatars" href="#avatars" data-en="Characters">角色形象</a>
+    <a draggable="false" id="nav-voice" href="#voice" data-en="Voice">语音</a>
+  </div>
+  <div class="subnav-set" role="group" aria-labelledby="nav-set-system">
+    <span id="nav-set-system" class="subnav-title" data-en="System">系统</span>
+    <a draggable="false" id="nav-storage" href="#storage" data-en="Data & Storage">数据与存储</a>
+    <a draggable="false" id="nav-about" href="#about" data-en="About">关于<span id="update-badge" class="badge-dot" title="有新版本" data-en-title="Update available" aria-label="有新版本" data-en-label="Update available" hidden></span></a>
+  </div>
 </nav>
 <main>
 
@@ -81,10 +93,13 @@
 
   <!-- 分区：员工与模型 -->
   <section id="pane-members" class="tab-pane" hidden aria-labelledby="nav-members">
-    <div class="s-tools">
-      <div id="cli-update-info" class="s-tools-info" aria-live="polite"></div>
-      <button id="refresh-detection" type="button" title="重新查找本机工具与模型列表；不会发起 AI 任务。回到设置页时也会自动检测" data-en="Refresh models" data-en-title="Re-scan local tools and models without starting AI tasks. Also runs automatically when returning to Settings">刷新模型列表</button>
-    </div>
+    <header class="s-head">
+      <h1 class="s-head-title" data-en="Employees">员工</h1>
+      <span data-role="employee"></span>
+      <div class="s-head-actions"><button id="refresh-detection" type="button" title="重新查找本机工具与模型列表；不会发起 AI 任务。回到设置页时也会自动检测" data-en="Refresh models" data-en-title="Re-scan local tools and models without starting AI tasks. Also runs automatically when returning to Settings">刷新模型列表</button></div>
+      <p class="s-head-note" data-role-note="employee"></p>
+      <div id="cli-update-info" class="s-head-sub" aria-live="polite"></div>
+    </header>
 
     <div class="s-group"><div class="s-card"><div class="s-row">
       <label class="s-label" for="max-running" data-en="Max concurrent employees">同时工作的员工上限<span class="setting-tip" tabindex="0" role="note" aria-label="到上限后，boss 要等有员工做完才能再派任务" data-en-label="Once reached, boss waits for an employee to finish before dispatching more work">?</span></label>
@@ -101,11 +116,13 @@
   </section>
 
   <section id="pane-avatars" class="tab-pane" hidden aria-labelledby="nav-avatars">
+    <header class="s-head"><h1 class="s-head-title" data-en="Characters">角色形象</h1></header>
     <div id="avatar-settings" aria-live="polite"></div>
     <div id="avatar-motion-group" class="s-group"><h2 class="s-title" data-en="Pause animation">暂停动画</h2><div id="general-motion" class="s-card"></div></div>
   </section>
 
   <section id="pane-general" class="tab-pane" hidden aria-labelledby="nav-general">
+    <header class="s-head"><h1 class="s-head-title" data-en="General">常规</h1></header>
     <div class="s-group"><div class="s-card">
       <div id="general-language" class="s-wrap"></div>
       <div id="general-main" class="s-wrap"></div>
@@ -122,15 +139,18 @@
   </section>
 
   <section id="pane-storage" class="tab-pane" hidden aria-labelledby="nav-storage">
+    <header class="s-head"><h1 class="s-head-title" data-en="Data & Storage">数据与存储</h1></header>
     <div id="storage-settings"></div>
     <div class="s-group"><h2 class="s-title" data-en="Isolated directory cleanup">隔离目录自动清理</h2><div id="isolated-cleanup-settings" class="s-card"></div></div>
   </section>
 
   <section id="pane-voice" class="tab-pane" hidden aria-labelledby="nav-voice">
+    <header class="s-head"><h1 class="s-head-title" data-en="Voice">语音</h1></header>
     <div id="voice-settings"></div>
   </section>
 
   <section id="pane-orchestration" class="tab-pane" hidden aria-labelledby="nav-orchestration">
+    <header class="s-head"><h1 class="s-head-title" data-en="Orchestration">编排</h1></header>
     <div class="s-group"><div class="s-card">
       <div class="s-row">
         <span class="s-label" data-en="Preset">档位<span id="orchestration-effect" class="setting-tip" tabindex="0" role="note" aria-label="">?</span></span>
@@ -163,17 +183,21 @@
   </section>
 
   <section id="pane-advanced" class="tab-pane" hidden aria-labelledby="nav-advanced">
+    <header class="s-head"><h1 class="s-head-title" data-en="Review">评审设置</h1></header>
     <div id="skill-list" aria-live="polite"></div>
   </section>
 
   <section id="pane-hosts" class="tab-pane" hidden aria-labelledby="nav-hosts">
-    <div class="s-tools">
-      <div id="hosts-summary" class="s-tools-info" aria-live="polite"></div>
-      <div class="s-tools-actions">
-        <span id="refresh-result" class="s-muted" role="status"></span>
+    <header class="s-head">
+      <h1 class="s-head-title">boss</h1>
+      <span data-role="boss"></span>
+      <div class="s-head-actions">
+        <span id="refresh-result" class="s-head-status" role="status"></span>
         <button id="refresh-hosts" type="button" data-en="Refresh detection">刷新检测</button>
       </div>
-    </div>
+      <p class="s-head-note" data-role-note="boss"></p>
+      <div id="hosts-summary" class="s-head-sub" aria-live="polite"></div>
+    </header>
 
     <div id="svc-banner" class="s-alert" hidden></div>
 
@@ -192,6 +216,7 @@
   </section>
 
   <section id="pane-about" class="tab-pane" hidden aria-labelledby="nav-about">
+    <header class="s-head"><h1 class="s-head-title" data-en="About">关于</h1></header>
     <div class="s-group">
       <h2 class="s-title" data-en="Version & updates">版本与更新</h2>
       <div class="s-card">
@@ -234,6 +259,10 @@
         </div>
       </div>
     </div>
+    <div class="s-group"><div class="s-card"><div class="s-row">
+      <span class="s-label" data-en="Getting started guide">新手引导</span>
+      <button id="btn-onboarding" type="button" data-en="Open again">重新打开</button>
+    </div></div></div>
     <div class="s-group"><div class="s-card"><div class="s-row">
       <span class="s-label" data-en="Uninstall AgentNave">卸载 AgentNave</span>
       <button id="btn-uninstall" class="danger" type="button" data-en="Uninstall">卸载</button>

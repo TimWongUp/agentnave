@@ -6,7 +6,7 @@
 
   const S = AN.settings ||= {};
   const {
-    $, PROVIDERS, PROVIDER_NAMES, SCENE_IDS, apiGetReviewSlots, apiPostMembers, apiPostReviewSlots, cliEffort, configurationErrors,
+    $, PROVIDERS, PROVIDER_NAMES, SCENE_IDS, apiGetReviewSlots, apiPostMembers, apiPostOrchestration, apiPostReviewSlots, bossMode, withModes, cliEffort, configurationErrors,
     confirmScenes, effortLevels, el, findModel, getAllModelIds, hasModel, isRestricted, known, listedPool, modelKey,
     nativeDefault, outOfPool, sameJson, sameModel, savedEffort, sceneEffort, settingTip, showNotice, slot, unlisted
   } = S;
@@ -113,8 +113,6 @@
     const baseline = typeof saved.custom === "string" ? { ...saved, custom: customRoleText(saved.custom, saved) } : saved;
     return !sameJson(orchestrationWanted(), baseline);
   };
-  // Bosses sharing a rules file have one mode: the first set among them, else the default.
-  const bossMode = (doc, boss) => boss.keys.map((key) => doc.apps?.[key]).find(Boolean) ?? doc.preset;
   // The mode the page opens on: one the saved document uses, else the default.
   function savedView() {
     const modes = orchestration.bosses.map((boss) => bossMode(orchestration.document, boss));
@@ -162,13 +160,7 @@
       const seat = orchestrationSeat(wanted, role, difficulty);
       if (seat && (!wasLive.includes(`${role}/${difficulty}`) || !sameJson(seat, orchestrationSeat(saved, role, difficulty)))) await listSeatModel(seat);
     }
-    const response = await fetch("/app/orchestration", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-AgentNave-Action": "1" },
-      body: JSON.stringify(wanted),
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok || data.error) throw new Error(data.error || AN.L(`保存失败（${response.status}）`, `Save failed (${response.status})`));
+    const data = await apiPostOrchestration(wanted);
     orchestration.document = wanted;
     orchestration.files = data.files;
     orchestration.bosses = data.bosses;
@@ -243,15 +235,6 @@
     if (mode === "decision") window.AgentNaveDecisionSeats?.viewed?.();
     renderOrchestration();
     renderAdvancedBar();
-  }
-
-  // A row's mode lives in `apps` only where it differs from `preset`.
-  function withModes(doc, preset, modes) {
-    const apps = { ...doc.apps, ...modes };
-    for (const key of Object.keys(apps)) if (apps[key] === preset) delete apps[key];
-    const next = { ...doc, preset, apps };
-    if (!Object.keys(apps).length) delete next.apps;
-    return next;
   }
 
   function setBossMode(boss, mode) {

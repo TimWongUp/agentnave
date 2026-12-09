@@ -246,11 +246,11 @@ print("Done ->", out_dir)`;
     await art.charactersChanged();
   }
   function editor(family, label) {
-    const row = h("div.s-row.avatar-editor");
+    const row = h("div.avatar-card");
     const face = h("span.char-preview");
     const input = h("input", { type: "file", webkitdirectory: "", multiple: true, hidden: true, "aria-label": L(`选择${label}形象文件夹`, `Choose ${label} character folder`) });
     const upload = h("button", { type: "button" }, L("更换形象", "Replace character"));
-    const reset = h("button", { type: "button" }, L("恢复默认", "Restore default"));
+    const reset = h("button.ghost", { type: "button" }, L("恢复默认", "Restore default"));
     const confirmBox = h("div.disable-confirm", { role: "group", "aria-label": L(`确认恢复 ${label} 默认形象`, `Confirm restoring default for ${label}`), hidden: true });
     function update() {
       face.replaceChildren(art.figure(art.character("", family), "m", true));
@@ -290,8 +290,8 @@ print("Done ->", out_dir)`;
     reset.addEventListener("click", () => { confirmResetFamily = family; refreshers.forEach((f) => f()); });
     refreshers.push(update);
     update();
-    row.append(h("span.s-label", {}, Avatars.create("family", family, ""), label),
-      h("div.s-stack", {}, h("div.s-control", {}, face, upload, reset), confirmBox), input);
+    row.append(face, h("span.avatar-card-name", {}, Avatars.create("family", family, ""), label),
+      h("div.avatar-card-actions", {}, upload, reset), confirmBox, input);
     return row;
   }
   function copyBox(codeText, btnLabel) {
@@ -336,7 +336,7 @@ print("Done ->", out_dir)`;
   const guideDialog = buildGuideDialog();
   const guideBtn = h("button.char-guide-btn", { type: "button" }, L("自制与更换指南", "DIY & replace guide"));
   guideBtn.addEventListener("click", () => { guideDialog.showModal?.(); globalThis.ANMotion?.dialogEnter?.(guideDialog); });
-  const grid = h("div.s-card");
+  const grid = h("div.avatar-grid");
   const motionGroup = document.getElementById("avatar-motion-group");
   root.append(h("div.s-group", {}, h("h2.s-title", {}, L("角色动画", "Character animation")), videoBox),
     ...(motionGroup ? [motionGroup] : []),

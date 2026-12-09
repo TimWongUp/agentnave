@@ -323,22 +323,27 @@
     edited();
   }
 
-  function setProviderEnabled(provider, enabled, confirmed = false) {
-    if (!enabled) {
-      const settings = SCENE_IDS.some((s) => {
-        const conf = S.currentDoc.modes?.[s]?.[provider];
-        return conf && (conf.models?.length || conf.default || Object.keys(conf.overrides || {}).length);
-      }) || SCENE_IDS.some((s) => S.currentDoc.defaults?.[s]?.[provider]);
-      if (settings && !confirmed) {
-        S.pendingDisable = provider;
-        return S.renderCards();
-      }
-    }
-    S.pendingDisable = null;
+  // Whether leaving the CLI out of both scenes drops settings that adding it again does not restore.
+  const dropsSettings = (provider, doc = S.currentDoc) => SCENE_IDS.some((s) => {
+    const conf = doc.modes?.[s]?.[provider];
+    return conf && (conf.models?.length || conf.default || Object.keys(conf.overrides || {}).length);
+  }) || SCENE_IDS.some((s) => doc.defaults?.[s]?.[provider]);
+
+  // The CLI joins or leaves both scenes of the document; nothing is saved here.
+  function useProvider(provider, enabled) {
     for (const scene of SCENE_IDS) {
       if (!enabled) delete restrict(scene)[provider];
       else pinFollowed(provider, restrict(scene)[provider] ||= { models: [], overrides: {} });
     }
+  }
+
+  function setProviderEnabled(provider, enabled, confirmed = false) {
+    if (!enabled && !confirmed && dropsSettings(provider)) {
+      S.pendingDisable = provider;
+      return S.renderCards();
+    }
+    S.pendingDisable = null;
+    useProvider(provider, enabled);
     edited();
   }
 
@@ -368,7 +373,7 @@
   Object.assign(S, {
     isRestricted, hasPool, listedPool, outOfPool, unlisted, modelKey, sameModel, findModel, hasModel, nativeDefault, cliEffort, effortLevels,
     savedEffort, getAllModelIds, sceneEffort, slot, shownPool, isSplit, known, restrict,
-    confirmScenes, writePool, edited, setDeepSeekRoute, changeSlot, setProviderEnabled, setSplit
+    confirmScenes, writePool, edited, setDeepSeekRoute, changeSlot, dropsSettings, useProvider, setProviderEnabled, setSplit
   });
   S.share({
     pickerOpen: [() => pickerOpen, (v) => { pickerOpen = v; }],

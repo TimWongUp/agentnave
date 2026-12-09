@@ -627,7 +627,6 @@ function renderTicker(c, ctx) {
 // ---------------------------------------------------------------- body states
 function showBlank(kind) {
   const none = !kind;
-  AN.onboarding?.place(kind === "nogroups");
   el.blank.hidden = none;
   el.office.hidden = !none;
   if (none) return;

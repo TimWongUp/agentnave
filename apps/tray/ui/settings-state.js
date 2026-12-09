@@ -324,6 +324,30 @@
     return data;
   }
 
+  // Bosses sharing a rules file have one mode: the first set among them, else the default.
+  const bossMode = (doc, boss) => boss.keys.map((key) => doc.apps?.[key]).find(Boolean) ?? doc.preset;
+
+  // A row's mode lives in `apps` only where it differs from `preset`.
+  function withModes(doc, preset, modes) {
+    const apps = { ...doc.apps, ...modes };
+    for (const key of Object.keys(apps)) if (apps[key] === preset) delete apps[key];
+    const next = { ...doc, preset, apps };
+    if (!Object.keys(apps).length) delete next.apps;
+    return next;
+  }
+
+  // The App also writes the modes into the bosses' global rules; `failures` names the files it could not.
+  async function apiPostOrchestration(doc) {
+    const res = await fetch("/app/orchestration", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-AgentNave-Action": "1" },
+      body: JSON.stringify(doc),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.error) throw new Error(data.error || L(`保存失败（${res.status}）`, `Save failed (${res.status})`));
+    return data;
+  }
+
   async function apiGetStatus() {
     const res = await fetch("/app/status", { cache: "no-store" });
     if (!res.ok) throw new Error(L(`获取状态失败（${res.status}）`, `Failed to load status (${res.status})`));
@@ -582,6 +606,17 @@
     return errors;
   }
 
+  // Why the employees cannot be saved as they stand, or null.
+  function memberValidationError() {
+    if (documentError) return documentError;
+    const emptyRestricted = emptyScene();
+    if (emptyRestricted) {
+      return L(`${SCENES[emptyRestricted] || emptyRestricted}至少要用一个员工`, `${SCENES[emptyRestricted] || emptyRestricted} must enable at least one employee`);
+    }
+    const errors = S.memberSaveErrors?.() || configurationErrors();
+    return errors.length ? errors[0].message : null;
+  }
+
   function updateControls() {
     if (!unsaved() && !busy) leaveTarget = null;
     S.renderLeaveConfirm();
@@ -788,6 +823,7 @@
   Object.assign(S, {
     $, L, el, textNode, settingTip, PROVIDERS, PROVIDER_NAMES, apiGetMembers,
     apiGetReviewSlots, apiPostReviewSlots, takeReview, renderPermission, apiPostMembers, apiGetStatus, apiCheckUpdate, SCENES,
+    bossMode, withModes, apiPostOrchestration, memberValidationError,
     showNotice, markSaved, discardMembersDraft, sameJson, refreshDirty, incDocVersion, emptyScene, configurationErrors,
     updateControls, countPermissionOptions, grantsPermission, limitChanged, loadLimit, saveLimit, saveLimitImmediate, setAccountConcurrency, unsaved, setTab, SCENE_IDS, OFF
   });

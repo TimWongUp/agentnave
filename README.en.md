@@ -52,7 +52,7 @@ Tell the boss to hand this chat over, then say take over in a new chat. If quota
 
 ### 🧹 The App handles the chores
 
-On first launch the App installs the local service, and a getting-started list in the office walks you through connecting a boss, confirming employees, picking models and choosing an orchestration preset. Connecting a host installs the Skills, and an employee has to be confirmed before it can be dispatched. CLIs with a new version update in one click, and missing ones come with the official install command. The App and the local service update inside the App, old workspaces and the isolated directories employees leave behind clear in one click, and history cleans up after the number of days you set.
+On first launch the App installs the local service, and a four-step guide over the office walks you through connecting a boss, confirming employees and choosing how they work together; models follow each CLI’s own settings for now, and Settings → About opens the guide again. Connecting a host installs the Skills, and an employee has to be confirmed before it can be dispatched. CLIs with a new version update in one click, and missing ones come with the official install command. The App and the local service update inside the App, old workspaces and the isolated directories employees leave behind clear in one click, and history cleans up after the number of days you set.
 
 ## 👀 Who can be the boss, who can be an employee
 
@@ -88,7 +88,7 @@ install or sign in to CLIs for you.
 ### Option 1: the tray App (macOS and Windows, recommended)
 
 1. Download the installer from [Releases](https://github.com/TimWongUp/agentnave/releases/latest): on macOS, `AgentNave_<version>_universal.dmg`, dragged into Applications; on Windows, `AgentNave_<version>_x64-setup.exe`.
-2. Open the App. It installs the local service on its own; then follow the getting-started list in the office to connect a boss, confirm employees, pick models and choose an orchestration preset. The companion Skills are installed when you connect.
+2. Open the App. It installs the local service on its own; then follow the guide that opens over the office to connect a boss, confirm employees and choose how they work together. The companion Skills are installed when you connect.
 3. Back in your host, try:
 
    ```text

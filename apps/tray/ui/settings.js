@@ -127,6 +127,10 @@
   loadMembers().then(() => refreshDetection(true));
   loadStatus();
 
+  // The role tag and one-line explanation under the boss, employees and Bot page titles.
+  for (const node of document.querySelectorAll("[data-role]")) node.replaceWith(AN.roleTag(node.dataset.role));
+  for (const node of document.querySelectorAll("[data-role-note]")) node.textContent = AN.ROLES[node.dataset.roleNote].note;
+
   // Model names: short (without the routing prefix) or full; shared with every window.
   (function () {
     const buttons = { short: document.getElementById("model-names-short"), full: document.getElementById("model-names-full") };

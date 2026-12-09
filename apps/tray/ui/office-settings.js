@@ -69,6 +69,8 @@
     document.getElementById("app").inert = true;
     highlight();
     syncVisible();
+    // The first-run guide is a modal over the office, so it steps aside for these pages.
+    AN.onboarding?.cover(true);
     return true;
   }
   function close() {
@@ -77,6 +79,7 @@
     hide(page);
     document.getElementById("app").inert = false;
     highlight();
+    AN.onboarding?.cover(false);
   }
   function navigate(path) {
     const target = targetOf(path);
@@ -85,6 +88,7 @@
     // The update dialog opens over whichever page is showing; the overlay stays where it is.
     if (target.pathname.startsWith("/chat/") && target.searchParams.has("check-update")) { AN.updateFlow?.(); return true; }
     close();
+    if (target.pathname.startsWith("/chat/") && target.searchParams.has("onboarding")) { AN.onboarding?.reopen(); return true; }
     if (target.pathname.startsWith("/chat/")) {
       if (target.pathname === "/chat/" && !target.hash && !target.search) return true;
       if (typeof go === "function") go(target.pathname + target.search + target.hash);

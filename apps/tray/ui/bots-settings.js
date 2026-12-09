@@ -40,6 +40,21 @@
     return node;
   };
   const badge = (text, tone = "muted") => h(`span.badge.badge-${tone}`, {}, text);
+  // A small icon-only button (its glyph is drawn by CSS from data-icon): its label is the aria-label and the tooltip.
+  const iconButton = (icon, label, run, cls = "") => button("", run, { "aria-label": label, title: label, "data-icon": icon }, `.icon-btn${cls}`);
+  const initialOf = (text) => [...String(text || "?").trim()][0]?.toUpperCase() || "?";
+  const tint = (key) => `var(--m${[...String(key)].reduce((sum, ch) => sum + ch.charCodeAt(0), 0) % 8})`;
+  // The bot's portrait is its model family's character; without one, its first letter on a colour of its own.
+  function avatarOf(bot) {
+    const box = h("span.bot-avatar", { "aria-hidden": "true" });
+    if (AN.art?.head && AN.art?.character) box.append(AN.art.head(AN.art.character(bot.provider, bot.model)));
+    else {
+      box.classList.add("is-letter");
+      box.style.setProperty("--tint", tint(bot.id));
+      box.textContent = initialOf(bot.name || bot.id);
+    }
+    return box;
+  }
 
   function say(text, bad = false) {
     if (!view) return;
@@ -74,13 +89,14 @@
       stewardToggle: h("input.switch-input", { type: "checkbox", "aria-label": L("总管", "Steward") }),
       cleanEntry: button(L("添加干净账号", "Add clean account"), () => { location.hash = "members"; }, { hidden: true }, ".bot-clean-entry"),
       newBot: button(L("新建 Bot", "New bot"), () => botForm(), {}, ".primary.bot-new"),
+      setup: h("div.s-group.bot-setup"),
       bots: h("div.bot-cards"),
       newRoom: button(L("新建房间", "New room"), () => roomForm(), {}, ".bot-room-new"),
       rooms: h("div.s-card.bot-rooms"),
-      tabs: h("div.bot-tabs", { role: "tablist" }),
+      tabs: h("div.bot-tabs.segment-control", { role: "tablist" }),
       memoryError: h("p.s-muted.is-bad", { role: "alert", hidden: true }),
       dreamProposal: h("div.s-card.bot-dream-proposal"),
-      pending: h("div.s-card.bot-pending"),
+      pending: h("div.bot-pending"),
       usage: h("span.bot-usage"),
       meter: h("i"),
       profile: h("textarea.bot-profile", { "aria-label": "PROFILE.md", spellcheck: "false" }),
@@ -128,16 +144,19 @@
       v.dreamProposal,
       v.pending,
       h("div.s-card.bot-profile-card", {},
-        h("div.bot-card-bar", {}, h("b", {}, L("长期档案", "Profile"), " ", h("code", {}, "PROFILE.md")), v.usage, v.save),
+        h("div.bot-card-bar", {}, h("b", {}, L("长期档案", "Profile"), " ", h("code", {}, "PROFILE.md")), h("div.bot-tools", {}, v.importer, v.dreamer, v.dream)),
         h("div.bot-meter", {}, v.meter),
-        v.profile),
+        v.profile,
+        h("div.bot-card-bar.bot-profile-foot", {}, v.usage, v.save)),
       h("div.s-card.bot-log-card", {},
-        h("div.bot-card-bar", {}, v.recall, v.promote, v.importer, v.dreamer, v.dream),
+        h("div.bot-card-bar", {}, v.recall, v.promote),
         v.facts,
         v.updates));
     root.replaceChildren(
+      h("header.s-head", {}, h("h1.s-head-title", {}, "Bot"), AN.roleTag("bot"), h("div.s-head-actions", {}, v.cleanEntry, v.stewardSwitch, v.newBot), h("p.s-head-note", {}, AN.ROLES.bot.note)),
       v.alerts,
-      h("div.s-group", {}, h("div.bot-group-head", {}, h("h2.s-title", {}, "Bot"), v.stewardSwitch, v.cleanEntry, v.newBot), v.bots),
+      v.setup,
+      h("div.s-group", {}, v.bots),
       h("div.s-group", {}, h("div.bot-group-head", {}, h("h2.s-title", {}, L("房间", "Rooms")), v.newRoom), v.rooms),
       h("div.s-group.bot-memory", {}, h("div.bot-group-head", {}, h("h2.s-title", {}, L("记忆中心", "Memory"))), v.tabs, v.memoryError, v.body),
       v.toast);
@@ -197,12 +216,8 @@
     view.newRoom.disabled = !shownBots.length;
     const steward = botOf(STEWARD);
     const others = data.bots.filter((bot) => bot.id !== STEWARD);
-    const cards = [];
-    if (stewardEnabled) {
-      cards.push(steward ? botCard(steward) : stewardSetupCard());
-    }
-    cards.push(...others.map(botCard));
-    view.bots.replaceChildren(...cards);
+    view.setup.replaceChildren(...(stewardEnabled && !steward ? [stewardSetupCard()] : []));
+    view.bots.replaceChildren(...[...(stewardEnabled && steward ? [botCard(steward)] : []), ...others.map(botCard)]);
     view.rooms.replaceChildren(...visibleRooms().map(roomRow));
     renderTabs();
   }
@@ -271,7 +286,7 @@
     return h("article.s-card.bot-card.bot-steward-setup", { "data-bot": STEWARD },
       h("div.bot-card-head", {},
         h("b.bot-name", {}, L("总管", "Steward")),
-        badge(L("待设置", "Needs setup"), "warning")),
+        badge(L("待设置", "Needs setup"), "accent")),
       h("div.bot-steward-grid", {},
         field("CLI", provider),
         field(L("干净账号", "Clean account"), h("div.bot-steward-account-row", {}, account, addAccount)),
@@ -292,24 +307,31 @@
     const account = accountOf(bot.account);
     const line = String(bot.persona_text || "").split("\n").map((text) => text.replace(/^\s*#+\s*/, "").trim()).find(Boolean);
     const otherCount = data.bots.filter((item) => item.id !== STEWARD).length;
+    const meta = [AN.cliName(bot.provider), bot.effort ? `${AN.modelName(bot.model)} · ${bot.effort}` : AN.modelName(bot.model)];
+    const tail = [
+      account ? h("span", {}, account.label) : h("span.is-bad", {}, L("账号缺失", "Account missing")),
+      isSteward
+        ? h("span", {}, L(`全员 ${otherCount}`, `All ${otherCount}`))
+        : (bot.team?.length > 0 && h("span", {}, L(`团队 ${bot.team.length}`, `Team ${bot.team.length}`))),
+      bot.dir_exists === false && h("span.is-warn", {}, L("目录缺失", "Folder missing")),
+    ].filter(Boolean);
+    const metaLine = h("p.bot-meta", {}, ...[...meta.map((text) => h("span", {}, text)), ...tail].flatMap((node, index) => (index ? [" · ", node] : [node])));
     return h("article.s-card.bot-card", { "data-bot": bot.id },
       h("div.bot-card-head", {},
-        h("b.bot-name", {}, bot.name || (isSteward ? L("总管", "Steward") : bot.id)),
-        isSteward && badge(L("内置", "Built-in"), "run"),
-        badge(AN.cliName(bot.provider)),
-        badge(bot.effort ? `${AN.modelName(bot.model)} · ${bot.effort}` : AN.modelName(bot.model)),
-        account ? badge(account.label) : badge(L("账号缺失", "Account missing"), "bad"),
-        isSteward
-          ? badge(L(`全员 ${otherCount}`, `All ${otherCount}`))
-          : (bot.team?.length > 0 && badge(L(`团队 ${bot.team.length}`, `Team ${bot.team.length}`))),
-        bot.dir_exists === false && badge(L("目录缺失", "Folder missing"), "warning")),
-      h("p.bot-persona", { title: bot.description }, line || bot.description),
+        avatarOf(bot),
+        h("div.bot-card-id", {},
+          h("div.bot-name-row", {},
+            h("b.bot-name", {}, bot.name || (isSteward ? L("总管", "Steward") : bot.id)),
+            isSteward && badge(L("内置", "Built-in"), "run")),
+          h("p.bot-persona", { title: bot.description }, line || bot.description),
+          metaLine)),
+      h("div.bot-corner", {},
+        iconButton("edit", L("编辑", "Edit"), () => botForm(bot), ".bot-edit"),
+        !isSteward && iconButton("trash", L("删除", "Delete"), () => deleteBot(bot), ".danger.bot-delete")),
       h("div.bot-actions", {},
         button(L("对话", "Chat"), () => chat(bot.id), {}, ".bot-chat"),
-        button(L("调教终端", "Terminal"), () => terminal(bot), {}, ".bot-terminal"),
-        button(L("记忆", "Memory"), () => showMemory(bot.id, true), {}, ".bot-open-memory"),
-        button(L("编辑", "Edit"), () => botForm(bot), {}, ".bot-edit"),
-        !isSteward && button(L("删除", "Delete"), () => deleteBot(bot), {}, ".danger.bot-delete")));
+        button(L("调教终端", "Terminal"), () => terminal(bot), {}, ".ghost.bot-terminal"),
+        button(L("记忆", "Memory"), () => showMemory(bot.id, true), {}, ".ghost.bot-open-memory")));
   }
 
   function visit(path) {
@@ -576,11 +598,11 @@
   const kindLabel = (kind) => (kind === "direct" ? L("单聊", "Direct") : L("群聊", "Group"));
   function roomRow(room) {
     return h("div.s-row.is-lead.bot-room-row", { "data-room": room.id },
-      h("span.s-label", {}, badge(kindLabel(room.kind)), h("b", {}, room.title), h("span", {}, room.bots.map(botName).join(L("、", ", ")))),
+      h("span.s-label", {}, badge(kindLabel(room.kind)), h("b", {}, room.title), h("span.bot-room-members", {}, room.bots.map(botName).join(L("、", ", ")))),
       h("div.btn-group", {},
         button(L("打开", "Open"), () => visit(roomPath(room.id)), {}, ".bot-room-open"),
-        button(L("编辑", "Edit"), () => roomForm(room), {}, ".bot-room-edit"),
-        button(L("删除", "Delete"), () => deleteRoom(room), {}, ".danger.bot-room-delete")));
+        iconButton("edit", L("编辑", "Edit"), () => roomForm(room), ".bot-room-edit"),
+        iconButton("trash", L("删除", "Delete"), () => deleteRoom(room), ".danger.bot-room-delete")));
   }
 
   function roomForm(room) {
@@ -826,11 +848,11 @@
     }
     view.pending.replaceChildren(...[...groups.values()].flatMap((list) => [
       h("div.bot-pending-head", {}, `${botName(list[0].source_bot)} · ${list[0].tier === "profile" ? L("档案", "Profile") : L("日志", "Log")}`),
-      ...list.map((item) => h("div.bot-pending-item", { "data-item": item.id },
+      ...list.map((item) => h("div.s-card.bot-pending-item", { "data-item": item.id },
         h("p", {}, item.action === "forget" && badge(L("遗忘", "Forget"), "warning"), item.text),
         h("div.btn-group", {},
-          button(L("批准", "Approve"), () => resolve(item, "approve"), {}, ".bot-approve"),
-          button(L("拒绝", "Reject"), () => resolve(item, "reject"), {}, ".bot-reject"),
+          button(L("批准", "Approve"), () => resolve(item, "approve"), {}, ".primary.bot-approve"),
+          button(L("拒绝", "Reject"), () => resolve(item, "reject"), {}, ".ghost.bot-reject"),
           botOf(item.source_bot) && button(L("聊一聊", "Discuss"), () => chat(item.source_bot, item.text), {}, ".bot-discuss")))),
     ]));
   }

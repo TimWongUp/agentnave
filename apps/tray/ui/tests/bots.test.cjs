@@ -59,7 +59,7 @@ async function settings(routes = {}) {
 
 test("bots are listed, and a new one is saved with the folder and ID that follow its name", async () => {
   const page = await settings();
-  assert.equal(page.root.querySelectorAll(".bot-card").length, 2);
+  assert.equal(page.root.querySelectorAll(".bot-card").length, 3); // two bots and the steward's setup card
   assert.equal(page.root.querySelector(".bot-persona").textContent, "严格评审");
   assert.equal(page.badge.hidden, false);
   await page.click(".bot-new");

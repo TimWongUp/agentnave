@@ -18,6 +18,9 @@
   --faint: #62676f;
   --accent: #f5f5f7;
   --accent-ink: #1d1d1f;
+  --seg-track: #ffffff12;
+  --seg-pill: #3a3a3f;
+  --seg-shadow: 0 1px 2px #0006;
   --switch-off: #ffffff26;
   --knob: #c7c7cc;
   --knob-on: #1e1e1e;
@@ -116,6 +119,9 @@
   --faint: #9a9ea6;
   --accent: #1d1d1f;
   --accent-ink: #fff;
+  --seg-track: #0000000b;
+  --seg-pill: #fff;
+  --seg-shadow: 0 1px 2px #0000002e, 0 0 0 .5px #00000012;
   --switch-off: #00000029;
   --knob: #fff;
   --knob-on: #fff;
@@ -192,6 +198,9 @@
     --faint: #9a9ea6;
     --accent: #1d1d1f;
     --accent-ink: #fff;
+    --seg-track: #0000000b;
+    --seg-pill: #fff;
+    --seg-shadow: 0 1px 2px #0000002e, 0 0 0 .5px #00000012;
     --switch-off: #00000029;
     --knob: #fff;
     --knob-on: #fff;
