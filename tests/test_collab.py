@@ -2825,3 +2825,64 @@ async def test_concurrent_steers_get_independent_timeouts_and_callback_error_pre
         await manager.shutdown()
         await conv.close()
         assert manager.on_late_steer_ack is None
+
+
+@pytest.mark.asyncio
+async def test_steer_restart_receipt_survives_a_concurrent_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate = tmp_path / "gate"
+    script = tmp_path / "w.py"
+    script.write_text(
+        "import pathlib, sys, time\n"
+        "prompt = sys.stdin.read().strip()\n"
+        f"gate = pathlib.Path({str(gate)!r})\n"
+        "if 'turn1' in prompt:\n"
+        "    while not gate.exists():\n"
+        "        time.sleep(0.02)\n"
+        "print(f'done:{prompt}', flush=True)\n",
+        encoding="utf-8",
+    )
+    fake = _ConfigurableSessionAdapter(allow_steer=False, script=script)
+
+    def _get_fake(_name: str) -> _ConfigurableSessionAdapter:
+        return fake
+
+    for mod in ("core", "conversations", "members"):
+        monkeypatch.setattr(f"agentnave.{mod}.get_adapter", _get_fake)
+    manager = InvocationManager()
+    conv = Conversations(manager, tmp_path / "data")
+    try:
+        inv1 = conv.start_task(
+            InvocationRequest(provider="claude", prompt="turn1", cwd=tmp_path),
+            "concurrent-wait",
+            None,
+            manager_session_id="boss-cw",
+            access="read",
+        ).invocation_id
+        for _ in range(100):
+            if manager.snapshot(inv1).phase.value == "running":
+                break
+            await asyncio.sleep(0.02)
+        popped: list[dict[str, object] | None] = []
+
+        async def boss_wait() -> None:
+            # The boss's wait settles first and consumes the continuation record.
+            await manager.wait(inv1, timeout_seconds=10)
+            await conv.wait_settled(inv1)
+            popped.append(conv.collab.continuations.pop(inv1, None))
+
+        waiter = asyncio.create_task(boss_wait())
+        await asyncio.sleep(0.05)
+        receipt = await conv.collab.send_to_agent(
+            invocation_id=inv1, mode="steer", manager_session_id="boss-cw", message="redirect"
+        )
+        await waiter
+        (taken,) = popped
+        assert taken is not None and taken["queue_id"] == receipt["queue_id"]
+        assert receipt["delivery_status"] == "restarted"
+        assert receipt["next_invocation_id"] == taken["next_invocation_id"]
+        assert conv.collab.restart_safe() or manager.active_ids()
+    finally:
+        await manager.shutdown()
+        await conv.close()

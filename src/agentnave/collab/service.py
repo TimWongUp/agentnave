@@ -143,6 +143,9 @@ class CollabHub:
         self.delegation = BotDelegationCoordinator(conversations, root)
         self.in_flight_steers: dict[str, tuple[int, asyncio.Event]] = {}
         self._restarting_steers: set[str] = set()
+        # queue_id -> next invocation, read once by the steer that asked for the restart; wait
+        # may consume `continuations` first, so the steer receipt cannot rely on it.
+        self._restart_outcomes: dict[str, str] = {}
         self._boss_bot_invocations: set[str] = set()
 
     def restart_safe(self) -> bool:
@@ -152,6 +155,7 @@ class CollabHub:
             and self.delegation.restart_safe()
             and not self.in_flight_steers
             and not self._restarting_steers
+            and not self._restart_outcomes
             and not self._boss_bot_invocations.intersection(
                 self._conversations.manager.active_ids()
             )
@@ -593,8 +597,8 @@ class CollabHub:
             await self._conversations.wait_settled(invocation_id)
         finally:
             self._restarting_steers.discard(invocation_id)
-        continuation = self.continuations.get(invocation_id)
-        if continuation is None or continuation.get("queue_id") != queued.queue_id:
+            next_invocation_id = self._restart_outcomes.pop(queued.queue_id, None)
+        if next_invocation_id is None:
             reason = next(
                 (
                     item.get("reason")
@@ -620,7 +624,7 @@ class CollabHub:
             "delivery_status": "restarted",
             "queue_id": queued.queue_id,
             "takes_effect": "restarted_turn",
-            "next_invocation_id": continuation["next_invocation_id"],
+            "next_invocation_id": next_invocation_id,
             "authorized_by": queued.authorized_by,
             "next": (
                 "Current turn was stopped to restart the same session with this message; "
@@ -811,6 +815,8 @@ class CollabHub:
                 self.queue.transfer(invocation_id, started.invocation_id)
                 if self.is_boss_bot_invocation(invocation_id):
                     self._boss_bot_invocations.add(started.invocation_id)
+                if queued.source == "steer_restart":
+                    self._restart_outcomes[queued.queue_id] = started.invocation_id
                 self.continuations[invocation_id] = {
                     "next_invocation_id": started.invocation_id,
                     "queue_id": queued.queue_id,
