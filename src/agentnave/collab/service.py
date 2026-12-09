@@ -593,12 +593,34 @@ class CollabHub:
             await self._conversations.wait_settled(invocation_id)
         finally:
             self._restarting_steers.discard(invocation_id)
+        continuation = self.continuations.get(invocation_id)
+        if continuation is None or continuation.get("queue_id") != queued.queue_id:
+            reason = next(
+                (
+                    item.get("reason")
+                    for item in self.queue.peek_voided(invocation_id)
+                    if item.get("queue_id") == queued.queue_id
+                ),
+                None,
+            )
+            return {
+                "invocation_id": invocation_id,
+                "mode": "steer",
+                "delivery_status": "voided",
+                "queue_id": queued.queue_id,
+                "reason": reason or "restart_not_started",
+                "next": (
+                    "The current turn was stopped but could not be restarted with this message; "
+                    "call wait for the cancelled turn result, then start a new task."
+                ),
+            }
         return {
             "invocation_id": invocation_id,
             "mode": "steer",
             "delivery_status": "restarted",
             "queue_id": queued.queue_id,
             "takes_effect": "restarted_turn",
+            "next_invocation_id": continuation["next_invocation_id"],
             "authorized_by": queued.authorized_by,
             "next": (
                 "Current turn was stopped to restart the same session with this message; "

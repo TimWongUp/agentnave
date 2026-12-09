@@ -1020,6 +1020,9 @@ async def test_steer_unsupported_stops_turn_restarts_before_queued_items(
         assert receipt["takes_effect"] == "restarted_turn"
         assert receipt["queue_id"]
         assert "wait" in str(receipt["next"]).lower()
+        assert (
+            receipt["next_invocation_id"] == conv.collab.continuations[inv1]["next_invocation_id"]
+        )
 
         res1 = await manager.wait(inv1, timeout_seconds=5)
         assert res1 is not None and res1.status == InvocationStatus.CANCELLED
@@ -1275,6 +1278,7 @@ async def test_steer_unsupported_without_session_id_voids_and_reports_in_wait(
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("AGENTNAVE_HOST_SESSION_ID", "boss-nosess")
     monkeypatch.setattr(mcp_runtime, "HOST", Host("claude", "env"))
+    monkeypatch.setattr(mcp_runtime, "EXCLUDED_PROVIDERS", frozenset[str]())
 
     async with Client(mcp) as client:
         started = await client.call_tool(
@@ -1292,8 +1296,8 @@ async def test_steer_unsupported_without_session_id_voids_and_reports_in_wait(
         )
         assert not restarted.is_error, restarted.content
         assert restarted.structured_content is not None
-        assert restarted.structured_content["delivery_status"] == "restarted"
-        assert restarted.structured_content["takes_effect"] == "restarted_turn"
+        assert restarted.structured_content["delivery_status"] == "voided"
+        assert restarted.structured_content["reason"] == "no_resumable_session_id"
 
         waited = await client.call_tool("wait", {})
         assert not waited.is_error, waited.content
