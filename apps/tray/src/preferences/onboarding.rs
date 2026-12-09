@@ -1,4 +1,4 @@
-//! Where the first-run checklist stands: shown, finished, or skipped by the user.
+//! Where the first-run guide stands: shown, finished, or skipped by the user.
 use serde_json::Value;
 
 pub(super) fn validate(field: &str, value: &Value) -> Result<(), String> {

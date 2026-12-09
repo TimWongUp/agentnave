@@ -274,9 +274,9 @@
   };
 
 
-  // hosts=fresh is a new user: no employee confirmed, orchestration off (the first-run checklist shows).
+  // hosts=fresh is a new user: no employee confirmed, orchestration off (the first-run guide shows).
   if (hostScene === "fresh") {
-    mockMembersData.document = { version: 1, clis: {}, modes: {} };
+    mockMembersData.document = { version: 1, clis: {}, modes: { task: {}, discussion: {} } };
     mockOrchestration.document = { version: 1, preset: "off" };
   }
 

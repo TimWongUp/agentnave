@@ -3,7 +3,7 @@
   const S = AN.settings ||= {};
   const {
     $, L, OFF, PROVIDERS, PROVIDER_NAMES, SCENES, SCENE_IDS, apiGetMembers,
-    apiPostMembers, changeSlot, cliBusy, cliEffort, confirmScenes, effortLevels, el, emptyScene,
+    apiPostMembers, changeSlot, cliBusy, cliEffort, confirmScenes, effortLevels, el,
     getAllModelIds, hasModel, hasPool, isSplit, known, limitChanged, loadCliInstallCommands, loadCliUpdates, markSaved,
     nativeDefault, outOfPool, renderCliInstallations, renderCliUpdate, renderCliUpdateError,
     renderCliUpdateSummary, renderCliVersion, renderCodexSource, renderMissingClis, renderPermission,
@@ -495,23 +495,13 @@
   let activeSavePromise = null;
   let saveQueued = false;
 
-  function memberValidationError() {
-    if (S.documentError) return S.documentError;
-    const emptyRestricted = emptyScene();
-    if (emptyRestricted) {
-      return L(`${SCENES[emptyRestricted] || emptyRestricted}至少要用一个员工`, `${SCENES[emptyRestricted] || emptyRestricted} must enable at least one employee`);
-    }
-    const errors = S.memberSaveErrors?.() || S.configurationErrors?.() || [];
-    return errors.length ? errors[0].message : null;
-  }
-
   async function flushMemberSaves() {
     let anySourceChanged = false;
     try {
       do {
         saveQueued = false;
         if (S.documentError) continue;
-        const invalid = memberValidationError();
+        const invalid = S.memberValidationError();
         if (invalid) {
           showNotice(invalid, true);
           S.updateControls();

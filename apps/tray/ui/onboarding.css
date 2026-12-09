@@ -1,164 +1,282 @@
-/* First-run checklist under the office's "no workspaces" message. Colours come from theme.css. */
-.blank-note {
+/* First-run guide over the office. Colours and motion come from theme.css. */
+dialog.ob {
+  width: min(560px, calc(100vw - 32px));
+  max-height: min(660px, calc(100vh - 32px));
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 22px 60px #0009;
+}
+dialog.ob[open] {
+  display: flex;
+}
+dialog.ob::backdrop {
+  background: #0008;
+}
+.ob-frame {
   display: flex;
   flex-direction: column;
-  align-items: center;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  padding: 22px 28px 20px;
 }
-.blank.ob-open {
-  overflow-y: auto;
-  justify-content: flex-start;
+.ob-progress {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
 }
-.blank.ob-open > .blank-note {
-  margin-top: auto;
+.ob-progress i {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line-strong);
 }
-.blank.ob-open > .onboarding {
-  margin-bottom: auto;
+.ob-progress i.is-on {
+  background: var(--accent);
 }
-.onboarding {
-  width: min(100%, 480px);
-  margin-top: 22px;
-  padding: 14px 16px 6px;
-  text-align: left;
-  color: var(--ink);
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  flex: none;
+.ob-frame h2:focus {
+  outline: none;
 }
-.onboarding[hidden] {
-  display: none;
+.ob-frame h2 {
+  margin: 22px 0 16px;
+  font-size: 20px;
+  font-weight: 650;
+  line-height: 1.35;
 }
-.ob-head {
+.ob-body {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
   gap: 12px;
-  margin-bottom: 6px;
+  /* Steps keep one height, so the buttons stay where they were. */
+  height: 336px;
+  min-height: 0;
+  overflow-y: auto;
 }
-.ob-head h2 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-}
-.onboarding .ob-about {
-  max-width: none;
-  margin: 0 0 8px;
-  font-size: 12px;
-  line-height: 1.6;
-  color: var(--muted);
-}
-.ob-skip {
+.ob-body > * {
   flex: none;
-  background: transparent;
-  border: 0;
-  padding: 3px 8px;
-  font-size: 12px;
-  color: var(--muted);
 }
-.ob-skip:hover:enabled {
-  color: var(--ink);
-  background: var(--hover);
-  border-color: transparent;
-}
-.ob-steps {
+.ob-list {
   list-style: none;
   margin: 0;
   padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
 }
-.ob-step {
-  display: grid;
-  grid-template-columns: 22px minmax(0, 1fr) 92px;
+/* A long list scrolls by itself, so the lines under it and any error stay in sight. */
+.ob-body > .ob-list {
+  flex: 0 1 auto;
+  min-height: 94px;
+  overflow-y: auto;
+}
+.ob-row {
+  display: flex;
   align-items: center;
   gap: 12px;
-  padding: 9px 0;
+  min-height: 46px;
+  padding: 0 14px;
   border-top: 1px solid var(--line);
 }
-.ob-step:first-child {
+.ob-row:first-child {
   border-top: 0;
 }
-.ob-mark {
-  display: inline-flex;
+.ob-pick {
+  display: flex;
   align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  border: 1px solid var(--line-strong);
-  font-size: 11.5px;
-  font-weight: 600;
+  align-self: stretch;
+  flex: 1;
+  min-width: 0;
+  color: var(--ink);
+}
+.ob-pick.is-off {
   color: var(--muted);
-  transition: background-color var(--dur-in) var(--ease-out), border-color var(--dur-in) var(--ease-out), color var(--dur-in) var(--ease-out);
 }
-.ob-step[data-state="done"] .ob-mark {
-  background: var(--done);
-  border-color: var(--done);
-  color: var(--solid);
+.ob-box {
+  flex: none;
+  width: 24px;
 }
-.ob-step[data-state="failed"] .ob-mark {
-  border-color: var(--bad);
-  color: var(--bad);
+.ob-icon {
+  display: inline-flex;
+  flex: none;
 }
-.ob-step[data-state="busy"] .ob-mark {
-  border-color: var(--run);
+.ob-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+.ob-pill {
+  flex: none;
+  padding: 1px 9px;
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.ob-pill.is-ok {
   color: var(--run);
+  border-color: color-mix(in srgb, var(--run) 40%, transparent);
 }
-.ob-text {
+.ob-pill.is-warn {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 40%, transparent);
+}
+.ob-pill.is-bad {
+  color: var(--bad);
+  border-color: color-mix(in srgb, var(--bad) 40%, transparent);
+}
+.ob-link {
+  flex: none;
+  font-size: 12px;
+  color: var(--task);
+}
+.ob-note {
+  display: block;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.ob-note.is-warn {
+  color: var(--warn);
+}
+.ob-note .ob-spin {
+  margin-right: 8px;
+}
+.ob-error {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--bad);
+  overflow-wrap: anywhere;
+}
+.ob-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ob-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 60px;
+  padding: 10px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--ink);
+  transition: border-color var(--dur-hover) var(--ease-out), background-color var(--dur-hover) var(--ease-out);
+}
+.ob-card:hover {
+  background: var(--hover);
+}
+.ob-card:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--hover);
+}
+.ob-card:has(input:disabled) {
+  opacity: 0.5;
+  cursor: default;
+}
+.ob-card input {
+  flex: none;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.ob-card-text {
   display: flex;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
 }
-.ob-title {
-  font-size: 13px;
+.ob-card-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
   font-weight: 600;
-  color: var(--ink);
 }
-.ob-note {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.ob-card-note {
   font-size: 12px;
+  line-height: 1.5;
   color: var(--muted);
 }
-.ob-step[data-state="failed"] .ob-note {
-  color: var(--bad);
+.ob-tag {
+  padding: 0 8px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--run) 18%, transparent);
+  color: var(--run);
+  font-size: 11px;
+  font-weight: 600;
 }
-.ob-act {
+.ob-summary {
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.ob-sum {
   display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
 }
-.ob-btn {
+.ob-sum:first-child {
+  border-top: 0;
+}
+.ob-sum dt {
+  color: var(--muted);
+}
+.ob-sum dd {
+  margin: 0;
+  font-weight: 600;
+}
+.ob-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 18px;
+}
+.ob-gap {
   flex: 1;
+}
+.ob-foot button {
+  padding: 7px 16px;
+}
+.ob-foot button.ob-later {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  padding-left: 0;
+  padding-right: 0;
+}
+.ob-foot button.ob-later:hover {
+  color: var(--ink);
+}
+.ob-foot button.ob-primary {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 5px 8px;
-  font-size: 12.5px;
-  text-align: center;
-  text-decoration: none;
-  color: var(--ink);
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  cursor: pointer;
-  white-space: nowrap;
+  gap: 8px;
+  min-width: 128px;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
 }
-a.ob-btn:hover,
-button.ob-btn:hover:enabled {
-  border-color: var(--muted);
-}
-button.ob-btn:disabled {
-  opacity: 0.42;
-  cursor: default;
-}
-button.ob-btn.pending:disabled {
-  opacity: 0.85;
+.ob-foot button.ob-primary.is-busy:disabled {
+  opacity: 0.8;
 }
 .ob-spin {
-  width: 10px;
-  height: 10px;
+  display: inline-block;
+  width: 11px;
+  height: 11px;
   border-radius: 50%;
   border: 1.5px solid color-mix(in srgb, currentColor 30%, transparent);
   border-top-color: currentColor;
   animation: an-spin 0.8s linear infinite;
+}
+@media (max-height: 620px) {
+  .ob-body {
+    height: auto;
+    flex: 1;
+  }
 }

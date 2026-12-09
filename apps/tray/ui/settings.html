@@ -57,16 +57,28 @@
 </header>
 <div class="settings-shell">
 <nav class="nav subnav" aria-label="设置分区" data-en-label="Settings sections">
-  <a draggable="false" id="nav-general" href="#general" data-en="General">常规</a>
-  <a draggable="false" id="nav-hosts" href="#hosts">boss<span id="hosts-badge" class="badge-dot" hidden></span></a>
-  <a draggable="false" id="nav-members" href="#members" data-en="Employees">员工</a>
-  <a draggable="false" id="nav-bots" href="#bots" data-en="Bots">Bot<span id="bots-pending-badge" class="badge-dot" hidden></span></a>
-  <a draggable="false" id="nav-orchestration" href="#orchestration" data-en="Orchestration">编排<span id="advanced-badge" class="badge-dot" title="有未保存的修改" data-en-title="Unsaved changes" hidden></span></a>
-  <a draggable="false" id="nav-avatars" href="#avatars" data-en="Characters">角色形象</a>
-  <a draggable="false" id="nav-voice" href="#voice" data-en="Voice">语音</a>
-  <a draggable="false" id="nav-storage" href="#storage" data-en="Data & Storage">数据与存储</a>
-  <a draggable="false" id="nav-advanced" href="#advanced" data-en="Review">评审设置<span id="skills-badge" class="badge-dot" title="有未保存的修改" data-en-title="Unsaved changes" hidden></span></a>
-  <a draggable="false" id="nav-about" href="#about" data-en="About">关于<span id="update-badge" class="badge-dot" title="有新版本" data-en-title="Update available" aria-label="有新版本" data-en-label="Update available" hidden></span></a>
+  <div class="subnav-set" role="group" aria-labelledby="nav-set-team">
+    <span id="nav-set-team" class="subnav-title" data-en="Team">团队</span>
+    <a draggable="false" id="nav-hosts" href="#hosts">boss<span id="hosts-badge" class="badge-dot" hidden></span></a>
+    <a draggable="false" id="nav-members" href="#members" data-en="Employees">员工</a>
+    <a draggable="false" id="nav-bots" href="#bots" data-en="Bots">Bot<span id="bots-pending-badge" class="badge-dot" hidden></span></a>
+  </div>
+  <div class="subnav-set" role="group" aria-labelledby="nav-set-work">
+    <span id="nav-set-work" class="subnav-title" data-en="Collaboration">协作</span>
+    <a draggable="false" id="nav-orchestration" href="#orchestration" data-en="Orchestration">编排<span id="advanced-badge" class="badge-dot" title="有未保存的修改" data-en-title="Unsaved changes" hidden></span></a>
+    <a draggable="false" id="nav-advanced" href="#advanced" data-en="Review">评审设置<span id="skills-badge" class="badge-dot" title="有未保存的修改" data-en-title="Unsaved changes" hidden></span></a>
+  </div>
+  <div class="subnav-set" role="group" aria-labelledby="nav-set-personal">
+    <span id="nav-set-personal" class="subnav-title" data-en="Personalize">个性化</span>
+    <a draggable="false" id="nav-general" href="#general" data-en="General">常规</a>
+    <a draggable="false" id="nav-avatars" href="#avatars" data-en="Characters">角色形象</a>
+    <a draggable="false" id="nav-voice" href="#voice" data-en="Voice">语音</a>
+  </div>
+  <div class="subnav-set" role="group" aria-labelledby="nav-set-system">
+    <span id="nav-set-system" class="subnav-title" data-en="System">系统</span>
+    <a draggable="false" id="nav-storage" href="#storage" data-en="Data & Storage">数据与存储</a>
+    <a draggable="false" id="nav-about" href="#about" data-en="About">关于<span id="update-badge" class="badge-dot" title="有新版本" data-en-title="Update available" aria-label="有新版本" data-en-label="Update available" hidden></span></a>
+  </div>
 </nav>
 <main>
 
@@ -234,6 +246,10 @@
         </div>
       </div>
     </div>
+    <div class="s-group"><div class="s-card"><div class="s-row">
+      <span class="s-label" data-en="Getting started guide">新手引导</span>
+      <button id="btn-onboarding" type="button" data-en="Open again">重新打开</button>
+    </div></div></div>
     <div class="s-group"><div class="s-card"><div class="s-row">
       <span class="s-label" data-en="Uninstall AgentNave">卸载 AgentNave</span>
       <button id="btn-uninstall" class="danger" type="button" data-en="Uninstall">卸载</button>
