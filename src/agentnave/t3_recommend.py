@@ -17,6 +17,7 @@ from agentnave import seat_recommendation
 from agentnave.adapters import get_adapter
 from agentnave.adapters.base import listed_spelling
 from agentnave.core import READ_ONLY_INSTRUCTIONS
+from agentnave.decision_model import DecisionError
 from agentnave.decision_seats import DecisionSeatsFileError, read_decision_seats
 from agentnave.members import MemberFileError, ReviewRole, ReviewSlot
 from agentnave.orchestration_roles import IMAGE_KIND, CustomSeatDifficulty, StrictModel
@@ -297,7 +298,10 @@ def _decision_config() -> seat_recommendation.DecisionModelConfig:
         doc = read_decision_seats()
     except DecisionSeatsFileError as exc:
         raise seat_recommendation.RecommendationError("config_error", str(exc)) from exc
-    return seat_recommendation.decision_config(doc)
+    try:
+        return seat_recommendation.decision_config(doc)
+    except DecisionError as exc:
+        raise seat_recommendation.RecommendationError(exc.code, exc.message) from exc
 
 
 def _filter_candidates(

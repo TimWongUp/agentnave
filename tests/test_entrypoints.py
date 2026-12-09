@@ -4511,6 +4511,28 @@ async def test_a_slow_decision_does_not_block_other_calls(decision: _FakeDecisio
 
 
 @pytest.mark.asyncio
+async def test_a_removed_decision_source_is_refused_and_never_falls_back_to_gemini(
+    decision: _FakeDecisionClient,
+) -> None:
+    _write_own_seats(
+        [_own_seat("a", "claude", "write")],
+        decision_provider="ollama",
+        decision_model="qwen3:0.6b",
+        decision_base_url="http://127.0.0.1:11434",
+    )
+    _write_decision_key()  # a Gemini key is saved, and still nothing goes to Google
+    async with Client(mcp) as client:
+        result = await client.call_tool("recommend_seat", {"task": "x", "access": "write"})
+        text = str(result.content)
+        assert result.is_error and "config_error" in text and "removed" in text, text
+        assert "Settings → Orchestration → Decision model" in text
+        # The seats themselves stay in the catalog.
+        listed = _payload((await client.call_tool("list_members", {})).structured_content)
+        assert "a" in _payload(_payload(listed["orchestration"])["custom_seats"])
+    assert decision.calls == [] and decision.batches == []
+
+
+@pytest.mark.asyncio
 async def test_a_broken_catalog_is_a_config_error_in_the_decision_mode_and_nothing_elsewhere(
     tmp_path: Path, decision: _FakeDecisionClient
 ) -> None:

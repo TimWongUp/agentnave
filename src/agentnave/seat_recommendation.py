@@ -276,7 +276,11 @@ def _catalog(host: Host, excluded: frozenset[str]) -> _Catalog:
         seats = list_members(excluded, host).orchestration.custom_seats
     except (MemberFileError, SettingsFileError, OSError, ValueError) as exc:
         raise RecommendationError("config_error", str(exc)) from exc
-    return _Catalog(decision_config(document), seats)
+    try:
+        config = decision_config(document)
+    except DecisionError as exc:
+        raise RecommendationError(exc.code, exc.message) from exc
+    return _Catalog(config, seats)
 
 
 def _usable(

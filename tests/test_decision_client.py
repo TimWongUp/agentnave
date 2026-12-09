@@ -504,9 +504,10 @@ def test_a_key_with_a_line_break_given_to_the_client_fails_without_quoting_it(
 
 
 @pytest.mark.parametrize(
-    "confidence", ["1" + "0" * 400, "NaN", "Infinity", "-Infinity", "true", '"high"']
+    "confidence",
+    ["1" + "0" * 400, "NaN", "Infinity", "-Infinity", "true", '"high"', "1e300", "1.01", "-0.01"],
 )
-def test_a_confidence_or_probability_that_is_not_a_finite_number_is_a_bad_response(
+def test_a_confidence_or_probability_that_is_not_a_number_from_0_to_1_is_a_bad_response(
     endpoint: _Endpoint, confidence: str
 ) -> None:
     def reply(answer: str) -> Callable[[], Reply]:
@@ -520,9 +521,10 @@ def test_a_confidence_or_probability_that_is_not_a_finite_number_is_a_bad_respon
         for request, key in ((_one("task"), "seat"), (_many(("task", CANDIDATES)), "seat1")):
             found = endpoint.client().evaluate(request)[key]
             assert isinstance(found, DecisionError) and found.code == "bad_response"
-    # A number as large as a float allows is still a number.
-    endpoint.reply = reply('{"choice": "a", "confidence": 1e300}')
-    assert _seat(endpoint.client().evaluate(_one("task"))).confidence == 1e300
+    # Both ends of the range are numbers it takes.
+    endpoint.reply = reply('{"choice": "a", "probabilities": {"a": 1}, "confidence": 0}')
+    found = _seat(endpoint.client().evaluate(_one("task")))
+    assert (found.probabilities, found.confidence) == ({"a": 1.0}, 0.0)
 
 
 def test_a_deeply_nested_reply_is_a_bad_response(endpoint: _Endpoint) -> None:
@@ -701,6 +703,15 @@ def test_openai_decisions_client_arrays_refusal_probabilities_and_batch(
                 }
             ]
         },
+        {
+            "answers": [
+                {
+                    "name": "seat",
+                    "choice": "a",
+                    "probabilities": [{"value": "a", "probability": 1.5}],
+                }
+            ]
+        },
     ]
     for bad in bad_bodies:
         found = parse_response(bad, _one("t"))["seat"]
@@ -760,7 +771,7 @@ def test_openai_predicate_and_score_questions() -> None:
     reply = {
         "model": "gpt-6-luna",
         "answers": [
-            {"type": "predicate", "name": "is_defect", "probability": 0.95},
+            {"type": "predicate", "name": "is_defect", "probability": 0.95, "confidence": 0.6},
             {
                 "type": "score",
                 "name": "severity",
@@ -776,9 +787,26 @@ def test_openai_predicate_and_score_questions() -> None:
         "usage": {"input_tokens": 50, "output_tokens": 0, "total_tokens": 50},
     }
     assert parse_response(reply, MIXED) == {
-        "is_defect": YesNoAnswer(0.95),
+        "is_defect": YesNoAnswer(0.95, 0.6),
         "severity": ScoreAnswer(1.12, {0: 0.03, 1: 0.83, 2: 0.15}, 0.83),
     }
+    # A confidence or probability outside 0 to 1 fails only its own answer.
+    for bad in (
+        {"type": "predicate", "name": "is_defect", "probability": 0.95, "confidence": 1.2},
+        {"type": "predicate", "name": "is_defect", "probability": 1.2},
+    ):
+        found = parse_response({"answers": [bad, {"name": "severity", "score": 1}]}, MIXED)
+        assert isinstance(found["is_defect"], DecisionError), bad
+        assert found["is_defect"].code == "bad_response"
+        assert isinstance(found["severity"], ScoreAnswer)
+    over = {
+        "type": "score",
+        "name": "severity",
+        "score": 1,
+        "probabilities": [{"value": 1, "probability": 1.5}],
+    }
+    found = parse_response({"answers": [{"name": "is_defect", "probability": 0.5}, over]}, MIXED)
+    assert isinstance(found["severity"], DecisionError) and found["severity"].code == "bad_response"
     refused = {
         "answers": [
             {"type": "refusal", "name": "is_defect"},

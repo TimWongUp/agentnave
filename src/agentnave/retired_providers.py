@@ -2,7 +2,6 @@
 
 Members, permissions and seat choices of a retired CLI are dropped before validation; a seat
 whose choices were all retired is dropped too, which leaves it unbound and so unavailable.
-A decision source the service no longer offers reads as none chosen (ADR-0149).
 Saved history is not touched here: its provider is a plain string and stays readable.
 """
 
@@ -12,7 +11,6 @@ import json
 from collections.abc import Callable
 from typing import Any, cast, get_args
 
-from agentnave.decision_sources import DecisionProvider
 from agentnave.models import RETIRED_PROVIDERS
 from agentnave.orchestration_roles import OrchestrationGroup
 
@@ -103,10 +101,6 @@ def _decision_seats(document: dict[str, Any]) -> None:
     if isinstance(seats, list):
         kept = [_seat(seat) for seat in cast(list[object], seats)]
         document["seats"] = [seat for seat in kept if seat is not None]
-    source = document.get("decision_provider")
-    if isinstance(source, str) and source not in get_args(DecisionProvider.__value__):
-        for field in ("decision_provider", "decision_model", "decision_base_url"):
-            document.pop(field, None)
 
 
 _FILES: dict[str, Callable[[dict[str, Any]], None]] = {
@@ -120,13 +114,9 @@ _FILES: dict[str, Callable[[dict[str, Any]], None]] = {
 
 
 def without_retired(name: str, content: str) -> str:
-    """The App file's text with retired CLIs and decision sources removed; unchanged when it names
-    none."""
+    """The App file's text with retired CLIs removed; unchanged when it names none."""
     clean = _FILES.get(name)
-    if clean is None or (
-        clean is not _decision_seats
-        and not any(provider in content for provider in RETIRED_PROVIDERS)
-    ):
+    if clean is None or not any(provider in content for provider in RETIRED_PROVIDERS):
         return content
     try:
         document = cast(object, json.loads(content))

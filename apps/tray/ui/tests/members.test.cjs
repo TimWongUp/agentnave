@@ -1435,9 +1435,10 @@ const PLATFORMS = [
   PLATFORM("openai", "OpenAI", "required", "gpt-6-luna", [], { fixed_model: true }),
   PLATFORM("typesafe", "TypeSafe AI", "required", "jev-latest", ["jev-latest", "jev-1.14.0"], { catalog: true }),
   PLATFORM("openrouter", "OpenRouter", "required", "liquid/d1.2-ultra", ["liquid/d1.2-ultra", "liquid/d1.2"], { catalog: true }),
+  PLATFORM("perplexity", "Perplexity", "required", "pplx-decider-v1.3", ["pplx-decider-v1.3", "pplx-decider-flash-v1.3"]),
   PLATFORM("custom", "自定义端点", "optional", null, [], { catalog: true, custom_url: true, url_required: true }),
 ];
-const KEYS_OFF = { gemini: false, openai: false, typesafe: false, openrouter: false, custom: false };
+const KEYS_OFF = { gemini: false, openai: false, typesafe: false, openrouter: false, perplexity: false, custom: false };
 const PLATFORM_FILE = (document = null, keys = {}) => ({ document, error: null, key_set: Boolean(keys[document?.decision_provider || "gemini"]), keys: { ...KEYS_OFF, ...keys }, key_error: null, providers: PLATFORMS });
 const topRows = (app) => Array.from(roleChildren(app)[0].children[0].children[0].children);
 const topRow = (app, text) => topRows(app).find((row) => JSON.stringify(row).includes(text));
@@ -1869,7 +1870,7 @@ test("the default platform is Gemini with its one model, and what is saved for i
   assert.equal(decisionFile(app).decision_model, "gemini-decision-1");
   assert.equal(calls.filter((call) => call.url.startsWith("/app/decision-models")).length, 0);
   assert.equal(decision((d) => d.changed()), false);
-  assert.equal(control(app, "decision/provider").children.length, 5);
+  assert.equal(control(app, "decision/provider").children.length, 6);
 });
 
 test("choosing another platform fills its own model, shows only what it takes and saves from the one bar", async () => {
@@ -2168,6 +2169,24 @@ test("a custom endpoint takes an address, which is checked before saving", async
   assert.ok(topRow(app, "模型目录返回 404"));
   await decision((d) => d.save());
   assert.deepEqual(calls.filter((call) => call.url === "/app/decision-seats" && call.method === "POST").at(-1).body, { version: 1, decision_provider: "custom", decision_model: "decider-large", decision_base_url: "http://127.0.0.1:8080/v1", seats: [] });
+});
+
+test("a file naming a removed platform opens with none chosen and saves only once one is chosen", async () => {
+  const old = { version: 1, decision_provider: "ollama", seats: [] };
+  const { app, calls, decision } = decisionEditor("decision", PLATFORM_FILE(old, { gemini: true }));
+  await decision((d) => d.load());
+  const select = control(app, "decision/provider");
+  const picked = select.children.filter((child) => child && child.tagName === "option").find((option) => option.attrs.selected === "");
+  assert.equal(picked.attrs.value, "");
+  assert.equal(picked.attrs.disabled, "");
+  assert.equal(control(app, "decision/model"), null);
+  assert.ok(!topRows(app).some((row) => JSON.stringify(row).includes("密钥")), "not Gemini's key either");
+  assert.equal(decision((d) => d.changed()), false);
+  assert.equal(decision((d) => d.problem()), "请选择决策平台");
+  control(app, "decision/provider").listeners.change({ target: { value: "openai" } });
+  assert.equal(decision((d) => d.problem()), null);
+  await decision((d) => d.save());
+  assert.deepEqual(calls.filter((call) => call.url === "/app/decision-seats" && call.method === "POST").at(-1).body, { version: 1, decision_provider: "openai", decision_model: "gpt-6-luna", seats: [] });
 });
 
 test("a saved platform comes back as it was written and is no draft", async () => {

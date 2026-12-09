@@ -230,18 +230,23 @@ pub fn read(root: &Path) -> Result<Option<Value>, String> {
     let mut document =
         serde_json::from_slice(&content).map_err(|error| format!("{FILE} 损坏：{error}"))?;
     crate::retired_providers::decision_seats(&mut document);
-    // A source AgentNave no longer offers reads as none chosen, the seats kept (ADR-0149).
-    if let Some(top) = document.as_object_mut()
-        && top
-            .get("decision_provider")
-            .and_then(Value::as_str)
-            .is_some_and(|id| source(id).is_none())
-    {
-        for field in ["decision_provider", "decision_model", "decision_base_url"] {
-            top.remove(field);
-        }
-    }
+    // A removed source reads with its seats and its name, which the page shows as no source
+    // chosen; saving it is still refused (ADR-0149).
+    let retired = document.as_object_mut().and_then(|top| {
+        let id = top.get("decision_provider")?.as_str()?.to_owned();
+        crate::retired_providers::RETIRED_DECISION_SOURCES
+            .contains(&id.as_str())
+            .then(|| {
+                for field in ["decision_provider", "decision_model", "decision_base_url"] {
+                    top.remove(field);
+                }
+                id
+            })
+    });
     validate(&document).map_err(|error| format!("{FILE} 格式错误：{error}"))?;
+    if let Some(id) = retired {
+        document["decision_provider"] = json!(id);
+    }
     Ok(Some(document))
 }
 

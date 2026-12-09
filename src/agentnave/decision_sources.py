@@ -11,11 +11,16 @@ from __future__ import annotations
 import ipaddress
 import urllib.parse
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, get_args
+
+from typing_extensions import TypeIs
 
 type DecisionProvider = Literal[
     "gemini", "openai", "typesafe", "openrouter", "custom", "perplexity"
 ]
+# A source the service no longer offers (ADR-0149): a file naming it still reads, its seats kept,
+# but every decision call refuses it until the user chooses another source.
+type RetiredDecisionProvider = Literal["ollama"]
 type Modality = Literal["text", "image", "audio", "video", "pdf"]
 
 DEFAULT_DECISION_PROVIDER: DecisionProvider = "gemini"
@@ -70,6 +75,19 @@ CAPABILITIES: dict[DecisionProvider, SourceCapabilities] = {
 }
 
 _DECISION_BASE_URL_MAX_LENGTH = 512
+
+
+def is_retired_decision_provider(
+    provider: DecisionProvider | RetiredDecisionProvider,
+) -> TypeIs[RetiredDecisionProvider]:
+    return provider in get_args(RetiredDecisionProvider.__value__)
+
+
+def retired_decision_provider_message(provider: str) -> str:
+    return (
+        f"Decision source {provider!r} has been removed; choose another one in Settings → "
+        "Orchestration → Decision model."
+    )
 
 
 def is_loopback_host(host: str) -> bool:

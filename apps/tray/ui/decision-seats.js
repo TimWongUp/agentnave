@@ -109,9 +109,13 @@
   const GEMINI = { id: "gemini", name_zh: "Google Gemini", name_en: "Google Gemini", key: "required", fixed_model: true, default_model: "gemini-decision-1", models: [], catalog: false, custom_url: false };
   const sources = () => (saved?.providers?.length ? saved.providers : [GEMINI]);
   const sourceMeta = (id) => sources().find((one) => one.id === id) || sources()[0];
+  const offered = (id) => sources().some((one) => one.id === id);
   const sourceName = (meta) => L(meta.name_zh, meta.name_en);
+  // A file may name a source the service no longer offers: it shows as none chosen (ADR-0149).
+  const NO_SOURCE = { provider: "", model: "", base_url: "" };
   const savedSource = () => {
     const document = saved?.document;
+    if (document?.decision_provider && !offered(document.decision_provider)) return NO_SOURCE;
     const meta = sourceMeta(document?.decision_provider || "gemini");
     return { provider: meta.id, model: meta.fixed_model ? meta.default_model : document?.decision_model || meta.default_model || "", base_url: document?.decision_base_url || "" };
   };
@@ -267,6 +271,7 @@
   // What keeps the source from being saved, or null.
   function sourceProblem() {
     const { provider, model, base_url } = source();
+    if (!offered(provider)) return L("请选择决策平台", "Choose a decision platform");
     const meta = sourceMeta(provider);
     if (meta.custom_url && (meta.url_required || base_url.trim())) {
       if (!base_url.trim()) return L("请填写 API 地址", "Enter the API address");
@@ -497,13 +502,16 @@
   }
 
   function sourceRow() {
-    const meta = sourceMeta(source().provider);
+    const chosen = offered(source().provider) ? sourceMeta(source().provider) : null;
     const select = el("select", {
       id: "decision-source", "aria-label": L("决策平台", "Decision platform"), dataset: { focusKey: "decision/provider" },
       onChange: (e) => chooseProvider(e.target.value),
-    }, sources().map((one) => el("option", { value: one.id, selected: one.id === meta.id }, sourceName(one))));
+    }, [
+      !chosen && el("option", { value: "", disabled: true, selected: true }, L("选择平台", "Choose a platform")),
+      ...sources().map((one) => el("option", { value: one.id, selected: one.id === chosen?.id }, sourceName(one))),
+    ]);
     return el("div", { className: "s-row" },
-      el("label", { className: "s-label", htmlFor: "decision-source" }, L("决策平台", "Decision platform"), AN.settings.settingTip(sentTip(meta))),
+      el("label", { className: "s-label", htmlFor: "decision-source" }, L("决策平台", "Decision platform"), chosen && AN.settings.settingTip(sentTip(chosen))),
       el("div", { className: "s-field" }, select));
   }
 
@@ -630,6 +638,7 @@
 
   // The platform, its address and model, and its key.
   function sourceRows() {
+    if (!offered(source().provider)) return [sourceRow()];
     const meta = sourceMeta(source().provider);
     return [sourceRow(), meta.custom_url && addressRow(), modelRow(meta), keyRow(meta)];
   }

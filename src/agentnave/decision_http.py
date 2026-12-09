@@ -200,7 +200,7 @@ def parse_confidence(answer: Mapping[str, Any]) -> float | None:
     if confidence is None:
         return None
     parsed = finite_number(confidence)
-    if parsed is None:
+    if parsed is None or not 0 <= parsed <= 1:
         raise DecisionError("bad_response", "The decision model returned an unreadable confidence.")
     return parsed
 
@@ -249,7 +249,7 @@ def parse_probability_dict(
     result: dict[str, float] = {}
     for key, value in cast(dict[object, object], probabilities).items():
         number = finite_number(value)
-        if not isinstance(key, str) or number is None:
+        if not isinstance(key, str) or number is None or not 0 <= number <= 1:
             raise _unreadable_probabilities()
         if key in options:
             result[key] = number
@@ -266,7 +266,7 @@ def parse_level_probability_dict(answer: Mapping[str, Any], levels: int) -> dict
     result: dict[int, float] = {}
     for key, value in cast(dict[object, object], probabilities).items():
         number = finite_number(value)
-        if not isinstance(key, str) or number is None:
+        if not isinstance(key, str) or number is None or not 0 <= number <= 1:
             raise _unreadable_probabilities()
         index = level_index(key, levels)
         if index is not None:

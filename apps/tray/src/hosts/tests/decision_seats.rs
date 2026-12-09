@@ -279,14 +279,22 @@ fn keys_are_kept_for_each_source_and_the_state_follows_the_source_in_use() {
     assert_eq!(state["keys"]["gemini"], true);
     let text = serde_json::to_string(&state).unwrap();
     assert!(!text.contains("secret"), "{text}");
-    // A file naming a source AgentNave no longer offers opens as none chosen, its seats kept.
+    // A file naming a removed source opens with its seats; the source is not Gemini's, nor is
+    // its key, and saving that source is refused.
     let old = json!({"version": 1, "decision_provider": "ollama", "decision_model": "m",
         "decision_base_url": "http://127.0.0.1:11434", "seats": [seat()]});
     fs::write(root.join("decision-seats.json"), old.to_string()).unwrap();
     let (status, state) = get(&reader, "/app/decision-seats");
     assert_eq!(status, 200);
     assert!(state["error"].is_null(), "{state}");
-    assert_eq!(state["document"], json!({"version": 1, "seats": [seat()]}));
+    assert_eq!(
+        state["document"],
+        json!({"version": 1, "decision_provider": "ollama", "seats": [seat()]})
+    );
+    assert_eq!(state["key_set"], false);
+    let refused = json!({"version": 1, "decision_provider": "ollama", "seats": [seat()]});
+    assert_eq!(post(&reader, "/app/decision-seats", &refused), 400);
+    assert_eq!(decision_file(&root), old);
     // A damaged key file is reported without keys.
     fs::write(root.join("decision-keys.json"), "{broken").unwrap();
     let (_, state) = get(&reader, "/app/decision-seats");

@@ -29,6 +29,8 @@ from agentnave.decision_sources import (
     DEFAULT_DECISION_PROVIDER,
     FIXED_DECISION_MODELS,
     DecisionProvider,
+    RetiredDecisionProvider,
+    is_retired_decision_provider,
     validate_decision_base_url,
 )
 from agentnave.host import Host
@@ -312,7 +314,7 @@ class DecisionSeatsFile(BaseModel):
     model_config = ConfigDict(extra="ignore", strict=True)
 
     version: int = Field(ge=1, le=1)
-    decision_provider: DecisionProvider = DEFAULT_DECISION_PROVIDER
+    decision_provider: DecisionProvider | RetiredDecisionProvider = DEFAULT_DECISION_PROVIDER
     decision_model: str = ""
     decision_base_url: str | None = None
     random_candidates: bool = False
@@ -322,6 +324,9 @@ class DecisionSeatsFile(BaseModel):
     @model_validator(mode="after")
     def validate_decision_target(self) -> DecisionSeatsFile:
         provider = self.decision_provider
+        if is_retired_decision_provider(provider):
+            # Read so the seats stay usable; decision calls refuse it (decision_config).
+            return self
         if "decision_model" not in self.model_fields_set:
             if provider not in DECISION_DEFAULT_MODELS:
                 raise ValueError(f"decision_model is required for decision_provider={provider!r}")

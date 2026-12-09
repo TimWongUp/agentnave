@@ -171,6 +171,21 @@ async def test_t3_recommend_custom_optional_key_and_broken_config_error(
             probe_instance=lambda _inst, _model: InstanceAvailability(available=True),
         )
 
+    # A removed source raises config_error naming it, never a fallback to gemini.
+    (tmp_path / "decision-keys.json").write_text(
+        json.dumps({"version": 1, "keys": {"gemini": "g-key"}})
+    )
+    (tmp_path / "decision-seats.json").write_text(
+        json.dumps({"version": 1, "decision_provider": "ollama", "decision_model": "m"})
+    )
+    with pytest.raises(ToolError, match="config_error.*removed"):
+        await recommend_t3_seats(
+            [T3RecommendTask(task="small edit", access="write")],
+            _t3_doc(),
+            mode="decision",
+            probe_instance=lambda _inst, _model: InstanceAvailability(available=True),
+        )
+
     # Corrupted decision-seats.json raises config_error instead of falling back to gemini.
     (tmp_path / "decision-seats.json").write_text(
         json.dumps({"version": 1, "decision_provider": "custom", "decision_model": "m"})

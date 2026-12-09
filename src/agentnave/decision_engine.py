@@ -27,6 +27,8 @@ from agentnave.decision_sources import (
     GEMINI_MODEL,
     OPTIONAL_KEY_PROVIDERS,
     DecisionProvider,
+    is_retired_decision_provider,
+    retired_decision_provider_message,
 )
 from agentnave.decision_systemone import (
     OPENROUTER_ENDPOINT,
@@ -48,11 +50,16 @@ class DecisionModelConfig:
 
 
 def decision_config(document: DecisionSeatsFile | None) -> DecisionModelConfig:
-    """Extract DecisionModelConfig from a validated DecisionSeatsFile (or defaults when missing)."""
+    """Extract DecisionModelConfig from a validated DecisionSeatsFile (or defaults when missing).
+
+    A source the service no longer offers raises config_error, never a fallback to another."""
     if document is None:
         return DecisionModelConfig()
+    provider = document.decision_provider
+    if is_retired_decision_provider(provider):
+        raise DecisionError("config_error", retired_decision_provider_message(provider))
     return DecisionModelConfig(
-        provider=document.decision_provider,
+        provider=provider,
         model=document.decision_model,
         base_url=document.decision_base_url,
     )

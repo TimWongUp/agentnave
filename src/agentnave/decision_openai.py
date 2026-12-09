@@ -90,7 +90,7 @@ def _choice_probabilities(
     for item in _probability_items(answer):
         value = item.get("value")
         prob = finite_number(item.get("probability"))
-        if not isinstance(value, str) or prob is None:
+        if not isinstance(value, str) or prob is None or not 0 <= prob <= 1:
             raise _unreadable()
         if value in options:
             result[value] = prob
@@ -102,7 +102,12 @@ def _level_probabilities(answer: Mapping[str, Any], levels: int) -> dict[int, fl
     for item in _probability_items(answer):
         value = item.get("value")
         prob = finite_number(item.get("probability"))
-        if not isinstance(value, int) or isinstance(value, bool) or prob is None:
+        if (
+            not isinstance(value, int)
+            or isinstance(value, bool)
+            or prob is None
+            or not 0 <= prob <= 1
+        ):
             raise _unreadable()
         index = level_index(value, levels)
         if index is not None:
@@ -113,7 +118,7 @@ def _level_probabilities(answer: Mapping[str, Any], levels: int) -> dict[int, fl
 def _parse_answer(answer: dict[str, Any], question: Question, key: str) -> Answer:
     check_answer_type(answer, _TYPES[type(question)], key)
     if isinstance(question, YesNo):
-        return YesNoAnswer(parse_probability(answer, "probability"))
+        return YesNoAnswer(parse_probability(answer, "probability"), parse_confidence(answer))
     if isinstance(question, Choice):
         choice = validate_choice(answer, question.options)
         return ChoiceAnswer(

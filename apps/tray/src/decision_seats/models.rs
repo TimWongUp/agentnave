@@ -238,7 +238,7 @@ pub(super) fn request_key(
 ) -> Result<Option<String>, Failure> {
     match source.id {
         "typesafe" if preview => Err((403, "预览版不使用正式版密钥读取目录".into())),
-        "openrouter" | "custom" | "perplexity" if preview => Ok(None),
+        "openrouter" | "custom" if preview => Ok(None),
         "custom" if saved_address(root, source).as_deref() != Some(base) => Ok(None),
         _ => Ok(super::keys::key_of(root, source.id)),
     }

@@ -447,7 +447,7 @@ fn the_page_copy_names_the_model_of_its_source_and_leaves_the_default_source_imp
         read(dir.path()).unwrap().unwrap()["decision_provider"],
         "custom"
     );
-    // A source AgentNave no longer offers reads as none chosen; the seats stay.
+    // A removed source reads with its seats and its name only; saving it is refused.
     let seats = with_source(json!({}))["seats"].clone();
     fs::write(
         dir.path().join(FILE),
@@ -457,9 +457,26 @@ fn the_page_copy_names_the_model_of_its_source_and_leaves_the_default_source_imp
     )
     .unwrap();
     let old = read(dir.path()).unwrap().unwrap();
-    assert!(old.get("decision_provider").is_none() && old.get("decision_base_url").is_none());
-    assert!(old.get("decision_model").is_none());
-    assert_eq!(old["seats"], seats);
+    assert_eq!(
+        old,
+        json!({"version": 1, "decision_provider": "ollama", "seats": seats})
+    );
+    assert!(save(dir.path(), &old).is_err());
+    // Any other source it does not know, a misspelled one too, is still a broken file.
+    for provider in [
+        "Gemini",
+        "OpenAI",
+        " openrouter",
+        "perplexity_local",
+        "magpie",
+    ] {
+        fs::write(
+            dir.path().join(FILE),
+            json!({"version": 1, "decision_provider": provider, "seats": []}).to_string(),
+        )
+        .unwrap();
+        assert!(read(dir.path()).is_err(), "{provider}");
+    }
 }
 
 #[test]
@@ -849,7 +866,6 @@ mod catalog {
         for (id, preview, key) in [
             ("openrouter", true, None),
             ("openrouter", false, Some("sk-installed")),
-            ("perplexity", true, None),
             ("typesafe", false, Some("sk-installed")),
         ] {
             assert_eq!(

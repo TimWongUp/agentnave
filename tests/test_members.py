@@ -1905,7 +1905,7 @@ def test_app_files_naming_a_retired_cli_are_read_without_it(
     ]
 
 
-def test_a_decision_source_no_longer_offered_reads_as_none_chosen(
+def test_a_removed_decision_source_reads_with_its_seats_and_refuses_decision_calls(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
@@ -1920,14 +1920,15 @@ def test_a_decision_source_no_longer_offered_reads_as_none_chosen(
             }
         )
     )
+    from agentnave.decision_engine import decision_config
+    from agentnave.decision_model import DecisionError
+
     decision = _read_app_file("decision-seats.json", DecisionSeatsFile, DecisionSeatsFileError)
-    assert decision is not None
-    assert (decision.decision_provider, decision.decision_model) == (
-        "gemini",
-        "gemini-decision-1",
-    )
-    assert decision.decision_base_url is None
+    assert decision is not None and decision.decision_provider == "ollama"
     assert [seat.id for seat in decision.seats] == ["writer"]
+    with pytest.raises(DecisionError) as refused:
+        decision_config(decision)
+    assert refused.value.code == "config_error" and "removed" in refused.value.message
 
 
 def _t3_seat_dict(seat_id: str, **extra: Any) -> dict[str, Any]:
@@ -2644,6 +2645,11 @@ def test_decision_seats_multi_provider_defaults_and_validation() -> None:
 
     # Invalid provider/model/base_url combinations are rejected.
     invalid_cases: list[dict[str, Any]] = [
+        {"decision_provider": "unknown"},
+        {"decision_provider": "Gemini"},
+        {"decision_provider": "OpenAI"},
+        {"decision_provider": " openrouter"},
+        {"decision_provider": "perplexity_local"},
         {"decision_provider": "gemini", "decision_model": "other-model"},
         {"decision_provider": "gemini", "decision_model": ""},
         {"decision_provider": "gemini", "decision_model": None},
