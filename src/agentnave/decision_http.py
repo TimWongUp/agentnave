@@ -131,19 +131,9 @@ def post_json(
     timeout: float = TIMEOUT_SECONDS,
     api_key: str | None = None,
     auth_on_400_api_key: bool = False,
-    max_request_bytes: int | None = None,
 ) -> object:
-    """POST JSON with stdlib urllib, no redirects, loopback proxy bypass, and 1 network retry.
-
-    max_request_bytes: the source's published limit on text and schema; a larger request is
-    refused before it is sent."""
+    """POST JSON with stdlib urllib, no redirects, loopback proxy bypass, and 1 network retry."""
     data = json.dumps(document).encode()
-    if max_request_bytes is not None and len(data) > max_request_bytes:
-        raise DecisionError(
-            "rejected",
-            f"The decision request is {len(data)} bytes of text and schema; this source accepts "
-            f"at most {max_request_bytes} bytes, so it was not sent.",
-        )
     try:
         raw = _send_once(
             endpoint,

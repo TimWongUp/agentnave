@@ -12,8 +12,6 @@ use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 pub(super) const DEFAULT_SOURCE: &str = "gemini";
-const OLLAMA_URL: &str = "http://127.0.0.1:11434";
-const DECIDER_URL: &str = "http://127.0.0.1:8080";
 const TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 const USER_AGENT: &str = concat!("AgentNave-Tray/", env!("CARGO_PKG_VERSION"));
@@ -21,7 +19,6 @@ const USER_AGENT: &str = concat!("AgentNave-Tray/", env!("CARGO_PKG_VERSION"));
 pub(super) enum Key {
     Required,
     Optional,
-    None,
 }
 
 pub(super) enum Model {
@@ -35,10 +32,6 @@ pub(super) enum Model {
 
 pub(super) enum Address {
     None,
-    /// May be left out for the default.
-    Optional(&'static str),
-    /// May be left out for the default, and must be on this machine.
-    Local(&'static str),
     Required,
 }
 
@@ -54,7 +47,7 @@ pub(super) struct Source {
     recommended: &'static [&'static str],
 }
 
-pub(super) const SOURCES: [Source; 8] = [
+pub(super) const SOURCES: [Source; 6] = [
     Source {
         id: "gemini",
         name_zh: "Google Gemini",
@@ -105,16 +98,6 @@ pub(super) const SOURCES: [Source; 8] = [
         ],
     },
     Source {
-        id: "ollama",
-        name_zh: "本机 Ollama",
-        name_en: "Local Ollama",
-        key: Key::None,
-        model: Model::Free,
-        address: Address::Optional(OLLAMA_URL),
-        catalog: true,
-        recommended: &[],
-    },
-    Source {
         id: "perplexity",
         name_zh: "Perplexity",
         name_en: "Perplexity",
@@ -124,16 +107,6 @@ pub(super) const SOURCES: [Source; 8] = [
         address: Address::None,
         catalog: false,
         recommended: &["pplx-decider-v1.3", "pplx-decider-flash-v1.3"],
-    },
-    Source {
-        id: "perplexity_local",
-        name_zh: "本机 Perplexity Decider",
-        name_en: "Local Perplexity Decider",
-        key: Key::None,
-        model: Model::Default("pplx-decider-flash-v1.2"),
-        address: Address::Local(DECIDER_URL),
-        catalog: false,
-        recommended: &["pplx-decider-flash-v1.2"],
     },
     Source {
         id: "custom",
@@ -159,19 +132,8 @@ impl Source {
         }
     }
 
-    pub(super) fn default_address(&self) -> Option<&'static str> {
-        match self.address {
-            Address::Optional(address) | Address::Local(address) => Some(address),
-            _ => None,
-        }
-    }
-
     pub(super) fn takes_address(&self) -> bool {
         !matches!(self.address, Address::None)
-    }
-
-    pub(super) fn has_key(&self) -> bool {
-        !matches!(self.key, Key::None)
     }
 }
 
@@ -188,7 +150,6 @@ pub(crate) fn providers() -> Value {
                     "key": match source.key {
                         Key::Required => "required",
                         Key::Optional => "optional",
-                        Key::None => "none",
                     },
                     "fixed_model": matches!(source.model, Model::Fixed(_)),
                     "default_model": source.default_model(),
@@ -198,8 +159,6 @@ pub(crate) fn providers() -> Value {
                     "catalog": source.catalog,
                     "custom_url": source.takes_address(),
                     "url_required": matches!(source.address, Address::Required),
-                    "url_local": matches!(source.address, Address::Local(_)),
-                    "default_base_url": source.default_address(),
                 })
             })
             .collect(),
@@ -259,10 +218,6 @@ pub(super) fn fetch_catalog(
                 parse_typesafe,
             )
         }
-        "ollama" => {
-            let url = ollama_tags_url(&base)?;
-            fetch(&url, None, &auth_denied, parse_ollama)
-        }
         _ => {
             let url = custom_models_url(&base)?;
             fetch(&url, key.as_deref(), &auth_denied, parse_listed)
@@ -284,7 +239,6 @@ pub(super) fn request_key(
     match source.id {
         "typesafe" if preview => Err((403, "预览版不使用正式版密钥读取目录".into())),
         "openrouter" | "custom" | "perplexity" if preview => Ok(None),
-        "ollama" | "perplexity_local" => Ok(None),
         "custom" if saved_address(root, source).as_deref() != Some(base) => Ok(None),
         _ => Ok(super::keys::key_of(root, source.id)),
     }
@@ -348,8 +302,8 @@ fn saved_address(root: &Path, source: &Source) -> Option<String> {
     super::normalize_address(&saved_address_raw(root, source)?).ok()
 }
 
-/// The address a catalog is read from: the page's own, else the saved file's for the same source,
-/// else the source's default; empty for the fixed-address sources.
+/// The address a catalog is read from: the page's own, else the saved file's for the same source;
+/// empty for the fixed-address sources.
 fn catalog_base(root: &Path, source: &Source, given: Option<&str>) -> Result<String, Failure> {
     if !source.takes_address() {
         return Ok(String::new());
@@ -360,19 +314,8 @@ fn catalog_base(root: &Path, source: &Source, given: Option<&str>) -> Result<Str
         .filter(|address| !address.is_empty())
         .map(str::to_owned)
         .or(saved)
-        .or_else(|| source.default_address().map(str::to_owned))
         .unwrap_or_default();
     super::normalize_address(&chosen).map_err(|error| (400, error))
-}
-
-/// Ollama's `/api/tags` URL derived from the URL path only, never trimming the host.
-pub(super) fn ollama_tags_url(base: &str) -> Result<String, Failure> {
-    let mut url = reqwest::Url::parse(base).map_err(|_| (400, "地址无效".to_string()))?;
-    let path = url.path().trim_end_matches('/');
-    let path = path.strip_suffix("/v1/systemone").unwrap_or(path);
-    let path = path.strip_suffix("/v1").unwrap_or(path);
-    url.set_path(&format!("{path}/api/tags"));
-    Ok(url.into())
 }
 
 /// Custom System One `/models` URL derived from the URL path only, never trimming the host.
@@ -499,30 +442,6 @@ pub(super) fn parse_typesafe(document: &Value) -> Vec<Value> {
         .flatten()
         .filter_map(|model| model["id"].as_str());
     sorted(named.chain(listed).map(|id| entry(id, None)).collect())
-}
-
-/// Ollama's `/api/tags`: only what says it can decide and runs on that machine; a model with a
-/// `remote_host` is a name that Ollama forwards to a cloud service.
-pub(super) fn parse_ollama(document: &Value) -> Vec<Value> {
-    sorted(
-        document["models"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|model| {
-                model["capabilities"]
-                    .as_array()
-                    .is_some_and(|list| list.iter().any(|one| one == "decision"))
-                    && model["remote_host"]
-                        .as_str()
-                        .is_none_or(|host| host.trim().is_empty())
-            })
-            .filter_map(|model| {
-                let id = model["name"].as_str().or_else(|| model["model"].as_str())?;
-                Some(entry(id, None))
-            })
-            .collect(),
-    )
 }
 
 /// A compatible server's `/models`: OpenAI's `data[].id`, or `models[].name` or `models[].id`.

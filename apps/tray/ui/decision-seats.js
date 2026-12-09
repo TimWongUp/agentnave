@@ -2,7 +2,7 @@
 {
   // Settings -> 编排 -> 决策模型 (experiment): the user's own seat catalog, which stands in for the
   // fixed seats on that mode's page, and the decision source (ADR-0123): platform, model and, for a
-  // local or custom endpoint, its address. The catalog and the source are a draft like the rest of the
+  // custom endpoint, its address. The catalog and the source are a draft like the rest of the
   // page and save from its one bar; a key is stored at once, as the voice keys are, and never read
   // back: the page only learns whether one is set for each platform, and a masked preview of it. Model lists are read from the
   // platform only when it is chosen or refreshed. Which bosses use the catalog is their mode, saved
@@ -248,7 +248,7 @@
 
   // What keeps an address from being saved, or null: HTTPS, or HTTP on this machine, no account,
   // query or fragment (not even an empty one), no zero or empty port, at most 512 characters.
-  function addressProblem(address, local = false) {
+  function addressProblem(address) {
     const text = address.trim();
     if (/[\x00-\x1f\x7f]/.test(text)) return L("API 地址无效", "The API address is not valid");
     let url;
@@ -260,7 +260,6 @@
     if (!authority || authority.includes("\\") || url.port === "0" || authority.endsWith(":")) return L("API 地址无效", "The API address is not valid");
     const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
     const loopback = host === "localhost" || /^127(\.\d{1,3}){3}$/.test(host) || host === "::1";
-    if (local && !loopback) return L("这个平台只能使用本机地址", "This platform takes an address on this machine only");
     if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) return L("API 只允许 HTTPS，或本机上的 HTTP", "The API takes HTTPS, or HTTP on this machine");
     return null;
   }
@@ -271,7 +270,7 @@
     const meta = sourceMeta(provider);
     if (meta.custom_url && (meta.url_required || base_url.trim())) {
       if (!base_url.trim()) return L("请填写 API 地址", "Enter the API address");
-      const found = addressProblem(base_url, meta.url_local);
+      const found = addressProblem(base_url);
       if (found) return found;
     }
     if (!meta.fixed_model && !model.trim()) return L("请填写决策模型", "Enter a decision model");
@@ -406,7 +405,7 @@
     const before = catalogs.get(key);
     if (!meta.catalog || before?.state === "loading" || (before && !refresh)) return;
     catalogs.set(key, { state: "loading", models: before?.models || [], error: null });
-    const address = one.base_url.trim() || meta.default_base_url || "";
+    const address = one.base_url.trim();
     const query = `provider=${encodeURIComponent(one.provider)}${address ? `&base_url=${encodeURIComponent(address)}` : ""}${refresh ? "&refresh=1" : ""}`;
     try {
       const response = await fetch(`/app/decision-models?${query}`, { cache: "no-store" });
@@ -420,7 +419,7 @@
   }
 
   // Platforms whose list comes with choosing them: the open ones, and TypeSafe once its key is saved.
-  const listsOnChoice = (provider) => provider === "openrouter" || provider === "ollama" || (provider === "typesafe" && keySet(provider));
+  const listsOnChoice = (provider) => provider === "openrouter" || (provider === "typesafe" && keySet(provider));
   const loadVisibleCatalog = () => {
     const current = savedSource();
     if (!locked() && !sourceDraft && S.viewingDecision?.() && listsOnChoice(current.provider)) startCatalog(current, false);
@@ -491,9 +490,7 @@
       openai: [L("发给 OpenAI 的决策模型。", "sent to OpenAI's decision model.")],
       typesafe: [L("发给 TypeSafe AI 的决策模型。", "sent to TypeSafe AI's decision model.")],
       openrouter: [L("发给 OpenRouter，由它转给你选的决策模型的服务方。", "sent to OpenRouter, which passes them on to the provider of the decision model you chose.")],
-      ollama: [L("只发给上面填的 Ollama 地址；填的是本机地址且运行本地模型时，内容不出本机。", "sent only to the Ollama address above; with a local address and a locally run model, nothing leaves this machine.")],
       perplexity: [L("发往 Perplexity 的决策模型。", "sent to Perplexity's decision model.")],
-      perplexity_local: [L("发给本机的 Perplexity Decider，不出本机。", "sent to Perplexity Decider on this machine; nothing leaves this machine.")],
       custom: [L("发给上面填的自定义地址对应的服务。", "sent to the service at the custom address above.")],
     }[meta.id];
     return `${what}${where[0]}${kept}`;
@@ -510,11 +507,11 @@
       el("div", { className: "s-field" }, select));
   }
 
-  function addressRow(meta) {
+  function addressRow() {
     const input = el("input", {
       type: "text", id: "decision-address", maxlength: "512", spellcheck: "false", autocorrect: "off", autocapitalize: "off", autocomplete: "off",
       value: source().base_url, "aria-label": L("API 地址", "API address"), dataset: { focusKey: "decision/address" },
-      placeholder: meta.default_base_url || "https://api.example.com/v1",
+      placeholder: "https://api.example.com/v1",
       onInput: (e) => {
         sourceDraft = { ...source(), base_url: e.target.value };
         if (sameJson(sourceDraft, savedSource())) sourceDraft = null;
@@ -631,10 +628,10 @@
         keyMessage && el("p", { className: `s-muted${keyMessage.error ? " is-bad" : ""}`, role: "status" }, keyMessage.text)));
   }
 
-  // The platform, its address and model, and its key, which a local Ollama has none of.
+  // The platform, its address and model, and its key.
   function sourceRows() {
     const meta = sourceMeta(source().provider);
-    return [sourceRow(), meta.custom_url && addressRow(meta), modelRow(meta), meta.key !== "none" && keyRow(meta)];
+    return [sourceRow(), meta.custom_url && addressRow(), modelRow(meta), keyRow(meta)];
   }
 
   // One row of a card: the level's name and its CLI, model and effort.

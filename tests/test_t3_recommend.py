@@ -98,38 +98,6 @@ def systemone() -> Iterator[_LocalSystemOne]:
 
 
 @pytest.mark.asyncio
-async def test_t3_recommend_uses_ollama_without_decision_keys(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, systemone: _LocalSystemOne
-) -> None:
-    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
-    (tmp_path / "decision-seats.json").write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "decision_provider": "ollama",
-                "decision_model": "qwen3:0.6b",
-                "decision_base_url": systemone.base_url,
-            }
-        )
-    )
-    # Even a broken decision-keys.json does not affect ollama.
-    (tmp_path / "decision-keys.json").write_text("{broken")
-
-    payload = await recommend_t3_seats(
-        [T3RecommendTask(task="design architecture", access="write")],
-        _t3_doc(),
-        mode="decision",
-        probe_instance=lambda _inst, _model: InstanceAvailability(available=True),
-    )
-    results = payload.get("results", [])
-    assert len(results) == 1 and results[0].get("seat") == "worker-hard"
-    [(path, headers, body)] = systemone.requests
-    assert path == "/v1/systemone"
-    assert "authorization" not in headers
-    assert body["model"] == "qwen3:0.6b" and "state" in body
-
-
-@pytest.mark.asyncio
 async def test_claude_t3_always_loads_recommend_seat_when_config_is_broken(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -205,7 +173,7 @@ async def test_t3_recommend_custom_optional_key_and_broken_config_error(
 
     # Corrupted decision-seats.json raises config_error instead of falling back to gemini.
     (tmp_path / "decision-seats.json").write_text(
-        json.dumps({"version": 1, "decision_provider": "ollama"})
+        json.dumps({"version": 1, "decision_provider": "custom", "decision_model": "m"})
     )
     with pytest.raises(ToolError, match="config_error"):
         await recommend_t3_seats(

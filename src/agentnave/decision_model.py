@@ -22,7 +22,7 @@ type DecisionErrorCode = Literal[
     "config_error", "no_key", "network", "rate_limited", "auth", "rejected", "bad_response"
 ]
 
-# Question keys every source accepts: Gemini's [A-Za-z0-9_-]{1,64} within Ollama's cloud rule.
+# Question keys every source accepts: Gemini's [A-Za-z0-9_-]{1,64}.
 _QUESTION_KEY = re.compile(r"[A-Za-z0-9_-]{1,64}")
 # Options and levels every source accepts.
 MAX_OPTIONS = 255

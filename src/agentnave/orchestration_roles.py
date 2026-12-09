@@ -26,10 +26,8 @@ from agentnave.accounts import check_choice
 from agentnave.decision_sources import (
     BASE_URL_PROVIDERS,
     DECISION_DEFAULT_MODELS,
-    DEFAULT_BASE_URLS,
     DEFAULT_DECISION_PROVIDER,
     FIXED_DECISION_MODELS,
-    LOOPBACK_ONLY_PROVIDERS,
     DecisionProvider,
     validate_decision_base_url,
 )
@@ -354,11 +352,7 @@ class DecisionSeatsFile(BaseModel):
                 )
             self.decision_base_url = None
         elif raw_url:
-            self.decision_base_url = validate_decision_base_url(
-                raw_url, loopback_only=provider in LOOPBACK_ONLY_PROVIDERS
-            )
-        elif provider in DEFAULT_BASE_URLS:
-            self.decision_base_url = DEFAULT_BASE_URLS[provider]
+            self.decision_base_url = validate_decision_base_url(raw_url)
         else:
             raise ValueError(f"decision_base_url is required for decision_provider={provider!r}")
         return self

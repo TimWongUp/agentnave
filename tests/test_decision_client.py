@@ -571,11 +571,11 @@ def test_systemone_client_single_batch_omitted_probabilities_and_errors(
 
     assert TYPESAFE_ENDPOINT == "https://api.typesafe.ai/v1/systemone"
     assert OPENROUTER_ENDPOINT == "https://openrouter.ai/api/v1/systemone"
-    assert resolve_systemone_endpoint("http://127.0.0.1:11434") == (
-        "http://127.0.0.1:11434/v1/systemone"
+    assert resolve_systemone_endpoint("http://127.0.0.1:9000") == (
+        "http://127.0.0.1:9000/v1/systemone"
     )
-    assert resolve_systemone_endpoint("http://127.0.0.1:11434/") == (
-        "http://127.0.0.1:11434/v1/systemone"
+    assert resolve_systemone_endpoint("http://127.0.0.1:9000/") == (
+        "http://127.0.0.1:9000/v1/systemone"
     )
     assert resolve_systemone_endpoint("https://host.test/v1") == "https://host.test/v1/systemone"
     assert (
@@ -625,7 +625,7 @@ def test_systemone_client_single_batch_omitted_probabilities_and_errors(
     assert found["seat2"] == ChoiceAnswer("c", {"c": 0.9}, 0.9)
     assert endpoint.requests[-1][2] == build_request("liquid/d1.2-ultra", request)
 
-    # Ollama-style error body and secret scrubbing (400 with "api key" is rejected, not Google auth).
+    # A plain-string error body and secret scrubbing (400 with "api key" is rejected, not Google auth).
     endpoint.reply = lambda: (400, {}, json.dumps({"error": "bad api key or-secret"}).encode())
     with pytest.raises(DecisionError) as err400:
         client.evaluate(_one("task"))
@@ -796,19 +796,21 @@ def _echo_noul(document: Any) -> Reply:
 
 
 def test_more_questions_than_a_source_accepts_are_split_and_merged_by_key(
-    endpoint: _Endpoint,
+    endpoint: _Endpoint, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from agentnave.decision_engine import DecisionModelConfig, new_client
-    from agentnave.decision_sources import CAPABILITIES
+    from agentnave.decision_sources import CAPABILITIES, SourceCapabilities
 
-    limit = CAPABILITIES["ollama"].max_questions
     assert (CAPABILITIES["gemini"].max_questions, CAPABILITIES["openai"].max_questions) == (
         1000,
         400,
     )
-    assert limit == 64 and CAPABILITIES["perplexity"].max_questions is None
+    assert CAPABILITIES["perplexity"].max_questions is None
+    # A small limit on the local test endpoint stands in for a source's published one.
+    limit = 64
+    monkeypatch.setitem(CAPABILITIES, "custom", SourceCapabilities(frozenset({"text"}), limit))
     base = f"http://127.0.0.1:{endpoint.server.server_port}"
-    client = new_client(DecisionModelConfig("ollama", "nimble", base), "")
+    client = new_client(DecisionModelConfig("custom", "nimble", base), "")
     keys = [f"q{index:03d}" for index in range(limit + 6)][::-1]
     request = DecisionRequest("one shared input", {key: YesNo(f"Is {key} so?") for key in keys})
     endpoint.respond = _echo_noul
@@ -827,79 +829,32 @@ def test_more_questions_than_a_source_accepts_are_split_and_merged_by_key(
     assert raised.value.code == "rejected"
 
 
-def test_ollama_refuses_more_than_64_kib_of_text_and_schema_before_sending(
-    endpoint: _Endpoint,
-) -> None:
-    from agentnave.decision_engine import DecisionModelConfig, new_client
-
-    base = f"http://127.0.0.1:{endpoint.server.server_port}"
-    client = new_client(DecisionModelConfig("ollama", "nimble", base), "")
-    with pytest.raises(DecisionError) as raised:
-        client.evaluate(DecisionRequest("x" * 64 * 1024, {"q": YesNo("Is it so?")}))
-    assert raised.value.code == "rejected" and "65536" in raised.value.message
-    assert endpoint.requests == []
-    endpoint.respond = _echo_noul
-    assert client.evaluate(DecisionRequest("x" * 60_000, {"q": YesNo("Is it so?")})) == {
-        "q": YesNoAnswer(0.5)
-    }
-
-
-def test_perplexity_sources_use_the_decisions_api(
+def test_perplexity_uses_the_decisions_api(
     endpoint: _Endpoint, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from agentnave import decision_engine
     from agentnave.decision_engine import DecisionModelConfig, client_for_config
     from agentnave.decision_sources import DECISION_DEFAULT_MODELS
-    from agentnave.decision_systemone import (
-        PERPLEXITY_ENDPOINT,
-        SystemOneDecisionClient,
-        resolve_decisions_endpoint,
-    )
+    from agentnave.decision_systemone import PERPLEXITY_ENDPOINT, SystemOneDecisionClient
     from agentnave.orchestration_roles import DecisionSeatsFile
 
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
     assert PERPLEXITY_ENDPOINT == "https://api.perplexity.ai/v1/decisions"
     assert DECISION_DEFAULT_MODELS["perplexity"] == "pplx-decider-v1.3"
-    assert DECISION_DEFAULT_MODELS["perplexity_local"] == "pplx-decider-flash-v1.2"
-    assert resolve_decisions_endpoint("http://127.0.0.1:8080") == (
-        "http://127.0.0.1:8080/v1/decisions"
-    )
-    assert resolve_decisions_endpoint("http://localhost:9000/v1/") == (
-        "http://localhost:9000/v1/decisions"
-    )
 
-    # The file: hosted takes no address; Decider for Mac defaults to port 8080, loopback only.
+    # The file: Perplexity takes no address.
     hosted = DecisionSeatsFile.model_validate({"version": 1, "decision_provider": "perplexity"})
     assert (hosted.decision_model, hosted.decision_base_url) == ("pplx-decider-v1.3", None)
-    local = DecisionSeatsFile.model_validate(
-        {"version": 1, "decision_provider": "perplexity_local"}
-    )
-    assert (local.decision_model, local.decision_base_url) == (
-        "pplx-decider-flash-v1.2",
-        "http://127.0.0.1:8080",
-    )
-    moved = DecisionSeatsFile.model_validate(
-        {
-            "version": 1,
-            "decision_provider": "perplexity_local",
-            "decision_base_url": "http://localhost:8888/",
-        }
-    )
-    assert moved.decision_base_url == "http://localhost:8888"
-    for bad in (
-        {"decision_provider": "perplexity", "decision_base_url": "https://api.perplexity.ai"},
-        {"decision_provider": "perplexity_local", "decision_base_url": "https://example.com"},
-        {"decision_provider": "perplexity_local", "decision_base_url": "http://192.168.1.2:8080"},
-    ):
-        with pytest.raises(ValueError):
-            DecisionSeatsFile.model_validate({"version": 1, **bad})
+    with pytest.raises(ValueError):
+        DecisionSeatsFile.model_validate(
+            {
+                "version": 1,
+                "decision_provider": "perplexity",
+                "decision_base_url": "https://api.perplexity.ai",
+            }
+        )
 
-    # Key rules: hosted needs a key, Decider for Mac never reads the keys file.
-    (tmp_path / "decision-keys.json").write_text("{broken")
-    assert isinstance(
-        client_for_config(DecisionModelConfig("perplexity_local", "pplx-decider-flash-v1.2")),
-        SystemOneDecisionClient,
-    )
+    # Key rule: Perplexity needs a key.
     (tmp_path / "decision-keys.json").write_text(json.dumps({"version": 1, "keys": {}}))
     with pytest.raises(DecisionError) as missing:
         client_for_config(DecisionModelConfig("perplexity", "pplx-decider-v1.3"))
@@ -920,17 +875,15 @@ def test_perplexity_sources_use_the_decisions_api(
         {"api_key": "pplx-secret"},
     )
 
-    # Wire format against a local Decider: state, keyed questions, no authorization header.
-    base = f"http://127.0.0.1:{endpoint.server.server_port}"
-    client = client_for_config(
-        DecisionModelConfig("perplexity_local", "pplx-decider-flash-v1.2", base)
-    )
+    # Wire format: state, keyed questions and the key as a bearer token.
+    monkeypatch.setattr(decision_engine, "PERPLEXITY_ENDPOINT", endpoint.url)
+    client = client_for_config(DecisionModelConfig("perplexity", "pplx-decider-v1.3"))
     endpoint.reply = lambda: (
         200,
         {},
         json.dumps(
             {
-                "model": "pplx-decider-flash-v1.2",
+                "model": "pplx-decider-v1.3",
                 "answers": {
                     "is_defect": {"type": "noul", "noul": 0.2},
                     "severity": {
@@ -950,8 +903,8 @@ def test_perplexity_sources_use_the_decisions_api(
         "severity": ScoreAnswer(0.9, {0: 0.3, 1: 0.5, 2: 0.2}, 0.4),
     }
     [(path, headers, body)] = endpoint.requests
-    assert path == "/v1/decisions" and "authorization" not in headers
-    assert body["model"] == "pplx-decider-flash-v1.2" and body["state"] == MIXED.input
+    assert path == "/v1beta/decisions" and headers["authorization"] == "Bearer pplx-secret"
+    assert body["model"] == "pplx-decider-v1.3" and body["state"] == MIXED.input
     assert set(body["questions"]) == {"is_defect", "severity"}
 
 
@@ -962,11 +915,8 @@ def test_client_for_config_key_policies_across_providers(
 
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
 
-    # ollama does not read decision-keys.json even if missing or broken.
-    (tmp_path / "decision-keys.json").write_text("{broken")
-    client_for_config(DecisionModelConfig("ollama", "qwen3:0.6b", "http://127.0.0.1:11434"))
-
     # custom reports config_error when decision-keys.json is broken, but works when missing.
+    (tmp_path / "decision-keys.json").write_text("{broken")
     with pytest.raises(DecisionError) as custom_broken:
         client_for_config(DecisionModelConfig("custom", "m", "https://example.com"))
     assert custom_broken.value.code == "config_error"

@@ -1363,7 +1363,7 @@ All checks passed!
   };
   const mockProvider = (id, name_zh, name_en, key, default_model, models, extra = {}) => ({
     id, name_zh, name_en, key, fixed_model: false, default_model, models: models.map((model) => ({ id: model, name: model })),
-    catalog: false, custom_url: false, url_required: false, default_base_url: null, ...extra,
+    catalog: false, custom_url: false, url_required: false, ...extra,
   });
   // The tray's mask: the first and last four of a long key, the last four of a middling one, nothing of a short one.
   const maskKey = (key) => {
@@ -1379,14 +1379,12 @@ All checks passed!
       mockProvider("openai", "OpenAI", "OpenAI", "required", "gpt-6-luna", [], { fixed_model: true }),
       mockProvider("typesafe", "TypeSafe AI", "TypeSafe AI", "required", "jev-latest", ["jev-latest", "jev-1.14.0"], { catalog: true }),
       mockProvider("openrouter", "OpenRouter", "OpenRouter", "required", "liquid/d1.2-ultra", ["liquid/d1.2-ultra", "liquid/d1.2", "microsoft/microsoft-decision-1.1", "typesafe/jev-1.14", "perplexity/pplx-decider-v1.3:free", "parallel/decisions-fast", "google/gemini-decision-1", "openai/gpt-6-luna-decisions"], { catalog: true }),
-      mockProvider("ollama", "本机 Ollama", "Local Ollama", "none", null, [], { catalog: true, custom_url: true, default_base_url: "http://127.0.0.1:11434" }),
       mockProvider("custom", "自定义端点", "Custom endpoint", "optional", null, [], { catalog: true, custom_url: true, url_required: true }),
     ],
   };
   const mockDecisionModels = {
     typesafe: ["jev-1.14.0", "jev-latest", "jev-mini"],
     openrouter: ["liquid/d1.2", "liquid/d1.2-ultra", "perplexity/pplx-decider-v1.3:free", "zeta/decider-small"],
-    ollama: ["system-one:1b", "system-one:7b"],
     custom: ["decider-large", "decider-small"],
   };
   // Terminals the office started (ADR-0103): the first one's CLI is the boss of the first workspace.

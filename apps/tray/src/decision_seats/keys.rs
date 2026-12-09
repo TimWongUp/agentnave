@@ -41,7 +41,6 @@ fn states(keys: &Map<String, Value>) -> Value {
     Value::Object(
         SOURCES
             .iter()
-            .filter(|source| source.has_key())
             .map(|source| (source.id.to_owned(), json!(text(keys, source.id).is_some())))
             .collect(),
     )
@@ -61,7 +60,6 @@ pub(crate) fn key_previews(root: &Path) -> Value {
     Value::Object(
         SOURCES
             .iter()
-            .filter(|source| source.has_key())
             .filter_map(|source| {
                 let key = text(&keys, source.id)?;
                 Some((
@@ -92,9 +90,7 @@ pub(crate) fn save_key(root: &Path, payload: &Value) -> Result<&'static str, Str
         Value::String(provider) => provider,
         _ => return Err("来源必须为字符串".into()),
     };
-    let source = source(provider)
-        .filter(|source| source.has_key())
-        .ok_or("这个来源不使用密钥")?;
+    let source = source(provider).ok_or("决策来源不受支持")?;
     let key = payload["key"].as_str().ok_or("密钥必须为字符串")?.trim();
     // Visible ASCII only, as the service requires of a key that goes into an HTTP header.
     if key.len() > KEY_MAX_BYTES || !key.chars().all(|c| c.is_ascii_graphic()) {

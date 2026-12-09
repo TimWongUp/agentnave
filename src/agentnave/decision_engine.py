@@ -23,10 +23,8 @@ from agentnave.decision_model import (
 from agentnave.decision_openai import OpenAIDecisionClient
 from agentnave.decision_sources import (
     CAPABILITIES,
-    DEFAULT_BASE_URLS,
     DEFAULT_DECISION_PROVIDER,
     GEMINI_MODEL,
-    NO_KEY_PROVIDERS,
     OPTIONAL_KEY_PROVIDERS,
     DecisionProvider,
 )
@@ -35,7 +33,6 @@ from agentnave.decision_systemone import (
     PERPLEXITY_ENDPOINT,
     TYPESAFE_ENDPOINT,
     SystemOneDecisionClient,
-    resolve_decisions_endpoint,
     resolve_systemone_endpoint,
 )
 from agentnave.orchestration_roles import DecisionSeatsFile
@@ -83,7 +80,6 @@ class _Split:
 
 
 def _protocol_client(config: DecisionModelConfig, api_key: str) -> DecisionClient:
-    base_url = config.base_url or DEFAULT_BASE_URLS.get(config.provider, "")
     if config.provider == "gemini":
         return GeminiDecisionClient(api_key)
     if config.provider == "openai":
@@ -94,19 +90,8 @@ def _protocol_client(config: DecisionModelConfig, api_key: str) -> DecisionClien
         return SystemOneDecisionClient(OPENROUTER_ENDPOINT, config.model, api_key=api_key)
     if config.provider == "perplexity":
         return SystemOneDecisionClient(PERPLEXITY_ENDPOINT, config.model, api_key=api_key)
-    if config.provider == "perplexity_local":
-        return SystemOneDecisionClient(
-            resolve_decisions_endpoint(base_url), config.model, api_key=None
-        )
-    if config.provider == "ollama":
-        return SystemOneDecisionClient(
-            resolve_systemone_endpoint(base_url),
-            config.model,
-            api_key=None,
-            max_request_bytes=CAPABILITIES["ollama"].max_request_bytes,
-        )
     return SystemOneDecisionClient(
-        resolve_systemone_endpoint(base_url), config.model, api_key=api_key
+        resolve_systemone_endpoint(config.base_url or ""), config.model, api_key=api_key
     )
 
 
@@ -119,8 +104,6 @@ def new_client(config: DecisionModelConfig, api_key: str) -> DecisionClient:
 
 def resolve_key(provider: DecisionProvider, model: str) -> str | None:
     """The source's API key under its key rule; config_error and no_key raise DecisionError."""
-    if provider in NO_KEY_PROVIDERS:
-        return None
     try:
         key = read_decision_key(provider)
     except DecisionKeysFileError as exc:

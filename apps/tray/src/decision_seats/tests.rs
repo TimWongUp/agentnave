@@ -319,31 +319,6 @@ fn every_source_keeps_to_its_own_model_and_address_rules() {
             json!({"decision_provider": provider, "decision_base_url": ""})
         ));
     }
-    // Ollama needs a model; its address may be left out.
-    assert!(!ok(json!({"decision_provider": "ollama"})));
-    assert!(ok(
-        json!({"decision_provider": "ollama", "decision_model": "sys:1b"})
-    ));
-    assert!(ok(
-        json!({"decision_provider": "ollama", "decision_model": "m",
-        "decision_base_url": "http://localhost:11434/v1"})
-    ));
-    // Decider for Mac has a default model and address; an address it is given is on this machine.
-    assert!(ok(json!({"decision_provider": "perplexity_local"})));
-    assert!(ok(
-        json!({"decision_provider": "perplexity_local", "decision_model": "pplx-decider-flash-v1.2",
-        "decision_base_url": "http://127.0.0.1:8888"})
-    ));
-    for bad in [
-        "https://api.perplexity.ai",
-        "http://192.168.1.2:8080",
-        "http://[::ffff:127.0.0.1]:8080",
-    ] {
-        assert!(
-            !ok(json!({"decision_provider": "perplexity_local", "decision_base_url": bad})),
-            "{bad}"
-        );
-    }
     // A custom endpoint needs both.
     assert!(!ok(
         json!({"decision_provider": "custom", "decision_model": "m"})
@@ -362,7 +337,7 @@ fn every_source_keeps_to_its_own_model_and_address_rules() {
     for fields in [
         json!({"decision_provider": "magpie"}),
         json!({"decision_provider": 1}),
-        json!({"decision_provider": "ollama", "decision_model": "m", "decision_base_url": 1}),
+        json!({"decision_provider": "custom", "decision_model": "m", "decision_base_url": 1}),
     ] {
         assert!(!ok(fields.clone()), "{fields}");
     }
@@ -370,9 +345,9 @@ fn every_source_keeps_to_its_own_model_and_address_rules() {
 
 #[test]
 fn an_address_is_https_or_loopback_without_credentials_query_or_fragment() {
-    let ollama = |url: &str| {
+    let custom = |url: &str| {
         validate(&with_source(
-            json!({"decision_provider": "ollama", "decision_model": "m", "decision_base_url": url}),
+            json!({"decision_provider": "custom", "decision_model": "m", "decision_base_url": url}),
         ))
     };
     for good in [
@@ -383,7 +358,7 @@ fn an_address_is_https_or_loopback_without_credentials_query_or_fragment() {
         "http://[::1]:8080",
         &format!("https://{}.example", "a".repeat(40)),
     ] {
-        assert!(ollama(good).is_ok(), "{good}");
+        assert!(custom(good).is_ok(), "{good}");
     }
     for bad in [
         "http://api.example.com/v1",
@@ -400,7 +375,7 @@ fn an_address_is_https_or_loopback_without_credentials_query_or_fragment() {
         "not a url",
         &format!("https://api.example.com/{}", "a".repeat(512)),
     ] {
-        assert!(ollama(bad).is_err(), "{bad}");
+        assert!(custom(bad).is_err(), "{bad}");
     }
     // 512 characters is the limit.
     let edge = format!(
@@ -408,8 +383,8 @@ fn an_address_is_https_or_loopback_without_credentials_query_or_fragment() {
         "p".repeat(512 - "https://a.example/".len())
     );
     assert_eq!(edge.len(), 512);
-    assert!(ollama(&edge).is_ok());
-    assert!(ollama(&format!("{edge}p")).is_err());
+    assert!(custom(&edge).is_ok());
+    assert!(custom(&format!("{edge}p")).is_err());
 }
 
 #[test]
@@ -449,11 +424,7 @@ fn the_page_copy_names_the_model_of_its_source_and_leaves_the_default_source_imp
         normal(json!({"decision_provider": "openrouter", "decision_model": " a/b "}))["decision_model"],
         "a/b"
     );
-    // An empty address goes; a good one is saved as the service reads it; a bad one is refused later.
-    let file = normal(
-        json!({"decision_provider": "ollama", "decision_model": "m", "decision_base_url": " "}),
-    );
-    assert!(file.get("decision_base_url").is_none() && validate(&file).is_ok());
+    // A good address is saved as the service reads it; a bad one is refused later.
     let file = normal(json!({"decision_provider": "custom", "decision_model": "m",
         "decision_base_url": " https://a.example/v1/ "}));
     assert_eq!(file["decision_base_url"], "https://a.example/v1");
@@ -463,18 +434,32 @@ fn the_page_copy_names_the_model_of_its_source_and_leaves_the_default_source_imp
     assert!(validate(&file).is_err());
     // A model is never made up for a source that has none to offer.
     assert!(
-        normal(json!({"decision_provider": "ollama"}))
+        normal(json!({"decision_provider": "custom"}))
             .get("decision_model")
             .is_none()
     );
     // A file saved with another source reads back with it.
     let dir = tempfile::tempdir().unwrap();
-    let file = normal(json!({"decision_provider": "ollama", "decision_model": "m"}));
+    let file = normal(json!({"decision_provider": "custom", "decision_model": "m",
+        "decision_base_url": "https://a.example/v1"}));
     save(dir.path(), &file).unwrap();
     assert_eq!(
         read(dir.path()).unwrap().unwrap()["decision_provider"],
-        "ollama"
+        "custom"
     );
+    // A source AgentNave no longer offers reads as none chosen; the seats stay.
+    let seats = with_source(json!({}))["seats"].clone();
+    fs::write(
+        dir.path().join(FILE),
+        json!({"version": 1, "decision_provider": "ollama", "decision_model": "m",
+            "decision_base_url": "http://127.0.0.1:11434", "seats": seats})
+        .to_string(),
+    )
+    .unwrap();
+    let old = read(dir.path()).unwrap().unwrap();
+    assert!(old.get("decision_provider").is_none() && old.get("decision_base_url").is_none());
+    assert!(old.get("decision_model").is_none());
+    assert_eq!(old["seats"], seats);
 }
 
 #[test]
@@ -512,10 +497,8 @@ fn each_source_keeps_its_own_key_and_none_is_answered() {
     save_key(dir.path(), &json!({"provider": "gemini", "key": ""})).unwrap();
     assert_eq!(state()["gemini"], false);
     assert_eq!(state()["openrouter"], true);
-    // A source without a key, an unknown one and a bad key are refused and change nothing.
+    // An unknown source and a bad key are refused and change nothing.
     for payload in [
-        json!({"provider": "ollama", "key": "k"}),
-        json!({"provider": "perplexity_local", "key": "k"}),
         json!({"provider": "magpie", "key": "k"}),
         json!({"provider": 3, "key": "k"}),
         json!({"provider": "custom", "key": "a b"}),
@@ -568,9 +551,7 @@ fn the_sources_are_described_for_the_page() {
             "openai",
             "typesafe",
             "openrouter",
-            "ollama",
             "perplexity",
-            "perplexity_local",
             "custom"
         ]
     );
@@ -587,20 +568,12 @@ fn the_sources_are_described_for_the_page() {
     assert_eq!(by("openrouter")["models"].as_array().unwrap().len(), 8);
     assert_eq!(by("openrouter")["models"][0]["id"], "liquid/d1.2-ultra");
     assert_eq!(by("typesafe")["models"][1]["id"], "jev-1.14.0");
-    assert_eq!(by("ollama")["key"], "none");
-    assert_eq!(by("ollama")["default_base_url"], "http://127.0.0.1:11434");
     assert_eq!(by("perplexity")["default_model"], "pplx-decider-v1.3");
     assert_eq!(
         by("perplexity")["models"][1]["id"],
         "pplx-decider-flash-v1.3"
     );
     assert_eq!(by("perplexity")["catalog"], false);
-    assert_eq!(by("perplexity_local")["key"], "none");
-    assert_eq!(by("perplexity_local")["url_local"], true);
-    assert_eq!(
-        by("perplexity_local")["default_base_url"],
-        "http://127.0.0.1:8080"
-    );
     assert_eq!(by("custom")["key"], "optional");
     assert_eq!(by("custom")["url_required"], true);
     assert_eq!(by("gemini")["catalog"], false);
@@ -725,58 +698,14 @@ mod catalog {
     }
 
     #[test]
-    fn ollama_lists_only_what_can_decide_and_remembers_until_asked_again() {
+    fn a_catalog_that_is_down_is_reported_not_remembered_as_empty() {
         let dir = tempfile::tempdir().unwrap();
-        let (base, seen) = serve(|path| match path {
-            "/api/tags" => (
-                200,
-                json!({"models": [
-                    {"name": "sys:1b", "capabilities": ["completion", "decision"]},
-                    {"name": "llama:8b", "capabilities": ["completion"]},
-                    {"name": "old:1b"},
-                    {"model": "sys:7b", "capabilities": ["decision"]},
-                    {"name": "cloud:1t", "capabilities": ["decision"], "remote_host": "https://ollama.com:443"},
-                    {"name": "kept:1b", "capabilities": ["decision"], "remote_host": ""},
-                ]}),
-            ),
-            _ => (404, json!({})),
-        });
-        let ids = |models: &[Value]| -> Vec<String> {
-            models
-                .iter()
-                .map(|one| one["id"].as_str().unwrap().to_owned())
-                .collect()
-        };
-        let listed = fetch_models(dir.path(), "ollama", Some(&base), false).unwrap();
-        assert_eq!(ids(&listed), ["kept:1b", "sys:1b", "sys:7b"]);
-        // The route's own suffixes are not part of the server's address.
-        for given in [
-            format!("{base}/v1"),
-            format!("{base}/v1/systemone/"),
-            base.clone(),
-        ] {
-            assert_eq!(
-                fetch_models(dir.path(), "ollama", Some(&given), false).unwrap(),
-                listed
-            );
-        }
-        assert_eq!(
-            seen.lock().unwrap().len(),
-            3,
-            "each address is read once, then remembered"
-        );
-        fetch_models(dir.path(), "ollama", Some(&base), true).unwrap();
-        assert_eq!(seen.lock().unwrap().len(), 4);
-        let request = seen.lock().unwrap().last().unwrap().to_lowercase();
-        assert!(request.starts_with("get /api/tags "), "{request}");
-        assert!(!request.contains("authorization"), "{request}");
-        // A server that is down is reported, not remembered as empty.
         let (down, _) = serve(|_| (500, json!({})));
-        let failed = fetch_models(dir.path(), "ollama", Some(&down), true).unwrap_err();
+        let failed = fetch_models(dir.path(), "custom", Some(&down), true).unwrap_err();
         assert_eq!(failed.0, 502);
         let (bad, _) = serve(|_| (200, json!("not a list")));
         assert!(
-            fetch_models(dir.path(), "ollama", Some(&bad), true)
+            fetch_models(dir.path(), "custom", Some(&bad), true)
                 .unwrap()
                 .is_empty()
         );
@@ -915,15 +844,12 @@ mod catalog {
             models::fetch_catalog(dir.path(), "typesafe", None, true, true).unwrap_err();
         assert_eq!(status, 403);
         assert!(message.contains("预览版"), "{message}");
-        // OpenRouter's public catalog and a keyless Ollama stay as they were, with no key.
+        // OpenRouter's public catalog stays as it was, with no key.
         let source = |id| models::source(id).unwrap();
         for (id, preview, key) in [
             ("openrouter", true, None),
             ("openrouter", false, Some("sk-installed")),
-            ("ollama", true, None),
-            ("ollama", false, None),
             ("perplexity", true, None),
-            ("perplexity_local", false, None),
             ("typesafe", false, Some("sk-installed")),
         ] {
             assert_eq!(
@@ -946,23 +872,7 @@ mod catalog {
 
     #[test]
     fn catalog_urls_follow_the_address_the_service_is_given() {
-        assert_eq!(
-            models::ollama_tags_url("http://h:1/v1/systemone").unwrap(),
-            "http://h:1/api/tags"
-        );
-        assert_eq!(
-            models::ollama_tags_url("http://h:1/v1").unwrap(),
-            "http://h:1/api/tags"
-        );
-        assert_eq!(
-            models::ollama_tags_url("http://h:1").unwrap(),
-            "http://h:1/api/tags"
-        );
         // Host names like `v1` or `systemone` must never be stripped as path suffixes.
-        assert_eq!(
-            models::ollama_tags_url("https://v1").unwrap(),
-            "https://v1/api/tags"
-        );
         assert_eq!(
             models::custom_models_url("https://systemone").unwrap(),
             "https://systemone/v1/models"

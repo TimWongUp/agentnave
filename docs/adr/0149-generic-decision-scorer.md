@@ -4,9 +4,9 @@
 - 日期：2026-12-09
 - 修订 [ADR-0087](0087-decision-model-recommends-seats.md)：决策模型不再只为选工位服务。客户端接口原先是"一段输入加候选项，返回选择和概率"，改为"一份共享输入加一组命名问题"，题型有是/否、单选、打分三种。选工位成为打分器的使用方之一，发出去的请求与改动前逐字相同。
 - 修订 [ADR-0123](0123-multi-decision-model-providers.md)：
-  - 新增两个来源：Perplexity 云端，以及 Perplexity 本机（Decider for Mac）。
+  - 新增 Perplexity 云端来源，移除本地来源 `ollama`（用户的决定）。
   - 三套协议原先只用单选子集，现在扩到三种题型。
-  - 各来源的能力（单次请求的题数上限、文字上限、可接受的模态）集中在一处。
+  - 各来源的能力（单次请求的题数上限、可接受的模态）集中在一处。
   - 超时可以按调用传入，默认仍是 20 秒。
   - "调不通不跨平台回落"和"网络失败重试一次"不变。
 - 修订 [架构文档](../context/architecture.md)「对外调用唯一边界」：服务对外的模型请求一律经打分器发出。
@@ -31,7 +31,6 @@
 
 - Google、OpenAI、TypeSafe、Perplexity、OpenRouter 的请求结构一致，都是"一份共享输入加多道带类型的题"。是/否、单选、打分三种题型各家都有。
 - 只有 Gemini 能接收音频、视频和 PDF，并且能在同一个请求里混用。TypeSafe、Perplexity、OpenAI 只到图片，OpenRouter 取决于具体模型。
-- Perplexity 的 Decider for Mac 在本机 `127.0.0.1:8080/v1/decisions` 提供同样的接口，不要密钥，不计费，数据不出本机，可以处理文字和图片。
 - 各家都没有提供"实时看打分过程"的官方接口或组件，只有试玩页、演示面板和命令行报表。
 - 各家反复推荐的做法：
   - 每个对象一次请求，要问的题全挂上；
@@ -66,12 +65,10 @@
 
 ### 2. 来源与能力表
 
-- **来源**：原有的 `gemini`、`openai`、`typesafe`、`openrouter`、`ollama`、`custom`，再加两个：
-  - `perplexity`：云端，要密钥；
-  - Perplexity 本机：Decider for Mac，本机回环地址，不要密钥。
-- **能力表**：每个来源可接受的模态、单次请求的题数上限、已知的文字上限，集中写在一处。
+- **来源**：原有的 `gemini`、`openai`、`typesafe`、`openrouter`、`custom`，再加云端的 `perplexity`（要密钥）。
+- **不支持本地决策模型**（用户的决定）：移除 `ollama` 来源。配置里仍写着已移除来源的 `decision-seats.json`，服务和托盘读取时按未选来源处理，工位保留，用户在设置页重新选来源即可。
+- **能力表**：每个来源可接受的模态、单次请求的题数上限，集中写在一处。
 - **拆分**：题数超过上限时，按上限拆成几次请求，每次带同一份输入，结果按原来的键合并；任何一次失败，整次调用就失败。
-- **超限文字**：已知文字上限的来源，超限时发出前就拒绝。
 - **配置**：来源配置和密钥仍在 `decision-seats.json` 和 `decision-keys.json`，格式不变。打分器不要求哪个 boss 开着"决策模型档"。预览版不读正式密钥的规则不变（另见 #621）。
 
 ### 3. agent 用的 `score` 工具（第 2 期）
@@ -110,7 +107,7 @@
   - **当前对象的逐项检查条**。
   - **主分数的直方图和门槛滑条**：拖动只在本地重新筛选，不重新打分。
   - **前 N 名视图，以及历史任务**。
-- 页面标明数据去向：本机，或发往哪个厂商。界面只显示接口返回的实际用量。
+- 页面标明数据发往哪个来源。界面只显示接口返回的实际用量。
 - 不能从托盘发起任务。发起任务都经 agent 调用 `score`。
 
 ### 7. 不做费用估算
@@ -119,11 +116,11 @@
 
 ### 8. 分期
 
-1. **引擎**：三种题型、能力表与拆分、Perplexity 云端与本机两个来源，选工位迁到引擎上且行为不变。托盘的来源列表加上这两个新来源。
+1. **引擎**：三种题型、能力表与拆分、新增 Perplexity 云端来源并移除 `ollama`，选工位迁到引擎上且行为不变。托盘的来源列表同步。
 2. **`score` 工具**：先支持文字和图片，加上文件读取边界、实时状态文件、JSONL 结果，以及与 `wait`、`cancel` 的衔接。
 3. **托盘「打分」页**。
 4. **音频、视频、PDF**：经 Gemini 上传，页面里视频可以拖进度。
-5. **设置独立成「打分器」一节**：允许目录、默认来源。文字和图片默认用 Perplexity 本机（已装时），音频、视频、PDF 默认用 Gemini。
+5. **设置独立成「打分器」一节**：允许目录、默认来源。打分任务使用用户已配置的决策来源；音频、视频、PDF 走 Gemini。
 
 ## 取舍
 
@@ -141,6 +138,7 @@
 - 不做跨重启续跑。
 - 不估算费用，不设预算上限。
 - 不从托盘发起打分任务。
+- 不支持本地决策模型（用户的决定）。
 - 暂不接 Perplexity 独有的 `locate` 题型。
 
 ## 参考
@@ -148,7 +146,6 @@
 - Google Gemini Decisions：https://aistudio.google.com/docs/decisions-api 、https://aistudio.google.com/docs/models/gemini-decision-1 、https://aistudio.google.com/docs/rate-limits 、https://github.com/google-gemini/cookbook/blob/main/quickstarts/Get_started_decisions.ipynb
 - OpenAI Decisions：https://developers.openai.com/api/docs/guides/decisions 、https://developers.openai.com/api/reference/resources/decisions/methods/create/
 - TypeSafe Jev / System One：https://docs.typesafe.ai/introduction 、https://docs.typesafe.ai/models 、https://docs.typesafe.ai/images 、https://docs.typesafe.ai/api/system-one
-- Perplexity Decisions：https://docs.perplexity.ai/docs/decisions/decisions.md 、https://docs.perplexity.ai/docs/decisions/decider-for-mac.md
+- Perplexity Decisions：https://docs.perplexity.ai/docs/decisions/decisions.md
 - OpenRouter Decisions：https://openrouter.ai/docs/guides/features/decisions 、https://openrouter.ai/docs/guides/community/multimodal-decisions
-- Ollama System One：https://docs.ollama.com/api/systemone 、https://docs.ollama.com/capabilities/decision
 - 界面参考：https://github.com/voxel51/fiftyone （Apache-2.0）、https://github.com/promptfoo/promptfoo （MIT）、https://github.com/UKGovernmentBEIS/inspect_ai （MIT）、https://github.com/Return7-T/yt-decision-scout （MIT）

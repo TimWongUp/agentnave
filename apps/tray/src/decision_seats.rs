@@ -115,14 +115,6 @@ fn validate_source(top: &serde_json::Map<String, Value>) -> Result<(), String> {
             return Err(format!("{} 不使用自定义 API 地址", source.id));
         }
         Address::Required => drop(normalize_address(address)?),
-        Address::Optional(_) if !address.trim().is_empty() => drop(normalize_address(address)?),
-        Address::Local(_) if !address.trim().is_empty() => {
-            let address = normalize_address(address)?;
-            let url = reqwest::Url::parse(&address).map_err(|_| "决策模型 API 地址无效")?;
-            if !crate::endpoint::is_loopback_url(&url) {
-                return Err(format!("{} 只能使用本机地址", source.id));
-            }
-        }
         _ => {}
     }
     let model = match top.get("decision_model") {
@@ -141,8 +133,8 @@ fn validate_source(top: &serde_json::Map<String, Value>) -> Result<(), String> {
 }
 
 /// decision-seats.json: `{"version": 1, "decision_provider"?: "gemini" | "openai" | "typesafe" |
-/// "openrouter" | "ollama" | "custom" | "perplexity" | "perplexity_local", "decision_model"?,
-/// "decision_base_url"?: only for "ollama", "custom" and "perplexity_local" (loopback only),
+/// "openrouter" | "custom" | "perplexity", "decision_model"?, "decision_base_url"?: only for
+/// "custom",
 /// "random_candidates"?: bool, "seats": [{id, kind, role, description, provider,
 /// account?, model, effort?, fallbacks?, access, difficulty}]}`, one seat per difficulty of a card:
 /// `kind` is a group of the role catalog, "custom" or "image". An image seat is a card of one seat,
@@ -238,6 +230,17 @@ pub fn read(root: &Path) -> Result<Option<Value>, String> {
     let mut document =
         serde_json::from_slice(&content).map_err(|error| format!("{FILE} 损坏：{error}"))?;
     crate::retired_providers::decision_seats(&mut document);
+    // A source AgentNave no longer offers reads as none chosen, the seats kept (ADR-0149).
+    if let Some(top) = document.as_object_mut()
+        && top
+            .get("decision_provider")
+            .and_then(Value::as_str)
+            .is_some_and(|id| source(id).is_none())
+    {
+        for field in ["decision_provider", "decision_model", "decision_base_url"] {
+            top.remove(field);
+        }
+    }
     validate(&document).map_err(|error| format!("{FILE} 格式错误：{error}"))?;
     Ok(Some(document))
 }
