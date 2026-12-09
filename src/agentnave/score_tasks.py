@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import ctypes
+import functools
 import heapq
 import json
 import logging
@@ -18,7 +19,8 @@ import re
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -57,6 +59,10 @@ PROGRESS_INTERVAL_SECONDS = 1.0
 _TOP_TEXT_PREVIEW_CHARS = 160
 _SCORE_ID_RE = re.compile(r"^score-[0-9a-f]{12}$")
 _LOG = logging.getLogger(__name__)
+# Audio, video and PDF items upload, wait for processing (up to minutes) and score on their own
+# small pool shared by every task, so they never tie up asyncio's default executor.
+MEDIA_WORKERS = 4
+_MEDIA_EXECUTOR = ThreadPoolExecutor(max_workers=MEDIA_WORKERS, thread_name_prefix="score-media")
 
 type ScoreJobStatus = Literal["running", "finished", "cancelled", "interrupted", "error"]
 type _TerminalStatus = Literal["finished", "cancelled", "interrupted", "error"]
@@ -123,6 +129,32 @@ def is_pid_alive(pid: int) -> bool:
     except OSError:
         return False
     return True
+
+
+class UploadTracker:
+    """Thread-safe count of media items between upload start and the end of their delete.
+
+    While it is above zero a remote Files API file may still exist, so restart_safe() is False
+    even after the owning job has ended."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._active = 0
+
+    @contextlib.contextmanager
+    def track(self) -> Generator[None]:
+        with self._lock:
+            self._active += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._active -= 1
+
+    @property
+    def active(self) -> int:
+        with self._lock:
+            return self._active
 
 
 @dataclass(frozen=True)
@@ -328,6 +360,7 @@ class ScoreJob:
     on_finish: Callable[[ScoreJob], None] | None = None
     # Files API uploads for audio, video and PDF items (Gemini only); None for other batches.
     uploader: GeminiFiles | None = None
+    uploads: UploadTracker = field(default_factory=UploadTracker)
 
     total: int = 0
     status: ScoreJobStatus = "running"
@@ -484,7 +517,23 @@ class ScoreJob:
         uploader: GeminiFiles,
         questions: Mapping[str, Question],
     ) -> Answers:
-        """Upload from the O_NOFOLLOW fd, wait until ACTIVE, score, and always delete the file."""
+        """Upload from the O_NOFOLLOW fd, wait until ACTIVE, score, and always delete the file.
+
+        Counted in self.uploads from before the upload until the delete returns; a cancelled
+        job skips the upload, or the decision request, and goes straight to the delete."""
+        with self.uploads.track():
+            if self._cancel_event.is_set():
+                raise UploadCancelled
+            return self._upload_and_evaluate(kind, file, client, uploader, questions)
+
+    def _upload_and_evaluate(
+        self,
+        kind: MediaModality,
+        file: CheckedFile,
+        client: DecisionClient,
+        uploader: GeminiFiles,
+        questions: Mapping[str, Question],
+    ) -> Answers:
         limit = CAPABILITIES[self.config.provider].media[kind]
         with open_checked_file(
             file,
@@ -579,9 +628,14 @@ class ScoreJob:
             async with semaphore:
                 if self.cancel_requested or self._stopped:
                     return
-                line, verdict, had_error = await asyncio.to_thread(
+                call = functools.partial(
                     self._score_one_sync, item, client, uploader, questions, rules
                 )
+                if item.kind in ("audio", "video", "pdf"):
+                    loop = asyncio.get_running_loop()
+                    line, verdict, had_error = await loop.run_in_executor(_MEDIA_EXECUTOR, call)
+                else:
+                    line, verdict, had_error = await asyncio.to_thread(call)
                 self._record_line(line, verdict, had_error=had_error)
 
         tasks = [asyncio.create_task(worker(item)) for item in self.items]
@@ -687,6 +741,7 @@ class ScoreManager:
         self._jobs: dict[str, ScoreJob] = {}
         self._finished: dict[str, _FinishedScore] = {}
         self._delivered: set[str] = set()
+        self._uploads = UploadTracker()
 
     def _on_job_finished(self, job: ScoreJob) -> None:
         fallback = job.payload(reason="finished")
@@ -729,6 +784,7 @@ class ScoreManager:
             on_change=self._on_change,
             on_finish=self._on_job_finished,
             uploader=uploader,
+            uploads=self._uploads,
         )
         self._jobs[score_id] = job
         job.start()
@@ -815,8 +871,11 @@ class ScoreManager:
         return self.payload(score_id, reason="finished")
 
     def restart_safe(self) -> bool:
-        """Only running score jobs block relay hot-swaps; finished results are already on disk."""
-        return not any(not job.finished for job in self._jobs.values())
+        """Running score jobs, and media uploads not yet deleted (even of an ended job), block
+        relay hot-swaps; finished results are already on disk."""
+        return self._uploads.active == 0 and not any(
+            not job.finished for job in self._jobs.values()
+        )
 
     async def shutdown(self) -> None:
         """Mark all still-running score jobs as interrupted on server exit, preserving results."""

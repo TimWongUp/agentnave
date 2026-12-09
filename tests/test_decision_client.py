@@ -1217,3 +1217,27 @@ def test_uploaded_files_go_to_decisions_by_uri_and_only_gemini_takes_them(
         openai_build_request(request)
     with pytest.raises(DecisionError, match="audio, video or PDF"):
         systemone_build_request("jev-latest", request, image_mode="typesafe_assets")
+
+
+def test_a_file_that_shrinks_while_uploading_is_never_sent_short(
+    files_api: FakeGeminiFiles, tmp_path: Path
+) -> None:
+    source = tmp_path / "clip.bin"
+    source.write_bytes(b"x" * 6)  # 10 bytes were checked; 6 remain when uploading
+    fd = os.open(source, os.O_RDONLY)
+    try:
+        with pytest.raises(DecisionError, match="changed size"):
+            _files(files_api, chunk_bytes=4).upload(fd, 10, "video/mp4", cancel=threading.Event())
+    finally:
+        os.close(fd)
+    chunks = files_api.calls("POST", "/upload/v1beta/files?")
+    assert [len(body) for *_rest, body in chunks] == [4]
+
+
+def test_a_broken_finalize_that_names_a_file_deletes_it(
+    files_api: FakeGeminiFiles, tmp_path: Path
+) -> None:
+    files_api.finalize_status = "active"
+    with pytest.raises(DecisionError, match="did not finalize"):
+        _upload(files_api, tmp_path, b"data")
+    assert files_api.deleted() == ["files/f1"]

@@ -35,6 +35,10 @@ class FakeGeminiFiles:
         # When set, the upload start waits for it (to cancel while uploading).
         self.start_gate: threading.Event | None = None
         self.started = threading.Event()
+        # x-goog-upload-status on the finalize reply (anything but "final" is a broken finalize).
+        self.finalize_status = "final"
+        # When set, files.delete waits for it (to observe the time before a delete completes).
+        self.delete_gate: threading.Event | None = None
         self._lock = threading.Lock()
         self._files = 0
         self._polls: dict[str, int] = {}
@@ -106,7 +110,8 @@ class FakeGeminiFiles:
             if "finalize" in headers.get("x-goog-upload-command", ""):
                 name = f"files/f{upload_id[1:]}"
                 document = {"file": self._file(name, self.states[0])}
-                return 200, {"x-goog-upload-status": "final"}, json.dumps(document).encode()
+                status = {"x-goog-upload-status": self.finalize_status}
+                return 200, status, json.dumps(document).encode()
             return 200, {"x-goog-upload-status": "active"}, b""
         if method == "GET" and parsed.path.startswith("/v1beta/files/"):
             name = parsed.path.removeprefix("/v1beta/")
@@ -115,6 +120,8 @@ class FakeGeminiFiles:
                 index = min(self._polls[name], len(self.states) - 1)
             return 200, {}, json.dumps(self._file(name, self.states[index])).encode()
         if method == "DELETE" and parsed.path.startswith("/v1beta/files/"):
+            if self.delete_gate is not None:
+                self.delete_gate.wait(5)
             return 200, {}, b"{}"
         if method == "POST" and parsed.path == "/v1beta/decisions":
             status, document = self.decision(json.loads(body))

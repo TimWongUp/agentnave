@@ -394,20 +394,30 @@ def detect_media_mime(header: bytes) -> str | None:
         return "audio/flac"
     if header[:4] == b"OggS":
         return "audio/ogg"
-    if header[:3] == b"ID3":
+    if (
+        len(header) >= 10
+        and header[:3] == b"ID3"
+        and header[3] in (2, 3, 4)
+        and header[4] < 0xFF
+        and all(byte < 0x80 for byte in header[6:10])
+    ):
         return "audio/mp3"
     if len(header) >= 4 and header[0] == 0xFF:
         second, third = header[1], header[2]
-        # ADTS: 12-bit sync, layer 00, a defined sampling-frequency index.
-        if second & 0xF6 == 0xF0 and (third >> 2) & 0x0F < 13:
-            return "audio/aac"
-        # MPEG audio frame: 11-bit sync, version not reserved, layer not reserved, a usable
-        # bitrate index and a defined sample rate.
+        # ADTS: 12-bit sync, layer 00, a defined sampling-frequency index, a 13-bit frame
+        # length of at least the 7-byte header.
+        if second & 0xF6 == 0xF0:
+            if len(header) < 7 or (third >> 2) & 0x0F >= 13:
+                return None
+            frame_length = ((header[3] & 0x03) << 11) | (header[4] << 3) | (header[5] >> 5)
+            return "audio/aac" if frame_length >= 7 else None
+        # MPEG audio frame: 11-bit sync, version not reserved, Layer III, bitrate index 1-14,
+        # a defined sample rate.
         if (
             second & 0xE0 == 0xE0
             and (second >> 3) & 0x03 != 0x01
-            and (second >> 1) & 0x03 != 0x00
-            and third >> 4 != 0x0F
+            and (second >> 1) & 0x03 == 0x01
+            and 1 <= third >> 4 <= 14
             and (third >> 2) & 0x03 != 0x03
         ):
             return "audio/mp3"

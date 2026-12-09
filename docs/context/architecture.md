@@ -11,7 +11,7 @@
 
 ## 核心进程与 MCP 合同
 
-- **`restart_safe` 合同**：中继热切换依赖服务 `restart_safe` 与在途请求共同判定。持有会话锁、未落盘回写、未送达终态、有效租约等待任务、运行中的打分任务（终态已落盘并释放内存，不再挡热切换）、待执行轮间队列、在途实时投递、待保存的投递记录，或**任何新增进程内易失状态**，都必须令 `restart_safe` 返回 `false`（可安全冷启动的保留期空闲进程及其休眠通道槽位、丢后仅多补发一次的上下文去重缓存与已失效等待任务除外）。
+- **`restart_safe` 合同**：中继热切换依赖服务 `restart_safe` 与在途请求共同判定。持有会话锁、未落盘回写、未送达终态、有效租约等待任务、运行中的打分任务（终态已落盘并释放内存，不再挡热切换）、已开始上传但远端文件尚未删除完的媒体对象（任务取消或结束后也算）、待执行轮间队列、在途实时投递、待保存的投递记录，或**任何新增进程内易失状态**，都必须令 `restart_safe` 返回 `false`（可安全冷启动的保留期空闲进程及其休眠通道槽位、丢后仅多补发一次的上下文去重缓存与已失效等待任务除外）。
 - **严格 Schema 与错误分级**：MCP 入参禁止未声明参数（整批拒绝不静默丢弃）；调用方可修错误返回带指引的 ToolError；Provider 业务终态尽量保全输出与原生 `session_id`。
 - **工作区归属与隔离边界**：派发/收件/续接/转发严格绑定确定 `manager_session_id`（磁盘只存哈希，不跨工作区串用）；转发与交接来源工作区单向、不传递，且内容对接收方始终标注为**数据边界而非指令**。
 - **单向编排与受控通道**：每次派发附用户口吻单向约束（依赖模型遵守，不构成安全边界）；子代理绝不接入主 AgentNave MCP，仅经进程私有薄 Sidecar 或 File-Drop 使用 4 个纯数据原语（绑定了 Bot 记忆目录的 invocation 另开放只读 `recall-memory` 原语；团队名单非空且未到第 3 层的 Bot 另开放单向 `dispatch` 原语，下级没有 `ask`，见 ADR-0144 §8；内置总管 `steward` 在单聊中另开放只出提议卡不落盘的 `propose-bot` 原语，其名单自动等于除总管外的全部 Bot、不含工位，见 ADR-0147），凭据仅走子进程私有环境（`AGENTNAVE_WORKER_AUTH`，绑定到保活进程槽位），回合结束即停用绑定并在进程退出或非保活运行终态彻底销毁（见 ADR-0146）。实时 `steer` 仅在 Adapter 显式声明支持且无待答原生弹框时投递；未声明支持的 CLI 由服务停轮并在同一会话带消息重开一轮。Codex 桥接进程在轮次终态前发出 `agentnave_steer_ack`、轮间保持静默；Claude 交互 helper 在无弹框且首条任务已确认后经 PTY 投递、按 transcript 正文匹配发出 `agentnave_steer_ack` 并追踪入队子回合至终态；Antigravity ACP helper 在无待答弹框且回合活跃或等待后台任务时发新 `session/prompt` 接管（不发 `session/cancel`）并发出 `agentnave_steer_ack`、暖池轮间静默丢弃迟到控制帧。Pi RPC helper 以 `prompt` + `streamingBehavior="steer"` 投递、按 Pi 的 `success:true` 回执发出确认（见 ADR-0148）；CodeBuddy 以 stream-json 输入直接写原生 `steer` 控制帧，依 `control_response` 判定送达或拒绝，`result` 后由服务停止进程。

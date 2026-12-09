@@ -228,8 +228,10 @@ class GeminiFiles:
         while True:
             if cancel.is_set():
                 raise UploadCancelled
-            chunk = _read_chunk(fd, min(self._chunk_bytes, size - offset))
-            if not chunk:
+            want = min(self._chunk_bytes, size - offset)
+            chunk = _read_chunk(fd, want)
+            if len(chunk) < want:
+                # A short read means the file shrank: never send a truncated chunk.
                 raise DecisionError("rejected", "The file changed size while uploading.")
             last = offset + len(chunk) >= size
             body, headers = self._send(
@@ -244,15 +246,30 @@ class GeminiFiles:
             offset += len(chunk)
             status = headers.get("x-goog-upload-status")
             if last:
-                if status != "final":
-                    raise DecisionError(
-                        "bad_response", "The Files API did not finalize the upload."
-                    )
-                document = parse_json(body)
-                fields = cast(dict[str, object], document) if isinstance(document, dict) else {}
-                return _parse_file(fields.get("file"))
+                return self._finalized(body, status)
             if status != "active":
                 raise DecisionError("bad_response", "The Files API stopped the upload.")
+
+    def _finalized(self, body: bytes, status: str | None) -> UploadedFile:
+        """The finalized file; on a bad reply, delete any file it names before raising.
+
+        A reply that names no file leaves nothing to delete here; the Files API expires it."""
+        try:
+            document = parse_json(body)
+        except DecisionError:
+            document = None
+        fields = cast(dict[str, object], document) if isinstance(document, dict) else {}
+        found = fields.get("file")
+        file_fields = cast(dict[str, object], found) if isinstance(found, dict) else {}
+        name = file_fields.get("name")
+        try:
+            if status != "final":
+                raise DecisionError("bad_response", "The Files API did not finalize the upload.")
+            return _parse_file(file_fields)
+        except DecisionError:
+            if isinstance(name, str) and _FILE_NAME.fullmatch(name):
+                self.delete(name)
+            raise
 
     def wait_active(self, file: UploadedFile, *, cancel: threading.Event) -> UploadedFile:
         """Poll files.get until ACTIVE; FAILED or the processing timeout raises DecisionError."""

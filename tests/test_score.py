@@ -733,7 +733,7 @@ def test_windows_path_syntax_pure_checks() -> None:
         (b"fLaC\x00\x00\x00\x22", "audio/flac"),
         (b"OggS\x00\x02\x00\x00", "audio/ogg"),
         (b"\x00\x00\x00\x20ftypM4A \x00\x00\x00\x00M4A mp42isom", "audio/m4a"),
-        (b"\xff\xf1\x50\x80\x00\x1f", "audio/aac"),
+        (b"\xff\xf1\x50\x80\x02\x1f\xfc", "audio/aac"),
         # Not recognized: other Matroska, unknown ftyp brands, AVI, weak or broken frame syncs.
         (WEBM_BYTES.replace(b"\x84webm", b"\x88matroska"), None),
         (b"\x00\x00\x00\x18ftypXXXX\x00\x00\x00\x00", None),
@@ -741,6 +741,13 @@ def test_windows_path_syntax_pure_checks() -> None:
         (b"\xff\xfb\xf0\x00\x00\x00", None),
         (b"%PDF1.7", None),
         (b"plain text, not media", None),
+        # Text that only looks like an ID3 tag or a frame sync.
+        (b"\xff\xfe" + "hello world".encode("utf-16-le"), None),
+        (b"ID3001,Alice,secret\n", None),
+        (b"\xff\xfd\x90\x64\x00\x00", None),  # MPEG Layer II, not MP3
+        (b"\xff\xfb\x00\x64\x00\x00", None),  # free-format bitrate index 0
+        (b"\xff\xf1\x50\x80\x00\x1f\xfc", None),  # ADTS frame length 0
+        (b"\xff\xf1\x50\x80\x02", None),  # ADTS header cut short
         (PNG_BYTES, None),
     ],
 )
@@ -1727,3 +1734,69 @@ async def test_media_items_upload_poll_score_by_uri_and_always_delete(
         assert len(gemini_files.calls("GET", "/v1beta/files/f5")) == polls
         # No request ever carried the key in a URL, and the key went only in its header.
         assert all(FILES_KEY not in path for _m, path, _h, _b in gemini_files.requests)
+
+
+@pytest.mark.asyncio
+async def test_restart_safe_waits_for_a_cancelled_upload_to_be_deleted(
+    tmp_path: Path, gemini_files: FakeGeminiFiles
+) -> None:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "clip.mp4").write_bytes(MP4_BYTES)
+    gemini_files.states = ["PROCESSING"]
+    gemini_files.delete_gate = threading.Event()
+    async with Client(mcp) as client:
+
+        async def restart_safe() -> bool:
+            listed = await client.call_tool("list_invocations", {})
+            return bool(_payload(listed.structured_content)["restart_safe"])
+
+        started = await _score_files(
+            client, workspace, [{"id": "slow", "kind": "video", "path": "clip.mp4"}]
+        )
+        for _ in range(200):
+            if gemini_files.calls("GET", "/v1beta/files/f1"):
+                break
+            await asyncio.sleep(0.01)
+        await client.call_tool("cancel", {"id": started["score_id"]})
+        for _ in range(200):
+            if gemini_files.calls("DELETE"):
+                break
+            await asyncio.sleep(0.01)
+        # The job has ended, but the remote file's delete is still in flight.
+        assert gemini_files.calls("DELETE")
+        assert await restart_safe() is False
+        gemini_files.delete_gate.set()
+        safe = False
+        for _ in range(200):
+            safe = await restart_safe()
+            if safe:
+                break
+            await asyncio.sleep(0.01)
+        assert safe is True
+
+
+@pytest.mark.asyncio
+async def test_media_items_do_not_hold_the_default_executor(
+    tmp_path: Path, gemini_files: FakeGeminiFiles
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "clip.mp4").write_bytes(MP4_BYTES)
+    gemini_files.states = ["PROCESSING"]
+    loop = asyncio.get_running_loop()
+    loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+    async with Client(mcp) as client:
+        started = await _score_files(
+            client, workspace, [{"id": "slow", "kind": "video", "path": "clip.mp4"}]
+        )
+        for _ in range(200):
+            if gemini_files.calls("GET", "/v1beta/files/f1"):
+                break
+            await asyncio.sleep(0.01)
+        assert gemini_files.calls("GET", "/v1beta/files/f1")
+        # The one default worker is free while the media item waits for processing.
+        await asyncio.wait_for(asyncio.to_thread(lambda: None), 1)
+        await client.call_tool("cancel", {"id": started["score_id"]})
