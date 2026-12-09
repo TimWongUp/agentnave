@@ -221,6 +221,15 @@ label.s-label { cursor: pointer; }
 .detail-empty { padding: 36px 20px; text-align: center; }
 
 /* ---- narrow windows ---- */
+/* The detail pane stacks its rows by its own width: beside the list it is narrow in a mid-size window. */
+.members-detail-pane { container-type: inline-size; }
+@container (max-width: 520px) {
+  .s-row { grid-template-columns: minmax(0, 1fr); align-items: start; gap: 6px; padding: 12px 14px; }
+  .s-row > :not(.s-label), .s-row.is-lead > :not(.s-label) { grid-column: 1; }
+  .s-row.is-lead { grid-template-columns: minmax(0, 1fr); }
+  .s-row.is-lead > :not(.s-label) { justify-self: start; }
+  .s-row .segment-control { flex-wrap: wrap; }
+}
 @media (max-width: 860px) {
   .members-split { grid-template-columns: minmax(0, 1fr); }
   .members-list-pane { border-right: 0; border-bottom: 1px solid var(--line); border-radius: 12px 12px 0 0; }
@@ -234,6 +243,10 @@ label.s-label { cursor: pointer; }
   .s-seat > .t3-seat-action { grid-column: auto; }
 }
 @media (max-width: 600px) {
+  /* A tip opens from its row's left edge, so it never reaches past a narrow window. */
+  .s-label, .s-title { position: relative; }
+  .setting-tip { position: static; }
+  .setting-tip::after { max-width: min(340px, 100%); }
   .s-row .segment-control { flex-wrap: wrap; }
   .s-row { grid-template-columns: minmax(0, 1fr); align-items: start; gap: 6px; padding: 12px 14px; }
   .s-row > :not(.s-label), .s-row.is-lead > :not(.s-label) { grid-column: 1; }

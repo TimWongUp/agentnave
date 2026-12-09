@@ -574,7 +574,7 @@ function createRoom(r) {
     h(
       "h2.zone-h",
       {},
-      h("span", {}, L("会议室 · ", "Meeting room · ")),
+      h("span.zone-kind", {}, L("会议室 · ", "Meeting room · ")),
       rec.title,
       rec.state,
     ),

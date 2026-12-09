@@ -140,6 +140,12 @@ details li { padding: 8px 0; border-top: 1px solid var(--line); color: var(--mut
   .bar { padding: 0 12px; }
   .nav a { padding: 5px 8px; font-size: 12.5px; }
 }
+@media (max-width: 600px) {
+  .bar { gap: 8px; }
+  .brand { gap: 0; font-size: 0; }
+  .bar-end { gap: 6px; }
+  .nav a { padding: 5px 5px; }
+}
 @media (max-width: 700px) {
   main { padding: 18px 16px 30px; }
   .guidance { color: var(--muted); font-size: 12px; line-height: 1.65; margin-bottom: 14px; max-width: 860px; }

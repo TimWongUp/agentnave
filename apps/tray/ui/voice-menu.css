@@ -88,3 +88,4 @@
 .voice-queue-status { display: none; }
 html[lang^="en"] .bar-voice { width: 144px; }
 html[lang^="en"] .listen-here { width: 156px; }
+@media (max-width: 600px) { .bar-voice { width: 64px; } }
