@@ -6,6 +6,7 @@ import asyncio
 import base64
 import json
 import os
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -521,7 +522,7 @@ def test_broad_workspace_case_folding_denylist_signatures_and_fifo(tmp_path: Pat
     assert detect_image_mime(b"\x89PNG\r\n\x1a\n" + b"\x00" * 20) is None
 
     # 4. POSIX FIFO rejected immediately with O_NONBLOCK without hanging.
-    if hasattr(os, "mkfifo"):
+    if sys.platform != "win32":
         ws = home_dir / "proj"
         ws.mkdir()
         fifo = ws / "pipe.png"
