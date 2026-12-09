@@ -1,0 +1,268 @@
+"""MCP tool `score`: batch text and local image scoring over the decision engine (ADR-0149)."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Sequence
+from typing import Annotated
+
+from mcp.server.mcpserver.context import Context
+from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import Field
+
+from agentnave import decision_engine
+from agentnave.decision_engine import DecisionModelConfig
+from agentnave.decision_model import DecisionError
+from agentnave.decision_seats import DecisionSeatsFileError, read_decision_seats
+from agentnave.decision_sources import (
+    CAPABILITIES,
+    DECISION_DEFAULT_MODELS,
+    DecisionProvider,
+    Modality,
+    sources_supporting,
+)
+from agentnave.mcp_payloads import ScoreTaskPayload
+from agentnave.mcp_runtime import ManagerSessionId, Runtime, _conversations, _scores
+from agentnave.members import data_root
+from agentnave.score_paths import ScorePathError, check_image_path
+from agentnave.score_rules import (
+    MAX_SCORE_ITEMS,
+    MAX_TOP_N,
+    ScoreCheckInput,
+    ScoreItemInput,
+    ScoreRuleInput,
+    normalize_items,
+    validate_checks_and_rules,
+)
+from agentnave.score_tasks import PreparedScoreItem
+
+# Text-only batches up to this size wait inline for up to INLINE_WAIT_SECONDS before returning a
+# running handle for wait/cancel.
+INLINE_MAX_TEXT_ITEMS = 5
+INLINE_WAIT_SECONDS = 15.0
+
+
+def resolve_score_source(source: DecisionProvider | None) -> DecisionModelConfig:
+    """Resolve the decision source for one score task (default: configured decision source).
+
+    Does not require decision-model orchestration mode to be enabled (ADR-0149 §2).
+    """
+    try:
+        document = read_decision_seats()
+    except DecisionSeatsFileError as exc:
+        raise ToolError(f"config_error: {exc}") from None
+
+    if source is None:
+        try:
+            return decision_engine.decision_config(document)
+        except DecisionError as exc:
+            raise ToolError(f"{exc.code}: {exc.message}") from None
+
+    if document is not None and document.decision_provider == source:
+        return DecisionModelConfig(
+            provider=source,
+            model=document.decision_model,
+            base_url=document.decision_base_url,
+        )
+    if source == "custom":
+        base_url = document.decision_base_url if document is not None else None
+        model = document.decision_model if document is not None else ""
+        if not base_url or not model:
+            raise ToolError(
+                "config_error: source='custom' needs a custom decision endpoint and model "
+                "configured in Settings → Orchestration → Decision model."
+            )
+        return DecisionModelConfig(provider="custom", model=model, base_url=base_url)
+    return DecisionModelConfig(provider=source, model=DECISION_DEFAULT_MODELS[source])
+
+
+def _check_modalities(
+    items: Sequence[tuple[str, ScoreItemInput]], config: DecisionModelConfig
+) -> None:
+    caps = CAPABILITIES[config.provider]
+    required: list[Modality] = []
+    for _, item in items:
+        modality: Modality = "image" if item.kind == "image" else "text"
+        if modality not in required:
+            required.append(modality)
+    for modality in required:
+        if modality not in caps.modalities:
+            supported = ", ".join(sources_supporting(modality))
+            raise ToolError(
+                f"Source {config.provider!r} does not support {modality!r} items. "
+                f"Sources supporting {modality!r}: {supported}. Pass source=... or change the "
+                "configured decision source; AgentNave never switches sources automatically."
+            )
+
+
+def _prepare_items(
+    normalized: Sequence[tuple[str, ScoreItemInput]],
+    config: DecisionModelConfig,
+    cwd: str | None,
+) -> list[PreparedScoreItem]:
+    has_images = any(item.kind == "image" for _, item in normalized)
+    if has_images and not cwd:
+        raise ToolError(
+            "cwd is required when items include local images; pass your absolute workspace directory."
+        )
+    caps = CAPABILITIES[config.provider]
+    root = data_root()
+    prepared: list[PreparedScoreItem] = []
+    for index, (item_id, item) in enumerate(normalized):
+        if item.kind == "text":
+            assert item.text is not None
+            prepared.append(PreparedScoreItem(index=index, id=item_id, kind="text", text=item.text))
+            continue
+        assert item.path is not None and cwd is not None and caps.max_image_bytes is not None
+        try:
+            checked = check_image_path(
+                item.path,
+                cwd,
+                data_dir=root,
+                max_bytes=caps.max_image_bytes,
+                allowed_mimes=caps.image_mime_types,
+                source_name=config.provider,
+            )
+        except ScorePathError as exc:
+            raise ToolError(str(exc)) from None
+        prepared.append(PreparedScoreItem(index=index, id=item_id, kind="image", image=checked))
+    return prepared
+
+
+async def _execute_score(
+    items: list[ScoreItemInput],
+    checks: dict[str, ScoreCheckInput],
+    rules: dict[str, ScoreRuleInput] | None,
+    top_n: int | None,
+    rank_by: str | None,
+    source: DecisionProvider | None,
+    cwd: str | None,
+    manager_session_id: str | None,
+    ctx: Context[Runtime],
+) -> ScoreTaskPayload:
+    try:
+        normalized = normalize_items(items)
+        questions, validated_rules, resolved_rank_by = validate_checks_and_rules(
+            checks, rules, top_n=top_n, rank_by=rank_by
+        )
+    except ValueError as exc:
+        raise ToolError(f"{exc}. Correct the request and retry.") from None
+
+    config = resolve_score_source(source)
+    _check_modalities(normalized, config)
+    prepared = await asyncio.to_thread(_prepare_items, normalized, config, cwd)
+
+    try:
+        client = decision_engine.client_for_config(config)
+    except DecisionError as exc:
+        raise ToolError(f"{exc.code}: {exc.message}") from None
+
+    try:
+        inbox_key = _conversations(ctx).inbox_key(manager_session_id)
+    except ValueError:
+        inbox_key = None
+
+    scores = _scores(ctx)
+    job = scores.start_job(
+        config=config,
+        client=client,
+        items=prepared,
+        questions=questions,
+        rules=validated_rules,
+        top_n=top_n,
+        rank_by=resolved_rank_by,
+        inbox_key=inbox_key,
+    )
+    score_id = job.score_id
+
+    inline_eligible = len(prepared) <= INLINE_MAX_TEXT_ITEMS and all(
+        item.kind == "text" for item in prepared
+    )
+    if inline_eligible:
+        finished = await scores.wait(score_id, INLINE_WAIT_SECONDS)
+        if finished:
+            scores.mark_delivered(score_id)
+            return scores.payload(score_id, reason="finished")
+
+    ctx.request_context.lifespan_context.refresh_inbox()
+    payload = scores.payload(score_id, reason="started")
+    payload["next"] = (
+        f"Scoring is running in the background. Collect stats, top_n, and results_path with "
+        f"wait(ids=[{score_id!r}]) (pass wait_seconds=0 to check progress), or stop early "
+        f"with cancel(id={score_id!r})."
+    )
+    return payload
+
+
+async def score(
+    items: Annotated[
+        list[ScoreItemInput],
+        Field(
+            min_length=1,
+            max_length=MAX_SCORE_ITEMS,
+            description=(
+                "Objects to evaluate: {kind:'text', text:...} or {kind:'image', path:...} "
+                "inside cwd (optional id). URLs are not supported yet."
+            ),
+        ),
+    ],
+    checks: Annotated[
+        dict[str, ScoreCheckInput],
+        Field(
+            description=(
+                "Named checks ([A-Za-z0-9_-]{1,64}): yes_no (instructions), choice (instructions "
+                "+ options map), or score (instructions + ordered levels, lowest first)."
+            ),
+        ),
+    ],
+    rules: Annotated[
+        dict[str, ScoreRuleInput] | None,
+        Field(
+            description=(
+                "Optional per-check rules: yes_no min_probability; choice allowed (+ optional "
+                "min_probability); score min_score; optional min_confidence. All pass -> keep; "
+                "any fail -> drop; refused/missing/low-confidence/request error -> review."
+            ),
+        ),
+    ] = None,
+    top_n: Annotated[
+        int | None,
+        Field(
+            ge=1, le=MAX_TOP_N, description="Top N kept items ranked descending by a score check."
+        ),
+    ] = None,
+    rank_by: Annotated[
+        str | None,
+        Field(
+            min_length=1,
+            max_length=64,
+            description="Score check name for top_n (auto-selected when only one score check exists).",
+        ),
+    ] = None,
+    source: Annotated[
+        DecisionProvider | None,
+        Field(
+            description=(
+                "Optional decision source override (defaults to configured decision model); "
+                "unsupported modalities are rejected without switching sources."
+            ),
+        ),
+    ] = None,
+    cwd: Annotated[
+        str | None,
+        Field(min_length=1, description="Absolute workspace directory; required for local images."),
+    ] = None,
+    manager_session_id: ManagerSessionId = None,
+    *,
+    ctx: Context[Runtime],
+) -> ScoreTaskPayload:
+    """Evaluate a batch of text or local image items with the decision engine and classify each
+    as keep, drop, or review.
+
+    Small text-only batches (up to 5 items) wait briefly inline and return the finished summary;
+    larger or image batches return a score_id immediately. Collect finished stats, top_n, and
+    the JSONL results_path with wait(ids=[score_id]), or stop early with cancel(id=score_id).
+    """
+    return await _execute_score(
+        items, checks, rules, top_n, rank_by, source, cwd, manager_session_id, ctx
+    )

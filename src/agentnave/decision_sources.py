@@ -51,28 +51,77 @@ class SourceCapabilities:
     """What one request to a source may carry, from its official documentation.
 
     max_questions: questions in one request; a larger request is split. None: no published limit.
+    max_concurrency: per-task ceiling on concurrent item requests to this source.
+    max_image_bytes: raw local image size ceiling before base64 encoding; None when images are unsupported.
+    image_mime_types: accepted image MIME types when "image" is in modalities.
     """
 
     modalities: frozenset[Modality]
     max_questions: int | None = None
+    max_concurrency: int = 8
+    max_image_bytes: int | None = None
+    image_mime_types: frozenset[str] = frozenset()
 
 
 _TEXT_IMAGE: frozenset[Modality] = frozenset({"text", "image"})
+_MB = 1024 * 1024
+_COMMON_IMAGE_MIMES: frozenset[str] = frozenset(
+    {"image/png", "image/jpeg", "image/webp", "image/gif"}
+)
+_PNG_JPEG_MIMES: frozenset[str] = frozenset({"image/png", "image/jpeg"})
+_PERPLEXITY_IMAGE_MIMES: frozenset[str] = frozenset({"image/png", "image/jpeg", "image/webp"})
 
 # Gemini: 1 to 1,000 questions; text, image, audio, video and PDF (aistudio decisions-api).
 # OpenAI: 1 to 400 questions; text and images (Decisions API reference).
+# TypeSafe: PNG/JPEG images up to 16 MiB via assets + TypeSafe-Danger-Zone-Images header.
 # Perplexity groups an oversized request itself, so it is never split here (decisions docs).
 # OpenRouter's modalities depend on the model; a custom endpoint promises only text.
+# Local image scoring accepts only PNG, JPEG, GIF, and WebP (full magic-byte signatures).
 CAPABILITIES: dict[DecisionProvider, SourceCapabilities] = {
     "gemini": SourceCapabilities(
-        frozenset({"text", "image", "audio", "video", "pdf"}), max_questions=1000
+        frozenset({"text", "image", "audio", "video", "pdf"}),
+        max_questions=1000,
+        max_concurrency=8,
+        max_image_bytes=20 * _MB,
+        image_mime_types=_COMMON_IMAGE_MIMES,
     ),
-    "openai": SourceCapabilities(_TEXT_IMAGE, max_questions=400),
-    "typesafe": SourceCapabilities(_TEXT_IMAGE),
-    "openrouter": SourceCapabilities(_TEXT_IMAGE),
-    "custom": SourceCapabilities(frozenset({"text"})),
-    "perplexity": SourceCapabilities(_TEXT_IMAGE),
+    "openai": SourceCapabilities(
+        _TEXT_IMAGE,
+        max_questions=400,
+        max_concurrency=8,
+        max_image_bytes=20 * _MB,
+        image_mime_types=_COMMON_IMAGE_MIMES,
+    ),
+    "typesafe": SourceCapabilities(
+        _TEXT_IMAGE,
+        max_concurrency=8,
+        max_image_bytes=16 * _MB,
+        image_mime_types=_PNG_JPEG_MIMES,
+    ),
+    "openrouter": SourceCapabilities(
+        _TEXT_IMAGE,
+        max_concurrency=8,
+        max_image_bytes=16 * _MB,
+        image_mime_types=_COMMON_IMAGE_MIMES,
+    ),
+    "custom": SourceCapabilities(frozenset({"text"}), max_concurrency=4),
+    "perplexity": SourceCapabilities(
+        _TEXT_IMAGE,
+        max_concurrency=4,
+        max_image_bytes=16 * _MB,
+        image_mime_types=_PERPLEXITY_IMAGE_MIMES,
+    ),
 }
+
+
+def sources_supporting(modality: Modality) -> list[DecisionProvider]:
+    """Decision sources whose capability table declares support for modality."""
+    return [
+        provider
+        for provider, capabilities in CAPABILITIES.items()
+        if modality in capabilities.modalities
+    ]
+
 
 _DECISION_BASE_URL_MAX_LENGTH = 512
 

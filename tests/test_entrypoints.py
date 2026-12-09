@@ -50,6 +50,7 @@ EXPECTED_TOOLS = [
     "isolated_dirs",
     "send_to_agent",
     "workspace_board",
+    "score",
 ]
 
 
@@ -3667,6 +3668,7 @@ class _FakeDecisionClient:
         return dict(question.options)
 
     def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> Answers:
+        assert isinstance(request.input, str)
         if list(request.questions) == ["seat"]:
             self.calls.append((request.input, self._options(request, "seat")))
             time.sleep(self.delay)

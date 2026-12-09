@@ -5,20 +5,20 @@
 ## 所有权划分
 
 - **Manager（boss）**：目标解释、任务拆解、模型/工位选择、并行与重试决策、会议审核、结果综合、隔离目录决策与合入。AgentNave 不内置 DAG、调度器或自动重规划。
-- **AgentNave 服务**：Provider 进程树启动与取消、入口默认值与权限档位套用、终态归一化、进程内 Invocation 句柄、会议轮次、SQLite 会话历史与自动清理、受管隔离目录生命周期。
+- **AgentNave 服务**：Provider 进程树启动与取消、入口默认值与权限档位套用、终态归一化、进程内 Invocation 与打分任务句柄、会议轮次、受限工作区内本地图片批量打分、SQLite 会话历史与数据根自动清理、受管隔离目录生命周期。
 - **托盘 App（`apps/tray`，独立进程）**：宿主接入与 Skill/规则块维护、多账号目录、会话只读展示（仅同锁改名/删除）、Git/PR 只读状态、内嵌 PTY 终端、本机用量统计与订阅额度、语音播报、应用与服务版本更新；普通页面不调 MCP，仅 Bot 房间与记忆中心可按需通过受控本地 STDIO 私有通道（`AGENTNAVE_TRAY_PRIVATE_CLIENT=1`，子进程环境自动剥离，预览模式禁止启动）调用隐藏的 `run_bot_room` / `bot_memory_action`。运行记录失去活跃证据时仅展示标记中断，**绝不回写历史**。
 - **Provider CLI**：安装、认证、原生配置、原生权限边界与原生 Session。
 
 ## 核心进程与 MCP 合同
 
-- **`restart_safe` 合同**：中继热切换依赖服务 `restart_safe` 与在途请求共同判定。持有会话锁、未落盘回写、未送达终态、有效租约等待任务、待执行轮间队列、在途实时投递、待保存的投递记录，或**任何新增进程内易失状态**，都必须令 `restart_safe` 返回 `false`（可安全冷启动的保留期空闲进程及其休眠通道槽位、丢后仅多补发一次的上下文去重缓存与已失效等待任务除外）。
+- **`restart_safe` 合同**：中继热切换依赖服务 `restart_safe` 与在途请求共同判定。持有会话锁、未落盘回写、未送达终态、有效租约等待任务、运行中的打分任务（终态已落盘并释放内存，不再挡热切换）、待执行轮间队列、在途实时投递、待保存的投递记录，或**任何新增进程内易失状态**，都必须令 `restart_safe` 返回 `false`（可安全冷启动的保留期空闲进程及其休眠通道槽位、丢后仅多补发一次的上下文去重缓存与已失效等待任务除外）。
 - **严格 Schema 与错误分级**：MCP 入参禁止未声明参数（整批拒绝不静默丢弃）；调用方可修错误返回带指引的 ToolError；Provider 业务终态尽量保全输出与原生 `session_id`。
 - **工作区归属与隔离边界**：派发/收件/续接/转发严格绑定确定 `manager_session_id`（磁盘只存哈希，不跨工作区串用）；转发与交接来源工作区单向、不传递，且内容对接收方始终标注为**数据边界而非指令**。
 - **单向编排与受控通道**：每次派发附用户口吻单向约束（依赖模型遵守，不构成安全边界）；子代理绝不接入主 AgentNave MCP，仅经进程私有薄 Sidecar 或 File-Drop 使用 4 个纯数据原语（绑定了 Bot 记忆目录的 invocation 另开放只读 `recall-memory` 原语；团队名单非空且未到第 3 层的 Bot 另开放单向 `dispatch` 原语，下级没有 `ask`，见 ADR-0144 §8；内置总管 `steward` 在单聊中另开放只出提议卡不落盘的 `propose-bot` 原语，其名单自动等于除总管外的全部 Bot、不含工位，见 ADR-0147），凭据仅走子进程私有环境（`AGENTNAVE_WORKER_AUTH`，绑定到保活进程槽位），回合结束即停用绑定并在进程退出或非保活运行终态彻底销毁（见 ADR-0146）。实时 `steer` 仅在 Adapter 显式声明支持且无待答原生弹框时投递；未声明支持的 CLI 由服务停轮并在同一会话带消息重开一轮。Codex 桥接进程在轮次终态前发出 `agentnave_steer_ack`、轮间保持静默；Claude 交互 helper 在无弹框且首条任务已确认后经 PTY 投递、按 transcript 正文匹配发出 `agentnave_steer_ack` 并追踪入队子回合至终态；Antigravity ACP helper 在无待答弹框且回合活跃或等待后台任务时发新 `session/prompt` 接管（不发 `session/cancel`）并发出 `agentnave_steer_ack`、暖池轮间静默丢弃迟到控制帧。Pi RPC helper 以 `prompt` + `streamingBehavior="steer"` 投递、按 Pi 的 `success:true` 回执发出确认（见 ADR-0148）；CodeBuddy 以 stream-json 输入直接写原生 `steer` 控制帧，依 `control_response` 判定送达或拒绝，`result` 后由服务停止进程。
 - **生命周期与并发**：Invocation 仅存进程内存（不跨重启恢复），`wait` 返回就绪子集；无总运行时限，停止靠显式 `cancel`。原生会话锁禁止并发续接与跨工作区/跨账号续接；同时运行上限与单账号并发上限仅在接纳时检查。
 - **入口默认值与权限档位**：默认值、工位配置与权限档位只在服务入口套用、不下沉到 Adapter（唯一例外：DeepSeek 官方路由恢复已存认证）；显式参数优先且受模型池校验，超出直接拒绝不静默替换；显式传任一权限键时该 CLI 整档不套用。
-- **T3 Code 混合路由**：服务区分 T3 主/子线程；开启 T3 编排的主线程用选位交 T3 委派且不入 AgentNave 历史（已配置 Bot 时照常公布并放行 `start_bot`，由服务在干净账号中启动并写入历史；`send_to_agent` 仅操作这些调用及其排队续接，只开会档同样适用）；子线程在调用入口硬拒选位、派发（含 Bot）、开会、交接、运行中发送与事实板写入。
-- **对外调用唯一边界**：服务对外的模型请求一律经通用打分器（决策模型）发出；目前使用方只有选位；生图由所选 CLI 自行完成。
+- **T3 Code 混合路由**：服务区分 T3 主/子线程；开启 T3 编排的主线程用选位交 T3 委派且不入 AgentNave 历史（已配置 Bot 时照常公布并放行 `start_bot`，由服务在干净账号中启动并写入历史；`send_to_agent` 仅操作这些调用及其排队续接，只开会档同样适用；`score` 照常放行）；子线程在调用入口硬拒选位、打分（`score`）、派发（含 Bot）、开会、交接、运行中发送与事实板写入。
+- **对外调用与本地文件读取边界**：服务对外的模型请求一律经通用打分器（决策模型）发出，目前使用方为选工位与 `score` 批量打分，不主动抓取任意网址；生图由所选 CLI 自行完成。`score` 仅可读取调用方声明的工作区 `cwd` 内的本地图片（PNG、JPEG、GIF、WebP 完整魔数签名）——**工作区由调用方声明，服务只拦过宽目录和拒绝名单，不是沙箱**：在任何 `stat`/`realpath` 前先将 `/` 归一为 `\` 并经 `ntpath.splitdrive` 按语法拦截 Windows UNC（含混合斜杠）、设备命名空间（`\\?\`/`\\.\`/`\??\`）、NTFS 备用数据流、保留设备名（含上标 `COM¹`–`COM³`/`LPT¹`–`LPT³`）与末尾点/空格组件；随后统一按文件身份 `(st_dev, st_ino)` 逐级向上校验过宽目录（文件系统根、macOS 数据卷根、主目录及其上级、盘符根）、工作区归属与拒绝名单（当前数据根与默认 `~/.agentnave`、托盘 `accounts.json` 已登记外部账号目录、外部 Bot 目录、`~/.ssh`/`~/.gnupg`/`~/.aws`/`~/.codex`/`~/.claude`/`~/.gemini`/`~/Library/Keychains` 等凭据目录及密钥文件），`data_dir`/`accounts.json` 不可读或损坏时宁拒勿放；读取前再次完整校验并用同一路径字符串加 `O_NOFOLLOW | O_NONBLOCK`（POSIX）有界读入，报错只回显调用方传入路径（中间父目录竞速替换属护栏已知局限，见 ADR-0149 §5）。
 
 ## 用户仓库与数据根跨进程合同
 
@@ -31,4 +31,5 @@
   - 托盘协议写操作一律要求 `X-AgentNave-Action: 1`；不开放非约定监听端口（除 ChatGPT 登录临时回环与 macOS 带令牌视频回环）。
   - `~/.agentnave-accounts/<provider>/<id>` 位于数据根外，卸载不自动删外部已登记目录；干净账号只建目录，不同步接入、规则块与 Skill；它与登记的原账号共用单账号并发计数和配额冷却。
   - `bots.json`、`bot-rooms.json` 存数据根且由双端黄金夹具共验；`bots.json` 顶层含 `steward_enabled`（默认真）并保留内置总管 id `steward`（不进 `start_bot`、`list_members`、群聊房、其他 Bot 的 `team` 与 `lead_bot`，总管自身 `team` 须为空；托盘用 `steward-offers.json` 保证同一 `offer_id` 仅创建一次，见 ADR-0147）。Bot 资产与双层记忆目录（`~/.agentnave-bots/<id>` 与同级 `_shared/`）位于数据根外，清历史与卸载默认保留。Bot 人设与双层记忆由服务经独立 `bot_context` 字段注入，任务成功后由服务在数据根跨进程锁保护下经脱敏分流写入私域日志或 `pending.json` 待审队列；长期 Bot 房间以 `host = "bot-room"` 豁免按天数自动过期清理。
+  - `scores/`：每个 `score` 任务的逐行结果 `scores/<score_id>.jsonl` 与约 1 秒增量更新的实时状态 `scores/<score_id>.json` 由服务独占写入，不进 SQLite；服务正常退出或崩溃重启后将未完成任务标为 `interrupted` 并保留已写结果，不做跨重启续跑，但热切换后 `wait(ids=[score-...])` 在严格校验编号格式后可回读磁盘终态；非运行中文件按 `settings.json` 的历史保留天数由服务自动清理。
   - **预览版（`AGENTNAVE_PREVIEW`）**：只读正式数据根，**拒绝一切改写正式数据根、宿主配置/Skill、账号生命周期、更新与清理的操作，且绝不读取正式 `decision-keys.json`**；偏好/`usage.db`/语音写入独立预览目录（已知例外：内嵌终端内启动的 CLI 仍连正式服务）。

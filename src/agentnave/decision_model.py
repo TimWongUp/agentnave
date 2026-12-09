@@ -77,10 +77,28 @@ type Question = YesNo | Choice | Score
 
 
 @dataclass(frozen=True)
-class DecisionRequest:
-    """One shared text input and the questions asked about it, by key."""
+class ImageInput:
+    """One local image encoded as raw bytes plus its verified MIME type (ADR-0149)."""
 
-    input: str
+    data: bytes
+    mime_type: str
+    text: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.data:
+            raise ValueError("image input data must not be empty")
+        if not self.mime_type.startswith("image/"):
+            raise ValueError(f"unsupported image MIME type {self.mime_type!r}")
+
+
+type DecisionInput = str | ImageInput
+
+
+@dataclass(frozen=True)
+class DecisionRequest:
+    """One shared input (text or local image) and the questions asked about it, by key."""
+
+    input: DecisionInput
     questions: Mapping[str, Question]
 
     def __post_init__(self) -> None:

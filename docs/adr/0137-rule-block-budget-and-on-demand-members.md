@@ -1,6 +1,6 @@
 # ADR-0137：规则块设字节上限，开会席位与成员目录改为按需取得
 
-- 状态：部分修订；规则块上限由 4.0 KB 放宽到 4.2 KB，见 [ADR-0138](0138-t3-seats-are-per-machine.md)
+- 状态：部分修订；规则块上限由 4.0 KB 放宽到 4.2 KB，见 [ADR-0138](0138-t3-seats-are-per-machine.md)；`score` 工具的用法说明留在工具描述与回执中、不进入规则块，见 [ADR-0149](0149-generic-decision-scorer.md)
 - 日期：2026-11-30
 - 修订 [ADR-0133](0133-dispatch-by-context-and-deliverable-granularity.md) 对 [ADR-0068](0068-rules-hold-authorization-skill-holds-method.md)「归属」的扩展：拆分单位、串行与简报底线仍留在规则块，但只留判据各一句；简报写法、调查与评审收口细则回到工具描述与 Skill。
 - 修订 [ADR-0121](0121-t3-code-orchestration.md) 第 5 节逐字引用的 T3 规则句：`may_implement`、`t3_thread_send(mode="queue")`、评审填 `seat`、「只把允许同时执行的独立任务一次交出」与写任务的隔离选择移出规则块（同时写入仍由「并行写入」一条约束），由 `recommend_seat` 参数描述与回执给出；「开会仍用 AgentNave」之后的「按会议回执收件」「`list_members` 只用来选会议成员」「其余等待、隔离和收件按 T3」合为「其余按回执」（前两者仍在 MCP instructions 与 T3 版 `list_members` 描述里）；规则块保留先选位、选位工具缺失时的停点、点名直派、开会入口与不主动 `t3_worktree_handoff`。

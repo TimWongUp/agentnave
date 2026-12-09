@@ -10,6 +10,7 @@
   - [ADR-0064](0064-dispatch-receipts-steer-to-wait.md)：回执 `next` 在任务连接上指向等待任务，派发与等待回执引导收取的原则不变。
 - 补充：[ADR-0007](0007-wait-any-ready-subset.md)（任务结果与就绪子集等价，每项仍只交付一次、只消费写进回复的阻塞）、[ADR-0010](0010-launcher-relay-swaps-upgraded-server.md)（中继不变，`restart_safe` 计入租约有效的进行中等待任务）。
 - 2026-12-04 修订：`start_agent(wait=true)` 在本次任务全部启动后，把「等本次任务」也转为任务，等齐或有任务要 boss 处理时完成，派发回执随结果交付（第 1、2 节与取舍）；Claude Code 是否接受任务受它自己的远程开关控制，终端 Claude Code 的「分开派」与其他宿主相同，`start_agent(wait=false)` 后用 `wait` 收（背景、第 1 节与取舍）；派发后的等待任务收齐时，已有别的等待任务在跟的句柄不再引导 boss 调 `wait`（第 6 节）。
+- 补充见 [ADR-0149](0149-generic-decision-scorer.md)：`wait` 任务同步监视 `score` 打分任务句柄并在终态交付统计与结果路径。
 - 沿用：[ADR-0116](0116-progress-stall-reminder.md)（到限只提醒）、[ADR-0117](0117-private-dispatch-without-skill.md)（随宿主变化的用法写进回执）、[ADR-0121](0121-t3-code-orchestration.md)（T3 主线程的后台命令等收件箱）。
 
 ## 背景

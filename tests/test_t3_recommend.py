@@ -208,6 +208,7 @@ async def test_t3_recommend_passes_full_provider_config_for_cloud_providers(
 
     class _FakeClient:
         def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> Answers:
+            assert isinstance(request.input, str)
             assert "seat" not in request.questions, "T3 always sends the batch form"
             return {key: ChoiceAnswer("worker-easy") for key in request.questions}
 
@@ -350,6 +351,7 @@ async def test_t3_staged_may_implement_validation_selection_and_receipts(
 
     class _FakeClient:
         def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> Answers:
+            assert isinstance(request.input, str)
             assert "seat" not in request.questions, "T3 always sends the batch form"
             for question in request.questions.values():
                 assert isinstance(question, Choice)

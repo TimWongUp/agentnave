@@ -2048,6 +2048,7 @@ async def test_write_receipts_are_small_and_list_reads_old_history(
             "isolated_dirs",
             "send_to_agent",
             "workspace_board",
+            "score",
         }
 
 
