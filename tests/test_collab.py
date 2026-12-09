@@ -73,15 +73,12 @@ def test_worker_cli_imports_only_stdlib() -> None:
 
 
 @pytest.mark.claude_tui
-def test_only_codex_claude_antigravity_and_codebuddy_declare_supports_steer(
-    tmp_path: Path,
-) -> None:
+def test_only_steer_capable_adapters_declare_supports_steer(tmp_path: Path) -> None:
+    live = ("codex", "claude", "antigravity", "codebuddy", "pi")
     for name in ("claude", "codex", "deepseek", "grok", "pi", "zcode", "codebuddy", "antigravity"):
         adapter = adapters.get_adapter(name)
         req = InvocationRequest(provider=name, prompt="hello", cwd=tmp_path)
-        assert adapter.supports_steer(req) is (
-            name in ("codex", "claude", "antigravity", "codebuddy")
-        )
+        assert adapter.supports_steer(req) is (name in live)
 
 
 def test_mail_db_schema_and_cleanup(tmp_path: Path) -> None:
