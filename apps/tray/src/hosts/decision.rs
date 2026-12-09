@@ -16,7 +16,7 @@ pub(crate) fn decision_request(
 ) -> Response {
     let (route, query) = path.split_once('?').unwrap_or((path, ""));
     match (method, route) {
-        ("GET", "/app/decision-seats") => return state(root),
+        ("GET", "/app/decision-seats") => return state(root, crate::PREVIEW),
         ("GET", "/app/decision-models") => return models(root, query),
         (_, "/app/decision-models") => return Response::error(405, "此路由只接受 GET"),
         _ => {}
@@ -33,20 +33,26 @@ pub(crate) fn decision_request(
 
 /// The saved file (null while missing), why it cannot be edited, which sources have a key (the
 /// `key_set` of the one in use), the masked text of each saved key, and the sources the page can
-/// offer; a key itself is never part of the answer.
-fn state(root: &Path) -> Response {
+/// offer; a key itself is never part of the answer. The preview never opens the installed App's
+/// key file, so there every source shows as having none.
+pub(super) fn state(root: &Path, preview: bool) -> Response {
     let (document, error) = match decision_seats::read(root) {
         Ok(document) => (document.unwrap_or(Value::Null), Value::Null),
         Err(error) => (Value::Null, json!(error)),
     };
-    let (keys, key_error) = match decision_seats::keys_state(root) {
-        Ok(keys) => (keys, Value::Null),
-        Err(error) => (decision_seats::no_keys(), json!(error)),
+    let (keys, key_error, key_previews) = if preview {
+        (decision_seats::no_keys(), Value::Null, json!({}))
+    } else {
+        let (keys, key_error) = match decision_seats::keys_state(root) {
+            Ok(keys) => (keys, Value::Null),
+            Err(error) => (decision_seats::no_keys(), json!(error)),
+        };
+        (keys, key_error, decision_seats::key_previews(root))
     };
     let current = document["decision_provider"].as_str().unwrap_or("gemini");
     Response::json(&json!({"document": document, "error": error,
         "key_set": keys[current] == true, "keys": keys, "key_error": key_error,
-        "key_previews": decision_seats::key_previews(root), "providers": decision_seats::providers()}))
+        "key_previews": key_previews, "providers": decision_seats::providers()}))
 }
 
 fn save_key(root: &Path, payload: &Value) -> Response {

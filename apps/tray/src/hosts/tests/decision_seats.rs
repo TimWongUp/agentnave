@@ -379,3 +379,40 @@ fn a_model_catalog_is_a_read_that_takes_its_query_and_writes_nothing() {
         assert_eq!(get(&reader, path).0, 400, "{path}");
     }
 }
+
+#[test]
+fn the_preview_shows_the_settings_without_opening_the_key_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let document = json!({"version": 1, "decision_provider": "gemini", "seats": [seat()]});
+    fs::write(
+        root.join("decision-seats.json"),
+        serde_json::to_vec(&document).unwrap(),
+    )
+    .unwrap();
+    let state = |preview: bool| -> Value {
+        let response = crate::hosts::decision::state(root, preview);
+        assert_eq!(response.status, 200);
+        serde_json::from_slice(&response.body).unwrap()
+    };
+    fs::write(
+        root.join("decision-keys.json"),
+        r#"{"version": 1, "keys": {"gemini": "AIza-secret-key"}}"#,
+    )
+    .unwrap();
+    assert_eq!(state(false)["key_set"], true);
+    let preview = state(true);
+    assert_eq!(preview["document"]["seats"][0]["id"], "s-1a2b3c");
+    assert_eq!(preview["key_set"], false);
+    assert_eq!(preview["keys"]["gemini"], false);
+    assert_eq!(preview["key_previews"], json!({}));
+    assert!(
+        preview["providers"]
+            .as_array()
+            .is_some_and(|all| !all.is_empty())
+    );
+    // A damaged file the App would report goes unnoticed, because the preview never reads it.
+    fs::write(root.join("decision-keys.json"), "{broken").unwrap();
+    assert!(state(false)["key_error"].is_string());
+    assert_eq!(state(true)["key_error"], Value::Null);
+}
