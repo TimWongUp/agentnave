@@ -211,6 +211,7 @@ label.s-label { cursor: pointer; }
 .detail-rows > :is(.member-error, .member-note, .hc-note, .hc-reload, .host-more, .disable-confirm) { margin: 0; padding-left: var(--row-pad); padding-right: var(--row-pad); }
 .detail-rows > :is(.hc-note, .hc-reload) { margin: 12px var(--row-pad) 0; padding: 8px 11px; }
 .detail-rows > .member-error { padding-top: 8px; padding-bottom: 8px; border-top: 1px solid var(--line); }
+.detail-rows > .member-error:empty { display: none; }
 .detail-rows > .member-note { padding-top: 8px; padding-bottom: 8px; }
 .detail-rows > .host-more { padding-top: 4px; padding-bottom: 4px; border-top: 1px solid var(--line); }
 .detail-rows > .host-copies { border-bottom: 0; }
