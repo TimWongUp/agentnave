@@ -144,8 +144,6 @@ document.addEventListener("keydown", (e) => {
 sideColumn.addEventListener("click", (e) => {
   if (railMode() && state.sidePeek && e.target.closest?.(".gi")) toggleRailPeek(false);
 });
-// The conversation button belongs at the bar's right end, beside the theme switch.
-document.querySelector("header.bar .bar-end")?.append(el.convToggle);
 
 // A folded column slides over the office while the pointer is on its top-bar button or the window's
 // edge, and goes 300ms after the pointer and the focus have both left it. The saved fold is untouched.
@@ -790,6 +788,7 @@ async function refresh() {
       ? ChatGroups.normalizeSidebar(chats.sidebar)
       : (chats.sidebar || null);
     state.groupsData = [...groups, ...ChatTerminal.pending()];
+    state.groupsLoaded = true;
     const followed = ChatTerminal.follow(state.selected);
     if (followed !== state.selected) {
       state.selected = followed;

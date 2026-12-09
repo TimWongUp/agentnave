@@ -11,6 +11,8 @@ html { overflow-y: scroll; }
 .s-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; min-height: 32px; margin: 0 0 20px; }
 .s-head-title { flex: 0 1 auto; min-width: 0; margin: 0; font-size: 20px; font-weight: 600; line-height: 32px; letter-spacing: 0; color: var(--ink); }
 .s-head-actions { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-left: auto; }
+/* The label flips to "Detecting…" while it runs; the button keeps the width of the longer one. */
+#refresh-detection { min-width: 118px; }
 .s-head-note { flex: 1 0 100%; order: 3; margin: -4px 0 0; font-size: 13px; line-height: 20px; color: var(--muted); }
 .s-head-note:empty { display: none; }
 .s-head-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; flex: 1 0 100%; order: 4; margin: -4px 0 0; font-size: 13px; line-height: 20px; color: var(--muted); }

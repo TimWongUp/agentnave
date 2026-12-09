@@ -321,7 +321,12 @@
     (topBar.querySelector(".bar-end") || topBar).append(h("div.win-ctl", {}, minimize, maximize, close));
   }
 
-  if (root.dataset.embedded !== "true") document.querySelector("header.bar")?.append(h("div.bar-end", {}, themeSwitch()));
+  // The bar's right end is in each page's markup, so the nav stays put while its buttons arrive. The theme switch
+  // goes first: the conversation button of the Office page is already there, and stays the last.
+  if (root.dataset.embedded !== "true") {
+    const header = document.querySelector("header.bar");
+    if (header) (header.querySelector(".bar-end") || header.appendChild(h("div.bar-end"))).prepend(themeSwitch());
+  }
   // The top bar is the window's title bar, but only when the page is the App's own (see inApp).
   // Each system keeps its own window buttons: macOS draws traffic lights at the left of the bar,
   // Windows has no title bar to put them in, so the bar carries Windows' caption buttons at the

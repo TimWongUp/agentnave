@@ -60,7 +60,9 @@ p { margin: 0; }
 .nav { display: flex; gap: 2px; }
 .nav a { padding: 5px 12px; border-radius: 7px; color: var(--muted); font-size: 13px; font-weight: 550; }
 .nav a:hover { background: var(--hover); color: var(--ink); }
-.bar-end { display: flex; align-items: center; gap: 10px; }
+.bar-end { display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
+/* Both ends share the width the nav leaves, so the nav stays centered whatever the right end holds. */
+.bar > :is(.bar-start, .brand, .bar-end) { flex: 1 1 0; }
 .bar-update { position: relative; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 8px; background: var(--hover); color: var(--muted); font-size: 13px; line-height: 1; cursor: pointer; }
 .bar-update:hover { color: var(--ink); }
 .bar-update[data-state="available"] { color: var(--accent); font-weight: 700; }

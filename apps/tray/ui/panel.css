@@ -69,7 +69,7 @@ button { font: inherit; color: inherit; cursor: default; }
 .voice-listen[data-waiting="true"] { color: var(--run); }
 .voice-listen[data-on="true"] { background: color-mix(in srgb, var(--run) 16%, transparent); color: var(--run); }
 #scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 12px 12px; scrollbar-width: thin; overscroll-behavior: contain; }
-.top-end { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
+.top-end { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; min-height: 26px; }
 .top .brand, .state { white-space: nowrap; }
 .bar-update { position: relative; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 8px; background: var(--card); color: var(--muted); font-size: 13px; line-height: 1; cursor: pointer; transition: background-color var(--dur-hover) var(--ease-out), color var(--dur-hover) var(--ease-out); }
 .bar-update:hover { color: var(--ink); background: var(--card-hover); }

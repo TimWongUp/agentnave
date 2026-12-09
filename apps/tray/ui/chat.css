@@ -85,7 +85,7 @@ body.chat-page { height: 100vh; display: flex; flex-direction: column; overflow:
 .gl-more[data-folded="true"] { display: none; }
 .gi[data-folded="true"] { display: none; }
 .gl-empty { padding: 40px 12px; text-align: center; color: var(--muted); font-size: 13px; }
-.gi { position: relative; display: flex; align-items: center; gap: 9px; min-height: 38px; padding: 5px 10px; margin-bottom: 1px; border-radius: 8px; color: var(--ink); content-visibility: auto; contain-intrinsic-size: auto 38px; }
+.gi { position: relative; display: flex; align-items: center; gap: 9px; min-height: 38px; padding: 5px 10px; margin-bottom: 1px; border-radius: 8px; color: var(--ink); content-visibility: auto; contain-intrinsic-size: auto 28px; }
 .gi::before { content: ""; position: absolute; left: 2px; top: 8px; bottom: 8px; width: 2.5px; border-radius: 2px; background: var(--mc); opacity: 0; }
 .gi.hot::before { opacity: 0.9; }
 .gi:hover { background: var(--hover); }
@@ -128,6 +128,10 @@ body.chat-page { height: 100vh; display: flex; flex-direction: column; overflow:
 .bar-toggle { display: grid; place-items: center; flex: none; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; }
 .bar-toggle:hover { color: var(--ink); background: var(--hover); }
 .bar-toggle[hidden] { display: none; }
+/* In the bar's markup from the start and keeping its slot when hidden, so the buttons beside it never move;
+   the sliding conversation (920px and under) has its own close button instead. */
+.conv-toggle[hidden] { display: grid !important; visibility: hidden; }
+@media (max-width: 920px) { .conv-toggle, .conv-toggle[hidden] { display: none !important; } }
 .bar-toggle svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
 .bar-toggle .pane { fill: currentColor; stroke: none; opacity: 0; transition: opacity var(--dur-in) var(--ease-out); }
 .bar-toggle[aria-expanded="true"] .pane { opacity: 0.3; }
@@ -195,10 +199,10 @@ body:has(:is(.office-settings, .office-usage):not([hidden])) .bar-toggle { visib
 /* ---- floor ---- */
 .floor-wrap { margin: 0; padding: 0; max-width: none; position: relative; container-type: inline-size; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: radial-gradient(circle, var(--floor-dot) 1.2px, transparent 1.4px) 0 0 / 20px 20px, var(--bg); }
 :root { --foot-h: 38px; /* the floor's ticker and the conversation's footer share one bottom line */ }
-.floor-head { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; padding: 14px 20px 4px; }
-.floor-head h1 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
-.fh-sub { font-size: 12px; color: var(--muted); }
-.fh-sum { margin-left: auto; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 8px; min-width: 0; max-width: 100%; }
+.floor-head { flex: none; display: flex; align-items: center; gap: 12px; padding: 14px 20px 4px; }
+.floor-head h1 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; flex: 0 1 auto; min-width: 0; }
+.fh-sub { flex: 0 0.05 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted); }
+.fh-sum { flex: none; margin-left: auto; display: flex; justify-content: flex-end; gap: 8px; max-width: 100%; }
 .back { display: none; flex: none; padding: 4px 2px; color: var(--accent); font-weight: 600; font-size: 13px; }
 .office { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; overscroll-behavior: contain; }
 /* Reserve the inner scrollers' width even at the overflow boundary. html's gutter does
