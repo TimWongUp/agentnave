@@ -85,7 +85,7 @@
 | 0084 | [Claude Code 终端交互会话省略等待窗口时用 1500 秒](0084-claude-terminal-default-long-wait.md) | 部分修订 | 0114、0131 |
 | 0085 | [隔离目录由服务创建、登记和回收，是否隔离仍由 boss 决定](0085-service-managed-isolated-dirs.md) | 部分修订 | 0092、0098、0109、0125、0139、0142 |
 | 0086 | [Windows Claude Code 使用交互模式](0086-windows-claude-interactive.md) | 部分修订 | 0136 |
-| 0087 | [新增「决策模型」档：服务请决策模型在用户自定义的工位里选，派发仍由 boss 发起](0087-decision-model-recommends-seats.md) | 部分修订 | 0089、0090、0093、0121、0122、0123、0142、0085 |
+| 0087 | [新增「决策模型」档：服务请决策模型在用户自定义的工位里选，派发仍由 boss 发起](0087-decision-model-recommends-seats.md) | 部分修订 | 0089、0090、0093、0121、0122、0123、0142、0085、0149 |
 | 0088 | [中继记录服务子进程的非预期退出，托盘据此提示宿主连接中断](0088-relay-records-service-exit-fault.md) | 部分修订 | 0096 |
 | 0089 | [App 工位可配备选顺位，服务派发时按顺位取第一个可用](0089-seat-fallback-order.md) | 部分修订 | 0090、0093、0107、0108、0121、0127、0135 |
 | 0090 | [配额按额度组冷却，宿主同类 CLI 按 boss 选择处理](0090-quota-group-cooldown-and-host-cli-choice.md) | 部分修订 | 0094、0096、0108、0121、0117、0144 |
@@ -116,7 +116,7 @@
 | 0120 | [Provider 进程答完后保留一段时间，供续接复用](0120-idle-keep-for-resume.md) | 部分修订 | 0141、0146 |
 | 0121 | [接入 T3 Code：T3 里由 T3 执行单独指派，AgentNave 只选工位、开会和转交](0121-t3-code-orchestration.md) | 部分修订 | 0133、0137、0138、0139、0140、0143、0117、0144 |
 | 0122 | [并行分工并入分工协作，两个派活档共用正文和三个开关](0122-merge-split-and-parallel-presets.md) | 部分修订 | 0133、0139、0117 |
-| 0123 | [决策模型支持多平台与本机 System One 端点](0123-multi-decision-model-providers.md) | 已接受 | — |
+| 0123 | [决策模型支持多平台与本机 System One 端点](0123-multi-decision-model-providers.md) | 部分修订 | 0149 |
 | 0125 | [建隔离目录和 git worktree add 一样执行仓库的 hooks、filter 与 LFS](0125-isolated-dirs-follow-git-worktree.md) | 已接受 | — |
 | 0126 | [托盘的 Git 与 PR 只显示状态，不再提供提交、推送、开 PR 等操作](0126-tray-git-status-read-only.md) | 已接受 | — |
 | 0127 | [按 CLI 配置单账号并发上限，跨服务进程计数并在选位时按顺位回退](0127-per-account-concurrency-limit.md) | 部分修订 | 0139、0117、0144 |
@@ -140,6 +140,7 @@
 | 0146 | [受控通道凭据改为进程级槽位加轮间开关，并按父留子杀接通 WarmPool 复用](0146-process-scoped-worker-channel-for-warm-reuse.md) | 已接受 | — |
 | 0147 | [内置可开关的总管 Bot，只出建 Bot 提议卡并按全员名单转交](0147-steward-bot.md) | 已接受 | — |
 | 0148 | [Pi 员工派发改用 RPC 模式并支持运行中插话](0148-pi-runs-over-rpc-with-live-steer.md) | 已接受 | — |
+| 0149 | [决策模型做成通用打分器，供 agent、选工位与记忆分类共用](0149-generic-decision-scorer.md) | 已接受 | — |
 
 ## 已取代或撤销
 

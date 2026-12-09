@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "decision_provider": "perplexity",
+  "decision_model": "pplx-decider-flash-v1.3",
+  "seats": []
+}

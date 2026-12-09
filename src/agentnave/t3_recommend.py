@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import random
 import sys
 import uuid
@@ -18,7 +17,7 @@ from agentnave import seat_recommendation
 from agentnave.adapters import get_adapter
 from agentnave.adapters.base import listed_spelling
 from agentnave.core import READ_ONLY_INSTRUCTIONS
-from agentnave.decision_model import DecisionError, DecisionQuestion
+from agentnave.decision_model import DecisionError
 from agentnave.decision_seats import DecisionSeatsFileError, read_decision_seats
 from agentnave.members import MemberFileError, ReviewRole, ReviewSlot
 from agentnave.orchestration_roles import IMAGE_KIND, CustomSeatDifficulty, StrictModel
@@ -299,7 +298,10 @@ def _decision_config() -> seat_recommendation.DecisionModelConfig:
         doc = read_decision_seats()
     except DecisionSeatsFileError as exc:
         raise seat_recommendation.RecommendationError("config_error", str(exc)) from exc
-    return seat_recommendation.decision_config(doc)
+    try:
+        return seat_recommendation.decision_config(doc)
+    except DecisionError as exc:
+        raise seat_recommendation.RecommendationError(exc.code, exc.message) from exc
 
 
 def _filter_candidates(
@@ -612,12 +614,8 @@ def _decision_failure_error(
 async def _run_decision_batch(
     pending: Sequence[tuple[int, T3RecommendTask, dict[str, tuple[T3Seat, _CandidateFilter]]]],
 ) -> list[tuple[int, _Selection]]:
-    try:
-        client = seat_recommendation.client_for_config(_decision_config())
-    except seat_recommendation.RecommendationError as exc:
-        raise _decision_failure_error(exc.code, exc.message, pending) from None
-    questions = [
-        DecisionQuestion(
+    questions: list[seat_recommendation.SeatQuestion] = [
+        (
             seat_recommendation.task_text(item.task, item.access, staged=item.may_implement),
             {
                 seat_name: seat_recommendation.describe(seat)
@@ -627,12 +625,12 @@ async def _run_decision_batch(
         for _, item, usable in pending
     ]
     try:
-        answers = await asyncio.to_thread(client.decide_many, questions)
-    except DecisionError as exc:
+        answers = await seat_recommendation.decide_seats(_decision_config(), questions, batch=True)
+    except seat_recommendation.RecommendationError as exc:
         raise _decision_failure_error(exc.code, exc.message, pending) from None
     chosen_list: list[tuple[int, _Selection]] = []
     for (index, item, usable), answer in zip(pending, answers, strict=True):
-        if isinstance(answer, DecisionError):
+        if isinstance(answer, seat_recommendation.RecommendationError):
             raise _decision_failure_error(answer.code, answer.message, [(index, item, usable)])
         if answer.choice not in usable:
             raise _decision_failure_error(

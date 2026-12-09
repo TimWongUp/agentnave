@@ -1,42 +1,93 @@
-"""The single source of decision-model providers: names, models, key rules and endpoint checks.
+"""The single source of decision-model providers: names, models, key rules, capabilities and
+endpoint checks.
 
-A bottom layer (ADR-0123): it imports only the standard library, so the App-file readers, the
-provider clients and seat recommendation share one source of truth without reverse imports.
-Provider wire formats stay in their own decision_* modules.
+A bottom layer (ADR-0123, ADR-0149): it imports only the standard library, so the App-file
+readers, the provider clients and the decision engine share one source of truth without reverse
+imports. Provider wire formats stay in their own decision_* modules.
 """
 
 from __future__ import annotations
 
 import ipaddress
 import urllib.parse
-from typing import Literal
+from dataclasses import dataclass
+from typing import Literal, get_args
 
-type DecisionProvider = Literal["gemini", "openai", "typesafe", "openrouter", "ollama", "custom"]
+from typing_extensions import TypeIs
+
+type DecisionProvider = Literal[
+    "gemini", "openai", "typesafe", "openrouter", "custom", "perplexity"
+]
+# A source the service no longer offers (ADR-0149): a file naming it still reads, its seats kept,
+# but every decision call refuses it until the user chooses another source.
+type RetiredDecisionProvider = Literal["ollama"]
+type Modality = Literal["text", "image", "audio", "video", "pdf"]
 
 DEFAULT_DECISION_PROVIDER: DecisionProvider = "gemini"
 GEMINI_MODEL = "gemini-decision-1"
 OPENAI_MODEL = "gpt-6-luna"
-DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434"
 
 DECISION_DEFAULT_MODELS: dict[DecisionProvider, str] = {
     "gemini": GEMINI_MODEL,
     "openai": OPENAI_MODEL,
     "typesafe": "jev-latest",
     "openrouter": "liquid/d1.2-ultra",
+    # A versioned name keeps thresholds stable; an alias can move to a newer model.
+    "perplexity": "pplx-decider-v1.3",
 }
 # Fixed-model providers accept exactly one model name.
 FIXED_DECISION_MODELS: dict[DecisionProvider, str] = {
     "gemini": GEMINI_MODEL,
     "openai": OPENAI_MODEL,
 }
-# Providers whose endpoint the user may set.
-BASE_URL_PROVIDERS: frozenset[DecisionProvider] = frozenset({"ollama", "custom"})
-# Providers that never read decision-keys.json; a local Ollama endpoint takes no key.
-NO_KEY_PROVIDERS: frozenset[DecisionProvider] = frozenset({"ollama"})
+# Providers whose endpoint the user sets; it is required.
+BASE_URL_PROVIDERS: frozenset[DecisionProvider] = frozenset({"custom"})
 # Providers that work with or without a key.
 OPTIONAL_KEY_PROVIDERS: frozenset[DecisionProvider] = frozenset({"custom"})
 
+
+@dataclass(frozen=True)
+class SourceCapabilities:
+    """What one request to a source may carry, from its official documentation.
+
+    max_questions: questions in one request; a larger request is split. None: no published limit.
+    """
+
+    modalities: frozenset[Modality]
+    max_questions: int | None = None
+
+
+_TEXT_IMAGE: frozenset[Modality] = frozenset({"text", "image"})
+
+# Gemini: 1 to 1,000 questions; text, image, audio, video and PDF (aistudio decisions-api).
+# OpenAI: 1 to 400 questions; text and images (Decisions API reference).
+# Perplexity groups an oversized request itself, so it is never split here (decisions docs).
+# OpenRouter's modalities depend on the model; a custom endpoint promises only text.
+CAPABILITIES: dict[DecisionProvider, SourceCapabilities] = {
+    "gemini": SourceCapabilities(
+        frozenset({"text", "image", "audio", "video", "pdf"}), max_questions=1000
+    ),
+    "openai": SourceCapabilities(_TEXT_IMAGE, max_questions=400),
+    "typesafe": SourceCapabilities(_TEXT_IMAGE),
+    "openrouter": SourceCapabilities(_TEXT_IMAGE),
+    "custom": SourceCapabilities(frozenset({"text"})),
+    "perplexity": SourceCapabilities(_TEXT_IMAGE),
+}
+
 _DECISION_BASE_URL_MAX_LENGTH = 512
+
+
+def is_retired_decision_provider(
+    provider: DecisionProvider | RetiredDecisionProvider,
+) -> TypeIs[RetiredDecisionProvider]:
+    return provider in get_args(RetiredDecisionProvider.__value__)
+
+
+def retired_decision_provider_message(provider: str) -> str:
+    return (
+        f"Decision source {provider!r} has been removed; choose another one in Settings → "
+        "Orchestration → Decision model."
+    )
 
 
 def is_loopback_host(host: str) -> bool:

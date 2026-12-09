@@ -1,4 +1,4 @@
-//! decision-seats.json and decision-keys.json (ADR-0087, ADR-0093, ADR-0123): the user's own seat
+//! decision-seats.json and decision-keys.json (ADR-0087, ADR-0093, ADR-0123, ADR-0149): the user's own seat
 //! catalog, the decision source and model, the random-candidates switch and each source's API key.
 //! The App writes them (without the
 //! App, decision-seats.json may be written by hand); the Python service reads them on every call.
@@ -115,7 +115,6 @@ fn validate_source(top: &serde_json::Map<String, Value>) -> Result<(), String> {
             return Err(format!("{} 不使用自定义 API 地址", source.id));
         }
         Address::Required => drop(normalize_address(address)?),
-        Address::Optional(_) if !address.trim().is_empty() => drop(normalize_address(address)?),
         _ => {}
     }
     let model = match top.get("decision_model") {
@@ -134,8 +133,9 @@ fn validate_source(top: &serde_json::Map<String, Value>) -> Result<(), String> {
 }
 
 /// decision-seats.json: `{"version": 1, "decision_provider"?: "gemini" | "openai" | "typesafe" |
-/// "openrouter" | "ollama" | "custom", "decision_model"?, "decision_base_url"?: only for "ollama"
-/// and "custom", "random_candidates"?: bool, "seats": [{id, kind, role, description, provider,
+/// "openrouter" | "custom" | "perplexity", "decision_model"?, "decision_base_url"?: only for
+/// "custom",
+/// "random_candidates"?: bool, "seats": [{id, kind, role, description, provider,
 /// account?, model, effort?, fallbacks?, access, difficulty}]}`, one seat per difficulty of a card:
 /// `kind` is a group of the role catalog, "custom" or "image". An image seat is a card of one seat,
 /// write access and no difficulty.
@@ -230,7 +230,23 @@ pub fn read(root: &Path) -> Result<Option<Value>, String> {
     let mut document =
         serde_json::from_slice(&content).map_err(|error| format!("{FILE} 损坏：{error}"))?;
     crate::retired_providers::decision_seats(&mut document);
+    // A removed source reads with its seats and its name, which the page shows as no source
+    // chosen; saving it is still refused (ADR-0149).
+    let retired = document.as_object_mut().and_then(|top| {
+        let id = top.get("decision_provider")?.as_str()?.to_owned();
+        crate::retired_providers::RETIRED_DECISION_SOURCES
+            .contains(&id.as_str())
+            .then(|| {
+                for field in ["decision_provider", "decision_model", "decision_base_url"] {
+                    top.remove(field);
+                }
+                id
+            })
+    });
     validate(&document).map_err(|error| format!("{FILE} 格式错误：{error}"))?;
+    if let Some(id) = retired {
+        document["decision_provider"] = json!(id);
+    }
     Ok(Some(document))
 }
 

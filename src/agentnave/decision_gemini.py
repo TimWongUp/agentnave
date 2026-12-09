@@ -1,56 +1,33 @@
-"""Gemini Decision 1: the default decision model behind seat recommendation (ADR-0087)."""
+"""Gemini Decision 1: the default decision source (ADR-0087, ADR-0149)."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
 from typing import Any
 
 from agentnave.decision_http import (
-    INSTRUCTIONS as INSTRUCTIONS,
-)
-from agentnave.decision_http import (
-    QUESTION as QUESTION,
-)
-from agentnave.decision_http import (
-    TIMEOUT_SECONDS as TIMEOUT_SECONDS,
-)
-from agentnave.decision_http import (
-    build_keyed_batch_request,
+    TIMEOUT_SECONDS,
     build_keyed_request,
-    parse_keyed_batch_response,
     parse_keyed_response,
     post_json,
 )
-from agentnave.decision_model import Decision, DecisionError, DecisionQuestion
+from agentnave.decision_model import Answers, DecisionRequest
 from agentnave.decision_sources import GEMINI_MODEL
 
 ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/decisions"
 
 
-def build_request(text: str, candidates: Mapping[str, str]) -> dict[str, Any]:
-    """One choice question; the criteria are the candidate ids with their descriptions."""
-    return build_keyed_request(GEMINI_MODEL, text, candidates, text_key="input")
+def build_request(request: DecisionRequest) -> dict[str, Any]:
+    """input, and questions by key: noul, choice (criteria by option) or score (criteria list)."""
+    return build_keyed_request(GEMINI_MODEL, request, text_key="input")
 
 
-def build_batch_request(questions: Sequence[DecisionQuestion]) -> dict[str, Any]:
-    """One request, one choice question per input; each names the task it is about."""
-    return build_keyed_batch_request(GEMINI_MODEL, questions, text_key="input")
-
-
-def parse_batch_response(
-    body: object, questions: Sequence[DecisionQuestion]
-) -> list[Decision | DecisionError]:
-    """answers.<question> for each question; a missing or unusable one fails only itself."""
-    return parse_keyed_batch_response(body, questions)
-
-
-def parse_response(body: object, candidates: Mapping[str, str]) -> Decision:
-    """answers.<question>.choice, probabilities and confidence."""
-    return parse_keyed_response(body, candidates)
+def parse_response(body: object, request: DecisionRequest) -> Answers:
+    """answers.<key> for each question; a missing or unusable one fails only itself."""
+    return parse_keyed_response(body, request)
 
 
 class GeminiDecisionClient:
-    """One POST per decision: stdlib only, no redirects, one retry after a network failure."""
+    """One POST per request: stdlib only, no redirects, one retry after a network failure."""
 
     def __init__(
         self,
@@ -65,24 +42,13 @@ class GeminiDecisionClient:
     def _headers(self) -> dict[str, str]:
         return {"content-type": "application/json", "x-goog-api-key": self._key}
 
-    def decide(self, text: str, candidates: Mapping[str, str]) -> Decision:
+    def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> Answers:
         body = post_json(
             self._endpoint,
-            build_request(text, candidates),
+            build_request(request),
             self._headers(),
-            timeout=self._timeout,
+            timeout=self._timeout if timeout is None else timeout,
             api_key=self._key,
             auth_on_400_api_key=True,
         )
-        return parse_response(body, candidates)
-
-    def decide_many(self, questions: Sequence[DecisionQuestion]) -> list[Decision | DecisionError]:
-        body = post_json(
-            self._endpoint,
-            build_batch_request(questions),
-            self._headers(),
-            timeout=self._timeout,
-            api_key=self._key,
-            auth_on_400_api_key=True,
-        )
-        return parse_batch_response(body, questions)
+        return parse_response(body, request)

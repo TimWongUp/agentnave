@@ -2,7 +2,7 @@
 {
   // Settings -> 编排 -> 决策模型 (experiment): the user's own seat catalog, which stands in for the
   // fixed seats on that mode's page, and the decision source (ADR-0123): platform, model and, for a
-  // local or custom endpoint, its address. The catalog and the source are a draft like the rest of the
+  // custom endpoint, its address. The catalog and the source are a draft like the rest of the
   // page and save from its one bar; a key is stored at once, as the voice keys are, and never read
   // back: the page only learns whether one is set for each platform, and a masked preview of it. Model lists are read from the
   // platform only when it is chosen or refreshed. Which bosses use the catalog is their mode, saved
@@ -109,9 +109,13 @@
   const GEMINI = { id: "gemini", name_zh: "Google Gemini", name_en: "Google Gemini", key: "required", fixed_model: true, default_model: "gemini-decision-1", models: [], catalog: false, custom_url: false };
   const sources = () => (saved?.providers?.length ? saved.providers : [GEMINI]);
   const sourceMeta = (id) => sources().find((one) => one.id === id) || sources()[0];
+  const offered = (id) => sources().some((one) => one.id === id);
   const sourceName = (meta) => L(meta.name_zh, meta.name_en);
+  // A file may name a source the service no longer offers: it shows as none chosen (ADR-0149).
+  const NO_SOURCE = { provider: "", model: "", base_url: "" };
   const savedSource = () => {
     const document = saved?.document;
+    if (document?.decision_provider && !offered(document.decision_provider)) return NO_SOURCE;
     const meta = sourceMeta(document?.decision_provider || "gemini");
     return { provider: meta.id, model: meta.fixed_model ? meta.default_model : document?.decision_model || meta.default_model || "", base_url: document?.decision_base_url || "" };
   };
@@ -267,6 +271,7 @@
   // What keeps the source from being saved, or null.
   function sourceProblem() {
     const { provider, model, base_url } = source();
+    if (!offered(provider)) return L("请选择决策平台", "Choose a decision platform");
     const meta = sourceMeta(provider);
     if (meta.custom_url && (meta.url_required || base_url.trim())) {
       if (!base_url.trim()) return L("请填写 API 地址", "Enter the API address");
@@ -405,7 +410,7 @@
     const before = catalogs.get(key);
     if (!meta.catalog || before?.state === "loading" || (before && !refresh)) return;
     catalogs.set(key, { state: "loading", models: before?.models || [], error: null });
-    const address = one.base_url.trim() || meta.default_base_url || "";
+    const address = one.base_url.trim();
     const query = `provider=${encodeURIComponent(one.provider)}${address ? `&base_url=${encodeURIComponent(address)}` : ""}${refresh ? "&refresh=1" : ""}`;
     try {
       const response = await fetch(`/app/decision-models?${query}`, { cache: "no-store" });
@@ -419,7 +424,7 @@
   }
 
   // Platforms whose list comes with choosing them: the open ones, and TypeSafe once its key is saved.
-  const listsOnChoice = (provider) => provider === "openrouter" || provider === "ollama" || (provider === "typesafe" && keySet(provider));
+  const listsOnChoice = (provider) => provider === "openrouter" || (provider === "typesafe" && keySet(provider));
   const loadVisibleCatalog = () => {
     const current = savedSource();
     if (!locked() && !sourceDraft && S.viewingDecision?.() && listsOnChoice(current.provider)) startCatalog(current, false);
@@ -490,28 +495,31 @@
       openai: [L("发给 OpenAI 的决策模型。", "sent to OpenAI's decision model.")],
       typesafe: [L("发给 TypeSafe AI 的决策模型。", "sent to TypeSafe AI's decision model.")],
       openrouter: [L("发给 OpenRouter，由它转给你选的决策模型的服务方。", "sent to OpenRouter, which passes them on to the provider of the decision model you chose.")],
-      ollama: [L("只发给上面填的 Ollama 地址；填的是本机地址且运行本地模型时，内容不出本机。", "sent only to the Ollama address above; with a local address and a locally run model, nothing leaves this machine.")],
+      perplexity: [L("发往 Perplexity 的决策模型。", "sent to Perplexity's decision model.")],
       custom: [L("发给上面填的自定义地址对应的服务。", "sent to the service at the custom address above.")],
     }[meta.id];
     return `${what}${where[0]}${kept}`;
   }
 
   function sourceRow() {
-    const meta = sourceMeta(source().provider);
+    const chosen = offered(source().provider) ? sourceMeta(source().provider) : null;
     const select = el("select", {
       id: "decision-source", "aria-label": L("决策平台", "Decision platform"), dataset: { focusKey: "decision/provider" },
       onChange: (e) => chooseProvider(e.target.value),
-    }, sources().map((one) => el("option", { value: one.id, selected: one.id === meta.id }, sourceName(one))));
+    }, [
+      !chosen && el("option", { value: "", disabled: true, selected: true }, L("选择平台", "Choose a platform")),
+      ...sources().map((one) => el("option", { value: one.id, selected: one.id === chosen?.id }, sourceName(one))),
+    ]);
     return el("div", { className: "s-row" },
-      el("label", { className: "s-label", htmlFor: "decision-source" }, L("决策平台", "Decision platform"), AN.settings.settingTip(sentTip(meta))),
+      el("label", { className: "s-label", htmlFor: "decision-source" }, L("决策平台", "Decision platform"), chosen && AN.settings.settingTip(sentTip(chosen))),
       el("div", { className: "s-field" }, select));
   }
 
-  function addressRow(meta) {
+  function addressRow() {
     const input = el("input", {
       type: "text", id: "decision-address", maxlength: "512", spellcheck: "false", autocorrect: "off", autocapitalize: "off", autocomplete: "off",
       value: source().base_url, "aria-label": L("API 地址", "API address"), dataset: { focusKey: "decision/address" },
-      placeholder: meta.default_base_url || "https://api.example.com/v1",
+      placeholder: "https://api.example.com/v1",
       onInput: (e) => {
         sourceDraft = { ...source(), base_url: e.target.value };
         if (sameJson(sourceDraft, savedSource())) sourceDraft = null;
@@ -628,10 +636,11 @@
         keyMessage && el("p", { className: `s-muted${keyMessage.error ? " is-bad" : ""}`, role: "status" }, keyMessage.text)));
   }
 
-  // The platform, its address and model, and its key, which a local Ollama has none of.
+  // The platform, its address and model, and its key.
   function sourceRows() {
+    if (!offered(source().provider)) return [sourceRow()];
     const meta = sourceMeta(source().provider);
-    return [sourceRow(), meta.custom_url && addressRow(meta), modelRow(meta), meta.key !== "none" && keyRow(meta)];
+    return [sourceRow(), meta.custom_url && addressRow(), modelRow(meta), keyRow(meta)];
   }
 
   // One row of a card: the level's name and its CLI, model and effort.

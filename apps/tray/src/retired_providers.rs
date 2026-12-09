@@ -4,6 +4,8 @@
 use serde_json::Value;
 
 pub const RETIRED: [&str; 1] = ["devin"];
+/// Decision sources AgentNave no longer offers (ADR-0149); the service lists the same names.
+pub const RETIRED_DECISION_SOURCES: [&str; 1] = ["ollama"];
 
 fn retired(pick: &Value) -> bool {
     pick["provider"]

@@ -1905,6 +1905,32 @@ def test_app_files_naming_a_retired_cli_are_read_without_it(
     ]
 
 
+def test_a_removed_decision_source_reads_with_its_seats_and_refuses_decision_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    (tmp_path / "decision-seats.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "decision_provider": "ollama",
+                "decision_model": "qwen3:0.6b",
+                "decision_base_url": "http://127.0.0.1:11434",
+                "seats": [_custom_seat("writer", "claude", "write")],
+            }
+        )
+    )
+    from agentnave.decision_engine import decision_config
+    from agentnave.decision_model import DecisionError
+
+    decision = _read_app_file("decision-seats.json", DecisionSeatsFile, DecisionSeatsFileError)
+    assert decision is not None and decision.decision_provider == "ollama"
+    assert [seat.id for seat in decision.seats] == ["writer"]
+    with pytest.raises(DecisionError) as refused:
+        decision_config(decision)
+    assert refused.value.code == "config_error" and "removed" in refused.value.message
+
+
 def _t3_seat_dict(seat_id: str, **extra: Any) -> dict[str, Any]:
     return {
         "id": seat_id,
@@ -2593,34 +2619,17 @@ def test_decision_seats_multi_provider_defaults_and_validation() -> None:
         == custom_id
     )
 
-    # Ollama defaults base_url, requires explicit model, and normalizes trailing slashes.
-    ollama = DecisionSeatsFile.model_validate(
-        {
-            "version": 1,
-            "decision_provider": "ollama",
-            "decision_model": "qwen3:0.6b",
-        }
-    )
-    assert ollama.decision_base_url == "http://127.0.0.1:11434"
-    ollama_trimmed = DecisionSeatsFile.model_validate(
-        {
-            "version": 1,
-            "decision_provider": "ollama",
-            "decision_model": "qwen3:0.6b",
-            "decision_base_url": " http://[::1]:11434/ ",
-        }
-    )
-    assert ollama_trimmed.decision_base_url == "http://[::1]:11434"
+    # A custom address is trimmed of trailing slashes.
     assert (
         DecisionSeatsFile.model_validate(
             {
                 "version": 1,
-                "decision_provider": "ollama",
-                "decision_model": "qwen3:0.6b",
-                "decision_base_url": "http://LOCALHOST:11434///",
+                "decision_provider": "custom",
+                "decision_model": "m",
+                "decision_base_url": "http://LOCALHOST:9000///",
             }
         ).decision_base_url
-        == "http://LOCALHOST:11434"
+        == "http://LOCALHOST:9000"
     )
     assert (
         DecisionSeatsFile.model_validate(
@@ -2637,6 +2646,10 @@ def test_decision_seats_multi_provider_defaults_and_validation() -> None:
     # Invalid provider/model/base_url combinations are rejected.
     invalid_cases: list[dict[str, Any]] = [
         {"decision_provider": "unknown"},
+        {"decision_provider": "Gemini"},
+        {"decision_provider": "OpenAI"},
+        {"decision_provider": " openrouter"},
+        {"decision_provider": "perplexity_local"},
         {"decision_provider": "gemini", "decision_model": "other-model"},
         {"decision_provider": "gemini", "decision_model": ""},
         {"decision_provider": "gemini", "decision_model": None},
@@ -2649,8 +2662,6 @@ def test_decision_seats_multi_provider_defaults_and_validation() -> None:
         {"decision_provider": "typesafe", "decision_model": "bad model"},
         {"decision_provider": "openrouter", "decision_model": "模型"},
         {"decision_provider": "openrouter", "decision_model": "x" * 201},
-        {"decision_provider": "ollama"},  # missing required model
-        {"decision_provider": "ollama", "decision_model": ""},
         {"decision_provider": "custom", "decision_base_url": "https://example.com"},
         {"decision_provider": "custom", "decision_model": "m"},
         {"decision_provider": "custom", "decision_model": "m", "decision_base_url": ""},

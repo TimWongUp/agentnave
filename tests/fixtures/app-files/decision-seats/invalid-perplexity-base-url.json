@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "decision_provider": "perplexity",
+  "decision_model": "pplx-decider-v1.3",
+  "decision_base_url": "https://api.perplexity.ai",
+  "seats": []
+}

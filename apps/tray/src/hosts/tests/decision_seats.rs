@@ -219,7 +219,7 @@ fn keys_are_kept_for_each_source_and_the_state_follows_the_source_in_use() {
     assert_eq!(
         state["keys"],
         json!({"gemini": false, "openai": false, "typesafe": false,
-            "openrouter": false, "custom": false})
+            "openrouter": false, "perplexity": false, "custom": false})
     );
     let ids: Vec<_> = state["providers"]
         .as_array()
@@ -234,7 +234,7 @@ fn keys_are_kept_for_each_source_and_the_state_follows_the_source_in_use() {
             "openai",
             "typesafe",
             "openrouter",
-            "ollama",
+            "perplexity",
             "custom"
         ]
     );
@@ -259,11 +259,7 @@ fn keys_are_kept_for_each_source_and_the_state_follows_the_source_in_use() {
         ),
         200
     );
-    for refused in [
-        key("ollama", "k").status,
-        key("magpie", "k").status,
-        key("custom", "bad key").status,
-    ] {
+    for refused in [key("magpie", "k").status, key("custom", "bad key").status] {
         assert_eq!(refused, 400);
     }
     // key_set is that of the source the saved file names.
@@ -283,11 +279,22 @@ fn keys_are_kept_for_each_source_and_the_state_follows_the_source_in_use() {
     assert_eq!(state["keys"]["gemini"], true);
     let text = serde_json::to_string(&state).unwrap();
     assert!(!text.contains("secret"), "{text}");
-    // A source with no key is never "set".
-    let document = json!({"version": 1, "decision_provider": "ollama", "decision_model": "m",
-        "seats": []});
-    assert_eq!(post(&reader, "/app/decision-seats", &document), 200);
-    assert_eq!(get(&reader, "/app/decision-seats").1["key_set"], false);
+    // A file naming a removed source opens with its seats; the source is not Gemini's, nor is
+    // its key, and saving that source is refused.
+    let old = json!({"version": 1, "decision_provider": "ollama", "decision_model": "m",
+        "decision_base_url": "http://127.0.0.1:11434", "seats": [seat()]});
+    fs::write(root.join("decision-seats.json"), old.to_string()).unwrap();
+    let (status, state) = get(&reader, "/app/decision-seats");
+    assert_eq!(status, 200);
+    assert!(state["error"].is_null(), "{state}");
+    assert_eq!(
+        state["document"],
+        json!({"version": 1, "decision_provider": "ollama", "seats": [seat()]})
+    );
+    assert_eq!(state["key_set"], false);
+    let refused = json!({"version": 1, "decision_provider": "ollama", "seats": [seat()]});
+    assert_eq!(post(&reader, "/app/decision-seats", &refused), 400);
+    assert_eq!(decision_file(&root), old);
     // A damaged key file is reported without keys.
     fs::write(root.join("decision-keys.json"), "{broken").unwrap();
     let (_, state) = get(&reader, "/app/decision-seats");
@@ -302,7 +309,7 @@ fn a_source_the_service_would_refuse_is_not_saved() {
         json!({"decision_provider": "magpie"}),
         json!({"decision_provider": "custom", "decision_model": "m"}),
         json!({"decision_provider": "openai", "decision_base_url": "https://a.example"}),
-        json!({"decision_provider": "ollama", "decision_model": "m",
+        json!({"decision_provider": "custom", "decision_model": "m",
             "decision_base_url": "http://example.com"}),
     ] {
         let mut document = json!({"version": 1, "seats": [seat()]});
@@ -334,7 +341,7 @@ fn a_model_catalog_is_a_read_that_takes_its_query_and_writes_nothing() {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { return };
             let _ = stream.read(&mut [0; 4096]);
-            let body = r#"{"models":[{"name":"sys:1b","capabilities":["decision"]}]}"#;
+            let body = r#"{"data":[{"id":"sys:1b"}]}"#;
             let _ = write!(
                 stream,
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -348,10 +355,10 @@ fn a_model_catalog_is_a_read_that_takes_its_query_and_writes_nothing() {
     let encoded = url.replace(':', "%3A").replace('/', "%2F");
     let (status, answer) = get(
         &reader,
-        &format!("/app/decision-models?provider=ollama&base_url={encoded}&refresh=1"),
+        &format!("/app/decision-models?provider=custom&base_url={encoded}&refresh=1"),
     );
     assert_eq!(status, 200, "{answer}");
-    assert_eq!(answer["provider"], "ollama");
+    assert_eq!(answer["provider"], "custom");
     assert_eq!(
         answer["models"],
         json!([{"id": "sys:1b", "name": "sys:1b"}])
@@ -362,7 +369,7 @@ fn a_model_catalog_is_a_read_that_takes_its_query_and_writes_nothing() {
         reader
             .request(
                 "POST",
-                "/app/decision-models?provider=ollama",
+                "/app/decision-models?provider=custom",
                 Some("1"),
                 b"{}"
             )

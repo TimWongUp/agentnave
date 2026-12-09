@@ -10,39 +10,21 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Literal
 
-from agentnave import accounts
-from agentnave.decision_gemini import GeminiDecisionClient
+from agentnave import accounts, decision_engine
+from agentnave.decision_engine import DecisionModelConfig, decision_config
 from agentnave.decision_model import (
-    Decision,
-    DecisionClient,
+    Choice,
+    ChoiceAnswer,
     DecisionError,
-    DecisionKeysFileError,
-    DecisionQuestion,
-    read_decision_key,
+    DecisionRequest,
 )
-from agentnave.decision_openai import OpenAIDecisionClient
 from agentnave.decision_seats import effective_decision_seats
-from agentnave.decision_sources import (
-    DEFAULT_DECISION_PROVIDER,
-    DEFAULT_OLLAMA_BASE_URL,
-    GEMINI_MODEL,
-    NO_KEY_PROVIDERS,
-    OPTIONAL_KEY_PROVIDERS,
-    DecisionProvider,
-)
-from agentnave.decision_systemone import (
-    OPENROUTER_ENDPOINT,
-    TYPESAFE_ENDPOINT,
-    SystemOneDecisionClient,
-    resolve_systemone_endpoint,
-)
 from agentnave.host import Host
 from agentnave.members import MemberFileError, SettingsFileError, list_members
 from agentnave.orchestration_roles import (
     IMAGE_KIND,
     CustomSeatDifficulty,
     CustomSeatStatus,
-    DecisionSeatsFile,
     ProviderName,
     SeatMetadata,
 )
@@ -68,26 +50,6 @@ type RecommendationErrorCode = Literal[
     "rejected",
     "bad_response",
 ]
-
-
-@dataclass(frozen=True)
-class DecisionModelConfig:
-    """Resolved decision provider, model, and optional base URL from decision-seats.json."""
-
-    provider: DecisionProvider = DEFAULT_DECISION_PROVIDER
-    model: str = GEMINI_MODEL
-    base_url: str | None = None
-
-
-def decision_config(document: DecisionSeatsFile | None) -> DecisionModelConfig:
-    """Extract DecisionModelConfig from a validated DecisionSeatsFile (or defaults when missing)."""
-    if document is None:
-        return DecisionModelConfig()
-    return DecisionModelConfig(
-        provider=document.decision_provider,
-        model=document.decision_model,
-        base_url=document.decision_base_url,
-    )
 
 
 class RecommendationError(Exception):
@@ -131,23 +93,6 @@ def _native_settings(seat: CustomSeatStatus) -> dict[str, str | None]:
     if not seat.native:
         return {}
     return {"model": seat.model or None, "effort": seat.effort or None}
-
-
-def new_client(config: DecisionModelConfig, api_key: str) -> DecisionClient:
-    """The one factory: the client for a decision source; an empty key means none is set."""
-    if config.provider == "gemini":
-        return GeminiDecisionClient(api_key)
-    if config.provider == "openai":
-        return OpenAIDecisionClient(api_key, model=config.model)
-    if config.provider == "typesafe":
-        return SystemOneDecisionClient(TYPESAFE_ENDPOINT, config.model, api_key=api_key)
-    if config.provider == "openrouter":
-        return SystemOneDecisionClient(OPENROUTER_ENDPOINT, config.model, api_key=api_key)
-    if config.provider == "ollama":
-        endpoint = resolve_systemone_endpoint(config.base_url or DEFAULT_OLLAMA_BASE_URL)
-        return SystemOneDecisionClient(endpoint, config.model, api_key=None)
-    endpoint = resolve_systemone_endpoint(config.base_url or "")
-    return SystemOneDecisionClient(endpoint, config.model, api_key=api_key)
 
 
 # What is still undecided when the work starts. Each seat's line carries its own meaning, so a
@@ -238,6 +183,78 @@ def task_text(task: str, access: Access, staged: bool = False) -> str:
     return f"{text}\n{_STAGED_TASK}" if staged else text
 
 
+# What the decision model is asked about seats. One task is the question "seat" with the task
+# text as input; several tasks share one input, each marked [seatN], one question per task.
+QUESTION = "seat"
+INSTRUCTIONS = (
+    "Pick the seat best suited to the task. Seats are described by specialty, difficulty and "
+    "access. Choose the specialty from what the task mainly delivers, and the lowest difficulty "
+    "that can get the task done: a higher difficulty costs more and runs slower, and the "
+    "manager redispatches one level up when a seat falls short. A long task text, many files "
+    "involved, or words such as 'difficulty' or 'the hard part' in the text are never by "
+    "themselves a reason to choose hard. A specialty may not offer every "
+    "difficulty: when the fitting one is missing, take the closest difficulty of the same "
+    "specialty rather than another specialty; when the missing one lies between two that are "
+    "offered, take the lower of the two."
+)
+
+type SeatQuestion = tuple[str, Mapping[str, str]]
+
+
+def seat_request(questions: Sequence[SeatQuestion], *, batch: bool) -> DecisionRequest:
+    """The request for task texts with their candidates (seat id to description)."""
+    if not batch:
+        [(text, candidates)] = questions
+        return DecisionRequest(text, {QUESTION: Choice(INSTRUCTIONS, dict(candidates))})
+    keys = [f"{QUESTION}{index}" for index in range(1, len(questions) + 1)]
+    return DecisionRequest(
+        "\n\n".join(f"[{key}]\n{text}" for key, (text, _) in zip(keys, questions, strict=True)),
+        {
+            key: Choice(
+                f"{INSTRUCTIONS} Decide only for the task marked [{key}].", dict(candidates)
+            )
+            for key, (_, candidates) in zip(keys, questions, strict=True)
+        },
+    )
+
+
+def _recommendation_error(exc: DecisionError, config: DecisionModelConfig) -> RecommendationError:
+    if exc.code == "no_key":
+        return RecommendationError(
+            "no_key",
+            f"No API key is set for {config.provider} ({config.model}); choose a seat from "
+            "list_members yourself.",
+        )
+    return RecommendationError(exc.code, exc.message)
+
+
+async def decide_seats(
+    config: DecisionModelConfig, questions: Sequence[SeatQuestion], *, batch: bool
+) -> list[ChoiceAnswer | RecommendationError]:
+    """One decision request for the questions, answers in order.
+
+    A question answered badly is a RecommendationError in its place; a failure of the request as
+    a whole (or of its key or config) raises RecommendationError."""
+    request = seat_request(questions, batch=batch)
+    try:
+        client = decision_engine.client_for_config(config)
+        answers = await asyncio.to_thread(client.evaluate, request)
+    except DecisionError as exc:
+        raise _recommendation_error(exc, config) from None
+    results: list[ChoiceAnswer | RecommendationError] = []
+    for key in request.questions:
+        answer = answers[key]
+        if isinstance(answer, DecisionError):
+            results.append(_recommendation_error(answer, config))
+        elif isinstance(answer, ChoiceAnswer):
+            results.append(answer)
+        else:
+            results.append(
+                RecommendationError("bad_response", "The decision model chose no listed seat.")
+            )
+    return results
+
+
 @dataclass(frozen=True)
 class _Catalog:
     """What a recommendation chooses from: the decision config and the seats in the user's file."""
@@ -259,7 +276,11 @@ def _catalog(host: Host, excluded: frozenset[str]) -> _Catalog:
         seats = list_members(excluded, host).orchestration.custom_seats
     except (MemberFileError, SettingsFileError, OSError, ValueError) as exc:
         raise RecommendationError("config_error", str(exc)) from exc
-    return _Catalog(decision_config(document), seats)
+    try:
+        config = decision_config(document)
+    except DecisionError as exc:
+        raise RecommendationError(exc.code, exc.message) from exc
+    return _Catalog(config, seats)
 
 
 def _usable(
@@ -328,13 +349,11 @@ async def recommend(
         raise usable
     if len(usable) == 1:
         return _noted(_only(*next(iter(usable.items()))), staged)
-    client = client_for_config(catalog.config)
-    try:
-        decision = await asyncio.to_thread(
-            client.decide, task_text(task, access, staged), _described(usable)
-        )
-    except DecisionError as exc:
-        raise RecommendationError(exc.code, exc.message) from None
+    [decision] = await decide_seats(
+        catalog.config, [(task_text(task, access, staged), _described(usable))], batch=False
+    )
+    if isinstance(decision, RecommendationError):
+        raise decision
     return _noted(_chosen(decision, usable), staged)
 
 
@@ -361,45 +380,18 @@ async def recommend_many(
         else:
             pending.append((index, usable))
     if pending:
-        client = client_for_config(catalog.config)
-        questions = [
-            DecisionQuestion(
-                task_text(tasks[index][0], tasks[index][1], staged[index]), _described(usable)
-            )
+        questions: list[SeatQuestion] = [
+            (task_text(tasks[index][0], tasks[index][1], staged[index]), _described(usable))
             for index, usable in pending
         ]
-        try:
-            answers = await asyncio.to_thread(client.decide_many, questions)
-        except DecisionError as exc:
-            raise RecommendationError(exc.code, exc.message) from None
+        answers = await decide_seats(catalog.config, questions, batch=True)
         for (index, usable), answer in zip(pending, answers, strict=True):
             results[index] = (
-                RecommendationError(answer.code, answer.message)
-                if isinstance(answer, DecisionError)
+                answer
+                if isinstance(answer, RecommendationError)
                 else _safe_choice(answer, usable, staged[index])
             )
     return [result for result in results if result is not None]
-
-
-def _resolve_key(provider: DecisionProvider, model: str) -> str | None:
-    if provider in NO_KEY_PROVIDERS:
-        return None
-    try:
-        key = read_decision_key(provider)
-    except DecisionKeysFileError as exc:
-        raise RecommendationError("config_error", str(exc)) from exc
-    if key is None and provider not in OPTIONAL_KEY_PROVIDERS:
-        raise RecommendationError(
-            "no_key",
-            f"No API key is set for {provider} ({model}); choose a seat from list_members "
-            "yourself.",
-        )
-    return key
-
-
-def client_for_config(config: DecisionModelConfig) -> DecisionClient:
-    """Resolve the API key policy for config, then build its client."""
-    return new_client(config, _resolve_key(config.provider, config.model) or "")
 
 
 def _described(usable: Mapping[str, CustomSeatStatus]) -> dict[str, str]:
@@ -407,7 +399,7 @@ def _described(usable: Mapping[str, CustomSeatStatus]) -> dict[str, str]:
 
 
 def _safe_choice(
-    decision: Decision, usable: Mapping[str, CustomSeatStatus], staged: bool
+    decision: ChoiceAnswer, usable: Mapping[str, CustomSeatStatus], staged: bool
 ) -> Recommendation | RecommendationError:
     try:
         return _noted(_chosen(decision, usable), staged)
@@ -415,7 +407,7 @@ def _safe_choice(
         return exc
 
 
-def _chosen(decision: Decision, usable: Mapping[str, CustomSeatStatus]) -> Recommendation:
+def _chosen(decision: ChoiceAnswer, usable: Mapping[str, CustomSeatStatus]) -> Recommendation:
     if decision.choice not in usable:
         raise RecommendationError("bad_response", "The decision model chose no listed seat.")
     chosen = usable[decision.choice]
@@ -465,15 +457,16 @@ def _no_candidates(access: Access, matching: Mapping[str, CustomSeatStatus]) -> 
 
 
 __all__ = [
+    "INSTRUCTIONS",
     "MAX_DECISION_TEXT",
     "Candidate",
     "DecisionModelConfig",
     "Recommendation",
     "RecommendationError",
-    "client_for_config",
     "clip_for_decision",
+    "decide_seats",
     "decision_config",
-    "new_client",
     "recommend",
     "recommend_many",
+    "seat_request",
 ]

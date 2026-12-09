@@ -1429,16 +1429,16 @@ function decisionEditor(preset, loaded, catalogError = null, catalog = () => ({ 
 const roleChildren = (app) => app.run('$("orchestration-roles")').children;
 const NO_FILE = { document: null, error: null, key_set: false, key_error: null };
 // What the tray answers once it knows the platforms: the table of ADR-0123, in the order of its page.
-const PLATFORM = (id, name, key, model, models, extra = {}) => ({ id, name_zh: name, name_en: name, key, fixed_model: false, default_model: model, models: models.map((one) => ({ id: one, name: one })), catalog: false, custom_url: false, url_required: false, default_base_url: null, ...extra });
+const PLATFORM = (id, name, key, model, models, extra = {}) => ({ id, name_zh: name, name_en: name, key, fixed_model: false, default_model: model, models: models.map((one) => ({ id: one, name: one })), catalog: false, custom_url: false, url_required: false, ...extra });
 const PLATFORMS = [
   PLATFORM("gemini", "Google Gemini", "required", "gemini-decision-1", [], { fixed_model: true }),
   PLATFORM("openai", "OpenAI", "required", "gpt-6-luna", [], { fixed_model: true }),
   PLATFORM("typesafe", "TypeSafe AI", "required", "jev-latest", ["jev-latest", "jev-1.14.0"], { catalog: true }),
   PLATFORM("openrouter", "OpenRouter", "required", "liquid/d1.2-ultra", ["liquid/d1.2-ultra", "liquid/d1.2"], { catalog: true }),
-  PLATFORM("ollama", "本机 Ollama", "none", null, [], { catalog: true, custom_url: true, default_base_url: "http://127.0.0.1:11434" }),
+  PLATFORM("perplexity", "Perplexity", "required", "pplx-decider-v1.3", ["pplx-decider-v1.3", "pplx-decider-flash-v1.3"]),
   PLATFORM("custom", "自定义端点", "optional", null, [], { catalog: true, custom_url: true, url_required: true }),
 ];
-const KEYS_OFF = { gemini: false, openai: false, typesafe: false, openrouter: false, custom: false };
+const KEYS_OFF = { gemini: false, openai: false, typesafe: false, openrouter: false, perplexity: false, custom: false };
 const PLATFORM_FILE = (document = null, keys = {}) => ({ document, error: null, key_set: Boolean(keys[document?.decision_provider || "gemini"]), keys: { ...KEYS_OFF, ...keys }, key_error: null, providers: PLATFORMS });
 const topRows = (app) => Array.from(roleChildren(app)[0].children[0].children[0].children);
 const topRow = (app, text) => topRows(app).find((row) => JSON.stringify(row).includes(text));
@@ -1949,7 +1949,7 @@ test("going back to Gemini saves its own model whatever the saved platform was",
 });
 
 test("the model list is asked for only when the decision panel is open, on choosing, after a key and on refresh, never by drawing the page", async () => {
-  const { app, calls, decision } = decisionEditor("split", PLATFORM_FILE({ version: 1, decision_provider: "ollama", decision_model: "system-one:1b", seats: [] }), null, () => ({ models: [{ id: "system-one:1b", name: "system-one:1b" }] }));
+  const { app, calls, decision } = decisionEditor("split", PLATFORM_FILE({ version: 1, decision_provider: "typesafe", decision_model: "jev-latest", seats: [] }, { typesafe: true }), null, () => ({ models: [{ id: "jev-latest", name: "jev-latest" }] }));
   const asked = () => calls.filter((call) => call.url.startsWith("/app/decision-models")).length;
   // Loading while another mode or another settings tab is active asks nothing.
   await decision((d) => d.load());
@@ -1963,7 +1963,8 @@ test("the model list is asked for only when the decision panel is open, on choos
   app.run('$("pane-orchestration").hidden = false; viewMode("decision");');
   await settle();
   assert.equal(asked(), 1, "once the decision panel is open");
-  // A half-typed address and any number of redraws ask nothing.
+  // Choosing a custom endpoint, a half-typed address and any number of redraws ask nothing.
+  control(app, "decision/provider").listeners.change({ target: { value: "custom" } });
   const address = (value) => control(app, "decision/address").listeners.input({ target: { value } });
   address("http://localhost:1");
   address("http://localhost:11");
@@ -2022,11 +2023,9 @@ test("each platform keeps its own key, saved at once and never shown again", asy
   assert.match(JSON.stringify(keyRow("Gemini")), /已保存，粘贴新密钥可替换/);
   // A key is not a draft: it is stored, so the page has nothing to save for it.
   assert.equal(decision((d) => d.changed()), false);
-  // Custom says its key is optional; a local Ollama has none.
+  // Custom says its key is optional.
   choose("custom");
   assert.ok(topRow(app, "自定义端点 密钥（可选）"));
-  choose("ollama");
-  assert.ok(!topRows(app).some((row) => JSON.stringify(row).includes("密钥")));
 });
 
 test("TypeSafe lists its models only once its key is saved", async () => {
@@ -2074,19 +2073,18 @@ test("switching platforms keeps unsaved custom model draft, and delayed TypeSafe
   control(app, "decision/provider").listeners.change({ target: { value: "custom" } });
   assert.equal(decisionFile(app).decision_model, "new-m");
   control(app, "decision/model-id").listeners.input({ target: { value: "old-m" } });
-  control(app, "decision/provider").listeners.change({ target: { value: "ollama" } });
   await settle();
-  const afterOllama = calls.filter((call) => call.url.startsWith("/app/decision-models")).length;
-  control(app, "decision/address").listeners.input({ target: { value: "http://127.0.0.1:19999" } });
-  control(app, "decision/provider").listeners.change({ target: { value: "custom" } });
+  const asked = calls.filter((call) => call.url.startsWith("/app/decision-models")).length;
+  control(app, "decision/address").listeners.input({ target: { value: "https://b.example/v1" } });
+  control(app, "decision/provider").listeners.change({ target: { value: "gemini" } });
   loadError = true;
   await decision((d) => d.load());
   loadError = false;
   await decision((d) => d.load());
-  control(app, "decision/provider").listeners.change({ target: { value: "ollama" } });
+  control(app, "decision/provider").listeners.change({ target: { value: "custom" } });
   await settle();
-  assert.equal(decisionFile(app).decision_base_url, "http://127.0.0.1:19999", "transient error reload keeps Ollama draft");
-  assert.equal(calls.filter((call) => call.url.startsWith("/app/decision-models")).length, afterOllama, "edited Ollama address waits for Refresh");
+  assert.equal(decisionFile(app).decision_base_url, "https://b.example/v1", "transient error reload keeps the address draft");
+  assert.equal(calls.filter((call) => call.url.startsWith("/app/decision-models")).length, asked, "an edited address waits for Refresh");
   // Start saving TypeSafe key, then hide the embedded settings window before the reply lands.
   control(app, "decision/provider").listeners.change({ target: { value: "typesafe" } });
   const [input, save] = topRow(app, "TypeSafe AI 密钥").children[1].children[0].children;
@@ -2096,7 +2094,7 @@ test("switching platforms keeps unsaved custom model draft, and delayed TypeSafe
   resolveKey();
   await saving;
   await settle();
-  assert.equal(calls.filter((call) => call.url.startsWith("/app/decision-models")).length, afterOllama);
+  assert.equal(calls.filter((call) => call.url.startsWith("/app/decision-models")).length, asked);
 });
 
 test("out-of-order GET /app/decision-seats replies never roll back saved state or clear in-session drafts", async () => {
@@ -2126,73 +2124,80 @@ test("out-of-order GET /app/decision-seats replies never roll back saved state o
   control(app, "decision/provider").listeners.change({ target: { value: "custom" } });
   assert.equal(decisionFile(app).decision_model, "my-custom", "in-session draft preserved");
   // Saving a mixed-case address whose backend-normalized reload differs in case keeps later drafts.
-  control(app, "decision/provider").listeners.change({ target: { value: "ollama" } });
-  control(app, "decision/address").listeners.input({ target: { value: "http://LOCALHOST:11434" } });
-  control(app, "decision/model-id").listeners.input({ target: { value: "system-one:1b" } });
+  control(app, "decision/address").listeners.input({ target: { value: "http://LOCALHOST:9000" } });
   await decision((d) => d.save());
-  control(app, "decision/provider").listeners.change({ target: { value: "custom" } });
+  control(app, "decision/provider").listeners.change({ target: { value: "openrouter" } });
+  control(app, "decision/model").listeners.change({ target: { value: "__manual__" } });
   control(app, "decision/model-id").listeners.input({ target: { value: "after-save-draft" } });
-  control(app, "decision/provider").listeners.change({ target: { value: "ollama" } });
-  const normalizedLoad = decision((d) => d.load());
-  pending.at(-1)({ ok: true, json: async () => PLATFORM_FILE({ version: 1, decision_provider: "ollama", decision_model: "system-one:1b", decision_base_url: "http://localhost:11434", seats: [] }) });
-  await normalizedLoad;
   control(app, "decision/provider").listeners.change({ target: { value: "custom" } });
+  const normalizedLoad = decision((d) => d.load());
+  pending.at(-1)({ ok: true, json: async () => PLATFORM_FILE({ version: 1, decision_provider: "custom", decision_model: "my-custom", decision_base_url: "http://localhost:9000", seats: [] }) });
+  await normalizedLoad;
+  control(app, "decision/provider").listeners.change({ target: { value: "openrouter" } });
   assert.equal(decisionFile(app).decision_model, "after-save-draft");
 });
 
-test("a local Ollama and a custom endpoint take an address, which is checked before saving", async () => {
-  const { app, calls, decision } = decisionEditor("decision", PLATFORM_FILE(), null, (url) => (url.searchParams.get("provider") === "custom" ? { error: "模型目录返回 404" } : { models: [{ id: "system-one:1b", name: "system-one:1b" }] }));
+test("a custom endpoint takes an address, which is checked before saving", async () => {
+  const { app, calls, decision } = decisionEditor("decision", PLATFORM_FILE(), null, () => ({ error: "模型目录返回 404" }));
   await decision((d) => d.load());
   const choose = (id) => control(app, "decision/provider").listeners.change({ target: { value: id } });
   const address = (value) => control(app, "decision/address").listeners.input({ target: { value } });
-  choose("ollama");
-  await settle();
-  // The default address is asked for when none is typed, and what is typed is not required.
-  assert.deepEqual(calls.filter((call) => call.url.startsWith("/app/decision-models")).map((call) => call.url), [`/app/decision-models?provider=ollama&base_url=${encodeURIComponent("http://127.0.0.1:11434")}`]);
-  assert.equal(control(app, "decision/address").attrs.placeholder, "http://127.0.0.1:11434");
-  assert.match(JSON.stringify(topRow(app, "决策平台")), /本机地址且运行本地模型时，内容不出本机/);
-  control(app, "decision/model").listeners.change({ target: { value: "system-one:1b" } });
-  assert.equal(decision((d) => d.problem()), null);
-  assert.deepEqual(decisionFile(app), { version: 1, decision_provider: "ollama", decision_model: "system-one:1b", seats: [] });
-  address(" http://localhost:11434/v1/ ");
-  assert.equal(decisionFile(app).decision_base_url, "http://localhost:11434/v1");
-  for (const bad of ["http://example.com", "https://user@example.com", "https://example.com/v1?key=1", "https://example.com/#x", "https://example.com/v1?", "https://example.com/v1#", "https://example.com:0/v1", "https://example.com:/v1", "https:example.invalid:", "https:///example.invalid:", "https://\\example.invalid:", "https://\t/example.invalid:", "http://localhost:0", "http://[::ffff:127.0.0.1]:11434", "ftp://localhost", "not a url", `https://example.com/${"a".repeat(512)}`, `https://example.com/${"é".repeat(100)}`]) {
-    address(bad);
-    assert.match(decision((d) => d.problem()), /API/, bad);
-  }
-  address("https://models.example.com/v1");
-  assert.equal(decision((d) => d.problem()), null);
-
+  const asked = () => calls.filter((call) => call.url.startsWith("/app/decision-models"));
   // A custom endpoint needs its address, and its list is read only when asked for.
   choose("custom");
   await settle();
-  assert.equal(calls.filter((call) => call.url.startsWith("/app/decision-models")).length, 1);
+  assert.equal(asked().length, 0);
   control(app, "decision/model-refresh").listeners.click();
-  assert.equal(calls.filter((call) => call.url.startsWith("/app/decision-models")).length, 1, "no address, nothing to ask");
+  assert.equal(asked().length, 0, "no address, nothing to ask");
   assert.ok(topRow(app, "请填写 API 地址"));
   assert.equal(decision((d) => d.problem()), "请填写 API 地址");
   address("http://127.0.0.1:8080/v1");
   assert.equal(decision((d) => d.problem()), "请填写决策模型");
   control(app, "decision/model-id").listeners.input({ target: { value: "decider-large" } });
   assert.equal(decision((d) => d.problem()), null);
+  address(" http://localhost:11434/v1/ ");
+  assert.equal(decisionFile(app).decision_base_url, "http://localhost:11434/v1");
+  for (const bad of ["http://example.com", "https://user@example.com", "https://example.com/v1?key=1", "https://example.com/#x", "https://example.com/v1?", "https://example.com/v1#", "https://example.com:0/v1", "https://example.com:/v1", "https:example.invalid:", "https:///example.invalid:", "https://\\example.invalid:", "https://\t/example.invalid:", "http://localhost:0", "http://[::ffff:127.0.0.1]:11434", "ftp://localhost", "not a url", `https://example.com/${"a".repeat(512)}`, `https://example.com/${"é".repeat(100)}`]) {
+    address(bad);
+    assert.match(decision((d) => d.problem()), /API/, bad);
+  }
+  address("http://127.0.0.1:8080/v1");
+  assert.equal(decision((d) => d.problem()), null);
   control(app, "decision/model-refresh").listeners.click();
   await settle();
-  assert.equal(calls.filter((call) => call.url.startsWith("/app/decision-models")).at(-1).url, `/app/decision-models?provider=custom&base_url=${encodeURIComponent("http://127.0.0.1:8080/v1")}&refresh=1`);
+  assert.equal(asked().at(-1).url, `/app/decision-models?provider=custom&base_url=${encodeURIComponent("http://127.0.0.1:8080/v1")}&refresh=1`);
   assert.ok(topRow(app, "模型目录返回 404"));
   await decision((d) => d.save());
   assert.deepEqual(calls.filter((call) => call.url === "/app/decision-seats" && call.method === "POST").at(-1).body, { version: 1, decision_provider: "custom", decision_model: "decider-large", decision_base_url: "http://127.0.0.1:8080/v1", seats: [] });
 });
 
+test("a file naming a removed platform opens with none chosen and saves only once one is chosen", async () => {
+  const old = { version: 1, decision_provider: "ollama", seats: [] };
+  const { app, calls, decision } = decisionEditor("decision", PLATFORM_FILE(old, { gemini: true }));
+  await decision((d) => d.load());
+  const select = control(app, "decision/provider");
+  const picked = select.children.filter((child) => child && child.tagName === "option").find((option) => option.attrs.selected === "");
+  assert.equal(picked.attrs.value, "");
+  assert.equal(picked.attrs.disabled, "");
+  assert.equal(control(app, "decision/model"), null);
+  assert.ok(!topRows(app).some((row) => JSON.stringify(row).includes("密钥")), "not Gemini's key either");
+  assert.equal(decision((d) => d.changed()), false);
+  assert.equal(decision((d) => d.problem()), "请选择决策平台");
+  control(app, "decision/provider").listeners.change({ target: { value: "openai" } });
+  assert.equal(decision((d) => d.problem()), null);
+  await decision((d) => d.save());
+  assert.deepEqual(calls.filter((call) => call.url === "/app/decision-seats" && call.method === "POST").at(-1).body, { version: 1, decision_provider: "openai", decision_model: "gpt-6-luna", seats: [] });
+});
+
 test("a saved platform comes back as it was written and is no draft", async () => {
-  const written = { version: 1, decision_provider: "ollama", decision_model: "system-one:7b", decision_base_url: "http://127.0.0.1:11434", seats: [] };
-  const { app, decision } = decisionEditor("decision", PLATFORM_FILE(written), null, () => ({ models: [{ id: "system-one:7b", name: "system-one:7b" }] }));
+  const written = { version: 1, decision_provider: "custom", decision_model: "decider-small", decision_base_url: "https://a.example/v1", seats: [] };
+  const { app, decision } = decisionEditor("decision", PLATFORM_FILE(written), null, () => ({ models: [] }));
   await decision((d) => d.load());
   await settle();
   assert.equal(decision((d) => d.changed()), false);
   assert.deepEqual(decisionFile(app), written);
-  assert.equal(control(app, "decision/address").attrs.value, "http://127.0.0.1:11434");
-  assert.equal(control(app, "decision/model-id"), null);
-  assert.equal(control(app, "decision/model").children.flatMap((child) => child.children || [child]).find((option) => option.attrs?.selected === "").attrs.value, "system-one:7b");
+  assert.equal(control(app, "decision/address").attrs.value, "https://a.example/v1");
+  assert.equal(control(app, "decision/model-id").attrs.value, "decider-small");
   // The tray that does not know the platforms yet still gives the one it always had.
   const old = decisionEditor("decision", { document: null, error: null, key_set: true, key_error: null });
   await old.decision((d) => d.load());
@@ -3170,16 +3175,13 @@ test("without any list the model id is the row's one field, and the list brings 
   const { app, calls, decision } = decisionEditor("decision", PLATFORM_FILE(), null, (url) => (url.searchParams.get("provider") === "custom" ? { models: [{ id: "decider-large", name: "decider-large" }] } : { models: [] }));
   await decision((d) => d.load());
   const choose = (id) => control(app, "decision/provider").listeners.change({ target: { value: id } });
-  // Ollama has nothing pulled yet: no empty select, only the id and the refresh in one field row.
-  choose("ollama");
+  // A custom endpoint not yet asked: no empty select, only the id and the refresh in one field row.
+  choose("custom");
   await settle();
   assert.equal(control(app, "decision/model"), null);
   const field = topRows(app).find((row) => findKey(row, "decision/model-refresh")).children[1].children[0];
   assert.deepEqual(Array.from(field.children.map((child) => child.dataset.focusKey)), ["decision/model-id", "decision/model-refresh"]);
-  // A custom endpoint is asked for its list; once it answers, the select takes over and the typed id stays.
-  choose("custom");
-  await settle();
-  assert.equal(control(app, "decision/model"), null);
+  // Once it answers its list, the select takes over and the typed id stays.
   control(app, "decision/address").listeners.input({ target: { value: "http://127.0.0.1:8080/v1" } });
   control(app, "decision/model-id").listeners.input({ target: { value: "decider-small" } });
   control(app, "decision/model-refresh").listeners.click();

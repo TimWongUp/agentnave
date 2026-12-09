@@ -27,9 +27,10 @@ from agentnave.decision_sources import (
     BASE_URL_PROVIDERS,
     DECISION_DEFAULT_MODELS,
     DEFAULT_DECISION_PROVIDER,
-    DEFAULT_OLLAMA_BASE_URL,
     FIXED_DECISION_MODELS,
     DecisionProvider,
+    RetiredDecisionProvider,
+    is_retired_decision_provider,
     validate_decision_base_url,
 )
 from agentnave.host import Host
@@ -313,7 +314,7 @@ class DecisionSeatsFile(BaseModel):
     model_config = ConfigDict(extra="ignore", strict=True)
 
     version: int = Field(ge=1, le=1)
-    decision_provider: DecisionProvider = DEFAULT_DECISION_PROVIDER
+    decision_provider: DecisionProvider | RetiredDecisionProvider = DEFAULT_DECISION_PROVIDER
     decision_model: str = ""
     decision_base_url: str | None = None
     random_candidates: bool = False
@@ -323,6 +324,9 @@ class DecisionSeatsFile(BaseModel):
     @model_validator(mode="after")
     def validate_decision_target(self) -> DecisionSeatsFile:
         provider = self.decision_provider
+        if is_retired_decision_provider(provider):
+            # Read so the seats stay usable; decision calls refuse it (decision_config).
+            return self
         if "decision_model" not in self.model_fields_set:
             if provider not in DECISION_DEFAULT_MODELS:
                 raise ValueError(f"decision_model is required for decision_provider={provider!r}")
@@ -347,18 +351,15 @@ class DecisionSeatsFile(BaseModel):
         raw_url = self.decision_base_url.strip() if self.decision_base_url is not None else ""
         if provider not in BASE_URL_PROVIDERS:
             if raw_url:
+                allowed = ", ".join(sorted(BASE_URL_PROVIDERS))
                 raise ValueError(
-                    f"decision_base_url is only allowed for ollama and custom, not {provider!r}"
+                    f"decision_base_url is only allowed for {allowed}, not {provider!r}"
                 )
             self.decision_base_url = None
-        elif provider == "ollama":
-            self.decision_base_url = (
-                validate_decision_base_url(raw_url) if raw_url else DEFAULT_OLLAMA_BASE_URL
-            )
-        else:
-            if not raw_url:
-                raise ValueError("decision_base_url is required for decision_provider='custom'")
+        elif raw_url:
             self.decision_base_url = validate_decision_base_url(raw_url)
+        else:
+            raise ValueError(f"decision_base_url is required for decision_provider={provider!r}")
         return self
 
     @field_validator("seats")

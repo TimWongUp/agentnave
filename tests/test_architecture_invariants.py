@@ -143,6 +143,22 @@ def test_relay_has_no_third_party_transitive_imports() -> None:
     )
 
 
+def test_only_decision_http_sends_outbound_http() -> None:
+    """Model requests leave the service only through the decision engine (ADR-0149).
+
+    collab/worker_cli.py talks to the local collaboration sidecar on loopback only.
+    """
+    http_clients = ("urllib.request", "http.client", "httpx", "requests", "aiohttp", "urllib3")
+    allowed = {SRC / "decision_http.py", SRC / "collab" / "worker_cli.py"}
+    found = sorted(
+        str(path.relative_to(SRC))
+        for path in SRC.rglob("*.py")
+        if path not in allowed
+        and any(_matches_any(imp, http_clients) for imp in _module_imports(path))
+    )
+    assert not found, f"outbound HTTP outside decision_http.py: {found}"
+
+
 def test_core_and_history_layers_do_not_branch_on_provider_names() -> None:
     """Provider-specific logic belongs in adapters; core/history must stay provider-agnostic."""
     provider_set = set(ALL_PROVIDERS)

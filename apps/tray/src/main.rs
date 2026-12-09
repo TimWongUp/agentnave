@@ -646,7 +646,7 @@ mod tests {
         assert!(!preview_refuses(
             true,
             "GET",
-            "/app/decision-models?provider=ollama"
+            "/app/decision-models?provider=custom"
         ));
         assert!(!preview_refuses(true, "GET", "/app/accounts/status?id=a1"));
         assert!(!preview_refuses(true, "GET", "/app/bots"));
