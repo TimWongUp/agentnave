@@ -188,7 +188,7 @@
     const reason = row.verdict === "drop" ? Logic.reasonOf(row) : "";
     const label = image ? Logic.baseName(row.object.path) : row.object.text;
     return h("button.s-cell", { type: "button", "data-v": row.verdict, "data-i": index, title: [label, ...(row.reasons || [])].join("\n") },
-      image ? h("span.s-cell-body.image", {}, imageIcon(), h("span.s-cell-name", {}, label)) : h("span.s-cell-body", {}, label),
+      h(`span.s-cell-body${image ? ".image" : ""}${value != null ? ".scored" : ""}`, {}, ...(image ? [imageIcon(), h("span.s-cell-name", {}, label)] : [label])),
       value != null ? h("span.s-pill", {}, fixed(value)) : null,
       reason ? h("span.s-cell-reason", {}, reason) : null);
   }
@@ -294,6 +294,11 @@
     setChecked(ui.view, state.view);
     ui.topSeg.hidden = state.view !== "top";
     ui.filter.hidden = state.view !== "grid";
+    const sizes = Logic.topChoices(current);
+    if (ui.topSig !== sizes.join(",")) {
+      ui.topSig = sizes.join(",");
+      ui.topSeg.replaceChildren(...sizes.map(size => h("button", { type: "button", role: "radio", "data-value": String(size), "aria-checked": "false" }, String(size))));
+    }
     setChecked(ui.topSeg, state.topN || current?.top_n || 10);
     const notes = [];
     if (state.detail?.skipped) notes.push(L(`已跳过 ${state.detail.skipped} 行损坏数据`, `${state.detail.skipped} damaged lines skipped`));
@@ -335,7 +340,8 @@
 
     ui.filter = segment(L("按结果筛选", "Filter by result"), [["all", ""], ["keep", ""], ["drop", ""], ["review", ""]], value => { state.filter = value; render(); });
     ui.view = segment(L("视图", "View"), [["grid", L("网格", "Grid")], ["top", L("前 N 名", "Top N")]], value => { state.view = value; render(); });
-    ui.topSeg = segment(L("名次数量", "Ranks shown"), [5, 10, 20, 50].map(n => [n, String(n)]), value => { state.topN = Number(value); render(); });
+    ui.topSeg = segment(L("名次数量", "Ranks shown"), [], value => { state.topN = Number(value); render(); });
+    ui.topSig = "";
     ui.note = h("span.s-note");
     ui.grid = h("div.s-grid");
     ui.top = h("div.s-top", { hidden: true });

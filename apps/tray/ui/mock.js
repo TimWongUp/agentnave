@@ -1206,8 +1206,10 @@ All checks passed!
     { score_id: "score-bbbbbbbbbbbb", kind: "text", total: 60, rank_by: "quality", top_n: 10, age: 3600e3 },
     { score_id: "score-cccccccccccc", kind: "image", total: 24, rank_by: "quality", top_n: 7, age: 7200e3 },
     { score_id: "score-dddddddddddd", kind: "text", total: 30, stopped: 12, rank_by: "quality", age: 86400e3 },
+    { score_id: "score-eeeeeeeeeeee", kind: "short", total: 10, rank_by: "quality", top_n: 3, age: 172800e3 },
   ];
   const scoreNoise = (i, salt) => { const x = Math.sin(i * 12.9898 + salt * 78.233) * 43758.5453; return x - Math.floor(x); };
+  const SCORE_SHORT = ["Please add CSV export", "App crashes with large files", "Dark mode flickers on start", "Typo in the settings title", "Login page loads slowly", "Add keyboard shortcuts", "Sync fails on Windows", "Export to PDF", "Rename project", "Fix broken link"];
   const SCORE_TEXTS = ["The new release notes are clear and cover every breaking change.", "Hotel lobby was loud all night; the front desk shrugged when asked to move us.", "短评：电池续航比上一代好很多，但是充电速度没有变化，价格偏贵。", "A long review: " + "The battery lasts well past a full day of heavy use, the camera handles low light better than expected, and the screen is bright outdoors. ".repeat(6)];
   function scoreRow(task, i) {
     const image = task.kind === "image";
@@ -1227,7 +1229,7 @@ All checks passed!
     return {
       id: String(i + 1), status: refused ? "error" : "scored", answers, reasons,
       verdict: refused ? "review" : keep ? "keep" : "drop", score: quality,
-      object: image ? { kind: "image", path: `photos/trip/IMG_${String(2040 + i).padStart(4, "0")}.jpg` } : { kind: "text", text: i % 17 === 3 ? SCORE_TEXTS[3] : SCORE_TEXTS[i % 3] },
+      object: image ? { kind: "image", path: `photos/trip/IMG_${String(2040 + i).padStart(4, "0")}.jpg` } : { kind: "text", text: task.kind === "short" ? SCORE_SHORT[i % SCORE_SHORT.length] : i % 17 === 3 ? SCORE_TEXTS[3] : SCORE_TEXTS[i % 3] },
     };
   }
   function scoreTask(task) {

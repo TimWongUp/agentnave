@@ -243,7 +243,7 @@ test("the preview mock draws a running, two finished and an interrupted task, an
   const p = open("");
   await settle();
   const select = p.document.querySelector(".s-task");
-  assert.equal(select.children.length, 4);
+  assert.equal(select.children.length, 5);
   const states = () => {
     const seen = new Set(cells(p).map(cell => cell.getAttribute("data-v")));
     return [...seen].sort();
@@ -264,4 +264,40 @@ test("the preview mock draws a running, two finished and an interrupted task, an
   select.emit("change");
   await settle();
   assert.match(cells(p)[0].textContent, /IMG_2040\.jpg/);
+});
+
+test("a scored cell keeps its text clear of the corner badge", async () => {
+  const doc = task("score-bbbbbbbbbbbb");
+  const rows = [...finishedRows(), { ...row("5", "keep", 2.94), object: { kind: "image", path: "a/b.png" } }, { ...row("6", "keep", 2), answers: {}, score: undefined }];
+  const p = mount({ tasks: () => [doc], details: () => ({ "score-bbbbbbbbbbbb": { task: doc, rows } }) });
+  await settle();
+  for (const cell of cells(p)) {
+    const badge = cell.querySelector(".s-pill");
+    assert.equal(cell.querySelector(".s-cell-body").classList.contains("scored"), Boolean(badge), cell.textContent);
+  }
+  assert.ok(cells(p).filter(cell => cell.querySelector(".s-pill")).length >= 3);
+  // The stylesheet gives the body that clearance on the badge's side, and the badge stays out of the flow.
+  const css = source("score.css");
+  assert.match(css, /\.s-cell-body\.scored\s*\{[^}]*padding-right:\s*36px/);
+  assert.match(css, /\.s-pill\s*\{[^}]*position:\s*absolute;[^}]*top:\s*5px;[^}]*right:\s*5px/);
+});
+
+test("the ranking sizes include the task's own top_n and start on it", async () => {
+  const doc = task("score-bbbbbbbbbbbb", { top_n: 3 });
+  const rows = [1, 2, 3, 4, 5].map(n => row(String(n), "keep", 2 + n / 10));
+  const p = mount({ tasks: () => [doc], details: () => ({ "score-bbbbbbbbbbbb": { task: doc, rows } }) });
+  await settle();
+  p.document.querySelector('.s-seg[aria-label="视图"] button[data-value="top"]').emit("click");
+  const sizes = () => p.document.querySelectorAll('.s-seg[aria-label="名次数量"] button');
+  assert.deepEqual(sizes().map(button => button.getAttribute("data-value")), ["3", "5", "10", "20", "50"]);
+  assert.deepEqual(sizes().filter(button => button.getAttribute("aria-checked") === "true").map(button => button.getAttribute("data-value")), ["3"]);
+  assert.equal(p.document.querySelectorAll(".s-top .s-rank").length, 3);
+  const requests = p.log.length;
+  sizes()[1].emit("click");
+  assert.equal(p.document.querySelectorAll(".s-top .s-rank").length, 5);
+  assert.deepEqual(sizes().filter(button => button.getAttribute("aria-checked") === "true").map(button => button.getAttribute("data-value")), ["5"]);
+  assert.equal(p.log.length, requests);
+  // A usual top_n adds nothing.
+  assert.deepEqual([...logic.topChoices({ top_n: 10 })], [5, 10, 20, 50]);
+  assert.deepEqual([...logic.topChoices({})], [5, 10, 20, 50]);
 });

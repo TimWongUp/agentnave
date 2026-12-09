@@ -3,6 +3,7 @@
 // Nothing here touches the page or the network, and nothing is written back to the files.
 window.ScoreLogic = (() => {
   const EPS = 1e-9;
+  const TOP_SIZES = [5, 10, 20, 50];
   const number = value => (typeof value === "number" && Number.isFinite(value) ? value : null);
 
   // The checks the rows answered, in the order they first appear.
@@ -56,6 +57,9 @@ window.ScoreLogic = (() => {
       .slice(0, limit);
   }
 
+  // The ranking sizes on offer: the task's own top_n comes first when it is not one of the usual ones.
+  const topChoices = task => (task?.top_n && !TOP_SIZES.includes(task.top_n) ? [task.top_n, ...TOP_SIZES] : TOP_SIZES);
+
   // How many cells are still to come, and whether they are being scored right now.
   function pending(task, rowCount, skipped) {
     if (!task) return { count: 0, active: false };
@@ -72,5 +76,5 @@ window.ScoreLogic = (() => {
   // Rows already shown stay; rows of the same task that arrived since are appended.
   const mergeRows = (rows, incoming) => (incoming.length ? rows.concat(incoming) : rows);
 
-  return { checkList, mainKey, scoreOf, histogram, sliderStep, clamp, passes, topRows, pending, baseName, failing, reasonOf, percent, confidence, mergeRows };
+  return { checkList, mainKey, scoreOf, histogram, sliderStep, clamp, passes, topRows, topChoices, pending, baseName, failing, reasonOf, percent, confidence, mergeRows };
 })();
