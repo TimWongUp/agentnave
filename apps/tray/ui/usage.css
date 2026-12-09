@@ -46,7 +46,7 @@
 .u-subbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .u-subbar-right { display: flex; gap: 8px; margin-left: auto; }
 .u-seg { position: relative; isolation: isolate; display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); min-width: 0; }
-.u-seg[data-thumb-ready="1"]::before { content: ""; position: absolute; top: 2px; bottom: 2px; left: 0; width: var(--thumb-w, 0px); border-radius: 6px; background: var(--accent); pointer-events: none; z-index: 0; transform: translate3d(var(--thumb-x, 0px), 0, 0); transition: transform var(--dur-in) var(--ease-out); }
+.u-seg[data-thumb-ready="1"]::before { content: ""; position: absolute; top: 2px; bottom: 2px; left: 0; width: var(--thumb-w, 0px); border-radius: 6px; background: var(--accent); pointer-events: none; z-index: 0; transform: translate3d(var(--thumb-x, 0px), 0, 0); transition: transform var(--dur-in) var(--ease-inout), width var(--dur-in) var(--ease-inout); }
 .u-seg button { position: relative; z-index: 1; height: 26px; padding: 0 11px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 12px; font-weight: 550; transition: background-color var(--dur-hover) var(--ease-out), color var(--dur-hover) var(--ease-out); }
 .u-seg button:hover:enabled { color: var(--ink); background: var(--hover); }
 .u-seg button[aria-checked="true"] { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
@@ -60,7 +60,7 @@
 .u-refresh { display: grid; place-items: center; flex: none; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--muted); }
 .u-refresh:hover:enabled { color: var(--ink); background: var(--hover); }
 .u-refresh svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
-.u-refresh[data-busy="true"] svg { animation: an-spin 1s linear infinite; }
+.u-refresh[data-busy="true"] svg { animation: an-spin .8s linear infinite; }
 
 /* Custom range popover */
 .u-pop {
@@ -74,7 +74,7 @@
 .u-pop[hidden] {
   display: grid !important; opacity: 0; transform: translate3d(0, calc(-1 * var(--shift-sm)), 0) scale(var(--scale-pop));
   visibility: hidden; pointer-events: none; max-height: 0;
-  transition: opacity var(--dur-pop-out) var(--ease-out), transform var(--dur-pop-out) var(--ease-in), visibility 0s var(--dur-pop-out), max-height 0s linear var(--dur-pop-out);
+  transition: opacity var(--dur-pop-out) var(--ease-out), transform var(--dur-pop-out) var(--ease-out), visibility 0s var(--dur-pop-out), max-height 0s linear var(--dur-pop-out);
 }
 .u-quick { grid-area: quick; display: flex; flex-direction: column; gap: 2px; padding: 8px; border-right: 1px solid var(--line); }
 .u-quick > button { height: 28px; padding: 0 8px; border: 0; background: transparent; text-align: left; border-radius: 6px; color: var(--soft); font-size: 12px; }
@@ -235,7 +235,7 @@
 .u-total.is-lo { opacity: .2; }
 
 /* Tooltip: GPU-positioned with contain: layout paint to avoid per-move layout thrashing. */
-.u-tip { position: absolute; top: 4px; left: 0; min-width: 160px; max-width: min(320px, calc(100% - 8px)); padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); color: var(--ink); box-shadow: 0 8px 24px rgb(0 0 0 / .24); pointer-events: none; z-index: 6; font-size: 11px; contain: layout paint; opacity: 1; visibility: inherit; transition: transform 90ms var(--ease-out), opacity var(--dur-hover) var(--ease-out), visibility 0s; }
+.u-tip { position: absolute; top: 4px; left: 0; min-width: 160px; max-width: min(320px, calc(100% - 8px)); padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); color: var(--ink); box-shadow: 0 8px 24px rgb(0 0 0 / .24); pointer-events: none; z-index: 6; font-size: 11px; contain: layout paint; opacity: 1; visibility: inherit; transition: transform var(--dur-press) var(--ease-out), opacity var(--dur-hover) var(--ease-out), visibility 0s; }
 .u-tip[data-snap="1"] { transition: opacity var(--dur-hover) var(--ease-out), visibility 0s; }
 .u-tip[hidden] { display: block !important; opacity: 0; visibility: hidden; pointer-events: none; transition: opacity var(--dur-out) var(--ease-out), visibility 0s var(--dur-out); }
 .u-tip-time { color: var(--muted); margin-bottom: 3px; }

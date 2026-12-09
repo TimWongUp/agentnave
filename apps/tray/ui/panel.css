@@ -44,7 +44,7 @@ button { font: inherit; color: inherit; cursor: default; }
 .state { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 550; font-variant-numeric: tabular-nums; padding: 2px 9px 2px 8px; border-radius: 99px; color: var(--tone, var(--muted)); background: color-mix(in srgb, var(--tone, var(--idle)) 15%, transparent); }
 .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--tone, var(--idle)); display: inline-block; }
 .state.tone-run > .dot { position: relative; }
-.state.tone-run > .dot::after, .blk.run .bs.run::after { content: ""; position: absolute; width: 6px; height: 6px; border-radius: 50%; background: color-mix(in srgb, var(--run) 70%, transparent); animation: an-pulse 1.6s ease-out infinite; }
+.state.tone-run > .dot::after, .blk.run .bs.run::after { content: ""; position: absolute; width: 6px; height: 6px; border-radius: 50%; background: color-mix(in srgb, var(--run) 70%, transparent); animation: an-pulse 1.6s var(--ease-out) infinite; }
 .state.tone-run > .dot::after { inset: 0; }
 
 /* ---- notices (update / service / offline), one compact line each ---- */
@@ -78,10 +78,10 @@ button { font: inherit; color: inherit; cursor: default; }
 .bar-update[data-state="available"]::after { content: ""; position: absolute; top: 4px; right: 4px; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
 .bar-update[data-state="busy"] { color: var(--accent); }
 .bar-update[data-state="failed"] { color: var(--bad); font-weight: 700; }
-.bar-update[data-state="busy"] span { display: block; animation: an-spin 1s linear infinite; }
+.bar-update[data-state="busy"] span { display: block; animation: an-spin .8s linear infinite; }
 .bar-update[data-state="updated"] { color: var(--run, var(--accent)); }
 .theme { position: relative; isolation: isolate; display: inline-flex; gap: 1px; padding: 2px; border-radius: 8px; background: var(--card); }
-.theme::before { content: ""; position: absolute; top: 2px; left: 2px; width: 24px; height: 22px; border-radius: 6px; background: var(--card-hover); pointer-events: none; z-index: 0; opacity: 0; transition: transform var(--dur-in) var(--ease-out), opacity var(--dur-hover) var(--ease-out); }
+.theme::before { content: ""; position: absolute; top: 2px; left: 2px; width: 24px; height: 22px; border-radius: 6px; background: var(--card-hover); pointer-events: none; z-index: 0; opacity: 0; transition: transform var(--dur-in) var(--ease-inout), opacity var(--dur-hover) var(--ease-out); }
 .theme:has(> button:nth-child(1)[aria-pressed="true"])::before { opacity: 1; transform: translate3d(0, 0, 0); }
 .theme:has(> button:nth-child(2)[aria-pressed="true"])::before { opacity: 1; transform: translate3d(25px, 0, 0); }
 .theme:has(> button:nth-child(3)[aria-pressed="true"])::before { opacity: 1; transform: translate3d(50px, 0, 0); }
@@ -134,7 +134,7 @@ button { font: inherit; color: inherit; cursor: default; }
 .nm em { font-style: normal; color: var(--faint); }
 .cell.working { --ring: var(--run); } .cell.working .w { color: var(--run); }
 .cell.working .face { position: relative; }
-.cell.working .face::after { content: ""; position: absolute; inset: -5px; border: 1.5px solid var(--run); border-radius: 14px; opacity: 0; pointer-events: none; animation: ring-soft 1.8s ease-in-out infinite; }
+.cell.working .face::after { content: ""; position: absolute; inset: -5px; border: 1.5px solid var(--run); border-radius: 14px; opacity: 0; pointer-events: none; animation: ring-soft 1.8s var(--ease-loop) infinite; }
 @keyframes ring-soft { 50% { opacity: 0.4; } }
 .cell.failed { --ring: var(--bad); } .cell.failed .w { color: var(--bad); }
 .cell.meeting .w { color: color-mix(in srgb, var(--mc) 75%, var(--ink)); }

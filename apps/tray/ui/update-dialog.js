@@ -60,11 +60,11 @@
       dialog.showModal();
       globalThis.ANMotion?.dialogEnter?.(dialog);
     } else if (stageChanged) {
-      globalThis.ANMotion?.reveal?.(bodyEl, { dy: 0, duration: 120 });
+      globalThis.ANMotion?.reveal?.(bodyEl, { dy: 0, duration: "--dur-hover" });
     }
     dialog.querySelector(".primary")?.focus();
   }
-  const close = () => dialog?.close();
+  const close = () => (globalThis.ANMotion?.dialogClose ? globalThis.ANMotion.dialogClose(dialog) : dialog?.close());
   const done = (status) => window.dispatchEvent(new CustomEvent("agentnave:status", { detail: status }));
 
   const STEPS = [

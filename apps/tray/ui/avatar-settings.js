@@ -329,8 +329,9 @@ print("Done ->", out_dir)`;
           h("p", {}, L("将 10 张透明底 PNG 命名为 idle.png … walk-2.png 放入同一目录后，运行以下脚本即可导出 s/、m/、h/ 共 27 张 WebP：", "Name your 10 transparent PNGs idle.png … walk-2.png in one folder, then run this script to export all 27 s/m/h WebP files:")),
           copyBox(CROP_SCRIPT, L("复制裁切脚本", "Copy script")))),
       h("div.char-guide-foot", {}, closeBtn));
-    closeBtn.addEventListener("click", () => dialog.close());
-    dialog.addEventListener("click", (e) => { if (e.target === dialog) dialog.close(); });
+    const dismiss = () => (globalThis.ANMotion?.dialogClose ? globalThis.ANMotion.dialogClose(dialog) : dialog.close());
+    closeBtn.addEventListener("click", dismiss);
+    dialog.addEventListener("click", (e) => { if (e.target === dialog) dismiss(); });
     return dialog;
   }
   const guideDialog = buildGuideDialog();

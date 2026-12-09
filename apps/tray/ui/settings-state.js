@@ -777,10 +777,6 @@
       else $("nav-" + id).removeAttribute("aria-current");
       $("pane-" + id).hidden = tab !== id;
     }
-    if (changed && hadTab) {
-      const pane = $("pane-" + tab);
-      if (pane && !pane.classList.contains("is-loading")) globalThis.ANMotion?.reveal?.(pane, { dy: 0, duration: 120 });
-    }
     if (tab === "general") {
       window.AgentNaveLanguageSettings?.load();
       window.AgentNaveGeneralSettings?.load();

@@ -6,12 +6,12 @@
 .bar-voice:hover, .bar-voice[aria-expanded="true"] { color: var(--ink); }
 /* Sound waves move only while audio is actually playing. */
 .bar-voice-wrap:is([data-state="speaking"], [data-state="preparing"], [data-state="paused"]) .bar-voice { background: color-mix(in srgb, var(--run) 16%, transparent); color: var(--run); }
-.bar-voice-wrap[data-sounding="true"] .bar-voice .voice-waves i, .voice-read[data-sounding="true"] .voice-waves i { animation: voice-wave .9s var(--ease-inout) infinite; }
+.bar-voice-wrap[data-sounding="true"] .bar-voice .voice-waves i, .voice-read[data-sounding="true"] .voice-waves i { animation: voice-wave .9s var(--ease-loop) infinite; }
 .bar-voice-wrap[data-sounding="true"] .bar-voice .voice-waves i:nth-child(2), .voice-read[data-sounding="true"] .voice-waves i:nth-child(2) { animation-delay: -.3s; }
 .bar-voice-wrap[data-sounding="true"] .bar-voice .voice-waves i:nth-child(3), .voice-read[data-sounding="true"] .voice-waves i:nth-child(3) { animation-delay: -.6s; }
 /* Frosted glass popover: opacity + translateY only (no scale avoids WebKit backdrop-filter flicker). */
 .voice-menu { position: absolute; top: calc(100% + 8px); left: 50%; transform: translate3d(-50%, 0, 0); z-index: 40; display: flex; flex-direction: column; align-items: stretch; gap: 10px; width: 320px; padding: 14px; border-radius: 14px; background: color-mix(in srgb, var(--solid) 74%, transparent); -webkit-backdrop-filter: blur(36px) saturate(180%); backdrop-filter: blur(36px) saturate(180%); box-shadow: 0 0 0 .5px var(--line-strong), 0 16px 44px #00000052, 0 2px 8px #00000024; opacity: 1; visibility: visible; transition: opacity var(--dur-pop) var(--ease-out), transform var(--dur-pop) var(--ease-out), visibility 0s; }
-.voice-menu[hidden] { display: flex !important; opacity: 0; transform: translate3d(-50%, calc(-1 * var(--shift-md)), 0); visibility: hidden; pointer-events: none; transition: opacity var(--dur-pop-out) var(--ease-out), transform var(--dur-pop-out) var(--ease-in), visibility 0s var(--dur-pop-out); }
+.voice-menu[hidden] { display: flex !important; opacity: 0; transform: translate3d(-50%, calc(-1 * var(--shift-md)), 0); visibility: hidden; pointer-events: none; transition: opacity var(--dur-pop-out) var(--ease-out), transform var(--dur-pop-out) var(--ease-out), visibility 0s var(--dur-pop-out); }
 .voice-album { display: grid; grid-template-columns: 56px minmax(0, 1fr); align-items: center; gap: 12px; }
 .voice-album[hidden] { display: none; }
 .voice-cover { position: relative; width: 56px; height: 56px; overflow: hidden; border-radius: 8px; background: var(--card-hover); box-shadow: 0 0 0 .5px var(--line), 0 3px 10px #00000038; }

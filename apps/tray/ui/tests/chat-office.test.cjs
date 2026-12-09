@@ -660,7 +660,7 @@ test("a flight under way stands still with the pause and goes on after it; a fol
     AN: { isHidden: () => false }, ResizeObserver: class { observe() {} }, reduceMotion: { matches: false }, el: { floor: {} },
     window: { addEventListener: (name, fn) => { listeners[name] = fn; } },
     document: { documentElement: { classList: { contains: name => classes.has(name) } } },
-    Element: class { animate() {} }, getComputedStyle: () => ({}), setTimeout: fn => timers.push(fn), h: () => token,
+    Element: class { animate() {} }, getComputedStyle: () => ({}), setTimeout: fn => timers.push(fn), clearTimeout() {}, h: () => token,
     ART: { warp: (_fig, kind) => warps.push(kind) }, FOLD_MS: 1, WALK_MS: 1, HOLD_MS: 1,
   });
   const box = { left: 0, top: 0, width: 10, height: 10 };

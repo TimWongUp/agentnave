@@ -14,7 +14,7 @@ test("theme.css owns unified motion tokens and deduplicated keyframes across tra
     "--dur-press:", "--dur-hover:", "--dur-out:", "--dur-in:",
     "--dur-pop-out:", "--dur-pop:", "--dur-view-out:", "--dur-view:",
     "--dur-slide-out:", "--dur-slide:", "--shift-sm:", "--shift-md:",
-    "--scale-pop:", "--scale-card-press:", "--ease-out:", "--ease-in:", "--ease-inout:",
+    "--scale-pop:", "--scale-card-press:", "--ease-out:", "--ease-inout:", "--ease-loop:",
   ]) {
     assert.ok(theme.includes(token), `theme.css must define ${token}`);
   }

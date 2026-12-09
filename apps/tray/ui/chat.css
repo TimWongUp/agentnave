@@ -37,7 +37,7 @@ body.chat-page { height: 100vh; display: flex; flex-direction: column; overflow:
 .side-search-clear:hover { color: var(--ink); background: var(--hover); }
 .side-search-clear[hidden] { display: none; }
 .side-popover { position: fixed; z-index: 400; min-width: 210px; max-width: 276px; padding: 6px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: 0 12px 34px #0007; transform-origin: top left; opacity: 1; transform: translate3d(0, 0, 0) scale(1); visibility: visible; transition: opacity var(--dur-pop) var(--ease-out), transform var(--dur-pop) var(--ease-out), visibility 0s; }
-.side-popover[hidden] { display: block !important; opacity: 0; transform: translate3d(0, calc(-1 * var(--shift-sm)), 0) scale(var(--scale-pop)); visibility: hidden; pointer-events: none; transition: opacity var(--dur-pop-out) var(--ease-out), transform var(--dur-pop-out) var(--ease-in), visibility 0s var(--dur-pop-out); }
+.side-popover[hidden] { display: block !important; opacity: 0; transform: translate3d(0, calc(-1 * var(--shift-sm)), 0) scale(var(--scale-pop)); visibility: hidden; pointer-events: none; transition: opacity var(--dur-pop-out) var(--ease-out), transform var(--dur-pop-out) var(--ease-out), visibility 0s var(--dur-pop-out); }
 .side-pop-sec { padding: 4px 9px 2px; font-size: 11px; font-weight: 650; letter-spacing: 0.04em; color: var(--faint); }
 .side-pop-sep { height: 1px; margin: 4px 2px; background: var(--line); }
 .side-pop-list { max-height: 280px; overflow-y: auto; scrollbar-width: thin; }
@@ -103,7 +103,7 @@ body.chat-page { height: 100vh; display: flex; flex-direction: column; overflow:
 .pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 /* the run pulse is a ring behind the dot that only scales and fades, so the compositor does it */
 .pill.tone-run { position: relative; isolation: isolate; }
-.pill.tone-run::after { content: ""; position: absolute; z-index: -1; left: 8px; top: 50%; width: 6px; height: 6px; margin-top: -3px; border-radius: 50%; background: color-mix(in srgb, var(--run) 70%, transparent); animation: an-pulse 1.6s ease-out infinite; }
+.pill.tone-run::after { content: ""; position: absolute; z-index: -1; left: 8px; top: 50%; width: 6px; height: 6px; margin-top: -3px; border-radius: 50%; background: color-mix(in srgb, var(--run) 70%, transparent); animation: an-pulse 1.6s var(--ease-out) infinite; }
 .pill[hidden] { display: none; }
 .presence { position: absolute; right: -3px; bottom: -3px; width: 9px; height: 9px; border-radius: 50%; background: var(--bg); box-shadow: inset 0 0 0 1.5px var(--idle); transition: background-color var(--dur-in) var(--ease-out); }
 .presence.on { background: var(--done); box-shadow: 0 0 0 2px var(--bg); }
@@ -147,7 +147,7 @@ body:has(:is(.office-settings, .office-usage):not([hidden])) .bar-toggle { visib
   .app[data-side="off"] > .floor-wrap { grid-column: 2; }
   .app[data-side="off"] > .conv { grid-column: 3; }
   .app[data-side="off"] > .conv.folded { grid-column: auto; }
-  .app[data-side="off"] .side { position: absolute; z-index: 40; top: 0; bottom: 0; left: 0; width: var(--side-w, 248px); transform: translate3d(-100%, 0, 0); opacity: 0; visibility: hidden; transition: transform var(--dur-slide-out) var(--ease-in), opacity var(--dur-view-out) var(--ease-out), visibility 0s var(--dur-view-out); }
+  .app[data-side="off"] .side { position: absolute; z-index: 40; top: 0; bottom: 0; left: 0; width: var(--side-w, 248px); transform: translate3d(-100%, 0, 0); opacity: 0; visibility: hidden; transition: transform var(--dur-slide-out) var(--ease-out), opacity var(--dur-view-out) var(--ease-out), visibility 0s var(--dur-view-out); }
   .app[data-side="off"][data-side-peek] .side { transform: translate3d(0, 0, 0); opacity: 1; visibility: visible; box-shadow: 8px 0 30px #0006; transition: transform var(--dur-slide) var(--ease-out), opacity var(--dur-view) var(--ease-out), visibility 0s; }
   /* the peeking list is the full one, whatever the rail looks like at this width */
   .app[data-side="off"] .split-side { display: none; }
@@ -161,7 +161,7 @@ body:has(:is(.office-settings, .office-usage):not([hidden])) .bar-toggle { visib
 }
 @media not all and (max-width: 920px) {
   .app:has(> .conv.folded) { --conv-col: 0px; }
-  .conv.folded { position: absolute; z-index: 40; top: 0; right: 0; bottom: 0; width: var(--conv-track); transform: translate3d(100%, 0, 0); opacity: 0; visibility: hidden; transition: transform var(--dur-slide-out) var(--ease-in), opacity var(--dur-view-out) var(--ease-out), visibility 0s var(--dur-view-out); }
+  .conv.folded { position: absolute; z-index: 40; top: 0; right: 0; bottom: 0; width: var(--conv-track); transform: translate3d(100%, 0, 0); opacity: 0; visibility: hidden; transition: transform var(--dur-slide-out) var(--ease-out), opacity var(--dur-view-out) var(--ease-out), visibility 0s var(--dur-view-out); }
   .app[data-conv-peek] > .conv.folded { transform: translate3d(0, 0, 0); opacity: 1; visibility: visible; box-shadow: -8px 0 30px #0006; transition: transform var(--dur-slide) var(--ease-out), opacity var(--dur-view) var(--ease-out), visibility 0s; }
   .conv.folded .split-conv { display: none; }
 }
@@ -282,7 +282,7 @@ html:has(body.chat-page) { scrollbar-gutter: auto; }
 [data-mood="review"] > .say { background: color-mix(in srgb, var(--review) 20%, var(--surface)); color: var(--review); }
 [data-mood="failed"] .say { background: color-mix(in srgb, var(--bad) 18%, transparent); color: var(--bad); }
 .say .dots { display: inline-flex; gap: 3px; margin-left: 3px; vertical-align: middle; }
-.say .dots i { width: 4px; height: 4px; border-radius: 50%; background: currentColor; animation: dot 1.2s infinite; }
+.say .dots i { width: 4px; height: 4px; border-radius: 50%; background: currentColor; animation: dot 1.2s var(--ease-loop) infinite; }
 .say .dots i:nth-child(2) { animation-delay: 0.2s; }
 .say .dots i:nth-child(3) { animation-delay: 0.4s; }
 @keyframes dot { 0%, 80%, 100% { opacity: 0.25; } 40% { opacity: 1; } }
@@ -742,7 +742,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .tool-trail > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tool-trail > div:last-child { color: var(--soft); }
 .typing[hidden] { display: none; }
-.typing i { width: 5px; height: 5px; border-radius: 50%; background: var(--run); animation: dot 1.2s infinite var(--ease-inout); }
+.typing i { width: 5px; height: 5px; border-radius: 50%; background: var(--run); animation: dot 1.2s infinite var(--ease-loop); }
 .typing i:nth-child(2) { animation-delay: 0.15s; }
 .typing i:nth-child(3) { animation-delay: 0.3s; }
 /* Jump highlight ring animates pure opacity on a pseudo-element instead of per-frame box-shadow repaint. */
@@ -763,7 +763,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .note[data-kind="approval"] .note-detail { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .jump { position: absolute; right: 18px; bottom: 16px; z-index: 4; padding: 7px 14px; border-radius: 99px; background: var(--accent); color: var(--accent-ink); font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; box-shadow: 0 6px 18px #0005; cursor: pointer; opacity: 1; transform: translate3d(0, 0, 0) scale(1); visibility: inherit; transition: opacity var(--dur-pop) var(--ease-out), transform var(--dur-pop) var(--ease-out), visibility 0s; }
-.jump[hidden] { display: inline-block !important; opacity: 0; transform: translate3d(0, var(--shift-md), 0) scale(var(--scale-pop)); visibility: hidden; pointer-events: none; transition: opacity var(--dur-pop-out) var(--ease-out), transform var(--dur-pop-out) var(--ease-in), visibility 0s var(--dur-pop-out); }
+.jump[hidden] { display: inline-block !important; opacity: 0; transform: translate3d(0, var(--shift-md), 0) scale(var(--scale-pop)); visibility: hidden; pointer-events: none; transition: opacity var(--dur-pop-out) var(--ease-out), transform var(--dur-pop-out) var(--ease-out), visibility 0s var(--dur-pop-out); }
 .blank { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 40px; color: var(--muted); font-size: 13px; }
 .blank[hidden] { display: none; }
 .blank strong { color: var(--ink); font-size: 15px; font-weight: 600; margin-bottom: 6px; }
@@ -827,7 +827,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 /* ---- managing history from the office: picks, right-click menu, dialogs ---- */
 .gi.picked { background: color-mix(in srgb, var(--accent) 14%, var(--card)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent); }
 .gi.picked.kbd-active { outline: 1px solid var(--line-strong); outline-offset: -1px; }
-.ctx { position: fixed; z-index: 400; min-width: 168px; padding: 5px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); box-shadow: 0 12px 34px #0007; transform-origin: top left; opacity: 1; visibility: visible; transition: opacity 80ms var(--ease-out), visibility 0s; }
+.ctx { position: fixed; z-index: 400; min-width: 168px; padding: 5px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); box-shadow: 0 12px 34px #0007; transform-origin: top left; opacity: 1; visibility: visible; transition: opacity var(--dur-pop-out) var(--ease-out), visibility 0s; }
 .ctx[data-origin="tr"] { transform-origin: top right; }
 .ctx[data-origin="bl"] { transform-origin: bottom left; }
 .ctx[data-origin="br"] { transform-origin: bottom right; }
@@ -852,7 +852,7 @@ dialog.act::backdrop { background: #0006; }
 .act-buttons button.primary.danger { background: var(--bad); color: #fff; border-color: var(--bad); }
 .gi, .zone.room, .td-row { -webkit-user-select: none; user-select: none; }
 .toast { position: fixed; z-index: 400; left: 50%; bottom: 54px; transform: translate3d(-50%, 0, 0) scale(1); max-width: min(520px, 90vw); padding: 8px 14px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); font-size: 12.5px; box-shadow: 0 10px 30px #0006; opacity: 1; visibility: visible; transition: opacity var(--dur-pop) var(--ease-out), transform var(--dur-pop) var(--ease-out), visibility 0s; }
-.toast[hidden] { display: block !important; opacity: 0; transform: translate3d(-50%, var(--shift-md), 0) scale(var(--scale-pop)); visibility: hidden; pointer-events: none; transition: opacity var(--dur-pop-out) var(--ease-out), transform var(--dur-pop-out) var(--ease-in), visibility 0s var(--dur-pop-out); }
+.toast[hidden] { display: block !important; opacity: 0; transform: translate3d(-50%, var(--shift-md), 0) scale(var(--scale-pop)); visibility: hidden; pointer-events: none; transition: opacity var(--dur-pop-out) var(--ease-out), transform var(--dur-pop-out) var(--ease-out), visibility 0s var(--dur-pop-out); }
 .toast.bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, transparent); }
 
 /* One flat playback bar under the conversation header: who is here, who is speaking, what to do. */
@@ -1000,7 +1000,7 @@ button.pill { border: 0; font-family: inherit; cursor: pointer; }
 .ctx-cli .avatar, .ctx-cli .host-letter { width: 18px; height: 18px; border-radius: 5px; font-size: 10px; }
 .dr-mode { position: relative; isolation: isolate; flex: none; display: flex; align-items: center; gap: 2px; height: 26px; padding: 2px; border-radius: 8px; background: var(--hover); }
 .dr-mode[hidden] { display: none; }
-.dr-mode[data-thumb-ready="1"]::before { content: ""; position: absolute; top: 2px; bottom: 2px; left: 0; width: var(--thumb-w, 0px); border-radius: 6px; background: var(--surface); box-shadow: 0 0 0 1px var(--line); pointer-events: none; z-index: 0; transform: translate3d(var(--thumb-x, 0px), 0, 0); transition: transform var(--dur-in) var(--ease-out); }
+.dr-mode[data-thumb-ready="1"]::before { content: ""; position: absolute; top: 2px; bottom: 2px; left: 0; width: var(--thumb-w, 0px); border-radius: 6px; background: var(--surface); box-shadow: 0 0 0 1px var(--line); pointer-events: none; z-index: 0; transform: translate3d(var(--thumb-x, 0px), 0, 0); transition: transform var(--dur-in) var(--ease-inout), width var(--dur-in) var(--ease-inout); }
 .dr-mode button { position: relative; z-index: 1; display: inline-flex; align-items: center; height: 22px; padding: 0 10px; border-radius: 6px; color: var(--muted); font-size: 11.5px; font-weight: 600; white-space: nowrap; cursor: pointer; transition: color var(--dur-hover) var(--ease-out); }
 .dr-mode button:hover { color: var(--ink); }
 .dr-mode button:active:enabled { background: transparent; }
@@ -1041,7 +1041,7 @@ button.pill { border: 0; font-family: inherit; cursor: pointer; }
 .fh-git[data-tone="closed"] { color: var(--faint); background: color-mix(in srgb, var(--idle) 14%, transparent); }
 .fh-git-branch { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 11px; font-weight: 500; opacity: 0.9; }
 .git-pr-card { position: fixed; z-index: 420; width: min(368px, calc(100vw - 16px)); font-size: 12px; color: var(--ink); opacity: 1; transform: translate3d(0, 0, 0) scale(1); visibility: visible; transition: opacity var(--dur-pop) var(--ease-out), transform var(--dur-pop) var(--ease-out), visibility 0s; }
-.git-pr-card[hidden] { display: block !important; opacity: 0; visibility: hidden; pointer-events: none; transition: opacity var(--dur-pop-out) var(--ease-out), transform var(--dur-pop-out) var(--ease-in), visibility 0s var(--dur-pop-out); }
+.git-pr-card[hidden] { display: block !important; opacity: 0; visibility: hidden; pointer-events: none; transition: opacity var(--dur-pop-out) var(--ease-out), transform var(--dur-pop-out) var(--ease-out), visibility 0s var(--dur-pop-out); }
 .git-pr-card[hidden]::before { pointer-events: none; }
 .git-pr-card[data-side="right"] { transform-origin: left center; }
 .git-pr-card[data-side="right"][hidden] { transform: translate3d(calc(-1 * var(--shift-md)), 0, 0) scale(var(--scale-pop)); }
@@ -1141,7 +1141,7 @@ a.gp-chip:hover { text-decoration: underline; }
 .bot-stage { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--idle); }
 .bot-stage-word { font-size: 11px; color: var(--muted); }
 .bot-member[data-stage="reading"] .bot-stage { background: var(--task); }
-.bot-member[data-stage="working"] .bot-stage { background: var(--run); animation: an-pulse-dot 1.4s infinite var(--ease-inout); }
+.bot-member[data-stage="working"] .bot-stage { background: var(--run); animation: an-pulse-dot 1.4s infinite var(--ease-loop); }
 .bot-member[data-stage="done"] .bot-stage { background: var(--done); }
 .bot-member[data-stage="skipped"] { opacity: 0.6; }
 .bot-member[data-stage="failed"] .bot-stage { background: var(--bad); }

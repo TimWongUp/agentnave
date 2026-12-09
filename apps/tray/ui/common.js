@@ -942,7 +942,7 @@
       { transform: "translateY(-7%) scale(0.97, 1.05)", opacity: 1, offset: 0.48, easing: "cubic-bezier(.5, 0, .75, .4)" },
       { transform: "translateY(-13%) scale(0.02)", opacity: 0 },
     ] },
-    in: { duration: 520, easing: "ease-in-out", frames: [
+    in: { duration: 520, easing: globalThis.ANMotion?.EASE_INOUT ?? "ease-in-out", frames: [
       { transform: "translateY(-14%) scale(0)", opacity: 0 },
       { transform: "translateY(-6%) scale(1.06)", opacity: 1, offset: 0.7 },
       { transform: "translateY(0) scale(1)", opacity: 1 },
@@ -950,15 +950,22 @@
   };
   const canWarp = (name) => videoEnabled(name);
   // Resolves when the move ends. An exit keeps her shrunk a moment longer, until the figure itself is hidden.
+  // A newer warp of the same figure takes over: the earlier one and its pending clean-up stop first.
+  const warps = new WeakMap();
   async function warp(fig, kind) {
     const { duration, easing, frames } = WARP[kind];
+    const earlier = warps.get(fig);
+    if (earlier) { clearTimeout(earlier.timer); earlier.run.cancel(); }
     fig.classList.add("warping");
     const body = fig.querySelector(".fig-b");
     const run = body.animate(frames.map((f) => ({ ...f, transformOrigin: "50% 40%" })), { duration, easing, fill: "forwards" });
+    const mine = { run, timer: 0 };
+    warps.set(fig, mine);
     await run.finished.catch(() => {});
+    if (warps.get(fig) !== mine) return;
     fig.classList.remove("warping");
-    if (kind === "out") setTimeout(() => run.cancel(), 400);
-    else run.cancel();
+    if (kind === "out") mine.timer = setTimeout(() => { run.cancel(); if (warps.get(fig) === mine) warps.delete(fig); }, 400);
+    else { run.cancel(); warps.delete(fig); }
   }
   let videoSync = 0;
   const dirtyVideos = new Set();

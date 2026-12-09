@@ -93,7 +93,10 @@
 .bot-updates h3 { margin: 0 0 4px; font-size: 13px; font-weight: 600; color: var(--muted); }
 .bot-updates p { display: flex; gap: 10px; font-size: 13px; color: var(--muted); }
 
-.bot-toast { position: sticky; bottom: 12px; z-index: 110; width: fit-content; max-width: 100%; margin: 0 auto; padding: 8px 14px; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--surface); box-shadow: 0 8px 24px #0004; font-size: 12.5px; overflow-wrap: anywhere; }
+.bot-toast { position: sticky; bottom: 12px; z-index: 110; width: fit-content; max-width: 100%; margin: 0 auto; padding: 8px 14px; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--surface); box-shadow: 0 8px 24px #0004; font-size: 12.5px; overflow-wrap: anywhere;
+  transition: opacity var(--dur-pop) var(--ease-out), transform var(--dur-pop) var(--ease-out); }
+/* It appears the way the Office's toast does; it does not hold space once dismissed, so it leaves at once. */
+@starting-style { .bot-toast { opacity: 0; transform: translate3d(0, var(--shift-md), 0) scale(var(--scale-pop)); } }
 .bot-toast.bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, transparent); }
 
 dialog.bot-dialog { width: min(560px, 94vw); max-height: 88vh; }

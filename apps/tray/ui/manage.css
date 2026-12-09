@@ -69,7 +69,7 @@ p { margin: 0; }
 .bar-update[data-state="available"]::after { content: ""; position: absolute; top: 4px; right: 4px; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
 .bar-update[data-state="busy"] { color: var(--accent); }
 .bar-update[data-state="failed"] { color: var(--bad); font-weight: 700; }
-.bar-update[data-state="busy"] span { display: block; animation: an-spin 1s linear infinite; }
+.bar-update[data-state="busy"] span { display: block; animation: an-spin .8s linear infinite; }
 .bar-update[data-state="updated"] { color: var(--run, var(--accent)); }
 /* The update dialog, shared by the office and settings (common.js). */
 dialog.upd { width: min(480px, 92vw); max-height: min(640px, 86vh); padding: 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); box-shadow: 0 22px 60px #0009; }
@@ -106,7 +106,7 @@ dialog.upd::backdrop { background: #0006; }
 .upd-row button { padding: 6px 16px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); font-size: 12.5px; }
 .upd-row button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
 .theme { position: relative; isolation: isolate; display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--hover); }
-.theme::before { content: ""; position: absolute; top: 2px; left: 2px; width: 26px; height: 22px; border-radius: 6px; background: var(--surface); box-shadow: 0 0 0 1px var(--line); pointer-events: none; z-index: 0; opacity: 0; transition: transform var(--dur-in) var(--ease-out), opacity var(--dur-hover) var(--ease-out); }
+.theme::before { content: ""; position: absolute; top: 2px; left: 2px; width: 26px; height: 22px; border-radius: 6px; background: var(--surface); box-shadow: 0 0 0 1px var(--line); pointer-events: none; z-index: 0; opacity: 0; transition: transform var(--dur-in) var(--ease-inout), opacity var(--dur-hover) var(--ease-out); }
 .theme:has(> button:nth-child(1)[aria-pressed="true"])::before { opacity: 1; transform: translate3d(0, 0, 0); }
 .theme:has(> button:nth-child(2)[aria-pressed="true"])::before { opacity: 1; transform: translate3d(28px, 0, 0); }
 .theme:has(> button:nth-child(3)[aria-pressed="true"])::before { opacity: 1; transform: translate3d(56px, 0, 0); }

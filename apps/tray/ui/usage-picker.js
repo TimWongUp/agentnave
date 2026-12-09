@@ -153,7 +153,7 @@ window.UsagePicker = (() => {
       const res = renderCalendarGrid(calBox, picker, bounds());
       dayButtons = res.dayButtons;
       paintRange(dayButtons, picker);
-      if (dir) globalThis.ANMotion?.reveal?.(res.grid, { dx: dir * 10, dy: 0, duration: 150 });
+      if (dir) globalThis.ANMotion?.reveal?.(res.grid, { dx: dir * 10, dy: 0, duration: "--dur-out" });
     };
     const place = () => {
       if (pop.hidden) return;

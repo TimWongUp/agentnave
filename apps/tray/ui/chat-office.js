@@ -799,7 +799,7 @@ function renderOffice(c, ctx, n, newGroup) {
     const rec = state.roomRecs.get(r.id);
     if (fullRoom(r)) {
       state.closing.delete(r.id);
-      rec?.fold?.cancel();
+      reopenFold(rec);
     } else if (!state.closing.has(r.id) && rec?.el.isConnected && !newGroup && canAnimate()) {
       state.closing.set(r.id, now + LEAVE_MS);
       rec.fold = foldRoom(rec.el);
@@ -844,6 +844,11 @@ function renderOffice(c, ctx, n, newGroup) {
   walk(!newGroup && state.ready, sat);
 }
 
+// Curves and times come from the shared motion tokens (theme.css), with the same values as fallback.
+const motionEaseOut = () => globalThis.ANMotion?.EASE_OUT ?? "cubic-bezier(0.23, 1, 0.32, 1)";
+const motionEaseInOut = () => globalThis.ANMotion?.EASE_INOUT ?? "cubic-bezier(0.77, 0, 0.175, 1)";
+const motionMs = (name, fallback) => globalThis.ANMotion?.ms?.(name, fallback) ?? fallback;
+
 // After its seats walk back and a pause, an ended room fades out on the compositor (zero per-frame
 // layout), then surviving zones below FLIP smoothly upward when reconcile removes the room.
 function foldRoom(node) {
@@ -853,8 +858,21 @@ function foldRoom(node) {
       { transform: "translate3d(0, 0, 0) scale(1)", opacity: 1 },
       { transform: "translate3d(0, -10px, 0) scale(0.97)", opacity: 0 },
     ],
-    { duration: FOLD_MS, delay: WALK_MS + HOLD_MS, easing: "cubic-bezier(0.4, 0, 1, 1)", fill: "forwards" },
+    { duration: FOLD_MS, delay: WALK_MS + HOLD_MS, easing: motionEaseOut(), fill: "forwards" },
   );
+}
+
+// A room that is fading out and is needed again comes back from the point it had reached, not from a flash of full opacity.
+function reopenFold(rec) {
+  const fold = rec?.fold;
+  if (!fold) return;
+  rec.fold = null;
+  const node = rec.el;
+  if (fold.playState !== "running" || (fold.currentTime ?? 0) <= WALK_MS + HOLD_MS || !node.isConnected) return fold.cancel();
+  const now = getComputedStyle(node);
+  const from = { transform: now.transform, opacity: now.opacity };
+  fold.cancel();
+  node.animate([from, { transform: "translate3d(0, 0, 0) scale(1)", opacity: 1 }], { duration: Math.round(FOLD_MS / 2), easing: motionEaseOut() });
 }
 
 // Desks past the running limit are not drawn: a text list, opened on demand, links to each one.
@@ -968,7 +986,7 @@ function travel(start, end, name) {
     ],
     walks
       ? { duration: WALK_MS, easing: "linear" }
-      : { duration: 900, easing: "cubic-bezier(0.4, 0, 0.2, 1)" },
+      : { duration: 900, easing: motionEaseInOut() },
   ));
   const token = {};
   activeWalks.set(end, token);
@@ -982,7 +1000,7 @@ function travel(start, end, name) {
     if (arrived && end.isConnected && typeof end.animate === "function" && canAnimate()) {
       end.animate(
         [{ opacity: 0.2, transform: "translate3d(0, -2px, 0)" }, { opacity: 1, transform: "translate3d(0, 0, 0)" }],
-        { duration: 120, easing: "cubic-bezier(0.2, 0, 0, 1)" },
+        { duration: motionMs("--dur-hover", 120), easing: motionEaseOut() },
       );
     }
   };
@@ -1002,11 +1020,14 @@ function teleport(start, end, name, a, base) {
   } else if (start.dataset.char === name) ART.warp(start, "out");
   if (end.dataset.char !== name) return;
   end.style.visibility = "hidden";
-  setTimeout(() => {
+  clearTimeout(teleportArrivals.get(end));
+  teleportArrivals.set(end, setTimeout(() => {
+    teleportArrivals.delete(end);
     end.style.visibility = "";
     if (end.isConnected && canAnimate()) ART.warp(end, "in");
-  }, TELEPORT_GAP_MS);
+  }, TELEPORT_GAP_MS));
 }
+const teleportArrivals = new WeakMap(); // the pending arrival of a figure; a newer teleport replaces it
 
 // An envelope travels between two office elements along a smooth parabolic arc with a subtle arrival receipt.
 function fly(kind, from, to, delay) {
@@ -1044,7 +1065,7 @@ function fly(kind, from, to, delay) {
     if (arrived && to.isConnected && to.classList?.contains?.("scene") && typeof to.animate === "function" && canAnimate()) {
       to.animate(
         [{ transform: "scale(1)" }, { transform: "scale(1.018)", offset: 0.4 }, { transform: "scale(1)" }],
-        { duration: 160, easing: "cubic-bezier(0.2, 0, 0, 1)" },
+        { duration: motionMs("--dur-press", 100) + 60, easing: motionEaseOut() },
       );
     }
   };
