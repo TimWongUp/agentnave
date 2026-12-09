@@ -11,6 +11,7 @@
 // waiting on a reload, one failing, one not connected; &copyfail fails the one-click stop/restart).
 // &theme=light|dark picks the appearance. Settings page: &unlisted adds CLI-unlisted pool models.
 // Bots: &noclean has no clean account; &preview refuses bot writes.
+// Scoring page: preview.html?mock&page=score (a running, two finished and an interrupted task); &scores=empty has none.
 (function () {
   const q = new URLSearchParams(location.search);
   const hostScene = q.get("hosts") || "typical";
@@ -1197,8 +1198,71 @@ All checks passed!
     return structuredClone(result);
   }
 
+  // Scoring page (/app/scores): ?scores=empty shows no task; otherwise a running task (one more object every
+  // 700 ms), two finished ones (text, local images) and an interrupted one. `from` is the row count already seen.
+  const SCORE_STARTED = Date.now();
+  const SCORE_TASKS = [
+    { score_id: "score-aaaaaaaaaaaa", kind: "text", total: 48, running: true, rank_by: "quality", age: 0 },
+    { score_id: "score-bbbbbbbbbbbb", kind: "text", total: 60, rank_by: "quality", top_n: 10, age: 3600e3 },
+    { score_id: "score-cccccccccccc", kind: "image", total: 24, rank_by: "quality", top_n: 7, age: 7200e3 },
+    { score_id: "score-dddddddddddd", kind: "text", total: 30, stopped: 12, rank_by: "quality", age: 86400e3 },
+  ];
+  const scoreNoise = (i, salt) => { const x = Math.sin(i * 12.9898 + salt * 78.233) * 43758.5453; return x - Math.floor(x); };
+  const SCORE_TEXTS = ["The new release notes are clear and cover every breaking change.", "Hotel lobby was loud all night; the front desk shrugged when asked to move us.", "短评：电池续航比上一代好很多，但是充电速度没有变化，价格偏贵。", "A long review: " + "The battery lasts well past a full day of heavy use, the camera handles low light better than expected, and the screen is bright outdoors. ".repeat(6)];
+  function scoreRow(task, i) {
+    const image = task.kind === "image";
+    const relevant = scoreNoise(i, 1), quality = scoreNoise(i, 2) * 4, tone = ["formal", "casual", "neutral"][Math.floor(scoreNoise(i, 3) * 3)];
+    const levels = Object.fromEntries([0, 1, 2, 3, 4].map((level) => [String(level), Math.max(0.02, 1 - Math.abs(level - quality) / 3) / 3.4]));
+    const refused = i % 11 === 5;
+    const answers = {
+      relevant: { type: "yes_no", probability: relevant, confidence: 0.6 + scoreNoise(i, 4) * 0.4 },
+      tone: refused ? { type: "choice", error: { code: "refused", message: "The model declined to answer." } }
+        : { type: "choice", choice: tone, probabilities: { formal: 0.2, casual: 0.3, neutral: 0.5, [tone]: 0.8 }, confidence: 0.7 },
+      quality: { type: "score", score: quality, probabilities: levels, confidence: 0.55 + scoreNoise(i, 5) * 0.4 },
+    };
+    const reasons = [], keep = relevant >= 0.3 && quality >= 1.5;
+    if (relevant < 0.3) reasons.push(`relevant: probability ${relevant.toFixed(2)} < 0.3`);
+    if (quality < 1.5) reasons.push(`quality: score ${quality.toFixed(2)} < 1.5`);
+    if (refused) reasons.splice(0, reasons.length, "tone: refused: The model declined to answer.");
+    return {
+      id: String(i + 1), status: refused ? "error" : "scored", answers, reasons,
+      verdict: refused ? "review" : keep ? "keep" : "drop", score: quality,
+      object: image ? { kind: "image", path: `photos/trip/IMG_${String(2040 + i).padStart(4, "0")}.jpg` } : { kind: "text", text: i % 17 === 3 ? SCORE_TEXTS[3] : SCORE_TEXTS[i % 3] },
+    };
+  }
+  function scoreTask(task) {
+    const done = task.running ? Math.min(task.total, Math.floor((Date.now() - SCORE_STARTED) / 700)) : (task.stopped ?? task.total);
+    const rows = Array.from({ length: done }, (_, i) => scoreRow(task, i));
+    const counts = { keep: 0, drop: 0, review: 0 };
+    for (const row of rows) counts[row.verdict]++;
+    const created = new Date(Date.now() - task.age).toISOString();
+    return {
+      rows,
+      task: {
+        score_id: task.score_id, status: task.running ? (done === task.total ? "finished" : "running") : task.stopped ? "interrupted" : "finished",
+        source: { provider: task.kind === "image" ? "openai" : "gemini", model: task.kind === "image" ? "gpt-decision-1" : "gemini-decision-1" },
+        total: task.total, completed: done, counts, errors: rows.filter((row) => row.status === "error").length,
+        created_at: created, updated_at: created, rank_by: task.rank_by, ...(task.top_n ? { top_n: task.top_n } : {}),
+        ...(task.running && done < task.total ? {} : { elapsed_ms: 83000 }),
+      },
+    };
+  }
+  function scoreFetch(path) {
+    if (q.get("scores") === "empty") {
+      if (path === "/app/scores") return { tasks: [] };
+      throw Object.assign(new Error("404"), { status: 404 });
+    }
+    if (path === "/app/scores") return { tasks: SCORE_TASKS.map((task) => scoreTask(task).task) };
+    const m = /^\/app\/scores\/(score-[0-9a-f]{12})(?:\?from=(\d+))?$/.exec(path);
+    const task = m && SCORE_TASKS.find((item) => item.score_id === m[1]);
+    if (!task) throw Object.assign(new Error("404"), { status: 404 });
+    const { rows, task: doc } = scoreTask(task), from = Number(m[2] || 0);
+    return { task: doc, rows: rows.slice(from), next: rows.length, more: false, skipped: 0, truncated: false };
+  }
+
   async function mockFetch(path) {
     await Promise.resolve();
+    if (path === "/app/scores" || path.startsWith("/app/scores/")) return scoreFetch(path);
     if (SCENE === "error") throw Object.assign(new Error("500"), { status: 500 });
     if (path === "/app/stage") return stage();
     if (path === "/app/chats") { const view = chats(); return { ...view, groups: [...view.groups, ...botChats()] }; }

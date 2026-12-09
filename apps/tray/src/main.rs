@@ -34,6 +34,7 @@ mod response;
 mod retired_providers;
 mod review_slots;
 mod rules;
+mod scores;
 mod settings;
 mod stage;
 mod storage;
@@ -491,6 +492,9 @@ impl ProtocolRequest {
             }
             _ if path == "/app/usage" || path.starts_with("/app/usage/") => {
                 usage::request(reader, method, path, self.request.uri().query(), action)
+            }
+            _ if path == "/app/scores" || path.starts_with("/app/scores/") => {
+                scores::request(reader, method, path, self.request.uri().query())
             }
             _ if path.starts_with("/app/git-pr/") => {
                 git_pr::request(app, reader, method, path, action, self.request.body())

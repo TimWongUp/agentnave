@@ -1,9 +1,10 @@
 "use strict";
-// Settings and Usage borrow the office's content area, one at a time; the office, its terminals and its player stay mounted.
+// Settings, Usage and Scoring borrow the office's content area, one at a time; the office, its terminals and its player stay mounted.
 {
   const pages = [
     { prefix: "/settings/", cls: "office-settings", zh: "设置", en: "Settings" },
     { prefix: "/usage/", cls: "office-usage", zh: "用量", en: "Usage" },
+    { prefix: "/score/", cls: "office-score", zh: "打分", en: "Scoring" },
   ].map(page => ({ ...page, frame: null, loaded: false, language: "", pendingSection: null, pendingUninstall: false }));
   const settings = pages[0];
   let receiving = false;

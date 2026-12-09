@@ -107,6 +107,9 @@ impl Reader {
         if let ["usage", resource] = parts.as_slice() {
             return usage_asset(resource);
         }
+        if let ["score", resource] = parts.as_slice() {
+            return score_asset(resource);
+        }
         if let ["manage", resource] = parts.as_slice() {
             return match *resource {
                 "manage.css" => Response::ok("text/css; charset=utf-8", MANAGE_CSS.to_vec()),
@@ -144,6 +147,21 @@ fn usage_asset(resource: &str) -> Response {
         "usage-chart.js" => script(include_bytes!("../../ui/usage-chart.js")),
         "usage-quota.js" => script(include_bytes!("../../ui/usage-quota.js")),
         "quota-format.js" => script(include_bytes!("../../ui/quota-format.js")),
+        _ => Response::not_found(),
+    }
+}
+
+fn score_asset(resource: &str) -> Response {
+    let script = |bytes: &[u8]| Response::ok("text/javascript; charset=utf-8", bytes.to_vec());
+    match resource {
+        "" => page(include_bytes!("../../ui/score.html")),
+        "score.css" => Response::ok(
+            "text/css; charset=utf-8",
+            include_bytes!("../../ui/score.css").to_vec(),
+        ),
+        "score.js" => script(include_bytes!("../../ui/score.js")),
+        "score-logic.js" => script(include_bytes!("../../ui/score-logic.js")),
+        "score-chart.js" => script(include_bytes!("../../ui/score-chart.js")),
         _ => Response::not_found(),
     }
 }
