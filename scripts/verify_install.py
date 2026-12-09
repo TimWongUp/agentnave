@@ -29,6 +29,7 @@ TOOLS = [
     "isolated_dirs",
     "send_to_agent",
     "workspace_board",
+    "score",
 ]
 
 
