@@ -8,7 +8,7 @@ context.window.addEventListener = () => {};
 context.AN = { providerHealth: { names: {} } };
 for (const file of ["settings-state.js", "onboarding-steps.js"])
   vm.runInContext(readFileSync(`${__dirname}/../${file}`, "utf8"), context);
-const { evaluate, autoOpen, startStep } = context.window.ANOnboarding;
+const { evaluate, autoOpen, startStep, modeChanges } = context.window.ANOnboarding;
 
 const host = (id, status, tested = true) => ({ id, label: id, status, tested });
 const boss = (key) => ({ keys: [key], labels: [key] });
@@ -80,6 +80,20 @@ test("the employee step lists installed CLIs and confirmed ones, ticking the con
   };
   const rows = Array.from(evaluate(everything({ members }))[1].rows, (row) => [row.id, row.confirmed, row.installed]);
   assert.deepEqual(rows, [["codex", false, true], ["grok", true, false]]);
+});
+
+test("saving the collaboration step writes only when some boss is not on the pick yet", () => {
+  const bosses = [boss("claude"), boss("codex")];
+  const doc = (document) => ({ document, bosses });
+  assert.equal(modeChanges(doc({ preset: "split" }), "split"), false);
+  assert.equal(modeChanges(doc({ preset: "off" }), "split"), true);
+  // Mixed bosses: picking what one of them is on still brings the other along.
+  assert.equal(modeChanges(doc({ preset: "split", apps: { codex: "meetings" } }), "split"), true);
+  // "Keep current" never writes, even after Settings changed what is on.
+  assert.equal(modeChanges(doc({ preset: "split", apps: { codex: "decision" } }), "decision"), false);
+  assert.equal(modeChanges(doc({ preset: "custom" }), "custom"), false);
+  assert.equal(modeChanges({ document: { preset: "off" }, bosses: [] }, "meetings"), true);
+  assert.equal(modeChanges(doc({ preset: "off" }), null), false);
 });
 
 test("the collaboration step picks splitting work when nothing is on, else what is on", () => {

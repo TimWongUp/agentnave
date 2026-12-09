@@ -4,7 +4,7 @@
 // step reads its state live from the App and saves the way the settings pages do.
 (() => {
   const { h, L, load, post, installService, href } = AN;
-  const { evaluate, autoOpen, startStep } = window.ANOnboarding;
+  const { evaluate, autoOpen, startStep, modeChanges } = window.ANOnboarding;
   const S = AN.settings;
   const SOURCES = {
     status: "/app/status",
@@ -167,16 +167,18 @@
       side);
   }
 
-  const OTHER = {
+  // Labels are built when drawn: the office can switch language without reloading.
+  const otherStatus = (status) => ({
     needs_attention: L("需要处理", "Needs attention"),
     orphaned: L("已卸载但仍有条目", "Uninstalled (entry remains)"),
-  };
+  })[status];
 
   function appRow(row) {
-    if (OTHER[row.status]) {
+    const other = otherStatus(row.status);
+    if (other) {
       return h("li.ob-row", {},
         h("span.ob-pick.is-off", {}, h("span.ob-box"), h("span.ob-icon", { "aria-hidden": "true" }, AN.hostTile(row.mark, row.label)), h("span.ob-name", {}, row.label)),
-        settingsLink("#hosts", `${OTHER[row.status]} ›`));
+        settingsLink("#hosts", `${other} ›`));
     }
     const connected = row.status === "connected";
     return choiceRow(`boss/${row.id}`, row.mark, row.label,
@@ -281,30 +283,36 @@
   }
 
   // ---- step 3: how the boss uses them -------------------------------------------------
-  const MODE_NAMES = {
+  const modeName = (mode) => ({
     split: L("分工协作", "Split work"),
     meetings: L("只开会", "Meetings only"),
     off: L("先不开", "Not yet"),
     decision: L("决策模型", "Decision model"),
     custom: L("自定义", "Custom"),
-  };
-  const MODE_NOTES = {
+  })[mode];
+  const modeNote = (mode) => ({
     split: L("boss 会主动把活派给员工，用到它们的额度", "The boss hands work to employees on its own, using their quota"),
     meetings: L("boss 只拉员工开会，不私下派活", "The boss only holds meetings, with no private delegation"),
     off: L("boss 按自己的习惯做事", "The boss works its own way"),
-  };
+  })[mode];
 
-  // Saved through the orchestration route, which also writes the bosses' rules, and only when the
-  // pick differs from what is on now.
+  // Saved through the orchestration route, which also writes the bosses' rules, and only when some
+  // boss is not on the pick yet. "Keep current" keeps every boss as it is. Once handled the pick is
+  // dropped, so coming back to this step shows what is saved, not an old choice.
   async function saveMode() {
     const fresh = await load(SOURCES.orchestration);
     if (fresh.error) throw new Error(fresh.error);
     data.orchestration = fresh;
     const now = evaluate(data)?.[2];
     const mode = picks.mode;
-    if (!now || now.locked || !mode || mode === now.current) return;
+    if (!now || now.locked || !mode) return;
+    if (!modeChanges(fresh, mode)) {
+      picks.mode = null;
+      return;
+    }
     const modes = Object.fromEntries((fresh.bosses || []).flatMap((boss) => boss.keys.map((key) => [key, mode])));
     const saved = await S.apiPostOrchestration(S.withModes(fresh.document, mode, modes));
+    picks.mode = null;
     await read();
     const failed = saved.failures || [];
     if (failed.length) {
@@ -326,9 +334,9 @@
       input,
       h("span.ob-card-text", {},
         h("span.ob-card-title", {},
-          keep ? L(`保持当前：${MODE_NAMES[mode]}`, `Keep current: ${MODE_NAMES[mode]}`) : MODE_NAMES[mode],
+          keep ? L(`保持当前：${modeName(mode)}`, `Keep current: ${modeName(mode)}`) : modeName(mode),
           mode === "split" ? h("span.ob-tag", {}, L("推荐", "Recommended")) : null),
-        keep ? null : h("span.ob-card-note", {}, MODE_NOTES[mode])));
+        keep ? null : h("span.ob-card-note", {}, modeNote(mode))));
   }
 
   function modesStep(steps) {
@@ -367,7 +375,7 @@
         steps?.[1] ? h("dl.ob-summary", {},
           line("boss", L(`已接入 ${steps[0].connected} 个`, `${steps[0].connected} connected`)),
           line(L("员工", "Employees"), L(`已确认 ${steps[1].count} 个`, `${steps[1].count} confirmed`)),
-          line(L("协作方式", "Collaboration"), steps[2].current === "off" ? L("未开启", "Off") : MODE_NAMES[steps[2].current]),
+          line(L("协作方式", "Collaboration"), steps[2].current === "off" ? L("未开启", "Off") : modeName(steps[2].current)),
           line("Bot", settingsLink("#bots", L("设置 → Bot ›", "Settings → Bot ›")), AN.roleTag("bot"))) : loading(),
         h("p.ob-note", {}, L("角色形象、语音也在设置里随时开。", "Characters and voice are also in Settings any time.")),
       ],

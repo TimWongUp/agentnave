@@ -30,16 +30,19 @@
   }
 
   // The guide runs over the office, from its first step.
-  document.getElementById("btn-onboarding")?.addEventListener("click", async () => {
-    try {
-      await preferences({ onboarding: { state: "active" } });
-    } catch (failure) {
-      return say(failure.message, true);
-    }
+  document.getElementById("btn-onboarding")?.addEventListener("click", () => {
     const path = "/chat/?onboarding";
-    const open = () => { if (!window.AgentNaveSettingsFrame?.navigate(path)) location.href = AN.href(path); };
+    // The state is written only once leaving is settled, so staying put changes nothing.
+    const open = async () => {
+      try {
+        await preferences({ onboarding: { state: "active" } });
+      } catch (failure) {
+        return say(failure.message, true);
+      }
+      if (!window.AgentNaveSettingsFrame?.navigate(path)) location.href = AN.href(path);
+    };
     // Inside the office the page stays loaded; on its own it would lose unsaved edits.
-    if (window.AgentNaveSettingsFrame || !AN.settings?.confirmLeave?.(open)) open();
+    if (window.AgentNaveSettingsFrame || !AN.settings?.confirmLeave?.(open)) void open();
   });
 
   // The saved value arrives in a moment; show what the App does until then.

@@ -78,6 +78,17 @@ window.ANOnboarding = (() => {
     return [boss, employees, modeStep(orchestration, boss.connected)];
   }
 
+  // Whether saving `mode` on step 3 changes anything: "keep current" keeps every boss as it is, and a
+  // mode every boss is already on needs no write. Mixed bosses are brought onto the pick.
+  function modeChanges(orchestration, mode) {
+    const document = orchestration?.document;
+    if (!document || !mode || mode === "decision" || mode === "custom") return false;
+    const bosses = orchestration.bosses || [];
+    return bosses.length
+      ? bosses.some((boss) => AN.settings.bossMode(document, boss) !== mode)
+      : document.preset !== mode;
+  }
+
   // A user who connected a boss and confirmed an employee is already set up.
   const isNewUser = ([boss, employees]) => !boss.connected || !employees.count;
 
@@ -98,5 +109,5 @@ window.ANOnboarding = (() => {
     return open < 0 ? steps.length : open;
   }
 
-  return { evaluate, autoOpen, startStep };
+  return { evaluate, autoOpen, startStep, modeChanges };
 })();
