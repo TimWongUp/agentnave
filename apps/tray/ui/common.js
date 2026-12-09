@@ -321,9 +321,9 @@
     (topBar.querySelector(".bar-end") || topBar).append(h("div.win-ctl", {}, minimize, maximize, close));
   }
 
-  // The bar's right end is in each page's markup, so the nav stays put while its buttons arrive. The theme switch
-  // goes first: the conversation button of the Office page is already there, and stays the last.
   if (root.dataset.embedded !== "true") {
+    // The bar's right end is in each page's markup, so the nav stays put while its buttons arrive. The theme switch
+    // goes first: the conversation button of the Office page is already there, and stays the last.
     const header = document.querySelector("header.bar");
     if (header) (header.querySelector(".bar-end") || header.appendChild(h("div.bar-end"))).prepend(themeSwitch());
   }

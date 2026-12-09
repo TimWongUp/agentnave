@@ -215,7 +215,7 @@ test("a manual isolated cleanup reports how many directories this run removed", 
 test("between 761px and 1100px the sidebar button lays the full list over the 64px rail and back", () => {
   const { h } = dom();
   const chat = source("chat.js");
-  const slice = chat.slice(chat.indexOf("// The workspace column folds away"), chat.indexOf("// The conversation button belongs"));
+  const slice = chat.slice(chat.indexOf("// The workspace column folds away"), chat.indexOf("// A folded column slides over"));
   const doc = {};
   const side = h("aside");
   const toggle = h("button");
