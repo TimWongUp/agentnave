@@ -1,63 +1,96 @@
 /* Settings → Bot. Layout comes from settings-layout.css, colours from theme.css. */
-.bot-group-head { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin: 0 0 8px; min-height: var(--control-height); }
+.bot-group-head { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin: 0 0 8px; min-height: 28px; }
 .bot-group-head > .s-title { margin: 0 auto 0 2px; }
-.bot-group-head button { height: var(--control-height); padding: 0 12px; font-size: 12.5px; }
-.bot-steward-switch { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--soft); cursor: pointer; }
-.bot-steward-setup { grid-column: 1 / -1; }
-.bot-steward-grid { display: flex; flex-direction: column; gap: 8px; }
-.bot-steward-account-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.bot-group-head button { height: 28px; padding: 0 12px; font-size: 13px; }
+.bot-steward-switch { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--ink); cursor: pointer; }
+.bot-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+.bot-cards:empty, .bot-pending:empty, .bot-dream-proposal:empty { display: none; }
+
+/* A bot: portrait, name, one line of what it is, one line of what it runs on; its actions below. */
+.bot-card { position: relative; display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 16px 18px; }
+.bot-card-head { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
+.bot-card-id { display: flex; flex-direction: column; flex: 1; gap: 3px; min-width: 0; }
+.bot-name-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding-right: 60px; }
+.bot-name { min-width: 0; font-size: 15px; font-weight: 600; line-height: 22px; color: var(--ink); overflow-wrap: anywhere; }
+.bot-persona { min-width: 0; font-size: 14px; line-height: 20px; color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bot-meta { min-width: 0; font-size: 13px; line-height: 20px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bot-meta .is-bad { color: var(--bad); }
+.bot-meta .is-warn { color: var(--warn); }
+.bot-avatar { position: relative; display: block; flex: none; width: 44px; height: 44px; overflow: hidden; border-radius: 12px; background: var(--hover); box-shadow: inset 0 0 0 1px var(--line); }
+.bot-avatar .head { display: block; width: 100%; height: 100%; background: center / cover no-repeat; }
+.bot-avatar.is-letter { display: grid; place-items: center; background: color-mix(in srgb, var(--tint) 16%, var(--surface)); color: var(--tint); font-size: 18px; font-weight: 650; }
+.bot-corner { position: absolute; top: 10px; right: 10px; display: flex; gap: 2px; }
+.bot-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: auto; }
+.bot-actions button { height: 28px; padding: 0 12px; font-size: 13px; }
+.bot-actions button.ghost { padding: 0 8px; }
+.bot-room-row .s-label b { font-weight: 600; }
+.bot-room-row .bot-room-members { font-size: 13px; color: var(--muted); }
+.bot-room-row .btn-group { gap: 4px; }
+
+/* The steward, until it is set up: a guide card that spans the grid, then an ordinary bot card. */
+.bot-steward-setup { grid-column: 1 / -1; gap: 12px; padding: 16px 18px 18px; background: color-mix(in srgb, var(--accent) 4%, var(--surface)); border-color: color-mix(in srgb, var(--accent) 16%, var(--line)); }
+.bot-steward-setup .bot-card-head { align-items: center; gap: 8px; }
+.bot-steward-grid { display: flex; flex-direction: column; }
+.bot-steward-grid .bot-field { grid-template-columns: var(--row-label) minmax(0, 1fr); min-height: 44px; font-size: 14px; color: var(--ink); }
+.bot-steward-grid .bot-field > :not(span) { max-width: var(--control-max); }
+.bot-steward-account-row { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 560px; }
+.bot-steward-grid .bot-field > .bot-steward-account-row { max-width: 560px; }
 .bot-steward-account-row select { flex: 1 1 0; min-width: 0; }
 .bot-steward-account-row button { flex: none; }
-.bot-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
-.bot-cards:empty, .bot-pending:empty, .bot-dream-proposal:empty { display: none; }
-.bot-card { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 14px 16px; }
-.bot-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
-.bot-name { margin-right: 4px; font-size: 14px; font-weight: 620; overflow-wrap: anywhere; }
-.bot-persona { min-width: 0; font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bot-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; }
-.bot-actions button { padding: 4px 10px; font-size: 12px; }
-.bot-actions .bot-delete { margin-left: auto; }
-.bot-room-row .s-label b { color: var(--ink); font-weight: 600; }
+.bot-steward-setup .bot-actions { margin-top: 4px; }
+.bot-steward-setup .bot-actions button { height: var(--control-height); padding: 0 16px; font-size: 13px; }
 
-.bot-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 12px; }
-.bot-tabs .segment-btn { border: 1px solid var(--line); }
-.bot-tabs .segment-btn.active { border-color: var(--accent); }
+/* Memory center */
+.bot-tabs { display: flex; flex-wrap: wrap; max-width: 100%; margin: 0 0 14px; }
 .bot-tabs .badge-dot { position: static; }
 .bot-count { display: inline-block; min-width: 17px; margin-left: 6px; padding: 0 5px; border-radius: 99px; background: var(--review); color: var(--bg); font-size: 10.5px; font-weight: 700; line-height: 17px; text-align: center; }
-.bot-memory-body > .s-card { margin-bottom: 12px; }
-.bot-pending-head { padding: 10px var(--row-pad) 4px; border-top: 1px solid var(--line); font-size: 12px; font-weight: 650; color: var(--soft); }
-.bot-pending-head:first-child { border-top: 0; }
-.bot-pending-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; padding: 8px var(--row-pad); }
-.bot-pending-item p { flex: 1 1 260px; min-width: 0; font-size: 12.5px; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.bot-memory-body { display: flex; flex-direction: column; gap: 12px; }
+.bot-memory-body > .s-card { margin: 0; }
+.bot-pending { display: flex; flex-direction: column; gap: 8px; }
+.bot-pending-head { margin: 6px 0 0 2px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.bot-pending-head:first-child { margin-top: 0; }
+.bot-dream-card > .bot-pending-head { margin: 0; padding: 12px var(--row-pad) 0; }
+.bot-pending-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 12px var(--row-pad); }
+.bot-pending-item p { flex: 1 1 260px; min-width: 0; font-size: 14px; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .bot-pending-item p .badge { margin-right: 6px; }
-.bot-pending-item button { padding: 3px 10px; font-size: 12px; }
-.bot-job-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px var(--row-pad); font-size: 12.5px; }
-.bot-dream-card { display: flex; flex-direction: column; gap: 8px; padding-bottom: 10px; }
+.bot-pending-item .btn-group { gap: 6px; }
+.bot-pending-item button { height: 28px; padding: 0 12px; font-size: 13px; }
+.bot-pending-item button.ghost { padding: 0 8px; }
+.bot-job-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px var(--row-pad); font-size: 13px; }
+.bot-dream-card { display: flex; flex-direction: column; gap: 8px; padding-bottom: 12px; }
 .bot-dream-card > p, .bot-dream-card > .btn-group { padding: 0 var(--row-pad); }
 .bot-dream-preview { max-height: 200px; margin: 0 var(--row-pad); padding: 9px 11px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); font: 11.5px/1.55 var(--mono); white-space: pre-wrap; user-select: text; -webkit-user-select: text; }
 
-.bot-card-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px var(--row-pad); }
-.bot-card-bar b { font-size: 12.5px; }
-.bot-card-bar code { font: 11.5px var(--mono); color: var(--muted); }
-.bot-card-bar button { height: var(--control-height); padding: 0 12px; font-size: 12.5px; }
-.bot-card-bar .bot-recall { flex: 1 1 160px; min-width: 0; }
+.bot-card-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px var(--row-pad); }
+.bot-card-bar b { font-size: 14px; font-weight: 600; }
+.bot-card-bar code { font: 12px var(--mono); color: var(--muted); }
+.bot-card-bar button, .bot-card-bar select { height: 28px; padding-top: 0; padding-bottom: 0; font-size: 13px; }
+.bot-card-bar button { padding-left: 12px; padding-right: 12px; }
+.bot-card-bar select { padding-left: 10px; }
+.bot-card-bar .bot-recall { flex: 1 1 160px; min-width: 0; max-width: none; height: 28px; }
 .bot-card-bar .badge-dot { position: static; }
-.bot-card-bar button.needed { border-color: var(--warn); color: var(--warn); }
-.bot-usage { margin-left: auto; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.bot-card-bar button.needed { border-color: transparent; color: var(--warn); }
+.bot-card-bar:not(:has(> :not([hidden]))) { display: none; }
+.bot-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: auto; }
+.bot-tools button:not(.needed) { border-color: transparent; background: transparent; color: var(--muted); }
+.bot-tools button:not(.needed):hover:enabled { background: var(--hover); color: var(--ink); }
+.bot-profile-foot { justify-content: flex-end; border-top: 1px solid var(--line); }
+.bot-profile-foot .bot-usage { margin-right: auto; margin-left: 0; }
+.bot-usage { margin-left: auto; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--muted); }
 .bot-usage.over { color: var(--bad); }
 .bot-meter { height: 3px; background: var(--line); }
 .bot-meter i { display: block; width: 0; height: 100%; background: var(--run); }
 .bot-meter i.over { background: var(--bad); }
-.bot-profile-card textarea.bot-profile { min-height: 160px; border-radius: 0 0 10px 10px; }
+.bot-profile-card textarea.bot-profile { min-height: 160px; border-radius: 0; }
 .bot-facts { max-height: 340px; overflow-y: auto; }
-.bot-facts > p { padding: 10px var(--row-pad); border-top: 1px solid var(--line); }
-.bot-fact { display: flex; align-items: baseline; gap: 10px; padding: 7px var(--row-pad); border-top: 1px solid var(--line); font-size: 12.5px; color: var(--ink); }
+.bot-facts > p { padding: 12px var(--row-pad); border-top: 1px solid var(--line); }
+.bot-fact { display: flex; align-items: baseline; gap: 10px; padding: 10px var(--row-pad); border-top: 1px solid var(--line); font-size: 14px; color: var(--ink); }
 .bot-fact input { align-self: center; margin: 0; }
 .bot-fact time { flex: none; }
 .bot-fact > span:last-child { min-width: 0; overflow-wrap: anywhere; }
-.bot-updates:not(:empty) { padding: 10px var(--row-pad) 12px; border-top: 1px solid var(--line); }
-.bot-updates h3 { margin: 0 0 4px; font-size: 12px; font-weight: 650; color: var(--soft); }
-.bot-updates p { display: flex; gap: 10px; font-size: 12px; color: var(--muted); }
+.bot-updates:not(:empty) { padding: 12px var(--row-pad) 14px; border-top: 1px solid var(--line); }
+.bot-updates h3 { margin: 0 0 4px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.bot-updates p { display: flex; gap: 10px; font-size: 13px; color: var(--muted); }
 
 .bot-toast { position: sticky; bottom: 12px; z-index: 110; width: fit-content; max-width: 100%; margin: 0 auto; padding: 8px 14px; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--surface); box-shadow: 0 8px 24px #0004; font-size: 12.5px; overflow-wrap: anywhere; }
 .bot-toast.bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, transparent); }
@@ -81,6 +114,6 @@ dialog.bot-dialog { width: min(560px, 94vw); max-height: 88vh; }
 .bot-check { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; }
 .bot-export { flex: none; max-height: 150px; margin: 0; padding: 10px 12px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); font: 11.5px/1.55 var(--mono); white-space: pre-wrap; user-select: text; -webkit-user-select: text; }
 @media (max-width: 600px) {
-  .bot-field { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .bot-field, .bot-steward-grid .bot-field { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .bot-cards { grid-template-columns: minmax(0, 1fr); }
 }
