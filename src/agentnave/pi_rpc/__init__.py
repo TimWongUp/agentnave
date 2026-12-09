@@ -202,6 +202,7 @@ class Turn:
                 )
         elif kind == "compaction_start":
             self.compacting = True
+            self.probe_id = None  # an idle probe sent before this is stale
         elif kind == "compaction_end":
             self.compacting = False
             self.rejected_held = 0
@@ -211,6 +212,7 @@ class Turn:
             self.probe_at = 0.0
         elif kind == "agent_start":
             self.settling = False
+            self.probe_id = None
         elif kind == "agent_settled":
             self.settling = True
             self.probe_at = 0.0
@@ -226,7 +228,13 @@ class Turn:
                 and state.get("isCompacting") is not True
                 and not state.get("pendingMessageCount")
             )
-            if idle and not self.pending and not self.held and not self.compacting:
+            if (
+                idle
+                and self.settling
+                and not self.pending
+                and not self.held
+                and not self.compacting
+            ):
                 self.finished = True
             else:
                 self.probe_at = time.monotonic() + _PROBE_RETRY_SECONDS
@@ -253,6 +261,7 @@ class Turn:
             self.started = True
         if disposition == "started":
             self.settling = False  # a run is on its way and ends with its own agent_settled
+            self.probe_id = None
         elif disposition == "handled" and (prompt.steer_id is None or self.settling):
             # Input an extension consumed may start no run and emit no agent_settled.
             self.settling = True

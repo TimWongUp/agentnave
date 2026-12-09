@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -395,3 +396,28 @@ def test_turn_rejects_steer_once_it_has_ended() -> None:
             "reason": "turn already ended",
         }
     ]
+
+
+def test_idle_probe_from_before_a_new_run_does_not_end_the_turn() -> None:
+    sent: list[dict[str, object]] = []
+
+    class Pipe:
+        def send(self, record: dict[str, object]) -> None:
+            sent.append(record)
+
+    turn = Turn(Pipe())  # pyright: ignore[reportArgumentType]
+    turn.started = True
+    turn.event({"type": "agent_settled"})
+    turn.probe(time.monotonic())
+    probe = turn.probe_id
+    assert probe is not None
+    turn.event({"type": "agent_start"})
+    turn.event(
+        {
+            "type": "response",
+            "id": probe,
+            "success": True,
+            "data": {"isStreaming": False, "pendingMessageCount": 0},
+        }
+    )
+    assert turn.finished is False
