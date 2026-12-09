@@ -1191,6 +1191,30 @@ async def test_score_worker_unexpected_exception_marks_error_and_restores_restar
 
 
 @pytest.mark.asyncio
+async def test_score_damaged_status_counts_read_as_fallback(tmp_path: Path) -> None:
+    class _Client:
+        def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> Answers:
+            return {"ok": YesNoAnswer(0.9)}
+
+    from agentnave.score_tasks import PreparedScoreItem
+
+    manager = ScoreManager(tmp_path / "data", progress_interval=0.05)
+    job = manager.start_job(
+        config=DecisionModelConfig("gemini", "gemini-decision-1"),
+        client=_Client(),
+        items=[PreparedScoreItem(index=0, id="1", kind="text", text="only")],
+        questions={"ok": YesNo("ok?")},
+        rules={},
+    )
+    assert await manager.wait(job.score_id, 5.0) is True
+    status_path = Path(manager.payload(job.score_id)["status_path"])
+    status_path.write_text(json.dumps({"total": None, "counts": {"keep": "oops"}}), "utf-8")
+    payload = manager.payload(job.score_id)
+    assert payload["status"] == "finished"
+    assert payload["total"] == 1
+
+
+@pytest.mark.asyncio
 async def test_score_progress_write_failure_retries_on_next_tick(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

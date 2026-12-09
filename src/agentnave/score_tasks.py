@@ -211,27 +211,30 @@ def _payload_from_disk(entry: _FinishedScore) -> ScoreTaskPayload:
         if status_val in ("running", "finished", "cancelled", "interrupted", "error")
         else entry.fallback["status"]
     )
-    payload: ScoreTaskPayload = {
-        "score_id": str(doc.get("score_id", entry.score_id)),
-        "status": status,
-        "reason": "finished",
-        "source": {
-            "provider": str(
-                source_map.get("provider", entry.fallback["source"].get("provider", ""))
-            ),
-            "model": str(source_map.get("model", entry.fallback["source"].get("model", ""))),
-        },
-        "total": int(doc.get("total", entry.fallback["total"])),
-        "completed": int(doc.get("completed", entry.fallback["completed"])),
-        "counts": {
-            "keep": int(counts_map.get("keep", 0)),
-            "drop": int(counts_map.get("drop", 0)),
-            "review": int(counts_map.get("review", 0)),
-        },
-        "errors": int(doc.get("errors", 0)),
-        "results_path": str(doc.get("results_path", entry.results_path)),
-        "status_path": str(entry.status_path),
-    }
+    try:
+        payload: ScoreTaskPayload = {
+            "score_id": str(doc.get("score_id", entry.score_id)),
+            "status": status,
+            "reason": "finished",
+            "source": {
+                "provider": str(
+                    source_map.get("provider", entry.fallback["source"].get("provider", ""))
+                ),
+                "model": str(source_map.get("model", entry.fallback["source"].get("model", ""))),
+            },
+            "total": int(doc.get("total", entry.fallback["total"])),
+            "completed": int(doc.get("completed", entry.fallback["completed"])),
+            "counts": {
+                "keep": int(counts_map.get("keep", 0)),
+                "drop": int(counts_map.get("drop", 0)),
+                "review": int(counts_map.get("review", 0)),
+            },
+            "errors": int(doc.get("errors", 0)),
+            "results_path": str(doc.get("results_path", entry.results_path)),
+            "status_path": str(entry.status_path),
+        }
+    except (TypeError, ValueError, OverflowError):  # a damaged count reads as the fallback
+        return dict(entry.fallback)  # type: ignore[return-value]
     elapsed_ms = doc.get("elapsed_ms")
     if isinstance(elapsed_ms, int) and not isinstance(elapsed_ms, bool):
         payload["elapsed_ms"] = elapsed_ms
