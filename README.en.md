@@ -46,6 +46,10 @@ Claude runs interactively, so its sessions can be resumed in Claude Code. Permis
 
 Pick models for the easy and hard tiers of general exploration and execution in the App (a medium tier can be added), turn on specialists such as interface work, writing or web research as needed, and the boss dispatches by task type and difficulty. An optional image generation seat selects a CLI and its conversation model, which calls its own image service. You can also add a [review before merging](skills/agentnave-review/SKILL.md): how much review a change gets depends on its risk, reviewers read but never edit, and their conclusions are kept as a record.
 
+### 📊 Batch scoring
+
+The boss can hand a batch of text or local images to the source you chose under Settings → Orchestration → Decision model with the `score` tool: yes/no, single-choice and score checks, thresholds that sort each object into kept, dropped or needs review, and an optional top N. The tray's Scoring page shows each task read-only: a grid that fills in object by object, per-check bars for the open object, a histogram of the main score with a threshold slider (dragging only re-filters the page, nothing is scored again), and the top N.
+
 ### 🤝 Continue in another chat
 
 Tell the boss to hand this chat over, then say take over in a new chat. If quota ran out before a note could be written, the new boss can take over that host's session.

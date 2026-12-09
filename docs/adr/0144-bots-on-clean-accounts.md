@@ -15,6 +15,7 @@
 - 修订 [ADR-0031](0031-prompt-only-orchestration.md)、[ADR-0143](0143-layer2-controlled-collab-and-queue.md)：bot 在受控纯数据通道多一个只读 `recall-memory` 原语按需检索历史日志；有团队名单的 bot 另多一个单向派活原语；bot 派出的下级没有 `ask`；其余子代理仍只有 4 个纯数据原语，仍不转派（第 4、8 节）。
 - 补充 [ADR-0142](0142-structured-context-transport-base.md)：bot 在交付头里写下要记录的记忆提案，服务在任务成功后经脱敏分流落盘或送入待审队列（第 4 节）。
 - 沿用：[ADR-0031](0031-prompt-only-orchestration.md)（子代理不接入主 AgentNave MCP）、[ADR-0032](0032-cli-permission-tiers.md)（权限档位）、[ADR-0085](0085-service-managed-isolated-dirs.md)（按检出自动隔离写任务）。
+- 由 [ADR-0149](0149-generic-decision-scorer.md) 补充：托盘新增的只读「打分」页只读数据根 `scores/`，不走私有 STDIO 通道，不调用 MCP，预览版照旧只读。
 
 ## 背景
 

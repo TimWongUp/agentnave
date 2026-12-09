@@ -53,6 +53,11 @@ fn routes_serve_views_and_reject_everything_else() {
     for path in [
         "/manage/manage.css",
         "/manage/theme.css",
+        "/score/",
+        "/score/score.js",
+        "/score/score-logic.js",
+        "/score/score-chart.js",
+        "/score/score.css",
         "/settings/",
         "/settings/settings.js",
         "/settings/settings-frame.js",

@@ -1,0 +1,388 @@
+"use strict";
+// Scoring page: a read-only view of the service's scores/ files through /app/scores. Moving the
+// threshold only filters what is drawn here; nothing is scored again and nothing is written back.
+{
+  const { h, L } = AN;
+  const Logic = window.ScoreLogic, Chart = window.ScoreChart;
+  const PLACEHOLDERS = 120;
+  const LIST_EVERY = 5; // the task list refreshes on every fifth poll, the open task on each
+  const VERDICT_TEXT = () => ({ keep: L("留下", "Kept"), drop: L("淘汰", "Dropped"), review: L("待复核", "Review") });
+  const STATUS_TEXT = () => ({ running: L("进行中", "Running"), finished: L("已完成", "Finished"), cancelled: L("已取消", "Cancelled"), interrupted: L("已中断", "Interrupted"), error: L("出错", "Failed") });
+  const pad = value => String(value).padStart(2, "0");
+
+  const state = {
+    tasks: null, listFailed: false, id: null, picked: false,
+    detail: null, filter: "all", view: "grid", topN: null, mainPick: null,
+    threshold: null, thresholdSet: false, selected: null, tick: 0,
+  };
+  const ui = {};
+  let seq = 0, grid = { sig: "", rendered: 0, nodes: [], tail: [] };
+  let derived = { id: null, count: -1, checks: [] };
+
+  // ---- reading ------------------------------------------------------------------------
+  const rows = () => state.detail?.rows || [];
+  const task = () => (state.detail?.id === state.id ? state.detail.task : null) || state.tasks?.find(item => item.score_id === state.id) || null;
+  function checks() {
+    const all = rows();
+    const id = state.detail?.id || null;
+    if (derived.id !== id || derived.count !== all.length) derived = { id, count: all.length, checks: Logic.checkList(all) };
+    return derived.checks;
+  }
+  const mainKey = () => Logic.mainKey(task(), checks(), state.mainPick);
+  const values = key => rows().map(row => Logic.scoreOf(row, key, task())).filter(value => value != null);
+  function range(key) {
+    const list = values(key);
+    if (!list.length) return null;
+    const min = Math.min(...list), max = Math.max(...list);
+    return { min, max, step: Logic.sliderStep(min, max), list };
+  }
+  const threshold = bounds => (bounds ? (state.thresholdSet ? Logic.clamp(state.threshold, bounds.min, bounds.max) : bounds.min) : 0);
+
+  async function loadList() {
+    try {
+      const data = await AN.load("/app/scores");
+      state.tasks = data.tasks || [];
+      state.listFailed = false;
+      const known = state.tasks.some(item => item.score_id === state.id);
+      if (!known || !state.picked) {
+        const next = (state.tasks.find(item => item.status === "running") || state.tasks[0])?.score_id || null;
+        if (next !== state.id) pick(next, false);
+      }
+    } catch {
+      state.listFailed = true;
+    }
+  }
+
+  async function loadDetail() {
+    const id = state.id, mine = ++seq;
+    if (!id) return;
+    for (;;) {
+      const fresh = state.detail?.id !== id;
+      const from = fresh ? 0 : state.detail.next;
+      let data;
+      try {
+        data = await AN.load(`/app/scores/${id}?from=${from}`);
+      } catch (error) {
+        if (mine === seq && error?.status === 404) state.tasks = (state.tasks || []).filter(item => item.score_id !== id);
+        return;
+      }
+      if (mine !== seq) return;
+      const base = fresh ? { id, rows: [], skipped: 0 } : state.detail;
+      state.detail = {
+        id, task: data.task, rows: Logic.mergeRows(base.rows, data.rows || []), next: data.next,
+        skipped: base.skipped + (data.skipped || 0), truncated: data.truncated === true, more: data.more === true,
+      };
+      render();
+      // A read that did not move on would repeat itself at once.
+      if (!data.more || data.next <= from) return;
+    }
+  }
+
+  const detailPending = () => state.id && (state.detail?.id !== state.id || state.detail.more || state.detail.task?.status === "running");
+  async function tick() {
+    state.tick++;
+    if (state.tasks === null || state.tick % LIST_EVERY === 1) await loadList();
+    if (detailPending()) await loadDetail();
+    render();
+  }
+
+  function pick(id, byUser) {
+    state.id = id;
+    state.picked = byUser || state.picked;
+    state.detail = null; state.filter = "all"; state.view = "grid"; state.topN = null;
+    state.mainPick = null; state.thresholdSet = false; state.selected = null;
+    derived = { id: null, count: -1, checks: [] };
+    seq++;
+  }
+
+  // ---- small pieces -------------------------------------------------------------------
+  const svg = (tag, attrs, ...kids) => {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [key, value] of Object.entries(attrs || {})) node.setAttribute(key, String(value));
+    node.append(...kids);
+    return node;
+  };
+  const imageIcon = () => svg("svg", { class: "s-icon", viewBox: "0 0 20 20", "aria-hidden": "true" },
+    svg("rect", { x: 2.5, y: 3.5, width: 15, height: 13, rx: 2.5 }), svg("circle", { cx: 7, cy: 8, r: 1.5 }), svg("path", { d: "m3.5 15 4.2-4.2 3 3 2-2 3.8 3.8" }));
+  const stamp = iso => {
+    const time = AN.at(iso);
+    if (!time) return "";
+    const date = new Date(time);
+    return `${date.getMonth() + 1}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  };
+  const duration = ms => (ms < 60000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.floor(ms / 60000)}m ${pad(Math.floor((ms % 60000) / 1000))}s`);
+  const fraction = value => `${Math.round(Math.max(0, Math.min(1, value)) * 100)}%`;
+  const fixed = value => String(Number(value.toFixed(2)));
+  const setChecked = (container, value) => {
+    for (const button of container.querySelectorAll("button")) button.setAttribute("aria-checked", String(button.dataset.value === String(value)));
+  };
+  function segment(label, options, onPick) {
+    const root = h("div.s-seg", { role: "radiogroup", "aria-label": label });
+    for (const [value, text] of options) root.append(h("button", { type: "button", role: "radio", "data-value": String(value), "aria-checked": "false" }, text));
+    root.addEventListener("click", event => {
+      const button = event.target?.closest?.("button[data-value]");
+      if (button) onPick(button.dataset.value);
+    });
+    return root;
+  }
+  const bar = (ratio, tone) => {
+    const fill = h("span.s-fill", tone ? { "data-tone": tone } : {});
+    fill.style.width = fraction(ratio);
+    return h("span.s-track", {}, fill);
+  };
+
+  // ---- the open object ----------------------------------------------------------------
+  function checkNode(key, entry, row) {
+    const fail = Logic.failing(row, key);
+    const root = h("div.s-check", { "data-type": entry?.type || "", ...(fail ? { "data-fail": "1" } : {}) });
+    const conf = Logic.confidence(entry?.confidence);
+    const head = h("div.s-check-head", {}, h("span.s-check-key", {}, key));
+    root.append(head);
+    if (entry?.error) {
+      head.append(h("span.s-check-val.bad", {}, entry.error.code || "error"));
+      root.append(h("div.s-check-error", {}, entry.error.message || ""));
+      return root;
+    }
+    if (entry?.type === "yes_no") {
+      head.append(h("span.s-check-val", {}, Logic.percent(entry.probability)));
+      root.append(h("div.s-line", {}, bar(entry.probability || 0)));
+    } else if (entry?.type === "choice") {
+      head.append(h("span.s-check-val", {}, entry.choice ?? "—"));
+      for (const [option, probability] of Object.entries(entry.probabilities || {})) {
+        root.append(h("div.s-line", { ...(option === entry.choice ? { "data-chosen": "1" } : {}) },
+          h("span.s-opt", {}, option), bar(probability), h("span.s-pct", {}, Logic.percent(probability))));
+      }
+    } else if (entry?.type === "score") {
+      head.append(h("span.s-check-val", {}, typeof entry.score === "number" ? fixed(entry.score) : "—"));
+      const levels = Object.entries(entry.probabilities || {}).sort((a, b) => Number(a[0]) - Number(b[0]));
+      for (const [level, probability] of levels) {
+        root.append(h("div.s-line", {}, h("span.s-opt", {}, level), bar(probability), h("span.s-pct", {}, Logic.percent(probability))));
+      }
+    }
+    if (conf) head.append(h("span.s-conf", { title: L("把握度", "Confidence") }, `${L("把握度", "Confidence")} ${conf}`));
+    return root;
+  }
+  function objectNode(row) {
+    if (row.object.kind === "image") return h("div.s-obj.image", {}, imageIcon(), h("span", {}, row.object.path));
+    return h("div.s-obj", {}, row.object.text);
+  }
+  function renderDetail() {
+    const all = rows();
+    const row = state.selected != null ? all[state.selected] : all[all.length - 1];
+    if (!row) { ui.detailRow = null; ui.detail.replaceChildren(); ui.detail.hidden = true; return; }
+    ui.detail.hidden = false;
+    if (ui.detailRow === row) return;
+    ui.detailRow = row;
+    const entries = Object.entries(row.answers || {});
+    ui.detail.replaceChildren(
+      h("div.s-detail-head", {},
+        h("span.s-verdict", { "data-v": row.verdict }, VERDICT_TEXT()[row.verdict]),
+        h("span.s-id", {}, row.id)),
+      objectNode(row),
+      ...(row.reasons?.length ? [h("ul.s-reasons", {}, ...row.reasons.map(reason => h("li", {}, reason)))] : []),
+      h("div.s-checks", {}, ...entries.map(([name, entry]) => checkNode(name, entry, row))),
+    );
+  }
+
+  // ---- grid and ranking ---------------------------------------------------------------
+  function cellNode(row, index, key) {
+    const image = row.object.kind === "image";
+    const value = Logic.scoreOf(row, key, task());
+    const reason = row.verdict === "drop" ? Logic.reasonOf(row) : "";
+    const label = image ? Logic.baseName(row.object.path) : row.object.text;
+    return h("button.s-cell", { type: "button", "data-v": row.verdict, "data-i": index, title: [label, ...(row.reasons || [])].join("\n") },
+      h(`span.s-cell-body${image ? ".image" : ""}${value != null ? ".scored" : ""}`, {}, ...(image ? [imageIcon(), h("span.s-cell-name", {}, label)] : [label])),
+      value != null ? h("span.s-pill", {}, fixed(value)) : null,
+      reason ? h("span.s-cell-reason", {}, reason) : null);
+  }
+  function placeholderNodes(info) {
+    const state_ = info.active ? "pending" : "unfinished";
+    const nodes = Array.from({ length: Math.min(info.count, PLACEHOLDERS) }, () => h("span.s-cell", { "data-v": state_, "aria-hidden": "true" }));
+    if (info.count > PLACEHOLDERS) nodes.push(h("span.s-cell.more", { "data-v": state_ }, `+${info.count - PLACEHOLDERS}`));
+    return nodes;
+  }
+  function renderGrid(key, bounds) {
+    const all = rows(), id = state.detail?.id || "";
+    const sig = `${id}|${state.filter}|${key}`;
+    if (sig !== grid.sig) {
+      ui.grid.replaceChildren();
+      grid = { sig, rendered: 0, nodes: [], tail: [] };
+    }
+    for (const node of grid.tail) node.remove();
+    for (let index = grid.rendered; index < all.length; index++) {
+      if (state.filter !== "all" && all[index].verdict !== state.filter) continue;
+      const node = cellNode(all[index], index, key);
+      ui.grid.append(node);
+      grid.nodes.push({ node, index });
+    }
+    grid.rendered = all.length;
+    const info = Logic.pending(task(), all.length, state.detail?.skipped || 0);
+    grid.tail = state.filter === "all" ? placeholderNodes(info) : [];
+    ui.grid.append(...grid.tail);
+    const cut = threshold(bounds);
+    for (const { node, index } of grid.nodes) {
+      const value = Logic.scoreOf(all[index], key, task());
+      node.classList.toggle("dim", Boolean(bounds) && cut > bounds.min + 1e-9 && !Logic.passes(value, cut));
+      node.classList.toggle("selected", state.selected === index);
+    }
+  }
+  function renderTop(key, bounds) {
+    const limit = state.topN || task()?.top_n || 10;
+    const items = key ? Logic.topRows(rows(), key, task(), threshold(bounds), limit) : [];
+    ui.top.replaceChildren(...(items.length ? items.map((item, place) => {
+      const node = h("button.s-rank", { type: "button", "data-i": item.index },
+        h("span.s-place", {}, String(place + 1)),
+        h("span.s-rank-text", {}, item.row.object.kind === "image" ? Logic.baseName(item.row.object.path) : item.row.object.text),
+        h("span.s-pill", {}, fixed(item.value)));
+      node.classList.toggle("selected", state.selected === item.index);
+      return node;
+    }) : [h("div.s-empty-mini", {}, "—")]));
+  }
+
+  // ---- score distribution -------------------------------------------------------------
+  function renderDistribution(key, bounds) {
+    const scores = checks().filter(check => check.type === "score");
+    ui.dist.hidden = !scores.length;
+    if (!scores.length) return;
+    const names = scores.map(check => check.key).join("\n");
+    if (ui.mainNames !== names) {
+      ui.mainNames = names;
+      ui.mainSelect.replaceChildren(...scores.map(check => h("option", { value: check.key }, check.key)));
+    }
+    ui.mainSelect.value = key || "";
+    ui.mainSelect.hidden = scores.length < 2;
+    ui.mainLabel.textContent = key || "";
+    ui.mainLabel.hidden = scores.length > 1;
+    ui.chart.replaceChildren();
+    ui.slider.disabled = !bounds || bounds.min === bounds.max;
+    if (!bounds) { ui.readout.textContent = L("暂无分数", "No scores yet"); return; }
+    const cut = threshold(bounds);
+    ui.slider.setAttribute("min", String(bounds.min));
+    ui.slider.setAttribute("max", String(bounds.max));
+    ui.slider.setAttribute("step", String(bounds.step));
+    ui.slider.value = String(cut);
+    ui.chart.append(Chart.histogram(Logic.histogram(bounds.list), cut));
+    const above = bounds.list.filter(value => Logic.passes(value, cut)).length;
+    ui.readout.textContent = `≥ ${fixed(cut)} · ${above}/${bounds.list.length}`;
+  }
+
+  // ---- head and toolbar ---------------------------------------------------------------
+  function renderHead() {
+    const tasks = state.tasks || [];
+    const sig = tasks.map(item => `${item.score_id}|${item.completed}/${item.total}|${item.status}`).join(",") + `#${state.id}`;
+    if (ui.headSig !== sig) {
+      ui.headSig = sig;
+      ui.select.replaceChildren(...tasks.map(item => h("option", { value: item.score_id },
+        `${stamp(item.created_at)} · ${item.source.model} · ${item.completed}/${item.total}${item.status === "running" ? ` · ${STATUS_TEXT().running}` : ""}`)));
+      ui.select.value = state.id || "";
+    }
+    const current = task();
+    ui.headRest.hidden = !current;
+    if (!current) return;
+    ui.source.textContent = `${current.source.provider} · ${current.source.model}`;
+    ui.status.textContent = STATUS_TEXT()[current.status] || current.status;
+    ui.status.dataset.status = current.status;
+    ui.progress.replaceChildren(bar(current.total ? current.completed / current.total : 0, current.status), h("span.s-count", {}, `${current.completed}/${current.total}`));
+    ui.elapsed.textContent = current.elapsed_ms != null ? duration(current.elapsed_ms) : "";
+    ui.error.textContent = current.error || "";
+    ui.error.hidden = !current.error;
+  }
+  function renderToolbar() {
+    const current = task();
+    const counts = current?.counts || { keep: 0, drop: 0, review: 0 };
+    const texts = VERDICT_TEXT();
+    const labels = { all: `${L("全部", "All")} ${current?.total ?? 0}`, keep: `${texts.keep} ${counts.keep}`, drop: `${texts.drop} ${counts.drop}`, review: `${texts.review} ${counts.review}` };
+    for (const button of ui.filter.querySelectorAll("button")) button.textContent = labels[button.dataset.value];
+    setChecked(ui.filter, state.filter);
+    setChecked(ui.view, state.view);
+    ui.topSeg.hidden = state.view !== "top";
+    ui.filter.hidden = state.view !== "grid";
+    const sizes = Logic.topChoices(current);
+    if (ui.topSig !== sizes.join(",")) {
+      ui.topSig = sizes.join(",");
+      ui.topSeg.replaceChildren(...sizes.map(size => h("button", { type: "button", role: "radio", "data-value": String(size), "aria-checked": "false" }, String(size))));
+    }
+    setChecked(ui.topSeg, state.topN || current?.top_n || 10);
+    const notes = [];
+    if (state.detail?.skipped) notes.push(L(`已跳过 ${state.detail.skipped} 行损坏数据`, `${state.detail.skipped} damaged lines skipped`));
+    if (state.detail?.truncated) notes.push(L("结果过大，只显示前面一部分", "Large result: only the first part is shown"));
+    ui.note.textContent = notes.join(" · ");
+  }
+
+  function render() {
+    const none = state.tasks !== null && !state.tasks.length, failed = state.tasks === null && state.listFailed;
+    ui.empty.hidden = !(none || failed);
+    ui.empty.textContent = failed ? L("读取失败", "Could not read") : L("还没有打分任务", "No scoring tasks yet");
+    const unavailable = none || state.tasks === null;
+    ui.content.hidden = unavailable;
+    ui.headRoot.hidden = unavailable;
+    if (unavailable) return;
+    renderHead();
+    const key = mainKey(), bounds = key ? range(key) : null;
+    renderToolbar();
+    ui.grid.hidden = state.view !== "grid";
+    ui.top.hidden = state.view !== "top";
+    if (state.view === "grid") renderGrid(key, bounds); else renderTop(key, bounds);
+    renderDistribution(key, bounds);
+    renderDetail();
+  }
+
+  // ---- layout and events --------------------------------------------------------------
+  function build() {
+    const head = document.getElementById("s-head"), body = document.getElementById("s-body");
+    ui.select = h("select.s-task", { "aria-label": L("打分任务", "Scoring task") });
+    ui.source = h("span.s-source");
+    ui.status = h("span.s-status");
+    ui.progress = h("span.s-progress");
+    ui.elapsed = h("span.s-elapsed");
+    ui.headRest = h("div.s-head-rest", {}, h("span.s-chip", {}, h("span.s-k", {}, L("来源", "Source")), ui.source), ui.status, ui.progress, ui.elapsed);
+    ui.headRoot = h("div.s-head-row", {}, ui.select, ui.headRest);
+    ui.error = h("div.s-error", { hidden: true });
+    head.replaceChildren(ui.headRoot, ui.error);
+    ui.headSig = "";
+
+    ui.filter = segment(L("按结果筛选", "Filter by result"), [["all", ""], ["keep", ""], ["drop", ""], ["review", ""]], value => { state.filter = value; render(); });
+    ui.view = segment(L("视图", "View"), [["grid", L("网格", "Grid")], ["top", L("前 N 名", "Top N")]], value => { state.view = value; render(); });
+    ui.topSeg = segment(L("名次数量", "Ranks shown"), [], value => { state.topN = Number(value); render(); });
+    ui.topSig = "";
+    ui.note = h("span.s-note");
+    ui.grid = h("div.s-grid");
+    ui.top = h("div.s-top", { hidden: true });
+    const pickRow = event => {
+      const node = event.target?.closest?.("[data-i]");
+      if (node) { state.selected = Number(node.dataset.i); render(); }
+    };
+    ui.grid.addEventListener("click", pickRow);
+    ui.top.addEventListener("click", pickRow);
+
+    ui.mainSelect = h("select.s-main-select", { "aria-label": L("主分数", "Main score") });
+    ui.mainLabel = h("span.s-main-label");
+    ui.mainNames = "";
+    ui.chart = h("div.s-chart");
+    ui.slider = h("input.s-slider", { type: "range", min: "0", max: "1", step: "0.01", value: "0", "aria-label": L("门槛", "Threshold") });
+    ui.readout = h("span.s-readout");
+    ui.dist = h("section.s-card.s-dist", { hidden: true }, h("div.s-card-head", {}, h("span.s-k", {}, L("主分数", "Main score")), ui.mainLabel, ui.mainSelect), ui.chart, h("div.s-slider-row", {}, ui.slider, ui.readout));
+    ui.detail = h("section.s-card.s-detail", { hidden: true });
+    ui.detailRow = null;
+    ui.content = h("div.s-content", { hidden: true },
+      h("div.s-toolbar", {}, ui.view, ui.filter, ui.topSeg, ui.note),
+      h("div.s-split", {}, h("div.s-main-col", {}, ui.grid, ui.top), h("aside.s-side", {}, ui.dist, ui.detail)));
+    ui.empty = h("div.s-empty", { hidden: true });
+    body.replaceChildren(ui.empty, ui.content);
+
+    ui.select.addEventListener("change", () => { pick(ui.select.value, true); render(); loadDetail(); });
+    ui.mainSelect.addEventListener("change", () => { state.mainPick = ui.mainSelect.value; state.thresholdSet = false; render(); });
+    ui.slider.addEventListener("input", () => { state.threshold = Number(ui.slider.value); state.thresholdSet = true; render(); });
+  }
+
+  build();
+  window.addEventListener("message", event => {
+    if (window.parent !== window && event.source === window.parent && event.data?.type === "agentnave:settings" && event.data.action === "language") {
+      AN.setLanguage(event.data.language);
+      build(); grid = { sig: "", rendered: 0, nodes: [], tail: [] };
+      render();
+    }
+  });
+  render();
+  AN.poll(tick, 1000);
+}
