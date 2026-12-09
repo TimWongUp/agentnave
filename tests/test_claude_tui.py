@@ -2781,13 +2781,11 @@ def test_turn_steer_stale_unconfirmed_does_not_hijack_retry_or_lock_only_backgro
     assert turn.is_steer_confirmed("s-retry") is True
 
 
-def test_answers_drain_and_reject_and_task_notification_and_codebuddy_guards(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+def test_answers_drain_and_reject_and_task_notification_guard(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """V-F5, V-S1, M-Low: drain_and_reject drains multi-chunk stdin before rejecting; system
-    <task-notification> enqueue is explicitly filtered; CodeBuddy rejects direct steer calls."""
-    from agentnave.adapters.codebuddy import CodeBuddyAdapter
-
+    <task-notification> enqueue is explicitly filtered."""
     emitted: list[dict[str, object]] = []
     monkeypatch.setattr("agentnave.claude_tui.turn.emit", emitted.append)
 
@@ -2845,16 +2843,6 @@ def test_answers_drain_and_reject_and_task_notification_and_codebuddy_guards(
         now=2.2,
     )
     assert t_notif.is_steer_confirmed("s-notif")
-
-    # 3) CodeBuddyAdapter blocks direct encode_steer / steer_ack_event calls too.
-    cb = CodeBuddyAdapter()
-    assert cb.supports_steer(InvocationRequest("codebuddy", "hi", tmp_path)) is False
-    with pytest.raises(ValueError, match="does not support live steer"):
-        cb.encode_steer("hi", steer_id="s1", turn_seq=1)
-    assert (
-        cb.steer_ack_event({"type": "agentnave_steer_ack", "steer_id": "s1", "status": "accepted"})
-        is None
-    )
 
 
 def test_round2_state_machine_regressions_r1_r3_r5_r6_and_tool_result_subturn(

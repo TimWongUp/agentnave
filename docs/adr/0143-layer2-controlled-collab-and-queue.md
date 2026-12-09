@@ -3,6 +3,7 @@
 - 状态：部分修订
 - 由 [ADR-0144](0144-bots-on-clean-accounts.md) 修订：bot 在受控通道里多一个只读 `recall-memory` 原语；有团队名单的 bot 另多一个单向派活原语；bot 派出的下级没有 `ask`；轮间续接也用于把下级结果送回上级 bot。
 - 由 [ADR-0146](0146-process-scoped-worker-channel-for-warm-reuse.md) 修订：受控通道凭据改为进程级槽位（`AGENTNAVE_WORKER_AUTH` 替代 `AGENTNAVE_WORKER_TOKEN`，去掉 `AGENTNAVE_WORKER_INVOCATION`），回合结束停用当前绑定、保活进程退出或非保活运行终态彻底销毁，以打通 `WarmPool` 复用并避开 Codex `*TOKEN*` 过滤。
+- 由 [ADR-0148](0148-pi-runs-over-rpc-with-live-steer.md) 补充：`PiAdapter` 改走 `pi --mode rpc` 并声明 `supports_steer=True`。
 - 日期：2026-12-02
 - 修订 [ADR-0019](0019-no-running-messages.md)：新增受控的轮间授权队列与能力声明式实时 `steer`，不向单轮 stdin 硬塞字节。
 - 修订 [ADR-0024](0024-consolidated-tools-and-private-review.md)：新增 `send_to_agent` 与 `workspace_board` 两个 boss MCP 工具，净增工具数严格 ≤ 2。
@@ -13,6 +14,7 @@
 - 修订 [ADR-0121](0121-t3-code-orchestration.md)：T3 编排模式下 `send_to_agent` 限主线程对自己经 `start_bot` 发起的 Bot 使用，子线程在调用入口硬拒绝。
 - 2026-12-04 修订：私聊派发入口按 [ADR-0117](0117-private-dispatch-without-skill.md) 合并。
 - 2026-12-08 修订：第 4 节落地 Codex 原生实时投递、确认与历史写回，开放 T3 主线程和只开会档的 Bot 专用入口；同日二期接入 Claude Code 交互 TUI（[ADR-0056](0056-claude-interactive-runtime.md)）的原生实时引导、弹框互斥与子回合确认；同日三期接入 Antigravity ACP（[ADR-0141](0141-antigravity-runs-over-acp.md)）的并发 `session/prompt` 实时引导与轮间迟到帧过滤。
+- 2026-12-09 修订：第 4 节接入 Pi（[ADR-0148](0148-pi-runs-over-rpc-with-live-steer.md)）与 CodeBuddy 的原生实时引导；不支持实时引导的 CLI 收到 `steer` 时改由服务停轮并在同一会话带消息重开一轮，做法参考 T3 Code（MIT）`apps/server/src/orchestration-v2/CommandPolicy.ts`。
 
 ## 背景
 
@@ -53,8 +55,9 @@
 
 ### 4. 能力声明式实时 `steer` 与动态工具投影（Phase 2D）
 
-- `CodexAdapter`、`ClaudeAdapter` 与 `AntigravityAdapter` 声明 `supports_steer=True`。Codex 侧由 `codex_app_server` 经标准输入接收带 `steer_id` 与进程内轮次的 `agentnave_steer` 帧，调用带 `expectedTurnId` 的原生 `turn/steer`，在终态事件前输出 `agentnave_steer_ack`，轮间空闲时静默丢弃迟到帧。Claude 侧由 `claude_tui` helper 经同一 stdin 管道接收 `agentnave_steer`，在启动中、首条 prompt 未确认、待答原生弹框、画面出现菜单或回合已结束时立即显式拒绝；仅在活跃且无弹框时做 busy 态粘贴清洗（`[user message]\n` 前缀）后投递 PTY，通过规范化正文匹配 transcript 的 `queue-operation(enqueue)` 或后台等待／末刻空闲边界的 `user` 行发出 `agentnave_steer_ack`，并追踪 `absorbed_mid_turn` 与 `dequeue` 后续子回合直至全部完成。Antigravity 侧由 `agy_acp` helper 经同一 stdin 管道接收带 `turn_seq` 的 `agentnave_steer`，在轮次号过期、存在待答原生弹框或仅余无后台工作的收尾静默窗口时立即显式拒绝；其余活跃与后台等待态直接发送新 `session/prompt`（不发 `session/cancel` 以保留工具与子代理），待旧请求交棒 `end_turn`（或在后台等待态无在途旧请求时于写出落管后）发出 `agentnave_steer_ack`，忽略被取代旧请求的响应与错误、保留本回合 `NativeTurn` 基线，并在暖池轮间静默丢弃迟到控制帧。`CodeBuddyAdapter`（走 `--print`）及 DeepSeek、Grok、Pi、ZCode 均为 `supports_steer=False`。
-- 待答原生弹框、等待下级结果与不支持实时投递分别报错；等待下级期间可显式指定 `fallback="queue"`，在委派结束后的任务结算时再处理。所有模式均拒绝直接向 Bot 委派的下级发送消息。
+- `CodexAdapter`、`ClaudeAdapter`、`AntigravityAdapter`、`PiAdapter` 与 `CodeBuddyAdapter` 声明 `supports_steer=True`。Codex 侧由 `codex_app_server` 经标准输入接收带 `steer_id` 与进程内轮次的 `agentnave_steer` 帧，调用带 `expectedTurnId` 的原生 `turn/steer`，在终态事件前输出 `agentnave_steer_ack`，轮间空闲时静默丢弃迟到帧。Claude 侧由 `claude_tui` helper 经同一 stdin 管道接收 `agentnave_steer`，在启动中、首条 prompt 未确认、待答原生弹框、画面出现菜单或回合已结束时立即显式拒绝；仅在活跃且无弹框时做 busy 态粘贴清洗（`[user message]\n` 前缀）后投递 PTY，通过规范化正文匹配 transcript 的 `queue-operation(enqueue)` 或后台等待／末刻空闲边界的 `user` 行发出 `agentnave_steer_ack`，并追踪 `absorbed_mid_turn` 与 `dequeue` 后续子回合直至全部完成。Antigravity 侧由 `agy_acp` helper 经同一 stdin 管道接收带 `turn_seq` 的 `agentnave_steer`，在轮次号过期、存在待答原生弹框或仅余无后台工作的收尾静默窗口时立即显式拒绝；其余活跃与后台等待态直接发送新 `session/prompt`（不发 `session/cancel` 以保留工具与子代理），待旧请求交棒 `end_turn`（或在后台等待态无在途旧请求时于写出落管后）发出 `agentnave_steer_ack`，忽略被取代旧请求的响应与错误、保留本回合 `NativeTurn` 基线，并在暖池轮间静默丢弃迟到控制帧。Pi 侧由 `pi_rpc` helper 驱动 `pi --mode rpc`：空消息、轮次号过期、首条 prompt 未被接受或回合已确认空闲结束时立即显式拒绝；其余发 `prompt` + `streamingBehavior="steer"`，以 Pi 的 `success:true` 回执（`queued`／`started`／`handled`）发出 `agentnave_steer_ack`，`started` 时继续等新一轮结束；压缩期间扣住、被压缩拒收的重发；取消时先 `clear_queue` 再 `abort`（见 ADR-0148）。CodeBuddy 以 `--print --input-format stream-json` 启动，首条任务作为 stream-json 用户帧写入并保持 stdin 打开，插话直接写原生 `control_request{subtype:"steer"}` 帧（`request_id` 即 `steer_id`，不带轮次，由 CLI 自己的 `stale` 判断兜底）；`steered:true` 记为送达，`steered:false`（`idle`／`stale`）与 `subtype:"error"` 均在写入 CLI 缓冲区前判定、记为拒绝；`result` 为终态事件，服务在宽限后停止不会自行退出的进程树，不进暖池。DeepSeek、Grok、ZCode 均为 `supports_steer=False`。
+- **不支持实时引导的 CLI 停轮重发**：`supports_steer=False` 的调用收到 `steer` 时，服务在所有权、运行中、无待答原生弹框、未在等待下级结果的检查通过后，把消息以 `source="steer_restart"` 放到该任务队列最前，经现有取消路径停掉当前调用；结算时队首为 `steer_restart` 的取消照常用同一 `session_id` 续接一轮，原排队项按原顺序带入新一轮。回执 `delivery_status="restarted"`，带 `next_invocation_id`；拿不到可续接的 `session_id` 时回 `delivery_status="voided"` 与原因，并在 `wait` 的 `voided_queue` 中回报。停轮会终止在途命令与后台任务、本轮未完成的回复作废，会话记录保留。同一任务的停轮重发尚在进行时再来的 `steer` 不二次停轮，改为普通排队项。进行中的停轮重发计入 `restart_safe`。`fallback` 不改变停轮重发本身，只在因待答原生弹框或等待下级结果而不停轮时生效。
+- 支持实时引导的 CLI 遇待答原生弹框、等待下级结果分别报错；等待下级期间可显式指定 `fallback="queue"`，在委派结束后的任务结算时再处理。所有模式均拒绝直接向 Bot 委派的下级发送消息。
 - 同步等待确认最多 5.0 秒。写入尝试后超时、断管或终态先到，返回正常回执 `delivery_status="delivery_unknown"`，立即记入 `TaskRecord.steers`。轮次结束前收到匹配的迟到确认时原位更新。此情形绝不自动排队，避免重复执行。
 - 原生明确拒绝（例如轮次已结束）保证未送达，可按 `fallback="queue"` 入队。任务结算等在途 steer 调用完成后才检查队列，保证拒绝后的入队不会错过续接。
 - 确认回执保留 `delivery_status="delivered_to_runtime"`，包含 `steer_id`、`takes_effect`、`accepted_at`、`history_saved` 与下一步指引。历史保存失败仍回报实际投递结果，并返回 `history_saved=False` 和警告；未保存的记录在结算时合并重试。在途投递、待落盘记录均令 `restart_safe=false`。

@@ -196,7 +196,15 @@ def test_adapters_do_not_inject_silent_defaults_or_prompt_additions(
             decoded = cmd.stdin.decode("utf-8")
             if decoded.lstrip().startswith("{"):
                 payload = cast(dict[str, object], json.loads(decoded))
-                assert payload.get("prompt") == prompt, f"{provider} altered prompt: {payload}"
+                if payload.get("type") == "user":
+                    # A stream-json user frame (CodeBuddy) carries the prompt as its only text block.
+                    message = cast(dict[str, object], payload["message"])
+                    blocks = cast(list[dict[str, object]], message["content"])
+                    assert [block.get("text") for block in blocks] == [prompt], (
+                        f"{provider} altered prompt: {payload}"
+                    )
+                else:
+                    assert payload.get("prompt") == prompt, f"{provider} altered prompt: {payload}"
                 assert payload.get("model") is None, f"{provider} set silent model: {payload}"
                 assert payload.get("effort") is None, f"{provider} set silent effort: {payload}"
             else:

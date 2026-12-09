@@ -212,6 +212,8 @@ def test_codebuddy_adapter_only_passes_transport_and_explicit_options(tmp_path: 
     assert prepared.argv == (
         "codebuddy",
         "--print",
+        "--input-format",
+        "stream-json",
         "--output-format",
         "stream-json",
         "--verbose",
@@ -222,7 +224,11 @@ def test_codebuddy_adapter_only_passes_transport_and_explicit_options(tmp_path: 
         "--effort",
         "high",
     )
-    assert prepared.stdin == b"do the task"
+    assert prepared.stdin is not None and prepared.keep_stdin_open and not prepared.keep_alive
+    assert json.loads(prepared.stdin) == {
+        "type": "user",
+        "message": {"role": "user", "content": [{"type": "text", "text": "do the task"}]},
+    }
 
 
 def test_codebuddy_adapter_parses_documented_result_contract() -> None:
@@ -1803,9 +1809,10 @@ def test_terminal_result_survives_invalid_event_discriminators(provider: str) ->
 
 def test_pi_transport_and_explicit_options(tmp_path: Path) -> None:
     adapter = get_adapter("pi")
+    helper = (sys.executable, "-I", "-m", "agentnave.pi_rpc", "--")
     command = adapter.prepare(request(tmp_path, "pi"))
-    assert command.argv == ("pi", "--print", "--mode", "json")
-    assert command.stdin == b"do the task"
+    assert command.argv == (*helper, "pi", "--mode", "rpc")
+    assert command.stdin == b'{"prompt": "do the task"}\n' and command.keep_stdin_open
     resumed = adapter.prepare(
         request(
             tmp_path,
@@ -1815,10 +1822,10 @@ def test_pi_transport_and_explicit_options(tmp_path: Path) -> None:
         )
     )
     assert resumed.argv == (
+        *helper,
         "pi",
-        "--print",
         "--mode",
-        "json",
+        "rpc",
         "--session",
         "native-session",
         "--model",
@@ -1826,7 +1833,7 @@ def test_pi_transport_and_explicit_options(tmp_path: Path) -> None:
         "--thinking",
         "high",
     )
-    assert resumed.stdin == b"\ndo the task"
+    assert resumed.stdin == command.stdin
     with pytest.raises(ValueError, match="unsupported pi options"):
         adapter.prepare(request(tmp_path, "pi", provider_options={"api_key": "secret"}))
 

@@ -738,12 +738,17 @@ async def test_mcp_blocker_interrupts_default_wait_with_bounded_public_output(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _install_fake_claude(tmp_path, monkeypatch)
-    # Later dispatches must use a healthy CLI once Claude reports an auth blocker.
-    executable = "codebuddy.cmd" if os.name == "nt" else "codebuddy"
-    source = tmp_path / ("claude.cmd" if os.name == "nt" else "claude")
-    healthy_cli = tmp_path / executable
-    healthy_cli.write_bytes(source.read_bytes())
-    healthy_cli.chmod(0o755)
+    # Later dispatches must use a healthy CLI once Claude reports an auth blocker. CodeBuddy
+    # reads one stream-json user frame and keeps stdin open after its result.
+    write_fake_cli(
+        tmp_path,
+        "codebuddy",
+        "import json, sys\n"
+        "json.loads(sys.stdin.readline())\n"
+        "print(json.dumps({'type': 'result', 'result': 'OK', 'session_id': 'cb', "
+        "'is_error': False}), flush=True)\n"
+        "sys.stdin.read()\n",
+    )
     async with Client(mcp) as client:
         started = await client.call_tool(
             "start_agent",

@@ -8,7 +8,7 @@ import os
 import shlex
 import sys
 import uuid
-from collections.abc import Generator, Iterable, Sequence
+from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
@@ -142,6 +142,10 @@ class CollabHub:
         self.continuations: dict[str, dict[str, object]] = {}
         self.delegation = BotDelegationCoordinator(conversations, root)
         self.in_flight_steers: dict[str, tuple[int, asyncio.Event]] = {}
+        self._restarting_steers: set[str] = set()
+        # queue_id -> next invocation, read once by the steer that asked for the restart; wait
+        # may consume `continuations` first, so the steer receipt cannot rely on it.
+        self._restart_outcomes: dict[str, str] = {}
         self._boss_bot_invocations: set[str] = set()
 
     def restart_safe(self) -> bool:
@@ -150,6 +154,8 @@ class CollabHub:
             and self.sidecar.restart_safe()
             and self.delegation.restart_safe()
             and not self.in_flight_steers
+            and not self._restarting_steers
+            and not self._restart_outcomes
             and not self._boss_bot_invocations.intersection(
                 self._conversations.manager.active_ids()
             )
@@ -459,12 +465,14 @@ class CollabHub:
         if invocation_id in self.delegation.delegated_invocations:
             raise ValueError("Cannot send directly to a bot's delegated child")
         record, workspace_id, boss_key = self._require_task_owner(invocation_id, manager_session_id)
+        restarting = invocation_id in self._restarting_steers
         if boss_bot_only:
             if not self.is_boss_bot_invocation(invocation_id):
                 raise ValueError(
                     "send_to_agent in this mode only accepts invocations from start_bot"
                 )
-            self._require_running(invocation_id)
+            if not restarting:
+                self._require_running(invocation_id)
         if mode == "cancel_queue":
             voided = self.queue.cancel_all(invocation_id, "cancelled_by_boss")
             return {
@@ -484,7 +492,7 @@ class CollabHub:
                 ask_id=ask_id,
                 message=message,
             )
-        if not boss_bot_only:
+        if not boss_bot_only and not restarting:
             self._require_running(invocation_id)
 
         def enqueue(exc: ValueError | None = None) -> dict[str, object]:
@@ -513,6 +521,16 @@ class CollabHub:
 
         if mode == "queue":
             return enqueue()
+        if not self._conversations.manager.supports_steer(invocation_id):
+            return await self._steer_by_restart(
+                invocation_id=invocation_id,
+                workspace_id=workspace_id,
+                manager_session_id=manager_session_id,
+                boss_key=boss_key,
+                message=message,
+                fallback=fallback,
+                enqueue=enqueue,
+            )
         task_id = self._conversations.task_invocations[invocation_id][1]
         with self._track_in_flight_steer(invocation_id):
             try:
@@ -531,6 +549,88 @@ class CollabHub:
                 raise
             history_saved = self._conversations.save_steer(record, task_id, audit)
         return _steer_receipt(invocation_id, audit, history_saved)
+
+    async def _steer_by_restart(
+        self,
+        *,
+        invocation_id: str,
+        workspace_id: str,
+        manager_session_id: str,
+        boss_key: str,
+        message: str,
+        fallback: Literal["error", "queue"],
+        enqueue: Callable[[ValueError | None], dict[str, object]],
+    ) -> dict[str, object]:
+        if invocation_id in self._restarting_steers:
+            receipt = enqueue(None)
+            receipt["restart_in_progress"] = True
+            receipt["note"] = (
+                "A steer-triggered turn restart is already in progress; "
+                "appended to the normal queue for the turn after the restarted turn."
+            )
+            receipt["next"] = (
+                "Call wait to receive the cancelled turn result, the restarted turn, "
+                "and queued follow-ups."
+            )
+            return receipt
+        try:
+            self._conversations.manager.check_steer_preconditions(
+                invocation_id, require_live_steer=False
+            )
+        except (SteerBlockedByPromptError, SteerAwaitingDelegatesError) as exc:
+            if fallback == "queue":
+                self._require_task_owner(invocation_id, manager_session_id)
+                return enqueue(exc)
+            raise
+        queued = self.queue.enqueue(
+            invocation_id=invocation_id,
+            workspace_id=workspace_id,
+            manager_session_id=manager_session_id,
+            authorized_by=boss_key,
+            message=message,
+            source="steer_restart",
+            front=True,
+        )
+        self._restarting_steers.add(invocation_id)
+        try:
+            await self._conversations.manager.cancel(invocation_id, mark_read=False)
+            await self._conversations.wait_settled(invocation_id)
+        finally:
+            self._restarting_steers.discard(invocation_id)
+            next_invocation_id = self._restart_outcomes.pop(queued.queue_id, None)
+        if next_invocation_id is None:
+            reason = next(
+                (
+                    item.get("reason")
+                    for item in self.queue.peek_voided(invocation_id)
+                    if item.get("queue_id") == queued.queue_id
+                ),
+                None,
+            )
+            return {
+                "invocation_id": invocation_id,
+                "mode": "steer",
+                "delivery_status": "voided",
+                "queue_id": queued.queue_id,
+                "reason": reason or "restart_not_started",
+                "next": (
+                    "The current turn was stopped but could not be restarted with this message; "
+                    "call wait for the cancelled turn result, then start a new task."
+                ),
+            }
+        return {
+            "invocation_id": invocation_id,
+            "mode": "steer",
+            "delivery_status": "restarted",
+            "queue_id": queued.queue_id,
+            "takes_effect": "restarted_turn",
+            "next_invocation_id": next_invocation_id,
+            "authorized_by": queued.authorized_by,
+            "next": (
+                "Current turn was stopped to restart the same session with this message; "
+                "call wait to receive the cancelled turn result and the restarted turn."
+            ),
+        }
 
     def _require_running(self, invocation_id: str) -> None:
         if invocation_id not in self._conversations.manager.active_ids():
@@ -605,121 +705,138 @@ class CollabHub:
         await self.wait_for_steers(invocation_id)
         spec = self.sidecar.take_channel_spec(invocation_id)
         self.revoke_worker_channel(invocation_id)
-        if self.queue.pending_count(invocation_id) == 0:
-            return
-        if result.status != InvocationStatus.SUCCEEDED:
-            self.queue.cancel_all(invocation_id, f"prior_turn_{result.status.value}")
-            return
-        session_id = result.session_id or task.session_id
-        if not session_id:
-            self.queue.cancel_all(invocation_id, "no_resumable_session_id")
-            return
-        self.queue.mark_transitioning(invocation_id)
-        queued = self.queue.pop_next(invocation_id)
-        if queued is None:
-            self.queue.clear_transitioning(invocation_id)
-            return
-        reserved_id: str | None = None
         try:
-            next_request = self._build_continuation_request(
-                record, task, session_id, queued.message
+            if self.queue.pending_count(invocation_id) == 0:
+                return
+            head = self.queue.peek_next(invocation_id)
+            can_continue = result.status == InvocationStatus.SUCCEEDED or (
+                result.status == InvocationStatus.CANCELLED
+                and head is not None
+                and head.source == "steer_restart"
             )
-            worker_env: dict[str, str] | None = None
-            on_turn_complete = on_cancel = None
-            lineage: TaskLineage | None = None
-            if spec is not None:
-                reserved_id = str(uuid.uuid4())
-                ws_id = record.state.manager_session or queued.workspace_id
-                iso_root = Path(task.isolation_path) if task.isolation_path else spec.isolated_root
-                if iso_root is not None and not iso_root.is_dir():
-                    iso_root = None
-                # A team bot keeps its dispatch authority, re-bound to the new run (ADR-0144 §8).
-                delegation = (
-                    replace(
-                        spec.delegation,
-                        wake_result_ids=frozenset(),
-                        root_invocation_id=(
-                            reserved_id
-                            if spec.delegation.depth == 1
-                            else spec.delegation.root_invocation_id
-                        ),
+            if not can_continue:
+                self.queue.cancel_all(invocation_id, f"prior_turn_{result.status.value}")
+                return
+            session_id = result.session_id or task.session_id
+            if not session_id:
+                self.queue.cancel_all(invocation_id, "no_resumable_session_id")
+                return
+            self.queue.mark_transitioning(invocation_id)
+            queued = self.queue.pop_next(invocation_id)
+            if queued is None:
+                self.queue.clear_transitioning(invocation_id)
+                return
+            reserved_id: str | None = None
+            try:
+                next_request = self._build_continuation_request(
+                    record, task, session_id, queued.message
+                )
+                worker_env: dict[str, str] | None = None
+                on_turn_complete = on_cancel = None
+                lineage: TaskLineage | None = None
+                if spec is not None:
+                    reserved_id = str(uuid.uuid4())
+                    ws_id = record.state.manager_session or queued.workspace_id
+                    iso_root = (
+                        Path(task.isolation_path) if task.isolation_path else spec.isolated_root
                     )
-                    if spec.delegation is not None
-                    else None
-                )
-                worker_env = await self.register_worker_channel(
-                    invocation_id=reserved_id,
-                    workspace_id=ws_id,
-                    conversation_id=record.state.id,
-                    allowed_refs=spec.allowed_refs,
-                    isolated_root=iso_root,
-                    bot_memory=spec.bot_memory,
-                    allow_ask=spec.allow_ask,
-                    delegation=delegation,
-                    resume_session=(next_request.provider, session_id),
-                )
-                if delegation is not None:
-                    on_turn_complete, on_cancel = self.delegation.track(
-                        reserved_id,
-                        delegation,
+                    if iso_root is not None and not iso_root.is_dir():
+                        iso_root = None
+                    # A team bot keeps its dispatch authority, re-bound to the new run (ADR-0144 §8).
+                    delegation = (
+                        replace(
+                            spec.delegation,
+                            wake_result_ids=frozenset(),
+                            root_invocation_id=(
+                                reserved_id
+                                if spec.delegation.depth == 1
+                                else spec.delegation.root_invocation_id
+                            ),
+                        )
+                        if spec.delegation is not None
+                        else None
+                    )
+                    worker_env = await self.register_worker_channel(
+                        invocation_id=reserved_id,
                         workspace_id=ws_id,
                         conversation_id=record.state.id,
-                        bot_memory=spec.bot_memory,
+                        allowed_refs=spec.allowed_refs,
                         isolated_root=iso_root,
+                        bot_memory=spec.bot_memory,
                         allow_ask=spec.allow_ask,
-                        task_backed=True,
+                        delegation=delegation,
+                        resume_session=(next_request.provider, session_id),
                     )
-                    lineage = TaskLineage(
-                        invocation_id=reserved_id,
-                        root_invocation_id=delegation.root_invocation_id,
-                        delegation_depth=delegation.depth,
-                        parent_invocation_id=task.parent_invocation_id,
-                        dispatched_by=task.dispatched_by,
-                    )
-            started = self._conversations.start_task(
-                next_request,
-                None,
-                record.state.id,
-                manager_session_id=queued.manager_session_id,
-                manager_workspace=record.state.manager_session,
-                role=task.role,
-                seat=task.seat,
-                access=task.access,
-                reserved_id=reserved_id,
-                worker_channel_env=worker_env,
-                bot=task.bot,
-                bot_dir=task.bot_dir,
-                bot_memory_mode=task.bot_memory_mode,
-                lineage=lineage,
-                on_turn_complete=on_turn_complete,
-                on_cancel=on_cancel,
-            )
-            if reserved_id is not None:
-                self.sidecar.bind_conversation(
-                    started.invocation_id,
-                    started.conversation_id,
-                    workspace_id=record.state.manager_session,
+                    if delegation is not None:
+                        on_turn_complete, on_cancel = self.delegation.track(
+                            reserved_id,
+                            delegation,
+                            workspace_id=ws_id,
+                            conversation_id=record.state.id,
+                            bot_memory=spec.bot_memory,
+                            isolated_root=iso_root,
+                            allow_ask=spec.allow_ask,
+                            task_backed=True,
+                        )
+                        lineage = TaskLineage(
+                            invocation_id=reserved_id,
+                            root_invocation_id=delegation.root_invocation_id,
+                            delegation_depth=delegation.depth,
+                            parent_invocation_id=task.parent_invocation_id,
+                            dispatched_by=task.dispatched_by,
+                        )
+                started = self._conversations.start_task(
+                    next_request,
+                    None,
+                    record.state.id,
+                    manager_session_id=queued.manager_session_id,
+                    manager_workspace=record.state.manager_session,
+                    role=task.role,
+                    seat=task.seat,
+                    access=task.access,
+                    reserved_id=reserved_id,
+                    worker_channel_env=worker_env,
+                    bot=task.bot,
+                    bot_dir=task.bot_dir,
+                    bot_memory_mode=task.bot_memory_mode,
+                    lineage=lineage,
+                    on_turn_complete=on_turn_complete,
+                    on_cancel=on_cancel,
                 )
-                self.delegation.bind_conversation(started.invocation_id, started.conversation_id)
-            self.queue.transfer(invocation_id, started.invocation_id)
-            if self.is_boss_bot_invocation(invocation_id):
-                self._boss_bot_invocations.add(started.invocation_id)
-            self.continuations[invocation_id] = {
-                "next_invocation_id": started.invocation_id,
-                "queue_id": queued.queue_id,
-                "authorized_by": queued.authorized_by,
-                "source": queued.source,
-            }
-        except Exception as exc:
-            if reserved_id is not None:
-                self.delegation.untrack(reserved_id)
-                self.revoke_worker_channel(reserved_id)
-            _LOG.warning("Auto-continuation of queued turn failed for %s: %s", invocation_id, exc)
-            reason = f"auto_resume_failed: {exc}"
-            self.queue.record_voided(invocation_id, [queued.summary(reason=reason)])
-            self.queue.cancel_all(invocation_id, reason)
+                if reserved_id is not None:
+                    self.sidecar.bind_conversation(
+                        started.invocation_id,
+                        started.conversation_id,
+                        workspace_id=record.state.manager_session,
+                    )
+                    self.delegation.bind_conversation(
+                        started.invocation_id, started.conversation_id
+                    )
+                self.queue.transfer(invocation_id, started.invocation_id)
+                if self.is_boss_bot_invocation(invocation_id):
+                    self._boss_bot_invocations.add(started.invocation_id)
+                if queued.source == "steer_restart":
+                    self._restart_outcomes[queued.queue_id] = started.invocation_id
+                self.continuations[invocation_id] = {
+                    "next_invocation_id": started.invocation_id,
+                    "queue_id": queued.queue_id,
+                    "authorized_by": queued.authorized_by,
+                    "source": queued.source,
+                }
+            except Exception as exc:
+                if reserved_id is not None:
+                    self.delegation.untrack(reserved_id)
+                    self.revoke_worker_channel(reserved_id)
+                _LOG.warning(
+                    "Auto-continuation of queued turn failed for %s: %s", invocation_id, exc
+                )
+                reason = f"auto_resume_failed: {exc}"
+                self.queue.record_voided(invocation_id, [queued.summary(reason=reason)])
+                self.queue.cancel_all(invocation_id, reason)
+            finally:
+                self.queue.clear_transitioning(invocation_id)
         finally:
-            self.queue.clear_transitioning(invocation_id)
+            self._restarting_steers.discard(invocation_id)
 
     def _build_continuation_request(
         self,

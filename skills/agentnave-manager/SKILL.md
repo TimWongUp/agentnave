@@ -144,6 +144,6 @@ description: 通过 AgentNave 开会、评审、转交、多个可写任务并�
 
 ## 受控协作、轮间队列与工作区事实板
 
-- **轮间队列与实时引导**：运行中的私聊任务可用 `send_to_agent(mode="queue")` 排队后续指令（前序成功且有可续接 `session_id` 时自动续接，失败/取消/无 `session_id` 时自动作废并在 `wait` 回执回报）；`mode="steer"` 仅在 Adapter 显式声明支持且无待答原生弹框时投递，不支持时可传 `fallback="queue"` 降级入队；`mode="cancel_queue"` 清空队列。
+- **轮间队列与实时引导**：运行中的私聊任务可用 `send_to_agent(mode="queue")` 排队后续指令（前序成功且有可续接 `session_id` 时自动续接，失败/取消/无 `session_id` 时自动作废并在 `wait` 回执回报）；`mode="steer"` 对支持实时插话的 CLI 直接投递当前轮，对不支持实时插话的 CLI 自动停掉当前轮并用同一 `session_id` 带该消息重开一轮（两者在有待答原生弹框或正等下级结果时均不停轮/不投递，与实时插话被拒一样可通过 `fallback="queue"` 改入队；若已有停轮重发在进行中，再发会追加为普通排队项）；`mode="cancel_queue"` 清空队列。
 - **受控信箱回复**：子代理经受控纯数据通道发出的非权限澄清问题以 `worker_ask_pending` 唤醒 `wait`，仅通过 `send_to_agent(mode="reply", ask_id=..., message=...)` 回复，与 `answer_prompt` 物理隔离、绝不可互代。`start_agent` 每项可按需传 `enable_worker_channel=true` 与 `authorized_refs` 白名单。
 - **工作区事实板**：用 `workspace_board` 维护 `proposed`／`confirmed`／`invalidated` 分层事实（每条须带 `evidence_ref`，同 key 冲突并列保留待 boss 裁决）；派发时可传 `board_keys`（具体 key 或 `["*"]`）将已确认事实作为数据边界挂载，交接 `claim` 回执自动附带源工作区事实概览。

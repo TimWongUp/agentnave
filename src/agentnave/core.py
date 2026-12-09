@@ -1515,8 +1515,18 @@ class InvocationManager:
         record.steer_audit.append(entry)
         self._late_steer_ack(invocation_id, entry)
 
+    def check_steer_preconditions(
+        self, invocation_id: str, *, require_live_steer: bool = True
+    ) -> None:
+        record = self._record(invocation_id)
+        self._check_steer_preconditions(
+            record, record.terminal_event, require_live_steer=require_live_steer
+        )
+
     @staticmethod
-    def _check_steer_preconditions(record: _InvocationRecord, turn: asyncio.Event) -> None:
+    def _check_steer_preconditions(
+        record: _InvocationRecord, turn: asyncio.Event, *, require_live_steer: bool = True
+    ) -> None:
         if record.task is None or record.task.done() or record.cancel_event.is_set():
             raise ValueError("invocation has ended or is stopping")
         if record.awaiting_delegates:
@@ -1525,12 +1535,13 @@ class InvocationManager:
             raise SteerBlockedByPromptError(
                 "A native CLI prompt is pending; answer it before sending a live steer"
             )
-        if not record.supports_steer:
-            raise SteerUnsupportedError(
-                f"Provider {record.request.provider} does not declare live steer support"
-            )
-        if record.terminal_event is not turn or turn.is_set():
-            raise SteerRejectedError("Current turn has already ended")
+        if require_live_steer:
+            if not record.supports_steer:
+                raise SteerUnsupportedError(
+                    f"Provider {record.request.provider} does not declare live steer support"
+                )
+            if record.terminal_event is not turn or turn.is_set():
+                raise SteerRejectedError("Current turn has already ended")
         if record.phase == InvocationPhase.STOPPING:
             raise ValueError("invocation has ended or is stopping")
 
@@ -1621,7 +1632,7 @@ class InvocationManager:
             record.steer_audit.append(entry)
             return entry
 
-    async def cancel(self, invocation_id: str) -> InvocationResult:
+    async def cancel(self, invocation_id: str, *, mark_read: bool = True) -> InvocationResult:
         record = self._record(invocation_id)
         record.phase = InvocationPhase.STOPPING
         for prompt in record.prompts.pending():
@@ -1641,7 +1652,8 @@ class InvocationManager:
         result = await self.wait(invocation_id)
         if result is None:
             raise RuntimeError("cancelled invocation did not terminate")
-        record.result_read = True
+        if mark_read:
+            record.result_read = True
         return result
 
     async def shutdown(self) -> None:
