@@ -157,7 +157,7 @@ uv run pytest
 ## 🙏 致谢
 
 - [magpie](https://github.com/yetone/magpie)（MIT）：托盘查看会话的思路、读取 Claude／Codex 会话记录判断 boss 所在应用的做法，以及 Claude 交互终端（`claude_tui`）的兼容加固与运行中实时引导的粘贴前缀／转录队列确认做法。
-- [T3 Code](https://github.com/pingdotgg/t3code)（MIT）：Antigravity ACP（`agy_acp`）协议驱动、后台唤醒判定、并发 `session/prompt` 实时引导与避坑实践，以及 bot、干净账号与各 CLI 换配置目录时的登录隔离做法。
+- [T3 Code](https://github.com/pingdotgg/t3code)（MIT）：Antigravity ACP（`agy_acp`）协议驱动、后台唤醒判定、并发 `session/prompt` 实时引导与避坑实践，Pi RPC 模式（`pi_rpc`）运行中插话的排队确认、压缩期扣住与停止前清队列做法，不支持插话的 CLI 停轮重发的做法，以及 bot、干净账号与各 CLI 换配置目录时的登录隔离做法。
 - [Orca](https://github.com/stablyai/orca)（MIT）：bot 与干净账号设计，以及实时引导与轮后排队分离、当前回合历史落盘的交互语义。
 - [DS-Bot](https://github.com/Fei-Craft/DS-Bot)（Apache-2.0）：bot 预设、长期会话与单向派活叫醒设计参考。
 - [LobeHub Icons](https://github.com/lobehub/lobe-icons)（MIT）：CLI 图标。

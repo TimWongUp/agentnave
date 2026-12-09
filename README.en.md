@@ -167,7 +167,7 @@ workflow and validation requirements. Do not report security vulnerabilities in 
 ## 🙏 Acknowledgements
 
 - [magpie](https://github.com/yetone/magpie) (MIT): viewing sessions from the tray, reading Claude and Codex session records to tell which app a boss chats in, and Claude interactive TUI (`claude_tui`) compatibility hardening plus busy-mode paste prefixing and transcript queue acknowledgement for live steer.
-- [T3 Code](https://github.com/pingdotgg/t3code) (MIT): Antigravity ACP (`agy_acp`) protocol driving, background wakeup tracking, concurrent `session/prompt` live steering and edge-case mitigations, as well as bots, clean accounts, and login isolation when swapping CLI config directories.
+- [T3 Code](https://github.com/pingdotgg/t3code) (MIT): Antigravity ACP (`agy_acp`) protocol driving, background wakeup tracking, concurrent `session/prompt` live steering and edge-case mitigations, Pi RPC mode (`pi_rpc`) live-steer queue acknowledgement, holding messages during compaction, and clearing the queue before stop, restarting the turn to steer CLIs without live steer, as well as bots, clean accounts, and login isolation when swapping CLI config directories.
 - [Orca](https://github.com/stablyai/orca) (MIT): bot and clean-account design, plus separating mid-turn live steer from post-turn queueing and recording steers in the current turn's history.
 - [DS-Bot](https://github.com/Fei-Craft/DS-Bot) (Apache-2.0): bot presets, long-lived sessions, and delegation that wakes the parent with results.
 - [LobeHub Icons](https://github.com/lobehub/lobe-icons) (MIT): CLI icons.
