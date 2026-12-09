@@ -13,6 +13,7 @@ use std::time::Duration;
 
 pub(super) const DEFAULT_SOURCE: &str = "gemini";
 const OLLAMA_URL: &str = "http://127.0.0.1:11434";
+const DECIDER_URL: &str = "http://127.0.0.1:8080";
 const TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 const USER_AGENT: &str = concat!("AgentNave-Tray/", env!("CARGO_PKG_VERSION"));
@@ -36,6 +37,8 @@ pub(super) enum Address {
     None,
     /// May be left out for the default.
     Optional(&'static str),
+    /// May be left out for the default, and must be on this machine.
+    Local(&'static str),
     Required,
 }
 
@@ -51,7 +54,7 @@ pub(super) struct Source {
     recommended: &'static [&'static str],
 }
 
-pub(super) const SOURCES: [Source; 6] = [
+pub(super) const SOURCES: [Source; 8] = [
     Source {
         id: "gemini",
         name_zh: "Google Gemini",
@@ -112,6 +115,27 @@ pub(super) const SOURCES: [Source; 6] = [
         recommended: &[],
     },
     Source {
+        id: "perplexity",
+        name_zh: "Perplexity",
+        name_en: "Perplexity",
+        key: Key::Required,
+        // A versioned name keeps thresholds stable; an alias can move to a newer model.
+        model: Model::Default("pplx-decider-v1.3"),
+        address: Address::None,
+        catalog: false,
+        recommended: &["pplx-decider-v1.3", "pplx-decider-flash-v1.3"],
+    },
+    Source {
+        id: "perplexity_local",
+        name_zh: "本机 Perplexity Decider",
+        name_en: "Local Perplexity Decider",
+        key: Key::None,
+        model: Model::Default("pplx-decider-flash-v1.2"),
+        address: Address::Local(DECIDER_URL),
+        catalog: false,
+        recommended: &["pplx-decider-flash-v1.2"],
+    },
+    Source {
         id: "custom",
         name_zh: "自定义端点",
         name_en: "Custom endpoint",
@@ -137,7 +161,7 @@ impl Source {
 
     pub(super) fn default_address(&self) -> Option<&'static str> {
         match self.address {
-            Address::Optional(address) => Some(address),
+            Address::Optional(address) | Address::Local(address) => Some(address),
             _ => None,
         }
     }
@@ -174,6 +198,7 @@ pub(crate) fn providers() -> Value {
                     "catalog": source.catalog,
                     "custom_url": source.takes_address(),
                     "url_required": matches!(source.address, Address::Required),
+                    "url_local": matches!(source.address, Address::Local(_)),
                     "default_base_url": source.default_address(),
                 })
             })
@@ -258,8 +283,8 @@ pub(super) fn request_key(
 ) -> Result<Option<String>, Failure> {
     match source.id {
         "typesafe" if preview => Err((403, "预览版不使用正式版密钥读取目录".into())),
-        "openrouter" | "custom" if preview => Ok(None),
-        "ollama" => Ok(None),
+        "openrouter" | "custom" | "perplexity" if preview => Ok(None),
+        "ollama" | "perplexity_local" => Ok(None),
         "custom" if saved_address(root, source).as_deref() != Some(base) => Ok(None),
         _ => Ok(super::keys::key_of(root, source.id)),
     }

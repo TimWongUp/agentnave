@@ -1,4 +1,4 @@
-//! decision-seats.json and decision-keys.json (ADR-0087, ADR-0093, ADR-0123): the user's own seat
+//! decision-seats.json and decision-keys.json (ADR-0087, ADR-0093, ADR-0123, ADR-0149): the user's own seat
 //! catalog, the decision source and model, the random-candidates switch and each source's API key.
 //! The App writes them (without the
 //! App, decision-seats.json may be written by hand); the Python service reads them on every call.
@@ -116,6 +116,13 @@ fn validate_source(top: &serde_json::Map<String, Value>) -> Result<(), String> {
         }
         Address::Required => drop(normalize_address(address)?),
         Address::Optional(_) if !address.trim().is_empty() => drop(normalize_address(address)?),
+        Address::Local(_) if !address.trim().is_empty() => {
+            let address = normalize_address(address)?;
+            let url = reqwest::Url::parse(&address).map_err(|_| "决策模型 API 地址无效")?;
+            if !crate::endpoint::is_loopback_url(&url) {
+                return Err(format!("{} 只能使用本机地址", source.id));
+            }
+        }
         _ => {}
     }
     let model = match top.get("decision_model") {
@@ -134,8 +141,9 @@ fn validate_source(top: &serde_json::Map<String, Value>) -> Result<(), String> {
 }
 
 /// decision-seats.json: `{"version": 1, "decision_provider"?: "gemini" | "openai" | "typesafe" |
-/// "openrouter" | "ollama" | "custom", "decision_model"?, "decision_base_url"?: only for "ollama"
-/// and "custom", "random_candidates"?: bool, "seats": [{id, kind, role, description, provider,
+/// "openrouter" | "ollama" | "custom" | "perplexity" | "perplexity_local", "decision_model"?,
+/// "decision_base_url"?: only for "ollama", "custom" and "perplexity_local" (loopback only),
+/// "random_candidates"?: bool, "seats": [{id, kind, role, description, provider,
 /// account?, model, effort?, fallbacks?, access, difficulty}]}`, one seat per difficulty of a card:
 /// `kind` is a group of the role catalog, "custom" or "image". An image seat is a card of one seat,
 /// write access and no difficulty.

@@ -19,10 +19,16 @@ from mcp import Client, StdioServerParameters
 from mcp.server import MCPServer
 from mcp_types import CallToolResult, TextContent
 
-from agentnave import __version__, mcp_runtime, mcp_server, seat_recommendation
+from agentnave import __version__, decision_engine, mcp_runtime, mcp_server, seat_recommendation
 from agentnave.adapters.base import AdapterHooks
 from agentnave.core import SUBAGENT_INSTRUCTIONS, TASK_SEPARATOR
-from agentnave.decision_model import Decision, DecisionError, DecisionQuestion
+from agentnave.decision_model import (
+    Answers,
+    Choice,
+    ChoiceAnswer,
+    DecisionError,
+    DecisionRequest,
+)
 from agentnave.host import Host, HostName
 from agentnave.mcp_projection import without_empty_fields
 from agentnave.mcp_server import mcp
@@ -3638,37 +3644,51 @@ class _FakeDecisionClient:
     """Stands in for the decision model; records what the service would have sent."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        self.result: Decision | DecisionError | None = None
+        self.result: ChoiceAnswer | DecisionError | None = None
         self.delay = 0.0
         self.created: list[tuple[str, tuple[object, ...], dict[str, object]]] = []
+        # One task: its text and candidates, sent as the question "seat".
         self.calls: list[tuple[str, dict[str, str]]] = []
-        # decide_many: the answers to give, in question order, or a failure of the whole request.
-        self.answers: Sequence[Decision | DecisionError] | DecisionError | None = None
+        # Several tasks: the answers to give, in question order, or a failure of the whole request.
+        self.answers: Sequence[ChoiceAnswer | DecisionError] | DecisionError | None = None
         self.batches: list[list[tuple[str, dict[str, str]]]] = []
         # Only the network clients are replaced: source routing, key lookup and endpoints stay real.
         for name in ("GeminiDecisionClient", "OpenAIDecisionClient", "SystemOneDecisionClient"):
-            monkeypatch.setattr(seat_recommendation, name, functools.partial(self._create, name))
+            monkeypatch.setattr(decision_engine, name, functools.partial(self._create, name))
 
     def _create(self, name: str, *args: object, **kwargs: object) -> _FakeDecisionClient:
         self.created.append((name, args, kwargs))
         return self
 
-    def decide(self, text: str, candidates: Mapping[str, str]) -> Decision:
-        self.calls.append((text, dict(candidates)))
-        time.sleep(self.delay)
-        assert self.result is not None, "the decision model must not be called"
-        if isinstance(self.result, DecisionError):
-            raise self.result
-        return self.result
+    @staticmethod
+    def _options(request: DecisionRequest, key: str) -> dict[str, str]:
+        question = request.questions[key]
+        assert isinstance(question, Choice)
+        return dict(question.options)
 
-    def decide_many(self, questions: Sequence[DecisionQuestion]) -> list[Decision | DecisionError]:
-        self.batches.append([(one.text, dict(one.candidates)) for one in questions])
+    def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> Answers:
+        if list(request.questions) == ["seat"]:
+            self.calls.append((request.input, self._options(request, "seat")))
+            time.sleep(self.delay)
+            assert self.result is not None, "the decision model must not be called"
+            if isinstance(self.result, DecisionError):
+                raise self.result
+            return {"seat": self.result}
+        keys = list(request.questions)
+        texts = request.input.split("\n\n[")
+        assert len(texts) == len(keys)
+        self.batches.append(
+            [
+                (text.split("]\n", 1)[1], self._options(request, key))
+                for key, text in zip(keys, texts, strict=True)
+            ]
+        )
         time.sleep(self.delay)
         assert self.answers is not None, "the decision model must not be called"
         if isinstance(self.answers, DecisionError):
             raise self.answers
-        assert len(self.answers) == len(questions)
-        return list(self.answers)
+        assert len(self.answers) == len(keys)
+        return dict(zip(keys, self.answers, strict=True))
 
 
 @pytest.fixture
@@ -3781,7 +3801,7 @@ async def test_own_seats_publish_dispatch_and_recommend_end_to_end(
     ]
     _write_own_seats(seats, image_generation={"provider": "grok", "model": "fixed-image"})
     _write_decision_key()
-    decision.result = Decision(
+    decision.result = ChoiceAnswer(
         "write-b", {"write-b": 0.7, "write-a": 0.2, "write-c": 0.1}, confidence=0.82
     )
     async with Client(mcp) as client:
@@ -3846,7 +3866,7 @@ async def test_own_seats_publish_dispatch_and_recommend_end_to_end(
             "draw-comic": "漫画风格 (image generation) | access: write | cli: claude | model: model-draw-comic",
             "draw-real": "写实: 照片质感的写实人像 (image generation) | access: write | cli: claude | model: model-draw-real",
         }
-        decision.result = Decision("draw-comic", {"draw-comic": 0.6, "write-b": 0.4}, 0.6)
+        decision.result = ChoiceAnswer("draw-comic", {"draw-comic": 0.6, "write-b": 0.4}, 0.6)
         image_picked = _payload((await _recommend(client)).structured_content)
         assert "difficulty" not in image_picked
         assert [
@@ -3918,7 +3938,7 @@ async def test_recommendation_candidates_are_only_what_can_be_dispatched(
             root, "claude", "quota", "model-claude-w", datetime.now(UTC) + timedelta(hours=1)
         )
         provider_health.record(root, "pi", "auth", None, None)
-        decision.result = Decision("codex-w", {"codex-w": 0.9, "grok-w": 0.1}, 0.9)
+        decision.result = ChoiceAnswer("codex-w", {"codex-w": 0.9, "grok-w": 0.1}, 0.9)
         result = _payload((await _recommend(client)).structured_content)
         assert [text for _, sent in decision.calls for text in sent] == ["grok-w", "codex-w"]
         assert (
@@ -3980,7 +4000,7 @@ async def test_recommendation_errors_are_distinguishable_and_never_retried(
             assert failed.is_error and f"{code}: {code} detail" in str(failed.content)
         # One call per request, no retry and no fallback to another seat.
         assert len(decision.calls) == 5
-        decision.result = Decision("not-offered", {}, None)
+        decision.result = ChoiceAnswer("not-offered", {}, None)
         stray = await _recommend(client)
         assert stray.is_error and "bad_response" in str(stray.content)
         # A broken catalog is a configuration error, not "off".
@@ -4027,7 +4047,7 @@ async def test_start_agent_auto_asks_the_decision_model_and_starts_in_one_call(
         ]
     )
     _write_decision_key()
-    decision.result = Decision("write-b", {"write-b": 0.8, "write-a": 0.2}, confidence=0.9)
+    decision.result = ChoiceAnswer("write-b", {"write-b": 0.8, "write-a": 0.2}, confidence=0.9)
     async with Client(mcp) as client:
         tools = await client.list_tools(cache_mode="refresh")
         by_name = {tool.name: tool for tool in tools.tools}
@@ -4186,13 +4206,15 @@ async def test_start_agent_isolates_a_writer_where_another_of_the_boss_writes(
         ]
     )
     _write_decision_key()
-    pick = Decision("write-a", {"write-a": 1.0}, 1.0)
-    read = Decision("read-c", {"read-c": 1.0}, 1.0)
+    pick = ChoiceAnswer("write-a", {"write-a": 1.0}, 1.0)
+    read = ChoiceAnswer("read-c", {"read-c": 1.0}, 1.0)
     one, two = (_light_repo(tmp_path / name) for name in ("one", "two"))
     plain = tmp_path / "plain"
     plain.mkdir()
 
-    async def run(answers: list[Decision], tasks: list[dict[str, object]]) -> list[dict[str, Any]]:
+    async def run(
+        answers: list[ChoiceAnswer], tasks: list[dict[str, object]]
+    ) -> list[dict[str, Any]]:
         decision.answers = answers
         result = await client.call_tool("start_agent", {"tasks": tasks})
         assert not result.is_error, result.content
@@ -4337,7 +4359,7 @@ async def test_decision_model_receives_the_brief_and_forwarded_head(
         [_own_seat("write-a", "claude", "write"), _own_seat("write-b", "claude", "write")]
     )
     _write_decision_key()
-    decision.result = Decision("write-a", {"write-a": 1.0}, 1.0)
+    decision.result = ChoiceAnswer("write-a", {"write-a": 1.0}, 1.0)
     prompt = "START" + "x" * 3000 + "MIDDLE" + "y" * 1000 + "END"
     async with Client(mcp) as client:
         earlier = await _start_and_wait(client, cwd=str(tmp_path), seat="write-b")
@@ -4362,7 +4384,7 @@ async def test_decision_model_receives_the_brief_and_forwarded_head(
             assert added not in text + json.dumps(sent)
         # A batch uses the same briefs as single-task dispatch.
         decision.calls.clear()
-        decision.answers = [Decision("write-a", {"write-a": 1.0}, 1.0)] * 2
+        decision.answers = [ChoiceAnswer("write-a", {"write-a": 1.0}, 1.0)] * 2
         batch = await client.call_tool(
             "start_agent",
             {
@@ -4425,7 +4447,7 @@ async def test_start_agent_auto_never_starts_when_the_decision_fails(
             await refused(f"{code}: detail")
         assert len(decision.calls) == 5  # no retry, no fallback to another seat
         # The decision picked the host's own CLI: its seat is named, nothing starts.
-        decision.result = Decision("codex-w", {"codex-w": 0.9}, 0.9)
+        decision.result = ChoiceAnswer("codex-w", {"codex-w": 0.9}, 0.9)
         native = _payload(
             (await client.call_tool("start_agent", dispatch_args(arguments))).structured_content
         )
@@ -4470,7 +4492,7 @@ async def test_start_agent_auto_refuses_conflicting_arguments_before_any_decisio
 async def test_a_slow_decision_does_not_block_other_calls(decision: _FakeDecisionClient) -> None:
     _write_own_seats([_own_seat("a", "claude", "write"), _own_seat("b", "grok", "write")])
     _write_decision_key()
-    decision.result = Decision("a", {"a": 0.6, "b": 0.4}, 0.6)
+    decision.result = ChoiceAnswer("a", {"a": 0.6, "b": 0.4}, 0.6)
     decision.delay = 1.0
     order: list[str] = []
     async with Client(mcp) as client:
@@ -4576,9 +4598,9 @@ async def test_start_agent_chooses_every_seat_in_one_decision_request(
     )
     _write_decision_key()
     decision.answers = [
-        Decision("write-a", {"write-a": 0.8, "write-b": 0.2}, 0.8),
-        Decision("read-d", {"read-c": 0.4, "read-d": 0.6}, 0.6),
-        Decision("write-b", {"write-a": 0.3, "write-b": 0.7}, 0.7),
+        ChoiceAnswer("write-a", {"write-a": 0.8, "write-b": 0.2}, 0.8),
+        ChoiceAnswer("read-d", {"read-c": 0.4, "read-d": 0.6}, 0.6),
+        ChoiceAnswer("write-b", {"write-a": 0.3, "write-b": 0.7}, 0.7),
     ]
     async with Client(mcp) as client:
         tools = await client.list_tools(cache_mode="refresh")
@@ -4648,8 +4670,8 @@ async def test_one_task_that_cannot_start_does_not_stop_the_others(
     _write_decision_key()
     decision.answers = [
         DecisionError("bad_response", "The decision model chose no listed seat."),
-        Decision("codex-w", {"codex-w": 0.9}, 0.9),
-        Decision("write-b", {"write-b": 0.8, "write-a": 0.2}, 0.8),
+        ChoiceAnswer("codex-w", {"codex-w": 0.9}, 0.9),
+        ChoiceAnswer("write-b", {"write-b": 0.8, "write-a": 0.2}, 0.8),
     ]
     async with Client(mcp) as client:
         result = await client.call_tool(
@@ -4698,7 +4720,7 @@ async def test_a_task_without_candidates_is_left_out_of_the_decision_request(
         [_own_seat("write-a", "claude", "write"), _own_seat("write-b", "claude", "write")]
     )
     _write_decision_key()
-    decision.answers = [Decision("write-a", {"write-a": 1.0}, 1.0)] * 2
+    decision.answers = [ChoiceAnswer("write-a", {"write-a": 1.0}, 1.0)] * 2
     async with Client(mcp) as client:
         result = await client.call_tool(
             "start_agent",
@@ -5011,7 +5033,7 @@ async def test_start_agent_spreads_a_batch_over_accounts_as_they_fill(
             _own_seat("b", "claude", "read", difficulty="hard"),
         ]
     )
-    decision.answers = [Decision("a", {"a": 0.9}, confidence=0.9)] * 3
+    decision.answers = [ChoiceAnswer("a", {"a": 0.9}, confidence=0.9)] * 3
     one = {"access": "read", "prompt": "sleep"}
     async with Client(mcp) as client:
         result = await client.call_tool(
@@ -5050,7 +5072,7 @@ async def test_start_agent_takes_batches_in_every_mode_with_per_item_seats(
         assert decision.batches == [] and decision.calls == []
         await _finish(client, found)
 
-        # Decision mode: only the items without a seat or provider go to the decision model,
+        # ChoiceAnswer mode: only the items without a seat or provider go to the decision model,
         # in one request; a named seat and a named CLI start as they would alone.
         _write_own_seats(
             [
@@ -5060,7 +5082,7 @@ async def test_start_agent_takes_batches_in_every_mode_with_per_item_seats(
             ]
         )
         _write_decision_key()
-        decision.answers = [Decision("a", {"a": 1.0}, 1.0)]
+        decision.answers = [ChoiceAnswer("a", {"a": 1.0}, 1.0)]
         result = await client.call_tool(
             "start_agent",
             {
@@ -5701,7 +5723,7 @@ async def test_decision_random_candidates_dispatch_resume_and_scope(
         )
     )
     _write_own_seats([task_seat, image_seat])
-    decision.result = Decision("write-mix", {"write-mix": 0.9}, confidence=0.9)
+    decision.result = ChoiceAnswer("write-mix", {"write-mix": 0.9}, confidence=0.9)
 
     async with Client(mcp) as client:
         # Switch off (omitted): always picks the first usable choice in order, no seat_fallback.
@@ -5815,7 +5837,7 @@ async def test_decision_random_candidates_dispatch_resume_and_scope(
 
         # Drawing position 0 still reports random=True so boss distinguishes it from ordered pick;
         # start_agent reconciles native vs started per task when a native candidate is drawn.
-        decision.answers = [Decision("write-mix", {"write-mix": 0.9}, confidence=0.9)]
+        decision.answers = [ChoiceAnswer("write-mix", {"write-mix": 0.9}, confidence=0.9)]
         monkeypatch.setattr(seat_fallbacks, "choose_index", pick_from_draws)
         batch = _payload(
             (
@@ -6020,7 +6042,7 @@ async def test_decision_random_candidates_avoids_in_use_and_keeps_resume(
 
         # start_agent with the same seat sequentially registers each started task as in use,
         # spreading the batch across distinct models even when choose_index always returns 0.
-        decision.answers = [Decision("read-mix", {"read-mix": 0.9}, confidence=0.9)] * 3
+        decision.answers = [ChoiceAnswer("read-mix", {"read-mix": 0.9}, confidence=0.9)] * 3
         batch = _payload(
             (
                 await client.call_tool(
@@ -6909,7 +6931,7 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
         assert "explorer-easy" in str(unknown_fixed.content)
         assert "worker-easy" in str(unknown_fixed.content)
 
-        # 1. Decision mode: list_tools hides start_agent and publishes decision T3 tools.
+        # 1. ChoiceAnswer mode: list_tools hides start_agent and publishes decision T3 tools.
         _write_orch("decision")
         tools = {tool.name: tool for tool in (await client.list_tools(cache_mode="refresh")).tools}
         assert "start_agent" not in tools and "start_agents" not in tools
@@ -7040,7 +7062,9 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
 
         # 6. With decision key: mixed batch (auto write + explicit review + unavailable review).
         _write_decision_key()
-        decision.answers = [Decision("worker-hard", {"worker-hard": 0.9, "worker-easy": 0.1}, 0.9)]
+        decision.answers = [
+            ChoiceAnswer("worker-hard", {"worker-hard": 0.9, "worker-easy": 0.1}, 0.9)
+        ]
         batch_res = await client.call_tool(
             "recommend_seat",
             {
@@ -7064,7 +7088,7 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
         assert r1["candidates"][0]["target"]["options"] == []
         assert r2["status"] == "unavailable" and r2["seat"] == "review-verify"
         assert r2["earliest_reset_at"] == future_a  # earliest of future_a and future_b
-        # Decision model saw only usable write seats (write-dead excluded).
+        # ChoiceAnswer model saw only usable write seats (write-dead excluded).
         assert len(decision.batches) == 1
         assert set(decision.batches[0][0][1]) == {"worker-easy", "worker-hard"}
 

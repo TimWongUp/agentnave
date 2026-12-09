@@ -1,4 +1,5 @@
-"""Shared HTTP transport, error mapping, and keyed choice helpers for decision clients."""
+"""The service's one outbound HTTP module: transport, error mapping, and the keyed wire format
+(questions as an object by key) that Gemini, System One and Perplexity share (ADR-0149)."""
 
 from __future__ import annotations
 
@@ -8,24 +9,24 @@ import math
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from typing import Any, cast
 
-from agentnave.decision_model import Decision, DecisionError, DecisionQuestion
+from agentnave.decision_model import (
+    Answer,
+    Answers,
+    Choice,
+    ChoiceAnswer,
+    DecisionError,
+    DecisionRequest,
+    Question,
+    Score,
+    ScoreAnswer,
+    YesNo,
+    YesNoAnswer,
+)
 from agentnave.decision_sources import is_loopback_host
 
-QUESTION = "seat"
-INSTRUCTIONS = (
-    "Pick the seat best suited to the task. Seats are described by specialty, difficulty and "
-    "access. Choose the specialty from what the task mainly delivers, and the lowest difficulty "
-    "that can get the task done: a higher difficulty costs more and runs slower, and the "
-    "manager redispatches one level up when a seat falls short. A long task text, many files "
-    "involved, or words such as 'difficulty' or 'the hard part' in the text are never by "
-    "themselves a reason to choose hard. A specialty may not offer every "
-    "difficulty: when the fitting one is missing, take the closest difficulty of the same "
-    "specialty rather than another specialty; when the missing one lies between two that are "
-    "offered, take the lower of the two."
-)
 TIMEOUT_SECONDS = 20
 MAX_RESPONSE_BYTES = 1_000_000
 _MAX_DETAIL = 200
@@ -130,9 +131,19 @@ def post_json(
     timeout: float = TIMEOUT_SECONDS,
     api_key: str | None = None,
     auth_on_400_api_key: bool = False,
+    max_request_bytes: int | None = None,
 ) -> object:
-    """POST JSON with stdlib urllib, no redirects, loopback proxy bypass, and 1 network retry."""
+    """POST JSON with stdlib urllib, no redirects, loopback proxy bypass, and 1 network retry.
+
+    max_request_bytes: the source's published limit on text and schema; a larger request is
+    refused before it is sent."""
     data = json.dumps(document).encode()
+    if max_request_bytes is not None and len(data) > max_request_bytes:
+        raise DecisionError(
+            "rejected",
+            f"The decision request is {len(data)} bytes of text and schema; this source accepts "
+            f"at most {max_request_bytes} bytes, so it was not sent.",
+        )
     try:
         raw = _send_once(
             endpoint,
@@ -160,18 +171,6 @@ def post_json(
     return body
 
 
-def batch_question_ids(count: int) -> list[str]:
-    return [f"{QUESTION}{index}" for index in range(1, count + 1)]
-
-
-def format_batch_input(ids: Sequence[str], questions: Sequence[DecisionQuestion]) -> str:
-    return "\n\n".join(f"[{key}]\n{one.text}" for key, one in zip(ids, questions, strict=True))
-
-
-def batch_instruction(key: str) -> str:
-    return f"{INSTRUCTIONS} Decide only for the task marked [{key}]."
-
-
 def finite_number(value: object) -> float | None:
     """Return value as a finite float, or None for bool, non-numeric, NaN, Inf, or overflow."""
     if not isinstance(value, (int, float)) or isinstance(value, bool):
@@ -190,10 +189,19 @@ def require_object(value: object, key: str) -> dict[str, Any]:
     return cast(dict[str, Any], found)
 
 
-def validate_choice(answer: Mapping[str, Any], candidates: Mapping[str, str]) -> str:
+def check_answer_type(answer: Mapping[str, Any], expected: str, key: str) -> None:
+    """A refusal, or an answer of another type, is no answer (a type left out is tolerated)."""
+    kind = answer.get("type")
+    if kind == "refusal":
+        raise DecisionError("bad_response", f"The decision model refused to answer {key}.")
+    if kind is not None and kind != expected:
+        raise DecisionError("bad_response", f"The decision model answered {key} with {kind!r}.")
+
+
+def validate_choice(answer: Mapping[str, Any], options: Mapping[str, str]) -> str:
     choice = answer.get("choice")
-    if not isinstance(choice, str) or choice not in candidates:
-        raise DecisionError("bad_response", "The decision model chose no listed seat.")
+    if not isinstance(choice, str) or choice not in options:
+        raise DecisionError("bad_response", "The decision model chose no listed option.")
     return choice
 
 
@@ -207,86 +215,125 @@ def parse_confidence(answer: Mapping[str, Any]) -> float | None:
     return parsed
 
 
+def _unreadable_probabilities() -> DecisionError:
+    return DecisionError("bad_response", "The decision model returned unreadable probabilities.")
+
+
+def parse_probability(answer: Mapping[str, Any], field_name: str) -> float:
+    """A yes/no probability: a finite number from 0 to 1."""
+    value = finite_number(answer.get(field_name))
+    if value is None or not 0 <= value <= 1:
+        raise DecisionError(
+            "bad_response", "The decision model returned an unreadable probability."
+        )
+    return value
+
+
+def parse_score(answer: Mapping[str, Any], levels: int) -> float:
+    """A score: a finite level index from 0 to the last level, possibly between levels."""
+    value = finite_number(answer.get("score"))
+    if value is None or not -1e-6 <= value <= levels - 1 + 1e-6:
+        raise DecisionError("bad_response", "The decision model returned an unreadable score.")
+    return value
+
+
+def level_index(value: object, levels: int) -> int | None:
+    """A level index as a reply writes it ("0", "1", ... or 0, 1, ...); None when not a level."""
+    if isinstance(value, str) and value.isdigit() and value.isascii():
+        index = int(value)
+    elif isinstance(value, int) and not isinstance(value, bool):
+        index = value
+    else:
+        return None
+    return index if 0 <= index < levels else None
+
+
 def parse_probability_dict(
-    answer: Mapping[str, Any], candidates: Mapping[str, str]
+    answer: Mapping[str, Any], options: Mapping[str, str]
 ) -> dict[str, float]:
     probabilities = answer.get("probabilities")
     if probabilities is None:
         return {}
     if not isinstance(probabilities, dict):
-        raise DecisionError("bad_response", "The decision model returned unreadable probabilities.")
+        raise _unreadable_probabilities()
     result: dict[str, float] = {}
     for key, value in cast(dict[object, object], probabilities).items():
         number = finite_number(value)
         if not isinstance(key, str) or number is None:
-            raise DecisionError(
-                "bad_response", "The decision model returned unreadable probabilities."
-            )
-        if key in candidates:
+            raise _unreadable_probabilities()
+        if key in options:
             result[key] = number
     return result
 
 
-def parse_keyed_answer(answer: dict[str, Any], candidates: Mapping[str, str]) -> Decision:
-    choice = validate_choice(answer, candidates)
-    probs = parse_probability_dict(answer, candidates)
-    confidence = parse_confidence(answer)
-    return Decision(choice, probs, confidence)
+def parse_level_probability_dict(answer: Mapping[str, Any], levels: int) -> dict[int, float]:
+    """Score probabilities keyed by level index strings; keys that name no level are left out."""
+    probabilities = answer.get("probabilities")
+    if probabilities is None:
+        return {}
+    if not isinstance(probabilities, dict):
+        raise _unreadable_probabilities()
+    result: dict[int, float] = {}
+    for key, value in cast(dict[object, object], probabilities).items():
+        number = finite_number(value)
+        if not isinstance(key, str) or number is None:
+            raise _unreadable_probabilities()
+        index = level_index(key, levels)
+        if index is not None:
+            result[index] = number
+    return result
 
 
-def parse_keyed_response(body: object, candidates: Mapping[str, str]) -> Decision:
-    return parse_keyed_answer(require_object(require_object(body, "answers"), QUESTION), candidates)
+# The keyed wire format: questions and answers are objects by question key.
+
+_KEYED_TYPES: dict[type[Question], str] = {YesNo: "noul", Choice: "choice", Score: "score"}
 
 
-def parse_keyed_batch_response(
-    body: object, questions: Sequence[DecisionQuestion]
-) -> list[Decision | DecisionError]:
+def keyed_question(question: Question) -> dict[str, Any]:
+    document: dict[str, Any] = {
+        "type": _KEYED_TYPES[type(question)],
+        "instructions": question.instructions,
+    }
+    if isinstance(question, Choice):
+        document["criteria"] = dict(question.options)
+    elif isinstance(question, Score):
+        document["criteria"] = list(question.levels)
+    return document
+
+
+def build_keyed_request(model: str, request: DecisionRequest, *, text_key: str) -> dict[str, Any]:
+    """{"model", <text_key>: input, "questions": {key: {"type", "instructions", "criteria"?}}}."""
+    return {
+        "model": model,
+        text_key: request.input,
+        "questions": {key: keyed_question(one) for key, one in request.questions.items()},
+    }
+
+
+def parse_keyed_answer(answer: dict[str, Any], question: Question, key: str) -> Answer:
+    check_answer_type(answer, _KEYED_TYPES[type(question)], key)
+    if isinstance(question, YesNo):
+        return YesNoAnswer(parse_probability(answer, "noul"), parse_confidence(answer))
+    if isinstance(question, Choice):
+        choice = validate_choice(answer, question.options)
+        return ChoiceAnswer(
+            choice, parse_probability_dict(answer, question.options), parse_confidence(answer)
+        )
+    levels = len(question.levels)
+    return ScoreAnswer(
+        parse_score(answer, levels),
+        parse_level_probability_dict(answer, levels),
+        parse_confidence(answer),
+    )
+
+
+def parse_keyed_response(body: object, request: DecisionRequest) -> Answers:
+    """answers.<key> for each question; a missing or unusable one fails only itself."""
     answers = require_object(body, "answers")
-    results: list[Decision | DecisionError] = []
-    for key, one in zip(batch_question_ids(len(questions)), questions, strict=True):
+    results: Answers = {}
+    for key, question in request.questions.items():
         try:
-            results.append(parse_keyed_answer(require_object(answers, key), one.candidates))
+            results[key] = parse_keyed_answer(require_object(answers, key), question, key)
         except DecisionError as exc:
-            results.append(exc)
+            results[key] = exc
     return results
-
-
-def build_keyed_request(
-    model: str,
-    text: str,
-    candidates: Mapping[str, str],
-    *,
-    text_key: str,
-) -> dict[str, Any]:
-    return {
-        "model": model,
-        text_key: text,
-        "questions": {
-            QUESTION: {
-                "type": "choice",
-                "instructions": INSTRUCTIONS,
-                "criteria": dict(candidates),
-            }
-        },
-    }
-
-
-def build_keyed_batch_request(
-    model: str,
-    questions: Sequence[DecisionQuestion],
-    *,
-    text_key: str,
-) -> dict[str, Any]:
-    ids = batch_question_ids(len(questions))
-    return {
-        "model": model,
-        text_key: format_batch_input(ids, questions),
-        "questions": {
-            key: {
-                "type": "choice",
-                "instructions": batch_instruction(key),
-                "criteria": dict(one.candidates),
-            }
-            for key, one in zip(ids, questions, strict=True)
-        },
-    }

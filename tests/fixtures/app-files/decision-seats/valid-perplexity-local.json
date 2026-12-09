@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "decision_provider": "perplexity_local",
+  "decision_model": "pplx-decider-flash-v1.2",
+  "decision_base_url": "http://127.0.0.1:8080",
+  "seats": []
+}

@@ -248,7 +248,7 @@
 
   // What keeps an address from being saved, or null: HTTPS, or HTTP on this machine, no account,
   // query or fragment (not even an empty one), no zero or empty port, at most 512 characters.
-  function addressProblem(address) {
+  function addressProblem(address, local = false) {
     const text = address.trim();
     if (/[\x00-\x1f\x7f]/.test(text)) return L("API 地址无效", "The API address is not valid");
     let url;
@@ -260,6 +260,7 @@
     if (!authority || authority.includes("\\") || url.port === "0" || authority.endsWith(":")) return L("API 地址无效", "The API address is not valid");
     const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
     const loopback = host === "localhost" || /^127(\.\d{1,3}){3}$/.test(host) || host === "::1";
+    if (local && !loopback) return L("这个平台只能使用本机地址", "This platform takes an address on this machine only");
     if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) return L("API 只允许 HTTPS，或本机上的 HTTP", "The API takes HTTPS, or HTTP on this machine");
     return null;
   }
@@ -270,7 +271,7 @@
     const meta = sourceMeta(provider);
     if (meta.custom_url && (meta.url_required || base_url.trim())) {
       if (!base_url.trim()) return L("请填写 API 地址", "Enter the API address");
-      const found = addressProblem(base_url);
+      const found = addressProblem(base_url, meta.url_local);
       if (found) return found;
     }
     if (!meta.fixed_model && !model.trim()) return L("请填写决策模型", "Enter a decision model");
@@ -491,6 +492,8 @@
       typesafe: [L("发给 TypeSafe AI 的决策模型。", "sent to TypeSafe AI's decision model.")],
       openrouter: [L("发给 OpenRouter，由它转给你选的决策模型的服务方。", "sent to OpenRouter, which passes them on to the provider of the decision model you chose.")],
       ollama: [L("只发给上面填的 Ollama 地址；填的是本机地址且运行本地模型时，内容不出本机。", "sent only to the Ollama address above; with a local address and a locally run model, nothing leaves this machine.")],
+      perplexity: [L("发往 Perplexity 的决策模型。", "sent to Perplexity's decision model.")],
+      perplexity_local: [L("发给本机的 Perplexity Decider，不出本机。", "sent to Perplexity Decider on this machine; nothing leaves this machine.")],
       custom: [L("发给上面填的自定义地址对应的服务。", "sent to the service at the custom address above.")],
     }[meta.id];
     return `${what}${where[0]}${kept}`;

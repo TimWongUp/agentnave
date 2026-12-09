@@ -1,7 +1,8 @@
 # ADR-0123：决策模型支持多平台与本机 System One 端点
 
-- 状态：已接受
+- 状态：部分修订
 - 日期：2026-11-25
+- 由 [ADR-0149](0149-generic-decision-scorer.md) 修订：新增 Perplexity 云端与 Perplexity 本机（Decider for Mac）两个来源；三套协议扩到是/否、单选、打分三种题型；各来源的题数上限、文字上限与模态集中在一张能力表，超过题数上限时拆分；超时可按调用传入，默认仍 20 秒。
 - 修订 [ADR-0087](0087-decision-model-recommends-seats.md) 中「先只接 Gemini Decision 1」与单一 Gemini 密钥／外发说明的条款。
 - 修订 [ADR-0044](0044-meeting-voice-cloud-and-key-input.md) 中「密钥不回传页面」的条款：细化为不回传密钥原文，允许返回脱敏预览字符。
 - 修订 [ADR-0029](0029-settings-without-free-text.md) 的不手填约束：允许在「决策模型」档填写各平台密钥、`ollama`／`custom` 地址与可变平台的模型 ID（与 [ADR-0044](0044-meeting-voice-cloud-and-key-input.md) 口语摘要口径一致）。

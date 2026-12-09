@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "decision_provider": "perplexity_local",
+  "decision_model": "pplx-decider-flash-v1.2",
+  "decision_base_url": "https://decider.example.com",
+  "seats": []
+}

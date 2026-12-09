@@ -291,7 +291,7 @@ fn every_source_keeps_to_its_own_model_and_address_rules() {
         json!({"decision_provider": "openai", "decision_model": "gemini-decision-1"})
     ));
     // Fixed-address sources take any visible ASCII id of 1..=200 characters, and no address.
-    for provider in ["typesafe", "openrouter"] {
+    for provider in ["typesafe", "openrouter", "perplexity"] {
         assert!(ok(json!({"decision_provider": provider})), "{provider}");
         assert!(ok(
             json!({"decision_provider": provider, "decision_model": "a/b:free"})
@@ -328,6 +328,22 @@ fn every_source_keeps_to_its_own_model_and_address_rules() {
         json!({"decision_provider": "ollama", "decision_model": "m",
         "decision_base_url": "http://localhost:11434/v1"})
     ));
+    // Decider for Mac has a default model and address; an address it is given is on this machine.
+    assert!(ok(json!({"decision_provider": "perplexity_local"})));
+    assert!(ok(
+        json!({"decision_provider": "perplexity_local", "decision_model": "pplx-decider-flash-v1.2",
+        "decision_base_url": "http://127.0.0.1:8888"})
+    ));
+    for bad in [
+        "https://api.perplexity.ai",
+        "http://192.168.1.2:8080",
+        "http://[::ffff:127.0.0.1]:8080",
+    ] {
+        assert!(
+            !ok(json!({"decision_provider": "perplexity_local", "decision_base_url": bad})),
+            "{bad}"
+        );
+    }
     // A custom endpoint needs both.
     assert!(!ok(
         json!({"decision_provider": "custom", "decision_model": "m"})
@@ -466,7 +482,7 @@ fn each_source_keeps_its_own_key_and_none_is_answered() {
     let dir = tempfile::tempdir().unwrap();
     let state = || keys_state(dir.path()).unwrap();
     let all_off = json!({"gemini": false, "openai": false, "typesafe": false,
-        "openrouter": false, "custom": false});
+        "openrouter": false, "perplexity": false, "custom": false});
     assert_eq!(state(), all_off);
     // No source named is the default one.
     assert_eq!(
@@ -499,6 +515,7 @@ fn each_source_keeps_its_own_key_and_none_is_answered() {
     // A source without a key, an unknown one and a bad key are refused and change nothing.
     for payload in [
         json!({"provider": "ollama", "key": "k"}),
+        json!({"provider": "perplexity_local", "key": "k"}),
         json!({"provider": "magpie", "key": "k"}),
         json!({"provider": 3, "key": "k"}),
         json!({"provider": "custom", "key": "a b"}),
@@ -552,6 +569,8 @@ fn the_sources_are_described_for_the_page() {
             "typesafe",
             "openrouter",
             "ollama",
+            "perplexity",
+            "perplexity_local",
             "custom"
         ]
     );
@@ -570,6 +589,18 @@ fn the_sources_are_described_for_the_page() {
     assert_eq!(by("typesafe")["models"][1]["id"], "jev-1.14.0");
     assert_eq!(by("ollama")["key"], "none");
     assert_eq!(by("ollama")["default_base_url"], "http://127.0.0.1:11434");
+    assert_eq!(by("perplexity")["default_model"], "pplx-decider-v1.3");
+    assert_eq!(
+        by("perplexity")["models"][1]["id"],
+        "pplx-decider-flash-v1.3"
+    );
+    assert_eq!(by("perplexity")["catalog"], false);
+    assert_eq!(by("perplexity_local")["key"], "none");
+    assert_eq!(by("perplexity_local")["url_local"], true);
+    assert_eq!(
+        by("perplexity_local")["default_base_url"],
+        "http://127.0.0.1:8080"
+    );
     assert_eq!(by("custom")["key"], "optional");
     assert_eq!(by("custom")["url_required"], true);
     assert_eq!(by("gemini")["catalog"], false);
@@ -867,7 +898,7 @@ mod catalog {
         let dir = tempfile::tempdir().unwrap();
         let (base, seen) = serve(|_| (200, json!({"data": [{"id": "m"}]})));
         save_custom(dir.path(), &base);
-        for provider in ["custom", "typesafe", "openrouter"] {
+        for provider in ["custom", "typesafe", "openrouter", "perplexity"] {
             save_key(
                 dir.path(),
                 &json!({"provider": provider, "key": "sk-installed"}),
@@ -891,6 +922,8 @@ mod catalog {
             ("openrouter", false, Some("sk-installed")),
             ("ollama", true, None),
             ("ollama", false, None),
+            ("perplexity", true, None),
+            ("perplexity_local", false, None),
             ("typesafe", false, Some("sk-installed")),
         ] {
             assert_eq!(

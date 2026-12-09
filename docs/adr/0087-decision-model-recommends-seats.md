@@ -4,6 +4,7 @@
 - 候选可用性由 [ADR-0090](0090-quota-group-cooldown-and-host-cli-choice.md) 补充：选择跳过宿主同类时，只配同类顺位的工位不进候选；配额冷却按额度组判断。
 - 日期：2026-11-13
 - 由 [ADR-0142](0142-structured-context-transport-base.md) 修订：带转发的选位输入采用简报与可公开的交付头。
+- 由 [ADR-0149](0149-generic-decision-scorer.md) 修订：决策模型改为通用打分器，客户端接口改为「一份共享输入加一组命名问题」（是/否、单选、打分）；选工位成为使用方之一，发出的请求与改动前逐字相同。
 - T3 主线程改用单独的 T3 工位目录，由 [ADR-0121](0121-t3-code-orchestration.md) 修订。
 - 2026-12-04 修订：多项一次交出对所有档位开放，可写项的自动隔离改按 [ADR-0085](0085-service-managed-isolated-dirs.md)（同一检出已有本 boss 的写任务时隔离后来的）。
 - 「决策模型」档下修订：[ADR-0037](0037-app-writes-orchestration-rules.md) 与 [ADR-0068](0068-rules-hold-authorization-skill-holds-method.md) 中「服务不调度」「选工位的方法放 Skill」；[ADR-0038](0038-role-applies-app-seat.md) 与 [ADR-0052](0052-orchestration-specialty-seats.md) 中工位是固定分组乘简单、困难两档；[ADR-0074](0074-app-seat-model-source-and-claude-family-aliases.md) 中工位不可用时「按同难度规则兜底」。扩展 [ADR-0041](0041-orchestration-mode-per-boss.md)：这一档与其他档一样按 boss 选、读同一规则文件的 boss 共用。其他档下上述各篇不变。

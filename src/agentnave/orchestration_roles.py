@@ -26,9 +26,10 @@ from agentnave.accounts import check_choice
 from agentnave.decision_sources import (
     BASE_URL_PROVIDERS,
     DECISION_DEFAULT_MODELS,
+    DEFAULT_BASE_URLS,
     DEFAULT_DECISION_PROVIDER,
-    DEFAULT_OLLAMA_BASE_URL,
     FIXED_DECISION_MODELS,
+    LOOPBACK_ONLY_PROVIDERS,
     DecisionProvider,
     validate_decision_base_url,
 )
@@ -347,18 +348,19 @@ class DecisionSeatsFile(BaseModel):
         raw_url = self.decision_base_url.strip() if self.decision_base_url is not None else ""
         if provider not in BASE_URL_PROVIDERS:
             if raw_url:
+                allowed = ", ".join(sorted(BASE_URL_PROVIDERS))
                 raise ValueError(
-                    f"decision_base_url is only allowed for ollama and custom, not {provider!r}"
+                    f"decision_base_url is only allowed for {allowed}, not {provider!r}"
                 )
             self.decision_base_url = None
-        elif provider == "ollama":
-            self.decision_base_url = (
-                validate_decision_base_url(raw_url) if raw_url else DEFAULT_OLLAMA_BASE_URL
+        elif raw_url:
+            self.decision_base_url = validate_decision_base_url(
+                raw_url, loopback_only=provider in LOOPBACK_ONLY_PROVIDERS
             )
+        elif provider in DEFAULT_BASE_URLS:
+            self.decision_base_url = DEFAULT_BASE_URLS[provider]
         else:
-            if not raw_url:
-                raise ValueError("decision_base_url is required for decision_provider='custom'")
-            self.decision_base_url = validate_decision_base_url(raw_url)
+            raise ValueError(f"decision_base_url is required for decision_provider={provider!r}")
         return self
 
     @field_validator("seats")

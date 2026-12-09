@@ -10,8 +10,8 @@ from typing import Any
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
-from agentnave import seat_recommendation
-from agentnave.decision_model import Decision
+from agentnave import decision_engine, seat_recommendation
+from agentnave.decision_model import Answers, Choice, ChoiceAnswer, DecisionRequest
 from agentnave.t3_cache import InstanceAvailability
 from agentnave.t3_recommend import (
     T3_CHILD_IDENTITY_SUFFIX,
@@ -224,11 +224,9 @@ async def test_t3_recommend_passes_full_provider_config_for_cloud_providers(
     seen: list[seat_recommendation.DecisionModelConfig] = []
 
     class _FakeClient:
-        def decide(self, text: str, candidates: Any) -> Decision:
-            raise AssertionError("T3 uses decide_many")
-
-        def decide_many(self, questions: Any) -> list[Decision]:
-            return [Decision("worker-easy") for _ in questions]
+        def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> Answers:
+            assert "seat" not in request.questions, "T3 always sends the batch form"
+            return {key: ChoiceAnswer("worker-easy") for key in request.questions}
 
     def _fake_client_for_config(
         config: seat_recommendation.DecisionModelConfig,
@@ -236,7 +234,7 @@ async def test_t3_recommend_passes_full_provider_config_for_cloud_providers(
         seen.append(config)
         return _FakeClient()
 
-    monkeypatch.setattr(seat_recommendation, "client_for_config", _fake_client_for_config)
+    monkeypatch.setattr(decision_engine, "client_for_config", _fake_client_for_config)
     for provider in ("openai", "typesafe", "openrouter"):
         (tmp_path / "decision-seats.json").write_text(
             json.dumps({"version": 1, "decision_provider": provider})
@@ -368,18 +366,17 @@ async def test_t3_staged_may_implement_validation_selection_and_receipts(
     recorded: list[tuple[str, dict[str, str]]] = []
 
     class _FakeClient:
-        def decide(self, text: str, candidates: Any) -> Decision:
-            raise AssertionError("T3 uses decide_many")
-
-        def decide_many(self, questions: Any) -> list[Decision]:
-            for q in questions:
-                recorded.append((q.text, dict(q.candidates)))
-            return [Decision("worker-hard") for _ in questions]
+        def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> Answers:
+            assert "seat" not in request.questions, "T3 always sends the batch form"
+            for question in request.questions.values():
+                assert isinstance(question, Choice)
+                recorded.append((request.input, dict(question.options)))
+            return {key: ChoiceAnswer("worker-hard") for key in request.questions}
 
     def _fake_client_for_config(_cfg: seat_recommendation.DecisionModelConfig) -> _FakeClient:
         return _FakeClient()
 
-    monkeypatch.setattr(seat_recommendation, "client_for_config", _fake_client_for_config)
+    monkeypatch.setattr(decision_engine, "client_for_config", _fake_client_for_config)
     staged_payload = await recommend_t3_seats(
         [T3RecommendTask(task="find root cause before fixing", access="read", may_implement=True)],
         doc,

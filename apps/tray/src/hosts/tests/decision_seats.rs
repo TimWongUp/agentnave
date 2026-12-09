@@ -219,7 +219,7 @@ fn keys_are_kept_for_each_source_and_the_state_follows_the_source_in_use() {
     assert_eq!(
         state["keys"],
         json!({"gemini": false, "openai": false, "typesafe": false,
-            "openrouter": false, "custom": false})
+            "openrouter": false, "perplexity": false, "custom": false})
     );
     let ids: Vec<_> = state["providers"]
         .as_array()
@@ -235,6 +235,8 @@ fn keys_are_kept_for_each_source_and_the_state_follows_the_source_in_use() {
             "typesafe",
             "openrouter",
             "ollama",
+            "perplexity",
+            "perplexity_local",
             "custom"
         ]
     );

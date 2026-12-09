@@ -1,4 +1,4 @@
-"""OpenAI Decisions API client for gpt-6-luna (ADR-0123)."""
+"""OpenAI Decisions API client for gpt-6-luna (ADR-0123, ADR-0149)."""
 
 from __future__ import annotations
 
@@ -6,62 +6,58 @@ from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
 from agentnave.decision_http import (
-    INSTRUCTIONS,
-    QUESTION,
     TIMEOUT_SECONDS,
-    batch_instruction,
-    batch_question_ids,
+    check_answer_type,
     finite_number,
-    format_batch_input,
+    level_index,
     parse_confidence,
+    parse_probability,
+    parse_score,
     post_json,
     validate_choice,
 )
-from agentnave.decision_model import Decision, DecisionError, DecisionQuestion
+from agentnave.decision_model import (
+    Answer,
+    Answers,
+    Choice,
+    ChoiceAnswer,
+    DecisionError,
+    DecisionRequest,
+    Question,
+    Score,
+    ScoreAnswer,
+    YesNo,
+    YesNoAnswer,
+)
 from agentnave.decision_sources import OPENAI_MODEL
 
 ENDPOINT = "https://api.openai.com/v1/decisions"
 
-
-def _choices(candidates: Mapping[str, str]) -> list[dict[str, str]]:
-    return [{"value": key, "description": desc} for key, desc in candidates.items()]
+_TYPES: dict[type[Question], str] = {YesNo: "predicate", Choice: "choice", Score: "score"}
 
 
-def build_request(
-    text: str, candidates: Mapping[str, str], *, model: str = OPENAI_MODEL
-) -> dict[str, Any]:
-    """One OpenAI Decisions choice question."""
-    return {
-        "model": model,
-        "input": text,
-        "questions": [
-            {
-                "type": "choice",
-                "name": QUESTION,
-                "instructions": INSTRUCTIONS,
-                "choices": _choices(candidates),
-            }
-        ],
+def _question(key: str, question: Question) -> dict[str, Any]:
+    document: dict[str, Any] = {
+        "type": _TYPES[type(question)],
+        "name": key,
+        "instructions": question.instructions,
     }
+    if isinstance(question, Choice):
+        document["choices"] = [
+            {"value": value, "description": description}
+            for value, description in question.options.items()
+        ]
+    elif isinstance(question, Score):
+        document["levels"] = [{"label": level} for level in question.levels]
+    return document
 
 
-def build_batch_request(
-    questions: Sequence[DecisionQuestion], *, model: str = OPENAI_MODEL
-) -> dict[str, Any]:
-    """One OpenAI Decisions request with an array of named choice questions."""
-    ids = batch_question_ids(len(questions))
+def build_request(request: DecisionRequest, *, model: str = OPENAI_MODEL) -> dict[str, Any]:
+    """input, and an array of named predicate, choice (choices) or score (levels) questions."""
     return {
         "model": model,
-        "input": format_batch_input(ids, questions),
-        "questions": [
-            {
-                "type": "choice",
-                "name": key,
-                "instructions": batch_instruction(key),
-                "choices": _choices(one.candidates),
-            }
-            for key, one in zip(ids, questions, strict=True)
-        ],
+        "input": request.input,
+        "questions": [_question(key, one) for key, one in request.questions.items()],
     }
 
 
@@ -72,39 +68,63 @@ def _answers_list(body: object) -> list[object]:
     return cast(list[object], answers)
 
 
-def _parse_probabilities(
-    answer: Mapping[str, Any], candidates: Mapping[str, str]
-) -> dict[str, float]:
+def _unreadable() -> DecisionError:
+    return DecisionError("bad_response", "The decision model returned unreadable probabilities.")
+
+
+def _probability_items(answer: Mapping[str, Any]) -> list[dict[str, object]]:
     raw = answer.get("probabilities")
     if raw is None:
-        return {}
-    if not isinstance(raw, list):
-        raise DecisionError("bad_response", "The decision model returned unreadable probabilities.")
+        return []
+    if not isinstance(raw, list) or not all(
+        isinstance(entry, dict) for entry in cast(list[object], raw)
+    ):
+        raise _unreadable()
+    return cast(list[dict[str, object]], raw)
+
+
+def _choice_probabilities(
+    answer: Mapping[str, Any], options: Mapping[str, str]
+) -> dict[str, float]:
     result: dict[str, float] = {}
-    for entry in cast(list[object], raw):
-        if not isinstance(entry, dict):
-            raise DecisionError(
-                "bad_response", "The decision model returned unreadable probabilities."
-            )
-        item = cast(dict[str, object], entry)
+    for item in _probability_items(answer):
         value = item.get("value")
         prob = finite_number(item.get("probability"))
         if not isinstance(value, str) or prob is None:
-            raise DecisionError(
-                "bad_response", "The decision model returned unreadable probabilities."
-            )
-        if value in candidates:
+            raise _unreadable()
+        if value in options:
             result[value] = prob
     return result
 
 
-def _parse_answer(answer: dict[str, Any], candidates: Mapping[str, str]) -> Decision:
-    if answer.get("type") == "refusal":
-        raise DecisionError("bad_response", "The decision model refused to choose a seat.")
-    choice = validate_choice(answer, candidates)
-    probs = _parse_probabilities(answer, candidates)
-    confidence = parse_confidence(answer)
-    return Decision(choice, probs, confidence)
+def _level_probabilities(answer: Mapping[str, Any], levels: int) -> dict[int, float]:
+    result: dict[int, float] = {}
+    for item in _probability_items(answer):
+        value = item.get("value")
+        prob = finite_number(item.get("probability"))
+        if not isinstance(value, int) or isinstance(value, bool) or prob is None:
+            raise _unreadable()
+        index = level_index(value, levels)
+        if index is not None:
+            result[index] = prob
+    return result
+
+
+def _parse_answer(answer: dict[str, Any], question: Question, key: str) -> Answer:
+    check_answer_type(answer, _TYPES[type(question)], key)
+    if isinstance(question, YesNo):
+        return YesNoAnswer(parse_probability(answer, "probability"))
+    if isinstance(question, Choice):
+        choice = validate_choice(answer, question.options)
+        return ChoiceAnswer(
+            choice, _choice_probabilities(answer, question.options), parse_confidence(answer)
+        )
+    levels = len(question.levels)
+    return ScoreAnswer(
+        parse_score(answer, levels),
+        _level_probabilities(answer, levels),
+        parse_confidence(answer),
+    )
 
 
 def _match_answer(
@@ -134,28 +154,16 @@ def _index_named_answers(answers: Sequence[object]) -> dict[str, dict[str, Any]]
     return by_name
 
 
-def parse_response(body: object, candidates: Mapping[str, str]) -> Decision:
-    """Parse answers array matching name='seat' or falling back to position 0."""
+def parse_response(body: object, request: DecisionRequest) -> Answers:
+    """Answers matched by name, or by position when unnamed; a refused or bad one fails alone."""
     answers = _answers_list(body)
     by_name = _index_named_answers(answers)
-    return _parse_answer(_match_answer(answers, by_name, QUESTION, 0), candidates)
-
-
-def parse_batch_response(
-    body: object, questions: Sequence[DecisionQuestion]
-) -> list[Decision | DecisionError]:
-    """Parse answers array by question name (or position if name omitted); bad ones fail alone."""
-    answers = _answers_list(body)
-    by_name = _index_named_answers(answers)
-    results: list[Decision | DecisionError] = []
-    for index, (key, one) in enumerate(
-        zip(batch_question_ids(len(questions)), questions, strict=True)
-    ):
+    results: Answers = {}
+    for index, (key, question) in enumerate(request.questions.items()):
         try:
-            answer = _match_answer(answers, by_name, key, index)
-            results.append(_parse_answer(answer, one.candidates))
+            results[key] = _parse_answer(_match_answer(answers, by_name, key, index), question, key)
         except DecisionError as exc:
-            results.append(exc)
+            results[key] = exc
     return results
 
 
@@ -177,22 +185,12 @@ class OpenAIDecisionClient:
     def _headers(self) -> dict[str, str]:
         return {"content-type": "application/json", "authorization": f"Bearer {self._key}"}
 
-    def decide(self, text: str, candidates: Mapping[str, str]) -> Decision:
+    def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> Answers:
         body = post_json(
             self._endpoint,
-            build_request(text, candidates, model=self._model),
+            build_request(request, model=self._model),
             self._headers(),
-            timeout=self._timeout,
+            timeout=self._timeout if timeout is None else timeout,
             api_key=self._key,
         )
-        return parse_response(body, candidates)
-
-    def decide_many(self, questions: Sequence[DecisionQuestion]) -> list[Decision | DecisionError]:
-        body = post_json(
-            self._endpoint,
-            build_batch_request(questions, model=self._model),
-            self._headers(),
-            timeout=self._timeout,
-            api_key=self._key,
-        )
-        return parse_batch_response(body, questions)
+        return parse_response(body, request)
