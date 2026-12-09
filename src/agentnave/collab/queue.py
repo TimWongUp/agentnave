@@ -13,7 +13,7 @@ from agentnave.native_prompts import mask_secrets
 MAX_QUEUE_PER_TASK = 8
 MAX_QUEUE_MESSAGE_BYTES = 16 * 1024
 
-type QueueSource = Literal["queue", "steer_fallback"]
+type QueueSource = Literal["queue", "steer_fallback", "steer_restart"]
 
 
 def _now() -> str:
@@ -64,6 +64,7 @@ class TurnQueue:
         authorized_by: str,
         message: str,
         source: QueueSource = "queue",
+        front: bool = False,
     ) -> QueuedTurn:
         encoded = message.encode("utf-8")
         if not encoded or not message.strip():
@@ -87,8 +88,15 @@ class TurnQueue:
             queued_at=_now(),
             source=source,
         )
-        bucket.append(item)
+        if front:
+            bucket.appendleft(item)
+        else:
+            bucket.append(item)
         return item
+
+    def peek_next(self, invocation_id: str) -> QueuedTurn | None:
+        bucket = self._queues.get(invocation_id)
+        return bucket[0] if bucket else None
 
     def pop_next(self, invocation_id: str) -> QueuedTurn | None:
         bucket = self._queues.get(invocation_id)

@@ -1,27 +1,32 @@
-"""Pi Coding Agent print/JSON adapter."""
+"""Pi Coding Agent adapter over `pi --mode rpc` (ADR-0148)."""
 
 from __future__ import annotations
 
 import json
 import re
+import sys
 from typing import cast
 
 from agentnave.adapters.base import (
     AdapterHooks,
     ParsedProviderResult,
     PreparedCommand,
+    SteerAck,
     brief,
+    encode_steer_frame,
     error_summary,
     failure_status,
     object_dict,
     option_args,
     parse_json_lines,
     parse_json_object,
+    parse_steer_ack_event,
 )
 from agentnave.models import InvocationRequest, InvocationStatus, ProviderActivity
 from agentnave.native_sessions import message_model
 
-# Pi reports this on stderr before asking on stdin whether to fork another project's session.
+# Pi reports this on stderr before asking on stdin whether to fork another project's session;
+# the RPC helper's first command declines it.
 _FOREIGN_SESSION = re.compile(r"Session found in different project: ([^\n\x1b]*)")
 # These events repeat whole-run messages or tool results and never decide the final reply.
 _SKIPPABLE_OVERSIZED = (
@@ -94,22 +99,28 @@ class PiAdapter(AdapterHooks):
         return option_args(request, self._options)
 
     def prepare(self, request: InvocationRequest) -> PreparedCommand:
-        argv = [self.executable_path(), "--print", "--mode", "json"]
+        argv = [self.executable_path(), "--mode", "rpc"]
         if request.session_id is not None:
             argv.extend(("--session", request.session_id))
         argv.extend(self.option_args(request))
-        # Pi trims stdin, but answers its cross-project fork prompt with the first stdin line;
-        # a leading blank line makes that prompt abort instead of consuming the user's prompt.
-        stdin = request.prompt.encode()
-        if request.session_id is not None:
-            stdin = b"\n" + stdin
+        helper = (sys.executable, "-I", "-m", "agentnave.pi_rpc")
         return PreparedCommand(
-            tuple(argv),
+            (*helper, "--", *argv),
             request.cwd,
-            stdin=stdin,
+            stdin=(json.dumps({"prompt": request.prompt}, ensure_ascii=False) + "\n").encode(),
             capture_line=_capture_line,
             skip_oversized_line=lambda head: head.startswith(_SKIPPABLE_OVERSIZED),
+            keep_stdin_open=True,
         )
+
+    def supports_steer(self, request: InvocationRequest) -> bool:
+        return True
+
+    def encode_steer(self, message: str, *, steer_id: str, turn_seq: int) -> bytes:
+        return encode_steer_frame(message, steer_id=steer_id, turn_seq=turn_seq)
+
+    def steer_ack_event(self, event: dict[str, object]) -> SteerAck | None:
+        return parse_steer_ack_event(event)
 
     def event_model(self, event: dict[str, object]) -> str | None:
         if event.get("type") != "message_end":
