@@ -65,7 +65,7 @@
 .voice-controls[hidden] { display: none; }
 .voice-controls > button { display: grid; place-items: center; width: 40px; height: 40px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--ink); cursor: pointer; transition: background-color var(--dur-hover) var(--ease-out), transform var(--dur-press) var(--ease-out); }
 .voice-controls > button:hover:enabled { background: var(--card-hover); }
-.voice-controls > button:active:enabled { transform: scale(.93); transition-duration: 0s; }
+.voice-controls > button:active:enabled { transform: scale(var(--scale-pop)); }
 .voice-controls > button::before { content: ""; width: var(--size, 18px); height: var(--size, 18px); background: currentColor; -webkit-mask: var(--icon) center / contain no-repeat; mask: var(--icon) center / contain no-repeat; }
 /* Chain at the far left and stop at the far right, always in the same five places. */
 .voice-chain { --size: 20px; grid-area: 1 / 1; }

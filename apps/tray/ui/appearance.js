@@ -148,9 +148,20 @@ globalThis.ANMotion = (() => {
   }
 
   // Modal <dialog> entrance via WAAPI so blurred/unfocused launches never freeze at opacity 0.
+  const escapes = new WeakSet();
   function dialogEnter(dialog) {
     if (!dialog || typeof dialog.animate !== "function") return;
     leaving.get(dialog)?.cancel();
+    // Escape closes with the same exit, unless a handler registered earlier took the key over (it then
+    // decides itself whether and how to close). Added once, after the dialog's own handlers.
+    if (!escapes.has(dialog) && typeof dialog.addEventListener === "function") {
+      escapes.add(dialog);
+      dialog.addEventListener("cancel", (event) => {
+        if (event.defaultPrevented || !dialog.open) return;
+        event.preventDefault();
+        dialogClose(dialog);
+      });
+    }
     if (!visibleAndFocused()) return;
     const isRed = reduced();
     const duration = isRed ? ms("--dur-pop", 100) : ms("--dur-pop", 210);

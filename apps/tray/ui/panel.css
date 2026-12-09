@@ -119,7 +119,7 @@ button { font: inherit; color: inherit; cursor: default; }
 /* desk cell: a squircle face like a macOS icon, the model with its CLI as a text tag, what it is doing */
 .cell { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 4px; border-radius: 9px; transition: background-color var(--dur-hover) var(--ease-out), transform var(--dur-press) var(--ease-out); }
 .cell:hover, .room:hover, .boss:hover, .more-row:hover { background-color: var(--card-hover); }
-.cell:active, .room:active { transform: scale(var(--scale-card-press)); transition-duration: 0s; }
+.cell:active, .room:active { transform: scale(var(--scale-card-press)); }
 .boss:active, .more-row:active { transition-duration: 0s; opacity: .82; }
 .face { flex: none; }
 .face, .face .head { display: block; width: 34px; height: 34px; border-radius: 27%; }

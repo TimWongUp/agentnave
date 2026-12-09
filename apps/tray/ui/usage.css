@@ -94,6 +94,7 @@
 .u-cal-head button:hover:enabled { background: var(--hover); }
 .u-cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); grid-template-rows: 20px repeat(6, 27px); row-gap: 2px; }
 .u-cal-grid > span { height: 20px; display: grid; place-items: center; color: var(--muted); font-size: 10.5px; }
+.u-day:active:enabled { transform: none; }
 .u-day { height: 27px; padding: 0; border: 0; border-radius: 0; background: transparent; font-size: 11.5px; transition: none; }
 .u-day:disabled { color: var(--faint); opacity: .4; }
 .u-day.today { font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
