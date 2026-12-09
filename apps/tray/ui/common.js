@@ -1099,5 +1099,13 @@
     // Bumped whenever a set is replaced or restored: views fold it into their render caches.
     version: () => version };
 
-  window.AN = { h, $, L, setLanguage, load, post, installService, href, shellOS, MEMBER, GROUP, pick, urgent, deskState, avatar, colorClass, at, relTime, clock, fullTime, dayLabel, setText, setAttr, setClass, reconcile, stickyOrder, isHidden, onVisibility, poll, plain, themeSwitch, applyTheme, reducedMotion: window.ANAppearance.reducedMotion, art, cliName, hostTile, deskName, deskParts, handleOf, fullHandle, cliOf, chatName, shownName, chatPlace, activities, dozing, SLEEP_AFTER, ongoing, clip, copyButton, modelName, fullModelNames, setFullModelNames };
+  // The three kinds of member, in one place: the first-run guide and the Settings pages both read it.
+  const ROLES = {
+    boss: { required: true, note: L("你平时聊天的 AI 应用，由它决定把活派给谁。", "The AI app you chat in. It decides who gets the work.") },
+    employee: { required: true, note: L("本机装好的 CLI，被 boss 派活，各用自己的登录和额度。", "CLIs on this computer that the boss hands work to, each with its own sign-in and quota.") },
+    bot: { required: false, note: L("带人设和长期记忆的专属助手，可以直接和它对话，也能被 boss 点名派活。", "Assistants with a persona and long-term memory. Chat with them directly, or let the boss call on them.") },
+  };
+  const roleTag = (key) => h(`span.role-tag.${ROLES[key].required ? "is-required" : "is-optional"}`, {},
+    ROLES[key].required ? L("必选", "Required") : L("可选", "Optional"));
+  window.AN = { h, $, L, ROLES, roleTag, setLanguage, load, post, installService, href, shellOS, MEMBER, GROUP, pick, urgent, deskState, avatar, colorClass, at, relTime, clock, fullTime, dayLabel, setText, setAttr, setClass, reconcile, stickyOrder, isHidden, onVisibility, poll, plain, themeSwitch, applyTheme, reducedMotion: window.ANAppearance.reducedMotion, art, cliName, hostTile, deskName, deskParts, handleOf, fullHandle, cliOf, chatName, shownName, chatPlace, activities, dozing, SLEEP_AFTER, ongoing, clip, copyButton, modelName, fullModelNames, setFullModelNames };
 }

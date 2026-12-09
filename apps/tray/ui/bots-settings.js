@@ -89,6 +89,7 @@
       stewardToggle: h("input.switch-input", { type: "checkbox", "aria-label": L("总管", "Steward") }),
       cleanEntry: button(L("添加干净账号", "Add clean account"), () => { location.hash = "members"; }, { hidden: true }, ".bot-clean-entry"),
       newBot: button(L("新建 Bot", "New bot"), () => botForm(), {}, ".primary.bot-new"),
+      setup: h("div.s-group.bot-setup"),
       bots: h("div.bot-cards"),
       newRoom: button(L("新建房间", "New room"), () => roomForm(), {}, ".bot-room-new"),
       rooms: h("div.s-card.bot-rooms"),
@@ -152,8 +153,9 @@
         v.facts,
         v.updates));
     root.replaceChildren(
-      h("header.s-head", {}, h("h1.s-head-title", {}, "Bot"), h("div.s-head-actions", {}, v.cleanEntry, v.stewardSwitch, v.newBot)),
+      h("header.s-head", {}, h("h1.s-head-title", {}, "Bot"), AN.roleTag("bot"), h("div.s-head-actions", {}, v.cleanEntry, v.stewardSwitch, v.newBot), h("p.s-head-note", {}, AN.ROLES.bot.note)),
       v.alerts,
+      v.setup,
       h("div.s-group", {}, v.bots),
       h("div.s-group", {}, h("div.bot-group-head", {}, h("h2.s-title", {}, L("房间", "Rooms")), v.newRoom), v.rooms),
       h("div.s-group.bot-memory", {}, h("div.bot-group-head", {}, h("h2.s-title", {}, L("记忆中心", "Memory"))), v.tabs, v.memoryError, v.body),
@@ -214,12 +216,8 @@
     view.newRoom.disabled = !shownBots.length;
     const steward = botOf(STEWARD);
     const others = data.bots.filter((bot) => bot.id !== STEWARD);
-    const cards = [];
-    if (stewardEnabled) {
-      cards.push(steward ? botCard(steward) : stewardSetupCard());
-    }
-    cards.push(...others.map(botCard));
-    view.bots.replaceChildren(...cards);
+    view.setup.replaceChildren(...(stewardEnabled && !steward ? [stewardSetupCard()] : []));
+    view.bots.replaceChildren(...[...(stewardEnabled && steward ? [botCard(steward)] : []), ...others.map(botCard)]);
     view.rooms.replaceChildren(...visibleRooms().map(roomRow));
     renderTabs();
   }

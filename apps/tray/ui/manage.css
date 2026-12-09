@@ -3,6 +3,10 @@
 html { scrollbar-gutter: stable; }
 [hidden] { display: none !important; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 13px/1.55 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
+/* Whether a kind of member must be set up: the first-run guide and the Settings page headers. */
+.role-tag { display: inline-flex; align-items: center; flex: none; padding: 0 8px; border-radius: 99px; font-size: 11px; font-weight: 600; line-height: 18px; white-space: nowrap; }
+.role-tag.is-required { background: color-mix(in srgb, var(--ink) 10%, transparent); color: var(--ink); }
+.role-tag.is-optional { background: var(--line); color: var(--muted); }
 main { max-width: 1260px; padding: 26px 40px 48px; margin: auto; }
 button, input, select { font: inherit; color: inherit; }
 button, select, input[type="date"], input[type="number"] { background: var(--surface); border: 1px solid var(--line); border-radius: 7px; padding: 7px 11px; }

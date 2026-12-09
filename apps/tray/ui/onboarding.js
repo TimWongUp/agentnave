@@ -187,7 +187,7 @@
   function appsStep(steps) {
     const title = L("你在哪些应用里用 AI？", "Which apps do you use AI in?");
     const boss = steps?.[0];
-    if (!boss) return { title, body: [loading()], primary: { label: L("继续", "Continue") } };
+    if (!boss) return { title, role: "boss", body: [loading()], primary: { label: L("继续", "Continue") } };
     const installing = boss.service.state === "busy";
     const failure = problem || (boss.service.state === "failed" && (boss.service.error || L("安装失败", "Installation failed")));
     const body = [
@@ -204,6 +204,7 @@
       : toConnect(boss).length ? L("接入并继续", "Connect and continue") : L("继续", "Continue");
     return {
       title,
+      role: "boss",
       body,
       failure,
       primary: {
@@ -257,7 +258,7 @@
     if (!steps?.[1]) {
       // A broken file can only be passed by; one still being read is waited for.
       const broken = Boolean(data.members?.error);
-      return { title, body: broken ? [] : [loading()], failure, primary: broken ? next : { label: next.label } };
+      return { title, role: "employee", body: broken ? [] : [loading()], failure, primary: broken ? next : { label: next.label } };
     }
     const order = (row) => S.PROVIDERS.indexOf(row.id);
     const rows = [...steps[1].rows].sort((a, b) => order(a) - order(b));
@@ -265,6 +266,7 @@
     const dropped = rows.filter((row) => !employeePicked(row) && S.dropsSettings(row.id, data.members.document));
     return {
       title,
+      role: "employee",
       failure,
       primary: next,
       body: rows.length ? [
@@ -358,15 +360,16 @@
   // ---- step 4: done -------------------------------------------------------------------
   function doneStep(steps) {
     const title = L("好了", "All set");
-    const line = (label, value) => h("div.ob-sum", {}, h("dt", {}, label), h("dd", {}, value));
+    const line = (label, value, tag) => h("div.ob-sum", {}, h("dt", {}, label, tag), h("dd", {}, value));
     return {
       title,
       body: [
         steps?.[1] ? h("dl.ob-summary", {},
-          line("boss", L(`${steps[0].connected} 个`, String(steps[0].connected))),
-          line(L("员工", "Employees"), L(`${steps[1].count} 个`, String(steps[1].count))),
-          line(L("协作", "Collaboration"), steps[2].current === "off" ? L("未开启", "Off") : MODE_NAMES[steps[2].current])) : loading(),
-        h("p.ob-note", {}, L("Bot、角色形象、语音在设置里随时开。", "Turn on Bots, characters and voice in Settings any time.")),
+          line("boss", L(`已接入 ${steps[0].connected} 个`, `${steps[0].connected} connected`)),
+          line(L("员工", "Employees"), L(`已确认 ${steps[1].count} 个`, `${steps[1].count} confirmed`)),
+          line(L("协作方式", "Collaboration"), steps[2].current === "off" ? L("未开启", "Off") : MODE_NAMES[steps[2].current]),
+          line("Bot", settingsLink("#bots", L("设置 → Bot ›", "Settings → Bot ›")), AN.roleTag("bot"))) : loading(),
+        h("p.ob-note", {}, L("角色形象、语音也在设置里随时开。", "Characters and voice are also in Settings any time.")),
       ],
       primary: { label: L("去办公室", "Go to the office"), run: () => end("done") },
     };
@@ -402,7 +405,8 @@
     return h("div.ob-frame", {},
       h("div.ob-progress", { role: "img", "aria-label": L(`第 ${step + 1} 步，共 ${STEPS.length} 步`, `Step ${step + 1} of ${STEPS.length}`) },
         ...STEPS.map((_, i) => h(i <= step ? "i.is-on" : "i"))),
-      h("h2", { id: "ob-title", tabindex: "-1" }, view.title),
+      h("div.ob-head", {}, h("h2", { id: "ob-title", tabindex: "-1" }, view.title), view.role ? AN.roleTag(view.role) : null),
+      view.role ? h("p.ob-role", {}, AN.ROLES[view.role].note) : null,
       h("div.ob-body", {}, ...view.body, view.failure ? h("p.ob-error", { role: "alert" }, view.failure) : null),
       h("div.ob-foot", {},
         step < LAST ? button(".ob-later", "later", L("以后再设置", "Set up later"), () => end("skipped")) : null,

@@ -3,7 +3,7 @@
 .bot-group-head > .s-title { margin: 0 auto 0 2px; }
 .bot-group-head button { height: 28px; padding: 0 12px; font-size: 13px; }
 .bot-steward-switch { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--ink); cursor: pointer; }
-.bot-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+.bot-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; }
 .bot-cards:empty, .bot-pending:empty, .bot-dream-proposal:empty { display: none; }
 
 /* A bot: portrait, name, one line of what it is, one line of what it runs on; its actions below. */
@@ -13,7 +13,7 @@
 .bot-name-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding-right: 60px; }
 .bot-name { min-width: 0; font-size: 15px; font-weight: 600; line-height: 22px; color: var(--ink); overflow-wrap: anywhere; }
 .bot-persona { min-width: 0; font-size: 14px; line-height: 20px; color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bot-meta { min-width: 0; font-size: 13px; line-height: 20px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bot-meta { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; min-width: 0; overflow: hidden; font-size: 13px; line-height: 20px; color: var(--muted); overflow-wrap: anywhere; }
 .bot-meta .is-bad { color: var(--bad); }
 .bot-meta .is-warn { color: var(--warn); }
 .bot-avatar { position: relative; display: block; flex: none; width: 44px; height: 44px; overflow: hidden; border-radius: 12px; background: var(--hover); box-shadow: inset 0 0 0 1px var(--line); }
@@ -28,7 +28,8 @@
 .bot-room-row .btn-group { gap: 4px; }
 
 /* The steward, until it is set up: a guide card that spans the grid, then an ordinary bot card. */
-.bot-steward-setup { grid-column: 1 / -1; gap: 12px; padding: 16px 18px 18px; background: color-mix(in srgb, var(--accent) 4%, var(--surface)); border-color: color-mix(in srgb, var(--accent) 16%, var(--line)); }
+.bot-setup:empty { display: none; }
+.bot-steward-setup { gap: 12px; padding: 16px 18px 18px; background: color-mix(in srgb, var(--accent) 4%, var(--surface)); }
 .bot-steward-setup .bot-card-head { align-items: center; gap: 8px; }
 .bot-steward-grid { display: flex; flex-direction: column; }
 .bot-steward-grid .bot-field { grid-template-columns: var(--row-label) minmax(0, 1fr); min-height: 44px; font-size: 14px; color: var(--ink); }

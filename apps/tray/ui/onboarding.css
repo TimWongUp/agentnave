@@ -40,11 +40,38 @@ dialog.ob::backdrop {
   outline: none;
 }
 .ob-frame h2 {
-  margin: 22px 0 16px;
+  margin: 0;
   font-size: 20px;
   font-weight: 650;
   line-height: 1.35;
 }
+.ob-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 22px 0 16px;
+}
+.ob-head:has(+ .ob-role) {
+  margin-bottom: 6px;
+}
+.ob-role {
+  margin: 0 0 16px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+/* The note and the tag take what the heading's margin gave, so every step keeps one height. */
+.ob-role + .ob-body {
+  height: 310.5px;
+}
+/* English notes can run to two lines; every step reserves both. */
+:root:lang(en) .ob-role {
+  min-height: 39px;
+}
+:root:lang(en) .ob-role + .ob-body {
+  height: 291px;
+}
+
 .ob-body {
   display: flex;
   flex-direction: column;
@@ -223,6 +250,9 @@ dialog.ob::backdrop {
   border-top: 0;
 }
 .ob-sum dt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   color: var(--muted);
 }
 .ob-sum dd {

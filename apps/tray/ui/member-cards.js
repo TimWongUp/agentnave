@@ -174,7 +174,7 @@
   function renderMembership(provider, enabled) {
     return el("button", {
       type: "button",
-      className: "member-toggle",
+      className: enabled ? "member-toggle danger" : "member-toggle",
       dataset: { focusKey: `${provider}/membership` },
       onClick: () => setProviderEnabled(provider, !enabled),
     }, enabled ? L("移除", "Remove") : L("启用", "Enable"));

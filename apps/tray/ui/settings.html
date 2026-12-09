@@ -95,7 +95,9 @@
   <section id="pane-members" class="tab-pane" hidden aria-labelledby="nav-members">
     <header class="s-head">
       <h1 class="s-head-title" data-en="Employees">员工</h1>
+      <span data-role="employee"></span>
       <div class="s-head-actions"><button id="refresh-detection" type="button" title="重新查找本机工具与模型列表；不会发起 AI 任务。回到设置页时也会自动检测" data-en="Refresh models" data-en-title="Re-scan local tools and models without starting AI tasks. Also runs automatically when returning to Settings">刷新模型列表</button></div>
+      <p class="s-head-note" data-role-note="employee"></p>
       <div id="cli-update-info" class="s-head-sub" aria-live="polite"></div>
     </header>
 
@@ -188,10 +190,12 @@
   <section id="pane-hosts" class="tab-pane" hidden aria-labelledby="nav-hosts">
     <header class="s-head">
       <h1 class="s-head-title">boss</h1>
+      <span data-role="boss"></span>
       <div class="s-head-actions">
         <span id="refresh-result" class="s-head-status" role="status"></span>
         <button id="refresh-hosts" type="button" data-en="Refresh detection">刷新检测</button>
       </div>
+      <p class="s-head-note" data-role-note="boss"></p>
       <div id="hosts-summary" class="s-head-sub" aria-live="polite"></div>
     </header>
 

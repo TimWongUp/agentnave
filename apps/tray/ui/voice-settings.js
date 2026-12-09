@@ -166,7 +166,7 @@
         } catch (failure) {
           detail = engine.startsWith("summary")
             ? L(`；摘要目录不可用：${failure.message}`, `; Summary catalog unavailable: ${failure.message}`)
-            : L(`；TTS目录不可用：${failure.message}`, `; TTS catalog unavailable: ${failure.message}`);
+            : L(`；TTS 目录不可用：${failure.message}`, `; TTS catalog unavailable: ${failure.message}`);
         }
         status(saved + detail);
       }
