@@ -222,6 +222,7 @@ def same_cli_alternatives(
 ) -> list[str]:
     """Configured models of the same CLI/account not cooling down or quota-blocked (ADR-0151 §4)."""
     from agentnave import quota_snapshot
+    from agentnave.member_policy import cli_confirmed, model_pool, saved_as
     from agentnave.members import MemberFileError, read_members
 
     try:
@@ -230,8 +231,27 @@ def same_cli_alternatives(
         return []
     if document is None:
         return []
-    cli = document.clis.get(cast(Any, provider))
-    if cli is None or not cli.models:
+    provider_name = cast(Any, provider)
+    cli = document.clis.get(provider_name)
+    if cli is None or not cli_confirmed(document, provider_name):
+        return []
+    selection = document.modes.get("task", {}).get(provider_name) or document.modes.get(
+        "discussion", {}
+    ).get(provider_name)
+    pool = model_pool(cli, selection)
+    candidates: list[tuple[str, str | None]] = []
+    for candidate, cfg in cli.models.items():
+        if pool is not None and saved_as(provider, candidate, pool) is None:
+            continue
+        effort = cfg.effort if "effort" in cfg.model_fields_set and cfg.effort else None
+        candidates.append((candidate, effort))
+    if pool:
+        seen = {name for name, _ in candidates}
+        for candidate in pool:
+            if candidate not in seen and saved_as(provider, candidate, seen) is None:
+                candidates.append((candidate, None))
+                seen.add(candidate)
+    if not candidates:
         return []
     base = _root(root)
     active_health = health if health is not None else active(base)
@@ -239,7 +259,7 @@ def same_cli_alternatives(
         return []
     blocked_group = quota_group(provider, blocked_model) if blocked_model else None
     found: list[str] = []
-    for candidate, cfg in cli.models.items():
+    for candidate, effort in candidates:
         if candidate == blocked_model:
             continue
         if blocked_group is not None and quota_group(provider, candidate) == blocked_group:
@@ -248,7 +268,6 @@ def same_cli_alternatives(
             continue
         if quota_snapshot.blocking(base, provider, account, candidate) is not None:
             continue
-        effort = cfg.effort if "effort" in cfg.model_fields_set and cfg.effort else None
         found.append(f"{candidate} (effort={effort})" if effort else candidate)
         if len(found) >= _MAX_SAME_CLI_ALTERNATIVES:
             break

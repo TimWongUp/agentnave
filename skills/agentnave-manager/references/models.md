@@ -29,6 +29,6 @@
 
 长线程中途遇配额阻断（`execution_blocked`、`failed` 或续接被「cooling down」拒绝）时，先试同 CLI 换模型续接，再考虑跨 CLI 新开线程重交接：
 
-- 服务在配额阻断提示与冷却报错中已直接列出同 CLI 未冷却额度组的可用备选模型（`Same-CLI alternatives`）；先 `cancel` 仍在运行的阻断任务，再用原 `session_id` 续接并把选中的备选传进 `provider_options.model`（ZCode 另按提示附 `effort`）。
+- 服务在配额阻断提示与冷却报错中已直接列出同 CLI 未冷却额度组的可用备选模型（`Same-CLI alternatives`）；先 `cancel` 仍在运行的阻断任务，再用原 `session_id` 续接并把选中的备选（优先同档或更低档，不贸然升档）传进 `provider_options.model`（ZCode 另按提示附 `effort`）。
 - 若报错未列出任何同 CLI 备选（如全部在冷却或共享同一额度组），或换一次后仍立刻触发同类阻断，改走跨 CLI 新开线程交接。
 - 工位线程显式换模型后，后续同工位续接省略 `model` 时服务自动沿用上次显式模型（写入 `defaults_applied`），无需每轮重复手传。

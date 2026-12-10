@@ -2540,10 +2540,12 @@ async def test_resume_with_explicit_model_leaves_a_cooling_seat_model(
                 "version": 1,
                 "clis": {
                     "claude": {
+                        "allowed_models": ["seat-main", "seat-other"],
                         "models": {
                             "seat-main": {},
                             "seat-other": {"effort": "high"},
-                        }
+                            "seat-blocked": {},
+                        },
                     }
                 },
                 "modes": {},
@@ -2573,7 +2575,36 @@ async def test_resume_with_explicit_model_leaves_a_cooling_seat_model(
         text = str(rejected.content)
         assert rejected.is_error and "resume the same session_id" in text
         assert "Same-CLI alternatives: seat-other (effort=high)" in text
+        assert "seat-blocked" not in text
         assert "replacement" not in text
+        # CLI 停用或 allowed_models 清空时不推荐任何同 CLI 备选。
+        saved_members = (root / "members.json").read_text()
+        (root / "members.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "clis": {"claude": {"models": {"seat-main": {}, "seat-other": {}}}},
+                    "modes": {"task": {}, "discussion": {}},
+                }
+            )
+        )
+        assert provider_health.same_cli_alternatives(root, "claude", None, "seat-main") == []
+        (root / "members.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "clis": {
+                        "claude": {
+                            "allowed_models": [],
+                            "models": {"seat-main": {}, "seat-other": {}},
+                        }
+                    },
+                    "modes": {},
+                }
+            )
+        )
+        assert provider_health.same_cli_alternatives(root, "claude", None, "seat-main") == []
+        (root / "members.json").write_text(saved_members)
         # 显式换模型后，同一工位后续不传 model 的续接记住该显式模型（ADR-0151 §4）。
         switched = await _start_and_wait(
             client, session_id="session-e2e", provider_options={"model": "seat-other"}
@@ -7793,6 +7824,30 @@ async def test_run_round_meeting_seat_fallbacks_and_t3_list_members(
             "cancel", {"id": cast(dict[str, Any], partial_payload["round"])["round_id"]}
         )
 
+        # When a configured seat falls back to a concurrency-limited provider (claude=1),
+        # autofill deducts the fallback's concurrency bucket instead of colliding on claude.
+        roles_doc["meeting"] = {
+            "count": 2,
+            "seats": [
+                {"provider": "grok", "fallbacks": [{"provider": "claude"}]},
+                None,
+            ],
+        }
+        (root / "orchestration.json").write_text(json.dumps(roles_doc))
+        fb_autofill = await client.call_tool(
+            "run_round", {"title": "FallbackAutofill", "cwd": str(tmp_path), "prompt": "x"}
+        )
+        assert not fb_autofill.is_error, fb_autofill.content
+        fb_payload = _payload(fb_autofill.structured_content)
+        fb_members = cast(list[dict[str, Any]], fb_payload["members"])
+        assert [(m["id"], m["provider"]) for m in fb_members] == [
+            ("grok", "claude"),
+            ("codex", "codex"),
+        ]
+        await client.call_tool(
+            "cancel", {"id": cast(dict[str, Any], fb_payload["round"])["round_id"]}
+        )
+
         # All-unset meeting with count=2 auto-fills both seats from usable discussion members.
         roles_doc["meeting"] = {"count": 2, "seats": [None, None]}
         (root / "orchestration.json").write_text(json.dumps(roles_doc))
@@ -8392,6 +8447,34 @@ async def test_specialist_fallback_group_and_native_dispatch_offload(
         "args": {"model": "opus", "effort": "high"},
     }
     assert cast(dict[str, Any], receipt["seat_fallback"])["position"] == 1
+
+    # 4b. When a review slot with fallbacks has an unmappable native primary and every fallback
+    #     is also unavailable, the error preserves the primary's specific unmappable reason.
+    provider_health.record(root, "grok", "quota", "missing-fb")
+    (root / "review-slots.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "local": {
+                    "review-main": {
+                        "provider": "claude",
+                        "model": "claude-sonnet-4-5[1m]",
+                        "effort": "medium",
+                        "fallbacks": [{"provider": "grok", "model": "missing-fb"}],
+                    }
+                },
+            }
+        )
+    )
+    async with Client(mcp) as client:
+        review_err = await client.call_tool(
+            "start_agent",
+            {"tasks": [{"prompt": "rev", "seat": "review-main"}], "cwd": str(tmp_path)},
+        )
+    review_err_text = str(review_err.content)
+    assert review_err.is_error
+    assert "only accepts family aliases and cannot pass 'claude-sonnet-4-5[1m]'" in review_err_text
+    assert "claude/claude-sonnet-4-5[1m]: unavailable" not in review_err_text
 
     # 5. Published start_agent schema stays compact while server Pydantic still strictly validates.
     async with Client(mcp) as client:

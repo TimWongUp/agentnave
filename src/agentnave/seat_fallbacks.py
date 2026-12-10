@@ -360,24 +360,13 @@ def unavailable_review_message(
     )[slot]
     if slot_status.reason is None:
         return None
-    primary_status = slot_status
     reasons: list[str] = []
-    if slot_status.fallbacks:
-        # Evaluate primary directly when fallbacks exist so every candidate's own reason appears.
-        from agentnave.members import single_review_status
-
-        primary_status = single_review_status(
-            {slot: choices[0]}, mode, excluded, host, installed, document, health, full
-        )[slot]
-        items = [
-            (choices[0], primary_status.reason),
-            *(
-                (fb_choice, fb.reason)
-                for fb_choice, fb in zip(choices[1:], slot_status.fallbacks, strict=True)
-            ),
-        ]
-    else:
-        items = [(choices[0], primary_status.reason)]
+    # statuses() already evaluated every candidate (including native_seat_dispatch and image checks).
+    items = (
+        list(zip(choices, (choice.reason for choice in slot_status.choices), strict=True))
+        if slot_status.choices
+        else [(choices[0], slot_status.reason)]
+    )
     for choice, reason in items:
         label = f"{choice.provider}/{choice.model}"
         if choice.account is not None:

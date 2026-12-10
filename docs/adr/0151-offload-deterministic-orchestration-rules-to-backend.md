@@ -5,7 +5,7 @@
 - 修订 [ADR-0065](0065-predefined-specialist-roles.md)：「专项到通用的选择保留给 boss」改为已启用专项的全部顺位不可用时，由服务按 `fallback_group` 自动回退至同难度可见通用工位并在回执 `seat_fallback` 注明；已停用专项仍拒绝、绝不复活，且绝不跨难度。
 - 修订 [ADR-0137](0137-rule-block-budget-and-on-demand-members.md)：第 2 节「App 没有开会席位或有空位时拒绝」改为省略 `members` 和 `seats` 建会时，若 App 开会席位有空位（或全空），由服务从可用会议默认组员自动补齐至配置席位数（优先不同 CLI）；托盘生成规则块时按目标文件的实际读取宿主过滤宿主专属提示句。
 - 修订 [ADR-0038](0038-role-applies-app-seat.md) 与 [ADR-0089](0089-seat-fallback-order.md)：工位线程在某轮显式覆盖 `model` 后，后续同工位续接若省略 `model`，服务沿用该线程上次显式指定的模型与档位（写进 `defaults_applied`）而非回弹到工位主选；配额冷却与阻断提示直接列出同 CLI 未冷却额度组的可用备选模型。
-- 修订 [ADR-0074](0074-app-seat-model-source-and-claude-family-aliases.md) 与 [ADR-0089](0089-seat-fallback-order.md)：顺位候选命中宿主自带子代理（`native_seat`）但无法映射到该宿主子代理参数时（如 Claude `[1m]` 或无法映射的模型名、Antigravity 带 `effort`），在选位阶段即判为不可用并继续尝试后续顺位；可映射的 `native_seat` 回执附带结构化 `native_dispatch` 字段（工具名与参数字典）。
+- 修订 [ADR-0074](0074-app-seat-model-source-and-claude-family-aliases.md) 与 [ADR-0089](0089-seat-fallback-order.md)：顺位候选命中宿主自带子代理（`native_seat`）但无法映射到该宿主子代理参数时（如 Claude 固定 `[1m]` 模型、Antigravity 带 `effort`），在选位阶段即判为不可用并继续尝试后续顺位；可映射的 `native_seat` 回执附带结构化 `native_dispatch` 字段（工具名与参数字典）。
 - 修订 [ADR-0043](0043-service-prompt-instructions.md)：允许 Adapter 通过只读钩子 `extra_task_instructions(request)` 声明该 CLI 所需的固定派发附言（仍禁止在 `adapter.prepare()` 内静默改写 `prompt`），由核心 `InvocationManager.prepare()` 统一拼接并在 `defaults_applied` 留痕；首个使用方为 `AntigravityAdapter` 的工作目录锚定说明。
 - 不改变：[架构文档](../context/architecture.md) 中“薄本地 STDIO MCP 服务、不内置 DAG/调度器/跨重启恢复、授权边界与语义判断归 boss、续接不继承 `access`”等不可约边界，不新增进程内易失状态（`restart_safe` 不受影响）。
 

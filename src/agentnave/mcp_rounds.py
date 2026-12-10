@@ -238,6 +238,99 @@ def _discussion_candidates(document: MemberFile | None) -> list[ProviderName]:
     return list(cast(tuple[ProviderName, ...], get_args(ProviderName.__value__)))
 
 
+def _autofill_meeting_seats(
+    specs: list[GroupSeatSpec],
+    used: Counter[str],
+    *,
+    count: int,
+    root: Path,
+) -> tuple[list[GroupSeatSpec], frozenset[str]]:
+    unset = count - len(specs)
+    try:
+        document = read_members()
+        permissions = read_permissions()
+        health = provider_health.active(root)
+    except (MemberFileError, PermissionFileError) as exc:
+        raise ToolError(str(exc)) from exc
+
+    def _installed(provider: str) -> bool:
+        return get_adapter(provider).is_installed()
+
+    usable: list[ProviderName] = []
+    for provider in _discussion_candidates(document):
+        _, _, _, _, reason = _discussion_choice_state(
+            MeetingSeatChoice(provider=provider),
+            {},
+            document=document,
+            permissions=permissions,
+            excluded=runtime.EXCLUDED_PROVIDERS,
+            installed=_installed,
+            health=health,
+        )
+        if reason is None:
+            usable.append(provider)
+    if not usable:
+        raise ToolError(
+            f"members was omitted and {unset} of the App's {count} meeting seats are "
+            "unset, but no usable discussion member is available; pass members."
+        )
+    try:
+        resolved = [
+            chosen
+            for chosen, _, _, _ in _select_meeting_seats(
+                specs, document=document, permissions=permissions, root=root
+            )
+        ]
+        remaining_slots, _limits = account_limits.bucket_remaining_slots(
+            [
+                *((choice.provider, choice.account) for choice in resolved),
+                *((provider, None) for provider in usable),
+            ]
+        )
+    except SettingsFileError as exc:
+        raise ToolError(str(exc)) from exc
+    effective_used: Counter[str] = Counter()
+    for choice in resolved:
+        effective_used[choice.provider] += 1
+        try:
+            bucket = (choice.provider, accounts.concurrency_bucket(choice.provider, choice.account))
+        except (OSError, ValueError):
+            continue
+        if (rem := remaining_slots.get(bucket)) is not None and rem > 0:
+            remaining_slots[bucket] = rem - 1
+    autofilled: set[str] = set()
+    for _ in range(unset):
+        pick: tuple[ProviderName, tuple[str, str]] | None = None
+        best_rank: tuple[int, int] | None = None
+        for idx, provider in enumerate(usable):
+            try:
+                bucket = (provider, accounts.concurrency_bucket(provider, None))
+            except (OSError, ValueError):
+                continue
+            rem = remaining_slots.get(bucket)
+            if rem is not None and rem <= 0:
+                continue
+            rank = (effective_used[provider], idx)
+            if best_rank is None or rank < best_rank:
+                best_rank = rank
+                pick = (provider, bucket)
+        if pick is None:
+            raise ToolError(
+                f"members was omitted and {unset} of the App's {count} meeting seats are "
+                "unset, but no discussion member has remaining concurrency capacity; pass members."
+            )
+        provider, bucket = pick
+        if (rem := remaining_slots.get(bucket)) is not None:
+            remaining_slots[bucket] = rem - 1
+        effective_used[provider] += 1
+        used[provider] += 1
+        number = used[provider]
+        seat_id = provider if number == 1 else f"{provider}-{number}"
+        autofilled.add(seat_id)
+        specs.append(GroupSeatSpec(id=seat_id, provider=provider))
+    return specs, frozenset(autofilled)
+
+
 def _app_members(host: Host, root: Path) -> tuple[list[GroupSeatSpec], frozenset[str]]:
     """The App's meeting seats as seat specs; unset slots auto-fill from usable discussion members."""
     try:
@@ -264,83 +357,9 @@ def _app_members(host: Host, root: Path) -> tuple[list[GroupSeatSpec], frozenset
                 fallbacks=list(seat.fallbacks),
             )
         )
-    unset = meeting.count - len(specs)
-    if unset <= 0:
+    if meeting.count - len(specs) <= 0:
         return specs, frozenset()
-    try:
-        document = read_members()
-        permissions = read_permissions()
-        health = provider_health.active(root)
-    except (MemberFileError, PermissionFileError) as exc:
-        raise ToolError(str(exc)) from exc
-
-    def _installed(provider: str) -> bool:
-        return get_adapter(provider).is_installed()
-
-    usable: list[ProviderName] = []
-    for provider in _discussion_candidates(document):
-        _, _, _, _, reason = _discussion_choice_state(
-            MeetingSeatChoice(provider=provider),
-            {},
-            document=document,
-            permissions=permissions,
-            excluded=runtime.EXCLUDED_PROVIDERS,
-            installed=_installed,
-            health=health,
-        )
-        if reason is None:
-            usable.append(provider)
-    if not usable:
-        raise ToolError(
-            f"members was omitted and {unset} of the App's {meeting.count} meeting seats are "
-            "unset, but no usable discussion member is available; pass members."
-        )
-    try:
-        remaining_slots, _limits = account_limits.bucket_remaining_slots(
-            [
-                *((spec.provider, spec.account) for spec in specs),
-                *((provider, None) for provider in usable),
-            ]
-        )
-    except SettingsFileError as exc:
-        raise ToolError(str(exc)) from exc
-    for spec in specs:
-        try:
-            bucket = (spec.provider, accounts.concurrency_bucket(spec.provider, spec.account))
-        except (OSError, ValueError):
-            continue
-        if (rem := remaining_slots.get(bucket)) is not None and rem > 0:
-            remaining_slots[bucket] = rem - 1
-    autofilled: set[str] = set()
-    for _ in range(unset):
-        pick: tuple[ProviderName, tuple[str, str]] | None = None
-        best_rank: tuple[int, int] | None = None
-        for idx, provider in enumerate(usable):
-            try:
-                bucket = (provider, accounts.concurrency_bucket(provider, None))
-            except (OSError, ValueError):
-                continue
-            rem = remaining_slots.get(bucket)
-            if rem is not None and rem <= 0:
-                continue
-            rank = (used[provider], idx)
-            if best_rank is None or rank < best_rank:
-                best_rank = rank
-                pick = (provider, bucket)
-        if pick is None:
-            raise ToolError(
-                f"members was omitted and {unset} of the App's {meeting.count} meeting seats are "
-                "unset, but no discussion member has remaining concurrency capacity; pass members."
-            )
-        provider, bucket = pick
-        if (rem := remaining_slots.get(bucket)) is not None:
-            remaining_slots[bucket] = rem - 1
-        used[provider] += 1
-        number = used[provider]
-        seat_id = provider if number == 1 else f"{provider}-{number}"
-        autofilled.add(seat_id)
-        specs.append(GroupSeatSpec(id=seat_id, provider=provider))
-    return specs, frozenset(autofilled)
+    return _autofill_meeting_seats(specs, used, count=meeting.count, root=root)
 
 
 def _open_show(
