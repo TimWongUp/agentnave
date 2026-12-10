@@ -7,7 +7,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 
-from agentnave import accounts, provider_health
+from agentnave import accounts, provider_health, quota_snapshot
 from agentnave.host import Host
 from agentnave.models import ProviderOption
 from agentnave.orchestration_roles import (
@@ -87,7 +87,7 @@ def statuses[Role: str](
         position = next((i for i, item in enumerate(items) if item.reason is None), 0)
         selected = items[position].model_copy(deep=True)
         selected.fallback_position = position or None
-        selected.fallbacks = [
+        selected.choices = [
             FallbackStatus(
                 provider=c.provider,
                 model=c.model,
@@ -95,9 +95,12 @@ def statuses[Role: str](
                 account=c.account,
                 available=item.reason is None,
                 reason=item.reason,
+                blocked_by=item.blocked_by,
+                blocked_until=item.blocked_until,
             )
-            for c, item in zip(choices[1:], items[1:], strict=True)
+            for c, item in zip(choices, items, strict=True)
         ]
+        selected.fallbacks = selected.choices[1:]
         result[role] = selected
     return result
 
@@ -323,6 +326,8 @@ def _discussion_choice_state(
             effort,
             provider_health.reason(choice.provider, match[1], match[0], account=choice.account),
         )
+    if block := quota_snapshot.blocking(None, choice.provider, choice.account, model):
+        return effective, applied, model, effort, block.reason
     if not installed(choice.provider):
         return effective, applied, model, effort, "CLI is not installed"
     bad_member = next(

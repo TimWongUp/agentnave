@@ -6,7 +6,7 @@
 
 - **Manager（boss）**：目标解释、任务拆解、模型/工位选择、并行与重试决策、会议审核、结果综合、隔离目录决策与合入。AgentNave 不内置 DAG、调度器或自动重规划。
 - **AgentNave 服务**：Provider 进程树启动与取消、入口默认值与权限档位套用、终态归一化、进程内 Invocation 与打分任务句柄、会议轮次、受限工作区内本地图片、音频、视频与 PDF 批量打分、SQLite 会话历史与数据根自动清理、受管隔离目录生命周期。
-- **托盘 App（`apps/tray`，独立进程）**：宿主接入与 Skill/规则块维护、多账号目录、会话只读展示（仅同锁改名/删除）、Git/PR 只读状态、内嵌 PTY 终端、本机用量统计与订阅额度、数据根 `scores/` 打分任务的只读展示（含按服务记录的身份播放被打分的视频）、语音播报、应用与服务版本更新；普通页面不调 MCP，仅 Bot 房间与记忆中心可按需通过受控本地 STDIO 私有通道（`AGENTNAVE_TRAY_PRIVATE_CLIENT=1`，子进程环境自动剥离，预览模式禁止启动）调用隐藏的 `run_bot_room` / `bot_memory_action`。运行记录失去活跃证据时仅展示标记中断，**绝不回写历史**。
+- **托盘 App（`apps/tray`，独立进程）**：宿主接入与 Skill/规则块维护、多账号目录、会话只读展示（仅同锁改名/删除）、Git/PR 只读状态、内嵌 PTY 终端、本机用量统计与订阅额度（查询返回时写数据根 `quota.json`）、数据根 `scores/` 打分任务的只读展示（含按服务记录的身份播放被打分的视频）、语音播报、应用与服务版本更新；普通页面不调 MCP，仅 Bot 房间与记忆中心可按需通过受控本地 STDIO 私有通道（`AGENTNAVE_TRAY_PRIVATE_CLIENT=1`，子进程环境自动剥离，预览模式禁止启动）调用隐藏的 `run_bot_room` / `bot_memory_action`。运行记录失去活跃证据时仅展示标记中断，**绝不回写历史**。
 - **Provider CLI**：安装、认证、原生配置、原生权限边界与原生 Session。
 
 ## 核心进程与 MCP 合同
@@ -28,7 +28,9 @@
 - **SQLite 锁与迁移**：`agentnave.db` 每会话一把跨语言 OS 锁（托盘改名/删除同锁，工作区批量清理除外）；`agentnave.db`、`worktrees.db`、`mail.db` **仅服务执行 schema 迁移**，托盘遇旧库只读展示并提示重连。
 - **共写与隔离边界**：
   - `settings.json`（含 `max_running`、`history_retention_days`、`account_concurrency` 与 `scorer` 的 `default_source`/`allowed_dirs`）：由托盘独占写入并经双端黄金夹具共验，服务只读；其中 `scorer` 单独校验，损坏或含已退役来源时服务仅拒绝 `score`、托盘仅按默认值展示并在「打分器」一节报错，两端均不作废其他设置（托盘保存其他字段时会删去坏掉的 `scorer`）。
-  - `provider-health.json`：**服务与托盘同锁共写**，认证按账号、配额按额度组冷却。
+  - `provider-health.json`：**服务与托盘同锁共写**，认证按账号、配额按额度组冷却；顶层另记服务在 `clear_provider_cooldown` 时写下的额度清除时间（`quota_cleared`），托盘改写时原样保留。
+  - `quota.json`：**托盘独占写入、服务只读**。托盘每次额度查询返回时整份原子替换（失败的账号不写，预览版不写），无查询不写；服务读不到、版本不对或字段坏掉都按没有快照处理，只把已用满且重置时间晚于现在的窗口当作不可用（见 ADR-0150）。
+  - `seat-picks/`：每次选位一行的 `seat-picks/<本地日期>.jsonl` 由**服务独占追加、托盘只读**，只含任务摘要，不含完整提示词、密钥或登录信息；写失败只记日志，按 `settings.json` 的历史保留天数整文件清理。
   - 托盘协议写操作一律要求 `X-AgentNave-Action: 1`；不开放非约定监听端口（除 ChatGPT 登录临时回环与 macOS 带令牌视频回环）。
   - `~/.agentnave-accounts/<provider>/<id>` 位于数据根外，卸载不自动删外部已登记目录；干净账号只建目录，不同步接入、规则块与 Skill；它与登记的原账号共用单账号并发计数和配额冷却。
   - `bots.json`、`bot-rooms.json` 存数据根且由双端黄金夹具共验；`bots.json` 顶层含 `steward_enabled`（默认真）并保留内置总管 id `steward`（不进 `start_bot`、`list_members`、群聊房、其他 Bot 的 `team` 与 `lead_bot`，总管自身 `team` 须为空；托盘用 `steward-offers.json` 保证同一 `offer_id` 仅创建一次，见 ADR-0147）。Bot 资产与双层记忆目录（`~/.agentnave-bots/<id>` 与同级 `_shared/`）位于数据根外，清历史与卸载默认保留。Bot 人设与双层记忆由服务经独立 `bot_context` 字段注入，任务成功后由服务在数据根跨进程锁保护下经脱敏分流写入私域日志或 `pending.json` 待审队列；长期 Bot 房间以 `host = "bot-room"` 豁免按天数自动过期清理。

@@ -1,6 +1,7 @@
 # ADR-0144：bot 是带人设与记忆的专项子代理，跑在干净账号里
 
 - 状态：部分修订
+- 由 [ADR-0150](0150-seat-pick-records-and-quota-aware-candidates.md) 修订：「打分」页新增「选位」视图，只读数据根 `seat-picks/`。
 - 由 [ADR-0147](0147-steward-bot.md) 修订：新增内置可开关的总管 bot（保留 id `steward`），团队名单自动为全部其他 bot，受控通道多一个只出提议卡的 `propose-bot`，只在托盘单聊里用、不经 `start_bot` 公布。
 - 由 [ADR-0146](0146-process-scoped-worker-channel-for-warm-reuse.md) 修订：Bot 续接与结果叫醒复用进程级通道槽位与 `WarmPool`，父 Bot 等待下级期间保留在暖池（仍释放并发槽位），一次性下级不入暖池。
 - 日期：2026-12-05（2026-12-07 修订：升级双层记忆、待审跨 bot 全局记忆、本地版 Dream、导入记忆、`start_bot` 的 `access` 与发现机制，以及无 boss 直接单聊与按需唤醒群聊房）

@@ -1,6 +1,7 @@
 # ADR-0145：托盘用量页显示各 CLI 的订阅额度
 
-- 状态：已接受
+- 状态：部分修订
+- 由 [ADR-0150](0150-seat-pick-records-and-quota-aware-candidates.md) 修订：托盘把查到的额度写成数据根 `quota.json`，服务把已用满、尚未重置的账号当作不可用；高低额度仍不影响排序，查询节奏不变。
 - 日期：2026-12-06
 - 补充 [ADR-0106](0106-tray-usage-panel.md)：用量页除本机 Token 与折算花费外，另显示订阅额度。
 

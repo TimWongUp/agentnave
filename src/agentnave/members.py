@@ -7,13 +7,14 @@ import logging
 import os
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from functools import cache
 from pathlib import Path
 from typing import Any, Literal, cast, get_args
 
 from pydantic import BaseModel, Field, model_validator
 
-from agentnave import accounts, provider_health
+from agentnave import accounts, provider_health, quota_snapshot
 from agentnave.accounts import AccountListing
 from agentnave.adapters import get_adapter
 from agentnave.decision_sources import DecisionProvider
@@ -29,9 +30,7 @@ from agentnave.member_policy import (
 )
 from agentnave.models import InvocationRequest, ProviderOption
 from agentnave.orchestration_roles import (
-    Difficulty as Difficulty,
-)
-from agentnave.orchestration_roles import (
+    BlockedBy,
     MeetingFileConfig,
     MeetingSeatConfig,
     OrchestrationGroup,
@@ -39,6 +38,9 @@ from agentnave.orchestration_roles import (
     StrictModel,
     role_catalog,
     seat_role,
+)
+from agentnave.orchestration_roles import (
+    Difficulty as Difficulty,
 )
 from agentnave.orchestration_roles import (
     MeetingStatus as MeetingStatus,
@@ -1359,7 +1361,17 @@ def _is_usable_replacement(
         return False
     if (provider, account) in full:
         return False
-    return provider_health.matching(unhealthy, provider, model, account) is None
+    if provider_health.matching(unhealthy, provider, model, account) is not None:
+        return False
+    return quota_snapshot.blocking(data_root(), provider, account, model) is None
+
+
+def _health_end(health: provider_health.Health) -> datetime | None:
+    raw = health.get("reset") or health["until"]
+    try:
+        return datetime.fromisoformat(raw) if raw else None
+    except ValueError:
+        return None
 
 
 def single_review_status[Role: str](
@@ -1399,6 +1411,8 @@ def single_review_status[Role: str](
             accounts.resolve(seat.provider, seat.account)
         except ValueError as exc:
             account_error = str(exc)
+        blocked_by: BlockedBy | None = None
+        blocked_until: datetime | None = None
         if pool_error is not None:
             reason = pool_error
         elif account_error is not None:
@@ -1409,6 +1423,12 @@ def single_review_status[Role: str](
             active_health, seat.provider, seat.model, seat.account
         ):
             reason = provider_health.reason(seat.provider, match[1], match[0], account=seat.account)
+            blocked_by = "cooldown"
+            blocked_until = _health_end(match[1])
+        elif block := quota_snapshot.blocking(data_root(), seat.provider, seat.account, seat.model):
+            reason = block.reason
+            blocked_by = "quota"
+            blocked_until = block.resets_at
         elif native:
             reason = None
         elif seat.provider in accounts.without_host_cli(
@@ -1423,6 +1443,7 @@ def single_review_status[Role: str](
             reason = member.error
         elif (limit := full.get((seat.provider, seat.account))) is not None:
             reason = full_reason(seat.provider, seat.account, limit)
+            blocked_by = "limit"
         else:
             reason = None
         same_model: list[tuple[ProviderName, str | None, str]] = [
@@ -1452,6 +1473,8 @@ def single_review_status[Role: str](
             account=seat.account,
             available=False if reason is not None else None,
             reason=reason,
+            blocked_by=blocked_by,
+            blocked_until=blocked_until,
             native=True if native else None,
             alternatives=alternatives,
             replacement=(

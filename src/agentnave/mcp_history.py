@@ -312,14 +312,18 @@ async def clear_provider_cooldown(
 ) -> dict[str, bool]:
     """Clear CLI, account and model cooldown only when the user explicitly requests it in this
     conversation, for example after signing in again or adding credits. Each account cools down
-    on its own: without account only the default account is cleared.
+    on its own: without account only the default account is cleared. App quota readings taken
+    before the clear stop blocking it too.
     """
     root = _conversations(ctx).root
     try:
         accounts.check_choice(provider, account)
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
-    if not provider_health.clear(root, provider, model, account=account):
+    cleared = provider_health.clear(root, provider, model, account=account)
+    # Snapshot blocks the tray checked before now no longer hold (ADR-0150).
+    marked = provider_health.mark_quota_cleared(root, provider, model, account=account)
+    if not (cleared and marked):
         raise ToolError(
             "Could not clear cooldown; check the health file or retry when it is not busy."
         )

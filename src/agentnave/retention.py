@@ -31,6 +31,7 @@ from agentnave.locks import (
 )
 from agentnave.members import read_history_retention_days
 from agentnave.score_tasks import SCORES_DIR, is_pid_alive
+from agentnave.seat_picks import SEAT_PICKS_DIR
 from agentnave.store import BOT_ROOM_HOST
 
 _LOG = logging.getLogger(__name__)
@@ -404,17 +405,35 @@ def _sweep_scores(root: Path, now: float, days: int | None, stopped: Callable[[]
     return removed
 
 
+def _sweep_seat_picks(root: Path, now: float, days: int | None) -> None:
+    """Delete whole day files of seat picks older than the retention (ADR-0046, ADR-0150)."""
+    folder = root / SEAT_PICKS_DIR
+    if days is None or not folder.is_dir() or not contained_directory(folder):
+        return
+    cutoff = now - days * _INTERVAL
+    for entry in folder.iterdir():
+        if entry.suffix != ".jsonl":
+            continue
+        try:
+            info = entry.lstat()
+            if stat.S_ISREG(info.st_mode) and info.st_mtime < cutoff:
+                entry.unlink(missing_ok=True)
+        except OSError:
+            _LOG.exception("History retention skipped seat picks %s", entry.name)
+
+
 def cleanup(
     root: Path, *, now: float | None = None, stopped: Callable[[], bool] = lambda: False
 ) -> int:
-    """Delete expired workspaces and score results; lock contention skips this pass.
+    """Delete expired workspaces, score results and seat picks; lock contention skips this pass.
 
     Each workspace is atomic. Orphan resources expire even when history is kept forever.
     """
     days = read_history_retention_days(root)
     has_db = (root / NAME).is_file()
     has_scores = (root / SCORES_DIR).is_dir() and contained_directory(root / SCORES_DIR)
-    if not has_db and not has_scores:
+    has_picks = (root / SEAT_PICKS_DIR).is_dir()
+    if not has_db and not has_scores and not has_picks:
         return 0
     try:
         guard = lock_file(root / GLOBAL_LOCK, "Another service is cleaning history")
@@ -423,6 +442,7 @@ def cleanup(
     current = time.time() if now is None else now
     with guard:
         removed = _sweep_scores(root, current, days, stopped)
+        _sweep_seat_picks(root, current, days)
         if not has_db or stopped():
             return removed
         with closing(

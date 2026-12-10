@@ -682,3 +682,252 @@ async def test_t3_target_takes_the_spelling_the_codex_instance_lists(tmp_path: P
         assert candidate["target"]["model"] == expected, (instance, saved)
         # Quota windows are checked under the same spelling T3 receives.
         assert probed.pop() == (instance, expected)
+
+
+@pytest.mark.asyncio
+async def test_t3_candidates_follow_the_tray_snapshot_only_when_t3_allows_and_the_account_is_known(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    from datetime import UTC, datetime, timedelta
+
+    from agentnave.t3_cache import probe_for
+
+    now = datetime.now(UTC)
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    root.mkdir(parents=True, exist_ok=True)
+    home = tmp_path / "t3"
+    (home / "caches").mkdir(parents=True)
+    (home / "userdata").mkdir()
+    account_dir = tmp_path / "claude-work"
+    other_dir = tmp_path / "claude-other"
+
+    def cache(instance: str, driver: str, **extra: object) -> None:
+        document = {"instanceId": instance, "driver": driver, **extra}
+        (home / "caches" / f"{instance}.json").write_text(json.dumps(document))
+
+    cache("codex", "codex")
+    cache("work", "claudeAgent")
+    cache("stranger", "claudeAgent")
+    cache("broken-codex", "codex", status="error")
+    instances = {
+        "codex": {"driver": "codex"},
+        "work": {"driver": "claudeAgent", "config": {"homePath": str(account_dir)}},
+        "stranger": {"driver": "claudeAgent", "config": {"homePath": str(other_dir)}},
+        "broken-codex": {"driver": "codex"},
+    }
+    (home / "userdata" / "settings.json").write_text(json.dumps({"providerInstances": instances}))
+    named = {"id": "work", "provider": "claude", "label": "W", "dir": str(account_dir)}
+    (root / "accounts.json").write_text(
+        json.dumps({"version": 1, "accounts": [{**named, "managed": False}]})
+    )
+    later = int((now + timedelta(days=2)).timestamp() * 1000)
+    window = {"minutes": 10080, "model": None, "used_percent": 100, "resets_at": later}
+
+    def spent(provider: str, account: str | None) -> dict[str, object]:
+        groups = [{"name": None, "windows": [window]}]
+        checked = int(now.timestamp() * 1000) - 1000
+        return {"provider": provider, "account": account, "checked_at": checked, "groups": groups}
+
+    snapshot = {"version": 1, "accounts": [spent("codex", None), spent("claude", "work")]}
+    (root / "quota.json").write_text(json.dumps(snapshot))
+
+    probe = probe_for(home, now=now)
+    # The default instance spends the CLI's default account, a custom one the account whose
+    # directory it names; an instance whose home matches no account is not checked.
+    assert probe("codex", "gpt-5.5").by == "quota"
+    work = probe("work", "claude-opus-4-6")
+    assert work.by == "quota" and work.reason is not None and "weekly" in work.reason
+    assert work.resets_at is not None
+    assert probe("stranger", "claude-opus-4-6").available is True
+    # What T3's cache rules out stays T3's verdict.
+    broken = probe("broken-codex", "gpt-5.5")
+    assert broken.by == "t3" and broken.reason == "instance status is error"
+
+    doc = T3SeatsFile.model_validate(
+        {
+            "version": 1,
+            "enabled": True,
+            "seats": [
+                {
+                    "id": "w-easy",
+                    "kind": "worker",
+                    "role": "通用实现",
+                    "description": "简单修改",
+                    "access": "write",
+                    "difficulty": "easy",
+                    "candidates": [
+                        {"instance": "work", "model": "claude-opus-4-6", "options": []},
+                        {
+                            "instance": "stranger",
+                            "model": "claude-opus-4-6",
+                            "options": [{"id": "effort", "value": "high"}],
+                        },
+                    ],
+                }
+            ],
+        }
+    )
+    payload = await recommend_t3_seats(
+        [T3RecommendTask(task="改  一下\n设置页", access="write", seat="w-easy")],
+        doc,
+        mode="custom",
+        probe_instance=probe,
+        read_models=lambda name: None,
+        host="claude",
+    )
+    [result] = payload.get("results", [])
+    assert [c["target"]["providerInstanceId"] for c in result.get("candidates", [])] == ["stranger"]
+    [line] = [
+        json.loads(text)
+        for path in (root / "seat-picks").glob("*.jsonl")
+        for text in path.read_text(encoding="utf-8").splitlines()
+    ]
+    assert {k: line[k] for k in ("mode", "host", "task", "outcome", "picked", "decider")} == {
+        "mode": "t3",
+        "host": "claude",
+        "task": "改 一下 设置页",
+        "outcome": "picked",
+        "picked": "worker-easy",
+        "decider": None,
+    }
+    [seat] = line["seats"]
+    assert seat["probability"] is None
+    skipped, first = seat["candidates"]
+    assert first["instance"] == "stranger" and first["status"] == "first"
+    assert first["effort"] == "high"
+    assert skipped["instance"] == "work" and skipped["status"] == "skipped"
+    assert skipped["by"] == "quota" and skipped["resets_at"] == later
+
+
+def test_t3_instance_with_its_own_home_maps_by_directory_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    from datetime import UTC, datetime, timedelta
+
+    from agentnave.t3_cache import probe_for
+
+    now = datetime.now(UTC)
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    root.mkdir(parents=True, exist_ok=True)
+    home = tmp_path / "t3"
+    (home / "caches").mkdir(parents=True)
+    (home / "userdata").mkdir()
+    default_dir, work_dir = tmp_path / "claude-default", tmp_path / "claude-work"
+    default_dir.mkdir()
+    work_dir.mkdir()
+    # The home is compared as a real path, so a link to the account's folder is that account.
+    (tmp_path / "link-to-work").symlink_to(work_dir)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(default_dir))
+    (home / "caches" / "claudeAgent.json").write_text(
+        json.dumps({"instanceId": "claudeAgent", "driver": "claudeAgent"})
+    )
+    account = {"id": "work", "provider": "claude", "label": "W", "dir": str(work_dir)}
+    (root / "accounts.json").write_text(
+        json.dumps({"version": 1, "accounts": [{**account, "managed": False}]})
+    )
+    later = int((now + timedelta(days=2)).timestamp() * 1000)
+    window = {"minutes": 10080, "model": None, "used_percent": 100, "resets_at": later}
+    checked = int(now.timestamp() * 1000) - 1000
+    # Only the named account is spent.
+    (root / "quota.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "accounts": [
+                    {
+                        "provider": "claude",
+                        "account": "work",
+                        "checked_at": checked,
+                        "groups": [{"name": None, "windows": [window]}],
+                    }
+                ],
+            }
+        )
+    )
+
+    def probe(path: Path | None) -> InstanceAvailability:
+        config = {"homePath": str(path)} if path is not None else {}
+        instances = {"claudeAgent": {"driver": "claudeAgent", "config": config}}
+        (home / "userdata" / "settings.json").write_text(
+            json.dumps({"providerInstances": instances})
+        )
+        return probe_for(home, now=now)("claudeAgent", "claude-opus-4-6")
+
+    # The default instance pointed at the named account's folder spends that account.
+    assert probe(tmp_path / "link-to-work").by == "quota"
+    # Pointed at the default folder, or without a home of its own, it is the default account.
+    assert probe(default_dir).available is True
+    assert probe(None).available is True
+    # Pointed elsewhere it matches no account and is not checked, even when the default is spent.
+    (root / "quota.json").write_text(
+        (root / "quota.json").read_text().replace('"account": "work"', '"account": null')
+    )
+    assert probe(None).by == "quota"
+    assert probe(tmp_path / "elsewhere").available is True
+
+
+@pytest.mark.asyncio
+async def test_t3_record_keeps_configured_order_and_blocked_seats() -> None:
+    import os
+
+    doc = T3SeatsFile.model_validate(
+        {
+            "version": 1,
+            "enabled": True,
+            "seats": [
+                {
+                    "id": "w-easy",
+                    "kind": "worker",
+                    "role": "通用实现",
+                    "description": "简单修改",
+                    "access": "write",
+                    "difficulty": "easy",
+                    "candidates": [{"instance": "spent", "model": "m-1", "options": []}],
+                },
+                {
+                    "id": "w-hard",
+                    "kind": "worker",
+                    "role": "通用实现",
+                    "description": "复杂架构",
+                    "access": "write",
+                    "difficulty": "hard",
+                    "candidates": [
+                        {"instance": "spent", "model": "m-2", "options": []},
+                        {"instance": "ok", "model": "m-2", "options": []},
+                    ],
+                },
+            ],
+        }
+    )
+
+    def probe(instance: str, model: str) -> InstanceAvailability:
+        if instance == "spent":
+            return InstanceAvailability(available=False, reason="quota exhausted", by="quota")
+        return InstanceAvailability(available=True)
+
+    payload = await recommend_t3_seats(
+        [T3RecommendTask(task="edit", access="write")],
+        doc,
+        probe_instance=probe,
+        read_models=lambda name: None,
+    )
+    [result] = payload.get("results", [])
+    assert result.get("seat") == "worker-hard"
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    [line] = [
+        json.loads(text)
+        for path in (root / "seat-picks").glob("*.jsonl")
+        for text in path.read_text(encoding="utf-8").splitlines()
+    ]
+    seats = {seat["id"]: seat for seat in line["seats"]}
+    # The seat whose every candidate is blocked is still recorded, with why.
+    assert [(c["instance"], c["status"], c["by"]) for c in seats["worker-easy"]["candidates"]] == [
+        ("spent", "skipped", "quota")
+    ]
+    # Candidates stay in their configured order; the first usable one is first.
+    assert [(c["instance"], c["status"]) for c in seats["worker-hard"]["candidates"]] == [
+        ("spent", "skipped"),
+        ("ok", "first"),
+    ]

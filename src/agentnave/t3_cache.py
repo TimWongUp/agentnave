@@ -2,8 +2,10 @@
 
 Privacy boundary: only `driver`, `enabled`, `installed`, `status`, `auth.status`, `checkedAt`,
 `models[].slug`, and `usageLimits.windows[].{id, usedPercent, resetsAt, modelIds, providerIds}`
-from `caches/*.json`, `providerInstances.<id>.enabled` from `userdata/settings.json`, and
-`startedAt` from `userdata/server-runtime.json` are inspected. Other `auth` or instance fields
+from `caches/*.json`, `providerInstances.<id>.{enabled, driver, config.homePath}` from
+`userdata/settings.json`, and `startedAt` from `userdata/server-runtime.json` are inspected.
+`config.homePath` is only compared with registered account directories to find whose quota an
+instance spends (ADR-0150). Other `auth` or instance fields
 (such as emails, env vars, tokens, or account metadata) are never read, stored, logged, or
 formatted.
 """
@@ -12,12 +14,14 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 
+from agentnave import accounts, quota_snapshot
 from agentnave.t3 import t3_home
 from agentnave.t3_quota import exhausted_windows
 
@@ -26,6 +30,8 @@ _EXCLUDED_STATUSES = frozenset({"error", "disabled"})
 # Mirror apps/tray/src/t3_models.rs so the tray UI and MCP recommend_seat agree on stale instances.
 _STALE_AFTER_SECS = 24 * 3600
 _RUNTIME_REFRESH_GRACE_SECS = 5 * 60
+# The T3 drivers whose quota the tray's snapshot reports, by AgentNave CLI (ADR-0150).
+DRIVER_PROVIDERS = {"codex": "codex", "claudeAgent": "claude", "antigravity": "antigravity"}
 
 
 @dataclass(frozen=True)
@@ -35,6 +41,8 @@ class InstanceAvailability:
     available: bool
     reason: str | None = None
     resets_at: datetime | None = None
+    # What judged it unavailable: T3's own cache, or the tray's quota snapshot.
+    by: Literal["t3", "quota"] | None = None
 
 
 _UNKNOWN = InstanceAvailability(available=True)
@@ -130,10 +138,14 @@ class _HomeState:
     provider_instances: dict[str, bool | None]
     runtime_started_at: float | None
     latest_checked_at: float | None
+    drivers: dict[str, str]
+    homes: dict[str, str]
 
 
 def _load_home_state(home: Path) -> _HomeState:
     provider_instances: dict[str, bool | None] = {}
+    drivers: dict[str, str] = {}
+    homes: dict[str, str] = {}
     settings = _read_bounded_dict(home / "userdata" / "settings.json")
     if settings is not None:
         raw_instances = settings.get("providerInstances")
@@ -143,9 +155,20 @@ def _load_home_state(home: Path) -> _HomeState:
                     continue
                 enabled: bool | None = None
                 if isinstance(entry, dict):
-                    raw_enabled = cast(dict[object, object], entry).get("enabled")
+                    entry = cast(dict[object, object], entry)
+                    raw_enabled = entry.get("enabled")
                     if isinstance(raw_enabled, bool):
                         enabled = raw_enabled
+                    if isinstance(driver := entry.get("driver"), str) and driver:
+                        drivers[key] = driver
+                    config = entry.get("config")
+                    path = (
+                        cast(dict[object, object], config).get("homePath")
+                        if isinstance(config, dict)
+                        else None
+                    )
+                    if isinstance(path, str) and path.strip():
+                        homes[key] = path.strip()
                 provider_instances[key] = enabled
 
     runtime = _read_bounded_dict(home / "userdata" / "server-runtime.json")
@@ -182,6 +205,8 @@ def _load_home_state(home: Path) -> _HomeState:
         provider_instances=provider_instances,
         runtime_started_at=runtime_started_at,
         latest_checked_at=latest_checked_at,
+        drivers=drivers,
+        homes=homes,
     )
 
 
@@ -210,6 +235,40 @@ def instance_models(instance: str, *, home: Path | None = None) -> InstanceModel
     return InstanceModels(driver=driver, slugs=frozenset(slugs))
 
 
+def _real_dir(path: str) -> str:
+    return accounts.normal_dir(os.path.realpath(os.path.expanduser(path)))
+
+
+def _account_of(
+    instance: str, driver: str | None, state: _HomeState
+) -> tuple[str, str | None] | None:
+    """The AgentNave CLI and account an instance spends the quota of; None when unknown.
+
+    An instance with a configured home is the account whose directory that is (the default one
+    included); without one, only the default instance is known: the CLI's default account."""
+    driver = driver or state.drivers.get(instance) or instance
+    provider = DRIVER_PROVIDERS.get(driver)
+    if provider is None:
+        return None
+    home = state.homes.get(instance)
+    if home is None:
+        return (provider, None) if instance == driver else None
+    from agentnave.adapters import get_adapter
+
+    wanted = _real_dir(home)
+    try:
+        default = accounts.home_of(get_adapter(provider), None)
+        document = accounts.read_accounts()
+    except ValueError:
+        return None
+    for found in document.accounts if document is not None else ():
+        if found.provider == provider and _real_dir(found.dir) == wanted:
+            return provider, found.id
+    if default is not None and _real_dir(default) == wanted:
+        return provider, None
+    return None
+
+
 def _check_with_state(
     instance: str,
     model: str,
@@ -217,9 +276,32 @@ def _check_with_state(
     state: _HomeState,
     moment: datetime,
 ) -> InstanceAvailability:
+    data = _load(instance, resolved_home)
+    verdict = _cache_verdict(instance, model, data, state, moment)
+    if not verdict.available:
+        return replace(verdict, by="t3")
+    # T3 says it can run or does not know: the tray's snapshot may still know it is spent.
+    driver = data.get("driver") if data is not None else None
+    target = _account_of(instance, driver if isinstance(driver, str) else None, state)
+    if target is None:
+        return verdict
+    block = quota_snapshot.blocking(None, target[0], target[1], model, now=moment)
+    if block is None:
+        return verdict
+    return InstanceAvailability(
+        available=False, reason=block.reason, resets_at=block.resets_at, by="quota"
+    )
+
+
+def _cache_verdict(
+    instance: str,
+    model: str,
+    data: dict[object, object] | None,
+    state: _HomeState,
+    moment: datetime,
+) -> InstanceAvailability:
     if state.provider_instances.get(instance) is False:
         return InstanceAvailability(available=False, reason="instance is disabled")
-    data = _load(instance, resolved_home)
     if data is None:
         return _UNKNOWN
     if data.get("enabled") is False:
