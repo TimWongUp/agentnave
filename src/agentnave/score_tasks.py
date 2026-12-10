@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import ctypes
+import functools
 import heapq
 import json
 import logging
@@ -18,7 +19,8 @@ import re
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -26,16 +28,24 @@ from typing import Any, Literal, cast
 from uuid import uuid4
 
 from agentnave.decision_engine import DecisionModelConfig
+from agentnave.decision_gemini import GeminiFiles, UploadCancelled
 from agentnave.decision_model import (
+    Answers,
     DecisionClient,
     DecisionError,
-    DecisionInput,
     DecisionRequest,
+    FileInput,
     Question,
 )
-from agentnave.decision_sources import CAPABILITIES
+from agentnave.decision_sources import CAPABILITIES, MediaModality
 from agentnave.mcp_payloads import ScoreCountsPayload, ScoreTaskPayload, ScoreTopItemPayload
-from agentnave.score_paths import CheckedImagePath, ScorePathError, read_checked_image
+from agentnave.score_paths import (
+    CheckedFile,
+    LocalFileKind,
+    ScorePathError,
+    open_checked_file,
+    read_checked_image,
+)
 from agentnave.score_rules import (
     ScoreRuleInput,
     Verdict,
@@ -49,6 +59,10 @@ PROGRESS_INTERVAL_SECONDS = 1.0
 _TOP_TEXT_PREVIEW_CHARS = 160
 _SCORE_ID_RE = re.compile(r"^score-[0-9a-f]{12}$")
 _LOG = logging.getLogger(__name__)
+# Audio, video and PDF items upload, wait for processing (up to minutes) and score on their own
+# small pool shared by every task, so they never tie up asyncio's default executor.
+MEDIA_WORKERS = 4
+_MEDIA_EXECUTOR = ThreadPoolExecutor(max_workers=MEDIA_WORKERS, thread_name_prefix="score-media")
 
 type ScoreJobStatus = Literal["running", "finished", "cancelled", "interrupted", "error"]
 type _TerminalStatus = Literal["finished", "cancelled", "interrupted", "error"]
@@ -71,8 +85,8 @@ def _preview_text(text: str) -> str:
 
 def _preview_object(raw_object: Mapping[str, Any]) -> dict[str, str]:
     kind = str(raw_object.get("kind", "text"))
-    if kind == "image":
-        return {"kind": "image", "path": str(raw_object.get("path", ""))}
+    if kind in ("image", "audio", "video", "pdf"):
+        return {"kind": kind, "path": str(raw_object.get("path", ""))}
     return {"kind": "text", "text": _preview_text(str(raw_object.get("text", "")))}
 
 
@@ -117,23 +131,49 @@ def is_pid_alive(pid: int) -> bool:
     return True
 
 
+class UploadTracker:
+    """Thread-safe count of media items between upload start and the end of their delete.
+
+    While it is above zero a remote Files API file may still exist, so restart_safe() is False
+    even after the owning job has ended."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._active = 0
+
+    @contextlib.contextmanager
+    def track(self) -> Generator[None]:
+        with self._lock:
+            self._active += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._active -= 1
+
+    @property
+    def active(self) -> int:
+        with self._lock:
+            return self._active
+
+
 @dataclass(frozen=True)
 class PreparedScoreItem:
     """One validated item ready to be scored."""
 
     index: int
     id: str
-    kind: Literal["text", "image"]
+    kind: Literal["text"] | LocalFileKind
     text: str | None = None
-    image: CheckedImagePath | None = None
+    file: CheckedFile | None = None
 
     def object_field(self, *, preview: bool = False) -> dict[str, str]:
         if self.kind == "text":
             assert self.text is not None
             return {"kind": "text", "text": _preview_text(self.text) if preview else self.text}
-        assert self.image is not None
+        assert self.file is not None
         # Never record resolved realpaths or symlink targets; record only caller's path string.
-        return {"kind": "image", "path": self.image.caller_path}
+        return {"kind": self.kind, "path": self.file.caller_path}
 
 
 @dataclass(frozen=True)
@@ -318,6 +358,9 @@ class ScoreJob:
     progress_interval: float = PROGRESS_INTERVAL_SECONDS
     on_change: Callable[[], None] | None = None
     on_finish: Callable[[ScoreJob], None] | None = None
+    # Files API uploads for audio, video and PDF items (Gemini only); None for other batches.
+    uploader: GeminiFiles | None = None
+    uploads: UploadTracker = field(default_factory=UploadTracker)
 
     total: int = 0
     status: ScoreJobStatus = "running"
@@ -333,6 +376,8 @@ class ScoreJob:
     finished_at: float | None = None
     done: asyncio.Event = field(default_factory=asyncio.Event)
     cancel_requested: bool = False
+    # Set when the job ends: worker threads stop uploading and polling, then delete remote files.
+    _cancel_event: threading.Event = field(default_factory=threading.Event)
     _stopped: bool = False
     _write_lock: threading.Lock = field(default_factory=threading.Lock)
     _last_progress_key: _ProgressKey | None = None
@@ -439,19 +484,73 @@ class ScoreJob:
         except asyncio.CancelledError:
             return
 
-    def _load_item_input(self, item: PreparedScoreItem) -> DecisionInput:
-        if item.kind == "text":
-            assert item.text is not None
-            return item.text
-        assert item.image is not None
+    def _evaluate(
+        self,
+        item: PreparedScoreItem,
+        client: DecisionClient,
+        uploader: GeminiFiles | None,
+        questions: Mapping[str, Question],
+    ) -> Answers:
         caps = CAPABILITIES[self.config.provider]
-        assert caps.max_image_bytes is not None
-        return read_checked_image(
-            item.image,
-            max_bytes=caps.max_image_bytes,
-            allowed_mimes=caps.image_mime_types,
+        kind = item.kind
+        if kind == "text":
+            assert item.text is not None
+            return client.evaluate(DecisionRequest(item.text, questions))
+        assert item.file is not None
+        if kind == "image":
+            assert caps.max_image_bytes is not None
+            image = read_checked_image(
+                item.file,
+                max_bytes=caps.max_image_bytes,
+                allowed_mimes=caps.image_mime_types,
+                source_name=self.config.provider,
+            )
+            return client.evaluate(DecisionRequest(image, questions))
+        assert uploader is not None
+        return self._evaluate_uploaded(kind, item.file, client, uploader, questions)
+
+    def _evaluate_uploaded(
+        self,
+        kind: MediaModality,
+        file: CheckedFile,
+        client: DecisionClient,
+        uploader: GeminiFiles,
+        questions: Mapping[str, Question],
+    ) -> Answers:
+        """Upload from the O_NOFOLLOW fd, wait until ACTIVE, score, and always delete the file.
+
+        Counted in self.uploads from before the upload until the delete returns; a cancelled
+        job skips the upload, or the decision request, and goes straight to the delete."""
+        with self.uploads.track():
+            if self._cancel_event.is_set():
+                raise UploadCancelled
+            return self._upload_and_evaluate(kind, file, client, uploader, questions)
+
+    def _upload_and_evaluate(
+        self,
+        kind: MediaModality,
+        file: CheckedFile,
+        client: DecisionClient,
+        uploader: GeminiFiles,
+        questions: Mapping[str, Question],
+    ) -> Answers:
+        limit = CAPABILITIES[self.config.provider].media[kind]
+        with open_checked_file(
+            file,
+            max_bytes=limit.max_bytes,
+            allowed_mimes=limit.mime_types,
             source_name=self.config.provider,
-        )
+        ) as (fd, size, mime_type):
+            uploaded = uploader.upload(fd, size, mime_type, cancel=self._cancel_event)
+        try:
+            active = uploader.wait_active(uploaded, cancel=self._cancel_event)
+            if self._cancel_event.is_set():
+                raise UploadCancelled
+            return client.evaluate(
+                DecisionRequest(FileInput(kind, active.uri, mime_type), questions)
+            )
+        finally:
+            uploader.delete(uploaded.name)
 
     def _record_line(self, line_doc: dict[str, Any], verdict: Verdict, *, had_error: bool) -> None:
         encoded = json.dumps(line_doc, ensure_ascii=False, separators=(",", ":")) + "\n"
@@ -475,15 +574,19 @@ class ScoreJob:
         self,
         item: PreparedScoreItem,
         client: DecisionClient,
+        uploader: GeminiFiles | None,
         questions: Mapping[str, Question],
         rules: Mapping[str, ScoreRuleInput],
     ) -> tuple[dict[str, Any], Verdict, bool]:
         try:
-            payload_input = self._load_item_input(item)
-            request = DecisionRequest(payload_input, questions)
-            answers = client.evaluate(request)
-        except (DecisionError, ScorePathError, ValueError, OSError) as exc:
-            reason = f"{exc.code}: {exc.message}" if isinstance(exc, DecisionError) else str(exc)
+            answers = self._evaluate(item, client, uploader, questions)
+        except (DecisionError, ScorePathError, UploadCancelled, ValueError, OSError) as exc:
+            if isinstance(exc, DecisionError):
+                reason = f"{exc.code}: {exc.message}"
+            elif isinstance(exc, UploadCancelled):
+                reason = "cancelled"
+            else:
+                reason = str(exc)
             line: dict[str, Any] = {
                 "id": item.id,
                 "object": item.object_field(),
@@ -515,6 +618,7 @@ class ScoreJob:
         semaphore = asyncio.Semaphore(limit)
         client = self.client
         assert client is not None
+        uploader = self.uploader
         questions = self.questions
         rules = self.rules
 
@@ -524,9 +628,14 @@ class ScoreJob:
             async with semaphore:
                 if self.cancel_requested or self._stopped:
                     return
-                line, verdict, had_error = await asyncio.to_thread(
-                    self._score_one_sync, item, client, questions, rules
+                call = functools.partial(
+                    self._score_one_sync, item, client, uploader, questions, rules
                 )
+                if item.kind in ("audio", "video", "pdf"):
+                    loop = asyncio.get_running_loop()
+                    line, verdict, had_error = await loop.run_in_executor(_MEDIA_EXECUTOR, call)
+                else:
+                    line, verdict, had_error = await asyncio.to_thread(call)
                 self._record_line(line, verdict, had_error=had_error)
 
         tasks = [asyncio.create_task(worker(item)) for item in self.items]
@@ -554,12 +663,14 @@ class ScoreJob:
         self.questions = {}
         self.rules = {}
         self.client = None
+        self.uploader = None
 
     def _finish(self, final_status: _TerminalStatus, *, error: str | None = None) -> None:
         with self._write_lock:
             if self._stopped:
                 return
             self._stopped = True
+            self._cancel_event.set()
             self.status = final_status
             self.error_message = error
             self.finished_at = time.monotonic()
@@ -577,6 +688,7 @@ class ScoreJob:
     async def stop(self, final_status: Literal["cancelled", "interrupted"]) -> None:
         """Stop issuing new requests, preserve written JSONL lines, and mark terminal status."""
         self.cancel_requested = True
+        self._cancel_event.set()
         self._finish(final_status)
         if self._runner is not None and not self._runner.done():
             self._runner.cancel()
@@ -629,6 +741,7 @@ class ScoreManager:
         self._jobs: dict[str, ScoreJob] = {}
         self._finished: dict[str, _FinishedScore] = {}
         self._delivered: set[str] = set()
+        self._uploads = UploadTracker()
 
     def _on_job_finished(self, job: ScoreJob) -> None:
         fallback = job.payload(reason="finished")
@@ -652,6 +765,7 @@ class ScoreManager:
         top_n: int | None = None,
         rank_by: str | None = None,
         inbox_key: str | None = None,
+        uploader: GeminiFiles | None = None,
     ) -> ScoreJob:
         score_id = f"score-{uuid4().hex[:12]}"
         job = ScoreJob(
@@ -669,6 +783,8 @@ class ScoreManager:
             progress_interval=self._progress_interval,
             on_change=self._on_change,
             on_finish=self._on_job_finished,
+            uploader=uploader,
+            uploads=self._uploads,
         )
         self._jobs[score_id] = job
         job.start()
@@ -755,8 +871,11 @@ class ScoreManager:
         return self.payload(score_id, reason="finished")
 
     def restart_safe(self) -> bool:
-        """Only running score jobs block relay hot-swaps; finished results are already on disk."""
-        return not any(not job.finished for job in self._jobs.values())
+        """Running score jobs, and media uploads not yet deleted (even of an ended job), block
+        relay hot-swaps; finished results are already on disk."""
+        return self._uploads.active == 0 and not any(
+            not job.finished for job in self._jobs.values()
+        )
 
     async def shutdown(self) -> None:
         """Mark all still-running score jobs as interrupted on server exit, preserving results."""

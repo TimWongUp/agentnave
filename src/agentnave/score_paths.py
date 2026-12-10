@@ -1,4 +1,5 @@
-r"""Safe local image reading within the caller-declared workspace (ADR-0149 §5).
+r"""Safe local file reading (images, audio, video, PDF) within the caller-declared workspace
+(ADR-0149 §5).
 
 The workspace (`cwd`) is declared by the caller; the service is not a sandbox and enforces
 guardrails via filesystem identity `(st_dev, st_ino)` plus pre-stat Windows syntax checks:
@@ -10,11 +11,12 @@ guardrails via filesystem identity `(st_dev, st_ino)` plus pre-stat Windows synt
   accounts.json registered dirs) to `(st_dev, st_ino)` identities.
 - Walk ancestor `(st_dev, st_ino)` chains for both raw and realpath forms: reject any hit on a
   denied identity, reject cwd matching any broad identity, and require the workspace identity to
-  appear in the image's strict ancestor chain.
+  appear in the file's strict ancestor chain.
 - Fail closed (ScorePathError without echoing data_dir realpath) if data_dir or accounts.json is
   unreadable or malformed.
 - Re-verify right before opening, opening the exact checked path with O_NOFOLLOW | O_NONBLOCK
-  (POSIX), verifying S_ISREG + bounded read + full PNG/JPEG/GIF/WebP magic signatures.
+  (POSIX), verifying S_ISREG + size ceiling + the format from the file header (never the
+  extension): the declared kind must match the detected format.
 - Echo only the caller-supplied path in errors, never resolved realpaths or symlink targets.
 """
 
@@ -26,17 +28,25 @@ import ntpath
 import os
 import stat
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 
 from agentnave.decision_model import ImageInput
 
 type FileIdentity = tuple[int, int]  # (st_dev, st_ino)
 type StatFn = Callable[[str], os.stat_result]
+type LocalFileKind = Literal["image", "audio", "video", "pdf"]
 
-_HEADER_BYTES = 32
+_HEADER_BYTES = 64
+_LABELS: dict[LocalFileKind, str] = {
+    "image": "Image",
+    "audio": "Audio",
+    "video": "Video",
+    "pdf": "PDF",
+}
 _CHUNK_BYTES = 64 * 1024
 
 _WINDOWS_RESERVED = frozenset(
@@ -115,12 +125,13 @@ class ScorePathError(ValueError):
 
 
 @dataclass(frozen=True)
-class CheckedImagePath:
-    """Verified local image handle; re-verified from caller_path + workspace_dir before read."""
+class CheckedFile:
+    """Verified local file handle; re-verified from caller_path + workspace_dir before read."""
 
     caller_path: str
     workspace_dir: str
     checked_path: str
+    kind: LocalFileKind
     mime_type: str
     size: int
     data_dir: Path
@@ -246,15 +257,15 @@ def _registered_account_dirs(data_dir: Path, home_dir: Path) -> list[Path]:
             continue
         except OSError:
             raise ScorePathError(
-                "Unable to verify registered account directories; refusing local image access."
+                "Unable to verify registered account directories; refusing local file access."
             ) from None
         if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
-            raise ScorePathError("Invalid accounts.json; refusing local image access.")
+            raise ScorePathError("Invalid accounts.json; refusing local file access.")
         try:
             raw: object = json.loads(accounts_path.read_text(encoding="utf-8"))
         except (OSError, ValueError, RecursionError):
             raise ScorePathError(
-                "Invalid or unreadable accounts.json; refusing local image access."
+                "Invalid or unreadable accounts.json; refusing local file access."
             ) from None
         if (
             not isinstance(raw, dict)
@@ -262,13 +273,13 @@ def _registered_account_dirs(data_dir: Path, home_dir: Path) -> list[Path]:
             or type(cast(dict[str, object], raw).get("version")) is not int
             or not isinstance(cast(dict[str, object], raw).get("accounts"), list)
         ):
-            raise ScorePathError("Invalid accounts.json; refusing local image access.")
+            raise ScorePathError("Invalid accounts.json; refusing local file access.")
         for entry in cast(list[object], cast(dict[str, object], raw)["accounts"]):
             if not isinstance(entry, dict):
-                raise ScorePathError("Invalid accounts.json; refusing local image access.")
+                raise ScorePathError("Invalid accounts.json; refusing local file access.")
             dir_val = cast(dict[str, object], entry).get("dir")
             if not isinstance(dir_val, str) or not dir_val.strip():
-                raise ScorePathError("Invalid accounts.json; refusing local image access.")
+                raise ScorePathError("Invalid accounts.json; refusing local file access.")
             found.append(Path(dir_val.strip()))
     return found
 
@@ -295,7 +306,7 @@ def _denied_identities(
     if data_id := _identity_of(
         data_dir,
         stat_fn=stat_fn,
-        fail_on_os_error="Unable to verify AgentNave data directory; refusing local image access.",
+        fail_on_os_error="Unable to verify AgentNave data directory; refusing local file access.",
     ):
         denied.add(data_id)
     for parts in _DENIED_HOME_DIRS:
@@ -306,7 +317,7 @@ def _denied_identities(
             account_dir,
             stat_fn=stat_fn,
             fail_on_os_error=(
-                "Unable to verify registered account directory; refusing local image access."
+                "Unable to verify registered account directory; refusing local file access."
             ),
         ):
             denied.add(ident)
@@ -343,7 +354,83 @@ def detect_image_mime(header: bytes) -> str | None:
     return None
 
 
-def _open_nofollow_readonly(checked_path: str, caller_path: str) -> int:
+_FTYP_MIMES: dict[bytes, str] = {
+    b"M4A ": "audio/m4a",
+    b"qt  ": "video/mov",
+    **{
+        brand: "video/mp4"
+        for brand in (
+            b"isom",
+            b"iso2",
+            b"iso3",
+            b"iso4",
+            b"iso5",
+            b"iso6",
+            b"mp41",
+            b"mp42",
+            b"avc1",
+            b"M4V ",
+            b"M4VH",
+            b"M4VP",
+            b"dash",
+            b"mmp4",
+        )
+    },
+}
+
+
+def detect_media_mime(header: bytes) -> str | None:
+    """Detect PDF, MP4/MOV/WebM video, or WAV/MP3/FLAC/OGG/M4A/AAC audio from the file header."""
+    if header[:5] == b"%PDF-":
+        return "application/pdf"
+    if len(header) >= 12 and header[4:8] == b"ftyp":
+        return _FTYP_MIMES.get(header[8:12])
+    if header[:4] == b"\x1a\x45\xdf\xa3":
+        # EBML; only the WebM doctype (DocType element 0x4282, 4 bytes), not other Matroska.
+        return "video/webm" if b"\x42\x82\x84webm" in header else None
+    if len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WAVE":
+        return "audio/wav"
+    if header[:4] == b"fLaC":
+        return "audio/flac"
+    if header[:4] == b"OggS":
+        return "audio/ogg"
+    if (
+        len(header) >= 10
+        and header[:3] == b"ID3"
+        and header[3] in (2, 3, 4)
+        and header[4] < 0xFF
+        and all(byte < 0x80 for byte in header[6:10])
+    ):
+        return "audio/mp3"
+    if len(header) >= 4 and header[0] == 0xFF:
+        second, third = header[1], header[2]
+        # ADTS: 12-bit sync, layer 00, a defined sampling-frequency index, a 13-bit frame
+        # length of at least the 7-byte header.
+        if second & 0xF6 == 0xF0:
+            if len(header) < 7 or (third >> 2) & 0x0F >= 13:
+                return None
+            frame_length = ((header[3] & 0x03) << 11) | (header[4] << 3) | (header[5] >> 5)
+            return "audio/aac" if frame_length >= 7 else None
+        # MPEG audio frame: 11-bit sync, version not reserved, Layer III, bitrate index 1-14,
+        # a defined sample rate.
+        if (
+            second & 0xE0 == 0xE0
+            and (second >> 3) & 0x03 != 0x01
+            and (second >> 1) & 0x03 == 0x01
+            and 1 <= third >> 4 <= 14
+            and (third >> 2) & 0x03 != 0x03
+        ):
+            return "audio/mp3"
+    return None
+
+
+def _kind_of_mime(mime: str) -> LocalFileKind:
+    if mime == "application/pdf":
+        return "pdf"
+    return cast(LocalFileKind, mime.split("/", 1)[0])
+
+
+def _open_nofollow_readonly(checked_path: str, caller_path: str, label: str) -> int:
     flags = (
         os.O_RDONLY
         | getattr(os, "O_NOFOLLOW", 0)
@@ -354,16 +441,16 @@ def _open_nofollow_readonly(checked_path: str, caller_path: str) -> int:
         return os.open(checked_path, flags)
     except OSError as exc:
         if exc.errno == errno.ENOENT:
-            raise ScorePathError(f"Image file not found: {caller_path!r}.") from None
+            raise ScorePathError(f"{label} file not found: {caller_path!r}.") from None
         if exc.errno == errno.ELOOP:
             raise ScorePathError(
-                f"Image path changed to a symlink before opening: {caller_path!r}."
+                f"{label} path changed to a symlink before opening: {caller_path!r}."
             ) from None
         if exc.errno == errno.EISDIR:
             raise ScorePathError(
-                f"Image path is a directory, not a file: {caller_path!r}."
+                f"{label} path is a directory, not a file: {caller_path!r}."
             ) from None
-        raise ScorePathError(f"Image file cannot be opened: {caller_path!r}.") from None
+        raise ScorePathError(f"{label} file cannot be opened: {caller_path!r}.") from None
 
 
 def _read_fd_bounded(fd: int, limit: int) -> bytes:
@@ -380,6 +467,8 @@ def _read_fd_bounded(fd: int, limit: int) -> bytes:
 
 def _format_size_mb(size_bytes: int) -> str:
     mb = size_bytes / (1024 * 1024)
+    if mb >= 1024 and (mb / 1024).is_integer():
+        return f"{mb / 1024:.0f} GiB"
     return f"{mb:.0f} MiB" if mb.is_integer() else f"{mb:.1f} MiB"
 
 
@@ -449,13 +538,15 @@ def _resolve_verified_path(
     caller_path: str,
     workspace_dir: str,
     *,
+    kind: LocalFileKind,
     data_dir: Path,
     home_dir: Path | None,
     is_windows: bool | None,
     stat_fn: StatFn = os.stat,
 ) -> str:
     windows = os.name == "nt" if is_windows is None else is_windows
-    _check_path_syntax(caller_path, is_windows=windows, label=f"image path {caller_path!r}")
+    noun = _LABELS[kind] if kind == "pdf" else kind
+    _check_path_syntax(caller_path, is_windows=windows, label=f"{noun} path {caller_path!r}")
     _allowed_real, workspace_id, denied_ids = _validate_workspace_identity(
         workspace_dir, data_dir=data_dir, home_dir=home_dir, is_windows=windows, stat_fn=stat_fn
     )
@@ -466,9 +557,9 @@ def _resolve_verified_path(
     )
     checked_path = os.path.realpath(raw_abs)
 
+    deny_msg = f"Access denied for {noun} path: {caller_path!r}."
     if _has_denied_component(raw_abs) or _has_denied_component(checked_path):
-        raise ScorePathError(f"Access denied for image path: {caller_path!r}.")
-    deny_msg = f"Access denied for image path: {caller_path!r}."
+        raise ScorePathError(deny_msg)
     raw_chain = _walk_ancestor_identities(raw_abs, stat_fn=stat_fn, fail_on_os_error=deny_msg)
     if any(ident in denied_ids for ident in raw_chain):
         raise ScorePathError(deny_msg)
@@ -483,14 +574,72 @@ def _resolve_verified_path(
         os.path.dirname(checked_path), stat_fn=stat_fn, fail_on_os_error=deny_msg
     )
     if target_id == workspace_id or workspace_id not in parent_chain:
-        raise ScorePathError(f"Image path is outside the allowed workspace: {caller_path!r}.")
+        raise ScorePathError(
+            f"{_LABELS[kind]} path is outside the allowed workspace: {caller_path!r}."
+        )
     return checked_path
 
 
-def check_image_path(
+def _open_checked(
+    checked_path: str,
+    caller_path: str,
+    *,
+    kind: LocalFileKind,
+    max_bytes: int,
+    source_name: str,
+) -> tuple[int, int]:
+    """Open with O_NOFOLLOW; fstat a non-empty regular file within max_bytes; (fd, size)."""
+    label = _LABELS[kind]
+    fd = _open_nofollow_readonly(checked_path, caller_path, label)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ScorePathError(f"{label} path is not a regular file: {caller_path!r}.")
+        if st.st_size <= 0:
+            raise ScorePathError(f"{label} file is empty: {caller_path!r}.")
+        if st.st_size > max_bytes:
+            raise ScorePathError(
+                f"{label} file {caller_path!r} exceeds the {_format_size_mb(max_bytes)} limit "
+                f"for source {source_name!r}."
+            )
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd, st.st_size
+
+
+def _check_format(
+    header: bytes,
+    caller_path: str,
+    *,
+    kind: LocalFileKind,
+    allowed_mimes: frozenset[str],
+    source_name: str,
+) -> str:
+    """The MIME type from the file header; it must match kind and be one the source accepts."""
+    label = _LABELS[kind]
+    mime = detect_image_mime(header) or detect_media_mime(header)
+    if mime is None:
+        raise ScorePathError(f"Unsupported or unreadable file format: {caller_path!r}.")
+    found = _kind_of_mime(mime)
+    if found != kind:
+        raise ScorePathError(
+            f"File {caller_path!r} is {mime}, not {kind}; pass kind={found!r} for it."
+        )
+    if mime not in allowed_mimes:
+        supported = ", ".join(sorted(allowed_mimes))
+        raise ScorePathError(
+            f"{label} {caller_path!r} ({mime}) is not supported by source {source_name!r} "
+            f"(supported: {supported})."
+        )
+    return mime
+
+
+def check_local_file(
     caller_path: str,
     workspace_dir: str,
     *,
+    kind: LocalFileKind,
     data_dir: Path,
     max_bytes: int,
     allowed_mimes: frozenset[str],
@@ -498,82 +647,72 @@ def check_image_path(
     home_dir: Path | None = None,
     is_windows: bool | None = None,
     stat_fn: StatFn = os.stat,
-) -> CheckedImagePath:
-    """Verify caller_path is a readable, allowed local image inside workspace_dir.
+) -> CheckedFile:
+    """Verify caller_path is a readable local file of kind, allowed, inside workspace_dir.
 
     Error messages echo only caller_path, never resolved realpaths or symlink targets.
     """
     checked_path = _resolve_verified_path(
         caller_path,
         workspace_dir,
+        kind=kind,
         data_dir=data_dir,
         home_dir=home_dir,
         is_windows=is_windows,
         stat_fn=stat_fn,
     )
-    fd = _open_nofollow_readonly(checked_path, caller_path)
+    fd, size = _open_checked(
+        checked_path, caller_path, kind=kind, max_bytes=max_bytes, source_name=source_name
+    )
     try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise ScorePathError(f"Image path is not a regular file: {caller_path!r}.")
-        if st.st_size <= 0:
-            raise ScorePathError(f"Image file is empty: {caller_path!r}.")
-        if st.st_size > max_bytes:
-            raise ScorePathError(
-                f"Image file {caller_path!r} exceeds the {_format_size_mb(max_bytes)} limit "
-                f"for source {source_name!r}."
-            )
         header = _read_fd_bounded(fd, _HEADER_BYTES)
     finally:
         os.close(fd)
-    mime = detect_image_mime(header)
-    if mime is None:
-        raise ScorePathError(f"Unsupported or unreadable image format: {caller_path!r}.")
-    if mime not in allowed_mimes:
-        supported = ", ".join(sorted(allowed_mimes))
-        raise ScorePathError(
-            f"Image {caller_path!r} ({mime}) is not supported by source {source_name!r} "
-            f"(supported: {supported})."
-        )
-    return CheckedImagePath(
+    mime = _check_format(
+        header, caller_path, kind=kind, allowed_mimes=allowed_mimes, source_name=source_name
+    )
+    return CheckedFile(
         caller_path=caller_path,
         workspace_dir=workspace_dir,
         checked_path=checked_path,
+        kind=kind,
         mime_type=mime,
-        size=st.st_size,
+        size=size,
         data_dir=data_dir,
         home_dir=home_dir,
         is_windows=is_windows,
     )
 
 
+def _reopen(checked: CheckedFile, *, max_bytes: int, source_name: str) -> tuple[int, int]:
+    """Re-verify containment + denylist by file identity, then reopen the exact checked path."""
+    checked_path = _resolve_verified_path(
+        checked.caller_path,
+        checked.workspace_dir,
+        kind=checked.kind,
+        data_dir=checked.data_dir,
+        home_dir=checked.home_dir,
+        is_windows=checked.is_windows,
+    )
+    return _open_checked(
+        checked_path,
+        checked.caller_path,
+        kind=checked.kind,
+        max_bytes=max_bytes,
+        source_name=source_name,
+    )
+
+
 def read_checked_image(
-    checked: CheckedImagePath,
+    checked: CheckedFile,
     *,
     max_bytes: int,
     allowed_mimes: frozenset[str],
     source_name: str,
 ) -> ImageInput:
-    """Re-verify containment + denylist by file identity, then open exact checked path with O_NOFOLLOW."""
-    checked_path = _resolve_verified_path(
-        checked.caller_path,
-        checked.workspace_dir,
-        data_dir=checked.data_dir,
-        home_dir=checked.home_dir,
-        is_windows=checked.is_windows,
-    )
-    fd = _open_nofollow_readonly(checked_path, checked.caller_path)
+    """Re-verify and reopen a checked image, then read it whole (bounded) into memory."""
+    fd, _size = _reopen(checked, max_bytes=max_bytes, source_name=source_name)
     try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise ScorePathError(f"Image path is not a regular file: {checked.caller_path!r}.")
-        if st.st_size <= 0:
-            raise ScorePathError(f"Image file is empty: {checked.caller_path!r}.")
-        if st.st_size > max_bytes:
-            raise ScorePathError(
-                f"Image file {checked.caller_path!r} exceeds the {_format_size_mb(max_bytes)} "
-                f"limit for source {source_name!r}."
-            )
         data = _read_fd_bounded(fd, max_bytes + 1)
     finally:
         os.close(fd)
@@ -582,9 +721,38 @@ def read_checked_image(
             f"Image file {checked.caller_path!r} exceeds the {_format_size_mb(max_bytes)} "
             f"limit for source {source_name!r}."
         )
-    mime = detect_image_mime(data[:_HEADER_BYTES])
-    if mime is None or mime not in allowed_mimes:
-        raise ScorePathError(
-            f"Image {checked.caller_path!r} is not a supported image for source {source_name!r}."
-        )
+    mime = _check_format(
+        data[:_HEADER_BYTES],
+        checked.caller_path,
+        kind="image",
+        allowed_mimes=allowed_mimes,
+        source_name=source_name,
+    )
     return ImageInput(data=data, mime_type=mime)
+
+
+@contextmanager
+def open_checked_file(
+    checked: CheckedFile,
+    *,
+    max_bytes: int,
+    allowed_mimes: frozenset[str],
+    source_name: str,
+) -> Generator[tuple[int, int, str]]:
+    """Re-verify and reopen a checked file for streaming: (fd at offset 0, size, MIME type).
+
+    The file is never read whole; the caller reads the fd in chunks while the context is open.
+    """
+    fd, size = _reopen(checked, max_bytes=max_bytes, source_name=source_name)
+    try:
+        mime = _check_format(
+            _read_fd_bounded(fd, _HEADER_BYTES),
+            checked.caller_path,
+            kind=checked.kind,
+            allowed_mimes=allowed_mimes,
+            source_name=source_name,
+        )
+        os.lseek(fd, 0, os.SEEK_SET)
+        yield fd, size, mime
+    finally:
+        os.close(fd)

@@ -16,10 +16,13 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from fake_gemini_files import KEY as FILES_KEY
+from fake_gemini_files import FakeGeminiFiles
 from mcp import Client
 
-from agentnave import decision_engine, mcp_runtime, retention, score_tasks, t3
+from agentnave import decision_engine, mcp_runtime, retention, score_paths, score_tasks, t3
 from agentnave.decision_engine import DecisionModelConfig
+from agentnave.decision_gemini import GeminiDecisionClient, GeminiFiles
 from agentnave.decision_gemini import build_request as build_gemini_request
 from agentnave.decision_model import (
     Answers,
@@ -34,6 +37,7 @@ from agentnave.decision_model import (
     YesNoAnswer,
 )
 from agentnave.decision_openai import build_request as build_openai_request
+from agentnave.decision_sources import CAPABILITIES
 from agentnave.decision_systemone import (
     OPENROUTER_ENDPOINT,
     PERPLEXITY_ENDPOINT,
@@ -46,9 +50,10 @@ from agentnave.mcp_projection import compact_json, without_empty_fields
 from agentnave.mcp_server import mcp
 from agentnave.score_paths import (
     ScorePathError,
-    check_image_path,
+    check_local_file,
     check_windows_path_syntax,
     detect_image_mime,
+    detect_media_mime,
     read_checked_image,
     validate_workspace_dir,
 )
@@ -64,6 +69,15 @@ PNG_BYTES = (
 )
 JPEG_BYTES = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
 WEBP_BYTES = b"RIFF\x18\x00\x00\x00WEBPVP8 \x0c\x00\x00\x00\x00\x00\x00\x00"
+# Media headers: the format is read from these bytes, never from the file extension.
+PDF_BYTES = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n1 0 obj\n"
+MP4_BYTES = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2\x00\x00\x00\x08free"
+WAV_BYTES = b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00"
+WEBM_BYTES = (
+    b"\x1a\x45\xdf\xa3\x9f\x42\x86\x81\x01\x42\xf7\x81\x01\x42\xf2\x81\x04"
+    b"\x42\xf3\x81\x08\x42\x82\x84webm\x42\x87\x81\x04"
+)
+MEDIA_SAMPLES = {"image": PNG_BYTES, "audio": WAV_BYTES, "video": MP4_BYTES, "pdf": PDF_BYTES}
 
 
 @pytest.fixture(autouse=True)
@@ -285,9 +299,10 @@ def test_path_boundary_prefix_trap_symlinks_denylist_and_size(tmp_path: Path) ->
     sibling_img = sibling / "leak.png"
     sibling_img.write_bytes(PNG_BYTES)
     with pytest.raises(ScorePathError) as trap_err:
-        check_image_path(
+        check_local_file(
             str(sibling_img),
             str(workspace),
+            kind="image",
             data_dir=data_dir,
             max_bytes=1024 * 1024,
             allowed_mimes=frozenset({"image/png"}),
@@ -303,9 +318,10 @@ def test_path_boundary_prefix_trap_symlinks_denylist_and_size(tmp_path: Path) ->
     escape_link = workspace / "innocent.png"
     escape_link.symlink_to(secret_outside)
     with pytest.raises(ScorePathError) as escape_err:
-        check_image_path(
+        check_local_file(
             "innocent.png",
             str(workspace),
+            kind="image",
             data_dir=data_dir,
             max_bytes=1024 * 1024,
             allowed_mimes=frozenset({"image/png"}),
@@ -321,9 +337,10 @@ def test_path_boundary_prefix_trap_symlinks_denylist_and_size(tmp_path: Path) ->
     ws_link.symlink_to(workspace)
     valid_img = workspace / "ok.png"
     valid_img.write_bytes(PNG_BYTES)
-    checked = check_image_path(
+    checked = check_local_file(
         "ok.png",
         str(ws_link),
+        kind="image",
         data_dir=data_dir,
         max_bytes=1024 * 1024,
         allowed_mimes=frozenset({"image/png"}),
@@ -347,9 +364,10 @@ def test_path_boundary_prefix_trap_symlinks_denylist_and_size(tmp_path: Path) ->
     ssh_link.symlink_to(ssh_file)
     for bad_path in ("ssh_alias.png", str(data_dir / "decision-keys.json")):
         with pytest.raises(ScorePathError, match="Access denied"):
-            check_image_path(
+            check_local_file(
                 bad_path,
                 str(workspace),
+                kind="image",
                 data_dir=data_dir,
                 max_bytes=1024 * 1024,
                 allowed_mimes=frozenset({"image/png"}),
@@ -362,9 +380,10 @@ def test_path_boundary_prefix_trap_symlinks_denylist_and_size(tmp_path: Path) ->
     pem_in_ws.write_bytes(PNG_BYTES)
     for secret_name in (".env.local", "cert.pem"):
         with pytest.raises(ScorePathError, match="Access denied"):
-            check_image_path(
+            check_local_file(
                 secret_name,
                 str(workspace),
+                kind="image",
                 data_dir=data_dir,
                 max_bytes=1024 * 1024,
                 allowed_mimes=frozenset({"image/png"}),
@@ -376,9 +395,10 @@ def test_path_boundary_prefix_trap_symlinks_denylist_and_size(tmp_path: Path) ->
     big = workspace / "big.png"
     big.write_bytes(PNG_BYTES + b"\x00" * 500)
     with pytest.raises(ScorePathError, match="exceeds"):
-        check_image_path(
+        check_local_file(
             "big.png",
             str(workspace),
+            kind="image",
             data_dir=data_dir,
             max_bytes=100,
             allowed_mimes=frozenset({"image/png"}),
@@ -391,9 +411,10 @@ def test_path_boundary_prefix_trap_symlinks_denylist_and_size(tmp_path: Path) ->
     webp.write_bytes(WEBP_BYTES)
     assert detect_image_mime(WEBP_BYTES) == "image/webp"
     with pytest.raises(ScorePathError, match="not supported by source 'typesafe'"):
-        check_image_path(
+        check_local_file(
             "pic.webp",
             str(workspace),
+            kind="image",
             data_dir=data_dir,
             max_bytes=1024 * 1024,
             allowed_mimes=frozenset({"image/png", "image/jpeg"}),
@@ -406,9 +427,10 @@ def test_path_boundary_prefix_trap_symlinks_denylist_and_size(tmp_path: Path) ->
     nested.mkdir()
     nested_img = nested / "swap.png"
     nested_img.write_bytes(PNG_BYTES)
-    checked_swap = check_image_path(
+    checked_swap = check_local_file(
         "sub/swap.png",
         str(workspace),
+        kind="image",
         data_dir=data_dir,
         max_bytes=1024 * 1024,
         allowed_mimes=frozenset({"image/png"}),
@@ -513,9 +535,10 @@ def test_broad_workspace_case_folding_denylist_signatures_and_fifo(tmp_path: Pat
     if sys.platform == "darwin":
         # APFS treats NFC and NFD as the same (st_dev, st_ino); also verify /var vs /private/var.
         nfd_rel = unicodedata.normalize("NFD", "caf\u00e9") + "/shot.png"
-        checked_nfd = check_image_path(
+        checked_nfd = check_local_file(
             nfd_rel,
             str(ws_proj),
+            kind="image",
             data_dir=data_dir,
             max_bytes=1024 * 1024,
             allowed_mimes=frozenset({"image/png"}),
@@ -529,9 +552,10 @@ def test_broad_workspace_case_folding_denylist_signatures_and_fifo(tmp_path: Pat
         ws_str = str(ws_proj)
         if ws_str.startswith("/private/var/"):
             alt_ws = ws_str.removeprefix("/private")
-            checked_alt = check_image_path(
+            checked_alt = check_local_file(
                 str(nfc_img),
                 alt_ws,
+                kind="image",
                 data_dir=data_dir,
                 max_bytes=1024 * 1024,
                 allowed_mimes=frozenset({"image/png"}),
@@ -574,9 +598,10 @@ def test_broad_workspace_case_folding_denylist_signatures_and_fifo(tmp_path: Pat
         fifo = ws / "pipe.png"
         os.mkfifo(fifo)
         with pytest.raises(ScorePathError, match="not a regular file"):
-            check_image_path(
+            check_local_file(
                 "pipe.png",
                 str(ws),
+                kind="image",
                 data_dir=data_dir,
                 max_bytes=1024 * 1024,
                 allowed_mimes=frozenset({"image/png"}),
@@ -597,9 +622,10 @@ def test_accounts_json_corrupt_or_unreadable_fails_closed(tmp_path: Path) -> Non
     bad_data.mkdir()
     (bad_data / "accounts.json").write_text("{not valid json", encoding="utf-8")
     with pytest.raises(ScorePathError) as bad_err:
-        check_image_path(
+        check_local_file(
             "ok.png",
             str(ws),
+            kind="image",
             data_dir=bad_data,
             max_bytes=1024 * 1024,
             allowed_mimes=frozenset({"image/png"}),
@@ -611,9 +637,10 @@ def test_accounts_json_corrupt_or_unreadable_fails_closed(tmp_path: Path) -> Non
     # Wrong schema in accounts.json -> ScorePathError without leaking data_dir realpath.
     (bad_data / "accounts.json").write_text(json.dumps({"version": 1, "accounts": [{}]}), "utf-8")
     with pytest.raises(ScorePathError) as schema_err:
-        check_image_path(
+        check_local_file(
             "ok.png",
             str(ws),
+            kind="image",
             data_dir=bad_data,
             max_bytes=1024 * 1024,
             allowed_mimes=frozenset({"image/png"}),
@@ -632,9 +659,10 @@ def test_accounts_json_corrupt_or_unreadable_fails_closed(tmp_path: Path) -> Non
         locked_data.chmod(0o000)
         try:
             with pytest.raises(ScorePathError) as perm_err:
-                check_image_path(
+                check_local_file(
                     "ok.png",
                     str(ws),
+                    kind="image",
                     data_dir=locked_data,
                     max_bytes=1024 * 1024,
                     allowed_mimes=frozenset({"image/png"}),
@@ -687,6 +715,127 @@ def test_windows_path_syntax_pure_checks() -> None:
     for bad_cwd in (r"\\attacker\share", r"/\srv\share", r"\/srv/share", r"\??\C:\work"):
         with pytest.raises(ScorePathError, match="UNC"):
             validate_workspace_dir(bad_cwd, is_windows=True)
+
+
+# --- 3b. Audio, video and PDF: header formats, kind match, size ceilings, same path boundary ---
+
+
+@pytest.mark.parametrize(
+    ("header", "mime"),
+    [
+        (PDF_BYTES, "application/pdf"),
+        (MP4_BYTES, "video/mp4"),
+        (b"\x00\x00\x00\x14ftypqt  \x00\x00\x00\x00qt  ", "video/mov"),
+        (WEBM_BYTES, "video/webm"),
+        (WAV_BYTES, "audio/wav"),
+        (b"ID3\x04\x00\x00\x00\x00\x00\x00", "audio/mp3"),
+        (b"\xff\xfb\x90\x64\x00\x00", "audio/mp3"),
+        (b"fLaC\x00\x00\x00\x22", "audio/flac"),
+        (b"OggS\x00\x02\x00\x00", "audio/ogg"),
+        (b"\x00\x00\x00\x20ftypM4A \x00\x00\x00\x00M4A mp42isom", "audio/m4a"),
+        (b"\xff\xf1\x50\x80\x02\x1f\xfc", "audio/aac"),
+        # Not recognized: other Matroska, unknown ftyp brands, AVI, weak or broken frame syncs.
+        (WEBM_BYTES.replace(b"\x84webm", b"\x88matroska"), None),
+        (b"\x00\x00\x00\x18ftypXXXX\x00\x00\x00\x00", None),
+        (b"RIFF\x24\x00\x00\x00AVI LIST", None),
+        (b"\xff\xfb\xf0\x00\x00\x00", None),
+        (b"%PDF1.7", None),
+        (b"plain text, not media", None),
+        # Text that only looks like an ID3 tag or a frame sync.
+        (b"\xff\xfe" + "hello world".encode("utf-16-le"), None),
+        (b"ID3001,Alice,secret\n", None),
+        (b"\xff\xfd\x90\x64\x00\x00", None),  # MPEG Layer II, not MP3
+        (b"\xff\xfb\x00\x64\x00\x00", None),  # free-format bitrate index 0
+        (b"\xff\xf1\x50\x80\x00\x1f\xfc", None),  # ADTS frame length 0
+        (b"\xff\xf1\x50\x80\x02", None),  # ADTS header cut short
+        (PNG_BYTES, None),
+    ],
+)
+def test_media_formats_are_read_from_the_header(header: bytes, mime: str | None) -> None:
+    assert detect_media_mime(header) == mime
+
+
+def _gemini_check(path: str, workspace: Path, home: Path, kind: Any) -> score_paths.CheckedFile:
+    caps = CAPABILITIES["gemini"]
+    if kind == "image":
+        assert caps.max_image_bytes is not None
+        max_bytes, mimes = caps.max_image_bytes, caps.image_mime_types
+    else:
+        max_bytes, mimes = caps.media[kind].max_bytes, caps.media[kind].mime_types
+    return check_local_file(
+        path,
+        str(workspace),
+        kind=kind,
+        data_dir=home / ".agentnave",
+        max_bytes=max_bytes,
+        allowed_mimes=mimes,
+        source_name="gemini",
+        home_dir=home,
+    )
+
+
+def test_media_kind_must_match_the_header_and_stay_under_the_size_ceiling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    workspace = home / "proj"
+    workspace.mkdir(parents=True)
+    (workspace / "clip.pdf").write_bytes(MP4_BYTES)  # an MP4 named .pdf
+    (workspace / "notes.mp4").write_bytes(b"just text")
+    (workspace / "real.mp4").write_bytes(MP4_BYTES)
+
+    checked = _gemini_check("clip.pdf", workspace, home, "video")
+    assert (checked.kind, checked.mime_type) == ("video", "video/mp4")
+    with pytest.raises(ScorePathError, match="is video/mp4, not pdf") as mismatch:
+        _gemini_check("clip.pdf", workspace, home, "pdf")
+    assert str(workspace) not in str(mismatch.value)
+    with pytest.raises(ScorePathError, match="Unsupported or unreadable file format"):
+        _gemini_check("notes.mp4", workspace, home, "video")
+    with pytest.raises(ScorePathError, match="is image/png, not audio"):
+        (workspace / "pic.wav").write_bytes(PNG_BYTES)
+        _gemini_check("pic.wav", workspace, home, "audio")
+
+    # PDF ceiling 50 MiB: a sparse file one byte over is refused before anything is read.
+    big_pdf = workspace / "big.pdf"
+    with big_pdf.open("wb") as handle:
+        handle.write(PDF_BYTES)
+        handle.truncate(50 * 1024 * 1024 + 1)
+    with pytest.raises(ScorePathError, match="exceeds the 50 MiB limit for source 'gemini'"):
+        _gemini_check("big.pdf", workspace, home, "pdf")
+
+    # Video ceiling 2 GiB: fstat reports one byte over (no 2 GB file is written).
+    real_fstat = os.fstat
+
+    def huge_fstat(fd: int) -> os.stat_result:
+        found = real_fstat(fd)
+        fields = list(found[:10])
+        fields[6] = 2 * 1024**3 + 1
+        return os.stat_result(fields)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(score_paths.os, "fstat", huge_fstat)
+        with pytest.raises(ScorePathError, match="exceeds the 2 GiB limit"):
+            _gemini_check("real.mp4", workspace, home, "video")
+
+
+@pytest.mark.parametrize("kind", ["image", "audio", "video", "pdf"])
+def test_every_local_file_kind_follows_the_same_path_boundary(tmp_path: Path, kind: str) -> None:
+    home = tmp_path / "home"
+    workspace = home / "proj"
+    workspace.mkdir(parents=True)
+    data = MEDIA_SAMPLES[kind]
+    outside = tmp_path / "top_secret_folder" / "hidden.bin"
+    outside.parent.mkdir()
+    outside.write_bytes(data)
+    (workspace / "innocent.bin").symlink_to(outside)
+    (workspace / ".env.local").write_bytes(data)
+    with pytest.raises(ScorePathError, match="outside the allowed workspace") as escaped:
+        _gemini_check("innocent.bin", workspace, home, kind)
+    assert "top_secret_folder" not in str(escaped.value)
+    with pytest.raises(ScorePathError, match="Access denied"):
+        _gemini_check(".env.local", workspace, home, kind)
+    with pytest.raises(ScorePathError, match="outside the allowed workspace"):
+        _gemini_check(str(outside), workspace, home, kind)
 
 
 # --- 4. MCP tool end-to-end: inline small batch, async wait, image scoring, modality & URL refusal ---
@@ -824,6 +973,20 @@ async def test_score_rejects_url_and_unsupported_modality_without_switching(
         assert mod_res.is_error
         msg = str(mod_res.content)
         assert "custom" in msg and "image" in msg and "gemini" in msg
+
+        # Audio, video and PDF are Gemini-only: refused before starting, naming gemini.
+        (workspace / "doc.pdf").write_bytes(PDF_BYTES)
+        for source in (None, "openai", "perplexity"):
+            args: dict[str, Any] = {
+                "items": [{"kind": "pdf", "path": "doc.pdf"}],
+                "checks": {"ok": {"type": "yes_no", "instructions": "ok?"}},
+                "cwd": str(workspace),
+            }
+            if source is not None:
+                args["source"] = source
+            pdf_res = await client.call_tool("score", args)
+            assert pdf_res.is_error
+            assert "'pdf'" in str(pdf_res.content) and "gemini" in str(pdf_res.content)
 
 
 @pytest.mark.asyncio
@@ -1446,3 +1609,194 @@ async def test_wait_reads_finished_score_from_disk_after_hot_swap_and_blocks_inj
             rejected = await client2.call_tool("wait", {"ids": [bad_id]})
             assert rejected.is_error
             assert "Unknown or expired id" in str(rejected.content)
+
+
+# --- 5. Audio, video and PDF through the Gemini Files API (loopback fake) ---
+
+
+@pytest.fixture
+def gemini_files(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeGeminiFiles]:
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    api = FakeGeminiFiles()
+
+    def make_client(_cfg: DecisionModelConfig) -> GeminiDecisionClient:
+        return GeminiDecisionClient(FILES_KEY, f"{api.base}/v1beta/decisions", 5)
+
+    def make_files(_cfg: DecisionModelConfig) -> GeminiFiles:
+        return GeminiFiles(FILES_KEY, api.base, timeout=5, poll_interval=0.01)
+
+    monkeypatch.setattr(decision_engine, "client_for_config", make_client)
+    monkeypatch.setattr(decision_engine, "files_for_config", make_files)
+    yield api
+    api.close()
+
+
+async def _score_files(
+    client: Client, workspace: Path, items: list[dict[str, str]]
+) -> dict[str, Any]:
+    res = await client.call_tool(
+        "score",
+        {
+            "items": items,
+            "checks": {"ok": {"type": "yes_no", "instructions": "Is it ok?"}},
+            "rules": {"ok": {"min_probability": 0.5}},
+            "cwd": str(workspace),
+        },
+    )
+    assert not res.is_error, res.content
+    return _payload(res.structured_content)
+
+
+async def _wait_rows(client: Client, score_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    waited = _payload((await client.call_tool("wait", {"ids": [score_id]})).structured_content)
+    finished = waited["scores"][0]
+    rows = [
+        json.loads(line)
+        for line in Path(finished["results_path"]).read_text(encoding="utf-8").splitlines()
+    ]
+    return finished, {row["id"]: row for row in rows}
+
+
+@pytest.mark.asyncio
+async def test_media_items_upload_poll_score_by_uri_and_always_delete(
+    tmp_path: Path, gemini_files: FakeGeminiFiles
+) -> None:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "clip.mp4").write_bytes(MP4_BYTES)
+    (workspace / "talk.wav").write_bytes(WAV_BYTES)
+    async with Client(mcp) as client:
+        # Success: a media batch never waits inline, even when small.
+        started = await _score_files(
+            client,
+            workspace,
+            [
+                {"id": "v", "kind": "video", "path": "clip.mp4"},
+                {"id": "a", "kind": "audio", "path": "talk.wav"},
+            ],
+        )
+        assert started["status"] == "running"
+        finished, rows = await _wait_rows(client, started["score_id"])
+        assert finished["counts"] == {"keep": 2, "drop": 0, "review": 0}
+        assert rows["v"]["object"] == {"kind": "video", "path": "clip.mp4"}
+        assert rows["a"]["object"] == {"kind": "audio", "path": "talk.wav"}
+        parts = sorted(
+            (body["input"][0] for body in gemini_files.decision_bodies()),
+            key=lambda part: part["type"],
+        )
+        assert [(part["type"], part["mime_type"]) for part in parts] == [
+            ("audio", "audio/wav"),
+            ("video", "video/mp4"),
+        ]
+        assert all(part["uri"].startswith(f"{gemini_files.base}/v1beta/files/") for part in parts)
+        assert "data" not in parts[0] and "data" not in parts[1]
+        assert sorted(gemini_files.deleted()) == ["files/f1", "files/f2"]
+
+        # Failure: processing FAILED, and a refused decision request; both files still deleted.
+        gemini_files.states = ["PROCESSING", "FAILED"]
+        gemini_files.error_message = "cannot decode"
+        started = await _score_files(
+            client, workspace, [{"id": "bad", "kind": "video", "path": "clip.mp4"}]
+        )
+        finished, rows = await _wait_rows(client, started["score_id"])
+        assert rows["bad"]["status"] == "error" and rows["bad"]["verdict"] == "review"
+        assert "cannot decode" in rows["bad"]["reasons"][0]
+        assert "files/f3" in gemini_files.deleted()
+
+        gemini_files.states = ["ACTIVE"]
+        gemini_files.decision = lambda _doc: (400, {"error": {"message": "safety"}})
+        started = await _score_files(
+            client, workspace, [{"id": "refused", "kind": "audio", "path": "talk.wav"}]
+        )
+        finished, rows = await _wait_rows(client, started["score_id"])
+        assert rows["refused"]["status"] == "error"
+        assert "files/f4" in gemini_files.deleted()
+
+        # Cancel while Gemini is still processing: the worker stops polling and deletes the file.
+        gemini_files.states = ["PROCESSING"]
+        started = await _score_files(
+            client, workspace, [{"id": "slow", "kind": "video", "path": "clip.mp4"}]
+        )
+        for _ in range(200):
+            if gemini_files.calls("GET", "/v1beta/files/f5"):
+                break
+            await asyncio.sleep(0.01)
+        cancelled = await client.call_tool("cancel", {"id": started["score_id"]})
+        assert _payload(cancelled.structured_content)["score"]["status"] == "cancelled"
+        for _ in range(200):
+            if "files/f5" in gemini_files.deleted():
+                break
+            await asyncio.sleep(0.01)
+        assert "files/f5" in gemini_files.deleted()
+        polls = len(gemini_files.calls("GET", "/v1beta/files/f5"))
+        await asyncio.sleep(0.1)
+        assert len(gemini_files.calls("GET", "/v1beta/files/f5")) == polls
+        # No request ever carried the key in a URL, and the key went only in its header.
+        assert all(FILES_KEY not in path for _m, path, _h, _b in gemini_files.requests)
+
+
+@pytest.mark.asyncio
+async def test_restart_safe_waits_for_a_cancelled_upload_to_be_deleted(
+    tmp_path: Path, gemini_files: FakeGeminiFiles
+) -> None:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "clip.mp4").write_bytes(MP4_BYTES)
+    gemini_files.states = ["PROCESSING"]
+    gemini_files.delete_gate = threading.Event()
+    async with Client(mcp) as client:
+
+        async def restart_safe() -> bool:
+            listed = await client.call_tool("list_invocations", {})
+            return bool(_payload(listed.structured_content)["restart_safe"])
+
+        started = await _score_files(
+            client, workspace, [{"id": "slow", "kind": "video", "path": "clip.mp4"}]
+        )
+        for _ in range(200):
+            if gemini_files.calls("GET", "/v1beta/files/f1"):
+                break
+            await asyncio.sleep(0.01)
+        await client.call_tool("cancel", {"id": started["score_id"]})
+        for _ in range(200):
+            if gemini_files.calls("DELETE"):
+                break
+            await asyncio.sleep(0.01)
+        # The job has ended, but the remote file's delete is still in flight.
+        assert gemini_files.calls("DELETE")
+        assert await restart_safe() is False
+        gemini_files.delete_gate.set()
+        safe = False
+        for _ in range(200):
+            safe = await restart_safe()
+            if safe:
+                break
+            await asyncio.sleep(0.01)
+        assert safe is True
+
+
+@pytest.mark.asyncio
+async def test_media_items_do_not_hold_the_default_executor(
+    tmp_path: Path, gemini_files: FakeGeminiFiles
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "clip.mp4").write_bytes(MP4_BYTES)
+    gemini_files.states = ["PROCESSING"]
+    loop = asyncio.get_running_loop()
+    loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+    async with Client(mcp) as client:
+        started = await _score_files(
+            client, workspace, [{"id": "slow", "kind": "video", "path": "clip.mp4"}]
+        )
+        for _ in range(200):
+            if gemini_files.calls("GET", "/v1beta/files/f1"):
+                break
+            await asyncio.sleep(0.01)
+        assert gemini_files.calls("GET", "/v1beta/files/f1")
+        # The one default worker is free while the media item waits for processing.
+        await asyncio.wait_for(asyncio.to_thread(lambda: None), 1)
+        await client.call_tool("cancel", {"id": started["score_id"]})

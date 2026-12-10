@@ -14,7 +14,13 @@ from agentnave.decision_http import (
     parse_keyed_response,
     post_json,
 )
-from agentnave.decision_model import Answers, DecisionError, DecisionRequest, ImageInput
+from agentnave.decision_model import (
+    Answers,
+    DecisionError,
+    DecisionRequest,
+    FileInput,
+    ImageInput,
+)
 
 TYPESAFE_ENDPOINT = "https://api.typesafe.ai/v1/systemone"
 OPENROUTER_ENDPOINT = "https://openrouter.ai/api/v1/systemone"
@@ -44,6 +50,10 @@ def build_request(
     image_mode: SystemOneImageMode = "none",
 ) -> dict[str, Any]:
     """state, and questions by key: noul, choice (criteria by option) or score (criteria list)."""
+    if isinstance(request.input, FileInput):
+        raise DecisionError(
+            "rejected", "This System One endpoint does not accept audio, video or PDF files."
+        )
     if not isinstance(request.input, ImageInput):
         return build_keyed_request(model, request, text_key="state")
     questions = {key: keyed_question(one) for key, one in request.questions.items()}

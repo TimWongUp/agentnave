@@ -48,7 +48,7 @@ Pick models for the easy and hard tiers of general exploration and execution in 
 
 ### 📊 Batch scoring
 
-The boss can hand a batch of text or local images to the source you chose under Settings → Orchestration → Decision model with the `score` tool: yes/no, single-choice and score checks, thresholds that sort each object into kept, dropped or needs review, and an optional top N. The tray's Scoring page shows each task read-only: a grid that fills in object by object, per-check bars for the open object, a histogram of the main score with a threshold slider (dragging only re-filters the page, nothing is scored again), and the top N.
+The boss can hand a batch of text or local images to the source you chose under Settings → Orchestration → Decision model with the `score` tool (local audio, video and PDF go to Gemini only, uploaded for scoring and deleted afterwards): yes/no, single-choice and score checks, thresholds that sort each object into kept, dropped or needs review, and an optional top N. The tray's Scoring page shows each task read-only: a grid that fills in object by object, per-check bars for the open object, a histogram of the main score with a threshold slider (dragging only re-filters the page, nothing is scored again), and the top N.
 
 ### 🤝 Continue in another chat
 

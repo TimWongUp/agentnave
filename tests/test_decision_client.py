@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -9,10 +10,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fake_gemini_files import KEY as FILES_KEY
+from fake_gemini_files import FakeGeminiFiles
 
 from agentnave.decision_gemini import (
     ENDPOINT,
     GeminiDecisionClient,
+    GeminiFiles,
+    UploadCancelled,
     build_request,
     parse_response,
 )
@@ -23,12 +28,15 @@ from agentnave.decision_model import (
     DecisionError,
     DecisionKeysFileError,
     DecisionRequest,
+    FileInput,
     Score,
     ScoreAnswer,
     YesNo,
     YesNoAnswer,
     read_decision_key,
 )
+from agentnave.decision_openai import build_request as openai_build_request
+from agentnave.decision_systemone import build_request as systemone_build_request
 from agentnave.seat_recommendation import INSTRUCTIONS, seat_request
 
 KEY = "AIza-secret-key"
@@ -1061,3 +1069,175 @@ def test_truncated_http_200_body_triggers_single_network_retry() -> None:
         done.set()
         thread.join(timeout=2)
         server.close()
+
+
+# --- Gemini Files API uploads (audio, video, PDF) ---
+
+
+@pytest.fixture
+def files_api(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeGeminiFiles]:
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    found = FakeGeminiFiles()
+    yield found
+    found.close()
+
+
+def _files(api: FakeGeminiFiles, **options: Any) -> GeminiFiles:
+    return GeminiFiles(FILES_KEY, api.base, timeout=5, poll_interval=0.01, **options)
+
+
+def _upload(api: FakeGeminiFiles, tmp_path: Path, data: bytes, **options: Any) -> Any:
+    source = tmp_path / "clip.bin"
+    source.write_bytes(data)
+    fd = os.open(source, os.O_RDONLY)
+    try:
+        return _files(api, **options).upload(fd, len(data), "video/mp4", cancel=threading.Event())
+    finally:
+        os.close(fd)
+
+
+def test_resumable_upload_sends_documented_headers_and_chunks(
+    files_api: FakeGeminiFiles, tmp_path: Path
+) -> None:
+    data = b"0123456789"
+    uploaded = _upload(files_api, tmp_path, data, chunk_bytes=4)
+    assert uploaded.name == "files/f1" and uploaded.state == "PROCESSING"
+    [start, *chunks] = files_api.calls("POST", "/upload/v1beta/files")
+    _method, path, headers, body = start
+    assert path == "/upload/v1beta/files"
+    assert headers["x-goog-upload-protocol"] == "resumable"
+    assert headers["x-goog-upload-command"] == "start"
+    assert headers["x-goog-upload-header-content-length"] == "10"
+    assert headers["x-goog-upload-header-content-type"] == "video/mp4"
+    assert headers["content-type"] == "application/json"
+    assert headers["x-goog-api-key"] == FILES_KEY
+    assert json.loads(body) == {"file": {"display_name": "agentnave-score"}}
+    assert [
+        (h["x-goog-upload-command"], h["x-goog-upload-offset"]) for _m, _p, h, _b in chunks
+    ] == [
+        ("upload", "0"),
+        ("upload", "4"),
+        ("upload, finalize", "8"),
+    ]
+    assert b"".join(one[3] for one in chunks) == data
+    assert all(len(one[3]) <= 4 for one in chunks)
+
+
+def test_processing_files_are_polled_until_active_then_deleted(
+    files_api: FakeGeminiFiles, tmp_path: Path
+) -> None:
+    files_api.states = ["PROCESSING", "PROCESSING", "ACTIVE"]
+    uploaded = _upload(files_api, tmp_path, b"data")
+    active = _files(files_api).wait_active(uploaded, cancel=threading.Event())
+    assert active.state == "ACTIVE" and active.uri.endswith("/v1beta/files/f1")
+    assert [path for _m, path, _h, _b in files_api.calls("GET")] == ["/v1beta/files/f1"] * 2
+    _files(files_api).delete(active.name)
+    assert files_api.deleted() == ["files/f1"]
+
+
+def test_failed_processing_and_poll_timeout_are_errors(
+    files_api: FakeGeminiFiles, tmp_path: Path
+) -> None:
+    files_api.states = ["PROCESSING", "FAILED"]
+    files_api.error_message = "unsupported codec"
+    uploaded = _upload(files_api, tmp_path, b"data")
+    with pytest.raises(DecisionError) as failed:
+        _files(files_api).wait_active(uploaded, cancel=threading.Event())
+    assert failed.value.code == "rejected" and "unsupported codec" in failed.value.message
+
+    files_api.states = ["PROCESSING"]
+    uploaded = _upload(files_api, tmp_path, b"data")
+    with pytest.raises(DecisionError) as slow:
+        _files(files_api, processing_timeout=0.05).wait_active(uploaded, cancel=threading.Event())
+    assert slow.value.code == "network" and "processing" in slow.value.message
+
+    cancel = threading.Event()
+    cancel.set()
+    with pytest.raises(UploadCancelled):
+        _files(files_api).wait_active(uploaded, cancel=cancel)
+
+
+def test_an_upload_url_on_another_host_is_refused(
+    files_api: FakeGeminiFiles, tmp_path: Path
+) -> None:
+    for other in (
+        "https://evil.example/upload/v1beta/files?upload_id=x",
+        f"http://localhost:{files_api.server.server_port}/upload",
+        f"http://user@127.0.0.1:{files_api.server.server_port}/upload",
+    ):
+        files_api.upload_url = other
+        with pytest.raises(DecisionError) as refused:
+            _upload(files_api, tmp_path, b"data")
+        assert refused.value.code == "bad_response" and FILES_KEY not in refused.value.message
+    # Only the start requests went out; no bytes were sent anywhere.
+    assert all(h["x-goog-upload-command"] == "start" for *_rest, h, _b in files_api.calls("POST"))
+
+
+def test_a_cancelled_upload_stops_before_sending_more_chunks(
+    files_api: FakeGeminiFiles, tmp_path: Path
+) -> None:
+    source = tmp_path / "clip.bin"
+    source.write_bytes(b"x" * 10)
+    cancel = threading.Event()
+    cancel.set()
+    fd = os.open(source, os.O_RDONLY)
+    try:
+        with pytest.raises(UploadCancelled):
+            _files(files_api, chunk_bytes=4).upload(fd, 10, "video/mp4", cancel=cancel)
+    finally:
+        os.close(fd)
+    assert len(files_api.calls("POST", "/upload/v1beta/files")) == 1
+
+
+def test_uploaded_files_go_to_decisions_by_uri_and_only_gemini_takes_them(
+    files_api: FakeGeminiFiles,
+) -> None:
+    request = DecisionRequest(
+        FileInput(
+            "pdf", "https://generativelanguage.googleapis.com/v1beta/files/f1", "application/pdf"
+        ),
+        {"ok": YesNo("Is it ok?")},
+    )
+    assert build_request(request)["input"] == [
+        {
+            "type": "document",
+            "uri": "https://generativelanguage.googleapis.com/v1beta/files/f1",
+            "mime_type": "application/pdf",
+        }
+    ]
+    client = GeminiDecisionClient(FILES_KEY, f"{files_api.base}/v1beta/decisions", 5)
+    answers = client.evaluate(
+        DecisionRequest(FileInput("video", "uri://f2", "video/mp4"), {"ok": YesNo("ok?")})
+    )
+    assert answers == {"ok": YesNoAnswer(0.9, 0.9)}
+    [body] = files_api.decision_bodies()
+    assert body["input"] == [{"type": "video", "uri": "uri://f2", "mime_type": "video/mp4"}]
+    with pytest.raises(DecisionError, match="audio, video or PDF"):
+        openai_build_request(request)
+    with pytest.raises(DecisionError, match="audio, video or PDF"):
+        systemone_build_request("jev-latest", request, image_mode="typesafe_assets")
+
+
+def test_a_file_that_shrinks_while_uploading_is_never_sent_short(
+    files_api: FakeGeminiFiles, tmp_path: Path
+) -> None:
+    source = tmp_path / "clip.bin"
+    source.write_bytes(b"x" * 6)  # 10 bytes were checked; 6 remain when uploading
+    fd = os.open(source, os.O_RDONLY)
+    try:
+        with pytest.raises(DecisionError, match="changed size"):
+            _files(files_api, chunk_bytes=4).upload(fd, 10, "video/mp4", cancel=threading.Event())
+    finally:
+        os.close(fd)
+    chunks = files_api.calls("POST", "/upload/v1beta/files?")
+    assert [len(body) for *_rest, body in chunks] == [4]
+
+
+def test_a_broken_finalize_that_names_a_file_deletes_it(
+    files_api: FakeGeminiFiles, tmp_path: Path
+) -> None:
+    files_api.finalize_status = "active"
+    with pytest.raises(DecisionError, match="did not finalize"):
+        _upload(files_api, tmp_path, b"data")
+    assert files_api.deleted() == ["files/f1"]
