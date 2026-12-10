@@ -1448,6 +1448,18 @@ All checks passed!
     error: null,
   });
   let mockRetentionDays = null;
+  let mockMemory = { root: null, apps: { claude: true, grok: true, codex: true } };
+  const memoryView = () => ({
+    root: mockMemory.root || "/Users/preview/.agentnave-bots",
+    configured_root: mockMemory.root,
+    apps: structuredClone(mockMemory.apps),
+    bosses: [
+      { keys: ["claude", "grok"], labels: ["Claude", "Grok"], ids: ["claude", "grok"], mark: "claude", enabled: mockMemory.apps.claude !== false },
+      { keys: ["codex"], labels: ["Codex"], ids: ["codex"], mark: "codex", enabled: mockMemory.apps.codex !== false },
+    ],
+    error: null,
+    memory_error: null,
+  });
   let mockVoiceCacheBytes = 14820352, mockPlayer = null;
   const mockVoice = {
     enabled: true,
@@ -1677,7 +1689,8 @@ All checks passed!
       const provider = new URLSearchParams(path.split("?")[1]).get("provider");
       return { provider, models: (mockDecisionModels[provider] || []).map((id) => ({ id, name: id })) };
     }
-    if (path === "/app/settings") return { settings: { version: 1, max_running: 8, history_retention_days: mockRetentionDays, account_concurrency: {}, scorer: { default_source: null, allowed_dirs: [] } } };
+    if (path === "/app/memory") return memoryView();
+    if (path === "/app/settings") return { settings: { version: 1, max_running: 8, history_retention_days: mockRetentionDays, account_concurrency: {}, scorer: { default_source: null, allowed_dirs: [] }, memory: structuredClone(mockMemory) } };
     if (path === "/app/preferences") return preferencesView();
     if (path === "/app/characters" || path === "/avatars/avatar-settings" || path === "/app/video-packs") return {};
     if (path === "/app/storage") return { path: "/preview/.agentnave", bytes: 48234496, retention_days: mockRetentionDays };
@@ -1847,7 +1860,17 @@ All checks passed!
     if (path === "/app/settings") {
       if (q.has("preview")) throw Object.assign(new Error("预览版不修改正式数据"), { status: 403 });
       if (Object.hasOwn(body, "history_retention_days")) mockRetentionDays = body.history_retention_days;
-      return { settings: { version: 1, max_running: 8, history_retention_days: mockRetentionDays, account_concurrency: {}, scorer: body.scorer || { default_source: null, allowed_dirs: [] } } };
+      if (body.memory && typeof body.memory === "object") mockMemory = structuredClone(body.memory);
+      return { settings: { version: 1, max_running: 8, history_retention_days: mockRetentionDays, account_concurrency: {}, scorer: body.scorer || { default_source: null, allowed_dirs: [] }, memory: structuredClone(mockMemory) } };
+    }
+    if (path === "/app/memory/pick") {
+      if (q.has("preview")) throw Object.assign(new Error("预览版不修改正式数据"), { status: 403 });
+      return { path: null };
+    }
+    if (path === "/app/memory/relocate") {
+      if (q.has("preview")) throw Object.assign(new Error("预览版不修改正式数据"), { status: 403 });
+      if (body.target) mockMemory.root = body.target;
+      return { ok: true, root: mockMemory.root, copied_files: 0, failures: [] };
     }
     if (path === "/app/settings/scorer/pick") {
       if (q.has("preview")) throw Object.assign(new Error("预览版不修改正式数据"), { status: 403 });

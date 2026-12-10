@@ -1,7 +1,9 @@
 //! Host configuration codecs. Edits are scoped to one server, never project files.
 mod json;
+mod memory;
 mod yaml;
 use self::json::*;
+pub(in crate::hosts) use self::memory::{update_claude_memory_dirs, update_codex_memory_roots};
 use self::yaml::*;
 
 use serde_json::{Value, json};

@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 pub const PRESETS: [&str; 5] = ["off", "meetings", "split", "decision", "custom"];
 const START: &str = "<!-- AGENTNAVE:START -->";
 const END: &str = "<!-- AGENTNAVE:END -->";
+pub const MEMORY_START: &str = "<!-- AGENTNAVE:MEMORY:START -->";
+pub const MEMORY_END: &str = "<!-- AGENTNAVE:MEMORY:END -->";
 const CUSTOM_LIMIT: usize = 8000;
 
 /// The CLIs T3 orchestration can be switched on for (ADR-0121): the ones both T3 Code and
@@ -320,8 +322,6 @@ const MEMORY_ON_BY_DEFAULT: [&str; 5] = ["claude", "codex", "antigravity", "grok
 /// Each row's effective memory switch for `settings.memory.apps`. Rows that read one another's
 /// rules files share one switch: the first saved among them, else on when any of them is on by
 /// default.
-// D3 writes these into settings.json; until then only the tests call it.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn memory_switches(apps: &[App], home: &Path, saved: &Value) -> Value {
     let mut switches = serde_json::Map::new();
     for group in groups(apps, home) {
@@ -336,6 +336,27 @@ pub fn memory_switches(apps: &[App], home: &Path, saved: &Value) -> Value {
         switches.extend(group.iter().map(|app| (app.key.to_owned(), json!(on))));
     }
     Value::Object(switches)
+}
+
+/// Connected boss groups with their shared memory switch, for the Memory settings page.
+pub fn memory_bosses(connected: &[App], home: &Path, saved: &Value) -> Vec<Value> {
+    let switches = memory_switches(connected, home, saved);
+    groups(connected, home)
+        .into_iter()
+        .map(|group| {
+            let enabled = switches
+                .get(group[0].key)
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            json!({
+                "keys": group.iter().map(|app| app.key).collect::<Vec<_>>(),
+                "labels": group.iter().map(|app| app.label).collect::<Vec<_>>(),
+                "ids": group.iter().map(|app| app.id).collect::<Vec<_>>(),
+                "mark": group[0].id,
+                "enabled": enabled,
+            })
+        })
+        .collect()
 }
 
 /// The CLIs T3 orchestration is on for: the choice saved in `t3-seats.json`, else every supported
@@ -507,8 +528,42 @@ fn append_custom_t3(mut text: String, suffix: &str) -> String {
     text
 }
 
+fn wanted_memory(
+    connected: &[App],
+    home: &Path,
+    saved_apps: &Value,
+    l0: Option<&str>,
+) -> Vec<(PathBuf, String)> {
+    let Some(l0_text) = l0.map(str::trim).filter(|text| !text.is_empty()) else {
+        return Vec::new();
+    };
+    let switches = memory_switches(connected, home, saved_apps);
+    let mut wanted = Vec::new();
+    for group in groups(connected, home) {
+        let on = group
+            .iter()
+            .any(|app| switches.get(app.key).and_then(Value::as_bool) == Some(true));
+        if !on {
+            continue;
+        }
+        for path in targets(&group, home) {
+            wanted.push((path, l0_text.to_owned()));
+        }
+    }
+    wanted
+}
+
+fn block_with(start: &str, end: &str, text: &str) -> String {
+    format!("{start}\n{text}\n{end}")
+}
+
 fn block(text: &str) -> String {
-    format!("{START}\n{text}\n{END}")
+    block_with(START, END, text)
+}
+
+#[cfg(test)]
+fn memory_block(text: &str) -> String {
+    block_with(MEMORY_START, MEMORY_END, text)
 }
 
 /// Whether a rules file already holds exactly this block.
@@ -516,31 +571,78 @@ fn carries(content: &str, text: &str) -> bool {
     matches!(find(content), Ok(Some((start, end))) if content[start..end] == block(text))
 }
 
-/// Where the block sits: from its start marker to the end of its end marker. A lone or repeated
-/// marker is refused: taking whatever lies between them could swallow the user's own rules.
-fn find(content: &str) -> Result<Option<(usize, usize)>, String> {
-    let broken = || "AgentNave 标记不完整或重复，请打开文件手动修复".to_owned();
-    match (content.matches(START).count(), content.matches(END).count()) {
+fn find_pair(
+    content: &str,
+    start_marker: &str,
+    end_marker: &str,
+    broken_msg: &str,
+) -> Result<Option<(usize, usize)>, String> {
+    match (
+        content.matches(start_marker).count(),
+        content.matches(end_marker).count(),
+    ) {
         (0, 0) => Ok(None),
         (1, 1) => {
-            let (start, end) = (content.find(START).unwrap(), content.find(END).unwrap());
+            let (start, end) = (
+                content.find(start_marker).unwrap(),
+                content.find(end_marker).unwrap(),
+            );
             (start < end)
-                .then_some(Some((start, end + END.len())))
-                .ok_or_else(broken)
+                .then_some(Some((start, end + end_marker.len())))
+                .ok_or_else(|| broken_msg.to_owned())
         }
-        _ => Err(broken()),
+        _ => Err(broken_msg.to_owned()),
     }
 }
 
-/// The content with the block replaced in place, added at the end, or removed with the blank
-/// lines around it.
-fn splice(content: &str, text: Option<&str>) -> Result<String, String> {
-    Ok(match (find(content)?, text) {
-        (Some((start, end)), Some(text)) => {
-            format!("{}{}{}", &content[..start], block(text), &content[end..])
-        }
-        // Undo what adding it put around it: the newline after it and, at the end of the file, the
-        // blank line before it. The user's own spacing stays.
+/// Where the block sits: from its start marker to the end of its end marker. A lone or repeated
+/// marker is refused: taking whatever lies between them could swallow the user's own rules.
+fn find(content: &str) -> Result<Option<(usize, usize)>, String> {
+    find_pair(
+        content,
+        START,
+        END,
+        "AgentNave 标记不完整或重复，请打开文件手动修复",
+    )
+}
+
+fn find_memory(content: &str) -> Result<Option<(usize, usize)>, String> {
+    find_pair(
+        content,
+        MEMORY_START,
+        MEMORY_END,
+        "AgentNave 记忆标记不完整或重复，请打开文件手动修复",
+    )
+}
+
+fn check_all_markers(content: &str) -> Result<(), String> {
+    let orch = find(content)?;
+    let mem = find_memory(content)?;
+    if let (Some((os, oe)), Some((ms, me))) = (orch, mem)
+        && !(oe <= ms || me <= os)
+    {
+        return Err("AgentNave 编排与记忆标记重叠，请打开文件手动修复".into());
+    }
+    Ok(())
+}
+
+fn splice_pair(
+    content: &str,
+    start_marker: &str,
+    end_marker: &str,
+    text: Option<&str>,
+    broken_msg: &str,
+) -> Result<String, String> {
+    let span = find_pair(content, start_marker, end_marker, broken_msg)?;
+    Ok(match (span, text) {
+        (Some((start, end)), Some(text)) => format!(
+            "{}{}{}",
+            &content[..start],
+            block_with(start_marker, end_marker, text),
+            &content[end..]
+        ),
+        // Undo what adding it put around it: the newline after it and, at the end of the file or
+        // directly before another block, the blank line before it. The user's own spacing stays.
         (Some((start, end)), None) => {
             // An editor may have saved the file with CRLF since.
             let newline = |s: &str| ["\r\n", "\n"].into_iter().find(|n| s.ends_with(n));
@@ -551,8 +653,23 @@ fn splice(content: &str, text: Option<&str>) -> Result<String, String> {
                 .unwrap_or(rest);
             let before = &content[..start];
             let before = match newline(before).map(|n| &before[..before.len() - n.len()]) {
-                Some(trimmed) if after.is_empty() && newline(trimmed).is_some() => trimmed,
+                Some(trimmed)
+                    if (after.is_empty()
+                        || after.starts_with('\n')
+                        || after.starts_with("\r\n"))
+                        && newline(trimmed).is_some() =>
+                {
+                    trimmed
+                }
                 _ => before,
+            };
+            let after = if before.is_empty() {
+                ["\r\n", "\n"]
+                    .into_iter()
+                    .find_map(|n| after.strip_prefix(n))
+                    .unwrap_or(after)
+            } else {
+                after
             };
             format!("{before}{after}")
         }
@@ -563,10 +680,42 @@ fn splice(content: &str, text: Option<&str>) -> Result<String, String> {
                 _ if content.ends_with('\n') => "\n",
                 _ => "\n\n",
             };
-            format!("{content}{gap}{}\n", block(text))
+            format!(
+                "{content}{gap}{}\n",
+                block_with(start_marker, end_marker, text)
+            )
         }
         (None, None) => content.into(),
     })
+}
+
+/// The content with the orchestration block replaced in place, added at the end, or removed with
+/// the blank lines around it.
+fn splice(content: &str, text: Option<&str>) -> Result<String, String> {
+    splice_pair(
+        content,
+        START,
+        END,
+        text,
+        "AgentNave 标记不完整或重复，请打开文件手动修复",
+    )
+}
+
+fn splice_memory(content: &str, text: Option<&str>) -> Result<String, String> {
+    splice_pair(
+        content,
+        MEMORY_START,
+        MEMORY_END,
+        text,
+        "AgentNave 记忆标记不完整或重复，请打开文件手动修复",
+    )
+}
+
+#[derive(Clone, Copy)]
+enum BlockOp<'a> {
+    Keep,
+    Remove,
+    Set(&'a str),
 }
 
 /// Saves a copy of a rules file's bytes before it is rewritten.
@@ -574,7 +723,13 @@ pub type Backup<'a> = dyn Fn(&Path, &[u8]) -> Result<(), String> + 'a;
 
 /// Write one rules file, backing up what it held. Like the host config writes this is optimistic:
 /// a change by another app since reading makes it give up rather than overwrite.
-fn write(path: &Path, home: &Path, text: Option<&str>, backup: &Backup) -> Result<bool, String> {
+fn write_blocks(
+    path: &Path,
+    home: &Path,
+    orch: BlockOp<'_>,
+    memory: BlockOp<'_>,
+    backup: &Backup,
+) -> Result<bool, String> {
     crate::config_paths::safe_path(path, home)
         .map_err(|error| crate::config_paths::message(&error).to_owned())?;
     let original = match std::fs::read(path) {
@@ -584,10 +739,22 @@ fn write(path: &Path, home: &Path, text: Option<&str>, backup: &Backup) -> Resul
     };
     let content = match &original {
         Some(bytes) => std::str::from_utf8(bytes).map_err(|_| "不是 UTF-8 文本")?,
-        None if text.is_none() => return Ok(false),
+        None if !matches!(orch, BlockOp::Set(_)) && !matches!(memory, BlockOp::Set(_)) => {
+            return Ok(false);
+        }
         None => "",
     };
-    let next = splice(content, text)?;
+    check_all_markers(content)?;
+    let after_orch = match orch {
+        BlockOp::Keep => content.to_owned(),
+        BlockOp::Remove => splice(content, None)?,
+        BlockOp::Set(text) => splice(content, Some(text))?,
+    };
+    let next = match memory {
+        BlockOp::Keep => after_orch,
+        BlockOp::Remove => splice_memory(&after_orch, None)?,
+        BlockOp::Set(text) => splice_memory(&after_orch, Some(text))?,
+    };
     if next == content && original.is_some() {
         return Ok(false);
     }
@@ -598,7 +765,7 @@ fn write(path: &Path, home: &Path, text: Option<&str>, backup: &Backup) -> Resul
         Ok(bytes) => Some(bytes) == *expected,
         Err(error) => error.kind() == std::io::ErrorKind::NotFound && expected.is_none(),
     };
-    // Only the block was ours: a file left empty without it goes away.
+    // Only our blocks were in the file: a file left empty without them goes away.
     if next.is_empty() {
         if !reread(&original) {
             return Err("文件刚被其他程序改动，未写入".into());
@@ -659,8 +826,84 @@ pub fn sync(
     backup: &Backup<'_>,
     hold: bool,
 ) -> Vec<Value> {
-    let wanted = wanted(connected, home, document, t3);
-    let mut paths: Vec<PathBuf> = wanted.iter().map(|(path, _)| path.clone()).collect();
+    sync_blocks(
+        installed,
+        connected,
+        home,
+        Some((document, t3, hold)),
+        None,
+        also,
+        backup,
+    )
+}
+
+/// Sync both the orchestration block and the shared memory L0 block in one pass per file.
+#[allow(clippy::too_many_arguments)]
+pub fn sync_with_memory(
+    installed: &[App],
+    connected: &[App],
+    home: &Path,
+    document: &Value,
+    t3: Option<&Value>,
+    also: &[PathBuf],
+    backup: &Backup<'_>,
+    hold: bool,
+    saved_memory_apps: &Value,
+    l0: Option<&str>,
+) -> Vec<Value> {
+    sync_blocks(
+        installed,
+        connected,
+        home,
+        Some((document, t3, hold)),
+        Some((saved_memory_apps, l0)),
+        also,
+        backup,
+    )
+}
+
+/// Sync only the shared memory L0 block without modifying any orchestration blocks.
+pub fn sync_memory(
+    installed: &[App],
+    connected: &[App],
+    home: &Path,
+    saved_memory_apps: &Value,
+    l0: Option<&str>,
+    also: &[PathBuf],
+    backup: &Backup<'_>,
+) -> Vec<Value> {
+    sync_blocks(
+        installed,
+        connected,
+        home,
+        None,
+        Some((saved_memory_apps, l0)),
+        also,
+        backup,
+    )
+}
+
+fn sync_blocks(
+    installed: &[App],
+    connected: &[App],
+    home: &Path,
+    orch: Option<(&Value, Option<&Value>, bool)>,
+    memory: Option<(&Value, Option<&str>)>,
+    also: &[PathBuf],
+    backup: &Backup<'_>,
+) -> Vec<Value> {
+    let wanted_orch = orch
+        .map(|(doc, t3, _)| wanted(connected, home, doc, t3))
+        .unwrap_or_default();
+    let wanted_mem = memory
+        .map(|(saved, l0)| wanted_memory(connected, home, saved, l0))
+        .unwrap_or_default();
+    let hold = orch.is_some_and(|(_, _, hold)| hold);
+    let mut paths: Vec<PathBuf> = wanted_orch
+        .iter()
+        .chain(wanted_mem.iter())
+        .map(|(path, _)| path.clone())
+        .collect();
     for path in existing(installed, home)
         .into_iter()
         .chain(also.iter().cloned())
@@ -669,20 +912,43 @@ pub fn sync(
             paths.push(path);
         }
     }
-    paths
-        .iter()
-        .filter_map(|path| {
-            let text = wanted.iter().find(|(known, _)| known == path);
-            if let (true, Some((_, text))) = (hold, text) {
-                let content = std::fs::read_to_string(path).unwrap_or_default();
-                return (!carries(&content, text))
-                    .then(|| json!({"path": path, "error": "本机服务升级后才会写入"}));
+    let mut failures = Vec::new();
+    for path in &paths {
+        let orch_text = wanted_orch
+            .iter()
+            .find(|(known, _)| known == path)
+            .map(|(_, text)| text.as_str());
+        let mem_text = wanted_mem
+            .iter()
+            .find(|(known, _)| known == path)
+            .map(|(_, text)| text.as_str());
+        let (orch_op, held_error) = if orch.is_none() {
+            (BlockOp::Keep, None)
+        } else if let (true, Some(text)) = (hold, orch_text) {
+            let content = std::fs::read_to_string(path).unwrap_or_default();
+            if !carries(&content, text) {
+                (
+                    BlockOp::Keep,
+                    Some(json!({"path": path, "error": "本机服务升级后才会写入"})),
+                )
+            } else {
+                (BlockOp::Set(text), None)
             }
-            write(path, home, text.map(|(_, text)| text.as_str()), backup)
-                .err()
-                .map(|error| json!({"path": path, "error": error}))
-        })
-        .collect()
+        } else {
+            (orch_text.map_or(BlockOp::Remove, BlockOp::Set), None)
+        };
+        let mem_op = if memory.is_none() {
+            BlockOp::Keep
+        } else {
+            mem_text.map_or(BlockOp::Remove, BlockOp::Set)
+        };
+        if let Err(error) = write_blocks(path, home, orch_op, mem_op, backup) {
+            failures.push(json!({"path": path, "error": error}));
+        } else if let Some(held) = held_error {
+            failures.push(held);
+        }
+    }
+    failures
 }
 
 pub fn list(

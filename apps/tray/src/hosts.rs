@@ -12,6 +12,7 @@ mod decision;
 mod faults;
 mod hooks;
 pub(crate) use decision::decision_request;
+mod permissions;
 mod t3;
 pub(crate) use t3::t3_request;
 mod installed;
@@ -506,7 +507,15 @@ impl Hosts {
             self.connected_rule_apps()
         };
         let document = crate::rules::with_registered_meeting_accounts(document, &self.context.data);
-        crate::rules::sync(
+        let (saved_apps, l0) = if self.uninstalling {
+            (json!({}), None)
+        } else {
+            (
+                crate::memory::saved_apps(&self.context.data),
+                crate::memory::read_l0(&self.context.data),
+            )
+        };
+        crate::rules::sync_with_memory(
             &self.all_rule_apps(),
             &connected,
             home,
@@ -515,7 +524,41 @@ impl Hosts {
             also,
             &self.rules_backup(),
             self.service_behind(),
+            &saved_apps,
+            l0.as_deref(),
         )
+    }
+    pub fn is_uninstalling(&self) -> bool {
+        self.uninstalling
+    }
+    pub fn sync_memory_rules_with(&self, saved_apps: &Value) -> Vec<Value> {
+        if crate::PREVIEW {
+            return Vec::new();
+        }
+        let home = &self.context.home;
+        let connected = if self.uninstalling {
+            Vec::new()
+        } else {
+            self.connected_rule_apps()
+        };
+        let l0 = if self.uninstalling {
+            None
+        } else {
+            crate::memory::read_l0(&self.context.data)
+        };
+        crate::rules::sync_memory(
+            &self.all_rule_apps(),
+            &connected,
+            home,
+            saved_apps,
+            l0.as_deref(),
+            &[],
+            &self.rules_backup(),
+        )
+    }
+    pub fn sync_memory_rules(&self) -> Vec<Value> {
+        let saved_apps = crate::memory::saved_apps(&self.context.data);
+        self.sync_memory_rules_with(&saved_apps)
     }
     fn rules_backup(&self) -> impl Fn(&Path, &[u8]) -> Result<(), String> + '_ {
         let (app, home) = (&self.context.app, &self.context.home);
@@ -699,7 +742,7 @@ pub(crate) fn atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 /// Host config, Skill and global rules backups are kept apart, so one kind never evicts another.
 /// Files written before the split carry no kind and count as config backups.
-const CONFIG_BACKUP: &str = "config";
+pub(super) const CONFIG_BACKUP: &str = "config";
 const SKILL_BACKUP: &str = "skill";
 const RULES_BACKUP: &str = "rules";
 const KEEP_BACKUPS: usize = 30;
@@ -732,7 +775,7 @@ fn backup(app: &Path, id: &str, path: &Path, home: &Path) -> Result<(), String> 
     let bytes = fs::read(path).map_err(|_| "write_failed:无法读取备份源")?;
     backup_bytes(app, SKILL_BACKUP, id, path, &bytes, home)
 }
-fn backup_bytes(
+pub(super) fn backup_bytes(
     app: &Path,
     kind: &str,
     id: &str,

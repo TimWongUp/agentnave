@@ -300,8 +300,52 @@ impl Reader {
         if path == "/app/storage" || path.starts_with("/app/storage/") {
             return crate::storage::request(&self.root, method, path, action);
         }
+        if path == "/app/memory" || path.starts_with("/app/memory/") {
+            return crate::memory::request(&self.root, &self.hosts, method, path, action, body);
+        }
         if path == "/app/settings" {
-            return crate::settings::request(&self.root, method, action, body);
+            let home = {
+                let guard = self.hosts.lock().unwrap_or_else(|p| p.into_inner());
+                guard
+                    .as_ref()
+                    .map(|hosts| hosts.context.home.clone())
+                    .unwrap_or_else(|| dirs::home_dir().unwrap_or_default())
+            };
+            if method != "POST" {
+                return crate::settings::request_with_home(
+                    &self.root,
+                    method,
+                    action,
+                    body,
+                    Some(&home),
+                );
+            }
+            let old_root = crate::memory::effective_root(&self.root, &home);
+            let body_to_save = if let Ok(mut payload) = serde_json::from_slice::<Value>(body) {
+                crate::memory::normalize_incoming_settings_payload(&mut payload, &self.hosts);
+                serde_json::to_vec(&payload).unwrap_or_else(|_| body.to_vec())
+            } else {
+                body.to_vec()
+            };
+            let response = crate::settings::request_with_home(
+                &self.root,
+                method,
+                action,
+                &body_to_save,
+                Some(&home),
+            );
+            if response.status == 200 && !crate::PREVIEW {
+                let failures = crate::memory::sync_after_settings_save(
+                    &self.root,
+                    &home,
+                    &old_root,
+                    &self.hosts,
+                );
+                if !failures.is_empty() {
+                    return Response::json(&json!({"saved": true, "failures": failures}));
+                }
+            }
+            return response;
         }
         if matches!(
             path,
@@ -419,6 +463,17 @@ impl Reader {
             hosts.refresh_probed();
             crate::hosts::sync_orchestration(&self.root, hosts, &[]);
             self.update_boss_homes(hosts);
+        }
+    }
+    pub(crate) fn sync_memory_rules(&self) {
+        if crate::PREVIEW || self.uninstalling() {
+            return;
+        }
+        let guard = self.hosts.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(hosts) = guard.as_ref() {
+            for failure in hosts.sync_memory_rules() {
+                eprintln!("无法同步通用记忆规则块：{failure}");
+            }
         }
     }
     pub(crate) fn tool_dirs(&self) -> Option<crate::tool_dirs::ToolDirs> {

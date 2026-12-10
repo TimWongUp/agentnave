@@ -19,6 +19,7 @@ mod hosts;
 mod isolated;
 mod manage;
 mod members;
+mod memory;
 mod model_aliases;
 mod navigation;
 mod orchestration_roles;
@@ -230,12 +231,20 @@ fn main() {
     });
 }
 
-fn poll(app: AppHandle, reader: Arc<Reader>, mut shown: Overview) {
+fn poll(
+    app: AppHandle,
+    reader: Arc<Reader>,
+    mut shown: Overview,
+    mut memory_watcher: memory::Watcher,
+) {
     loop {
         thread::sleep(POLL);
         let overview = reader.overview();
         if let Err(error) = preferences::runtime::refresh_working(&app, &overview) {
             eprintln!("无法应用常规设置：{error}");
+        }
+        if !PREVIEW && !reader.uninstalling() && memory_watcher.poll_if_changed() {
+            reader.sync_memory_rules();
         }
         if overview == shown {
             continue;
@@ -347,8 +356,12 @@ fn setup(app: &mut tauri::App, reader: Arc<Reader>) -> Result<(), Box<dyn std::e
         eprintln!("无法修复开机启动路径：{error}");
     }
     // Before any Bot page or room reads a Bot home (ADR-0151); the preview never moves real data.
+    let home = dirs::home_dir().unwrap_or_default();
+    let mut memory_watcher = memory::Watcher::new(reader.root(), &home);
     if !PREVIEW {
-        bots::migrate::run(reader.root(), &dirs::home_dir().unwrap_or_default());
+        memory::ensure_initialized(reader.root(), &home);
+        bots::migrate::run(reader.root(), &home);
+        memory_watcher.startup_sync();
     }
     let host_context = hosts::Context::live(handle.path().app_data_dir()?);
     let takeover = reader.clone();
@@ -433,7 +446,7 @@ fn setup(app: &mut tauri::App, reader: Arc<Reader>) -> Result<(), Box<dyn std::e
     usage::start(reader.clone());
     isolated::cleanup::start(handle.clone(), reader.clone());
     alerts::start(handle.clone(), reader.clone());
-    thread::spawn(move || poll(handle, reader, overview));
+    thread::spawn(move || poll(handle, reader, overview, memory_watcher));
     Ok(())
 }
 
@@ -562,7 +575,10 @@ impl ProtocolRequest {
             (_, "/app/voice/player" | "/app/voice/player/command") => {
                 voice::player::request(app, label, method, path, action, self.request.body())
             }
-            (_, "/app/settings/scorer/pick") => settings::pick_dir(Some(app), method, action),
+            (_, "/app/settings/scorer/pick") => {
+                settings::pick_dir(Some(app), method, action, false)
+            }
+            (_, "/app/memory/pick") => settings::pick_dir(Some(app), method, action, true),
             (_, "/app/preferences") => {
                 preferences::runtime::request(app, method, action, self.request.body())
             }
@@ -603,6 +619,8 @@ mod tests {
             ("POST", "/app/accounts/remove"),
             ("POST", "/app/settings"),
             ("POST", "/app/settings/scorer/pick"),
+            ("POST", "/app/memory/pick"),
+            ("POST", "/app/memory/relocate"),
             ("POST", "/app/characters/gpt"),
             ("POST", "/app/service/install"),
             ("POST", "/app/update/apply"),

@@ -6,7 +6,7 @@
 
 - **Manager（boss）**：目标解释、任务拆解、模型/工位选择、并行与重试决策、会议审核、结果综合、隔离目录决策与合入。AgentNave 不内置 DAG、调度器或自动重规划。
 - **AgentNave 服务**：Provider 进程树启动与取消、入口默认值与权限档位套用、终态归一化、进程内 Invocation 与打分任务句柄、会议轮次、受限工作区内本地图片、音频、视频与 PDF 批量打分、SQLite 会话历史与数据根自动清理、受管隔离目录生命周期。
-- **托盘 App（`apps/tray`，独立进程）**：宿主接入与 Skill/规则块维护、多账号目录、会话只读展示（仅同锁改名/删除）、Git/PR 只读状态、内嵌 PTY 终端、本机用量统计与订阅额度（查询返回时写数据根 `quota.json`）、数据根 `scores/` 打分任务的只读展示（含按服务记录的身份播放被打分的视频）、语音播报、应用与服务版本更新；普通页面不调 MCP，仅 Bot 房间与记忆页可按需通过受控本地 STDIO 私有通道（`AGENTNAVE_TRAY_PRIVATE_CLIENT=1`，子进程环境自动剥离，预览模式禁止启动）调用隐藏的 `run_bot_room` / `bot_memory_action`。运行记录失去活跃证据时仅展示标记中断，**绝不回写历史**。
+- **托盘 App（`apps/tray`，独立进程）**：宿主接入与 Skill/规则块维护（编排块与独立记忆块）、Claude/Codex 记忆根写权限维护、记忆根盯盘与 L0 生成、多账号目录、会话只读展示（仅同锁改名/删除）、Git/PR 只读状态、内嵌 PTY 终端、本机用量统计与订阅额度（查询返回时写数据根 `quota.json`）、数据根 `scores/` 打分任务的只读展示（含按服务记录的身份播放被打分的视频）、语音播报、应用与服务版本更新；普通页面不调 MCP，仅 Bot 房间与记忆页可按需通过受控本地 STDIO 私有通道（`AGENTNAVE_TRAY_PRIVATE_CLIENT=1`，子进程环境自动剥离，预览模式禁止启动）调用隐藏的 `run_bot_room` / `bot_memory_action`。运行记录失去活跃证据时仅展示标记中断，**绝不回写历史**。
 - **Provider CLI**：安装、认证、原生配置、原生权限边界与原生 Session。
 
 ## 核心进程与 MCP 合同
@@ -27,7 +27,8 @@
 - **用户仓库唯一写入边界**：仅限主工作树根 `.agentnave-worktrees/`、`info/exclude`、`agentnave/` 受管分支、git 公共目录下 `agentnave/` 锁与租约，以及受管隔离目录下排除的 `.agentnave-attach/` 与 `.agentnave-mail/`。检查与删除绝不触发 git hooks/filter/fsmonitor，不进入嵌套仓库。
 - **SQLite 锁与迁移**：`agentnave.db` 每会话一把跨语言 OS 锁（托盘改名/删除同锁，工作区批量清理除外）；`agentnave.db`、`worktrees.db`、`mail.db` **仅服务执行 schema 迁移**，托盘遇旧库只读展示并提示重连。
 - **共写与隔离边界**：
-  - `settings.json`（含 `max_running`、`history_retention_days`、`account_concurrency` 与 `scorer` 的 `default_source`/`allowed_dirs`）：由托盘独占写入并经双端黄金夹具共验，服务只读；其中 `scorer` 单独校验，损坏或含已退役来源时服务仅拒绝 `score`、托盘仅按默认值展示并在「打分器」一节报错，两端均不作废其他设置（托盘保存其他字段时会删去坏掉的 `scorer`）。`memory`（ADR-0151）同样单独校验、坏了不连累其他设置：`root` 为绝对路径或 `null`（默认 `~/.agentnave-bots`），`apps` 为 `{boss 宿主行 id: bool}`，存托盘算好的每行实际开关；默认值只在托盘维护，服务读不到某行时按关闭处理。
+  - `settings.json`（含 `max_running`、`history_retention_days`、`account_concurrency` 与 `scorer` 的 `default_source`/`allowed_dirs`）：由托盘独占写入并经双端黄金夹具共验，服务只读；其中 `scorer` 单独校验，损坏或含已退役来源时服务仅拒绝 `score`、托盘仅按默认值展示并在「打分器」一节报错，两端均不作废其他设置（托盘保存其他字段时会删去坏掉的 `scorer`）。`memory`（ADR-0151）同样单独校验、坏了不连累其他设置：`root` 为绝对路径或 `null`（默认 `~/.agentnave-bots`），`apps` 为 `{boss 宿主行 id: bool}`，存托盘算好的每行实际开关；默认值只在托盘维护（首次初始化仅在缺少 `memory` 字段时只读检查 Keepygaga 配置预填，绝不执行其 CLI），服务读不到某行时按关闭处理。
+  - 托盘侧记忆（ADR-0151）：托盘按记忆根 `profile.md`、`preferences.md`、`status.md` 与目录索引生成 `<数据根>/memory-l0.md`（均无正文时删除，超 4000 字符仅打日志不截断），在记忆根 `.md`（排除 `bots/` 与 `.` 开头目录）改动时对照 `memory-history/baseline.json` 以 `"by": "file-change"` 追加 `general.jsonl`；宿主全局规则中的 `<!-- AGENTNAVE:MEMORY:START -->` … `<!-- AGENTNAVE:MEMORY:END -->` 常驻块及 Claude `settings.json`（`permissions.additionalDirectories`）/ Codex `config.toml`（`sandbox_workspace_write.writable_roots`）记忆根写权限由托盘按 `memory.apps` 独立维护，备份、比对与卸载清理沿用宿主配置与规则文件边界，预览版一律不写。
   - `provider-health.json`：**服务与托盘同锁共写**，认证按账号、配额按额度组冷却；顶层另记服务在 `clear_provider_cooldown` 时写下的额度清除时间（`quota_cleared`），托盘改写时原样保留。
   - `quota.json`：**托盘独占写入、服务只读**。托盘每次额度查询返回时整份原子替换（失败的账号不写，预览版不写），无查询不写；服务读不到、版本不对或字段坏掉都按没有快照处理，只把已用满且重置时间晚于现在的窗口当作不可用（见 ADR-0150）。
   - `seat-picks/`：每次选位一行的 `seat-picks/<本地日期>.jsonl` 由**服务独占追加、托盘只读**，只含任务摘要，不含完整提示词、密钥或登录信息；要调决策模型的选位先写一行 `running`，出结果后再写同一 `id` 的结果行；写失败只记日志，固定只留最近 7 天（按日文件整个删除，不跟 `settings.json` 的历史保留天数）。

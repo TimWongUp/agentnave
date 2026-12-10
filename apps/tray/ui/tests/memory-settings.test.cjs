@@ -1,0 +1,237 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const vm = require("node:vm");
+
+function makeNode(tag = "div", cls = "") {
+  return {
+    tagName: tag.toUpperCase(),
+    className: cls,
+    children: [],
+    attrs: {},
+    listeners: {},
+    textContent: "",
+    value: "",
+    checked: false,
+    disabled: false,
+    hidden: false,
+    classList: {
+      toggle(name, on) {
+        const list = new Set(this._owner.className.split(/\s+/).filter(Boolean));
+        if (on) list.add(name);
+        else list.delete(name);
+        this._owner.className = [...list].join(" ");
+      },
+      _owner: null,
+    },
+    setAttribute(k, v) {
+      this.attrs[k] = String(v);
+      if (k === "disabled") this.disabled = true;
+      if (k === "hidden") this.hidden = true;
+    },
+    removeAttribute(k) {
+      delete this.attrs[k];
+    },
+    addEventListener(type, fn) {
+      (this.listeners[type] ||= []).push(fn);
+    },
+    append(...kids) {
+      for (const k of kids.flat(Infinity)) {
+        if (k == null || k === false) continue;
+        if (typeof k === "string") this.textContent += k;
+        else this.children.push(k);
+      }
+    },
+    replaceChildren(...kids) {
+      this.children = [];
+      this.textContent = "";
+      this.append(...kids);
+    },
+    findAll(pred, out = []) {
+      if (pred(this)) out.push(this);
+      for (const c of this.children) if (c && typeof c === "object" && c.findAll) c.findAll(pred, out);
+      return out;
+    },
+  };
+}
+
+function h(spec, props = {}, ...kids) {
+  const [tag, ...cls] = spec.split(".");
+  assert.ok(!tag.includes("#"), `common.js h() does not parse #id in tag: ${spec}`);
+  const el = makeNode(tag || "div", cls.join(" "));
+  el.classList._owner = el;
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k === "checked") el.checked = Boolean(v);
+    else if (k === "disabled") el.disabled = Boolean(v);
+    else if (k === "hidden") el.hidden = Boolean(v);
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  el.append(...kids);
+  return el;
+}
+
+test("memory-settings renders root path, picker relocate flow, and grouped boss toggles without subtitles", async () => {
+  const settingsHtml = readFileSync(`${__dirname}/../settings.html`, "utf8");
+  assert.match(settingsHtml, /<script src="\.\/memory-settings\.js" defer><\/script>/);
+  assert.match(settingsHtml, /id="nav-memory"[^>]*href="#memory"[^>]*data-en="Memory">记忆</);
+  assert.match(
+    settingsHtml,
+    /<section id="pane-memory"[^>]*>\s*<header class="s-head"><h1 class="s-head-title"[^>]*>记忆<\/h1><\/header>\s*<div id="memory-settings"><\/div>\s*<\/section>/,
+    "no redundant subtitle in pane-memory",
+  );
+
+  const root = h("div"), notice = h("div"), pane = h("section");
+  const posts = [];
+  let state = {
+    root: "/Users/me/.agentnave-bots",
+    configured_root: null,
+    apps: { claude: true, grok: true, codex: true, zcode: false },
+    bosses: [
+      { keys: ["claude", "grok"], labels: ["Claude Code", "Grok"], ids: ["claude", "grok"], mark: "claude", enabled: true },
+      { keys: ["codex"], labels: ["Codex"], ids: ["codex"], mark: "codex", enabled: true },
+      { keys: ["zcode"], labels: ["ZCode"], ids: ["zcode"], mark: "zcode", enabled: false },
+    ],
+    error: null,
+    memory_error: null,
+  };
+  let pickResult = { path: "/Users/me/Vault/memory" };
+  let relocateErr = null;
+
+  const context = vm.createContext({
+    AN: {
+      h,
+      $: (id) => (id === "memory-settings" ? root : id === "notice" ? notice : id === "pane-memory" ? pane : null),
+      L: (zh) => zh,
+      hostTile: (mark) => h("span.host-tile", { "data-mark": mark }),
+      load: async (path) => {
+        if (path === "/app/memory") return structuredClone(state);
+        return {};
+      },
+      post: async (path, body) => {
+        posts.push({ path, body });
+        if (path === "/app/memory/pick") return pickResult;
+        if (path === "/app/memory/relocate") {
+          if (relocateErr) throw new Error(relocateErr);
+          state = { ...state, root: body.target, configured_root: body.target };
+          return { ok: true, root: body.target, copied_files: 3, failures: [] };
+        }
+        if (path === "/app/settings" && body.memory) {
+          state = {
+            ...state,
+            configured_root: body.memory.root,
+            apps: { ...body.memory.apps },
+            bosses: state.bosses.map((b) => ({ ...b, enabled: Boolean(body.memory.apps[b.keys[0]]) })),
+          };
+          return { saved: true };
+        }
+        return {};
+      },
+    },
+    document: { hidden: false, addEventListener() {} },
+    addEventListener() {},
+    window: {},
+  });
+
+  const src = readFileSync(`${__dirname}/../memory-settings.js`, "utf8");
+  assert.doesNotMatch(src, /innerHTML|insertAdjacentHTML|\.style\./);
+  vm.runInContext(src, context);
+  await context.window.AgentNaveMemorySettings.load();
+
+  // No free-text inputs; only checkbox toggles + relocate button.
+  assert.equal(root.findAll((n) => n.tagName === "INPUT" && n.attrs.type !== "checkbox").length, 0);
+  const code = root.findAll((n) => n.tagName === "CODE" && n.attrs.id === "memory-root-path")[0];
+  assert.equal(code.textContent, "/Users/me/.agentnave-bots");
+
+  // One toggle per boss group; Claude Code + Grok share a single switch.
+  const toggles = root.findAll((n) => n.tagName === "INPUT" && n.attrs.type === "checkbox");
+  assert.equal(toggles.length, 3);
+  assert.equal(toggles[0].attrs["aria-label"], "Claude Code、Grok");
+  assert.equal(toggles[0].checked, true);
+  assert.equal(toggles[2].attrs["aria-label"], "ZCode");
+  assert.equal(toggles[2].checked, false);
+
+  // Toggling shared Claude+Grok switch saves both keys via POST /app/settings.
+  toggles[0].checked = false;
+  await toggles[0].listeners.change[0]();
+  await new Promise(setImmediate);
+  assert.deepEqual(JSON.parse(JSON.stringify(posts.at(-1))), {
+    path: "/app/settings",
+    body: {
+      version: 1,
+      memory: {
+        root: null,
+        apps: { claude: false, grok: false, codex: true, zcode: false },
+      },
+    },
+  });
+  assert.equal(notice.textContent, "已保存");
+
+  // Relocate invokes picker then /app/memory/relocate and updates displayed path.
+  const relocBtn = root.findAll((n) => n.tagName === "BUTTON" && n.attrs.id === "memory-relocate")[0];
+  await relocBtn.listeners.click[0]();
+  await new Promise(setImmediate);
+  assert.equal(posts.at(-2).path, "/app/memory/pick");
+  assert.deepEqual(JSON.parse(JSON.stringify(posts.at(-1))), {
+    path: "/app/memory/relocate",
+    body: { target: "/Users/me/Vault/memory" },
+  });
+  assert.equal(root.findAll((n) => n.tagName === "CODE")[0].textContent, "/Users/me/Vault/memory");
+  assert.equal(notice.textContent, "已迁移到新目录，原目录已保留");
+
+  // Cancelled picker triggers no relocate.
+  const countBeforeCancel = posts.length;
+  pickResult = { path: null };
+  await root.findAll((n) => n.tagName === "BUTTON" && n.attrs.id === "memory-relocate")[0].listeners.click[0]();
+  await new Promise(setImmediate);
+  assert.equal(posts.length, countBeforeCancel + 1);
+  assert.equal(posts.at(-1).path, "/app/memory/pick");
+
+  // Rejected relocate (e.g. non-empty target dir) reports error and preserves existing root.
+  pickResult = { path: "/Users/me/nonempty" };
+  relocateErr = "目标目录非空，请选择空目录";
+  await root.findAll((n) => n.tagName === "BUTTON" && n.attrs.id === "memory-relocate")[0].listeners.click[0]();
+  await new Promise(setImmediate);
+  assert.equal(notice.textContent, "目标目录非空，请选择空目录");
+  assert.equal(notice.className.split(/\s+/).includes("error"), true);
+  assert.equal(root.findAll((n) => n.tagName === "CODE")[0].textContent, "/Users/me/Vault/memory");
+});
+
+test("memory-settings shows memory_error while keeping controls fixable", async () => {
+  const root = h("div"), notice = h("div"), pane = h("section");
+  const posts = [];
+  const context = vm.createContext({
+    AN: {
+      h,
+      $: (id) => (id === "memory-settings" ? root : id === "notice" ? notice : id === "pane-memory" ? pane : null),
+      L: (zh) => zh,
+      load: async () => ({
+        root: "/Users/me/.agentnave-bots",
+        configured_root: null,
+        apps: { codex: true },
+        bosses: [{ keys: ["codex"], labels: ["Codex"], ids: ["codex"], mark: "codex", enabled: true }],
+        error: null,
+        memory_error: "settings.json 格式错误：memory.apps 必须为对象，值为 true 或 false",
+      }),
+      post: async (path, body) => {
+        posts.push({ path, body });
+        return { saved: true };
+      },
+    },
+    document: { hidden: false, addEventListener() {} },
+    addEventListener() {},
+    window: {},
+  });
+  vm.runInContext(readFileSync(`${__dirname}/../memory-settings.js`, "utf8"), context);
+  await context.window.AgentNaveMemorySettings.load();
+
+  assert.match(notice.textContent, /memory\.apps/);
+  assert.equal(notice.className.split(/\s+/).includes("error"), true);
+  const toggle = root.findAll((n) => n.tagName === "INPUT" && n.attrs.type === "checkbox")[0];
+  assert.equal(toggle.disabled, false);
+  toggle.checked = false;
+  await toggle.listeners.change[0]();
+  await new Promise(setImmediate);
+  assert.equal(posts[0].path, "/app/settings");
+  assert.equal(notice.textContent, "已保存");
+});
