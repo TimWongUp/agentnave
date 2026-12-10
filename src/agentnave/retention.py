@@ -37,6 +37,7 @@ from agentnave.store import BOT_ROOM_HOST
 _LOG = logging.getLogger(__name__)
 _CANDIDATE = Path(__file__).with_name("retention-candidate.sql").read_text(encoding="utf-8")
 _INTERVAL = 24 * 60 * 60
+SEAT_PICKS_KEEP_DAYS = 7
 GLOBAL_LOCK = "history-retention.lock"
 
 
@@ -405,12 +406,13 @@ def _sweep_scores(root: Path, now: float, days: int | None, stopped: Callable[[]
     return removed
 
 
-def _sweep_seat_picks(root: Path, now: float, days: int | None) -> None:
-    """Delete whole day files of seat picks older than the retention (ADR-0046, ADR-0150)."""
+def _sweep_seat_picks(root: Path, now: float) -> None:
+    """Delete whole day files of seat picks older than a week, whatever the history retention:
+    they are a pick log, not history (ADR-0150)."""
     folder = root / SEAT_PICKS_DIR
-    if days is None or not folder.is_dir() or not contained_directory(folder):
+    if not folder.is_dir() or not contained_directory(folder):
         return
-    cutoff = now - days * _INTERVAL
+    cutoff = now - SEAT_PICKS_KEEP_DAYS * _INTERVAL
     for entry in folder.iterdir():
         if entry.suffix != ".jsonl":
             continue
@@ -442,7 +444,7 @@ def cleanup(
     current = time.time() if now is None else now
     with guard:
         removed = _sweep_scores(root, current, days, stopped)
-        _sweep_seat_picks(root, current, days)
+        _sweep_seat_picks(root, current)
         if not has_db or stopped():
             return removed
         with closing(

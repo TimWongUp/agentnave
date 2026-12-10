@@ -30,7 +30,7 @@
   - `settings.json`（含 `max_running`、`history_retention_days`、`account_concurrency` 与 `scorer` 的 `default_source`/`allowed_dirs`）：由托盘独占写入并经双端黄金夹具共验，服务只读；其中 `scorer` 单独校验，损坏或含已退役来源时服务仅拒绝 `score`、托盘仅按默认值展示并在「打分器」一节报错，两端均不作废其他设置（托盘保存其他字段时会删去坏掉的 `scorer`）。
   - `provider-health.json`：**服务与托盘同锁共写**，认证按账号、配额按额度组冷却；顶层另记服务在 `clear_provider_cooldown` 时写下的额度清除时间（`quota_cleared`），托盘改写时原样保留。
   - `quota.json`：**托盘独占写入、服务只读**。托盘每次额度查询返回时整份原子替换（失败的账号不写，预览版不写），无查询不写；服务读不到、版本不对或字段坏掉都按没有快照处理，只把已用满且重置时间晚于现在的窗口当作不可用（见 ADR-0150）。
-  - `seat-picks/`：每次选位一行的 `seat-picks/<本地日期>.jsonl` 由**服务独占追加、托盘只读**，只含任务摘要，不含完整提示词、密钥或登录信息；写失败只记日志，按 `settings.json` 的历史保留天数整文件清理。
+  - `seat-picks/`：每次选位一行的 `seat-picks/<本地日期>.jsonl` 由**服务独占追加、托盘只读**，只含任务摘要，不含完整提示词、密钥或登录信息；写失败只记日志，固定只留最近 7 天（按日文件整个删除，不跟 `settings.json` 的历史保留天数）。
   - 托盘协议写操作一律要求 `X-AgentNave-Action: 1`；不开放非约定监听端口（除 ChatGPT 登录临时回环与 macOS 带令牌视频回环）。
   - `~/.agentnave-accounts/<provider>/<id>` 位于数据根外，卸载不自动删外部已登记目录；干净账号只建目录，不同步接入、规则块与 Skill；它与登记的原账号共用单账号并发计数和配额冷却。
   - `bots.json`、`bot-rooms.json` 存数据根且由双端黄金夹具共验；`bots.json` 顶层含 `steward_enabled`（默认真）并保留内置总管 id `steward`（不进 `start_bot`、`list_members`、群聊房、其他 Bot 的 `team` 与 `lead_bot`，总管自身 `team` 须为空；托盘用 `steward-offers.json` 保证同一 `offer_id` 仅创建一次，见 ADR-0147）。Bot 资产与双层记忆目录（`~/.agentnave-bots/<id>` 与同级 `_shared/`）位于数据根外，清历史与卸载默认保留。Bot 人设与双层记忆由服务经独立 `bot_context` 字段注入，任务成功后由服务在数据根跨进程锁保护下经脱敏分流写入私域日志或 `pending.json` 待审队列；长期 Bot 房间以 `host = "bot-room"` 豁免按天数自动过期清理。
