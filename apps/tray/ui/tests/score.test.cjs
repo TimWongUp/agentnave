@@ -392,6 +392,18 @@ test("a video plays from its encoded media route and stops loading when another 
   assert.equal(p.document.querySelector(".s-detail video"), null);
 });
 
+test("a video opened before a trip to the seat-pick view plays again on return", async () => {
+  const doc = task("score-bbbbbbbbbbbb");
+  const p = mount({ tasks: () => [doc], details: () => ({ "score-bbbbbbbbbbbb": { task: doc, rows: fileRows() } }) });
+  await settle();
+  cells(p)[0].emit("click");
+  p.document.querySelector('.s-views button[data-value="picks"]').emit("click");
+  await settle();
+  p.document.querySelector('.s-views button[data-value="score"]').emit("click");
+  await settle();
+  assert.equal(p.document.querySelector(".s-detail video").getAttribute("src"), "/app/scores/score-bbbbbbbbbbbb/media/v%201%2F%E7%89%87");
+});
+
 test("a video that fails to load says the file changed on 409, and cannot play otherwise", async () => {
   const doc = task("score-bbbbbbbbbbbb");
   const media = "/app/scores/score-bbbbbbbbbbbb/media/v%201%2F%E7%89%87";

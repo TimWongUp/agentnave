@@ -8,7 +8,7 @@ use crate::scores::{open_plain, short};
 use crate::{data::Reader, response::Response};
 use serde_json::{Map, Value, json};
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 const DIR: &str = "seat-picks";
@@ -41,8 +41,8 @@ pub(crate) fn request(reader: &Reader, method: &str, path: &str) -> Response {
 
 fn picks_dir(root: &Path) -> Option<PathBuf> {
     let dir = root.join(DIR);
-    let meta = fs::symlink_metadata(&dir).ok()?;
-    (meta.is_dir() && !meta.file_type().is_symlink()).then_some(dir)
+    // A junction is a reparse point, not a symlink, on Windows; plain_dir refuses both.
+    crate::bots::store::plain_dir(&dir).then_some(dir)
 }
 
 /// `YYYY-MM-DD.jsonl`, the only names the service writes and the only ones read here.
@@ -89,17 +89,16 @@ fn list(root: &Path) -> Value {
                 totals.truncated = true;
                 break;
             }
-            let Some(file) = open_plain(&dir.join(&name)) else {
+            let Some(mut file) = open_plain(&dir.join(&name)) else {
                 continue;
             };
             let length = file.metadata().map_or(0, |meta| meta.len());
             let limit = budget.min(MAX_FILE_BYTES);
-            let mut bytes = Vec::new();
-            if file.take(limit).read_to_end(&mut bytes).is_err() {
+            let Some(bytes) = newest_bytes(&mut file, length, limit) else {
                 continue;
-            }
-            budget -= bytes.len() as u64;
-            totals.truncated |= length > bytes.len() as u64;
+            };
+            budget = budget.saturating_sub(bytes.len() as u64);
+            totals.truncated |= length > limit;
             // Within a day the newest line is the last one.
             let mut day = parse_lines(&bytes, &mut totals);
             day.reverse();
@@ -122,6 +121,23 @@ fn list(root: &Path) -> Value {
         "skipped": totals.skipped,
         "truncated": totals.truncated,
     })
+}
+
+/// The last `limit` bytes of a day file: lines are appended, so the newest records are at its
+/// end. A cut first line is dropped rather than read as a damaged record.
+fn newest_bytes(file: &mut fs::File, length: u64, limit: u64) -> Option<Vec<u8>> {
+    let start = length.saturating_sub(limit);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(limit).read_to_end(&mut bytes).ok()?;
+    if start > 0 {
+        let cut = bytes
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or(bytes.len(), |at| at + 1);
+        bytes.drain(..cut);
+    }
+    Some(bytes)
 }
 
 /// Records from the complete lines of `bytes`; a trailing partial line is still being
@@ -223,6 +239,11 @@ fn record(line: &[u8]) -> Option<Value> {
         .take(MAX_SEATS)
         .map(seat)
         .collect::<Option<Vec<Value>>>()?;
+    let picked = text_or_null(&document, "picked", MAX_ID_CHARS);
+    // A pick that names no seat is as damaged as a missing field.
+    if outcome == "picked" && picked.is_null() {
+        return None;
+    }
     let mut out = Map::new();
     out.insert("id".into(), json!(id));
     out.insert("at".into(), json!(at));
@@ -236,10 +257,7 @@ fn record(line: &[u8]) -> Option<Value> {
     out.insert("decider".into(), decider);
     out.insert("outcome".into(), json!(outcome));
     out.insert("error".into(), error);
-    out.insert(
-        "picked".into(),
-        text_or_null(&document, "picked", MAX_ID_CHARS),
-    );
+    out.insert("picked".into(), picked);
     out.insert("seats".into(), Value::Array(seats));
     Some(Value::Object(out))
 }

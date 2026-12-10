@@ -271,3 +271,41 @@ fn only_get_on_the_exact_path_is_served() {
     assert_eq!(request(&reader, "GET", "/app/seat-picks/x").status, 404);
     assert_eq!(request(&reader, "GET", "/app/seat-picks").status, 200);
 }
+
+#[test]
+fn a_day_file_over_the_cap_keeps_its_newest_lines() {
+    let root = tempfile::tempdir().unwrap();
+    let lines: Vec<String> = (0..50)
+        .map(|n| pick(&format!("p{n}"), n, "picked", Some("a"), json!([])))
+        .collect();
+    write(root.path(), "2026-12-10.jsonl", &lines);
+    let path = root.path().join(DIR).join("2026-12-10.jsonl");
+    let length = fs::metadata(&path).unwrap().len();
+    let mut file = open_plain(&path).unwrap();
+    // Room for a little over three lines: the cut line before them is dropped.
+    let limit = (lines[49].len() as u64 + 1) * 3 + 10;
+    let bytes = newest_bytes(&mut file, length, limit).unwrap();
+    let mut totals = Totals::default();
+    let kept: Vec<String> = parse_lines(&bytes, &mut totals)
+        .iter()
+        .map(|record| record["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(kept, ["p47", "p48", "p49"]);
+    assert_eq!(totals.skipped, 0);
+}
+
+#[test]
+fn a_pick_naming_no_seat_is_a_damaged_line() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "2026-12-10.jsonl",
+        &[
+            pick("bad", 2, "picked", None, json!([])),
+            pick("good", 1, "picked", Some("a"), json!([])),
+        ],
+    );
+    let value = list(root.path());
+    assert_eq!(ids(&value), ["good"]);
+    assert_eq!(value["skipped"], 1);
+}

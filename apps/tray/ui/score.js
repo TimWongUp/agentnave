@@ -367,7 +367,8 @@
     ui.head.hidden = picks;
     ui.body.hidden = picks;
     ui.picks.hidden = !picks;
-    if (picks) { stopVideo(); Picks.render(); return; }
+    // Leaving drops the open video; the detail is drawn afresh on the way back.
+    if (picks) { stopVideo(); ui.detailRow = null; Picks.render(); return; }
     const none = state.tasks !== null && !state.tasks.length, failed = state.tasks === null && state.listFailed;
     ui.empty.hidden = !(none || failed);
     ui.empty.textContent = failed ? L("读取失败", "Could not read") : L("还没有打分任务", "No scoring tasks yet");
