@@ -132,7 +132,7 @@
       if (!recall.query) return renderFacts();
       recallTimer = setTimeout(search, 200);
     });
-    v.general = h("div.s-card.bot-general", {}, h("div.bot-card-bar", {}, h("b", {}, L("通用记忆", "General memory")), v.generalRoot), v.l0);
+    v.general = h("div.s-card.bot-general", {}, h("div.bot-card-bar", {}, v.generalRoot), v.l0);
     v.body = h("div.bot-memory-body", {},
       v.jobs,
       h("div.s-card.bot-profile-card", {},
@@ -143,6 +143,7 @@
       h("div.s-card.bot-log-card", {},
         h("div.bot-card-bar", {}, v.recall),
         v.facts));
+    v.general.hidden = v.body.hidden = true;
     root.replaceChildren(
       h("header.s-head", {}, h("h1.s-head-title", {}, "Bot"), AN.roleTag("bot"), h("div.s-head-actions", {}, v.cleanEntry, v.stewardSwitch, v.newBot), h("p.s-head-note", {}, AN.ROLES.bot.note)),
       v.alerts,

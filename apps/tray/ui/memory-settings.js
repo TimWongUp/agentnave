@@ -135,7 +135,7 @@
         void saveApps(nextApps);
       });
       return h("div.s-row.memory-boss-row", {},
-        h("span.s-label.memory-boss-label", {}, tile, labelText),
+        h("span.s-label.memory-boss-label", {}, tile, h("span", {}, labelText)),
         input,
       );
     });
