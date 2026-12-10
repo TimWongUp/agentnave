@@ -3,7 +3,8 @@
 // threshold only filters what is drawn here; nothing is scored again and nothing is written back.
 {
   const { h, L } = AN;
-  const Logic = window.ScoreLogic, Chart = window.ScoreChart;
+  const Logic = window.ScoreLogic, Chart = window.ScoreChart, Picks = window.SeatPicks;
+  const PAGE_KEY = "agentnave.score.page"; // the 打分 | 选位 switch remembers the last one viewed
   const PLACEHOLDERS = 120;
   const LIST_EVERY = 5; // the task list refreshes on every fifth poll, the open task on each
   const VERDICT_TEXT = () => ({ keep: L("留下", "Kept"), drop: L("淘汰", "Dropped"), review: L("待复核", "Review") });
@@ -13,8 +14,9 @@
   const state = {
     tasks: null, listFailed: false, id: null, picked: false,
     detail: null, filter: "all", view: "grid", topN: null, mainPick: null,
-    threshold: null, thresholdSet: false, selected: null, tick: 0,
+    threshold: null, thresholdSet: false, selected: null, tick: 0, page: "score", picksTick: 0,
   };
+  try { if (localStorage.getItem(PAGE_KEY) === "picks") state.page = "picks"; } catch { /* the scoring view shows */ }
   const ui = {};
   let seq = 0, grid = { sig: "", rendered: 0, nodes: [], tail: [] };
   let derived = { id: null, count: -1, checks: [] };
@@ -80,6 +82,12 @@
 
   const detailPending = () => state.id && (state.detail?.id !== state.id || state.detail.more || state.detail.task?.status === "running");
   async function tick() {
+    if (state.page === "picks") {
+      // Seat picks are read on the task list's pace, and at once when the view opens.
+      if (state.picksTick++ % LIST_EVERY === 0) await Picks.load();
+      render();
+      return;
+    }
     state.tick++;
     if (state.tasks === null || state.tick % LIST_EVERY === 1) await loadList();
     if (detailPending()) await loadDetail();
@@ -343,7 +351,24 @@
     ui.note.textContent = notes.join(" · ");
   }
 
+  function showPage(page) {
+    if (state.page === page) return;
+    state.page = page;
+    if (page === "picks") state.picksTick = 0;
+    else state.tick = 0;
+    try { localStorage.setItem(PAGE_KEY, page); } catch { /* not remembered */ }
+    render();
+    tick();
+  }
+
   function render() {
+    const picks = state.page === "picks";
+    setChecked(ui.views, state.page);
+    ui.head.hidden = picks;
+    ui.body.hidden = picks;
+    ui.picks.hidden = !picks;
+    // Leaving drops the open video; the detail is drawn afresh on the way back.
+    if (picks) { stopVideo(); ui.detailRow = null; Picks.render(); return; }
     const none = state.tasks !== null && !state.tasks.length, failed = state.tasks === null && state.listFailed;
     ui.empty.hidden = !(none || failed);
     ui.empty.textContent = failed ? L("读取失败", "Could not read") : L("还没有打分任务", "No scoring tasks yet");
@@ -364,6 +389,14 @@
   // ---- layout and events --------------------------------------------------------------
   function build() {
     const head = document.getElementById("s-head"), body = document.getElementById("s-body");
+    ui.head = head; ui.body = body;
+    ui.views?.remove(); ui.picks?.remove();
+    ui.views = segment(L("打分或选位", "Scoring or seat picks"), [["score", L("打分", "Scoring")], ["picks", L("选位", "Seat picks")]], showPage);
+    ui.views.classList.add("s-views");
+    ui.picks = h("div.sp", { hidden: true });
+    head.parentNode.insertBefore(ui.views, head);
+    body.parentNode.appendChild(ui.picks);
+    Picks.build(ui.picks);
     ui.select = h("select.s-task", { "aria-label": L("打分任务", "Scoring task") });
     ui.source = h("span.s-source");
     ui.status = h("span.s-status");

@@ -35,6 +35,7 @@ mod retired_providers;
 mod review_slots;
 mod rules;
 mod scores;
+mod seat_picks;
 mod settings;
 mod stage;
 mod storage;
@@ -505,6 +506,9 @@ impl ProtocolRequest {
                     .get(header::RANGE)
                     .and_then(|v| v.to_str().ok()),
             ),
+            _ if path == "/app/seat-picks" || path.starts_with("/app/seat-picks/") => {
+                seat_picks::request(reader, method, path)
+            }
             _ if path.starts_with("/app/git-pr/") => {
                 git_pr::request(app, reader, method, path, action, self.request.body())
             }
@@ -662,6 +666,7 @@ mod tests {
             "HEAD",
             "/app/scores/score-0123456789ab/media/v"
         ));
+        assert!(!preview_refuses(true, "GET", "/app/seat-picks"));
         assert!(preview_refuses(true, "HEAD", "/app/usage"));
         assert!(!preview_refuses(true, "GET", "/app/accounts"));
         assert!(!preview_refuses(

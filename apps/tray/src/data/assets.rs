@@ -162,6 +162,12 @@ fn score_asset(resource: &str) -> Response {
         "score.js" => script(include_bytes!("../../ui/score.js")),
         "score-logic.js" => script(include_bytes!("../../ui/score-logic.js")),
         "score-chart.js" => script(include_bytes!("../../ui/score-chart.js")),
+        "seat-picks.js" => script(include_bytes!("../../ui/seat-picks.js")),
+        "seat-picks-logic.js" => script(include_bytes!("../../ui/seat-picks-logic.js")),
+        "seat-picks.css" => Response::ok(
+            "text/css; charset=utf-8",
+            include_bytes!("../../ui/seat-picks.css").to_vec(),
+        ),
         _ => Response::not_found(),
     }
 }

@@ -12,6 +12,7 @@
 // &theme=light|dark picks the appearance. Settings page: &unlisted adds CLI-unlisted pool models.
 // Bots: &noclean has no clean account; &preview refuses bot writes.
 // Scoring page: preview.html?mock&page=score (a running, three finished — one of video, audio and PDF — and an interrupted task); &scores=empty has none.
+// Its seat-pick view reads six picks (rerouted, plain, lone seat, unavailable, failed); &picks=empty has none.
 (function () {
   const q = new URLSearchParams(location.search);
   const hostScene = q.get("hosts") || "typical";
@@ -1265,9 +1266,47 @@ All checks passed!
     return { task: doc, rows: rows.slice(from), next: rows.length, more: false, skipped: 0, truncated: false };
   }
 
+  // Seat picks (/app/seat-picks, ADR-0150): ?picks=empty shows none; otherwise a rerouted pick, a plain one,
+  // a lone seat with no decision model, one with nothing available and a failed decision call.
+  function seatPickFetch() {
+    if (q.get("picks") === "empty") return { records: [], counts: { picks: 0, rerouted: 0, failed: 0 }, skipped: 0, truncated: false };
+    const now = Date.now(), min = 60e3;
+    const cand = (provider, model, status, extra = {}) => ({ provider, instance: null, model, effort: "high", account: null, status, reason: null, resets_at: null, by: null, ...extra });
+    const quota = (provider, model, hours) => cand(provider, model, "skipped", { reason: `quota exhausted (weekly) until ${new Date(now + hours * 3600e3).toISOString()}`, resets_at: now + hours * 3600e3, by: "quota" });
+    const base = { version: 1, host: "claude", mode: "agn", access: "write", decider: { source: "gemini", model: "gemini-decision-1" }, outcome: "picked", error: null };
+    const records = [
+      { ...base, id: "p6", at: now - 2 * min, mode: "t3", task: "Implement a small Python refactor in the service and add a test.", picked: "worker-easy", rerouted: true, seats: [
+        { id: "worker-hard", name: "疑难排查", probability: 0.14, candidates: [quota("codex", "gpt-6.2-sol", 18), cand("claude", "claude-opus-5-5", "backup", { instance: "claudeAgent_claude_work", effort: "high" })] },
+        { id: "worker-medium", name: "通用执行", probability: 0.25, candidates: [cand("claude", "claude-opus-5-5", "backup", { instance: "claudeAgent_claude_work", effort: "medium" })] },
+        { id: "worker-easy", name: "通用执行", probability: 0.42, candidates: [quota("codex", "gpt-6.1-terra", 44), cand("acpRegistry", "deepseek-v4.1-flash", "first", { instance: "acpRegistry_codebuddy_code", effort: null }), cand("claude", "claude-sonnet-5-5", "backup", { instance: "claudeAgent" })] },
+        { id: "review-main", name: "主评审", probability: 0.09, candidates: [cand("codex", "gpt-6.2-sol", "backup")] },
+        { id: "review-quick", name: "快审", probability: 0.05, candidates: [cand("claude", "claude-sonnet-5-5", "backup")] },
+        { id: "review-verify", name: "复核", probability: 0.03, candidates: [cand("claude", "claude-sonnet-5-5", "backup")] },
+        { id: "research", name: "调研", probability: 0.02, candidates: [cand("claude", "claude-sonnet-5-5", "backup")] },
+      ] },
+      { ...base, id: "p5", at: now - 18 * min, access: "read", task: "Review the tray route for path confinement", picked: "review-main", rerouted: false, seats: [
+        { id: "review-main", name: "评审", probability: 0.71, candidates: [cand("codex", "gpt-6.2-sol", "first"), cand("claude", "claude-opus-5-5", "backup", { account: "work" })] },
+        { id: "worker-easy", name: "通用执行", probability: 0.29, candidates: [cand("claude", "claude-sonnet-5-5", "backup")] },
+      ] },
+      { ...base, id: "p4", at: now - 64 * min, host: "codex", decider: null, task: "Fix the typo in README.en.md", picked: "worker-easy", rerouted: false, seats: [
+        { id: "worker-easy", name: "通用执行", probability: null, candidates: [cand("claude", "claude-sonnet-5-5", "first")] },
+      ] },
+      { ...base, id: "p3", at: now - 3 * 60 * min, outcome: "unavailable", decider: null, task: "Draw the office background at night", picked: null, rerouted: false, seats: [
+        { id: "image", name: "生图", probability: null, candidates: [quota("codex", "gpt-image-2", 20), cand("antigravity", "gemini-4-argon-high", "skipped", { reason: "cooling down after a rate limit", by: "cooldown", resets_at: now + 25 * min })] },
+      ] },
+      { ...base, id: "p2", at: now - 26 * 60 * min, outcome: "failed", error: { code: "decision_failed", message: "Gemini returned 503: The model is overloaded. Please try again later." }, task: "Summarize yesterday's failed CI runs", picked: null, rerouted: false, seats: [] },
+      { ...base, id: "p1", at: now - 27 * 60 * min, task: "Write the release notes for 1.18", picked: "worker-medium", rerouted: true, seats: [
+        { id: "worker-medium", name: "通用执行", probability: 0.88, candidates: [cand("claude", "claude-opus-5-5", "skipped", { reason: "account is at its concurrency limit", by: "limit" }), cand("codex", "gpt-6.2-sol", "first")] },
+        { id: "worker-easy", name: "通用执行", probability: 0.12, candidates: [cand("claude", "claude-sonnet-5-5", "backup")] },
+      ] },
+    ];
+    return { records, counts: { picks: 42, rerouted: 7, failed: 2 }, skipped: 0, truncated: false };
+  }
+
   async function mockFetch(path) {
     await Promise.resolve();
     if (path === "/app/scores" || path.startsWith("/app/scores/")) return scoreFetch(path);
+    if (path === "/app/seat-picks") return seatPickFetch();
     if (SCENE === "error") throw Object.assign(new Error("500"), { status: 500 });
     if (path === "/app/stage") return stage();
     if (path === "/app/chats") { const view = chats(); return { ...view, groups: [...view.groups, ...botChats()] }; }

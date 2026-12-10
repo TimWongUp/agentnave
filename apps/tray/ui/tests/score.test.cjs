@@ -93,7 +93,7 @@ function mount({ tasks, details, language = false, routes = {} }) {
   page.add("div", { id: "s-head" });
   page.add("div", { id: "s-body" });
   if (language) page.document.documentElement.lang = "en";
-  for (const file of ["score-logic.js", "score-chart.js", "score.js"]) page.load(file);
+  for (const file of ["score-logic.js", "score-chart.js", "seat-picks-logic.js", "seat-picks.js", "score.js"]) page.load(file);
   const next = async () => { timers.shift()(); await settle(); };
   return { ...page, log, timers, next };
 }
@@ -234,7 +234,7 @@ test("the preview mock draws a running, three finished and an interrupted task, 
     page.context.fetch = page.context.window.fetch;
     page.add("div", { id: "s-head" });
     page.add("div", { id: "s-body" });
-    for (const file of ["score-logic.js", "score-chart.js", "score.js"]) page.load(file);
+    for (const file of ["score-logic.js", "score-chart.js", "seat-picks-logic.js", "seat-picks.js", "score.js"]) page.load(file);
     return page;
   };
   const empty = open("empty");
@@ -344,7 +344,7 @@ test("a read that does not move on is not repeated at once", async () => {
   }, { setTimeout: () => 1, clearTimeout() {} });
   page.add("div", { id: "s-head" });
   page.add("div", { id: "s-body" });
-  for (const file of ["score-logic.js", "score-chart.js", "score.js"]) page.load(file);
+  for (const file of ["score-logic.js", "score-chart.js", "seat-picks-logic.js", "seat-picks.js", "score.js"]) page.load(file);
   await settle();
   assert.equal(reads, 1);
 });
@@ -390,6 +390,18 @@ test("a video plays from its encoded media route and stops loading when another 
   cells(p)[1].emit("click");
   assert.equal(video.hasAttribute("src"), false);
   assert.equal(p.document.querySelector(".s-detail video"), null);
+});
+
+test("a video opened before a trip to the seat-pick view plays again on return", async () => {
+  const doc = task("score-bbbbbbbbbbbb");
+  const p = mount({ tasks: () => [doc], details: () => ({ "score-bbbbbbbbbbbb": { task: doc, rows: fileRows() } }) });
+  await settle();
+  cells(p)[0].emit("click");
+  p.document.querySelector('.s-views button[data-value="picks"]').emit("click");
+  await settle();
+  p.document.querySelector('.s-views button[data-value="score"]').emit("click");
+  await settle();
+  assert.equal(p.document.querySelector(".s-detail video").getAttribute("src"), "/app/scores/score-bbbbbbbbbbbb/media/v%201%2F%E7%89%87");
 });
 
 test("a video that fails to load says the file changed on 409, and cannot play otherwise", async () => {
