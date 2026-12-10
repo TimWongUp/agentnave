@@ -1,0 +1,273 @@
+use super::*;
+
+fn candidate(provider: &str, status: &str) -> Value {
+    json!({
+        "provider": provider, "instance": null, "model": format!("{provider}-m"), "effort": "high",
+        "account": null, "status": status,
+        "reason": if status == "skipped" { json!("额度用尽（每周）") } else { Value::Null },
+        "resets_at": if status == "skipped" { json!(1_797_030_060_000_u64) } else { Value::Null },
+        "by": if status == "skipped" { json!("quota") } else { Value::Null },
+    })
+}
+
+fn pick(id: &str, at: u64, outcome: &str, picked: Option<&str>, seats: Value) -> String {
+    json!({
+        "version": 1, "id": id, "at": at, "host": "claude", "mode": "agn", "access": "write",
+        "task": format!("task {id}"), "decider": {"source": "gemini", "model": "gemini-x"},
+        "outcome": outcome,
+        "error": if outcome == "failed" { json!({"code": "timeout", "message": "decision timed out"}) } else { Value::Null },
+        "picked": picked, "seats": seats,
+    })
+    .to_string()
+}
+
+fn seat(id: &str, candidates: Vec<Value>) -> Value {
+    json!({"id": id, "name": "通用执行", "probability": 0.6, "candidates": candidates})
+}
+
+fn write(root: &Path, name: &str, lines: &[String]) {
+    fs::create_dir_all(root.join(DIR)).unwrap();
+    let mut body = lines.join("\n");
+    body.push('\n');
+    fs::write(root.join(DIR).join(name), body).unwrap();
+}
+
+fn ids(value: &Value) -> Vec<&str> {
+    value["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|record| record["id"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn only_day_files_are_read() {
+    assert!(day_file("2026-12-10.jsonl"));
+    for bad in [
+        "2026-12-10.json",
+        "2026-12-1.jsonl",
+        "2026_12_10.jsonl",
+        "../2026-12-10.jsonl",
+        "x2026-12-10.jsonl",
+        "2026-12-10.jsonl.tmp",
+        ".jsonl",
+    ] {
+        assert!(!day_file(bad), "{bad}");
+    }
+}
+
+#[test]
+fn records_come_newest_first_across_days_and_damaged_lines_are_skipped() {
+    let root = tempfile::tempdir().unwrap();
+    let plain = || json!([seat("a", vec![candidate("claude", "first")])]);
+    write(
+        root.path(),
+        "2026-12-09.jsonl",
+        &[
+            pick("p1", 100, "picked", Some("a"), plain()),
+            pick("p2", 200, "picked", Some("a"), plain()),
+        ],
+    );
+    write(
+        root.path(),
+        "2026-12-10.jsonl",
+        &[
+            pick("p3", 300, "picked", Some("a"), plain()),
+            "{not json".into(),
+            // A newer format, an unknown outcome and a candidate with an unknown status.
+            pick("v2", 310, "picked", Some("a"), plain()).replace("\"version\":1", "\"version\":2"),
+            pick("bad-outcome", 320, "weird", None, plain()),
+            pick(
+                "bad-status",
+                330,
+                "picked",
+                Some("a"),
+                json!([seat("a", vec![candidate("claude", "maybe")])]),
+            ),
+            pick("p4", 400, "picked", Some("a"), plain()),
+        ],
+    );
+    // Not a day file, and a line still being written: neither is read.
+    write(
+        root.path(),
+        "notes.jsonl",
+        &[pick("foreign", 999, "picked", Some("a"), plain())],
+    );
+    let path = root.path().join(DIR).join("2026-12-10.jsonl");
+    let mut body = fs::read_to_string(&path).unwrap();
+    body.push_str(&pick("partial", 500, "picked", Some("a"), plain())[..40]);
+    fs::write(&path, body).unwrap();
+
+    let value = list(root.path());
+    assert_eq!(ids(&value), ["p4", "p3", "p2", "p1"]);
+    assert_eq!(value["skipped"], 4);
+    assert_eq!(value["truncated"], false);
+    assert_eq!(value["counts"]["picks"], 4);
+    let first = &value["records"][0];
+    assert_eq!(first["task"], "task p4");
+    assert_eq!(first["decider"]["model"], "gemini-x");
+    assert_eq!(first["seats"][0]["candidates"][0]["status"], "first");
+}
+
+#[test]
+fn counters_cover_every_record_and_reroutes_require_skipped_before_first() {
+    let root = tempfile::tempdir().unwrap();
+    let lines = vec![
+        // The picked seat's own first choice was blocked: rerouted.
+        pick(
+            "skipped-first",
+            1,
+            "picked",
+            Some("a"),
+            json!([seat(
+                "a",
+                vec![candidate("codex", "skipped"), candidate("claude", "first")]
+            )]),
+        ),
+        // A backup before first was skipped: still ordered before first, so rerouted.
+        pick(
+            "skipped-mid",
+            2,
+            "picked",
+            Some("a"),
+            json!([seat(
+                "a",
+                vec![
+                    candidate("grok", "backup"),
+                    candidate("codex", "skipped"),
+                    candidate("claude", "first")
+                ]
+            )]),
+        ),
+        // A skipped candidate after first (e.g. an unused backup): first choice was used, not rerouted.
+        pick(
+            "skipped-last",
+            3,
+            "picked",
+            Some("a"),
+            json!([seat(
+                "a",
+                vec![candidate("claude", "first"), candidate("codex", "skipped")]
+            )]),
+        ),
+        // Only another seat had a blocked candidate: not rerouted.
+        pick(
+            "other-seat",
+            4,
+            "picked",
+            Some("a"),
+            json!([
+                seat("a", vec![candidate("claude", "first")]),
+                seat("b", vec![candidate("codex", "skipped")]),
+            ]),
+        ),
+        // Nothing was picked: neither rerouted nor failed.
+        pick(
+            "unavailable",
+            5,
+            "unavailable",
+            None,
+            json!([seat("a", vec![candidate("codex", "skipped")])]),
+        ),
+        pick("failed", 6, "failed", None, json!([])),
+    ];
+    write(root.path(), "2026-12-10.jsonl", &lines);
+    let value = list(root.path());
+    assert_eq!(
+        value["counts"],
+        json!({"picks": 6, "rerouted": 2, "failed": 1})
+    );
+    let by_id = |id: &str| {
+        value["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(by_id("skipped-first")["rerouted"], true);
+    assert_eq!(by_id("skipped-mid")["rerouted"], true);
+    assert_eq!(by_id("skipped-last")["rerouted"], false);
+    assert_eq!(by_id("other-seat")["rerouted"], false);
+    assert_eq!(by_id("unavailable")["rerouted"], false);
+    let failed = &value["records"][0];
+    assert_eq!(failed["outcome"], "failed");
+    assert_eq!(
+        failed["error"],
+        json!({"code": "timeout", "message": "decision timed out"})
+    );
+}
+
+#[test]
+fn the_list_is_bounded_but_the_counters_are_not() {
+    let root = tempfile::tempdir().unwrap();
+    let lines: Vec<String> = (0..MAX_LISTED as u64 + 20)
+        .map(|n| pick(&format!("p{n}"), n, "picked", Some("a"), json!([])))
+        .collect();
+    write(root.path(), "2026-12-10.jsonl", &lines);
+    let value = list(root.path());
+    assert_eq!(value["records"].as_array().unwrap().len(), MAX_LISTED);
+    assert_eq!(value["counts"]["picks"], MAX_LISTED as u64 + 20);
+    assert_eq!(ids(&value)[0], format!("p{}", MAX_LISTED + 19));
+}
+
+#[test]
+fn a_record_without_a_decider_keeps_null_probabilities() {
+    let root = tempfile::tempdir().unwrap();
+    let line = json!({
+        "version": 1, "id": "solo", "at": 7, "host": null, "mode": "t3", "access": "read",
+        "task": "x", "decider": null, "outcome": "picked", "error": null, "picked": "a",
+        "seats": [{"id": "a", "name": "通用执行", "probability": null, "candidates": [candidate("claude", "first")]}],
+        "prompt": "never shown",
+    })
+    .to_string();
+    write(root.path(), "2026-12-10.jsonl", &[line]);
+    let value = list(root.path());
+    let record = &value["records"][0];
+    assert_eq!(record["decider"], Value::Null);
+    assert_eq!(record["seats"][0]["probability"], Value::Null);
+    assert_eq!(record["host"], Value::Null);
+    // Fields outside the contract are not passed on.
+    assert!(record.get("prompt").is_none());
+}
+
+#[test]
+fn nothing_outside_the_folder_is_read() {
+    let root = tempfile::tempdir().unwrap();
+    assert_eq!(
+        list(root.path()),
+        json!({"records": [], "counts": {"picks": 0, "rerouted": 0, "failed": 0}, "skipped": 0, "truncated": false})
+    );
+    #[cfg(unix)]
+    {
+        let elsewhere = tempfile::tempdir().unwrap();
+        write(
+            elsewhere.path(),
+            "2026-12-10.jsonl",
+            &[pick("outside", 1, "picked", Some("a"), json!([]))],
+        );
+        // A linked folder is not read.
+        std::os::unix::fs::symlink(elsewhere.path().join(DIR), root.path().join(DIR)).unwrap();
+        assert_eq!(list(root.path())["counts"]["picks"], 0);
+        fs::remove_file(root.path().join(DIR)).unwrap();
+        // Nor is a linked day file inside the real folder.
+        fs::create_dir_all(root.path().join(DIR)).unwrap();
+        std::os::unix::fs::symlink(
+            elsewhere.path().join(DIR).join("2026-12-10.jsonl"),
+            root.path().join(DIR).join("2026-12-11.jsonl"),
+        )
+        .unwrap();
+        assert_eq!(list(root.path())["counts"]["picks"], 0);
+    }
+}
+
+#[test]
+fn only_get_on_the_exact_path_is_served() {
+    let root = tempfile::tempdir().unwrap();
+    let reader = Reader::new(root.path().to_path_buf());
+    assert_eq!(request(&reader, "POST", "/app/seat-picks").status, 405);
+    assert_eq!(request(&reader, "GET", "/app/seat-picks/x").status, 404);
+    assert_eq!(request(&reader, "GET", "/app/seat-picks").status, 200);
+}

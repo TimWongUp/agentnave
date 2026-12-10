@@ -82,7 +82,7 @@ fn scores_dir(root: &Path) -> Option<PathBuf> {
 }
 
 /// A regular file opened without following a link at its last component.
-fn open_plain(path: &Path) -> Option<File> {
+pub(crate) fn open_plain(path: &Path) -> Option<File> {
     let meta = fs::symlink_metadata(path).ok()?;
     if !meta.is_file() || meta.file_type().is_symlink() {
         return None;
@@ -126,7 +126,7 @@ fn count(value: &Value, key: &str) -> Option<u64> {
     value.get(key).and_then(Value::as_u64)
 }
 
-fn short(text: &str, max_chars: usize) -> String {
+pub(crate) fn short(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
         return text.to_owned();
     }
