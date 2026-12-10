@@ -190,7 +190,7 @@ fn the_block_goes_once_into_each_connected_app_and_leaves_the_rest_untouched() {
                 .contains("开会默认")
         );
     }
-    let partial_seats = "\n- 开会默认 4 席，App 只配了部分席位：从 `list_members` 的 `meeting` 取已配席位（含备选）补齐后传 `members`；成员和人数以用户点名为准，超过 6 席须用户指定。";
+    let partial_seats = "\n- 开会默认 4 席，App 只配了部分席位；成员和人数以用户点名为准，超过 6 席须用户指定；两者都没点名时省略 `members` 和 `seats`，由服务按已配席位并从会议默认组员补齐，否则传完整的 `members`。";
     let doc_partial = json!({
         "preset": "meetings",
         "custom": "用户自写规则",
@@ -239,8 +239,7 @@ fn the_block_goes_once_into_each_connected_app_and_leaves_the_rest_untouched() {
         let generated = text_of(&doc_all, mode).unwrap();
         assert!(generated.contains(all_seats) && !generated.contains("App 只配了部分席位"));
     }
-    let no_seats =
-        "\n- 开会默认 5 席，成员由 boss 选；成员和人数以用户点名为准，超过 6 席须用户指定。";
+    let no_seats = "\n- 开会默认 5 席，成员和人数以用户点名为准，超过 6 席须用户指定；两者都没点名时省略 `members` 和 `seats`，由服务从会议默认组员补齐，否则传完整的 `members`。";
     for doc_none in [
         json!({"meeting": {"count": 5}}),
         json!({"meeting": {"count": 5, "seats": [null, null]}}),
@@ -895,7 +894,7 @@ fn split_and_decision_share_body_and_switches_with_distinct_dispatch_tails() {
     assert!(text_of(&meeting, "decision").unwrap().contains(&format!(
         "{}{}{}",
         section("meetings_when_asked"),
-        "\n- 开会默认 4 席，成员由 boss 选；成员和人数以用户点名为准，超过 6 席须用户指定。",
+        "\n- 开会默认 4 席，成员和人数以用户点名为准，超过 6 席须用户指定；两者都没点名时省略 `members` 和 `seats`，由服务从会议默认组员补齐，否则传完整的 `members`。",
         section("dispatch_decision"),
     )));
     // Payload drops parallel keys and gives split and decision matching part shapes.
@@ -1010,7 +1009,7 @@ fn t3_rule_follows_mode_for_claude_codex_antigravity_and_codebuddy_only_and_rest
     }
     let decision = text_of(&json!({"preset":"decision"}), "decision").unwrap();
     assert!(decision.contains("`access`（`read` 或 `write`）"));
-    assert!(decision.contains("seat='auto' needs access"));
+    assert!(!decision.contains("seat='auto' needs access"));
     assert!(catalog::t3_suffix("off").is_none());
     assert!(catalog::t3_suffix("meetings").is_none());
     let backup = |_: &Path, _: &[u8]| Ok(());
@@ -1086,21 +1085,21 @@ fn t3_rule_follows_mode_for_claude_codex_antigravity_and_codebuddy_only_and_rest
         assert!(!expected_t3.contains("\n\n\n"), "{mode} has triple newline");
         assert!(expected_t3.contains("\n\n### 不在 T3 Code 里时这样派\n\n- "));
         assert!(expected_t3.contains("\n\n### 在 T3 Code 里：不用上面的派法和工位\n\n- "));
-        for (_, text) in wanted(&apps, h, &doc, None) {
-            assert_eq!(text, plain, "{mode} with T3 off must match plain");
+        for (path, text) in wanted(&apps, h, &doc, None) {
+            let expected = apply_reader_clauses(plain.clone(), path.starts_with(h.join(".codex")));
+            assert_eq!(text, expected, "{mode} with T3 off must match plain");
         }
         let rows = wanted(&apps, h, &doc, Some(&t3));
         for (path, text) in &rows {
+            let is_codex = path.starts_with(h.join(".codex"));
             let is_t3_reader = path.starts_with(h.join(".claude"))
                 || path.starts_with(h.join(".agentnave-accounts/claude/a1"))
-                || path.starts_with(h.join(".codex"))
+                || is_codex
                 || path.starts_with(h.join(".gemini"))
                 || path.starts_with(h.join(".codebuddy"));
-            if is_t3_reader {
-                assert_eq!(text, &expected_t3, "{mode} {path:?}");
-            } else {
-                assert_eq!(text, &plain, "{mode} {path:?}");
-            }
+            let base = if is_t3_reader { &expected_t3 } else { &plain };
+            let expected = apply_reader_clauses(base.clone(), is_codex);
+            assert_eq!(text, &expected, "{mode} {path:?}");
         }
     }
 
@@ -1206,16 +1205,18 @@ fn t3_bosses_choose_who_gets_which_t3_section() {
     };
     let split = json!({"preset": "split"});
     let plain = text_of(&split, "split").unwrap();
+    let codex_plain = apply_reader_clauses(plain.clone(), true);
     let with_t3 = {
         let suffix = catalog::t3_additions("split", true).unwrap();
         catalog::preset_text_for_t3(&split, "split", &suffix).unwrap()
     };
+    let codex_with_t3 = apply_reader_clauses(with_t3.clone(), true);
     assert_eq!(catalog::t3_additions("split", false), None);
 
     // Nothing saved: every CLI T3 orchestration supports that is on follows; Grok and Pi, which
     // AgentNave cannot tell apart inside T3, get no T3 rules.
     let rows = wanted(&apps, h, &split, Some(&json!({})));
-    assert_eq!(file(&rows, ".codex/AGENTS.md"), Some(with_t3.clone()));
+    assert_eq!(file(&rows, ".codex/AGENTS.md"), Some(codex_with_t3.clone()));
     assert_eq!(file(&rows, ".grok/AGENTS.md"), Some(plain.clone()));
     assert_eq!(file(&rows, ".zcode/AGENTS.md"), Some(plain.clone()));
     assert!(
@@ -1231,17 +1232,21 @@ fn t3_bosses_choose_who_gets_which_t3_section() {
     // A saved choice replaces the default, however the general page is set; a saved grok from
     // before is ignored.
     let rows = wanted(&apps, h, &split, Some(&json!({"bosses": ["grok"]})));
-    assert!(rows.iter().all(|(_, text)| text == &plain));
+    assert_eq!(file(&rows, ".codex/AGENTS.md"), Some(codex_plain.clone()));
+    assert_eq!(file(&rows, ".grok/AGENTS.md"), Some(plain.clone()));
+    assert_eq!(file(&rows, ".zcode/AGENTS.md"), Some(plain.clone()));
     let rows = wanted(
         &apps,
         h,
         &split,
         Some(&json!({"bosses": ["codex", "grok"]})),
     );
-    assert_eq!(file(&rows, ".codex/AGENTS.md"), Some(with_t3.clone()));
+    assert_eq!(file(&rows, ".codex/AGENTS.md"), Some(codex_with_t3.clone()));
     assert_eq!(file(&rows, ".grok/AGENTS.md"), Some(plain.clone()));
     let rows = wanted(&apps, h, &split, Some(&json!({"bosses": []})));
-    assert!(rows.iter().all(|(_, text)| text == &plain));
+    assert_eq!(file(&rows, ".codex/AGENTS.md"), Some(codex_plain.clone()));
+    assert_eq!(file(&rows, ".grok/AGENTS.md"), Some(plain.clone()));
+    assert_eq!(file(&rows, ".zcode/AGENTS.md"), Some(plain.clone()));
     let meetings = json!({"preset": "meetings"});
     let meetings_text = text_of(&meetings, "meetings").unwrap();
     let rows = wanted(&apps, h, &meetings, Some(&json!({"bosses": ["codex"]})));
@@ -1252,7 +1257,10 @@ fn t3_bosses_choose_who_gets_which_t3_section() {
     let rows = wanted(&apps, h, &off, Some(&json!({"bosses": ["codex", "grok"]})));
     assert_eq!(rows.len(), 1);
     let codex = file(&rows, ".codex/AGENTS.md").unwrap();
-    assert_eq!(codex, catalog::t3_only_text(&off, &["codex"]));
+    assert_eq!(
+        codex,
+        apply_reader_clauses(catalog::t3_only_text(&off, &["codex"]), true)
+    );
     assert!(codex.contains("以上只对 T3 Code 里的 Codex CLI 适用"));
     assert!(codex.contains("\n\n### 在 T3 Code 里这样派\n\n- "));
     assert!(
@@ -1650,5 +1658,59 @@ fn codex_tool_search_shared_entry_migrates_and_deduplicates() {
     assert_eq!(
         roles::migrate_legacy(&format!("{old}\n{current}\n用户正文")),
         format!("{current}\n用户正文")
+    );
+}
+
+#[test]
+fn codex_lookup_clause_only_appears_in_codex_rule_files() {
+    let home = tempfile::tempdir().unwrap();
+    let apps = [
+        App {
+            key: "codex",
+            id: "codex",
+            label: "Codex",
+            root: home.path().join(".codex"),
+        },
+        App {
+            key: "claude",
+            id: "claude",
+            label: "Claude Code",
+            root: home.path().join(".claude"),
+        },
+        App {
+            key: "antigravity",
+            id: "antigravity",
+            label: "Antigravity CLI",
+            root: home.path().join(".gemini/config"),
+        },
+    ];
+    let document = json!({"preset": "split"});
+    let files = wanted(&apps, home.path(), &document, None);
+    let codex_text = &files
+        .iter()
+        .find(|(path, _)| path.starts_with(home.path().join(".codex")))
+        .unwrap()
+        .1;
+    let claude_text = &files
+        .iter()
+        .find(|(path, _)| path.starts_with(home.path().join(".claude")))
+        .unwrap()
+        .1;
+    let agy_text = &files
+        .iter()
+        .find(|(path, _)| path.starts_with(home.path().join(".gemini")))
+        .unwrap()
+        .1;
+    assert!(
+        codex_text.contains("Codex 按确切工具名查派发入口"),
+        "{codex_text}"
+    );
+    assert!(
+        !claude_text.contains("Codex 按确切工具名查派发入口"),
+        "{claude_text}"
+    );
+    assert!(
+        !agy_text.contains("Codex 按确切工具名查派发入口"),
+        "{agy_text}"
     );
 }

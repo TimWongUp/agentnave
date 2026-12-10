@@ -1,6 +1,6 @@
 ---
 name: agentnave-review
-description: 代码评审流程：固定候选、先过确定性检查，按失败风险定自验／快审／标准／深审，通过 AgentNave 派 review-main、review-quick、review-verify 只读槽位，裁决 findings、定向复核并写出评审记录。何时评审、记录留在哪里按用户规则。
+description: 代码评审流程：先跑检查、按风险分级，派 review-main/quick/verify 只读槽位评审、裁决问题并写评审记录。何时评审与记录位置按用户规则。
 ---
 
 # AgentNave 评审门控

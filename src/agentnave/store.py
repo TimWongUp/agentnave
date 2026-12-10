@@ -154,6 +154,8 @@ class TaskRecord(BaseModel):
     provider: str
     model: str
     effort: str | None = None
+    # True when the caller explicitly passed provider_options.model (or inherited one without switching seat).
+    explicit_model: bool = False
     # As on a seat: a resumed thread keeps its account, whose directory holds the session.
     account: str | None = None
     account_label: str | None = None

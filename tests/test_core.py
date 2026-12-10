@@ -1442,6 +1442,9 @@ def test_read_only_tasks_get_the_read_only_instruction(
         def can_answer_questions(self, request: InvocationRequest) -> bool:
             return self._can_ask
 
+        def extra_task_instructions(self, request: InvocationRequest) -> str | None:
+            return None
+
         def prepare(self, request: InvocationRequest) -> InvocationRequest:
             prompts.append(request.prompt)
             return request
@@ -1473,6 +1476,28 @@ def test_adapter_can_answer_questions_declarations(tmp_path: Path) -> None:
 
     claude = get_adapter("claude")
     assert claude.can_answer_questions(InvocationRequest("claude", "task", tmp_path))
+    from pathlib import PureWindowsPath
+    from types import SimpleNamespace
+
+    agy = get_adapter("antigravity")
+    agy_req = InvocationRequest("antigravity", "task", tmp_path)
+    extra = agy.extra_task_instructions(agy_req)
+    assert extra is not None and f"`{tmp_path}`" in extra
+    # Windows backslash paths must stay literal (never double-escaped) and control chars are rejected.
+    win_extra = agy.extra_task_instructions(
+        cast(InvocationRequest, SimpleNamespace(cwd=PureWindowsPath(r"D:\Code\agentnave")))
+    )
+    assert win_extra is not None and r"`D:\Code\agentnave`" in win_extra
+    assert (
+        agy.extra_task_instructions(
+            cast(InvocationRequest, SimpleNamespace(cwd=PureWindowsPath("C:\\bad\npath")))
+        )
+        is None
+    )
+    prepared = InvocationManager().prepare(agy_req)
+    assert prepared.stdin is not None
+    assert extra in json.loads(prepared.stdin.decode("utf-8"))["prompt"]
+    assert claude.extra_task_instructions(InvocationRequest("claude", "task", tmp_path)) is None
     agy = get_adapter("antigravity")
     for options in ({"mode": "auto"}, {"dangerously_skip_permissions": True}):
         assert agy.can_answer_questions(

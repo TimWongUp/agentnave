@@ -1011,6 +1011,7 @@ class Conversations(ConversationStore):
         on_turn_complete: TurnCompleteCallback | None = None,
         on_cancel: Callable[[str], None] | None = None,
         keep_warm: bool = True,
+        explicit_model: bool = False,
     ) -> TaskStart:
         """Start one private task.
 
@@ -1115,6 +1116,7 @@ class Conversations(ConversationStore):
                 bot=bot,
                 bot_dir=bot_dir,
                 bot_memory_mode=bot_memory_mode,
+                explicit_model=explicit_model,
             )
             if lineage is not None:
                 for name, value in lineage.fields().items():
@@ -1219,6 +1221,7 @@ class Conversations(ConversationStore):
         bot_memory_mode: (
             Literal["auto", "shared_pending_only", "private_pending_only", "disabled"] | None
         ) = None,
+        explicit_model: bool = False,
     ) -> TaskRecord:
         return TaskRecord(
             id=uuid4().hex,
@@ -1227,6 +1230,7 @@ class Conversations(ConversationStore):
             effort=str(request.provider_options["effort"])
             if "effort" in request.provider_options
             else None,
+            explicit_model=explicit_model,
             account=request.account,
             account_label=accounts.label_of(request.account),
             cwd=str(request.cwd),

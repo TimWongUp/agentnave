@@ -32,6 +32,12 @@ from agentnave.conversations import (
 from agentnave.core import InvocationManager, InvocationUpdate, WorkerAskNotice
 from agentnave.group import Round
 from agentnave.host import detect_host, host_session_id
+from agentnave.host_choice import (
+    native_seat_dispatch as native_seat_dispatch,
+)
+from agentnave.host_choice import (
+    native_seat_guidance as native_seat_guidance,
+)
 from agentnave.inbox_events import InboxTracker, collect_inbox_state
 from agentnave.inbox_snapshot import InboxSnapshot
 from agentnave.isolated import ChangeSummary
@@ -50,7 +56,7 @@ from agentnave.mcp_payloads import (
     UnreceivedPayload,
 )
 from agentnave.mcp_projection import compact_json, without_empty_fields
-from agentnave.mcp_tool_schema import compact_input_schema
+from agentnave.mcp_tool_schema import compact_input_schema, compact_start_agent_schema
 from agentnave.mcp_wait_tasks import WaitTasksExtension, WaitTaskStore, wait_tasks_active
 from agentnave.members import (
     AdapterOptionsError,
@@ -239,109 +245,6 @@ NATIVE_SEAT_NEXT = (
     "Nothing was started, so there is nothing to wait for: run this seat with the host's "
     "built-in subagent."
 )
-_CLAUDE_FAMILY_ALIASES = ("opus", "sonnet", "haiku", "fable")
-
-
-def _claude_exact_family_alias(model: str) -> str | None:
-    normalized = model.strip().lower()
-    if normalized.endswith("[1m]"):
-        normalized = normalized[:-4]
-    return normalized if normalized in _CLAUDE_FAMILY_ALIASES else None
-
-
-def _claude_family_alias(model: str) -> str | None:
-    return next((alias for alias in _CLAUDE_FAMILY_ALIASES if alias in model.lower()), None)
-
-
-def _claude_native_seat_guidance(model: str | None, effort: str | None) -> str:
-    effort_note = f", effort={effort}" if effort else "; omit effort"
-    normalized = model.strip().lower() if model else ""
-    if not normalized:
-        return (
-            "Dispatch it with Claude Code's Agent tool (check live schema; family aliases: "
-            f"opus, sonnet, haiku, fable){effort_note}. If the alias is rejected, treat this "
-            "seat as unavailable."
-        )
-    exact_alias = _claude_exact_family_alias(normalized)
-    if exact_alias is not None:
-        return (
-            f"Dispatch it with Claude Code's Agent tool (check live schema) using model={exact_alias}"
-            f"{effort_note}. If the alias is rejected, treat this seat as unavailable."
-        )
-    if "[1m]" in normalized:
-        return (
-            "Claude Code's Agent tool only accepts family aliases (opus, sonnet, haiku, fable), "
-            f"which may point to another version than '{model}': treat this seat as unavailable "
-            "(do not drop [1m] or auto-substitute) and follow fallback rules."
-        )
-    alias = _claude_family_alias(normalized)
-    if alias is None:
-        return (
-            "Claude Code's Agent tool only accepts family aliases (opus, sonnet, haiku, fable); "
-            f"'{model}' cannot be mapped to a family alias, so unless the live schema accepts "
-            f"'{model}' directly{effort_note}, treat this seat as unavailable and follow fallback rules."
-        )
-    mapping = f"model={alias} (mapped from {model}; saving this seat authorizes the family alias)"
-    return (
-        f"Dispatch it with Claude Code's Agent tool (check live schema) using {mapping}"
-        f"{effort_note}. If the alias is rejected, treat this seat as unavailable."
-    )
-
-
-def _codex_native_seat_guidance(model: str | None, effort: str | None) -> str:
-    args = f"model={model}" if model else "the seat's model"
-    if effort:
-        args += f", reasoning_effort={effort}"
-        effort_rule = ""
-    else:
-        effort_rule = "; omit reasoning_effort (do not invent one)"
-    return (
-        f"Dispatch it with Codex's spawn_agent tool (check live schema) passing {args}"
-        f"{effort_rule}. If the model or reasoning_effort is unsupported, treat this seat as "
-        "unavailable and follow fallback rules instead of using the host default."
-    )
-
-
-def _antigravity_native_seat_guidance(model: str | None, effort: str | None) -> str:
-    if effort:
-        return (
-            "Antigravity's invoke_subagent only accepts model=inherit/flash_lite/flash/pro "
-            f"without reasoning effort, so seat effort={effort} cannot be passed (do not map to "
-            "flash/pro). Treat this seat as unavailable, follow fallback rules, and tell the "
-            "user they can switch this host's same-CLI setting to launch via AgentNave in the App."
-        )
-    model_label = model or "the seat's model"
-    return (
-        "Antigravity's invoke_subagent only accepts model=inherit/flash_lite/flash/pro without "
-        f'model IDs or effort: pass model="inherit" ONLY if {model_label} is your exact current '
-        f"model; otherwise treat this seat as unavailable (do not map {model_label} to "
-        "flash/pro), follow fallback rules, and tell the user they can switch this host's "
-        "same-CLI setting to launch via AgentNave in the App."
-    )
-
-
-def _default_native_seat_guidance(model: str | None, effort: str | None) -> str:
-    settings = ", ".join(
-        f"{name} {value}" for name, value in (("model", model), ("effort", effort)) if value
-    )
-    return "Dispatch it with the host's built-in subagent" + (
-        f" using {settings}." if settings else "."
-    )
-
-
-_NATIVE_SEAT_GUIDANCE: dict[str, Callable[[str | None, str | None], str]] = {
-    "claude": _claude_native_seat_guidance,
-    "codex": _codex_native_seat_guidance,
-    "antigravity": _antigravity_native_seat_guidance,
-}
-
-
-def native_seat_guidance(host: Host, model: str | None, effort: str | None) -> str:
-    """Return built-in subagent invocation and model-mapping guidance for the boss host."""
-    builder = _NATIVE_SEAT_GUIDANCE.get(host.name or "", _default_native_seat_guidance)
-    return builder(model, effort)
-
-
 EXCLUDED_PROVIDERS = _read_excluded_providers()
 
 
@@ -775,8 +678,11 @@ class _Server(MCPServer[Runtime]):
                 required = schema.get("required", [])
                 if "manager_session_id" not in required:
                     schema["required"] = [*required, "manager_session_id"]
+            compacted = compact_input_schema(schema)
+            if name == "start_agent":
+                compacted = compact_start_agent_schema(compacted)
             update: dict[str, Any] = {
-                "input_schema": compact_input_schema(schema),
+                "input_schema": compacted,
                 "output_schema": None,
             }
             if name == "send_to_agent" and bot_only:
@@ -1197,6 +1103,11 @@ def _unreceived(
         elif conversations.manager.has_unread_worker_asks(handle):
             found.append({"id": handle, "kind": "task", "status": "worker_ask_pending"})
         elif blockers := conversations.manager.unread_blockers(handle):
+            task = None
+            if (loc := conversations.task_invocations.get(handle)) is not None and (
+                rec := conversations.records.get(loc[0])
+            ) is not None:
+                task = next((item for item in rec.state.tasks if item.id == loc[1]), None)
             found.append(
                 {
                     "id": handle,
@@ -1205,7 +1116,13 @@ def _unreceived(
                     "error": {
                         "code": blockers[0],
                         "message": "CLI reported an execution blocker; wait returns it."
-                        + provider_health.blocker_hint(blockers[0]),
+                        + provider_health.blocker_hint(
+                            blockers[0],
+                            root=conversations.root,
+                            provider=task.provider if task is not None else None,
+                            account=task.account if task is not None else None,
+                            model=(task.model or None) if task is not None else None,
+                        ),
                     },
                 }
             )
@@ -1429,6 +1346,7 @@ __all__ = [
     "AGY_WAIT_AGAIN",
     "BLOCKING_WAIT_AGAIN",
     "NATIVE_SEAT_NEXT",
+    "native_seat_dispatch",
     "native_seat_guidance",
     "build_mcp_instructions",
     "WAIT_SECONDS",

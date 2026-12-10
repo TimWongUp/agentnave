@@ -457,6 +457,15 @@ class _InvocationRecord:
                 message = "CLI reported an execution blocker; inspect or cancel the invocation."
                 if category == "quota":
                     message += " " + provider_health.QUOTA_RESUME_HINT
+                    if self.health_root is not None:
+                        alts = provider_health.same_cli_alternatives(
+                            self.health_root,
+                            self.request.provider,
+                            self.request.account,
+                            provider_health.model_option(self.request.provider_options),
+                        )
+                        if alts:
+                            message += f" Same-CLI alternatives: {', '.join(alts)}."
                 if not finished:
                     self.raise_attention(InvocationError(code, message))
             if activity.kind == "message" and activity.public_output:
@@ -971,6 +980,8 @@ class InvocationManager:
             instructions += f" {READ_ONLY_INSTRUCTIONS}"
         if request.extra_instructions:
             instructions += f" {request.extra_instructions}"
+        if adapter_instructions := adapter.extra_task_instructions(request):
+            instructions += f" {adapter_instructions}"
         bot_context_sent = False
         bot_context_account: str | None = None
         if (digest := _bot_context_digest(request.bot_context)) is not None:

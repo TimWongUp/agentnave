@@ -204,6 +204,8 @@ class ProviderAdapter(Protocol):
 
     def can_answer_questions(self, request: InvocationRequest) -> bool: ...
 
+    def extra_task_instructions(self, request: InvocationRequest) -> str | None: ...
+
     def parse(self, returncode: int, stdout: bytes, stderr: bytes) -> ParsedProviderResult: ...
 
     def parse_prepared(
@@ -331,6 +333,10 @@ class AdapterHooks:
     def can_answer_questions(self, request: InvocationRequest) -> bool:
         """Whether this run can relay live questions back to the caller (ADR-0114)."""
         return False
+
+    def extra_task_instructions(self, request: InvocationRequest) -> str | None:
+        """Optional CLI-specific task instructions assembled by InvocationManager.prepare() (ADR-0151)."""
+        return None
 
     def encode_prompt_answer(self, answer: dict[str, object]) -> bytes:
         raise ValueError("this adapter does not support native prompts")
