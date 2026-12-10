@@ -17,8 +17,7 @@
 .sp-stage.landing .sp-wires path[data-wire^="seat:"].lit { stroke: var(--line-strong); stroke-dasharray: 2 6; opacity: .55; }
 .sp-pkt { fill: var(--run); filter: drop-shadow(0 0 3px var(--run)); }
 
-.sp-stage { align-items: start; }
-.sp-bosses { position: relative; z-index: 1; display: grid; gap: 10px; min-width: 124px; margin-top: 8px; }
+.sp-bosses { position: relative; z-index: 1; display: grid; gap: 10px; min-width: 124px; }
 .sp-node { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 0; padding: 12px 10px 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); text-align: center; }
 .sp-node b { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-size: 13px; font-weight: 600; }
 .sp-node small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11px; }
