@@ -78,7 +78,7 @@ const finishedRows = () => [
   { id: "4", verdict: "review", status: "error", answers: { relevant: { type: "yes_no", error: { code: "refused", message: "declined" } } }, reasons: ["relevant: refused: declined"], object: { kind: "image", path: "photos/trip/IMG_2041.jpg" } },
 ];
 
-function mount({ tasks, details, language = false }) {
+function mount({ tasks, details, language = false, routes = {} }) {
   const log = [], timers = [];
   const page = createPage({
     "/app/scores": () => { log.push("list"); return { tasks: tasks() }; },
@@ -88,6 +88,7 @@ function mount({ tasks, details, language = false }) {
       const { task: doc, rows } = details()[id];
       return { task: doc, rows: rows.slice(from), next: rows.length, more: false, skipped: 0, truncated: false };
     }])),
+    ...routes,
   }, { setTimeout: fn => timers.push(fn), clearTimeout() {} });
   page.add("div", { id: "s-head" });
   page.add("div", { id: "s-body" });
@@ -219,7 +220,7 @@ test("a task without any score question has no distribution", async () => {
   assert.equal(cells(p).length, 1);
 });
 
-test("the preview mock draws a running, two finished and an interrupted task, and an empty list", async () => {
+test("the preview mock draws a running, three finished and an interrupted task, and an empty list", async () => {
   const open = (scores) => {
     const timers = [];
     const page = createPage({}, {
@@ -243,7 +244,7 @@ test("the preview mock draws a running, two finished and an interrupted task, an
   const p = open("");
   await settle();
   const select = p.document.querySelector(".s-task");
-  assert.equal(select.children.length, 5);
+  assert.equal(select.children.length, 6);
   const states = () => {
     const seen = new Set(cells(p).map(cell => cell.getAttribute("data-v")));
     return [...seen].sort();
@@ -264,6 +265,17 @@ test("the preview mock draws a running, two finished and an interrupted task, an
   select.emit("change");
   await settle();
   assert.match(cells(p)[0].textContent, /IMG_2040\.jpg/);
+  // Video, audio and PDF show their file names too; the preview cannot play the video.
+  select.value = "score-ffffffffffff";
+  select.emit("change");
+  await settle();
+  assert.deepEqual(cells(p).slice(0, 3).map(cell => cell.querySelector(".s-cell-name").textContent), ["launch-teaser.mp4", "episode-12.mp3", "design-spec.pdf"]);
+  cells(p)[0].emit("click");
+  const video = p.document.querySelector(".s-detail video");
+  assert.equal(video.getAttribute("src"), "/app/scores/score-ffffffffffff/media/1");
+  video.emit("error");
+  await settle();
+  assert.equal(p.document.querySelector(".s-media-note").textContent, "无法播放");
 });
 
 test("a scored cell keeps its text clear of the corner badge", async () => {
@@ -335,4 +347,75 @@ test("a read that does not move on is not repeated at once", async () => {
   for (const file of ["score-logic.js", "score-chart.js", "score.js"]) page.load(file);
   await settle();
   assert.equal(reads, 1);
+});
+
+// ---- audio, video and PDF objects -------------------------------------------------------
+const fileRows = () => [
+  row("v 1/片", "keep", 3.5, { object: { kind: "video", path: "clips/a/teaser.mp4" } }),
+  row("a", "keep", 3, { object: { kind: "audio", path: "talks/ep12.mp3" } }),
+  row("p", "keep", 2.5, { object: { kind: "pdf", path: "docs\\spec.pdf" } }),
+  row("t", "keep", 2, { object: { kind: "text", text: "plain" } }),
+];
+
+test("audio, video and PDF objects show an icon and their file name in the grid, ranking and detail", async () => {
+  const doc = task("score-bbbbbbbbbbbb");
+  const p = mount({ tasks: () => [doc], details: () => ({ "score-bbbbbbbbbbbb": { task: doc, rows: fileRows() } }) });
+  await settle();
+  const names = cells(p).slice(0, 3).map(cell => cell.querySelector(".s-cell-name").textContent);
+  assert.deepEqual(names, ["teaser.mp4", "ep12.mp3", "spec.pdf"]);
+  assert.ok(cells(p).slice(0, 3).every(cell => cell.querySelector("svg.s-icon")));
+  assert.equal(cells(p)[3].querySelector("svg"), null);
+  cells(p)[1].emit("click");
+  const detail = p.document.querySelector(".s-detail");
+  assert.match(detail.querySelector(".s-obj").textContent, /talks\/ep12\.mp3/);
+  assert.ok(detail.querySelector(".s-obj svg.s-icon"));
+  assert.equal(detail.querySelector("video"), null); // only a video plays
+  p.document.querySelector('.s-seg[aria-label="视图"] button[data-value="top"]').emit("click");
+  const ranks = p.document.querySelectorAll(".s-top .s-rank-text").map(item => item.textContent);
+  assert.deepEqual(ranks, ["teaser.mp4", "ep12.mp3", "spec.pdf", "plain"]);
+});
+
+test("a video plays from its encoded media route and stops loading when another object opens", async () => {
+  const doc = task("score-bbbbbbbbbbbb");
+  const p = mount({ tasks: () => [doc], details: () => ({ "score-bbbbbbbbbbbb": { task: doc, rows: fileRows() } }) });
+  await settle();
+  cells(p)[0].emit("click");
+  const video = p.document.querySelector(".s-detail video");
+  assert.equal(video.getAttribute("src"), "/app/scores/score-bbbbbbbbbbbb/media/v%201%2F%E7%89%87");
+  assert.equal(video.getAttribute("preload"), "metadata");
+  assert.ok(video.hasAttribute("controls"));
+  // The player sits above the per-check bars.
+  const kids = p.document.querySelector(".s-detail").childNodes;
+  assert.ok(kids.indexOf(video) < kids.indexOf(p.document.querySelector(".s-checks")));
+  cells(p)[1].emit("click");
+  assert.equal(video.hasAttribute("src"), false);
+  assert.equal(p.document.querySelector(".s-detail video"), null);
+});
+
+test("a video that fails to load says the file changed on 409, and cannot play otherwise", async () => {
+  const doc = task("score-bbbbbbbbbbbb");
+  const media = "/app/scores/score-bbbbbbbbbbbb/media/v%201%2F%E7%89%87";
+  let refusal = 409;
+  const p = mount({
+    tasks: () => [doc], details: () => ({ "score-bbbbbbbbbbbb": { task: doc, rows: fileRows() } }),
+    routes: { [media]: () => { throw { status: refusal, error: "x" }; } },
+  });
+  await settle();
+  cells(p)[0].emit("click");
+  p.document.querySelector(".s-detail video").emit("error");
+  await settle();
+  assert.equal(p.document.querySelector(".s-detail video"), null);
+  assert.equal(p.document.querySelector(".s-media-note").textContent, "文件已变动");
+  refusal = 404;
+  cells(p)[1].emit("click");
+  cells(p)[0].emit("click");
+  p.document.querySelector(".s-detail video").emit("error");
+  await settle();
+  assert.equal(p.document.querySelector(".s-media-note").textContent, "无法播放");
+});
+
+test("the media route encodes the object id", () => {
+  assert.equal(logic.mediaUrl("score-0123456789ab", "a/b c?#%"), "/app/scores/score-0123456789ab/media/a%2Fb%20c%3F%23%25");
+  assert.equal(logic.isFile({ object: { kind: "pdf" } }), true);
+  assert.equal(logic.isFile({ object: { kind: "text" } }), false);
 });

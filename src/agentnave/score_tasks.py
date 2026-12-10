@@ -84,6 +84,7 @@ def _preview_text(text: str) -> str:
 
 
 def _preview_object(raw_object: Mapping[str, Any]) -> dict[str, str]:
+    """Rebuilt from kind and path or text only, so a video row's `file` never reaches a reply."""
     kind = str(raw_object.get("kind", "text"))
     if kind in ("image", "audio", "video", "pdf"):
         return {"kind": kind, "path": str(raw_object.get("path", ""))}
@@ -167,13 +168,19 @@ class PreparedScoreItem:
     text: str | None = None
     file: CheckedFile | None = None
 
-    def object_field(self, *, preview: bool = False) -> dict[str, str]:
+    def object_field(
+        self, *, preview: bool = False, file: Mapping[str, str | int] | None = None
+    ) -> dict[str, Any]:
         if self.kind == "text":
             assert self.text is not None
             return {"kind": "text", "text": _preview_text(self.text) if preview else self.text}
         assert self.file is not None
-        # Never record resolved realpaths or symlink targets; record only caller's path string.
-        return {"kind": self.kind, "path": self.file.caller_path}
+        # `path` stays the caller's string. Only a video row also records the identity of the
+        # file it uploaded, for the tray's player (ADR-0149 §4, §6); replies never echo it.
+        field: dict[str, Any] = {"kind": self.kind, "path": self.file.caller_path}
+        if self.kind == "video" and file:
+            field["file"] = dict(file)
+        return field
 
 
 @dataclass(frozen=True)
@@ -490,6 +497,7 @@ class ScoreJob:
         client: DecisionClient,
         uploader: GeminiFiles | None,
         questions: Mapping[str, Question],
+        identity: dict[str, str | int],
     ) -> Answers:
         caps = CAPABILITIES[self.config.provider]
         kind = item.kind
@@ -507,7 +515,7 @@ class ScoreJob:
             )
             return client.evaluate(DecisionRequest(image, questions))
         assert uploader is not None
-        return self._evaluate_uploaded(kind, item.file, client, uploader, questions)
+        return self._evaluate_uploaded(kind, item.file, client, uploader, questions, identity)
 
     def _evaluate_uploaded(
         self,
@@ -516,6 +524,7 @@ class ScoreJob:
         client: DecisionClient,
         uploader: GeminiFiles,
         questions: Mapping[str, Question],
+        identity: dict[str, str | int],
     ) -> Answers:
         """Upload from the O_NOFOLLOW fd, wait until ACTIVE, score, and always delete the file.
 
@@ -524,7 +533,7 @@ class ScoreJob:
         with self.uploads.track():
             if self._cancel_event.is_set():
                 raise UploadCancelled
-            return self._upload_and_evaluate(kind, file, client, uploader, questions)
+            return self._upload_and_evaluate(kind, file, client, uploader, questions, identity)
 
     def _upload_and_evaluate(
         self,
@@ -533,15 +542,19 @@ class ScoreJob:
         client: DecisionClient,
         uploader: GeminiFiles,
         questions: Mapping[str, Question],
+        identity: dict[str, str | int],
     ) -> Answers:
+        """Upload, then score; `identity` receives the uploaded fd's identity once sent."""
         limit = CAPABILITIES[self.config.provider].media[kind]
         with open_checked_file(
             file,
             max_bytes=limit.max_bytes,
             allowed_mimes=limit.mime_types,
             source_name=self.config.provider,
-        ) as (fd, size, mime_type):
-            uploaded = uploader.upload(fd, size, mime_type, cancel=self._cancel_event)
+        ) as opened:
+            mime_type = opened.mime_type
+            uploaded = uploader.upload(opened.fd, opened.size, mime_type, cancel=self._cancel_event)
+            identity.update(opened.identity())
         try:
             active = uploader.wait_active(uploaded, cancel=self._cancel_event)
             if self._cancel_event.is_set():
@@ -578,8 +591,9 @@ class ScoreJob:
         questions: Mapping[str, Question],
         rules: Mapping[str, ScoreRuleInput],
     ) -> tuple[dict[str, Any], Verdict, bool]:
+        identity: dict[str, str | int] = {}
         try:
-            answers = self._evaluate(item, client, uploader, questions)
+            answers = self._evaluate(item, client, uploader, questions, identity)
         except (DecisionError, ScorePathError, UploadCancelled, ValueError, OSError) as exc:
             if isinstance(exc, DecisionError):
                 reason = f"{exc.code}: {exc.message}"
@@ -589,7 +603,7 @@ class ScoreJob:
                 reason = str(exc)
             line: dict[str, Any] = {
                 "id": item.id,
-                "object": item.object_field(),
+                "object": item.object_field(file=identity),
                 "source": self.source_payload(),
                 "status": "error",
                 "answers": {},
@@ -601,7 +615,7 @@ class ScoreJob:
         evaluation = evaluate_item(questions, answers, rules, rank_by=self.rank_by)
         line = {
             "id": item.id,
-            "object": item.object_field(),
+            "object": item.object_field(file=identity),
             "source": self.source_payload(),
             "status": "scored",
             "answers": serialize_answers(questions, answers),

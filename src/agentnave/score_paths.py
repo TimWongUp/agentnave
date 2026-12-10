@@ -587,8 +587,8 @@ def _open_checked(
     kind: LocalFileKind,
     max_bytes: int,
     source_name: str,
-) -> tuple[int, int]:
-    """Open with O_NOFOLLOW; fstat a non-empty regular file within max_bytes; (fd, size)."""
+) -> tuple[int, os.stat_result]:
+    """Open with O_NOFOLLOW; fstat a non-empty regular file within max_bytes; (fd, fstat)."""
     label = _LABELS[kind]
     fd = _open_nofollow_readonly(checked_path, caller_path, label)
     try:
@@ -605,7 +605,7 @@ def _open_checked(
     except BaseException:
         os.close(fd)
         raise
-    return fd, st.st_size
+    return fd, st
 
 
 def _check_format(
@@ -661,7 +661,7 @@ def check_local_file(
         is_windows=is_windows,
         stat_fn=stat_fn,
     )
-    fd, size = _open_checked(
+    fd, st = _open_checked(
         checked_path, caller_path, kind=kind, max_bytes=max_bytes, source_name=source_name
     )
     try:
@@ -677,15 +677,19 @@ def check_local_file(
         checked_path=checked_path,
         kind=kind,
         mime_type=mime,
-        size=size,
+        size=st.st_size,
         data_dir=data_dir,
         home_dir=home_dir,
         is_windows=is_windows,
     )
 
 
-def _reopen(checked: CheckedFile, *, max_bytes: int, source_name: str) -> tuple[int, int]:
-    """Re-verify containment + denylist by file identity, then reopen the exact checked path."""
+def _reopen(
+    checked: CheckedFile, *, max_bytes: int, source_name: str
+) -> tuple[int, os.stat_result, str]:
+    """Re-verify containment + denylist by file identity, then reopen the exact checked path.
+
+    Returns the fd, its fstat, and the verified absolute path that was opened."""
     checked_path = _resolve_verified_path(
         checked.caller_path,
         checked.workspace_dir,
@@ -694,13 +698,14 @@ def _reopen(checked: CheckedFile, *, max_bytes: int, source_name: str) -> tuple[
         home_dir=checked.home_dir,
         is_windows=checked.is_windows,
     )
-    return _open_checked(
+    fd, st = _open_checked(
         checked_path,
         checked.caller_path,
         kind=checked.kind,
         max_bytes=max_bytes,
         source_name=source_name,
     )
+    return fd, st, checked_path
 
 
 def read_checked_image(
@@ -711,7 +716,7 @@ def read_checked_image(
     source_name: str,
 ) -> ImageInput:
     """Re-verify and reopen a checked image, then read it whole (bounded) into memory."""
-    fd, _size = _reopen(checked, max_bytes=max_bytes, source_name=source_name)
+    fd, _st, _path = _reopen(checked, max_bytes=max_bytes, source_name=source_name)
     try:
         data = _read_fd_bounded(fd, max_bytes + 1)
     finally:
@@ -731,6 +736,30 @@ def read_checked_image(
     return ImageInput(data=data, mime_type=mime)
 
 
+@dataclass(frozen=True)
+class OpenedFile:
+    """A re-verified file open for streaming, with the identity of that very fd."""
+
+    fd: int
+    size: int
+    mime_type: str
+    path: str
+    mtime_ns: int
+    dev: int
+    ino: int
+
+    def identity(self) -> dict[str, str | int]:
+        """What a result row records so the tray can serve exactly this file (ADR-0149 §4, §6)."""
+        return {
+            "path": self.path,
+            "size": self.size,
+            "mtime_ns": self.mtime_ns,
+            "dev": self.dev,
+            "ino": self.ino,
+            "mime": self.mime_type,
+        }
+
+
 @contextmanager
 def open_checked_file(
     checked: CheckedFile,
@@ -738,12 +767,13 @@ def open_checked_file(
     max_bytes: int,
     allowed_mimes: frozenset[str],
     source_name: str,
-) -> Generator[tuple[int, int, str]]:
-    """Re-verify and reopen a checked file for streaming: (fd at offset 0, size, MIME type).
+) -> Generator[OpenedFile]:
+    """Re-verify and reopen a checked file for streaming, the fd at offset 0.
 
     The file is never read whole; the caller reads the fd in chunks while the context is open.
+    Size, mtime, device and inode all come from the fstat of this same fd.
     """
-    fd, size = _reopen(checked, max_bytes=max_bytes, source_name=source_name)
+    fd, st, checked_path = _reopen(checked, max_bytes=max_bytes, source_name=source_name)
     try:
         mime = _check_format(
             _read_fd_bounded(fd, _HEADER_BYTES),
@@ -753,6 +783,14 @@ def open_checked_file(
             source_name=source_name,
         )
         os.lseek(fd, 0, os.SEEK_SET)
-        yield fd, size, mime
+        yield OpenedFile(
+            fd=fd,
+            size=st.st_size,
+            mime_type=mime,
+            path=checked_path,
+            mtime_ns=st.st_mtime_ns,
+            dev=st.st_dev,
+            ino=st.st_ino,
+        )
     finally:
         os.close(fd)

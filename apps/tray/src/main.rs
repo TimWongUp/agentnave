@@ -102,6 +102,8 @@ fn percent_encode(text: &str) -> String {
 fn preview_refuses(preview: bool, method: &str, path: &str) -> bool {
     preview
         && method != "GET"
+        // The scoring page's player may ask for a scored video's headers alone; nothing is written.
+        && !(method == "HEAD" && path.starts_with("/app/scores/"))
         && !(method == "POST"
             && ((cfg!(unix) && matches!(path, "/app/hosts/reload-copy" | "/app/hosts/stop-copy"))
                 || path.starts_with("/app/video-packs/")
@@ -493,9 +495,16 @@ impl ProtocolRequest {
             _ if path == "/app/usage" || path.starts_with("/app/usage/") => {
                 usage::request(reader, method, path, self.request.uri().query(), action)
             }
-            _ if path == "/app/scores" || path.starts_with("/app/scores/") => {
-                scores::request(reader, method, path, self.request.uri().query())
-            }
+            _ if path == "/app/scores" || path.starts_with("/app/scores/") => scores::request(
+                reader,
+                method,
+                path,
+                self.request.uri().query(),
+                self.request
+                    .headers()
+                    .get(header::RANGE)
+                    .and_then(|v| v.to_str().ok()),
+            ),
             _ if path.starts_with("/app/git-pr/") => {
                 git_pr::request(app, reader, method, path, action, self.request.body())
             }
@@ -646,6 +655,12 @@ mod tests {
         assert!(!preview_refuses(true, "GET", "/settings/members"));
         assert!(!preview_refuses(true, "GET", "/app/t3-seats"));
         assert!(!preview_refuses(true, "GET", "/app/review-slots"));
+        assert!(!preview_refuses(
+            true,
+            "HEAD",
+            "/app/scores/score-0123456789ab/media/v"
+        ));
+        assert!(preview_refuses(true, "HEAD", "/app/usage"));
         assert!(!preview_refuses(true, "GET", "/app/accounts"));
         assert!(!preview_refuses(
             true,
