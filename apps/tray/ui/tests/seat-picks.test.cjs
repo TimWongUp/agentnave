@@ -18,30 +18,40 @@ const cand = (provider, model, status, extra = {}) => ({
   reason: null, resets_at: null, by: null, ...extra,
 });
 
-test("reset-time formatting renders local M-DD HH:MM and drops the UTC until tail from reasons", () => {
+test("reset times read as a person says them, and reasons in the page's language", () => {
+  const now = new Date(2026, 11, 10, 12, 0).getTime();
   const at = new Date(2026, 11, 12, 7, 1).getTime();
   assert.equal(logic.stamp(at), "12-12 07:01");
-  assert.equal(logic.resetLabel(at, zh), "12-12 07:01 恢复");
-  assert.equal(logic.resetLabel(at, en), "back 12-12 07:01");
   assert.equal(logic.stamp(null), "");
-  assert.equal(logic.resetLabel(undefined, zh), "");
+  assert.equal(logic.resetText(at, zh, now), "周六 07:01 恢复 · 还有 43 小时");
+  assert.equal(logic.resetText(at, en, now), "back Sat 07:01 · 43h left");
+  assert.equal(logic.resetText(new Date(2026, 11, 10, 12, 20).getTime(), zh, now), "今天 12:20 恢复 · 还有 20 分钟");
+  assert.equal(logic.resetText(new Date(2026, 11, 11, 9, 0).getTime(), zh, now), "明天 09:00 恢复 · 还有 21 小时");
+  assert.equal(logic.resetText(new Date(2026, 11, 20, 9, 0).getTime(), zh, now), "12-20 09:00 恢复 · 还有 237 小时");
+  assert.equal(logic.resetText(undefined, zh, now), "");
 
-  assert.equal(
-    logic.reasonText("quota exhausted (weekly) until 2026-12-11T23:01:00Z", at),
-    "quota exhausted (weekly)",
-  );
-  assert.equal(
-    logic.reasonText("quota exhausted (weekly) until 2026-12-11T23:01:00Z", null),
-    "quota exhausted (weekly) until 2026-12-11T23:01:00Z",
-  );
-  assert.equal(
-    logic.blockedText(cand("codex", "gpt-6", "skipped", {
-      reason: "quota exhausted (weekly) until 2026-12-11T23:01:00Z",
-      resets_at: at,
-    }), zh),
-    "quota exhausted (weekly) · 12-12 07:01 恢复",
-  );
-  assert.equal(logic.blockedText(cand("codex", "gpt-6", "skipped"), en), "unavailable");
+  const quota = cand("codex", "gpt-6", "skipped", { reason: "quota exhausted (weekly) until 2026-12-11T23:01:00Z", resets_at: at, by: "quota" });
+  assert.equal(logic.why(quota, zh), "每周额度用尽");
+  assert.equal(logic.why(quota, en), "weekly quota used up");
+  assert.equal(logic.why({ reason: "quota exhausted (five_hour, seven_day)", by: "t3" }, zh), "5 小时、每周额度用尽");
+  assert.equal(logic.why({ reason: "instance is unauthenticated", by: "t3" }, zh), "没有登录");
+  assert.equal(logic.why({ reason: "codex cooling down until …", by: "cooldown" }, zh), "冷却中");
+  assert.equal(logic.why({ reason: "something new", by: "t3" }, zh), "something new");
+  assert.equal(logic.blockedText(quota, zh, now), "每周额度用尽 · 周六 07:01 恢复 · 还有 43 小时");
+  assert.equal(logic.blockedText(cand("codex", "gpt-6", "skipped"), en, now), "unavailable");
+});
+
+test("a candidate is named by its CLI and instance, not its raw id", () => {
+  const names = { claude: "Claude Code", codex: "Codex", codebuddy: "CodeBuddy", antigravity: "Antigravity" };
+  const cli = id => names[id] || id;
+  const named = instance => logic.who({ provider: "x", instance }, cli);
+  assert.equal(named("claudeAgent"), "Claude Code");
+  assert.equal(named("claudeAgent_claude_gmail"), "Claude Code · gmail");
+  assert.equal(named("acpRegistry_codebuddy_code"), "CodeBuddy");
+  assert.equal(named("codex"), "Codex");
+  assert.equal(named("somethingElse"), "somethingElse");
+  assert.equal(logic.who({ provider: "claude", instance: null, account: "work" }, cli), "Claude Code · work");
+  assert.equal(logic.modelText({ model: "gpt-6", effort: "high" }), "gpt-6 · high");
 });
 
 test("rerouted is true only when the picked seat has a skipped candidate ordered before first", () => {
@@ -90,6 +100,11 @@ test("orderedSeats puts the picked seat first and sorts the rest by probability 
   );
 });
 
+test("routeOrder lists the passed-over candidates, then the first, then the backups", () => {
+  const list = [cand("a", "m", "backup"), cand("b", "m", "skipped"), cand("c", "m", "backup"), cand("d", "m", "first"), cand("e", "m", "skipped")];
+  assert.deepEqual([...logic.routeOrder(list).map(c => c.provider)], ["b", "e", "d", "a", "c"]);
+});
+
 test("visibleSeats keeps the picked seat, the next few and any seat with a skipped candidate", () => {
   const mk = (id, skipped = false) => ({ id, candidates: skipped ? [{ status: "skipped" }] : [{ status: "backup" }] });
   const seats = [mk("pick"), mk("a"), mk("b"), mk("c"), mk("d", true), mk("e")];
@@ -114,32 +129,36 @@ test("step list covers picked, solo-seat, unavailable and failed records in both
       { id: "worker-medium", candidates: [cand("claude", "claude-opus-5-5", "backup")] },
     ],
   };
-  assert.deepEqual(JSON.parse(JSON.stringify(logic.steps(rerouted, zh, p => p))), [
-    { kind: "info", text: "gemini · gemini-decision-1 给 2 个工位打分" },
-    { kind: "skip", text: "codex · gpt-6.1-terra · high：quota exhausted (weekly) · 12-12 07:01 恢复" },
-    { kind: "pick", text: "选中 worker-easy · acpRegistry_codebuddy_code · deepseek-v4.1-flash" },
+  const now = new Date(2026, 11, 10, 12, 0).getTime();
+  const steps = (record, L) => JSON.parse(JSON.stringify(logic.steps(record, L, p => p, now)));
+  assert.deepEqual(steps({ ...rerouted, host: "claude", access: "write" }, zh), [
+    { kind: "info", text: "claude 要派一个可写任务" },
+    { kind: "info", text: "gemini-decision-1 给 2 个工位打分，worker-easy 最高" },
+    { kind: "skip", text: "codex · gpt-6.1-terra · high：每周额度用尽 · 周六 07:01 恢复 · 还有 43 小时" },
+    { kind: "pick", text: "先派 codebuddy code · deepseek-v4.1-flash" },
   ]);
+  assert.match(logic.caption(rerouted, zh, p => p), /^跳过 codex，交给 codebuddy code。$/);
 
   const solo = {
     decider: null,
     outcome: "picked",
     picked: "worker-easy",
-    seats: [{ id: "worker-easy", candidates: [cand("claude", "claude-sonnet-5-5", "first")] }],
+    seats: [{ id: "worker-easy", probability: null, candidates: [cand("claude", "claude-sonnet-5-5", "first"), cand("codex", "gpt-6", "backup")] }],
   };
-  assert.deepEqual(JSON.parse(JSON.stringify(logic.steps(solo, en, p => p))), [
-    { kind: "info", text: "Only one seat was usable; no decision model was called" },
-    { kind: "pick", text: "Picked worker-easy · claude · claude-sonnet-5-5 · high" },
+  assert.deepEqual(steps(solo, en), [
+    { kind: "info", text: "Only worker-easy was in play; no decision model was called" },
+    { kind: "pick", text: "First claude · claude-sonnet-5-5 · high, 1 more behind it" },
   ]);
 
   const unavailable = {
     decider: null,
     outcome: "unavailable",
     picked: null,
-    seats: [{ id: "image", candidates: [cand("codex", "gpt-image-2", "skipped", { reason: "cooldown" })] }],
+    seats: [{ id: "image", candidates: [cand("codex", "gpt-image-2", "skipped", { reason: "cooldown", by: "cooldown" })] }],
   };
-  assert.deepEqual(JSON.parse(JSON.stringify(logic.steps(unavailable, zh, p => p))), [
-    { kind: "info", text: "没有可用工位，未调用决策模型" },
-    { kind: "skip", text: "image · codex · gpt-image-2 · high：cooldown" },
+  assert.deepEqual(steps(unavailable, zh), [
+    { kind: "info", text: "没有工位有可用的候选，没有调用决策模型" },
+    { kind: "skip", text: "image · codex · gpt-image-2 · high：冷却中" },
     { kind: "fail", text: "没有可用的候选" },
   ]);
 
@@ -150,9 +169,8 @@ test("step list covers picked, solo-seat, unavailable and failed records in both
     error: { code: "decision_failed", message: "Gemini returned 503" },
     seats: [],
   };
-  assert.deepEqual(JSON.parse(JSON.stringify(logic.steps(failed, en, p => p))), [
-    { kind: "info", text: "Called gemini · gemini-decision-1" },
-    { kind: "fail", text: "The decision model call failed", raw: "decision_failed: Gemini returned 503" },
+  assert.deepEqual(steps(failed, en), [
+    { kind: "fail", text: "gemini-decision-1 call failed", raw: "decision_failed: Gemini returned 503" },
   ]);
 });
 
@@ -230,7 +248,8 @@ test("the 打分 | 选位 switch remembers the last choice and loads seat-picks 
   const items = p.document.querySelectorAll(".sp-item");
   assert.equal(items.length, 3);
   assert.equal(items[0].getAttribute("aria-current"), "true");
-  assert.match(p.document.querySelector(".sp-hub").textContent, /gemini.*gemini-decision-1/);
+  assert.match(p.document.querySelector(".sp-hub").textContent, /AgentNave.*gemini-decision-1/);
+  assert.equal(p.document.querySelector(".sp-cap").textContent, "跳过 Codex，交给 Claude Code。");
   // Seats are ordered picked first, then probability descending; only picked is expanded.
   const seatNodes = p.document.querySelectorAll(".sp-seat");
   assert.deepEqual(seatNodes.map(s => s.querySelector("b").textContent), ["worker-easy", "worker-medium", "worker-hard"]);
@@ -238,9 +257,9 @@ test("the 打分 | 选位 switch remembers the last choice and loads seat-picks 
   assert.equal(seatNodes[1].querySelector(".sp-skip-count"), null);
   assert.equal(seatNodes[2].querySelector(".sp-skip-count").textContent, "跳过 1");
   assert.equal(p.document.querySelectorAll(".sp-cand").length, 2);
-  assert.match(p.document.querySelector('.sp-cand[data-status="skipped"] .sp-cand-why').textContent, /12-12 07:01 恢复/);
+  assert.match(p.document.querySelector('.sp-cand[data-status="skipped"] .sp-cand-why').textContent, /^每周额度用尽 · .*07:01 恢复/);
   assert.equal(p.document.querySelector('.sp-cand[data-status="first"] .sp-tag').textContent, "先派");
-  assert.equal(p.document.querySelectorAll(".sp-steps li").length, 3);
+  assert.equal(p.document.querySelectorAll(".sp-steps li").length, 4);
 
   // Expand all seats and verify persistence across reopen.
   const expand = p.document.querySelector(".sp-expand");
@@ -256,7 +275,7 @@ test("the 打分 | 选位 switch remembers the last choice and loads seat-picks 
 
   // Click solo-seat and failed records.
   items[1].emit("click");
-  assert.match(p.document.querySelector(".sp-hub.solo").textContent, /只有一个可用工位/);
+  assert.match(p.document.querySelector(".sp-hub.solo").textContent, /未调用决策模型/);
   assert.equal(p.document.querySelector(".sp-expand"), null);
   items[2].emit("click");
   assert.equal(p.document.querySelector(".sp-raw").textContent, "timeout: 503 overloaded");
@@ -320,11 +339,11 @@ test("empty state and preview mock render cleanly for seat picks", async () => {
   assert.equal(mockPopulated.document.querySelector('.sp-seat[data-compact="1"] .sp-skip-count').textContent, "跳过 1");
   // p6 has skipped before first, so it is marked rerouted.
   assert.equal(mockPopulated.document.querySelector(".sp-item .sp-mark").getAttribute("data-tone"), "rerouted");
-  // p3 is unavailable: all seats stay compact when collapsed, with skip count and steps explaining why.
+  // p3 is unavailable: its one seat had no way through, so it opens in place with the reasons.
   mockPopulated.document.querySelector('.sp-item[data-id="p3"]').emit("click");
-  assert.equal(mockPopulated.document.querySelectorAll('.sp-seat[data-compact="1"]').length, 1);
-  assert.equal(mockPopulated.document.querySelector('.sp-seat .sp-skip-count').textContent, "跳过 2");
-  mockPopulated.document.querySelector(".sp-expand").emit("click");
-  assert.equal(mockPopulated.document.querySelectorAll('.sp-seat[data-all-skipped="1"]').length, 1);
-  assert.match(mockPopulated.document.querySelector(".sp-hub.solo").textContent, /没有可用工位/);
+  assert.equal(mockPopulated.document.querySelectorAll('.sp-seat[data-compact="1"]').length, 0);
+  assert.equal(mockPopulated.document.querySelectorAll('.sp-seat[data-all-skipped="1"] .sp-cand-why').length, 2);
+  assert.equal(mockPopulated.document.querySelector(".sp-expand"), null);
+  assert.match(mockPopulated.document.querySelector(".sp-hub.solo").textContent, /未调用决策模型/);
+  assert.equal(mockPopulated.document.querySelector(".sp-cap").textContent, "所有工位的候选都用不了，这次没有选出工位。");
 });
