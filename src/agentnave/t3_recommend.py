@@ -268,7 +268,8 @@ class _CandidateFilter:
 
 
 # A seat the pick looked at, for the seat-pick record: public name, role, and its candidates.
-type _Considered = tuple[str, str, _CandidateFilter]
+# A seat a pick looked at: public name, role, kind and its candidates as filtered.
+type _Considered = tuple[str, str, str, _CandidateFilter]
 
 
 @dataclass(frozen=True)
@@ -475,7 +476,7 @@ def _resolve_review_slot(
             seat_id=canonical_slot,
             role=slot_role,
             note=note,
-            seats=((canonical_slot, slot_role, filtered),),
+            seats=((canonical_slot, slot_role, "review", filtered),),
         )
     return _Selection(
         seat_id=canonical_slot,
@@ -484,7 +485,7 @@ def _resolve_review_slot(
         difficulty=None,
         filtered=filtered,
         note=note,
-        seats=((canonical_slot, slot_role, filtered),),
+        seats=((canonical_slot, slot_role, "review", filtered),),
     )
 
 
@@ -549,7 +550,7 @@ def _resolve_explicit_seat(
             earliest_reset=filtered.earliest_reset,
             seat_id=public_name,
             role=seat_def.role,
-            seats=((public_name, seat_def.role, filtered),),
+            seats=((public_name, seat_def.role, seat_def.kind, filtered),),
         )
     return _Selection(
         seat_id=public_name,
@@ -559,7 +560,7 @@ def _resolve_explicit_seat(
         filtered=filtered,
         note=T3_STAGED_NOTE if staged else None,
         staged=staged,
-        seats=((public_name, seat_def.role, filtered),),
+        seats=((public_name, seat_def.role, seat_def.kind, filtered),),
     )
 
 
@@ -595,7 +596,7 @@ def _auto_candidates_for_access(
     for seat in matching:
         public_name = t3_seat_name(seat)
         filtered = _filter_candidates(seat.candidates, probe)
-        considered.append((public_name, seat.role, filtered))
+        considered.append((public_name, seat.role, seat.kind, filtered))
         if filtered.usable:
             usable[public_name] = (seat, filtered)
         else:
@@ -953,7 +954,7 @@ def _record(
         decider=selection.decider if selection else None,
         outcome="picked" if picked is not None else "unavailable",
         seats=t3_seat_picks.seats(
-            [(name, role, f.candidates, f.excluded) for name, role, f in outcome.seats],
+            [(name, role, kind, f.candidates, f.excluded) for name, role, kind, f in outcome.seats],
             picked,
             ordered,
             selection.probabilities if selection else None,
@@ -972,7 +973,7 @@ def _record_start(
     listing: Callable[[T3Candidate], InstanceModels | None],
 ) -> str:
     """The `running` line of an item the decision model is about to judge."""
-    considered = [(name, role, f.candidates, f.excluded) for name, role, f in seats]
+    considered = [(name, role, kind, f.candidates, f.excluded) for name, role, kind, f in seats]
     return seat_picks.append(
         host=host,
         mode="t3",
@@ -992,7 +993,7 @@ def _record_failure(
     listing: Callable[[T3Candidate], InstanceModels | None],
     pick_id: str | None,
 ) -> None:
-    considered = [(name, role, f.candidates, f.excluded) for name, role, f in seats]
+    considered = [(name, role, kind, f.candidates, f.excluded) for name, role, kind, f in seats]
     seat_picks.append(
         host=host,
         mode="t3",

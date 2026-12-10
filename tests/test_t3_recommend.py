@@ -930,6 +930,7 @@ async def test_t3_record_keeps_configured_order_and_blocked_seats() -> None:
         for text in path.read_text(encoding="utf-8").splitlines()
     ]
     seats = {seat["id"]: seat for seat in line["seats"]}
+    assert {seat["kind"] for seat in line["seats"]} == {"worker"}
     # The seat whose every candidate is blocked is still recorded, with why.
     assert [(c["instance"], c["status"], c["by"]) for c in seats["worker-easy"]["candidates"]] == [
         ("spent", "skipped", "quota")

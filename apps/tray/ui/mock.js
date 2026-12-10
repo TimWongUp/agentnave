@@ -1292,7 +1292,8 @@ All checks passed!
         { id: "worker-easy", name: "通用执行", probability: null, candidates: [cand("claude", "claude-sonnet-5-5", "first")] },
       ] },
       { ...base, id: "p3", at: now - 3 * 60 * min, outcome: "unavailable", decider: null, task: "Draw the office background at night", picked: null, rerouted: false, seats: [
-        { id: "image", name: "生图", probability: null, candidates: [quota("codex", "gpt-image-2", 20), cand("antigravity", "gemini-4-argon-high", "skipped", { reason: "cooling down after a rate limit", by: "cooldown", resets_at: now + 25 * min })] },
+        { id: "t3-ac92d3", name: "写实风格", kind: "image", probability: null, candidates: [quota("codex", "gpt-image-2", 20)] },
+        { id: "t3-2dbcea", name: "二次元风格", kind: "image", probability: null, candidates: [cand("antigravity", "gemini-4-argon-high", "skipped", { reason: "cooling down after a rate limit", by: "cooldown", resets_at: now + 25 * min })] },
       ] },
       { ...base, id: "p2", at: now - 26 * 60 * min, outcome: "failed", error: { code: "decision_failed", message: "Gemini returned 503: The model is overloaded. Please try again later." }, task: "Summarize yesterday's failed CI runs", picked: null, rerouted: false, seats: [] },
       { ...base, id: "p1", at: now - 27 * 60 * min, task: "Write the release notes for 1.18", picked: "worker-medium", rerouted: true, seats: [

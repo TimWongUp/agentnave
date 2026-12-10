@@ -118,8 +118,8 @@ window.SeatPicks = (() => {
       fill.style.width = share;
       meter.push(h("span.sp-bar", { "aria-hidden": "true" }, fill), h("span.sp-pct", {}, share));
     }
-    // Only difficulty tiers get a pill; other ids (an image seat's t3-…) say nothing to a reader.
-    const tiers = group.seats.every(seat => /-(easy|medium|hard)$/.test(seat.id))
+    // Tiers and image specialties get a pill; a bare id (t3-…) says nothing to a reader.
+    const tiers = group.seats.every(seat => Logic.tier(seat, L))
       ? group.seats.map(seat => h("li.sp-tier", {
         "data-seat": seat.id,
         ...(seat.picked ? { "data-picked": "1" } : {}),
@@ -127,15 +127,17 @@ window.SeatPicks = (() => {
         title: [seat.id, ...seat.candidates.map(candidate => [Logic.who(candidate, cli), Logic.modelText(candidate)].filter(Boolean).join(" · "))].join("\n"),
       }, Logic.tier(seat, L)))
       : [];
-    // With nothing picked, a kind that had no way through shows why in full.
-    const open = group.picked || (group.considered && group.stuck && record?.outcome === "unavailable" ? group.seats[0] : null);
-    const chips = open ? Logic.routeOrder(open.candidates).map(candidate => candidateChip(candidate, record, true))
-      : group.blocked.map(candidate => candidateChip(candidate, record, false));
+    // The picked seat's candidates in full; with nothing picked, a kind that had no way through
+    // shows why in full; otherwise each blocked candidate once, short.
+    const why = group.considered && group.stuck && record?.outcome === "unavailable";
+    const chips = group.picked ? Logic.routeOrder(group.picked.candidates).map(candidate => candidateChip(candidate, record, true))
+      : group.blocked.map(candidate => candidateChip(candidate, record, why));
     return h("li.sp-seat", {
-      "data-seat": group.name,
+      "data-seat": group.key,
       ...(group.picked ? { "data-picked": "1" } : {}),
       ...(group.considered ? {} : { "data-aside": "1" }),
       ...(group.stuck ? { "data-blocked": "1" } : {}),
+      ...(group.picked || why ? { "data-open": "1" } : {}),
     },
     h("div.sp-seat-head", {},
       h("span.sp-lamp", { "aria-hidden": "true" }),
@@ -255,7 +257,7 @@ window.SeatPicks = (() => {
     ui.stage = h("div.sp-stage", {},
       h("div.sp-bosses", {}, ...view.bosses.map(host => bossNode(host, view.mode))),
       hubNode(view, record),
-      h("ol.sp-seats", {}, ...(view.seats.length ? Logic.groups(view.seats).map(group => groupRow(group, record))
+      h("ol.sp-seats", {}, ...(view.seats.length ? Logic.groups(view.seats, L).map(group => groupRow(group, record))
         : [h("li.sp-none", {}, record?.outcome === "failed" ? L("决策模型没有给出结果", "No answer from the decision model") : L("还没有工位", "No seats yet"))])),
       ui.sky);
     const counts = state.data?.counts || { picks: 0, rerouted: 0, failed: 0 };

@@ -334,6 +334,7 @@ fn seat(seat: &Value) -> Option<Value> {
     Some(json!({
         "id": short(seat.get("id")?.as_str()?, MAX_ID_CHARS),
         "name": text_or_null(seat, "name", MAX_NAME_CHARS),
+        "kind": text_or_null(seat, "kind", 32),
         "probability": probability,
         "candidates": candidates,
     }))

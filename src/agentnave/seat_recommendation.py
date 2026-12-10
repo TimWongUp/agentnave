@@ -534,6 +534,7 @@ def _pick_seat(
     return {
         "id": seat_id,
         "name": seat.role,
+        "kind": seat.kind,
         "probability": probabilities.get(seat_id) if probabilities is not None else None,
         "candidates": candidates,
     }

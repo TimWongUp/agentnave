@@ -39,6 +39,7 @@ class PickCandidate(TypedDict):
 class PickSeat(TypedDict):
     id: str
     name: str
+    kind: str
     probability: float | None
     candidates: list[PickCandidate]
 

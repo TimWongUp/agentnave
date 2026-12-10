@@ -139,7 +139,7 @@ test("seats sharing a role are one kind: tiers, a summed share and each blocked 
     seat("worker-easy", "通用执行", 0.5, [quota, cand("claude", "opus", "backup")]),
     seat("worker-hard", "通用执行", 0.25, [quota, cand("claude", "opus", "first")], { picked: true }),
     seat("t3-ac92d3", "写实风格", null, [quota]),
-  ]);
+  ], zh);
   assert.equal(work.name, "通用执行");
   assert.equal(work.picked.id, "worker-hard");
   assert.equal(work.probability, 0.75);
@@ -148,7 +148,11 @@ test("seats sharing a role are one kind: tiers, a summed share and each blocked 
   assert.equal(image.stuck, true);
   assert.equal(image.probability, null);
   assert.equal(logic.tier({ id: "worker-hard" }, zh), "困难");
-  assert.equal(logic.tier({ id: "t3-ac92d3" }, zh), "");
+  assert.equal(logic.tier({ id: "t3-ac92d3", name: "音视频检查", kind: "inspect" }, zh), "");
+  // Every image seat is a specialty of one image row.
+  const [images] = logic.groups([seat("t3-a", "写实风格", null, [], { kind: "image" }), seat("t3-b", "二次元风格", null, [], { kind: "image" })], zh);
+  assert.equal(images.name, "生图");
+  assert.deepEqual([...images.seats.map(each => logic.tier(each, zh))], ["写实风格", "二次元风格"]);
 });
 
 // ---- page integration -------------------------------------------------------------------
@@ -324,8 +328,9 @@ test("empty state and preview mock render cleanly for seat picks", async () => {
   assert.equal(mockPopulated.document.querySelector('.sp-item[data-id="p6"] .sp-mark').getAttribute("data-tone"), "rerouted");
   // p3 had nothing available: its seat comes first and shows both reasons, then the mode's other seats.
   mockPopulated.document.querySelector('.sp-item[data-id="p3"]').emit("click");
-  assert.deepEqual(mockPopulated.document.querySelectorAll(".sp-seat").map(s => s.dataset.seat), ["生图", "评审", "通用执行"]);
+  assert.deepEqual(mockPopulated.document.querySelectorAll(".sp-seat").map(s => s.dataset.seat), ["image", "评审", "通用执行"]);
   assert.equal(mockPopulated.document.querySelectorAll('.sp-seat[data-blocked="1"] .sp-why').length, 2);
+  assert.deepEqual(mockPopulated.document.querySelectorAll('.sp-seat[data-seat="image"] .sp-tier').map(t => t.textContent), ["写实风格", "二次元风格"]);
   // The hub still names the decision model, and says this pick did not ask it.
   assert.match(mockPopulated.document.querySelector(".sp-hub.solo").textContent, /^gemini-decision-1未调用决策模型/);
   assert.equal(mockPopulated.document.querySelector(".sp-cap span").textContent, "所有工位的候选都用不了，这次没有选出工位。");

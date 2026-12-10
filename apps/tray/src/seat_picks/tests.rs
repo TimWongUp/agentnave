@@ -22,7 +22,7 @@ fn pick(id: &str, at: u64, outcome: &str, picked: Option<&str>, seats: Value) ->
 }
 
 fn seat(id: &str, candidates: Vec<Value>) -> Value {
-    json!({"id": id, "name": "通用执行", "probability": 0.6, "candidates": candidates})
+    json!({"id": id, "name": "通用执行", "kind": "worker", "probability": 0.6, "candidates": candidates})
 }
 
 fn write(root: &Path, name: &str, lines: &[String]) {
@@ -377,6 +377,7 @@ fn a_result_line_replaces_its_running_line_and_running_picks_are_not_counted() {
     assert_eq!(listed["records"][1]["outcome"], "picked");
     assert_eq!(listed["counts"]["picks"], 1);
     assert_eq!(listed["skipped"], 0);
+    assert_eq!(listed["records"][1]["seats"][0]["kind"], "worker");
 }
 
 #[test]

@@ -3552,6 +3552,7 @@ def test_seat_pick_record_turns_a_non_finite_probability_into_null(tmp_path: Pat
     seat: seat_picks.PickSeat = {
         "id": "a",
         "name": "A",
+        "kind": "worker",
         "probability": float("nan"),
         "candidates": [],
     }

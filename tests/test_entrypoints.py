@@ -4068,7 +4068,7 @@ async def test_spent_quota_in_the_snapshot_skips_a_candidate_until_it_resets_or_
         assert line["task"] == "给设置页加一个开关" and line["error"] is None
         assert line["decider"] == {"source": "gemini", "model": decision_engine.GEMINI_MODEL}
         seats = {seat["id"]: seat for seat in line["seats"]}
-        assert seats["claude-w"]["probability"] == 0.8
+        assert seats["claude-w"]["probability"] == 0.8 and seats["claude-w"]["kind"] == "custom"
         skipped, first = seats["claude-w"]["candidates"]
         assert skipped["status"] == "skipped" and skipped["by"] == "quota"
         assert skipped["provider"] == "claude" and skipped["model"] == "model-claude-w"

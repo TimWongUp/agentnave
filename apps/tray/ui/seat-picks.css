@@ -69,8 +69,8 @@
 .sp-seat[data-picked="1"] .sp-pct { color: var(--ink); font-weight: 600; }
 
 .sp-cands { display: flex; flex-wrap: wrap; gap: 5px; min-width: 0; margin: 0; padding: 0; list-style: none; }
-.sp-seat:not([data-picked]) .sp-cands { flex-wrap: nowrap; overflow: hidden; -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent); }
-.sp-seat:not([data-picked]) .sp-cand { flex: none; }
+.sp-seat:not([data-open]) .sp-cands { flex-wrap: nowrap; overflow: hidden; -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent); }
+.sp-seat:not([data-open]) .sp-cand { flex: none; }
 .sp-cand { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; padding: 2px 8px 2px 7px; border: 1px solid var(--line); border-radius: 8px; background: var(--seg-track); font-size: 12px; line-height: 18px; }
 .sp-cand b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-weight: 500; }
 .sp-cand code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-family: var(--mono); font-size: 11px; }

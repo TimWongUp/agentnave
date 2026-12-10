@@ -155,7 +155,7 @@ window.SeatPickLogic = (() => {
         const recovered = candidate.status === "skipped" && number(candidate.resets_at) != null && candidate.resets_at <= now;
         return recovered && !(mine && replay) ? free(candidate) : candidate;
       });
-      return { id, name: seat.name || id, probability: mine ? seat.probability ?? null : null, candidates, considered: Boolean(mine), picked };
+      return { id, name: seat.name || id, kind: seat.kind || null, probability: mine ? seat.probability ?? null : null, candidates, considered: Boolean(mine), picked };
     });
     const bosses = [];
     if (shown?.host) bosses.push(shown.host);
@@ -164,15 +164,21 @@ window.SeatPickLogic = (() => {
     return { mode, seats, bosses: bosses.slice(0, 3), decider };
   }
 
-  // One row per kind of seat: seats sharing a role name are its difficulty tiers. The row's share is
-  // its seats' together; blocked candidates are listed once however many tiers share them.
+  // One row per kind of seat: seats sharing a role name are its difficulty tiers, and every image
+  // seat is one of the image row's specialties. The row's share is its seats' together; blocked
+  // candidates are listed once however many seats share them.
   const TIERS = { easy: ["简单", "easy"], medium: ["中等", "medium"], hard: ["困难", "hard"] };
-  const tier = (seat, L) => { const found = /-(easy|medium|hard)$/.exec(seat.id); return found ? L(...TIERS[found[1]]) : ""; };
-  function groups(seats) {
+  // A seat's label within its row: its tier, an image seat's specialty, else nothing.
+  const tier = (seat, L) => {
+    const found = /-(easy|medium|hard)$/.exec(seat.id);
+    return found ? L(...TIERS[found[1]]) : seat.kind === "image" ? seat.name : "";
+  };
+  function groups(seats, L = zh => zh) {
     const out = [];
     for (const seat of seats || []) {
-      let group = out.find(each => each.name === seat.name);
-      if (!group) out.push(group = { name: seat.name, seats: [] });
+      const key = seat.kind === "image" ? "image" : seat.name;
+      let group = out.find(each => each.key === key);
+      if (!group) out.push(group = { key, name: key === "image" ? L("生图", "Image") : seat.name, seats: [] });
       group.seats.push(seat);
     }
     return out.map(group => {
