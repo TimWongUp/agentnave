@@ -83,7 +83,7 @@
   - 只有 `gemini` 接受音频、视频、PDF（第 4 期）。PDF 单文件 50 MiB，页数上限 1000 交给 Gemini 自己报错，服务不解析页数；音频、视频单文件 2 GiB（Files API 上限）。超限开跑前拒绝，不做切分。
   - 媒体 MIME 只收 Gemini Decisions API 官方列表里、服务能按文件头认出的几种：视频 `video/mp4`、`video/mov`、`video/webm`；音频 `audio/wav`、`audio/mp3`、`audio/flac`、`audio/ogg`、`audio/m4a`、`audio/aac`；文档 `application/pdf`。
 - **拆分**：题数超过上限时，按上限拆成几次请求，每次带同一份输入，结果按原来的键合并；任何一次失败，整次调用就失败。
-- **配置与默认来源优先级**：来源配置和密钥仍在 `decision-seats.json` 和 `decision-keys.json`，格式不变；打分器的默认来源与允许目录存放在 `settings.json` 的 `scorer` 对象中（第 5 期）。`score` 选择来源按「调用显式传入 `source` → `settings.json` 中 `scorer.default_source`（未设则为跟随决策模型）→ `decision-seats.json` 配置的来源」顺序决定；`scorer.default_source` 只接受在用来源或 `null`（不接受已退役来源），若所选来源未配好密钥则按现有方式报错，绝不自动切换来源。打分器不要求哪个 boss 开着"决策模型档"。预览版不读正式密钥的规则不变（另见 #621）：设置页只依据布尔状态列出已配密钥的来源，无密钥状态时只显示「跟随决策模型」。
+- **配置与默认来源优先级**：来源配置和密钥仍在 `decision-seats.json` 和 `decision-keys.json`，格式不变；打分器的默认来源与允许目录存放在 `settings.json` 的 `scorer` 对象中（第 5 期）。`score` 选择来源按「调用显式传入 `source` → `settings.json` 中 `scorer.default_source`（未设则为跟随决策模型）→ `decision-seats.json` 配置的来源」顺序决定；`scorer.default_source` 只接受在用来源或 `null`（不接受已退役来源），`scorer` 配置无效时仅让 `score` 以 `config_error` 拒绝而不影响派发、开会与历史清理等其他 `settings.json` 设置读取，所选来源未配好密钥时按现有方式报错，绝不自动切换来源。打分器不要求哪个 boss 开着"决策模型档"。预览版不读正式密钥的规则不变（另见 #621）：设置页只依据布尔状态列出已配密钥的来源，无密钥状态时只显示「跟随决策模型」。
 
 ### 3. agent 用的 `score` 工具（第 2 期）
 
@@ -111,7 +111,7 @@
 
 ### 5. 文件读取边界（第 2 期，第 5 期补充允许目录）
 
-- 第 2 期只允许读取调用方声明的当前工作区（`cwd`）内的本地图片，第 4 期起同一套边界也用于音频、视频、PDF（一份通用检查，不另立第二套）。第 5 期起新增 `settings.json` 中 `scorer.allowed_dirs`（最多 20 个绝对路径）：本地对象文件在调用方 `cwd` 内**或**在任一有效允许目录内均可放行；`cwd` 仍然必填且校验规则不变。**工作区与允许目录均不是沙箱，服务统一按过宽目录与拒绝名单兜底**。
+- 第 2 期只允许读取调用方声明的当前工作区（`cwd`）内的本地图片，第 4 期起同一套边界也用于音频、视频、PDF（一份通用检查，不另立第二套）。第 5 期起新增 `settings.json` 中 `scorer.allowed_dirs`（最多 20 个绝对路径）：本地对象文件先按 `cwd` 判断是否在工作区内，命中则直接放行且不再校验允许目录；不在 `cwd` 内时才逐个校验允许目录，命中任一有效允许目录也可放行；`cwd` 仍然必填且校验规则不变。**工作区与允许目录均不是沙箱，服务统一按过宽目录与拒绝名单兜底**。
 - 允许目录的校验与过宽处理：托盘通过原生目录选择器添加（不提供手填文本框），保存时拒绝过宽目录并给出提示；服务端读取 `allowed_dirs` 时同样对每一项做语法、`stat`、过宽目录与拒绝名单检查，遇到根目录（含 `/System/Volumes/Data`）、主目录、主目录上级目录、盘符根、UNC 根、不存在目录或拒绝名单目录时直接忽略该项，不因此拒绝对 `cwd` 或其他有效允许目录的打分。
 - 过宽目录一律拒绝：文件系统根（含 macOS APFS 数据卷根 `/System/Volumes/Data`）、用户主目录本身、主目录的任何上级目录、Windows 盘符根与 UNC 根。
 - **基于文件身份 `(st_dev, st_ino)` 的单一路线判断**（根治 macOS firmlink 如 `/System/Volumes/Data/Users/...`、APFS/Windows 大小写差异、NFC/NFD 归一化差异与前缀陷阱）：预先 `stat` 出文件系统根、主目录及其各级上级、以及拒绝名单中已存在目录的身份；对 `cwd`、各有效允许目录与对象路径（原始路径与 `realpath`）逐级向上 `stat` 每一层目录——`cwd` 命中过宽身份即拒，任一层命中拒绝身份（或敏感文件名/后缀）即拒（允许目录内的文件同样必须通过拒绝名单），对象路径的严格上级链中必须出现 `cwd` 或任一有效允许目录的身份才算在允许范围内。拒绝名单涵盖当前数据根与默认 `~/.agentnave`、外部账号/Bot 目录（含托盘 `accounts.json` 已登记目录）、`~/.ssh` / `~/.gnupg` / `~/.aws` / `~/.codex` / `~/.claude` / `~/.gemini` / `~/Library/Keychains` 等凭据目录及密钥文件；**`data_dir` 或 `accounts.json` 不可读或格式损坏时宁拒勿放**，直接以 `ScorePathError` 拒绝且不回显数据目录真实路径；其余报错也只回显调用方传入路径。

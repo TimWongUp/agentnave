@@ -511,8 +511,6 @@ def _checked_settings(document: object) -> dict[str, object]:
             "needs version 1, max_running between 1 and 32 and optional "
             "account_concurrency mapping a CLI to 1..10 or null"
         )
-    if "scorer" in settings:
-        _parse_scorer(settings["scorer"])
     return settings
 
 
@@ -555,7 +553,14 @@ def read_account_concurrency(provider: str) -> int | None:
 def read_scorer_settings() -> ScorerSettings:
     """Scorer preferences (`default_source` and `allowed_dirs`) from settings.json."""
     settings = _read_settings()
-    return _parse_scorer(settings["scorer"]) if "scorer" in settings else ScorerSettings()
+    if "scorer" not in settings:
+        return ScorerSettings()
+    try:
+        return _parse_scorer(settings["scorer"])
+    except ValueError as exc:
+        raise SettingsFileError(
+            f"Invalid settings.json: {exc}. {_repair('settings.json')}"
+        ) from exc
 
 
 def read_history_retention_days(root: Path | None = None) -> int | None:

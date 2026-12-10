@@ -2095,3 +2095,45 @@ async def test_score_allowed_dirs_boundary_denylist_broad_ignore_and_required_cw
         )
         assert ssh_res.is_error is True
         assert "Access denied" in str(ssh_res.content)
+
+
+def test_file_inside_cwd_skips_allowed_dir_stats(tmp_path: Path) -> None:
+    home_dir = tmp_path / "Users" / "alice"
+    workspace = home_dir / "workspace"
+    data_dir = tmp_path / "data"
+    stall_dir = tmp_path / "stalled-mount" / "media"
+    workspace.mkdir(parents=True)
+    data_dir.mkdir()
+    img = workspace / "local.png"
+    img.write_bytes(PNG_BYTES)
+
+    stat_calls: list[str] = []
+
+    def counting_stat(path: str) -> os.stat_result:
+        stat_calls.append(path)
+        if "stalled-mount" in path:
+            raise AssertionError(f"allowed_dir should not be stat'd when file is in cwd: {path}")
+        return os.stat(path)
+
+    checked = check_local_file(
+        "local.png",
+        str(workspace),
+        kind="image",
+        data_dir=data_dir,
+        max_bytes=1024 * 1024,
+        allowed_mimes=frozenset({"image/png"}),
+        source_name="gemini",
+        home_dir=home_dir,
+        allowed_dirs=(str(stall_dir),),
+        stat_fn=counting_stat,
+    )
+    assert checked.mime_type == "image/png"
+    assert not any("stalled-mount" in path for path in stat_calls)
+
+    loaded = read_checked_image(
+        checked,
+        max_bytes=1024 * 1024,
+        allowed_mimes=frozenset({"image/png"}),
+        source_name="gemini",
+    )
+    assert loaded.data == PNG_BYTES

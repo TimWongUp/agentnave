@@ -581,21 +581,6 @@ def _resolve_verified_path(
         is_windows=windows,
         stat_fn=stat_fn,
     )
-    allowed_root_ids: list[FileIdentity] = [workspace_id]
-    for extra_dir in allowed_dirs:
-        try:
-            _extra_real, extra_id = _validate_dir_identity(
-                extra_dir,
-                label="allowed_dir",
-                broad_ids=broad_ids,
-                denied_ids=denied_ids,
-                is_windows=windows,
-                stat_fn=stat_fn,
-            )
-        except ScorePathError:
-            continue
-        if extra_id not in allowed_root_ids:
-            allowed_root_ids.append(extra_id)
 
     raw_abs = (
         os.path.abspath(caller_path)
@@ -620,14 +605,28 @@ def _resolve_verified_path(
     parent_chain = _walk_ancestor_identities(
         os.path.dirname(checked_path), stat_fn=stat_fn, fail_on_os_error=deny_msg
     )
-    if target_id in allowed_root_ids or not any(
-        root_id in parent_chain for root_id in allowed_root_ids
-    ):
-        raise ScorePathError(
-            f"{_LABELS[kind]} path is outside the allowed workspace and allowed directories: "
-            f"{caller_path!r}."
-        )
-    return checked_path
+    if target_id != workspace_id and workspace_id in parent_chain:
+        return checked_path
+
+    for extra_dir in allowed_dirs:
+        try:
+            _extra_real, extra_id = _validate_dir_identity(
+                extra_dir,
+                label="allowed_dir",
+                broad_ids=broad_ids,
+                denied_ids=denied_ids,
+                is_windows=windows,
+                stat_fn=stat_fn,
+            )
+        except ScorePathError:
+            continue
+        if target_id != extra_id and extra_id in parent_chain:
+            return checked_path
+
+    raise ScorePathError(
+        f"{_LABELS[kind]} path is outside the allowed workspace and allowed directories: "
+        f"{caller_path!r}."
+    )
 
 
 def _open_checked(
