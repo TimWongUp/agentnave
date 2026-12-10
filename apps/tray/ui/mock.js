@@ -1300,6 +1300,17 @@ All checks passed!
         { id: "worker-easy", name: "通用执行", probability: 0.12, candidates: [cand("claude", "claude-sonnet-5-5", "backup")] },
       ] },
     ];
+    // A pick that plays live every 14 s: scoring for 5 s, then its result (every third one fails).
+    const cycle = Math.floor(now / 14e3), phase = now % 14e3, fails = cycle % 3 === 2;
+    const liveSeats = first => [
+      { id: "worker-hard", name: "疑难排查", probability: first ? 0.18 : null, candidates: [quota("codex", "gpt-6.2-sol", 18), cand("claude", "claude-opus-5-5", "backup", { instance: "claudeAgent_claude_work" })] },
+      { id: "worker-medium", name: "通用执行", probability: first ? 0.67 : null, candidates: [quota("codex", "gpt-6.1-terra", 44), cand("claude", "claude-opus-5-5", first ? "first" : "backup", { instance: "claudeAgent_claude_work", effort: "medium" })] },
+      { id: "worker-easy", name: "通用执行", probability: first ? 0.15 : null, candidates: [cand("acpRegistry", "deepseek-v4.1-flash", "backup", { instance: "acpRegistry_codebuddy_code", effort: null })] },
+    ];
+    const done = phase >= 5e3;
+    records.unshift({ ...base, id: `live-${cycle}`, at: cycle * 14e3 + (done ? 5e3 : 0), mode: "t3", task: "Add a retry banner to the settings page",
+      outcome: !done ? "running" : fails ? "failed" : "picked", picked: done && !fails ? "worker-medium" : null, rerouted: done && !fails,
+      error: done && fails ? { code: "network", message: "Gemini did not answer in 20 s" } : null, seats: liveSeats(done && !fails) });
     return { records, counts: { picks: 42, rerouted: 7, failed: 2 }, skipped: 0, truncated: false };
   }
 

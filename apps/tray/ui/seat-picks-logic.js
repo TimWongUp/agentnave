@@ -87,28 +87,6 @@ window.SeatPickLogic = (() => {
   const pickedCandidate = record => (pickedSeat(record)?.candidates || []).find(candidate => candidate.status === "first") || null;
   const percent = probability => (number(probability) == null ? "" : `${Math.round(probability * 100)}%`);
 
-  // Ordered seats for display: picked seat first (if any), then the rest by probability descending,
-  // preserving configured order when probabilities tie or are absent.
-  function orderedSeats(record) {
-    const seats = record?.seats || [];
-    const prob = seat => (number(seat?.probability) == null ? -1 : seat.probability);
-    return seats
-      .map((seat, index) => ({ seat, index, picked: Boolean(record?.picked && seat?.id === record.picked) }))
-      .sort((a, b) => Number(b.picked) - Number(a.picked) || prob(b.seat) - prob(a.seat) || a.index - b.index)
-      .map(item => item.seat);
-  }
-
-  // The seats shown while collapsed, in display order: the picked seat, the next `others` seats,
-  // and any further seat that had a candidate skipped.
-  function visibleSeats(seats, record, others) {
-    let kept = 0;
-    return seats.filter(seat => {
-      if (record?.picked && seat.id === record.picked) return true;
-      if (kept < others) { kept += 1; return true; }
-      return (seat.candidates || []).some(candidate => candidate.status === "skipped");
-    });
-  }
-
   // A seat's candidates in the order the pick went through them: the ones passed over, the one
   // sent first, then its backups (a seat with random candidates keeps its configured order in
   // the record, which is not the order they were tried in).
@@ -137,39 +115,54 @@ window.SeatPickLogic = (() => {
       : L(`交给 ${to}。`, `Went to ${to}.`);
   }
 
-  // "How this one was picked", in order: who asked, what decided, each blocked candidate, then
-  // the pick or what went wrong. Kinds: info, skip, pick, fail.
-  function steps(record, L, cli, now) {
-    const out = [];
-    const seats = record.seats || [];
+  // A running line with no result this long after it was written has ended without one (ADR-0150 §5).
+  const STALE_MS = 120e3;
+  const live = (record, now = Date.now()) => record?.outcome === "running" && now - (number(record.at) ?? 0) < STALE_MS;
+  const ended = (record, now = Date.now()) => record?.outcome === "running" && !live(record, now);
+
+  // The caption while the decision model is still scoring.
+  function runningCaption(record, L, cli) {
     const access = record.access === "read" ? L("只读", "read-only") : L("可写", "write");
-    if (record.host) out.push({ kind: "info", text: L(`${cli(record.host)} 要派一个${access}任务`, `${cli(record.host)} asked for a seat for a ${access} task`) });
-    const seat = pickedSeat(record);
-    if (record.decider && record.outcome === "picked") {
-      const share = percent(seat?.probability);
-      out.push({ kind: "info", text: L(`${deciderName(record.decider)} 给 ${seats.length} 个工位打分，${record.picked} 最高${share ? `（${share}）` : ""}`, `${deciderName(record.decider)} scored ${seats.length} seats; ${record.picked} came first${share ? ` (${share})` : ""}`) });
-    } else if (record.outcome === "picked") {
-      out.push({ kind: "info", text: L(`只看 ${record.picked} 一个工位，没有调用决策模型`, `Only ${record.picked} was in play; no decision model was called`) });
-    } else if (record.outcome === "unavailable") {
-      out.push({ kind: "info", text: L("没有工位有可用的候选，没有调用决策模型", "No seat had a usable candidate; no decision model was called") });
-    }
-    const skips = (list, prefix = "") => list.filter(candidate => candidate.status === "skipped")
-      .map(candidate => ({ kind: "skip", text: `${prefix}${candidateName(candidate, cli)}${L("：", ": ")}${blockedText(candidate, L, now)}` }));
-    if (record.outcome === "picked") {
-      const candidates = seat?.candidates || [];
-      const first = pickedCandidate(record);
-      const backups = candidates.filter(candidate => candidate.status === "backup").length;
-      out.push(...skips(candidates));
-      const target = first ? candidateName(first, cli) : record.picked;
-      out.push({ kind: "pick", text: backups ? L(`先派 ${target}，另有 ${backups} 个备用`, `First ${target}, ${backups} more behind it`) : L(`先派 ${target}`, `First ${target}`) });
-    } else if (record.outcome === "unavailable") {
-      for (const each of orderedSeats(record)) out.push(...skips(each.candidates || [], `${each.id} · `));
-      out.push({ kind: "fail", text: L("没有可用的候选", "No candidate was available") });
-    } else {
-      out.push({ kind: "fail", text: L(`调用 ${deciderName(record.decider) || L("决策模型", "the decision model")} 失败`, `${deciderName(record.decider) || "The decision model"} call failed`), raw: [record.error?.code, record.error?.message].filter(Boolean).join(": ") || null });
-    }
-    return out;
+    const who = record.host ? cli(record.host) : L("boss", "A boss");
+    const count = (record.seats || []).length;
+    const by = deciderName(record.decider) || L("决策模型", "the decision model");
+    return L(`${who} 要派一个${access}任务，${by} 正在给 ${count} 个工位打分…`, `${who} wants a seat for a ${access} task; ${by} is scoring ${count} seats…`);
   }
 
-  return { stamp, resetText, why, blockedText, who, modelText, candidateName, deciderName, pickedSeat, pickedCandidate, percent, orderedSeats, visibleSeats, routeOrder, rerouted, caption, steps };
+  // What the stage shows (ADR-0150 §5): every seat the records of the shown record's mode name
+  // (a pick for a named seat lists only that one, so no single record has them all): the seats the
+  // shown pick looked at first, so its way stays beside the hub, then the rest in the order of the
+  // record that lists the most; each in the state the newest record naming it saw; the
+  // shown record's seats as that pick saw them. A block whose reset has passed reads as free,
+  // except in a replay of an older pick, which shows that pick as it was.
+  function board(records, shown, { replay = false, now = Date.now() } = {}) {
+    const list = records || [];
+    const mode = shown?.mode || list[0]?.mode || null;
+    const same = list.filter(record => record.mode === mode);
+    const sources = same.map((record, index) => ({ record, index }))
+      .sort((a, b) => (b.record.seats || []).length - (a.record.seats || []).length || a.index - b.index)
+      .map(item => item.record);
+    if (shown) sources.unshift(shown);
+    const order = [];
+    for (const record of sources) for (const seat of record.seats || []) if (!order.includes(seat.id)) order.push(seat.id);
+    const free = candidate => ({ ...candidate, status: "backup", reason: null, resets_at: null, by: null });
+    const seats = order.map(id => {
+      const mine = (shown?.seats || []).find(seat => seat.id === id) || null;
+      const seat = mine || same.map(record => (record.seats || []).find(each => each.id === id)).find(Boolean);
+      const picked = Boolean(mine && shown.outcome === "picked" && shown.picked === id);
+      const candidates = (seat.candidates || []).map(candidate => {
+        if (candidate.status === "first" && !picked) return { ...candidate, status: "backup" };
+        const recovered = candidate.status === "skipped" && number(candidate.resets_at) != null && candidate.resets_at <= now;
+        return recovered && !(mine && replay) ? free(candidate) : candidate;
+      });
+      return { id, name: seat.name || id, probability: mine ? seat.probability ?? null : null, candidates, considered: Boolean(mine), picked };
+    });
+    const bosses = [];
+    if (shown?.host) bosses.push(shown.host);
+    for (const record of same) if (record.host && !bosses.includes(record.host)) bosses.push(record.host);
+    const decider = shown?.decider || same.find(record => record.decider)?.decider || null;
+    return { mode, seats, bosses: bosses.slice(0, 3), decider };
+  }
+
+  return { stamp, resetText, why, blockedText, who, modelText, candidateName, deciderName, pickedSeat, pickedCandidate, percent, routeOrder, rerouted, caption, STALE_MS, live, ended, runningCaption, board };
 })();

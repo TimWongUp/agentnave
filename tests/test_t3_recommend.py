@@ -235,6 +235,14 @@ async def test_t3_recommend_passes_full_provider_config_for_cloud_providers(
         seat_recommendation.DecisionModelConfig("typesafe", "jev-latest", None),
         seat_recommendation.DecisionModelConfig("openrouter", "liquid/d1.2-ultra", None),
     ]
+    # Each call announces itself before the model answers, then ends that line by its id.
+    [day] = (tmp_path / "seat-picks").glob("*.jsonl")
+    lines = [json.loads(text) for text in day.read_text(encoding="utf-8").splitlines()]
+    assert [line["outcome"] for line in lines] == ["running", "picked"] * 3
+    for running, picked in zip(lines[::2], lines[1::2], strict=True):
+        assert running["id"] == picked["id"] and running["decider"] == picked["decider"]
+        assert running["picked"] is None and picked["picked"] == "worker-easy"
+        assert {seat["id"] for seat in running["seats"]} == {seat["id"] for seat in picked["seats"]}
 
 
 @pytest.mark.asyncio

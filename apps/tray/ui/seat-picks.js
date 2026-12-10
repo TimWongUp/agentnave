@@ -1,37 +1,64 @@
 "use strict";
 // Seat-pick view of the scoring page (ADR-0150 §5): a read-only look at the service's seat-picks/
 // files through /app/seat-picks. Nothing is called and nothing is written back.
-// Layout after magpie's routing view (MIT, © yetone: internal/gui/assets/plugins/routing): one
-// card with the source → hub → candidates stage and its wires, a caption with the counters, and
-// the dotted step list; no code is copied.
+// After magpie's live routing stage (MIT, © yetone: internal/gui/assets/plugins/routing): bosses →
+// hub → seats with wires between them, a dot that flies the way each pick goes, a caption with
+// the counters over it and a short list of the latest picks under it; no code is copied.
 window.SeatPicks = (() => {
   const { h, L } = AN;
   const Logic = window.SeatPickLogic;
   const SVG = "http://www.w3.org/2000/svg";
-  const EXPAND_KEY = "agentnave.seat-picks.expand";
-  const COLLAPSED_OTHERS = 3;
-  const state = { data: null, failed: false, id: null, picked: false, expandAll: false };
-  try { if (localStorage.getItem(EXPAND_KEY) === "1") state.expandAll = true; } catch { /* collapsed by default */ }
+  const RECENT = 8;
+  const FLIGHT_MS = 650;
+  const state = { data: null, failed: false, id: null, chosen: false, seen: null };
   const ui = {};
+  const anim = { token: 0, phase: null };
   const MODES = () => ({ agn: "AgentNave", t3: "T3 Code" });
-  const ACCESS = () => ({ read: L("只读", "Read"), write: L("可写", "Write") });
   const cli = provider => AN.cliName(provider);
+  const now = () => Date.now();
 
   const records = () => state.data?.records || [];
-  const current = () => records().find(record => record.id === state.id) || null;
-  // The list's mark: the outcome, and whether the pick went around a blocked candidate.
+  const byId = id => records().find(record => record.id === id) || null;
+  const shown = () => byId(state.id);
   const isRerouted = record => (typeof record.rerouted === "boolean" ? record.rerouted : Logic.rerouted(record));
-  const tone = record => (record.outcome === "picked" ? (isRerouted(record) ? "rerouted" : "picked") : record.outcome);
-  const OUTCOME = () => ({ picked: L("已选中", "Picked"), rerouted: L("改道", "Rerouted"), unavailable: L("无可用", "Unavailable"), failed: L("失败", "Failed") });
+  const tone = record => (Logic.live(record, now()) ? "running" : Logic.ended(record, now()) ? "ended"
+    : record.outcome === "picked" ? (isRerouted(record) ? "rerouted" : "picked") : record.outcome);
+  const OUTCOME = () => ({
+    running: L("打分中", "Scoring"), ended: L("没有结果", "No result"), picked: L("已选中", "Picked"),
+    rerouted: L("改道", "Rerouted"), unavailable: L("无可用", "Unavailable"), failed: L("失败", "Failed"),
+  });
+  const reduced = () => Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
+  const canFly = () => !reduced() && !document.hidden && typeof window.requestAnimationFrame === "function";
 
+  // ---- loading and what changed --------------------------------------------------------
+  // The first read only sets the stage. After it, a pick seen running and then finished flies its
+  // second half, one that starts flies to the hub, and one that appears finished flies the whole way.
   async function load() {
+    let data;
     try {
-      state.data = await AN.load("/app/seat-picks");
+      data = await AN.load("/app/seat-picks");
       state.failed = false;
-      if (!state.picked || !current()) state.id = records()[0]?.id || null;
     } catch {
       state.failed = true;
+      return;
     }
+    const before = state.seen;
+    state.data = data;
+    state.seen = new Map(records().map(record => [record.id, record.outcome]));
+    const newest = records()[0] || null;
+    if (before && newest && before.get(newest.id) !== newest.outcome) {
+      state.id = newest.id;
+      state.chosen = false;
+      queue(newest, before.get(newest.id) === "running" ? "finish" : newest.outcome === "running" ? "start" : "full");
+    } else if (!state.chosen || !shown()) {
+      state.id = newest?.id || null;
+      state.chosen = false;
+    }
+  }
+
+  function queue(record, phase) {
+    anim.token += 1;
+    anim.phase = { id: record.id, phase, token: anim.token };
   }
 
   // ---- the stage ----------------------------------------------------------------------
@@ -49,147 +76,205 @@ window.SeatPicks = (() => {
     svg.append(stem, drop);
     return h("span.mark", {}, svg);
   }
-  function node(kind, lead, title, sub, pill) {
-    return h(`div.sp-node.${kind}`, {}, ...(lead ? [lead] : []), h("b", { title }, title),
-      ...(sub ? [h("small", { title: sub }, sub)] : []), ...(pill ? [h("i", {}, pill)] : []));
+  // The decision model's own logo (LobeHub, through the shared avatars), else AgentNave's mark.
+  const deciderMark = decider => (decider && window.Avatars ? Avatars.create("model", decider.source, decider.model, "sp-logo") : brand());
+
+  function bossNode(host, mode) {
+    return h("div.sp-node.sp-boss", { "data-host": host },
+      AN.hostTile(host), h("b", { title: cli(host) }, cli(host)), h("small", {}, MODES()[mode] || ""));
   }
-  function candidateNode(candidate) {
+  function hubNode(view, record) {
+    const running = Logic.live(record, now());
+    // The hub is the decision model, named and drawn as itself; a pick that did not ask it says so.
+    const solo = Boolean(record && !record.decider && !running);
+    const model = Logic.deciderName(view.decider);
+    return h(`div.sp-node.sp-hub${running ? ".busy" : ""}${solo ? ".solo" : ""}`, {},
+      deciderMark(view.decider),
+      h("b", { title: model || "AgentNave" }, model || "AgentNave"),
+      h("small", {}, solo ? L("未调用决策模型", "No decision model") : "AgentNave"),
+      h("i", {}, running ? L("打分中", "Scoring") : L("选位", "Seat pick")));
+  }
+  // A full chip names the model and why it was passed over; a short one only who it is and, when
+  // blocked, when it is back (the rest is in its tooltip).
+  function candidateChip(candidate, record, full) {
     const status = candidate.status;
-    const name = Logic.who(candidate, cli);
     const model = Logic.modelText(candidate);
-    const tail = status === "skipped"
-      ? h("span.sp-cand-why", { title: candidate.reason || "" }, Logic.blockedText(candidate, L))
-      : status === "first" ? h("span.sp-tag", {}, L("先派", "First")) : h("span.sp-backup", {}, L("备用", "Backup"));
-    return h("li.sp-cand", { "data-status": status },
+    const blocked = status === "skipped" ? Logic.blockedText(candidate, L, now()) : "";
+    const back = status === "skipped" ? Logic.resetText(candidate.resets_at, L, now()).split(" · ")[0] || Logic.why(candidate, L) : "";
+    return h("li.sp-cand", { "data-status": status, title: [Logic.who(candidate, cli), model, blocked].filter(Boolean).join(" · ") },
       h("span.sp-dot", { "aria-hidden": "true" }),
-      h("span.sp-cand-who", {}, h("b", { title: name }, name), ...(model ? [h("code", { title: model }, model)] : [])),
-      tail);
+      h("b", {}, Logic.who(candidate, cli)),
+      ...(full && model ? [h("code", {}, model)] : []),
+      ...(status === "skipped" ? [h("span.sp-why", {}, full ? blocked : back)] : []),
+      ...(status === "first" && record?.outcome === "picked" ? [h("span.sp-tag", {}, L("先派", "First"))] : []));
   }
-  function seatNode(seat, record) {
-    const picked = Boolean(record.picked && seat.id === record.picked);
-    const candidates = seat.candidates || [];
-    const skippedCount = candidates.filter(candidate => candidate.status === "skipped").length;
-    const allSkipped = candidates.length > 0 && skippedCount === candidates.length;
-    // With nothing picked, the seats that had no way through show why in place.
-    const expanded = picked || state.expandAll || (record.outcome === "unavailable" && allSkipped);
+  function seatRow(seat, record) {
     const share = Logic.percent(seat.probability);
-    const props = {
-      "data-seat": seat.id,
-      ...(picked ? { "data-picked": "1" } : {}),
-      ...(expanded ? {} : { "data-compact": "1" }),
-      ...(allSkipped ? { "data-all-skipped": "1" } : {}),
-    };
     const meter = [];
-    if (skippedCount && !expanded) meter.push(h("span.sp-skip-count", {}, L(`跳过 ${skippedCount}`, `${skippedCount} skipped`)));
     if (share) {
       const fill = h("span.sp-bar-fill");
       fill.style.width = share;
       meter.push(h("span.sp-bar", { "aria-hidden": "true" }, fill), h("span.sp-pct", {}, share));
     }
-    const head = h("div.sp-seat-head", {},
-      h("b", { title: seat.id }, seat.id),
-      ...(seat.name && seat.name !== seat.id ? [h("span.sp-seat-role", {}, seat.name)] : []),
-      h("span.sp-seat-meter", {}, ...meter));
-    return h("li.sp-seat", props, head, ...(expanded ? [h("ol.sp-cands", {}, ...Logic.routeOrder(candidates).map(candidateNode))] : []));
-  }
-  // Collapsed: the picked seat, the next few by probability and any seat with a skipped
-  // candidate; the rest fold into one row so the steps stay in view.
-  function seatRows(seats, record) {
-    const shown = state.expandAll ? seats : Logic.visibleSeats(seats, record, COLLAPSED_OTHERS);
-    const rows = shown.map(seat => seatNode(seat, record));
-    const hidden = seats.length - shown.length;
-    if (hidden > 0) {
-      const more = h("button.sp-more", { type: "button" }, L(`其余 ${hidden} 个工位`, `${hidden} more seats`));
-      more.addEventListener("click", toggleExpand);
-      rows.push(h("li.sp-more-row", {}, more));
-    }
-    return rows;
-  }
-  function toggleExpand() {
-    state.expandAll = !state.expandAll;
-    try { localStorage.setItem(EXPAND_KEY, state.expandAll ? "1" : "0"); } catch { /* not remembered */ }
-    render();
+    const blocked = seat.candidates.length > 0 && seat.candidates.every(candidate => candidate.status === "skipped");
+    // The picked seat opens in full, and with nothing picked so do the seats that had no way through.
+    const full = seat.picked || (seat.considered && blocked && record?.outcome === "unavailable");
+    return h("li.sp-seat", {
+      "data-seat": seat.id,
+      ...(seat.picked ? { "data-picked": "1" } : {}),
+      ...(seat.considered ? {} : { "data-aside": "1" }),
+      ...(blocked ? { "data-blocked": "1" } : {}),
+      ...(full ? {} : { "data-compact": "1" }),
+    },
+    h("div.sp-seat-head", {},
+      h("span.sp-lamp", { "aria-hidden": "true" }),
+      h("b", { title: seat.id }, seat.name),
+      ...(seat.name !== seat.id ? [h("code", {}, seat.id)] : [])),
+    h("ol.sp-cands", {}, ...Logic.routeOrder(seat.candidates).map(candidate => candidateChip(candidate, record, full))),
+    h("span.sp-meter", {}, ...meter));
   }
 
-  // The wires between the nodes, drawn over the stage once its boxes are laid out: boss to hub,
-  // then hub to each seat row, the picked one solid.
+  // The wires, drawn once the boxes are laid out: each boss to the hub, the hub to each seat.
+  // The shown pick's way is solid; a pick still scoring flows on its boss's wire.
   function drawWires() {
     const stage = ui.stage;
     if (!stage?.isConnected || !stage.getBoundingClientRect || !document.createElementNS) return;
     const box = stage.getBoundingClientRect();
-    const boss = stage.querySelector(".sp-boss")?.getBoundingClientRect();
     const hub = stage.querySelector(".sp-hub")?.getBoundingClientRect();
-    if (!boss || !hub || !box.width) return;
+    if (!hub || !box.width) return;
+    const record = shown();
     const svg = document.createElementNS(SVG, "svg");
     svg.setAttribute("class", "sp-wires");
     svg.setAttribute("aria-hidden", "true");
-    const wire = (from, to, kind) => {
+    const mid = rect => rect.top - box.top + rect.height / 2;
+    const wire = (from, to, kind, key) => {
       const path = document.createElementNS(SVG, "path");
       const bend = Math.max(16, (to.x - from.x) / 2);
       path.setAttribute("d", `M${from.x} ${from.y} C${from.x + bend} ${from.y} ${to.x - bend} ${to.y} ${to.x} ${to.y}`);
-      if (kind) path.setAttribute("class", kind);
+      path.setAttribute("class", kind);
+      path.setAttribute("data-wire", key);
       svg.append(path);
     };
-    const mid = rect => rect.top - box.top + rect.height / 2;
     const hubY = mid(hub);
-    wire({ x: boss.right - box.left, y: mid(boss) }, { x: hub.left - box.left, y: hubY }, "lit");
-    for (const row of stage.querySelectorAll(".sp-seat, .sp-more-row")) {
-      const head = (row.querySelector(".sp-seat-head") || row).getBoundingClientRect();
-      wire({ x: hub.right - box.left, y: hubY }, { x: head.left - box.left, y: mid(head) }, row.dataset.picked ? "lit" : "rest");
+    for (const boss of stage.querySelectorAll(".sp-boss")) {
+      const rect = boss.getBoundingClientRect();
+      const mine = record?.host === boss.dataset.host;
+      wire({ x: rect.right - box.left, y: mid(rect) }, { x: hub.left - box.left, y: hubY },
+        mine ? (Logic.live(record, now()) ? "lit live" : "lit") : "rest", `boss:${boss.dataset.host}`);
+    }
+    for (const row of stage.querySelectorAll(".sp-seat")) {
+      const rect = row.querySelector(".sp-seat-head").getBoundingClientRect();
+      wire({ x: hub.right - box.left, y: hubY }, { x: rect.left - box.left, y: mid(rect) },
+        row.dataset.picked ? "lit" : row.dataset.aside ? "rest aside" : "rest", `seat:${row.dataset.seat}`);
     }
     stage.querySelector(".sp-wires")?.remove();
     stage.prepend(svg);
+    ui.wired = true;
   }
-  const scheduleWires = () => window.requestAnimationFrame?.(drawWires);
+  const scheduleWires = () => window.requestAnimationFrame?.(() => { drawWires(); void runQueued(); });
 
-  function renderDetail(record) {
-    const seats = Logic.orderedSeats(record);
-    const hasCompact = seats.some(seat => seat.id !== record.picked && !(record.outcome === "unavailable" && (seat.candidates || []).every(candidate => candidate.status === "skipped")));
-    const head = h("div.sp-head", {},
-      h("div.sp-what", {},
-        h("b", { title: record.task || "" }, record.task || "—"),
-        h("small", {}, [Logic.stamp(record.at), MODES()[record.mode] || record.mode, ACCESS()[record.access] || record.access].filter(Boolean).join(" · "))));
-    if (hasCompact) {
-      const button = h("button.sp-expand", { type: "button", "aria-expanded": String(state.expandAll) }, state.expandAll ? L("收起", "Collapse") : L("展开", "Expand"));
-      button.addEventListener("click", toggleExpand);
-      head.append(button);
+  // ---- flights ------------------------------------------------------------------------
+  function fly(key, token) {
+    return new Promise(resolve => {
+      const path = ui.stage?.querySelector(`.sp-wires path[data-wire="${key}"]`);
+      if (!path?.getTotalLength || !canFly() || token !== anim.token) { resolve(); return; }
+      const total = path.getTotalLength();
+      const dot = document.createElementNS(SVG, "circle");
+      dot.setAttribute("r", "4.5");
+      dot.setAttribute("class", "sp-pkt");
+      const from = path.getPointAtLength(0);
+      dot.setAttribute("cx", String(from.x));
+      dot.setAttribute("cy", String(from.y));
+      ui.sky.append(dot);
+      const start = performance.now();
+      const step = time => {
+        const k = Math.min(1, Math.max(0, (time - start) / FLIGHT_MS));
+        const eased = k < 0.5 ? 2 * k * k : 1 - (-2 * k + 2) ** 2 / 2;
+        const point = path.getPointAtLength(total * eased);
+        dot.setAttribute("cx", String(point.x));
+        dot.setAttribute("cy", String(point.y));
+        if (k < 1 && token === anim.token) window.requestAnimationFrame(step);
+        else { dot.remove(); resolve(); }
+      };
+      window.requestAnimationFrame(step);
+    });
+  }
+  // A class that plays its animation once each time it is set again.
+  function replay(node, cls) {
+    if (!node) return;
+    node.classList.remove(cls);
+    void node.offsetWidth;
+    node.classList.add(cls);
+  }
+
+  async function runQueued() {
+    const queued = anim.phase;
+    if (!queued || !ui.wired) return;
+    anim.phase = null;
+    const record = byId(queued.id);
+    if (!record || record.id !== state.id) return;
+    const { token } = queued;
+    const stage = ui.stage;
+    const landing = record.outcome === "picked" && queued.phase !== "start";
+    if (landing) stage.classList.add("landing");
+    if (queued.phase !== "finish") {
+      await fly(`boss:${record.host}`, token);
+      if (token !== anim.token) return;
+      replay(stage.querySelector(".sp-hub"), "tick");
     }
-    const host = record.host ? cli(record.host) : L("未知宿主", "Unknown host");
-    const hub = node(record.decider ? "sp-hub" : "sp-hub.solo", brand(), "AgentNave",
-      record.decider ? Logic.deciderName(record.decider) : L("未调用决策模型", "No decision model"), L("选位", "Seat pick"));
+    if (queued.phase === "start") return;
+    if (landing) {
+      await fly(`seat:${record.picked}`, token);
+      if (token !== anim.token) return;
+      stage.classList.remove("landing");
+      const seat = stage.querySelector(`.sp-seat[data-seat="${record.picked}"]`);
+      replay(seat, "arrive");
+      for (const chip of seat?.querySelectorAll('.sp-cand[data-status="skipped"]') || []) replay(chip, "hit");
+    } else {
+      replay(stage.querySelector(".sp-hub"), "hit");
+    }
+  }
+
+  function renderStage(record) {
+    const view = Logic.board(records(), record, { replay: state.chosen, now: now() });
+    ui.wired = false;
+    ui.sky = document.createElementNS ? document.createElementNS(SVG, "svg") : h("span");
+    ui.sky.setAttribute("class", "sp-sky");
+    ui.sky.setAttribute("aria-hidden", "true");
     ui.stage = h("div.sp-stage", {},
-      node("sp-boss", record.host ? AN.hostTile(record.host) : null, host, MODES()[record.mode] || ""),
-      hub,
-      h("ol.sp-seats", {}, ...(seats.length ? seatRows(seats, record) : [h("li.sp-none", {}, record.outcome === "failed" ? L("决策模型没有给出结果", "No answer from the decision model") : L("没有工位", "No seats"))])));
+      h("div.sp-bosses", {}, ...view.bosses.map(host => bossNode(host, view.mode))),
+      hubNode(view, record),
+      h("ol.sp-seats", {}, ...(view.seats.length ? view.seats.map(seat => seatRow(seat, record))
+        : [h("li.sp-none", {}, record?.outcome === "failed" ? L("决策模型没有给出结果", "No answer from the decision model") : L("还没有工位", "No seats yet"))])),
+      ui.sky);
     const counts = state.data?.counts || { picks: 0, rerouted: 0, failed: 0 };
     const stat = (label, value) => h("span.sp-stat", {}, h("b", {}, String(value)), h("span", {}, label));
-    ui.detail.replaceChildren(
-      head,
-      ui.stage,
+    const caption = !record ? ""
+      : Logic.live(record, now()) ? Logic.runningCaption(record, L, cli)
+        : Logic.ended(record, now()) ? L("这次选位没有写下结果。", "This pick ended without a result.")
+          : Logic.caption(record, L, cli);
+    ui.card.replaceChildren(
       h("div.sp-foot", {},
-        h("p.sp-cap", {}, Logic.caption(record, L, cli)),
+        h("p.sp-cap", {}, ...(record?.task ? [h("b", { title: record.task }, record.task)] : []), h("span", {}, caption)),
         h("div.sp-stats", {}, stat(L("选位", "Picks"), counts.picks), stat(L("改道", "Rerouted"), counts.rerouted), stat(L("失败", "Failed"), counts.failed))),
-      h("section.sp-how", {},
-        h("h3", {}, L("这一次是怎么挑的", "How this one was picked")),
-        h("ul.sp-steps", {}, ...Logic.steps(record, L, cli).map(step => h("li", { "data-kind": step.kind },
-          h("span.sp-step-text", {}, step.text),
-          ...(step.raw ? [h("code.sp-raw", {}, step.raw)] : []))))));
+      ui.stage);
     scheduleWires();
   }
 
-  // ---- list ---------------------------------------------------------------------------
-  function renderList() {
-    const sig = records().map(record => `${record.id}|${tone(record)}`).join(",");
-    if (ui.listSig !== sig) {
-      ui.listSig = sig;
-      ui.list.replaceChildren(...records().map(record => h("button.sp-item", { type: "button", "data-id": record.id, title: record.task || "" },
+  // ---- the latest picks under the stage ------------------------------------------------
+  function renderRecent() {
+    const latest = records().slice(0, RECENT);
+    const sig = latest.map(record => `${record.id}|${tone(record)}`).join(",");
+    if (ui.recentSig !== sig) {
+      ui.recentSig = sig;
+      ui.recent.replaceChildren(...latest.map(record => h("button.sp-item", { type: "button", "data-id": record.id, title: record.task || "" },
         h("span.sp-mark", { "data-tone": tone(record), title: OUTCOME()[tone(record)] }),
-        h("span.sp-picked", record.picked ? {} : { "data-empty": "1" }, record.picked || OUTCOME()[tone(record)] || "—"),
         h("span.sp-time", {}, Logic.stamp(record.at)),
         h("span.sp-task", {}, record.task || "—"),
-        ...(tone(record) === "rerouted" || tone(record) === "failed" ? [h("span.sp-flag", { "data-tone": tone(record) }, OUTCOME()[tone(record)])] : []))));
+        h("span.sp-picked", record.picked ? {} : { "data-empty": "1" }, record.picked || OUTCOME()[tone(record)] || "—"),
+        ...(["rerouted", "failed", "ended"].includes(tone(record)) ? [h("span.sp-flag", { "data-tone": tone(record) }, OUTCOME()[tone(record)])] : []))));
     }
-    for (const item of ui.list.querySelectorAll(".sp-item")) item.setAttribute("aria-current", String(item.dataset.id === state.id));
+    for (const item of ui.recent.querySelectorAll(".sp-item")) item.setAttribute("aria-current", String(item.dataset.id === state.id));
     const notes = [];
     if (state.data?.skipped) notes.push(L(`跳过了 ${state.data.skipped} 行损坏的记录`, `${state.data.skipped} damaged lines skipped`));
     if (state.data?.truncated) notes.push(L("记录太多，只读了最近的一部分", "Too many records: only the latest were read"));
@@ -204,13 +289,14 @@ window.SeatPicks = (() => {
     ui.empty.textContent = failed ? L("读取失败", "Could not read") : L("还没有选位记录", "No seat picks yet");
     ui.content.hidden = none || state.data === null;
     if (ui.content.hidden) return;
-    renderList();
-    const record = current();
-    const counts = state.data?.counts || {};
-    const sig = record ? `${record.id}|${state.expandAll ? 1 : 0}|${counts.picks}|${counts.rerouted}|${counts.failed}` : "";
-    if (ui.detailSig !== sig) {
-      ui.detailSig = sig;
-      if (record) renderDetail(record); else ui.detail.replaceChildren();
+    renderRecent();
+    const record = shown();
+    // Blocks lift and running picks go stale by time alone, so the minute is part of what is drawn.
+    const sig = JSON.stringify([record?.id, record && tone(record), state.chosen, state.data?.counts,
+      records().slice(0, 12).map(each => `${each.id}|${each.outcome}`), Math.floor(now() / 60e3)]);
+    if (ui.stageSig !== sig || anim.phase) {
+      ui.stageSig = sig;
+      renderStage(record);
     }
   }
 
@@ -218,24 +304,25 @@ window.SeatPicks = (() => {
   function build(root) {
     ui.root = root;
     ui.note = h("p.sp-note", { hidden: true });
-    ui.list = h("div.sp-list", { role: "list" });
-    ui.detail = h("div.sp-card");
-    ui.listSig = null;
-    ui.detailSig = null;
-    ui.content = h("div.sp-content", { hidden: true },
-      h("div.sp-split", {}, h("div.sp-side", {}, ui.list, ui.note), ui.detail));
+    ui.card = h("div.sp-card");
+    ui.recent = h("div.sp-recent", { role: "list" });
+    ui.recentSig = null;
+    ui.stageSig = null;
+    ui.content = h("div.sp-content", { hidden: true }, ui.card, ui.recent, ui.note);
     ui.empty = h("div.s-empty", { hidden: true });
     root.replaceChildren(ui.empty, ui.content);
-    ui.list.addEventListener("click", event => {
+    ui.recent.addEventListener("click", event => {
       const item = event.target?.closest?.(".sp-item");
-      if (!item) return;
-      state.id = item.dataset.id;
-      state.picked = true;
+      const record = item && byId(item.dataset.id);
+      if (!record) return;
+      state.id = record.id;
+      state.chosen = record.id !== records()[0]?.id;
+      queue(record, record.outcome === "running" ? "start" : "full");
       render();
     });
     ui.resize?.disconnect();
-    ui.resize = window.ResizeObserver ? new ResizeObserver(scheduleWires) : null;
-    ui.resize?.observe(ui.detail);
+    ui.resize = window.ResizeObserver ? new ResizeObserver(() => window.requestAnimationFrame?.(drawWires)) : null;
+    ui.resize?.observe(ui.card);
   }
 
   return { build, load, render };

@@ -10,6 +10,8 @@ use serde_json::{Map, Value, json};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
 
 const DIR: &str = "seat-picks";
 /// Day files looked at per request, newest first; retention keeps far fewer.
@@ -36,7 +38,49 @@ pub(crate) fn request(reader: &Reader, method: &str, path: &str) -> Response {
     if path != "/app/seat-picks" {
         return Response::not_found();
     }
-    Response::json(&list(reader.root()))
+    Response::json(&cached(reader.root()))
+}
+
+/// What the day files look like: their names, sizes and change times. Lines are only appended,
+/// so an unchanged signature means an unchanged answer.
+type Signature = Vec<(String, u64, Option<SystemTime>)>;
+
+/// The last answer and what the folder looked like then: the open view asks every second, and
+/// re-reading up to the byte caps each time would cost far more than looking at the folder.
+static LAST: Mutex<Option<(PathBuf, Signature, Value)>> = Mutex::new(None);
+
+fn signature(root: &Path) -> Signature {
+    let Some(dir) = picks_dir(root) else {
+        return Vec::new();
+    };
+    let mut files: Signature = fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let meta = entry.metadata().ok()?;
+            day_file(&name).then(|| (name, meta.len(), meta.modified().ok()))
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+fn cached(root: &Path) -> Value {
+    let now = signature(root);
+    let mut last = LAST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((at, seen, value)) = last.as_ref()
+        && at == root
+        && *seen == now
+    {
+        return value.clone();
+    }
+    let value = list(root);
+    *last = Some((root.to_path_buf(), now, value.clone()));
+    value
 }
 
 fn picks_dir(root: &Path) -> Option<PathBuf> {
@@ -108,9 +152,16 @@ fn list(root: &Path) -> Value {
     }
     // Days are read newest first and lines newest first, so equal times keep that order.
     records.sort_by(|a: &Value, b: &Value| b["at"].as_u64().cmp(&a["at"].as_u64()));
+    // A pick that asked the decision model has a `running` line and later its result under the
+    // same id: the newest line of an id is the one that counts.
+    let mut seen = std::collections::HashSet::new();
+    records.retain(|record| seen.insert(record["id"].as_str().unwrap_or_default().to_owned()));
     for record in &mut records {
         let rerouted = rerouted(record);
         record["rerouted"] = json!(rerouted);
+        if record["outcome"] == "running" {
+            continue;
+        }
         totals.picks += 1;
         totals.rerouted += u64::from(rerouted);
         totals.failed += u64::from(record["outcome"] == "failed");
@@ -222,7 +273,7 @@ fn record(line: &[u8]) -> Option<Value> {
     let outcome = document
         .get("outcome")?
         .as_str()
-        .filter(|outcome| matches!(*outcome, "picked" | "unavailable" | "failed"))?;
+        .filter(|outcome| matches!(*outcome, "running" | "picked" | "unavailable" | "failed"))?;
     let decider = match document.get("decider") {
         None | Some(Value::Null) => Value::Null,
         Some(decider) => json!({

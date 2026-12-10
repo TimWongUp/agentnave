@@ -1,6 +1,7 @@
 """One line per seat pick in data_root/seat-picks/<local date>.jsonl, for the tray to show
-(ADR-0150). Only the task summary is kept, never the prompt, keys or sign-ins. A failed write
-is logged and never changes the pick."""
+(ADR-0150). A pick that calls the decision model first writes a `running` line and later its
+result under the same id. Only the task summary is kept, never the prompt, keys or sign-ins. A
+failed write is logged and never changes the pick."""
 
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ SEAT_PICKS_DIR = "seat-picks"
 _SUMMARY_MAX = 80
 _LOG = logging.getLogger(__name__)
 
-type Outcome = Literal["picked", "unavailable", "failed"]
+type Outcome = Literal["running", "picked", "unavailable", "failed"]
 type CandidateStatus = Literal["skipped", "first", "backup"]
 type BlockedBy = Literal["quota", "cooldown", "limit", "t3"]
 
@@ -115,16 +116,19 @@ def append(
     seats: Sequence[PickSeat],
     picked: str | None = None,
     error: tuple[str, str] | None = None,
+    pick_id: str | None = None,
     root: Path | None = None,
-) -> None:
-    """Append one pick to today's file; never raises."""
+) -> str:
+    """Append one line to today's file and return its id; never raises. pick_id: the id of the
+    `running` line this result ends."""
     from agentnave.members import data_root
 
+    pick_id = pick_id or uuid.uuid4().hex
     try:
         now = datetime.now(UTC)
         line: SeatPick = {
             "version": 1,
-            "id": uuid.uuid4().hex,
+            "id": pick_id,
             "at": millis(now) or 0,
             "host": host,
             "mode": mode,
@@ -159,3 +163,4 @@ def append(
     except Exception:
         # A record is never worth failing the pick over.
         _LOG.warning("Could not record a seat pick", exc_info=True)
+    return pick_id

@@ -351,3 +351,51 @@ fn bytes_dropped_from_a_cut_line_still_spend_the_budget() {
     assert_eq!(value["truncated"], true);
     assert!(ids(&value).is_empty());
 }
+
+#[test]
+fn a_result_line_replaces_its_running_line_and_running_picks_are_not_counted() {
+    let root = tempfile::tempdir().unwrap();
+    let seats = json!([seat("a", vec![candidate("claude", "backup")])]);
+    let done = json!([seat("a", vec![candidate("claude", "first")])]);
+    write(
+        root.path(),
+        "2026-12-09.jsonl",
+        &[pick("late", 10, "running", None, seats.clone())],
+    );
+    write(
+        root.path(),
+        "2026-12-10.jsonl",
+        &[
+            pick("late", 20, "picked", Some("a"), done.clone()),
+            pick("open", 30, "running", None, seats),
+        ],
+    );
+    let listed = list(root.path());
+    // A result written the next day still ends the running line of the day before.
+    assert_eq!(ids(&listed), ["open", "late"]);
+    assert_eq!(listed["records"][0]["outcome"], "running");
+    assert_eq!(listed["records"][1]["outcome"], "picked");
+    assert_eq!(listed["counts"]["picks"], 1);
+    assert_eq!(listed["skipped"], 0);
+}
+
+#[test]
+fn an_unchanged_folder_answers_from_the_last_read_and_an_append_is_seen() {
+    let root = tempfile::tempdir().unwrap();
+    let seats = json!([seat("a", vec![candidate("claude", "backup")])]);
+    write(
+        root.path(),
+        "2026-12-10.jsonl",
+        &[pick("one", 1, "running", None, seats.clone())],
+    );
+    assert_eq!(ids(&cached(root.path())), ["one"]);
+    let path = root.path().join(DIR).join("2026-12-10.jsonl");
+    let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    std::io::Write::write_all(
+        &mut file,
+        format!("{}\n", pick("two", 2, "running", None, seats)).as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(ids(&cached(root.path())), ["two", "one"]);
+    assert_eq!(signature(root.path()).len(), 1);
+}
