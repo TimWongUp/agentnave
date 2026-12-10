@@ -142,7 +142,7 @@
 | 0148 | [Pi 员工派发改用 RPC 模式并支持运行中插话](0148-pi-runs-over-rpc-with-live-steer.md) | 已接受 | — |
 | 0149 | [决策模型做成通用打分器，供 agent、选工位与记忆分类共用](0149-generic-decision-scorer.md) | 部分修订 | 0150 |
 | 0150 | [记录每次选位并在「打分」页可视化；候选按托盘查到的额度过滤](0150-seat-pick-records-and-quota-aware-candidates.md) | 已接受 | — |
-| 0151 | [通用记忆与 Bot 记忆放在同一个记忆根，由 AgentNave 管理；通用记忆只收用户本人的话，做梦只写通用记忆](0151-shared-memory-and-dreaming.md) | 已接受 | — |
+| 0151 | [通用记忆与 Bot 记忆放在同一个记忆根，由 AgentNave 管理；关于用户的事实只收用户本人的话，做梦只写通用记忆](0151-shared-memory-and-dreaming.md) | 已接受 | — |
 
 ## 已取代或撤销
 
