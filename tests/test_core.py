@@ -1442,6 +1442,9 @@ def test_read_only_tasks_get_the_read_only_instruction(
         def can_answer_questions(self, request: InvocationRequest) -> bool:
             return self._can_ask
 
+        def extra_task_instructions(self, request: InvocationRequest) -> str | None:
+            return None
+
         def prepare(self, request: InvocationRequest) -> InvocationRequest:
             prompts.append(request.prompt)
             return request
@@ -1473,6 +1476,14 @@ def test_adapter_can_answer_questions_declarations(tmp_path: Path) -> None:
 
     claude = get_adapter("claude")
     assert claude.can_answer_questions(InvocationRequest("claude", "task", tmp_path))
+    agy = get_adapter("antigravity")
+    agy_req = InvocationRequest("antigravity", "task", tmp_path)
+    extra = agy.extra_task_instructions(agy_req)
+    assert extra is not None and str(tmp_path) in extra
+    prepared = InvocationManager().prepare(agy_req)
+    assert prepared.stdin is not None
+    assert extra in json.loads(prepared.stdin.decode("utf-8"))["prompt"]
+    assert claude.extra_task_instructions(InvocationRequest("claude", "task", tmp_path)) is None
     agy = get_adapter("antigravity")
     for options in ({"mode": "auto"}, {"dangerously_skip_permissions": True}):
         assert agy.can_answer_questions(

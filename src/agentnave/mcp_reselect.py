@@ -14,6 +14,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from agentnave.account_limits import AccountCapacityError
 from agentnave.host import Host
 from agentnave.members import role_seat
+from agentnave.seat_fallbacks import specialist_fallback_seat
 
 
 def selectable_choices(seat_name: str, host: Host, *, explicit: bool) -> int:
@@ -21,7 +22,12 @@ def selectable_choices(seat_name: str, host: Host, *, explicit: bool) -> int:
     if explicit or not seat_name:
         return 1
     configured = role_seat(seat_name, host)
-    return 1 + len(configured.fallbacks) if configured else 1
+    if not configured:
+        return 1
+    total = 1 + len(configured.fallbacks)
+    if group_fb := specialist_fallback_seat(seat_name, host):
+        total += 1 + len(group_fb[1].fallbacks)
+    return total
 
 
 async def with_reselection[T](start: Callable[[], Awaitable[T]], choices: int) -> T:

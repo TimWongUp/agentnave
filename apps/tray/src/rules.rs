@@ -455,12 +455,29 @@ fn wanted(
                 }
                 None => text_of(&scoped, mode),
             };
+            let codex_reader = group
+                .iter()
+                .any(|app| app.id == "codex" && would_read(app, home).contains(&path));
+            let text = text.map(|text| apply_reader_clauses(text, codex_reader));
             if let Some(text) = text {
                 wanted.push((path, text));
             }
         }
     }
     wanted
+}
+
+/// Insert host-specific clauses only into rule files read by that host (ADR-0151).
+fn apply_reader_clauses(text: String, codex_reader: bool) -> String {
+    if !codex_reader {
+        return text;
+    }
+    let insert = catalog::section("codex_entry_insert");
+    if text.contains(insert) {
+        return text;
+    }
+    const ANCHOR: &str = "- 派活前必须按当前宿主的规则选位。";
+    text.replacen(ANCHOR, &format!("{ANCHOR}{insert}"), 1)
 }
 
 fn append_custom_t3(mut text: String, suffix: &str) -> String {

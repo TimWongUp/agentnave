@@ -48,7 +48,7 @@ description: 通过 AgentNave 会议室开会时使用：用户要求让 Claude 
 - 按 MCP 说明取 `manager_session_id`。宿主确实无原生 ID 时，为这轮聊天生成一个 UUID。只有逐聊天注入才用 `AGENTNAVE_HOST_SESSION_ID`，共享 MCP 配置里不写固定聊天 ID。
 - 工作区沿用首场会议或首项私聊的标题。私聊可省略 `title`，服务取简报首行并截到 48 列。
 - `manager_model` 通常不传。回执 `warnings` 报告读不到 boss 模型时，先核对 `manager_session_id`；确认无误且可信宿主上下文写明了模型才传，不从 CLI 默认配置或组员模型猜测。已启动的任务按回执 `next` 收结果，不重复派发。
-- 属于其他工作区的 `session_id`（含私聊任务与会议席位）、`conversation_id` 和 `group_id` 都会被拒绝，即使显式传了 `provider` 和 `cwd` 也一样；改为在本工作区新开员工或新会议，需要交接来源工作区的结果时先认领再用 `forward` 或 `read_conversation` 带入。
+- 属于其他工作区的 `session_id`、`conversation_id` 和 `group_id` 都会被拒绝；需要交接来源工作区的结果时先认领再用 `forward` 或 `read_conversation` 带入。
 <!-- /shared:boss-session -->
 
 ## 怎么开

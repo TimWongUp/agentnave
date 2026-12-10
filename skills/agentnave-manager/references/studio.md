@@ -15,12 +15,12 @@ AgentNave 把私聊任务和会议室都保存到数据目录（默认 `~/.agent
 
 ## 开会议室
 
-`run_round(title, cwd, prompt, manager_session_id, members?, seats?, order?, review?, isolated?)` 一次新建会议室并启动第 1 轮，返回的 `group_id` 也是会话 ID；只准备会议室时传 `members`、省略 `prompt` 和 `seats`。省略 `members` 和 `seats` 时服务按 App 的开会席位和备选开会、全体答第 1 轮，席位 id 按 App 席位主选 CLI 依次命名（codex、claude、claude-2…），用了备选也不变，续会和 `instructions` 按这些 id 写；App 未配席位或有空位时被拒。之后用 `run_round(group_id, seats, order, prompt, manager_session_id)` 继续，重启后仍可用同一 ID，各席续接自己的原生会话；只能继续本聊天 `manager_session_id` 建的会议室，无归属的旧会议室只读，需新建。
+`run_round(title, cwd, prompt, manager_session_id, members?, seats?, order?, review?, isolated?)` 一次新建会议室并启动第 1 轮，返回的 `group_id` 也是会话 ID；只准备会议室时传 `members`、省略 `prompt` 和 `seats`。省略 `members` 和 `seats` 时服务按 App 开会席位及备选建会，有空位时自动从可用会议默认组员补齐并全体答第 1 轮（席位 id 按主选 CLI 依次命名：codex、claude、claude-2…，用了备选也不变）。之后用 `run_round(group_id, seats, order, prompt, manager_session_id)` 继续，重启后仍可用同一 ID，各席续接自己的原生会话。
 
 - **席位**：每席沿用原生权限和工具、各自 `cwd` 与显式 `provider_options`；席位只共享已提交条目，私密指令只给对应席位。席位参数只能在新建会议时给，可选传有序备选 `fallbacks`（每项 `provider` 与可选 `account`，最多 3 项，开会创建且未显式指定 `model` 时由服务按顺序挑第一个可用候选，实际改用备选时回执附 `seat_fallback`）。并联写代码的席位各用 boss 事先准备好的独立 worktree（席位不能用 `isolation` 新建）。
 - **轮次**：同组同时一轮；`run_round` 保持默认 `wait=false`，先返回 `round_id`，再按回执 `next` 收结果；不自动重试，不设每席截止时间。串联轮只占一个运行名额，但到最后一席启动前（包括等待审核时）一直占着。会议室可跨服务重启继续，运行中的进程和句柄不恢复。
 - **委员会**：两轮 `parallel`，先各自给根因与方案，再看过上一轮公开的答案后补充或修正；boss 汇报结论、共识、保留的异议及如何收敛。用户要求最终收束时再加一轮 `serial`，后发言者在前者基础上回应、收束。
-- **boss 主动开会**（全局规则的档位允许时）：成员和人数都没指定、且 App 席位配齐时省略 `members` 和 `seats`；人数另有指定或席位未配齐时传完整 `members`，保留适用的已配席位与备选（从 `list_members` 的 `meeting` 取），其余由 boss 从会议默认组员里选，App 未配时默认 3 席，不要求不同 CLI 或不同模型。不传 `model` 和 `effort`，派发后核对 `defaults_applied` 与 `seat_fallback`。两轮 `parallel` 后由 boss 综合，仍有实质分歧就在总结里列出分歧和各方理由交用户决定，不另加轮次，也不另派模型裁决。用户点名的人数、成员、轮数优先。
+- **boss 主动开会**（全局规则的档位允许时）：成员和人数都没指定时直接省略 `members` 和 `seats`，由服务按 App 已配席位并从会议默认组员自动补齐；用户另有指定人数或成员时传完整 `members`。不传 `model` 和 `effort`，派发后核对 `defaults_applied` 与 `seat_fallback`。两轮 `parallel` 后由 boss 综合，仍有实质分歧就在总结里列出分歧和各方理由交用户决定，不另加轮次，也不另派模型裁决。用户点名的人数、成员、轮数优先。
 - **主持人**：`run_round(group_id, prompt, manager_session_id)` 不带 `seats` 时，在轮次之间发一条公开发言，不启动组员，也不增加轮次，所有席位下一轮作为数据收到。主持发言可加 `checkpoint=true`。新开或重置的席位从最近的检查点接收增量。在 `instructions` 里单独交付私密信息。
 - **会议总结**：收齐本场轮次终态并处理完审核后，boss 综合各轮写总结，汇报结论、共识与保留的异议；席位列出的待决定项写进总结，随总结交给用户，需要席位补做时下一轮点名。把准备发给用户的总结正文原样写入同一会议：`run_round(group_id, prompt="会议总结\n\n" + 总结正文, manager_session_id=...)`，省略 `seats`。收到保存成功的 `message_id` 后，把同一份总结回复用户；写入失败时如实说明总结未保存到会议。
 
@@ -38,7 +38,7 @@ AgentNave 把私聊任务和会议室都保存到数据目录（默认 `~/.agent
 - **审核**（`review=true`）：成功回答先待审，`wait` 以 `reason=review_needed` 提前返回，席位状态为 `pending_review`；不先裁决，继续 `wait` 会立即返回。读取正文后用 `decide_answers(round_id, {seat_id: "publish"|"private"})` 决定；并联轮全部决定后一次提交，串联轮决定后才轮到下一席。`private` 的回答只在 boss 与该席之间：其他席位看不到，原文保留，App 显示为该席对 boss 的未公开回复；该席下一轮会被告知它的回答没有公开。有待审回答时不能开新轮次或发主持人发言；`cancel` 或服务退出时未决回答按不公开处理。只能公开或不公开原文，不改写答案；需要重答就不公开后再开一轮。
 - **席位失败**：`seat_lost` 表示某席已失败或受阻而其他席仍在跑，只给状态和错误、不交付答案，按 `error` 决定补跑或继续等。席位刚收到 `execution_blocked` 时不急着取消，等下一次结果看是否转为 `seat_lost`。`progress_stalled` 表示该席连续 6 分钟没有实质进展、仍在跑，先 `wait(wait_seconds=0)` 看公开进度，疑似卡死再取消该席并补跑。`background_tasks_pending` 表示该席已写出回答、只剩本轮后台任务，取消该轮时已写出的回答照常提交。不要另开私聊顶替，私聊线程接不回席位。
 - **补跑失败席位**：并联轮还在跑时，等 `seat_lost` 或看到席位 `failed`、`blocked`；若是席位参数配错（如模型名写错），`retry_seats` 沿用该席位建会时的参数会再失败一次，这种情况要新开会议；其余情况排除原因后调用 `run_round(group_id, retry_seats=[席位], manager_session_id=...)`。它沿用本轮的输入和私密指令，仍看不到其他席位本轮的答案，答案记入本轮，线程绑定在该席位上。全员结束后这一轮就不能补跑，也不能用于串联轮：参数无误时在新一轮点名该席，它以新线程从最近的主持检查点补读已提交条目；要保持独立时用私密指令说明。
-- **取消与插话**：可单独 `cancel` 某席的 `invocation_id`，该席本轮记缺席，串联轮继续。被取消的席位不能续接原线程，也不能用 `retry_seats`（它只补跑仍在运行的并联轮里失败或受阻的席位，被取消的会被拒绝）；要引导它，就在下一轮点名该席，把引导写进它的私密指令。
+- **取消与插话**：可单独 `cancel` 某席的 `invocation_id`，该席本轮记缺席，串联轮继续。要引导它，在下一轮点名该席并把引导写进私密指令。
 
 回执保持简短：主持人发言返回条目的 `message_id`，审核返回已保存决定、剩余待审、实际提交的席位和轮次 `status`，失败时另含 `error`。`status=finished` 已完成提交，可直接开始下一轮；`running` 或 `review` 时按回执 `next` 指示的等待方式继续收结果。
 

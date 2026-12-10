@@ -213,6 +213,7 @@ class TaskStartPayload(InvocationFields):
     ]
     seat: NotRequired[str]  # the seat or review role that is native to this host
     message: NotRequired[str]  # what to do instead of waiting, for a native seat
+    native_dispatch: NotRequired[dict[str, object]]  # structured native subagent tool/args
     conversation_id: NotRequired[str]  # absent when nothing started
     access: NotRequired[str | None]  # the declared tier; recorded only, never enforced
     seat_fallback: NotRequired[SeatFallback]

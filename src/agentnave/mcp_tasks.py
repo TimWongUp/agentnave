@@ -17,6 +17,7 @@ from pydantic import Field
 from agentnave import accounts, provider_health
 from agentnave import mcp_runtime as runtime
 from agentnave.account_limits import AccountCapacityError
+from agentnave.adapters import get_adapter
 from agentnave.conversations import (
     Conversations,
     TaskStart,
@@ -87,6 +88,7 @@ from agentnave.seat_recommendation import Recommendation
 from agentnave.store import TaskRecord
 from agentnave.task_isolation import check_resumed_cwd_not_redirected, shares_work_tree
 from agentnave.task_start import (
+    PROVIDER_TASK_INSTRUCTIONS_APPLIED,
     NativeSeat,
     StartArguments,
     add_write_warning,
@@ -192,13 +194,16 @@ def native_seat_payload(
     warnings: list[str] | None = None,
 ) -> TaskStartPayload:
     """Nothing started: the seat is this host's own CLI, so the boss runs it in its subagent."""
+    dispatch, guidance, _unmappable = runtime.native_seat_dispatch(runtime.HOST, model, effort)
     payload: TaskStartPayload = {
         "status": "not_started",
         "reason": "native_seat",
         "seat": seat,
-        "message": runtime.native_seat_guidance(runtime.HOST, model, effort),
+        "message": guidance,
         "next": runtime.NATIVE_SEAT_NEXT,
     }
+    if dispatch is not None:
+        payload["native_dispatch"] = dispatch
     if provider is not None:
         payload["provider"] = provider
     if account is not None:
@@ -241,7 +246,11 @@ def _select_fallback(
     if not configured:
         return None, None
     from agentnave.decision_seats import custom_seat
-    from agentnave.seat_fallbacks import select, unavailable_review_message
+    from agentnave.seat_fallbacks import (
+        select_with_group_fallback,
+        specialist_fallback_seat,
+        unavailable_review_message,
+    )
 
     if is_review_slot(seat_name) and cwd is not None:
         slot = cast(ReviewSlot, seat_name)
@@ -254,7 +263,7 @@ def _select_fallback(
             inherited_from=slot_cfg.inherited_from,
         ):
             raise ValueError(problem)
-    if not configured.fallbacks:
+    if not configured.fallbacks and specialist_fallback_seat(seat_name, runtime.HOST) is None:
         return None, None
     custom = custom_seat(seat_name or "", runtime.HOST)
     randomize = uses_random_candidates(seat_name, runtime.HOST)
@@ -263,7 +272,8 @@ def _select_fallback(
         if randomize and conversations is not None and seat_name
         else ()
     )
-    return select(
+    return select_with_group_fallback(
+        seat_name,
         configured,
         runtime.HOST,
         runtime.task_excluded_providers(),
@@ -312,6 +322,8 @@ async def _acquire_and_start_task(
     launch: TaskLaunch,
     arguments: StartArguments,
     options: dict[str, Any],
+    *,
+    explicit_model: bool = False,
 ) -> tuple[InvocationRequest, TaskStart]:
     provider, cwd = arguments.provider, arguments.cwd
     assert provider is not None and cwd is not None
@@ -400,6 +412,7 @@ async def _acquire_and_start_task(
             board_keys=launch.board_keys,
             reserved_id=reserved_id,
             worker_channel_env=worker_env,
+            explicit_model=explicit_model,
         )
         if reserved_id is not None:
             actual_ws = conversations.records[started.conversation_id].state.manager_session
@@ -506,7 +519,14 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
         try:
             seat = effective_seat(arguments, seat_name, runtime.HOST)
             accounts.resolve(provider, arguments.account)
-            options, seat_applied = apply_seat(seat, provider, provider_options or {})
+            caller_options = dict(provider_options or {})
+            if (
+                session_id is not None
+                and arguments.explicit_model
+                and "model" not in caller_options
+            ):
+                caller_options = arguments.apply_history(caller_options)
+            options, seat_applied = apply_seat(seat, provider, caller_options)
             options = arguments.apply_history(options)
             options, defaults_applied = apply_task_defaults(
                 provider,
@@ -523,10 +543,11 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
                 [(provider, arguments.account, provider_health.model_option(options))],
                 resume=session_id is not None,
             )
+            explicit_model = ("model" in (provider_options or {})) or arguments.explicit_model
             async with _writer_start(ctx, launch.manager_session_id, access):
                 launch = await _auto_isolated(conversations, launch, arguments)
                 request, started = await _acquire_and_start_task(
-                    conversations, launch, arguments, options
+                    conversations, launch, arguments, options, explicit_model=explicit_model
                 )
             if access == "write":
                 isolated = started.isolation
@@ -580,8 +601,15 @@ async def _task_start_payload(
     extra_warnings: list[str] | None = None,
 ) -> TaskStartPayload:
     conversations = _conversations(ctx)
+    exec_request = (
+        replace(request, cwd=Path(started.isolation.cwd))
+        if started.isolation is not None
+        else request
+    )
     if started.isolation is not None and started.isolation.instructions_applied:
         defaults = [*defaults, ISOLATED_APPLIED]
+    if get_adapter(exec_request.provider).extra_task_instructions(exec_request):
+        defaults = [*defaults, PROVIDER_TASK_INSTRUCTIONS_APPLIED]
     payload: TaskStartPayload = {
         **started_payload(started.invocation_id, request, defaults),
         "conversation_id": started.conversation_id,
@@ -616,11 +644,6 @@ async def _task_start_payload(
             warnings.append(
                 "Isolated directory instructions were not added: a path contains control characters."
             )
-    exec_request = (
-        replace(request, cwd=Path(started.isolation.cwd))
-        if started.isolation is not None
-        else request
-    )
     add_write_warning(
         warnings,
         manager,

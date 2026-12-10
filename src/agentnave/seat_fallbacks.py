@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 
 from agentnave import accounts, provider_health, quota_snapshot
 from agentnave.host import Host
+from agentnave.host_choice import native_seat_dispatch
 from agentnave.models import ProviderOption
 from agentnave.orchestration_roles import (
     FallbackStatus,
@@ -20,6 +21,8 @@ from agentnave.orchestration_roles import (
     ProviderName,
     ReviewSeat,
     ReviewSeatStatus,
+    role_catalog,
+    seat_role,
 )
 
 if TYPE_CHECKING:
@@ -34,6 +37,10 @@ ORDERED_FALLBACK_NOTE = (
 RANDOM_CANDIDATE_NOTE = (
     "Configured seat candidate drawn randomly (user setting; do not redispatch)."
 )
+SPECIALIST_FALLBACK_NOTE = (
+    "Specialist seat candidates were unavailable; fell back to same-difficulty general seat "
+    "(user setting; do not redispatch)."
+)
 
 
 class SkippedChoice(TypedDict):
@@ -46,6 +53,7 @@ class SkippedChoice(TypedDict):
 class SeatFallback(TypedDict):
     position: int
     skipped: list[SkippedChoice]
+    fallback_seat: NotRequired[str]
     random: NotRequired[Literal[True]]
     note: str
 
@@ -53,6 +61,29 @@ class SeatFallback(TypedDict):
 def choose_index(count: int) -> int:
     """Uniform random index in range(count); separated so tests can fix draws."""
     return random.randrange(count)
+
+
+def specialist_fallback_seat(seat_name: str | None, host: Host) -> tuple[str, ReviewSeat] | None:
+    """Same-difficulty general seat for an enabled specialist seat (ADR-0151 §2); never crosses
+    difficulty tiers and never resurrects a disabled specialist group."""
+    from agentnave.members import role_seat, visible_role_groups
+
+    name = (seat_name or "").strip()
+    role_def = seat_role(name)
+    if role_def is None or role_def.fallback_group is None:
+        return None
+    visible = visible_role_groups(host)
+    if role_def.group not in visible or role_def.fallback_group not in visible:
+        return None
+    fallback_role = next(
+        (role for role in role_catalog() if role.group == role_def.fallback_group), None
+    )
+    if fallback_role is None:
+        return None
+    difficulty = name.rpartition("-")[2]
+    fallback_name = f"{fallback_role.seat_prefix}-{difficulty}"
+    fallback_seat = role_seat(fallback_name, host)
+    return (fallback_name, fallback_seat) if fallback_seat is not None else None
 
 
 def statuses[Role: str](
@@ -84,6 +115,13 @@ def statuses[Role: str](
                     item.available = False
                     item.reason = IMAGE_HOST_CLI_REASON
                     item.native = None
+        for choice, item in zip(choices, items, strict=True):
+            if item.reason is None and item.native:
+                _, _, unmappable = native_seat_dispatch(host, choice.model, choice.effort or None)
+                if unmappable is not None:
+                    item.available = False
+                    item.reason = unmappable
+                    item.native = None
         position = next((i for i, item in enumerate(items) if item.reason is None), 0)
         selected = items[position].model_copy(deep=True)
         selected.fallback_position = position or None
@@ -105,20 +143,17 @@ def statuses[Role: str](
     return result
 
 
-def select(
+def _evaluate_seat_choices(
     seat: ReviewSeat,
     host: Host,
     excluded: frozenset[str],
-    provider: ProviderName | None = None,
     *,
     image: bool = False,
     randomize: bool = False,
     in_use: Collection[tuple[str, str | None, str]] = (),
     randrange: Callable[[int], int] | None = None,
-) -> tuple[ReviewSeat, SeatFallback | None]:
-    """Pick a usable configured choice; leave failures to the existing dispatch path."""
-    if provider is not None:
-        return seat, None
+) -> tuple[ReviewSeat | None, SeatFallback | None, list[SkippedChoice]]:
+    """Evaluate a seat's configured choices; return (picked | None, receipt, skipped)."""
     from agentnave.account_limits import full_accounts
     from agentnave.adapters import get_adapter
     from agentnave.members import (
@@ -148,6 +183,10 @@ def select(
         )["seat"]
         if image and accounts.is_host_account(host, choice.provider, choice.account):
             status.reason = IMAGE_HOST_CLI_REASON
+        elif status.reason is None and status.native:
+            _, _, unmappable = native_seat_dispatch(host, choice.model, choice.effort or None)
+            if unmappable is not None:
+                status.reason = unmappable
         if status.reason is None:
             if not randomize:
                 receipt = (
@@ -155,7 +194,7 @@ def select(
                     if index
                     else None
                 )
-                return choice, receipt
+                return choice, receipt, skipped
             usable.append((index, choice))
         else:
             skip = SkippedChoice(provider=choice.provider, model=choice.model, reason=status.reason)
@@ -163,7 +202,7 @@ def select(
                 skip["account"] = choice.account
             skipped.append(skip)
     if not usable:
-        return seat, None
+        return None, None, skipped
     if len(usable) == 1:
         index, choice = usable[0]
         return (
@@ -171,12 +210,86 @@ def select(
             SeatFallback(position=index, skipped=skipped, note=ORDERED_FALLBACK_NOTE)
             if index
             else None,
+            skipped,
         )
     busy = set(in_use)
     pool = [item for item in usable if item[1].key() not in busy] or usable
     index, choice = pool[0] if len(pool) == 1 else pool[(randrange or choose_index)(len(pool))]
-    return choice, SeatFallback(
-        position=index, skipped=skipped, random=True, note=RANDOM_CANDIDATE_NOTE
+    return (
+        choice,
+        SeatFallback(position=index, skipped=skipped, random=True, note=RANDOM_CANDIDATE_NOTE),
+        skipped,
+    )
+
+
+def select(
+    seat: ReviewSeat,
+    host: Host,
+    excluded: frozenset[str],
+    provider: ProviderName | None = None,
+    *,
+    image: bool = False,
+    randomize: bool = False,
+    in_use: Collection[tuple[str, str | None, str]] = (),
+    randrange: Callable[[int], int] | None = None,
+) -> tuple[ReviewSeat, SeatFallback | None]:
+    """Pick a usable configured choice; leave failures to the existing dispatch path."""
+    if provider is not None:
+        return seat, None
+    chosen, receipt, _skipped = _evaluate_seat_choices(
+        seat,
+        host,
+        excluded,
+        image=image,
+        randomize=randomize,
+        in_use=in_use,
+        randrange=randrange,
+    )
+    return (chosen, receipt) if chosen is not None else (seat, None)
+
+
+def select_with_group_fallback(
+    seat_name: str | None,
+    seat: ReviewSeat,
+    host: Host,
+    excluded: frozenset[str],
+    *,
+    image: bool = False,
+    randomize: bool = False,
+    in_use: Collection[tuple[str, str | None, str]] = (),
+    randrange: Callable[[int], int] | None = None,
+) -> tuple[ReviewSeat | None, SeatFallback | None]:
+    """Pick a usable choice of seat, or fall back to its same-difficulty general group (ADR-0151 §2)."""
+    chosen, receipt, skipped = _evaluate_seat_choices(
+        seat,
+        host,
+        excluded,
+        image=image,
+        randomize=randomize,
+        in_use=in_use,
+        randrange=randrange,
+    )
+    if chosen is not None:
+        return chosen, receipt
+    group_fb = specialist_fallback_seat(seat_name, host)
+    if group_fb is None:
+        return None, None
+    fallback_name, fallback_seat = group_fb
+    fb_chosen, _fb_receipt, fb_skipped = _evaluate_seat_choices(
+        fallback_seat,
+        host,
+        excluded,
+        image=False,
+        randomize=False,
+    )
+    if fb_chosen is None:
+        return None, None
+    all_skipped = [*skipped, *fb_skipped]
+    return fb_chosen, SeatFallback(
+        position=len(all_skipped),
+        fallback_seat=fallback_name,
+        skipped=all_skipped,
+        note=SPECIALIST_FALLBACK_NOTE,
     )
 
 

@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from collections import Counter
 from pathlib import Path
-from typing import Annotated, Literal, NotRequired, TypedDict
+from typing import Annotated, Literal, NotRequired, TypedDict, cast, get_args
 
 from mcp.server.mcpserver.context import Context
 from mcp.server.mcpserver.exceptions import ToolError
@@ -49,6 +48,7 @@ from agentnave.members import (
     MemberFileError,
     PermissionFile,
     PermissionFileError,
+    ProviderName,
     SettingsFileError,
     app_meeting,
     apply_member,
@@ -56,11 +56,16 @@ from agentnave.members import (
     read_members,
     read_permissions,
 )
-from agentnave.models import ProviderOption
+from agentnave.models import InvocationRequest, ProviderOption
 from agentnave.orchestration_roles import MeetingSeatChoice
-from agentnave.seat_fallbacks import SeatFallback, select_meeting_choice
+from agentnave.seat_fallbacks import (
+    SeatFallback,
+    _discussion_choice_state,  # pyright: ignore[reportPrivateUsage]
+    select_meeting_choice,
+)
 from agentnave.store import BOT_ROOM_HOST
 from agentnave.task_start import (
+    PROVIDER_TASK_INSTRUCTIONS_APPLIED,
     READ_ONLY_APPLIED,
 )
 from agentnave.transport.references import ForwardMode, ForwardSpecs
@@ -216,13 +221,25 @@ def _check_isolated_options(members: list[GroupSeatSpec]) -> None:
 
 
 APP_MEETING_APPLIED = "members (App meeting seats)"
+APP_MEETING_AUTOFILL_APPLIED = "seat (auto-filled from discussion members)"
 _NO_APP_MEETING = (
     "members was omitted but the App has no meeting seats for this host; pass members."
 )
 
 
-def _app_members(host: Host) -> list[GroupSeatSpec]:
-    """The App's meeting seats as seat specs, ids from each configured primary CLI in order."""
+def _discussion_candidates(document: MemberFile | None) -> list[ProviderName]:
+    if document is not None and "discussion" in document.modes:
+        return list(document.modes["discussion"])
+    if document is not None and (document.clis or document.modes):
+        seen: list[ProviderName] = list(document.clis)
+        for entries in document.modes.values():
+            seen.extend(provider for provider in entries if provider not in seen)
+        return seen
+    return list(cast(tuple[ProviderName, ...], get_args(ProviderName.__value__)))
+
+
+def _app_members(host: Host, root: Path) -> tuple[list[GroupSeatSpec], frozenset[str]]:
+    """The App's meeting seats as seat specs; unset slots auto-fill from usable discussion members."""
     try:
         meeting = app_meeting(host)
         saved = accounts.read_accounts()
@@ -233,9 +250,7 @@ def _app_members(host: Host) -> list[GroupSeatSpec]:
     registered = accounts.ids_by_provider(saved.accounts if saved is not None else ())
     configured = [
         seat for seat in meeting.seats if seat is not None and meeting_seat_set(seat, registered)
-    ]
-    if not configured:
-        raise ToolError(_NO_APP_MEETING)
+    ][: meeting.count]
     used: Counter[str] = Counter()
     specs: list[GroupSeatSpec] = []
     for seat in configured:
@@ -249,18 +264,83 @@ def _app_members(host: Host) -> list[GroupSeatSpec]:
                 fallbacks=list(seat.fallbacks),
             )
         )
-    if unset := meeting.count - len(specs):
-        listed = json.dumps(
-            [spec.model_dump(exclude_defaults=True) for spec in specs],
-            ensure_ascii=False,
-            separators=(",", ":"),
+    unset = meeting.count - len(specs)
+    if unset <= 0:
+        return specs, frozenset()
+    try:
+        document = read_members()
+        permissions = read_permissions()
+        health = provider_health.active(root)
+    except (MemberFileError, PermissionFileError) as exc:
+        raise ToolError(str(exc)) from exc
+
+    def _installed(provider: str) -> bool:
+        return get_adapter(provider).is_installed()
+
+    usable: list[ProviderName] = []
+    for provider in _discussion_candidates(document):
+        _, _, _, _, reason = _discussion_choice_state(
+            MeetingSeatChoice(provider=provider),
+            {},
+            document=document,
+            permissions=permissions,
+            excluded=runtime.EXCLUDED_PROVIDERS,
+            installed=_installed,
+            health=health,
         )
+        if reason is None:
+            usable.append(provider)
+    if not usable:
         raise ToolError(
-            f"members was omitted but {unset} of the App's {meeting.count} meeting seats are "
-            f"unset. Pass members with these complete seat specs plus {unset} seats of your "
-            f"choice: {listed}"
+            f"members was omitted and {unset} of the App's {meeting.count} meeting seats are "
+            "unset, but no usable discussion member is available; pass members."
         )
-    return specs
+    try:
+        remaining_slots, _limits = account_limits.bucket_remaining_slots(
+            [
+                *((spec.provider, spec.account) for spec in specs),
+                *((provider, None) for provider in usable),
+            ]
+        )
+    except SettingsFileError as exc:
+        raise ToolError(str(exc)) from exc
+    for spec in specs:
+        try:
+            bucket = (spec.provider, accounts.concurrency_bucket(spec.provider, spec.account))
+        except (OSError, ValueError):
+            continue
+        if (rem := remaining_slots.get(bucket)) is not None and rem > 0:
+            remaining_slots[bucket] = rem - 1
+    autofilled: set[str] = set()
+    for _ in range(unset):
+        pick: tuple[ProviderName, tuple[str, str]] | None = None
+        best_rank: tuple[int, int] | None = None
+        for idx, provider in enumerate(usable):
+            try:
+                bucket = (provider, accounts.concurrency_bucket(provider, None))
+            except (OSError, ValueError):
+                continue
+            rem = remaining_slots.get(bucket)
+            if rem is not None and rem <= 0:
+                continue
+            rank = (used[provider], idx)
+            if best_rank is None or rank < best_rank:
+                best_rank = rank
+                pick = (provider, bucket)
+        if pick is None:
+            raise ToolError(
+                f"members was omitted and {unset} of the App's {meeting.count} meeting seats are "
+                "unset, but no discussion member has remaining concurrency capacity; pass members."
+            )
+        provider, bucket = pick
+        if (rem := remaining_slots.get(bucket)) is not None:
+            remaining_slots[bucket] = rem - 1
+        used[provider] += 1
+        number = used[provider]
+        seat_id = provider if number == 1 else f"{provider}-{number}"
+        autofilled.add(seat_id)
+        specs.append(GroupSeatSpec(id=seat_id, provider=provider))
+    return specs, frozenset(autofilled)
 
 
 def _open_show(
@@ -274,6 +354,7 @@ def _open_show(
     dispatch_seats: list[str] | None = None,
     *,
     app_members: bool = False,
+    autofilled_seats: frozenset[str] = frozenset(),
 ) -> tuple[str, list[GroupSeatPayload]]:
     if isolated:
         _check_isolated_options(members)
@@ -336,6 +417,20 @@ def _open_show(
     ).state
     opened: list[GroupSeatPayload] = []
     for seat in state.seats:
+        seat_cwd = Path(seat.cwd)
+        provider_instructions_applied = False
+        if seat_cwd.is_absolute() and seat_cwd.is_dir():
+            probe_req = InvocationRequest(
+                provider=seat.provider,
+                prompt="-",
+                cwd=seat_cwd,
+                provider_options=seat.provider_options,
+                read_only=seat.access == "read",
+                account=seat.account,
+            )
+            provider_instructions_applied = bool(
+                get_adapter(seat.provider).extra_task_instructions(probe_req)
+            )
         item: GroupSeatPayload = {
             "id": seat.id,
             "identity": seat_identity(state, seat.id, current=True),
@@ -351,8 +446,10 @@ def _open_show(
             "access": seat.access,
             "defaults_applied": [
                 *([APP_MEETING_APPLIED] if app_members else []),
+                *([APP_MEETING_AUTOFILL_APPLIED] if seat.id in autofilled_seats else []),
                 *defaults[seat.id],
                 *([READ_ONLY_APPLIED] if seat.access == "read" else []),
+                *([PROVIDER_TASK_INSTRUCTIONS_APPLIED] if provider_instructions_applied else []),
             ],
         }
         if seat.account is not None:
@@ -485,7 +582,8 @@ async def run_round(
     sessions across rounds/restarts and automatically share committed entries.
     New: title required. Omit members to use the App's meeting seats and fallbacks; seat ids come
     from each seat's configured primary CLI in order (codex, claude, claude-2…), even when a
-    fallback runs it. Refused when the App has no meeting seats or leaves one unset. On creation
+    fallback runs it. Unset App seats auto-fill from usable discussion members (refused only when
+    the App has no meeting configured or no usable discussion member exists). On creation
     with a prompt, omitting both members and seats starts round 1 with every App seat; with
     explicit members or on an existing meeting, omitted seats posts a remark; explicit [] posts a
     remark; omit prompt to only create.
@@ -519,8 +617,9 @@ async def run_round(
         return await waited_dispatch(payload, round_id, wait, manager_session_id, ctx)
     new = group_id is None
     app_members = new and members is None and seats is None and prompt is not None
+    autofilled_seats: frozenset[str] = frozenset()
     if app_members and title and title.strip():
-        members = _app_members(conversations.host)
+        members, autofilled_seats = _app_members(conversations.host, conversations.root)
         seats = [seat.id for seat in members]
     seats = seats or []
     if new:
@@ -561,6 +660,7 @@ async def run_round(
                 manager_session_id,
                 seats,
                 app_members=app_members,
+                autofilled_seats=autofilled_seats,
             )
         except (MemberFileError, PermissionFileError) as exc:
             raise ToolError(str(exc)) from exc
