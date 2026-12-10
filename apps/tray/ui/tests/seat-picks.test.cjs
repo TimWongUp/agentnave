@@ -29,6 +29,7 @@ test("reset times read as a person says them, and reasons in the page's language
   assert.equal(logic.resetText(new Date(2026, 11, 11, 9, 0).getTime(), zh, now), "明天 09:00 恢复 · 还有 21 小时");
   assert.equal(logic.resetText(new Date(2026, 11, 20, 9, 0).getTime(), zh, now), "12-20 09:00 恢复 · 还有 237 小时");
   assert.equal(logic.resetText(undefined, zh, now), "");
+  assert.equal(logic.resetText(new Date(2026, 11, 9, 23, 0).getTime(), zh, now), "12-09 23:00 已恢复");
 
   const quota = cand("codex", "gpt-6", "skipped", { reason: "quota exhausted (weekly) until 2026-12-11T23:01:00Z", resets_at: at, by: "quota" });
   assert.equal(logic.why(quota, zh), "每周额度用尽");

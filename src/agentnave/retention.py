@@ -406,6 +406,9 @@ def _sweep_scores(root: Path, now: float, days: int | None, stopped: Callable[[]
     return removed
 
 
+_DAY_FILE = re.compile(r"\d{4}-\d{2}-\d{2}\.jsonl")
+
+
 def _sweep_seat_picks(root: Path, now: float) -> None:
     """Delete whole day files of seat picks older than a week, whatever the history retention:
     they are a pick log, not history (ADR-0150)."""
@@ -414,7 +417,7 @@ def _sweep_seat_picks(root: Path, now: float) -> None:
         return
     cutoff = now - SEAT_PICKS_KEEP_DAYS * _INTERVAL
     for entry in folder.iterdir():
-        if entry.suffix != ".jsonl":
+        if not _DAY_FILE.fullmatch(entry.name):
             continue
         try:
             info = entry.lstat()

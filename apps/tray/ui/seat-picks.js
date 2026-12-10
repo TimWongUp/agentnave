@@ -233,7 +233,9 @@ window.SeatPicks = (() => {
       state.picked = true;
       render();
     });
-    window.ResizeObserver && new ResizeObserver(scheduleWires).observe(ui.detail);
+    ui.resize?.disconnect();
+    ui.resize = window.ResizeObserver ? new ResizeObserver(scheduleWires) : null;
+    ui.resize?.observe(ui.detail);
   }
 
   return { build, load, render };

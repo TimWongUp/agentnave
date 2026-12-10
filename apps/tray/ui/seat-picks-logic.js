@@ -18,15 +18,15 @@ window.SeatPickLogic = (() => {
   // When a blocked candidate is free again, as a person says it: 「周六 07:01 恢复 · 还有 43 小时」.
   function resetText(ms, L, now = Date.now()) {
     if (number(ms) == null) return "";
+    if (ms <= now) return L(`${stamp(ms)} 已恢复`, `back since ${stamp(ms)}`);
     const date = new Date(ms);
     const days = Math.round((startOfDay(ms) - startOfDay(now)) / 86400e3);
-    const day = days <= 0 ? L("今天", "today")
+    const day = days === 0 ? L("今天", "today")
       : days === 1 ? L("明天", "tomorrow")
         : days < 7 ? L(...WEEKDAYS[date.getDay()])
           : `${date.getMonth() + 1}-${pad(date.getDate())}`;
     const hours = (ms - now) / 3600e3;
-    const left = hours <= 0 ? ""
-      : hours < 1 ? L(`还有 ${Math.max(1, Math.round(hours * 60))} 分钟`, `${Math.max(1, Math.round(hours * 60))}m left`)
+    const left = hours < 1 ? L(`还有 ${Math.max(1, Math.round(hours * 60))} 分钟`, `${Math.max(1, Math.round(hours * 60))}m left`)
         : L(`还有 ${Math.round(hours)} 小时`, `${Math.round(hours)}h left`);
     return [L(`${day} ${clock(date)} 恢复`, `back ${day} ${clock(date)}`), left].filter(Boolean).join(" · ");
   }
