@@ -284,7 +284,7 @@ fn a_day_file_over_the_cap_keeps_its_newest_lines() {
     let mut file = open_plain(&path).unwrap();
     // Room for a little over three lines: the cut line before them is dropped.
     let limit = (lines[49].len() as u64 + 1) * 3 + 10;
-    let bytes = newest_bytes(&mut file, length, limit).unwrap();
+    let (bytes, _) = newest_bytes(&mut file, length, limit).unwrap();
     let mut totals = Totals::default();
     let kept: Vec<String> = parse_lines(&bytes, &mut totals)
         .iter()
@@ -301,11 +301,53 @@ fn a_pick_naming_no_seat_is_a_damaged_line() {
         root.path(),
         "2026-12-10.jsonl",
         &[
-            pick("bad", 2, "picked", None, json!([])),
+            pick("bad", 3, "picked", None, json!([])),
+            pick("blank", 2, "picked", Some(""), json!([])),
             pick("good", 1, "picked", Some("a"), json!([])),
         ],
     );
     let value = list(root.path());
     assert_eq!(ids(&value), ["good"]);
-    assert_eq!(value["skipped"], 1);
+    assert_eq!(value["skipped"], 2);
+}
+
+#[test]
+fn a_window_starting_on_a_line_keeps_it() {
+    let root = tempfile::tempdir().unwrap();
+    let lines: Vec<String> = (0..10)
+        .map(|n| pick(&format!("p{n}"), n, "picked", Some("a"), json!([])))
+        .collect();
+    write(root.path(), "2026-12-10.jsonl", &lines);
+    let path = root.path().join(DIR).join("2026-12-10.jsonl");
+    let length = fs::metadata(&path).unwrap().len();
+    let mut file = open_plain(&path).unwrap();
+    let limit = (lines[8].len() + lines[9].len() + 2) as u64;
+    let (bytes, read) = newest_bytes(&mut file, length, limit).unwrap();
+    let mut totals = Totals::default();
+    assert_eq!(parse_lines(&bytes, &mut totals).len(), 2);
+    assert_eq!(read, limit + 1);
+}
+
+#[test]
+fn bytes_dropped_from_a_cut_line_still_spend_the_budget() {
+    let root = tempfile::tempdir().unwrap();
+    // Newer days hold one line too long for a read, so every read is cut and keeps nothing;
+    // together they spend the whole budget, and the oldest day is not read at all.
+    let long = "x".repeat((MAX_FILE_BYTES as usize) + 10);
+    let days = MAX_TOTAL_BYTES / MAX_FILE_BYTES;
+    for day in 1..=days {
+        write(
+            root.path(),
+            &format!("2026-12-0{day}.jsonl"),
+            std::slice::from_ref(&long),
+        );
+    }
+    write(
+        root.path(),
+        "2026-11-30.jsonl",
+        &[pick("old", 1, "picked", Some("a"), json!([]))],
+    );
+    let value = list(root.path());
+    assert_eq!(value["truncated"], true);
+    assert!(ids(&value).is_empty());
 }

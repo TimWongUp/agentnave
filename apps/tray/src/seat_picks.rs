@@ -94,10 +94,11 @@ fn list(root: &Path) -> Value {
             };
             let length = file.metadata().map_or(0, |meta| meta.len());
             let limit = budget.min(MAX_FILE_BYTES);
-            let Some(bytes) = newest_bytes(&mut file, length, limit) else {
+            let Some((bytes, read)) = newest_bytes(&mut file, length, limit) else {
                 continue;
             };
-            budget = budget.saturating_sub(bytes.len() as u64);
+            // What was read counts, kept or not, so a cut line cannot reopen the budget.
+            budget = budget.saturating_sub(read.max(1));
             totals.truncated |= length > limit;
             // Within a day the newest line is the last one.
             let mut day = parse_lines(&bytes, &mut totals);
@@ -123,13 +124,17 @@ fn list(root: &Path) -> Value {
     })
 }
 
-/// The last `limit` bytes of a day file: lines are appended, so the newest records are at its
-/// end. A cut first line is dropped rather than read as a damaged record.
-fn newest_bytes(file: &mut fs::File, length: u64, limit: u64) -> Option<Vec<u8>> {
+/// The complete lines in the last `limit` bytes of a day file, and how many bytes were read:
+/// lines are appended, so the newest records are at its end. The byte before the window is read
+/// too, so a window that starts exactly on a line keeps that line and a cut one is dropped
+/// rather than read as a damaged record.
+fn newest_bytes(file: &mut fs::File, length: u64, limit: u64) -> Option<(Vec<u8>, u64)> {
     let start = length.saturating_sub(limit);
-    file.seek(SeekFrom::Start(start)).ok()?;
+    let from = start.saturating_sub(1);
+    file.seek(SeekFrom::Start(from)).ok()?;
     let mut bytes = Vec::new();
-    file.take(limit).read_to_end(&mut bytes).ok()?;
+    file.take(length - from).read_to_end(&mut bytes).ok()?;
+    let read = bytes.len() as u64;
     if start > 0 {
         let cut = bytes
             .iter()
@@ -137,7 +142,7 @@ fn newest_bytes(file: &mut fs::File, length: u64, limit: u64) -> Option<Vec<u8>>
             .map_or(bytes.len(), |at| at + 1);
         bytes.drain(..cut);
     }
-    Some(bytes)
+    Some((bytes, read))
 }
 
 /// Records from the complete lines of `bytes`; a trailing partial line is still being
@@ -241,7 +246,7 @@ fn record(line: &[u8]) -> Option<Value> {
         .collect::<Option<Vec<Value>>>()?;
     let picked = text_or_null(&document, "picked", MAX_ID_CHARS);
     // A pick that names no seat is as damaged as a missing field.
-    if outcome == "picked" && picked.is_null() {
+    if outcome == "picked" && picked.as_str().is_none_or(str::is_empty) {
         return None;
     }
     let mut out = Map::new();
