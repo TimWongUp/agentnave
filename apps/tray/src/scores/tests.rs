@@ -444,6 +444,12 @@ fn ranges_are_single_bounded_and_cut_to_the_response_cap() {
         assert_eq!(span(Some(bad), 1000), None, "{bad}");
     }
     assert_eq!(span(None, 0), None);
+    // A start near the top of u64 does not overflow when cut to the cap.
+    let start = u64::MAX - 10;
+    assert_eq!(
+        span(Some(&format!("bytes={start}-")), u64::MAX),
+        Some((start, u64::MAX - 1))
+    );
 }
 
 /// A video row whose `file` records `clip` as it is now, and a reader over that data root.
@@ -525,6 +531,7 @@ fn a_recorded_video_is_served_in_ranges_from_disk() {
     let head = request(&reader, "HEAD", &path, None, Some("bytes=0-"));
     assert_eq!(head.status, 206);
     assert!(head.body.is_empty());
+    assert_eq!(header(&head, "Content-Length"), Some("10000"));
     let refused = request(&reader, "GET", &path, None, Some("bytes=20000-"));
     assert_eq!(refused.status, 416);
     assert_eq!(header(&refused, "Content-Range"), Some("bytes */10000"));
@@ -640,4 +647,82 @@ fn another_file_in_the_same_place_or_a_link_is_refused() {
     fs::rename(&real, &moved).unwrap();
     std::os::unix::fs::symlink(&moved, &real).unwrap();
     assert_eq!(get(&reader), 409);
+}
+
+#[test]
+fn the_mtime_is_compared_in_whole_seconds() {
+    use std::time::{Duration, UNIX_EPOCH};
+    let place = tempfile::tempdir().unwrap();
+    let clip = place.path().join("clip.mp4");
+    fs::write(&clip, b"0123456789").unwrap();
+    let set = |at: Duration| {
+        File::options()
+            .write(true)
+            .open(&clip)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + at)
+            .unwrap();
+    };
+    set(Duration::new(1_700_000_000, 100));
+    let root = tempfile::tempdir().unwrap();
+    let reader = video_fixture(root.path(), &clip, "v");
+    let get = || request(&reader, "GET", &media_path("v"), None, None).status;
+    // Only the sub-second digits moved: the same file.
+    set(Duration::new(1_700_000_000, 900_000_000));
+    assert_eq!(get(), 206);
+    set(Duration::new(1_700_000_001, 100));
+    assert_eq!(get(), 409);
+}
+
+#[test]
+fn a_found_record_is_remembered_and_a_missing_one_is_not() {
+    let place = tempfile::tempdir().unwrap();
+    let clip = place.path().join("clip.mp4");
+    fs::write(&clip, b"0123456789").unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let reader = video_fixture(root.path(), &clip, "v");
+    let get = |object: &str| request(&reader, "GET", &media_path(object), None, None).status;
+    assert_eq!(get("v"), 206);
+    assert_eq!(get("late"), 404);
+    // The results now hold "late" and no longer "v": "v" is served from memory, and the miss
+    // for "late" was not remembered.
+    video_fixture(root.path(), &clip, "late");
+    assert_eq!(get("late"), 206);
+    assert_eq!(get("v"), 206);
+    // A remembered record is still checked against the file on every request.
+    fs::write(&clip, b"0123456789-longer").unwrap();
+    assert_eq!(get("v"), 409);
+}
+
+#[test]
+fn an_oversized_line_is_skipped_on_the_way_to_the_row() {
+    let place = tempfile::tempdir().unwrap();
+    let clip = place.path().join("clip.mp4");
+    fs::write(&clip, b"0123456789").unwrap();
+    let root = tempfile::tempdir().unwrap();
+    video_fixture(root.path(), &clip, "v");
+    let results = root.path().join(DIR).join(format!("{ID}.jsonl"));
+    let real = fs::read_to_string(&results).unwrap();
+    let huge = json!({"id": "v", "object": {"kind": "text", "text": "x".repeat(MAX_LINE_BYTES)}});
+    fs::write(&results, format!("{huge}\n{real}")).unwrap();
+    let reader = Reader::new(root.path().to_path_buf());
+    assert_eq!(
+        request(&reader, "GET", &media_path("v"), None, None).status,
+        206
+    );
+}
+
+#[test]
+fn device_and_inode_numbers_may_be_signed() {
+    let file = |dev: Value| {
+        json!({"object": {"kind": "video", "path": "c", "file": {"path": "/c", "size": 1,
+            "mtime_ns": 1, "dev": dev, "ino": 7, "mime": "video/mp4"}}})
+    };
+    let found = media::recorded(&file(json!(-16777220))).unwrap();
+    assert_eq!(found.node, Some((-16_777_220, 7)));
+    let found = media::recorded(&file(json!(u64::MAX))).unwrap();
+    assert_eq!(found.node, Some((i128::from(u64::MAX), 7)));
+    // Unix needs both numbers; Windows does not compare them.
+    let missing = file(json!("x"));
+    assert_eq!(media::recorded(&missing).is_some(), cfg!(not(unix)));
 }

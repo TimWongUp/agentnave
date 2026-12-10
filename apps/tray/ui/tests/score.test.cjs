@@ -419,3 +419,17 @@ test("the media route encodes the object id", () => {
   assert.equal(logic.isFile({ object: { kind: "pdf" } }), true);
   assert.equal(logic.isFile({ object: { kind: "text" } }), false);
 });
+
+test("a video stops loading when its task disappears from the list", async () => {
+  const doc = task("score-bbbbbbbbbbbb");
+  let tasks = [doc];
+  const p = mount({ tasks: () => tasks, details: () => ({ "score-bbbbbbbbbbbb": { task: doc, rows: fileRows() } }) });
+  await settle();
+  cells(p)[0].emit("click");
+  const video = p.document.querySelector(".s-detail video");
+  assert.ok(video.hasAttribute("src"));
+  tasks = [];
+  for (let i = 0; i < 5; i++) await p.next();
+  assert.equal(p.document.querySelector(".s-content").hidden, true);
+  assert.equal(video.hasAttribute("src"), false);
+});

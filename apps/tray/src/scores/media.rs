@@ -2,15 +2,23 @@
 //! may read: it serves only the one file a video row recorded when the service opened and
 //! uploaded it, and only while that file is still the same one (size, mtime and, on Unix, device
 //! and inode). Each answer carries one byte range of at most `MAX_RANGE_BYTES`, read from disk.
+//! The player asks for many small ranges, so a found record is remembered; every answer still
+//! reopens the file and checks it is the same one.
 use super::{MAX_ID_CHARS, MAX_LINE_BYTES, MAX_RESULT_BYTES, scores_dir};
 use crate::response::Response;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::fs::{self, File, Metadata};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 /// The most one response carries; the player asks again for the rest.
 pub(super) const MAX_RANGE_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Records remembered at once; a full table is cleared whole.
+const MAX_CACHED: usize = 32;
+const NANOS_PER_SECOND: i128 = 1_000_000_000;
 
 /// What a video row recorded about the file it uploaded.
 #[derive(Debug, PartialEq)]
@@ -18,9 +26,31 @@ pub(super) struct Recorded {
     pub path: String,
     pub size: u64,
     pub mtime_ns: i128,
-    pub dev: u64,
-    pub ino: u64,
+    /// `(dev, ino)`, required on Unix; Windows does not compare them.
+    pub node: Option<(i128, i128)>,
     pub mime: &'static str,
+}
+
+type CacheKey = (PathBuf, String, String);
+static CACHE: Mutex<Option<HashMap<CacheKey, Arc<Recorded>>>> = Mutex::new(None);
+
+/// The record for this object, from the cache or else from the results file. A row not found
+/// is not remembered.
+fn lookup(dir: &Path, id: &str, object: &str, results: File) -> Option<Arc<Recorded>> {
+    let key = (dir.to_path_buf(), id.to_owned(), object.to_owned());
+    let mut cache = CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let table = cache.get_or_insert_with(HashMap::new);
+    if let Some(found) = table.get(&key) {
+        return Some(found.clone());
+    }
+    let found = Arc::new(find(results, object)?);
+    if table.len() >= MAX_CACHED {
+        table.clear();
+    }
+    table.insert(key, found.clone());
+    Some(found)
 }
 
 /// The byte span one response serves, or `None` for a range this route cannot satisfy.
@@ -55,7 +85,7 @@ pub(super) fn span(header: Option<&str>, len: u64) -> Option<(u64, u64)> {
     if start >= len || end < start {
         return None;
     }
-    Some((start, end.min(start + MAX_RANGE_BYTES - 1)))
+    Some((start, end.min(start.saturating_add(MAX_RANGE_BYTES - 1))))
 }
 
 pub(super) fn serve(
@@ -77,9 +107,36 @@ pub(super) fn serve(
     let Some(results) = super::open_plain(&dir.join(format!("{id}.jsonl"))) else {
         return not_found();
     };
-    match find(results, &object) {
+    match lookup(&dir, id, &object, results) {
         Some(recorded) => play(&recorded, range, head),
         None => not_found(),
+    }
+}
+
+/// One line into `line`, holding at most `MAX_LINE_BYTES` of it: `None` at the end of the input
+/// or before an unfinished last line, else whether the whole line fit.
+fn read_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> Option<bool> {
+    line.clear();
+    let mut fits = true;
+    loop {
+        let chunk = reader.fill_buf().ok()?;
+        if chunk.is_empty() {
+            return None;
+        }
+        let (taken, done) = match chunk.iter().position(|byte| *byte == b'\n') {
+            Some(at) => (at + 1, true),
+            None => (chunk.len(), false),
+        };
+        if fits && line.len() + taken <= MAX_LINE_BYTES + 1 {
+            line.extend_from_slice(&chunk[..taken]);
+        } else {
+            fits = false;
+            line.clear();
+        }
+        reader.consume(taken);
+        if done {
+            return Some(fits);
+        }
     }
 }
 
@@ -88,11 +145,7 @@ fn find(results: File, object: &str) -> Option<Recorded> {
     let mut reader = BufReader::new(results.take(MAX_RESULT_BYTES));
     let mut line = Vec::new();
     loop {
-        line.clear();
-        if reader.read_until(b'\n', &mut line).ok()? == 0 || line.last() != Some(&b'\n') {
-            return None;
-        }
-        if line.len() > MAX_LINE_BYTES + 1 {
+        if !read_line(&mut reader, &mut line)? {
             continue;
         }
         let Ok(document) = serde_json::from_slice::<Value>(&line) else {
@@ -119,12 +172,22 @@ pub(super) fn recorded(document: &Value) -> Option<Recorded> {
         "video/webm" => "video/webm",
         _ => return None,
     };
+    // macOS `dev_t` is signed, so a device number may be recorded as a negative one.
+    let int = |key: &str| {
+        let value = file.get(key)?;
+        value
+            .as_i64()
+            .map(i128::from)
+            .or_else(|| value.as_u64().map(i128::from))
+    };
+    let node = int("dev").zip(int("ino"));
+    #[cfg(unix)]
+    node?;
     Some(Recorded {
         path: path.to_owned(),
         size: file.get("size")?.as_u64()?,
         mtime_ns: i128::from(file.get("mtime_ns")?.as_i64()?),
-        dev: file.get("dev")?.as_u64()?,
-        ino: file.get("ino")?.as_u64()?,
+        node,
         mime,
     })
 }
@@ -180,19 +243,28 @@ fn mtime_ns(meta: &Metadata) -> Option<i128> {
 }
 
 /// Whether the opened file is the one recorded. Windows has no file index on stable Rust, so
-/// there only the size and mtime are compared.
+/// there only the size and mtime are compared. The mtime is compared in whole seconds: system
+/// tools may touch the sub-second digits of a file whose content has not changed.
 pub(super) fn same_file(meta: &Metadata, recorded: &Recorded) -> bool {
     #[cfg(unix)]
     let same_node = {
         use std::os::unix::fs::MetadataExt;
-        meta.dev() == recorded.dev && meta.ino() == recorded.ino
+        // As std reads them: the platform's own integer types, widened to u64. On some
+        // platforms one of them already is u64.
+        #[allow(clippy::unnecessary_cast)]
+        recorded.node.is_some_and(|(dev, ino)| {
+            dev as libc::dev_t as u64 == meta.dev() && ino as libc::ino_t as u64 == meta.ino()
+        })
     };
     #[cfg(not(unix))]
     let same_node = {
-        let _ = (recorded.dev, recorded.ino);
+        let _ = recorded.node;
         true
     };
-    same_node && meta.len() == recorded.size && mtime_ns(meta) == Some(recorded.mtime_ns)
+    let seconds = |ns: i128| ns.div_euclid(NANOS_PER_SECOND);
+    same_node
+        && meta.len() == recorded.size
+        && mtime_ns(meta).map(seconds) == Some(seconds(recorded.mtime_ns))
 }
 
 fn play(recorded: &Recorded, range: Option<&str>, head: bool) -> Response {
@@ -220,11 +292,11 @@ fn play(recorded: &Recorded, range: Option<&str>, head: bool) -> Response {
     response
         .headers
         .push(("Content-Range", format!("bytes {start}-{end}/{len}")));
+    response.headers.push(("Content-Length", count.to_string()));
     if head {
         return response;
     }
-    response.headers.push(("Content-Length", count.to_string()));
-    let mut body = Vec::new();
+    let mut body = Vec::with_capacity(count as usize);
     let read = file
         .seek(SeekFrom::Start(start))
         .and_then(|_| (&mut file).take(count).read_to_end(&mut body));

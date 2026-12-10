@@ -350,7 +350,7 @@
     const unavailable = none || state.tasks === null;
     ui.content.hidden = unavailable;
     ui.headRoot.hidden = unavailable;
-    if (unavailable) return;
+    if (unavailable) { stopVideo(); return; }
     renderHead();
     const key = mainKey(), bounds = key ? range(key) : null;
     renderToolbar();
