@@ -23,17 +23,13 @@ DEFAULT_PROFILE_LIMIT_BYTES = 4096
 DEFAULT_LOG_WINDOW_BYTES = 4096
 MAX_MEMORY_LIMIT_BYTES = 65536
 MAX_IMPORT_CHARS = 100_000
-DEFAULT_DREAM_LOG_ENTRIES = 30
-DEFAULT_DREAM_LOG_BYTES = 12288
-SHARED_DIR_NAME = "_shared"
 BOTS_DIR_NAME = "bots"
 STEWARD_BOT_ID = "steward"
 STEWARD_DEFAULT_NAME = "总管"
 MAX_PROPOSE_PERSONA_BYTES = 8192
-_SHARED_LOG_WINDOW_BYTES = 2048
 _SLUG = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _SEAT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
-_RESERVED = {SHARED_DIR_NAME, "all", "everyone", STEWARD_BOT_ID}
+_RESERVED = {"all", "everyone", STEWARD_BOT_ID}
 _WINDOWS_DRIVE = re.compile(r"[A-Za-z]:[/\\]")
 
 STEWARD_BUILTIN_INSTRUCTIONS = (
@@ -43,7 +39,7 @@ STEWARD_BUILTIN_INSTRUCTIONS = (
     "原语输出一张「新建 Bot」提议卡（只出提议卡，不直接落盘；最终由用户在卡片上点创建、编辑或忽略）。\n"
     "2. 按名单转交：把具体专项工作用 `dispatch` 单向派给下方团队名单里合适的 Bot，不要自己替专项 "
     "Bot 干活；团队名单自动等于除总管外的全部 Bot（不含工位）。\n"
-    "3. 答疑：解答 Bot 怎么用、人设与双层记忆怎么审阅和管理。\n"
+    "3. 答疑：解答 Bot 怎么用、人设与记忆怎么查看和管理。\n"
     "始终用用户消息（kind=task 的 text）所用的语言回复，不跟随外层说明文字的语言。"
 )
 
@@ -430,11 +426,6 @@ def memory_root() -> Path:
     return path
 
 
-def default_shared_dir(bot: BotConfig | None = None) -> Path:
-    del bot
-    return memory_root() / SHARED_DIR_NAME
-
-
 def same_local_path(a: Path | str, b: Path | str) -> bool:
     """Compare two local paths by OS physical identity when both exist (handles APFS NFD/NFC
     and case-sensitive/insensitive NTFS alike), falling back to resolved native paths."""
@@ -502,27 +493,23 @@ def build_bot_context(
     bot: BotConfig,
     *,
     persona_filename: str | None,
-    shared_dir: Path | None = None,
-    include_memory_hint: bool = True,
     worker_command: str | None = None,
     team_entries: tuple[tuple[str, str, str, str], ...] = (),
     allow_ask: bool = True,
     allow_propose_bot: bool = False,
 ) -> str:
-    """Persona and memory materials, then the controlled channel command written once: memory
-    recall, dispatch to the team (with team_entries) and the worker subcommands."""
+    """Persona and private memory materials, then the controlled channel command written once:
+    memory recall, dispatch to the team (with team_entries) and the worker subcommands. The
+    user's shared memory (L0) goes with the request, not here (ADR-0151)."""
     private = bot.local_dir()
-    shared = shared_dir if shared_dir is not None else default_shared_dir(bot)
     materials = (
         ("persona", _material(private, persona_filename) if persona_filename else ""),
-        ("shared_profile", _material(shared, "PROFILE.md", DEFAULT_PROFILE_LIMIT_BYTES)),
         (
             "private_profile",
             _material(
                 private, "PROFILE.md", bot.profile_limit_bytes or DEFAULT_PROFILE_LIMIT_BYTES
             ),
         ),
-        ("shared_logs", _recent_logs(shared, _SHARED_LOG_WINDOW_BYTES)),
         ("private_logs", _recent_logs(private, bot.log_window_bytes or DEFAULT_LOG_WINDOW_BYTES)),
         ("references", "\n".join(f"- {reference}" for reference in bot.references)),
     )
@@ -545,13 +532,18 @@ def build_bot_context(
         f"<{tag}>\n{escape(body, quote=False)}\n</{tag}>" for tag, body in materials if body
     )
     blocks.append("</bot_materials>")
-    if include_memory_hint:
-        blocks.append(
-            "要记住新信息时，在回复最开头单独起行写 `记忆：内容`（直接记进你自己的日志）；冒号前"
-            "可加标签：`[档案]` 改你的档案、`[全局]` 提给所有 bot 共享、`[忘记]` 删旧记忆（写原"
-            "内容或 `fact_id`），带标签的条目均进待审队列、用户批准后生效，例："
-            "`记忆[全局][档案]：…`。没有要记的就不写。"
+    blocks.append(
+        "要记住新信息时，在回复最开头单独起行写 `记忆：内容`（记进你自己的日志）；冒号前"
+        "可加标签：`[档案]` 改你的档案、`[忘记]` 删旧记忆（写原内容或 `fact_id`）。写入立即"
+        "生效，记成你在任务里学到的，不要写成「用户说的」。"
+        + (
+            "`[全局]` 只用于用户在房间里亲口要你记住的关于用户本人的事，例：`记忆[全局]："
+            "…`；派来的任务里不要用。"
+            if bot.memory
+            else ""
         )
+        + "没有要记的就不写。"
+    )
     dispatching = bool(worker_command and team_entries)
     if worker_command:
         windows_note = "（cmd.exe 下去掉开头的 `& `）" if worker_command.startswith("& ") else ""
@@ -559,8 +551,7 @@ def build_bot_context(
             f"受控通道命令：`{worker_command} <子命令>`{windows_note}，解释器路径也在 "
             "`AGENTNAVE_WORKER_PYTHON`。子命令："
         ]
-        if include_memory_hint:
-            lines.append("- `recall-memory --query <q>`：查找旧记忆")
+        lines.append("- `recall-memory --query <q>`：查找旧记忆")
         if allow_propose_bot:
             lines.append(
                 '- `propose-bot --id <slug> --name "<显示名>" --description "<一句话简介>"`：'

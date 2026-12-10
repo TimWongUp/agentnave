@@ -31,7 +31,7 @@ from agentnave.conversations import (
 )
 from agentnave.core import InvocationManager, InvocationUpdate, WorkerAskNotice
 from agentnave.group import Round
-from agentnave.host import detect_host, host_session_id
+from agentnave.host import detect_host, host_session_id, tray_private_client
 from agentnave.inbox_events import InboxTracker, collect_inbox_state
 from agentnave.inbox_snapshot import InboxSnapshot
 from agentnave.isolated import ChangeSummary
@@ -546,7 +546,6 @@ async def _lifespan(_server: MCPServer[Runtime]) -> AsyncGenerator[Runtime]:
 # Internal tools callable by name (relay idle probe and tray-private Bot room/memory ops),
 # never listed to agent hosts.
 _TRAY_PRIVATE_TOOLS = frozenset({"run_bot_room", "bot_memory_action"})
-TRAY_PRIVATE_CLIENT_ENV = "AGENTNAVE_TRAY_PRIVATE_CLIENT"
 _HIDDEN_TOOLS = frozenset({"list_invocations", *_TRAY_PRIVATE_TOOLS})
 # Tools that save history or mutate workspace resources under the boss chat.
 _CHAT_TOOLS = frozenset(
@@ -797,10 +796,7 @@ class _Server(MCPServer[Runtime]):
             or (name == "workspace_board" and arguments.get("action") not in ("list", "get"))
         ):
             raise ToolError(t3_child_refusal(name))
-        if (
-            name in _TRAY_PRIVATE_TOOLS
-            and os.environ.get(TRAY_PRIVATE_CLIENT_ENV, "").strip() != "1"
-        ):
+        if name in _TRAY_PRIVATE_TOOLS and not tray_private_client():
             raise ToolError(
                 f"Refused: {name} is reserved for the AgentNave App private STDIO client."
             )

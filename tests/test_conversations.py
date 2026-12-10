@@ -3601,7 +3601,13 @@ async def test_start_agent_injects_forwarded_messages_and_saves_the_reference(
             client, role="reviewer", prompt="five", forward=[result_id, source_id]
         )
         ordered_result = await _wait_task(client, ordered["invocation_id"])
-        ordered_prompt = cast(str, json.loads(str(ordered_result["output"]))["prompt"])
+        # Two forwards make a long echo, which comes back folded into an attachment.
+        ordered_output = str(
+            ordered_result.get("output")
+            or Path(str(ordered_result["attachment_path"])).read_text(encoding="utf-8")
+        )
+        echoed = json.loads(ordered_output[ordered_output.index("{") :])
+        ordered_prompt = cast(str, echoed["prompt"])
         head, marker, tail = ordered_prompt.partition("Forwarded [#2] from ")
         assert marker and "Forwarded [#1] from " in head and f"[{result_id}]" in head
         assert f"[{source_id}]" in tail and ordered_prompt.rstrip().endswith("five")

@@ -285,6 +285,25 @@ def _registered_account_dirs(data_dir: Path, home_dir: Path) -> list[Path]:
     return found
 
 
+def _configured_memory_root(data_dir: Path) -> Path | None:
+    """settings.json `memory.root` (ADR-0151); the default root is denied with the home dirs."""
+    try:
+        raw: object = json.loads((data_dir / "settings.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, RecursionError):
+        raise ScorePathError(
+            "Invalid or unreadable settings.json; refusing local file access."
+        ) from None
+    memory = cast(dict[str, object], raw).get("memory") if isinstance(raw, dict) else None
+    root = cast(dict[str, object], memory).get("root") if isinstance(memory, dict) else None
+    if root is None:
+        return None
+    if not isinstance(root, str) or not os.path.isabs(root):
+        raise ScorePathError("Invalid settings.json memory.root; refusing local file access.")
+    return Path(root)
+
+
 def _broad_workspace_identities(home_dir: Path, *, stat_fn: StatFn = os.stat) -> set[FileIdentity]:
     """Identities of filesystem roots, macOS data volume root, home_dir, and all its ancestors."""
     broad: set[FileIdentity] = set()
@@ -301,7 +320,8 @@ def _broad_workspace_identities(home_dir: Path, *, stat_fn: StatFn = os.stat) ->
 def _denied_identities(
     data_dir: Path, home_dir: Path, *, stat_fn: StatFn = os.stat
 ) -> set[FileIdentity]:
-    """Identities of data_dir, default ~/.agentnave, credential dirs, and registered accounts."""
+    """Identities of data_dir, default ~/.agentnave, credential dirs, the memory root, and
+    registered accounts."""
     denied: set[FileIdentity] = set()
     # Active data_dir: fail closed if unreadable (e.g. PermissionError), skip if not created yet.
     if data_id := _identity_of(
@@ -313,6 +333,14 @@ def _denied_identities(
     for parts in _DENIED_HOME_DIRS:
         if ident := _identity_of(home_dir.joinpath(*parts), stat_fn=stat_fn):
             denied.add(ident)
+    if (memory_dir := _configured_memory_root(data_dir)) and (
+        ident := _identity_of(
+            memory_dir,
+            stat_fn=stat_fn,
+            fail_on_os_error="Unable to verify the memory root; refusing local file access.",
+        )
+    ):
+        denied.add(ident)
     for account_dir in _registered_account_dirs(data_dir, home_dir):
         if ident := _identity_of(
             account_dir,

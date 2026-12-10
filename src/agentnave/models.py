@@ -117,6 +117,10 @@ class InvocationRequest:
     # A registered named account of the provider; None runs the default account (ADR-0108).
     account: str | None = None
     bot_context: str | None = None
+    # The user's shared memory (L0) this run reads; data, never instructions (ADR-0151).
+    memory_context: str | None = None
+    # A turn the user started in a Bot room; every other run is a task handed out (ADR-0151).
+    user_direct: bool = False
 
     def __post_init__(self) -> None:
         provider, cwd = validate_invocation_inputs(

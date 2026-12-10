@@ -24,7 +24,6 @@ from agentnave.bots import (
     STEWARD_BOT_ID,
     BotConfig,
     build_bot_context,
-    default_shared_dir,
     read_bots,
     same_local_path,
     verify_bot_account,
@@ -285,7 +284,6 @@ class BotDelegationCoordinator:
         worker_env: dict[str, str],
         *,
         allow_ask: bool = True,
-        include_memory_hint: bool = True,
         allow_propose_bot: bool = False,
     ) -> str:
         """Persona, memory, the worker channel and, with a spec, the roster for one bot run."""
@@ -294,8 +292,6 @@ class BotDelegationCoordinator:
         return build_bot_context(
             bot,
             persona_filename=get_adapter(bot.provider).persona_filename,
-            shared_dir=default_shared_dir(bot),
-            include_memory_hint=include_memory_hint,
             worker_command=worker_cli_command(worker_env.get(ENV_PYTHON)),
             team_entries=tuple(
                 (entry.kind, entry.id, entry.display_name, entry.description)
@@ -532,7 +528,7 @@ class BotDelegationCoordinator:
                             f"isolation failed, so nothing started: {exc}",
                         ) from exc
                 isolated_root = Path(hold.info.path) if hold is not None and hold.info else None
-                memory = (bot.local_dir(), default_shared_dir(bot)) if bot is not None else None
+                memory = conversations.bot_memory_dirs(bot) if bot is not None else None
                 worker_env = await collab.register_worker_channel(
                     invocation_id=child_id,
                     workspace_id=workspace or "",
@@ -750,8 +746,14 @@ class BotDelegationCoordinator:
                 if refreshed_bot is not None
                 else request.bot_context
             )
+            # Woken by its children's results, not by the user: a room turn now counts as a
+            # task handed out, so it gets that note and its 记忆[全局] lines are dropped.
             next_request = replace(
-                request, prompt=message, session_id=result.session_id, bot_context=bot_context
+                request,
+                prompt=message,
+                session_id=result.session_id,
+                bot_context=bot_context,
+                user_direct=False,
             )
             if node.task_backed:
                 conversations.append_turn_task(invocation_id, next_request, message)

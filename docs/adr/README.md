@@ -42,7 +42,7 @@
 | 0040 | [工作区按会话记录显示 boss 的入口，接入按配置文件划分](0040-boss-app-from-session-records.md) | 部分修订 | 0071 |
 | 0041 | [编排档位按 boss 选择，读同一文件的 boss 共用一档](0041-orchestration-mode-per-boss.md) | 已接受 | 0083、0087、0121 |
 | 0042 | [组员模型带档位，服务每次传模型与档位](0042-pass-cli-default-effort.md) | 已接受 | — |
-| 0043 | [服务统一追加非交互与只读说明](0043-service-prompt-instructions.md) | 部分修订 | 0062、0107、0114、0133、0142、0143、0144 |
+| 0043 | [服务统一追加非交互与只读说明](0043-service-prompt-instructions.md) | 部分修订 | 0062、0107、0114、0133、0142、0143、0144、0151 |
 | 0044 | [会议语音使用云端引擎并允许配置摘要接口](0044-meeting-voice-cloud-and-key-input.md) | 部分修订 | 0123 |
 | 0045 | [去掉浏览器看板](0045-remove-browser-dashboard.md) | 已接受 | 0046 |
 | 0046 | [历史自动清理由服务执行](0046-service-history-retention.md) | 部分修订 | 0099、0142、0143、0144、0149、0150 |

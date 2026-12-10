@@ -886,7 +886,7 @@ async def test_cancelled_register_keeps_dropbox_lock_until_clear_thread_exits(
 
 @_POSIX_AGY_CLEAN
 @pytest.mark.asyncio
-async def test_memory_import_and_dream_and_non_channel_keep_warm_false_skip_warm_pool(
+async def test_memory_import_and_non_channel_keep_warm_false_skip_warm_pool(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     fake_agy: str,
@@ -901,7 +901,7 @@ async def test_memory_import_and_dream_and_non_channel_keep_warm_false_skip_warm
         rt = runtimes[-1]
         manager = rt.conversations.manager
 
-        # 1) One-shot start_import and start_dream must never keep processes in WarmPool.
+        # 1) A one-shot start_import never keeps its process in the WarmPool.
         imp = _payload(
             (
                 await client.call_tool(
@@ -930,23 +930,6 @@ async def test_memory_import_and_dream_and_non_channel_keep_warm_false_skip_warm
         assert (await _finished(rt, str(imp["invocation_id"]))).status is InvocationStatus.SUCCEEDED
         assert len(manager._pool) == 0
 
-        dream = _payload(
-            (
-                await client.call_tool(
-                    "bot_memory_action",
-                    {
-                        "action": "start_dream",
-                        "bot": "solo",
-                        "wait": True,
-                        "manager_session_id": BOSS,
-                    },
-                )
-            ).structured_content
-        )
-        assert (
-            await _finished(rt, str(dream["invocation_id"]))
-        ).status is InvocationStatus.SUCCEEDED
-        assert len(manager._pool) == 0
         mail_drop = data_dir / "mail-drop"
         assert not mail_drop.exists() or list(mail_drop.iterdir()) == []
 

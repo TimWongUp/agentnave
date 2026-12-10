@@ -1,38 +1,34 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
+from agentnave import bot_memory
 from agentnave.bot_memory import (
     IMPORT_EXPORT_PROMPT,
-    apply_dream_result,
     apply_memory_proposals,
-    backup_bot_memory,
+    bot_dir_lock,
     bot_memory_lock,
-    build_dream_prompt,
     build_import_prompt,
-    check_dream_needed,
+    dir_lock_key,
     list_log_facts,
-    list_pending,
-    promote_facts_to_shared,
+    profile_fingerprint,
     recall_memories,
-    resolve_pending,
     sanitize_memory_text,
+    save_profile,
 )
-from agentnave.bots import (
-    DEFAULT_DREAM_LOG_BYTES,
-    DEFAULT_DREAM_LOG_ENTRIES,
-    MAX_IMPORT_CHARS,
-    BotConfig,
-)
+from agentnave.bots import MAX_IMPORT_CHARS, BotConfig, memory_root
+from agentnave.memory import HISTORY_MAX_LINES, record_change
 from agentnave.transport.sections import MemoryProposal
 
 WHEN = datetime(2026, 10, 20, 4, 30, tzinfo=UTC)
@@ -49,11 +45,18 @@ def bot(tmp_path: Path) -> BotConfig:
     )
 
 
-def _write_log(base: Path, name: str, contents: str) -> Path:
-    path = base / "logs" / name
+def _write(base: Path, name: str, contents: str) -> Path:
+    path = base / name
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(contents, encoding="utf-8")
     return path
+
+
+def _history(data: Path, log: str) -> list[dict[str, object]]:
+    path = data / "memory-history" / f"{log}.jsonl"
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
 @pytest.mark.parametrize(
@@ -73,154 +76,203 @@ def test_sensitive_memory_is_blocked_and_masked(secret: str) -> None:
     assert blocked and cleaned != secret and "****" in cleaned
 
 
-def test_memory_proposals_apply_only_private_log_writes(bot: BotConfig, tmp_path: Path) -> None:
-    shared = tmp_path / "shared"
+def test_private_memory_is_written_directly_with_line_history(
+    bot: BotConfig, tmp_path: Path
+) -> None:
+    private = bot.local_dir()
+    log = _write(private, "logs/2026-10.md", "# Prose\n- [2026-10-01] [f-00000001] old note\n")
+    profile = _write(private, "PROFILE.md", "- keep\n- remove me\n")
     proposals = [
         MemoryProposal("private", "log", "write", "   first \n useful   fact "),
         MemoryProposal("private", "log", "write", "first useful fact"),
         MemoryProposal("private", "profile", "write", "stable role"),
-        MemoryProposal("private", "log", "forget", "previous note"),
-        MemoryProposal("shared", "log", "write", "team convention"),
-        MemoryProposal("shared", "log", "write", "team convention"),
-        MemoryProposal("shared", "profile", "write", "api_key=abc"),
+        MemoryProposal("private", "log", "forget", "f-00000001"),
+        MemoryProposal("private", "profile", "forget", "remove me"),
         MemoryProposal("private", "log", "write", "password=x"),
     ]
-    result = apply_memory_proposals(bot, proposals, shared_dir=shared, data_root=tmp_path, now=WHEN)
-    assert (result.written, result.pending, result.duplicates, result.skipped_secrets) == (
+    result = apply_memory_proposals(
+        bot, proposals, by="task:inv-1", accept_global=False, data_root=tmp_path, now=WHEN
+    )
+    assert (result.written, result.forgotten, result.duplicates, result.skipped_secrets) == (
+        2,
+        2,
         1,
-        3,
-        2,
-        2,
+        1,
     )
-    private = bot.local_dir()
-    monthly = private / "logs" / "2026-10.md"
+    assert result.conflicts == [] and not (private / "pending.json").exists()
     assert re.fullmatch(
-        r"- \[2026-10-20\] \[f-[0-9a-f]{8}\] first useful fact\n", monthly.read_text()
+        r"# Prose\n- \[2026-10-20\] \[f-[0-9a-f]{8}\] first useful fact\n", log.read_text()
     )
-    assert not (private / "PROFILE.md").exists() and not (shared / "logs").exists()
-    assert [row["action"] for row in list_pending(private)] == ["write", "forget"]
-    (shared_item,) = list_pending(shared)
-    assert shared_item["source_bot"] == "writer" and shared_item["created_at"] == WHEN.isoformat()
-    assert "api_key" not in (shared / "pending.json").read_text()
-    retry = apply_memory_proposals(bot, proposals, shared_dir=shared, data_root=tmp_path, now=WHEN)
-    assert (retry.written, retry.pending, retry.duplicates) == (0, 0, 6)
+    assert re.fullmatch(
+        r"- keep\n- \[2026-10-20\] \[f-[0-9a-f]{8}\] stable role\n", profile.read_text()
+    )
+    entries = _history(tmp_path, "bot-writer")
+    assert {entry["file"] for entry in entries} == {
+        "bots/writer/logs/2026-10.md",
+        "bots/writer/PROFILE.md",
+    }
+    by_file = {entry["file"]: entry for entry in entries}
+    log_entry = by_file["bots/writer/logs/2026-10.md"]
+    assert set(log_entry) == {"at", "by", "file", "added", "removed"}
+    assert log_entry["by"] == "task:inv-1" and log_entry["at"] == "2026-10-20T04:30:00Z"
+    assert log_entry["removed"] == ["- [2026-10-01] [f-00000001] old note"]
+    added = cast(list[str], log_entry["added"])
+    assert [line.split("] ", 2)[2] for line in added] == ["first useful fact"]
+    assert by_file["bots/writer/PROFILE.md"]["removed"] == ["- remove me"]
+    # Retrying the same lines changes nothing and records nothing.
+    again = apply_memory_proposals(
+        bot, proposals[:3], by="task:inv-2", accept_global=False, data_root=tmp_path, now=WHEN
+    )
+    assert (again.written, again.duplicates) == (0, 3) and len(
+        _history(tmp_path, "bot-writer")
+    ) == 2
 
 
-def test_pending_review_profile_limit_idempotency_and_rejection(
-    bot: BotConfig, tmp_path: Path
-) -> None:
-    private = bot.local_dir()
-    apply_memory_proposals(
-        bot, [MemoryProposal("private", "profile", "write", "档案")], data_root=tmp_path, now=WHEN
-    )
-    (row,) = list_pending(private)
-    original = "旧档案\n"
-    profile = private / "PROFILE.md"
-    profile.write_text(original, encoding="utf-8")
-    with pytest.raises(ValueError, match="UTF-8 limit"):
-        resolve_pending(
-            private,
-            row["id"],
-            "approve",
-            scope_key=bot.id,
-            profile_limit_bytes=20,
-            data_root=tmp_path,
-        )
-    assert profile.read_text(encoding="utf-8") == original
-    assert list_pending(private) == [row]
-    approved = resolve_pending(private, row["id"], "approve", scope_key=bot.id, data_root=tmp_path)
-    assert approved["status"] == "approved" and approved.get("reviewed_at")
-    assert (
-        resolve_pending(private, row["id"], "approve", scope_key=bot.id, data_root=tmp_path)
-        == approved
-    )
-    assert profile.read_text(encoding="utf-8").count("\n") == 2
-    assert list_pending(private) == []
-    with pytest.raises(ValueError, match="already approved"):
-        resolve_pending(private, row["id"], "reject", scope_key=bot.id, data_root=tmp_path)
-    apply_memory_proposals(
-        bot, [MemoryProposal("private", "profile", "write", "discard")], data_root=tmp_path
-    )
-    (pending,) = list_pending(private)
-    rejected = resolve_pending(
-        private, pending["id"], "reject", scope_key=bot.id, data_root=tmp_path
-    )
-    assert rejected["status"] == "rejected" and "discard" not in profile.read_text(encoding="utf-8")
-
-
-def test_pending_shared_log_approval_and_safe_forgetting(bot: BotConfig, tmp_path: Path) -> None:
-    shared = tmp_path / "shared"
-    log = _write_log(
-        shared,
-        "2026-10.md",
-        "# Keep prose\n- [2026-10-19] [f-00000001] run\n- [2026-10-20] [f-00000002] run more\n",
-    )
-    profile = shared / "PROFILE.md"
-    profile.write_text("# Notes\n- keep\n- remove me\n", encoding="utf-8")
-    apply_memory_proposals(
-        bot,
-        [
-            MemoryProposal("shared", "log", "forget", "f-00000001"),
-            MemoryProposal("shared", "profile", "forget", "remove me"),
-            MemoryProposal("shared", "log", "write", "approved convention"),
-        ],
-        shared_dir=shared,
+def test_profile_limit_skips_the_entry(bot: BotConfig, tmp_path: Path) -> None:
+    small = bot.model_copy(update={"profile_limit_bytes": 512})
+    profile = _write(small.local_dir(), "PROFILE.md", "档" * 160)
+    result = apply_memory_proposals(
+        small,
+        [MemoryProposal("private", "profile", "write", "x" * 60)],
+        by="task:i",
+        accept_global=False,
         data_root=tmp_path,
     )
-    for row in list_pending(shared):
-        resolve_pending(shared, row["id"], "approve", scope_key="_shared", data_root=tmp_path)
-    assert log.read_text() == "# Keep prose\n- [2026-10-20] [f-00000002] run more\n"
-    assert profile.read_text() == "# Notes\n- keep\n"
-    assert {fact["text"] for fact in list_log_facts(shared)} == {"run more", "approved convention"}
+    assert result.over_limit == 1 and profile.read_text() == "档" * 160
 
 
-def test_recall_and_promotion_use_only_valid_log_facts(bot: BotConfig, tmp_path: Path) -> None:
-    private, shared = bot.local_dir(), tmp_path / "shared"
-    _write_log(
-        private,
-        "2026-10.md",
-        "- [2026-10-01] [f-00000001] 数据 parser\n- [2026-10-02] [f-00000002] 数据 only\n- [2026-10-03] [f-00000003] 数据 parser password=x\nmarkdown prose\n",
-    )
-    _write_log(shared, "2026-11.md", "- [2026-11-02] [f-00000004] 数据 PARSER newer\n")
-    found = recall_memories(private, shared, "  数 据  PARSER  ")
-    assert [item["fact_id"] for item in found] == ["f-00000004", "f-00000001"]
-    assert found[0]["scope"] == "shared" and set(found[0]) == {"fact_id", "scope", "text", "date"}
-    assert recall_memories(private, shared, "数据 parser", limit=1) == found[:1]
-    assert recall_memories(private, None, "markdown") == []
-    assert recall_memories(private, None, "  ") == []
-    assert promote_facts_to_shared(
-        bot, ["f-00000001", "f-00000003", "f-fffffffe"], shared_dir=shared, data_root=tmp_path
-    ) == {
-        "created": ["f-00000001"],
-        "already_in_shared": [],
-        "skipped_sensitive": ["f-00000003"],
-        "missing": ["f-fffffffe"],
-    }
-    again = promote_facts_to_shared(bot, ["f-00000001"], shared_dir=shared, data_root=tmp_path)
-    assert again["already_in_shared"] == ["f-00000001"] and again["created"] == []
-
-
-def test_recall_ignores_symlink_files_and_redirected_log_directory(
-    bot: BotConfig, tmp_path: Path
+def test_a_file_changed_after_reading_gives_the_write_up(
+    bot: BotConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    private, shared = bot.local_dir(), tmp_path / "shared"
-    _write_log(private, "2026-10.md", "- [2026-10-01] [f-00000001] safe keyword\n")
-    foreign = _write_log(
-        tmp_path / "other-bot", "2026-11.md", "- [2026-11-01] [f-00000002] foreign keyword\n"
+    month = _write(bot.local_dir(), "logs/2026-10.md", "- [2026-10-01] [f-00000001] base\n")
+    original = bot_memory._edit_private  # pyright: ignore[reportPrivateUsage]
+
+    def edited_meanwhile(*args: Any, **kwargs: Any) -> str:
+        outcome = original(*args, **kwargs)
+        month.write_text("user edit\n", encoding="utf-8")  # e.g. the user in Obsidian
+        return outcome
+
+    monkeypatch.setattr(bot_memory, "_edit_private", edited_meanwhile)
+    result = apply_memory_proposals(
+        bot,
+        [MemoryProposal("private", "log", "write", "late fact")],
+        by="task:i",
+        accept_global=False,
+        data_root=tmp_path,
+        now=WHEN,
     )
-    shared.mkdir()
+    assert result.conflicts == ["bots/writer/logs/2026-10.md"]
+    assert month.read_text() == "user edit\n" and _history(tmp_path, "bot-writer") == []
+
+
+def test_global_lines_reach_the_inbox_only_when_accepted(bot: BotConfig, tmp_path: Path) -> None:
+    proposals = [
+        MemoryProposal("shared", "log", "write", "用户喜欢简短回复"),
+        MemoryProposal("shared", "profile", "write", "dropped profile"),
+        MemoryProposal("shared", "log", "forget", "dropped forget"),
+    ]
+    inbox = memory_root() / "inbox.md"
+    refused = apply_memory_proposals(
+        bot, proposals, by="task:i", accept_global=False, data_root=tmp_path, now=WHEN
+    )
+    assert refused.global_dropped == 3 and not inbox.exists()
+    accepted = apply_memory_proposals(
+        bot, proposals, by="room:r", accept_global=True, data_root=tmp_path, now=WHEN
+    )
+    assert (accepted.inbox_written, accepted.global_dropped) == (1, 2)
+    assert inbox.read_text(encoding="utf-8") == "- [stated] 用户喜欢简短回复 [2026-10-20]\n"
+    # The App watches general memory files itself; the service records no history for them.
+    assert not (tmp_path / "memory-history").exists()
+    apply_memory_proposals(
+        bot, proposals[:1], by="room:r", accept_global=True, data_root=tmp_path, now=WHEN
+    )
+    assert inbox.read_text(encoding="utf-8").count("\n") == 1
+
+
+def test_save_profile_replaces_whole_file_after_comparing(bot: BotConfig, tmp_path: Path) -> None:
+    profile = _write(bot.local_dir(), "PROFILE.md", "- old\n")
+    stale = hashlib.sha256(b"something else").hexdigest()
+    with pytest.raises(ValueError, match="changed since"):
+        save_profile(bot, "- new\n", expected_profile_sha=stale, by="app", data_root=tmp_path)
+    current = profile_fingerprint(bot.local_dir())
+    with pytest.raises(ValueError, match="credentials"):
+        save_profile(bot, "password=x", expected_profile_sha=current, by="app", data_root=tmp_path)
+    sha = save_profile(bot, "- new\n", expected_profile_sha=current, by="app", data_root=tmp_path)
+    assert profile.read_text() == "- new\n" and sha == profile_fingerprint(bot.local_dir())
+    (entry,) = _history(tmp_path, "bot-writer")
+    assert (entry["by"], entry["added"], entry["removed"]) == ("app", ["- new"], ["- old"])
+
+
+def test_history_keeps_ninety_days_and_a_thousand_lines(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "memory-history" / "bot-a.jsonl"
+    path.parent.mkdir(parents=True)
+    old = {"at": (WHEN - timedelta(days=91)).isoformat(), "by": "x", "file": "f"}
+    recent = [
+        json.dumps({"at": (WHEN - timedelta(minutes=i)).isoformat(), "n": i})
+        for i in range(HISTORY_MAX_LINES)
+    ]
+    path.write_text(json.dumps(old) + "\n" + "\n".join(recent) + "\n", encoding="utf-8")
+    record_change(
+        tmp_path, "bot-a", by="bot:a", file="bots/a/PROFILE.md", added=["x"], removed=[], now=WHEN
+    )
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == HISTORY_MAX_LINES
+    assert json.loads(lines[0]).get("n") == 1 and json.loads(lines[-1])["by"] == "bot:a"
+    assert all(json.loads(line).get("by") != "x" for line in lines)
+    monkeypatch.setenv("AGENTNAVE_PREVIEW", "1")
+    record_change(tmp_path, "bot-b", by="bot:b", file="f", added=["x"], removed=[], now=WHEN)
+    assert not (tmp_path / "memory-history" / "bot-b.jsonl").exists()
+
+
+def test_recall_reads_private_logs_and_general_memory(bot: BotConfig, tmp_path: Path) -> None:
+    private = bot.local_dir()
+    root = memory_root()
+    _write(
+        private,
+        "logs/2026-10.md",
+        "- [2026-10-01] [f-00000001] 数据 parser\n- [2026-10-02] [f-00000002] 数据 only\n"
+        "- [2026-10-03] [f-00000003] 数据 parser password=x\nmarkdown prose\n",
+    )
+    _write(
+        root, "preferences.md", "- [stated] 数据 PARSER 偏好 [2026-11-02]\n- prose 数据 parser\n"
+    )
+    _write(root, "topics/people.md", "- [observed] 数据 parser 同事 [2026-09-01]\n")
+    _write(root, "bots/other/logs/2026-10.md", "- [2026-10-05] [f-00000009] 数据 parser\n")
+    _write(root, ".hidden/x.md", "- [stated] 数据 parser hidden [2026-12-01]\n")
+    found = recall_memories(private, root, "  数 据  PARSER  ")
+    assert [(item["scope"], item.get("fact_id"), item.get("file")) for item in found] == [
+        ("general", None, "preferences.md"),
+        ("private", "f-00000001", None),
+        ("general", None, "topics/people.md"),
+    ]
+    assert found[0]["text"] == "数据 PARSER 偏好"
+    assert recall_memories(private, root, "数据 parser", limit=1) == found[:1]
+    assert [item["scope"] for item in recall_memories(private, None, "数据 parser")] == ["private"]
+    assert recall_memories(private, root, "  ") == []
+
+
+def test_recall_ignores_symlinks(bot: BotConfig, tmp_path: Path) -> None:
+    private, root = bot.local_dir(), memory_root()
+    _write(private, "logs/2026-10.md", "- [2026-10-01] [f-00000001] safe keyword\n")
+    foreign = _write(
+        tmp_path / "other", "2026-11.md", "- [2026-11-01] [f-00000002] foreign keyword\n"
+    )
+    _write(tmp_path / "other", "g.md", "- [stated] foreign keyword [2026-11-01]\n")
     try:
         (private / "logs" / "2026-11.md").symlink_to(foreign)
-        (shared / "logs").symlink_to(foreign.parent, target_is_directory=True)
+        (root / "linked.md").symlink_to(tmp_path / "other" / "g.md")
+        (root / "linked-dir").symlink_to(tmp_path / "other", target_is_directory=True)
     except OSError:
         pytest.skip("Symlinks are unavailable")
-    assert [fact["text"] for fact in recall_memories(private, shared, "keyword")] == [
-        "safe keyword"
-    ]
+    assert [fact["text"] for fact in recall_memories(private, root, "keyword")] == ["safe keyword"]
     with pytest.raises(ValueError, match="leaves"):
         apply_memory_proposals(
             bot,
             [MemoryProposal("private", "log", "write", "blocked")],
+            by="task:i",
+            accept_global=False,
             data_root=tmp_path,
             now=datetime(2026, 11, 1, tzinfo=UTC),
         )
@@ -250,6 +302,7 @@ from agentnave.bot_memory import apply_memory_proposals
 from agentnave.transport.sections import MemoryProposal
 bot = BotConfig.model_validate_json(sys.argv[1])
 apply_memory_proposals(bot, [MemoryProposal('private', 'log', 'write', sys.argv[2])],
+                       by='task:x', accept_global=False,
                        data_root=Path(sys.argv[3]), now=datetime.fromisoformat(sys.argv[4]))
 """
 
@@ -274,61 +327,7 @@ apply_memory_proposals(bot, [MemoryProposal('private', 'log', 'write', sys.argv[
     assert {fact["text"] for fact in list_log_facts(bot.local_dir())} == {
         f"fact {i}" for i in range(8)
     }
-
-
-def test_dream_threshold_backup_and_updates(bot: BotConfig, tmp_path: Path) -> None:
-    private = bot.local_dir()
-    result = apply_memory_proposals(
-        bot,
-        [
-            MemoryProposal("private", "log", "write", f"fact {i}")
-            for i in range(DEFAULT_DREAM_LOG_ENTRIES)
-        ],
-        data_root=tmp_path,
-        now=WHEN,
-    )
-    assert result.dream_recommended and check_dream_needed(private)
-    profile = private / "PROFILE.md"
-    profile.write_text("Original profile", encoding="utf-8")
-    logs = list_log_facts(private)
-    first_id = logs[0]["fact_id"]
-    assert first_id in build_dream_prompt(private, 512)
-    assert backup_bot_memory(private, WHEN).name == "20261020-043000"
-    assert backup_bot_memory(private, WHEN).name == "20261020-043001"
-    with pytest.raises(ValueError, match="UTF-8 limit"):
-        apply_dream_result(
-            private,
-            scope_key=bot.id,
-            new_profile="档" * 200,
-            forget_fact_ids=[first_id],
-            profile_limit_bytes=512,
-            data_root=tmp_path,
-        )
-    with pytest.raises(ValueError, match="credentials"):
-        apply_dream_result(
-            private,
-            scope_key=bot.id,
-            new_profile="Updated",
-            summary_text="password=x",
-            data_root=tmp_path,
-        )
-    assert profile.read_text() == "Original profile" and len(list_log_facts(private)) == len(logs)
-    done = apply_dream_result(
-        private,
-        scope_key=bot.id,
-        new_profile="Updated profile",
-        forget_fact_ids=[first_id, "f-deadbeef"],
-        summary_text=" Consolidated facts ",
-        data_root=tmp_path,
-    )
-    backup = Path(str(done["backup"]))
-    assert (backup / "PROFILE.md").read_text() == "Original profile"
-    assert list_log_facts(backup)[0]["fact_id"] == first_id
-    assert done["forgotten"] == [first_id] and done["summary_written"] is True
-    assert profile.read_text() == "Updated profile" and not check_dream_needed(private)
-    assert json.loads((private / "updates.json").read_text())[0]["summary"] == "Consolidated facts"
-    _write_log(private, "2026-11.md", "a" * DEFAULT_DREAM_LOG_BYTES)
-    assert check_dream_needed(private)
+    assert len(_history(tmp_path, "bot-writer")) == 8
 
 
 def test_import_prompt_preserves_categories_and_contains_untrusted_text() -> None:
@@ -349,29 +348,18 @@ def test_import_prompt_preserves_categories_and_contains_untrusted_text() -> Non
         build_import_prompt("m" * (MAX_IMPORT_CHARS + 1), target_label="Example")
 
 
-def test_prepare_dream_cas_idempotency_and_physical_dir_lock(
-    bot: BotConfig, tmp_path: Path
-) -> None:
-    from agentnave.bot_memory import dir_lock_key, prepare_dream, profile_fingerprint
-
+def test_one_lock_per_physical_directory(bot: BotConfig, tmp_path: Path) -> None:
     private = bot.local_dir()
     private.mkdir(parents=True, exist_ok=True)
-    profile = private / "PROFILE.md"
-    profile.write_text("- 初始档案\n", encoding="utf-8")
-
-    # Normalized equivalent paths (and symlinks / case aliases where applicable) share one lock.
     assert dir_lock_key(private / ".") == dir_lock_key(private)
     if os.name != "nt":
         alias = tmp_path / "bot-alias"
         alias.symlink_to(private)
         assert dir_lock_key(alias) == dir_lock_key(private)
-
     cased_upper = tmp_path / "MemoryCase"
     cased_upper.mkdir()
     cased_lower = tmp_path / "memorycase"
     if cased_lower.exists() and os.path.samefile(cased_upper, cased_lower):
-        from agentnave.bot_memory import bot_dir_lock
-
         assert dir_lock_key(cased_upper) == dir_lock_key(cased_lower)
         with (
             bot_dir_lock(cased_upper, tmp_path, timeout=0.5),
@@ -379,79 +367,3 @@ def test_prepare_dream_cas_idempotency_and_physical_dir_lock(
             bot_dir_lock(cased_lower, tmp_path, timeout=0.05),
         ):
             pass
-
-    dream_id, backup, base_sha, prompt = prepare_dream(
-        private, profile_limit_bytes=2048, data_root=tmp_path, now=WHEN
-    )
-    assert backup.is_dir()
-    assert base_sha == profile_fingerprint(private)
-    assert "初始档案" in prompt
-
-    # Concurrent profile edit invalidates expected_profile_sha.
-    profile.write_text("- 刚批准的新档案\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="PROFILE.md changed"):
-        apply_dream_result(
-            private,
-            scope_key=bot.id,
-            new_profile="- 旧 Dream 产物\n",
-            summary_text="stale",
-            expected_profile_sha=base_sha,
-            dream_id=dream_id,
-            data_root=tmp_path,
-        )
-    assert profile.read_text(encoding="utf-8") == "- 刚批准的新档案\n"
-
-    # Matching current SHA succeeds; replaying the same dream_id is idempotent.
-    current_sha = profile_fingerprint(private)
-    first = apply_dream_result(
-        private,
-        scope_key=bot.id,
-        new_profile="- 合并后的新档案\n",
-        summary_text="第一次应用",
-        expected_profile_sha=current_sha,
-        dream_id=dream_id,
-        data_root=tmp_path,
-    )
-    assert first["already_applied"] is False
-    assert first["profile_updated"] is True
-    replay = apply_dream_result(
-        private,
-        scope_key=bot.id,
-        new_profile="- 不应再次覆盖\n",
-        summary_text="重复提交",
-        expected_profile_sha=current_sha,
-        dream_id=dream_id,
-        data_root=tmp_path,
-    )
-    assert replay["already_applied"] is True
-    assert replay["profile_updated"] is False
-    assert profile.read_text(encoding="utf-8") == "- 合并后的新档案\n"
-    updates = json.loads((private / "updates.json").read_text(encoding="utf-8"))
-    assert len(updates) == 1 and updates[0]["dream_id"] == dream_id
-
-
-def test_concurrent_first_write_to_uncreated_shared_dir_loses_no_pending(
-    bot: BotConfig, tmp_path: Path
-) -> None:
-    import threading
-
-    shared = tmp_path / "brand-new-shared"
-    assert not shared.exists()
-    barrier = threading.Barrier(6)
-
-    def write_one(index: int) -> None:
-        barrier.wait()
-        res = apply_memory_proposals(
-            bot,
-            [MemoryProposal("shared", "profile", "write", f"first-write-{index}")],
-            shared_dir=shared,
-            data_root=tmp_path,
-            now=WHEN,
-        )
-        assert res.pending == 1
-
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        list(pool.map(write_one, range(6)))
-
-    saved = {item["text"] for item in list_pending(shared)}
-    assert saved == {f"first-write-{i}" for i in range(6)}

@@ -2159,3 +2159,33 @@ def test_file_equal_to_cwd_rejected_even_with_parent_allowed_dir(tmp_path: Path)
             home_dir=home_dir,
             allowed_dirs=(str(parent_dir),),
         )
+
+
+def test_configured_memory_root_is_denied(tmp_path: Path) -> None:
+    home_dir = tmp_path / "home"
+    ws = home_dir / "vault"
+    memory = ws / "agents-memory"
+    memory.mkdir(parents=True)
+    (memory / "pic.png").write_bytes(PNG_BYTES)
+    (ws / "ok.png").write_bytes(PNG_BYTES)
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "settings.json").write_text(
+        json.dumps({"version": 1, "memory": {"root": str(memory)}}), encoding="utf-8"
+    )
+
+    def check(name: str) -> object:
+        return check_local_file(
+            name,
+            str(ws),
+            kind="image",
+            data_dir=data_dir,
+            max_bytes=1024 * 1024,
+            allowed_mimes=frozenset({"image/png"}),
+            source_name="gemini",
+            home_dir=home_dir,
+        )
+
+    check("ok.png")
+    with pytest.raises(ScorePathError):
+        check("agents-memory/pic.png")

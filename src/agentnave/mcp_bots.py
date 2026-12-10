@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import uuid
 from collections.abc import Iterable
 from dataclasses import replace
 from pathlib import Path
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, Literal
 
 import anyio
 from mcp.server.mcpserver.context import Context
@@ -23,23 +22,16 @@ from agentnave.account_limits import AccountCapacityError
 from agentnave.bot_delegation import Hooks
 from agentnave.bot_memory import (
     IMPORT_EXPORT_PROMPT,
-    apply_dream_result,
     build_import_prompt,
-    check_dream_needed,
     list_log_facts,
-    list_pending,
-    prepare_dream,
-    promote_facts_to_shared,
     recall_memories,
-    resolve_pending,
+    save_profile,
 )
 from agentnave.bots import (
     DEFAULT_PROFILE_LIMIT_BYTES,
-    SHARED_DIR_NAME,
     STEWARD_BOT_ID,
     BotConfig,
     BotRoomConfig,
-    default_shared_dir,
     ensure_safe_memory_root,
     read_bot_rooms,
     read_bots,
@@ -77,12 +69,11 @@ from agentnave.members import (
     validate_provider_options,
 )
 from agentnave.models import InvocationRequest, validate_invocation_inputs
-from agentnave.store import BOT_ROOM_HOST, TaskLineage, TaskRecord
+from agentnave.store import BOT_ROOM_HOST, BotMemoryMode, TaskLineage, TaskRecord
 from agentnave.task_isolation import check_resumed_cwd_not_redirected, shares_work_tree
 from agentnave.task_start import READ_ONLY_APPLIED, check_session_account
 
 CLEAN_ACCOUNT_APPLIED = "clean account"
-type BotMemoryMode = Literal["auto", "shared_pending_only", "private_pending_only", "disabled"]
 
 
 def _title_from_prompt(prompt: str) -> str:
@@ -210,7 +201,6 @@ async def _acquire_and_start_bot_task(
     isolation_auto: bool,
     manager_model: str | None,
     manager_session_id: str | None,
-    include_memory_hint: bool = True,
     bot_memory_mode: BotMemoryMode = "auto",
     keep_warm: bool = True,
     boss_bot: bool = False,
@@ -271,11 +261,10 @@ async def _acquire_and_start_bot_task(
             or conversations.new_manager_session(manager_session_id)
             or ""
         )
-        shared_dir = default_shared_dir(bot)
         delegation = conversations.collab.delegation
-        # Memory import and Dream runs only do their own work; they never dispatch.
+        # A memory import only does its own work; it never dispatches.
         spec = delegation.root_spec(bot, reserved_id) if bot_memory_mode == "auto" else None
-        memory_dirs = (bot.local_dir(), shared_dir)
+        memory_dirs = conversations.bot_memory_dirs(bot)
         worker_env = await conversations.collab.register_worker_channel(
             invocation_id=reserved_id,
             workspace_id=ws_id,
@@ -285,9 +274,7 @@ async def _acquire_and_start_bot_task(
             delegation=spec,
             resume_session=(bot.provider, session_id) if session_id else None,
         )
-        bot_context = delegation.bot_context(
-            bot, spec, worker_env, include_memory_hint=include_memory_hint
-        )
+        bot_context = delegation.bot_context(bot, spec, worker_env)
         request = replace(base_request, bot_context=bot_context)
         hold = replace(hold, request=replace(hold.request, bot_context=bot_context))
         on_turn_complete = on_cancel = None
@@ -358,7 +345,6 @@ async def _launch_bot_task(
     access: Literal["read", "write"],
     manager_session_id: str | None,
     manager_model: str | None,
-    include_memory_hint: bool = True,
     bot_memory_mode: BotMemoryMode = "auto",
     keep_warm: bool = True,
     boss_bot: bool = False,
@@ -394,7 +380,6 @@ async def _launch_bot_task(
                 isolation_auto=isolation_auto,
                 manager_model=manager_model,
                 manager_session_id=manager_session_id,
-                include_memory_hint=include_memory_hint,
                 bot_memory_mode=bot_memory_mode,
                 keep_warm=keep_warm,
                 boss_bot=boss_bot,
@@ -472,7 +457,7 @@ async def start_bot(
     *,
     ctx: Context[Runtime],
 ) -> Annotated[CallToolResult, dict[str, Any]]:
-    """Start or resume a configured Bot on its clean account with its persona and layered memory.
+    """Start or resume a configured Bot on its clean account with its persona and own memory.
     Pass the bot id, a self-contained prompt, and an absolute cwd (omit cwd only when resuming
     this bot's session_id). Set access='write' for file edits so concurrent writes auto-isolate.
     Receive results, cancel, or answer native prompts with wait, cancel, and answer_prompt."""
@@ -638,7 +623,7 @@ async def _prepare_room_seat_channels(
         for bot_id in target_ids:
             bot = bots_by_id[bot_id]
             local_dir = bot.local_dir()
-            memory_dirs = (local_dir, default_shared_dir(bot))
+            memory_dirs = conversations.bot_memory_dirs(bot)
             reserved_id = str(uuid.uuid4())
             spec = delegation.root_spec(bot, reserved_id)
             allow_propose_bot = bot_id == STEWARD_BOT_ID and room.kind == "direct"
@@ -809,233 +794,103 @@ async def run_bot_room(
     return await waited_dispatch(payload, round_.id, wait, manager_session_id, ctx)
 
 
-def _memory_target_dir(
-    bot_id: str | None, scope: Literal["private", "shared"], root: Path
-) -> tuple[Path, str, int, BotConfig | None]:
-    if scope == "shared":
-        bot_cfg = _resolve_registered_bot(bot_id, root) if bot_id else None
-        return (
-            default_shared_dir(bot_cfg),
-            SHARED_DIR_NAME,
-            DEFAULT_PROFILE_LIMIT_BYTES,
-            bot_cfg,
-        )
+def _memory_bot(bot_id: str | None, root: Path) -> BotConfig:
     if not bot_id:
-        raise ToolError("bot is required for private scope memory actions.")
-    bot_cfg = _resolve_registered_bot(bot_id, root)
-    limit = bot_cfg.profile_limit_bytes or DEFAULT_PROFILE_LIMIT_BYTES
-    return bot_cfg.local_dir(), bot_cfg.id, limit, bot_cfg
+        raise ToolError("bot is required for memory actions.")
+    return _resolve_registered_bot(bot_id, root)
 
 
-def _read_optional_bytes(path: Path) -> bytes:
+def _memory_overview(config: BotConfig) -> dict[str, Any]:
+    target_dir = config.local_dir()
     try:
-        return path.read_bytes() if path.is_file() else b""
-    except OSError:
-        return b""
-
-
-def _read_updates(target_dir: Path) -> list[dict[str, object]]:
-    try:
-        path = resolve_within_dir(target_dir, "updates.json")
-        if not path.is_file():
-            return []
-        loaded: object = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(loaded, list):
-            return []
-        return [
-            cast(dict[str, object], item)
-            for item in cast(list[object], loaded)
-            if isinstance(item, dict)
-        ]
-    except (OSError, ValueError):
-        return []
+        ensure_safe_memory_root(target_dir)
+        profile_path = resolve_within_dir(target_dir, "PROFILE.md")
+        profile_raw = profile_path.read_bytes() if profile_path.is_file() else b""
+        return {
+            "bot": config.id,
+            "dir": str(target_dir),
+            "profile": profile_raw.decode("utf-8", "ignore"),
+            "profile_sha": hashlib.sha256(profile_raw).hexdigest(),
+            "profile_limit_bytes": config.profile_limit_bytes or DEFAULT_PROFILE_LIMIT_BYTES,
+            "facts": list_log_facts(target_dir),
+            "export_prompt": IMPORT_EXPORT_PROMPT,
+        }
+    except (OSError, ValueError) as exc:
+        raise ToolError(str(exc)) from exc
 
 
 async def bot_memory_action(
-    action: Literal[
-        "overview",
-        "resolve_pending",
-        "promote_to_shared",
-        "recall",
-        "start_import",
-        "start_dream",
-        "apply_dream",
-    ],
+    action: Literal["overview", "recall", "save_profile", "start_import"],
     bot: str | None = None,
-    scope: Literal["private", "shared"] = "private",
-    item_id: str | None = None,
-    decision: Literal["approve", "reject"] | None = None,
-    fact_ids: list[str] | None = None,
     query: str | None = None,
     limit: Annotated[int, Field(ge=1, le=100)] = 20,
     raw_text: str | None = None,
     new_profile: str | None = None,
-    summary_text: str | None = None,
     expected_profile_sha: str | None = None,
-    dream_id: str | None = None,
-    expected_dir: str | None = None,
     wait: bool = False,
     manager_session_id: ManagerSessionId = None,
     *,
     ctx: Context[Runtime],
 ) -> dict[str, Any]:
-    """Internal hidden tool for Bot memory inspection, review, promotion, import, and Dream."""
+    """Internal hidden tool for Bot memory: inspect, recall, save the profile, and import."""
     conversations = _conversations(ctx)
     root = conversations.root
+    config = _memory_bot(bot, root)
     if action == "overview":
-        target_dir, _scope_key, profile_limit, _ = _memory_target_dir(bot, scope, root)
-        try:
-            ensure_safe_memory_root(target_dir)
-            profile_path = resolve_within_dir(target_dir, "PROFILE.md")
-            profile_raw = _read_optional_bytes(profile_path)
-            return {
-                "scope": scope,
-                "bot": bot,
-                "dir": str(target_dir),
-                "profile": profile_raw.decode("utf-8", "ignore"),
-                "profile_sha": hashlib.sha256(profile_raw).hexdigest(),
-                "profile_limit_bytes": profile_limit,
-                "facts": list_log_facts(target_dir),
-                "pending": list_pending(target_dir),
-                "updates": _read_updates(target_dir),
-                "dream_needed": check_dream_needed(target_dir),
-                "export_prompt": IMPORT_EXPORT_PROMPT,
-            }
-        except (OSError, ValueError) as exc:
-            raise ToolError(str(exc)) from exc
-    if action == "resolve_pending":
-        if not item_id or decision is None:
-            raise ToolError(
-                "resolve_pending requires item_id and decision ('approve' or 'reject')."
-            )
-        target_dir, scope_key, profile_limit, _ = _memory_target_dir(bot, scope, root)
-        try:
-            updated = resolve_pending(
-                target_dir,
-                item_id,
-                decision,
-                scope_key=scope_key,
-                profile_limit_bytes=profile_limit,
-                data_root=root,
-            )
-        except (OSError, TimeoutError, ValueError) as exc:
-            raise ToolError(str(exc)) from exc
-        return {"item": updated}
-    if action == "promote_to_shared":
-        if not bot or not fact_ids:
-            raise ToolError("promote_to_shared requires bot and non-empty fact_ids.")
-        config = _resolve_registered_bot(bot, root)
-        try:
-            result = promote_facts_to_shared(config, fact_ids, data_root=root)
-        except (OSError, TimeoutError, ValueError) as exc:
-            raise ToolError(str(exc)) from exc
-        return {"result": result}
+        return _memory_overview(config)
     if action == "recall":
-        if not bot or not query or not query.strip():
-            raise ToolError("recall requires bot and a non-empty query.")
-        config = _resolve_registered_bot(bot, root)
+        if not query or not query.strip():
+            raise ToolError("recall requires a non-empty query.")
+        _bot_dir, general = conversations.bot_memory_dirs(config)
         try:
-            matches = recall_memories(
-                config.local_dir(), default_shared_dir(config), query, limit=limit
-            )
+            matches = recall_memories(config.local_dir(), general, query, limit=limit)
         except (OSError, ValueError) as exc:
             raise ToolError(str(exc)) from exc
         return {"matches": matches}
-    if action == "apply_dream":
-        target_dir, scope_key, profile_limit, _ = _memory_target_dir(bot, scope, root)
+    if action == "save_profile":
+        if new_profile is None or expected_profile_sha is None:
+            raise ToolError("save_profile requires new_profile and expected_profile_sha.")
         try:
-            applied = apply_dream_result(
-                target_dir,
-                scope_key=scope_key,
-                new_profile=new_profile,
-                forget_fact_ids=fact_ids or (),
-                summary_text=summary_text,
-                profile_limit_bytes=profile_limit,
-                data_root=root,
+            sha = save_profile(
+                config,
+                new_profile,
                 expected_profile_sha=expected_profile_sha,
-                dream_id=dream_id,
-                expected_dir=expected_dir,
+                by="app",
+                data_root=root,
             )
         except (OSError, TimeoutError, ValueError) as exc:
             raise ToolError(str(exc)) from exc
-        return applied
-    if action in ("start_import", "start_dream"):
-        if not bot:
-            raise ToolError(f"{action} requires bot.")
-        _require_steward_enabled(bot, root)
-        config = _resolve_registered_bot(bot, root)
-        bot_dir = config.local_dir()
-        if not bot_dir.is_dir():
-            raise ToolError(f"Bot directory does not exist: {bot_dir}")
-        backup_path: str | None = None
-        base_profile_sha: str | None = None
-        dream_run_id: str | None = None
-        dream_target_dir: str | None = None
-        memory_mode: BotMemoryMode = "disabled"
-        try:
-            if action == "start_import":
-                if raw_text is None or not raw_text.strip():
-                    raise ToolError("start_import requires non-empty raw_text.")
-                label = "跨 Bot 全局记忆" if scope == "shared" else (config.name or config.id)
-                task_prompt = build_import_prompt(raw_text, target_label=label)
-                if scope == "shared":
-                    task_prompt += (
-                        "\n所有提议写入跨 Bot 全局记忆：请统一使用 `记忆[全局][档案]：内容` "
-                        "或 `记忆[全局][日志]：内容`。"
-                    )
-                    memory_mode = "shared_pending_only"
-                else:
-                    memory_mode = "private_pending_only"
-                title = f"导入记忆 · {config.name or config.id}"
-            else:
-                target_dir, _scope_key, limit_bytes, _ = _memory_target_dir(bot, scope, root)
-                ensure_safe_memory_root(target_dir)
-                if scope == "shared":
-                    target_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-                    ensure_safe_memory_root(target_dir)
-                dream_run_id, backup_dir, base_profile_sha, task_prompt = prepare_dream(
-                    target_dir,
-                    profile_limit_bytes=limit_bytes,
-                    data_root=root,
-                )
-                backup_path = str(backup_dir)
-                dream_target_dir = str(target_dir)
-                memory_mode = "disabled"
-                target_name = "跨 Bot 全局记忆" if scope == "shared" else (config.name or config.id)
-                title = f"整理记忆 · {target_name}"
-        except (OSError, TimeoutError, ValueError) as exc:
-            raise ToolError(str(exc)) from exc
-        payload = await _launch_bot_task(
-            ctx,
-            config,
-            prompt=task_prompt,
-            cwd=str(bot_dir),
-            title=title,
-            session_id=None,
-            access="read",
-            manager_session_id=manager_session_id,
-            manager_model=None,
-            include_memory_hint=action == "start_import",
-            bot_memory_mode=memory_mode,
-            keep_warm=False,
-        )
-        if handle := payload.get("invocation_id"):
-            if wait:
-                await _wait_for_bot(
-                    ctx, payload, handle, manager_session_id, tool_name="bot_memory_action"
-                )
-            else:
-                _point_bot_at_wait(ctx, payload, manager_session_id)
-        out: dict[str, Any] = dict(payload)
-        if backup_path is not None:
-            out["backup"] = backup_path
-        if base_profile_sha is not None:
-            out["base_profile_sha"] = base_profile_sha
-        if dream_run_id is not None:
-            out["dream_id"] = dream_run_id
-        if dream_target_dir is not None:
-            out["target_dir"] = dream_target_dir
-        if action == "start_dream":
-            out["scope"] = scope
-        return out
-    raise ToolError(f"Unsupported action: {action}")
+        return {"profile_sha": sha}
+    if action != "start_import":
+        raise ToolError(f"Unsupported action: {action}")
+    _require_steward_enabled(config.id, root)
+    bot_dir = config.local_dir()
+    if not bot_dir.is_dir():
+        raise ToolError(f"Bot directory does not exist: {bot_dir}")
+    if raw_text is None or not raw_text.strip():
+        raise ToolError("start_import requires non-empty raw_text.")
+    try:
+        task_prompt = build_import_prompt(raw_text, target_label=config.name or config.id)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    payload = await _launch_bot_task(
+        ctx,
+        config,
+        prompt=task_prompt,
+        cwd=str(bot_dir),
+        title=f"导入记忆 · {config.name or config.id}",
+        session_id=None,
+        access="read",
+        manager_session_id=manager_session_id,
+        manager_model=None,
+        bot_memory_mode="import",
+        keep_warm=False,
+    )
+    if handle := payload.get("invocation_id"):
+        if wait:
+            await _wait_for_bot(
+                ctx, payload, handle, manager_session_id, tool_name="bot_memory_action"
+            )
+        else:
+            _point_bot_at_wait(ctx, payload, manager_session_id)
+    return dict(payload)

@@ -127,6 +127,14 @@ class RoundRecord(BaseModel):
         return any(seat.review == "pending" for seat in self.seats)
 
 
+# How a Bot task runs: "auto" may dispatch to its team, "import" only imports memory.
+type BotMemoryMode = Literal["auto", "import"]
+# Saved records may still hold modes retired with the review queue and Dream (ADR-0151).
+type StoredBotMemoryMode = (
+    BotMemoryMode | Literal["shared_pending_only", "private_pending_only", "disabled"]
+)
+
+
 @dataclass(frozen=True, slots=True)
 class TaskLineage:
     """Where a task sits in a bot delegation tree (ADR-0144 §8); saved on its TaskRecord."""
@@ -173,9 +181,7 @@ class TaskRecord(BaseModel):
     seat: str | None = None  # a catalog seat, or one of the user's own seats
     bot: str | None = None
     bot_dir: str | None = None
-    bot_memory_mode: (
-        Literal["auto", "shared_pending_only", "private_pending_only", "disabled"] | None
-    ) = None
+    bot_memory_mode: StoredBotMemoryMode | None = None
     # Delegation tree lineage (ADR-0144 §8); None/empty on ordinary tasks.
     invocation_id: str | None = None
     parent_invocation_id: str | None = None

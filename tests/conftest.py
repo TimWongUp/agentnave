@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import os
+import sys
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
@@ -62,6 +64,29 @@ def codex_auto_source(monkeypatch: pytest.MonkeyPatch) -> None:
     # Bundled CLIs take precedence over even the fake executable on PATH.
     monkeypatch.setattr(codex, "_DESKTOP_CODEX_PATHS", ())
     monkeypatch.setattr(codex, "_WINDOWS_DESKTOP_CODEX_PATHS", ())
+
+
+def _real_bots_root() -> Path:
+    """The user's real default memory root, read past any HOME a test sets."""
+    if sys.platform == "win32":
+        return Path(os.path.expanduser("~")) / ".agentnave-bots"
+    import pwd
+
+    return Path(pwd.getpwuid(os.getuid()).pw_dir) / ".agentnave-bots"
+
+
+@pytest.fixture(autouse=True, scope="session")
+def real_bots_root_untouched() -> Iterator[None]:
+    """Fail the run when a test (or a process it starts, beyond isolate_bots_root's reach)
+    creates the real ~/.agentnave-bots. Nothing in it is removed: a person checks it."""
+    real = _real_bots_root()
+    existed = real.exists()
+    yield
+    if not existed and real.exists():
+        pytest.fail(
+            f"The test run created the real memory root {real}; a test or a process it "
+            "started wrote outside its temporary directories. Inspect and remove it by hand."
+        )
 
 
 @pytest.fixture(autouse=True)
@@ -355,6 +380,8 @@ def manager_chat(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         "AGENTNAVE_HOST_APP",
         "AGENTNAVE_DISPATCHED",
         "AGENTNAVE_EXCLUDED_PROVIDERS",
+        "AGENTNAVE_TRAY_PRIVATE_CLIENT",
+        "AGENTNAVE_PREVIEW",
         "CLAUDE_CODE_ENTRYPOINT",
     ):
         monkeypatch.delenv(name, raising=False)

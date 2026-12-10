@@ -95,6 +95,7 @@ from agentnave.store import (
     RoundRecord,
     SeatRecord,
     SessionRecord,
+    StoredBotMemoryMode,
     TaskLineage,
     TaskRecord,
     now,
@@ -1004,9 +1005,7 @@ class Conversations(ConversationStore):
         worker_channel_env: dict[str, str] | None = None,
         bot: str | None = None,
         bot_dir: str | None = None,
-        bot_memory_mode: (
-            Literal["auto", "shared_pending_only", "private_pending_only", "disabled"] | None
-        ) = None,
+        bot_memory_mode: StoredBotMemoryMode | None = None,
         lineage: TaskLineage | None = None,
         on_turn_complete: TurnCompleteCallback | None = None,
         on_cancel: Callable[[str], None] | None = None,
@@ -1070,6 +1069,12 @@ class Conversations(ConversationStore):
                     isolation_ref=isolation_ref,
                 )
             request = startup.hold.request
+            # A seat a Bot hands work to reads memory as that Bot does (ADR-0151).
+            switch = self.bot_switch(bot or (lineage.dispatched_by if lineage else None))
+            request = replace(
+                request,
+                memory_context=self.memory_context(request.provider, request.account, switch),
+            )
             if forwarded:
                 request = self._prepare_forward_delivery(
                     startup,
@@ -1216,9 +1221,7 @@ class Conversations(ConversationStore):
         *,
         bot: str | None = None,
         bot_dir: str | None = None,
-        bot_memory_mode: (
-            Literal["auto", "shared_pending_only", "private_pending_only", "disabled"] | None
-        ) = None,
+        bot_memory_mode: StoredBotMemoryMode | None = None,
     ) -> TaskRecord:
         return TaskRecord(
             id=uuid4().hex,
@@ -1598,8 +1601,8 @@ class Conversations(ConversationStore):
                 task.bot,
                 result.output,
                 self.root,
-                bot_dir=task.bot_dir,
-                mode=task.bot_memory_mode,
+                by=_memory_author(task, invocation_id),
+                accept_global=False,  # a task handed out never writes shared memory (ADR-0151)
             )
         return []
 
@@ -1707,8 +1710,8 @@ class Conversations(ConversationStore):
                     settled_task.bot,
                     result.output,
                     self.root,
-                    bot_dir=settled_task.bot_dir,
-                    mode=settled_task.bot_memory_mode,
+                    by=_memory_author(settled_task, invocation_id),
+                    accept_global=False,
                 )
                 if notes:
                     existing = self.settlement_warnings.get(invocation_id)
@@ -1719,6 +1722,10 @@ class Conversations(ConversationStore):
         finally:
             if event is not None:
                 event.set()
+
+
+def _memory_author(task: TaskRecord, invocation_id: str) -> str:
+    return f"{'import' if task.bot_memory_mode == 'import' else 'task'}:{invocation_id}"
 
 
 __all__ = [
