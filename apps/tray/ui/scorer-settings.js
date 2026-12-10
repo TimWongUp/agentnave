@@ -40,6 +40,7 @@
         ...settingsData,
         settings: { ...settingsData.settings, scorer: nextScorer },
         error: null,
+        scorer_error: null,
       };
       say(L("已保存", "Saved"));
       return true;
@@ -72,6 +73,7 @@
         ...settingsData,
         settings: { ...settingsData.settings, scorer: nextScorer },
         error: null,
+        scorer_error: null,
       };
       say(L("已保存", "Saved"));
     } catch (err) {
@@ -181,7 +183,8 @@
       if (seq !== loadSeq) return;
       settingsData = settingsRes;
       if (decisionRes) decisionData = decisionRes;
-      if (settingsData?.error) say(settingsData.error, true);
+      const scorerErr = settingsData?.error || settingsData?.scorer_error;
+      if (scorerErr) say(scorerErr, true);
       render();
     } catch (err) {
       if (seq !== loadSeq) return;

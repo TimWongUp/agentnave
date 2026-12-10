@@ -521,3 +521,50 @@ test("scorer-settings renders default source (only configured keys) and allowed 
   assert.equal(notice.textContent, "预览版只读：请在正式版里保存改动");
   assert.deepEqual(root.findAll((n) => n.tagName === "CODE").map((c) => c.textContent), ["/tmp/clips"]);
 });
+
+test("scorer-settings shows scorer_error when only scorer is broken and remains fixable", async () => {
+  const root = h("div"), notice = h("div"), pane = h("section");
+  const posts = [];
+  const context = vm.createContext({
+    AN: {
+      h,
+      $: (id) => (id === "scorer-settings" ? root : id === "notice" ? notice : id === "pane-scorer" ? pane : null),
+      L: (zh) => zh,
+      load: async (path) => {
+        if (path === "/app/settings") return {
+          settings: { version: 1, max_running: 6, scorer: { default_source: null, allowed_dirs: [] } },
+          error: null,
+          scorer_error: "settings.json 格式错误：scorer.default_source 必须为 null 或在用的决策来源名",
+        };
+        if (path === "/app/decision-seats") return {
+          providers: [{ id: "gemini", name_zh: "Google Gemini", name_en: "Google Gemini" }],
+          keys: { gemini: true },
+        };
+        return {};
+      },
+      post: async (path, body) => {
+        posts.push({ path, body });
+        return { saved: true };
+      },
+    },
+    document: { hidden: false, addEventListener() {} },
+    addEventListener() {},
+    window: {},
+  });
+  vm.runInContext(readFileSync(`${__dirname}/../scorer-settings.js`, "utf8"), context);
+  await context.window.AgentNaveScorerSettings.load();
+  assert.match(notice.textContent, /scorer\.default_source/);
+  assert.equal(notice.className.split(/\s+/).includes("error"), true);
+
+  const select = root.findAll((n) => n.tagName === "SELECT")[0];
+  assert.equal(Boolean(select.attrs.disabled), false);
+  select.value = "gemini";
+  await select.listeners.change[0]();
+  await new Promise(setImmediate);
+  assert.deepEqual(JSON.parse(JSON.stringify(posts[0])), {
+    path: "/app/settings",
+    body: { version: 1, scorer: { default_source: "gemini", allowed_dirs: [] } },
+  });
+  assert.equal(notice.textContent, "已保存");
+  assert.equal(notice.className.split(/\s+/).includes("error"), false);
+});

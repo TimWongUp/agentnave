@@ -2137,3 +2137,25 @@ def test_file_inside_cwd_skips_allowed_dir_stats(tmp_path: Path) -> None:
         source_name="gemini",
     )
     assert loaded.data == PNG_BYTES
+
+
+def test_file_equal_to_cwd_rejected_even_with_parent_allowed_dir(tmp_path: Path) -> None:
+    home_dir = tmp_path / "Users" / "alice"
+    parent_dir = home_dir / "projects"
+    workspace = parent_dir / "workspace"
+    data_dir = tmp_path / "data"
+    workspace.mkdir(parents=True)
+    data_dir.mkdir()
+
+    with pytest.raises(ScorePathError, match="outside the allowed workspace"):
+        check_local_file(
+            ".",
+            str(workspace),
+            kind="image",
+            data_dir=data_dir,
+            max_bytes=1024 * 1024,
+            allowed_mimes=frozenset({"image/png"}),
+            source_name="gemini",
+            home_dir=home_dir,
+            allowed_dirs=(str(parent_dir),),
+        )

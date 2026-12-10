@@ -22,13 +22,17 @@ static WRITE: Mutex<()> = Mutex::new(());
 #[cfg_attr(not(test), allow(dead_code))]
 pub const DEFAULT_ACCOUNT_CONCURRENCY: u64 = 5;
 
+fn default_scorer() -> Value {
+    json!({"default_source": null, "allowed_dirs": []})
+}
+
 pub fn defaults() -> Value {
     json!({
         "version": 1,
         "max_running": DEFAULT_MAX_RUNNING,
         "history_retention_days": null,
         "account_concurrency": {},
-        "scorer": {"default_source": null, "allowed_dirs": []},
+        "scorer": default_scorer(),
     })
 }
 
@@ -66,7 +70,7 @@ fn valid_scorer_dir_syntax(dir: &str) -> bool {
 
 fn scorer_settings(value: Option<&Value>) -> Result<Value, String> {
     let Some(value) = value else {
-        return Ok(json!({"default_source": null, "allowed_dirs": []}));
+        return Ok(default_scorer());
     };
     let object = value
         .as_object()
@@ -218,11 +222,7 @@ fn check_scorer_dirs_not_broad(scorer: &Value, home: Option<&Path>) -> Result<()
     Ok(())
 }
 
-/// The normalized known settings; the same rules as the service:
-/// unknown keys are ignored and a missing `max_running` means the default. Older files may still
-/// hold `antigravity_interactive` (retired in ADR-0136) or `claude_interactive` (retired in
-/// ADR-0056); they are ignored like any unknown key.
-pub fn validate(document: &Value) -> Result<Value, String> {
+fn validate_core(document: &Value) -> Result<Map<String, Value>, String> {
     let object = document.as_object().ok_or("设置必须为 JSON 对象")?;
     if object.get("version").and_then(Value::as_u64) != Some(1) {
         return Err("version 必须为 1".into());
@@ -244,14 +244,45 @@ pub fn validate(document: &Value) -> Result<Value, String> {
         ),
     };
     let account_concurrency = account_limits(object.get("account_concurrency"))?;
-    let scorer = scorer_settings(object.get("scorer"))?;
-    Ok(json!({
-        "version": 1,
-        "max_running": max_running,
-        "history_retention_days": retention,
-        "account_concurrency": account_concurrency,
-        "scorer": scorer,
-    }))
+    let mut normalized = Map::new();
+    normalized.insert("version".into(), json!(1));
+    normalized.insert("max_running".into(), json!(max_running));
+    normalized.insert("history_retention_days".into(), json!(retention));
+    normalized.insert(
+        "account_concurrency".into(),
+        Value::Object(account_concurrency),
+    );
+    Ok(normalized)
+}
+
+/// The normalized known settings; the same rules as the service:
+/// unknown keys are ignored and a missing `max_running` means the default. Older files may still
+/// hold `antigravity_interactive` (retired in ADR-0136) or `claude_interactive` (retired in
+/// ADR-0056); they are ignored like any unknown key.
+pub fn validate(document: &Value) -> Result<Value, String> {
+    let mut normalized = validate_core(document)?;
+    let scorer = scorer_settings(document.get("scorer"))?;
+    normalized.insert("scorer".into(), scorer);
+    Ok(Value::Object(normalized))
+}
+
+/// Validates core settings strictly while isolating a broken `scorer` block: when only `scorer`
+/// is invalid, `scorer` falls back to defaults and its error is returned separately.
+pub(crate) fn validate_with_scorer_isolation(
+    document: &Value,
+) -> Result<(Value, Option<String>), String> {
+    let mut normalized = validate_core(document)?;
+    let scorer_error = match scorer_settings(document.get("scorer")) {
+        Ok(scorer) => {
+            normalized.insert("scorer".into(), scorer);
+            None
+        }
+        Err(error) => {
+            normalized.insert("scorer".into(), default_scorer());
+            Some(error)
+        }
+    };
+    Ok((Value::Object(normalized), scorer_error))
 }
 
 fn validate_for_save_with_home(document: &Value, home: Option<&Path>) -> Result<Value, String> {
@@ -266,8 +297,7 @@ pub fn validate_for_save(document: &Value) -> Result<Value, String> {
     validate_for_save_with_home(document, dirs::home_dir().as_deref())
 }
 
-/// The saved document; `None` when there is none yet.
-pub fn read(root: &Path) -> Result<Option<Value>, String> {
+fn read_parts(root: &Path) -> Result<Option<(Value, Option<String>)>, String> {
     let content = match fs::read(root.join(FILE)) {
         Ok(content) => content,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
@@ -275,9 +305,15 @@ pub fn read(root: &Path) -> Result<Option<Value>, String> {
     };
     let document: Value =
         serde_json::from_slice(&content).map_err(|error| format!("{FILE} 损坏：{error}"))?;
-    validate(&document)
+    validate_with_scorer_isolation(&document)
         .map(Some)
         .map_err(|error| format!("{FILE} 格式错误：{error}"))
+}
+
+/// The saved document; `None` when there is none yet. A broken `scorer` falls back to defaults
+/// so it never invalidates `max_running`, retention, or per-account concurrency.
+pub fn read(root: &Path) -> Result<Option<Value>, String> {
+    read_parts(root).map(|opt| opt.map(|(document, _)| document))
 }
 
 /// The effective limit: the saved one, or the default when the file is missing or broken.
@@ -312,10 +348,25 @@ pub fn account_concurrency(root: &Path, provider: &str) -> Option<u64> {
 
 /// What the settings page shows; a broken file reports why and offers the defaults to save.
 pub fn state(root: &Path) -> Value {
-    match read(root) {
-        Ok(Some(document)) => json!({"settings": document, "saved": true, "error": null}),
-        Ok(None) => json!({"settings": defaults(), "saved": false, "error": null}),
-        Err(error) => json!({"settings": defaults(), "saved": false, "error": error}),
+    match read_parts(root) {
+        Ok(Some((document, scorer_error))) => json!({
+            "settings": document,
+            "saved": true,
+            "error": null,
+            "scorer_error": scorer_error.map(|error| format!("{FILE} 格式错误：{error}")),
+        }),
+        Ok(None) => json!({
+            "settings": defaults(),
+            "saved": false,
+            "error": null,
+            "scorer_error": null,
+        }),
+        Err(error) => json!({
+            "settings": defaults(),
+            "saved": false,
+            "error": error,
+            "scorer_error": null,
+        }),
     }
 }
 

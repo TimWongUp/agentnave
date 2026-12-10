@@ -304,11 +304,71 @@ fn scorer_validates_source_limit_relative_paths_and_partial_saves() {
         br#"{"version":1,"max_running":6,"scorer":{"default_source":"ollama"}}"#,
     )
     .unwrap();
-    assert!(state(root.path())["error"].is_string());
+    let isolated = state(root.path());
+    assert_eq!(isolated["error"], Value::Null);
+    assert!(isolated["scorer_error"].is_string());
+    assert_eq!(isolated["settings"]["max_running"], 6);
+    assert_eq!(
+        isolated["settings"]["scorer"],
+        json!({"default_source": null, "allowed_dirs": []})
+    );
     save(root.path(), &json!({"version": 1, "max_running": 3})).unwrap();
     let healed = state(root.path());
     assert_eq!(healed["error"], Value::Null);
+    assert_eq!(healed["scorer_error"], Value::Null);
     assert_eq!(healed["settings"]["max_running"], 3);
+    assert_eq!(
+        healed["settings"]["scorer"],
+        json!({"default_source": null, "allowed_dirs": []})
+    );
+}
+
+#[test]
+fn invalid_scorer_keeps_other_settings_and_storage_retention() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join(FILE),
+        br#"{"version":1,"max_running":6,"history_retention_days":30,"account_concurrency":{"claude":2},"scorer":{"default_source":"ollama"}}"#,
+    )
+    .unwrap();
+
+    let loaded = read(root.path()).unwrap().unwrap();
+    assert_eq!(loaded["max_running"], 6);
+    assert_eq!(loaded["history_retention_days"], 30);
+    assert_eq!(loaded["account_concurrency"], json!({"claude": 2}));
+    assert_eq!(
+        loaded["scorer"],
+        json!({"default_source": null, "allowed_dirs": []})
+    );
+    assert_eq!(max_running(root.path()), 6);
+    assert_eq!(account_concurrency(root.path(), "claude"), Some(2));
+
+    let shown = state(root.path());
+    assert_eq!(shown["error"], Value::Null);
+    assert!(shown["scorer_error"].is_string());
+    assert_eq!(shown["saved"], true);
+    assert_eq!(shown["settings"]["max_running"], 6);
+    assert_eq!(shown["settings"]["history_retention_days"], 30);
+    assert_eq!(
+        shown["settings"]["account_concurrency"],
+        json!({"claude": 2})
+    );
+    assert_eq!(
+        shown["settings"]["scorer"],
+        json!({"default_source": null, "allowed_dirs": []})
+    );
+
+    // Saving another setting preserves retention and account_concurrency while removing broken scorer.
+    save(root.path(), &json!({"version": 1, "max_running": 5})).unwrap();
+    let healed = state(root.path());
+    assert_eq!(healed["error"], Value::Null);
+    assert_eq!(healed["scorer_error"], Value::Null);
+    assert_eq!(healed["settings"]["max_running"], 5);
+    assert_eq!(healed["settings"]["history_retention_days"], 30);
+    assert_eq!(
+        healed["settings"]["account_concurrency"],
+        json!({"claude": 2})
+    );
     assert_eq!(
         healed["settings"]["scorer"],
         json!({"default_source": null, "allowed_dirs": []})
@@ -323,14 +383,20 @@ fn scorer_rejects_broad_allowed_dirs_on_save_and_request() {
     let work = home.join("work");
     fs::create_dir_all(&work).unwrap();
 
-    #[cfg(unix)]
-    let home_link = {
-        let link = base.path().join("home-alias");
-        std::os::unix::fs::symlink(&home, &link).unwrap();
-        link
+    let extra_broad: Vec<String> = {
+        #[cfg(unix)]
+        {
+            let link = base.path().join("home-alias");
+            std::os::unix::fs::symlink(&home, &link).unwrap();
+            vec![link.display().to_string()]
+        }
+        #[cfg(not(unix))]
+        {
+            Vec::new()
+        }
     };
 
-    let mut broad_cases = vec![
+    let broad_cases: Vec<String> = [
         "/".to_string(),
         "/System/Volumes/Data".to_string(),
         home.display().to_string(),
@@ -340,9 +406,10 @@ fn scorer_rejects_broad_allowed_dirs_on_save_and_request() {
         "\\\\server\\share".to_string(),
         "//server/share".to_string(),
         "/\\server\\share".to_string(),
-    ];
-    #[cfg(unix)]
-    broad_cases.push(home_link.display().to_string());
+    ]
+    .into_iter()
+    .chain(extra_broad)
+    .collect();
 
     for broad in &broad_cases {
         let doc = json!({"version": 1, "scorer": {"allowed_dirs": [broad]}});

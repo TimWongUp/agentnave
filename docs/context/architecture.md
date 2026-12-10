@@ -27,7 +27,7 @@
 - **用户仓库唯一写入边界**：仅限主工作树根 `.agentnave-worktrees/`、`info/exclude`、`agentnave/` 受管分支、git 公共目录下 `agentnave/` 锁与租约，以及受管隔离目录下排除的 `.agentnave-attach/` 与 `.agentnave-mail/`。检查与删除绝不触发 git hooks/filter/fsmonitor，不进入嵌套仓库。
 - **SQLite 锁与迁移**：`agentnave.db` 每会话一把跨语言 OS 锁（托盘改名/删除同锁，工作区批量清理除外）；`agentnave.db`、`worktrees.db`、`mail.db` **仅服务执行 schema 迁移**，托盘遇旧库只读展示并提示重连。
 - **共写与隔离边界**：
-  - `settings.json`（含 `max_running`、`history_retention_days`、`account_concurrency` 与 `scorer` 的 `default_source`/`allowed_dirs`）：由托盘独占写入并经双端黄金夹具共验，服务只读；其中 `scorer` 单独校验，损坏或含已退役来源时仅拒绝 `score`，不作废其他设置。
+  - `settings.json`（含 `max_running`、`history_retention_days`、`account_concurrency` 与 `scorer` 的 `default_source`/`allowed_dirs`）：由托盘独占写入并经双端黄金夹具共验，服务只读；其中 `scorer` 单独校验，损坏或含已退役来源时服务仅拒绝 `score`、托盘仅按默认值展示并在「打分器」一节报错，两端均不作废其他设置（托盘保存其他字段时会删去坏掉的 `scorer`）。
   - `provider-health.json`：**服务与托盘同锁共写**，认证按账号、配额按额度组冷却。
   - 托盘协议写操作一律要求 `X-AgentNave-Action: 1`；不开放非约定监听端口（除 ChatGPT 登录临时回环与 macOS 带令牌视频回环）。
   - `~/.agentnave-accounts/<provider>/<id>` 位于数据根外，卸载不自动删外部已登记目录；干净账号只建目录，不同步接入、规则块与 Skill；它与登记的原账号共用单账号并发计数和配额冷却。

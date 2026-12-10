@@ -608,6 +608,12 @@ def _resolve_verified_path(
     if target_id != workspace_id and workspace_id in parent_chain:
         return checked_path
 
+    if target_id == workspace_id:
+        raise ScorePathError(
+            f"{_LABELS[kind]} path is outside the allowed workspace and allowed directories: "
+            f"{caller_path!r}."
+        )
+
     for extra_dir in allowed_dirs:
         try:
             _extra_real, extra_id = _validate_dir_identity(

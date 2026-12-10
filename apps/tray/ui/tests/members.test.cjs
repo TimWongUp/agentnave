@@ -860,6 +860,38 @@ test("a broken settings file keeps per-account concurrency disabled until a limi
   assert.equal(concurrency(app, "claude").attrs.disabled, false);
 });
 
+test("broken scorer leaves concurrency limit editable and saves without resetting retention or account_concurrency", async () => {
+  const calls = [];
+  const app = runtimeEditor(async (_url, options) => {
+    if (options.method !== "POST") return {
+      ok: true,
+      json: async () => ({
+        settings: {
+          version: 1,
+          max_running: 6,
+          history_retention_days: 30,
+          account_concurrency: { claude: 2 },
+          scorer: { default_source: null, allowed_dirs: [] },
+        },
+        error: null,
+        scorer_error: "settings.json 格式错误：scorer.default_source 必须为 null 或在用的决策来源名",
+      }),
+    };
+    calls.push(JSON.parse(options.body));
+    return { ok: true, json: async () => ({ saved: true }) };
+  });
+  await app.run("loadLimit()");
+  assert.equal(Boolean(app.run("$('notice').textContent")), false);
+  assert.equal(concurrency(app, "claude").attrs.disabled, false);
+  app.run("$('max-running').value = '4'");
+  await app.run("saveLimit()");
+  assert.deepEqual(calls[0], { version: 1, max_running: 4 });
+  assert.equal("history_retention_days" in calls[0], false);
+  assert.equal("account_concurrency" in calls[0], false);
+  await app.run("setAccountConcurrency('claude', 3)");
+  assert.deepEqual(calls[1], { version: 1, account_concurrency: { claude: 3 } });
+});
+
 function poolEditor(fetch) {
   const app = runtimeEditor(fetch);
   app.run("AN.L = (zh) => zh");
