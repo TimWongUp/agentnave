@@ -73,7 +73,8 @@ fn signature(root: &Path) -> Signature {
         .flatten()
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
-            let meta = entry.metadata().ok()?;
+            // Not entry.metadata(): on Windows the listing's size and time can lag an append.
+            let meta = fs::symlink_metadata(entry.path()).ok()?;
             day_file(&name).then(|| (name, meta.len(), meta.modified().ok()))
         })
         .collect();
