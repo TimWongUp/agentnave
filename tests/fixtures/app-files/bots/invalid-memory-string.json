@@ -1,12 +1,13 @@
 {
+  "version": 1,
   "bots": [
     {
       "id": "editor",
-      "description": "  汇总旧笔记  ",
+      "description": "记忆开关必须是布尔值",
       "provider": "claude",
       "account": "claude-clean",
       "model": "sonnet",
-      "dir": "C:sub\\editor"
+      "memory": "yes"
     }
   ]
 }

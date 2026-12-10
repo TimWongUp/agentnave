@@ -249,7 +249,6 @@
         provider: provider.value,
         account: account.value,
         model: model.value,
-        dir: `${data.default_bots_root}/${STEWARD}`,
         setup_steward: true,
         team: [],
       };
@@ -447,15 +446,16 @@
     const models = h("datalist", { id: "bot-models" });
     const effort = h("select", { name: "effort" });
     const effortField = field(L("推理档", "Effort"), effort);
-    const defaultDir = seed?.id ? `${data.default_bots_root}/${seed.id}` : "";
-    const dir = input(bot?.dir || defaultDir, { name: "dir" });
+    // Every bot lives in <memory root>/bots/<id> (ADR-0151); the folder only shows where.
+    const homeOf = (value) => (value ? `${data.memory_root}/bots/${value}` : "");
+    const dir = input(bot?.dir || homeOf(seed?.id), { name: "dir", readonly: "" });
     const persona = h("textarea", { name: "persona", spellcheck: "false" });
     persona.value = bot?.persona_text ?? offerDraft?.persona ?? "";
     const file = h("code");
     const team = isSteward ? null : teamEditor(bot, () => id.value);
-    // Typed once, an ID or folder stays as typed; until then they follow the name.
-    let idTyped = Boolean(bot || offerDraft?.id), dirTyped = Boolean(bot);
-    const followDir = () => { if (!dirTyped) dir.value = id.value ? `${data.default_bots_root}/${id.value}` : ""; };
+    // Typed once, an ID stays as typed; until then it follows the name, and the folder the ID.
+    let idTyped = Boolean(bot || offerDraft?.id);
+    const followDir = () => { dir.value = homeOf(id.value); };
     const followName = () => {
       if (!idTyped) id.value = name.value.trim() ? freeId(slug(name.value) || "bot", taken) : "";
       followDir();
@@ -475,12 +475,11 @@
     };
     const ready = () => {
       const idValid = isSteward ? id.value === STEWARD : (ID.test(id.value) && !RESERVED.has(id.value) && !taken.has(id.value));
-      const valid = idValid && description.value.trim() && account.value && model.value.trim() && dir.value.trim();
+      const valid = idValid && description.value.trim() && account.value && model.value.trim();
       if (open) open.ok.disabled = !valid;
     };
     name.addEventListener("input", () => { followName(); ready(); });
     id.addEventListener("input", () => { idTyped = true; followDir(); team?.refresh(); ready(); });
-    dir.addEventListener("input", () => { dirTyped = true; ready(); });
     description.addEventListener("input", ready);
     provider.addEventListener("change", () => { model.value = ""; effort.value = ""; followProvider(); ready(); });
     account.addEventListener("change", ready);
@@ -505,7 +504,7 @@
       submit: async () => {
         const body = {
           id: id.value, description: description.value.trim(), provider: provider.value, account: account.value,
-          model: model.value.trim(), dir: dir.value.trim(), persona_text: persona.value, team: team ? team.value() : [],
+          model: model.value.trim(), persona_text: persona.value, team: team ? team.value() : [],
         };
         if (bot) body.original_id = bot.id;
         if (offerDraft?.offer_id) body.offer_id = offerDraft.offer_id;

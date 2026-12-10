@@ -12,7 +12,7 @@ const bot = (id, name, extra = {}) => ({
   persona_text: "# 严格评审\n细节", dir_exists: true, pending_count: 0, dream_needed: false, ...extra,
 });
 const botsView = (extra = {}) => ({
-  preview: false, default_bots_root: "/home/.agentnave-bots", bots_error: null, rooms_error: null,
+  preview: false, memory_root: "/home/.agentnave-bots", bots_error: null, rooms_error: null,
   clean_accounts: [{ id: "c1", provider: "claude", label: "干净 Claude", dir: "/a/c1" }],
   models_by_provider: { claude: ["opus"], codex: [], antigravity: [] },
   bots: [bot("reviewer", "老王", { pending_count: 1, dream_needed: true }), bot("coder", "小码")],
@@ -57,7 +57,7 @@ async function settings(routes = {}) {
   return { ...page, api, root, badge, $, click };
 }
 
-test("bots are listed, and a new one is saved with the folder and ID that follow its name", async () => {
+test("bots are listed, and a new one is saved with the ID that follows its name and shows its folder", async () => {
   const page = await settings();
   assert.equal(page.root.querySelectorAll(".bot-card").length, 3); // two bots and the steward's setup card
   assert.equal(page.root.querySelector(".bot-persona").textContent, "严格评审");
@@ -65,7 +65,7 @@ test("bots are listed, and a new one is saved with the folder and ID that follow
   await page.click(".bot-new");
   page.$("dialog [name=name]").type("Doc Writer");
   assert.equal(page.$("dialog [name=id]").value, "doc-writer");
-  assert.equal(page.$("dialog [name=dir]").value, "/home/.agentnave-bots/doc-writer");
+  assert.equal(page.$("dialog [name=dir]").value, "/home/.agentnave-bots/bots/doc-writer");
   assert.equal(page.$(".bot-dialog-ok").disabled, true);
   assert.equal(page.api.hasDrafts(), true);
   page.$("dialog [name=description]").type("写文档");
@@ -73,7 +73,7 @@ test("bots are listed, and a new one is saved with the folder and ID that follow
   await page.click(".bot-dialog-ok");
   assert.deepEqual(bodies(page, "/app/bots/save"), [{
     id: "doc-writer", description: "写文档", provider: "claude", account: "c1", model: "opus",
-    dir: "/home/.agentnave-bots/doc-writer", persona_text: "", team: [], name: "Doc Writer",
+    persona_text: "", team: [], name: "Doc Writer",
   }]);
   assert.equal(page.posts("/app/bots/save")[0].action, "1");
   assert.equal(page.api.hasDrafts(), false);

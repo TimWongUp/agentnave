@@ -7,13 +7,17 @@ import re
 import sys
 from html import escape
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Annotated, Literal
+from typing import Annotated, Literal, cast
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from agentnave import accounts
 from agentnave.accounts import Account, AccountsFile
-from agentnave.members import _read_app_file, data_root  # pyright: ignore[reportPrivateUsage]
+from agentnave.members import (
+    _read_app_file,  # pyright: ignore[reportPrivateUsage]
+    data_root,
+    read_memory_settings,
+)
 
 DEFAULT_PROFILE_LIMIT_BYTES = 4096
 DEFAULT_LOG_WINDOW_BYTES = 4096
@@ -22,6 +26,7 @@ MAX_IMPORT_CHARS = 100_000
 DEFAULT_DREAM_LOG_ENTRIES = 30
 DEFAULT_DREAM_LOG_BYTES = 12288
 SHARED_DIR_NAME = "_shared"
+BOTS_DIR_NAME = "bots"
 STEWARD_BOT_ID = "steward"
 STEWARD_DEFAULT_NAME = "总管"
 MAX_PROPOSE_PERSONA_BYTES = 8192
@@ -94,7 +99,6 @@ validate_short_text = _short_text
 type Slug = Annotated[str, AfterValidator(_slug)]
 type BotId = Annotated[str, AfterValidator(_bot_id)]
 type Nonblank = Annotated[str, AfterValidator(_nonblank)]
-type AbsolutePath = Annotated[str, AfterValidator(_absolute)]
 type MemoryLimit = Annotated[int, Field(ge=512, le=MAX_MEMORY_LIMIT_BYTES)]
 
 
@@ -142,11 +146,21 @@ class BotConfig(_BotDocument):
     account: Nonblank
     model: Nonblank
     effort: str | None = None
-    dir: AbsolutePath
+    memory: bool = True
     profile_limit_bytes: MemoryLimit | None = None
     log_window_bytes: MemoryLimit | None = None
     references: list[Nonblank] = Field(default_factory=list, max_length=32)
     team: list[BotTeamMember] = Field(default_factory=lambda: list[BotTeamMember](), max_length=32)
+
+    @model_validator(mode="before")
+    @classmethod
+    def drop_legacy_dir(cls, value: object) -> object:
+        # The App moves each Bot out of its legacy `dir` on start (ADR-0151); until then the
+        # field is read and ignored, since every Bot home is <memory root>/bots/<id>.
+        if not isinstance(value, dict):
+            return value
+        fields = cast(dict[str, object], value)
+        return {key: item for key, item in fields.items() if key != "dir"}
 
     @field_validator("description")
     @classmethod
@@ -168,26 +182,8 @@ class BotConfig(_BotDocument):
         return self
 
     def local_dir(self) -> Path:
-        path = Path(self.dir)
-        if not path.is_absolute():
-            raise ValueError(f"Bot {self.id!r} directory is not absolute on this platform")
-        return path
-
-
-def dir_key(value: str) -> str:
-    """Platform-neutral normalized directory key for cross-end duplicate detection."""
-    parts = _path_segments(value)
-    if _WINDOWS_DRIVE.match(value):
-        return f"{value[0].lower()}:/" + "/".join(p.lower() for p in parts)
-    return "/" + "/".join(parts)
-
-
-_dir_key = dir_key
-
-
-def _dir_leaf(value: str) -> str:
-    parts = _path_segments(value)
-    return parts[-1] if parts else ""
+        """This Bot's home: always <memory root>/bots/<id> (ADR-0151)."""
+        return memory_root() / BOTS_DIR_NAME / self.id
 
 
 class BotsFile(_VersionedDocument):
@@ -198,14 +194,6 @@ class BotsFile(_VersionedDocument):
     def unique_ids(self) -> BotsFile:
         if len({bot.id for bot in self.bots}) != len(self.bots):
             raise ValueError("bot ids must be unique")
-        seen_dirs: set[str] = set()
-        for bot in self.bots:
-            if _dir_leaf(bot.dir).lower() == SHARED_DIR_NAME:
-                raise ValueError(f"bot {bot.id!r} dir must not use reserved {SHARED_DIR_NAME!r}")
-            key = _dir_key(bot.dir)
-            if key in seen_dirs:
-                raise ValueError("each bot must use a distinct dir")
-            seen_dirs.add(key)
         return self
 
 
@@ -433,9 +421,18 @@ def default_bots_root(home: Path | None = None) -> Path:
     return (home if home is not None else Path.home()) / ".agentnave-bots"
 
 
-def default_shared_dir(bot: BotConfig | None = None, *, home: Path | None = None) -> Path:
+def memory_root() -> Path:
+    """The memory root from settings.json `memory.root`, else `~/.agentnave-bots` (ADR-0151)."""
+    saved = read_memory_settings().root
+    path = Path(saved) if saved is not None else default_bots_root()
+    if not path.is_absolute():
+        raise ValueError("memory.root is not an absolute path on this platform")
+    return path
+
+
+def default_shared_dir(bot: BotConfig | None = None) -> Path:
     del bot
-    return default_bots_root(home) / SHARED_DIR_NAME
+    return memory_root() / SHARED_DIR_NAME
 
 
 def same_local_path(a: Path | str, b: Path | str) -> bool:

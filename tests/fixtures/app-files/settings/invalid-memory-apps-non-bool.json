@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "memory": {
+    "root": null,
+    "apps": {
+      "claude": 1
+    }
+  }
+}

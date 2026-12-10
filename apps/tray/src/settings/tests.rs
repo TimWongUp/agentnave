@@ -35,7 +35,8 @@ fn settings_default_validate_and_save_atomically() {
             "max_running": 2,
             "history_retention_days": null,
             "account_concurrency": {},
-            "scorer": {"default_source": null, "allowed_dirs": []}
+            "scorer": {"default_source": null, "allowed_dirs": []},
+            "memory": {"root": null, "apps": {}}
         })
     );
     save(
@@ -53,7 +54,8 @@ fn settings_default_validate_and_save_atomically() {
             "x": 1,
             "history_retention_days": null,
             "account_concurrency": {},
-            "scorer": {"default_source": null, "allowed_dirs": []}
+            "scorer": {"default_source": null, "allowed_dirs": []},
+            "memory": {"root": null, "apps": {}}
         })
     );
     // Saving one other key keeps the saved limit, and a broken saved limit falls back.
@@ -441,4 +443,56 @@ fn scorer_rejects_broad_allowed_dirs_on_save_and_request() {
     assert_eq!(get_resp.status, 200);
     let body: Value = serde_json::from_slice(&get_resp.body).unwrap();
     assert_eq!(body["error"], Value::Null);
+}
+
+#[test]
+fn memory_is_isolated_validated_and_kept_on_partial_saves() {
+    let root = tempfile::tempdir().unwrap();
+    assert_eq!(memory_root(root.path()), None);
+    assert_eq!(defaults()["memory"], json!({"root": null, "apps": {}}));
+    let memory = root.path().join("memory");
+    save(
+        root.path(),
+        &json!({"version": 1, "memory": {"root": memory, "apps": {"claude": true, "zcode": false}}}),
+    )
+    .unwrap();
+    assert_eq!(memory_root(root.path()), Some(memory.clone()));
+    // Saving another key keeps the memory section.
+    save(root.path(), &json!({"version": 1, "max_running": 4})).unwrap();
+    let shown = state(root.path());
+    assert_eq!(shown["settings"]["memory"]["apps"]["claude"], true);
+    assert_eq!(memory_root(root.path()), Some(memory));
+    for bad in [
+        json!([]),
+        json!({"root": "relative"}),
+        json!({"root": 1}),
+        json!({"apps": {"claude": 1}}),
+        json!({"apps": []}),
+    ] {
+        assert!(
+            save(root.path(), &json!({"version": 1, "memory": bad})).is_err(),
+            "{bad}"
+        );
+    }
+    let home = root.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let broad = json!({"version": 1, "memory": {"root": home}});
+    assert!(validate_for_save_with_home(&broad, Some(&home)).is_err());
+    // A broken saved section falls back to defaults, reports why, and keeps the other settings.
+    fs::write(
+        root.path().join(FILE),
+        br#"{"version":1,"max_running":6,"memory":{"root":"relative"}}"#,
+    )
+    .unwrap();
+    let isolated = state(root.path());
+    assert!(isolated["memory_error"].is_string());
+    assert_eq!(isolated["scorer_error"], Value::Null);
+    assert_eq!(isolated["settings"]["max_running"], 6);
+    assert_eq!(
+        isolated["settings"]["memory"],
+        json!({"root": null, "apps": {}})
+    );
+    assert_eq!(memory_root(root.path()), None);
+    save(root.path(), &json!({"version": 1, "max_running": 7})).unwrap();
+    assert_eq!(state(root.path())["memory_error"], Value::Null);
 }

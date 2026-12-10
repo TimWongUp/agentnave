@@ -22,6 +22,7 @@ from agentnave.bots import (
     resolve_within_dir,
     verify_bot_account,
 )
+from agentnave.members import read_memory_settings
 from agentnave.transport.sections import MemoryProposal, extract_memory_proposals
 
 
@@ -32,7 +33,6 @@ def _bot(tmp_path: Path) -> BotConfig:
         provider="claude",
         account="writer-clean",
         model="sonnet",
-        dir=str(tmp_path / "writer"),
         profile_limit_bytes=512,
         log_window_bytes=512,
         references=["../recipe.md", "https://example.test/docs"],
@@ -70,9 +70,7 @@ def test_bot_file_readers_and_lookup(tmp_path: Path, monkeypatch: pytest.MonkeyP
 
 
 @pytest.mark.parametrize("path", ["C:relative", r"\root-relative", "relative", "/has\0nul"])
-def test_invalid_path_families(tmp_path: Path, path: str) -> None:
-    with pytest.raises(ValidationError, match="absolute"):
-        BotConfig.model_validate(_bot(tmp_path).model_dump() | {"dir": path})
+def test_invalid_path_families(path: str) -> None:
     with pytest.raises(ValidationError, match="absolute"):
         BotRoomConfig(id="daily", kind="direct", title="Notes", bots=["writer"], cwd=path)
 
@@ -86,7 +84,7 @@ def test_bot_must_use_registered_clean_account(
         "id": bot.account,
         "provider": bot.provider,
         "label": "Writer",
-        "dir": bot.dir,
+        "dir": str(tmp_path / "writer-clean"),
         "managed": True,
         "kind": "clean",
     }
@@ -105,7 +103,7 @@ def test_bot_must_use_registered_clean_account(
 
 def test_context_uses_adapter_persona_and_bounded_materials(tmp_path: Path) -> None:
     bot = _bot(tmp_path)
-    private = Path(bot.dir)
+    private = bot.local_dir()
     shared = default_shared_dir(bot)
     for root in (private, shared):
         (root / "logs").mkdir(parents=True)
@@ -223,34 +221,40 @@ def test_memory_proposals_in_opening_and_multiline_label() -> None:
     assert extract_memory_proposals("完成了\n\nMemory: second paragraph") == []
 
 
-@pytest.mark.parametrize(
-    "bad_dir",
-    [
-        "/tmp/bots/_shared",
-        "/tmp/bots/_SHARED",
-        "/tmp/bots/_shared/.",
-        "/tmp/bots/alpha/../_shared",
-        "/tmp/bots/alpha/./sub",
-        r"C:\bots\_shared\.",
-        r"C:\bots\a\..\b",
-    ],
-)
-def test_bots_file_rejects_dot_segments_and_reserved_shared_dir(bad_dir: str) -> None:
-    payload = {
-        "version": 1,
-        "bots": [
-            {
-                "id": "alpha",
-                "description": "Test",
-                "provider": "claude",
-                "account": "clean-1",
-                "model": "claude-opus-5-5",
-                "dir": bad_dir,
-            }
-        ],
+def test_legacy_dir_is_ignored_and_homes_follow_the_memory_root(tmp_path: Path) -> None:
+    legacy = {
+        "id": "alpha",
+        "description": "Test",
+        "provider": "claude",
+        "account": "clean-1",
+        "model": "claude-opus-5-5",
     }
-    with pytest.raises(ValueError):
-        BotsFile.model_validate(payload)
+    # The App drops each Bot's own `dir` after moving it; until then any value is ignored.
+    document = BotsFile.model_validate(
+        {
+            "version": 1,
+            "bots": [
+                legacy | {"dir": "/tmp/bots/_shared"},
+                legacy | {"id": "beta", "dir": "/tmp/bots/_shared", "memory": False},
+            ],
+        }
+    )
+    alpha, beta = document.bots
+    assert alpha.memory is True and beta.memory is False
+    assert "dir" not in alpha.model_dump()
+    data = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    assert alpha.local_dir() == tmp_path / ".agentnave-bots" / "bots" / "alpha"
+    assert default_shared_dir() == tmp_path / ".agentnave-bots" / "_shared"
+    data.mkdir(parents=True, exist_ok=True)
+    root = tmp_path / "memory"
+    (data / "settings.json").write_text(
+        json.dumps({"version": 1, "memory": {"root": str(root), "apps": {"claude": True}}}),
+        encoding="utf-8",
+    )
+    assert beta.local_dir() == root / "bots" / "beta"
+    switches = read_memory_settings()
+    assert switches.app_enabled("claude") and not switches.app_enabled("zcode")
+    assert default_shared_dir() == root / "_shared"
 
 
 def test_resolve_within_dir_rejects_symlinked_root_and_ancestor(tmp_path: Path) -> None:
@@ -329,8 +333,8 @@ def test_context_lists_team_roster_and_drops_ask_for_children(tmp_path: Path) ->
 
 
 def test_steward_builtin_instructions_and_validation(tmp_path: Path) -> None:
-    steward_dir = tmp_path / "steward"
-    steward_dir.mkdir()
+    steward_dir = tmp_path / ".agentnave-bots" / "bots" / "steward"
+    steward_dir.mkdir(parents=True)
     (steward_dir / "CLAUDE.md").write_text("USER_EXTRA_PERSONA: 说话简短。", encoding="utf-8")
     steward = BotConfig(
         id="steward",
@@ -339,8 +343,8 @@ def test_steward_builtin_instructions_and_validation(tmp_path: Path) -> None:
         provider="claude",
         account="clean-claude",
         model="sonnet",
-        dir=str(steward_dir),
     )
+    assert steward.local_dir() == steward_dir
     doc = BotsFile(bots=[steward])
     assert doc.steward_enabled is True
 

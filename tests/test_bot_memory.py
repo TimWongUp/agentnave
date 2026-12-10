@@ -46,7 +46,6 @@ def bot(tmp_path: Path) -> BotConfig:
         provider="codex",
         account="writer-clean",
         model="model",
-        dir=str(tmp_path / "writer"),
     )
 
 
@@ -93,7 +92,7 @@ def test_memory_proposals_apply_only_private_log_writes(bot: BotConfig, tmp_path
         2,
         2,
     )
-    private = Path(bot.dir)
+    private = bot.local_dir()
     monthly = private / "logs" / "2026-10.md"
     assert re.fullmatch(
         r"- \[2026-10-20\] \[f-[0-9a-f]{8}\] first useful fact\n", monthly.read_text()
@@ -110,7 +109,7 @@ def test_memory_proposals_apply_only_private_log_writes(bot: BotConfig, tmp_path
 def test_pending_review_profile_limit_idempotency_and_rejection(
     bot: BotConfig, tmp_path: Path
 ) -> None:
-    private = Path(bot.dir)
+    private = bot.local_dir()
     apply_memory_proposals(
         bot, [MemoryProposal("private", "profile", "write", "档案")], data_root=tmp_path, now=WHEN
     )
@@ -176,7 +175,7 @@ def test_pending_shared_log_approval_and_safe_forgetting(bot: BotConfig, tmp_pat
 
 
 def test_recall_and_promotion_use_only_valid_log_facts(bot: BotConfig, tmp_path: Path) -> None:
-    private, shared = Path(bot.dir), tmp_path / "shared"
+    private, shared = bot.local_dir(), tmp_path / "shared"
     _write_log(
         private,
         "2026-10.md",
@@ -204,7 +203,7 @@ def test_recall_and_promotion_use_only_valid_log_facts(bot: BotConfig, tmp_path:
 def test_recall_ignores_symlink_files_and_redirected_log_directory(
     bot: BotConfig, tmp_path: Path
 ) -> None:
-    private, shared = Path(bot.dir), tmp_path / "shared"
+    private, shared = bot.local_dir(), tmp_path / "shared"
     _write_log(private, "2026-10.md", "- [2026-10-01] [f-00000001] safe keyword\n")
     foreign = _write_log(
         tmp_path / "other-bot", "2026-11.md", "- [2026-11-01] [f-00000002] foreign keyword\n"
@@ -235,6 +234,13 @@ def test_cross_process_writer_and_lock_timeout(bot: BotConfig, tmp_path: Path) -
         bot_memory_lock(bot.id, tmp_path, timeout=0.01),
     ):
         pytest.fail("A second writer acquired the same lock")
+    # The workers are other processes, outside conftest's patched default memory root.
+    data = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    data.mkdir(parents=True, exist_ok=True)
+    (data / "settings.json").write_text(
+        json.dumps({"version": 1, "memory": {"root": str(bot.local_dir().parent.parent)}}),
+        encoding="utf-8",
+    )
     script = """
 import sys
 from datetime import datetime
@@ -265,13 +271,13 @@ apply_memory_proposals(bot, [MemoryProposal('private', 'log', 'write', sys.argv[
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(run_worker, range(8)))
-    assert {fact["text"] for fact in list_log_facts(Path(bot.dir))} == {
+    assert {fact["text"] for fact in list_log_facts(bot.local_dir())} == {
         f"fact {i}" for i in range(8)
     }
 
 
 def test_dream_threshold_backup_and_updates(bot: BotConfig, tmp_path: Path) -> None:
-    private = Path(bot.dir)
+    private = bot.local_dir()
     result = apply_memory_proposals(
         bot,
         [
@@ -348,7 +354,7 @@ def test_prepare_dream_cas_idempotency_and_physical_dir_lock(
 ) -> None:
     from agentnave.bot_memory import dir_lock_key, prepare_dream, profile_fingerprint
 
-    private = Path(bot.dir)
+    private = bot.local_dir()
     private.mkdir(parents=True, exist_ok=True)
     profile = private / "PROFILE.md"
     profile.write_text("- 初始档案\n", encoding="utf-8")

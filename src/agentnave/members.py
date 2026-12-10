@@ -6,7 +6,7 @@ import json
 import logging
 import os
 from collections.abc import Callable, Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from functools import cache
 from pathlib import Path
@@ -121,6 +121,19 @@ class ScorerSettings:
 
     default_source: DecisionProvider | None = None
     allowed_dirs: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class MemorySettings:
+    """The `memory` section of settings.json (ADR-0151). `root` None means the default
+    `~/.agentnave-bots`; `apps` holds the App's effective switch per boss host row, and a row it
+    does not name is off. The defaults live in the App alone."""
+
+    root: str | None = None
+    apps: Mapping[str, bool] = field(default_factory=lambda: dict[str, bool]())
+
+    def app_enabled(self, app_id: str) -> bool:
+        return self.apps.get(app_id, False)
 
 
 # Runs at once per account for subscription-throttled CLIs when settings.json omits them (ADR-0127).
@@ -499,6 +512,21 @@ def _parse_scorer(value: object) -> ScorerSettings:
     return ScorerSettings(default_source=default_source, allowed_dirs=allowed_dirs)
 
 
+def _parse_memory(value: object) -> MemorySettings:
+    if not isinstance(value, dict):
+        raise ValueError("memory must be an object")
+    memory = cast(dict[str, object], value)
+    root = memory.get("root")
+    if root is not None and not (isinstance(root, str) and _is_valid_scorer_dir_syntax(root)):
+        raise ValueError("memory.root must be an absolute path or null")
+    apps = memory.get("apps", {})
+    if not isinstance(apps, dict) or not all(
+        type(on) is bool for on in cast(dict[str, object], apps).values()
+    ):
+        raise ValueError("memory.apps must map each host row to true or false")
+    return MemorySettings(root=root, apps=dict(cast(dict[str, bool], apps)))
+
+
 def _checked_settings(document: object) -> dict[str, object]:
     """The content of settings.json as every reader accepts it; raises ValueError otherwise."""
     settings = cast(dict[str, object], document) if isinstance(document, dict) else {}
@@ -559,6 +587,20 @@ def read_scorer_settings() -> ScorerSettings:
         return ScorerSettings()
     try:
         return _parse_scorer(settings["scorer"])
+    except ValueError as exc:
+        raise SettingsFileError(
+            f"Invalid settings.json: {exc}. {_repair('settings.json')}"
+        ) from exc
+
+
+def read_memory_settings() -> MemorySettings:
+    """The memory root and per-host switches from settings.json; a broken `memory` section
+    raises here alone and never invalidates the other settings."""
+    settings = _read_settings()
+    if "memory" not in settings:
+        return MemorySettings()
+    try:
+        return _parse_memory(settings["memory"])
     except ValueError as exc:
         raise SettingsFileError(
             f"Invalid settings.json: {exc}. {_repair('settings.json')}"

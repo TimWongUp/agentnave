@@ -983,7 +983,7 @@ All checks passed!
   const minutesAgo = (n) => new Date(Date.now() - n * 60000).toISOString();
   const seedBots = () => {
     const bot = (id, name, provider, account, model, persona, extra = {}) => ({
-      id, name, description: persona, provider, account, model, effort: "high", dir: `/Users/preview/.agentnave-bots/${id}`,
+      id, name, description: persona, provider, account, model, effort: "high", dir: `/Users/preview/.agentnave-bots/bots/${id}`, memory: true,
       profile_limit_bytes: 4096, log_window_bytes: 4096, references: [], persona_filename: provider === "claude" ? "CLAUDE.md" : "AGENTS.md",
       persona_text: `# ${persona}\n`, dir_exists: true, ...extra,
     });
@@ -1048,7 +1048,7 @@ All checks passed!
   const pendingIn = (key) => (mockBots.memory[key]?.pending || []).filter((p) => p.status === "pending").length;
   const memoryOf = (key) => (mockBots.memory[key] ||= { profile: "", facts: [], pending: [], updates: [] });
   const botsView = () => structuredClone({
-    preview: q.has("preview"), default_bots_root: "/Users/preview/.agentnave-bots", bots_error: null, rooms_error: null,
+    preview: q.has("preview"), memory_root: "/Users/preview/.agentnave-bots", bots_error: null, rooms_error: null,
     clean_accounts: q.has("noclean") ? [] : [
       { id: "c1", provider: "claude", label: "干净 Claude", dir: "/Users/preview/.agentnave-accounts/claude/c1" },
       { id: "a3", provider: "codex", label: "干净 Codex", dir: "/Users/preview/.agentnave-accounts/codex/a3" },
@@ -1100,7 +1100,7 @@ All checks passed!
     if (url.pathname === "/app/bots/memory") {
       const memory = memoryOf(scope === "shared" ? "_shared" : bot);
       return structuredClone({
-        scope, bot, dir: `/Users/preview/.agentnave-bots/${bot || "_shared"}`, profile: memory.profile, profile_sha: `sha-${memory.profile.length}`,
+        scope, bot, dir: bot ? `/Users/preview/.agentnave-bots/bots/${bot}` : "/Users/preview/.agentnave-bots/_shared", profile: memory.profile, profile_sha: `sha-${memory.profile.length}`,
         profile_bytes: new TextEncoder().encode(memory.profile).length, profile_limit_bytes: 4096, facts: memory.facts, pending: memory.pending,
         updates: memory.updates, dream_needed: bot === "reviewer" && scope === "private",
         export_prompt: "Export durable facts about me in these five Markdown sections.\n\n## Instructions\n## Identity\n## Career\n## Projects\n## Preferences\n\nOmit credentials, payment card numbers, and any other secrets.",
@@ -1123,7 +1123,7 @@ All checks passed!
       if (path === "/app/bots/save") {
         const { original_id, ...fields } = body;
         const at = mockBots.bots.findIndex((b) => b.id === (original_id || body.id));
-        const bot = { persona_filename: body.provider === "claude" ? "CLAUDE.md" : "AGENTS.md", dir_exists: true, ...mockBots.bots[at], effort: null, name: null, ...fields };
+        const bot = { persona_filename: body.provider === "claude" ? "CLAUDE.md" : "AGENTS.md", dir_exists: true, memory: true, ...mockBots.bots[at], effort: null, name: null, ...fields, dir: `/Users/preview/.agentnave-bots/bots/${body.id}` };
         if (at >= 0) mockBots.bots[at] = bot;
         else mockBots.bots.push(bot);
         return { ok: true, bot };

@@ -1652,3 +1652,38 @@ fn codex_tool_search_shared_entry_migrates_and_deduplicates() {
         format!("{current}\n用户正文")
     );
 }
+
+#[test]
+fn memory_switches_default_to_the_keepygaga_hosts_and_follow_shared_files() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let app = |key, id, root: &str| App {
+        key,
+        id,
+        label: key,
+        root: h.join(root),
+    };
+    let apps = [
+        app("claude", "claude", ".claude"),
+        app("grok", "grok", ".grok"),
+        app("codex", "codex", ".codex"),
+        app("antigravity", "antigravity", ".gemini/config"),
+        app("hermes", "hermes", ".hermes"),
+        app("zcode", "zcode", ".zcode"),
+        app("codebuddy", "codebuddy", ".codebuddy"),
+    ];
+    assert_eq!(
+        memory_switches(&apps, h, &json!({})),
+        json!({
+            "claude": true, "grok": true, "codex": true, "antigravity": true,
+            "hermes": true, "zcode": false, "codebuddy": false,
+        })
+    );
+    // Grok reads Claude's file, so a saved switch on either row covers both.
+    let saved = json!({"grok": false, "zcode": true});
+    let switches = memory_switches(&apps, h, &saved);
+    assert_eq!(switches["claude"], false);
+    assert_eq!(switches["grok"], false);
+    assert_eq!(switches["zcode"], true);
+    assert_eq!(switches["codex"], true);
+}

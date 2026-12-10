@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "memory": {
+    "root": "/Users/me/Vault/agents-memory",
+    "apps": {
+      "claude": true,
+      "grok": true,
+      "zcode": false
+    }
+  }
+}

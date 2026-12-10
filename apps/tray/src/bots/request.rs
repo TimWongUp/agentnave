@@ -261,7 +261,7 @@ fn post_steward_toggle(ctx: &RequestContext<'_>, payload: &Value) -> Response {
 }
 
 fn post_save_room(ctx: &RequestContext<'_>, payload: &Value) -> Response {
-    match store::save_room(ctx.root, payload) {
+    match store::save_room(ctx.root, &ctx.home, payload) {
         Ok(room) => {
             if let Some(id) = room["id"].as_str() {
                 ctx.runtime.clear_room_conversation(id);

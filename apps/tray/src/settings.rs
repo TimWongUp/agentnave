@@ -1,7 +1,7 @@
 //! App settings shared with the service: `settings.json` in the data root.
 //!
-//! The service reads `max_running` and `account_concurrency` before each start and retention
-//! before each cleanup pass. The App also caps how many desks an office draws. Only the App writes
+//! The service reads `max_running` and `account_concurrency` before each start, retention
+//! before each cleanup pass, and `memory` (ADR-0151) for the memory root and per-host switches. The App also caps how many desks an office draws. Only the App writes
 //! the file.
 
 use std::fs;
@@ -26,6 +26,10 @@ fn default_scorer() -> Value {
     json!({"default_source": null, "allowed_dirs": []})
 }
 
+fn default_memory() -> Value {
+    json!({"root": null, "apps": {}})
+}
+
 pub fn defaults() -> Value {
     json!({
         "version": 1,
@@ -33,6 +37,7 @@ pub fn defaults() -> Value {
         "history_retention_days": null,
         "account_concurrency": {},
         "scorer": default_scorer(),
+        "memory": default_memory(),
     })
 }
 
@@ -105,6 +110,28 @@ fn scorer_settings(value: Option<&Value>) -> Result<Value, String> {
         "default_source": default_source,
         "allowed_dirs": allowed_dirs,
     }))
+}
+
+/// `memory`: `root` is an absolute path or `null` (the default `~/.agentnave-bots`), and `apps`
+/// maps each boss host row to its effective switch. Defaults for rows live in `rules`, not here.
+fn memory_settings(value: Option<&Value>) -> Result<Value, String> {
+    let Some(value) = value else {
+        return Ok(default_memory());
+    };
+    let object = value
+        .as_object()
+        .ok_or_else(|| "memory 必须为 JSON 对象".to_string())?;
+    let root = match object.get("root") {
+        None | Some(Value::Null) => Value::Null,
+        Some(Value::String(root)) if valid_scorer_dir_syntax(root) => json!(root),
+        Some(_) => return Err("memory.root 必须为 null 或绝对路径".into()),
+    };
+    let apps = match object.get("apps") {
+        None => Map::new(),
+        Some(Value::Object(apps)) if apps.values().all(Value::is_boolean) => apps.clone(),
+        Some(_) => return Err("memory.apps 必须为对象，值为 true 或 false".into()),
+    };
+    Ok(json!({"root": root, "apps": apps}))
 }
 
 fn clean_lexical(path: &Path) -> PathBuf {
@@ -263,32 +290,50 @@ pub fn validate(document: &Value) -> Result<Value, String> {
     let mut normalized = validate_core(document)?;
     let scorer = scorer_settings(document.get("scorer"))?;
     normalized.insert("scorer".into(), scorer);
+    let memory = memory_settings(document.get("memory"))?;
+    normalized.insert("memory".into(), memory);
     Ok(Value::Object(normalized))
 }
 
-/// Validates core settings strictly while isolating a broken `scorer` block: when only `scorer`
-/// is invalid, `scorer` falls back to defaults and its error is returned separately.
-pub(crate) fn validate_with_scorer_isolation(
-    document: &Value,
-) -> Result<(Value, Option<String>), String> {
+/// Errors of the sections that are checked apart, so one broken section never invalidates the
+/// rest of the file.
+#[derive(Debug, Default)]
+pub(crate) struct SectionErrors {
+    pub scorer: Option<String>,
+    pub memory: Option<String>,
+}
+
+/// Validates core settings strictly while isolating a broken `scorer` or `memory` block: an
+/// invalid one falls back to its defaults and its error is returned separately.
+pub(crate) fn validate_isolated(document: &Value) -> Result<(Value, SectionErrors), String> {
     let mut normalized = validate_core(document)?;
-    let scorer_error = match scorer_settings(document.get("scorer")) {
-        Ok(scorer) => {
-            normalized.insert("scorer".into(), scorer);
-            None
-        }
-        Err(error) => {
-            normalized.insert("scorer".into(), default_scorer());
-            Some(error)
-        }
+    let isolate = |checked: Result<Value, String>, default: fn() -> Value| match checked {
+        Ok(value) => (value, None),
+        Err(error) => (default(), Some(error)),
     };
-    Ok((Value::Object(normalized), scorer_error))
+    let (scorer, scorer_error) = isolate(scorer_settings(document.get("scorer")), default_scorer);
+    let (memory, memory_error) = isolate(memory_settings(document.get("memory")), default_memory);
+    normalized.insert("scorer".into(), scorer);
+    normalized.insert("memory".into(), memory);
+    let errors = SectionErrors {
+        scorer: scorer_error,
+        memory: memory_error,
+    };
+    Ok((Value::Object(normalized), errors))
 }
 
 fn validate_for_save_with_home(document: &Value, home: Option<&Path>) -> Result<Value, String> {
     let validated = validate(document)?;
     if document.get("scorer").is_some() {
         check_scorer_dirs_not_broad(&validated["scorer"], home)?;
+    }
+    if let Some(root) = validated["memory"]["root"].as_str()
+        && document.get("memory").is_some()
+        && too_broad_dir(root, home)
+    {
+        return Err(
+            "记忆根范围过大：不能使用根目录、主目录、主目录的上级目录、盘符根或 UNC 根".into(),
+        );
     }
     Ok(validated)
 }
@@ -297,7 +342,7 @@ pub fn validate_for_save(document: &Value) -> Result<Value, String> {
     validate_for_save_with_home(document, dirs::home_dir().as_deref())
 }
 
-fn read_parts(root: &Path) -> Result<Option<(Value, Option<String>)>, String> {
+fn read_parts(root: &Path) -> Result<Option<(Value, SectionErrors)>, String> {
     let content = match fs::read(root.join(FILE)) {
         Ok(content) => content,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
@@ -305,15 +350,24 @@ fn read_parts(root: &Path) -> Result<Option<(Value, Option<String>)>, String> {
     };
     let document: Value =
         serde_json::from_slice(&content).map_err(|error| format!("{FILE} 损坏：{error}"))?;
-    validate_with_scorer_isolation(&document)
+    validate_isolated(&document)
         .map(Some)
         .map_err(|error| format!("{FILE} 格式错误：{error}"))
 }
 
-/// The saved document; `None` when there is none yet. A broken `scorer` falls back to defaults
-/// so it never invalidates `max_running`, retention, or per-account concurrency.
+/// The saved document; `None` when there is none yet. A broken `scorer` or `memory` falls back
+/// to defaults so it never invalidates `max_running`, retention, or per-account concurrency.
 pub fn read(root: &Path) -> Result<Option<Value>, String> {
     read_parts(root).map(|opt| opt.map(|(document, _)| document))
+}
+
+/// The saved memory root, `None` for the default `~/.agentnave-bots` (also when the file or its
+/// `memory` section is missing or broken).
+pub fn memory_root(root: &Path) -> Option<PathBuf> {
+    read(root)
+        .ok()
+        .flatten()
+        .and_then(|document| document["memory"]["root"].as_str().map(PathBuf::from))
 }
 
 /// The effective limit: the saved one, or the default when the file is missing or broken.
@@ -349,23 +403,26 @@ pub fn account_concurrency(root: &Path, provider: &str) -> Option<u64> {
 /// What the settings page shows; a broken file reports why and offers the defaults to save.
 pub fn state(root: &Path) -> Value {
     match read_parts(root) {
-        Ok(Some((document, scorer_error))) => json!({
+        Ok(Some((document, errors))) => json!({
             "settings": document,
             "saved": true,
             "error": null,
-            "scorer_error": scorer_error.map(|error| format!("{FILE} 格式错误：{error}")),
+            "scorer_error": errors.scorer.map(|error| format!("{FILE} 格式错误：{error}")),
+            "memory_error": errors.memory.map(|error| format!("{FILE} 格式错误：{error}")),
         }),
         Ok(None) => json!({
             "settings": defaults(),
             "saved": false,
             "error": null,
             "scorer_error": null,
+            "memory_error": null,
         }),
         Err(error) => json!({
             "settings": defaults(),
             "saved": false,
             "error": error,
             "scorer_error": null,
+            "memory_error": null,
         }),
     }
 }
@@ -396,6 +453,9 @@ fn save_with_home(root: &Path, document: &Value, home: Option<&Path>) -> Result<
     }
     if scorer_settings(merged.get("scorer")).is_err() {
         merged.remove("scorer");
+    }
+    if memory_settings(merged.get("memory")).is_err() {
+        merged.remove("memory");
     }
     merged.extend(given.clone());
     let known = validate(&Value::Object(merged.clone()))?;

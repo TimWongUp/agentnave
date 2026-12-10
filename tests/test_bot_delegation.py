@@ -198,7 +198,7 @@ def _setup(
     )
     bots: list[dict[str, Any]] = []
     for bot_id, team in _TEAMS.items():
-        bot_dir = tmp_path / ".agentnave-bots" / bot_id
+        bot_dir = tmp_path / ".agentnave-bots" / "bots" / bot_id
         bot_dir.mkdir(parents=True)
         (bot_dir / "CLAUDE.md").write_text(f"BOT_ID={bot_id}", encoding="utf-8")
         bots.append(
@@ -209,7 +209,6 @@ def _setup(
                 "provider": "claude",
                 "account": "claude-clean",
                 "model": "claude-sonnet-4-6",
-                "dir": str(bot_dir),
                 "team": team,
             }
         )
@@ -242,6 +241,16 @@ def _setup(
     work = tmp_path / "work"
     work.mkdir()
     return trace, data_dir, work
+
+
+def _move_memory_root(data: Path, root: Path) -> None:
+    """Point settings.json at another memory root, as the App does after moving it."""
+    path = data / "settings.json"
+    settings: dict[str, Any] = (
+        json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"version": 1}
+    )
+    settings["memory"] = {"root": str(root)}
+    path.write_text(json.dumps(settings), encoding="utf-8")
 
 
 @pytest.fixture
@@ -1177,7 +1186,7 @@ async def test_woken_turn_resends_the_bot_context_only_after_it_changed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtimes: list[mcp_runtime.Runtime]
 ) -> None:
     trace, _data, work = _setup(tmp_path, monkeypatch)
-    profile = tmp_path / ".agentnave-bots" / "lead" / "PROFILE.md"
+    profile = tmp_path / ".agentnave-bots" / "bots" / "lead" / "PROFILE.md"
     plan = {"dispatch": [{"target": "solo", "plan": {"sleep": 0.5}}]}
     async with Client(mcp) as client:
         unchanged = await _start(client, "lead", plan, work)
@@ -1301,10 +1310,10 @@ async def test_wake_up_refreshes_shared_profile_and_team_but_respects_original_d
             if edit == "team_description":
                 next(m for m in lead["team"] if m["id"] == "solo")["description"] = "REFRESH_PROBE"
             else:
-                new_dir = tmp_path / ".agentnave-bots" / "relocated-lead"
+                new_dir = tmp_path / "relocated" / "bots" / "lead"
                 new_dir.mkdir(parents=True)
                 (new_dir / "PROFILE.md").write_text("REFRESH_PROBE", encoding="utf-8")
-                lead["dir"] = str(new_dir)
+                _move_memory_root(data, tmp_path / "relocated")
             config.write_text(json.dumps(document), encoding="utf-8")
         done = await runtimes[-1].conversations.manager.wait(parent)
         assert done is not None and done.status is InvocationStatus.SUCCEEDED
@@ -1345,10 +1354,9 @@ async def test_consecutive_wake_relocation_does_not_resurrect_removed_team_membe
 
         # Second sleep: once wake #1 dispatches explore, relocate lead's dir before wake #2.
         await _until(lambda: any(line["me"] == "seat" for line in _traces(trace)))
-        new_dir = tmp_path / ".agentnave-bots" / "relocated-lead-2"
+        new_dir = tmp_path / "relocated-2" / "bots" / "lead"
         new_dir.mkdir(parents=True)
-        lead["dir"] = str(new_dir)
-        config.write_text(json.dumps(document), encoding="utf-8")
+        _move_memory_root(data, tmp_path / "relocated-2")
 
         done = await runtimes[-1].conversations.manager.wait(parent)
         assert done is not None and done.status is InvocationStatus.SUCCEEDED
@@ -1370,11 +1378,6 @@ def test_steward_auto_roster_excludes_self_and_seats_and_respects_enabled(tmp_pa
 
     data = tmp_path / "data"
     data.mkdir()
-    steward_dir = tmp_path / "steward"
-    alpha_dir = tmp_path / "alpha"
-    beta_dir = tmp_path / "beta"
-    for d in (steward_dir, alpha_dir, beta_dir):
-        d.mkdir()
     steward = BotConfig(
         id="steward",
         name="总管",
@@ -1382,7 +1385,6 @@ def test_steward_auto_roster_excludes_self_and_seats_and_respects_enabled(tmp_pa
         provider="claude",
         account="c1",
         model="sonnet",
-        dir=str(steward_dir),
     )
     bots_doc = {
         "version": 1,
@@ -1396,7 +1398,6 @@ def test_steward_auto_roster_excludes_self_and_seats_and_respects_enabled(tmp_pa
                 "provider": "claude",
                 "account": "c1",
                 "model": "sonnet",
-                "dir": str(alpha_dir),
             },
             {
                 "id": "beta",
@@ -1404,7 +1405,6 @@ def test_steward_auto_roster_excludes_self_and_seats_and_respects_enabled(tmp_pa
                 "provider": "claude",
                 "account": "c1",
                 "model": "sonnet",
-                "dir": str(beta_dir),
             },
         ],
     }

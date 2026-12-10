@@ -311,6 +311,33 @@ pub fn effective(connected: &[App], home: &Path, document: &Value) -> Value {
     Value::Object(modes)
 }
 
+/// The boss rows whose global rules carried Keepygaga's memory block (`~/.claude/CLAUDE.md`,
+/// `~/.codex/AGENTS.md`, `~/.gemini/AGENTS.md`, `~/.grok/AGENTS.md`, `~/.hermes/SOUL.md`), so the
+/// memory block starts on for them and off for the rest (ADR-0151). The only copy of this default:
+/// the service treats a row missing from `settings.memory.apps` as off.
+const MEMORY_ON_BY_DEFAULT: [&str; 5] = ["claude", "codex", "antigravity", "grok", "hermes"];
+
+/// Each row's effective memory switch for `settings.memory.apps`. Rows that read one another's
+/// rules files share one switch: the first saved among them, else on when any of them is on by
+/// default.
+// D3 writes these into settings.json; until then only the tests call it.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn memory_switches(apps: &[App], home: &Path, saved: &Value) -> Value {
+    let mut switches = serde_json::Map::new();
+    for group in groups(apps, home) {
+        let on = group
+            .iter()
+            .find_map(|app| saved[app.key].as_bool())
+            .unwrap_or_else(|| {
+                group
+                    .iter()
+                    .any(|app| MEMORY_ON_BY_DEFAULT.contains(&app.key))
+            });
+        switches.extend(group.iter().map(|app| (app.key.to_owned(), json!(on))));
+    }
+    Value::Object(switches)
+}
+
 /// The CLIs T3 orchestration is on for: the choice saved in `t3-seats.json`, else every supported
 /// CLI with a connected row that is not off.
 pub(super) fn selects_t3(boss: &str, document: &Value, t3: &Value) -> bool {

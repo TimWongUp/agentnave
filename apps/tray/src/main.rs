@@ -346,6 +346,10 @@ fn setup(app: &mut tauri::App, reader: Arc<Reader>) -> Result<(), Box<dyn std::e
     if let Err(error) = preferences::autostart::repair(handle) {
         eprintln!("无法修复开机启动路径：{error}");
     }
+    // Before any Bot page or room reads a Bot home (ADR-0151); the preview never moves real data.
+    if !PREVIEW {
+        bots::migrate::run(reader.root(), &dirs::home_dir().unwrap_or_default());
+    }
     let host_context = hosts::Context::live(handle.path().app_data_dir()?);
     let takeover = reader.clone();
     window::build_panel(handle)?;
