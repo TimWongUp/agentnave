@@ -93,9 +93,12 @@
   function renderDefaultSourceRow(cur, disabled) {
     const label = L("默认来源", "Default source");
     const configured = configuredProviders();
-    const selected = configured.some((provider) => provider.id === cur.default_source)
-      ? cur.default_source
-      : "";
+    const selected = cur.default_source || "";
+    // A saved source keeps showing after its key is removed: scoring still asks it first.
+    if (selected && !configured.some((provider) => provider.id === selected)) {
+      const known = (decisionData?.providers || []).find((provider) => provider.id === selected);
+      configured.push(known || { id: selected, name_zh: selected, name_en: selected });
+    }
     const options = [
       h("option", { value: "", selected: selected === "" }, L("跟随决策模型", "Follow decision model")),
       ...configured.map((provider) =>

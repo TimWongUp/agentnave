@@ -506,12 +506,14 @@ test("scorer-settings renders default source (only configured keys) and allowed 
   await new Promise(setImmediate);
   assert.deepEqual(lastPost(), { path: "/app/settings", body: { version: 1, scorer: { default_source: "typesafe", allowed_dirs: ["/tmp/clips"] } } });
 
-  // Preview / no-keys mode shows only "跟随决策模型", and rejected write keeps saved list + reports error.
+  // Without keys only "跟随决策模型" is offered, but the saved source keeps showing as selected;
+  // a rejected write keeps the saved list and reports the error.
   keys = { gemini: false, openai: false, typesafe: false, openrouter: false, custom: false, perplexity: false };
   await context.window.AgentNaveScorerSettings.load();
   const previewSelect = root.findAll((n) => n.tagName === "SELECT")[0];
-  assert.deepEqual(previewSelect.children.map((opt) => opt.attrs.value), [""]);
-  assert.deepEqual(previewSelect.children.map((opt) => opt.textContent), ["跟随决策模型"]);
+  assert.deepEqual(previewSelect.children.map((opt) => opt.attrs.value), ["", "typesafe"]);
+  assert.deepEqual(previewSelect.children.map((opt) => opt.textContent), ["跟随决策模型", "TypeSafe AI"]);
+  assert.equal(previewSelect.value, "typesafe");
 
   saveError = "预览版只读：请在正式版里保存改动";
   await root.findAll((n) => n.tagName === "BUTTON" && n.attrs.id === "scorer-add-dir")[0].listeners.click[0]();
