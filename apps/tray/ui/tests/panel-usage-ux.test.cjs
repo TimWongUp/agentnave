@@ -336,6 +336,42 @@ test("the panel's quota strip shows each CLI's tightest pooled share left and re
   assert.deepEqual(posts, ["/app/usage/quota/refresh"]);
 });
 
+// ---------------------------------------------------------------- seat-pick strip
+test("the panel's seat-pick strip follows the newest pick live: scoring, then the seat and model", async () => {
+  const { h, document, elements } = dom();
+  const answers = [];
+  const window = {};
+  const AN = {
+    h, L: (zh) => zh, href: (path) => path, cliName: (p) => ({ claude: "Claude Code" })[p] || p,
+    hostTile: (p) => h(`span.avatar.${p}`), isHidden: () => false, onVisibility: (fn) => { again = fn; },
+    load: (path) => new Promise((resolve) => answers.push({ path, resolve })),
+  };
+  let again = null;
+  const context = vm.createContext({ AN, window, document, Date, localStorage: { setItem() {} }, setTimeout: () => 0, clearTimeout() {} });
+  vm.runInContext(source("seat-picks-logic.js"), context);
+  context.SeatPickLogic = window.SeatPickLogic;
+  vm.runInContext(source("panel-pick.js"), context);
+  const seat = { id: "explorer-easy", name: "通用探索", kind: "explorer", probability: 0.9,
+    candidates: [{ provider: "claude", instance: null, model: "claude-sonnet-5-5", effort: "high", account: null, status: "first", reason: null, resets_at: null, by: null }] };
+  const base = { id: "a", at: Date.now(), host: "claude", mode: "t3", access: "read", task: "t", decider: { source: "gemini", model: "gemini-x" }, error: null };
+  answers[0].resolve({ records: [{ ...base, outcome: "running", picked: null, seats: [{ ...seat, candidates: [{ ...seat.candidates[0], status: "backup" }] }] }] });
+  await flush(); await flush();
+  const strip = elements.get("pick");
+  assert.equal(strip.hidden, false);
+  assert.equal(strip.getAttribute("href"), "/score/");
+  assert.equal(strip.dataset.tone, "running");
+  assert.match(text(elements.get("pick-body")), /gemini-x\|打分中…$/);
+  again();
+  answers[1].resolve({ records: [{ ...base, outcome: "picked", picked: "explorer-easy", seats: [seat] }] });
+  await flush(); await flush();
+  assert.equal(strip.dataset.tone, "picked");
+  assert.equal(text(elements.get("pick-body")), "通用探索 · 简单||Claude Code|claude-sonnet-5-5 · high");
+  again();
+  answers[2].resolve({ records: [] });
+  await flush(); await flush();
+  assert.equal(strip.hidden, true);
+});
+
 test("a pooled window's next reset is one that gives something back, and only with several accounts in it", () => {
   const context = vm.createContext({ AN: { L: (zh) => zh }, Date, Intl });
   vm.runInContext(source("quota-format.js"), context);

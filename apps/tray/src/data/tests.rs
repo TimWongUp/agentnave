@@ -82,6 +82,8 @@ fn routes_serve_views_and_reject_everything_else() {
         "/score/score.css",
         "/score/seat-picks.js",
         "/score/seat-picks-logic.js",
+        "/panel/seat-picks-logic.js",
+        "/panel/panel-pick.js",
         "/score/seat-picks.css",
         "/settings/",
         "/settings/settings.js",
