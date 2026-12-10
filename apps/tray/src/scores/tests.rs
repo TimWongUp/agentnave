@@ -565,9 +565,10 @@ fn only_a_video_row_with_a_complete_file_record_is_served() {
         .status,
         404
     );
+    // Windows does not compare device and inode numbers, so only Unix needs both.
     let partial = json!({"object": {"kind": "video", "path": "c", "file": {"path": "/c", "size": 1,
         "mtime_ns": 1, "dev": 1, "mime": "video/mp4"}}});
-    assert!(media::recorded(&partial).is_none());
+    assert_eq!(media::recorded(&partial).is_none(), cfg!(unix));
     let foreign = json!({"object": {"kind": "video", "path": "c", "file": {"path": "/c", "size": 1,
         "mtime_ns": 1, "dev": 1, "ino": 1, "mime": "text/html"}}});
     assert!(media::recorded(&foreign).is_none());
