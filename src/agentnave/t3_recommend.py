@@ -13,7 +13,7 @@ from typing import Annotated, Any, Literal, NotRequired, TypedDict, cast
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, ConfigDict, Field
 
-from agentnave import seat_recommendation
+from agentnave import seat_picks, seat_recommendation, t3_seat_picks
 from agentnave.adapters import get_adapter
 from agentnave.adapters.base import listed_spelling
 from agentnave.core import READ_ONLY_INSTRUCTIONS
@@ -48,7 +48,6 @@ from agentnave.t3_seats import (
 )
 
 MAX_T3_TASKS = 8
-_TASK_SUMMARY_MAX = 80
 
 T3_CHILD_IDENTITY_SUFFIX = (
     "You are a T3 Code delegated child thread. Complete only your assigned task and report "
@@ -266,6 +265,10 @@ class _CandidateFilter:
         return min(resets) if resets else None
 
 
+# A seat the pick looked at, for the seat-pick record: public name, role, and its candidates.
+type _Considered = tuple[str, str, _CandidateFilter]
+
+
 @dataclass(frozen=True)
 class _Selection:
     seat_id: str
@@ -275,6 +278,9 @@ class _Selection:
     filtered: _CandidateFilter
     note: str | None = None
     staged: bool = False
+    seats: tuple[_Considered, ...] = ()
+    probabilities: Mapping[str, float] | None = None
+    decider: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -284,13 +290,24 @@ class _Unavailable:
     seat_id: str | None = None
     role: str | None = None
     note: str | None = None
+    seats: tuple[_Considered, ...] = ()
 
 
-def _summarize_task(text: str) -> str:
-    collapsed = " ".join(text.split())
-    if len(collapsed) <= _TASK_SUMMARY_MAX:
-        return collapsed
-    return collapsed[: _TASK_SUMMARY_MAX - 1] + "…"
+class _DecisionFailed(Exception):
+    """The decision call failed for these pending items; the whole recommendation fails."""
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        pending: Sequence[tuple[int, T3RecommendTask, dict[str, tuple[T3Seat, _CandidateFilter]]]],
+        decider: tuple[str, str] | None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.pending = pending
+        self.decider = decider
 
 
 def _decision_config() -> seat_recommendation.DecisionModelConfig:
@@ -456,6 +473,7 @@ def _resolve_review_slot(
             seat_id=canonical_slot,
             role=slot_role,
             note=note,
+            seats=((canonical_slot, slot_role, filtered),),
         )
     return _Selection(
         seat_id=canonical_slot,
@@ -464,6 +482,7 @@ def _resolve_review_slot(
         difficulty=None,
         filtered=filtered,
         note=note,
+        seats=((canonical_slot, slot_role, filtered),),
     )
 
 
@@ -528,6 +547,7 @@ def _resolve_explicit_seat(
             earliest_reset=filtered.earliest_reset,
             seat_id=public_name,
             role=seat_def.role,
+            seats=((public_name, seat_def.role, filtered),),
         )
     return _Selection(
         seat_id=public_name,
@@ -537,6 +557,7 @@ def _resolve_explicit_seat(
         filtered=filtered,
         note=T3_STAGED_NOTE if staged else None,
         staged=staged,
+        seats=((public_name, seat_def.role, filtered),),
     )
 
 
@@ -560,9 +581,11 @@ def _auto_candidates_for_access(
     usable: dict[str, tuple[T3Seat, _CandidateFilter]] = {}
     excluded_notes: list[str] = []
     resets: list[datetime] = []
+    considered: list[_Considered] = []
     for seat in matching:
         public_name = t3_seat_name(seat)
         filtered = _filter_candidates(seat.candidates, probe)
+        considered.append((public_name, seat.role, filtered))
         if filtered.usable:
             usable[public_name] = (seat, filtered)
         else:
@@ -586,6 +609,7 @@ def _auto_candidates_for_access(
         return {}, _Unavailable(
             reason=reason,
             earliest_reset=min(resets) if resets else None,
+            seats=tuple(considered),
         )
     return usable, None
 
@@ -624,19 +648,23 @@ async def _run_decision_batch(
         )
         for _, item, usable in pending
     ]
+    decider: tuple[str, str] | None = None
     try:
-        answers = await seat_recommendation.decide_seats(_decision_config(), questions, batch=True)
+        config = _decision_config()
+        decider = (config.provider, config.model)
+        answers = await seat_recommendation.decide_seats(config, questions, batch=True)
     except seat_recommendation.RecommendationError as exc:
-        raise _decision_failure_error(exc.code, exc.message, pending) from None
+        raise _DecisionFailed(exc.code, exc.message, pending, decider) from None
     chosen_list: list[tuple[int, _Selection]] = []
     for (index, item, usable), answer in zip(pending, answers, strict=True):
         if isinstance(answer, seat_recommendation.RecommendationError):
-            raise _decision_failure_error(answer.code, answer.message, [(index, item, usable)])
+            raise _DecisionFailed(answer.code, answer.message, [(index, item, usable)], decider)
         if answer.choice not in usable:
-            raise _decision_failure_error(
+            raise _DecisionFailed(
                 "bad_response",
                 "The decision model chose no listed seat.",
                 [(index, item, usable)],
+                decider,
             )
         seat_def, filtered = usable[answer.choice]
         chosen_list.append(
@@ -650,6 +678,11 @@ async def _run_decision_batch(
                     filtered=filtered,
                     note=T3_STAGED_NOTE if item.may_implement else None,
                     staged=item.may_implement,
+                    seats=tuple(
+                        (name, seat.role, candidates) for name, (seat, candidates) in usable.items()
+                    ),
+                    probabilities=answer.probabilities,
+                    decider=decider,
                 ),
             )
         )
@@ -675,8 +708,8 @@ def _build_item_payload(
     randomize: bool,
     used_first: set[tuple[str, str]],
     rng: random.Random,
-) -> T3RecommendItemPayload:
-    summary = _summarize_task(item.task)
+) -> tuple[T3RecommendItemPayload, list[T3Candidate]]:
+    summary = seat_picks.summarize(item.task)
     if isinstance(resolved, _Unavailable):
         payload: T3RecommendItemPayload = {
             "task": summary,
@@ -691,7 +724,7 @@ def _build_item_payload(
             payload["earliest_reset_at"] = format_utc(resolved.earliest_reset)
         if resolved.note is not None:
             payload["note"] = resolved.note
-        return payload
+        return payload, []
     image = resolved.kind == IMAGE_KIND
     # Image and review seats keep their saved order: a later candidate only stands in when an
     # earlier one is unusable (ADR-0093), so they are never shuffled and never reserve a first slot.
@@ -740,7 +773,7 @@ def _build_item_payload(
         )
     if notes:
         payload["note"] = " ".join(notes)
-    return payload
+    return payload, ordered
 
 
 async def recommend_t3_seats(
@@ -751,6 +784,7 @@ async def recommend_t3_seats(
     probe_instance: Callable[[str, str], InstanceAvailability] | None = None,
     read_models: Callable[[str], InstanceModels | None] | None = None,
     rng: random.Random | None = None,
+    host: str | None = None,
 ) -> T3RecommendSeatPayload:
     """Core T3 seat recommendation across 1-8 tasks."""
     for item in tasks:
@@ -821,25 +855,34 @@ async def recommend_t3_seats(
                 filtered=filtered,
                 note=single_note,
                 staged=staged,
+                seats=((public_name, seat_def.role, filtered),),
             )
         else:
             pending.append((index, item, usable))
     if pending:
-        for index, chosen in await _run_decision_batch(pending):
+        try:
+            chosen_items = await _run_decision_batch(pending)
+        except _DecisionFailed as exc:
+            for _, item, usable in exc.pending:
+                _record_failure(host, item, usable, exc, lambda c: listings.get(c.instance))
+            raise _decision_failure_error(exc.code, exc.message, exc.pending) from None
+        for index, chosen in chosen_items:
             resolved[index] = chosen
     effective_rng = new_rng() if rng is None else rng
     used_first: set[tuple[str, str]] = set()
-    results = [
-        _build_item_payload(
+    results: list[T3RecommendItemPayload] = []
+    for item, outcome in zip(tasks, resolved, strict=True):
+        outcome = cast(_Selection | _Unavailable, outcome)
+        entry, ordered = _build_item_payload(
             item,
-            cast(_Selection | _Unavailable, outcome),
+            outcome,
             target_model=target_model,
             randomize=doc.random_candidates,
             used_first=used_first,
             rng=effective_rng,
         )
-        for item, outcome in zip(tasks, resolved, strict=True)
-    ]
+        results.append(entry)
+        _record(host, item, outcome, ordered, lambda c: listings.get(c.instance))
     any_selected = any(entry["status"] == "selected" for entry in results)
     if not any_selected:
         next_text = T3_ALL_UNAVAILABLE_NEXT
@@ -858,6 +901,54 @@ async def recommend_t3_seats(
         "results": results,
         "next": next_text,
     }
+
+
+def _record(
+    host: str | None,
+    item: T3RecommendTask,
+    outcome: _Selection | _Unavailable,
+    ordered: Sequence[T3Candidate],
+    listing: Callable[[T3Candidate], InstanceModels | None],
+) -> None:
+    """One seat-pick line for this item (ADR-0150)."""
+    picked = outcome.seat_id if isinstance(outcome, _Selection) else None
+    selection = outcome if isinstance(outcome, _Selection) else None
+    seat_picks.append(
+        host=host,
+        mode="t3",
+        access=item.access,
+        task=item.task,
+        decider=selection.decider if selection else None,
+        outcome="picked" if picked is not None else "unavailable",
+        seats=t3_seat_picks.seats(
+            [(name, role, f.usable, f.excluded) for name, role, f in outcome.seats],
+            picked,
+            ordered,
+            selection.probabilities if selection else None,
+            listing,
+        ),
+        picked=picked,
+    )
+
+
+def _record_failure(
+    host: str | None,
+    item: T3RecommendTask,
+    usable: Mapping[str, tuple[T3Seat, _CandidateFilter]],
+    failed: _DecisionFailed,
+    listing: Callable[[T3Candidate], InstanceModels | None],
+) -> None:
+    considered = [(name, seat.role, f.usable, f.excluded) for name, (seat, f) in usable.items()]
+    seat_picks.append(
+        host=host,
+        mode="t3",
+        access=item.access,
+        task=item.task,
+        decider=failed.decider,
+        outcome="failed",
+        seats=t3_seat_picks.seats(considered, None, (), None, listing),
+        error=(failed.code, failed.message),
+    )
 
 
 def _candidate_statuses(

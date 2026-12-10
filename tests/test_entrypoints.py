@@ -3971,11 +3971,156 @@ async def test_recommendation_candidates_are_only_what_can_be_dispatched(
         refused = await _recommend(client, access="read")
         assert refused.is_error and "no_candidates" in str(refused.content)
         assert "grok-r" in str(refused.content) and "billing" in str(refused.content)
+        unavailable = _seat_picks()[-1]
+        assert unavailable["outcome"] == "unavailable" and unavailable["error"] is None
+        assert unavailable["picked"] is None and unavailable["decider"] is None
+        [[blocked]] = [seat["candidates"] for seat in unavailable["seats"]]
+        assert blocked["status"] == "skipped" and blocked["by"] == "cooldown"
+        assert "billing" in blocked["reason"] and isinstance(blocked["resets_at"], int)
         # The host's own CLI is never cooled by the others: its native seat stays alone.
         direct = _payload((await _recommend(client)).structured_content)
         assert direct["seat"] == "codex-w" and direct["native"] is True
         assert direct["decision_model_called"] is False
         assert decision.calls == []
+
+
+def _write_quota(accounts: list[dict[str, object]]) -> None:
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    (root / "quota.json").write_text(json.dumps({"version": 1, "accounts": accounts}))
+
+
+def _quota_account(
+    provider: str,
+    windows: list[dict[str, object]],
+    *,
+    account: str | None = None,
+    checked_at: int | None = None,
+    group: str | None = None,
+) -> dict[str, object]:
+    return {
+        "provider": provider,
+        "account": account,
+        "checked_at": checked_at or int(time.time() * 1000),
+        "groups": [{"name": group, "windows": windows}],
+    }
+
+
+def _full_window(resets_in: float | None, model: str | None = None) -> dict[str, object]:
+    return {
+        "minutes": 10080,
+        "model": model,
+        "used_percent": 100,
+        "resets_at": None if resets_in is None else int((time.time() + resets_in) * 1000),
+    }
+
+
+def _seat_picks() -> list[dict[str, Any]]:
+    folder = Path(os.environ["AGENTNAVE_DATA_DIR"]) / "seat-picks"
+    return [
+        json.loads(line)
+        for path in sorted(folder.glob("*.jsonl"))
+        for line in path.read_text(encoding="utf-8").splitlines()
+    ]
+
+
+@pytest.mark.asyncio
+async def test_spent_quota_in_the_snapshot_skips_a_candidate_until_it_resets_or_is_cleared(
+    decision: _FakeDecisionClient,
+) -> None:
+    _write_own_seats(
+        [
+            _own_seat(
+                "claude-w",
+                "claude",
+                "write",
+                fallbacks=[{"provider": "grok", "model": "backup", "effort": "low"}],
+            ),
+            _own_seat("pi-w", "pi", "write", difficulty="easy"),
+        ]
+    )
+    _write_decision_key()
+    decision.result = ChoiceAnswer("claude-w", {"claude-w": 0.8, "pi-w": 0.2}, 0.8)
+    async with Client(mcp) as client:
+        # A full weekly window with a later reset stops the account's primary choice.
+        _write_quota([_quota_account("claude", [_full_window(3600)])])
+        listed = _payload((await client.call_tool("list_members", {})).structured_content)
+        seat = _payload(_payload(_payload(listed["orchestration"])["custom_seats"])["claude-w"])
+        assert seat["fallback_position"] == 1 and seat["provider"] == "grok"
+        primary = _payload(cast(list[object], seat["fallbacks"])[0])
+        assert primary["provider"] == "grok" and primary["available"] is True
+        assert "blocked_by" not in json.dumps(listed) and "choices" not in seat
+
+        picked = _payload((await _recommend(client)).structured_content)
+        assert picked["seat"] == "claude-w"
+        [line] = _seat_picks()
+        assert {k: line[k] for k in ("version", "mode", "access", "outcome", "picked")} == {
+            "version": 1,
+            "mode": "agn",
+            "access": "write",
+            "outcome": "picked",
+            "picked": "claude-w",
+        }
+        assert line["task"] == "给设置页加一个开关" and line["error"] is None
+        assert line["decider"] == {"source": "gemini", "model": decision_engine.GEMINI_MODEL}
+        seats = {seat["id"]: seat for seat in line["seats"]}
+        assert seats["claude-w"]["probability"] == 0.8
+        skipped, first = seats["claude-w"]["candidates"]
+        assert skipped["status"] == "skipped" and skipped["by"] == "quota"
+        assert skipped["provider"] == "claude" and skipped["model"] == "model-claude-w"
+        assert skipped["reason"].startswith("quota exhausted (weekly) until ")
+        assert isinstance(skipped["resets_at"], int) and skipped["resets_at"] > time.time() * 1000
+        assert first == {
+            "provider": "grok",
+            "instance": None,
+            "model": "backup",
+            "effort": "low",
+            "account": None,
+            "status": "first",
+            "reason": None,
+            "resets_at": None,
+            "by": None,
+        }
+        assert [c["status"] for c in seats["pi-w"]["candidates"]] == ["backup"]
+
+        async def primary_usable() -> bool:
+            members = _payload((await client.call_tool("list_members", {})).structured_content)
+            own = _payload(_payload(members["orchestration"])["custom_seats"])
+            seat = _payload(own["claude-w"])
+            return seat.get("available") is None and seat["provider"] == "claude"
+
+        # Neither a past reset, a missing one, another model's window nor another account stops it.
+        for windows, account in (
+            ([_full_window(-60)], None),
+            ([_full_window(None)], None),
+            ([_full_window(3600, model="Opus")], None),
+            ([_full_window(3600)], "someone-else"),
+        ):
+            _write_quota([_quota_account("claude", windows, account=account)])
+            assert await primary_usable(), (windows, account)
+        # A model window stops the model it names.
+        _write_quota([_quota_account("claude", [_full_window(3600, model="Claude W")])])
+        _write_own_seats(
+            [
+                _own_seat("claude-w", "claude", "write", model="claude-w-latest"),
+                _own_seat("pi-w", "pi", "write"),
+            ]
+        )
+        assert not await primary_usable()
+
+        # Clearing the cooldown lifts what the tray checked before it; a later check stops again.
+        cleared = await client.call_tool("clear_provider_cooldown", {"provider": "claude"})
+        assert not cleared.is_error, cleared.content
+        assert await primary_usable()
+        _write_quota(
+            [
+                _quota_account(
+                    "claude",
+                    [_full_window(3600, model="Claude W")],
+                    checked_at=int(time.time() * 1000) + 1000,
+                )
+            ]
+        )
+        assert not await primary_usable()
 
 
 @pytest.mark.asyncio
@@ -4008,6 +4153,13 @@ async def test_recommendation_errors_are_distinguishable_and_never_retried(
         # A broken catalog is a configuration error, not "off".
         (root / "decision-seats.json").write_text("{broken")
         assert "config_error" in str((await _recommend(client)).content)
+        # Each failed pick is recorded with the decision call's own code and text.
+        picks = _seat_picks()
+        assert {pick["outcome"] for pick in picks} == {"failed"}
+        network = next(pick for pick in picks if pick["error"]["code"] == "network")
+        assert network["error"]["message"] == "network detail"
+        assert network["decider"]["source"] == "gemini" and len(network["seats"]) == 2
+        assert picks[-1]["error"]["code"] == "config_error" and picks[-1]["seats"] == []
 
 
 @pytest.mark.asyncio
@@ -4096,6 +4248,13 @@ async def test_start_agent_auto_asks_the_decision_model_and_starts_in_one_call(
         [(text, sent)] = decision.calls
         assert text == "Task:\n给设置页加一个开关\nRequired access: write"
         assert set(sent) == {"write-a", "write-b"}
+        [pick] = _seat_picks()
+        assert (pick["mode"], pick["outcome"], pick["picked"]) == ("agn", "picked", "write-b")
+        assert pick["task"] == "给设置页加一个开关"
+        assert {seat["id"]: seat["probability"] for seat in pick["seats"]} == {
+            "write-a": 0.2,
+            "write-b": 0.8,
+        }
         # The history holds the real seat, so a resume keeps it.
         resumed = await _start_and_wait(client, session_id="session-e2e")
         assert resumed["model"] == "model-write-b"

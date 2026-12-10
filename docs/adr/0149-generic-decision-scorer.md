@@ -1,6 +1,7 @@
 # ADR-0149：决策模型做成通用打分器，供 agent、选工位与记忆分类共用
 
-- 状态：已接受
+- 状态：部分修订
+- 由 [ADR-0150](0150-seat-pick-records-and-quota-aware-candidates.md) 修订：第 6 节「打分」页新增「选位」视图，只读数据根 `seat-picks/`。
 - 日期：2026-12-09
 - 修订 [ADR-0087](0087-decision-model-recommends-seats.md)：决策模型不再只为选工位服务。客户端接口原先是"一段输入加候选项，返回选择和概率"，改为"一份共享输入加一组命名问题"，题型有是/否、单选、打分三种。选工位成为打分器的使用方之一，发出去的请求与改动前逐字相同。
 - 修订 [ADR-0123](0123-multi-decision-model-providers.md)：

@@ -310,6 +310,86 @@ def clear(
     )
 
 
+# When clear_provider_cooldown last ran for an account: snapshot blocks the tray checked before it
+# are ignored (ADR-0150). Kept under the top-level "quota_cleared" as provider -> account ("" for
+# the default) -> model ("" for all of them) -> time.
+_CLEARED = "quota_cleared"
+_CLEARED_KEPT = timedelta(days=31)
+
+
+def quota_cleared(
+    root: Path | None, provider: str, account: str | None, model: str | None
+) -> datetime | None:
+    """The latest clear that covers this account's model, if one was recorded."""
+    document = _read(_root(root) / "provider-health.json")
+    table = document.get(_CLEARED) if document is not None else None
+    levels = cast(dict[str, Any], table).get(provider) if isinstance(table, dict) else None
+    level = cast(dict[str, Any], levels).get(account or "") if isinstance(levels, dict) else None
+    if not isinstance(level, dict):
+        return None
+    level = cast(dict[str, Any], level)
+    found: list[datetime] = []
+    for key in ("", model) if model else ("",):
+        raw = level.get(key)
+        if not isinstance(raw, str):
+            continue
+        try:
+            moment = datetime.fromisoformat(raw)
+        except ValueError:
+            continue
+        if moment.tzinfo is not None:
+            found.append(moment)
+    return max(found) if found else None
+
+
+def mark_quota_cleared(
+    root: Path | None, provider: str, model: str | None = None, *, account: str | None = None
+) -> bool:
+    """Record a clear of this account's quota (its original's for a clean one); False when the
+    health file could not be written."""
+    owner = accounts.quota_account(provider, account)
+    base = _root(root)
+    path = base / "provider-health.json"
+    lock_path = base / "locks" / "provider-health.lock"
+    try:
+        lock_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        handle = lock_file(lock_path, "Provider health is busy")
+    except (OSError, ValueError):
+        return False
+    try:
+        document = _read(path)
+        if document is None:
+            if path.exists():
+                return False
+            document = cast(dict[str, Any], {"version": 1, "providers": {}})
+        if type(document.get("version")) is not int or document["version"] != 1:
+            return False
+        now = datetime.now(UTC)
+        raw = document.get(_CLEARED)
+        table = cast(dict[str, Any], raw) if isinstance(raw, dict) else {}
+        kept: dict[str, Any] = {}
+        for name, levels in table.items():
+            if not isinstance(levels, dict):
+                continue
+            for key, level in cast(dict[str, Any], levels).items():
+                if not isinstance(level, dict):
+                    continue
+                for target, at in cast(dict[str, Any], level).items():
+                    with suppress(TypeError, ValueError):
+                        if now - datetime.fromisoformat(at) < _CLEARED_KEPT:
+                            kept.setdefault(name, {}).setdefault(key, {})[target] = at
+        stamp = now.isoformat().replace("+00:00", "Z")
+        kept.setdefault(provider, {}).setdefault(owner or "", {})[model or ""] = stamp
+        document[_CLEARED] = kept
+        write_file(path, json.dumps(document).encode())
+        return True
+    except OSError:
+        return False
+    finally:
+        with suppress(OSError):
+            release_and_remove(handle, lock_path)
+
+
 def _update(
     root: Path,
     provider: str,

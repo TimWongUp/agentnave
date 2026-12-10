@@ -1,0 +1,150 @@
+"""One line per seat pick in data_root/seat-picks/<local date>.jsonl, for the tray to show
+(ADR-0150). Only the task summary is kept, never the prompt, keys or sign-ins. A failed write
+is logged and never changes the pick."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import uuid
+from collections.abc import Sequence
+from datetime import UTC, date, datetime
+from pathlib import Path
+from typing import Literal, TypedDict
+
+SEAT_PICKS_DIR = "seat-picks"
+_SUMMARY_MAX = 80
+_LOG = logging.getLogger(__name__)
+
+type Outcome = Literal["picked", "unavailable", "failed"]
+type CandidateStatus = Literal["skipped", "first", "backup"]
+type BlockedBy = Literal["quota", "cooldown", "limit", "t3"]
+
+
+class PickCandidate(TypedDict):
+    provider: str | None
+    instance: str | None
+    model: str | None
+    effort: str | None
+    account: str | None
+    status: CandidateStatus
+    reason: str | None
+    resets_at: int | None
+    by: BlockedBy | None
+
+
+class PickSeat(TypedDict):
+    id: str
+    name: str
+    probability: float | None
+    candidates: list[PickCandidate]
+
+
+class PickDecider(TypedDict):
+    source: str
+    model: str
+
+
+class PickError(TypedDict):
+    code: str
+    message: str
+
+
+class SeatPick(TypedDict):
+    version: int
+    id: str
+    at: int
+    host: str | None
+    mode: Literal["agn", "t3"]
+    access: Literal["read", "write"]
+    task: str
+    decider: PickDecider | None
+    outcome: Outcome
+    error: PickError | None
+    picked: str | None
+    seats: list[PickSeat]
+
+
+def summarize(text: str) -> str:
+    """The task as receipts and records show it: one line, clipped."""
+    collapsed = " ".join(text.split())
+    if len(collapsed) <= _SUMMARY_MAX:
+        return collapsed
+    return collapsed[: _SUMMARY_MAX - 1] + "…"
+
+
+def millis(moment: datetime | None) -> int | None:
+    return None if moment is None else int(moment.timestamp() * 1000)
+
+
+def candidate(
+    *,
+    provider: str | None,
+    model: str | None,
+    status: CandidateStatus,
+    instance: str | None = None,
+    effort: str | None = None,
+    account: str | None = None,
+    reason: str | None = None,
+    resets_at: datetime | None = None,
+    by: BlockedBy | None = None,
+) -> PickCandidate:
+    return {
+        "provider": provider,
+        "instance": instance,
+        "model": model,
+        "effort": effort or None,
+        "account": account,
+        "status": status,
+        "reason": reason,
+        "resets_at": millis(resets_at),
+        "by": by,
+    }
+
+
+def append(
+    *,
+    host: str | None,
+    mode: Literal["agn", "t3"],
+    access: Literal["read", "write"],
+    task: str,
+    decider: tuple[str, str] | None,
+    outcome: Outcome,
+    seats: Sequence[PickSeat],
+    picked: str | None = None,
+    error: tuple[str, str] | None = None,
+    root: Path | None = None,
+) -> None:
+    """Append one pick to today's file; never raises."""
+    from agentnave.members import data_root
+
+    now = datetime.now(UTC)
+    line: SeatPick = {
+        "version": 1,
+        "id": uuid.uuid4().hex,
+        "at": millis(now) or 0,
+        "host": host,
+        "mode": mode,
+        "access": access,
+        "task": summarize(task),
+        "decider": {"source": decider[0], "model": decider[1]} if decider else None,
+        "outcome": outcome,
+        "error": {"code": error[0], "message": error[1]} if error else None,
+        "picked": picked,
+        "seats": list(seats),
+    }
+    try:
+        folder = (data_root() if root is None else root) / SEAT_PICKS_DIR
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path = folder / f"{date.today().isoformat()}.jsonl"
+        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+        data = (json.dumps(line, ensure_ascii=False) + "\n").encode()
+        descriptor = os.open(path, flags, 0o600)
+        try:
+            # One write of the whole line, so concurrent services never interleave lines.
+            os.write(descriptor, data)
+        finally:
+            os.close(descriptor)
+    except (OSError, ValueError):
+        _LOG.warning("Could not record a seat pick", exc_info=True)

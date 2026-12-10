@@ -3488,3 +3488,59 @@ def test_codex_saved_spellings_meet_across_settings_files() -> None:
     )
     with pytest.raises(ValueError, match="not allowed in CLI codex"):
         parsed.apply("task", "codex", {"model": "trae-cn/deepseek-v4"}, frozenset())
+
+
+def test_quota_snapshot_groups_antigravity_by_family_and_spares_unknown_targets(
+    tmp_path: Path,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from agentnave import quota_snapshot
+
+    now = datetime(2026, 12, 10, tzinfo=UTC)
+    later = int((now + timedelta(hours=5)).timestamp() * 1000)
+
+    def full(name: str | None, minutes: int = 300) -> dict[str, object]:
+        windows = [{"minutes": minutes, "model": None, "used_percent": 100, "resets_at": later}]
+        return {"name": name, "windows": windows}
+
+    checked = int(now.timestamp() * 1000)
+    (tmp_path / "quota.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "accounts": [
+                    {
+                        "provider": "antigravity",
+                        "account": None,
+                        "checked_at": checked,
+                        "groups": [full("Gemini Models"), full("Other Models")],
+                    },
+                    {
+                        "provider": "codex",
+                        "account": None,
+                        "checked_at": checked,
+                        "groups": [full(None)],
+                    },
+                ],
+            }
+        )
+    )
+
+    def blocked(provider: str, model: str | None) -> quota_snapshot.QuotaBlock | None:
+        return quota_snapshot.blocking(tmp_path, provider, None, model, now=now)
+
+    gemini = blocked("antigravity", "gemini-3.1-pro")
+    assert gemini is not None and gemini.reason == (
+        "quota exhausted (5-hour) until 2026-12-10T05:00:00Z"
+    )
+    # The other family's group is not full; a family it cannot tell, or no model, is spared.
+    assert blocked("antigravity", "claude-opus-4-6") is None
+    assert blocked("antigravity", "hydrogen") is None
+    assert blocked("antigravity", None) is None
+    # Codex's account windows stop its official models, not one on a third-party route.
+    assert blocked("codex", "gpt-5.5") is not None
+    assert blocked("codex", "trae-cn/some-model") is None
+    # A version it does not know is no snapshot.
+    (tmp_path / "quota.json").write_text(json.dumps({"version": 2, "accounts": []}))
+    assert blocked("codex", "gpt-5.5") is None

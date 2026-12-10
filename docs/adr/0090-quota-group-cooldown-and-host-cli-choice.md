@@ -1,6 +1,7 @@
 # ADR-0090：配额按额度组冷却，宿主同类 CLI 按 boss 选择处理
 
 - 状态：部分修订
+- 由 [ADR-0150](0150-seat-pick-records-and-quota-aware-candidates.md) 修订：候选可用性除冷却外，再看托盘写的 `quota.json`，已用满且尚未重置的账号不可用。
 - 由 [ADR-0144](0144-bots-on-clean-accounts.md) 修订：干净账号的配额冷却记在它登记的原账号上，与原账号同进同退。
 - 私聊同类三选一不再被环境变量排除项压过的条款由 [ADR-0096](0096-auto-heal-legacy-self-exclusion-and-recovered-faults.md) 修订：与当前宿主相同的排除项不起作用。
 - 私聊同类 CLI 一律默认交给宿主自带子代理的条款由 [ADR-0094](0094-antigravity-host-cli-defaults-to-launch.md) 修订：默认值按宿主能力决定，Antigravity 默认由 AgentNave 启动，其他宿主仍默认交给宿主自带子代理。

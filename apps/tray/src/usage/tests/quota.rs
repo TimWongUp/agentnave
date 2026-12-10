@@ -420,3 +420,63 @@ fn the_page_gets_the_address_masked() {
     assert_eq!(quota::masked("no-at"), None);
     assert_eq!(quota::masked("@b.c"), None);
 }
+
+#[test]
+fn the_snapshot_keeps_answered_accounts_and_names_codex_model_limits() {
+    let claude = vec![json!({"name": null, "period": {"spent": 3}, "windows": [
+        {"minutes": 10080, "model": "Opus", "used_percent": 100.0, "resets_at": RESET_MS},
+    ]})];
+    let codex = vec![
+        json!({"name": null, "windows": [
+            {"minutes": 300, "model": null, "used_percent": 100.0, "resets_at": RESET_MS},
+        ]}),
+        json!({"name": "GPT Fast", "windows": [
+            {"minutes": 300, "model": null, "used_percent": 100.0, "resets_at": RESET_MS},
+        ]}),
+        json!({"name": null, "windows": [
+            {"minutes": 300, "model": null, "used_percent": 100.0, "resets_at": RESET_MS},
+        ]}),
+    ];
+    let document = quota::snapshot([
+        ("claude", "work", 7, claude.as_slice()),
+        ("codex", "default", 9, codex.as_slice()),
+    ]);
+    assert_eq!(
+        document,
+        json!({"version": 1, "accounts": [
+            {"provider": "claude", "account": "work", "checked_at": 7, "groups": [
+                {"name": null, "windows": [
+                    {"minutes": 10080, "model": "Opus", "used_percent": 100.0, "resets_at": RESET_MS},
+                ]},
+            ]},
+            {"provider": "codex", "account": null, "checked_at": 9, "groups": [
+                {"name": null, "windows": [
+                    {"minutes": 300, "model": null, "used_percent": 100.0, "resets_at": RESET_MS},
+                ]},
+                {"name": "GPT Fast", "windows": [
+                    {"minutes": 300, "model": "GPT Fast", "used_percent": 100.0, "resets_at": RESET_MS},
+                ]},
+                {"name": null, "windows": []},
+            ]},
+        ]})
+    );
+}
+
+#[test]
+fn the_snapshot_replaces_the_whole_file() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("quota.json");
+    std::fs::write(&path, b"{\"version\": 1, \"accounts\": [{\"old\": true}]}").unwrap();
+    let groups = vec![json!({"name": null, "windows": []})];
+    let document = quota::snapshot([("codex", "default", 5, groups.as_slice())]);
+    quota::write_snapshot(root.path(), &document).unwrap();
+    let written: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(written, document);
+    // Only quota.json is left: the temporary sibling was renamed over it.
+    let names: Vec<_> = std::fs::read_dir(root.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names, vec![std::ffi::OsString::from("quota.json")]);
+}

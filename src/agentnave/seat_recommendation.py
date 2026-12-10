@@ -10,7 +10,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Literal
 
-from agentnave import accounts, decision_engine
+from agentnave import accounts, decision_engine, seat_picks
 from agentnave.decision_engine import DecisionModelConfig, decision_config
 from agentnave.decision_model import (
     Choice,
@@ -25,6 +25,7 @@ from agentnave.orchestration_roles import (
     IMAGE_KIND,
     CustomSeatDifficulty,
     CustomSeatStatus,
+    FallbackStatus,
     ProviderName,
     SeatMetadata,
 )
@@ -283,16 +284,22 @@ def _catalog(host: Host, excluded: frozenset[str]) -> _Catalog:
     return _Catalog(config, seats)
 
 
+def _matching(catalog: _Catalog, access: Access, staged: bool) -> dict[str, CustomSeatStatus]:
+    """The seats of this access, available or not."""
+    wanted: Access = "write" if staged else access
+    return {
+        seat_id: seat
+        for seat_id, seat in catalog.seats.items()
+        if seat.access == wanted and (not staged or seat.kind != IMAGE_KIND)
+    }
+
+
 def _usable(
     catalog: _Catalog, access: Access, staged: bool = False
 ) -> dict[str, CustomSeatStatus] | RecommendationError:
     """The seats that can be dispatched now for this access, or why there are none."""
     wanted: Access = "write" if staged else access
-    matching = {
-        seat_id: seat
-        for seat_id, seat in catalog.seats.items()
-        if seat.access == wanted and (not staged or seat.kind != IMAGE_KIND)
-    }
+    matching = _matching(catalog, access, staged)
     usable = {seat_id: seat for seat_id, seat in matching.items() if seat.available is None}
     if not usable:
         reason = _no_candidates(wanted, matching)
@@ -342,19 +349,31 @@ async def recommend(
     isolated: bool = False,
 ) -> Recommendation:
     """isolated: the task starts in a new isolated directory; see STAGED_NOTE."""
-    catalog = _catalog(host, excluded)
     staged = _staged(access, isolated)
-    usable = _usable(catalog, access, staged)
-    if isinstance(usable, RecommendationError):
-        raise usable
-    if len(usable) == 1:
-        return _noted(_only(*next(iter(usable.items()))), staged)
-    [decision] = await decide_seats(
-        catalog.config, [(task_text(task, access, staged), _described(usable))], batch=False
-    )
-    if isinstance(decision, RecommendationError):
-        raise decision
-    return _noted(_chosen(decision, usable), staged)
+    pick = _Pick(host, task, access, staged)
+    try:
+        pick.catalog = _catalog(host, excluded)
+        usable = _usable(pick.catalog, access, staged)
+        if isinstance(usable, RecommendationError):
+            raise usable
+        if len(usable) == 1:
+            found = _noted(_only(*next(iter(usable.items()))), staged)
+        else:
+            pick.called = True
+            [decision] = await decide_seats(
+                pick.catalog.config,
+                [(task_text(task, access, staged), _described(usable))],
+                batch=False,
+            )
+            if isinstance(decision, RecommendationError):
+                raise decision
+            pick.probabilities = decision.probabilities
+            found = _noted(_chosen(decision, usable), staged)
+    except RecommendationError as exc:
+        pick.record(exc)
+        raise
+    pick.record(found)
+    return found
 
 
 async def recommend_many(
@@ -367,31 +386,135 @@ async def recommend_many(
     RecommendationError in its place. A failure of the request itself raises, and then no
     task has a recommendation.
     """
-    catalog = _catalog(host, excluded)
+    staged = [_staged(access, isolated) for _, access, isolated in tasks]
+    picks = [
+        _Pick(host, task, access, staged[index]) for index, (task, access, _) in enumerate(tasks)
+    ]
+    try:
+        catalog = _catalog(host, excluded)
+    except RecommendationError as exc:
+        for pick in picks:
+            pick.record(exc)
+        raise
     results: list[Recommendation | RecommendationError | None] = [None] * len(tasks)
     pending: list[tuple[int, dict[str, CustomSeatStatus]]] = []
-    staged = [_staged(access, isolated) for _, access, isolated in tasks]
     for index, (_, access, _) in enumerate(tasks):
+        picks[index].catalog = catalog
         usable = _usable(catalog, access, staged[index])
         if isinstance(usable, RecommendationError):
             results[index] = usable
         elif len(usable) == 1:
             results[index] = _noted(_only(*next(iter(usable.items()))), staged[index])
         else:
+            picks[index].called = True
             pending.append((index, usable))
     if pending:
         questions: list[SeatQuestion] = [
             (task_text(tasks[index][0], tasks[index][1], staged[index]), _described(usable))
             for index, usable in pending
         ]
-        answers = await decide_seats(catalog.config, questions, batch=True)
+        try:
+            answers = await decide_seats(catalog.config, questions, batch=True)
+        except RecommendationError as exc:
+            for index, _ in pending:
+                picks[index].record(exc)
+            raise
         for (index, usable), answer in zip(pending, answers, strict=True):
-            results[index] = (
-                answer
-                if isinstance(answer, RecommendationError)
-                else _safe_choice(answer, usable, staged[index])
-            )
+            if isinstance(answer, RecommendationError):
+                results[index] = answer
+            else:
+                picks[index].probabilities = answer.probabilities
+                results[index] = _safe_choice(answer, usable, staged[index])
+    for pick, result in zip(picks, results, strict=True):
+        if result is not None:
+            pick.record(result)
     return [result for result in results if result is not None]
+
+
+class _Pick:
+    """What one pick is recorded with in seat-picks/ (ADR-0150)."""
+
+    def __init__(self, host: Host, task: str, access: Access, staged: bool) -> None:
+        self.host = host
+        self.task = task
+        self.access: Access = access
+        self.staged = staged
+        self.catalog: _Catalog | None = None
+        self.called = False
+        self.probabilities: Mapping[str, float] | None = None
+
+    def record(self, result: Recommendation | RecommendationError) -> None:
+        if isinstance(result, RecommendationError) and result.code == "not_enabled":
+            return
+        catalog = self.catalog
+        picked = result.seat if isinstance(result, Recommendation) else None
+        matching = _matching(catalog, self.access, self.staged) if catalog else {}
+        seat_picks.append(
+            host=self.host.name,
+            mode="agn",
+            access=self.access,
+            task=self.task,
+            decider=(catalog.config.provider, catalog.config.model)
+            if catalog is not None and self.called
+            else None,
+            outcome="picked"
+            if picked is not None
+            else "unavailable"
+            if isinstance(result, RecommendationError) and result.code == "no_candidates"
+            else "failed",
+            error=(result.code, result.message)
+            if isinstance(result, RecommendationError) and result.code != "no_candidates"
+            else None,
+            picked=picked,
+            seats=[
+                _pick_seat(seat_id, seat, seat_id == picked, self.probabilities)
+                for seat_id, seat in matching.items()
+            ],
+        )
+
+
+def _pick_seat(
+    seat_id: str,
+    seat: CustomSeatStatus,
+    picked: bool,
+    probabilities: Mapping[str, float] | None,
+) -> seat_picks.PickSeat:
+    choices = seat.choices or [
+        FallbackStatus(
+            provider=seat.provider,
+            model=seat.model,
+            effort=seat.effort or "",
+            account=seat.account,
+            available=seat.reason is None,
+            reason=seat.reason,
+            blocked_by=seat.blocked_by,
+            blocked_until=seat.blocked_until,
+        )
+    ]
+    candidates: list[seat_picks.PickCandidate] = []
+    first = picked
+    for choice in choices:
+        status: seat_picks.CandidateStatus = "skipped" if not choice.available else "backup"
+        if choice.available and first:
+            status, first = "first", False
+        candidates.append(
+            seat_picks.candidate(
+                provider=choice.provider,
+                model=choice.model,
+                effort=choice.effort,
+                account=choice.account,
+                status=status,
+                reason=choice.reason,
+                resets_at=choice.blocked_until,
+                by=choice.blocked_by,
+            )
+        )
+    return {
+        "id": seat_id,
+        "name": seat.role,
+        "probability": probabilities.get(seat_id) if probabilities is not None else None,
+        "candidates": candidates,
+    }
 
 
 def _described(usable: Mapping[str, CustomSeatStatus]) -> dict[str, str]:
