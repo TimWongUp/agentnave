@@ -40,6 +40,17 @@ window.SeatPickLogic = (() => {
       .map(item => item.seat);
   }
 
+  // The seats shown while collapsed, in display order: the picked seat, the next `others` seats,
+  // and any further seat that had a candidate skipped.
+  function visibleSeats(seats, record, others) {
+    let kept = 0;
+    return seats.filter(seat => {
+      if (record?.picked && seat.id === record.picked) return true;
+      if (kept < others) { kept += 1; return true; }
+      return (seat.candidates || []).some(candidate => candidate.status === "skipped");
+    });
+  }
+
   // Rerouted when the picked seat has at least one skipped candidate ordered before its first candidate.
   function rerouted(record) {
     if (record?.outcome !== "picked") return false;
@@ -79,5 +90,5 @@ window.SeatPickLogic = (() => {
     return out;
   }
 
-  return { stamp, resetLabel, reasonText, blockedText, candidateName, deciderName, pickedSeat, pickedCandidate, orderedSeats, rerouted, steps };
+  return { stamp, resetLabel, reasonText, blockedText, candidateName, deciderName, pickedSeat, pickedCandidate, orderedSeats, visibleSeats, rerouted, steps };
 })();

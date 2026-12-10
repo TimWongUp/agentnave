@@ -7,6 +7,7 @@ window.SeatPicks = (() => {
   const { h, L } = AN;
   const Logic = window.SeatPickLogic;
   const EXPAND_KEY = "agentnave.seat-picks.expand";
+  const COLLAPSED_OTHERS = 3;
   const state = { data: null, failed: false, id: null, picked: false, expandAll: false };
   try { if (localStorage.getItem(EXPAND_KEY) === "1") state.expandAll = true; } catch { /* collapsed by default */ }
   const ui = {};
@@ -81,6 +82,19 @@ window.SeatPicks = (() => {
       ...(share == null ? [] : [h("span.s-track", {}, fill)]),
       h("ol.sp-cands", {}, ...candidates.map(candidateNode)));
   }
+  // Collapsed: the picked seat, the next few by probability and any seat with a skipped
+  // candidate; the rest fold into one row so the step list stays in view.
+  function seatRows(seats, record) {
+    const shown = state.expandAll ? seats : Logic.visibleSeats(seats, record, COLLAPSED_OTHERS);
+    const rows = shown.map(seat => seatNode(seat, record));
+    const hidden = seats.length - shown.length;
+    if (hidden > 0) {
+      const more = h("button.sp-more", { type: "button" }, L(`其余 ${hidden} 个工位`, `${hidden} more seats`));
+      more.addEventListener("click", toggleExpand);
+      rows.push(more);
+    }
+    return rows;
+  }
   function toggleExpand() {
     state.expandAll = !state.expandAll;
     try { localStorage.setItem(EXPAND_KEY, state.expandAll ? "1" : "0"); } catch { /* not remembered */ }
@@ -113,7 +127,7 @@ window.SeatPicks = (() => {
         h("span.sp-edge", { "aria-hidden": "true" }),
         decider,
         h("span.sp-edge.dashed", { "aria-hidden": "true" }),
-        h("div.sp-seats", {}, ...(seats.length ? seats.map(seat => seatNode(seat, record)) : [h("div.sp-none", {}, "—")]))),
+        h("div.sp-seats", {}, ...(seats.length ? seatRows(seats, record) : [h("div.sp-none", {}, "—")]))),
       h("section.sp-how", {},
         h("h3", {}, L("这一次是怎么挑的", "How this one was picked")),
         h("ul.sp-steps", {}, ...Logic.steps(record, L, cli).map(step => h("li", { "data-kind": step.kind },

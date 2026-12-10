@@ -90,6 +90,13 @@ test("orderedSeats puts the picked seat first and sorts the rest by probability 
   );
 });
 
+test("visibleSeats keeps the picked seat, the next few and any seat with a skipped candidate", () => {
+  const mk = (id, skipped = false) => ({ id, candidates: skipped ? [{ status: "skipped" }] : [{ status: "backup" }] });
+  const seats = [mk("pick"), mk("a"), mk("b"), mk("c"), mk("d", true), mk("e")];
+  assert.deepEqual(logic.visibleSeats(seats, { picked: "pick" }, 2).map(s => s.id), ["pick", "a", "b", "d"]);
+  assert.deepEqual(logic.visibleSeats(seats, { picked: null }, 2).map(s => s.id), ["pick", "a", "d"]);
+});
+
 test("step list covers picked, solo-seat, unavailable and failed records in both languages", () => {
   const resetAt = new Date(2026, 11, 12, 7, 1).getTime();
   const rerouted = {
@@ -302,12 +309,14 @@ test("empty state and preview mock render cleanly for seat picks", async () => {
   const mockPopulated = await openMock("", "zh");
   assert.equal(mockPopulated.document.querySelectorAll(".sp-item").length, 6);
   assert.equal(mockPopulated.document.querySelector(".sp-item").dataset.id, "p6");
-  // p6 has 7 seats: picked worker-easy is first and expanded, the other 6 are compact in probability order.
+  // p6 has 7 seats: picked worker-easy is first and expanded, the next 3 are compact in probability
+  // order and the last 3 fold into one row.
   assert.deepEqual(
     mockPopulated.document.querySelectorAll(".sp-seat").map(s => s.querySelector("b").textContent),
-    ["worker-easy", "worker-medium", "worker-hard", "review-main", "review-quick", "review-verify", "research"],
+    ["worker-easy", "worker-medium", "worker-hard", "review-main"],
   );
-  assert.equal(mockPopulated.document.querySelectorAll('.sp-seat[data-compact="1"]').length, 6);
+  assert.equal(mockPopulated.document.querySelectorAll('.sp-seat[data-compact="1"]').length, 3);
+  assert.equal(mockPopulated.document.querySelector(".sp-more").textContent, "其余 3 个工位");
   assert.equal(mockPopulated.document.querySelector('.sp-seat[data-compact="1"] .sp-skip-count').textContent, "跳过 1");
   // p6 has skipped before first, so it is marked rerouted.
   assert.equal(mockPopulated.document.querySelector(".sp-item .sp-mark").getAttribute("data-tone"), "rerouted");
