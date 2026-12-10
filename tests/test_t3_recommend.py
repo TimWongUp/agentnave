@@ -793,8 +793,141 @@ async def test_t3_candidates_follow_the_tray_snapshot_only_when_t3_allows_and_th
     }
     [seat] = line["seats"]
     assert seat["probability"] is None
-    first, skipped = seat["candidates"]
+    skipped, first = seat["candidates"]
     assert first["instance"] == "stranger" and first["status"] == "first"
     assert first["effort"] == "high"
     assert skipped["instance"] == "work" and skipped["status"] == "skipped"
     assert skipped["by"] == "quota" and skipped["resets_at"] == later
+
+
+def test_t3_instance_with_its_own_home_maps_by_directory_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    from datetime import UTC, datetime, timedelta
+
+    from agentnave.t3_cache import probe_for
+
+    now = datetime.now(UTC)
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    root.mkdir(parents=True, exist_ok=True)
+    home = tmp_path / "t3"
+    (home / "caches").mkdir(parents=True)
+    (home / "userdata").mkdir()
+    default_dir, work_dir = tmp_path / "claude-default", tmp_path / "claude-work"
+    default_dir.mkdir()
+    work_dir.mkdir()
+    # The home is compared as a real path, so a link to the account's folder is that account.
+    (tmp_path / "link-to-work").symlink_to(work_dir)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(default_dir))
+    (home / "caches" / "claudeAgent.json").write_text(
+        json.dumps({"instanceId": "claudeAgent", "driver": "claudeAgent"})
+    )
+    account = {"id": "work", "provider": "claude", "label": "W", "dir": str(work_dir)}
+    (root / "accounts.json").write_text(
+        json.dumps({"version": 1, "accounts": [{**account, "managed": False}]})
+    )
+    later = int((now + timedelta(days=2)).timestamp() * 1000)
+    window = {"minutes": 10080, "model": None, "used_percent": 100, "resets_at": later}
+    checked = int(now.timestamp() * 1000) - 1000
+    # Only the named account is spent.
+    (root / "quota.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "accounts": [
+                    {
+                        "provider": "claude",
+                        "account": "work",
+                        "checked_at": checked,
+                        "groups": [{"name": None, "windows": [window]}],
+                    }
+                ],
+            }
+        )
+    )
+
+    def probe(path: Path | None) -> InstanceAvailability:
+        config = {"homePath": str(path)} if path is not None else {}
+        instances = {"claudeAgent": {"driver": "claudeAgent", "config": config}}
+        (home / "userdata" / "settings.json").write_text(
+            json.dumps({"providerInstances": instances})
+        )
+        return probe_for(home, now=now)("claudeAgent", "claude-opus-4-6")
+
+    # The default instance pointed at the named account's folder spends that account.
+    assert probe(tmp_path / "link-to-work").by == "quota"
+    # Pointed at the default folder, or without a home of its own, it is the default account.
+    assert probe(default_dir).available is True
+    assert probe(None).available is True
+    # Pointed elsewhere it matches no account and is not checked, even when the default is spent.
+    (root / "quota.json").write_text(
+        (root / "quota.json").read_text().replace('"account": "work"', '"account": null')
+    )
+    assert probe(None).by == "quota"
+    assert probe(tmp_path / "elsewhere").available is True
+
+
+@pytest.mark.asyncio
+async def test_t3_record_keeps_configured_order_and_blocked_seats() -> None:
+    import os
+
+    doc = T3SeatsFile.model_validate(
+        {
+            "version": 1,
+            "enabled": True,
+            "seats": [
+                {
+                    "id": "w-easy",
+                    "kind": "worker",
+                    "role": "通用实现",
+                    "description": "简单修改",
+                    "access": "write",
+                    "difficulty": "easy",
+                    "candidates": [{"instance": "spent", "model": "m-1", "options": []}],
+                },
+                {
+                    "id": "w-hard",
+                    "kind": "worker",
+                    "role": "通用实现",
+                    "description": "复杂架构",
+                    "access": "write",
+                    "difficulty": "hard",
+                    "candidates": [
+                        {"instance": "spent", "model": "m-2", "options": []},
+                        {"instance": "ok", "model": "m-2", "options": []},
+                    ],
+                },
+            ],
+        }
+    )
+
+    def probe(instance: str, model: str) -> InstanceAvailability:
+        if instance == "spent":
+            return InstanceAvailability(available=False, reason="quota exhausted", by="quota")
+        return InstanceAvailability(available=True)
+
+    payload = await recommend_t3_seats(
+        [T3RecommendTask(task="edit", access="write")],
+        doc,
+        probe_instance=probe,
+        read_models=lambda name: None,
+    )
+    [result] = payload.get("results", [])
+    assert result.get("seat") == "worker-hard"
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    [line] = [
+        json.loads(text)
+        for path in (root / "seat-picks").glob("*.jsonl")
+        for text in path.read_text(encoding="utf-8").splitlines()
+    ]
+    seats = {seat["id"]: seat for seat in line["seats"]}
+    # The seat whose every candidate is blocked is still recorded, with why.
+    assert [(c["instance"], c["status"], c["by"]) for c in seats["worker-easy"]["candidates"]] == [
+        ("spent", "skipped", "quota")
+    ]
+    # Candidates stay in their configured order; the first usable one is first.
+    assert [(c["instance"], c["status"]) for c in seats["worker-hard"]["candidates"]] == [
+        ("spent", "skipped"),
+        ("ok", "first"),
+    ]

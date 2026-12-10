@@ -6,7 +6,7 @@ import random
 import sys
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Annotated, Any, Literal, NotRequired, TypedDict, cast
 
@@ -258,6 +258,8 @@ class T3RecommendSeatPayload(TypedDict):
 class _CandidateFilter:
     usable: list[T3Candidate]
     excluded: list[tuple[T3Candidate, InstanceAvailability]]
+    # Every candidate in its configured order, for the seat-pick record.
+    candidates: tuple[T3Candidate, ...] = ()
 
     @property
     def earliest_reset(self) -> datetime | None:
@@ -333,7 +335,7 @@ def _filter_candidates(
             usable.append(candidate)
         else:
             excluded.append((candidate, status))
-    return _CandidateFilter(usable=usable, excluded=excluded)
+    return _CandidateFilter(usable=usable, excluded=excluded, candidates=tuple(candidates))
 
 
 def _format_exclusions(excluded: Sequence[tuple[T3Candidate, InstanceAvailability]]) -> str:
@@ -567,17 +569,25 @@ def _auto_candidates_for_access(
     probe: Callable[[str, str], InstanceAvailability],
     *,
     staged: bool = False,
-) -> tuple[dict[str, tuple[T3Seat, _CandidateFilter]], _Unavailable | None]:
+) -> tuple[
+    dict[str, tuple[T3Seat, _CandidateFilter]], _Unavailable | None, tuple[_Considered, ...]
+]:
+    """Usable seats, why there is none, and every seat looked at (for the seat-pick record)."""
     if staged:
         matching = [seat for seat in doc.seats if _is_staged_candidate(seat)]
         if not matching:
-            return {}, _Unavailable(
-                reason=f"No configured non-image writable T3 task seat is available. {T3_STAGED_NOTE}"
+            return (
+                {},
+                _Unavailable(
+                    reason="No configured non-image writable T3 task seat is available. "
+                    + T3_STAGED_NOTE
+                ),
+                (),
             )
     else:
         matching = [seat for seat in doc.seats if seat.access == access and seat.candidates]
         if not matching:
-            return {}, _Unavailable(reason=f"No configured T3 task seat has access={access}.")
+            return {}, _Unavailable(reason=f"No configured T3 task seat has access={access}."), ()
     usable: dict[str, tuple[T3Seat, _CandidateFilter]] = {}
     excluded_notes: list[str] = []
     resets: list[datetime] = []
@@ -606,12 +616,13 @@ def _auto_candidates_for_access(
                 f"No access={access} T3 seat has a usable candidate right now. Unavailable: "
                 + "; ".join(excluded_notes[:5])
             )
-        return {}, _Unavailable(
+        unavailable = _Unavailable(
             reason=reason,
             earliest_reset=min(resets) if resets else None,
             seats=tuple(considered),
         )
-    return usable, None
+        return {}, unavailable, tuple(considered)
+    return usable, None, tuple(considered)
 
 
 def _decision_failure_error(
@@ -678,9 +689,6 @@ async def _run_decision_batch(
                     filtered=filtered,
                     note=T3_STAGED_NOTE if item.may_implement else None,
                     staged=item.may_implement,
-                    seats=tuple(
-                        (name, seat.role, candidates) for name, (seat, candidates) in usable.items()
-                    ),
                     probabilities=answer.probabilities,
                     decider=decider,
                 ),
@@ -829,6 +837,7 @@ async def recommend_t3_seats(
     seats_by_name = {t3_seat_name(seat): seat for seat in doc.seats}
     resolved: list[_Selection | _Unavailable | None] = [None] * len(tasks)
     pending: list[tuple[int, T3RecommendTask, dict[str, tuple[T3Seat, _CandidateFilter]]]] = []
+    considered: dict[int, tuple[_Considered, ...]] = {}
     for index, item in enumerate(tasks):
         if item.seat is not None:
             resolved[index] = _resolve_explicit_seat(
@@ -836,7 +845,9 @@ async def recommend_t3_seats(
             )
             continue
         staged = item.access == "read" and item.may_implement
-        usable, unavailable = _auto_candidates_for_access(item.access, doc, probe, staged=staged)
+        usable, unavailable, considered[index] = _auto_candidates_for_access(
+            item.access, doc, probe, staged=staged
+        )
         if unavailable is not None:
             resolved[index] = unavailable
         elif len(usable) == 1:
@@ -855,7 +866,7 @@ async def recommend_t3_seats(
                 filtered=filtered,
                 note=single_note,
                 staged=staged,
-                seats=((public_name, seat_def.role, filtered),),
+                seats=considered[index],
             )
         else:
             pending.append((index, item, usable))
@@ -863,11 +874,13 @@ async def recommend_t3_seats(
         try:
             chosen_items = await _run_decision_batch(pending)
         except _DecisionFailed as exc:
-            for _, item, usable in exc.pending:
-                _record_failure(host, item, usable, exc, lambda c: listings.get(c.instance))
+            for index, item, _ in exc.pending:
+                _record_failure(
+                    host, item, considered[index], exc, lambda c: listings.get(c.instance)
+                )
             raise _decision_failure_error(exc.code, exc.message, exc.pending) from None
         for index, chosen in chosen_items:
-            resolved[index] = chosen
+            resolved[index] = replace(chosen, seats=considered[index])
     effective_rng = new_rng() if rng is None else rng
     used_first: set[tuple[str, str]] = set()
     results: list[T3RecommendItemPayload] = []
@@ -921,7 +934,7 @@ def _record(
         decider=selection.decider if selection else None,
         outcome="picked" if picked is not None else "unavailable",
         seats=t3_seat_picks.seats(
-            [(name, role, f.usable, f.excluded) for name, role, f in outcome.seats],
+            [(name, role, f.candidates, f.excluded) for name, role, f in outcome.seats],
             picked,
             ordered,
             selection.probabilities if selection else None,
@@ -934,11 +947,11 @@ def _record(
 def _record_failure(
     host: str | None,
     item: T3RecommendTask,
-    usable: Mapping[str, tuple[T3Seat, _CandidateFilter]],
+    seats: Sequence[_Considered],
     failed: _DecisionFailed,
     listing: Callable[[T3Candidate], InstanceModels | None],
 ) -> None:
-    considered = [(name, seat.role, f.usable, f.excluded) for name, (seat, f) in usable.items()]
+    considered = [(name, role, f.candidates, f.excluded) for name, role, f in seats]
     seat_picks.append(
         host=host,
         mode="t3",

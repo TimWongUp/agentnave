@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -143,21 +144,24 @@ pub(super) fn report(force: bool) -> Value {
                     let _settled = Settled(key(&target));
                     let answer = query(&target).map(|groups| with_period(&target, groups));
                     let mut cache = CACHE.lock().unwrap_or_else(|poison| poison.into_inner());
-                    if let Some(entry) = cache.get_mut(&key(&target)) {
-                        *entry = match answer {
-                            Ok(groups) => Entry {
-                                checked_at: now_ms(),
-                                groups,
-                                ..Entry::default()
-                            },
-                            Err(error) => Entry {
-                                checked_at: now_ms(),
-                                error: Some(error),
-                                ..Entry::default()
-                            },
-                        };
-                        save_snapshot(&cache);
-                    }
+                    let Some(entry) = cache.get_mut(&key(&target)) else {
+                        return;
+                    };
+                    *entry = match answer {
+                        Ok(groups) => Entry {
+                            checked_at: now_ms(),
+                            groups,
+                            ..Entry::default()
+                        },
+                        Err(error) => Entry {
+                            checked_at: now_ms(),
+                            error: Some(error),
+                            ..Entry::default()
+                        },
+                    };
+                    let pending = snapshot_of(&cache);
+                    drop(cache);
+                    save_snapshot(pending);
                 });
                 if started.is_err() {
                     entry.running = false;
@@ -204,23 +208,27 @@ impl Drop for Settled {
             return;
         }
         let mut cache = CACHE.lock().unwrap_or_else(|poison| poison.into_inner());
-        if let Some(entry) = cache.get_mut(&self.0) {
-            *entry = Entry {
-                checked_at: now_ms(),
-                error: Some("查询出错".to_owned()),
-                ..Entry::default()
-            };
-            save_snapshot(&cache);
-        }
+        let Some(entry) = cache.get_mut(&self.0) else {
+            return;
+        };
+        *entry = Entry {
+            checked_at: now_ms(),
+            error: Some("查询出错".to_owned()),
+            ..Entry::default()
+        };
+        let pending = snapshot_of(&cache);
+        drop(cache);
+        save_snapshot(pending);
     }
 }
 
-/// Replaces `quota.json` with every account's latest answer; written under the cache lock so a
-/// later answer never lands before an earlier one. Preview builds leave the data root alone.
-fn save_snapshot(cache: &BTreeMap<String, Entry>) {
-    if crate::PREVIEW {
-        return;
-    }
+/// Numbers each snapshot in the order the cache changed; taken under the cache lock.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+/// The newest generation written, held while writing so an older snapshot never lands last.
+static WRITTEN: Mutex<u64> = Mutex::new(0);
+
+/// Every account's latest answer, numbered; built under the cache lock, written after it.
+fn snapshot_of(cache: &BTreeMap<String, Entry>) -> (u64, Value) {
     let answered = cache.iter().filter_map(|(name, entry)| {
         let (provider, account) = name.split_once(':')?;
         (entry.error.is_none() && entry.checked_at > 0 && !entry.groups.is_empty()).then_some((
@@ -230,7 +238,26 @@ fn save_snapshot(cache: &BTreeMap<String, Entry>) {
             entry.groups.as_slice(),
         ))
     });
-    let _ = write_snapshot(&crate::data_files::data_root(), &snapshot(answered));
+    (
+        GENERATION.fetch_add(1, Ordering::SeqCst) + 1,
+        snapshot(answered),
+    )
+}
+
+/// Replaces `quota.json` unless a newer snapshot was already written. Preview builds leave the
+/// data root alone.
+fn save_snapshot((generation, document): (u64, Value)) {
+    if crate::PREVIEW {
+        return;
+    }
+    let mut written = WRITTEN.lock().unwrap_or_else(|poison| poison.into_inner());
+    if generation <= *written {
+        return;
+    }
+    *written = generation;
+    if let Err(error) = write_snapshot(&crate::data_files::data_root(), &document) {
+        eprintln!("agentnave: quota snapshot: {error}");
+    }
 }
 
 pub(super) fn write_snapshot(root: &Path, document: &Value) -> Result<(), String> {
@@ -453,6 +480,10 @@ pub(super) fn claude_groups(reply: &Value) -> Result<Vec<Value>, String> {
                 _ => return None,
             };
             let model = limit["scope"]["model"]["display_name"].as_str();
+            // A model's own window that names no model cannot stand for the whole account.
+            if limit["kind"] == "weekly_scoped" && model.is_none() {
+                return None;
+            }
             let used = limit["percent_precise"]
                 .as_f64()
                 .or_else(|| limit["percent"].as_f64())?;

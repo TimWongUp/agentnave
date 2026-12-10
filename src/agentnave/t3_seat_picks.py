@@ -8,7 +8,8 @@ from agentnave import seat_picks
 from agentnave.t3_cache import DRIVER_PROVIDERS, InstanceAvailability, InstanceModels
 from agentnave.t3_seats import T3Candidate
 
-# A seat the pick looked at: public name, role, usable candidates and the excluded ones.
+# A seat the pick looked at: public name, role, every candidate in its configured order, and the
+# excluded ones with why.
 type Considered = tuple[
     str, str, Sequence[T3Candidate], Sequence[tuple[T3Candidate, InstanceAvailability]]
 ]
@@ -41,14 +42,21 @@ def seats(
     probabilities: Mapping[str, float] | None,
     listing: Callable[[T3Candidate], InstanceModels | None],
 ) -> list[seat_picks.PickSeat]:
-    """Each seat with its candidates: the picked seat's in the order given to the boss."""
+    """Each seat with its candidates in their configured order."""
     result: list[seat_picks.PickSeat] = []
-    for name, role, usable, excluded in considered:
-        shown = list(ordered) if name == picked else list(usable)
-        candidates = [
-            _candidate(cand, "first" if name == picked and index == 0 else "backup", listing(cand))
-            for index, cand in enumerate(shown)
-        ] + [_candidate(cand, "skipped", listing(cand), verdict) for cand, verdict in excluded]
+    first = ordered[0] if ordered else None
+    for name, role, configured, excluded in considered:
+        # Configured order, as non-T3 records keep it; `first` is the one the receipt puts first.
+        blocked = {id(cand): verdict for cand, verdict in excluded}
+        candidates: list[seat_picks.PickCandidate] = []
+        for cand in configured:
+            if (verdict := blocked.get(id(cand))) is not None:
+                candidates.append(_candidate(cand, "skipped", listing(cand), verdict))
+            else:
+                status: seat_picks.CandidateStatus = (
+                    "first" if name == picked and cand is first else "backup"
+                )
+                candidates.append(_candidate(cand, status, listing(cand)))
         result.append(
             {
                 "id": name,

@@ -480,3 +480,20 @@ fn the_snapshot_replaces_the_whole_file() {
         .collect();
     assert_eq!(names, vec![std::ffi::OsString::from("quota.json")]);
 }
+
+#[test]
+fn a_claude_model_window_without_its_model_name_is_left_out() {
+    let reply = json!({"subtype": "success", "response": {
+        "rate_limits_available": true,
+        "rate_limits": {"limits": [
+            {"kind": "weekly_all", "percent": 20, "resets_at": RESET},
+            {"kind": "weekly_scoped", "percent": 100, "resets_at": RESET, "scope": {}},
+        ]},
+    }});
+    assert_eq!(
+        quota::claude_groups(&reply).unwrap(),
+        vec![json!({"name": null, "windows": [
+            {"minutes": 10080, "model": null, "used_percent": 20.0, "resets_at": RESET_MS},
+        ]})]
+    );
+}

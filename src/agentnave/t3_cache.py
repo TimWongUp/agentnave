@@ -235,30 +235,37 @@ def instance_models(instance: str, *, home: Path | None = None) -> InstanceModel
     return InstanceModels(driver=driver, slugs=frozenset(slugs))
 
 
+def _real_dir(path: str) -> str:
+    return accounts.normal_dir(os.path.realpath(os.path.expanduser(path)))
+
+
 def _account_of(
     instance: str, driver: str | None, state: _HomeState
 ) -> tuple[str, str | None] | None:
     """The AgentNave CLI and account an instance spends the quota of; None when unknown.
 
-    The default instance is the CLI's default account; a custom one is a named account only when
-    its configured home is that account's directory."""
+    An instance with a configured home is the account whose directory that is (the default one
+    included); without one, only the default instance is known: the CLI's default account."""
     driver = driver or state.drivers.get(instance) or instance
     provider = DRIVER_PROVIDERS.get(driver)
     if provider is None:
         return None
-    if instance == driver:
-        return provider, None
     home = state.homes.get(instance)
     if home is None:
-        return None
-    wanted = accounts.normal_dir(os.path.abspath(os.path.expanduser(home)))
+        return (provider, None) if instance == driver else None
+    from agentnave.adapters import get_adapter
+
+    wanted = _real_dir(home)
     try:
+        default = accounts.home_of(get_adapter(provider), None)
         document = accounts.read_accounts()
-    except accounts.AccountsFileError:
+    except ValueError:
         return None
     for found in document.accounts if document is not None else ():
-        if found.provider == provider and accounts.normal_dir(found.dir) == wanted:
+        if found.provider == provider and _real_dir(found.dir) == wanted:
             return provider, found.id
+    if default is not None and _real_dir(default) == wanted:
+        return provider, None
     return None
 
 

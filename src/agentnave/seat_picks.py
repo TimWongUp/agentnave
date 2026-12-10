@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import uuid
 from collections.abc import Sequence
@@ -119,32 +120,42 @@ def append(
     """Append one pick to today's file; never raises."""
     from agentnave.members import data_root
 
-    now = datetime.now(UTC)
-    line: SeatPick = {
-        "version": 1,
-        "id": uuid.uuid4().hex,
-        "at": millis(now) or 0,
-        "host": host,
-        "mode": mode,
-        "access": access,
-        "task": summarize(task),
-        "decider": {"source": decider[0], "model": decider[1]} if decider else None,
-        "outcome": outcome,
-        "error": {"code": error[0], "message": error[1]} if error else None,
-        "picked": picked,
-        "seats": list(seats),
-    }
     try:
+        now = datetime.now(UTC)
+        line: SeatPick = {
+            "version": 1,
+            "id": uuid.uuid4().hex,
+            "at": millis(now) or 0,
+            "host": host,
+            "mode": mode,
+            "access": access,
+            "task": summarize(task),
+            "decider": {"source": decider[0], "model": decider[1]} if decider else None,
+            "outcome": outcome,
+            "error": {"code": error[0], "message": error[1]} if error else None,
+            "picked": picked,
+            # A probability JSON cannot hold (NaN, infinity) is recorded as unknown.
+            "seats": [
+                {
+                    **seat,
+                    "probability": seat["probability"]
+                    if seat["probability"] is not None and math.isfinite(seat["probability"])
+                    else None,
+                }
+                for seat in seats
+            ],
+        }
         folder = (data_root() if root is None else root) / SEAT_PICKS_DIR
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         path = folder / f"{date.today().isoformat()}.jsonl"
         flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
-        data = (json.dumps(line, ensure_ascii=False) + "\n").encode()
+        data = (json.dumps(line, ensure_ascii=False, allow_nan=False) + "\n").encode()
         descriptor = os.open(path, flags, 0o600)
         try:
             # One write of the whole line, so concurrent services never interleave lines.
             os.write(descriptor, data)
         finally:
             os.close(descriptor)
-    except (OSError, ValueError):
+    except Exception:
+        # A record is never worth failing the pick over.
         _LOG.warning("Could not record a seat pick", exc_info=True)

@@ -3544,3 +3544,27 @@ def test_quota_snapshot_groups_antigravity_by_family_and_spares_unknown_targets(
     # A version it does not know is no snapshot.
     (tmp_path / "quota.json").write_text(json.dumps({"version": 2, "accounts": []}))
     assert blocked("codex", "gpt-5.5") is None
+
+
+def test_seat_pick_record_turns_a_non_finite_probability_into_null(tmp_path: Path) -> None:
+    from agentnave import seat_picks
+
+    seat: seat_picks.PickSeat = {
+        "id": "a",
+        "name": "A",
+        "probability": float("nan"),
+        "candidates": [],
+    }
+    seat_picks.append(
+        host=None,
+        mode="agn",
+        access="read",
+        task="t",
+        decider=None,
+        outcome="picked",
+        seats=[seat],
+        picked="a",
+        root=tmp_path,
+    )
+    [path] = (tmp_path / "seat-picks").iterdir()
+    assert json.loads(path.read_text(encoding="utf-8"))["seats"][0]["probability"] is None
