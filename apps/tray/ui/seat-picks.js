@@ -189,7 +189,7 @@ window.SeatPicks = (() => {
   // ---- flights ------------------------------------------------------------------------
   function fly(key, token) {
     return new Promise(resolve => {
-      const path = ui.stage?.querySelector(`.sp-wires path[data-wire="${key}"]`);
+      const path = ui.stage?.querySelector(`.sp-wires path[data-wire="${CSS.escape(key)}"]`);
       if (!path?.getTotalLength || !canFly() || token !== anim.token) { resolve(); return; }
       const total = path.getTotalLength();
       const dot = document.createElementNS(SVG, "circle");
@@ -330,7 +330,7 @@ window.SeatPicks = (() => {
       if (!record) return;
       state.id = record.id;
       state.chosen = record.id !== records()[0]?.id;
-      queue(record, record.outcome === "running" ? "start" : "full");
+      queue(record, Logic.live(record, now()) ? "start" : "full");
       render();
     });
     ui.resize?.disconnect();

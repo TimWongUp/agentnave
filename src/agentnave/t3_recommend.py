@@ -886,7 +886,8 @@ async def recommend_t3_seats(
         try:
             chosen_items = await _run_decision_batch(pending, started)
         except _DecisionFailed as exc:
-            for index, item, _ in exc.pending:
+            # The call fails as a whole: every pick that started ends, not only the one at fault.
+            for index, item, _ in pending if pick_ids else exc.pending:
                 _record_failure(
                     host,
                     item,

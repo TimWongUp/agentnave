@@ -246,6 +246,40 @@ async def test_t3_recommend_passes_full_provider_config_for_cloud_providers(
 
 
 @pytest.mark.asyncio
+async def test_t3_batch_that_fails_on_one_answer_ends_every_started_pick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    (tmp_path / "decision-seats.json").write_text(
+        json.dumps({"version": 1, "decision_provider": "openai"})
+    )
+
+    class _FakeClient:
+        def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> Answers:
+            first, *rest = request.questions
+            answers: Answers = {first: ChoiceAnswer("no-such-seat")}
+            answers.update({key: ChoiceAnswer("worker-easy") for key in rest})
+            return answers
+
+    monkeypatch.setattr(decision_engine, "client_for_config", lambda _config: _FakeClient())
+    with pytest.raises(ToolError, match="bad_response"):
+        await recommend_t3_seats(
+            [
+                T3RecommendTask(task="small edit", access="write"),
+                T3RecommendTask(task="another edit", access="write"),
+            ],
+            _t3_doc(),
+            mode="decision",
+            probe_instance=lambda _inst, _model: InstanceAvailability(available=True),
+        )
+    [day] = (tmp_path / "seat-picks").glob("*.jsonl")
+    lines = [json.loads(text) for text in day.read_text(encoding="utf-8").splitlines()]
+    started = {line["id"] for line in lines if line["outcome"] == "running"}
+    ended = {line["id"] for line in lines if line["outcome"] == "failed"}
+    assert len(started) == 2 and ended == started
+
+
+@pytest.mark.asyncio
 async def test_t3_staged_may_implement_validation_selection_and_receipts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

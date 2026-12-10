@@ -60,6 +60,8 @@
   }
 
   function render(items) {
+    // A slide still under way ends first, so the old top line is the one still showing.
+    if (reel.children.length > keys.length) reel.replaceChildren(...[...reel.children].slice(1));
     const next = items.map(item => item.key);
     // One new item at the bottom: draw it under the old two and slide them up by one line.
     const pushed = next.length === 2 && keys.length === 2 && next[0] === keys[1] && next[1] !== keys[1]

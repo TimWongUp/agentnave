@@ -389,6 +389,15 @@ test("the panel's decision strip shows only in decision mode, the newest two thi
   await answer({ records: [running, picked], decision_mode: true }, { tasks: [{ ...task, completed: 13 }] });
   assert.deepEqual(lines().length, 2);
   assert.match(lines()[0], /13\/40/);
+  // Two new picks, the second while the first still slides: the first slide ends, then the next one runs.
+  const pick = (id, model, at) => ({ ...running, id, at, decider: { source: "gemini", model } });
+  again();
+  await answer({ records: [pick("c", "m-c", now + 1), running, picked], decision_mode: true }, { tasks: [task] });
+  again();
+  await answer({ records: [pick("d", "m-d", now + 2), pick("c", "m-c", now + 1), running], decision_mode: true }, { tasks: [task] });
+  assert.deepEqual(lines().map(line => line.match(/m-[cd]|gemini-x/)?.[0]), ["gemini-x", "m-c", "m-d"]);
+  timers.filter(timer => timer.ms === 450).forEach(timer => timer.fn());
+  assert.deepEqual(lines().map(line => line.match(/m-[cd]/)?.[0]), ["m-c", "m-d"]);
 });
 
 test("a pooled window's next reset is one that gives something back, and only with several accounts in it", () => {
