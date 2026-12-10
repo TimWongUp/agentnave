@@ -1193,7 +1193,8 @@ async def test_score_progress_file_not_rewritten_when_unchanged(
 
     gate.set()
     await manager.wait(job.score_id, 5.0)
-    assert len(writes) == 2  # written once more on terminal transition
+    # Written again for the terminal state; a progress tick may first catch the completed count.
+    assert 2 <= len(writes) <= 3
     assert json.loads(job.status_path.read_text(encoding="utf-8"))["status"] == "finished"
 
 
