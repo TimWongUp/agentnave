@@ -19,6 +19,9 @@ impl Hosts {
         for failure in self.sync_rules(&json!({"preset": "off"}), None, &[]) {
             failures.push(json!({"host": failure["path"], "error": failure["error"]}));
         }
+        for failure in self.sync_memory_permissions(&[], &[], &json!({})) {
+            failures.push(json!({"host": failure["path"], "error": failure["error"]}));
+        }
         failures
     }
 }

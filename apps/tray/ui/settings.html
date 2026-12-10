@@ -34,6 +34,7 @@
 <script src="./advanced.js" defer></script>
 <script src="./decision-seats.js" defer></script>
 <script src="./scorer-settings.js" defer></script>
+<script src="./memory-settings.js" defer></script>
 <script src="./t3-seats-image.js" defer></script>
 <script src="./t3-seats.js" defer></script>
 <script src="./update-settings.js" defer></script>
@@ -64,6 +65,7 @@
     <a draggable="false" id="nav-hosts" href="#hosts">boss<span id="hosts-badge" class="badge-dot" hidden></span></a>
     <a draggable="false" id="nav-members" href="#members" data-en="Employees">员工</a>
     <a draggable="false" id="nav-bots" href="#bots" data-en="Bots">Bot<span id="bots-pending-badge" class="badge-dot" hidden></span></a>
+    <a draggable="false" id="nav-memory" href="#memory" data-en="Memory">记忆</a>
   </div>
   <div class="subnav-set" role="group" aria-labelledby="nav-set-work">
     <span id="nav-set-work" class="subnav-title" data-en="Collaboration">协作</span>
@@ -116,6 +118,11 @@
 
   <section id="pane-bots" class="tab-pane" hidden aria-labelledby="nav-bots">
     <div id="bots-settings"></div>
+  </section>
+
+  <section id="pane-memory" class="tab-pane" hidden aria-labelledby="nav-memory">
+    <header class="s-head"><h1 class="s-head-title" data-en="Memory">记忆</h1></header>
+    <div id="memory-settings"></div>
   </section>
 
   <section id="pane-avatars" class="tab-pane" hidden aria-labelledby="nav-avatars">

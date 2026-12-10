@@ -8,6 +8,7 @@ mod dispatch;
 mod faults;
 mod hermes_yaml;
 mod meeting_skill;
+mod memory_permissions;
 mod reload_guidance;
 mod t3_antigravity;
 mod t3_seats;

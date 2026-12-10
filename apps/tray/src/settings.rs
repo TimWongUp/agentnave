@@ -60,7 +60,7 @@ fn account_limits(value: Option<&Value>) -> Result<Map<String, Value>, String> {
         .ok_or_else(|| "account_concurrency 必须为对象，值为 null 或 1–10 的整数".into())
 }
 
-fn valid_scorer_dir_syntax(dir: &str) -> bool {
+pub(crate) fn valid_dir_syntax(dir: &str) -> bool {
     if dir.trim().is_empty() || dir.chars().any(|c| c.is_control()) {
         return false;
     }
@@ -97,7 +97,7 @@ fn scorer_settings(value: Option<&Value>) -> Result<Value, String> {
             }
             let mut dirs = Vec::with_capacity(items.len());
             for item in items {
-                let Some(dir) = item.as_str().filter(|dir| valid_scorer_dir_syntax(dir)) else {
+                let Some(dir) = item.as_str().filter(|dir| valid_dir_syntax(dir)) else {
                     return Err("scorer.allowed_dirs 每项都必须为绝对路径".into());
                 };
                 dirs.push(Value::String(dir.to_owned()));
@@ -123,7 +123,7 @@ fn memory_settings(value: Option<&Value>) -> Result<Value, String> {
         .ok_or_else(|| "memory 必须为 JSON 对象".to_string())?;
     let root = match object.get("root") {
         None | Some(Value::Null) => Value::Null,
-        Some(Value::String(root)) if valid_scorer_dir_syntax(root) => json!(root),
+        Some(Value::String(root)) if valid_dir_syntax(root) => json!(root),
         Some(_) => return Err("memory.root 必须为 null 或绝对路径".into()),
     };
     let apps = match object.get("apps") {
@@ -165,7 +165,7 @@ fn unix_identity(path: &Path) -> Option<(u64, u64)> {
     (meta.ino() != 0).then_some((meta.dev(), meta.ino()))
 }
 
-fn too_broad_dir(dir: &str, home: Option<&Path>) -> bool {
+pub(crate) fn too_broad_dir(dir: &str, home: Option<&Path>) -> bool {
     let slash = dir.replace('/', "\\");
     if slash.starts_with("\\\\") || slash.starts_with("\\??\\") {
         return true;
@@ -338,10 +338,6 @@ fn validate_for_save_with_home(document: &Value, home: Option<&Path>) -> Result<
     Ok(validated)
 }
 
-pub fn validate_for_save(document: &Value) -> Result<Value, String> {
-    validate_for_save_with_home(document, dirs::home_dir().as_deref())
-}
-
 fn read_parts(root: &Path) -> Result<Option<(Value, SectionErrors)>, String> {
     let content = match fs::read(root.join(FILE)) {
         Ok(content) => content,
@@ -359,6 +355,22 @@ fn read_parts(root: &Path) -> Result<Option<(Value, SectionErrors)>, String> {
 /// to defaults so it never invalidates `max_running`, retention, or per-account concurrency.
 pub fn read(root: &Path) -> Result<Option<Value>, String> {
     read_parts(root).map(|opt| opt.map(|(document, _)| document))
+}
+
+/// Whether `settings.json` already contains a `"memory"` field on disk. Returns `Err` if the
+/// existing file cannot be read or parsed as a JSON object (so startup never overwrites it).
+pub(crate) fn has_raw_memory_section(root: &Path) -> Result<bool, String> {
+    let content = match fs::read(root.join(FILE)) {
+        Ok(content) => content,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(format!("无法读取 {FILE}：{error}")),
+    };
+    let document: Value =
+        serde_json::from_slice(&content).map_err(|error| format!("{FILE} 损坏：{error}"))?;
+    let object = document
+        .as_object()
+        .ok_or_else(|| format!("{FILE} 格式错误：设置必须为 JSON 对象"))?;
+    Ok(object.contains_key("memory"))
 }
 
 /// The saved memory root, `None` for the default `~/.agentnave-bots` (also when the file or its
@@ -429,11 +441,16 @@ pub fn state(root: &Path) -> Value {
 
 /// Save over the file on disk: the given keys win and keys this build does not know stay,
 /// so a page that saves one setting keeps the others, the service's and newer versions'.
+#[cfg(test)]
 pub fn save(root: &Path, document: &Value) -> Result<(), String> {
     save_with_home(root, document, dirs::home_dir().as_deref())
 }
 
-fn save_with_home(root: &Path, document: &Value, home: Option<&Path>) -> Result<(), String> {
+pub(crate) fn save_with_home(
+    root: &Path,
+    document: &Value,
+    home: Option<&Path>,
+) -> Result<(), String> {
     let given = document.as_object().ok_or("设置必须为 JSON 对象")?;
     validate_for_save_with_home(document, home)?;
     let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
@@ -467,12 +484,13 @@ pub(crate) fn pick_dir(
     app: Option<&tauri::AppHandle>,
     method: &str,
     action: Option<&str>,
+    can_create: bool,
 ) -> crate::response::Response {
     crate::response::action(method, action, || {
         let Some(app) = app else {
             return crate::response::Response::error(500, "无法打开文件夹选择器");
         };
-        match crate::video_packs::picker::choose(app, false) {
+        match crate::video_packs::picker::choose(app, can_create) {
             Ok(path) => crate::response::Response::json(
                 &json!({"path": path.map(|path| path.display().to_string())}),
             ),
@@ -481,11 +499,22 @@ pub(crate) fn pick_dir(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn request(
     root: &std::path::Path,
     method: &str,
     action: Option<&str>,
     body: &[u8],
+) -> crate::response::Response {
+    request_with_home(root, method, action, body, dirs::home_dir().as_deref())
+}
+
+pub(crate) fn request_with_home(
+    root: &std::path::Path,
+    method: &str,
+    action: Option<&str>,
+    body: &[u8],
+    home: Option<&Path>,
 ) -> crate::response::Response {
     use crate::response::{Response, save, with_payload};
 
@@ -499,8 +528,8 @@ pub(crate) fn request(
         save(
             root,
             &payload,
-            crate::settings::validate_for_save,
-            crate::settings::save,
+            |doc| validate_for_save_with_home(doc, home),
+            |root, doc| save_with_home(root, doc, home),
         )
     })
 }
