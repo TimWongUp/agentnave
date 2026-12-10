@@ -1193,7 +1193,8 @@ async def test_score_progress_file_not_rewritten_when_unchanged(
 
     gate.set()
     await manager.wait(job.score_id, 5.0)
-    assert len(writes) == 2  # written once more on terminal transition
+    # Written again for the terminal state; a progress tick may first catch the completed count.
+    assert 2 <= len(writes) <= 3
     assert json.loads(job.status_path.read_text(encoding="utf-8"))["status"] == "finished"
 
 
@@ -1679,7 +1680,10 @@ async def test_media_items_upload_poll_score_by_uri_and_always_delete(
         assert started["status"] == "running"
         finished, rows = await _wait_rows(client, started["score_id"])
         assert finished["counts"] == {"keep": 2, "drop": 0, "review": 0}
-        assert rows["v"]["object"] == {"kind": "video", "path": "clip.mp4"}
+        assert {k: v for k, v in rows["v"]["object"].items() if k != "file"} == {
+            "kind": "video",
+            "path": "clip.mp4",
+        }
         assert rows["a"]["object"] == {"kind": "audio", "path": "talk.wav"}
         parts = sorted(
             (body["input"][0] for body in gemini_files.decision_bodies()),
@@ -1734,6 +1738,80 @@ async def test_media_items_upload_poll_score_by_uri_and_always_delete(
         assert len(gemini_files.calls("GET", "/v1beta/files/f5")) == polls
         # No request ever carried the key in a URL, and the key went only in its header.
         assert all(FILES_KEY not in path for _m, path, _h, _b in gemini_files.requests)
+
+
+@pytest.mark.asyncio
+async def test_only_video_rows_record_the_uploaded_file_and_replies_never_echo_it(
+    tmp_path: Path, gemini_files: FakeGeminiFiles, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    for name, data in [
+        ("clip.mp4", MP4_BYTES),
+        ("talk.wav", WAV_BYTES),
+        ("doc.pdf", PDF_BYTES),
+        ("pic.png", PNG_BYTES),
+    ]:
+        (workspace / name).write_bytes(data)
+
+    class _ScoreEverything:
+        def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> Answers:
+            return {"quality": ScoreAnswer(3.0, confidence=0.9)}
+
+    def make_client(_cfg: DecisionModelConfig) -> _ScoreEverything:
+        return _ScoreEverything()
+
+    monkeypatch.setattr(decision_engine, "client_for_config", make_client)
+    async with Client(mcp) as client:
+        res = await client.call_tool(
+            "score",
+            {
+                "items": [
+                    {"id": "v", "kind": "video", "path": "clip.mp4"},
+                    {"id": "a", "kind": "audio", "path": "talk.wav"},
+                    {"id": "p", "kind": "pdf", "path": "doc.pdf"},
+                    {"id": "i", "kind": "image", "path": "pic.png"},
+                ],
+                "checks": {
+                    "quality": {"type": "score", "instructions": "Q?", "levels": ["0", "3"]}
+                },
+                "top_n": 4,
+                "cwd": str(workspace),
+            },
+        )
+        assert not res.is_error, res.content
+        started = _payload(res.structured_content)
+        waited = _payload(
+            (await client.call_tool("wait", {"ids": [started["score_id"]]})).structured_content
+        )
+    finished = waited["scores"][0]
+    assert len(finished["top"]) == 4
+    # Neither the wait reply nor its top preview carries the recorded file identity.
+    assert '"file"' not in json.dumps(waited) and "mtime_ns" not in json.dumps(waited)
+    assert {item["object"]["kind"] for item in finished["top"]} == {
+        "video",
+        "audio",
+        "pdf",
+        "image",
+    }
+    rows = {
+        row["id"]: row
+        for row in map(json.loads, Path(finished["results_path"]).read_text("utf-8").splitlines())
+    }
+    for key in ("a", "p", "i"):
+        assert set(rows[key]["object"]) == {"kind", "path"}, key
+    video = rows["v"]["object"]
+    assert video["path"] == "clip.mp4"
+    st = os.stat(workspace / "clip.mp4")
+    assert video["file"] == {
+        "path": os.path.realpath(workspace / "clip.mp4"),
+        "size": st.st_size,
+        "mtime_ns": st.st_mtime_ns,
+        "dev": st.st_dev,
+        "ino": st.st_ino,
+        "mime": "video/mp4",
+    }
+    assert os.path.isabs(video["file"]["path"])
 
 
 @pytest.mark.asyncio

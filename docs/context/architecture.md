@@ -6,7 +6,7 @@
 
 - **Manager（boss）**：目标解释、任务拆解、模型/工位选择、并行与重试决策、会议审核、结果综合、隔离目录决策与合入。AgentNave 不内置 DAG、调度器或自动重规划。
 - **AgentNave 服务**：Provider 进程树启动与取消、入口默认值与权限档位套用、终态归一化、进程内 Invocation 与打分任务句柄、会议轮次、受限工作区内本地图片、音频、视频与 PDF 批量打分、SQLite 会话历史与数据根自动清理、受管隔离目录生命周期。
-- **托盘 App（`apps/tray`，独立进程）**：宿主接入与 Skill/规则块维护、多账号目录、会话只读展示（仅同锁改名/删除）、Git/PR 只读状态、内嵌 PTY 终端、本机用量统计与订阅额度、数据根 `scores/` 打分任务的只读展示、语音播报、应用与服务版本更新；普通页面不调 MCP，仅 Bot 房间与记忆中心可按需通过受控本地 STDIO 私有通道（`AGENTNAVE_TRAY_PRIVATE_CLIENT=1`，子进程环境自动剥离，预览模式禁止启动）调用隐藏的 `run_bot_room` / `bot_memory_action`。运行记录失去活跃证据时仅展示标记中断，**绝不回写历史**。
+- **托盘 App（`apps/tray`，独立进程）**：宿主接入与 Skill/规则块维护、多账号目录、会话只读展示（仅同锁改名/删除）、Git/PR 只读状态、内嵌 PTY 终端、本机用量统计与订阅额度、数据根 `scores/` 打分任务的只读展示（含按服务记录的身份播放被打分的视频）、语音播报、应用与服务版本更新；普通页面不调 MCP，仅 Bot 房间与记忆中心可按需通过受控本地 STDIO 私有通道（`AGENTNAVE_TRAY_PRIVATE_CLIENT=1`，子进程环境自动剥离，预览模式禁止启动）调用隐藏的 `run_bot_room` / `bot_memory_action`。运行记录失去活跃证据时仅展示标记中断，**绝不回写历史**。
 - **Provider CLI**：安装、认证、原生配置、原生权限边界与原生 Session。
 
 ## 核心进程与 MCP 合同
@@ -31,5 +31,5 @@
   - 托盘协议写操作一律要求 `X-AgentNave-Action: 1`；不开放非约定监听端口（除 ChatGPT 登录临时回环与 macOS 带令牌视频回环）。
   - `~/.agentnave-accounts/<provider>/<id>` 位于数据根外，卸载不自动删外部已登记目录；干净账号只建目录，不同步接入、规则块与 Skill；它与登记的原账号共用单账号并发计数和配额冷却。
   - `bots.json`、`bot-rooms.json` 存数据根且由双端黄金夹具共验；`bots.json` 顶层含 `steward_enabled`（默认真）并保留内置总管 id `steward`（不进 `start_bot`、`list_members`、群聊房、其他 Bot 的 `team` 与 `lead_bot`，总管自身 `team` 须为空；托盘用 `steward-offers.json` 保证同一 `offer_id` 仅创建一次，见 ADR-0147）。Bot 资产与双层记忆目录（`~/.agentnave-bots/<id>` 与同级 `_shared/`）位于数据根外，清历史与卸载默认保留。Bot 人设与双层记忆由服务经独立 `bot_context` 字段注入，任务成功后由服务在数据根跨进程锁保护下经脱敏分流写入私域日志或 `pending.json` 待审队列；长期 Bot 房间以 `host = "bot-room"` 豁免按天数自动过期清理。
-  - `scores/`：每个 `score` 任务的逐行结果 `scores/<score_id>.jsonl` 与约 1 秒增量更新的实时状态 `scores/<score_id>.json` 由服务独占写入，不进 SQLite；服务正常退出或崩溃重启后将未完成任务标为 `interrupted` 并保留已写结果，不做跨重启续跑，但热切换后 `wait(ids=[score-...])` 在严格校验编号格式后可回读磁盘终态；非运行中文件按 `settings.json` 的历史保留天数由服务自动清理。托盘「打分」页只读这些文件（仅 GET，只认 `score-<12 位小写十六进制>` 的普通文件、不跟符号链接，逐行读取并设大小上限，细节见 ADR-0149 §6），绝不写入、不发起或取消任务。
+  - `scores/`：每个 `score` 任务的逐行结果 `scores/<score_id>.jsonl` 与约 1 秒增量更新的实时状态 `scores/<score_id>.json` 由服务独占写入，不进 SQLite；服务正常退出或崩溃重启后将未完成任务标为 `interrupted` 并保留已写结果，不做跨重启续跑，但热切换后 `wait(ids=[score-...])` 在严格校验编号格式后可回读磁盘终态；非运行中文件按 `settings.json` 的历史保留天数由服务自动清理。托盘「打分」页只读这些文件（仅 GET，只认 `score-<12 位小写十六进制>` 的普通文件、不跟符号链接，逐行读取并设大小上限，细节见 ADR-0149 §6），绝不写入、不发起或取消任务。除数据根外，托盘还只读一种文件：视频结果行 `object.file` 记录了服务上传时打开的那个文件的身份（绝对路径、大小、`mtime_ns`、`dev`/`ino`、MIME，只写进 JSONL，不进 `wait` 回执），托盘以 `O_NOFOLLOW` 打开该路径，核对身份一致（修改时间按整秒比较；Windows 只比大小与修改时间）后按 HTTP Range 每次最多返回 4 MiB 供页面播放，不一致返回 409；托盘不另立可读目录规则。
   - **预览版（`AGENTNAVE_PREVIEW`）**：只读正式数据根，**拒绝一切改写正式数据根、宿主配置/Skill、账号生命周期、更新与清理的操作，且绝不读取正式 `decision-keys.json`**；偏好/`usage.db`/语音写入独立预览目录（已知例外：内嵌终端内启动的 CLI 仍连正式服务）。

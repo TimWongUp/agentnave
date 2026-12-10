@@ -1,5 +1,6 @@
 //! Read-only view of the service's `scores/` folder for the scoring page (ADR-0149 §6).
 //! The service alone writes these files; nothing here creates, changes or removes one.
+mod media;
 #[cfg(test)]
 mod tests;
 
@@ -29,15 +30,32 @@ const MAX_TEXT_CHARS: usize = 4000;
 const MAX_ERROR_CHARS: usize = 500;
 const STATUSES: [&str; 5] = ["running", "finished", "cancelled", "interrupted", "error"];
 
-pub(crate) fn request(reader: &Reader, method: &str, path: &str, query: Option<&str>) -> Response {
+pub(crate) fn request(
+    reader: &Reader,
+    method: &str,
+    path: &str,
+    query: Option<&str>,
+    range: Option<&str>,
+) -> Response {
+    let root = reader.root();
+    let rest = path.strip_prefix("/app/scores/");
+    // A scored video, played from the one file the service recorded (ADR-0149 §6).
+    if let Some((id, object)) = rest.and_then(|rest| rest.split_once("/media/")) {
+        if !matches!(method, "GET" | "HEAD") {
+            return Response::error(405, "此路由只接受 GET");
+        }
+        if !valid_id(id) {
+            return Response::error(404, "找不到打分任务");
+        }
+        return media::serve(root, id, object, range, method == "HEAD");
+    }
     if method != "GET" {
         return Response::error(405, "此路由只接受 GET");
     }
-    let root = reader.root();
     if path == "/app/scores" {
         return Response::json(&list(root));
     }
-    let Some(id) = path.strip_prefix("/app/scores/").filter(|id| valid_id(id)) else {
+    let Some(id) = rest.filter(|id| valid_id(id)) else {
         return Response::error(404, "找不到打分任务");
     };
     let from = query
@@ -295,7 +313,10 @@ fn row(line: &[u8]) -> Option<Value> {
         "text" => {
             json!({ "kind": "text", "text": short(object.get("text")?.as_str()?, MAX_TEXT_CHARS) })
         }
-        "image" => json!({ "kind": "image", "path": short(object.get("path")?.as_str()?, 1024) }),
+        // A video row's recorded `file` stays here; the page gets kind and path only.
+        kind @ ("image" | "audio" | "video" | "pdf") => {
+            json!({ "kind": kind, "path": short(object.get("path")?.as_str()?, 1024) })
+        }
         _ => return None,
     };
     let answers = document

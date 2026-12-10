@@ -87,6 +87,7 @@
   }
 
   function pick(id, byUser) {
+    stopVideo();
     state.id = id;
     state.picked = byUser || state.picked;
     state.detail = null; state.filter = "all"; state.view = "grid"; state.topN = null;
@@ -102,8 +103,15 @@
     node.append(...kids);
     return node;
   };
-  const imageIcon = () => svg("svg", { class: "s-icon", viewBox: "0 0 20 20", "aria-hidden": "true" },
-    svg("rect", { x: 2.5, y: 3.5, width: 15, height: 13, rx: 2.5 }), svg("circle", { cx: 7, cy: 8, r: 1.5 }), svg("path", { d: "m3.5 15 4.2-4.2 3 3 2-2 3.8 3.8" }));
+  const icon = (...kids) => svg("svg", { class: "s-icon", viewBox: "0 0 20 20", "aria-hidden": "true" }, ...kids);
+  const ICONS = {
+    image: () => icon(svg("rect", { x: 2.5, y: 3.5, width: 15, height: 13, rx: 2.5 }), svg("circle", { cx: 7, cy: 8, r: 1.5 }), svg("path", { d: "m3.5 15 4.2-4.2 3 3 2-2 3.8 3.8" })),
+    audio: () => icon(svg("path", { d: "M8 14.5V5l8-1.5V13" }), svg("circle", { cx: 6, cy: 14.5, r: 2 }), svg("circle", { cx: 14, cy: 13, r: 2 })),
+    video: () => icon(svg("rect", { x: 2.5, y: 4.5, width: 11, height: 11, rx: 2.5 }), svg("path", { d: "m13.5 8.5 4-2.5v8l-4-2.5" })),
+    pdf: () => icon(svg("path", { d: "M5 2.5h6.5l3.5 3.5v11.5H5z" }), svg("path", { d: "M11.5 2.5V6H15M7.5 10h5M7.5 13h5" })),
+  };
+  const fileIcon = kind => ICONS[kind]();
+  const label = row => (Logic.isFile(row) ? Logic.baseName(row.object.path) : row.object.text);
   const stamp = iso => {
     const time = AN.at(iso);
     if (!time) return "";
@@ -163,16 +171,41 @@
     return root;
   }
   function objectNode(row) {
-    if (row.object.kind === "image") return h("div.s-obj.image", {}, imageIcon(), h("span", {}, row.object.path));
+    if (Logic.isFile(row)) return h("div.s-obj.image", {}, fileIcon(row.object.kind), h("span", {}, row.object.path));
     return h("div.s-obj", {}, row.object.text);
+  }
+  // The open video stops loading as soon as another object or task takes its place.
+  function stopVideo() {
+    const video = ui.video;
+    ui.video = null;
+    if (!video) return;
+    video.pause?.();
+    video.removeAttribute("src");
+    video.load?.();
+  }
+  function videoNode(row) {
+    const url = Logic.mediaUrl(state.detail.id, row.id);
+    const video = h("video.s-video", { controls: "", preload: "metadata", src: url });
+    ui.video = video;
+    video.addEventListener("error", async () => {
+      if (ui.video !== video) return;
+      let status = 0;
+      try { status = (await fetch(url, { method: "HEAD", cache: "no-store" })).status; } catch { /* unreachable */ }
+      if (ui.video !== video) return;
+      stopVideo();
+      video.parentNode?.insertBefore(h("div.s-media-note", {}, status === 409 ? L("文件已变动", "File has changed") : L("无法播放", "Cannot play")), video);
+      video.remove();
+    });
+    return video;
   }
   function renderDetail() {
     const all = rows();
     const row = state.selected != null ? all[state.selected] : all[all.length - 1];
-    if (!row) { ui.detailRow = null; ui.detail.replaceChildren(); ui.detail.hidden = true; return; }
+    if (!row) { stopVideo(); ui.detailRow = null; ui.detail.replaceChildren(); ui.detail.hidden = true; return; }
     ui.detail.hidden = false;
     if (ui.detailRow === row) return;
     ui.detailRow = row;
+    stopVideo();
     const entries = Object.entries(row.answers || {});
     ui.detail.replaceChildren(
       h("div.s-detail-head", {},
@@ -180,18 +213,19 @@
         h("span.s-id", {}, row.id)),
       objectNode(row),
       ...(row.reasons?.length ? [h("ul.s-reasons", {}, ...row.reasons.map(reason => h("li", {}, reason)))] : []),
+      ...(row.object.kind === "video" ? [videoNode(row)] : []),
       h("div.s-checks", {}, ...entries.map(([name, entry]) => checkNode(name, entry, row))),
     );
   }
 
   // ---- grid and ranking ---------------------------------------------------------------
   function cellNode(row, index, key) {
-    const image = row.object.kind === "image";
+    const file = Logic.isFile(row);
     const value = Logic.scoreOf(row, key, task());
     const reason = row.verdict === "drop" ? Logic.reasonOf(row) : "";
-    const label = image ? Logic.baseName(row.object.path) : row.object.text;
-    return h("button.s-cell", { type: "button", "data-v": row.verdict, "data-i": index, title: [label, ...(row.reasons || [])].join("\n") },
-      h(`span.s-cell-body${image ? ".image" : ""}${value != null ? ".scored" : ""}`, {}, ...(image ? [imageIcon(), h("span.s-cell-name", {}, label)] : [label])),
+    const name = label(row);
+    return h("button.s-cell", { type: "button", "data-v": row.verdict, "data-i": index, title: [name, ...(row.reasons || [])].join("\n") },
+      h(`span.s-cell-body${file ? ".image" : ""}${value != null ? ".scored" : ""}`, {}, ...(file ? [fileIcon(row.object.kind), h("span.s-cell-name", {}, name)] : [name])),
       value != null ? h("span.s-pill", {}, fixed(value)) : null,
       reason ? h("span.s-cell-reason", {}, reason) : null);
   }
@@ -232,7 +266,7 @@
     ui.top.replaceChildren(...(items.length ? items.map((item, place) => {
       const node = h("button.s-rank", { type: "button", "data-i": item.index },
         h("span.s-place", {}, String(place + 1)),
-        h("span.s-rank-text", {}, item.row.object.kind === "image" ? Logic.baseName(item.row.object.path) : item.row.object.text),
+        h("span.s-rank-text", {}, label(item.row)),
         h("span.s-pill", {}, fixed(item.value)));
       node.classList.toggle("selected", state.selected === item.index);
       return node;
@@ -316,7 +350,7 @@
     const unavailable = none || state.tasks === null;
     ui.content.hidden = unavailable;
     ui.headRoot.hidden = unavailable;
-    if (unavailable) return;
+    if (unavailable) { stopVideo(); return; }
     renderHead();
     const key = mainKey(), bounds = key ? range(key) : null;
     renderToolbar();
@@ -362,6 +396,7 @@
     ui.slider = h("input.s-slider", { type: "range", min: "0", max: "1", step: "0.01", value: "0", "aria-label": L("门槛", "Threshold") });
     ui.readout = h("span.s-readout");
     ui.dist = h("section.s-card.s-dist", { hidden: true }, h("div.s-card-head", {}, h("span.s-k", {}, L("主分数", "Main score")), ui.mainLabel, ui.mainSelect), ui.chart, h("div.s-slider-row", {}, ui.slider, ui.readout));
+    stopVideo();
     ui.detail = h("section.s-card.s-detail", { hidden: true });
     ui.detailRow = null;
     ui.content = h("div.s-content", { hidden: true },

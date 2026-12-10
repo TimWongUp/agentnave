@@ -67,6 +67,10 @@ window.ScoreLogic = (() => {
     return { count: Math.max(0, (task.total || 0) - done), active: task.status === "running" };
   }
 
+  // Local files show as an icon and their name; a video also plays from the tray's media route.
+  const FILE_KINDS = ["image", "audio", "video", "pdf"];
+  const isFile = row => FILE_KINDS.includes(row?.object?.kind);
+  const mediaUrl = (scoreId, objectId) => `/app/scores/${scoreId}/media/${encodeURIComponent(objectId)}`;
   const baseName = path => String(path || "").split(/[\\/]/).filter(Boolean).pop() || String(path || "");
   const failing = (row, key) => (row.reasons || []).some(reason => reason.startsWith(`${key}:`));
   const reasonOf = row => (row.reasons || [])[0] || "";
@@ -76,5 +80,5 @@ window.ScoreLogic = (() => {
   // Rows already shown stay; rows of the same task that arrived since are appended.
   const mergeRows = (rows, incoming) => (incoming.length ? rows.concat(incoming) : rows);
 
-  return { checkList, mainKey, scoreOf, histogram, sliderStep, clamp, passes, topRows, topChoices, pending, baseName, failing, reasonOf, percent, confidence, mergeRows };
+  return { checkList, mainKey, scoreOf, histogram, sliderStep, clamp, passes, topRows, topChoices, pending, isFile, mediaUrl, baseName, failing, reasonOf, percent, confidence, mergeRows };
 })();
