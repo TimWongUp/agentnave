@@ -24,7 +24,7 @@ from agentnave.decision_sources import (
 )
 from agentnave.mcp_payloads import ScoreTaskPayload
 from agentnave.mcp_runtime import ManagerSessionId, Runtime, _conversations, _scores
-from agentnave.members import data_root
+from agentnave.members import ScorerSettings, SettingsFileError, data_root, read_scorer_settings
 from agentnave.score_paths import ScorePathError, check_local_file
 from agentnave.score_rules import (
     MAX_SCORE_ITEMS,
@@ -43,29 +43,41 @@ INLINE_MAX_TEXT_ITEMS = 5
 INLINE_WAIT_SECONDS = 15.0
 
 
-def resolve_score_source(source: DecisionProvider | None) -> DecisionModelConfig:
-    """Resolve the decision source for one score task (default: configured decision source).
+def resolve_score_source(
+    source: DecisionProvider | None, *, scorer_settings: ScorerSettings | None = None
+) -> DecisionModelConfig:
+    """Resolve the decision source for one score task.
 
-    Does not require decision-model orchestration mode to be enabled (ADR-0149 §2).
+    Precedence: explicit ``source`` > Settings → Scorer ``default_source`` > configured decision
+    model. Does not require decision-model orchestration mode to be enabled (ADR-0149 §2).
     """
     try:
         document = read_decision_seats()
     except DecisionSeatsFileError as exc:
         raise ToolError(f"config_error: {exc}") from None
 
-    if source is None:
+    effective = source
+    if effective is None:
+        if scorer_settings is None:
+            try:
+                scorer_settings = read_scorer_settings()
+            except SettingsFileError as exc:
+                raise ToolError(f"config_error: {exc}") from None
+        effective = scorer_settings.default_source
+
+    if effective is None:
         try:
             return decision_engine.decision_config(document)
         except DecisionError as exc:
             raise ToolError(f"{exc.code}: {exc.message}") from None
 
-    if document is not None and document.decision_provider == source:
+    if document is not None and document.decision_provider == effective:
         return DecisionModelConfig(
-            provider=source,
+            provider=effective,
             model=document.decision_model,
             base_url=document.decision_base_url,
         )
-    if source == "custom":
+    if effective == "custom":
         base_url = document.decision_base_url if document is not None else None
         model = document.decision_model if document is not None else ""
         if not base_url or not model:
@@ -74,7 +86,7 @@ def resolve_score_source(source: DecisionProvider | None) -> DecisionModelConfig
                 "configured in Settings → Orchestration → Decision model."
             )
         return DecisionModelConfig(provider="custom", model=model, base_url=base_url)
-    return DecisionModelConfig(provider=source, model=DECISION_DEFAULT_MODELS[source])
+    return DecisionModelConfig(provider=effective, model=DECISION_DEFAULT_MODELS[effective])
 
 
 def _check_modalities(
@@ -101,12 +113,19 @@ def _prepare_items(
     normalized: Sequence[tuple[str, ScoreItemInput]],
     config: DecisionModelConfig,
     cwd: str | None,
+    *,
+    allowed_dirs: Sequence[str] | None = None,
 ) -> list[PreparedScoreItem]:
     has_files = any(item.kind != "text" for _, item in normalized)
     if has_files and not cwd:
         raise ToolError(
             "cwd is required when items include local files; pass your absolute workspace directory."
         )
+    if allowed_dirs is None:
+        try:
+            allowed_dirs = read_scorer_settings().allowed_dirs
+        except SettingsFileError as exc:
+            raise ToolError(f"config_error: {exc}") from None
     caps = CAPABILITIES[config.provider]
     root = data_root()
     prepared: list[PreparedScoreItem] = []
@@ -132,6 +151,7 @@ def _prepare_items(
                 max_bytes=max_bytes,
                 allowed_mimes=allowed_mimes,
                 source_name=config.provider,
+                allowed_dirs=allowed_dirs,
             )
         except ScorePathError as exc:
             raise ToolError(str(exc)) from None
@@ -158,9 +178,16 @@ async def _execute_score(
     except ValueError as exc:
         raise ToolError(f"{exc}. Correct the request and retry.") from None
 
-    config = resolve_score_source(source)
+    try:
+        scorer_settings = read_scorer_settings()
+    except SettingsFileError as exc:
+        raise ToolError(f"config_error: {exc}") from None
+
+    config = resolve_score_source(source, scorer_settings=scorer_settings)
     _check_modalities(normalized, config)
-    prepared = await asyncio.to_thread(_prepare_items, normalized, config, cwd)
+    prepared = await asyncio.to_thread(
+        _prepare_items, normalized, config, cwd, allowed_dirs=scorer_settings.allowed_dirs
+    )
 
     try:
         client = decision_engine.client_for_config(config)
@@ -218,9 +245,10 @@ async def score(
             max_length=MAX_SCORE_ITEMS,
             description=(
                 "Objects to evaluate: {kind:'text', text:...} or {kind:'image'|'audio'|'video'|"
-                "'pdf', path:...} inside cwd (optional id). Format is read from the file header "
-                "and must match kind. audio/video/pdf need source gemini (uploaded via its Files "
-                "API; up to 2 GiB, PDF 50 MiB). URLs are not supported."
+                "'pdf', path:...} inside cwd or Settings → Scorer allowed_dirs (optional id; "
+                "denylist still applies). Format is read from the file header and must match kind. "
+                "audio/video/pdf need source gemini (Files API; up to 2 GiB, PDF 50 MiB). URLs "
+                "are not supported."
             ),
         ),
     ],
@@ -261,14 +289,21 @@ async def score(
         DecisionProvider | None,
         Field(
             description=(
-                "Optional decision source override (defaults to configured decision model); "
-                "unsupported modalities are rejected without switching sources."
+                "Optional decision source override (order: explicit source > Settings → Scorer "
+                "default_source > configured decision model); unsupported modalities or missing "
+                "keys fail without switching sources."
             ),
         ),
     ] = None,
     cwd: Annotated[
         str | None,
-        Field(min_length=1, description="Absolute workspace directory; required for local files."),
+        Field(
+            min_length=1,
+            description=(
+                "Absolute workspace directory; always required for local files (even when reading "
+                "from allowed_dirs)."
+            ),
+        ),
     ] = None,
     manager_session_id: ManagerSessionId = None,
     *,

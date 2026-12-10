@@ -377,7 +377,11 @@ def test_app_file_samples_agree_with_the_tray(
 ) -> None:
     """The tray checks the same samples (apps/tray/src/members/tests.rs), so a file the App
     saves is one the server reads, and one the App refuses the server refuses too."""
-    from agentnave.members import read_history_retention_days
+    from agentnave.members import (
+        DEFAULT_MAX_RUNNING,
+        read_history_retention_days,
+        read_scorer_settings,
+    )
 
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
 
@@ -385,12 +389,19 @@ def test_app_file_samples_agree_with_the_tray(
         if sample.parent.name == "settings":
             (tmp_path / "settings.json").write_bytes(sample.read_bytes())
             caplog.clear()
+            if sample.stem.startswith("invalid-scorer-"):
+                assert read_max_running() == DEFAULT_MAX_RUNNING
+                assert read_account_concurrencies()
+                assert read_history_retention_days(tmp_path) is None
+                assert "History cleanup is disabled" not in caplog.text
+                return read_scorer_settings()
             days = read_history_retention_days(tmp_path)
             if "History cleanup is disabled" in caplog.text:
                 raise SettingsFileError("invalid history_retention_days")
             return (
                 read_max_running(),
                 read_account_concurrencies(),
+                read_scorer_settings(),
                 days,
             )
         return APP_MODELS[sample.parent.name].model_validate_json(sample.read_bytes())
@@ -400,6 +411,50 @@ def test_app_file_samples_agree_with_the_tray(
     else:
         with pytest.raises((ValidationError, SettingsFileError)):
             check()
+
+
+@pytest.mark.parametrize(
+    "bad_scorer",
+    [
+        {"default_source": "ollama"},
+        {"allowed_dirs": ["relative/path"]},
+        {"allowed_dirs": [f"/tmp/d{i}" for i in range(21)]},
+        [],
+    ],
+)
+def test_invalid_scorer_does_not_break_dispatch_or_retention_settings(
+    bad_scorer: object,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from agentnave.members import (
+        read_account_concurrency,
+        read_history_retention_days,
+        read_scorer_settings,
+    )
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    (tmp_path / "settings.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "max_running": 4,
+                "account_concurrency": {"claude": 2},
+                "history_retention_days": 30,
+                "scorer": bad_scorer,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    caplog.clear()
+    assert read_max_running() == 4
+    assert read_account_concurrency("claude") == 2
+    assert read_history_retention_days(tmp_path) == 30
+    assert "History cleanup is disabled" not in caplog.text
+    with pytest.raises(SettingsFileError):
+        read_scorer_settings()
 
 
 def test_named_accounts_are_chosen_cooled_and_hosted_apart(

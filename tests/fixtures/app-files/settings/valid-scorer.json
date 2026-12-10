@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "scorer": {
+    "default_source": "openai",
+    "allowed_dirs": ["/tmp/media", "C:\\media\\clips"]
+  }
+}

@@ -30,6 +30,24 @@ fn state(reader: &Reader, path: &str) -> Value {
 }
 
 #[test]
+fn every_local_file_the_settings_page_loads_is_served() {
+    let dir = tempfile::tempdir().unwrap();
+    let reader = Reader::new(dir.path().to_path_buf());
+    let html = include_str!("../../ui/settings.html");
+    let mut checked = 0;
+    for attr in ["src=\"./", "href=\"./"] {
+        for (at, _) in html.match_indices(attr) {
+            let rest = &html[at + attr.len()..];
+            let name = &rest[..rest.find('"').unwrap()];
+            let path = format!("/settings/{name}");
+            assert_eq!(reader.respond(&path).status, 200, "{path}");
+            checked += 1;
+        }
+    }
+    assert!(checked > 0);
+}
+
+#[test]
 fn routes_serve_views_and_reject_everything_else() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

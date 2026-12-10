@@ -712,6 +712,26 @@ fn app_file_samples_agree_with_the_server() {
                 stem.starts_with("valid-"),
                 "{name}/{stem}: {result:?}"
             );
+            if name == "settings" {
+                let isolated = crate::settings::validate_with_scorer_isolation(&document);
+                if stem.starts_with("invalid-scorer-") {
+                    let (_, scorer_error) = isolated.unwrap_or_else(|error| {
+                        panic!("{name}/{stem} core settings should still be valid: {error}")
+                    });
+                    assert!(
+                        scorer_error.is_some(),
+                        "{name}/{stem} should report a scorer_error"
+                    );
+                } else if stem.starts_with("valid-") {
+                    let (_, scorer_error) = isolated.unwrap();
+                    assert!(scorer_error.is_none(), "{name}/{stem}: {scorer_error:?}");
+                } else {
+                    assert!(
+                        isolated.is_err(),
+                        "{name}/{stem} should still fail core validation"
+                    );
+                }
+            }
             checked += 1;
         }
     }

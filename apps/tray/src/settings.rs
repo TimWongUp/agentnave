@@ -6,21 +6,34 @@
 
 use std::fs;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
 
 use serde_json::{Map, Value, json};
 
 const FILE: &str = "settings.json";
 pub const DEFAULT_MAX_RUNNING: u64 = 8;
+pub const MAX_SCORER_ALLOWED_DIRS: usize = 20;
 const MAX_RUNNING: std::ops::RangeInclusive<u64> = 1..=32;
 const ACCOUNT_CONCURRENCY: std::ops::RangeInclusive<u64> = 1..=10;
+static WRITE: Mutex<()> = Mutex::new(());
 /// Runs at once per account for a CLI that `account_concurrency` does not name (ADR-0127).
 // Like the helper below, no tray view needs the effective limit yet; the tests pin it.
 #[cfg_attr(not(test), allow(dead_code))]
 pub const DEFAULT_ACCOUNT_CONCURRENCY: u64 = 5;
 
+fn default_scorer() -> Value {
+    json!({"default_source": null, "allowed_dirs": []})
+}
+
 pub fn defaults() -> Value {
-    json!({"version": 1, "max_running": DEFAULT_MAX_RUNNING, "history_retention_days": null, "account_concurrency": {}})
+    json!({
+        "version": 1,
+        "max_running": DEFAULT_MAX_RUNNING,
+        "history_retention_days": null,
+        "account_concurrency": {},
+        "scorer": default_scorer(),
+    })
 }
 
 /// Each CLI's per-account limit: a missing map is empty and `null` means no limit. Unknown CLIs
@@ -42,11 +55,174 @@ fn account_limits(value: Option<&Value>) -> Result<Map<String, Value>, String> {
         .ok_or_else(|| "account_concurrency 必须为对象，值为 null 或 1–10 的整数".into())
 }
 
-/// The normalized known settings; the same rules as the service:
-/// unknown keys are ignored and a missing `max_running` means the default. Older files may still
-/// hold `antigravity_interactive` (retired in ADR-0136) or `claude_interactive` (retired in
-/// ADR-0056); they are ignored like any unknown key.
-pub fn validate(document: &Value) -> Result<Value, String> {
+fn valid_scorer_dir_syntax(dir: &str) -> bool {
+    if dir.trim().is_empty() || dir.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    let bytes = dir.as_bytes();
+    dir.starts_with('/')
+        || dir.starts_with("\\\\")
+        || (bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'/' | b'\\'))
+}
+
+fn scorer_settings(value: Option<&Value>) -> Result<Value, String> {
+    let Some(value) = value else {
+        return Ok(default_scorer());
+    };
+    let object = value
+        .as_object()
+        .ok_or_else(|| "scorer 必须为 JSON 对象".to_string())?;
+    let default_source = match object.get("default_source") {
+        None | Some(Value::Null) => Value::Null,
+        Some(Value::String(source)) if crate::decision_seats::has_source(source) => {
+            json!(source)
+        }
+        Some(_) => return Err("scorer.default_source 必须为 null 或在用的决策来源名".into()),
+    };
+    let allowed_dirs = match object.get("allowed_dirs") {
+        None => Vec::new(),
+        Some(Value::Array(items)) => {
+            if items.len() > MAX_SCORER_ALLOWED_DIRS {
+                return Err(format!(
+                    "scorer.allowed_dirs 最多允许 {MAX_SCORER_ALLOWED_DIRS} 个目录"
+                ));
+            }
+            let mut dirs = Vec::with_capacity(items.len());
+            for item in items {
+                let Some(dir) = item.as_str().filter(|dir| valid_scorer_dir_syntax(dir)) else {
+                    return Err("scorer.allowed_dirs 每项都必须为绝对路径".into());
+                };
+                dirs.push(Value::String(dir.to_owned()));
+            }
+            dirs
+        }
+        Some(_) => return Err("scorer.allowed_dirs 必须为绝对路径数组".into()),
+    };
+    Ok(json!({
+        "default_source": default_source,
+        "allowed_dirs": allowed_dirs,
+    }))
+}
+
+fn clean_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if out.parent().is_some() {
+                    out.pop();
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn same_path_lexical(left: &Path, right: &Path) -> bool {
+    if cfg!(windows) {
+        left.to_string_lossy().to_lowercase() == right.to_string_lossy().to_lowercase()
+    } else {
+        left == right
+    }
+}
+
+#[cfg(unix)]
+fn unix_identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::metadata(path).ok()?;
+    (meta.ino() != 0).then_some((meta.dev(), meta.ino()))
+}
+
+fn too_broad_dir(dir: &str, home: Option<&Path>) -> bool {
+    let slash = dir.replace('/', "\\");
+    if slash.starts_with("\\\\") || slash.starts_with("\\??\\") {
+        return true;
+    }
+    let bytes = slash.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        let rest = &slash[2..];
+        if rest.bytes().all(|b| b == b'\\') {
+            return true;
+        }
+    }
+    let path = Path::new(dir);
+    let cleaned = clean_lexical(path);
+    let canonical = fs::canonicalize(path)
+        .ok()
+        .map(|resolved| clean_lexical(&crate::projects::path::plain(&resolved)));
+    let is_root = |candidate: &Path| {
+        candidate.parent().is_none()
+            || candidate == Path::new("/")
+            || candidate == Path::new("/System/Volumes/Data")
+    };
+    if is_root(&cleaned) || canonical.as_ref().is_some_and(|c| is_root(c)) {
+        return true;
+    }
+    if let Some(home) = home {
+        let mut home_variants = vec![clean_lexical(home)];
+        if let Ok(resolved_home) = fs::canonicalize(home) {
+            home_variants.push(clean_lexical(&crate::projects::path::plain(&resolved_home)));
+        }
+        for variant in &home_variants {
+            for ancestor in variant.ancestors() {
+                if same_path_lexical(&cleaned, ancestor)
+                    || canonical
+                        .as_ref()
+                        .is_some_and(|c| same_path_lexical(c, ancestor))
+                {
+                    return true;
+                }
+            }
+        }
+        #[cfg(unix)]
+        if let Some(dir_id) = unix_identity(path) {
+            let mut broad_ids = Vec::new();
+            if let Some(root_id) = unix_identity(Path::new("/")) {
+                broad_ids.push(root_id);
+            }
+            if cfg!(target_os = "macos")
+                && let Some(data_vol_id) = unix_identity(Path::new("/System/Volumes/Data"))
+            {
+                broad_ids.push(data_vol_id);
+            }
+            for variant in &home_variants {
+                for ancestor in variant.ancestors() {
+                    if let Some(id) = unix_identity(ancestor) {
+                        broad_ids.push(id);
+                    }
+                }
+            }
+            if broad_ids.contains(&dir_id) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn check_scorer_dirs_not_broad(scorer: &Value, home: Option<&Path>) -> Result<(), String> {
+    let Some(dirs) = scorer.get("allowed_dirs").and_then(Value::as_array) else {
+        return Ok(());
+    };
+    for item in dirs {
+        if let Some(dir) = item.as_str()
+            && too_broad_dir(dir, home)
+        {
+            return Err(
+                "允许目录范围过大：不能使用根目录、主目录、主目录的上级目录、盘符根或 UNC 根"
+                    .into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn validate_core(document: &Value) -> Result<Map<String, Value>, String> {
     let object = document.as_object().ok_or("设置必须为 JSON 对象")?;
     if object.get("version").and_then(Value::as_u64) != Some(1) {
         return Err("version 必须为 1".into());
@@ -68,16 +244,60 @@ pub fn validate(document: &Value) -> Result<Value, String> {
         ),
     };
     let account_concurrency = account_limits(object.get("account_concurrency"))?;
-    Ok(json!({
-        "version": 1,
-        "max_running": max_running,
-        "history_retention_days": retention,
-        "account_concurrency": account_concurrency,
-    }))
+    let mut normalized = Map::new();
+    normalized.insert("version".into(), json!(1));
+    normalized.insert("max_running".into(), json!(max_running));
+    normalized.insert("history_retention_days".into(), json!(retention));
+    normalized.insert(
+        "account_concurrency".into(),
+        Value::Object(account_concurrency),
+    );
+    Ok(normalized)
 }
 
-/// The saved document; `None` when there is none yet.
-pub fn read(root: &Path) -> Result<Option<Value>, String> {
+/// The normalized known settings; the same rules as the service:
+/// unknown keys are ignored and a missing `max_running` means the default. Older files may still
+/// hold `antigravity_interactive` (retired in ADR-0136) or `claude_interactive` (retired in
+/// ADR-0056); they are ignored like any unknown key.
+pub fn validate(document: &Value) -> Result<Value, String> {
+    let mut normalized = validate_core(document)?;
+    let scorer = scorer_settings(document.get("scorer"))?;
+    normalized.insert("scorer".into(), scorer);
+    Ok(Value::Object(normalized))
+}
+
+/// Validates core settings strictly while isolating a broken `scorer` block: when only `scorer`
+/// is invalid, `scorer` falls back to defaults and its error is returned separately.
+pub(crate) fn validate_with_scorer_isolation(
+    document: &Value,
+) -> Result<(Value, Option<String>), String> {
+    let mut normalized = validate_core(document)?;
+    let scorer_error = match scorer_settings(document.get("scorer")) {
+        Ok(scorer) => {
+            normalized.insert("scorer".into(), scorer);
+            None
+        }
+        Err(error) => {
+            normalized.insert("scorer".into(), default_scorer());
+            Some(error)
+        }
+    };
+    Ok((Value::Object(normalized), scorer_error))
+}
+
+fn validate_for_save_with_home(document: &Value, home: Option<&Path>) -> Result<Value, String> {
+    let validated = validate(document)?;
+    if document.get("scorer").is_some() {
+        check_scorer_dirs_not_broad(&validated["scorer"], home)?;
+    }
+    Ok(validated)
+}
+
+pub fn validate_for_save(document: &Value) -> Result<Value, String> {
+    validate_for_save_with_home(document, dirs::home_dir().as_deref())
+}
+
+fn read_parts(root: &Path) -> Result<Option<(Value, Option<String>)>, String> {
     let content = match fs::read(root.join(FILE)) {
         Ok(content) => content,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
@@ -85,9 +305,15 @@ pub fn read(root: &Path) -> Result<Option<Value>, String> {
     };
     let document: Value =
         serde_json::from_slice(&content).map_err(|error| format!("{FILE} 损坏：{error}"))?;
-    validate(&document)
+    validate_with_scorer_isolation(&document)
         .map(Some)
         .map_err(|error| format!("{FILE} 格式错误：{error}"))
+}
+
+/// The saved document; `None` when there is none yet. A broken `scorer` falls back to defaults
+/// so it never invalidates `max_running`, retention, or per-account concurrency.
+pub fn read(root: &Path) -> Result<Option<Value>, String> {
+    read_parts(root).map(|opt| opt.map(|(document, _)| document))
 }
 
 /// The effective limit: the saved one, or the default when the file is missing or broken.
@@ -122,17 +348,38 @@ pub fn account_concurrency(root: &Path, provider: &str) -> Option<u64> {
 
 /// What the settings page shows; a broken file reports why and offers the defaults to save.
 pub fn state(root: &Path) -> Value {
-    match read(root) {
-        Ok(Some(document)) => json!({"settings": document, "saved": true, "error": null}),
-        Ok(None) => json!({"settings": defaults(), "saved": false, "error": null}),
-        Err(error) => json!({"settings": defaults(), "saved": false, "error": error}),
+    match read_parts(root) {
+        Ok(Some((document, scorer_error))) => json!({
+            "settings": document,
+            "saved": true,
+            "error": null,
+            "scorer_error": scorer_error.map(|error| format!("{FILE} 格式错误：{error}")),
+        }),
+        Ok(None) => json!({
+            "settings": defaults(),
+            "saved": false,
+            "error": null,
+            "scorer_error": null,
+        }),
+        Err(error) => json!({
+            "settings": defaults(),
+            "saved": false,
+            "error": error,
+            "scorer_error": null,
+        }),
     }
 }
 
 /// Save over the file on disk: the given keys win and keys this build does not know stay,
 /// so a page that saves one setting keeps the others, the service's and newer versions'.
 pub fn save(root: &Path, document: &Value) -> Result<(), String> {
+    save_with_home(root, document, dirs::home_dir().as_deref())
+}
+
+fn save_with_home(root: &Path, document: &Value, home: Option<&Path>) -> Result<(), String> {
     let given = document.as_object().ok_or("设置必须为 JSON 对象")?;
+    validate_for_save_with_home(document, home)?;
+    let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let mut merged = fs::read(root.join(FILE))
         .ok()
         .and_then(|content| serde_json::from_slice::<Value>(&content).ok())
@@ -143,14 +390,35 @@ pub fn save(root: &Path, document: &Value) -> Result<(), String> {
     if !saved_limit.is_some_and(|limit| MAX_RUNNING.contains(&limit)) {
         merged.remove("max_running");
     }
-    // The same for a broken saved account map.
+    // The same for a broken saved account map or scorer object.
     if account_limits(merged.get("account_concurrency")).is_err() {
         merged.remove("account_concurrency");
+    }
+    if scorer_settings(merged.get("scorer")).is_err() {
+        merged.remove("scorer");
     }
     merged.extend(given.clone());
     let known = validate(&Value::Object(merged.clone()))?;
     merged.extend(known.as_object().cloned().unwrap_or_default());
     crate::data_files::write_atomic(root, FILE, &Value::Object(merged))
+}
+
+pub(crate) fn pick_dir(
+    app: Option<&tauri::AppHandle>,
+    method: &str,
+    action: Option<&str>,
+) -> crate::response::Response {
+    crate::response::action(method, action, || {
+        let Some(app) = app else {
+            return crate::response::Response::error(500, "无法打开文件夹选择器");
+        };
+        match crate::video_packs::picker::choose(app, false) {
+            Ok(path) => crate::response::Response::json(
+                &json!({"path": path.map(|path| path.display().to_string())}),
+            ),
+            Err(error) => crate::response::Response::error(500, &error),
+        }
+    })
 }
 
 pub(crate) fn request(
@@ -171,7 +439,7 @@ pub(crate) fn request(
         save(
             root,
             &payload,
-            crate::settings::validate,
+            crate::settings::validate_for_save,
             crate::settings::save,
         )
     })

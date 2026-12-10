@@ -22,7 +22,7 @@ use std::path::Path;
 
 pub(crate) use keys::{key_previews, keys_state, no_keys, save_key};
 use models::{Address, Model, Source, source};
-pub(crate) use models::{fetch_models, providers};
+pub(crate) use models::{fetch_models, has_source, providers};
 
 const FILE: &str = "decision-seats.json";
 const SEAT_FIELDS: [&str; 11] = [
