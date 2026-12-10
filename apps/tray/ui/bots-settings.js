@@ -377,8 +377,8 @@
     if (!open) return;
     const { dialog } = open;
     open = null;
-    if (dialog.open) dialog.close();
-    dialog.remove();
+    if (dialog.open && globalThis.ANMotion?.dialogClose) globalThis.ANMotion.dialogClose(dialog, () => dialog.remove());
+    else { if (dialog.open) dialog.close(); dialog.remove(); }
   }
 
   // A dialog with a title, a body and its buttons; `submit` throwing keeps it open with the reason.

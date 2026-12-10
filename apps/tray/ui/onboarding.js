@@ -434,13 +434,15 @@
     drawn = key;
     const focused = dialog.contains(document.activeElement) ? document.activeElement.dataset.key : null;
     const turned = drawnStep !== step;
+    const forward = step > (drawnStep ?? -1);
     drawnStep = step;
     dialog.replaceChildren(frame);
     if (opening) {
       dialog.showModal();
       globalThis.ANMotion?.dialogEnter(dialog);
     } else if (turned) {
-      globalThis.ANMotion?.reveal(frame.querySelector(".ob-body"), { dy: 0, duration: 120 });
+      // A step slides in from the side it lies on: forward comes from the right, back from the left.
+      globalThis.ANMotion?.reveal(frame.querySelector(".ob-body"), { dx: forward ? 6 : -6, dy: 0, duration: "--dur-in" });
     }
     const target = !turned && !opening && focused
       ? [...dialog.querySelectorAll("[data-key]")].find((node) => node.dataset.key === focused && !node.disabled)

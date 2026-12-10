@@ -321,7 +321,12 @@
     (topBar.querySelector(".bar-end") || topBar).append(h("div.win-ctl", {}, minimize, maximize, close));
   }
 
-  if (root.dataset.embedded !== "true") document.querySelector("header.bar")?.append(h("div.bar-end", {}, themeSwitch()));
+  if (root.dataset.embedded !== "true") {
+    // The bar's right end is in each page's markup, so the nav stays put while its buttons arrive. The theme switch
+    // goes first: the conversation button of the Office page is already there, and stays the last.
+    const header = document.querySelector("header.bar");
+    if (header) (header.querySelector(".bar-end") || header.appendChild(h("div.bar-end"))).prepend(themeSwitch());
+  }
   // The top bar is the window's title bar, but only when the page is the App's own (see inApp).
   // Each system keeps its own window buttons: macOS draws traffic lights at the left of the bar,
   // Windows has no title bar to put them in, so the bar carries Windows' caption buttons at the
@@ -937,7 +942,7 @@
       { transform: "translateY(-7%) scale(0.97, 1.05)", opacity: 1, offset: 0.48, easing: "cubic-bezier(.5, 0, .75, .4)" },
       { transform: "translateY(-13%) scale(0.02)", opacity: 0 },
     ] },
-    in: { duration: 520, easing: "ease-in-out", frames: [
+    in: { duration: 520, easing: globalThis.ANMotion?.EASE_INOUT ?? "ease-in-out", frames: [
       { transform: "translateY(-14%) scale(0)", opacity: 0 },
       { transform: "translateY(-6%) scale(1.06)", opacity: 1, offset: 0.7 },
       { transform: "translateY(0) scale(1)", opacity: 1 },
@@ -945,15 +950,22 @@
   };
   const canWarp = (name) => videoEnabled(name);
   // Resolves when the move ends. An exit keeps her shrunk a moment longer, until the figure itself is hidden.
+  // A newer warp of the same figure takes over: the earlier one and its pending clean-up stop first.
+  const warps = new WeakMap();
   async function warp(fig, kind) {
     const { duration, easing, frames } = WARP[kind];
+    const earlier = warps.get(fig);
+    if (earlier) { clearTimeout(earlier.timer); earlier.run.cancel(); }
     fig.classList.add("warping");
     const body = fig.querySelector(".fig-b");
     const run = body.animate(frames.map((f) => ({ ...f, transformOrigin: "50% 40%" })), { duration, easing, fill: "forwards" });
+    const mine = { run, timer: 0 };
+    warps.set(fig, mine);
     await run.finished.catch(() => {});
+    if (warps.get(fig) !== mine) return;
     fig.classList.remove("warping");
-    if (kind === "out") setTimeout(() => run.cancel(), 400);
-    else run.cancel();
+    if (kind === "out") mine.timer = setTimeout(() => { run.cancel(); if (warps.get(fig) === mine) warps.delete(fig); }, 400);
+    else { run.cancel(); warps.delete(fig); }
   }
   let videoSync = 0;
   const dirtyVideos = new Set();
@@ -1062,7 +1074,7 @@
   const fullHandle = (who) => localizedHandle(who.identity, who.identity?.handle) || L("未记录身份，重连宿主后更新", "Identity not recorded; reconnect the host to update");
   const cliOf = (who) => who.identity?.cli || cliName(who.provider);
   // A workspace is named by its CLI/app display title or first dispatch's title; where it runs is the boss's CLI and project.
-  const chatName = (g) => g.display_title || g.title || g.project || g.label;
+  const chatName = (g) => [g.display_title, g.title, g.project, g.label].map((v) => (typeof v === "string" ? v.trim() : "")).find(Boolean) || "";
   // The title a reader sees: a workspace waiting for a new boss says so until one takes it over.
   const shownName = (g) => (g.handover === "pending" ? L(`「待接手」${chatName(g)}`, `[Handover] ${chatName(g)}`) : chatName(g));
   const chatPlace = (g) => [g.label, g.project !== chatName(g) && g.project].filter(Boolean).join(" · ");

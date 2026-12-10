@@ -99,9 +99,14 @@ window.ANAppearance = (() => {
 
 // Shared lightweight motion primitives for every tray page (zero dependencies, VM-test safe).
 globalThis.ANMotion = (() => {
-  const EASE_OUT = "cubic-bezier(0.2, 0, 0, 1)";
-  const EASE_IN = "cubic-bezier(0.4, 0, 1, 1)";
   const root = document.documentElement;
+  // The curves live in theme.css; these are the fallbacks for a page that has no theme loaded.
+  function curve(name, fallback) {
+    if (typeof getComputedStyle !== "function") return fallback;
+    return getComputedStyle(root).getPropertyValue(name)?.trim() || fallback;
+  }
+  const easeOut = () => curve("--ease-out", "cubic-bezier(0.23, 1, 0.32, 1)");
+  const easeInOut = () => curve("--ease-inout", "cubic-bezier(0.77, 0, 0.175, 1)");
   const reduced = () => Boolean(globalThis.ANAppearance?.uiReducedMotion?.matches);
   const visibleAndFocused = () => typeof document !== "undefined" && !document.hidden
     && !root.classList?.contains?.("paused") && !root.classList?.contains?.("blurred")
@@ -129,8 +134,8 @@ globalThis.ANMotion = (() => {
       if (n.offsetParent !== null) before.set(n, n.offsetTop);
     }
     mutate();
-    const duration = opts.duration ?? ms("--dur-view", 260);
-    const easing = opts.easing || EASE_OUT;
+    const duration = opts.duration ?? ms("--dur-view", 280);
+    const easing = opts.easing || easeInOut();
     for (const [n, oldTop] of before) {
       if (!n.isConnected || n.offsetParent === null) continue;
       const dy = oldTop - n.offsetTop;
@@ -143,8 +148,20 @@ globalThis.ANMotion = (() => {
   }
 
   // Modal <dialog> entrance via WAAPI so blurred/unfocused launches never freeze at opacity 0.
+  const escapes = new WeakSet();
   function dialogEnter(dialog) {
     if (!dialog || typeof dialog.animate !== "function") return;
+    leaving.get(dialog)?.cancel();
+    // Escape closes with the same exit, unless a handler registered earlier took the key over (it then
+    // decides itself whether and how to close). Added once, after the dialog's own handlers.
+    if (!escapes.has(dialog) && typeof dialog.addEventListener === "function") {
+      escapes.add(dialog);
+      dialog.addEventListener("cancel", (event) => {
+        if (event.defaultPrevented || !dialog.open) return;
+        event.preventDefault();
+        dialogClose(dialog);
+      });
+    }
     if (!visibleAndFocused()) return;
     const isRed = reduced();
     const duration = isRed ? ms("--dur-pop", 100) : ms("--dur-pop", 210);
@@ -154,20 +171,57 @@ globalThis.ANMotion = (() => {
           { opacity: 0, transform: "translate3d(0, 6px, 0) scale(0.97)" },
           { opacity: 1, transform: "translate3d(0, 0, 0) scale(1)" },
         ];
-    dialog.animate(frames, { duration, easing: isRed ? "linear" : EASE_OUT });
+    dialog.animate(frames, { duration, easing: isRed ? "linear" : easeOut() });
+  }
+
+  // The way out mirrors dialogEnter: a short fade (and a small drop) over the dialog, then the real close.
+  // Input stops at once; a dialog asked to close twice finishes once and runs every `after`; one shown again
+  // mid-exit (dialogEnter) is kept. Without animation support or while the window is hidden it closes directly.
+  const leaving = new WeakMap();
+  function dialogClose(dialog, after) {
+    if (!dialog) return;
+    const open = leaving.get(dialog);
+    if (open) { if (after) open.afters.push(after); return; }
+    const finish = (afters) => {
+      if (dialog.open) dialog.close?.();
+      for (const fn of afters) fn?.();
+    };
+    if (!dialog.open || typeof dialog.animate !== "function" || !visibleAndFocused()) return finish([after]);
+    const isRed = reduced();
+    const frames = isRed
+      ? [{ opacity: 1 }, { opacity: 0 }]
+      : [{ opacity: 1, transform: "translate3d(0, 0, 0) scale(1)" }, { opacity: 0, transform: "translate3d(0, 6px, 0) scale(0.97)" }];
+    dialog.style.pointerEvents = "none";
+    const run = dialog.animate(frames, { duration: ms("--dur-pop-out", 150), easing: isRed ? "linear" : easeOut(), fill: "forwards" });
+    const entry = { afters: [after], cancel() { leaving.delete(dialog); dialog.style.pointerEvents = ""; run.cancel(); } };
+    leaving.set(dialog, entry);
+    run.onfinish = () => {
+      leaving.delete(dialog);
+      dialog.style.pointerEvents = "";
+      finish(entry.afters);
+      run.cancel();
+    };
   }
 
   // Subtle GPU-only reveal for newly shown content blocks (never loops, skips when reduced/blurred).
+  // opts.duration is a number of ms or the name of a duration token; "reduce" ignores both, and a node
+  // that is revealed again drops its earlier reveal first.
+  const reveals = new WeakMap();
   function reveal(node, opts = {}) {
     if (!node || typeof node.animate !== "function" || !visibleAndFocused()) return null;
+    reveals.get(node)?.cancel?.();
     const isRed = reduced();
-    const duration = opts.duration ?? (isRed ? ms("--dur-pop", 100) : ms("--dur-in", 180));
+    const wanted = typeof opts.duration === "string" ? ms(opts.duration, 180) : opts.duration;
+    const duration = isRed ? ms("--dur-pop", 100) : (wanted ?? ms("--dur-in", 180));
     const dx = isRed ? 0 : (opts.dx || 0);
     const dy = isRed ? 0 : (opts.dy ?? 4);
+    const delay = isRed ? 0 : (opts.delay || 0);
     const frames = (dx || dy)
       ? [{ opacity: 0, transform: `translate3d(${dx}px, ${dy}px, 0)` }, { opacity: 1, transform: "translate3d(0, 0, 0)" }]
       : [{ opacity: 0 }, { opacity: 1 }];
-    return node.animate(frames, { duration, easing: isRed ? "linear" : EASE_OUT, delay: opts.delay || 0, fill: opts.delay ? "backwards" : "none" });
+    const run = node.animate(frames, { duration, easing: isRed ? "linear" : easeOut(), delay, fill: delay ? "backwards" : "none" });
+    reveals.set(node, run);
+    return run;
   }
 
   // Sliding thumb controller for persistent segmented controls via ::before (zero extra child DOM).
@@ -252,5 +306,5 @@ globalThis.ANMotion = (() => {
     for (const { thumb, force, snap } of entries) thumb.apply(snap, force);
   }
 
-  return { EASE_OUT, EASE_IN, reduced, visibleAndFocused, ms, scrollBehavior, flipY, dialogEnter, reveal, attachThumb, syncThumbs };
+  return { get EASE_OUT() { return easeOut(); }, get EASE_INOUT() { return easeInOut(); }, reduced, visibleAndFocused, ms, scrollBehavior, flipY, dialogEnter, dialogClose, reveal, attachThumb, syncThumbs };
 })();

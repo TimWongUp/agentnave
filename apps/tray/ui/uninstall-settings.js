@@ -11,7 +11,8 @@
       await post("/app/uninstall/cancel", {});
       generation += 1;
       clearTimeout(polling);
-      dialog.close();
+      if (globalThis.ANMotion?.dialogClose) globalThis.ANMotion.dialogClose(dialog);
+      else dialog.close();
     } catch (error) { status.textContent = error.message; }
   }
 

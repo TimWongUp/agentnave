@@ -163,9 +163,11 @@ const Actions = {};
       }
       const row = h("div.act-buttons", {}, entries.map((entry) => entry.button));
       dialog.replaceChildren(h("h2.act-title", {}, title), ...body, field || "", error, row);
+      // The answer is given once the dialog has closed, so the next question can use the same dialog.
       const finish = (value) => {
-        dialog.close();
-        resolve(value === null ? null : { value, text: field?.value });
+        const answer = value === null ? null : { value, text: field?.value };
+        if (globalThis.ANMotion?.dialogClose) globalThis.ANMotion.dialogClose(dialog, () => resolve(answer));
+        else { dialog.close(); resolve(answer); }
       };
       dialog.oncancel = (e) => { e.preventDefault(); if (!busy) finish(null); };
       if (field) {

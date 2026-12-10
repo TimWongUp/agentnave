@@ -325,7 +325,7 @@
     pickOther.addEventListener("click", () => void renderNewChatClis({ key: null, title: L("选择其他文件夹", "Choose folder") }, true));
     const listBox = h("div.side-pop-list", {}, ...rows);
     pop.replaceChildren(listBox, h("div.side-pop-sep"), pickOther);
-    if (dir) globalThis.ANMotion?.reveal?.(listBox, { dx: dir * 10, dy: 0, duration: 150 });
+    if (dir) globalThis.ANMotion?.reveal?.(listBox, { dx: dir * 10, dy: 0, duration: "--dur-out" });
     if (newChatAnchor) positionPopover(pop, newChatAnchor);
     pop.querySelector("button")?.focus({ preventScroll: true });
   }
@@ -359,7 +359,7 @@
       ? h("div.side-pop-list", {}, ...rows)
       : h("div.side-pop-empty", {}, L("没有检测到已安装的 CLI", "No installed CLI found"));
     pop.replaceChildren(...[back, back && h("div.side-pop-sep"), body].filter(Boolean));
-    if (canBack) globalThis.ANMotion?.reveal?.(body, { dx: 10, dy: 0, duration: 150 });
+    if (canBack) globalThis.ANMotion?.reveal?.(body, { dx: 10, dy: 0, duration: "--dur-out" });
     if (newChatAnchor) positionPopover(pop, newChatAnchor);
     (rows[0] || pop.querySelector("button"))?.focus({ preventScroll: true });
   }

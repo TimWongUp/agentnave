@@ -14,7 +14,11 @@
   const CHARACTER = "deepseek";
   // The walk frames come apart into layers; the tail sits behind the body, the rest in front.
   const LAYERS = ["tail-", "", "lop-l-", "lop-r-", "tuft-"];
-  const WAIT_MS = 150, SHOW_MS = 400, GIVE_UP_MS = 60000, FADE_MS = 210;
+  const WAIT_MS = 150, SHOW_MS = 400, GIVE_UP_MS = 60000;
+  // The fade-out and the entrance that follows run on the same tokens as the CSS, so reduced motion shortens them too.
+  const fadeMs = () => globalThis.ANMotion?.ms?.("--dur-pop-out", 150) ?? 150;
+  const enterMs = () => (globalThis.ANMotion?.ms?.("--dur-in", 180) ?? 180) + 40;
+  const entering = new WeakMap(); // the timer that ends a pane's entrance
   const waiting = new Set(); // panes still within WAIT_MS
   const filled = (box) => box.childElementCount > 0 || box.textContent.trim() !== "";
   const frame = (n) => h(`span.loader-frame.f${n}`, {},
@@ -36,6 +40,7 @@
     const node = h("div.pane-loader", { role: "status", "aria-label": L("正在读取…", "Loading…") },
       h("div.loader-walk", {}, h("div.loader-fig", {}, frame(1), frame(2)), h("i.loader-shadow"),
         h("div.loader-dots", { "aria-hidden": "true" }, h("i"), h("i"), h("i"))));
+    clearTimeout(entering.get(pane));
     pane.classList.remove("is-entering");
     pane.classList.add("is-loading");
     pane.append(node);
@@ -56,8 +61,8 @@
         node.remove();
         pane.classList.remove("is-loading");
         pane.classList.add("is-entering");
-        setTimeout(() => pane.classList.remove("is-entering"), 320);
-      }, FADE_MS);
+        entering.set(pane, setTimeout(() => pane.classList.remove("is-entering"), enterMs()));
+      }, fadeMs());
     }
     watcher.observe(box, { childList: true, subtree: true, characterData: true });
     if (notice) watcher.observe(notice, { attributes: true, attributeFilter: ["class"] });
