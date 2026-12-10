@@ -261,7 +261,10 @@ async def test_t3_batch_that_fails_on_one_answer_ends_every_started_pick(
             answers.update({key: ChoiceAnswer("worker-easy") for key in rest})
             return answers
 
-    monkeypatch.setattr(decision_engine, "client_for_config", lambda _config: _FakeClient())
+    def _fake_client_for_config(_config: seat_recommendation.DecisionModelConfig) -> _FakeClient:
+        return _FakeClient()
+
+    monkeypatch.setattr(decision_engine, "client_for_config", _fake_client_for_config)
     with pytest.raises(ToolError, match="bad_response"):
         await recommend_t3_seats(
             [
