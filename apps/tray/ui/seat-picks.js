@@ -6,7 +6,9 @@
 window.SeatPicks = (() => {
   const { h, L } = AN;
   const Logic = window.SeatPickLogic;
-  const state = { data: null, failed: false, id: null, picked: false };
+  const EXPAND_KEY = "agentnave.seat-picks.expand";
+  const state = { data: null, failed: false, id: null, picked: false, expandAll: false };
+  try { if (localStorage.getItem(EXPAND_KEY) === "1") state.expandAll = true; } catch { /* collapsed by default */ }
   const ui = {};
   const MODES = () => ({ agn: "AgentNave", t3: "T3 Code" });
   const ACCESS = () => ({ read: L("只读", "Read"), write: L("可写", "Write") });
@@ -46,19 +48,43 @@ window.SeatPicks = (() => {
       ...(status === "first" ? [h("span.sp-tag", {}, L("先派", "First"))] : []));
   }
   function seatNode(seat, record) {
-    const picked = seat.id === record.picked;
+    const picked = Boolean(record.picked && seat.id === record.picked);
+    const expanded = picked || state.expandAll;
     const candidates = seat.candidates || [];
-    const allSkipped = candidates.length > 0 && candidates.every(candidate => candidate.status === "skipped");
+    const skippedCount = candidates.filter(candidate => candidate.status === "skipped").length;
+    const allSkipped = candidates.length > 0 && skippedCount === candidates.length;
     const share = typeof seat.probability === "number" ? seat.probability : null;
     const fill = h("span.s-fill", picked ? { "data-tone": "finished" } : {});
     fill.style.width = `${Math.round((share || 0) * 100)}%`;
-    return h("div.sp-seat", { ...(picked ? { "data-picked": "1" } : {}), ...(allSkipped ? { "data-all-skipped": "1" } : {}) },
+    const props = {
+      ...(picked ? { "data-picked": "1" } : {}),
+      ...(expanded ? {} : { "data-compact": "1" }),
+      ...(allSkipped ? { "data-all-skipped": "1" } : {}),
+    };
+    const role = seat.name && seat.name !== seat.id ? [h("span.sp-seat-role", {}, seat.name)] : [];
+    const pct = share == null ? "" : `${Math.round(share * 100)}%`;
+    if (!expanded) {
+      return h("div.sp-seat", props,
+        h("div.sp-seat-head", {},
+          h("b", { title: seat.id }, seat.id),
+          ...role,
+          h("span.sp-seat-meter", {},
+            ...(skippedCount > 0 ? [h("span.sp-skip-count", {}, L(`跳过 ${skippedCount}`, `${skippedCount} skipped`))] : []),
+            ...(share == null ? [] : [h("span.s-track", {}, fill)]),
+            ...(pct ? [h("span.sp-pct", {}, pct)] : []))));
+    }
+    return h("div.sp-seat", props,
       h("div.sp-seat-head", {},
         h("b", { title: seat.id }, seat.id),
-        ...(seat.name && seat.name !== seat.id ? [h("span.sp-seat-role", {}, seat.name)] : []),
-        h("span.sp-pct", {}, share == null ? "" : `${Math.round(share * 100)}%`)),
+        ...role,
+        h("span.sp-pct", {}, pct)),
       ...(share == null ? [] : [h("span.s-track", {}, fill)]),
       h("ol.sp-cands", {}, ...candidates.map(candidateNode)));
+  }
+  function toggleExpand() {
+    state.expandAll = !state.expandAll;
+    try { localStorage.setItem(EXPAND_KEY, state.expandAll ? "1" : "0"); } catch { /* not remembered */ }
+    render();
   }
   function renderDetail(record) {
     const host = record.host ? cli(record.host) : L("未知宿主", "Unknown host");
@@ -69,8 +95,19 @@ window.SeatPicks = (() => {
         : record.outcome === "unavailable"
           ? node("sp-hub.solo", L("没有可用工位", "No seat was usable"))
           : node("sp-hub.solo", L("决策模型", "Decision model"), record.error?.code || L("未调用", "Not called"));
-    const seats = record.seats || [];
+    const seats = Logic.orderedSeats(record);
+    const hasCompact = seats.some(seat => !record.picked || seat.id !== record.picked);
+    let expandBar = null;
+    if (hasCompact) {
+      const btn = h("button.sp-expand", {
+        type: "button",
+        "aria-expanded": String(state.expandAll),
+      }, state.expandAll ? L("收起", "Collapse") : L("展开", "Expand"));
+      btn.addEventListener("click", toggleExpand);
+      expandBar = h("div.sp-detail-bar", {}, btn);
+    }
     ui.detail.replaceChildren(
+      ...(expandBar ? [expandBar] : []),
       h("div.sp-flow", {},
         node("sp-boss", host, [MODES()[record.mode] || record.mode, ACCESS()[record.access] || record.access].filter(Boolean).join(" · "), record.host ? AN.hostTile(record.host) : null),
         h("span.sp-edge", { "aria-hidden": "true" }),
@@ -119,7 +156,7 @@ window.SeatPicks = (() => {
     renderCounts();
     renderList();
     const record = current();
-    const sig = record ? record.id : "";
+    const sig = record ? `${record.id}|${state.expandAll ? 1 : 0}` : "";
     if (ui.detailSig !== sig) {
       ui.detailSig = sig;
       if (record) renderDetail(record); else ui.detail.replaceChildren();

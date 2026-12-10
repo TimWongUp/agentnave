@@ -71,6 +71,25 @@ test("rerouted is true only when the picked seat has a skipped candidate ordered
   assert.equal(logic.rerouted({ outcome: "failed", picked: null, seats: [] }), false);
 });
 
+test("orderedSeats puts the picked seat first and sorts the rest by probability descending", () => {
+  const mk = (id, probability) => ({ id, probability, candidates: [] });
+  assert.deepEqual(
+    logic.orderedSeats({
+      picked: "low",
+      seats: [mk("a", 0.2), mk("b", 0.5), mk("low", 0.1), mk("tie1", 0.2), mk("none", null)],
+    }).map(s => s.id),
+    ["low", "b", "a", "tie1", "none"],
+  );
+  // Without a picked seat (unavailable/failed), probability descending then config order.
+  assert.deepEqual(
+    logic.orderedSeats({
+      picked: null,
+      seats: [mk("first", null), mk("second", 0.3), mk("third", null), mk("fourth", 0.7)],
+    }).map(s => s.id),
+    ["fourth", "second", "first", "third"],
+  );
+});
+
 test("step list covers picked, solo-seat, unavailable and failed records in both languages", () => {
   const resetAt = new Date(2026, 11, 12, 7, 1).getTime();
   const rerouted = {
@@ -160,7 +179,11 @@ test("the 打分 | 选位 switch remembers the last choice and loads seat-picks 
         outcome: "picked", error: null, picked: "worker-easy", rerouted: true,
         seats: [
           {
-            id: "worker-easy", name: "通用执行", probability: 0.72,
+            id: "worker-hard", name: "疑难排查", probability: 0.12,
+            candidates: [cand("codex", "gpt-6.2-sol", "skipped", { reason: "cooldown" }), cand("claude", "claude-opus-5-5", "backup")],
+          },
+          {
+            id: "worker-easy", name: "通用执行", probability: 0.6,
             candidates: [
               cand("codex", "gpt-6.1-terra", "skipped", { reason: "quota exhausted (weekly) until 2026-12-11T23:01:00Z", resets_at: resetAt }),
               cand("claude", "claude-sonnet-5-5", "first"),
@@ -201,13 +224,33 @@ test("the 打分 | 选位 switch remembers the last choice and loads seat-picks 
   assert.equal(items.length, 3);
   assert.equal(items[0].getAttribute("aria-current"), "true");
   assert.match(p.document.querySelector(".sp-hub").textContent, /gemini.*gemini-decision-1/);
+  // Seats are ordered picked first, then probability descending; only picked is expanded.
+  const seatNodes = p.document.querySelectorAll(".sp-seat");
+  assert.deepEqual(seatNodes.map(s => s.querySelector("b").textContent), ["worker-easy", "worker-medium", "worker-hard"]);
+  assert.deepEqual(seatNodes.map(s => s.hasAttribute("data-compact")), [false, true, true]);
+  assert.equal(seatNodes[1].querySelector(".sp-skip-count"), null);
+  assert.equal(seatNodes[2].querySelector(".sp-skip-count").textContent, "跳过 1");
+  assert.equal(p.document.querySelectorAll(".sp-cand").length, 2);
   assert.match(p.document.querySelector('.sp-cand[data-status="skipped"] .sp-cand-why').textContent, /12-12 07:01 恢复/);
   assert.equal(p.document.querySelector('.sp-cand[data-status="first"] .sp-tag').textContent, "先派");
   assert.equal(p.document.querySelectorAll(".sp-steps li").length, 3);
 
+  // Expand all seats and verify persistence across reopen.
+  const expand = p.document.querySelector(".sp-expand");
+  assert.equal(expand.textContent, "展开");
+  expand.emit("click");
+  assert.equal(storage.get("agentnave.seat-picks.expand"), "1");
+  assert.equal(p.document.querySelector(".sp-expand").textContent, "收起");
+  assert.equal(p.document.querySelectorAll('.sp-seat[data-compact="1"]').length, 0);
+  assert.equal(p.document.querySelectorAll(".sp-cand").length, 5);
+  p.document.querySelector(".sp-expand").emit("click");
+  assert.equal(storage.get("agentnave.seat-picks.expand"), "0");
+  assert.equal(p.document.querySelectorAll('.sp-seat[data-compact="1"]').length, 2);
+
   // Click solo-seat and failed records.
   items[1].emit("click");
   assert.match(p.document.querySelector(".sp-hub.solo").textContent, /只有一个可用工位/);
+  assert.equal(p.document.querySelector(".sp-expand"), null);
   items[2].emit("click");
   assert.equal(p.document.querySelector(".sp-raw").textContent, "timeout: 503 overloaded");
 
@@ -259,10 +302,20 @@ test("empty state and preview mock render cleanly for seat picks", async () => {
   const mockPopulated = await openMock("", "zh");
   assert.equal(mockPopulated.document.querySelectorAll(".sp-item").length, 6);
   assert.equal(mockPopulated.document.querySelector(".sp-item").dataset.id, "p6");
+  // p6 has 7 seats: picked worker-easy is first and expanded, the other 6 are compact in probability order.
+  assert.deepEqual(
+    mockPopulated.document.querySelectorAll(".sp-seat").map(s => s.querySelector("b").textContent),
+    ["worker-easy", "worker-medium", "worker-hard", "review-main", "review-quick", "review-verify", "research"],
+  );
+  assert.equal(mockPopulated.document.querySelectorAll('.sp-seat[data-compact="1"]').length, 6);
+  assert.equal(mockPopulated.document.querySelector('.sp-seat[data-compact="1"] .sp-skip-count').textContent, "跳过 1");
   // p6 has skipped before first, so it is marked rerouted.
   assert.equal(mockPopulated.document.querySelector(".sp-item .sp-mark").getAttribute("data-tone"), "rerouted");
-  // p3 is unavailable with all candidates skipped.
+  // p3 is unavailable: all seats stay compact when collapsed, with skip count and steps explaining why.
   mockPopulated.document.querySelector('.sp-item[data-id="p3"]').emit("click");
+  assert.equal(mockPopulated.document.querySelectorAll('.sp-seat[data-compact="1"]').length, 1);
+  assert.equal(mockPopulated.document.querySelector('.sp-seat .sp-skip-count').textContent, "跳过 2");
+  mockPopulated.document.querySelector(".sp-expand").emit("click");
   assert.equal(mockPopulated.document.querySelectorAll('.sp-seat[data-all-skipped="1"]').length, 1);
   assert.match(mockPopulated.document.querySelector(".sp-hub.solo").textContent, /没有可用工位/);
 });

@@ -1276,8 +1276,13 @@ All checks passed!
     const base = { version: 1, host: "claude", mode: "agn", access: "write", decider: { source: "gemini", model: "gemini-decision-1" }, outcome: "picked", error: null };
     const records = [
       { ...base, id: "p6", at: now - 2 * min, mode: "t3", task: "Implement a small Python refactor in the service and add a test.", picked: "worker-easy", rerouted: true, seats: [
-        { id: "worker-easy", name: "通用执行", probability: 0.5293, candidates: [quota("codex", "gpt-6.1-terra", 44), cand("acpRegistry", "deepseek-v4.1-flash", "first", { instance: "acpRegistry_codebuddy_code", effort: null }), cand("claude", "claude-sonnet-5-5", "backup", { instance: "claudeAgent" })] },
-        { id: "worker-medium", name: "通用执行", probability: 0.4401, candidates: [cand("claude", "claude-opus-5-5", "backup", { instance: "claudeAgent_claude_work", effort: "medium" })] },
+        { id: "worker-hard", name: "疑难排查", probability: 0.14, candidates: [quota("codex", "gpt-6.2-sol", 18), cand("claude", "claude-opus-5-5", "backup", { instance: "claudeAgent_claude_work", effort: "high" })] },
+        { id: "worker-medium", name: "通用执行", probability: 0.25, candidates: [cand("claude", "claude-opus-5-5", "backup", { instance: "claudeAgent_claude_work", effort: "medium" })] },
+        { id: "worker-easy", name: "通用执行", probability: 0.42, candidates: [quota("codex", "gpt-6.1-terra", 44), cand("acpRegistry", "deepseek-v4.1-flash", "first", { instance: "acpRegistry_codebuddy_code", effort: null }), cand("claude", "claude-sonnet-5-5", "backup", { instance: "claudeAgent" })] },
+        { id: "review-main", name: "主评审", probability: 0.09, candidates: [cand("codex", "gpt-6.2-sol", "backup")] },
+        { id: "review-quick", name: "快审", probability: 0.05, candidates: [cand("claude", "claude-sonnet-5-5", "backup")] },
+        { id: "review-verify", name: "复核", probability: 0.03, candidates: [cand("claude", "claude-sonnet-5-5", "backup")] },
+        { id: "research", name: "调研", probability: 0.02, candidates: [cand("claude", "claude-sonnet-5-5", "backup")] },
       ] },
       { ...base, id: "p5", at: now - 18 * min, access: "read", task: "Review the tray route for path confinement", picked: "review-main", rerouted: false, seats: [
         { id: "review-main", name: "评审", probability: 0.71, candidates: [cand("codex", "gpt-6.2-sol", "first"), cand("claude", "claude-opus-5-5", "backup", { account: "work" })] },

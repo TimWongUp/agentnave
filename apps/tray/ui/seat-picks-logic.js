@@ -29,6 +29,17 @@ window.SeatPickLogic = (() => {
   const pickedSeat = record => (record.picked ? (record.seats || []).find(seat => seat.id === record.picked) || null : null);
   const pickedCandidate = record => (pickedSeat(record)?.candidates || []).find(candidate => candidate.status === "first") || null;
 
+  // Ordered seats for display: picked seat first (if any), then the rest by probability descending,
+  // preserving configured order when probabilities tie or are absent.
+  function orderedSeats(record) {
+    const seats = record?.seats || [];
+    const prob = seat => (typeof seat?.probability === "number" && Number.isFinite(seat.probability) ? seat.probability : -1);
+    return seats
+      .map((seat, index) => ({ seat, index, picked: Boolean(record?.picked && seat?.id === record.picked) }))
+      .sort((a, b) => Number(b.picked) - Number(a.picked) || prob(b.seat) - prob(a.seat) || a.index - b.index)
+      .map(item => item.seat);
+  }
+
   // Rerouted when the picked seat has at least one skipped candidate ordered before its first candidate.
   function rerouted(record) {
     if (record?.outcome !== "picked") return false;
@@ -60,7 +71,7 @@ window.SeatPickLogic = (() => {
       out.push(...skipLines(seat?.candidates || []));
       out.push({ kind: "pick", text: L(`选中 ${record.picked}${first ? ` · ${candidateName(first, cli)}` : ""}`, `Picked ${record.picked}${first ? ` · ${candidateName(first, cli)}` : ""}`) });
     } else if (record.outcome === "unavailable") {
-      for (const seat of seats) out.push(...skipLines(seat.candidates || []).map(step => ({ ...step, text: `${seat.id} · ${step.text}` })));
+      for (const seat of orderedSeats(record)) out.push(...skipLines(seat.candidates || []).map(step => ({ ...step, text: `${seat.id} · ${step.text}` })));
       out.push({ kind: "fail", text: L("没有可用的候选", "No candidate was available") });
     } else {
       out.push({ kind: "fail", text: L("决策模型调用失败", "The decision model call failed"), raw: [record.error?.code, record.error?.message].filter(Boolean).join(": ") || null });
@@ -68,5 +79,5 @@ window.SeatPickLogic = (() => {
     return out;
   }
 
-  return { stamp, resetLabel, reasonText, blockedText, candidateName, deciderName, pickedSeat, pickedCandidate, rerouted, steps };
+  return { stamp, resetLabel, reasonText, blockedText, candidateName, deciderName, pickedSeat, pickedCandidate, orderedSeats, rerouted, steps };
 })();

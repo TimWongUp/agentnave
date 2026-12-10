@@ -25,9 +25,13 @@
 .sp-picked[data-empty="1"] { color: var(--muted); font-weight: 500; }
 .sp-task { grid-column: 2 / 4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11.5px; }
 
-/* The open record: boss → decision model → seats */
+/* The open record: boss → decision model → seats (top-aligned so boss and hub sit on the first row) */
 .sp-detail { display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
-.sp-flow { display: grid; grid-template-columns: 128px 24px 148px 24px minmax(0, 1fr); align-items: center; }
+.sp-detail-bar { display: flex; justify-content: flex-end; margin-bottom: -6px; }
+.sp-expand { height: 24px; padding: 0 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--muted); font-size: 11.5px; font-weight: 550; }
+.sp-expand:hover:enabled { color: var(--ink); border-color: var(--muted); }
+.sp-expand[aria-expanded="true"] { color: var(--ink); border-color: var(--line-strong); }
+.sp-flow { display: grid; grid-template-columns: 128px 24px 148px 24px minmax(0, 1fr); align-items: start; }
 .sp-node { display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 0; padding: 12px 8px 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); text-align: center; }
 .sp-node b { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-size: 13px; font-weight: 600; }
 .sp-node small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11px; }
@@ -35,18 +39,23 @@
 .sp-hub { border-color: var(--ink); box-shadow: 0 0 0 4px var(--seg-track); }
 .sp-hub.solo { border-style: dashed; border-color: var(--line-strong); box-shadow: none; }
 .sp-hub.solo b { white-space: normal; color: var(--muted); font-weight: 550; }
-.sp-edge { height: 0; border-top: 1.5px solid var(--line-strong); }
+.sp-edge { height: 0; margin-top: 42px; border-top: 1.5px solid var(--line-strong); }
 .sp-edge.dashed { border-top-style: dashed; }
-.sp-seats { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.sp-none { color: var(--faint); }
+.sp-seats { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.sp-none { color: var(--faint); padding-top: 32px; }
 
 .sp-seat { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
 .sp-seat[data-picked="1"] { border-color: var(--accent); }
 .sp-seat[data-all-skipped="1"] { border-style: dashed; }
-.sp-seat-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.sp-seat[data-compact="1"] { padding: 6px 11px; }
+.sp-seat-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .sp-seat-head b { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-size: 12.5px; font-weight: 600; }
 .sp-seat-role { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11.5px; }
-.sp-pct { flex: none; width: 36px; margin-left: auto; color: var(--soft); font-size: 11.5px; text-align: right; }
+.sp-seat-meter { display: flex; align-items: center; gap: 8px; flex: none; margin-left: auto; }
+.sp-seat-meter .s-track { width: 72px; flex: none; }
+.sp-skip-count { flex: none; padding: 0 6px; border-radius: 99px; background: var(--seg-track); color: var(--warn); font-size: 10.5px; font-weight: 600; line-height: 17px; white-space: nowrap; }
+.sp-pct { flex: none; width: 34px; margin-left: auto; color: var(--soft); font-size: 11.5px; text-align: right; }
+.sp-seat-meter .sp-pct { margin-left: 0; }
 .sp-cands { display: flex; flex-direction: column; gap: 3px; margin: 0; padding: 0; list-style: none; }
 .sp-cand { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; column-gap: 6px; align-items: baseline; color: var(--soft); font-size: 12px; }
 .sp-cand-mark { font-size: 8px; line-height: 1; color: var(--muted); }
