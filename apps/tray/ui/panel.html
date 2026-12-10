@@ -19,7 +19,7 @@
 <script src="/panel/quota-format.js" defer></script>
 <script src="/panel/panel-quota.js" defer></script>
 <script src="/panel/seat-picks-logic.js" defer></script>
-<script src="/panel/panel-pick.js" defer></script>
+<script src="/panel/panel-decision.js" defer></script>
 </head>
 <body>
 <header class="top">
@@ -28,7 +28,7 @@
   <span class="top-end"></span>
 </header>
 <div id="quota" class="quota" hidden><span class="quota-label" data-en="Left">剩余</span><span id="quota-items" class="quota-items"></span><button id="quota-refresh" class="quota-refresh" type="button" aria-label="刷新额度" data-en-label="Refresh quota" title="刷新额度" data-en-title="Refresh quota"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16.5 10a6.5 6.5 0 1 1-2-4.7M16.5 3.5v3.3h-3.3"/></svg></button></div>
-<a id="pick" class="pick" hidden><span class="pick-label" data-en="Seat">选位</span><span id="pick-body" class="pick-body"></span></a>
+<div id="decision" class="decision" hidden><div class="decision-reel"><a id="decision-pick" class="decision-line"><span class="decision-label" data-en="Seat">选位</span><span id="decision-pick-body" class="decision-body"></span></a><a id="decision-score" class="decision-line"><span class="decision-label" data-en="Score">打分</span><span id="decision-score-body" class="decision-body"></span></a></div></div>
 <div id="provider-health-alert" class="provider-health-alert" hidden><a class="provider-health-lines" href="/settings/#members"></a><button class="provider-health-close" type="button" aria-label="关闭" data-en-label="Close" title="关闭" data-en-title="Close">×</button></div>
 <div id="notices" class="notices"></div>
 <main id="scroll">

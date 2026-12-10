@@ -400,3 +400,20 @@ fn an_unchanged_folder_answers_from_the_last_read_and_an_append_is_seen() {
     assert_eq!(ids(&cached(root.path())), ["two", "one"]);
     assert_eq!(signature(root.path()).len(), 1);
 }
+
+#[test]
+fn the_decision_mode_is_on_when_the_preset_or_any_boss_uses_it() {
+    let root = tempfile::tempdir().unwrap();
+    let orchestration = |body: Value| {
+        fs::write(root.path().join("orchestration.json"), body.to_string()).unwrap();
+    };
+    assert!(!decision_mode(root.path()));
+    orchestration(json!({"version": 1, "preset": "decision"}));
+    assert!(decision_mode(root.path()));
+    orchestration(json!({"version": 1, "preset": "off", "apps": {"codex": "split"}}));
+    assert!(!decision_mode(root.path()));
+    orchestration(
+        json!({"version": 1, "preset": "off", "apps": {"codex": "split", "claude": "decision"}}),
+    );
+    assert!(decision_mode(root.path()));
+}

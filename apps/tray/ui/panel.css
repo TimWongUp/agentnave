@@ -230,23 +230,24 @@ html[lang^="en"] .room-row { grid-template-columns: minmax(0, 1fr) 108px; }
 .quota-refresh:hover { background: var(--hover); color: var(--ink); }
 .quota-refresh svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 
-/* ---- seat-pick strip: the newest pick, live (ADR-0150 §5) ---- */
-.pick { flex: none; display: flex; align-items: center; gap: 10px; margin: 0 10px 8px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 10px; color: var(--soft); font-size: 12px; text-decoration: none; cursor: pointer; }
-.pick[hidden] { display: none; }
-.pick:hover { background: var(--hover); }
-.pick-label { flex: none; padding-right: 10px; border-right: 1px solid var(--line); }
-.pick-body { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; overflow: hidden; white-space: nowrap; }
-.pick-body b { flex: none; color: var(--ink); font-weight: 600; }
-.pick-body b + .avatar, .pick-body b + .host-letter { margin-left: 4px; }
-.pick-body .avatar, .pick-body .host-letter { flex: none; width: 16px; height: 16px; border-radius: 4px; }
-.pick-body .host-letter { display: inline-grid; place-items: center; background: var(--seg-track); font-size: 10px; font-weight: 600; }
-.pick-body .cli-mark > img { width: 100%; height: 100%; }
-.pick-who { flex: none; color: var(--ink); }
-.pick-body code { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-family: var(--mono); font-size: 11px; }
-.pick-note { color: var(--muted); }
-.pick[data-tone="running"] .pick-note { color: var(--run); }
-.pick[data-tone="running"] .pick-label { color: var(--run); }
-.pick[data-tone="failed"] .pick-note { color: var(--bad); }
-.pick.fresh { animation: pick-fresh .9s ease-out; }
-@keyframes pick-fresh { 0% { border-color: var(--run); box-shadow: 0 0 0 3px color-mix(in srgb, var(--run) 25%, transparent); } }
-@media (prefers-reduced-motion: reduce) { .pick.fresh { animation: none; } }
+/* ---- decision-model strip: the newest seat pick and scoring task, taking turns (ADR-0150 §5) ---- */
+.decision { flex: none; height: 32px; margin: 0 10px 8px; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; font-size: 12px; color: var(--soft); }
+.decision[hidden] { display: none; }
+.decision-reel { transition: transform .45s cubic-bezier(.3, 0, .2, 1); }
+.decision[data-shown="score"] .decision-reel { transform: translateY(-32px); }
+.decision-line { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 12px; color: inherit; text-decoration: none; cursor: pointer; }
+.decision-line:hover { background: var(--hover); }
+.decision-label { flex: none; padding-right: 10px; border-right: 1px solid var(--line); }
+.decision-body { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; overflow: hidden; white-space: nowrap; }
+.decision-body b { flex: none; color: var(--ink); font-weight: 600; }
+.decision-body b + .avatar, .decision-body b + .host-letter { margin-left: 4px; }
+.decision-body .avatar, .decision-body .host-letter { flex: none; width: 16px; height: 16px; border-radius: 4px; }
+.decision-body .host-letter { display: inline-grid; place-items: center; background: var(--seg-track); font-size: 10px; font-weight: 600; }
+.decision-body .cli-mark > img { width: 100%; height: 100%; }
+.decision-who { flex: none; color: var(--ink); }
+.decision-body code { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-family: var(--mono); font-size: 11px; }
+.decision-count { flex: none; color: var(--ink); font-variant-numeric: tabular-nums; }
+.decision-note { color: var(--muted); }
+.decision-line[data-tone="running"] .decision-note, .decision-line[data-tone="running"] .decision-label { color: var(--run); }
+.decision-line[data-tone="failed"] .decision-note { color: var(--bad); }
+@media (prefers-reduced-motion: reduce) { .decision-reel { transition: none; } }

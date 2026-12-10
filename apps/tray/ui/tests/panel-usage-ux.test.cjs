@@ -336,40 +336,49 @@ test("the panel's quota strip shows each CLI's tightest pooled share left and re
   assert.deepEqual(posts, ["/app/usage/quota/refresh"]);
 });
 
-// ---------------------------------------------------------------- seat-pick strip
-test("the panel's seat-pick strip follows the newest pick live: scoring, then the seat and model", async () => {
+// ---------------------------------------------------------------- decision-model strip
+test("the panel's decision strip shows only in decision mode and turns between the newest pick and scoring task", async () => {
   const { h, document, elements } = dom();
   const answers = [];
   const window = {};
+  let again = null;
   const AN = {
     h, L: (zh) => zh, href: (path) => path, cliName: (p) => ({ claude: "Claude Code" })[p] || p,
     hostTile: (p) => h(`span.avatar.${p}`), isHidden: () => false, onVisibility: (fn) => { again = fn; },
     load: (path) => new Promise((resolve) => answers.push({ path, resolve })),
   };
-  let again = null;
   const context = vm.createContext({ AN, window, document, Date, localStorage: { setItem() {} }, setTimeout: () => 0, clearTimeout() {} });
   vm.runInContext(source("seat-picks-logic.js"), context);
   context.SeatPickLogic = window.SeatPickLogic;
-  vm.runInContext(source("panel-pick.js"), context);
+  vm.runInContext(source("panel-decision.js"), context);
+  const answer = async (picks, scores) => {
+    const [a, b] = answers.splice(0, 2);
+    assert.deepEqual([a.path, b.path], ["/app/seat-picks", "/app/scores"]);
+    a.resolve(picks); b.resolve(scores);
+    await flush(); await flush();
+  };
   const seat = { id: "explorer-easy", name: "通用探索", kind: "explorer", probability: 0.9,
     candidates: [{ provider: "claude", instance: null, model: "claude-sonnet-5-5", effort: "high", account: null, status: "first", reason: null, resets_at: null, by: null }] };
   const base = { id: "a", at: Date.now(), host: "claude", mode: "t3", access: "read", task: "t", decider: { source: "gemini", model: "gemini-x" }, error: null };
-  answers[0].resolve({ records: [{ ...base, outcome: "running", picked: null, seats: [{ ...seat, candidates: [{ ...seat.candidates[0], status: "backup" }] }] }] });
-  await flush(); await flush();
-  const strip = elements.get("pick");
-  assert.equal(strip.hidden, false);
-  assert.equal(strip.getAttribute("href"), "/score/");
-  assert.equal(strip.dataset.tone, "running");
-  assert.match(text(elements.get("pick-body")), /gemini-x\|打分中…$/);
-  again();
-  answers[1].resolve({ records: [{ ...base, outcome: "picked", picked: "explorer-easy", seats: [seat] }] });
-  await flush(); await flush();
-  assert.equal(strip.dataset.tone, "picked");
-  assert.equal(text(elements.get("pick-body")), "通用探索 · 简单||Claude Code|claude-sonnet-5-5 · high");
-  again();
-  answers[2].resolve({ records: [] });
-  await flush(); await flush();
+  const task = { score_id: "score-000000000001", status: "running", source: { provider: "gemini", model: "gemini-y" }, total: 40, completed: 12 };
+  const strip = elements.get("decision");
+  // No boss uses the decision model: nothing shows.
+  await answer({ records: [], decision_mode: false }, { tasks: [] });
   assert.equal(strip.hidden, true);
+  // On: the scoring line runs, so it holds the strip.
+  again();
+  await answer({ records: [{ ...base, outcome: "picked", picked: "explorer-easy", seats: [seat] }], decision_mode: true }, { tasks: [task] });
+  assert.equal(strip.hidden, false);
+  assert.equal(text(elements.get("decision-pick-body")), "通用探索 · 简单||Claude Code|claude-sonnet-5-5 · high");
+  assert.equal(text(elements.get("decision-score-body")), "|gemini-y|12/40|打分中…");
+  assert.equal(elements.get("decision-score").dataset.tone, "running");
+  assert.equal(strip.dataset.shown, "score");
+  // A pick that starts scoring too: both run, and the one that just changed comes up.
+  again();
+  await answer({ records: [{ ...base, id: "b", outcome: "running", picked: null, seats: [seat] }], decision_mode: true }, { tasks: [task] });
+  assert.equal(strip.dataset.shown, "pick");
+  assert.match(text(elements.get("decision-pick-body")), /gemini-x\|打分中…$/);
+  assert.equal(elements.get("decision-pick").getAttribute("href"), "/score/");
 });
 
 test("a pooled window's next reset is one that gives something back, and only with several accounts in it", () => {

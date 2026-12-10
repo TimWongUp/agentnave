@@ -1312,7 +1312,7 @@ All checks passed!
     records.unshift({ ...base, id: `live-${cycle}`, at: cycle * 14e3 + (done ? 5e3 : 0), mode: "t3", task: "Add a retry banner to the settings page",
       outcome: !done ? "running" : fails ? "failed" : "picked", picked: done && !fails ? "worker-medium" : null, rerouted: done && !fails,
       error: done && fails ? { code: "network", message: "Gemini did not answer in 20 s" } : null, seats: liveSeats(done && !fails) });
-    return { records, counts: { picks: 42, rerouted: 7, failed: 2 }, skipped: 0, truncated: false };
+    return { records, counts: { picks: 42, rerouted: 7, failed: 2 }, skipped: 0, truncated: false, decision_mode: true };
   }
 
   async function mockFetch(path) {

@@ -452,9 +452,9 @@ fn panel_asset(resource: &str) -> Response {
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/panel-quota.js").to_vec(),
         ),
-        "panel-pick.js" => Response::ok(
+        "panel-decision.js" => Response::ok(
             "text/javascript; charset=utf-8",
-            include_bytes!("../../ui/panel-pick.js").to_vec(),
+            include_bytes!("../../ui/panel-decision.js").to_vec(),
         ),
         "seat-picks-logic.js" => Response::ok(
             "text/javascript; charset=utf-8",
