@@ -9,41 +9,34 @@ const bodies = (page, path) => page.posts(path).map((request) => plain(request.b
 const bot = (id, name, extra = {}) => ({
   id, name, description: "简介", provider: "claude", account: "c1", model: "opus", effort: null, dir: `/bots/${id}`,
   profile_limit_bytes: 8192, log_window_bytes: null, references: ["/notes.md"], persona_filename: "CLAUDE.md",
-  persona_text: "# 严格评审\n细节", dir_exists: true, pending_count: 0, dream_needed: false, ...extra,
+  persona_text: "# 严格评审\n细节", dir_exists: true, memory: true, ...extra,
 });
 const botsView = (extra = {}) => ({
   preview: false, memory_root: "/home/.agentnave-bots", bots_error: null, rooms_error: null,
   clean_accounts: [{ id: "c1", provider: "claude", label: "干净 Claude", dir: "/a/c1" }],
   models_by_provider: { claude: ["opus"], codex: [], antigravity: [] },
-  bots: [bot("reviewer", "老王", { pending_count: 1, dream_needed: true }), bot("coder", "小码")],
-  shared_pending_count: 1, shared_dream_needed: false,
+  bots: [bot("reviewer", "老王"), bot("coder", "小码")],
   rooms: [{ id: "squad", kind: "group", title: "小队", bots: ["reviewer", "coder"], lead_bot: "reviewer", cwd: null, access: "read", conversation_id: null }],
   ...extra,
 });
 
 // ---------------------------------------------------------------- settings
 async function settings(routes = {}) {
-  const pending = (id, source_bot, extra = {}) => ({ id, source_bot, scope: "private", tier: "log", action: "write", text: `提议 ${id}`, created_at: "2026-12-01T00:00:00Z", status: "pending", ...extra });
   const page = createPage({
     "/app/bots": botsView(),
-    "/app/bots/memory": (_, url) => {
-      const shared = url.includes("scope=shared");
-      return {
-        profile: "档案", profile_sha: "sha-1", profile_bytes: 6, profile_limit_bytes: 4096, dream_needed: !shared,
-        facts: [{ date: "2026-12-01", fact_id: "f-1", text: "事实一", file: "a" }],
-        pending: shared ? [pending("p-s", "coder", { scope: "shared" })] : [pending("p-1", "reviewer", { tier: "profile" }), pending("done", "reviewer", { status: "approved" })],
-        updates: [{ created_at: "2026-12-01T00:00:00Z", summary: "合并重复" }], export_prompt: "导出五类记忆",
-      };
+    "/app/bots/memory": {
+      bot: "reviewer", profile: "档案", profile_sha: "sha-1", profile_bytes: 6, profile_limit_bytes: 4096,
+      facts: [{ date: "2026-12-01", fact_id: "f-1", text: "事实一", file: "a" }], export_prompt: "导出五类记忆", import_job: null,
     },
+    "/app/bots/memory/recall": { matches: [{ date: "2026-12-02", fact_id: "f-2", text: "命中的事实" }] },
+    "/app/memory/l0": { root: "/home/.agentnave-bots", text: "# 身份\n- [stated] 测试用户" },
     "/app/bots/save": { ok: true }, "/app/bots/delete": { ok: true, removed_dir: false },
     "/app/bots/rooms/save": (body) => ({ ok: true, room: { ...body, conversation_id: null } }),
-    "/app/bots/memory/resolve": { ok: true }, "/app/bots/memory/save-profile": { ok: true },
-    "/app/bots/memory/promote": { ok: true, result: { created: ["f-1"], already_in_shared: [], skipped_sensitive: [], missing: [] } },
-    "/app/bots/memory/import": { ok: true, invocation_id: "i" }, "/app/bots/memory/dream": { ok: true, invocation_id: "d" },
+    "/app/bots/memory/save-profile": { ok: true, profile_sha: "sha-2" },
+    "/app/bots/memory/import": { ok: true, invocation_id: "i" }, "/app/bots/memory/dismiss-import": { ok: true },
     ...routes,
   });
   const root = page.add("div", { id: "bots-settings" });
-  const badge = page.add("span", { id: "bots-pending-badge", hidden: "" });
   page.load("bots-settings.js");
   const api = page.context.window.AgentNaveBotsSettings;
   await api.load();
@@ -54,14 +47,13 @@ async function settings(routes = {}) {
     $(selector).click();
     await settle();
   };
-  return { ...page, api, root, badge, $, click };
+  return { ...page, api, root, $, click };
 }
 
 test("bots are listed, and a new one is saved with the ID that follows its name and shows its folder", async () => {
   const page = await settings();
   assert.equal(page.root.querySelectorAll(".bot-card").length, 3); // two bots and the steward's setup card
   assert.equal(page.root.querySelector(".bot-persona").textContent, "严格评审");
-  assert.equal(page.badge.hidden, false);
   await page.click(".bot-new");
   page.$("dialog [name=name]").type("Doc Writer");
   assert.equal(page.$("dialog [name=id]").value, "doc-writer");
@@ -73,7 +65,7 @@ test("bots are listed, and a new one is saved with the ID that follows its name 
   await page.click(".bot-dialog-ok");
   assert.deepEqual(bodies(page, "/app/bots/save"), [{
     id: "doc-writer", description: "写文档", provider: "claude", account: "c1", model: "opus",
-    persona_text: "", team: [], name: "Doc Writer",
+    persona_text: "", team: [], memory: true, name: "Doc Writer",
   }]);
   assert.equal(page.posts("/app/bots/save")[0].action, "1");
   assert.equal(page.api.hasDrafts(), false);
@@ -146,65 +138,90 @@ test("without a clean account the page points at the employees section", async (
   assert.equal(page.context.location.hash, "members");
 });
 
-test("chat makes the direct room once and opens it; discussing a proposal prefills the draft", async () => {
+test("chat makes the direct room once and opens it", async () => {
   const page = await settings();
   await page.click('.bot-card[data-bot="reviewer"] .bot-chat');
   assert.deepEqual(bodies(page, "/app/bots/rooms/save"), [{ id: "dm-reviewer", kind: "direct", title: "老王", bots: ["reviewer"] }]);
   assert.equal(page.context.location.href, "/chat/?botRoom=dm-reviewer");
-  await page.click(".bot-discuss"); // the shared page's proposal came from 小码
-  assert.equal(page.context.location.href, `/chat/?botRoom=dm-coder&draft=${encodeURIComponent("提议 p-s")}`);
 });
 
-test("proposals are approved or rejected in their own scope, and facts promote to shared", async () => {
+test("a bot's memory switch is saved with the bot and shown on its card", async () => {
+  const page = await settings({ "/app/bots": botsView({ bots: [bot("reviewer", "老王"), bot("coder", "小码", { memory: false })] }) });
+  assert.doesNotMatch(page.$('.bot-card[data-bot="reviewer"] .bot-meta').textContent, /通用记忆已关/);
+  assert.match(page.$('.bot-card[data-bot="coder"] .bot-meta').textContent, /通用记忆已关/);
+  await page.click('.bot-card[data-bot="reviewer"] .bot-edit');
+  assert.equal(page.$("dialog [name=memory]").checked, true);
+  page.$("dialog [name=memory]").check(false);
+  await page.click(".bot-dialog-ok");
+  assert.equal(bodies(page, "/app/bots/save")[0].memory, false);
+  await page.click('.bot-card[data-bot="coder"] .bot-edit');
+  assert.equal(page.$("dialog [name=memory]").checked, false);
+  await page.click(".bot-dialog-ok");
+  assert.equal(bodies(page, "/app/bots/save")[1].memory, false);
+});
+
+test("the general memory page is read-only: the memory root and the L0 text, or an empty state", async () => {
   const page = await settings();
-  await page.click(".bot-approve");
+  assert.equal(page.$(".bot-general").hidden, false);
+  assert.equal(page.$(".bot-memory-body").hidden, true);
+  assert.equal(page.$(".bot-general code").textContent, "/home/.agentnave-bots");
+  assert.match(page.$(".bot-l0 pre").textContent, /测试用户/);
+  assert.equal(page.$(".bot-general textarea"), null);
+  assert.equal(page.$(".bot-general button"), null);
+  assert.deepEqual(page.posts().map((request) => request.path), []);
   await page.click('[data-target="reviewer"]');
-  assert.equal(page.root.querySelectorAll(".bot-pending-item").length, 1);
-  await page.click(".bot-reject");
-  assert.deepEqual(bodies(page, "/app/bots/memory/resolve"), [
-    { scope: "shared", item_id: "p-s", decision: "approve" },
-    { scope: "private", bot: "reviewer", item_id: "p-1", decision: "reject" },
-  ]);
-  assert.equal(page.$(".bot-promote").disabled, true);
-  page.$('[data-fact="f-1"] input').check();
-  await page.click(".bot-promote");
-  assert.deepEqual(bodies(page, "/app/bots/memory/promote"), [{ bot: "reviewer", fact_ids: ["f-1"] }]);
+  assert.equal(page.$(".bot-general").hidden, true);
+  assert.equal(page.$(".bot-memory-body").hidden, false);
+  const empty = await settings({ "/app/memory/l0": { root: "/home/.agentnave-bots", text: null } });
+  assert.equal(empty.$(".bot-l0 pre"), null);
+  assert.match(empty.$(".bot-l0").textContent, /暂无通用记忆/);
 });
 
 test("an edited profile is a draft until saved against the version it started from", async () => {
   const page = await settings();
+  await page.click('[data-target="reviewer"]');
   page.$(".bot-profile").type("新档案");
   assert.equal(page.api.hasDrafts(), true);
   assert.equal(page.$(".bot-usage").textContent, "9 B / 4 KB");
+  await page.click('[data-target="coder"]');
+  await page.click('[data-target="_general"]');
   await page.click('[data-target="reviewer"]');
-  await page.click('[data-target="_shared"]');
   assert.equal(page.$(".bot-profile").value, "新档案");
   await page.click(".bot-save-profile");
-  assert.deepEqual(bodies(page, "/app/bots/memory/save-profile"), [{ scope: "shared", profile: "新档案", expected_profile_sha: "sha-1" }]);
+  assert.deepEqual(bodies(page, "/app/bots/memory/save-profile"), [{ bot: "reviewer", profile: "新档案", expected_profile_sha: "sha-1" }]);
   assert.equal(page.api.hasDrafts(), false);
 });
 
-test("import copies the export prompt and sends the paste; Dream runs for the open page", async () => {
+test("a bot's facts are listed newest first and searched by recall", async () => {
+  const page = await settings();
+  await page.click('[data-target="reviewer"]');
+  assert.deepEqual(page.root.querySelectorAll(".bot-fact").map((node) => node.textContent), ["2026-12-01事实一"]);
+  page.$(".bot-recall").type("命中");
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  await settle();
+  assert.deepEqual(page.root.querySelectorAll(".bot-fact").map((node) => node.textContent), ["2026-12-02命中的事实"]);
+});
+
+test("import copies the export prompt and sends the paste for the bot alone, without a scope", async () => {
   const page = await settings();
   await page.click('[data-target="reviewer"]');
   await page.click(".bot-import");
   await page.click(".bot-copy-prompt");
   assert.deepEqual(page.copied, ["导出五类记忆"]);
   assert.equal(page.$("dialog [name=raw_text]").getAttribute("maxlength"), "100000");
+  assert.equal(page.$("dialog [name=scope]"), null);
   assert.equal(page.$(".bot-dialog-ok").disabled, true);
   page.$("dialog [name=raw_text]").type("- 旧记忆");
   await page.click(".bot-dialog-ok");
-  assert.deepEqual(bodies(page, "/app/bots/memory/import"), [{ bot: "reviewer", scope: "private", raw_text: "- 旧记忆" }]);
-  assert.equal(page.$(".bot-dream").classList.contains("needed"), true);
-  await page.click(".bot-dream");
-  assert.deepEqual(bodies(page, "/app/bots/memory/dream"), [{ bot: "reviewer", scope: "private" }]);
-  assert.match(page.$(".bot-updates").textContent, /合并重复/);
+  assert.deepEqual(bodies(page, "/app/bots/memory/import"), [{ bot: "reviewer", raw_text: "- 旧记忆" }]);
 });
 
 test("a refused write shows the server's own words", async () => {
   const refuse = () => { throw { status: 403, error: "预览版只读" }; };
-  const page = await settings({ "/app/bots/memory/resolve": refuse, "/app/bots/delete": refuse });
-  await page.click(".bot-approve");
+  const page = await settings({ "/app/bots/memory/save-profile": refuse, "/app/bots/delete": refuse });
+  await page.click('[data-target="reviewer"]');
+  page.$(".bot-profile").type("新档案");
+  await page.click(".bot-save-profile");
   assert.equal(page.$(".bot-toast").textContent, "预览版只读");
   await page.click('.bot-card[data-bot="coder"] .bot-delete');
   await page.click(".bot-dialog-ok");
@@ -384,51 +401,17 @@ test("the sidebar lists rooms with their running dot and waiting count, and open
   assert.equal(page.rooms.nodes("没有这个").length, 0);
 });
 
-test("memory center renders Dream proposal for explicit approval and warns when folder is kept on delete", async () => {
+test("a failed import is shown on the bot's page and dismissed by its bot, and deleting warns when the folder is kept", async () => {
   const page = await settings({
-    "/app/bots/memory": () => ({
-      profile: "档案", profile_sha: "sha-shared", profile_bytes: 6, profile_limit_bytes: 4096, dream_needed: false,
-      facts: [{ date: "2026-12-01", fact_id: "f-00000001", text: "旧日志", file: "a" }],
-      pending: [], updates: [], export_prompt: "导出五类记忆",
-      dream_job: {
-        key: "shared",
-        scope: "shared",
-        bot: "reviewer",
-        target_dir: "/tmp/bots/_shared",
-        invocation_id: "inv-dream",
-        dream_id: "dream-1",
-        base_profile_sha: "sha-shared",
-        status: "ready",
-        new_profile: "- 精简后的全局档案\n",
-        forget_fact_ids: ["f-00000001"],
-        summary_text: "合并 2 条全局日志",
-      },
-      import_job: {
-        key: "shared",
-        scope: "shared",
-        bot: "reviewer",
-        invocation_id: "inv-import",
-        status: "failed",
-        error: "导入失败",
-      },
-    }),
-    "/app/bots/memory/apply-dream": { ok: true, profile_updated: true },
-    "/app/bots/memory/dismiss-import": { ok: true },
-    "/app/bots/delete": { ok: true, removed_dir: false },
+    "/app/bots/memory": {
+      bot: "reviewer", profile: "档案", profile_sha: "sha-1", profile_bytes: 6, profile_limit_bytes: 4096, facts: [], export_prompt: "导出五类记忆",
+      import_job: { bot: "reviewer", invocation_id: "inv-import", status: "failed", error: "导入失败" },
+    },
   });
-  assert.match(page.$(".bot-dream-preview").textContent, /精简后的全局档案/);
-  await page.click(".bot-dream-apply");
-  assert.deepEqual(bodies(page, "/app/bots/memory/apply-dream"), [{
-    scope: "shared",
-    new_profile: "- 精简后的全局档案\n",
-    fact_ids: ["f-00000001"],
-    summary_text: "合并 2 条全局日志",
-    expected_profile_sha: "sha-shared",
-    dream_id: "dream-1",
-    expected_dir: "/tmp/bots/_shared",
-  }]);
+  await page.click('[data-target="reviewer"]');
+  assert.match(page.$(".bot-jobs").textContent, /导入失败/);
   await page.click(".bot-import-dismiss");
-  assert.deepEqual(bodies(page, "/app/bots/memory/dismiss-import"), [{ scope: "shared" }]);
+  assert.deepEqual(bodies(page, "/app/bots/memory/dismiss-import"), [{ bot: "reviewer" }]);
   await page.click(".bot-delete");
   page.$("dialog.bot-dialog input[name=remove_dir]").check();
   await page.click("dialog.bot-dialog .bot-dialog-ok");

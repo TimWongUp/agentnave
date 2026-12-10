@@ -646,11 +646,7 @@ mod tests {
             ("POST", "/app/bots/rooms/cancel"),
             ("POST", "/app/bots/rooms/answer-prompt"),
             ("POST", "/app/bots/memory/save-profile"),
-            ("POST", "/app/bots/memory/resolve"),
-            ("POST", "/app/bots/memory/promote"),
             ("POST", "/app/bots/memory/import"),
-            ("POST", "/app/bots/memory/dream"),
-            ("POST", "/app/bots/memory/apply-dream"),
         ] {
             assert!(preview_refuses(true, method, path), "{method} {path}");
             assert!(!preview_refuses(false, method, path), "{method} {path}");

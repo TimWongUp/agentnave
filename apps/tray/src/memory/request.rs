@@ -14,10 +14,11 @@ pub(crate) fn request(
 ) -> Response {
     match (method, path) {
         ("GET", "/app/memory") => get_state(data_root, host_state),
+        ("GET", "/app/memory/l0") => get_l0(data_root, host_state),
         ("POST", "/app/memory/relocate") => with_payload(action, body, |payload| {
             relocate_root(data_root, host_state, &payload)
         }),
-        (_, "/app/memory") => Response::error(405, "此路由只接受 GET"),
+        (_, "/app/memory" | "/app/memory/l0") => Response::error(405, "此路由只接受 GET"),
         (_, "/app/memory/relocate") => Response::error(405, "此路由只接受 POST"),
         _ => Response::not_found(),
     }
@@ -54,6 +55,15 @@ fn get_state(data_root: &Path, host_state: &Mutex<Option<Hosts>>) -> Response {
         "bosses": bosses,
         "error": settings_state["error"],
         "memory_error": settings_state["memory_error"],
+    }))
+}
+
+/// The memory root and the L0 block the tray wrote for it, for the read-only general-memory page.
+fn get_l0(data_root: &Path, host_state: &Mutex<Option<Hosts>>) -> Response {
+    let (home, _) = home_and_connected(host_state);
+    Response::json(&json!({
+        "root": super::effective_root(data_root, &home),
+        "text": super::l0::read_l0_file(data_root),
     }))
 }
 

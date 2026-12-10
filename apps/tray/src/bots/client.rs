@@ -79,40 +79,12 @@ impl RoomRuntime {
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub(crate) struct DreamJob {
-    pub key: String,
-    pub scope: String,
-    pub bot: String,
-    pub target_dir: String,
-    pub invocation_id: String,
-    pub dream_id: Option<String>,
-    pub base_profile_sha: Option<String>,
-    pub backup: Option<String>,
-    pub status: String,
-    pub new_profile: Option<String>,
-    pub forget_fact_ids: Vec<String>,
-    pub summary_text: Option<String>,
-    pub error: Option<String>,
-    pub updated_at: String,
-}
-
-#[derive(Clone, Debug, Serialize)]
 pub(crate) struct ImportJob {
-    pub key: String,
-    pub scope: String,
     pub bot: String,
     pub invocation_id: String,
     pub status: String,
     pub error: Option<String>,
     pub updated_at: String,
-}
-
-pub(crate) fn memory_job_key(scope: &str, bot: Option<&str>) -> String {
-    if scope == "shared" {
-        "shared".to_owned()
-    } else {
-        format!("private:{}", bot.unwrap_or_default().trim())
-    }
 }
 
 pub(crate) struct SendOutcome {
@@ -136,7 +108,6 @@ impl Default for BotRuntime {
                 spawn_lock: Mutex::new(()),
                 in_flight_spawns: Mutex::new(Vec::new()),
                 rooms: Mutex::new(HashMap::new()),
-                dream_jobs: Mutex::new(HashMap::new()),
                 import_jobs: Mutex::new(HashMap::new()),
                 stopping: AtomicBool::new(false),
                 next_queue_id: AtomicU64::new(1),
@@ -151,7 +122,6 @@ struct BotRuntimeInner {
     spawn_lock: Mutex<()>,
     in_flight_spawns: Mutex<Vec<Arc<McpClient>>>,
     rooms: Mutex<HashMap<String, RoomRuntime>>,
-    dream_jobs: Mutex<HashMap<String, DreamJob>>,
     import_jobs: Mutex<HashMap<String, ImportJob>>,
     stopping: AtomicBool,
     next_queue_id: AtomicU64,
@@ -557,13 +527,11 @@ impl BotRuntime {
         app_data: Option<PathBuf>,
         tool_dirs: Option<ToolDirs>,
         bot_id: String,
-        scope: String,
         invocation_id: String,
     ) {
         if crate::PREVIEW || invocation_id.trim().is_empty() {
             return;
         }
-        let key = memory_job_key(&scope, Some(&bot_id));
         {
             let mut jobs = self
                 .inner
@@ -571,10 +539,8 @@ impl BotRuntime {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
             jobs.insert(
-                key.clone(),
+                bot_id.clone(),
                 ImportJob {
-                    key: key.clone(),
-                    scope: scope.clone(),
                     bot: bot_id.clone(),
                     invocation_id: invocation_id.clone(),
                     status: "running".to_owned(),
@@ -595,7 +561,7 @@ impl BotRuntime {
                 &manager_session_id,
             );
             let mut jobs = inner.import_jobs.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(job) = jobs.get_mut(&key)
+            if let Some(job) = jobs.get_mut(&bot_id)
                 && job.invocation_id == invocation_id
             {
                 match outcome {
@@ -613,130 +579,21 @@ impl BotRuntime {
         });
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn spawn_dream_wait(
-        &self,
-        root: PathBuf,
-        app_data: Option<PathBuf>,
-        tool_dirs: Option<ToolDirs>,
-        bot_id: String,
-        scope: String,
-        target_dir: String,
-        invocation_id: String,
-        dream_id: Option<String>,
-        base_profile_sha: Option<String>,
-        backup: Option<String>,
-    ) {
-        if crate::PREVIEW || invocation_id.trim().is_empty() {
-            return;
-        }
-        let key = memory_job_key(&scope, Some(&bot_id));
-        {
-            let mut jobs = self
-                .inner
-                .dream_jobs
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            jobs.insert(
-                key.clone(),
-                DreamJob {
-                    key: key.clone(),
-                    scope: scope.clone(),
-                    bot: bot_id.clone(),
-                    target_dir,
-                    invocation_id: invocation_id.clone(),
-                    dream_id,
-                    base_profile_sha,
-                    backup,
-                    status: "running".to_owned(),
-                    new_profile: None,
-                    forget_fact_ids: Vec::new(),
-                    summary_text: None,
-                    error: None,
-                    updated_at: crate::update::rfc3339(SystemTime::now()),
-                },
-            );
-        }
-        let inner = Arc::clone(&self.inner);
-        thread::spawn(move || {
-            let manager_session_id = format!("tray-bot-memory:{bot_id}");
-            let outcome = wait_for_task_output(
-                &inner,
-                &root,
-                app_data.as_deref(),
-                tool_dirs.as_ref(),
-                &invocation_id,
-                &manager_session_id,
-            );
-            let mut jobs = inner.dream_jobs.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(job) = jobs.get_mut(&key)
-                && job.invocation_id == invocation_id
-            {
-                match outcome {
-                    Ok(output) => match parse_dream_output(&output) {
-                        Some(parsed) => {
-                            // ADR-0144: never silently overwrite PROFILE.md or shared memory;
-                            // stage the parsed proposal for explicit human approval.
-                            job.status = "ready".to_owned();
-                            job.new_profile = parsed.new_profile;
-                            job.forget_fact_ids = parsed.forget_fact_ids;
-                            job.summary_text = parsed.summary_text;
-                            job.error = None;
-                        }
-                        None => {
-                            job.status = "failed".to_owned();
-                            job.error = Some(
-                                "整理结果不是有效的结构化 JSON 提案，已中止自动填充以保护原档案"
-                                    .to_owned(),
-                            );
-                        }
-                    },
-                    Err(err) => {
-                        job.status = "failed".to_owned();
-                        job.error = Some(err);
-                    }
-                }
-                job.updated_at = crate::update::rfc3339(SystemTime::now());
-            }
-        });
-    }
-
-    pub(crate) fn dream_job(&self, scope: &str, bot: Option<&str>) -> Option<DreamJob> {
-        let key = memory_job_key(scope, bot);
-        self.inner
-            .dream_jobs
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(&key)
-            .cloned()
-    }
-
-    pub(crate) fn import_job(&self, scope: &str, bot: Option<&str>) -> Option<ImportJob> {
-        let key = memory_job_key(scope, bot);
+    pub(crate) fn import_job(&self, bot: &str) -> Option<ImportJob> {
         self.inner
             .import_jobs
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .get(&key)
+            .get(bot)
             .cloned()
     }
 
-    pub(crate) fn clear_dream_job(&self, scope: &str, bot: Option<&str>) {
-        let key = memory_job_key(scope, bot);
-        self.inner
-            .dream_jobs
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(&key);
-    }
-
-    pub(crate) fn clear_import_job(&self, scope: &str, bot: Option<&str>) {
-        let key = memory_job_key(scope, bot);
+    pub(crate) fn clear_import_job(&self, bot: &str) {
         self.inner
             .import_jobs
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .remove(&key);
+            .remove(bot);
     }
 
     pub(crate) fn clear_room_conversation(&self, room_id: &str) {
@@ -1669,13 +1526,6 @@ pub(crate) fn apply_round_update(room: &mut RoomRuntime, round: &Value) {
     room.pending_prompts = prompts_out;
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct ParsedDream {
-    pub new_profile: Option<String>,
-    pub forget_fact_ids: Vec<String>,
-    pub summary_text: Option<String>,
-}
-
 fn merge_object_fields(target: &mut Map<String, Value>, source: &Map<String, Value>) {
     for (key, value) in source {
         if matches!(
@@ -1900,82 +1750,4 @@ fn wait_for_task_output(
             return Err("后台任务已结束但未返回成功状态".into());
         }
     }
-}
-
-fn extract_json_object(raw: &str) -> Option<Value> {
-    let trimmed = raw.trim();
-    if let Ok(val) = serde_json::from_str::<Value>(trimmed)
-        && val.is_object()
-    {
-        return Some(val);
-    }
-    for fence in ["```json", "```JSON", "```"] {
-        let mut rest = trimmed;
-        while let Some(pos) = rest.find(fence) {
-            let after = &rest[pos + fence.len()..];
-            let body = after.split_once('\n').map(|(_, b)| b).unwrap_or(after);
-            if let Some(end) = body.find("```") {
-                let candidate = body[..end].trim();
-                if let Ok(val) = serde_json::from_str::<Value>(candidate)
-                    && val.is_object()
-                {
-                    return Some(val);
-                }
-                rest = &body[end + 3..];
-            } else {
-                break;
-            }
-        }
-    }
-    let start = trimmed.find('{')?;
-    let end = trimmed.rfind('}')?;
-    if end > start
-        && let Ok(val) = serde_json::from_str::<Value>(&trimmed[start..=end])
-        && val.is_object()
-    {
-        return Some(val);
-    }
-    None
-}
-
-pub(crate) fn parse_dream_output(raw: &str) -> Option<ParsedDream> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Some(obj) = extract_json_object(trimmed) {
-        let new_profile = obj
-            .get("new_profile")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .map(str::to_owned);
-        let forget_fact_ids = obj
-            .get("forget_fact_ids")
-            .or_else(|| obj.get("fact_ids"))
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        let summary_text = obj
-            .get("summary_text")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        if new_profile.is_some() || !forget_fact_ids.is_empty() {
-            return Some(ParsedDream {
-                new_profile,
-                forget_fact_ids,
-                summary_text,
-            });
-        }
-    }
-    None
 }

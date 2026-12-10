@@ -395,6 +395,23 @@ fn http_memory_endpoints_sync_switches_permissions_and_rules_without_touching_ho
     assert_eq!(claude_group["keys"], json!(["claude", "grok"]));
     assert_eq!(claude_group["enabled"], true);
 
+    // GET /app/memory/l0 is read-only: the memory root and the L0 text the tray wrote.
+    let l0_resp = reader.request("GET", "/app/memory/l0", None, b"");
+    assert_eq!(l0_resp.status, 200);
+    let l0: Value = serde_json::from_slice(&l0_resp.body).unwrap();
+    assert_eq!(l0["root"], mem_root.display().to_string());
+    assert!(l0["text"].as_str().unwrap().contains("测试用户"));
+    assert_eq!(
+        reader
+            .request("POST", "/app/memory/l0", Some("1"), b"{}")
+            .status,
+        405
+    );
+    fs::remove_file(data.join(l0::L0_FILE)).unwrap();
+    let empty: Value =
+        serde_json::from_slice(&reader.request("GET", "/app/memory/l0", None, b"").body).unwrap();
+    assert!(empty["text"].is_null());
+
     // Relocate via POST /app/memory/relocate updates rules, L0, and Claude/Codex permissions.
     let target = home.join("relocated-memory");
     fs::create_dir_all(&target).unwrap();

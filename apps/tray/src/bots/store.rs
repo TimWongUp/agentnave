@@ -16,11 +16,8 @@ pub(crate) const BOTS_FILE: &str = "bots.json";
 pub(crate) const ROOMS_FILE: &str = "bot-rooms.json";
 const STEWARD_OFFERS_FILE: &str = "steward-offers.json";
 const BOTS_ROOT_DIR: &str = ".agentnave-bots";
-const SHARED_DIR: &str = "_shared";
 const BOTS_DIR: &str = "bots";
 pub(crate) const DEFAULT_PROFILE_LIMIT_BYTES: u32 = 4096;
-const DEFAULT_DREAM_LOG_ENTRIES: usize = 30;
-const DEFAULT_DREAM_LOG_BYTES: u64 = 12_288;
 pub(crate) const DEFAULT_RECALL_LIMIT: usize = 20;
 pub(crate) const MAX_RECALL_LIMIT: usize = 100;
 
@@ -102,10 +99,6 @@ pub(crate) fn bot_home(memory: &Path, id: &str) -> PathBuf {
 /// The Bot home for a data root, for callers that do not hold the memory root.
 pub(crate) fn bot_dir(data: &Path, home: &Path, id: &str) -> PathBuf {
     bot_home(&memory_root(data, home), id)
-}
-
-pub(crate) fn shared_dir(memory: &Path) -> PathBuf {
-    memory.join(SHARED_DIR)
 }
 
 pub(crate) fn plain_entry(meta: &fs::Metadata) -> bool {
@@ -410,11 +403,6 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-pub(crate) fn profile_fingerprint(target_dir: &Path) -> String {
-    let bytes = read_regular_bytes(target_dir, &["PROFILE.md"]).unwrap_or_default();
-    sha256_hex(&bytes)
-}
-
 fn log_paths(base: &Path) -> Vec<PathBuf> {
     let Ok(logs_dir) = resolve_within_dir(base, &["logs"]) else {
         return Vec::new();
@@ -473,9 +461,8 @@ pub(crate) fn parse_fact_line(line: &str) -> Option<(String, String, String)> {
     Some((date.to_owned(), fact_id.to_owned(), rest.to_owned()))
 }
 
-fn read_log_facts(target_dir: &Path) -> (Vec<Value>, bool) {
+fn read_log_facts(target_dir: &Path) -> Vec<Value> {
     let paths = log_paths(target_dir);
-    let mut total_bytes: u64 = 0;
     let mut facts = Vec::new();
     for path in paths {
         let Ok(meta) = fs::symlink_metadata(&path) else {
@@ -484,7 +471,6 @@ fn read_log_facts(target_dir: &Path) -> (Vec<Value>, bool) {
         if !plain_entry(&meta) || !meta.is_file() {
             continue;
         }
-        total_bytes = total_bytes.saturating_add(meta.len());
         let Ok(content) = fs::read_to_string(&path) else {
             continue;
         };
@@ -500,32 +486,7 @@ fn read_log_facts(target_dir: &Path) -> (Vec<Value>, bool) {
             }
         }
     }
-    let dream_needed =
-        total_bytes >= DEFAULT_DREAM_LOG_BYTES || facts.len() >= DEFAULT_DREAM_LOG_ENTRIES;
-    (facts, dream_needed)
-}
-
-fn read_pending(target_dir: &Path) -> Vec<Value> {
-    let Some(bytes) = read_regular_bytes(target_dir, &["pending.json"]) else {
-        return Vec::new();
-    };
-    let Ok(Value::Array(items)) = serde_json::from_slice::<Value>(&bytes) else {
-        return Vec::new();
-    };
-    items
-        .into_iter()
-        .filter(|item| item["status"] == "pending")
-        .collect()
-}
-
-fn read_updates(target_dir: &Path) -> Vec<Value> {
-    let Some(bytes) = read_regular_bytes(target_dir, &["updates.json"]) else {
-        return Vec::new();
-    };
-    let Ok(Value::Array(items)) = serde_json::from_slice::<Value>(&bytes) else {
-        return Vec::new();
-    };
-    items.into_iter().filter(Value::is_object).collect()
+    facts
 }
 
 pub(crate) fn bot_view(bot: &BotConfig, memory: &Path) -> Value {
@@ -534,8 +495,6 @@ pub(crate) fn bot_view(bot: &BotConfig, memory: &Path) -> Value {
     let dir_exists = plain_dir(dir);
     let persona_filename = bot.provider.persona_filename();
     let persona_text = read_persona(dir, persona_filename);
-    let pending_count = read_pending(dir).len();
-    let (_, dream_needed) = read_log_facts(dir);
     json!({
         "id": bot.id,
         "name": bot.name,
@@ -553,8 +512,6 @@ pub(crate) fn bot_view(bot: &BotConfig, memory: &Path) -> Value {
         "persona_filename": persona_filename,
         "persona_text": persona_text,
         "dir_exists": dir_exists,
-        "pending_count": pending_count,
-        "dream_needed": dream_needed,
     })
 }
 
@@ -752,9 +709,6 @@ pub(crate) fn list_state_with(root: &Path, home: &Path, models_by_provider: Valu
         .collect();
     let memory = memory_root(root, home);
     let bots: Vec<Value> = bots_list.iter().map(|bot| bot_view(bot, &memory)).collect();
-    let shared = shared_dir(&memory);
-    let shared_pending_count = read_pending(&shared).len();
-    let (_, shared_dream_needed) = read_log_facts(&shared);
     let conv_map = room_conversations(root, &memory, &rooms_list, &bots_list);
     let rooms: Vec<Value> = rooms_list
         .iter()
@@ -771,8 +725,6 @@ pub(crate) fn list_state_with(root: &Path, home: &Path, models_by_provider: Valu
         "clean_accounts": clean_accounts,
         "models_by_provider": models_by_provider,
         "bots": bots,
-        "shared_pending_count": shared_pending_count,
-        "shared_dream_needed": shared_dream_needed,
         "rooms": rooms,
         "available_seats": team::available_seats(root),
     })
@@ -1325,65 +1277,27 @@ pub(crate) fn find_room(root: &Path, room_id: &str) -> Result<BotRoomConfig, Sto
         .ok_or_else(|| StoreError::not_found(format!("找不到房间 `{room_id}`")))
 }
 
-pub(crate) fn resolve_memory_target(
-    root: &Path,
-    home: &Path,
-    bot_id: Option<&str>,
-    scope: &str,
-) -> Result<(PathBuf, u32), StoreError> {
-    let bot_id = bot_id.map(trim).filter(|s| !s.is_empty());
-    match scope {
-        "private" => {
-            let id = bot_id.ok_or_else(|| StoreError::bad_request("私域记忆需要指定 bot"))?;
-            let bot = find_bot(root, id)?;
-            let limit = bot
-                .profile_limit_bytes
-                .unwrap_or(DEFAULT_PROFILE_LIMIT_BYTES);
-            Ok((bot_dir(root, home, &bot.id), limit))
-        }
-        "shared" => {
-            if let Some(id) = bot_id {
-                find_bot(root, id)?;
-            }
-            Ok((
-                shared_dir(&memory_root(root, home)),
-                DEFAULT_PROFILE_LIMIT_BYTES,
-            ))
-        }
-        _ => Err(StoreError::bad_request("scope 仅支持 private 或 shared")),
-    }
-}
-
 pub(crate) fn read_memory_overview(
     root: &Path,
     home: &Path,
-    bot_id: Option<&str>,
-    scope: &str,
+    bot_id: &str,
 ) -> Result<Value, StoreError> {
-    let normalized_bot = bot_id.map(trim).filter(|s| !s.is_empty());
-    let (target_dir, profile_limit_bytes) =
-        resolve_memory_target(root, home, normalized_bot, scope)?;
+    let bot_id = trim(bot_id);
+    if bot_id.is_empty() {
+        return Err(StoreError::bad_request("缺少 bot 参数"));
+    }
+    let bot = find_bot(root, bot_id)?;
+    let target_dir = bot_dir(root, home, &bot.id);
     check_no_escaping_symlinks(&target_dir, home).map_err(StoreError::bad_request)?;
     let profile_raw = read_regular_bytes(&target_dir, &["PROFILE.md"]).unwrap_or_default();
-    let profile_bytes = profile_raw.len();
-    let profile = String::from_utf8_lossy(&profile_raw).into_owned();
-    let profile_sha = sha256_hex(&profile_raw);
-    let (facts, dream_needed) = read_log_facts(&target_dir);
-    let pending = read_pending(&target_dir);
-    let updates = read_updates(&target_dir);
-
     Ok(json!({
-        "scope": scope,
-        "bot": normalized_bot,
+        "bot": bot.id,
         "dir": target_dir.display().to_string(),
-        "profile": profile,
-        "profile_sha": profile_sha,
-        "profile_bytes": profile_bytes,
-        "profile_limit_bytes": profile_limit_bytes,
-        "facts": facts,
-        "pending": pending,
-        "updates": updates,
-        "dream_needed": dream_needed,
+        "profile": String::from_utf8_lossy(&profile_raw),
+        "profile_sha": sha256_hex(&profile_raw),
+        "profile_bytes": profile_raw.len(),
+        "profile_limit_bytes": bot.profile_limit_bytes.unwrap_or(DEFAULT_PROFILE_LIMIT_BYTES),
+        "facts": read_log_facts(&target_dir),
         "export_prompt": IMPORT_EXPORT_PROMPT,
     }))
 }
@@ -1405,35 +1319,22 @@ pub(crate) fn recall_local(
     if words.is_empty() || limit == 0 {
         return Ok(Vec::new());
     }
-    let memory = memory_root(root, home);
-    let private = bot_home(&memory, &bot.id);
-    let shared = shared_dir(&memory);
+    let private = bot_dir(root, home, &bot.id);
     check_no_escaping_symlinks(&private, home).map_err(StoreError::bad_request)?;
-    check_no_escaping_symlinks(&shared, home).map_err(StoreError::bad_request)?;
     let mut matches: Vec<(String, Value)> = Vec::new();
-    for (scope, dir) in [("private", private), ("shared", shared)] {
-        let paths = log_paths(&dir);
-        for path in paths.into_iter().rev() {
-            let Ok(content) = fs::read_to_string(&path) else {
+    for path in log_paths(&private).into_iter().rev() {
+        let Ok(content) = fs::read_to_string(&path) else {
+            continue;
+        };
+        for line in content.lines().rev() {
+            let Some((date, fact_id, text)) = parse_fact_line(line) else {
                 continue;
             };
-            let lines: Vec<&str> = content.lines().collect();
-            for line in lines.into_iter().rev() {
-                let Some((date, fact_id, text)) = parse_fact_line(line) else {
-                    continue;
-                };
-                let folded = text.to_lowercase();
-                if words.iter().all(|word| folded.contains(word)) {
-                    matches.push((
-                        date.clone(),
-                        json!({
-                            "scope": scope,
-                            "date": date,
-                            "fact_id": fact_id,
-                            "text": text,
-                        }),
-                    ));
-                }
+            if words.iter().all(|word| text.to_lowercase().contains(word)) {
+                matches.push((
+                    date.clone(),
+                    json!({ "date": date, "fact_id": fact_id, "text": text }),
+                ));
             }
         }
     }

@@ -4,28 +4,26 @@
 {
   const { h, L } = AN;
   const S = AN.settings ||= {};
-  const SHARED = "_shared";
+  const GENERAL = "_general";
   const STEWARD = "steward";
   const OFFER_DRAFT_KEY = "agentnave:bot-offer-draft";
   const ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-  const RESERVED = new Set([SHARED, "all", "everyone", STEWARD]);
+  const RESERVED = new Set(["all", "everyone", STEWARD]);
   const EFFORTS = { claude: ["low", "medium", "high", "xhigh", "max"], codex: ["minimal", "low", "medium", "high", "xhigh"], antigravity: [] };
   const PROVIDERS = Object.keys(EFFORTS);
   const IMPORT_MAX = 100000; // characters, the service's own limit
 
   let data = null; // GET /app/bots
   let stewardDraft = { provider: "", account: "", model: "", effort: "" };
-  let target = SHARED; // the memory center's page: SHARED or a bot id
+  let target = GENERAL; // the memory center's page: GENERAL or a bot id
   let memory = null; // { target, view }
-  const drafts = new Map(); // memory target -> { text, sha }: unsaved PROFILE.md edits
-  const picked = new Set(); // fact ids checked for promotion
+  const drafts = new Map(); // bot id -> { text, sha }: unsaved PROFILE.md edits
   let recall = { query: "", matches: null };
   let recallTimer = 0;
   let jobPollTimer = 0;
   let loadSeq = 0, memorySeq = 0;
   let open = null; // the open dialog: { dialog, dirty }
   let view = null; // the page's persistent nodes
-  let dreamBot = "";
   let busy = false;
 
   const botOf = (id) => data?.bots.find((bot) => bot.id === id);
@@ -95,23 +93,18 @@
       rooms: h("div.s-card.bot-rooms"),
       tabs: h("div.bot-tabs.segment-control", { role: "tablist" }),
       memoryError: h("p.s-muted.is-bad", { role: "alert", hidden: true }),
-      dreamProposal: h("div.s-card.bot-dream-proposal"),
-      pending: h("div.bot-pending"),
+      jobs: h("div.s-card.bot-jobs"),
       usage: h("span.bot-usage"),
       meter: h("i"),
       profile: h("textarea.bot-profile", { "aria-label": "PROFILE.md", spellcheck: "false" }),
       save: button(L("保存档案", "Save profile"), () => saveProfile(), {}, ".primary.bot-save-profile"),
       recall: h("input.bot-recall", { type: "text", placeholder: L("回忆检索", "Recall"), "aria-label": L("回忆检索", "Recall"), spellcheck: "false", autocomplete: "off" }),
-      promote: button(L("升格到全局", "Promote to shared"), () => promote(), {}, ".bot-promote"),
       importer: button(L("导入记忆", "Import memory"), () => importForm(), {}, ".bot-import"),
-      dreamer: h("select.bot-dream-bot", { "aria-label": L("由哪个 Bot 整理", "Bot that tidies") }),
-      dreamDot: h("span.badge-dot", { hidden: true }),
       facts: h("div.bot-facts"),
-      updates: h("div.bot-updates"),
+      generalRoot: h("code"),
+      l0: h("div.bot-l0"),
       toast: h("div.bot-toast", { role: "status", "aria-live": "polite", hidden: true }),
     };
-    v.dream = button(L("整理记忆（Dream）", "Tidy memory (Dream)"), () => dream(), {}, ".bot-dream");
-    v.dream.append(v.dreamDot);
     v.stewardToggle.addEventListener("change", () => {
       const enabled = v.stewardToggle.checked;
       void write(async () => {
@@ -139,26 +132,24 @@
       if (!recall.query) return renderFacts();
       recallTimer = setTimeout(search, 200);
     });
-    v.dreamer.addEventListener("change", () => { dreamBot = v.dreamer.value; });
+    v.general = h("div.s-card.bot-general", {}, h("div.bot-card-bar", {}, h("b", {}, L("通用记忆", "General memory")), v.generalRoot), v.l0);
     v.body = h("div.bot-memory-body", {},
-      v.dreamProposal,
-      v.pending,
+      v.jobs,
       h("div.s-card.bot-profile-card", {},
-        h("div.bot-card-bar", {}, h("b", {}, L("长期档案", "Profile"), " ", h("code", {}, "PROFILE.md")), h("div.bot-tools", {}, v.importer, v.dreamer, v.dream)),
+        h("div.bot-card-bar", {}, h("b", {}, L("长期档案", "Profile"), " ", h("code", {}, "PROFILE.md")), h("div.bot-tools", {}, v.importer)),
         h("div.bot-meter", {}, v.meter),
         v.profile,
         h("div.bot-card-bar.bot-profile-foot", {}, v.usage, v.save)),
       h("div.s-card.bot-log-card", {},
-        h("div.bot-card-bar", {}, v.recall, v.promote),
-        v.facts,
-        v.updates));
+        h("div.bot-card-bar", {}, v.recall),
+        v.facts));
     root.replaceChildren(
       h("header.s-head", {}, h("h1.s-head-title", {}, "Bot"), AN.roleTag("bot"), h("div.s-head-actions", {}, v.cleanEntry, v.stewardSwitch, v.newBot), h("p.s-head-note", {}, AN.ROLES.bot.note)),
       v.alerts,
       v.setup,
       h("div.s-group", {}, v.bots),
       h("div.s-group", {}, h("div.bot-group-head", {}, h("h2.s-title", {}, L("房间", "Rooms")), v.newRoom), v.rooms),
-      h("div.s-group.bot-memory", {}, h("div.bot-group-head", {}, h("h2.s-title", {}, L("记忆中心", "Memory"))), v.tabs, v.memoryError, v.body),
+      h("div.s-group.bot-memory", {}, h("div.bot-group-head", {}, h("h2.s-title", {}, L("记忆中心", "Memory"))), v.tabs, v.memoryError, v.general, v.body),
       v.toast);
     window.addEventListener("agentnave:accounts-changed", () => { if (data) void load(); });
     return v;
@@ -178,7 +169,7 @@
     if (seq !== loadSeq) return;
     data = next;
     const stewardEnabled = data.steward_enabled !== false;
-    if (target !== SHARED && (!botOf(target) || (!stewardEnabled && target === STEWARD))) target = SHARED;
+    if (target !== GENERAL && (!botOf(target) || (!stewardEnabled && target === STEWARD))) target = GENERAL;
     render();
     consumeOfferDraft();
     await loadMemory();
@@ -205,7 +196,6 @@
   }
 
   function render() {
-    renderBadge(data);
     const stewardEnabled = data.steward_enabled !== false;
     view.stewardToggle.checked = stewardEnabled;
     view.alerts.replaceChildren(...[data.bots_error, data.rooms_error].filter(Boolean)
@@ -294,12 +284,6 @@
       h("div.bot-actions", {}, submit));
   }
 
-  function renderBadge(source) {
-    const dot = document.getElementById("bots-pending-badge");
-    if (!dot) return;
-    dot.hidden = !(source.shared_pending_count + source.bots.reduce((sum, bot) => sum + (bot.pending_count || 0), 0) > 0);
-  }
-
   // ---------------------------------------------------------------- bots
   function botCard(bot) {
     const isSteward = bot.id === STEWARD;
@@ -313,6 +297,7 @@
         ? h("span", {}, L(`全员 ${otherCount}`, `All ${otherCount}`))
         : (bot.team?.length > 0 && h("span", {}, L(`团队 ${bot.team.length}`, `Team ${bot.team.length}`))),
       bot.dir_exists === false && h("span.is-warn", {}, L("目录缺失", "Folder missing")),
+      bot.memory === false && h("span", {}, L("通用记忆已关", "General memory off")),
     ].filter(Boolean);
     const metaLine = h("p.bot-meta", {}, ...[...meta.map((text) => h("span", {}, text)), ...tail].flatMap((node, index) => (index ? [" · ", node] : [node])));
     return h("article.s-card.bot-card", { "data-bot": bot.id },
@@ -348,10 +333,10 @@
   };
   const slug = (text) => String(text).toLowerCase().replace(/[^a-z0-9_]+/g, "-").replace(/^[-_]+|[-_]+$/g, "").slice(0, 60);
 
-  const roomPath = (id, draft) => `/chat/?botRoom=${encodeURIComponent(id)}${draft ? `&draft=${encodeURIComponent(draft)}` : ""}`;
+  const roomPath = (id) => `/chat/?botRoom=${encodeURIComponent(id)}`;
 
   // The bot's direct room, made on first use.
-  function chat(botId, draft = "") {
+  function chat(botId) {
     return write(async () => {
       let room = data.rooms.find((item) => item.kind === "direct" && item.bots[0] === botId);
       if (!room) {
@@ -360,7 +345,7 @@
         data.rooms.push(room);
         view.rooms.replaceChildren(...visibleRooms().map(roomRow));
       }
-      visit(roomPath(room.id, draft));
+      visit(roomPath(room.id));
     });
   }
 
@@ -449,6 +434,8 @@
     // Every bot lives in <memory root>/bots/<id> (ADR-0151); the folder only shows where.
     const homeOf = (value) => (value ? `${data.memory_root}/bots/${value}` : "");
     const dir = input(bot?.dir || homeOf(seed?.id), { name: "dir", readonly: "" });
+    const memorySwitch = h("input", { type: "checkbox", name: "memory" });
+    memorySwitch.checked = seed?.memory !== false;
     const persona = h("textarea", { name: "persona", spellcheck: "false" });
     persona.value = bot?.persona_text ?? offerDraft?.persona ?? "";
     const file = h("code");
@@ -497,6 +484,7 @@
         models,
         effortField,
         field(L("工作目录", "Folder"), dir),
+        h("label.bot-check", {}, memorySwitch, h("span", {}, L("通用记忆", "General memory"))),
         team?.node || null,
         h("label.bot-field.is-block", {}, h("span", {}, L("人设", "Persona"), " ", file), persona),
       ].filter(Boolean),
@@ -504,7 +492,7 @@
       submit: async () => {
         const body = {
           id: id.value, description: description.value.trim(), provider: provider.value, account: account.value,
-          model: model.value.trim(), persona_text: persona.value, team: team ? team.value() : [],
+          model: model.value.trim(), persona_text: persona.value, team: team ? team.value() : [], memory: memorySwitch.checked,
         };
         if (bot) body.original_id = bot.id;
         if (offerDraft?.offer_id) body.offer_id = offerDraft.offer_id;
@@ -690,22 +678,17 @@
   }
 
   // ---------------------------------------------------------------- memory center
-  const scopeOf = (key) => (key === SHARED ? { scope: "shared" } : { scope: "private", bot: key });
-
   function renderTabs() {
-    const tab = (key, label, count, dreamNeeded) => button([label,
-      count > 0 && h("span.bot-count", {}, String(count)),
-      dreamNeeded && h("span.badge-dot", { title: L("建议整理记忆", "Memory needs tidying") })],
-    () => showMemory(key), { role: "tab", "aria-selected": key === target ? "true" : "false", "data-target": key }, key === target ? ".segment-btn.active" : ".segment-btn");
+    const tab = (key, label) => button(label, () => showMemory(key),
+      { role: "tab", "aria-selected": key === target ? "true" : "false", "data-target": key }, key === target ? ".segment-btn.active" : ".segment-btn");
     view.tabs.replaceChildren(
-      tab(SHARED, L("全局记忆 (_shared)", "Shared (_shared)"), data.shared_pending_count, data.shared_dream_needed),
-      ...visibleBots().map((bot) => tab(bot.id, bot.name || bot.id, bot.pending_count, bot.dream_needed)));
+      tab(GENERAL, L("通用记忆", "General")),
+      ...visibleBots().map((bot) => tab(bot.id, bot.name || bot.id)));
   }
 
   function showMemory(key, scroll = false) {
     if (key !== target) {
       target = key;
-      picked.clear();
       recall = { query: "", matches: null };
       view.recall.value = "";
     }
@@ -716,15 +699,14 @@
 
   async function loadMemory() {
     const key = target, seq = ++memorySeq;
-    const { scope, bot } = scopeOf(key);
-    if (memory?.target !== key) view.body.hidden = true;
+    if (memory?.target !== key) view.body.hidden = view.general.hidden = true;
     let next;
     try {
-      next = await AN.load(`/app/bots/memory?scope=${scope}${bot ? `&bot=${encodeURIComponent(bot)}` : ""}`);
+      next = await AN.load(key === GENERAL ? "/app/memory/l0" : `/app/bots/memory?bot=${encodeURIComponent(key)}`);
     } catch (error) {
       if (seq !== memorySeq) return;
       memory = null;
-      view.body.hidden = true;
+      view.body.hidden = view.general.hidden = true;
       view.memoryError.textContent = error.message;
       view.memoryError.hidden = false;
       return;
@@ -732,29 +714,24 @@
     if (seq !== memorySeq) return;
     memory = { target: key, view: next };
     view.memoryError.hidden = true;
-    view.body.hidden = false;
     renderMemory();
   }
 
   function renderMemory() {
     const current = memory.view;
+    view.general.hidden = target !== GENERAL;
+    view.body.hidden = target === GENERAL;
+    if (target === GENERAL) {
+      view.generalRoot.textContent = current.root || "";
+      view.l0.replaceChildren(current.text ? h("pre", {}, current.text) : h("p.s-muted", {}, L("暂无通用记忆", "No general memory yet")));
+      return;
+    }
     renderJobs();
-    renderPending();
     const text = drafts.get(target)?.text ?? current.profile ?? "";
     if (view.profile.value !== text) view.profile.value = text;
     renderUsage();
-    const shared = target === SHARED;
-    view.recall.hidden = view.promote.hidden = shared;
-    const runnable = visibleBots();
-    view.dreamer.hidden = !shared || runnable.length < 2;
-    setOptions(view.dreamer, runnable.map((bot) => [bot.id, bot.name || bot.id]), dreamBot);
-    view.importer.disabled = view.dream.disabled = !runnable.length;
-    view.dreamDot.hidden = !current.dream_needed;
-    view.dream.classList.toggle("needed", Boolean(current.dream_needed));
+    view.importer.disabled = !visibleBots().length;
     renderFacts();
-    const updates = [...(current.updates || [])].sort((a, b) => AN.at(b.created_at) - AN.at(a.created_at)).slice(0, 5);
-    view.updates.replaceChildren(...(updates.length ? [h("h3", {}, L("整理记录", "Tidy history")),
-      ...updates.map((item) => h("p", {}, h("time", {}, AN.fullTime(item.created_at)), item.summary))] : []));
   }
 
   const size = (bytes) => (bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1).replace(/\.0$/, "")} KB`);
@@ -773,63 +750,20 @@
   function renderJobs() {
     clearTimeout(jobPollTimer);
     jobPollTimer = 0;
-    const current = memory?.view;
-    const dreamJob = current?.dream_job || null;
-    const importJob = current?.import_job || null;
+    const job = memory?.view.import_job || null;
     const rows = [];
-    if (dreamJob?.status === "running") {
-      rows.push(h("div.bot-job-row", {}, h("span.s-muted", {}, L("正在整理记忆…", "Tidying memory…"))));
-    } else if (dreamJob?.status === "ready") {
-      const forgot = (dreamJob.forget_fact_ids || []).length;
-      const where = dreamJob.scope === "shared" ? { scope: "shared" } : { scope: "private", bot: dreamJob.bot };
-      const apply = () => write(async () => {
-        const body = {
-          ...where,
-          new_profile: dreamJob.new_profile ?? undefined,
-          fact_ids: dreamJob.forget_fact_ids || [],
-          summary_text: dreamJob.summary_text || undefined,
-          expected_profile_sha: dreamJob.base_profile_sha || undefined,
-          dream_id: dreamJob.dream_id || undefined,
-          expected_dir: dreamJob.target_dir || undefined,
-        };
-        await AN.post("/app/bots/memory/apply-dream", body);
-        drafts.delete(target);
-        await load();
-        say(L("已应用记忆整理", "Tidy applied"));
-      });
-      const dismiss = () => write(async () => {
-        await AN.post("/app/bots/memory/dismiss-dream", where);
-        await loadMemory();
-      });
-      rows.push(h("div.bot-dream-card", {},
-        h("div.bot-pending-head", {}, L("记忆整理提案", "Tidy proposal"), dreamJob.summary_text ? ` · ${dreamJob.summary_text}` : ""),
-        dreamJob.new_profile ? h("pre.bot-dream-preview", {}, dreamJob.new_profile) : null,
-        forgot > 0 ? h("p.s-muted", {}, L(`拟移除 ${forgot} 条过时日志`, `${forgot} outdated log facts to remove`)) : null,
-        h("div.btn-group", {},
-          button(L("批准应用", "Approve & apply"), apply, {}, ".primary.bot-dream-apply"),
-          button(L("忽略", "Dismiss"), dismiss, {}, ".bot-dream-dismiss"))));
-    } else if (dreamJob?.status === "failed") {
-      const where = dreamJob.scope === "shared" ? { scope: "shared" } : { scope: "private", bot: dreamJob.bot };
-      rows.push(h("div.bot-job-row", {},
-        h("span.is-bad", { role: "alert" }, dreamJob.error || L("整理记忆失败", "Memory tidying failed")),
-        button(L("关闭", "Dismiss"), () => write(async () => {
-          await AN.post("/app/bots/memory/dismiss-dream", where);
-          await loadMemory();
-        }), {}, ".bot-dream-dismiss")));
-    }
-    if (importJob?.status === "running") {
+    if (job?.status === "running") {
       rows.push(h("div.bot-job-row", {}, h("span.s-muted", {}, L("正在导入记忆…", "Importing memory…"))));
-    } else if (importJob?.status === "failed") {
-      const where = importJob.scope === "shared" ? { scope: "shared" } : { scope: "private", bot: importJob.bot };
+    } else if (job?.status === "failed") {
       rows.push(h("div.bot-job-row", {},
-        h("span.is-bad", { role: "alert" }, importJob.error || L("导入记忆失败", "Memory import failed")),
+        h("span.is-bad", { role: "alert" }, job.error || L("导入记忆失败", "Memory import failed")),
         button(L("关闭", "Dismiss"), () => write(async () => {
-          await AN.post("/app/bots/memory/dismiss-import", where);
+          await AN.post("/app/bots/memory/dismiss-import", { bot: job.bot });
           await loadMemory();
         }), {}, ".bot-import-dismiss")));
     }
-    view.dreamProposal.replaceChildren(...rows);
-    if (dreamJob?.status === "running" || importJob?.status === "running") {
+    view.jobs.replaceChildren(...rows);
+    if (job?.status === "running") {
       const key = target;
       jobPollTimer = setTimeout(() => {
         if (target === key && view) void loadMemory();
@@ -837,81 +771,34 @@
     }
   }
 
-  function renderPending() {
-    const items = (memory.view.pending || []).filter((item) => item.status === "pending");
-    const groups = new Map();
-    for (const item of items) {
-      const key = `${item.source_bot}|${item.tier}`;
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(item);
-    }
-    view.pending.replaceChildren(...[...groups.values()].flatMap((list) => [
-      h("div.bot-pending-head", {}, `${botName(list[0].source_bot)} · ${list[0].tier === "profile" ? L("档案", "Profile") : L("日志", "Log")}`),
-      ...list.map((item) => h("div.s-card.bot-pending-item", { "data-item": item.id },
-        h("p", {}, item.action === "forget" && badge(L("遗忘", "Forget"), "warning"), item.text),
-        h("div.btn-group", {},
-          button(L("批准", "Approve"), () => resolve(item, "approve"), {}, ".primary.bot-approve"),
-          button(L("拒绝", "Reject"), () => resolve(item, "reject"), {}, ".ghost.bot-reject"),
-          botOf(item.source_bot) && button(L("聊一聊", "Discuss"), () => chat(item.source_bot, item.text), {}, ".bot-discuss")))),
-    ]));
-  }
-
-  function resolve(item, decision) {
-    const where = scopeOf(target);
-    return write(async () => {
-      await AN.post("/app/bots/memory/resolve", { ...where, item_id: item.id, decision });
-      await load();
-    });
-  }
-
   function saveProfile() {
     const key = target, draft = drafts.get(key);
     if (!draft) return;
     return write(async () => {
-      await AN.post("/app/bots/memory/save-profile", { ...scopeOf(key), profile: draft.text, expected_profile_sha: draft.sha });
+      await AN.post("/app/bots/memory/save-profile", { bot: key, profile: draft.text, expected_profile_sha: draft.sha });
       drafts.delete(key);
       await load();
       say(L("档案已保存", "Profile saved"));
     });
   }
 
-  function factRow(fact, check, scope) {
-    return h("label.bot-fact", { "data-fact": fact.fact_id },
-      check, h("time", {}, fact.date),
-      scope && badge(scope === "shared" ? L("全局", "Shared") : L("私域", "Private")),
-      h("span", {}, fact.text));
-  }
+  const factRow = (fact) => h("div.bot-fact", { "data-fact": fact.fact_id }, h("time", {}, fact.date), h("span", {}, fact.text));
 
   function renderFacts() {
-    if (!memory || memory.target !== target) return;
-    view.promote.disabled = !picked.size;
-    if (recall.query && target !== SHARED) {
+    if (!memory || memory.target !== target || target === GENERAL) return;
+    if (recall.query) {
       view.facts.replaceChildren(...(recall.matches
-        ? recall.matches.length ? recall.matches.map((match) => factRow(match, null, match.scope)) : [h("p.s-muted", {}, L("无匹配项", "No matches"))]
+        ? recall.matches.length ? recall.matches.map(factRow) : [h("p.s-muted", {}, L("无匹配项", "No matches"))]
         : []));
       return;
     }
     const facts = [...(memory.view.facts || [])].sort((a, b) => b.date.localeCompare(a.date));
-    for (const id of picked) if (!facts.some((fact) => fact.fact_id === id)) picked.delete(id);
-    view.promote.disabled = !picked.size;
-    view.facts.replaceChildren(...facts.map((fact) => {
-      let check = null;
-      if (target !== SHARED) {
-        check = h("input", { type: "checkbox" });
-        check.checked = picked.has(fact.fact_id);
-        check.addEventListener("change", () => {
-          if (check.checked) picked.add(fact.fact_id);
-          else picked.delete(fact.fact_id);
-          view.promote.disabled = !picked.size;
-        });
-      }
-      return factRow(fact, check);
-    }));
+    view.facts.replaceChildren(...facts.map(factRow));
   }
 
   async function search() {
     const bot = target, query = recall.query;
-    if (bot === SHARED || !query) return;
+    if (bot === GENERAL || !query) return;
     let matches;
     try {
       ({ matches } = await AN.load(`/app/bots/memory/recall?bot=${encodeURIComponent(bot)}&query=${encodeURIComponent(query)}&limit=20`));
@@ -924,24 +811,9 @@
     renderFacts();
   }
 
-  function promote() {
-    const bot = target, factIds = [...picked];
-    if (bot === SHARED || !factIds.length) return;
-    return write(async () => {
-      const { result } = await AN.post("/app/bots/memory/promote", { bot, fact_ids: factIds });
-      picked.clear();
-      await load();
-      const parts = [L(`已升格 ${result.created.length} 条`, `${result.created.length} promoted`)];
-      if (result.already_in_shared.length) parts.push(L(`${result.already_in_shared.length} 条全局已有`, `${result.already_in_shared.length} already shared`));
-      if (result.skipped_sensitive.length) parts.push(L(`${result.skipped_sensitive.length} 条含敏感信息未升格`, `${result.skipped_sensitive.length} skipped as sensitive`));
-      say(parts.join(" · "));
-    });
-  }
-
   function importForm() {
     const prompt = memory?.view.export_prompt || "";
-    const bot = select(visibleBots().map((item) => [item.id, item.name || item.id]), target === SHARED ? dreamBot : target, { name: "bot" });
-    const scope = select([["private", L("私域", "Private")], ["shared", L("全局", "Shared")]], target === SHARED ? "shared" : "private", { name: "scope" });
+    const bot = select(visibleBots().map((item) => [item.id, item.name || item.id]), target === GENERAL ? "" : target, { name: "bot" });
     const raw = h("textarea", { name: "raw_text", maxlength: String(IMPORT_MAX), spellcheck: "false", "aria-label": L("粘贴导出的记忆", "Paste exported memory"), placeholder: L("粘贴导出的记忆", "Paste exported memory") });
     const copy = button(L("一键复制提示词", "Copy prompt"), async () => {
       try {
@@ -959,26 +831,14 @@
         h("div", {}, copy),
         raw,
         field("Bot", bot),
-        field(L("范围", "Scope"), scope),
       ],
       confirm: L("开始导入", "Import"),
       submit: async () => {
-        await AN.post("/app/bots/memory/import", { bot: bot.value, scope: scope.value, raw_text: raw.value });
-        await loadMemory();
-        say(L("导入已开始，提议会进入待审", "Import started; proposals will wait for review"));
+        await AN.post("/app/bots/memory/import", { bot: bot.value, raw_text: raw.value });
+        await showMemory(bot.value);
+        say(L("导入已开始", "Import started"));
       },
     }).ok.disabled = true;
-  }
-
-  function dream() {
-    const key = target;
-    const bot = key === SHARED ? view.dreamer.value || visibleBots()[0]?.id : key;
-    if (!bot) return;
-    return write(async () => {
-      await AN.post("/app/bots/memory/dream", { bot, scope: scopeOf(key).scope });
-      await load();
-      say(L("整理已开始", "Tidying started"));
-    });
   }
 
   window.AgentNaveBotsSettings = {
@@ -992,6 +852,4 @@
       if (view && memory?.target === target) renderMemory();
     },
   };
-  // The section's dot shows proposals waiting before the section is ever opened.
-  AN.load("/app/bots").then(renderBadge).catch(() => {});
 }

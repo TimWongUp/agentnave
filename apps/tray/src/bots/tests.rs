@@ -547,7 +547,7 @@ fn bot_rooms_crud_cascades_on_bot_delete_and_backfills_conversation_id() {
 }
 
 #[test]
-fn memory_overview_and_recall_work_across_private_and_shared_layers() {
+fn memory_overview_and_recall_read_the_bots_own_memory() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("data");
     let home = temp.path().join("home");
@@ -577,7 +577,7 @@ fn memory_overview_and_recall_work_across_private_and_shared_layers() {
     let empty_mem = parse_body(&request_with(
         &ctx,
         "GET",
-        "/app/bots/memory?scope=private&bot=memo",
+        "/app/bots/memory?bot=memo",
         None,
         b"",
     ));
@@ -587,48 +587,15 @@ fn memory_overview_and_recall_work_across_private_and_shared_layers() {
     );
     assert_eq!(empty_mem["profile_bytes"], 0);
     assert_eq!(empty_mem["profile_limit_bytes"], 2048);
-    assert_eq!(empty_mem["dream_needed"], false);
+    assert!(empty_mem.get("pending").is_none() && empty_mem.get("dream_needed").is_none());
     assert_eq!(empty_mem["export_prompt"], IMPORT_EXPORT_PROMPT);
 
     let bot_dir = home.join(".agentnave-bots/bots/memo");
-    let shared_dir = home.join(".agentnave-bots/_shared");
+    // A leftover shared folder from before ADR-0151 is never read.
+    let old_shared = home.join(".agentnave-bots/_shared");
     fs::create_dir_all(bot_dir.join("logs")).unwrap();
-    fs::create_dir_all(shared_dir.join("logs")).unwrap();
+    fs::create_dir_all(old_shared.join("logs")).unwrap();
     fs::write(bot_dir.join("PROFILE.md"), "核心档案\n").unwrap();
-    fs::write(
-        bot_dir.join("pending.json"),
-        json!([
-            {
-                "id": "p-1",
-                "source_bot": "memo",
-                "scope": "private",
-                "tier": "profile",
-                "action": "write",
-                "text": "待审条目",
-                "created_at": "2026-12-01T00:00:00Z",
-                "status": "pending"
-            },
-            {
-                "id": "p-2",
-                "source_bot": "memo",
-                "scope": "private",
-                "tier": "profile",
-                "action": "write",
-                "text": "已审条目",
-                "created_at": "2026-12-01T00:00:00Z",
-                "status": "approved"
-            }
-        ])
-        .to_string(),
-    )
-    .unwrap();
-    fs::write(
-        bot_dir.join("updates.json"),
-        json!([{"created_at": "2026-12-02T00:00:00Z", "summary": "首轮整理"}]).to_string(),
-    )
-    .unwrap();
-
-    // Write 30 log entries -> dream_needed becomes true.
     let mut lines = String::new();
     for i in 0..30 {
         let day = format!("{:02}", (i % 28) + 1);
@@ -641,7 +608,7 @@ fn memory_overview_and_recall_work_across_private_and_shared_layers() {
     }
     fs::write(bot_dir.join("logs/2026-12.md"), lines).unwrap();
     fs::write(
-        shared_dir.join("logs/2026-12.md"),
+        old_shared.join("logs/2026-12.md"),
         "- [2026-12-29] [f-abcdef01] Shared RUST architecture rule\n",
     )
     .unwrap();
@@ -649,7 +616,7 @@ fn memory_overview_and_recall_work_across_private_and_shared_layers() {
     let mem = parse_body(&request_with(
         &ctx,
         "GET",
-        "/app/bots/memory?scope=private&bot=memo",
+        "/app/bots/memory?bot=memo",
         None,
         b"",
     ));
@@ -660,44 +627,21 @@ fn memory_overview_and_recall_work_across_private_and_shared_layers() {
         "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     );
     assert_eq!(mem["facts"].as_array().unwrap().len(), 30);
-    assert_eq!(mem["pending"].as_array().unwrap().len(), 1);
-    assert_eq!(mem["pending"][0]["id"], "p-1");
-    assert_eq!(mem["updates"].as_array().unwrap().len(), 1);
-    assert_eq!(mem["dream_needed"], true);
 
-    // Byte threshold also triggers dream_needed even with < 30 entries.
-    fs::write(
-        shared_dir.join("logs/2026-11.md"),
-        format!("- [2026-11-01] [f-11111111] {}\n", "x".repeat(12_288)),
-    )
-    .unwrap();
-    let shared_mem = parse_body(&request_with(
-        &ctx,
-        "GET",
-        "/app/bots/memory?scope=shared",
-        None,
-        b"",
-    ));
-    assert_eq!(shared_mem["dream_needed"], true);
-
-    // Recall: case-insensitive multi-word AND matching across private and shared, sorted desc by date.
+    // Recall: case-insensitive multi-word AND matching over this Bot's own log only.
     let recall = parse_body(&request_with(
         &ctx,
         "GET",
-        "/app/bots/memory/recall?bot=memo&query=rust%20architecture&limit=5",
+        "/app/bots/memory/recall?bot=memo&query=rust%20backend&limit=5",
         None,
         b"",
     ));
     let matches = recall["matches"].as_array().unwrap();
     assert_eq!(matches.len(), 1);
-    assert_eq!(matches[0]["scope"], "shared");
-    assert_eq!(matches[0]["fact_id"], "f-abcdef01");
-
-    let recall_both = store::recall_local(&root, &home, "memo", "RUST", 10).unwrap();
-    assert_eq!(recall_both.len(), 2);
-    assert_eq!(recall_both[0]["date"], "2026-12-29");
-    assert_eq!(recall_both[0]["scope"], "shared");
-    assert_eq!(recall_both[1]["scope"], "private");
+    assert_eq!(matches[0]["fact_id"], "f-00000005");
+    assert!(matches[0].get("scope").is_none());
+    let rust = store::recall_local(&root, &home, "memo", "RUST", 10).unwrap();
+    assert_eq!(rust.len(), 1);
 }
 
 #[test]
@@ -949,25 +893,18 @@ def handle(msg):
         if args.get("action") == "fail_test":
             send({{"jsonrpc": "2.0", "id": mid, "result": {{"isError": True, "content": [{{"type": "text", "text": "simulated error"}}]}}}})
             return
-        if args.get("action") == "apply_dream":
-            prof = args.get("new_profile")
-            if prof is not None:
-                bdir = os.path.join({bot_dir_json})
-                os.makedirs(bdir, exist_ok=True)
-                with open(os.path.join(bdir, "PROFILE.md"), "w") as pf:
-                    pf.write(prof)
-            send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": {{"already_applied": False, "profile_updated": prof is not None, "forgotten": args.get("fact_ids") or [], "backup": "/tmp/backup-1"}}}}}})
-            return
-        if args.get("action") == "promote_to_shared":
-            send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": {{"result": {{"created": args.get("fact_ids") or []}}}}}}}})
+        log("memory:" + json.dumps(args, sort_keys=True))
+        if args.get("action") == "save_profile":
+            bdir = os.path.join({bot_dir_json})
+            os.makedirs(bdir, exist_ok=True)
+            with open(os.path.join(bdir, "PROFILE.md"), "w") as pf:
+                pf.write(args["new_profile"])
+            send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": {{"profile_sha": "sha-saved"}}}}}})
             return
         if args.get("action") == "start_import":
             send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": {{"invocation_id": "inv-imp-1"}}}}}})
             return
-        if args.get("action") == "start_dream":
-            send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": {{"invocation_id": "inv-drm-1", "dream_id": "dream-1", "base_profile_sha": "abc123", "backup": "/tmp/backup-2", "target_dir": {bot_dir_json}}}}}}})
-            return
-        send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": {{"item": {{"id": args.get("item_id"), "status": "approved"}}}}}}}})
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": {{}}}}}})
 
 for line in sys.stdin:
     line = line.strip()
@@ -1100,171 +1037,94 @@ log("eof_clean_exit")
     }
 
     // 5. Concurrent `bot_memory_action` works even while background `wait` is blocked!
-    let resolve_resp = parse_body(&request_with(
-        &ctx,
-        "POST",
-        "/app/bots/memory/resolve",
-        Some("1"),
-        json!({
-            "scope": "private",
-            "bot": "alpha",
-            "item_id": "p-item-1",
-            "decision": "approve"
-        })
-        .to_string()
-        .as_bytes(),
-    ));
-    assert_eq!(resolve_resp["ok"], true);
-    assert_eq!(resolve_resp["item"]["status"], "approved");
-
-    // 5b. Memory POST endpoints match exact JSON contracts.
+    // A manual save goes through `save_profile` with the sha the page read, never a Dream apply.
     let save_prof = parse_body(&request_with(
         &ctx,
         "POST",
         "/app/bots/memory/save-profile",
         Some("1"),
-        json!({ "scope": "private", "bot": "alpha", "profile": "新档案\n" })
+        json!({ "bot": "alpha", "profile": "新档案\n", "expected_profile_sha": "sha-read" })
             .to_string()
             .as_bytes(),
     ));
-    assert_eq!(save_prof["ok"], true);
-    assert_eq!(save_prof["backup"], "/tmp/backup-1");
-    assert_ne!(
-        save_prof["profile_sha"],
-        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    assert_eq!(save_prof, json!({ "ok": true, "profile_sha": "sha-saved" }));
+    assert_eq!(
+        fs::read_to_string(home.join(".agentnave-bots/bots/alpha/PROFILE.md")).unwrap(),
+        "新档案\n"
     );
-
-    let promote = parse_body(&request_with(
+    let missing_sha = request_with(
         &ctx,
         "POST",
-        "/app/bots/memory/promote",
+        "/app/bots/memory/save-profile",
         Some("1"),
-        json!({ "bot": "alpha", "fact_ids": ["f-00000001"] })
+        json!({ "bot": "alpha", "profile": "x" })
             .to_string()
             .as_bytes(),
-    ));
-    assert_eq!(
-        promote,
-        json!({ "ok": true, "result": { "created": ["f-00000001"] } })
     );
+    assert_eq!(missing_sha.status, 400);
 
+    // An import writes only this Bot's private memory: the request carries no scope.
     let import = parse_body(&request_with(
         &ctx,
         "POST",
         "/app/bots/memory/import",
         Some("1"),
-        json!({ "bot": "alpha", "scope": "private", "raw_text": "- [2026-12-01] likes rust" })
+        json!({ "bot": "alpha", "scope": "shared", "raw_text": "- [2026-12-01] likes rust" })
             .to_string()
             .as_bytes(),
     ));
     assert_eq!(import, json!({ "ok": true, "invocation_id": "inv-imp-1" }));
-
-    let dream = parse_body(&request_with(
+    let calls = fs::read_to_string(&state_log).unwrap();
+    let import_call = calls
+        .lines()
+        .find(|line| line.contains("start_import"))
+        .and_then(|line| line.strip_prefix("memory:"))
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .unwrap();
+    assert!(import_call.get("scope").is_none());
+    assert_eq!(import_call["bot"], "alpha");
+    assert_eq!(import_call["wait"], false);
+    let overview = parse_body(&request_with(
         &ctx,
-        "POST",
-        "/app/bots/memory/dream",
-        Some("1"),
-        json!({ "bot": "alpha", "scope": "private" })
-            .to_string()
-            .as_bytes(),
+        "GET",
+        "/app/bots/memory?bot=alpha",
+        None,
+        b"",
     ));
-    assert_eq!(
-        dream,
-        json!({
-            "ok": true,
-            "invocation_id": "inv-drm-1",
-            "dream_id": "dream-1",
-            "base_profile_sha": "abc123",
-            "backup": "/tmp/backup-2",
-            "target_dir": home.join(".agentnave-bots/bots").join("alpha").display().to_string()
-        })
-    );
-
-    let alpha_dir = home.join(".agentnave-bots/bots").join("alpha");
-    // Missing expected_dir / expected_profile_sha or blank new_profile must be rejected.
-    let missing_guard = request_with(
-        &ctx,
-        "POST",
-        "/app/bots/memory/apply-dream",
-        Some("1"),
-        json!({
-            "bot": "alpha",
-            "scope": "private",
-            "fact_ids": ["f-00000002"],
-            "dream_id": "dream-1"
-        })
-        .to_string()
-        .as_bytes(),
-    );
-    assert_eq!(missing_guard.status, 400);
-
-    let blank_profile = request_with(
-        &ctx,
-        "POST",
-        "/app/bots/memory/apply-dream",
-        Some("1"),
-        json!({
-            "bot": "alpha",
-            "scope": "private",
-            "new_profile": "   ",
-            "fact_ids": ["f-00000002"],
-            "expected_dir": alpha_dir,
-            "expected_profile_sha": "abc123",
-            "dream_id": "dream-1"
-        })
-        .to_string()
-        .as_bytes(),
-    );
-    assert_eq!(blank_profile.status, 400);
-
-    // Trailing space in expected_dir must be preserved verbatim (never trimmed to match `alpha`).
-    #[cfg(unix)]
-    {
-        let trailing_space = request_with(
+    assert_eq!(overview["import_job"]["bot"], "alpha");
+    assert!(overview["import_job"].get("scope").is_none());
+    for gone in [
+        "resolve",
+        "promote",
+        "dream",
+        "apply-dream",
+        "dismiss-dream",
+    ] {
+        let resp = request_with(
             &ctx,
             "POST",
-            "/app/bots/memory/apply-dream",
+            &format!("/app/bots/memory/{gone}"),
             Some("1"),
-            json!({
-                "bot": "alpha",
-                "scope": "private",
-                "fact_ids": ["f-00000002"],
-                "expected_dir": format!("{} ", alpha_dir.display()),
-                "expected_profile_sha": "abc123",
-                "dream_id": "dream-1"
-            })
-            .to_string()
-            .as_bytes(),
+            b"{}",
         );
-        assert_eq!(trailing_space.status, 409);
+        assert_eq!(resp.status, 404, "{gone}");
     }
-
-    let apply = parse_body(&request_with(
+    let dismissed = parse_body(&request_with(
         &ctx,
         "POST",
-        "/app/bots/memory/apply-dream",
+        "/app/bots/memory/dismiss-import",
         Some("1"),
-        json!({
-            "bot": "alpha",
-            "scope": "private",
-            "fact_ids": ["f-00000002"],
-            "expected_dir": alpha_dir,
-            "expected_profile_sha": "abc123",
-            "dream_id": "dream-1"
-        })
-        .to_string()
-        .as_bytes(),
+        json!({ "bot": "alpha" }).to_string().as_bytes(),
     ));
-    assert_eq!(
-        apply,
-        json!({
-            "ok": true,
-            "already_applied": false,
-            "profile_updated": false,
-            "forgotten": ["f-00000002"],
-            "backup": "/tmp/backup-1"
-        })
-    );
+    assert_eq!(dismissed, json!({ "ok": true }));
+    let overview = parse_body(&request_with(
+        &ctx,
+        "GET",
+        "/app/bots/memory?bot=alpha",
+        None,
+        b"",
+    ));
+    assert!(overview["import_job"].is_null());
 
     // 6. Error propagation test.
     let err = runtime.call_tool(
@@ -1402,30 +1262,6 @@ fn resolve_launcher_prefers_active_launcher_then_uv_tools() {
 }
 
 #[test]
-fn parse_dream_output_requires_structured_json_and_rejects_plain_text() {
-    let fenced = super::client::parse_dream_output(
-        "整理完成：\n```json\n{\"new_profile\": \"- 精简档案\", \"forget_fact_ids\": [\"f-12345678\"], \"summary_text\": \"合并 3 条日志\"}\n```",
-    )
-    .unwrap();
-    assert_eq!(fenced.new_profile.as_deref(), Some("- 精简档案"));
-    assert_eq!(fenced.forget_fact_ids, vec!["f-12345678"]);
-    assert_eq!(fenced.summary_text.as_deref(), Some("合并 3 条日志"));
-
-    // Plain markdown or non-structured prose must never be treated as a PROFILE.md overwrite.
-    assert!(super::client::parse_dream_output("- 纯文本新档案\n").is_none());
-    assert!(super::client::parse_dream_output("{\"summary_text\": \"only summary\"}").is_none());
-    assert!(super::client::parse_dream_output("   ").is_none());
-
-    // Blank new_profile alongside forget_fact_ids normalizes to None so PROFILE.md is never wiped.
-    let forget_only = super::client::parse_dream_output(
-        "{\"new_profile\": \"\", \"forget_fact_ids\": [\"f-12345678\"]}",
-    )
-    .unwrap();
-    assert!(forget_only.new_profile.is_none());
-    assert_eq!(forget_only.forget_fact_ids, vec!["f-12345678"]);
-}
-
-#[test]
 fn store_derives_homes_rejects_corrupt_rooms_on_delete_and_multibyte_log_lines() {
     // 1. Multi-byte UTF-8 across byte offset 10 must never panic `parse_fact_line`.
     assert!(store::parse_fact_line("- [中文日期测试长度超过十字节] [f-12345678] text").is_none());
@@ -1474,27 +1310,18 @@ fn store_derives_homes_rejects_corrupt_rooms_on_delete_and_multibyte_log_lines()
     assert!(store::find_bot(&root, "parent").is_ok());
     assert!(parent_dir.is_dir());
 
-    // 5. Every Bot uses the single canonical `_shared` directory.
+    // 5. The overview needs a Bot; there is no shared scope any more.
     fs::remove_file(root.join("bot-rooms.json")).unwrap();
-    let shared_for_none = parse_body(&request_with(
+    let no_bot = request_with(&ctx, "GET", "/app/bots/memory", None, b"");
+    assert_eq!(no_bot.status, 400);
+    let own = parse_body(&request_with(
         &ctx,
         "GET",
-        "/app/bots/memory?scope=shared",
+        "/app/bots/memory?bot=parent",
         None,
         b"",
     ));
-    let shared_for_parent = parse_body(&request_with(
-        &ctx,
-        "GET",
-        "/app/bots/memory?scope=shared&bot=parent",
-        None,
-        b"",
-    ));
-    assert_eq!(shared_for_none["dir"], shared_for_parent["dir"]);
-    assert_eq!(
-        shared_for_none["dir"],
-        home.join(".agentnave-bots/_shared").display().to_string()
-    );
+    assert_eq!(own["dir"], parent_dir.display().to_string());
 
     // 6. A memory root behind a symlinked ancestor is rejected by read_memory_overview & recall_local.
     #[cfg(unix)]
@@ -1509,13 +1336,7 @@ fn store_derives_homes_rejects_corrupt_rooms_on_delete_and_multibyte_log_lines()
             json!({"version": 1, "memory": {"root": linked_root}}).to_string(),
         )
         .unwrap();
-        let mem_resp = request_with(
-            &ctx,
-            "GET",
-            "/app/bots/memory?scope=private&bot=parent",
-            None,
-            b"",
-        );
+        let mem_resp = request_with(&ctx, "GET", "/app/bots/memory?bot=parent", None, b"");
         assert_eq!(mem_resp.status, 400);
         let rec_resp = request_with(
             &ctx,

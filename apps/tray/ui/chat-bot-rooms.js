@@ -217,20 +217,6 @@ const ChatBotRooms = (() => {
     clearMessages();
   }
 
-  // A draft handed over by the link (the memory center's "discuss") goes into the composer once.
-  function takeDraft() {
-    const params = new URLSearchParams(location.search);
-    if (!params.has("draft")) return;
-    const draft = params.get("draft");
-    params.delete("draft");
-    history.replaceState({}, "", `${location.pathname}?${params}${location.hash}`);
-    const { input } = dom();
-    input.value = input.value.trim() ? `${input.value}\n${draft}` : draft;
-    r.inputs.set(r.open, input.value);
-    input.focus();
-    input.setSelectionRange?.(input.value.length, input.value.length);
-  }
-
   async function show(id) {
     if (r.open !== id) enter(id);
     const room = roomOf(id);
@@ -241,7 +227,6 @@ const ChatBotRooms = (() => {
       AN.setText(el.drSub, "");
       return;
     }
-    takeDraft();
     paint(room);
     await timeline(room);
   }

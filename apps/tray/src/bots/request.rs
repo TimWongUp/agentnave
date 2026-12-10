@@ -107,23 +107,8 @@ pub(crate) fn request_with(
         (_, "/app/bots/memory/save-profile") => response::post(method, action, body, |payload| {
             post_memory_save_profile(ctx, &payload)
         }),
-        (_, "/app/bots/memory/resolve") => response::post(method, action, body, |payload| {
-            post_memory_resolve(ctx, &payload)
-        }),
-        (_, "/app/bots/memory/promote") => response::post(method, action, body, |payload| {
-            post_memory_promote(ctx, &payload)
-        }),
         (_, "/app/bots/memory/import") => response::post(method, action, body, |payload| {
             post_memory_import(ctx, &payload)
-        }),
-        (_, "/app/bots/memory/dream") => response::post(method, action, body, |payload| {
-            post_memory_dream(ctx, &payload)
-        }),
-        (_, "/app/bots/memory/apply-dream") => response::post(method, action, body, |payload| {
-            post_memory_apply_dream(ctx, &payload)
-        }),
-        (_, "/app/bots/memory/dismiss-dream") => response::post(method, action, body, |payload| {
-            post_memory_dismiss_dream(ctx, &payload)
         }),
         (_, "/app/bots/memory/dismiss-import") => response::post(method, action, body, |payload| {
             post_memory_dismiss_import(ctx, &payload)
@@ -184,20 +169,15 @@ fn opt_string_list(payload: &Value, key: &str) -> Result<Option<Vec<String>>, Re
 }
 
 fn get_memory(ctx: &RequestContext<'_>, query: &str) -> Response {
-    let scope = query_param(query, "scope").unwrap_or_else(|| "private".to_owned());
-    let bot = query_param(query, "bot");
-    match store::read_memory_overview(ctx.root, &ctx.home, bot.as_deref(), &scope) {
+    let Some(bot) = query_param(query, "bot") else {
+        return Response::error(400, "缺少 bot 参数");
+    };
+    match store::read_memory_overview(ctx.root, &ctx.home, &bot) {
         Ok(mut value) => {
             if let Some(obj) = value.as_object_mut() {
                 obj.insert(
-                    "dream_job".into(),
-                    serde_json::to_value(ctx.runtime.dream_job(&scope, bot.as_deref()))
-                        .unwrap_or(Value::Null),
-                );
-                obj.insert(
                     "import_job".into(),
-                    serde_json::to_value(ctx.runtime.import_job(&scope, bot.as_deref()))
-                        .unwrap_or(Value::Null),
+                    serde_json::to_value(ctx.runtime.import_job(trim(&bot))).unwrap_or(Value::Null),
                 );
             }
             Response::json(&value)
@@ -429,91 +409,6 @@ fn call_memory_action(
 }
 
 fn post_memory_save_profile(ctx: &RequestContext<'_>, payload: &Value) -> Response {
-    let scope = match req_nonblank(payload, "scope") {
-        Ok(s) => s,
-        Err(reply) => return reply,
-    };
-    let bot = match opt_nonblank(payload, "bot") {
-        Ok(b) => b,
-        Err(reply) => return reply,
-    };
-    let Some(profile) = payload["profile"].as_str() else {
-        return Response::error(400, "参数 `profile` 必须为字符串");
-    };
-    let expected_sha = match opt_nonblank(payload, "expected_profile_sha") {
-        Ok(s) => s,
-        Err(reply) => return reply,
-    };
-    let (target_dir, _) = match store::resolve_memory_target(ctx.root, &ctx.home, bot, scope) {
-        Ok(target) => target,
-        Err(err) => return store_error(err),
-    };
-    let mut args = Map::new();
-    args.insert("action".into(), json!("apply_dream"));
-    args.insert("scope".into(), json!(scope));
-    if let Some(bot_id) = bot {
-        args.insert("bot".into(), json!(bot_id));
-    }
-    args.insert("new_profile".into(), json!(profile));
-    args.insert("summary_text".into(), json!("手动更新长期档案"));
-    if let Some(sha) = expected_sha {
-        args.insert("expected_profile_sha".into(), json!(sha));
-    }
-    let res = match call_memory_action(ctx, args) {
-        Ok(val) => val,
-        Err(reply) => return reply,
-    };
-    let profile_sha = store::profile_fingerprint(&target_dir);
-    let backup = res.get("backup").cloned().unwrap_or(Value::Null);
-    Response::json(&json!({
-        "ok": true,
-        "profile_sha": profile_sha,
-        "backup": backup,
-    }))
-}
-
-fn post_memory_resolve(ctx: &RequestContext<'_>, payload: &Value) -> Response {
-    let scope = match req_nonblank(payload, "scope") {
-        Ok(s) => s,
-        Err(reply) => return reply,
-    };
-    let bot = match opt_nonblank(payload, "bot") {
-        Ok(b) => b,
-        Err(reply) => return reply,
-    };
-    let item_id = match req_nonblank(payload, "item_id") {
-        Ok(id) => id,
-        Err(reply) => return reply,
-    };
-    let decision = match req_nonblank(payload, "decision") {
-        Ok(d) => d,
-        Err(reply) => return reply,
-    };
-    if !matches!(decision, "approve" | "reject") {
-        return Response::error(400, "decision 仅支持 approve 或 reject");
-    }
-    if let Err(err) = store::resolve_memory_target(ctx.root, &ctx.home, bot, scope) {
-        return store_error(err);
-    }
-    let mut args = Map::new();
-    args.insert("action".into(), json!("resolve_pending"));
-    args.insert("scope".into(), json!(scope));
-    if let Some(bot_id) = bot {
-        args.insert("bot".into(), json!(bot_id));
-    }
-    args.insert("item_id".into(), json!(item_id));
-    args.insert("decision".into(), json!(decision));
-    let res = match call_memory_action(ctx, args) {
-        Ok(val) => val,
-        Err(reply) => return reply,
-    };
-    Response::json(&json!({
-        "ok": true,
-        "item": res.get("item").cloned().unwrap_or(Value::Null),
-    }))
-}
-
-fn post_memory_promote(ctx: &RequestContext<'_>, payload: &Value) -> Response {
     let bot = match req_nonblank(payload, "bot") {
         Ok(b) => b,
         Err(reply) => return reply,
@@ -521,22 +416,25 @@ fn post_memory_promote(ctx: &RequestContext<'_>, payload: &Value) -> Response {
     if let Err(err) = store::find_bot(ctx.root, bot) {
         return store_error(err);
     }
-    let fact_ids = match opt_string_list(payload, "fact_ids") {
-        Ok(Some(list)) if !list.is_empty() => list,
-        Ok(_) => return Response::error(400, "fact_ids 必须是非空数组"),
+    let Some(profile) = payload["profile"].as_str() else {
+        return Response::error(400, "参数 `profile` 必须为字符串");
+    };
+    let expected_sha = match req_nonblank(payload, "expected_profile_sha") {
+        Ok(s) => s,
         Err(reply) => return reply,
     };
     let mut args = Map::new();
-    args.insert("action".into(), json!("promote_to_shared"));
+    args.insert("action".into(), json!("save_profile"));
     args.insert("bot".into(), json!(bot));
-    args.insert("fact_ids".into(), json!(fact_ids));
+    args.insert("new_profile".into(), json!(profile));
+    args.insert("expected_profile_sha".into(), json!(expected_sha));
     let res = match call_memory_action(ctx, args) {
         Ok(val) => val,
         Err(reply) => return reply,
     };
     Response::json(&json!({
         "ok": true,
-        "result": res.get("result").cloned().unwrap_or(Value::Null),
+        "profile_sha": res.get("profile_sha").cloned().unwrap_or(Value::Null),
     }))
 }
 
@@ -548,13 +446,6 @@ fn post_memory_import(ctx: &RequestContext<'_>, payload: &Value) -> Response {
     if let Err(err) = store::find_bot(ctx.root, bot) {
         return store_error(err);
     }
-    let scope = match req_nonblank(payload, "scope") {
-        Ok(s) => s,
-        Err(reply) => return reply,
-    };
-    if !matches!(scope, "private" | "shared") {
-        return Response::error(400, "scope 仅支持 private 或 shared");
-    }
     let raw_text = match req_nonblank(payload, "raw_text") {
         Ok(text) => text,
         Err(reply) => return reply,
@@ -562,7 +453,6 @@ fn post_memory_import(ctx: &RequestContext<'_>, payload: &Value) -> Response {
     let mut args = Map::new();
     args.insert("action".into(), json!("start_import"));
     args.insert("bot".into(), json!(bot));
-    args.insert("scope".into(), json!(scope));
     args.insert("raw_text".into(), json!(raw_text));
     args.insert("wait".into(), json!(false));
     args.insert(
@@ -580,7 +470,6 @@ fn post_memory_import(ctx: &RequestContext<'_>, payload: &Value) -> Response {
             ctx.app_data.clone(),
             ctx.tool_dirs.clone(),
             bot.to_owned(),
-            scope.to_owned(),
             inv_id.to_owned(),
         );
     }
@@ -590,178 +479,11 @@ fn post_memory_import(ctx: &RequestContext<'_>, payload: &Value) -> Response {
     }))
 }
 
-fn post_memory_dream(ctx: &RequestContext<'_>, payload: &Value) -> Response {
+fn post_memory_dismiss_import(ctx: &RequestContext<'_>, payload: &Value) -> Response {
     let bot = match req_nonblank(payload, "bot") {
         Ok(b) => b,
         Err(reply) => return reply,
     };
-    if let Err(err) = store::find_bot(ctx.root, bot) {
-        return store_error(err);
-    }
-    let scope = match req_nonblank(payload, "scope") {
-        Ok(s) => s,
-        Err(reply) => return reply,
-    };
-    if !matches!(scope, "private" | "shared") {
-        return Response::error(400, "scope 仅支持 private 或 shared");
-    }
-    let mut args = Map::new();
-    args.insert("action".into(), json!("start_dream"));
-    args.insert("bot".into(), json!(bot));
-    args.insert("scope".into(), json!(scope));
-    args.insert("wait".into(), json!(false));
-    args.insert(
-        "manager_session_id".into(),
-        json!(format!("tray-bot-memory:{bot}")),
-    );
-    let res = match call_memory_action(ctx, args) {
-        Ok(val) => val,
-        Err(reply) => return reply,
-    };
-    let Some(target_dir) = res["target_dir"]
-        .as_str()
-        .filter(|s| !trim(s).is_empty())
-        .map(str::to_owned)
-    else {
-        return Response::error(500, "本地服务未返回整理目标目录");
-    };
-    let invocation_id = res.get("invocation_id").cloned().unwrap_or(Value::Null);
-    let dream_id = res.get("dream_id").cloned().unwrap_or(Value::Null);
-    let base_profile_sha = res.get("base_profile_sha").cloned().unwrap_or(Value::Null);
-    let backup = res.get("backup").cloned().unwrap_or(Value::Null);
-    if let Some(inv_id) = invocation_id.as_str() {
-        ctx.runtime.spawn_dream_wait(
-            ctx.root.to_path_buf(),
-            ctx.app_data.clone(),
-            ctx.tool_dirs.clone(),
-            bot.to_owned(),
-            scope.to_owned(),
-            target_dir.clone(),
-            inv_id.to_owned(),
-            dream_id.as_str().map(str::to_owned),
-            base_profile_sha.as_str().map(str::to_owned),
-            backup.as_str().map(str::to_owned),
-        );
-    }
-    Response::json(&json!({
-        "ok": true,
-        "invocation_id": invocation_id,
-        "dream_id": dream_id,
-        "base_profile_sha": base_profile_sha,
-        "backup": backup,
-        "target_dir": target_dir,
-    }))
-}
-
-fn post_memory_apply_dream(ctx: &RequestContext<'_>, payload: &Value) -> Response {
-    let scope = match req_nonblank(payload, "scope") {
-        Ok(s) => s,
-        Err(reply) => return reply,
-    };
-    let bot = match opt_nonblank(payload, "bot") {
-        Ok(b) => b,
-        Err(reply) => return reply,
-    };
-    let (target_dir, _) = match store::resolve_memory_target(ctx.root, &ctx.home, bot, scope) {
-        Ok(target) => target,
-        Err(err) => return store_error(err),
-    };
-    let Some(expected_dir) = payload["expected_dir"]
-        .as_str()
-        .filter(|s| !trim(s).is_empty())
-    else {
-        return Response::error(400, "缺少有效参数 `expected_dir`");
-    };
-    if !store::dirs_same(Path::new(expected_dir), &target_dir) {
-        return Response::error(409, "目标记忆目录已变更，请重新整理记忆后再批准");
-    }
-    let expected_sha = match req_nonblank(payload, "expected_profile_sha") {
-        Ok(s) => s,
-        Err(reply) => return reply,
-    };
-    let new_profile = match payload.get("new_profile") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(s)) if s.trim().is_empty() => {
-            return Response::error(400, "new_profile 不能为空，如需清空请直接在档案框保存");
-        }
-        Some(Value::String(s)) => Some(s.as_str()),
-        Some(_) => return Response::error(400, "new_profile 必须为字符串"),
-    };
-    let fact_ids = match opt_string_list(payload, "fact_ids") {
-        Ok(list) => list,
-        Err(reply) => return reply,
-    };
-    let summary_text = match opt_nonblank(payload, "summary_text") {
-        Ok(s) => s,
-        Err(reply) => return reply,
-    };
-    let dream_id = match opt_nonblank(payload, "dream_id") {
-        Ok(s) => s,
-        Err(reply) => return reply,
-    };
-
-    let mut args = Map::new();
-    args.insert("action".into(), json!("apply_dream"));
-    args.insert("scope".into(), json!(scope));
-    if let Some(bot_id) = bot {
-        args.insert("bot".into(), json!(bot_id));
-    }
-    if let Some(profile) = new_profile {
-        args.insert("new_profile".into(), json!(profile));
-    }
-    if let Some(ids) = fact_ids {
-        args.insert("fact_ids".into(), json!(ids));
-    }
-    if let Some(summary) = summary_text {
-        args.insert("summary_text".into(), json!(summary));
-    }
-    args.insert("expected_profile_sha".into(), json!(expected_sha));
-    args.insert("expected_dir".into(), json!(expected_dir));
-    if let Some(did) = dream_id {
-        args.insert("dream_id".into(), json!(did));
-    }
-    let res = match call_memory_action(ctx, args) {
-        Ok(val) => val,
-        Err(reply) => return reply,
-    };
-    ctx.runtime.clear_dream_job(scope, bot);
-    Response::json(&json!({
-        "ok": true,
-        "already_applied": res["already_applied"].as_bool().unwrap_or(false),
-        "profile_updated": res["profile_updated"].as_bool().unwrap_or(false),
-        "forgotten": res.get("forgotten").and_then(Value::as_array).cloned().unwrap_or_default(),
-        "backup": res.get("backup").cloned().unwrap_or(Value::Null),
-    }))
-}
-
-fn post_memory_dismiss_dream(ctx: &RequestContext<'_>, payload: &Value) -> Response {
-    let scope = match req_nonblank(payload, "scope") {
-        Ok(s) => s,
-        Err(reply) => return reply,
-    };
-    let bot = match opt_nonblank(payload, "bot") {
-        Ok(b) => b,
-        Err(reply) => return reply,
-    };
-    if !matches!(scope, "private" | "shared") {
-        return Response::error(400, "scope 仅支持 private 或 shared");
-    }
-    ctx.runtime.clear_dream_job(scope, bot);
-    Response::json(&json!({ "ok": true }))
-}
-
-fn post_memory_dismiss_import(ctx: &RequestContext<'_>, payload: &Value) -> Response {
-    let scope = match req_nonblank(payload, "scope") {
-        Ok(s) => s,
-        Err(reply) => return reply,
-    };
-    let bot = match opt_nonblank(payload, "bot") {
-        Ok(b) => b,
-        Err(reply) => return reply,
-    };
-    if !matches!(scope, "private" | "shared") {
-        return Response::error(400, "scope 仅支持 private 或 shared");
-    }
-    ctx.runtime.clear_import_job(scope, bot);
+    ctx.runtime.clear_import_job(bot);
     Response::json(&json!({ "ok": true }))
 }

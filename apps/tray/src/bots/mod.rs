@@ -195,7 +195,7 @@ pub(crate) fn absolute(value: &str) -> bool {
 }
 
 pub(crate) fn slug(value: &str) -> bool {
-    !matches!(value, "_shared" | "all" | "everyone" | STEWARD_BOT_ID)
+    !matches!(value, "all" | "everyone" | STEWARD_BOT_ID)
         && matches!(value.as_bytes(), [first, rest @ ..]
             if (first.is_ascii_lowercase() || first.is_ascii_digit())
                 && rest.len() <= 63
