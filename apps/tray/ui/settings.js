@@ -7,7 +7,7 @@
   } = S;
   Object.assign(S, { renderLeaveConfirm, confirmLeave });
   const OLD_TABS = { "#voice-settings": "voice", "#updates": "about", "#skills": "advanced" }; // Preserve old links.
-  const tabFromHash = () => OLD_TABS[location.hash] || (["general", "members", "bots", "orchestration", "avatars", "voice", "storage", "advanced", "about"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "hosts");
+  const tabFromHash = () => OLD_TABS[location.hash] || (["general", "members", "bots", "orchestration", "scorer", "avatars", "voice", "storage", "advanced", "about"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "hosts");
   window.addEventListener("hashchange", () => setTab(tabFromHash()));
   setTab(tabFromHash());
 

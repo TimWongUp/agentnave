@@ -418,3 +418,104 @@ test("assigning S.documentError resets S.documentLoadFailed so corrupt file erro
   assert.match(src, /documentError:\s*\[\(\)\s*=>\s*documentError,\s*\(v\)\s*=>\s*\{\s*documentError\s*=\s*v;\s*documentLoadFailed\s*=\s*false;\s*\}\]/);
   assert.match(src, /documentError\s*=\s*data\.error\s*\|\|\s*null;\s*\n\s*documentLoadFailed\s*=\s*false;/);
 });
+
+test("scorer-settings renders default source (only configured keys) and allowed dirs with native picker", async () => {
+  const settingsHtml = readFileSync(`${__dirname}/../settings.html`, "utf8");
+  const navOrder = [settingsHtml.indexOf('id="nav-orchestration"'), settingsHtml.indexOf('id="nav-scorer"'), settingsHtml.indexOf('id="nav-advanced"')];
+  assert.ok(navOrder[0] > 0 && navOrder[0] < navOrder[1] && navOrder[1] < navOrder[2], "Scorer nav sits right after Orchestration");
+  assert.match(settingsHtml, /<section id="pane-scorer"[^>]*>\s*<header class="s-head"><h1 class="s-head-title"[^>]*>打分器<\/h1><\/header>\s*<div id="scorer-settings"><\/div>/, "no redundant subtitle");
+
+  const root = h("div"), notice = h("div"), pane = h("section");
+  const posts = [];
+  let scorer = { default_source: null, allowed_dirs: ["/tmp/media"] };
+  let keys = { gemini: true, openai: false, typesafe: true, openrouter: false, custom: false, perplexity: false };
+  let pickResult = { path: "/tmp/clips" };
+  let saveError = null;
+  const providers = [
+    { id: "gemini", name_zh: "Google Gemini", name_en: "Google Gemini" },
+    { id: "openai", name_zh: "OpenAI", name_en: "OpenAI" },
+    { id: "typesafe", name_zh: "TypeSafe AI", name_en: "TypeSafe AI" },
+    { id: "openrouter", name_zh: "OpenRouter", name_en: "OpenRouter" },
+    { id: "custom", name_zh: "自定义端点", name_en: "Custom endpoint" },
+    { id: "perplexity", name_zh: "Perplexity", name_en: "Perplexity" },
+  ];
+  const context = vm.createContext({
+    AN: {
+      h,
+      $: (id) => (id === "scorer-settings" ? root : id === "notice" ? notice : id === "pane-scorer" ? pane : null),
+      L: (zh) => zh,
+      load: async (path) => {
+        if (path === "/app/settings") return { settings: { version: 1, scorer: { ...scorer, allowed_dirs: [...scorer.allowed_dirs] } }, error: null };
+        if (path === "/app/decision-seats") return { providers, keys: { ...keys } };
+        return {};
+      },
+      post: async (path, body) => {
+        posts.push({ path, body });
+        if (saveError) throw new Error(saveError);
+        if (path === "/app/settings/scorer/pick") return pickResult;
+        if (path === "/app/settings" && body.scorer) scorer = body.scorer;
+        return { saved: true };
+      },
+    },
+    document: { hidden: false, addEventListener() {} },
+    addEventListener() {},
+    window: {},
+  });
+  vm.runInContext(readFileSync(`${__dirname}/../scorer-settings.js`, "utf8"), context);
+  await context.window.AgentNaveScorerSettings.load();
+
+  // No free-text input in Scorer settings.
+  assert.equal(root.findAll((n) => n.tagName === "INPUT").length, 0);
+
+  // Dropdown lists "跟随决策模型" + configured-key sources only; every control has a label.
+  const select = root.findAll((n) => n.tagName === "SELECT")[0];
+  assert.equal(select.attrs["aria-label"], "默认来源");
+  assert.deepEqual(select.children.map((opt) => opt.attrs.value), ["", "gemini", "typesafe"]);
+  assert.deepEqual(select.children.map((opt) => opt.textContent), ["跟随决策模型", "Google Gemini", "TypeSafe AI"]);
+
+  const lastPost = () => JSON.parse(JSON.stringify(posts.at(-1)));
+
+  // Changing default source saves immediately via POST /app/settings.
+  select.value = "typesafe";
+  await select.listeners.change[0]();
+  await new Promise(setImmediate);
+  assert.deepEqual(lastPost(), { path: "/app/settings", body: { version: 1, scorer: { default_source: "typesafe", allowed_dirs: ["/tmp/media"] } } });
+  assert.equal(notice.textContent, "已保存");
+
+  // Adding a directory invokes native picker then saves.
+  const addBtn = root.findAll((n) => n.tagName === "BUTTON" && n.attrs.id === "scorer-add-dir")[0];
+  assert.equal(addBtn.attrs["aria-label"], "添加目录");
+  await addBtn.listeners.click[0]();
+  await new Promise(setImmediate);
+  assert.equal(posts.at(-2).path, "/app/settings/scorer/pick");
+  assert.deepEqual(lastPost(), { path: "/app/settings", body: { version: 1, scorer: { default_source: "typesafe", allowed_dirs: ["/tmp/media", "/tmp/clips"] } } });
+  assert.deepEqual(root.findAll((n) => n.tagName === "CODE").map((c) => c.textContent), ["/tmp/media", "/tmp/clips"]);
+
+  // Cancelled picker writes nothing.
+  const postCountBeforeCancel = posts.length;
+  pickResult = { path: null };
+  await root.findAll((n) => n.tagName === "BUTTON" && n.attrs.id === "scorer-add-dir")[0].listeners.click[0]();
+  await new Promise(setImmediate);
+  assert.equal(posts.length, postCountBeforeCancel + 1);
+  assert.equal(posts.at(-1).path, "/app/settings/scorer/pick");
+
+  // Removing a directory saves updated list.
+  const removeBtns = root.findAll((n) => n.tagName === "BUTTON" && n.className.includes("scorer-dir-remove"));
+  assert.equal(removeBtns[0].attrs["aria-label"], "移除 /tmp/media");
+  await removeBtns[0].listeners.click[0]();
+  await new Promise(setImmediate);
+  assert.deepEqual(lastPost(), { path: "/app/settings", body: { version: 1, scorer: { default_source: "typesafe", allowed_dirs: ["/tmp/clips"] } } });
+
+  // Preview / no-keys mode shows only "跟随决策模型", and rejected write keeps saved list + reports error.
+  keys = { gemini: false, openai: false, typesafe: false, openrouter: false, custom: false, perplexity: false };
+  await context.window.AgentNaveScorerSettings.load();
+  const previewSelect = root.findAll((n) => n.tagName === "SELECT")[0];
+  assert.deepEqual(previewSelect.children.map((opt) => opt.attrs.value), [""]);
+  assert.deepEqual(previewSelect.children.map((opt) => opt.textContent), ["跟随决策模型"]);
+
+  saveError = "预览版只读：请在正式版里保存改动";
+  await root.findAll((n) => n.tagName === "BUTTON" && n.attrs.id === "scorer-add-dir")[0].listeners.click[0]();
+  await new Promise(setImmediate);
+  assert.equal(notice.textContent, "预览版只读：请在正式版里保存改动");
+  assert.deepEqual(root.findAll((n) => n.tagName === "CODE").map((c) => c.textContent), ["/tmp/clips"]);
+});

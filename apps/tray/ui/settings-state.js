@@ -699,7 +699,7 @@
     const value = Number($("max-running").value);
     // A broken file is repaired by writing the other settings back at their defaults.
     const repaired = limitError
-      ? { history_retention_days: null, account_concurrency: {} }
+      ? { history_retention_days: null, account_concurrency: {}, scorer: { default_source: null, allowed_dirs: [] } }
       : {};
     await postSettings({ max_running: value, ...repaired },
       (status) => L(`同时工作的员工上限保存失败（服务返回 ${status}），请稍后重试`, `Failed to save max concurrent employees (server returned ${status}); please try again`));
@@ -772,7 +772,7 @@
     const hadTab = Boolean(currentTab);
     currentTab = tab;
     window.AgentNavePaneLoader?.show(tab);
-    for (const id of ["general", "hosts", "members", "bots", "orchestration", "avatars", "voice", "storage", "advanced", "about"]) {
+    for (const id of ["general", "hosts", "members", "bots", "orchestration", "scorer", "avatars", "voice", "storage", "advanced", "about"]) {
       if (tab === id) $("nav-" + id).setAttribute("aria-current", "page");
       else $("nav-" + id).removeAttribute("aria-current");
       $("pane-" + id).hidden = tab !== id;
@@ -790,6 +790,7 @@
       window.AgentNaveGeneralSettings?.load();
     }
     if (tab === "voice") window.AgentNaveVoiceSettings?.load();
+    if (tab === "scorer") window.AgentNaveScorerSettings?.load();
     if (tab === "bots") window.AgentNaveBotsSettings?.load();
     if (tab === "about") S.loadStatus().then(S.checkIfStale);
     if (tab === "members") {

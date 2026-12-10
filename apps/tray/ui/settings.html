@@ -33,6 +33,7 @@
 <script src="./seat-rows.js" defer></script>
 <script src="./advanced.js" defer></script>
 <script src="./decision-seats.js" defer></script>
+<script src="./scorer-settings.js" defer></script>
 <script src="./t3-seats-image.js" defer></script>
 <script src="./t3-seats.js" defer></script>
 <script src="./update-settings.js" defer></script>
@@ -67,6 +68,7 @@
   <div class="subnav-set" role="group" aria-labelledby="nav-set-work">
     <span id="nav-set-work" class="subnav-title" data-en="Collaboration">协作</span>
     <a draggable="false" id="nav-orchestration" href="#orchestration" data-en="Orchestration">编排<span id="advanced-badge" class="badge-dot" title="有未保存的修改" data-en-title="Unsaved changes" hidden></span></a>
+    <a draggable="false" id="nav-scorer" href="#scorer" data-en="Scorer">打分器</a>
     <a draggable="false" id="nav-advanced" href="#advanced" data-en="Review">评审设置<span id="skills-badge" class="badge-dot" title="有未保存的修改" data-en-title="Unsaved changes" hidden></span></a>
   </div>
   <div class="subnav-set" role="group" aria-labelledby="nav-set-personal">
@@ -181,6 +183,11 @@
       <h2 class="s-title" data-en="boss global rules files">boss 全局规则文件<span class="setting-tip" tabindex="0" role="note" aria-label="App 只改这些文件里 AgentNave 标记之间的一段，其他内容原样保留，改写前先备份。" data-en-label="The App only edits the section between the AgentNave markers in these files, leaves everything else as it is, and backs up before rewriting.">?</span></h2>
       <div id="rule-files" class="s-card"></div>
     </div>
+  </section>
+
+  <section id="pane-scorer" class="tab-pane" hidden aria-labelledby="nav-scorer">
+    <header class="s-head"><h1 class="s-head-title" data-en="Scorer">打分器</h1></header>
+    <div id="scorer-settings"></div>
   </section>
 
   <section id="pane-advanced" class="tab-pane" hidden aria-labelledby="nav-advanced">

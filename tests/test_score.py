@@ -1878,3 +1878,220 @@ async def test_media_items_do_not_hold_the_default_executor(
         # The one default worker is free while the media item waits for processing.
         await asyncio.wait_for(asyncio.to_thread(lambda: None), 1)
         await client.call_tool("cancel", {"id": started["score_id"]})
+
+
+# --- 6. Stage 5: scorer settings (default_source and allowed_dirs) ---
+
+
+@pytest.mark.asyncio
+async def test_score_default_source_precedence_and_no_fallback_on_missing_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_dir = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    data_dir.mkdir(parents=True, exist_ok=True)
+    # Decision model in decision-seats.json is typesafe; keys exist only for gemini and typesafe.
+    (data_dir / "decision-seats.json").write_text(
+        json.dumps({"version": 1, "decision_provider": "typesafe", "decision_model": "jev-latest"}),
+        encoding="utf-8",
+    )
+    (data_dir / "decision-keys.json").write_text(
+        json.dumps({"version": 1, "keys": {"gemini": "g-key", "typesafe": "ts-key"}}),
+        encoding="utf-8",
+    )
+    seen: list[DecisionModelConfig] = []
+
+    class _RecordingClient:
+        def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> Answers:
+            return {"ok": YesNoAnswer(0.95, confidence=0.95)}
+
+    def fake_client_for_config(cfg: DecisionModelConfig) -> _RecordingClient:
+        seen.append(cfg)
+        return _RecordingClient()
+
+    with monkeypatch.context() as mp:
+        mp.setattr(decision_engine, "client_for_config", fake_client_for_config)
+
+        async with Client(mcp) as client:
+            # 1. Neither source arg nor scorer.default_source -> falls back to decision-seats.json (typesafe).
+            (data_dir / "settings.json").write_text(
+                json.dumps({"version": 1, "scorer": {"default_source": None, "allowed_dirs": []}}),
+                encoding="utf-8",
+            )
+            res = await client.call_tool(
+                "score",
+                {
+                    "items": [{"id": "t1", "kind": "text", "text": "hello"}],
+                    "checks": {"ok": {"type": "yes_no", "instructions": "ok?"}},
+                },
+            )
+            assert not res.is_error, res.content
+            assert seen[-1].provider == "typesafe"
+
+            # 2. scorer.default_source set -> overrides decision-seats.json when source arg omitted.
+            (data_dir / "settings.json").write_text(
+                json.dumps({"version": 1, "scorer": {"default_source": "gemini"}}),
+                encoding="utf-8",
+            )
+            res = await client.call_tool(
+                "score",
+                {
+                    "items": [{"id": "t2", "kind": "text", "text": "hello"}],
+                    "checks": {"ok": {"type": "yes_no", "instructions": "ok?"}},
+                },
+            )
+            assert not res.is_error, res.content
+            assert seen[-1].provider == "gemini"
+
+            # 3. Explicit source arg -> always wins over scorer.default_source and decision-seats.json.
+            res = await client.call_tool(
+                "score",
+                {
+                    "items": [{"id": "t3", "kind": "text", "text": "hello"}],
+                    "checks": {"ok": {"type": "yes_no", "instructions": "ok?"}},
+                    "source": "openai",
+                },
+            )
+            assert not res.is_error, res.content
+            assert seen[-1].provider == "openai"
+
+    # 4. Selected default_source missing API key -> fails with no_key without switching sources.
+    (data_dir / "settings.json").write_text(
+        json.dumps({"version": 1, "scorer": {"default_source": "openai"}}),
+        encoding="utf-8",
+    )
+    async with Client(mcp) as client:
+        err = await client.call_tool(
+            "score",
+            {
+                "items": [{"id": "t4", "kind": "text", "text": "hello"}],
+                "checks": {"ok": {"type": "yes_no", "instructions": "ok?"}},
+            },
+        )
+        assert err.is_error is True
+        text = str(err.content)
+        assert "no_key" in text and "openai" in text
+
+
+@pytest.mark.asyncio
+async def test_score_allowed_dirs_boundary_denylist_broad_ignore_and_required_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_dir = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    data_dir.mkdir(parents=True, exist_ok=True)
+    home_dir = tmp_path / "Users" / "alice"
+    home_dir.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home_dir))
+    monkeypatch.setenv("USERPROFILE", str(home_dir))
+
+    workspace = home_dir / "workspace"
+    allowed_media = home_dir / "media-pool"
+    outside = home_dir / "other-place"
+    ssh_dir = home_dir / ".ssh"
+    for d in (workspace, allowed_media, outside, ssh_dir):
+        d.mkdir(parents=True)
+
+    allowed_img = allowed_media / "clip.png"
+    allowed_img.write_bytes(PNG_BYTES)
+    outside_img = outside / "stray.png"
+    outside_img.write_bytes(PNG_BYTES)
+    denied_env = allowed_media / ".env"
+    denied_env.write_bytes(PNG_BYTES)
+    ssh_secret = ssh_dir / "id_ed25519"
+    ssh_secret.write_bytes(PNG_BYTES)
+    denied_link = allowed_media / "leak.png"
+    denied_link.symlink_to(ssh_secret)
+
+    # Broad directories (/, home, parent of home, drive root, UNC root) + denied dir (~/.ssh)
+    # in settings.json are ignored by the server; valid allowed_media still works.
+    (data_dir / "settings.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "scorer": {
+                    "allowed_dirs": [
+                        "/",
+                        str(home_dir),
+                        str(home_dir.parent),
+                        "C:\\",
+                        "\\\\server\\share",
+                        str(ssh_dir),
+                        str(allowed_media),
+                    ]
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    class _OkClient:
+        def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> Answers:
+            return {"ok": YesNoAnswer(0.95, confidence=0.95)}
+
+    def ok_client(_cfg: DecisionModelConfig) -> _OkClient:
+        return _OkClient()
+
+    monkeypatch.setattr(decision_engine, "client_for_config", ok_client)
+
+    async with Client(mcp) as client:
+        # File inside allowed_dir succeeds when cwd is also supplied.
+        res = await client.call_tool(
+            "score",
+            {
+                "items": [{"id": "ok1", "kind": "image", "path": str(allowed_img)}],
+                "checks": {"ok": {"type": "yes_no", "instructions": "ok?"}},
+                "cwd": str(workspace),
+            },
+        )
+        assert not res.is_error, res.content
+        score_id = _payload(res.structured_content)["score_id"]
+        waited = _payload((await client.call_tool("wait", {"ids": [score_id]})).structured_content)
+        assert waited["scores"][0]["counts"]["keep"] == 1
+
+        # cwd is still required even for files inside allowed_dirs.
+        missing_cwd = await client.call_tool(
+            "score",
+            {
+                "items": [{"id": "no-cwd", "kind": "image", "path": str(allowed_img)}],
+                "checks": {"ok": {"type": "yes_no", "instructions": "ok?"}},
+            },
+        )
+        assert missing_cwd.is_error is True
+        assert "cwd is required" in str(missing_cwd.content)
+
+        # File outside both cwd and allowed_dirs (even though inside home_dir, which was listed
+        # as a broad allowed_dir) is rejected because broad allowed_dirs were ignored.
+        out_res = await client.call_tool(
+            "score",
+            {
+                "items": [{"id": "out", "kind": "image", "path": str(outside_img)}],
+                "checks": {"ok": {"type": "yes_no", "instructions": "ok?"}},
+                "cwd": str(workspace),
+            },
+        )
+        assert out_res.is_error is True
+        assert "outside the allowed workspace" in str(out_res.content)
+
+        # Denied filename (.env) and symlink to ~/.ssh inside allowed_dir are still denied.
+        for bad_file in (denied_env, denied_link):
+            bad_res = await client.call_tool(
+                "score",
+                {
+                    "items": [{"id": "bad", "kind": "image", "path": str(bad_file)}],
+                    "checks": {"ok": {"type": "yes_no", "instructions": "ok?"}},
+                    "cwd": str(workspace),
+                },
+            )
+            assert bad_res.is_error is True
+            assert "Access denied" in str(bad_res.content)
+
+        # File directly inside ~/.ssh (listed in allowed_dirs) is also denied.
+        ssh_res = await client.call_tool(
+            "score",
+            {
+                "items": [{"id": "ssh", "kind": "image", "path": str(ssh_secret)}],
+                "checks": {"ok": {"type": "yes_no", "instructions": "ok?"}},
+                "cwd": str(workspace),
+            },
+        )
+        assert ssh_res.is_error is True
+        assert "Access denied" in str(ssh_res.content)

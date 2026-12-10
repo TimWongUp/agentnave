@@ -318,3 +318,10 @@ dialog.account-login > h2 { margin: 0 0 10px; font-size: 15px; font-weight: 650;
 .avatar-card-name > .avatar, .avatar-card-name > .cli-mark { width: 20px; height: 20px; border-radius: 6px; }
 .avatar-card-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px; }
 .avatar-card .disable-confirm { width: 100%; padding: 10px; border: 1px solid var(--line); border-radius: 8px; }
+
+/* 打分器: allowed directories list with action button fixed in the trailing column. */
+.scorer-dir-list { display: flex; flex-direction: column; gap: 8px; width: 100%; max-width: 560px; }
+.scorer-dir-row { display: grid; grid-template-columns: minmax(0, 1fr) 72px; align-items: center; gap: 8px 12px; min-width: 0; }
+.scorer-dir-path { min-width: 0; overflow-wrap: anywhere; }
+.scorer-dir-remove { width: 100%; min-width: 0; }
+.scorer-dir-actions { display: flex; align-items: center; }

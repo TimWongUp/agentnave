@@ -10,7 +10,7 @@
 - “不提供数据库”的存储实现由 [ADR-0026](0026-sqlite-conversation-store.md) 取代：会话与托盘投影存入 SQLite。
 - Adapter 参数例外由 [ADR-0027](0027-deepseek-official-route-stored-credentials.md) 补充：DeepSeek 官方路由可自动恢复已存认证。
 - 服务主动终止情形与终态保留由 [ADR-0049](0049-service-initiated-termination.md) 补充
-- 由 [ADR-0149](0149-generic-decision-scorer.md) 修订：服务支持在允许工作区边界内读取本地图片并按来源并发调用通用打分器；第 4 期起也读取本地音频、视频与 PDF，经 Gemini Files API 上传后打分。
+- 由 [ADR-0149](0149-generic-decision-scorer.md) 修订：服务支持在允许工作区边界内读取本地图片并按来源并发调用通用打分器；第 4 期起也读取本地音频、视频与 PDF，经 Gemini Files API 上传后打分；第 5 期起除 `cwd` 外也放行 `settings.json` 中 `scorer.allowed_dirs` 内的本地文件（仍受过宽目录与拒绝名单约束）。
 
 ## 背景
 

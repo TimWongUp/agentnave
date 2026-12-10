@@ -377,7 +377,7 @@ def test_app_file_samples_agree_with_the_tray(
 ) -> None:
     """The tray checks the same samples (apps/tray/src/members/tests.rs), so a file the App
     saves is one the server reads, and one the App refuses the server refuses too."""
-    from agentnave.members import read_history_retention_days
+    from agentnave.members import read_history_retention_days, read_scorer_settings
 
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
 
@@ -391,6 +391,7 @@ def test_app_file_samples_agree_with_the_tray(
             return (
                 read_max_running(),
                 read_account_concurrencies(),
+                read_scorer_settings(),
                 days,
             )
         return APP_MODELS[sample.parent.name].model_validate_json(sample.read_bytes())

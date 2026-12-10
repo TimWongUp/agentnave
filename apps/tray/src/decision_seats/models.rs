@@ -124,6 +124,10 @@ pub(super) fn source(id: &str) -> Option<&'static Source> {
     SOURCES.iter().find(|source| source.id == id)
 }
 
+pub(crate) fn has_source(id: &str) -> bool {
+    source(id).is_some()
+}
+
 impl Source {
     pub(super) fn default_model(&self) -> Option<&'static str> {
         match self.model {

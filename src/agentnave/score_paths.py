@@ -28,7 +28,7 @@ import ntpath
 import os
 import stat
 import sys
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -137,6 +137,7 @@ class CheckedFile:
     data_dir: Path
     home_dir: Path | None = None
     is_windows: bool | None = None
+    allowed_dirs: tuple[str, ...] = ()
 
 
 def check_windows_path_syntax(raw_path: str) -> str | None:
@@ -179,16 +180,16 @@ def _check_path_syntax(raw_path: str, *, is_windows: bool, label: str) -> None:
         raise ScorePathError(f"Rejected {label}: UNC and device paths are not allowed.")
 
 
-def _check_workspace_root_syntax(cwd: str, *, is_windows: bool) -> None:
+def _check_workspace_root_syntax(cwd: str, *, is_windows: bool, label: str = "cwd") -> None:
     """Reject syntactic filesystem or drive roots before calling stat/realpath."""
     if is_windows:
         win = cwd.replace("/", "\\")
         drive, rest = ntpath.splitdrive(win)
         if drive and rest.strip("\\") == "":
-            raise ScorePathError("cwd is too broad: drive root is not allowed.")
+            raise ScorePathError(f"{label} is too broad: drive root is not allowed.")
     normalized = os.path.normpath(cwd)
     if normalized in ("/", "\\") or os.path.dirname(normalized) == normalized:
-        raise ScorePathError("cwd is too broad: filesystem root is not allowed.")
+        raise ScorePathError(f"{label} is too broad: filesystem root is not allowed.")
 
 
 def _is_denied_filename(path_str: str) -> bool:
@@ -472,6 +473,46 @@ def _format_size_mb(size_bytes: int) -> str:
     return f"{mb:.0f} MiB" if mb.is_integer() else f"{mb:.1f} MiB"
 
 
+def _validate_dir_identity(
+    directory: str,
+    *,
+    label: str,
+    broad_ids: set[FileIdentity],
+    denied_ids: set[FileIdentity],
+    is_windows: bool,
+    stat_fn: StatFn = os.stat,
+) -> tuple[str, FileIdentity]:
+    """Validate one directory by syntax + `(st_dev, st_ino)` broad/denylist checks."""
+    _check_path_syntax(directory, is_windows=is_windows, label=label)
+    _check_workspace_root_syntax(directory, is_windows=is_windows, label=label)
+    if not os.path.isabs(directory):
+        raise ScorePathError(f"{label} must be an absolute existing directory.")
+    try:
+        info = stat_fn(directory)
+    except OSError:
+        raise ScorePathError(f"{label} must be an absolute existing directory.") from None
+    if not stat.S_ISDIR(info.st_mode) or info.st_ino == 0:
+        raise ScorePathError(f"{label} must be an absolute existing directory.")
+
+    raw_abs = os.path.abspath(directory)
+    resolved = os.path.realpath(raw_abs)
+    dir_id: FileIdentity = (info.st_dev, info.st_ino)
+    resolved_id = _identity_of(resolved, stat_fn=stat_fn)
+    if dir_id in broad_ids or (resolved_id is not None and resolved_id in broad_ids):
+        raise ScorePathError(
+            f"{label} is too broad: filesystem root, home directory, and its ancestors are not allowed."
+        )
+    for candidate in (raw_abs, resolved):
+        if _has_denied_component(candidate):
+            raise ScorePathError(f"Access denied for {label}.")
+        chain = _walk_ancestor_identities(
+            candidate, stat_fn=stat_fn, fail_on_os_error=f"Access denied for {label}."
+        )
+        if any(ident in denied_ids for ident in chain):
+            raise ScorePathError(f"Access denied for {label}.")
+    return resolved, dir_id if resolved_id is None else resolved_id
+
+
 def _validate_workspace_identity(
     cwd: str,
     *,
@@ -482,17 +523,6 @@ def _validate_workspace_identity(
 ) -> tuple[str, FileIdentity, set[FileIdentity]]:
     """Validate cwd by syntax + `(st_dev, st_ino)` broad/denylist checks; return (realpath, id, denied)."""
     windows = os.name == "nt" if is_windows is None else is_windows
-    _check_path_syntax(cwd, is_windows=windows, label="cwd")
-    _check_workspace_root_syntax(cwd, is_windows=windows)
-    if not os.path.isabs(cwd):
-        raise ScorePathError("cwd must be an absolute existing directory.")
-    try:
-        info = stat_fn(cwd)
-    except OSError:
-        raise ScorePathError("cwd must be an absolute existing directory.") from None
-    if not stat.S_ISDIR(info.st_mode) or info.st_ino == 0:
-        raise ScorePathError("cwd must be an absolute existing directory.")
-
     resolved_home = Path.home() if home_dir is None else home_dir
     broad_ids = _broad_workspace_identities(resolved_home, stat_fn=stat_fn)
     denied_ids = (
@@ -500,23 +530,15 @@ def _validate_workspace_identity(
         if data_dir is not None
         else set[FileIdentity]()
     )
-    raw_abs = os.path.abspath(cwd)
-    resolved = os.path.realpath(raw_abs)
-    cwd_id: FileIdentity = (info.st_dev, info.st_ino)
-    resolved_id = _identity_of(resolved, stat_fn=stat_fn)
-    if cwd_id in broad_ids or (resolved_id is not None and resolved_id in broad_ids):
-        raise ScorePathError(
-            "cwd is too broad: filesystem root, home directory, and its ancestors are not allowed."
-        )
-    for candidate in (raw_abs, resolved):
-        if _has_denied_component(candidate):
-            raise ScorePathError("Access denied for cwd.")
-        chain = _walk_ancestor_identities(
-            candidate, stat_fn=stat_fn, fail_on_os_error="Access denied for cwd."
-        )
-        if any(ident in denied_ids for ident in chain):
-            raise ScorePathError("Access denied for cwd.")
-    return resolved, cwd_id if resolved_id is None else resolved_id, denied_ids
+    resolved, cwd_id = _validate_dir_identity(
+        cwd,
+        label="cwd",
+        broad_ids=broad_ids,
+        denied_ids=denied_ids,
+        is_windows=windows,
+        stat_fn=stat_fn,
+    )
+    return resolved, cwd_id, denied_ids
 
 
 def validate_workspace_dir(
@@ -542,14 +564,39 @@ def _resolve_verified_path(
     data_dir: Path,
     home_dir: Path | None,
     is_windows: bool | None,
+    allowed_dirs: Sequence[str] = (),
     stat_fn: StatFn = os.stat,
 ) -> str:
     windows = os.name == "nt" if is_windows is None else is_windows
     noun = _LABELS[kind] if kind == "pdf" else kind
     _check_path_syntax(caller_path, is_windows=windows, label=f"{noun} path {caller_path!r}")
-    _allowed_real, workspace_id, denied_ids = _validate_workspace_identity(
-        workspace_dir, data_dir=data_dir, home_dir=home_dir, is_windows=windows, stat_fn=stat_fn
+    resolved_home = Path.home() if home_dir is None else home_dir
+    broad_ids = _broad_workspace_identities(resolved_home, stat_fn=stat_fn)
+    denied_ids = _denied_identities(data_dir, resolved_home, stat_fn=stat_fn)
+    _allowed_real, workspace_id = _validate_dir_identity(
+        workspace_dir,
+        label="cwd",
+        broad_ids=broad_ids,
+        denied_ids=denied_ids,
+        is_windows=windows,
+        stat_fn=stat_fn,
     )
+    allowed_root_ids: list[FileIdentity] = [workspace_id]
+    for extra_dir in allowed_dirs:
+        try:
+            _extra_real, extra_id = _validate_dir_identity(
+                extra_dir,
+                label="allowed_dir",
+                broad_ids=broad_ids,
+                denied_ids=denied_ids,
+                is_windows=windows,
+                stat_fn=stat_fn,
+            )
+        except ScorePathError:
+            continue
+        if extra_id not in allowed_root_ids:
+            allowed_root_ids.append(extra_id)
+
     raw_abs = (
         os.path.abspath(caller_path)
         if os.path.isabs(caller_path)
@@ -573,9 +620,12 @@ def _resolve_verified_path(
     parent_chain = _walk_ancestor_identities(
         os.path.dirname(checked_path), stat_fn=stat_fn, fail_on_os_error=deny_msg
     )
-    if target_id == workspace_id or workspace_id not in parent_chain:
+    if target_id in allowed_root_ids or not any(
+        root_id in parent_chain for root_id in allowed_root_ids
+    ):
         raise ScorePathError(
-            f"{_LABELS[kind]} path is outside the allowed workspace: {caller_path!r}."
+            f"{_LABELS[kind]} path is outside the allowed workspace and allowed directories: "
+            f"{caller_path!r}."
         )
     return checked_path
 
@@ -646,9 +696,10 @@ def check_local_file(
     source_name: str,
     home_dir: Path | None = None,
     is_windows: bool | None = None,
+    allowed_dirs: Sequence[str] = (),
     stat_fn: StatFn = os.stat,
 ) -> CheckedFile:
-    """Verify caller_path is a readable local file of kind, allowed, inside workspace_dir.
+    """Verify caller_path is a readable local file of kind, allowed, inside workspace_dir or allowed_dirs.
 
     Error messages echo only caller_path, never resolved realpaths or symlink targets.
     """
@@ -659,6 +710,7 @@ def check_local_file(
         data_dir=data_dir,
         home_dir=home_dir,
         is_windows=is_windows,
+        allowed_dirs=allowed_dirs,
         stat_fn=stat_fn,
     )
     fd, st = _open_checked(
@@ -681,6 +733,7 @@ def check_local_file(
         data_dir=data_dir,
         home_dir=home_dir,
         is_windows=is_windows,
+        allowed_dirs=tuple(allowed_dirs),
     )
 
 
@@ -697,6 +750,7 @@ def _reopen(
         data_dir=checked.data_dir,
         home_dir=checked.home_dir,
         is_windows=checked.is_windows,
+        allowed_dirs=checked.allowed_dirs,
     )
     fd, st = _open_checked(
         checked_path,
