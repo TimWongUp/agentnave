@@ -56,7 +56,7 @@ from agentnave.mcp_payloads import (
     UnreceivedPayload,
 )
 from agentnave.mcp_projection import compact_json, without_empty_fields
-from agentnave.mcp_tool_schema import compact_input_schema
+from agentnave.mcp_tool_schema import compact_input_schema, compact_start_agent_schema
 from agentnave.mcp_wait_tasks import WaitTasksExtension, WaitTaskStore, wait_tasks_active
 from agentnave.members import (
     AdapterOptionsError,
@@ -678,8 +678,11 @@ class _Server(MCPServer[Runtime]):
                 required = schema.get("required", [])
                 if "manager_session_id" not in required:
                     schema["required"] = [*required, "manager_session_id"]
+            compacted = compact_input_schema(schema)
+            if name == "start_agent":
+                compacted = compact_start_agent_schema(compacted)
             update: dict[str, Any] = {
-                "input_schema": compact_input_schema(schema),
+                "input_schema": compacted,
                 "output_schema": None,
             }
             if name == "send_to_agent" and bot_only:

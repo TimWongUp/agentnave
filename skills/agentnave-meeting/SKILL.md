@@ -1,6 +1,6 @@
 ---
 name: agentnave-meeting
-description: 通过 AgentNave 会议室开会时使用：用户要求让 Claude Code、CodeBuddy Code、Codex CLI、Grok CLI、Antigravity CLI、Pi Coding Agent、DeepSeek Harness 或 ZCode 一起开会，或规则块允许 boss 主动开会。说明怎么开会议室、各自答、多轮各自答、轮流聊、先各自答再讨论、分歧收敛，以及等待、审核、补跑席位、保存和回读会议；这一档只开会，不私聊派活。咨询或仅提到模型名称不授权开会。
+description: AgentNave 会议室（仅开会档）：用户要求多 CLI 一起开会或规则允许主动开会时使用，含各自答、轮流聊、分歧收敛、审核与补跑。不私聊派活；仅咨询或提模型名不触发。
 ---
 
 # 通过 AgentNave 开会

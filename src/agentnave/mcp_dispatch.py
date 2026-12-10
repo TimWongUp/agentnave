@@ -155,20 +155,13 @@ async def start_agent(
     *,
     ctx: Context[Runtime],
 ) -> Annotated[CallToolResult, dict[str, Any]]:
-    """Start or resume private CLI subagents. Pass 1–8 tasks with a prompt and an absolute cwd
-    (shared cwd is the default). Set access to read for investigation or write for edits.
-    Use a seat from list_members or seat="auto" in decision mode. The external decision model receives
-    briefs (shortened when long), so omit secrets.
-
-    A single task can resume a native session_id in this workspace and inherit its cwd.
-    Re-pass access on resume. Set isolation only on a new task to create a Git worktree; a
-    second writer in one checkout gets one automatically.
-    The optional title is up to 48 columns and defaults to the brief's first line.
-
-    Several tasks: no session_id or conversation_id; in decision mode one without seat or
-    provider means seat="auto". Insufficient slots reject the call. Results follow input order
-    and identify items that failed to start. wait=true returns when all end or one needs you
-    (up to 270s), at once if any failed to start. See agentnave-manager for optional fields.
+    """Start or resume 1–8 private CLI subagents (`prompt` + abs `cwd`; top-level `cwd` defaults).
+    Set `access` (`read`/`write`). Pick a `seat` (or `seat="auto"` in decision mode; briefs go to
+    an external model, omit secrets).
+    Single task: pass `session_id` to resume (inherits `cwd`, re-pass `access`), or `isolation: {}`
+    on a new task for a git worktree (a second concurrent writer auto-isolates).
+    `wait=true` waits until all end or one needs input (<=270s). See `agentnave-manager` for
+    advanced fields.
     """
     dispatch = Dispatch(cwd, title, manager_model, manager_session_id)
     payload: TaskStartPayload | BatchStartPayload

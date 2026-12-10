@@ -1,6 +1,6 @@
 ---
 name: agentnave-manager
-description: 通过 AgentNave 开会、评审、转交、多个可写任务并行、做流水线类多任务编排（流水线、择优、反证、各自答、轮流聊、分歧收敛），或派发／等待回执报错、返回 not_started 时使用。普通私聊派发、续接、收结果与验收直接按 MCP 工具描述和回执 next 执行，不必先读本 Skill；咨询或仅提到模型名称不授权执行。
+description: AgentNave 高阶编排手册：开会、多写并行、流水线/择优/反证，或派发/等待报错及 not_started 时使用。普通私聊直接按工具描述与回执执行，不必先读；仅咨询或提模型名不触发。
 ---
 
 # 通过 AgentNave 调用 CLI

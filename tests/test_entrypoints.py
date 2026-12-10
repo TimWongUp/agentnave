@@ -8392,3 +8392,48 @@ async def test_specialist_fallback_group_and_native_dispatch_offload(
         "args": {"model": "opus", "effort": "high"},
     }
     assert cast(dict[str, Any], receipt["seat_fallback"])["position"] == 1
+
+    # 5. Published start_agent schema stays compact while server Pydantic still strictly validates.
+    async with Client(mcp) as client:
+        tools = {tool.name: tool for tool in (await client.list_tools(cache_mode="refresh")).tools}
+        start_tool = tools["start_agent"]
+        start_schema = start_tool.input_schema
+        Draft202012Validator.check_schema(start_schema)
+        task_props = _task_schema(start_schema)["properties"]
+        assert task_props["forward"] == {
+            "type": "array",
+            "items": {"anyOf": [{"type": "string"}, {"type": "object"}]},
+        }
+        assert task_props["isolation"] == {
+            "type": "object",
+            "properties": {"ref": {"type": "string"}},
+        }
+        assert "list_members(provider=...)" in str(
+            task_props["provider_options"].get("description")
+        )
+        published_bytes = len(
+            json.dumps(start_tool.model_dump(by_alias=True, exclude_none=True)).encode("utf-8")
+        )
+        assert published_bytes < 2600, published_bytes
+        bad_forward = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [
+                    {
+                        "prompt": "hi",
+                        "provider": "claude",
+                        "forward": [{"message_id": "c:t:1", "view": "bogus"}],
+                    }
+                ],
+                "cwd": str(tmp_path),
+            },
+        )
+        assert bad_forward.is_error
+        bad_iso = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [{"prompt": "hi", "provider": "claude", "isolation": {"bogus": "1"}}],
+                "cwd": str(tmp_path),
+            },
+        )
+        assert bad_iso.is_error
