@@ -761,19 +761,26 @@ async def test_background_pass_survives_unexpected_exception_and_retries_next_pe
     assert len(calls) >= 2
 
 
-def test_seat_picks_expire_by_whole_day_files_with_the_history_retention(tmp_path: Path) -> None:
+def test_seat_picks_keep_a_week_of_day_files_whatever_the_history_retention(
+    tmp_path: Path,
+) -> None:
     folder = tmp_path / "seat-picks"
     folder.mkdir()
     now = time.time()
-    for name, age_days in (("2026-10-01.jsonl", 40), ("2026-12-05.jsonl", 5)):
+    for name, age_days in (
+        ("2026-10-01.jsonl", 40),
+        ("2026-12-02.jsonl", 8),
+        ("2026-12-05.jsonl", 5),
+        ("notes.jsonl", 40),
+    ):
         path = folder / name
         path.write_text("{}\n", encoding="utf-8")
         os.utime(path, (now - age_days * 86400, now - age_days * 86400))
-    # Kept forever by default, with no history database either.
+    # History kept forever (the default) still keeps only the last week of picks.
     cleanup(tmp_path, now=now)
-    assert sorted(p.name for p in folder.iterdir()) == ["2026-10-01.jsonl", "2026-12-05.jsonl"]
+    assert sorted(p.name for p in folder.iterdir()) == ["2026-12-05.jsonl", "notes.jsonl"]
     (tmp_path / "settings.json").write_text(
-        json.dumps({"version": 1, "history_retention_days": 30}), encoding="utf-8"
+        json.dumps({"version": 1, "history_retention_days": 180}), encoding="utf-8"
     )
     cleanup(tmp_path, now=now)
-    assert [p.name for p in folder.iterdir()] == ["2026-12-05.jsonl"]
+    assert sorted(p.name for p in folder.iterdir()) == ["2026-12-05.jsonl", "notes.jsonl"]

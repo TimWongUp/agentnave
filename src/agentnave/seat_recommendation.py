@@ -359,7 +359,7 @@ async def recommend(
         if len(usable) == 1:
             found = _noted(_only(*next(iter(usable.items()))), staged)
         else:
-            pick.called = True
+            pick.start()
             [decision] = await decide_seats(
                 pick.catalog.config,
                 [(task_text(task, access, staged), _described(usable))],
@@ -406,7 +406,7 @@ async def recommend_many(
         elif len(usable) == 1:
             results[index] = _noted(_only(*next(iter(usable.items()))), staged[index])
         else:
-            picks[index].called = True
+            picks[index].start()
             pending.append((index, usable))
     if pending:
         questions: list[SeatQuestion] = [
@@ -441,22 +441,46 @@ class _Pick:
         self.staged = staged
         self.catalog: _Catalog | None = None
         self.called = False
+        self.id: str | None = None
         self.probabilities: Mapping[str, float] | None = None
+
+    def _seats(self, picked: str | None) -> list[seat_picks.PickSeat]:
+        catalog = self.catalog
+        matching = _matching(catalog, self.access, self.staged) if catalog else {}
+        return [
+            _pick_seat(seat_id, seat, seat_id == picked, self.probabilities)
+            for seat_id, seat in matching.items()
+        ]
+
+    def _decider(self) -> tuple[str, str] | None:
+        catalog = self.catalog
+        if catalog is None or not self.called:
+            return None
+        return (catalog.config.provider, catalog.config.model)
+
+    def start(self) -> None:
+        """The decision model is about to be asked: a `running` line the result line ends."""
+        self.called = True
+        self.id = seat_picks.append(
+            host=self.host.name,
+            mode="agn",
+            access=self.access,
+            task=self.task,
+            decider=self._decider(),
+            outcome="running",
+            seats=self._seats(None),
+        )
 
     def record(self, result: Recommendation | RecommendationError) -> None:
         if isinstance(result, RecommendationError) and result.code == "not_enabled":
             return
-        catalog = self.catalog
         picked = result.seat if isinstance(result, Recommendation) else None
-        matching = _matching(catalog, self.access, self.staged) if catalog else {}
         seat_picks.append(
             host=self.host.name,
             mode="agn",
             access=self.access,
             task=self.task,
-            decider=(catalog.config.provider, catalog.config.model)
-            if catalog is not None and self.called
-            else None,
+            decider=self._decider(),
             outcome="picked"
             if picked is not None
             else "unavailable"
@@ -466,10 +490,8 @@ class _Pick:
             if isinstance(result, RecommendationError) and result.code != "no_candidates"
             else None,
             picked=picked,
-            seats=[
-                _pick_seat(seat_id, seat, seat_id == picked, self.probabilities)
-                for seat_id, seat in matching.items()
-            ],
+            seats=self._seats(picked),
+            pick_id=self.id,
         )
 
 
@@ -512,6 +534,7 @@ def _pick_seat(
     return {
         "id": seat_id,
         "name": seat.role,
+        "kind": seat.kind,
         "probability": probabilities.get(seat_id) if probabilities is not None else None,
         "candidates": candidates,
     }

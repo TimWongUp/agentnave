@@ -1,7 +1,7 @@
 # ADR-0046：历史自动清理由服务执行
 
 - 状态：部分修订
-- 由 [ADR-0150](0150-seat-pick-records-and-quota-aware-candidates.md) 修订：数据根 `seat-picks/` 的选位记录按历史保留天数整文件清理。
+- 由 [ADR-0150](0150-seat-pick-records-and-quota-aware-candidates.md) 修订：数据根 `seat-picks/` 的选位记录固定只留最近 7 天，按日文件整个删除，不跟历史保留天数（历史永久保留时也清理）。
 - 日期：2026-11-03
 - 由 [ADR-0149](0149-generic-decision-scorer.md) 修订：数据根 `scores/` 下的已完成、已取消与已中断打分结果（`.jsonl`）及状态文件（`.json`）沿用 `settings.json` 的历史保留天数自动清理，运行中的打分任务豁免。
 - 由 [ADR-0144](0144-bots-on-clean-accounts.md) 修订：长期 Bot 单聊/群聊房间按独立房间归属（`bot-room:<id>`），默认豁免按天数自动过期清理，仅由用户手动删除。

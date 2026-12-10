@@ -235,6 +235,51 @@ async def test_t3_recommend_passes_full_provider_config_for_cloud_providers(
         seat_recommendation.DecisionModelConfig("typesafe", "jev-latest", None),
         seat_recommendation.DecisionModelConfig("openrouter", "liquid/d1.2-ultra", None),
     ]
+    # Each call announces itself before the model answers, then ends that line by its id.
+    [day] = (tmp_path / "seat-picks").glob("*.jsonl")
+    lines = [json.loads(text) for text in day.read_text(encoding="utf-8").splitlines()]
+    assert [line["outcome"] for line in lines] == ["running", "picked"] * 3
+    for running, picked in zip(lines[::2], lines[1::2], strict=True):
+        assert running["id"] == picked["id"] and running["decider"] == picked["decider"]
+        assert running["picked"] is None and picked["picked"] == "worker-easy"
+        assert {seat["id"] for seat in running["seats"]} == {seat["id"] for seat in picked["seats"]}
+
+
+@pytest.mark.asyncio
+async def test_t3_batch_that_fails_on_one_answer_ends_every_started_pick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    (tmp_path / "decision-seats.json").write_text(
+        json.dumps({"version": 1, "decision_provider": "openai"})
+    )
+
+    class _FakeClient:
+        def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> Answers:
+            first, *rest = request.questions
+            answers: Answers = {first: ChoiceAnswer("no-such-seat")}
+            answers.update({key: ChoiceAnswer("worker-easy") for key in rest})
+            return answers
+
+    def _fake_client_for_config(_config: seat_recommendation.DecisionModelConfig) -> _FakeClient:
+        return _FakeClient()
+
+    monkeypatch.setattr(decision_engine, "client_for_config", _fake_client_for_config)
+    with pytest.raises(ToolError, match="bad_response"):
+        await recommend_t3_seats(
+            [
+                T3RecommendTask(task="small edit", access="write"),
+                T3RecommendTask(task="another edit", access="write"),
+            ],
+            _t3_doc(),
+            mode="decision",
+            probe_instance=lambda _inst, _model: InstanceAvailability(available=True),
+        )
+    [day] = (tmp_path / "seat-picks").glob("*.jsonl")
+    lines = [json.loads(text) for text in day.read_text(encoding="utf-8").splitlines()]
+    started = {line["id"] for line in lines if line["outcome"] == "running"}
+    ended = {line["id"] for line in lines if line["outcome"] == "failed"}
+    assert len(started) == 2 and ended == started
 
 
 @pytest.mark.asyncio
@@ -922,6 +967,7 @@ async def test_t3_record_keeps_configured_order_and_blocked_seats() -> None:
         for text in path.read_text(encoding="utf-8").splitlines()
     ]
     seats = {seat["id"]: seat for seat in line["seats"]}
+    assert {seat["kind"] for seat in line["seats"]} == {"worker"}
     # The seat whose every candidate is blocked is still recorded, with why.
     assert [(c["instance"], c["status"], c["by"]) for c in seats["worker-easy"]["candidates"]] == [
         ("spent", "skipped", "quota")

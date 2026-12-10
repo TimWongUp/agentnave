@@ -4052,7 +4052,12 @@ async def test_spent_quota_in_the_snapshot_skips_a_candidate_until_it_resets_or_
 
         picked = _payload((await _recommend(client)).structured_content)
         assert picked["seat"] == "claude-w"
-        [line] = _seat_picks()
+        # Asking the decision model is announced first, under the id its result ends.
+        running, line = _seat_picks()
+        assert running["outcome"] == "running" and running["id"] == line["id"]
+        assert running["picked"] is None and running["decider"] == line["decider"]
+        assert [seat["probability"] for seat in running["seats"]] == [None, None]
+        assert [c["status"] for c in running["seats"][0]["candidates"]] == ["skipped", "backup"]
         assert {k: line[k] for k in ("version", "mode", "access", "outcome", "picked")} == {
             "version": 1,
             "mode": "agn",
@@ -4063,7 +4068,7 @@ async def test_spent_quota_in_the_snapshot_skips_a_candidate_until_it_resets_or_
         assert line["task"] == "给设置页加一个开关" and line["error"] is None
         assert line["decider"] == {"source": "gemini", "model": decision_engine.GEMINI_MODEL}
         seats = {seat["id"]: seat for seat in line["seats"]}
-        assert seats["claude-w"]["probability"] == 0.8
+        assert seats["claude-w"]["probability"] == 0.8 and seats["claude-w"]["kind"] == "custom"
         skipped, first = seats["claude-w"]["candidates"]
         assert skipped["status"] == "skipped" and skipped["by"] == "quota"
         assert skipped["provider"] == "claude" and skipped["model"] == "model-claude-w"
@@ -4154,8 +4159,12 @@ async def test_recommendation_errors_are_distinguishable_and_never_retried(
         (root / "decision-seats.json").write_text("{broken")
         assert "config_error" in str((await _recommend(client)).content)
         # Each failed pick is recorded with the decision call's own code and text.
-        picks = _seat_picks()
+        lines = _seat_picks()
+        picks = [line for line in lines if line["outcome"] != "running"]
         assert {pick["outcome"] for pick in picks} == {"failed"}
+        # Every failure that asked the model ends a running line; a broken catalog asks none.
+        running = [line["id"] for line in lines if line["outcome"] == "running"]
+        assert running == [pick["id"] for pick in picks[:-1]]
         network = next(pick for pick in picks if pick["error"]["code"] == "network")
         assert network["error"]["message"] == "network detail"
         assert network["decider"]["source"] == "gemini" and len(network["seats"]) == 2
@@ -4248,7 +4257,7 @@ async def test_start_agent_auto_asks_the_decision_model_and_starts_in_one_call(
         [(text, sent)] = decision.calls
         assert text == "Task:\n给设置页加一个开关\nRequired access: write"
         assert set(sent) == {"write-a", "write-b"}
-        [pick] = _seat_picks()
+        _, pick = _seat_picks()
         assert (pick["mode"], pick["outcome"], pick["picked"]) == ("agn", "picked", "write-b")
         assert pick["task"] == "给设置页加一个开关"
         assert {seat["id"]: seat["probability"] for seat in pick["seats"]} == {

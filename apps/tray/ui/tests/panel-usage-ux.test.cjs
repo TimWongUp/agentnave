@@ -336,6 +336,70 @@ test("the panel's quota strip shows each CLI's tightest pooled share left and re
   assert.deepEqual(posts, ["/app/usage/quota/refresh"]);
 });
 
+// ---------------------------------------------------------------- decision-model strip
+test("the panel's decision strip shows only in decision mode, the newest two things the decision model did, a new one sliding in below", async () => {
+  const { h, document, elements } = dom();
+  const answers = [];
+  const timers = [];
+  const window = {};
+  let again = null;
+  const AN = {
+    h, L: (zh) => zh, href: (path) => path, cliName: (p) => ({ claude: "Claude Code" })[p] || p,
+    hostTile: (p) => h(`span.avatar.${p}`), isHidden: () => false, onVisibility: (fn) => { again = fn; },
+    load: (path) => new Promise((resolve) => answers.push({ path, resolve })),
+  };
+  const context = vm.createContext({ AN, window, document, Date, localStorage: { setItem() {} }, setTimeout: (fn, ms) => timers.push({ fn, ms }), clearTimeout() {} });
+  vm.runInContext(source("seat-picks-logic.js"), context);
+  context.SeatPickLogic = window.SeatPickLogic;
+  vm.runInContext(source("panel-decision.js"), context);
+  const answer = async (picks, scores) => {
+    const [a, b] = answers.splice(0, 2);
+    assert.deepEqual([a.path, b.path], ["/app/seat-picks", "/app/scores"]);
+    a.resolve(picks); b.resolve(scores);
+    await flush(); await flush();
+  };
+  const now = Date.now();
+  const seat = { id: "explorer-easy", name: "通用探索", kind: "explorer", probability: 0.9,
+    candidates: [{ provider: "claude", instance: null, model: "claude-sonnet-5-5", effort: "high", account: null, status: "first", reason: null, resets_at: null, by: null }] };
+  const picked = { id: "a", at: now - 2000, host: "claude", mode: "t3", access: "read", task: "t", decider: { source: "gemini", model: "gemini-x" }, error: null, outcome: "picked", picked: "explorer-easy", seats: [seat] };
+  const task = { score_id: "score-000000000001", status: "running", source: { provider: "gemini", model: "gemini-y" }, total: 40, completed: 12, created_at: new Date(now - 1000).toISOString() };
+  const strip = elements.get("decision");
+  const reel = elements.get("decision-reel");
+  const lines = () => reel.children.map(line => `${line.children[0].textContent}:${text(line.children[1])}`);
+  // No boss uses the decision model: nothing shows.
+  await answer({ records: [picked], decision_mode: false }, { tasks: [task] });
+  assert.equal(strip.hidden, true);
+  // On: the two newest, older on top, whichever kind they are.
+  again();
+  await answer({ records: [picked], decision_mode: true }, { tasks: [task] });
+  assert.equal(strip.hidden, false);
+  assert.deepEqual(lines(), ["选位:通用探索 · 简单||Claude Code|claude-sonnet-5-5 · high", "打分:|gemini-y|12/40|打分中…"]);
+  assert.equal(reel.children[1].getAttribute("data-tone"), "running");
+  assert.equal(reel.children[0].getAttribute("href"), "/score/");
+  // A new pick starts: it comes in below and the oldest leaves once the slide is done.
+  again();
+  const running = { ...picked, id: "b", at: now, outcome: "running", picked: null };
+  await answer({ records: [running, picked], decision_mode: true }, { tasks: [task] });
+  assert.equal(lines().length, 3);
+  assert.match(lines()[2], /^选位:.*gemini-x\|打分中…$/);
+  timers.find(timer => timer.ms === 450).fn();
+  assert.deepEqual(lines().map(line => line.split(":")[0]), ["打分", "选位"]);
+  // The same two moving on: redrawn in place, no slide.
+  again();
+  await answer({ records: [running, picked], decision_mode: true }, { tasks: [{ ...task, completed: 13 }] });
+  assert.deepEqual(lines().length, 2);
+  assert.match(lines()[0], /13\/40/);
+  // Two new picks, the second while the first still slides: the first slide ends, then the next one runs.
+  const pick = (id, model, at) => ({ ...running, id, at, decider: { source: "gemini", model } });
+  again();
+  await answer({ records: [pick("c", "m-c", now + 1), running, picked], decision_mode: true }, { tasks: [task] });
+  again();
+  await answer({ records: [pick("d", "m-d", now + 2), pick("c", "m-c", now + 1), running], decision_mode: true }, { tasks: [task] });
+  assert.deepEqual(lines().map(line => line.match(/m-[cd]|gemini-x/)?.[0]), ["gemini-x", "m-c", "m-d"]);
+  timers.filter(timer => timer.ms === 450).forEach(timer => timer.fn());
+  assert.deepEqual(lines().map(line => line.match(/m-[cd]/)?.[0]), ["m-c", "m-d"]);
+});
+
 test("a pooled window's next reset is one that gives something back, and only with several accounts in it", () => {
   const context = vm.createContext({ AN: { L: (zh) => zh }, Date, Intl });
   vm.runInContext(source("quota-format.js"), context);

@@ -1241,7 +1241,7 @@ All checks passed!
     const rows = Array.from({ length: done }, (_, i) => scoreRow(task, i));
     const counts = { keep: 0, drop: 0, review: 0 };
     for (const row of rows) counts[row.verdict]++;
-    const created = new Date(Date.now() - task.age).toISOString();
+    const created = new Date(SCORE_STARTED - task.age).toISOString();
     return {
       rows,
       task: {
@@ -1292,7 +1292,8 @@ All checks passed!
         { id: "worker-easy", name: "通用执行", probability: null, candidates: [cand("claude", "claude-sonnet-5-5", "first")] },
       ] },
       { ...base, id: "p3", at: now - 3 * 60 * min, outcome: "unavailable", decider: null, task: "Draw the office background at night", picked: null, rerouted: false, seats: [
-        { id: "image", name: "生图", probability: null, candidates: [quota("codex", "gpt-image-2", 20), cand("antigravity", "gemini-4-argon-high", "skipped", { reason: "cooling down after a rate limit", by: "cooldown", resets_at: now + 25 * min })] },
+        { id: "t3-ac92d3", name: "写实风格", kind: "image", probability: null, candidates: [quota("codex", "gpt-image-2", 20)] },
+        { id: "t3-2dbcea", name: "二次元风格", kind: "image", probability: null, candidates: [cand("antigravity", "gemini-4-argon-high", "skipped", { reason: "cooling down after a rate limit", by: "cooldown", resets_at: now + 25 * min })] },
       ] },
       { ...base, id: "p2", at: now - 26 * 60 * min, outcome: "failed", error: { code: "decision_failed", message: "Gemini returned 503: The model is overloaded. Please try again later." }, task: "Summarize yesterday's failed CI runs", picked: null, rerouted: false, seats: [] },
       { ...base, id: "p1", at: now - 27 * 60 * min, task: "Write the release notes for 1.18", picked: "worker-medium", rerouted: true, seats: [
@@ -1300,7 +1301,18 @@ All checks passed!
         { id: "worker-easy", name: "通用执行", probability: 0.12, candidates: [cand("claude", "claude-sonnet-5-5", "backup")] },
       ] },
     ];
-    return { records, counts: { picks: 42, rerouted: 7, failed: 2 }, skipped: 0, truncated: false };
+    // A pick that plays live every 14 s: scoring for 5 s, then its result (every third one fails).
+    const cycle = Math.floor(now / 14e3), phase = now % 14e3, fails = cycle % 3 === 2;
+    const liveSeats = first => [
+      { id: "worker-hard", name: "疑难排查", probability: first ? 0.18 : null, candidates: [quota("codex", "gpt-6.2-sol", 18), cand("claude", "claude-opus-5-5", "backup", { instance: "claudeAgent_claude_work" })] },
+      { id: "worker-medium", name: "通用执行", probability: first ? 0.67 : null, candidates: [quota("codex", "gpt-6.1-terra", 44), cand("claude", "claude-opus-5-5", first ? "first" : "backup", { instance: "claudeAgent_claude_work", effort: "medium" })] },
+      { id: "worker-easy", name: "通用执行", probability: first ? 0.15 : null, candidates: [cand("acpRegistry", "deepseek-v4.1-flash", "backup", { instance: "acpRegistry_codebuddy_code", effort: null })] },
+    ];
+    const done = phase >= 5e3;
+    records.unshift({ ...base, id: `live-${cycle}`, at: cycle * 14e3 + (done ? 5e3 : 0), mode: "t3", task: "Add a retry banner to the settings page",
+      outcome: !done ? "running" : fails ? "failed" : "picked", picked: done && !fails ? "worker-medium" : null, rerouted: done && !fails,
+      error: done && fails ? { code: "network", message: "Gemini did not answer in 20 s" } : null, seats: liveSeats(done && !fails) });
+    return { records, counts: { picks: 42, rerouted: 7, failed: 2 }, skipped: 0, truncated: false, decision_mode: true };
   }
 
   async function mockFetch(path) {

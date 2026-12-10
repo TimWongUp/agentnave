@@ -229,3 +229,24 @@ html[lang^="en"] .room-row { grid-template-columns: minmax(0, 1fr) 108px; }
 .quota-refresh { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border: 0; border-radius: 7px; background: transparent; color: var(--soft); cursor: pointer; }
 .quota-refresh:hover { background: var(--hover); color: var(--ink); }
 .quota-refresh svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+
+/* ---- decision-model strip: its two newest seat picks or scoring tasks, the newer below (ADR-0150 §5) ---- */
+.decision { flex: none; height: 62px; margin: 0 10px 8px; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; font-size: 12px; color: var(--soft); }
+.decision[hidden] { display: none; }
+.decision-reel.sliding { transform: translateY(-30px); transition: transform .45s cubic-bezier(.3, 0, .2, 1); }
+.decision-line { display: flex; align-items: center; gap: 10px; height: 30px; padding: 0 12px; color: inherit; text-decoration: none; cursor: pointer; }
+.decision-line:hover { background: var(--hover); }
+.decision-label { flex: none; padding-right: 10px; border-right: 1px solid var(--line); }
+.decision-body { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; overflow: hidden; white-space: nowrap; }
+.decision-body b { flex: none; color: var(--ink); font-weight: 600; }
+.decision-body b + .avatar, .decision-body b + .host-letter { margin-left: 4px; }
+.decision-body .avatar, .decision-body .host-letter { flex: none; width: 16px; height: 16px; border-radius: 4px; }
+.decision-body .host-letter { display: inline-grid; place-items: center; background: var(--seg-track); font-size: 10px; font-weight: 600; }
+.decision-body .cli-mark > img { width: 100%; height: 100%; }
+.decision-who { flex: none; color: var(--ink); }
+.decision-body code { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-family: var(--mono); font-size: 11px; }
+.decision-count { flex: none; color: var(--ink); font-variant-numeric: tabular-nums; }
+.decision-note { color: var(--muted); }
+.decision-line[data-tone="running"] .decision-note, .decision-line[data-tone="running"] .decision-label { color: var(--run); }
+.decision-line[data-tone="failed"] .decision-note { color: var(--bad); }
+@media (prefers-reduced-motion: reduce) { .decision-reel.sliding { transition: none; } }

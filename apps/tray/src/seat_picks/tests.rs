@@ -22,7 +22,7 @@ fn pick(id: &str, at: u64, outcome: &str, picked: Option<&str>, seats: Value) ->
 }
 
 fn seat(id: &str, candidates: Vec<Value>) -> Value {
-    json!({"id": id, "name": "通用执行", "probability": 0.6, "candidates": candidates})
+    json!({"id": id, "name": "通用执行", "kind": "worker", "probability": 0.6, "candidates": candidates})
 }
 
 fn write(root: &Path, name: &str, lines: &[String]) {
@@ -350,4 +350,70 @@ fn bytes_dropped_from_a_cut_line_still_spend_the_budget() {
     let value = list(root.path());
     assert_eq!(value["truncated"], true);
     assert!(ids(&value).is_empty());
+}
+
+#[test]
+fn a_result_line_replaces_its_running_line_and_running_picks_are_not_counted() {
+    let root = tempfile::tempdir().unwrap();
+    let seats = json!([seat("a", vec![candidate("claude", "backup")])]);
+    let done = json!([seat("a", vec![candidate("claude", "first")])]);
+    write(
+        root.path(),
+        "2026-12-09.jsonl",
+        &[pick("late", 10, "running", None, seats.clone())],
+    );
+    write(
+        root.path(),
+        "2026-12-10.jsonl",
+        &[
+            pick("late", 20, "picked", Some("a"), done.clone()),
+            pick("open", 30, "running", None, seats),
+        ],
+    );
+    let listed = list(root.path());
+    // A result written the next day still ends the running line of the day before.
+    assert_eq!(ids(&listed), ["open", "late"]);
+    assert_eq!(listed["records"][0]["outcome"], "running");
+    assert_eq!(listed["records"][1]["outcome"], "picked");
+    assert_eq!(listed["counts"]["picks"], 1);
+    assert_eq!(listed["skipped"], 0);
+    assert_eq!(listed["records"][1]["seats"][0]["kind"], "worker");
+}
+
+#[test]
+fn an_unchanged_folder_answers_from_the_last_read_and_an_append_is_seen() {
+    let root = tempfile::tempdir().unwrap();
+    let seats = json!([seat("a", vec![candidate("claude", "backup")])]);
+    write(
+        root.path(),
+        "2026-12-10.jsonl",
+        &[pick("one", 1, "running", None, seats.clone())],
+    );
+    assert_eq!(ids(&cached(root.path())), ["one"]);
+    let path = root.path().join(DIR).join("2026-12-10.jsonl");
+    let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    std::io::Write::write_all(
+        &mut file,
+        format!("{}\n", pick("two", 2, "running", None, seats)).as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(ids(&cached(root.path())), ["two", "one"]);
+    assert_eq!(signature(root.path()).len(), 1);
+}
+
+#[test]
+fn the_decision_mode_is_on_when_the_preset_or_any_boss_uses_it() {
+    let root = tempfile::tempdir().unwrap();
+    let orchestration = |body: Value| {
+        fs::write(root.path().join("orchestration.json"), body.to_string()).unwrap();
+    };
+    assert!(!decision_mode(root.path()));
+    orchestration(json!({"version": 1, "preset": "decision"}));
+    assert!(decision_mode(root.path()));
+    orchestration(json!({"version": 1, "preset": "off", "apps": {"codex": "split"}}));
+    assert!(!decision_mode(root.path()));
+    orchestration(
+        json!({"version": 1, "preset": "off", "apps": {"codex": "split", "claude": "decision"}}),
+    );
+    assert!(decision_mode(root.path()));
 }

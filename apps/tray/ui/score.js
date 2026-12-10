@@ -14,7 +14,7 @@
   const state = {
     tasks: null, listFailed: false, id: null, picked: false,
     detail: null, filter: "all", view: "grid", topN: null, mainPick: null,
-    threshold: null, thresholdSet: false, selected: null, tick: 0, page: "score", picksTick: 0,
+    threshold: null, thresholdSet: false, selected: null, tick: 0, page: "score",
   };
   try { if (localStorage.getItem(PAGE_KEY) === "picks") state.page = "picks"; } catch { /* the scoring view shows */ }
   const ui = {};
@@ -83,8 +83,8 @@
   const detailPending = () => state.id && (state.detail?.id !== state.id || state.detail.more || state.detail.task?.status === "running");
   async function tick() {
     if (state.page === "picks") {
-      // Seat picks are read on the task list's pace, and at once when the view opens.
-      if (state.picksTick++ % LIST_EVERY === 0) await Picks.load();
+      // The seat-pick stage is live: read every poll (the tray answers an unchanged folder from memory).
+      await Picks.load();
       render();
       return;
     }
@@ -354,8 +354,7 @@
   function showPage(page) {
     if (state.page === page) return;
     state.page = page;
-    if (page === "picks") state.picksTick = 0;
-    else state.tick = 0;
+    if (page !== "picks") state.tick = 0;
     try { localStorage.setItem(PAGE_KEY, page); } catch { /* not remembered */ }
     render();
     tick();
