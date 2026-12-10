@@ -337,9 +337,10 @@ test("the panel's quota strip shows each CLI's tightest pooled share left and re
 });
 
 // ---------------------------------------------------------------- decision-model strip
-test("the panel's decision strip shows only in decision mode and turns between the newest pick and scoring task", async () => {
+test("the panel's decision strip shows only in decision mode, the newest two things the decision model did, a new one sliding in below", async () => {
   const { h, document, elements } = dom();
   const answers = [];
+  const timers = [];
   const window = {};
   let again = null;
   const AN = {
@@ -347,7 +348,7 @@ test("the panel's decision strip shows only in decision mode and turns between t
     hostTile: (p) => h(`span.avatar.${p}`), isHidden: () => false, onVisibility: (fn) => { again = fn; },
     load: (path) => new Promise((resolve) => answers.push({ path, resolve })),
   };
-  const context = vm.createContext({ AN, window, document, Date, localStorage: { setItem() {} }, setTimeout: () => 0, clearTimeout() {} });
+  const context = vm.createContext({ AN, window, document, Date, localStorage: { setItem() {} }, setTimeout: (fn, ms) => timers.push({ fn, ms }), clearTimeout() {} });
   vm.runInContext(source("seat-picks-logic.js"), context);
   context.SeatPickLogic = window.SeatPickLogic;
   vm.runInContext(source("panel-decision.js"), context);
@@ -357,28 +358,37 @@ test("the panel's decision strip shows only in decision mode and turns between t
     a.resolve(picks); b.resolve(scores);
     await flush(); await flush();
   };
+  const now = Date.now();
   const seat = { id: "explorer-easy", name: "通用探索", kind: "explorer", probability: 0.9,
     candidates: [{ provider: "claude", instance: null, model: "claude-sonnet-5-5", effort: "high", account: null, status: "first", reason: null, resets_at: null, by: null }] };
-  const base = { id: "a", at: Date.now(), host: "claude", mode: "t3", access: "read", task: "t", decider: { source: "gemini", model: "gemini-x" }, error: null };
-  const task = { score_id: "score-000000000001", status: "running", source: { provider: "gemini", model: "gemini-y" }, total: 40, completed: 12 };
+  const picked = { id: "a", at: now - 2000, host: "claude", mode: "t3", access: "read", task: "t", decider: { source: "gemini", model: "gemini-x" }, error: null, outcome: "picked", picked: "explorer-easy", seats: [seat] };
+  const task = { score_id: "score-000000000001", status: "running", source: { provider: "gemini", model: "gemini-y" }, total: 40, completed: 12, created_at: new Date(now - 1000).toISOString() };
   const strip = elements.get("decision");
+  const reel = elements.get("decision-reel");
+  const lines = () => reel.children.map(line => `${line.children[0].textContent}:${text(line.children[1])}`);
   // No boss uses the decision model: nothing shows.
-  await answer({ records: [], decision_mode: false }, { tasks: [] });
+  await answer({ records: [picked], decision_mode: false }, { tasks: [task] });
   assert.equal(strip.hidden, true);
-  // On: the scoring line runs, so it holds the strip.
+  // On: the two newest, older on top, whichever kind they are.
   again();
-  await answer({ records: [{ ...base, outcome: "picked", picked: "explorer-easy", seats: [seat] }], decision_mode: true }, { tasks: [task] });
+  await answer({ records: [picked], decision_mode: true }, { tasks: [task] });
   assert.equal(strip.hidden, false);
-  assert.equal(text(elements.get("decision-pick-body")), "通用探索 · 简单||Claude Code|claude-sonnet-5-5 · high");
-  assert.equal(text(elements.get("decision-score-body")), "|gemini-y|12/40|打分中…");
-  assert.equal(elements.get("decision-score").dataset.tone, "running");
-  assert.equal(strip.dataset.shown, "score");
-  // A pick that starts scoring too: both run, and the one that just changed comes up.
+  assert.deepEqual(lines(), ["选位:通用探索 · 简单||Claude Code|claude-sonnet-5-5 · high", "打分:|gemini-y|12/40|打分中…"]);
+  assert.equal(reel.children[1].getAttribute("data-tone"), "running");
+  assert.equal(reel.children[0].getAttribute("href"), "/score/");
+  // A new pick starts: it comes in below and the oldest leaves once the slide is done.
   again();
-  await answer({ records: [{ ...base, id: "b", outcome: "running", picked: null, seats: [seat] }], decision_mode: true }, { tasks: [task] });
-  assert.equal(strip.dataset.shown, "pick");
-  assert.match(text(elements.get("decision-pick-body")), /gemini-x\|打分中…$/);
-  assert.equal(elements.get("decision-pick").getAttribute("href"), "/score/");
+  const running = { ...picked, id: "b", at: now, outcome: "running", picked: null };
+  await answer({ records: [running, picked], decision_mode: true }, { tasks: [task] });
+  assert.equal(lines().length, 3);
+  assert.match(lines()[2], /^选位:.*gemini-x\|打分中…$/);
+  timers.find(timer => timer.ms === 450).fn();
+  assert.deepEqual(lines().map(line => line.split(":")[0]), ["打分", "选位"]);
+  // The same two moving on: redrawn in place, no slide.
+  again();
+  await answer({ records: [running, picked], decision_mode: true }, { tasks: [{ ...task, completed: 13 }] });
+  assert.deepEqual(lines().length, 2);
+  assert.match(lines()[0], /13\/40/);
 });
 
 test("a pooled window's next reset is one that gives something back, and only with several accounts in it", () => {

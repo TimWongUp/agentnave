@@ -1,23 +1,21 @@
 "use strict";
 // The menu bar panel's decision-model strip (ADR-0150 §5), shown while any boss dispatches by the
-// decision model: two lines that take turns, the newest seat pick and the newest scoring task,
-// each live. A line still running holds the strip; a click opens that view of the scoring page.
+// decision model: two lines, the two newest things it did, seat picks and scoring tasks by when
+// they started. Each stays live in place; a new one slides in at the bottom and pushes the older
+// one up. A click opens that view of the scoring page.
 {
   const { h, L, href } = AN;
   const Logic = window.SeatPickLogic;
   const strip = document.getElementById("decision");
-  const lines = { pick: document.getElementById("decision-pick"), score: document.getElementById("decision-score") };
+  const reel = document.getElementById("decision-reel");
   const PACE_MS = 1500;
-  const TURN_MS = 4000;
-  let timer = 0, seq = 0, turn = 0, shown = "pick";
-  const keys = { pick: null, score: null };
-  const busy = { pick: false, score: false };
+  const SLIDE_MS = 450;
+  let timer = 0, seq = 0, keys = [];
 
   const cli = provider => AN.cliName(provider);
   const modelMark = (source, model) => (window.Avatars ? Avatars.create("model", source, model, "decision-logo") : h("span.decision-logo"));
 
   function pickParts(record, now) {
-    if (!record) return ["none", [h("span.decision-note", {}, L("还没有选位", "No picks yet"))]];
     if (Logic.live(record, now)) {
       return ["running", [modelMark(record.decider?.source, record.decider?.model),
         h("b", {}, Logic.deciderName(record.decider) || L("决策模型", "Decision model")), h("span.decision-note", {}, L("打分中…", "scoring…"))]];
@@ -36,7 +34,6 @@
 
   const SCORE_STATUS = () => ({ finished: L("已完成", "done"), cancelled: L("已取消", "cancelled"), interrupted: L("已中断", "interrupted"), error: L("出错", "failed") });
   function scoreParts(task) {
-    if (!task) return ["none", [h("span.decision-note", {}, L("还没有打分", "No scoring yet"))]];
     const running = task.status === "running";
     const tone = running ? "running" : task.status === "error" ? "failed" : "done";
     return [tone, [modelMark(task.source?.provider, task.source?.model), h("b", {}, task.source?.model || ""),
@@ -44,26 +41,44 @@
       h("span.decision-note", {}, running ? L("打分中…", "scoring…") : SCORE_STATUS()[task.status] || task.status)]];
   }
 
-  // Redraws a line whose text moved (a task's progress) and says whether it is news: another pick
-  // or task, or a new state of it, which brings the line up.
-  const drawn = { pick: null, score: null };
-  function fill(kind, [tone, kids], key, text) {
-    busy[kind] = tone === "running";
-    if (drawn[kind] !== text) {
-      drawn[kind] = text;
-      document.getElementById(`decision-${kind}-body`).replaceChildren(...kids);
-      lines[kind].dataset.tone = tone;
-    }
-    if (keys[kind] === key) return false;
-    const news = keys[kind] !== null;
-    keys[kind] = key;
-    return news;
+  // The newest two, the newer at the bottom; a scoring task counts from when it was created.
+  function newest(picks, tasks, now) {
+    const items = [
+      ...(picks || []).map(record => ({ key: `pick:${record.id}`, at: record.at, kind: "pick", page: "picks", parts: pickParts(record, now), title: record.task || "" })),
+      ...(tasks || []).map(task => ({ key: `score:${task.score_id}`, at: Date.parse(task.created_at) || 0, kind: "score", page: "score", parts: scoreParts(task), title: task.score_id })),
+    ];
+    return items.sort((a, b) => b.at - a.at).slice(0, 2).reverse();
+  }
+  function line(item) {
+    const [tone, kids] = item.parts;
+    const node = h("a.decision-line", { href: href("/score/"), title: item.title, "data-tone": tone, "data-key": item.key },
+      h("span.decision-label", {}, item.kind === "pick" ? L("选位", "Seat") : L("打分", "Score")), h("span.decision-body", {}, ...kids));
+    node.addEventListener("click", () => {
+      try { localStorage.setItem("agentnave.score.page", item.page); } catch { /* the page opens on its last view */ }
+    });
+    return node;
   }
 
-  // Lines take turns; one still running holds the strip, and a line that just changed comes up.
-  function show(kind) {
-    shown = kind;
-    strip.dataset.shown = kind;
+  function render(items) {
+    const next = items.map(item => item.key);
+    // One new item at the bottom: draw it under the old two and slide them up by one line.
+    const pushed = next.length === 2 && keys.length === 2 && next[0] === keys[1] && next[1] !== keys[1]
+      && !AN.isHidden() && !window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+    keys = next;
+    if (!pushed) {
+      reel.classList.toggle("sliding", false);
+      reel.replaceChildren(...items.map(line));
+      return;
+    }
+    reel.classList.toggle("sliding", false);
+    reel.replaceChildren(reel.children[0] || h("span"), ...items.map(line));
+    void reel.offsetWidth;
+    reel.classList.toggle("sliding", true);
+    setTimeout(() => {
+      if (keys !== next) return;
+      reel.classList.toggle("sliding", false);
+      reel.replaceChildren(...[...reel.children].slice(1));
+    }, SLIDE_MS);
   }
 
   async function load() {
@@ -72,30 +87,17 @@
     try {
       const [picks, scores] = await Promise.all([AN.load("/app/seat-picks"), AN.load("/app/scores")]);
       if (mine !== seq) return;
-      strip.hidden = !picks.decision_mode;
-      if (!strip.hidden) {
-        const now = Date.now();
-        const record = picks.records?.[0] || null;
-        const task = (scores.tasks || []).find(each => each.status === "running") || scores.tasks?.[0] || null;
-        const pickTone = pickParts(record, now);
-        const scoreTone = scoreParts(task);
-        const pickNew = fill("pick", pickTone, `${record?.id}|${pickTone[0]}`, `${record?.id}|${pickTone[0]}|${Math.floor(now / 60e3)}`);
-        const scoreNew = fill("score", scoreTone, `${task?.score_id}|${task?.status}`, `${task?.score_id}|${task?.status}|${task?.completed}`);
-        if (pickNew || scoreNew) { show(pickNew ? "pick" : "score"); turn = 0; }
-        else if (busy.pick !== busy.score) show(busy.pick ? "pick" : "score");
-        else if ((turn += PACE_MS) >= TURN_MS) { show(shown === "pick" ? "score" : "pick"); turn = 0; }
+      const items = picks.decision_mode ? newest(picks.records, scores.tasks, Date.now()) : [];
+      strip.hidden = !items.length;
+      const sig = JSON.stringify(items.map(item => [item.key, item.parts[0], item.parts[1].map(kid => kid.textContent)]));
+      if (!strip.hidden && sig !== strip.dataset.sig) {
+        strip.dataset.sig = sig;
+        render(items);
       }
     } catch { /* The strip keeps the last answer; the next look tries again. */ }
     if (!AN.isHidden()) timer = setTimeout(load, PACE_MS);
   }
 
-  for (const [kind, page] of [["pick", "picks"], ["score", "score"]]) {
-    lines[kind].setAttribute("href", href("/score/"));
-    lines[kind].addEventListener("click", () => {
-      try { localStorage.setItem("agentnave.score.page", page); } catch { /* the page opens on its last view */ }
-    });
-  }
-  show("pick");
   AN.onVisibility(() => { if (AN.isHidden()) clearTimeout(timer); else load(); });
   load();
 }

@@ -1241,7 +1241,7 @@ All checks passed!
     const rows = Array.from({ length: done }, (_, i) => scoreRow(task, i));
     const counts = { keep: 0, drop: 0, review: 0 };
     for (const row of rows) counts[row.verdict]++;
-    const created = new Date(Date.now() - task.age).toISOString();
+    const created = new Date(SCORE_STARTED - task.age).toISOString();
     return {
       rows,
       task: {

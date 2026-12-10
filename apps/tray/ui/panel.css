@@ -230,12 +230,11 @@ html[lang^="en"] .room-row { grid-template-columns: minmax(0, 1fr) 108px; }
 .quota-refresh:hover { background: var(--hover); color: var(--ink); }
 .quota-refresh svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 
-/* ---- decision-model strip: the newest seat pick and scoring task, taking turns (ADR-0150 §5) ---- */
-.decision { flex: none; height: 32px; margin: 0 10px 8px; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; font-size: 12px; color: var(--soft); }
+/* ---- decision-model strip: its two newest seat picks or scoring tasks, the newer below (ADR-0150 §5) ---- */
+.decision { flex: none; height: 62px; margin: 0 10px 8px; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; font-size: 12px; color: var(--soft); }
 .decision[hidden] { display: none; }
-.decision-reel { transition: transform .45s cubic-bezier(.3, 0, .2, 1); }
-.decision[data-shown="score"] .decision-reel { transform: translateY(-32px); }
-.decision-line { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 12px; color: inherit; text-decoration: none; cursor: pointer; }
+.decision-reel.sliding { transform: translateY(-30px); transition: transform .45s cubic-bezier(.3, 0, .2, 1); }
+.decision-line { display: flex; align-items: center; gap: 10px; height: 30px; padding: 0 12px; color: inherit; text-decoration: none; cursor: pointer; }
 .decision-line:hover { background: var(--hover); }
 .decision-label { flex: none; padding-right: 10px; border-right: 1px solid var(--line); }
 .decision-body { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; overflow: hidden; white-space: nowrap; }
@@ -250,4 +249,4 @@ html[lang^="en"] .room-row { grid-template-columns: minmax(0, 1fr) 108px; }
 .decision-note { color: var(--muted); }
 .decision-line[data-tone="running"] .decision-note, .decision-line[data-tone="running"] .decision-label { color: var(--run); }
 .decision-line[data-tone="failed"] .decision-note { color: var(--bad); }
-@media (prefers-reduced-motion: reduce) { .decision-reel { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .decision-reel.sliding { transition: none; } }
