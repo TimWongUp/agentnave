@@ -108,29 +108,40 @@ window.SeatPicks = (() => {
       ...(status === "skipped" ? [h("span.sp-why", {}, full ? blocked : back)] : []),
       ...(status === "first" && record?.outcome === "picked" ? [h("span.sp-tag", {}, L("先派", "First"))] : []));
   }
-  function seatRow(seat, record) {
-    const share = Logic.percent(seat.probability);
+  // One row per kind of seat: its tiers as pills, then the picked seat's candidates in full or, for
+  // the others, each blocked candidate once with when it is back.
+  function groupRow(group, record) {
+    const share = Logic.percent(group.probability);
     const meter = [];
     if (share) {
       const fill = h("span.sp-bar-fill");
       fill.style.width = share;
       meter.push(h("span.sp-bar", { "aria-hidden": "true" }, fill), h("span.sp-pct", {}, share));
     }
-    const blocked = seat.candidates.length > 0 && seat.candidates.every(candidate => candidate.status === "skipped");
-    // The picked seat opens in full, and with nothing picked so do the seats that had no way through.
-    const full = seat.picked || (seat.considered && blocked && record?.outcome === "unavailable");
+    // Only difficulty tiers get a pill; other ids (an image seat's t3-…) say nothing to a reader.
+    const tiers = group.seats.every(seat => /-(easy|medium|hard)$/.test(seat.id))
+      ? group.seats.map(seat => h("li.sp-tier", {
+        "data-seat": seat.id,
+        ...(seat.picked ? { "data-picked": "1" } : {}),
+        ...(seat.candidates.length && seat.candidates.every(candidate => candidate.status === "skipped") ? { "data-blocked": "1" } : {}),
+        title: [seat.id, ...seat.candidates.map(candidate => [Logic.who(candidate, cli), Logic.modelText(candidate)].filter(Boolean).join(" · "))].join("\n"),
+      }, Logic.tier(seat, L)))
+      : [];
+    // With nothing picked, a kind that had no way through shows why in full.
+    const open = group.picked || (group.considered && group.stuck && record?.outcome === "unavailable" ? group.seats[0] : null);
+    const chips = open ? Logic.routeOrder(open.candidates).map(candidate => candidateChip(candidate, record, true))
+      : group.blocked.map(candidate => candidateChip(candidate, record, false));
     return h("li.sp-seat", {
-      "data-seat": seat.id,
-      ...(seat.picked ? { "data-picked": "1" } : {}),
-      ...(seat.considered ? {} : { "data-aside": "1" }),
-      ...(blocked ? { "data-blocked": "1" } : {}),
-      ...(full ? {} : { "data-compact": "1" }),
+      "data-seat": group.name,
+      ...(group.picked ? { "data-picked": "1" } : {}),
+      ...(group.considered ? {} : { "data-aside": "1" }),
+      ...(group.stuck ? { "data-blocked": "1" } : {}),
     },
     h("div.sp-seat-head", {},
       h("span.sp-lamp", { "aria-hidden": "true" }),
-      h("b", { title: seat.id }, seat.name),
-      ...(seat.name !== seat.id ? [h("code", {}, seat.id)] : [])),
-    h("ol.sp-cands", {}, ...Logic.routeOrder(seat.candidates).map(candidate => candidateChip(candidate, record, full))),
+      h("b", { title: group.seats.map(seat => seat.id).join(", ") }, group.name)),
+    h("ol.sp-tiers", {}, ...tiers),
+    h("ol.sp-cands", {}, ...chips),
     h("span.sp-meter", {}, ...meter));
   }
 
@@ -224,10 +235,10 @@ window.SeatPicks = (() => {
     }
     if (queued.phase === "start") return;
     if (landing) {
-      await fly(`seat:${record.picked}`, token);
+      const seat = stage.querySelector(".sp-seat[data-picked]");
+      await fly(`seat:${seat?.dataset.seat}`, token);
       if (token !== anim.token) return;
       stage.classList.remove("landing");
-      const seat = stage.querySelector(`.sp-seat[data-seat="${record.picked}"]`);
       replay(seat, "arrive");
       for (const chip of seat?.querySelectorAll('.sp-cand[data-status="skipped"]') || []) replay(chip, "hit");
     } else {
@@ -244,7 +255,7 @@ window.SeatPicks = (() => {
     ui.stage = h("div.sp-stage", {},
       h("div.sp-bosses", {}, ...view.bosses.map(host => bossNode(host, view.mode))),
       hubNode(view, record),
-      h("ol.sp-seats", {}, ...(view.seats.length ? view.seats.map(seat => seatRow(seat, record))
+      h("ol.sp-seats", {}, ...(view.seats.length ? Logic.groups(view.seats).map(group => groupRow(group, record))
         : [h("li.sp-none", {}, record?.outcome === "failed" ? L("决策模型没有给出结果", "No answer from the decision model") : L("还没有工位", "No seats yet"))])),
       ui.sky);
     const counts = state.data?.counts || { picks: 0, rerouted: 0, failed: 0 };

@@ -164,5 +164,35 @@ window.SeatPickLogic = (() => {
     return { mode, seats, bosses: bosses.slice(0, 3), decider };
   }
 
-  return { stamp, resetText, why, blockedText, who, modelText, candidateName, deciderName, pickedSeat, pickedCandidate, percent, routeOrder, rerouted, caption, STALE_MS, live, ended, runningCaption, board };
+  // One row per kind of seat: seats sharing a role name are its difficulty tiers. The row's share is
+  // its seats' together; blocked candidates are listed once however many tiers share them.
+  const TIERS = { easy: ["简单", "easy"], medium: ["中等", "medium"], hard: ["困难", "hard"] };
+  const tier = (seat, L) => { const found = /-(easy|medium|hard)$/.exec(seat.id); return found ? L(...TIERS[found[1]]) : ""; };
+  function groups(seats) {
+    const out = [];
+    for (const seat of seats || []) {
+      let group = out.find(each => each.name === seat.name);
+      if (!group) out.push(group = { name: seat.name, seats: [] });
+      group.seats.push(seat);
+    }
+    return out.map(group => {
+      const shares = group.seats.map(seat => number(seat.probability)).filter(value => value != null);
+      const blocked = [];
+      for (const seat of group.seats) for (const candidate of seat.candidates || []) {
+        if (candidate.status !== "skipped") continue;
+        const key = [candidate.provider, candidate.instance, candidate.account, candidate.resets_at, candidate.reason].join("|");
+        if (!blocked.some(each => each.key === key)) blocked.push({ key, candidate });
+      }
+      return {
+        ...group,
+        picked: group.seats.find(seat => seat.picked) || null,
+        considered: group.seats.some(seat => seat.considered),
+        stuck: group.seats.every(seat => (seat.candidates || []).length > 0 && seat.candidates.every(candidate => candidate.status === "skipped")),
+        probability: shares.length ? shares.reduce((sum, value) => sum + value, 0) : null,
+        blocked: blocked.map(each => each.candidate),
+      };
+    });
+  }
+
+  return { tier, groups, stamp, resetText, why, blockedText, who, modelText, candidateName, deciderName, pickedSeat, pickedCandidate, percent, routeOrder, rerouted, caption, STALE_MS, live, ended, runningCaption, board };
 })();

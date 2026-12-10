@@ -40,7 +40,7 @@
 /* Seats: one row each, its candidates as chips in the order the pick tried them */
 .sp-seats { position: relative; z-index: 1; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; margin: 0; padding: 0; list-style: none; }
 .sp-none { padding: 9px 12px; border: 1px dashed var(--line-strong); border-radius: 10px; color: var(--muted); font-size: 12.5px; text-align: center; }
-.sp-seat { display: grid; grid-template-columns: minmax(0, 17em) minmax(0, 1fr) auto; align-items: center; column-gap: 12px; min-width: 0; padding: 5px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); transition: opacity .3s, border-color .3s; }
+.sp-seat { display: grid; grid-template-columns: minmax(0, 9em) auto minmax(0, 1fr) auto; align-items: center; column-gap: 12px; min-width: 0; padding: 5px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); transition: opacity .3s, border-color .3s; }
 .sp-seat[data-aside="1"] { opacity: .72; }
 .sp-seat[data-blocked="1"] { border-style: dashed; }
 .sp-seat[data-picked="1"] { border-color: var(--run); box-shadow: 0 1px 3px #0000000f; }
@@ -55,7 +55,12 @@
 .sp-stage.landing .sp-lamp { background: var(--line-strong); }
 .sp-stage.landing .sp-lamp::after { display: none; }
 .sp-seat-head b { flex: 0 0 auto; max-width: 11em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-size: 13px; font-weight: 600; }
-.sp-seat-head code { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font-family: var(--mono); font-size: 11px; }
+.sp-tiers { display: flex; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.sp-tiers:empty { display: none; }
+.sp-tier { padding: 0 7px; border: 1px solid var(--line); border-radius: 99px; color: var(--muted); font-size: 11px; line-height: 18px; white-space: nowrap; }
+.sp-tier[data-picked="1"] { border-color: var(--run); background: var(--run); color: #fff; font-weight: 600; }
+.sp-stage.landing .sp-tier[data-picked="1"] { border-color: var(--line); background: none; color: var(--muted); font-weight: 400; }
+.sp-tier[data-blocked="1"] { border-style: dashed; color: var(--faint); text-decoration: line-through; }
 .sp-meter { display: flex; align-items: center; gap: 8px; }
 .sp-meter:empty { display: none; }
 .sp-bar { position: relative; width: 64px; height: 4px; overflow: hidden; border-radius: 2px; background: var(--seg-track); }
@@ -65,8 +70,8 @@
 .sp-seat[data-picked="1"] .sp-pct { color: var(--ink); font-weight: 600; }
 
 .sp-cands { display: flex; flex-wrap: wrap; gap: 5px; min-width: 0; margin: 0; padding: 0; list-style: none; }
-.sp-seat[data-compact="1"] .sp-cands { flex-wrap: nowrap; overflow: hidden; -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent); }
-.sp-seat[data-compact="1"] .sp-cand { flex: none; }
+.sp-seat:not([data-picked]) .sp-cands { flex-wrap: nowrap; overflow: hidden; -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent); }
+.sp-seat:not([data-picked]) .sp-cand { flex: none; }
 .sp-cand { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; padding: 2px 8px 2px 7px; border: 1px solid var(--line); border-radius: 8px; background: var(--seg-track); font-size: 12px; line-height: 18px; }
 .sp-cand b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-weight: 500; }
 .sp-cand code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-family: var(--mono); font-size: 11px; }
@@ -118,6 +123,7 @@
   .sp-wires, .sp-sky { display: none; }
   .sp-item { grid-template-columns: 8px minmax(0, 1fr) auto; }
   .sp-item .sp-time, .sp-item .sp-picked { display: none; }
-  .sp-seat { grid-template-columns: minmax(0, 1fr) auto; row-gap: 5px; padding: 7px 12px; }
+  .sp-seat { grid-template-columns: minmax(0, 1fr) auto auto; row-gap: 5px; padding: 7px 12px; }
   .sp-cands { grid-column: 1 / -1; grid-row: 2; }
+  .sp-cands:empty { display: none; }
 }

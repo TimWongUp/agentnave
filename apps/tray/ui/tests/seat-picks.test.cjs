@@ -132,6 +132,25 @@ test("the board holds every seat of the mode in its latest state and replays an 
   assert.deepEqual([...agn.bosses], ["grok"]);
 });
 
+test("seats sharing a role are one kind: tiers, a summed share and each blocked candidate once", () => {
+  const quota = cand("codex", "gpt", "skipped", { reason: "quota exhausted (weekly)", resets_at: 9, by: "quota" });
+  const seat = (id, name, probability, candidates, extra = {}) => ({ id, name, probability, candidates, considered: true, picked: false, ...extra });
+  const [work, image] = logic.groups([
+    seat("worker-easy", "通用执行", 0.5, [quota, cand("claude", "opus", "backup")]),
+    seat("worker-hard", "通用执行", 0.25, [quota, cand("claude", "opus", "first")], { picked: true }),
+    seat("t3-ac92d3", "写实风格", null, [quota]),
+  ]);
+  assert.equal(work.name, "通用执行");
+  assert.equal(work.picked.id, "worker-hard");
+  assert.equal(work.probability, 0.75);
+  assert.equal(work.blocked.length, 1);
+  assert.equal(work.stuck, false);
+  assert.equal(image.stuck, true);
+  assert.equal(image.probability, null);
+  assert.equal(logic.tier({ id: "worker-hard" }, zh), "困难");
+  assert.equal(logic.tier({ id: "t3-ac92d3" }, zh), "");
+});
+
 // ---- page integration -------------------------------------------------------------------
 function mount({ picks = () => ({ records: [], counts: { picks: 0, rerouted: 0, failed: 0 }, skipped: 0, truncated: false }), scores = () => ({ tasks: [] }), storage = new Map(), language = false } = {}) {
   const log = [], timers = [];
@@ -208,10 +227,13 @@ test("the 打分 | 选位 switch remembers the last choice and the stage follows
   assert.equal(items[0].getAttribute("aria-current"), "true");
   assert.match(p.document.querySelector(".sp-hub").textContent, /^gemini-decision-1AgentNave选位$/);
   assert.equal(p.document.querySelector(".sp-cap span").textContent, "跳过 Codex，交给 Claude Code。");
-  // Seats keep their configured order; the picked one is marked, its first candidate tagged.
+  // One row per kind of seat, its tiers as pills; the picked kind is marked, its first candidate tagged.
   const seatNodes = p.document.querySelectorAll(".sp-seat");
-  assert.deepEqual(seatNodes.map(s => s.dataset.seat), ["worker-hard", "worker-easy", "worker-medium"]);
-  assert.deepEqual(seatNodes.map(s => s.hasAttribute("data-picked")), [false, true, false]);
+  assert.deepEqual(seatNodes.map(s => s.dataset.seat), ["疑难排查", "通用执行"]);
+  assert.deepEqual(seatNodes.map(s => s.hasAttribute("data-picked")), [false, true]);
+  assert.deepEqual(seatNodes[1].querySelectorAll(".sp-tier").map(t => [t.textContent, t.hasAttribute("data-picked")]), [["简单", true], ["中等", false]]);
+  // A kind not picked lists its blocked candidate once, short.
+  assert.equal(seatNodes[0].querySelector(".sp-why").textContent, "cooldown");
   assert.match(p.document.querySelector('.sp-seat[data-picked="1"] .sp-cand[data-status="skipped"] .sp-why').textContent, /^每周额度用尽 · .*恢复/);
   assert.equal(p.document.querySelector('.sp-cand[data-status="first"] .sp-tag').textContent, "先派");
   assert.equal(p.document.querySelector(".sp-boss b").textContent, "Claude Code");
@@ -219,7 +241,7 @@ test("the 打分 | 选位 switch remembers the last choice and the stage follows
   // Replays: the lone seat with no decision model, then the failed call.
   items[1].emit("click");
   assert.match(p.document.querySelector(".sp-hub.solo").textContent, /未调用决策模型/);
-  assert.deepEqual(p.document.querySelectorAll(".sp-seat").map(s => s.dataset.seat), ["review-main"]);
+  assert.deepEqual(p.document.querySelectorAll(".sp-seat").map(s => s.dataset.seat), ["评审"]);
   items[2].emit("click");
   assert.equal(p.document.querySelector(".sp-cap span").textContent, "决策模型没有答上来，这次没有选出工位。");
 
@@ -240,7 +262,7 @@ test("the 打分 | 选位 switch remembers the last choice and the stage follows
   data.records = [{ ...data.records[1], id: "p4", task: "Live pick" }, ...data.records.slice(1)];
   await p.next();
   assert.equal(p.document.querySelector(".sp-hub.busy"), null);
-  assert.equal(p.document.querySelector(".sp-seat[data-picked]").dataset.seat, "worker-easy");
+  assert.equal(p.document.querySelector(".sp-seat[data-picked]").dataset.seat, "通用执行");
   // A running line left without a result past two minutes reads as ended.
   data.records = [{ ...running, id: "p5", at: Date.now() - 3 * 60e3 }, ...data.records];
   await p.next();
@@ -291,17 +313,18 @@ test("empty state and preview mock render cleanly for seat picks", async () => {
   assert.match(mockPopulated.document.querySelector(".sp-item").dataset.id, /^live-\d+$/);
   // The stage holds every T3 seat the records name, in the order of the record listing the most;
   // the live pick looked at three of them.
-  const t3Seats = ["worker-hard", "worker-medium", "worker-easy", "review-main", "review-quick", "review-verify", "research"];
+  const t3Seats = ["疑难排查", "通用执行", "主评审", "快审", "复核", "调研"];
   assert.deepEqual(mockPopulated.document.querySelectorAll(".sp-seat").map(s => s.dataset.seat), t3Seats);
-  assert.deepEqual(mockPopulated.document.querySelectorAll(".sp-seat").filter(s => !s.hasAttribute("data-aside")).map(s => s.dataset.seat), ["worker-hard", "worker-medium", "worker-easy"]);
+  assert.deepEqual(mockPopulated.document.querySelectorAll(".sp-seat").filter(s => !s.hasAttribute("data-aside")).map(s => s.dataset.seat), ["疑难排查", "通用执行"]);
   mockPopulated.document.querySelector('.sp-item[data-id="p6"]').emit("click");
   assert.deepEqual(mockPopulated.document.querySelectorAll(".sp-seat").map(s => s.dataset.seat), t3Seats);
   assert.equal(mockPopulated.document.querySelectorAll('.sp-seat[data-aside]').length, 0);
-  assert.equal(mockPopulated.document.querySelector(".sp-seat[data-picked]").dataset.seat, "worker-easy");
+  assert.equal(mockPopulated.document.querySelector(".sp-seat[data-picked]").dataset.seat, "通用执行");
+  assert.equal(mockPopulated.document.querySelector('.sp-tier[data-picked]').dataset.seat, "worker-easy");
   assert.equal(mockPopulated.document.querySelector('.sp-item[data-id="p6"] .sp-mark').getAttribute("data-tone"), "rerouted");
   // p3 had nothing available: its seat comes first and shows both reasons, then the mode's other seats.
   mockPopulated.document.querySelector('.sp-item[data-id="p3"]').emit("click");
-  assert.deepEqual(mockPopulated.document.querySelectorAll(".sp-seat").map(s => s.dataset.seat), ["image", "review-main", "worker-easy", "worker-medium"]);
+  assert.deepEqual(mockPopulated.document.querySelectorAll(".sp-seat").map(s => s.dataset.seat), ["生图", "评审", "通用执行"]);
   assert.equal(mockPopulated.document.querySelectorAll('.sp-seat[data-blocked="1"] .sp-why').length, 2);
   // The hub still names the decision model, and says this pick did not ask it.
   assert.match(mockPopulated.document.querySelector(".sp-hub.solo").textContent, /^gemini-decision-1未调用决策模型/);
