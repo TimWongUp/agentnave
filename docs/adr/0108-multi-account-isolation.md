@@ -2,6 +2,7 @@
 
 - 状态：部分修订
 - 由 [ADR-0144](0144-bots-on-clean-accounts.md) 修订：新增**干净账号**，托管目录扩展到 Codex 与 Antigravity，目录不同步 AgentNave 接入，也不同步个人配置；bot 与任何工位、会议成员都可以选用，并与登记的原账号共用额度；Antigravity 干净账号改设 `HOME`，是下文「始终不修改 `HOME`」的例外。
+- 由 [ADR-0151](0151-shared-memory-and-dreaming.md) 修订：干净账号的全局规则写入通用记忆常驻块，并加上记忆根写权限；除此之外仍不同步 AgentNave 接入与个人配置。
 - 日期：2026-11-21
 - T3 主线程的账号由 T3 实例表示，由 [ADR-0121](0121-t3-code-orchestration.md) 修订。
 - 修订：2026-11-21 自身修订，Claude 桌面端注入的登录可能不同于 CLI 默认账号；桌面端聊天不按默认账号续接，改为转交到新终端。
