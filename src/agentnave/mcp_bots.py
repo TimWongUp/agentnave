@@ -838,9 +838,11 @@ async def bot_memory_action(
     if action == "recall":
         if not query or not query.strip():
             raise ToolError("recall requires a non-empty query.")
-        _bot_dir, general = conversations.bot_memory_dirs(config)
         try:
-            matches = recall_memories(config.local_dir(), general, query, limit=limit)
+            private, general = conversations.bot_memory_dirs(config)
+            # Resolved like the worker channel's recall, so a root reached through a system
+            # link such as /tmp still matches the files found under it.
+            matches = recall_memories(private.resolve(), general.resolve(), query, limit=limit)
         except (OSError, ValueError) as exc:
             raise ToolError(str(exc)) from exc
         return {"matches": matches}

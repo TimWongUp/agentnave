@@ -755,6 +755,22 @@ async def test_bot_rooms_on_demand_pass_retention_and_memory_actions(
         assert [(m["scope"], m.get("file")) for m in recalled["matches"]] == [
             ("general", "life.md")
         ]
+        # A memory root reached through a link (like /tmp on macOS) is resolved before recall.
+        linked = tmp_path / "linked-memory"
+        linked.symlink_to(tmp_path / ".agentnave-memory", target_is_directory=True)
+        (data_dir / "settings.json").write_text(
+            json.dumps({"version": 1, "memory": {"root": str(linked), "apps": {}}}),
+            encoding="utf-8",
+        )
+        via_link = _payload(
+            (
+                await client.call_tool(
+                    "bot_memory_action",
+                    {"action": "recall", "bot": "alpha", "query": "周报"},
+                )
+            ).structured_content
+        )
+        assert [m.get("file") for m in via_link["matches"]] == ["life.md"]
         for retired in ("resolve_pending", "promote_to_shared", "start_dream", "apply_dream"):
             gone = await client.call_tool("bot_memory_action", {"action": retired, "bot": "alpha"})
             assert gone.is_error
