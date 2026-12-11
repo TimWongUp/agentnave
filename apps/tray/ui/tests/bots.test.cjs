@@ -12,7 +12,7 @@ const bot = (id, name, extra = {}) => ({
   persona_text: "# 严格评审\n细节", dir_exists: true, ...extra,
 });
 const botsView = (extra = {}) => ({
-  preview: false, memory_root: "/home/.agentnave-bots", bots_error: null, rooms_error: null,
+  preview: false, bots_root: "/home/.agentnave-bots", bots_error: null, rooms_error: null,
   clean_accounts: [{ id: "c1", provider: "claude", label: "干净 Claude", dir: "/a/c1" }],
   models_by_provider: { claude: ["opus"], codex: [], antigravity: [] },
   bots: [bot("reviewer", "老王"), bot("coder", "小码")],
@@ -29,7 +29,7 @@ async function settings(routes = {}) {
       facts: [{ date: "2026-12-01", fact_id: "f-1", text: "事实一", file: "a" }], export_prompt: "导出五类记忆", import_job: null,
     },
     "/app/bots/memory/recall": { matches: [{ date: "2026-12-02", fact_id: "f-2", text: "命中的事实" }] },
-    "/app/memory/l0": { root: "/home/.agentnave-bots", text: "# 身份\n- [stated] 测试用户" },
+    "/app/memory/l0": { root: "/home/.agentnave-memory", text: "# 身份\n- [stated] 测试用户" },
     "/app/bots/save": { ok: true }, "/app/bots/delete": { ok: true, removed_dir: false },
     "/app/bots/rooms/save": (body) => ({ ok: true, room: { ...body, conversation_id: null } }),
     "/app/bots/memory/save-profile": { ok: true, profile_sha: "sha-2" },
@@ -57,7 +57,7 @@ test("bots are listed, and a new one is saved with the ID that follows its name 
   await page.click(".bot-new");
   page.$("dialog [name=name]").type("Doc Writer");
   assert.equal(page.$("dialog [name=id]").value, "doc-writer");
-  assert.equal(page.$("dialog [name=dir]").value, "/home/.agentnave-bots/bots/doc-writer");
+  assert.equal(page.$("dialog [name=dir]").value, "/home/.agentnave-bots/doc-writer");
   assert.equal(page.$(".bot-dialog-ok").disabled, true);
   assert.equal(page.api.hasDrafts(), true);
   page.$("dialog [name=description]").type("写文档");
@@ -161,7 +161,7 @@ test("the general memory page is read-only: the memory root and the L0 text, or 
   const page = await settings();
   assert.equal(page.$(".bot-general").hidden, false);
   assert.equal(page.$(".bot-memory-body").hidden, true);
-  assert.equal(page.$(".bot-general code").textContent, "/home/.agentnave-bots");
+  assert.equal(page.$(".bot-general code").textContent, "/home/.agentnave-memory");
   assert.match(page.$(".bot-l0 pre").textContent, /测试用户/);
   assert.equal(page.$(".bot-general textarea"), null);
   assert.equal(page.$(".bot-general button"), null);
@@ -169,7 +169,7 @@ test("the general memory page is read-only: the memory root and the L0 text, or 
   await page.click('[data-target="reviewer"]');
   assert.equal(page.$(".bot-general").hidden, true);
   assert.equal(page.$(".bot-memory-body").hidden, false);
-  const empty = await settings({ "/app/memory/l0": { root: "/home/.agentnave-bots", text: null } });
+  const empty = await settings({ "/app/memory/l0": { root: "/home/.agentnave-memory", text: null } });
   assert.equal(empty.$(".bot-l0 pre"), null);
   assert.match(empty.$(".bot-l0").textContent, /暂无通用记忆/);
 });
