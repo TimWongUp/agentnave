@@ -369,6 +369,38 @@ fn watcher_keeps_the_baseline_until_the_history_append_succeeds() {
     assert!(fs::read_to_string(&log_path).unwrap().contains("三"));
 }
 
+#[cfg(unix)]
+#[test]
+fn memory_scans_never_follow_links_inside_the_root() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let root = base.join("root");
+    write_file(&root.join("own.md"), "---\ndescription: 自己的\n---\n");
+    write_file(&base.join("outside/page.md"), "外面\n");
+    symlink(base.join("outside"), root.join("linked")).unwrap();
+    symlink(base.join("outside/page.md"), root.join("alias.md")).unwrap();
+    // A link back to the root itself would loop forever if followed.
+    symlink(&root, root.join("loop")).unwrap();
+
+    let sigs = history::scan_signatures(&root);
+    assert_eq!(sigs.keys().collect::<Vec<_>>(), ["own.md"]);
+    assert_eq!(
+        history::read_contents(&root).keys().collect::<Vec<_>>(),
+        ["own.md"]
+    );
+    let index = l0::collect_index(&root);
+    assert_eq!(index.len(), 1);
+    assert_eq!(index[0].0, "own.md");
+
+    // A linked root is neither seeded nor scanned.
+    let linked_root = base.join("linked-root");
+    symlink(base.join("outside"), &linked_root).unwrap();
+    seed_default_pages_with(&linked_root, &base.join("home"), false);
+    assert!(history::scan_signatures(&linked_root).is_empty());
+    assert!(!base.join("outside/people.md").exists());
+}
+
 #[test]
 fn keepygaga_prefill_runs_only_when_memory_absent_and_validates_target_dir() {
     let dir = tempfile::tempdir().unwrap();

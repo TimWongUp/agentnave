@@ -83,8 +83,7 @@ pub(crate) fn seed_default_pages_with(memory_root: &Path, home: &Path, preview: 
         eprintln!("无法创建记忆根 {}：{error}", memory_root.display());
         return;
     }
-    let plain_dir = fs::symlink_metadata(memory_root).is_ok_and(|meta| meta.is_dir());
-    if !plain_dir || !l0::collect_index(memory_root).is_empty() {
+    if !crate::bots::store::plain_dir(memory_root) || !l0::collect_index(memory_root).is_empty() {
         return;
     }
     for (name, description) in DEFAULT_PAGES {

@@ -90,7 +90,7 @@ pub(crate) fn strip_frontmatter_and_description(raw: &str) -> (Option<String>, S
 }
 
 /// Every on-demand page: each `.md` right in `memory_root` except the fixed L0 pages, skipping
-/// `.`-prefixed names, symlinks and subdirectories (subpages are listed in their own page), sorted
+/// `.`-prefixed names, symlinks, junctions and subdirectories (subpages are listed in their own page), sorted
 /// by name, with its frontmatter `description` if any.
 pub(crate) fn collect_index(memory_root: &Path) -> Vec<(String, Option<String>)> {
     let Ok(read_dir) = fs::read_dir(memory_root) else {
@@ -101,7 +101,9 @@ pub(crate) fn collect_index(memory_root: &Path) -> Vec<(String, Option<String>)>
         let name = item.file_name().to_string_lossy().into_owned();
         if name.starts_with('.')
             || FIXED_FILES.contains(&name.as_str())
-            || !item.file_type().is_ok_and(|kind| kind.is_file())
+            || !item
+                .metadata()
+                .is_ok_and(|meta| meta.is_file() && crate::bots::store::plain_entry(&meta))
             || !Path::new(&name)
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
@@ -121,14 +123,11 @@ pub(crate) fn collect_index(memory_root: &Path) -> Vec<(String, Option<String>)>
 /// request (ADR-0152 §2). The header and the index always go in, so an empty memory root still
 /// tells the agent where and how the first memory is written; only empty fixed pages are left out.
 pub(crate) fn generate(memory_root: &Path) -> String {
-    let is_dir = fs::symlink_metadata(memory_root).is_ok_and(|meta| meta.is_dir());
+    let is_dir = crate::bots::store::plain_dir(memory_root);
     let mut sections = Vec::new();
     for file in FIXED_FILES.iter().filter(|_| is_dir) {
         let path = memory_root.join(file);
-        let Ok(file_meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if file_meta.file_type().is_symlink() || !file_meta.is_file() {
+        if !crate::bots::store::plain_file(&path) {
             continue;
         }
         let Ok(raw) = fs::read_to_string(&path) else {

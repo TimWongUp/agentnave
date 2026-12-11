@@ -1,4 +1,5 @@
 use super::l0::write_bytes_atomic;
+use crate::bots::store::{plain_dir, plain_entry, plain_file};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -26,13 +27,10 @@ pub(crate) struct Baseline {
 }
 
 /// Collect `(relative_posix_path -> FileSig)` for all `.md` files under `memory_root`, subpages
-/// included, excluding `.`-prefixed dirs/files and symlinks.
+/// included, excluding `.`-prefixed dirs/files, symlinks and junctions.
 pub(crate) fn scan_signatures(memory_root: &Path) -> BTreeMap<String, FileSig> {
     let mut sigs = BTreeMap::new();
-    let Ok(meta) = fs::symlink_metadata(memory_root) else {
-        return sigs;
-    };
-    if !meta.is_dir() {
+    if !plain_dir(memory_root) {
         return sigs;
     }
     let mut stack = vec![(memory_root.to_path_buf(), String::new())];
@@ -41,10 +39,11 @@ pub(crate) fn scan_signatures(memory_root: &Path) -> BTreeMap<String, FileSig> {
             continue;
         };
         for item in read_dir.flatten() {
-            let Ok(kind) = item.file_type() else {
+            // `DirEntry::metadata` does not follow links; junctions are refused like symlinks.
+            let Ok(meta) = item.metadata() else {
                 continue;
             };
-            if kind.is_symlink() {
+            if !plain_entry(&meta) {
                 continue;
             }
             let name = item.file_name().to_string_lossy().into_owned();
@@ -56,19 +55,18 @@ pub(crate) fn scan_signatures(memory_root: &Path) -> BTreeMap<String, FileSig> {
             } else {
                 format!("{prefix}/{name}")
             };
-            if kind.is_dir() {
+            if meta.is_dir() {
                 stack.push((item.path(), rel));
-            } else if kind.is_file()
+            } else if meta.is_file()
                 && Path::new(&name)
                     .extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
-                && let Ok(file_meta) = item.metadata()
             {
                 sigs.insert(
                     rel,
                     FileSig {
-                        modified: file_meta.modified().ok(),
-                        size: file_meta.len(),
+                        modified: meta.modified().ok(),
+                        size: meta.len(),
                     },
                 );
             }
@@ -85,9 +83,7 @@ pub(crate) fn read_contents(memory_root: &Path) -> BTreeMap<String, String> {
         let full = rel
             .split('/')
             .fold(memory_root.to_path_buf(), |p, part| p.join(part));
-        if let Ok(meta) = fs::symlink_metadata(&full)
-            && !meta.file_type().is_symlink()
-            && meta.is_file()
+        if plain_file(&full)
             && let Ok(text) = fs::read_to_string(&full)
         {
             out.insert(rel.clone(), text);

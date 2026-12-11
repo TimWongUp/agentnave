@@ -1,4 +1,5 @@
 use super::history::{self, Baseline};
+use crate::bots::store::plain_entry;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -41,8 +42,9 @@ fn collect_tree(root: &Path) -> Result<(Vec<String>, Vec<String>), String> {
             .map_err(|error| format!("无法读取目录 {}：{error}", dir.display()))?;
         for entry in entries {
             let entry = entry.map_err(|error| format!("读取目录项失败：{error}"))?;
+            // `DirEntry::metadata` does not follow links; junctions are refused like symlinks.
             let kind = entry
-                .file_type()
+                .metadata()
                 .map_err(|error| format!("检查文件类型失败：{error}"))?;
             let name = entry.file_name().to_string_lossy().into_owned();
             let rel = if prefix.is_empty() {
@@ -50,7 +52,7 @@ fn collect_tree(root: &Path) -> Result<(Vec<String>, Vec<String>), String> {
             } else {
                 format!("{prefix}/{name}")
             };
-            if kind.is_symlink() {
+            if !plain_entry(&kind) {
                 return Err(format!("记忆根包含符号链接 {rel}，无法安全迁移"));
             }
             if kind.is_dir() {
@@ -118,7 +120,7 @@ pub(crate) fn relocate(
     }
     let target_meta = fs::symlink_metadata(target)
         .map_err(|_| format!("目标目录不存在：{}", target.display()))?;
-    if target_meta.file_type().is_symlink() || !target_meta.is_dir() {
+    if !plain_entry(&target_meta) || !target_meta.is_dir() {
         return Err("目标路径必须是不经过符号链接的普通目录".into());
     }
     if fs::read_dir(target)
@@ -136,7 +138,7 @@ pub(crate) fn relocate(
 
     let mut copied_files = 0usize;
     if let Ok(old_meta) = fs::symlink_metadata(&old_root) {
-        if old_meta.file_type().is_symlink() || !old_meta.is_dir() {
+        if !plain_entry(&old_meta) || !old_meta.is_dir() {
             return Err(format!(
                 "当前记忆根 {} 不是普通目录，无法迁移",
                 old_root.display()
