@@ -19,15 +19,20 @@
   try { if (localStorage.getItem(PAGE_KEY) === "picks") state.page = "picks"; } catch { /* the scoring view shows */ }
   const ui = {};
   let seq = 0, grid = { sig: "", rendered: 0, nodes: [], tail: [] };
-  let derived = { id: null, count: -1, checks: [] };
+  let derived = { id: null, count: -1, hasMeta: false, checks: [] };
 
   // ---- reading ------------------------------------------------------------------------
   const rows = () => state.detail?.rows || [];
+  const checksMeta = () => (state.detail?.id === state.id ? state.detail.checks : null) || null;
   const task = () => (state.detail?.id === state.id ? state.detail.task : null) || state.tasks?.find(item => item.score_id === state.id) || null;
   function checks() {
     const all = rows();
+    const meta = checksMeta();
     const id = state.detail?.id || null;
-    if (derived.id !== id || derived.count !== all.length) derived = { id, count: all.length, checks: Logic.checkList(all) };
+    const hasMeta = Boolean(meta);
+    if (derived.id !== id || derived.count !== all.length || derived.hasMeta !== hasMeta) {
+      derived = { id, count: all.length, hasMeta, checks: Logic.checkList(all, meta) };
+    }
     return derived.checks;
   }
   const mainKey = () => Logic.mainKey(task(), checks(), state.mainPick);
@@ -35,10 +40,21 @@
   function range(key) {
     const list = values(key);
     if (!list.length) return null;
+    const levels = Logic.theoreticalLevels(rows(), key, checksMeta());
+    if (levels) {
+      return { mode: "levels", min: 0, max: levels.count - 1, step: 0.01, list, levels };
+    }
     const min = Math.min(...list), max = Math.max(...list);
-    return { min, max, step: Logic.sliderStep(min, max), list };
+    return { mode: "continuous", min, max, step: Logic.sliderStep(min, max), list, levels: null };
   }
-  const threshold = bounds => (bounds ? (state.thresholdSet ? Logic.clamp(state.threshold, bounds.min, bounds.max) : bounds.min) : 0);
+  function threshold(bounds, key) {
+    if (!bounds) return 0;
+    if (state.thresholdSet) return Logic.clamp(state.threshold, bounds.min, bounds.max);
+    const ruleMin = checksMeta()?.[key]?.rule?.min_score;
+    return typeof ruleMin === "number" && Number.isFinite(ruleMin)
+      ? Logic.clamp(ruleMin, bounds.min, bounds.max)
+      : bounds.min;
+  }
 
   async function loadList() {
     try {
@@ -69,10 +85,11 @@
         return;
       }
       if (mine !== seq) return;
-      const base = fresh ? { id, rows: [], skipped: 0 } : state.detail;
+      const base = fresh ? { id, rows: [], skipped: 0, checks: null } : state.detail;
       state.detail = {
         id, task: data.task, rows: Logic.mergeRows(base.rows, data.rows || []), next: data.next,
         skipped: base.skipped + (data.skipped || 0), truncated: data.truncated === true, more: data.more === true,
+        checks: fresh ? (data.checks || null) : base.checks,
       };
       render();
       // A read that did not move on would repeat itself at once.
@@ -100,7 +117,7 @@
     state.picked = byUser || state.picked;
     state.detail = null; state.filter = "all"; state.view = "grid"; state.topN = null;
     state.mainPick = null; state.thresholdSet = false; state.selected = null;
-    derived = { id: null, count: -1, checks: [] };
+    derived = { id: null, count: -1, hasMeta: false, checks: [] };
     seq++;
   }
 
@@ -148,11 +165,13 @@
   };
 
   // ---- the open object ----------------------------------------------------------------
-  function checkNode(key, entry, row) {
+  function checkNode(key, entry, row, metaMap) {
+    const meta = metaMap?.[key] || null;
     const fail = Logic.failing(row, key);
     const root = h("div.s-check", { "data-type": entry?.type || "", ...(fail ? { "data-fail": "1" } : {}) });
     const conf = Logic.confidence(entry?.confidence);
-    const head = h("div.s-check-head", {}, h("span.s-check-key", {}, key));
+    const titleText = Logic.checkLabel(key, metaMap);
+    const head = h("div.s-check-head", {}, h("span.s-check-key", meta?.instructions ? { title: meta.instructions } : {}, titleText));
     root.append(head);
     if (entry?.error) {
       head.append(h("span.s-check-val.bad", {}, entry.error.code || "error"));
@@ -160,22 +179,42 @@
       return root;
     }
     if (entry?.type === "yes_no") {
-      head.append(h("span.s-check-val", {}, Logic.percent(entry.probability)));
+      head.append(h("span.s-check-val", {}, `${L("是", "Yes")} ${Logic.percent(entry.probability)}`));
       root.append(h("div.s-line", {}, bar(entry.probability || 0)));
     } else if (entry?.type === "choice") {
-      head.append(h("span.s-check-val", {}, entry.choice ?? "—"));
-      for (const [option, probability] of Object.entries(entry.probabilities || {})) {
-        root.append(h("div.s-line", { ...(option === entry.choice ? { "data-chosen": "1" } : {}) },
-          h("span.s-opt", {}, option), bar(probability), h("span.s-pct", {}, Logic.percent(probability))));
+      const optName = opt => meta?.options?.[opt] || opt;
+      head.append(h("span.s-check-val", {}, entry.choice != null ? optName(entry.choice) : "—"));
+      const probs = entry.probabilities || {};
+      const order = [...Object.keys(meta?.options || {}).filter(k => Object.hasOwn(probs, k))];
+      for (const k of Object.keys(probs)) if (!order.includes(k)) order.push(k);
+      for (const option of order) {
+        const probability = probs[option];
+        const optLabel = optName(option);
+        root.append(h("div.s-opt-row", { ...(option === entry.choice ? { "data-chosen": "1" } : {}) },
+          h("div.s-opt-top", {},
+            h("span.s-opt-label", optLabel !== option ? { title: option } : {}, optLabel),
+            h("span.s-pct", {}, Logic.percent(probability))),
+          bar(probability)));
       }
     } else if (entry?.type === "score") {
       head.append(h("span.s-check-val", {}, typeof entry.score === "number" ? fixed(entry.score) : "—"));
       const levels = Object.entries(entry.probabilities || {}).sort((a, b) => Number(a[0]) - Number(b[0]));
       for (const [level, probability] of levels) {
-        root.append(h("div.s-line", {}, h("span.s-opt", {}, level), bar(probability), h("span.s-pct", {}, Logic.percent(probability))));
+        const idx = Number(level);
+        const desc = Array.isArray(meta?.levels) && Number.isInteger(idx) ? meta.levels[idx] : null;
+        const lvlLabel = desc ? `${level} · ${desc}` : level;
+        root.append(h("div.s-opt-row", {},
+          h("div.s-opt-top", {},
+            h("span.s-opt-label", {}, lvlLabel),
+            h("span.s-pct", {}, Logic.percent(probability))),
+          bar(probability)));
       }
     }
-    if (conf) head.append(h("span.s-conf", { title: L("把握度", "Confidence") }, `${L("把握度", "Confidence")} ${conf}`));
+    if (conf) {
+      const focusConf = meta?.rule?.min_confidence != null
+        || (Array.isArray(row?.why) && row.why.some(w => w?.check === key && (w?.code === "low_confidence" || w?.code === "missing_confidence")));
+      head.append(h(`span.s-conf${focusConf ? ".focus" : ".subtle"}`, { title: L("把握度", "Confidence") }, `${L("把握度", "Confidence")} ${conf}`));
+    }
     return root;
   }
   function objectNode(row) {
@@ -214,28 +253,35 @@
     if (ui.detailRow === row) return;
     ui.detailRow = row;
     stopVideo();
+    const metaMap = checksMeta();
+    const reasons = Logic.formatWhy(row, metaMap, L);
     const entries = Object.entries(row.answers || {});
     ui.detail.replaceChildren(
       h("div.s-detail-head", {},
         h("span.s-verdict", { "data-v": row.verdict }, VERDICT_TEXT()[row.verdict]),
         h("span.s-id", {}, row.id)),
       objectNode(row),
-      ...(row.reasons?.length ? [h("ul.s-reasons", {}, ...row.reasons.map(reason => h("li", {}, reason)))] : []),
+      ...(reasons.length ? [h("ul.s-reasons", { "data-v": row.verdict }, ...reasons.map(reason => h("li", {}, reason)))] : []),
       ...(row.object.kind === "video" ? [videoNode(row)] : []),
-      h("div.s-checks", {}, ...entries.map(([name, entry]) => checkNode(name, entry, row))),
+      h("div.s-checks", {}, ...entries.map(([name, entry]) => checkNode(name, entry, row, metaMap))),
     );
   }
 
   // ---- grid and ranking ---------------------------------------------------------------
-  function cellNode(row, index, key) {
+  function cellNode(row, index, key, metaMap) {
     const file = Logic.isFile(row);
     const value = Logic.scoreOf(row, key, task());
-    const reason = row.verdict === "drop" ? Logic.reasonOf(row) : "";
+    const reasons = Logic.formatWhy(row, metaMap, L);
+    const reason = row.verdict === "drop" || row.verdict === "review" ? (reasons[0] || "") : "";
     const name = label(row);
-    return h("button.s-cell", { type: "button", "data-v": row.verdict, "data-i": index, title: [name, ...(row.reasons || [])].join("\n") },
-      h(`span.s-cell-body${file ? ".image" : ""}${value != null ? ".scored" : ""}`, {}, ...(file ? [fileIcon(row.object.kind), h("span.s-cell-name", {}, name)] : [name])),
-      value != null ? h("span.s-pill", {}, fixed(value)) : null,
-      reason ? h("span.s-cell-reason", {}, reason) : null);
+    const verdictLabel = VERDICT_TEXT()[row.verdict] || row.verdict;
+    const top = h("span.s-cell-top", {},
+      h("span.s-cell-badge", { "data-v": row.verdict }, h("span.s-cell-dot", { "aria-hidden": "true" }), verdictLabel),
+      value != null ? h("span.s-pill", {}, fixed(value)) : null);
+    return h("button.s-cell", { type: "button", "data-v": row.verdict, "data-i": index, title: [name, ...reasons].join("\n") },
+      top,
+      h(`span.s-cell-body${file ? ".image" : ""}`, {}, ...(file ? [fileIcon(row.object.kind), h("span.s-cell-name", {}, name)] : [name])),
+      reason ? h("span.s-cell-reason", { "data-v": row.verdict }, reason) : null);
   }
   function placeholderNodes(info) {
     const state_ = info.active ? "pending" : "unfinished";
@@ -244,8 +290,8 @@
     return nodes;
   }
   function renderGrid(key, bounds) {
-    const all = rows(), id = state.detail?.id || "";
-    const sig = `${id}|${state.filter}|${key}`;
+    const all = rows(), id = state.detail?.id || "", metaMap = checksMeta();
+    const sig = `${id}|${state.filter}|${key}|${metaMap ? 1 : 0}`;
     if (sig !== grid.sig) {
       ui.grid.replaceChildren();
       grid = { sig, rendered: 0, nodes: [], tail: [] };
@@ -253,7 +299,7 @@
     for (const node of grid.tail) node.remove();
     for (let index = grid.rendered; index < all.length; index++) {
       if (state.filter !== "all" && all[index].verdict !== state.filter) continue;
-      const node = cellNode(all[index], index, key);
+      const node = cellNode(all[index], index, key, metaMap);
       ui.grid.append(node);
       grid.nodes.push({ node, index });
     }
@@ -261,7 +307,7 @@
     const info = Logic.pending(task(), all.length, state.detail?.skipped || 0);
     grid.tail = state.filter === "all" ? placeholderNodes(info) : [];
     ui.grid.append(...grid.tail);
-    const cut = threshold(bounds);
+    const cut = threshold(bounds, key);
     for (const { node, index } of grid.nodes) {
       const value = Logic.scoreOf(all[index], key, task());
       node.classList.toggle("dim", Boolean(bounds) && cut > bounds.min + 1e-9 && !Logic.passes(value, cut));
@@ -270,7 +316,7 @@
   }
   function renderTop(key, bounds) {
     const limit = state.topN || task()?.top_n || 10;
-    const items = key ? Logic.topRows(rows(), key, task(), threshold(bounds), limit) : [];
+    const items = key ? Logic.topRows(rows(), key, task(), threshold(bounds, key), limit) : [];
     ui.top.replaceChildren(...(items.length ? items.map((item, place) => {
       const node = h("button.s-rank", { type: "button", "data-i": item.index },
         h("span.s-place", {}, String(place + 1)),
@@ -286,41 +332,49 @@
     const scores = checks().filter(check => check.type === "score");
     ui.dist.hidden = !scores.length;
     if (!scores.length) return;
-    const names = scores.map(check => check.key).join("\n");
+    const metaMap = checksMeta();
+    const names = scores.map(check => `${check.key}:${Logic.checkLabel(check.key, metaMap)}`).join("\n");
     if (ui.mainNames !== names) {
       ui.mainNames = names;
-      ui.mainSelect.replaceChildren(...scores.map(check => h("option", { value: check.key }, check.key)));
+      ui.mainSelect.replaceChildren(...scores.map(check => h("option", { value: check.key }, Logic.checkLabel(check.key, metaMap))));
     }
     ui.mainSelect.value = key || "";
     ui.mainSelect.hidden = scores.length < 2;
-    ui.mainLabel.textContent = key || "";
+    ui.mainLabel.textContent = key ? Logic.checkLabel(key, metaMap) : "";
     ui.mainLabel.hidden = scores.length > 1;
     ui.chart.replaceChildren();
     ui.slider.disabled = !bounds || bounds.min === bounds.max;
     if (!bounds) { ui.readout.textContent = L("暂无分数", "No scores yet"); return; }
-    const cut = threshold(bounds);
+    const cut = threshold(bounds, key);
     ui.slider.setAttribute("min", String(bounds.min));
     ui.slider.setAttribute("max", String(bounds.max));
     ui.slider.setAttribute("step", String(bounds.step));
     ui.slider.value = String(cut);
-    ui.chart.append(Chart.histogram(Logic.histogram(bounds.list), cut));
+    const hist = bounds.levels ? Logic.levelHistogram(bounds.list, bounds.levels) : Logic.histogram(bounds.list);
+    ui.chart.append(Chart.histogram(hist, cut));
     const above = bounds.list.filter(value => Logic.passes(value, cut)).length;
-    ui.readout.textContent = `≥ ${fixed(cut)} · ${above}/${bounds.list.length}`;
+    ui.readout.textContent = `${L("筛选", "Filter")} ≥ ${cut.toFixed(2)} · ${above}/${bounds.list.length}`;
   }
 
   // ---- head and toolbar ---------------------------------------------------------------
+  const taskOptionText = item => {
+    const running = item.status === "running" ? ` · ${STATUS_TEXT().running}` : "";
+    return item.title
+      ? `${item.title} · ${stamp(item.created_at)} · ${item.completed}/${item.total}${running}`
+      : `${stamp(item.created_at)} · ${item.source.model} · ${item.completed}/${item.total}${running}`;
+  };
   function renderHead() {
     const tasks = state.tasks || [];
-    const sig = tasks.map(item => `${item.score_id}|${item.completed}/${item.total}|${item.status}`).join(",") + `#${state.id}`;
+    const sig = tasks.map(item => `${item.score_id}|${item.title || ""}|${item.completed}/${item.total}|${item.status}`).join(",") + `#${state.id}`;
     if (ui.headSig !== sig) {
       ui.headSig = sig;
-      ui.select.replaceChildren(...tasks.map(item => h("option", { value: item.score_id },
-        `${stamp(item.created_at)} · ${item.source.model} · ${item.completed}/${item.total}${item.status === "running" ? ` · ${STATUS_TEXT().running}` : ""}`)));
+      ui.select.replaceChildren(...tasks.map(item => h("option", { value: item.score_id }, taskOptionText(item))));
       ui.select.value = state.id || "";
     }
     const current = task();
     ui.headRest.hidden = !current;
     if (!current) return;
+    ui.title.textContent = current.title || `${stamp(current.created_at)} · ${current.source.model}`;
     ui.source.textContent = `${current.source.provider} · ${current.source.model}`;
     ui.status.textContent = STATUS_TEXT()[current.status] || current.status;
     ui.status.dataset.status = current.status;
@@ -342,7 +396,7 @@
     const sizes = Logic.topChoices(current);
     if (ui.topSig !== sizes.join(",")) {
       ui.topSig = sizes.join(",");
-      ui.topSeg.replaceChildren(...sizes.map(size => h("button", { type: "button", role: "radio", "data-value": String(size), "aria-checked": "false" }, String(size))));
+      ui.topSeg.replaceChildren(...sizes.map(size => h("button", { type: "button", role: "radio", "data-value": String(size), "aria-checked": "false" }, L(`前 ${size}`, `Top ${size}`))));
     }
     setChecked(ui.topSeg, state.topN || current?.top_n || 10);
     const notes = [];
@@ -396,19 +450,21 @@
     head.parentNode.insertBefore(ui.views, head);
     body.parentNode.appendChild(ui.picks);
     Picks.build(ui.picks);
+    ui.title = h("h2.s-title");
     ui.select = h("select.s-task", { "aria-label": L("打分任务", "Scoring task") });
     ui.source = h("span.s-source");
     ui.status = h("span.s-status");
     ui.progress = h("span.s-progress");
     ui.elapsed = h("span.s-elapsed");
-    ui.headRest = h("div.s-head-rest", {}, h("span.s-chip", {}, h("span.s-k", {}, L("来源", "Source")), ui.source), ui.status, ui.progress, ui.elapsed);
-    ui.headRoot = h("div.s-head-row", {}, ui.select, ui.headRest);
+    ui.headTop = h("div.s-head-top", {}, ui.title, ui.select);
+    ui.headRest = h("div.s-head-rest", {}, ui.source, ui.status, ui.progress, ui.elapsed);
+    ui.headRoot = h("div.s-head-root", {}, ui.headTop, ui.headRest);
     ui.error = h("div.s-error", { hidden: true });
     head.replaceChildren(ui.headRoot, ui.error);
     ui.headSig = "";
 
     ui.filter = segment(L("按结果筛选", "Filter by result"), [["all", ""], ["keep", ""], ["drop", ""], ["review", ""]], value => { state.filter = value; render(); });
-    ui.view = segment(L("视图", "View"), [["grid", L("网格", "Grid")], ["top", L("前 N 名", "Top N")]], value => { state.view = value; render(); });
+    ui.view = segment(L("视图", "View"), [["grid", L("网格", "Grid")], ["top", L("排行", "Top")]], value => { state.view = value; render(); });
     ui.topSeg = segment(L("名次数量", "Ranks shown"), [], value => { state.topN = Number(value); render(); });
     ui.topSig = "";
     ui.note = h("span.s-note");

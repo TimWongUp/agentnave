@@ -260,6 +260,18 @@ test("the preview mock draws a running, three finished and an interrupted task, 
     assert.deepEqual(states(), expected, id);
     assert.equal(p.document.querySelector(".s-dist").hidden, false, id);
   }
+  // score-bbbbbbbbbbbb has title, checks and why; score-dddddddddddd is a legacy task without them.
+  select.value = "score-bbbbbbbbbbbb";
+  select.emit("change");
+  await settle();
+  assert.equal(p.document.querySelector(".s-title").textContent, "产品评论质量分级");
+  assert.equal(p.document.querySelector(".s-slider").getAttribute("min"), "0");
+  assert.equal(p.document.querySelector(".s-slider").getAttribute("max"), "4");
+  assert.equal(p.document.querySelector(".s-slider").value, "1.5");
+  select.value = "score-dddddddddddd";
+  select.emit("change");
+  await settle();
+  assert.match(p.document.querySelector(".s-title").textContent, /\d+-\d+ \d+:\d+ · gemini-decision-1/);
   // An image object shows its file name.
   select.value = "score-cccccccccccc";
   select.emit("change");
@@ -278,20 +290,23 @@ test("the preview mock draws a running, three finished and an interrupted task, 
   assert.equal(p.document.querySelector(".s-media-note").textContent, "无法播放");
 });
 
-test("a scored cell keeps its text clear of the corner badge", async () => {
+test("a scored cell places its score badge in the top meta row clear of the body, and review has solid border", async () => {
   const doc = task("score-bbbbbbbbbbbb");
   const rows = [...finishedRows(), { ...row("5", "keep", 2.94), object: { kind: "image", path: "a/b.png" } }, { ...row("6", "keep", 2), answers: {}, score: undefined }];
   const p = mount({ tasks: () => [doc], details: () => ({ "score-bbbbbbbbbbbb": { task: doc, rows } }) });
   await settle();
   for (const cell of cells(p)) {
+    const top = cell.querySelector(".s-cell-top");
+    const body = cell.querySelector(".s-cell-body");
     const badge = cell.querySelector(".s-pill");
-    assert.equal(cell.querySelector(".s-cell-body").classList.contains("scored"), Boolean(badge), cell.textContent);
+    assert.ok(top && body, cell.textContent);
+    assert.ok(cell.children.indexOf(top) < cell.children.indexOf(body));
+    if (badge) assert.ok(top.children.includes(badge));
   }
   assert.ok(cells(p).filter(cell => cell.querySelector(".s-pill")).length >= 3);
-  // The stylesheet gives the body that clearance on the badge's side, and the badge stays out of the flow.
   const css = source("score.css");
-  assert.match(css, /\.s-cell-body\.scored\s*\{[^}]*padding-right:\s*36px/);
-  assert.match(css, /\.s-pill\s*\{[^}]*position:\s*absolute;[^}]*top:\s*5px;[^}]*right:\s*5px/);
+  assert.doesNotMatch(css, /\.s-pill\s*\{[^}]*position:\s*absolute/);
+  assert.match(css, /\.s-cell\[data-v="review"\]\s*\{[^}]*border-style:\s*solid/);
 });
 
 test("the ranking sizes include the task's own top_n and start on it", async () => {
@@ -444,4 +459,167 @@ test("a video stops loading when its task disappears from the list", async () =>
   for (let i = 0; i < 5; i++) await p.next();
   assert.equal(p.document.querySelector(".s-content").hidden, true);
   assert.equal(video.hasAttribute("src"), false);
+});
+
+test("formatWhy translates all why codes with checks metadata and falls back to reasons for legacy rows", () => {
+  const zh = (z, _e) => z;
+  const en = (_z, e) => e;
+  const checks = {
+    feas: { type: "yes_no", label: "上手可行性", rule: { min_probability: 0.55 } },
+    kind: { type: "choice", label: "类型", options: { a: "教程", other: "其他" }, rule: { allowed: ["a"] } },
+    imp: { type: "score", label: "综合重要度", levels: ["低", "中", "高"], rule: { min_score: 1.5, min_confidence: 0.5 } },
+  };
+  const r = {
+    answers: {
+      feas: { type: "yes_no", probability: 0.03, confidence: 0.9 },
+      kind: { type: "choice", choice: "other", probabilities: { a: 0.2, other: 0.8 }, confidence: 0.7 },
+      imp: { type: "score", score: 1.2, probabilities: { 0: 0.1, 1: 0.6, 2: 0.3 }, confidence: 0.45 },
+    },
+    why: [
+      { check: "feas", code: "below_min_probability", min: 0.55 },
+      { check: "imp", code: "below_min_score", min: 1.5 },
+      { check: "imp", code: "low_confidence", min: 0.5 },
+      { check: "kind", code: "choice_not_allowed", allowed: ["a"] },
+      { check: "kind", code: "missing_choice_probability" },
+      { check: "feas", code: "missing_confidence", min: 0.5 },
+      { check: "feas", code: "missing_answer" },
+      { check: "feas", code: "answer_type_mismatch" },
+      { check: "kind", code: "provider_error", error_code: "refused" },
+      { check: null, code: "network" },
+    ],
+  };
+  assert.deepEqual([...logic.formatWhy(r, checks, zh)], [
+    "上手可行性：判为“是”的概率 3%，低于门槛 55%",
+    "综合重要度：得分 1.20，低于门槛 1.50",
+    "综合重要度：把握度 45%，低于门槛 50%",
+    "类型：判为“其他”，不在允许范围",
+    "类型：缺少所选项的概率",
+    "上手可行性：未返回把握度（门槛 50%）",
+    "上手可行性：模型未作答",
+    "上手可行性：回答格式与题型不符",
+    "类型：模型拒答",
+    "网络连接失败",
+  ]);
+  assert.deepEqual([...logic.formatWhy(r, checks, en)], [
+    '上手可行性: "Yes" probability 3%, below 55%',
+    "综合重要度: score 1.20, below 1.50",
+    "综合重要度: confidence 45%, below 50%",
+    '类型: chose "其他", not allowed',
+    "类型: missing probability for chosen option",
+    "上手可行性: confidence missing (minimum 50%)",
+    "上手可行性: no answer",
+    "上手可行性: answer type mismatch",
+    "类型: model declined",
+    "Network error",
+  ]);
+  assert.equal(logic.failing(r, "imp"), true);
+  assert.equal(logic.failing(r, "unknown"), false);
+  // keep row with empty why
+  assert.deepEqual([...logic.formatWhy({ why: [] }, checks, zh)], []);
+  // legacy row without why
+  const legacy = { reasons: ["imp: score 1.20 < 1.50"] };
+  assert.deepEqual([...logic.formatWhy(legacy, checks, zh)], ["imp: score 1.20 < 1.50"]);
+  assert.equal(logic.failing(legacy, "imp"), true);
+  assert.equal(logic.failing(legacy, "feas"), false);
+});
+
+test("title, checks metadata from from=0, two-line options, theoretical levels and rule.min_score default work end-to-end", async () => {
+  const checks = {
+    feas: { type: "yes_no", label: "上手可行性", instructions: "是否容易上手", rule: { min_probability: 0.55 } },
+    kind: { type: "choice", label: "表达类型", options: { a: "教程", other: "其他" }, rule: { allowed: ["a"] } },
+    imp: { type: "score", label: "综合重要度", instructions: "0 到 4 分", levels: ["极低", "较弱", "一般", "较高", "极佳"], rule: { min_score: 1.5, min_confidence: 0.5 } },
+  };
+  let doc = task("score-111111111111", { title: "教程质量初筛", status: "running", total: 3, completed: 2, rank_by: "imp", top_n: 5, elapsed_ms: undefined });
+  const makeRow = (id, verdict, score, conf, extra = {}) => ({
+    id, verdict, status: "scored", object: { kind: "text", text: `obj ${id}` }, score,
+    answers: {
+      feas: { type: "yes_no", probability: 0.85, confidence: 0.9 },
+      kind: { type: "choice", choice: "a", probabilities: { a: 0.9, other: 0.1 }, confidence: 0.85 },
+      imp: { type: "score", score, probabilities: { 0: 0.05, 1: 0.15, 2: 0.5, 3: 0.2, 4: 0.1 }, confidence: conf },
+    },
+    reasons: [],
+    why: [],
+    ...extra,
+  });
+  let rows = [
+    makeRow("1", "keep", 2.4, 0.8),
+    makeRow("2", "drop", 1.2, 0.7, { why: [{ check: "imp", code: "below_min_score", min: 1.5 }] }),
+  ];
+  const p = mount({
+    tasks: () => [doc],
+    details: () => ({ "score-111111111111": { task: doc, rows } }),
+    routes: {
+      "/app/scores/score-111111111111": (_, url) => {
+        const from = Number(new URL(url, "http://x").searchParams.get("from") || 0);
+        p.log.push(`score-111111111111?from=${from}`);
+        return { task: doc, rows: rows.slice(from), next: rows.length, more: false, skipped: 0, truncated: false, ...(from === 0 ? { checks } : {}) };
+      },
+    },
+  });
+  await settle();
+
+  // Header shows title, dropdown uses title, and no redundant source chip capsule.
+  assert.equal(p.document.querySelector(".s-title").textContent, "教程质量初筛");
+  assert.match(p.document.querySelector(".s-task option").textContent, /^教程质量初筛 · .* · 2\/3 · 进行中$/);
+  assert.equal(p.document.querySelector(".s-chip"), null);
+  assert.equal(p.document.querySelector(".s-source").textContent, "gemini · gemini-x");
+  assert.equal(p.document.querySelector('.s-seg[aria-label="视图"] button[data-value="top"]').textContent, "排行");
+
+  // Theoretical levels histogram (0..4) starts at rule.min_score = 1.50.
+  assert.equal(p.document.querySelector(".s-main-label").textContent, "综合重要度");
+  const slider = p.document.querySelector(".s-slider");
+  assert.equal(slider.getAttribute("min"), "0");
+  assert.equal(slider.getAttribute("max"), "4");
+  assert.equal(slider.value, "1.5");
+  assert.equal(p.document.querySelector(".s-readout").textContent, "筛选 ≥ 1.50 · 1/2");
+  const bars = p.document.querySelectorAll(".s-hist .s-bar");
+  assert.equal(bars.length, 5);
+  assert.equal(bars[1].getAttribute("data-above"), "0");
+  assert.equal(bars[2].getAttribute("data-above"), "1");
+  const cut = p.document.querySelector(".s-hist .s-cut");
+  const slot = (320 - 28 - 10) / 5;
+  assert.equal(Number(cut.getAttribute("x1")), 28 + (1.5 + 0.5) * slot);
+  assert.deepEqual(p.document.querySelectorAll(".s-hist .s-axis-desc").map(n => n.textContent), ["极低", "较弱", "一般", "较高", "极佳"]);
+
+  // Drop cell shows translated human reason.
+  assert.equal(cells(p)[1].querySelector(".s-cell-reason").textContent, "综合重要度：得分 1.20，低于门槛 1.50");
+
+  // Detail panel shows check label, instructions tooltip, 是 85%, two-line options, and focused vs subtle confidence.
+  const detail = p.document.querySelector(".s-detail");
+  assert.deepEqual(detail.querySelectorAll(".s-check-key").map(n => n.textContent), ["上手可行性", "表达类型", "综合重要度"]);
+  assert.equal(detail.querySelectorAll(".s-check-key")[0].getAttribute("title"), "是否容易上手");
+  assert.equal(detail.querySelector('[data-type="yes_no"] .s-check-val').textContent, "是 85%");
+  assert.equal(detail.querySelector('[data-type="choice"] .s-check-val').textContent, "教程");
+  assert.deepEqual(detail.querySelectorAll('[data-type="choice"] .s-opt-label').map(n => n.textContent), ["教程", "其他"]);
+  assert.ok(detail.querySelectorAll('[data-type="score"] .s-opt-label')[0].textContent.includes("0 · 极低"));
+  assert.ok(detail.querySelector('[data-type="yes_no"] .s-conf').classList.contains("subtle"));
+  assert.ok(detail.querySelector('[data-type="score"] .s-conf').classList.contains("focus"));
+
+  // Incremental poll (from > 0) omits checks from response, yet page retains cached checks metadata.
+  rows = [...rows, makeRow("3", "review", 2.0, 0.42, { why: [{ check: "imp", code: "low_confidence", min: 0.5 }] })];
+  doc = { ...doc, status: "finished", completed: 3, counts: { keep: 1, drop: 1, review: 1 }, elapsed_ms: 4000 };
+  await p.next();
+  assert.equal(cells(p)[2].querySelector(".s-cell-reason").textContent, "综合重要度：把握度 42%，低于门槛 50%");
+  assert.equal(p.document.querySelector(".s-readout").textContent, "筛选 ≥ 1.50 · 2/3");
+
+  // Top view buttons show 前 5 / 前 10 / 前 20 / 前 50.
+  p.document.querySelector('.s-seg[aria-label="视图"] button[data-value="top"]').emit("click");
+  assert.deepEqual(p.document.querySelectorAll('.s-seg[aria-label="名次数量"] button').map(b => b.textContent), ["前 5", "前 10", "前 20", "前 50"]);
+});
+
+test("legacy tasks without checks metadata infer theoretical levels from integer probability keys when scores fit", async () => {
+  const doc = task("score-222222222222", { rank_by: "quality" });
+  const rows = [
+    { id: "1", verdict: "keep", status: "scored", reasons: [], object: { kind: "text", text: "a" }, score: 3.2, answers: { quality: { type: "score", score: 3.2, probabilities: { 0: 0.05, 1: 0.1, 2: 0.2, 3: 0.45, 4: 0.2 } } } },
+    { id: "2", verdict: "drop", status: "scored", reasons: ["quality: score 0.80 < 1.5"], object: { kind: "text", text: "b" }, score: 0.8, answers: { quality: { type: "score", score: 0.8, probabilities: { 0: 0.3, 1: 0.5, 2: 0.1, 3: 0.05, 4: 0.05 } } } },
+  ];
+  const p = mount({ tasks: () => [doc], details: () => ({ "score-222222222222": { task: doc, rows } }) });
+  await settle();
+  const slider = p.document.querySelector(".s-slider");
+  assert.equal(slider.getAttribute("min"), "0");
+  assert.equal(slider.getAttribute("max"), "4");
+  assert.equal(slider.value, "0");
+  assert.equal(p.document.querySelectorAll(".s-hist .s-bar").length, 5);
+  assert.equal(p.document.querySelectorAll(".s-hist .s-axis-desc").length, 0);
+  assert.equal(p.document.querySelector(".s-readout").textContent, "筛选 ≥ 0.00 · 2/2");
 });

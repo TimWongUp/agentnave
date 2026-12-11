@@ -15,6 +15,8 @@ const ID_PREFIX: &str = "score-";
 const ID_HEX_LEN: usize = 12;
 /// A progress file is a few hundred bytes; anything larger is not one.
 const MAX_STATUS_BYTES: u64 = 64 * 1024;
+/// Check metadata written once per task; missing, oversized, or damaged files are ignored.
+const MAX_CHECKS_BYTES: u64 = 256 * 1024;
 /// Status files looked at, and tasks listed, per request.
 const MAX_SCANNED_TASKS: usize = 1000;
 const MAX_LISTED_TASKS: usize = 100;
@@ -190,6 +192,14 @@ fn project_status(id: &str, document: &Value, alive: &dyn Fn(u64) -> bool) -> Op
             out.insert(key.into(), json!(short(text, max)));
         }
     }
+    if let Some(title) = document
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        out.insert("title".into(), json!(short(title, 64)));
+    }
     Some(Value::Object(out))
 }
 
@@ -197,6 +207,104 @@ fn read_status(dir: &Path, id: &str) -> Option<Value> {
     let file = open_plain(&dir.join(format!("{id}.json")))?;
     let document: Value = serde_json::from_slice(&read_limited(file, MAX_STATUS_BYTES)?).ok()?;
     project_status(id, &document, &process_alive)
+}
+
+fn project_check_rule(rule: &Map<String, Value>) -> Map<String, Value> {
+    let mut out = Map::new();
+    for key in ["min_probability", "min_score", "min_confidence"] {
+        if let Some(value) = rule
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite())
+        {
+            out.insert(key.into(), json!(value));
+        }
+    }
+    if let Some(allowed) = rule.get("allowed").and_then(Value::as_array) {
+        let items: Vec<Value> = allowed
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|item| json!(short(item, 128)))
+            .collect();
+        out.insert("allowed".into(), Value::Array(items));
+    }
+    out
+}
+
+/// Check metadata read once on `from == 0`; missing, oversized, or damaged files return `None`.
+fn read_checks(dir: &Path, id: &str) -> Option<Value> {
+    let file = open_plain(&dir.join(format!("{id}.checks.json")))?;
+    let document: Value = serde_json::from_slice(&read_limited(file, MAX_CHECKS_BYTES)?).ok()?;
+    if document.get("version").and_then(Value::as_u64) != Some(1) {
+        return None;
+    }
+    let checks = document.get("checks")?.as_object()?;
+    let mut out = Map::new();
+    for (key, entry) in checks {
+        if key.is_empty() || key.chars().count() > 128 {
+            continue;
+        }
+        let Some(obj) = entry.as_object() else {
+            continue;
+        };
+        let Some(kind) = obj
+            .get("type")
+            .and_then(Value::as_str)
+            .filter(|kind| matches!(*kind, "yes_no" | "choice" | "score"))
+        else {
+            continue;
+        };
+        let mut projected = Map::new();
+        projected.insert("type".into(), json!(kind));
+        if let Some(label) = obj
+            .get("label")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            projected.insert("label".into(), json!(short(label, 128)));
+        }
+        if let Some(instructions) = obj
+            .get("instructions")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            projected.insert("instructions".into(), json!(short(instructions, 2000)));
+        }
+        if let Some(options) = obj.get("options").and_then(Value::as_object) {
+            let mut opts = Map::new();
+            for (opt_key, opt_val) in options {
+                if opt_key.is_empty() {
+                    continue;
+                }
+                if let Some(text) = opt_val.as_str() {
+                    opts.insert(short(opt_key, 128), json!(short(text, 500)));
+                }
+            }
+            if !opts.is_empty() {
+                projected.insert("options".into(), Value::Object(opts));
+            }
+        }
+        if let Some(levels) = obj.get("levels").and_then(Value::as_array) {
+            let lvls: Vec<Value> = levels
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|text| json!(short(text, 256)))
+                .collect();
+            if !lvls.is_empty() {
+                projected.insert("levels".into(), Value::Array(lvls));
+            }
+        }
+        if let Some(rule) = obj.get("rule").and_then(Value::as_object) {
+            let projected_rule = project_check_rule(rule);
+            if !projected_rule.is_empty() {
+                projected.insert("rule".into(), Value::Object(projected_rule));
+            }
+        }
+        out.insert(key.clone(), Value::Object(projected));
+    }
+    Some(Value::Object(out))
 }
 
 fn list(root: &Path) -> Value {
@@ -235,14 +343,20 @@ fn detail(root: &Path, id: &str, from: u64) -> Option<Value> {
         Some(file) => read_rows(file, from),
         None => (Vec::new(), 0, false, 0, false),
     };
-    Some(json!({
+    let mut out = json!({
         "task": task,
         "rows": rows,
         "next": next,
         "more": more,
         "skipped": skipped,
         "truncated": truncated,
-    }))
+    });
+    if from == 0
+        && let Some(checks) = read_checks(&dir, id)
+    {
+        out["checks"] = checks;
+    }
+    Some(out)
 }
 
 /// Complete lines from byte `from`: the parsed rows, where to continue, whether more is
@@ -297,6 +411,60 @@ fn parse_rows(buffer: &[u8], chunk_full: bool) -> (Vec<Value>, usize, u64) {
     (rows, used, skipped)
 }
 
+fn project_why(document: &Value) -> Option<Value> {
+    let items = document.get("why")?.as_array()?;
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let Some(code) = obj
+            .get("code")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let mut entry = Map::new();
+        entry.insert("code".into(), json!(short(code, 64)));
+        match obj.get("check") {
+            Some(Value::String(check)) if !check.is_empty() => {
+                entry.insert("check".into(), json!(short(check, 128)));
+            }
+            Some(Value::Null) => {
+                entry.insert("check".into(), Value::Null);
+            }
+            _ => {}
+        }
+        if let Some(min) = obj
+            .get("min")
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite())
+        {
+            entry.insert("min".into(), json!(min));
+        }
+        if let Some(allowed) = obj.get("allowed").and_then(Value::as_array) {
+            let list: Vec<Value> = allowed
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|s| json!(short(s, 128)))
+                .collect();
+            entry.insert("allowed".into(), Value::Array(list));
+        }
+        if let Some(error_code) = obj
+            .get("error_code")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            entry.insert("error_code".into(), json!(short(error_code, 64)));
+        }
+        out.push(Value::Object(entry));
+    }
+    Some(Value::Array(out))
+}
+
 /// One result line reduced to what the page draws; a line that does not fit the shape is `None`.
 fn row(line: &[u8]) -> Option<Value> {
     let document: Value = serde_json::from_slice(line).ok()?;
@@ -345,6 +513,9 @@ fn row(line: &[u8]) -> Option<Value> {
         .filter(|s| s.is_finite())
     {
         out["score"] = json!(score);
+    }
+    if let Some(why) = project_why(&document) {
+        out["why"] = why;
     }
     Some(out)
 }
