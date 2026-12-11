@@ -1008,7 +1008,11 @@ async def test_isolated_show_runs_seats_in_own_directories(
             "permission_fallback",
         ]
         # The tier replaces agy's saved sandbox choice, as for any seat.
-        assert receipt_seats[1]["defaults_applied"] == ["model", "dangerously_skip_permissions"]
+        assert receipt_seats[1]["defaults_applied"] == [
+            "model",
+            "dangerously_skip_permissions",
+            "provider task instructions",
+        ]
         assert receipt_seats[0]["model"] == "chosen" and receipt_seats[0]["effort"] == "high"
         group_id = str(show["group_id"])
         seat_dirs = {

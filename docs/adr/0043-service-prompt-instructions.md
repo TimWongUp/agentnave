@@ -1,6 +1,7 @@
 # ADR-0043：服务统一追加非交互与只读说明
 
 - 状态：部分修订
+- 由 [ADR-0151](0151-offload-deterministic-orchestration-rules-to-backend.md) 修订：Adapter 可通过只读钩子 `extra_task_instructions(request)` 声明该 CLI 所需的固定派发附言，仍由核心 `InvocationManager.prepare()` 统一追加并在 `defaults_applied` 留痕。
 - 由 [ADR-0152](0152-shared-memory-and-dreaming.md) 修订：派发说明加一句「这是派来的任务，不是在和我对话，不要写我的共享记忆」；只有用户在 Bot 房间发起的那一轮不加。服务不附通用记忆常驻块，它写在宿主与干净账号的全局规则里。
 - 由 [ADR-0144](0144-bots-on-clean-accounts.md) 修订：派发 bot 时，共用派发说明之外附上用户为该 bot 写的人设与记忆，标为 bot 材料；bot 有团队名单时另附派活用法与名单。
 - 会议派发增加已有成员称呼的身份说明，由 [ADR-0062](0062-service-owned-member-names.md) 补充；职责标签不转为行为指令。非交互汇报句补入未满足要求与未验证范围，由 [ADR-0107](0107-specialist-scope-closing-and-fallback-note.md) 扩展。非交互说明由「不停下来问、写在末尾」改为越界、难撤回或权限受阻时停下回报，共用前缀加入范围与按项收口，由 [ADR-0133](0133-dispatch-by-context-and-deliverable-granularity.md) 修订。

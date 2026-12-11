@@ -2,6 +2,7 @@
 
 - 状态：部分修订
 - 由 [ADR-0150](0150-seat-pick-records-and-quota-aware-candidates.md) 修订：顺位是否可用除冷却、账号并发上限外，再看托盘写的 `quota.json`。
+- 由 [ADR-0151](0151-offload-deterministic-orchestration-rules-to-backend.md) 修订：不可映射到宿主原生子代理的 `native` 候选在顺位选择时视为不可用；已启用专项全不可用时由服务按 `fallback_group` 自动回退同难度通用工位；工位线程显式换模型后续接保留该模型，配额提示直接列出同 CLI 未冷却备选模型。
 - 宿主同类顺位一律交还 boss 及按模型判断配额冷却的可用性条款由 [ADR-0090](0090-quota-group-cooldown-and-host-cli-choice.md) 修订：按 boss 选择处理，同额度组顺位一起冷却。「决策模型」档自定义任务工位开启同档候选随机选时的挑选方式与回执标记由 [ADR-0093](0093-decision-seat-random-candidates.md) 修订。回执 `seat_fallback` 增加自描述 `note` 字段，由 [ADR-0107](0107-specialist-scope-closing-and-fallback-note.md) 补充。
 - 账号维度顺位、判重与同类启动边界由 [ADR-0108](0108-multi-account-isolation.md) 修订：主选与备选支持可选账号并按 `(provider, account, model)` 判重与追踪，同 CLI 不同账号顺位由服务直接启动。
 - 日期：2026-11-13

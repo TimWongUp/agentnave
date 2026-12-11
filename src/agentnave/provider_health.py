@@ -209,11 +209,87 @@ QUOTA_RESUME_HINT = (
     "(see agentnave-manager references/models.md); otherwise hand the work over to another CLI."
 )
 
+_MAX_SAME_CLI_ALTERNATIVES = 6
 
-def blocker_hint(code: str) -> str:
+
+def same_cli_alternatives(
+    root: Path | None,
+    provider: str,
+    account: str | None,
+    blocked_model: str | None = None,
+    *,
+    health: Mapping[Key, Health] | None = None,
+) -> list[str]:
+    """Configured models of the same CLI/account not cooling down or quota-blocked (ADR-0151 §4)."""
+    from agentnave import quota_snapshot
+    from agentnave.member_policy import cli_confirmed, model_pool, saved_as
+    from agentnave.members import MemberFileError, read_members
+
+    try:
+        document = read_members()
+    except MemberFileError:
+        return []
+    if document is None:
+        return []
+    provider_name = cast(Any, provider)
+    cli = document.clis.get(provider_name)
+    if cli is None or not cli_confirmed(document, provider_name):
+        return []
+    selection = document.modes.get("task", {}).get(provider_name) or document.modes.get(
+        "discussion", {}
+    ).get(provider_name)
+    pool = model_pool(cli, selection)
+    candidates: list[tuple[str, str | None]] = []
+    for candidate, cfg in cli.models.items():
+        if pool is not None and saved_as(provider, candidate, pool) is None:
+            continue
+        effort = cfg.effort if "effort" in cfg.model_fields_set and cfg.effort else None
+        candidates.append((candidate, effort))
+    if pool:
+        seen = {name for name, _ in candidates}
+        for candidate in pool:
+            if candidate not in seen and saved_as(provider, candidate, seen) is None:
+                candidates.append((candidate, None))
+                seen.add(candidate)
+    if not candidates:
+        return []
+    base = _root(root)
+    active_health = health if health is not None else active(base)
+    if matching(active_health, provider, None, account) is not None:
+        return []
+    blocked_group = quota_group(provider, blocked_model) if blocked_model else None
+    found: list[str] = []
+    for candidate, effort in candidates:
+        if candidate == blocked_model:
+            continue
+        if blocked_group is not None and quota_group(provider, candidate) == blocked_group:
+            continue
+        if matching(active_health, provider, candidate, account) is not None:
+            continue
+        if quota_snapshot.blocking(base, provider, account, candidate) is not None:
+            continue
+        found.append(f"{candidate} (effort={effort})" if effort else candidate)
+        if len(found) >= _MAX_SAME_CLI_ALTERNATIVES:
+            break
+    return found
+
+
+def blocker_hint(
+    code: str,
+    *,
+    root: Path | None = None,
+    provider: str | None = None,
+    account: str | None = None,
+    model: str | None = None,
+) -> str:
     """The quota hint for a blocker known only by its code, with a leading space; else empty."""
     if classify(InvocationStatus.BLOCKED, code, None, [code]) == "quota":
-        return " " + QUOTA_RESUME_HINT
+        hint = " " + QUOTA_RESUME_HINT
+        if provider is not None:
+            alts = same_cli_alternatives(root, provider, account, model)
+            if alts:
+                hint += f" Same-CLI alternatives: {', '.join(alts)}."
+        return hint
     return ""
 
 
@@ -224,6 +300,9 @@ def reason(
     *,
     resume: bool = False,
     account: str | None = None,
+    root: Path | None = None,
+    health_map: Mapping[Key, Health] | None = None,
+    blocked_model: str | None = None,
 ) -> str:
     target = (
         f"{provider} CLI"
@@ -232,14 +311,23 @@ def reason(
     )
     duration = f"until {health['until']}" if health["until"] else "until cleared"
     # 续接的是原生会话：换 CLI 会丢上下文，所以不指向 list_members 的跨 CLI replacement。
-    next_step = (
-        "To keep this thread's context, resume the same session_id with provider_options.model "
-        "set to another model of this CLI that is not cooling down (models in the same quota "
-        "group cool down together; see agentnave-manager references/models.md); if none is "
-        "available, hand the work over to another CLI. "
-        if resume
-        else "See list_members for a replacement. "
-    )
+    if resume:
+        alts = (
+            same_cli_alternatives(
+                root, provider, account, blocked_model or model, health=health_map
+            )
+            if health["code"] == "quota" and (root is not None or health_map is not None)
+            else []
+        )
+        alt_note = f" Same-CLI alternatives: {', '.join(alts)}." if alts else ""
+        next_step = (
+            "To keep this thread's context, resume the same session_id with provider_options.model "
+            "set to another model of this CLI that is not cooling down (models in the same quota "
+            f"group cool down together; see agentnave-manager references/models.md).{alt_note} "
+            "If none is available, hand the work over to another CLI. "
+        )
+    else:
+        next_step = "See list_members for a replacement. "
     return (
         f"{target} recently reported {health['code']}; cooling down {duration}. "
         f"{next_step}The user can clear it in App, or ask you to call clear_provider_cooldown."
@@ -258,7 +346,18 @@ def check(
     health = active(root)
     for provider, account, model in targets:
         if match := matching(health, provider, model, account):
-            raise ValueError(reason(provider, match[1], match[0], resume=resume, account=account))
+            raise ValueError(
+                reason(
+                    provider,
+                    match[1],
+                    match[0],
+                    resume=resume,
+                    account=account,
+                    root=root,
+                    health_map=health,
+                    blocked_model=model,
+                )
+            )
 
 
 def record(

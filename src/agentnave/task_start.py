@@ -54,6 +54,7 @@ if TYPE_CHECKING:
 
 
 READ_ONLY_APPLIED = "read-only instruction (access=read)"
+PROVIDER_TASK_INSTRUCTIONS_APPLIED = "provider task instructions"
 
 
 def _foreign_session_error(session_id: str, workspace: str | None) -> ValueError:
@@ -335,6 +336,7 @@ class StartArguments:
     selected: ReviewSeat | None = None
     resumed_task: TaskRecord | None = None
     account: str | None = None  # a registered account of the provider; None: the default one
+    explicit_model: bool = False
 
     def inherit(self, task: TaskRecord) -> None:
         if task.provider in RETIRED_PROVIDERS:
@@ -348,12 +350,16 @@ class StartArguments:
         role = (self.role or "").strip()
         self.role = self._inherited(self.role, task.role, "role")
         # A new role is a new duty: the old seat would otherwise outrank it. Blank only clears the label.
+        explicit_seat_name, _ = resolve_requested_seat(self.seat, role or None)
+        same_seat = explicit_seat_name is None or explicit_seat_name == (task.seat or "").strip()
         if self.seat is not None or role in ("", task.role):
             self.seat = self._inherited(self.seat, task.seat, "seat")
         if task.model:
             self.history["model"] = task.model
             if task.effort:
                 self.history["effort"] = task.effort
+        if task.explicit_model and same_seat:
+            self.explicit_model = True
 
     def apply_history(self, options: dict[str, ProviderOption]) -> dict[str, ProviderOption]:
         """Keep a resumed thread on its last model unless the caller or a seat chose one.
