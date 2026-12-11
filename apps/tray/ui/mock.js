@@ -1497,7 +1497,7 @@ All checks passed!
     providers: [
       mockProvider("gemini", "Google Gemini", "Google Gemini", "required", "gemini-decision-1", [], { fixed_model: true }),
       mockProvider("openai", "OpenAI", "OpenAI", "required", "gpt-6-luna", [], { fixed_model: true }),
-      mockProvider("typesafe", "TypeSafe AI", "TypeSafe AI", "required", "jev-latest", ["jev-latest", "jev-1.14.0"], { catalog: true }),
+      mockProvider("typesafe", "TypeSafe AI", "TypeSafe AI", "required", "jev-1.14.0", ["jev-1.14.0", "jev-latest"], { catalog: true }),
       mockProvider("openrouter", "OpenRouter", "OpenRouter", "required", "liquid/d1.2-ultra", ["liquid/d1.2-ultra", "liquid/d1.2", "microsoft/microsoft-decision-1.1", "typesafe/jev-1.14", "perplexity/pplx-decider-v1.3:free", "parallel/decisions-fast", "google/gemini-decision-1", "openai/gpt-6-luna-decisions"], { catalog: true }),
       mockProvider("perplexity", "Perplexity", "Perplexity", "required", "pplx-decider-v1.3", ["pplx-decider-v1.3", "pplx-decider-flash-v1.3"]),
       mockProvider("custom", "自定义端点", "Custom endpoint", "optional", null, [], { catalog: true, custom_url: true, url_required: true }),

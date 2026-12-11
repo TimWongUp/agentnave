@@ -418,7 +418,7 @@ fn the_page_copy_names_the_model_of_its_source_and_leaves_the_default_source_imp
     assert!(file.get("decision_base_url").is_none());
     assert_eq!(
         normal(json!({"decision_provider": "typesafe"}))["decision_model"],
-        "jev-latest"
+        "jev-1.14.0"
     );
     assert_eq!(
         normal(json!({"decision_provider": "openrouter", "decision_model": " a/b "}))["decision_model"],
@@ -584,7 +584,9 @@ fn the_sources_are_described_for_the_page() {
     assert_eq!(by("gemini")["default_model"], "gemini-decision-1");
     assert_eq!(by("openrouter")["models"].as_array().unwrap().len(), 8);
     assert_eq!(by("openrouter")["models"][0]["id"], "liquid/d1.2-ultra");
-    assert_eq!(by("typesafe")["models"][1]["id"], "jev-1.14.0");
+    assert_eq!(by("typesafe")["default_model"], "jev-1.14.0");
+    assert_eq!(by("typesafe")["models"][0]["id"], "jev-1.14.0");
+    assert_eq!(by("typesafe")["models"][1]["id"], "jev-latest");
     assert_eq!(by("perplexity")["default_model"], "pplx-decider-v1.3");
     assert_eq!(
         by("perplexity")["models"][1]["id"],

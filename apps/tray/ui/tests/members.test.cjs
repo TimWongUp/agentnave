@@ -1465,7 +1465,7 @@ const PLATFORM = (id, name, key, model, models, extra = {}) => ({ id, name_zh: n
 const PLATFORMS = [
   PLATFORM("gemini", "Google Gemini", "required", "gemini-decision-1", [], { fixed_model: true }),
   PLATFORM("openai", "OpenAI", "required", "gpt-6-luna", [], { fixed_model: true }),
-  PLATFORM("typesafe", "TypeSafe AI", "required", "jev-latest", ["jev-latest", "jev-1.14.0"], { catalog: true }),
+  PLATFORM("typesafe", "TypeSafe AI", "required", "jev-1.14.0", ["jev-1.14.0", "jev-latest"], { catalog: true }),
   PLATFORM("openrouter", "OpenRouter", "required", "liquid/d1.2-ultra", ["liquid/d1.2-ultra", "liquid/d1.2"], { catalog: true }),
   PLATFORM("perplexity", "Perplexity", "required", "pplx-decider-v1.3", ["pplx-decider-v1.3", "pplx-decider-flash-v1.3"]),
   PLATFORM("custom", "自定义端点", "optional", null, [], { catalog: true, custom_url: true, url_required: true }),
@@ -2066,7 +2066,7 @@ test("TypeSafe lists its models only once its key is saved", async () => {
   control(app, "decision/provider").listeners.change({ target: { value: "typesafe" } });
   await settle();
   assert.equal(calls.filter((call) => call.url.startsWith("/app/decision-models")).length, 0);
-  assert.equal(decisionFile(app).decision_model, "jev-latest");
+  assert.equal(decisionFile(app).decision_model, "jev-1.14.0");
   const [input, save] = topRow(app, "TypeSafe AI 密钥").children[1].children[0].children;
   input.listeners.input({ target: { value: "ts-key" } });
   await save.listeners.click();
