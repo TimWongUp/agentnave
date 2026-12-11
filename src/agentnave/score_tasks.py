@@ -58,6 +58,8 @@ SCORES_DIR = "scores"
 PROGRESS_INTERVAL_SECONDS = 1.0
 _TOP_TEXT_PREVIEW_CHARS = 160
 _SCORE_ID_RE = re.compile(r"^score-[0-9a-f]{12}$")
+_STATUS_NAME_RE = re.compile(r"^score-[0-9a-f]{12}\.json$")
+MAX_CHECKS_FILE_BYTES = 256 * 1024
 _LOG = logging.getLogger(__name__)
 # Audio, video and PDF items upload, wait for processing (up to minutes) and score on their own
 # small pool shared by every task, so they never tie up asyncio's default executor.
@@ -361,6 +363,7 @@ class ScoreJob:
     status_path: Path
     top_n: int | None = None
     rank_by: str | None = None
+    title: str | None = None
     inbox_key: str | None = None
     progress_interval: float = PROGRESS_INTERVAL_SECONDS
     on_change: Callable[[], None] | None = None
@@ -438,6 +441,8 @@ class ScoreJob:
         }
         if self.finished:
             doc["elapsed_ms"] = self._elapsed_ms()
+        if self.title is not None:
+            doc["title"] = self.title
         if self.top_n is not None:
             doc["top_n"] = self.top_n
         if self.rank_by is not None:
@@ -461,9 +466,31 @@ class ScoreJob:
             self._last_progress_key = key
         return True
 
-    def start(self) -> None:
+    @property
+    def checks_path(self) -> Path:
+        return self.status_path.with_name(f"{self.score_id}.checks.json")
+
+    def _write_checks(self, checks_doc: Mapping[str, Any]) -> None:
+        """Write the check metadata once; skip it past MAX_CHECKS_FILE_BYTES (ADR-0149 §4)."""
+        body = _compact_json_bytes(checks_doc)
+        if len(body) > MAX_CHECKS_FILE_BYTES:
+            _LOG.warning(
+                "Skipped check metadata for %s: %d bytes exceeds %d",
+                self.score_id,
+                len(body),
+                MAX_CHECKS_FILE_BYTES,
+            )
+            return
+        try:
+            write_file(self.checks_path, body)
+        except OSError:
+            _LOG.warning("Could not write check metadata for %s", self.score_id, exc_info=True)
+
+    def start(self, checks_doc: Mapping[str, Any] | None = None) -> None:
         self.results_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.results_path.touch(exist_ok=True)
+        if checks_doc is not None:
+            self._write_checks(checks_doc)
         self.flush_progress_if_changed(force=True)
         loop = asyncio.get_running_loop()
         self._runner = loop.create_task(self._run(), name=f"score-{self.score_id}")
@@ -596,11 +623,11 @@ class ScoreJob:
             answers = self._evaluate(item, client, uploader, questions, identity)
         except (DecisionError, ScorePathError, UploadCancelled, ValueError, OSError) as exc:
             if isinstance(exc, DecisionError):
-                reason = f"{exc.code}: {exc.message}"
+                reason, code = f"{exc.code}: {exc.message}", exc.code
             elif isinstance(exc, UploadCancelled):
-                reason = "cancelled"
+                reason = code = "cancelled"
             else:
-                reason = str(exc)
+                reason, code = str(exc), "file_error"
             line: dict[str, Any] = {
                 "id": item.id,
                 "object": item.object_field(file=identity),
@@ -609,6 +636,7 @@ class ScoreJob:
                 "answers": {},
                 "verdict": "review",
                 "reasons": [reason],
+                "why": [{"check": None, "code": code}],
             }
             return line, "review", True
 
@@ -621,6 +649,7 @@ class ScoreJob:
             "answers": serialize_answers(questions, answers),
             "verdict": evaluation.verdict,
             "reasons": list(evaluation.reasons),
+            "why": list(evaluation.why),
         }
         if evaluation.score is not None:
             line["score"] = evaluation.score
@@ -778,8 +807,10 @@ class ScoreManager:
         rules: Mapping[str, ScoreRuleInput],
         top_n: int | None = None,
         rank_by: str | None = None,
+        title: str | None = None,
         inbox_key: str | None = None,
         uploader: GeminiFiles | None = None,
+        checks_doc: Mapping[str, Any] | None = None,
     ) -> ScoreJob:
         score_id = f"score-{uuid4().hex[:12]}"
         job = ScoreJob(
@@ -793,6 +824,7 @@ class ScoreManager:
             status_path=self.scores_dir / f"{score_id}.json",
             top_n=top_n,
             rank_by=rank_by,
+            title=title,
             inbox_key=inbox_key,
             progress_interval=self._progress_interval,
             on_change=self._on_change,
@@ -801,7 +833,7 @@ class ScoreManager:
             uploads=self._uploads,
         )
         self._jobs[score_id] = job
-        job.start()
+        job.start(checks_doc)
         return job
 
     def _disk_payload(self, handle: str) -> ScoreTaskPayload | None:
@@ -910,8 +942,9 @@ def mark_orphaned_scores_interrupted(
     if not scores_dir.is_dir():
         return []
     recovered: list[str] = []
-    for path in sorted(scores_dir.glob("*.json")):
-        if path.is_symlink() or not path.is_file():
+    for path in sorted(scores_dir.glob("score-*.json")):
+        # Only status files; never the write-once `<score_id>.checks.json` metadata.
+        if not _STATUS_NAME_RE.fullmatch(path.name) or path.is_symlink() or not path.is_file():
             continue
         try:
             raw: object = json.loads(path.read_text(encoding="utf-8"))
