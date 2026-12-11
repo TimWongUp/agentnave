@@ -332,6 +332,44 @@ fn watcher_records_file_diffs_against_baseline_and_prunes_90_days_1000_lines() {
 }
 
 #[test]
+fn watcher_keeps_the_baseline_until_the_history_append_succeeds() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let data = base.join("data");
+    let home = base.join("home");
+    let root = home.join(".agentnave-memory");
+    write_file(&root.join("profile.md"), "- [stated] 一\n");
+    let mut watcher = Watcher::new(&data, &home);
+    watcher.startup_sync();
+    let baseline_before = history::load_baseline(&data).unwrap();
+
+    // The log path is a directory, so the append fails and the baseline stays put.
+    let log_path = data.join(history::HISTORY_DIR).join(history::GENERAL_LOG);
+    fs::create_dir_all(&log_path).unwrap();
+    write_file(&root.join("profile.md"), "- [stated] 一\n- [stated] 二\n");
+    assert!(watcher.poll_if_changed());
+    assert_eq!(history::load_baseline(&data).unwrap(), baseline_before);
+
+    // Once the log is writable again, the next poll records the change without a file edit.
+    fs::remove_dir(&log_path).unwrap();
+    assert!(!watcher.poll_if_changed());
+    let row: Value = serde_json::from_str(fs::read_to_string(&log_path).unwrap().trim()).unwrap();
+    assert_eq!(row["added"], json!(["- [stated] 二"]));
+    assert_ne!(history::load_baseline(&data).unwrap(), baseline_before);
+
+    // A failure seen at startup is caught up the same way.
+    write_file(&root.join("profile.md"), "- [stated] 三\n");
+    fs::remove_file(&log_path).unwrap();
+    fs::create_dir_all(&log_path).unwrap();
+    let mut restarted = Watcher::new(&data, &home);
+    restarted.startup_sync();
+    assert!(history::load_baseline(&data).unwrap().files["profile.md"].contains("二"));
+    fs::remove_dir(&log_path).unwrap();
+    assert!(!restarted.poll_if_changed());
+    assert!(fs::read_to_string(&log_path).unwrap().contains("三"));
+}
+
+#[test]
 fn keepygaga_prefill_runs_only_when_memory_absent_and_validates_target_dir() {
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();

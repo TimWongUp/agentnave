@@ -251,6 +251,8 @@ pub(crate) struct Watcher {
     home: PathBuf,
     last_root: Option<PathBuf>,
     last_sigs: BTreeMap<String, FileSig>,
+    /// A history append failed; the baseline was kept so the next poll records the diff again.
+    history_pending: bool,
 }
 
 impl Watcher {
@@ -260,6 +262,7 @@ impl Watcher {
             home: home.to_path_buf(),
             last_root: None,
             last_sigs: BTreeMap::new(),
+            history_pending: false,
         }
     }
 
@@ -280,41 +283,7 @@ impl Watcher {
         let root = effective_root(&self.data_root, &self.home);
         seed_default_pages(&root, &self.home);
         let sigs = history::scan_signatures(&root);
-        let contents = history::read_contents(&root);
-        let root_str = root.display().to_string();
-        let existing = history::load_baseline(&self.data_root);
-        match existing {
-            Some(base) if base.root == root_str => {
-                let diffs = history::diff_file_maps(&base.files, &contents);
-                if !diffs.is_empty() {
-                    if let Err(error) =
-                        history::append_and_prune(&self.data_root, &diffs, history::now_us())
-                    {
-                        eprintln!("无法记录记忆改动历史：{error}");
-                    }
-                    if let Err(error) = history::save_baseline(
-                        &self.data_root,
-                        &Baseline {
-                            root: root_str,
-                            files: contents,
-                        },
-                    ) {
-                        eprintln!("无法更新记忆基线：{error}");
-                    }
-                }
-            }
-            _ => {
-                if let Err(error) = history::save_baseline(
-                    &self.data_root,
-                    &Baseline {
-                        root: root_str,
-                        files: contents,
-                    },
-                ) {
-                    eprintln!("无法保存初始记忆基线：{error}");
-                }
-            }
-        }
+        self.record_history(&root);
         self.last_root = Some(root);
         self.last_sigs = sigs;
     }
@@ -328,47 +297,46 @@ impl Watcher {
         let _guard = sync_lock();
         let root = effective_root(&self.data_root, &self.home);
         let sigs = history::scan_signatures(&root);
-        if self.last_root.as_ref() == Some(&root) && self.last_sigs == sigs {
+        let unchanged = self.last_root.as_ref() == Some(&root) && self.last_sigs == sigs;
+        if unchanged && !self.history_pending {
             return false;
         }
-
-        let contents = history::read_contents(&root);
-        let root_str = root.display().to_string();
-        let baseline = history::load_baseline(&self.data_root);
-        match baseline {
-            Some(base) if base.root == root_str => {
-                let diffs = history::diff_file_maps(&base.files, &contents);
-                if !diffs.is_empty() {
-                    if let Err(error) =
-                        history::append_and_prune(&self.data_root, &diffs, history::now_us())
-                    {
-                        eprintln!("无法记录记忆改动历史：{error}");
-                    }
-                    if let Err(error) = history::save_baseline(
-                        &self.data_root,
-                        &Baseline {
-                            root: root_str,
-                            files: contents,
-                        },
-                    ) {
-                        eprintln!("无法更新记忆基线：{error}");
-                    }
-                }
-            }
-            _ => {
-                if let Err(error) = history::save_baseline(
-                    &self.data_root,
-                    &Baseline {
-                        root: root_str,
-                        files: contents,
-                    },
-                ) {
-                    eprintln!("无法更新记忆基线：{error}");
-                }
-            }
-        }
+        self.record_history(&root);
         self.last_root = Some(root);
         self.last_sigs = sigs;
-        true
+        !unchanged
+    }
+
+    /// Diff `root` against the persisted baseline and append the changes to `general.jsonl`. The
+    /// baseline only advances once the append succeeded, so a failed write is retried next poll.
+    fn record_history(&mut self, root: &Path) {
+        let contents = history::read_contents(root);
+        let root_str = root.display().to_string();
+        if let Some(base) = history::load_baseline(&self.data_root)
+            && base.root == root_str
+        {
+            let diffs = history::diff_file_maps(&base.files, &contents);
+            if diffs.is_empty() {
+                self.history_pending = false;
+                return;
+            }
+            if let Err(error) =
+                history::append_and_prune(&self.data_root, &diffs, history::now_us())
+            {
+                eprintln!("无法记录记忆改动历史：{error}");
+                self.history_pending = true;
+                return;
+            }
+        }
+        self.history_pending = false;
+        if let Err(error) = history::save_baseline(
+            &self.data_root,
+            &Baseline {
+                root: root_str,
+                files: contents,
+            },
+        ) {
+            eprintln!("无法更新记忆基线：{error}");
+        }
     }
 }
