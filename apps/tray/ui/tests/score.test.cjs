@@ -124,9 +124,11 @@ test("a finished task shows each object in its own state, the source and the che
   cells(p)[0].emit("click");
   const open = p.document.querySelector(".s-detail");
   assert.deepEqual(open.querySelectorAll(".s-check").map(item => item.getAttribute("data-type")), ["yes_no", "choice", "score"]);
-  assert.match(open.textContent, /90%/); // confidence of the yes/no answer
+  assert.match(open.textContent, /是 80%/);
   assert.match(open.textContent, /casual/);
   assert.equal(open.querySelector('[data-type="score"] .s-check-val').textContent, "3.5");
+  assert.equal(open.querySelectorAll(".s-conf").length, 0); // hidden unless rule or review requires it
+  assert.equal(open.querySelectorAll("details.s-more").length, 2); // choice + score breakdowns collapsed by default
   assert.equal(p.document.querySelectorAll(".s-check-error").length, 0);
   cells(p)[3].emit("click");
   assert.match(p.document.querySelector(".s-detail").textContent, /refused/);
@@ -161,7 +163,7 @@ test("moving the threshold dims objects below it and the ranking follows, withou
   slider.value = "3.2";
   slider.emit("input");
   assert.deepEqual(cells(p).map(cell => cell.classList.contains("dim")), [false, true, true, true]);
-  assert.match(p.document.querySelector(".s-readout").textContent, /3\.2.*1\/3/);
+  assert.match(p.document.querySelector(".s-readout").textContent, /1\/3.*3\.20/);
   assert.deepEqual(p.document.querySelectorAll(".s-bar").map(bar => bar.getAttribute("data-above")).filter(flag => flag === "1").length > 0, true);
   p.document.querySelector('.s-seg[aria-label="视图"] button[data-value="top"]').emit("click");
   assert.equal(p.document.querySelectorAll(".s-top .s-rank").length, 1);
@@ -571,36 +573,42 @@ test("title, checks metadata from from=0, two-line options, theoretical levels a
   assert.equal(slider.getAttribute("min"), "0");
   assert.equal(slider.getAttribute("max"), "4");
   assert.equal(slider.value, "1.5");
-  assert.equal(p.document.querySelector(".s-readout").textContent, "筛选 ≥ 1.50 · 1/2");
+  assert.equal(p.document.querySelector(".s-readout").textContent, "达标 1/2 条（≥ 1.50 分）");
   const bars = p.document.querySelectorAll(".s-hist .s-bar");
   assert.equal(bars.length, 5);
   assert.equal(bars[1].getAttribute("data-above"), "0");
   assert.equal(bars[2].getAttribute("data-above"), "1");
   const cut = p.document.querySelector(".s-hist .s-cut");
-  const slot = (320 - 28 - 10) / 5;
-  assert.equal(Number(cut.getAttribute("x1")), 28 + (1.5 + 0.5) * slot);
+  const slot = (320 - 38 - 10) / 5;
+  assert.equal(Number(cut.getAttribute("x1")), 38 + (1.5 + 0.5) * slot);
   assert.deepEqual(p.document.querySelectorAll(".s-hist .s-axis-desc").map(n => n.textContent), ["极低", "较弱", "一般", "较高", "极佳"]);
 
   // Drop cell shows translated human reason.
   assert.equal(cells(p)[1].querySelector(".s-cell-reason").textContent, "综合重要度：得分 1.20，低于门槛 1.50");
 
-  // Detail panel shows check label, instructions tooltip, 是 85%, two-line options, and focused vs subtle confidence.
+  // Detail panel shows check label, instructions tooltip, 是 85%, requirement chips, collapsed breakdowns, and focused-only confidence.
   const detail = p.document.querySelector(".s-detail");
   assert.deepEqual(detail.querySelectorAll(".s-check-key").map(n => n.textContent), ["上手可行性", "表达类型", "综合重要度"]);
   assert.equal(detail.querySelectorAll(".s-check-key")[0].getAttribute("title"), "是否容易上手");
   assert.equal(detail.querySelector('[data-type="yes_no"] .s-check-val').textContent, "是 85%");
-  assert.equal(detail.querySelector('[data-type="choice"] .s-check-val').textContent, "教程");
+  assert.equal(detail.querySelector('[data-type="yes_no"] .s-req').textContent, "需 ≥ 55%");
+  assert.ok(detail.querySelector('[data-type="yes_no"] .s-mark'));
+  assert.equal(detail.querySelector('[data-type="choice"] .s-check-val').textContent, "教程 · 90%");
+  assert.equal(detail.querySelector('[data-type="score"] .s-check-val').textContent, "1.2 / 4 分");
+  assert.equal(detail.querySelector('[data-type="score"] .s-req').textContent, "需 ≥ 1.5");
+  assert.ok(detail.querySelector('[data-type="score"] .s-mark'));
   assert.deepEqual(detail.querySelectorAll('[data-type="choice"] .s-opt-label').map(n => n.textContent), ["教程", "其他"]);
   assert.ok(detail.querySelectorAll('[data-type="score"] .s-opt-label')[0].textContent.includes("0 · 极低"));
-  assert.ok(detail.querySelector('[data-type="yes_no"] .s-conf').classList.contains("subtle"));
+  assert.equal(detail.querySelector('[data-type="yes_no"] .s-conf'), null);
   assert.ok(detail.querySelector('[data-type="score"] .s-conf').classList.contains("focus"));
+  assert.equal(detail.querySelectorAll("details.s-more").length, 2);
 
   // Incremental poll (from > 0) omits checks from response, yet page retains cached checks metadata.
   rows = [...rows, makeRow("3", "review", 2.0, 0.42, { why: [{ check: "imp", code: "low_confidence", min: 0.5 }] })];
   doc = { ...doc, status: "finished", completed: 3, counts: { keep: 1, drop: 1, review: 1 }, elapsed_ms: 4000 };
   await p.next();
   assert.equal(cells(p)[2].querySelector(".s-cell-reason").textContent, "综合重要度：把握度 42%，低于门槛 50%");
-  assert.equal(p.document.querySelector(".s-readout").textContent, "筛选 ≥ 1.50 · 2/3");
+  assert.equal(p.document.querySelector(".s-readout").textContent, "达标 2/3 条（≥ 1.50 分）");
 
   // Top view buttons show 前 5 / 前 10 / 前 20 / 前 50.
   p.document.querySelector('.s-seg[aria-label="视图"] button[data-value="top"]').emit("click");
@@ -621,5 +629,5 @@ test("legacy tasks without checks metadata infer theoretical levels from integer
   assert.equal(slider.value, "0");
   assert.equal(p.document.querySelectorAll(".s-hist .s-bar").length, 5);
   assert.equal(p.document.querySelectorAll(".s-hist .s-axis-desc").length, 0);
-  assert.equal(p.document.querySelector(".s-readout").textContent, "筛选 ≥ 0.00 · 2/2");
+  assert.equal(p.document.querySelector(".s-readout").textContent, "达标 2/2 条（≥ 0.00 分）");
 });

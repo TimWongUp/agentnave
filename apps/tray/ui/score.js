@@ -158,17 +158,46 @@
     });
     return root;
   }
-  const bar = (ratio, tone) => {
+  const bar = (ratio, tone, markRatio) => {
     const fill = h("span.s-fill", tone ? { "data-tone": tone } : {});
     fill.style.width = fraction(ratio);
-    return h("span.s-track", {}, fill);
+    const track = h("span.s-track", {}, fill);
+    if (typeof markRatio === "number" && Number.isFinite(markRatio)) {
+      const mark = h("span.s-mark", { "aria-hidden": "true" });
+      mark.style.left = fraction(markRatio);
+      track.append(mark);
+    }
+    return track;
   };
+  const REVIEW_CODES = new Set([
+    "low_confidence", "missing_confidence", "provider_error",
+    "missing_answer", "answer_type_mismatch", "missing_choice_probability",
+  ]);
+  const whyKind = item => (!item || item.check == null || REVIEW_CODES.has(item.code) ? "review" : "drop");
+  function failKindOf(row, key) {
+    if (Array.isArray(row?.why)) {
+      const hits = row.why.filter(item => item?.check === key);
+      if (!hits.length) return "";
+      return hits.some(item => whyKind(item) === "review") ? "review" : "drop";
+    }
+    const hits = (row?.reasons || []).filter(reason => reason.startsWith(`${key}:`));
+    if (!hits.length) return "";
+    return hits.some(reason => reason.includes("confidence") || reason.includes("missing") || reason.includes("mismatch") || reason.includes("refused")) ? "review" : "drop";
+  }
+  function maxLevelOf(entry, meta) {
+    if (Array.isArray(meta?.levels) && meta.levels.length >= 2) return meta.levels.length - 1;
+    const keys = Object.keys(entry?.probabilities || {}).filter(k => /^\d+$/.test(k)).map(Number);
+    if (keys.length < 2) return null;
+    const max = Math.max(...keys);
+    if (typeof entry?.score === "number" && (entry.score < 0 || entry.score > max)) return null;
+    return max;
+  }
 
   // ---- the open object ----------------------------------------------------------------
   function checkNode(key, entry, row, metaMap) {
     const meta = metaMap?.[key] || null;
-    const fail = Logic.failing(row, key);
-    const root = h("div.s-check", { "data-type": entry?.type || "", ...(fail ? { "data-fail": "1" } : {}) });
+    const failKind = failKindOf(row, key);
+    const root = h("div.s-check", { "data-type": entry?.type || "", ...(failKind ? { "data-fail": failKind } : {}) });
     const conf = Logic.confidence(entry?.confidence);
     const titleText = Logic.checkLabel(key, metaMap);
     const head = h("div.s-check-head", {}, h("span.s-check-key", meta?.instructions ? { title: meta.instructions } : {}, titleText));
@@ -178,42 +207,77 @@
       root.append(h("div.s-check-error", {}, entry.error.message || ""));
       return root;
     }
+    const barTone = failKind === "review" ? "review" : failKind === "drop" ? "error" : null;
     if (entry?.type === "yes_no") {
+      const minP = meta?.rule?.min_probability;
       head.append(h("span.s-check-val", {}, `${L("是", "Yes")} ${Logic.percent(entry.probability)}`));
-      root.append(h("div.s-line", {}, bar(entry.probability || 0)));
+      if (typeof minP === "number") head.append(h("span.s-req", {}, L(`需 ≥ ${Logic.percent(minP)}`, `≥ ${Logic.percent(minP)}`)));
+      root.append(h("div.s-line", {}, bar(entry.probability || 0, barTone, typeof minP === "number" ? minP : null)));
     } else if (entry?.type === "choice") {
       const optName = opt => meta?.options?.[opt] || opt;
-      head.append(h("span.s-check-val", {}, entry.choice != null ? optName(entry.choice) : "—"));
       const probs = entry.probabilities || {};
+      const chosenProb = entry.choice != null ? probs[entry.choice] : null;
+      const chosenText = entry.choice != null
+        ? `${optName(entry.choice)}${typeof chosenProb === "number" ? ` · ${Logic.percent(chosenProb)}` : ""}`
+        : "—";
+      head.append(h("span.s-check-val", {}, chosenText));
+      const minP = meta?.rule?.min_probability;
+      if (typeof minP === "number") head.append(h("span.s-req", {}, L(`需 ≥ ${Logic.percent(minP)}`, `≥ ${Logic.percent(minP)}`)));
       const order = [...Object.keys(meta?.options || {}).filter(k => Object.hasOwn(probs, k))];
       for (const k of Object.keys(probs)) if (!order.includes(k)) order.push(k);
-      for (const option of order) {
-        const probability = probs[option];
-        const optLabel = optName(option);
-        root.append(h("div.s-opt-row", { ...(option === entry.choice ? { "data-chosen": "1" } : {}) },
-          h("div.s-opt-top", {},
-            h("span.s-opt-label", optLabel !== option ? { title: option } : {}, optLabel),
-            h("span.s-pct", {}, Logic.percent(probability))),
-          bar(probability)));
+      if (order.length) {
+        const list = h("div.s-more-list", {}, ...order.map(option => {
+          const probability = probs[option];
+          const optLabel = optName(option);
+          return h("div.s-opt-row", { ...(option === entry.choice ? { "data-chosen": "1" } : {}) },
+            h("div.s-opt-top", {},
+              h("span.s-opt-label", optLabel !== option ? { title: option } : {}, optLabel),
+              h("span.s-pct", {}, Logic.percent(probability))),
+            bar(probability));
+        }));
+        root.append(h("details.s-more", {}, h("summary", {}, L(`各选项概率（${order.length}）`, `Option breakdown (${order.length})`)), list));
       }
     } else if (entry?.type === "score") {
-      head.append(h("span.s-check-val", {}, typeof entry.score === "number" ? fixed(entry.score) : "—"));
+      const maxLvl = maxLevelOf(entry, meta);
+      const hasScore = typeof entry.score === "number";
+      const valText = !hasScore ? "—" : maxLvl != null ? L(`${fixed(entry.score)} / ${maxLvl} 分`, `${fixed(entry.score)} / ${maxLvl}`) : fixed(entry.score);
+      head.append(h("span.s-check-val", {}, valText));
+      const minS = meta?.rule?.min_score;
+      if (typeof minS === "number") head.append(h("span.s-req", {}, L(`需 ≥ ${fixed(minS)}`, `≥ ${fixed(minS)}`)));
+      if (hasScore && Array.isArray(meta?.levels) && meta.levels.length >= 2) {
+        const nearest = Logic.clamp(Math.round(entry.score), 0, meta.levels.length - 1);
+        const nearDesc = meta.levels[nearest];
+        if (nearDesc) root.append(h("div.s-check-sub", {}, L(`接近档位：${nearest} · ${nearDesc}`, `Nearest level: ${nearest} · ${nearDesc}`)));
+      }
+      if (hasScore && maxLvl != null && maxLvl > 0) {
+        root.append(h("div.s-line", {}, bar(entry.score / maxLvl, barTone, typeof minS === "number" ? minS / maxLvl : null)));
+      }
       const levels = Object.entries(entry.probabilities || {}).sort((a, b) => Number(a[0]) - Number(b[0]));
-      for (const [level, probability] of levels) {
-        const idx = Number(level);
-        const desc = Array.isArray(meta?.levels) && Number.isInteger(idx) ? meta.levels[idx] : null;
-        const lvlLabel = desc ? `${level} · ${desc}` : level;
-        root.append(h("div.s-opt-row", {},
-          h("div.s-opt-top", {},
-            h("span.s-opt-label", {}, lvlLabel),
-            h("span.s-pct", {}, Logic.percent(probability))),
-          bar(probability)));
+      if (levels.length) {
+        const list = h("div.s-more-list", {}, ...levels.map(([level, probability]) => {
+          const idx = Number(level);
+          const desc = Array.isArray(meta?.levels) && Number.isInteger(idx) ? meta.levels[idx] : null;
+          const lvlLabel = desc ? `${level} · ${desc}` : L(`${level} 分`, level);
+          return h("div.s-opt-row", {},
+            h("div.s-opt-top", {},
+              h("span.s-opt-label", {}, lvlLabel),
+              h("span.s-pct", {}, Logic.percent(probability))),
+            bar(probability));
+        }));
+        root.append(h("details.s-more", {}, h("summary", {}, L(`各档概率（${levels.length}）`, `Level breakdown (${levels.length})`)), list));
       }
     }
-    if (conf) {
-      const focusConf = meta?.rule?.min_confidence != null
-        || (Array.isArray(row?.why) && row.why.some(w => w?.check === key && (w?.code === "low_confidence" || w?.code === "missing_confidence")));
-      head.append(h(`span.s-conf${focusConf ? ".focus" : ".subtle"}`, { title: L("把握度", "Confidence") }, `${L("把握度", "Confidence")} ${conf}`));
+    const showConf = conf && (
+      meta?.rule?.min_confidence != null
+      || (Array.isArray(row?.why) && row.why.some(w => w?.check === key && (w?.code === "low_confidence" || w?.code === "missing_confidence")))
+      || (!Array.isArray(row?.why) && (row?.reasons || []).some(r => r.startsWith(`${key}:`) && r.includes("confidence")))
+    );
+    if (showConf) {
+      const minC = meta?.rule?.min_confidence;
+      const confText = typeof minC === "number"
+        ? L(`把握度 ${conf}（需 ≥ ${Logic.confidence(minC)}）`, `Confidence ${conf} (≥ ${Logic.confidence(minC)})`)
+        : `${L("把握度", "Confidence")} ${conf}`;
+      root.append(h("div.s-conf-row", {}, h("span.s-conf.focus", { title: L("把握度", "Confidence") }, confText)));
     }
     return root;
   }
@@ -255,13 +319,17 @@
     stopVideo();
     const metaMap = checksMeta();
     const reasons = Logic.formatWhy(row, metaMap, L);
+    const reasonItems = reasons.map((text, idx) => {
+      const kind = Array.isArray(row.why) && row.why[idx] ? whyKind(row.why[idx]) : row.verdict;
+      return h("li", { "data-kind": kind }, text);
+    });
     const entries = Object.entries(row.answers || {});
     ui.detail.replaceChildren(
       h("div.s-detail-head", {},
         h("span.s-verdict", { "data-v": row.verdict }, VERDICT_TEXT()[row.verdict]),
         h("span.s-id", {}, row.id)),
       objectNode(row),
-      ...(reasons.length ? [h("ul.s-reasons", { "data-v": row.verdict }, ...reasons.map(reason => h("li", {}, reason)))] : []),
+      ...(reasonItems.length ? [h("ul.s-reasons", { "data-v": row.verdict }, ...reasonItems)] : []),
       ...(row.object.kind === "video" ? [videoNode(row)] : []),
       h("div.s-checks", {}, ...entries.map(([name, entry]) => checkNode(name, entry, row, metaMap))),
     );
@@ -353,7 +421,7 @@
     const hist = bounds.levels ? Logic.levelHistogram(bounds.list, bounds.levels) : Logic.histogram(bounds.list);
     ui.chart.append(Chart.histogram(hist, cut));
     const above = bounds.list.filter(value => Logic.passes(value, cut)).length;
-    ui.readout.textContent = `${L("筛选", "Filter")} ≥ ${cut.toFixed(2)} · ${above}/${bounds.list.length}`;
+    ui.readout.textContent = L(`达标 ${above}/${bounds.list.length} 条（≥ ${cut.toFixed(2)} 分）`, `${above}/${bounds.list.length} passed (≥ ${cut.toFixed(2)})`);
   }
 
   // ---- head and toolbar ---------------------------------------------------------------
@@ -483,7 +551,7 @@
     ui.chart = h("div.s-chart");
     ui.slider = h("input.s-slider", { type: "range", min: "0", max: "1", step: "0.01", value: "0", "aria-label": L("门槛", "Threshold") });
     ui.readout = h("span.s-readout");
-    ui.dist = h("section.s-card.s-dist", { hidden: true }, h("div.s-card-head", {}, h("span.s-k", {}, L("主分数", "Main score")), ui.mainLabel, ui.mainSelect), ui.chart, h("div.s-slider-row", {}, ui.slider, ui.readout));
+    ui.dist = h("section.s-card.s-dist", { hidden: true }, h("div.s-card-head", {}, h("span.s-k", {}, L("分数分布", "Score distribution")), ui.mainLabel, ui.mainSelect), ui.chart, h("div.s-slider-row", {}, ui.slider, ui.readout));
     stopVideo();
     ui.detail = h("section.s-card.s-detail", { hidden: true });
     ui.detailRow = null;

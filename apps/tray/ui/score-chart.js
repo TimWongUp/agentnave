@@ -2,7 +2,7 @@
 // The score histogram, drawn as plain SVG like the usage charts; no chart library.
 window.ScoreChart = (() => {
   const NS = "http://www.w3.org/2000/svg";
-  const W = 320, LEFT = 28, RIGHT = 10, TOP = 10;
+  const W = 320, LEFT = 38, RIGHT = 10, TOP = 10;
   const el = (tag, attrs, ...kids) => {
     const node = document.createElementNS(NS, tag);
     for (const [key, value] of Object.entries(attrs || {})) if (value != null && value !== false) node.setAttribute(key, String(value));
@@ -37,7 +37,7 @@ window.ScoreChart = (() => {
 
     const nodes = [
       el("line", { class: "s-gridline", x1: LEFT, x2: W - RIGHT, y1: y(peak), y2: y(peak) }),
-      el("text", { class: "s-axis", x: LEFT - 5, y: y(peak) + 3.5, "text-anchor": "end" }, String(peak)),
+      el("text", { class: "s-axis", x: LEFT - 5, y: y(peak) + 3.5, "text-anchor": "end" }, AN.L(`${peak} 条`, String(peak))),
       el("text", { class: "s-axis", x: LEFT - 5, y: BASE + 3.5, "text-anchor": "end" }, "0"),
     ];
 
@@ -55,9 +55,10 @@ window.ScoreChart = (() => {
             class: `s-bar${above ? " above" : ""}`, "data-count": bin.count, "data-above": above ? "1" : "0",
             x: LEFT + i * slot + gap, y: y(bin.count), width: Math.max(2, slot - gap * 2), height: BASE - y(bin.count), rx: 3,
           })));
+        const tickText = hasLabels ? String(bin.index) : AN.L(`${bin.index} 分`, String(bin.index));
         nodes.push(el("g", {},
           el("title", {}, tip),
-          el("text", { class: "s-axis", x: cx, y: BASE + 13, "text-anchor": "middle" }, String(bin.index))));
+          el("text", { class: "s-axis", x: cx, y: BASE + 13, "text-anchor": "middle" }, tickText)));
         if (hasLabels && fullLabel) {
           nodes.push(el("g", {},
             el("title", {}, fullLabel),
