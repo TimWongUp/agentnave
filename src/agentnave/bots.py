@@ -178,12 +178,17 @@ class BotConfig(_BotDocument):
             seen.add(key)
         return self
 
+    def legacy_dir(self) -> Path | None:
+        """The pre-ADR-0152 `dir` until the App moves it; only an absolute path counts, the same
+        as the tray reads it."""
+        if self.dir and Path(self.dir).is_absolute():
+            return Path(self.dir)
+        return None
+
     def local_dir(self) -> Path:
         """This Bot's home: its legacy `dir` until the App moves it, else ~/.agentnave-bots/<id>,
         outside the memory root (ADR-0152)."""
-        if self.dir is not None:
-            return Path(self.dir)
-        return default_bots_root() / self.id
+        return self.legacy_dir() or default_bots_root() / self.id
 
 
 class BotsFile(_VersionedDocument):

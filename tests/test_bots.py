@@ -268,6 +268,19 @@ def test_legacy_dir_stays_the_home_until_moved_and_homes_stay_out_of_the_memory_
     assert "旧目录里的新记忆" in (old_home / "logs" / "2026-11.md").read_text(encoding="utf-8")
     assert not (tmp_path / ".agentnave-bots" / "alpha").exists()
 
+    # Once the App has moved the folder away, a write never recreates an empty legacy home.
+    moved_away = alpha.model_copy(update={"dir": str(tmp_path / "old" / "gone")})
+    with pytest.raises(ValueError, match="does not exist"):
+        apply_memory_proposals(
+            moved_away, [MemoryProposal("log", "write", "x")], by="task:t", data_root=data
+        )
+    assert not (tmp_path / "old" / "gone").exists()
+    # Only an absolute `dir` is a home, as the tray reads it.
+    for odd in ("", "rel/x"):
+        assert alpha.model_copy(update={"dir": odd}).local_dir() == (
+            tmp_path / ".agentnave-bots" / "alpha"
+        )
+
     assert memory_root() == tmp_path / ".agentnave-memory"
     data.mkdir(parents=True, exist_ok=True)
     root = tmp_path / "memory"

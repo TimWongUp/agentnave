@@ -1834,3 +1834,54 @@ fn a_failed_legacy_move_keeps_dir_for_the_next_start() {
     assert!(old.is_dir() && !bots.join("writer").exists());
     assert_eq!(fs::read(root.join("bots.json")).unwrap(), before);
 }
+
+#[test]
+fn a_legacy_dir_on_another_bots_fixed_home_is_never_shared_or_deleted() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    seed_clean_accounts(&root, &home);
+    // A pre-ADR-0152 rename left Bot `a` in `b`'s old folder, and its move is blocked.
+    let a_home = home.join(".agentnave-bots/b");
+    fs::create_dir_all(&a_home).unwrap();
+    fs::write(a_home.join("PROFILE.md"), "a 的档案").unwrap();
+    fs::create_dir_all(home.join(".agentnave-bots/a")).unwrap();
+    let mut relative = legacy_bot("rel", Path::new("rel/x"));
+    relative["account"] = json!("a1");
+    let document = json!({"version": 1, "bots": [legacy_bot("a", &a_home), relative]});
+    fs::write(root.join("bots.json"), document.to_string()).unwrap();
+    let runtime = BotRuntime::default();
+    let ctx = test_ctx(&root, &home, &runtime);
+
+    // Only an absolute `dir` is a home, as the service reads it.
+    let state = super::store::list_state_with(&root, &home, json!({}));
+    assert_eq!(
+        state["bots"][1]["dir"],
+        home.join(".agentnave-bots/rel").display().to_string()
+    );
+
+    let new_b = json!({
+        "id": "b", "description": "新 Bot", "provider": "claude", "account": "a1", "model": "sonnet"
+    });
+    assert_eq!(post(&ctx, "/app/bots/save", &new_b).status, 409);
+    assert_eq!(
+        fs::read_to_string(a_home.join("PROFILE.md")).unwrap(),
+        "a 的档案"
+    );
+
+    // Even a hand-written `b` there never takes `a`'s folder away on delete.
+    let mut doc: Value =
+        serde_json::from_slice(&fs::read(root.join("bots.json")).unwrap()).unwrap();
+    let mut plain_b = legacy_bot("b", &a_home);
+    plain_b.as_object_mut().unwrap().remove("dir");
+    doc["bots"].as_array_mut().unwrap().push(plain_b);
+    fs::write(root.join("bots.json"), doc.to_string()).unwrap();
+    let resp = post(
+        &ctx,
+        "/app/bots/delete",
+        &json!({"id": "b", "remove_dir": true}),
+    );
+    assert_eq!(resp.status, 200);
+    assert_eq!(parse_body(&resp)["removed_dir"], false);
+    assert!(a_home.join("PROFILE.md").is_file());
+}

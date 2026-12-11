@@ -167,6 +167,16 @@ fn physical_segments(path: &Path) -> Vec<String> {
     out
 }
 
+/// Same folder or one nested in the other, by physical path segments.
+pub(crate) fn dirs_overlap(a: &Path, b: &Path) -> bool {
+    let sa = physical_segments(a);
+    let sb = physical_segments(b);
+    if sa.is_empty() || sb.is_empty() {
+        return false;
+    }
+    sa.starts_with(&sb) || sb.starts_with(&sa)
+}
+
 pub(crate) fn dirs_same(a: &Path, b: &Path) -> bool {
     if !a.is_absolute() || !b.is_absolute() {
         return false;
@@ -890,13 +900,27 @@ pub(crate) fn save_bot(root: &Path, home: &Path, payload: &Value) -> Result<Valu
     };
 
     let bots_root = default_bots_root_in(home);
-    let legacy_dir = existing_pos.and_then(|pos| file.bots[pos].legacy_dir.clone());
+    let legacy_dir = existing_pos
+        .and_then(|pos| file.bots[pos].legacy_dir.clone())
+        .filter(|dir| Path::new(dir).is_absolute());
     // A Bot still in its legacy `dir` keeps that home across edits and renames until the
     // start-up migration moves it; the fixed place stays free for that move.
     let dir_buf = legacy_dir
         .as_deref()
         .map_or_else(|| bot_home(&bots_root, &id), PathBuf::from);
     let dir_path = dir_buf.as_path();
+    // A legacy `dir` may sit where another Bot's fixed home is (a pre-ADR-0152 rename keeps its
+    // old folder): never let two Bots share or nest homes, or one overwrites or deletes the other.
+    if let Some(other) = file.bots.iter().enumerate().find_map(|(idx, other)| {
+        (existing_pos != Some(idx) && dirs_overlap(dir_path, &other.home(&bots_root)))
+            .then_some(other)
+    }) {
+        return Err(StoreError::conflict(format!(
+            "目录 `{}` 与 Bot `{}` 的目录相同或存在嵌套重叠",
+            dir_path.display(),
+            other.id
+        )));
+    }
     let previous_home = if legacy_dir.is_some() {
         None
     } else {
@@ -1101,9 +1125,14 @@ pub(crate) fn delete_bot(
     }
 
     // A legacy `dir` lies outside `~/.agentnave-bots` and is never deleted.
+    let bots_root = default_bots_root_in(home);
     if remove_dir
         && removed.legacy_dir.is_none()
-        && let Some(target) = deletable_bot_dir(&default_bots_root_in(home), &removed.id)
+        && let Some(target) = deletable_bot_dir(&bots_root, &removed.id)
+        && !file
+            .bots
+            .iter()
+            .any(|other| dirs_overlap(&target, &other.home(&bots_root)))
     {
         fs::remove_dir_all(&target)
             .map_err(|err| StoreError::internal(format!("无法删除 Bot 目录：{err}")))?;

@@ -122,7 +122,9 @@ impl BotConfig {
     pub(crate) fn home(&self, bots_root: &Path) -> PathBuf {
         self.legacy_dir
             .as_deref()
-            .map_or_else(|| store::bot_home(bots_root, &self.id), PathBuf::from)
+            .map(Path::new)
+            .filter(|dir| dir.is_absolute())
+            .map_or_else(|| store::bot_home(bots_root, &self.id), Path::to_path_buf)
     }
 }
 

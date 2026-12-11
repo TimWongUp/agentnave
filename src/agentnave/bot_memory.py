@@ -105,19 +105,25 @@ def dir_lock_key(target_dir: Path) -> str:
     return f"d-{digest}"
 
 
-def _ensure_lock_key(target_dir: Path) -> str:
-    """Create target_dir before resolving its physical inode so first-write racers share one lock."""
+def _ensure_lock_key(target_dir: Path, *, create: bool = True) -> str:
+    """Create target_dir before resolving its physical inode so first-write racers share one lock.
+    A legacy home is never recreated: when it is gone the App has moved it (or is moving it), and
+    a fresh empty folder there would hide the write from both sides (ADR-0152 §1)."""
     ensure_safe_memory_root(target_dir)
-    target_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not create:
+        if not target_dir.is_dir():
+            raise ValueError(f"Bot directory does not exist: {target_dir}")
+    else:
+        target_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     ensure_safe_memory_root(target_dir)
     return dir_lock_key(target_dir)
 
 
 @contextmanager
 def bot_dir_lock(
-    target_dir: Path, data_root: Path | None = None, timeout: float = 5.0
+    target_dir: Path, data_root: Path | None = None, timeout: float = 5.0, *, create: bool = True
 ) -> Generator[None]:
-    with bot_memory_lock(_ensure_lock_key(target_dir), data_root, timeout):
+    with bot_memory_lock(_ensure_lock_key(target_dir, create=create), data_root, timeout):
         yield
 
 
@@ -362,7 +368,7 @@ def apply_memory_proposals(
         if text := _one_line(cleaned):
             local.append((proposal, text))
     if local:
-        with bot_dir_lock(private, root_data):
+        with bot_dir_lock(private, root_data, create=bot.legacy_dir() is None):
             edits = _Edits()
             for proposal, text in local:
                 outcome = _edit_private(edits, private, proposal, text, limit, when)
@@ -395,7 +401,7 @@ def save_profile(
     data = _check_profile_size(cleaned, bot.profile_limit_bytes or DEFAULT_PROFILE_LIMIT_BYTES)
     root_data = data_root if data_root is not None else app_data_root()
     private = bot.local_dir()
-    with bot_dir_lock(private, root_data):
+    with bot_dir_lock(private, root_data, create=bot.legacy_dir() is None):
         if profile_fingerprint(private) != expected_profile_sha:
             raise ValueError("PROFILE.md changed since it was read; reload it and save again.")
         edits = _Edits()
