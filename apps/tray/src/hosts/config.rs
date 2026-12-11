@@ -3,7 +3,9 @@ mod json;
 mod memory;
 mod yaml;
 use self::json::*;
-pub(in crate::hosts) use self::memory::{update_claude_memory_dirs, update_codex_memory_roots};
+pub(in crate::hosts) use self::memory::{
+    DirsChange, Removable, update_claude_memory_dirs, update_codex_memory_roots,
+};
 use self::yaml::*;
 
 use serde_json::{Value, json};

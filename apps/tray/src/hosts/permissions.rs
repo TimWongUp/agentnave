@@ -1,6 +1,7 @@
-use super::config::{update_claude_memory_dirs, update_codex_memory_roots};
+use super::config::{DirsChange, Removable, update_claude_memory_dirs, update_codex_memory_roots};
 use super::{CONFIG_BACKUP, Hosts, backup_bytes, safe_path};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::{Hash, Hasher};
@@ -30,6 +31,30 @@ fn read_bytes(path: &Path, home: &Path) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
+/// Tray-only record, in the data root, of the memory-root entries AgentNave itself added to each
+/// host config file (keyed by the file's path); only those are ever removed again. A missing,
+/// unreadable or malformed file counts as no record, so nothing is removed.
+pub(crate) const OWNERS_FILE: &str = "memory-permissions.json";
+
+type Owners = BTreeMap<String, Vec<String>>;
+
+fn read_owners(data: &Path) -> Owners {
+    let Ok(bytes) = fs::read(data.join(OWNERS_FILE)) else {
+        return Owners::new();
+    };
+    let Ok(document) = serde_json::from_slice::<Value>(&bytes) else {
+        return Owners::new();
+    };
+    if document["version"] != 1 {
+        return Owners::new();
+    }
+    serde_json::from_value(document["added"].clone()).unwrap_or_default()
+}
+
+fn save_owners(data: &Path, owners: &Owners) -> Result<(), String> {
+    crate::data_files::write_atomic(data, OWNERS_FILE, &json!({"version": 1, "added": owners}))
+}
+
 fn bytes_hash(bytes: &Option<Vec<u8>>) -> u64 {
     let mut hasher = DefaultHasher::new();
     bytes.hash(&mut hasher);
@@ -37,7 +62,7 @@ fn bytes_hash(bytes: &Option<Vec<u8>>) -> u64 {
 }
 
 /// `backup` names the App's data folder and the host id to back the file up under; a clean
-/// account's file goes without one.
+/// account's file goes without one. Returns what the edit changed, `None` when nothing.
 fn edit_permission_file(
     backup: Option<(&Path, &str)>,
     home: &Path,
@@ -45,14 +70,15 @@ fn edit_permission_file(
     kind: PermKind,
     add_root: Option<&Path>,
     remove_roots: &[PathBuf],
-) -> Result<bool, String> {
+    removable: Removable<'_>,
+) -> Result<Option<DirsChange>, String> {
     if let Some((app, _)) = backup {
         safe_path(&app.join("backups"), home)?;
     }
     for _ in 0..3 {
         let original = read_bytes(path, home)?;
         if original.is_none() && add_root.is_none() {
-            return Ok(false);
+            return Ok(None);
         }
         let raw = std::str::from_utf8(original.as_deref().unwrap_or_default())
             .map_err(|_| "parse_failed:配置编码无效")?;
@@ -64,18 +90,20 @@ fn edit_permission_file(
                 PermKind::CodexConfig => "writable_roots",
             };
             if !raw.contains(marker) {
-                return Ok(false);
+                return Ok(None);
             }
         }
 
         let updated = match kind {
             PermKind::ClaudeSettings => {
-                update_claude_memory_dirs(raw, add_root, remove_roots, home)?
+                update_claude_memory_dirs(raw, add_root, remove_roots, removable, home)?
             }
-            PermKind::CodexConfig => update_codex_memory_roots(raw, add_root, remove_roots, home)?,
+            PermKind::CodexConfig => {
+                update_codex_memory_roots(raw, add_root, remove_roots, removable, home)?
+            }
         };
-        let Some(expected) = updated else {
-            return Ok(false);
+        let Some((expected, change)) = updated else {
+            return Ok(None);
         };
 
         let parent = path.parent().ok_or("write_failed:配置路径无父目录")?;
@@ -105,7 +133,7 @@ fn edit_permission_file(
         safe_path(path, home)?;
         tmp.persist(path)
             .map_err(|_| "write_failed:无法原子替换配置")?;
-        return Ok(true);
+        return Ok(Some(change));
     }
     Err("conflict:配置连续发生并发变化，请稍后重试".into())
 }
@@ -125,7 +153,16 @@ pub(crate) fn sync_clean_permission(
         "codex" => (PermKind::CodexConfig, dir.join("config.toml")),
         _ => return Ok(()),
     };
-    edit_permission_file(None, home, &path, kind, add_root, remove_roots).map(drop)
+    edit_permission_file(
+        None,
+        home,
+        &path,
+        kind,
+        add_root,
+        remove_roots,
+        Removable::Any,
+    )
+    .map(drop)
 }
 
 impl Hosts {
@@ -210,22 +247,42 @@ impl Hosts {
         }
 
         let mut failures = Vec::new();
+        let mut owners = read_owners(&self.context.data);
+        let mut owners_changed = false;
         for target in targets {
             let add_root = target.enabled.then_some(memory_root.as_path());
             let mut remove_roots: Vec<PathBuf> = extra_remove_roots.to_vec();
             if !target.enabled {
                 remove_roots.push(memory_root.clone());
             }
-            if let Err(error) = edit_permission_file(
+            let key = target.path.display().to_string();
+            let owned = owners.get(&key).cloned().unwrap_or_default();
+            match edit_permission_file(
                 Some((&self.context.app, &target.host_id)),
                 &self.context.home,
                 &target.path,
                 target.kind,
                 add_root,
                 &remove_roots,
+                Removable::Only(&owned),
             ) {
-                failures.push(json!({"path": target.path, "error": error}));
+                Ok(Some(change)) => {
+                    let mut next = owned;
+                    next.retain(|entry| !change.removed.contains(entry));
+                    next.extend(change.added);
+                    if next.is_empty() {
+                        owners.remove(&key);
+                    } else {
+                        owners.insert(key, next);
+                    }
+                    owners_changed = true;
+                }
+                Ok(None) => {}
+                Err(error) => failures.push(json!({"path": target.path, "error": error})),
             }
+        }
+        if owners_changed && let Err(error) = save_owners(&self.context.data, &owners) {
+            failures.push(json!({"path": self.context.data.join(OWNERS_FILE), "error": error}));
         }
         failures
     }

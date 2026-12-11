@@ -63,31 +63,59 @@ fn covered_by(target: &Path, entries: &[String], home: &Path) -> bool {
     })
 }
 
+/// Which entries a removal may take out: every entry naming a removed root (a clean account's
+/// file, which AgentNave alone writes), or only the entries AgentNave itself added to a host's
+/// file, so the user's own entries for the same folder stay.
+#[derive(Clone, Copy)]
+pub(in crate::hosts) enum Removable<'a> {
+    Any,
+    Only(&'a [String]),
+}
+
+/// What one edit did to the list: the entry it added, if any, and the entries it removed.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(in crate::hosts) struct DirsChange {
+    pub added: Option<String>,
+    pub removed: Vec<String>,
+}
+
 fn compute_next_dirs(
     orig: &[String],
     add_root: Option<&Path>,
     remove_roots: &[PathBuf],
+    removable: Removable<'_>,
     home: &Path,
-) -> Vec<String> {
-    let mut next: Vec<String> = orig
-        .iter()
-        .filter(|entry| !remove_roots.iter().any(|rem| same_path(entry, rem, home)))
-        .cloned()
-        .collect();
+) -> (Vec<String>, DirsChange) {
+    let mut change = DirsChange::default();
+    let mut next = Vec::with_capacity(orig.len() + 1);
+    for entry in orig {
+        let allowed = match removable {
+            Removable::Any => true,
+            Removable::Only(owned) => owned.contains(entry),
+        };
+        if allowed && remove_roots.iter().any(|rem| same_path(entry, rem, home)) {
+            change.removed.push(entry.clone());
+        } else {
+            next.push(entry.clone());
+        }
+    }
     if let Some(root) = add_root
         && !covered_by(root, &next, home)
     {
-        next.push(root.display().to_string());
+        let entry = root.display().to_string();
+        change.added = Some(entry.clone());
+        next.push(entry);
     }
-    next
+    (next, change)
 }
 
 pub(in crate::hosts) fn update_claude_memory_dirs(
     raw: &str,
     add_root: Option<&Path>,
     remove_roots: &[PathBuf],
+    removable: Removable<'_>,
     home: &Path,
-) -> Result<Option<String>, String> {
+) -> Result<Option<(String, DirsChange)>, String> {
     if raw.trim().is_empty() && add_root.is_none() {
         return Ok(None);
     }
@@ -132,7 +160,8 @@ pub(in crate::hosts) fn update_claude_memory_dirs(
         }
     };
 
-    let next_dirs = compute_next_dirs(&orig_dirs, add_root, remove_roots, home);
+    let (next_dirs, change) =
+        compute_next_dirs(&orig_dirs, add_root, remove_roots, removable, home);
     if next_dirs == orig_dirs {
         return Ok(None);
     }
@@ -221,15 +250,16 @@ pub(in crate::hosts) fn update_claude_memory_dirs(
     if actual_rest != expected {
         return Err("write_failed:Claude settings.json 写后校验发现其他字段变化".into());
     }
-    Ok(Some(rendered))
+    Ok(Some((rendered, change)))
 }
 
 pub(in crate::hosts) fn update_codex_memory_roots(
     raw: &str,
     add_root: Option<&Path>,
     remove_roots: &[PathBuf],
+    removable: Removable<'_>,
     home: &Path,
-) -> Result<Option<String>, String> {
+) -> Result<Option<(String, DirsChange)>, String> {
     if raw.trim().is_empty() && add_root.is_none() {
         return Ok(None);
     }
@@ -271,7 +301,8 @@ pub(in crate::hosts) fn update_codex_memory_roots(
         }
     };
 
-    let next_roots = compute_next_dirs(&orig_roots, effective_add, remove_roots, home);
+    let (next_roots, change) =
+        compute_next_dirs(&orig_roots, effective_add, remove_roots, removable, home);
     if next_roots == orig_roots {
         return Ok(None);
     }
@@ -329,5 +360,5 @@ pub(in crate::hosts) fn update_codex_memory_roots(
     if actual_rest != expected_rest {
         return Err("write_failed:Codex config.toml 写后校验发现其他字段变化".into());
     }
-    Ok(Some(rendered))
+    Ok(Some((rendered, change)))
 }
