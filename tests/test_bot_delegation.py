@@ -198,7 +198,7 @@ def _setup(
     )
     bots: list[dict[str, Any]] = []
     for bot_id, team in _TEAMS.items():
-        bot_dir = tmp_path / ".agentnave-bots" / "bots" / bot_id
+        bot_dir = tmp_path / ".agentnave-bots" / bot_id
         bot_dir.mkdir(parents=True)
         (bot_dir / "CLAUDE.md").write_text(f"BOT_ID={bot_id}", encoding="utf-8")
         bots.append(
@@ -750,7 +750,7 @@ async def test_room_turns_write_no_general_memory_and_only_woken_turns_are_hande
     trace, data, work = _setup(tmp_path, monkeypatch)
     _write_room(data, work)
     monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
-    memory = tmp_path / ".agentnave-bots"
+    memory = tmp_path / ".agentnave-memory"
 
     async def say(plan: dict[str, Any], session: str) -> None:
         result = await client.call_tool(
@@ -778,8 +778,7 @@ async def test_room_turns_write_no_general_memory_and_only_woken_turns_are_hande
         # edits the memory pages itself.
         await say({"reply": "记忆[全局]：用户轮的事"}, "tray-user")
         assert not (memory / "inbox.md").exists()
-        general = [p for p in memory.rglob("*.md") if "bots" not in p.relative_to(memory).parts]
-        assert general == []
+        assert list(memory.rglob("*.md")) == []
 
 
 def test_team_seats_resolve_from_app_seat_files_never_t3(
@@ -1223,7 +1222,7 @@ async def test_woken_turn_resends_the_bot_context_only_after_it_changed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtimes: list[mcp_runtime.Runtime]
 ) -> None:
     trace, _data, work = _setup(tmp_path, monkeypatch)
-    profile = tmp_path / ".agentnave-bots" / "bots" / "lead" / "PROFILE.md"
+    profile = tmp_path / ".agentnave-bots" / "lead" / "PROFILE.md"
     plan = {"dispatch": [{"target": "solo", "plan": {"sleep": 0.5}}]}
     async with Client(mcp) as client:
         unchanged = await _start(client, "lead", plan, work)
@@ -1337,7 +1336,7 @@ async def test_wake_up_refreshes_profile_and_team_but_respects_original_dir_scop
         )
         await _until(lambda: any(line["me"] == "solo" for line in _traces(trace)))
         if edit == "private_profile":
-            lead_home = tmp_path / ".agentnave-bots" / "bots" / "lead"
+            lead_home = tmp_path / ".agentnave-bots" / "lead"
             (lead_home / "PROFILE.md").write_text("REFRESH_PROBE", encoding="utf-8")
         else:
             config = data / "bots.json"

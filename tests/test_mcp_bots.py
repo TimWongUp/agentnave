@@ -151,14 +151,14 @@ def _setup_bots_fixture(
     )
 
     bots_root = tmp_path / ".agentnave-bots"
-    alpha_dir = bots_root / "bots" / "alpha"
-    beta_dir = bots_root / "bots" / "beta"
+    alpha_dir = bots_root / "alpha"
+    beta_dir = bots_root / "beta"
     alpha_dir.mkdir(parents=True)
     beta_dir.mkdir(parents=True)
     # A general memory page every Bot can recall (ADR-0152); runs never carry it.
-    (bots_root / "status.md").write_text(
-        "- [stated] 用户每周五看周报 [2026-12-01]\n", encoding="utf-8"
-    )
+    memory = tmp_path / ".agentnave-memory"
+    memory.mkdir()
+    (memory / "life.md").write_text("- [stated] 用户每周五看周报 [2026-12-01]\n", encoding="utf-8")
     (data_dir / "settings.json").write_text(
         json.dumps({"version": 1, "memory": {"apps": {"claude": True}}}), encoding="utf-8"
     )
@@ -509,11 +509,11 @@ async def test_start_bot_e2e_context_memory_resume_and_isolation(
         assert "recall-memory" in traces[0]["head"]
 
         # Verify private log written at once, `[全局]` lines ignored, secret blocked.
-        alpha_facts = list_log_facts(bots_root / "bots" / "alpha")
+        alpha_facts = list_log_facts(bots_root / "alpha")
         assert any("uv 管理环境" in f["text"] for f in alpha_facts)
         assert not any("sk-supersecret" in f["text"] for f in alpha_facts)
-        assert not (bots_root / "inbox.md").exists()
-        assert not (bots_root / "bots" / "alpha" / "pending.json").exists()
+        assert not (tmp_path / ".agentnave-memory" / "inbox.md").exists()
+        assert not (bots_root / "alpha" / "pending.json").exists()
 
         # 2) Failed run must never persist memory.
         fail_res = await client.call_tool(
@@ -527,9 +527,7 @@ async def test_start_bot_e2e_context_memory_resume_and_isolation(
             },
         )
         assert not fail_res.is_error
-        assert not any(
-            "失败不应写入" in f["text"] for f in list_log_facts(bots_root / "bots" / "alpha")
-        )
+        assert not any("失败不应写入" in f["text"] for f in list_log_facts(bots_root / "alpha"))
 
         # 3) Same bot resumes session_id (omitting cwd); another bot on same clean account is refused.
         resume_ok = await client.call_tool(
@@ -684,7 +682,7 @@ async def test_bot_rooms_on_demand_pass_retention_and_memory_actions(
         assert "output" not in seats_by_id["beta"]
         assert seats_by_id["alpha"]["status"] == "succeeded"
         # The service no longer collects general memory: a room Bot edits it directly.
-        assert not (bots_root / "inbox.md").exists()
+        assert not (tmp_path / ".agentnave-memory" / "inbox.md").exists()
         # A room turn is the user's own conversation: no handed-out note.
         alpha_r3 = [t for t in _traces(trace_file) if "WRITE_MEMORIES" in t["task"]]
         assert alpha_r3 and all("not a conversation with me" not in t["head"] for t in alpha_r3)
@@ -739,7 +737,7 @@ async def test_bot_rooms_on_demand_pass_retention_and_memory_actions(
                 )
             ).structured_content
         )
-        profile = bots_root / "bots" / "alpha" / "PROFILE.md"
+        profile = bots_root / "alpha" / "PROFILE.md"
         assert profile.read_text(encoding="utf-8") == "- 精简后档案：输出先给结论\n"
         assert saved["profile_sha"] != ov["profile_sha"]
         history = (data_dir / "memory-history" / "bot-alpha.jsonl").read_text(encoding="utf-8")
@@ -755,7 +753,7 @@ async def test_bot_rooms_on_demand_pass_retention_and_memory_actions(
         )
         # Every Bot recalls the general memory (ADR-0152): no per-Bot switch, no host switch.
         assert [(m["scope"], m.get("file")) for m in recalled["matches"]] == [
-            ("general", "status.md")
+            ("general", "life.md")
         ]
         for retired in ("resolve_pending", "promote_to_shared", "start_dream", "apply_dream"):
             gone = await client.call_tool("bot_memory_action", {"action": retired, "bot": "alpha"})
@@ -777,7 +775,7 @@ async def test_bot_rooms_on_demand_pass_retention_and_memory_actions(
         )
         assert imp["bot"] == "alpha"
         # An import writes only the Bot's private memory: its `[全局]` lines are ignored.
-        assert not (bots_root / "inbox.md").exists()
+        assert not (tmp_path / ".agentnave-memory" / "inbox.md").exists()
 
     # 5) Retention cleanup must never delete bot-room conversations even if old.
     import sqlite3
@@ -936,8 +934,8 @@ async def test_queued_continuation_preserves_bot_identity_and_memory(
         assert update2["bot"] == "alpha"
 
         # A queued continuation still settles memories into alpha's logs, and no global line.
-        assert any("uv 管理环境" in f["text"] for f in list_log_facts(bots_root / "bots" / "alpha"))
-        assert not (bots_root / "inbox.md").exists()
+        assert any("uv 管理环境" in f["text"] for f in list_log_facts(bots_root / "alpha"))
+        assert not (tmp_path / ".agentnave-memory" / "inbox.md").exists()
 
         # Subsequent beta resume of the continued session_id must still be blocked.
         hijack = await client.call_tool(
@@ -1020,11 +1018,11 @@ async def test_start_bot_rejects_room_session_and_snapshots_bot_dir_mid_run(
         assert after_fail_resume.is_error
         assert "meeting or bot room" in str(after_fail_resume.content).lower()
 
-        # 2) Moving the memory root while a turn is running settles into the Bot's home under
-        # the memory root configured when it ends, never the launch-time directory.
-        relocated_dir = tmp_path / "relocated" / "bots" / "alpha"
-        relocated_dir.mkdir(parents=True)
-        launch_facts = list_log_facts(bots_root / "bots" / "alpha")
+        # 2) Moving the memory root while a turn is running leaves the Bot's home where it is:
+        # Bot homes live outside the memory root (ADR-0152).
+        relocated = tmp_path / "relocated"
+        relocated.mkdir()
+        launch_facts = list_log_facts(bots_root / "alpha")
         started = await client.call_tool(
             "start_bot",
             {
@@ -1048,15 +1046,14 @@ async def test_start_bot_rejects_room_session_and_snapshots_bot_dir_mid_run(
             ).structured_content
         )
         assert _payload(waited["updates"][0])["status"] == "succeeded"
-        assert list_log_facts(bots_root / "bots" / "alpha") == launch_facts
-        assert any("uv 管理环境" in f["text"] for f in list_log_facts(relocated_dir))
+        after_move = list_log_facts(bots_root / "alpha")
+        assert launch_facts == [] and any("uv 管理环境" in f["text"] for f in after_move)
+        assert list(relocated.iterdir()) == []
 
         # 3) A rejected run_bot_room while a round is busy must not leak its worker channel, and
-        # the round settles into the home under the memory root of the moment it ends.
-        relocated_dir_2 = tmp_path / "relocated-2" / "bots" / "alpha"
-        relocated_dir_2.mkdir(parents=True)
-        (relocated_dir / "CLAUDE.md").write_text("ALPHA_PERSONA: relocated", encoding="utf-8")
-        (relocated_dir_2 / "CLAUDE.md").write_text("ALPHA_PERSONA: relocated2", encoding="utf-8")
+        # the round still settles into the Bot's own home.
+        relocated_2 = tmp_path / "relocated-2"
+        relocated_2.mkdir()
         busy_start = await client.call_tool(
             "run_bot_room",
             {
@@ -1090,8 +1087,9 @@ async def test_start_bot_rejects_room_session_and_snapshots_bot_dir_mid_run(
             "wait", {"ids": [busy_round_id], "manager_session_id": "tray-busy-room"}
         )
         assert not busy_done.is_error
-        assert len(list_log_facts(relocated_dir)) == 1
-        assert any("uv 管理环境" in f["text"] for f in list_log_facts(relocated_dir_2))
+        # The same fact again is a duplicate in the Bot's own home; nothing lands elsewhere.
+        assert list_log_facts(bots_root / "alpha") == after_move
+        assert list(relocated_2.iterdir()) == []
         inv_list = _payload((await client.call_tool("list_invocations", {})).structured_content)
         assert inv_list["restart_safe"] is True
 
@@ -1160,7 +1158,7 @@ async def test_room_ownership_recall_channel_and_import_writes_private(
         assert "does not belong to bot room" in str(wrong_room.content).lower()
 
         # 3) An import writes its lines straight into the Bot's private memory.
-        before_private = len(list_log_facts(bots_root / "bots" / "alpha"))
+        before_private = len(list_log_facts(bots_root / "alpha"))
         imp = await client.call_tool(
             "bot_memory_action",
             {
@@ -1172,7 +1170,7 @@ async def test_room_ownership_recall_channel_and_import_writes_private(
             },
         )
         assert not imp.is_error
-        facts = list_log_facts(bots_root / "bots" / "alpha")
+        facts = list_log_facts(bots_root / "alpha")
         assert len(facts) == before_private + 1
         assert facts[-1]["text"] == "未带全局标签的导入条目"
 
@@ -1186,7 +1184,7 @@ async def test_room_config_change_rejected_on_stale_conversation_and_bot_home_is
     monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
 
     # Add another bot; its home is derived from the memory root like every other.
-    custom_dir = bots_root / "bots" / "gamma"
+    custom_dir = bots_root / "gamma"
     custom_dir.mkdir(parents=True)
     (custom_dir / "CLAUDE.md").write_text("GAMMA_PERSONA", encoding="utf-8")
     (custom_dir / "logs").mkdir()
@@ -1371,9 +1369,7 @@ async def test_resumed_bot_turn_sends_its_context_only_when_new_or_changed(
     async with Client(mcp) as client:
         await turn(client, "first", None)
         await turn(client, "second", "sess-alpha")
-        (bots_root / "bots" / "alpha" / "PROFILE.md").write_text(
-            "- 改成先列风险\n", encoding="utf-8"
-        )
+        (bots_root / "alpha" / "PROFILE.md").write_text("- 改成先列风险\n", encoding="utf-8")
         await turn(client, "third", "sess-alpha")
         await turn(client, "fourth", "sess-alpha")
     # A restarted service no longer knows what the session holds, so it sends it whole again.
@@ -1462,8 +1458,8 @@ async def test_group_bot_room_without_cwd_keeps_each_bot_in_its_own_home_dir(
         assert not res.is_error, res.content
         payload = _payload(res.structured_content)
         members = {m["id"]: m["cwd"] for m in payload["members"]}
-        assert Path(members["alpha"]).resolve() == (bots_root / "bots" / "alpha").resolve()
-        assert Path(members["beta"]).resolve() == (bots_root / "bots" / "beta").resolve()
+        assert Path(members["alpha"]).resolve() == (bots_root / "alpha").resolve()
+        assert Path(members["beta"]).resolve() == (bots_root / "beta").resolve()
         group_id = str(payload["group_id"])
         # Second round in the same conversation passes _verify_existing_bot_room.
         res2 = await client.call_tool(
@@ -1485,9 +1481,9 @@ async def test_group_bot_room_without_cwd_keeps_each_bot_in_its_own_home_dir(
     ]
     assert len(traces) == 3
     by_cwd = [Path(t["cwd"]).resolve() for t in traces]
-    assert (bots_root / "bots" / "alpha").resolve() in by_cwd
-    assert (bots_root / "bots" / "beta").resolve() in by_cwd
-    assert by_cwd[-1] == (bots_root / "bots" / "beta").resolve()
+    assert (bots_root / "alpha").resolve() in by_cwd
+    assert (bots_root / "beta").resolve() in by_cwd
+    assert by_cwd[-1] == (bots_root / "beta").resolve()
 
 
 @pytest.mark.asyncio
@@ -1518,16 +1514,14 @@ async def test_legacy_group_room_without_cwd_resumes_with_each_seat_moved_home(
     async with Client(mcp) as client:
         # Opened before per-seat home dirs: every seat ran in the first bot's dir.
         def first_bot_dir(room: object, bot: object) -> Path:
-            return bots_root / "bots" / "alpha"
+            return bots_root / "alpha"
 
         with monkeypatch.context() as legacy:
             legacy.setattr(mcp_bots, "_room_seat_cwd", first_bot_dir)
             first = await client.call_tool("run_bot_room", {**args, "prompt": "LEGACY_FIRST"})
             assert not first.is_error, first.content
         group_id = str(_payload(first.structured_content)["group_id"])
-        assert {Path(t["cwd"]).resolve() for t in traces()} == {
-            (bots_root / "bots" / "alpha").resolve()
-        }
+        assert {Path(t["cwd"]).resolve() for t in traces()} == {(bots_root / "alpha").resolve()}
         resumed = await client.call_tool(
             "run_bot_room", {**args, "prompt": "AFTER_UPGRADE", "conversation_id": group_id}
         )
@@ -1554,8 +1548,8 @@ async def test_legacy_group_room_without_cwd_resumes_with_each_seat_moved_home(
     assert len(upgraded) == 2
     by_cwd = {Path(t["cwd"]).resolve(): t for t in upgraded}
     alpha, beta = (
-        by_cwd[(bots_root / "bots" / "alpha").resolve()],
-        by_cwd[(bots_root / "bots" / "beta").resolve()],
+        by_cwd[(bots_root / "alpha").resolve()],
+        by_cwd[(bots_root / "beta").resolve()],
     )
     # alpha keeps its dir and native session; beta starts afresh at home with the room history.
     assert "--resume=sess-alpha" in alpha["argv"]
@@ -1688,7 +1682,7 @@ async def test_legacy_group_room_migration_checks_owner_and_preserves_concurrent
     room, bots = mcp_bots._resolve_room_and_bots("team-room", data_root)  # pyright: ignore[reportPrivateUsage]
 
     def first_bot_dir(_room: object, _bot: object) -> Path:
-        return bots_root / "bots" / "alpha"
+        return bots_root / "alpha"
 
     with monkeypatch.context() as legacy:
         legacy.setattr(mcp_bots, "_room_seat_cwd", first_bot_dir)
@@ -1789,7 +1783,7 @@ async def test_steward_excluded_from_start_bot_and_list_members_and_disabled_gat
 ) -> None:
     _install_bot_fake_claude(tmp_path, monkeypatch)
     data_dir, bots_root, _clean_dir, work_dir = _setup_bots_fixture(tmp_path, monkeypatch)
-    steward_dir = bots_root / "bots" / "steward"
+    steward_dir = bots_root / "steward"
     steward_dir.mkdir(parents=True)
     steward_entry = {
         "id": "steward",
@@ -1898,7 +1892,7 @@ async def test_steward_propose_bot_sidecar_validation_and_persistence(
     from agentnave.store import BOT_ROOM_HOST
 
     data_dir, bots_root, _clean_dir, work_dir = _setup_bots_fixture(tmp_path, monkeypatch)
-    steward_dir = bots_root / "bots" / "steward"
+    steward_dir = bots_root / "steward"
     steward_dir.mkdir(parents=True)
     bots_doc = json.loads((data_dir / "bots.json").read_text(encoding="utf-8"))
     bots_doc["bots"].insert(

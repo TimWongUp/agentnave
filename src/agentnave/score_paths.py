@@ -72,6 +72,7 @@ _DENIED_HOME_DIRS: tuple[tuple[str, ...], ...] = (
     (".agentnave",),
     (".agentnave-accounts",),
     (".agentnave-bots",),
+    (".agentnave-memory",),
     (".ssh",),
     (".gnupg",),
     (".aws",),

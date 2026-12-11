@@ -210,14 +210,18 @@ def test_recall_reads_private_logs_and_general_memory(bot: BotConfig, tmp_path: 
     _write(
         root, "preferences.md", "- [stated] 数据 PARSER 偏好 [2026-11-02]\n- prose 数据 parser\n"
     )
-    _write(root, "topics/people.md", "- [observed] 数据 parser 同事 [2026-09-01]\n")
-    _write(root, "bots/other/logs/2026-10.md", "- [2026-10-05] [f-00000009] 数据 parser\n")
+    _write(root, "people.md", "- [observed] 数据 parser 同事 [2026-09-01]\n")
+    # Subpages are general memory too, and a `bots/` folder is no longer special.
+    _write(root, "people/family.md", "- [stated] 数据 parser 家人 [2026-10-04]\n")
+    _write(root, "bots/notes.md", "- [stated] 数据 parser 笔记 [2026-10-05]\n")
     _write(root, ".hidden/x.md", "- [stated] 数据 parser hidden [2026-12-01]\n")
     found = recall_memories(private, root, "  数 据  PARSER  ")
     assert [(item["scope"], item.get("fact_id"), item.get("file")) for item in found] == [
         ("general", None, "preferences.md"),
+        ("general", None, "bots/notes.md"),
+        ("general", None, "people/family.md"),
         ("private", "f-00000001", None),
-        ("general", None, "topics/people.md"),
+        ("general", None, "people.md"),
     ]
     assert found[0]["text"] == "数据 PARSER 偏好"
     assert recall_memories(private, root, "数据 parser", limit=1) == found[:1]
@@ -257,13 +261,9 @@ def test_cross_process_writer_and_lock_timeout(bot: BotConfig, tmp_path: Path) -
         bot_memory_lock(bot.id, tmp_path, timeout=0.01),
     ):
         pytest.fail("A second writer acquired the same lock")
-    # The workers are other processes, outside conftest's patched default memory root.
-    data = Path(os.environ["AGENTNAVE_DATA_DIR"])
-    data.mkdir(parents=True, exist_ok=True)
-    (data / "settings.json").write_text(
-        json.dumps({"version": 1, "memory": {"root": str(bot.local_dir().parent.parent)}}),
-        encoding="utf-8",
-    )
+    # The workers are other processes, outside conftest's patched Bot root: give them the
+    # same home so they write under tmp_path, never the real ~/.agentnave-bots.
+    env = {**os.environ, "HOME": str(tmp_path), "USERPROFILE": str(tmp_path)}
     script = """
 import sys
 from datetime import datetime
@@ -291,6 +291,7 @@ apply_memory_proposals(bot, [MemoryProposal('log', 'write', sys.argv[2])],
             check=True,
             capture_output=True,
             timeout=20,
+            env=env,
         )
 
     with ThreadPoolExecutor(max_workers=4) as pool:

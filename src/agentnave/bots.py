@@ -178,8 +178,8 @@ class BotConfig(_BotDocument):
         return self
 
     def local_dir(self) -> Path:
-        """This Bot's home: always <memory root>/bots/<id> (ADR-0152)."""
-        return memory_root() / BOTS_DIR_NAME / self.id
+        """This Bot's home: always ~/.agentnave-bots/<id>, outside the memory root (ADR-0152)."""
+        return default_bots_root() / self.id
 
 
 class BotsFile(_VersionedDocument):
@@ -425,10 +425,14 @@ def default_bots_root(home: Path | None = None) -> Path:
     return (home if home is not None else Path.home()) / ".agentnave-bots"
 
 
+def default_memory_root(home: Path | None = None) -> Path:
+    return (home if home is not None else Path.home()) / ".agentnave-memory"
+
+
 def memory_root() -> Path:
-    """The memory root from settings.json `memory.root`, else `~/.agentnave-bots` (ADR-0152)."""
+    """The memory root from settings.json `memory.root`, else `~/.agentnave-memory` (ADR-0152)."""
     saved = read_memory_settings().root
-    path = Path(saved) if saved is not None else default_bots_root()
+    path = Path(saved) if saved is not None else default_memory_root()
     if not path.is_absolute():
         raise ValueError("memory.root is not an absolute path on this platform")
     return path

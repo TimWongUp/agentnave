@@ -14,6 +14,7 @@ from agentnave.bots import (
     BotsFile,
     build_bot_context,
     find_bot,
+    memory_root,
     read_bot_rooms,
     read_bot_rooms_safe,
     read_bots,
@@ -218,7 +219,7 @@ def test_memory_proposals_in_opening_and_multiline_label() -> None:
     assert extract_memory_proposals("完成了\n\nMemory: second paragraph") == []
 
 
-def test_legacy_dir_is_ignored_and_homes_follow_the_memory_root(tmp_path: Path) -> None:
+def test_legacy_dir_is_ignored_and_homes_stay_out_of_the_memory_root(tmp_path: Path) -> None:
     legacy = {
         "id": "alpha",
         "description": "Test",
@@ -240,14 +241,16 @@ def test_legacy_dir_is_ignored_and_homes_follow_the_memory_root(tmp_path: Path) 
     alpha, beta = document.bots
     assert "dir" not in alpha.model_dump() and "memory" not in beta.model_dump()
     data = Path(os.environ["AGENTNAVE_DATA_DIR"])
-    assert alpha.local_dir() == tmp_path / ".agentnave-bots" / "bots" / "alpha"
+    assert alpha.local_dir() == tmp_path / ".agentnave-bots" / "alpha"
+    assert memory_root() == tmp_path / ".agentnave-memory"
     data.mkdir(parents=True, exist_ok=True)
     root = tmp_path / "memory"
     (data / "settings.json").write_text(
         json.dumps({"version": 1, "memory": {"root": str(root), "apps": {"claude": True}}}),
         encoding="utf-8",
     )
-    assert beta.local_dir() == root / "bots" / "beta"
+    assert memory_root() == root
+    assert beta.local_dir() == tmp_path / ".agentnave-bots" / "beta"
 
 
 def test_resolve_within_dir_rejects_symlinked_root_and_ancestor(tmp_path: Path) -> None:
@@ -326,7 +329,7 @@ def test_context_lists_team_roster_and_drops_ask_for_children(tmp_path: Path) ->
 
 
 def test_steward_builtin_instructions_and_validation(tmp_path: Path) -> None:
-    steward_dir = tmp_path / ".agentnave-bots" / "bots" / "steward"
+    steward_dir = tmp_path / ".agentnave-bots" / "steward"
     steward_dir.mkdir(parents=True)
     (steward_dir / "CLAUDE.md").write_text("USER_EXTRA_PERSONA: 说话简短。", encoding="utf-8")
     steward = BotConfig(

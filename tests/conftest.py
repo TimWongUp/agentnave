@@ -66,38 +66,44 @@ def codex_auto_source(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(codex, "_WINDOWS_DESKTOP_CODEX_PATHS", ())
 
 
-def _real_bots_root() -> Path:
-    """The user's real default memory root, read past any HOME a test sets."""
+def _real_home() -> Path:
+    """The user's real home, read past any HOME a test sets."""
     if sys.platform == "win32":
-        return Path(os.path.expanduser("~")) / ".agentnave-bots"
+        return Path(os.path.expanduser("~"))
     import pwd
 
-    return Path(pwd.getpwuid(os.getuid()).pw_dir) / ".agentnave-bots"
+    return Path(pwd.getpwuid(os.getuid()).pw_dir)
 
 
 @pytest.fixture(autouse=True, scope="session")
 def real_bots_root_untouched() -> Iterator[None]:
     """Fail the run when a test (or a process it starts, beyond isolate_bots_root's reach)
-    creates the real ~/.agentnave-bots. Nothing in it is removed: a person checks it."""
-    real = _real_bots_root()
-    existed = real.exists()
+    creates the real ~/.agentnave-bots or ~/.agentnave-memory. Nothing in them is removed: a
+    person checks them."""
+    reals = [_real_home() / name for name in (".agentnave-bots", ".agentnave-memory")]
+    existed = {real: real.exists() for real in reals}
     yield
-    if not existed and real.exists():
-        pytest.fail(
-            f"The test run created the real memory root {real}; a test or a process it "
-            "started wrote outside its temporary directories. Inspect and remove it by hand."
-        )
+    for real in reals:
+        if not existed[real] and real.exists():
+            pytest.fail(
+                f"The test run created the real {real}; a test or a process it started "
+                "wrote outside its temporary directories. Inspect and remove it by hand."
+            )
 
 
 @pytest.fixture(autouse=True)
 def isolate_bots_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # Never touch the user's real ~/.agentnave-bots during tests.
+    # Never touch the user's real ~/.agentnave-bots or ~/.agentnave-memory during tests.
     from agentnave import bots
 
     def _bots_root(home: Path | None = None) -> Path:
         return (home if home is not None else tmp_path) / ".agentnave-bots"
 
+    def _memory_root(home: Path | None = None) -> Path:
+        return (home if home is not None else tmp_path) / ".agentnave-memory"
+
     monkeypatch.setattr(bots, "default_bots_root", _bots_root)
+    monkeypatch.setattr(bots, "default_memory_root", _memory_root)
 
 
 FAKE_AGY_ACP = r"""

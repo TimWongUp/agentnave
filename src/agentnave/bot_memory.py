@@ -444,16 +444,12 @@ def _recall_text(path: Path) -> str | None:
 
 
 def _general_files(root: Path) -> Iterator[Path]:
-    """Markdown files of the general memory: everything under the root but Bot homes and
+    """Markdown files of the general memory, subpages included: everything under the root but
     hidden directories, never through a link."""
     for directory, dirs, files in os.walk(root):
         here = Path(directory)
         dirs[:] = sorted(
-            name
-            for name in dirs
-            if not name.startswith(".")
-            and not (here == root and name == BOTS_DIR_NAME)
-            and not (here / name).is_symlink()
+            name for name in dirs if not name.startswith(".") and not (here / name).is_symlink()
         )
         for name in sorted(files):
             if name.endswith(".md") and not (here / name).is_symlink():
