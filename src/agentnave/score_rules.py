@@ -68,15 +68,19 @@ class ScoreItemInput(BaseModel):
         return self
 
 
-def _short_label(label: str) -> str:
+def _short_label(label: str | None) -> str | None:
+    if label is None:
+        return None
+    cleaned = label.strip()
+    if not cleaned:
+        raise ValueError("label must not be blank")
     # Imported lazily: mcp_runtime imports score_tasks, which imports this module.
     from agentnave.mcp_runtime import _short_title
 
     try:
-        checked = _short_title(label)
+        checked = _short_title(cleaned)
     except ValueError as exc:
         raise ValueError(str(exc).replace("title", "label", 1)) from None
-    assert checked is not None
     return checked
 
 

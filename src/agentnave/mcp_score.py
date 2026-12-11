@@ -247,6 +247,15 @@ async def _execute_score(
     return payload
 
 
+def _score_title(title: str) -> str:
+    cleaned = title.strip()
+    if not cleaned:
+        raise ValueError("title must not be blank")
+    checked = _short_title(cleaned)
+    assert checked is not None
+    return checked
+
+
 async def score(
     title: Annotated[
         str,
@@ -257,7 +266,7 @@ async def score(
                 "evaluated (max 48 columns, about 24 CJK characters)."
             ),
         ),
-        AfterValidator(_short_title),
+        AfterValidator(_score_title),
     ],
     items: Annotated[
         list[ScoreItemInput],

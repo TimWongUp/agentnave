@@ -2302,14 +2302,15 @@ async def test_score_rejects_bad_title_label_and_bare_number_levels(
 
         assert "title" in await error_text({"checks": {"ok": ok_check}})
         assert "48" in await error_text({"title": "长" * 25, "checks": {"ok": ok_check}})
-        assert "title" in await error_text({"title": "", "checks": {"ok": ok_check}})
-        for label in ("", "x" * 49):
+        for blank in ("", "   ", "\t\n"):
+            assert "title" in await error_text({"title": blank, "checks": {"ok": ok_check}})
+        for label in ("", "   ", "x" * 49):
             text = await error_text({"title": "T", "checks": {"ok": {**ok_check, "label": label}}})
             assert "label" in text
         for bare in (("0", "1", "2"), (" 1 ", "2.5", "-3")):
             text = await error_text({"title": "T", "checks": levels(*bare)})
             assert "bare numbers" in text
-        # 24 CJK characters, a 48-column label and levels with words all pass.
+        # 24 CJK characters, a 48-column label, explicit null label and levels with words all pass.
         res = await client.call_tool(
             "score",
             {
@@ -2317,6 +2318,7 @@ async def test_score_rejects_bad_title_label_and_bare_number_levels(
                 "title": "长" * 24,
                 "checks": {
                     "ok": {**ok_check, "label": "x" * 48},
+                    "null_lbl": {**ok_check, "label": None},
                     **levels("0 - off topic", "1"),
                 },
             },
