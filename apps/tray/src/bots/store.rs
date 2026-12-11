@@ -16,7 +16,6 @@ pub(crate) const BOTS_FILE: &str = "bots.json";
 pub(crate) const ROOMS_FILE: &str = "bot-rooms.json";
 const STEWARD_OFFERS_FILE: &str = "steward-offers.json";
 const BOTS_ROOT_DIR: &str = ".agentnave-bots";
-const BOTS_DIR: &str = "bots";
 pub(crate) const DEFAULT_PROFILE_LIMIT_BYTES: u32 = 4096;
 pub(crate) const DEFAULT_RECALL_LIMIT: usize = 20;
 pub(crate) const MAX_RECALL_LIMIT: usize = 100;
@@ -86,19 +85,14 @@ pub(crate) fn default_bots_root_in(home: &Path) -> PathBuf {
     home.join(BOTS_ROOT_DIR)
 }
 
-/// The memory root (ADR-0152): `settings.memory.root` in the data root, else `~/.agentnave-bots`.
-pub(crate) fn memory_root(data: &Path, home: &Path) -> PathBuf {
-    crate::settings::memory_root(data).unwrap_or_else(|| default_bots_root_in(home))
+/// A Bot's home under the Bot root, always `~/.agentnave-bots/<id>` (ADR-0152 §1).
+pub(crate) fn bot_home(bots_root: &Path, id: &str) -> PathBuf {
+    bots_root.join(id)
 }
 
-/// A Bot's home, always `<memory root>/bots/<id>`.
-pub(crate) fn bot_home(memory: &Path, id: &str) -> PathBuf {
-    memory.join(BOTS_DIR).join(id)
-}
-
-/// The Bot home for a data root, for callers that do not hold the memory root.
-pub(crate) fn bot_dir(data: &Path, home: &Path, id: &str) -> PathBuf {
-    bot_home(&memory_root(data, home), id)
+/// The Bot home for a user home directory.
+pub(crate) fn bot_dir(home: &Path, id: &str) -> PathBuf {
+    bot_home(&default_bots_root_in(home), id)
 }
 
 pub(crate) fn plain_entry(meta: &fs::Metadata) -> bool {
@@ -217,7 +211,7 @@ fn check_no_escaping_symlinks(path: &Path, home: &Path) -> Result<(), String> {
         && let Ok(meta) = fs::symlink_metadata(&bots_root)
         && (!plain_entry(&meta) || !meta.is_dir())
     {
-        return Err("默认记忆根不能是符号链接".into());
+        return Err("Bot 根目录不能是符号链接".into());
     }
     if path.starts_with(home) {
         for ancestor in path.ancestors() {
@@ -489,8 +483,8 @@ fn read_log_facts(target_dir: &Path) -> Vec<Value> {
     facts
 }
 
-pub(crate) fn bot_view(bot: &BotConfig, memory: &Path) -> Value {
-    let home = bot_home(memory, &bot.id);
+pub(crate) fn bot_view(bot: &BotConfig, bots_root: &Path) -> Value {
+    let home = bot_home(bots_root, &bot.id);
     let dir = home.as_path();
     let dir_exists = plain_dir(dir);
     let persona_filename = bot.provider.persona_filename();
@@ -531,7 +525,7 @@ fn seat_matches_room_config(
     room: &BotRoomConfig,
     bot: &BotConfig,
     expected_cwd: &Path,
-    memory: &Path,
+    bots_root: &Path,
 ) -> bool {
     if seat["room_id"].as_str() != Some(room.id.as_str()) {
         return false;
@@ -547,7 +541,7 @@ fn seat_matches_room_config(
         return false;
     }
     let seat_bot_dir = seat["bot_dir"].as_str().unwrap_or_default();
-    if !dirs_same(Path::new(seat_bot_dir), &bot_home(memory, &bot.id)) {
+    if !dirs_same(Path::new(seat_bot_dir), &bot_home(bots_root, &bot.id)) {
         return false;
     }
     let opts = seat.get("provider_options").and_then(Value::as_object);
@@ -564,7 +558,7 @@ fn conversation_matches_room(
     seats: &[Value],
     room: &BotRoomConfig,
     bots_by_id: &HashMap<&str, &BotConfig>,
-    memory: &Path,
+    bots_root: &Path,
 ) -> bool {
     if seats.len() != room.bots.len() {
         return false;
@@ -572,7 +566,7 @@ fn conversation_matches_room(
     let Some(first_bot) = room.bots.first().and_then(|id| bots_by_id.get(id.as_str())) else {
         return false;
     };
-    let first_home = bot_home(memory, &first_bot.id);
+    let first_home = bot_home(bots_root, &first_bot.id);
     let expected_cwd = room.cwd.as_deref().map_or(first_home.as_path(), Path::new);
     let mut seen = HashSet::new();
     for seat in seats {
@@ -585,7 +579,7 @@ fn conversation_matches_room(
         let Some(bot) = bots_by_id.get(seat_id) else {
             return false;
         };
-        if !seat_matches_room_config(seat, room, bot, expected_cwd, memory) {
+        if !seat_matches_room_config(seat, room, bot, expected_cwd, bots_root) {
             return false;
         }
     }
@@ -596,7 +590,7 @@ fn conversation_matches_room(
 /// seats still match the room's and bots' current configuration.
 pub(crate) fn room_conversations(
     root: &Path,
-    memory: &Path,
+    bots_root: &Path,
     rooms: &[BotRoomConfig],
     bots: &[BotConfig],
 ) -> HashMap<String, String> {
@@ -633,7 +627,7 @@ pub(crate) fn room_conversations(
             continue;
         }
         if let Some(room) = rooms_by_id.get(room_id)
-            && conversation_matches_room(&seats, room, &bots_by_id, memory)
+            && conversation_matches_room(&seats, room, &bots_by_id, bots_root)
         {
             map.insert(room_id.to_owned(), conv_id);
         }
@@ -701,9 +695,12 @@ pub(crate) fn list_state_with(root: &Path, home: &Path, models_by_provider: Valu
             })
         })
         .collect();
-    let memory = memory_root(root, home);
-    let bots: Vec<Value> = bots_list.iter().map(|bot| bot_view(bot, &memory)).collect();
-    let conv_map = room_conversations(root, &memory, &rooms_list, &bots_list);
+    let bots_root = default_bots_root_in(home);
+    let bots: Vec<Value> = bots_list
+        .iter()
+        .map(|bot| bot_view(bot, &bots_root))
+        .collect();
+    let conv_map = room_conversations(root, &bots_root, &rooms_list, &bots_list);
     let rooms: Vec<Value> = rooms_list
         .iter()
         .map(|room| room_view(room, conv_map.get(&room.id).map(String::as_str)))
@@ -711,7 +708,7 @@ pub(crate) fn list_state_with(root: &Path, home: &Path, models_by_provider: Valu
     let created_offers = read_created_offers(root);
     json!({
         "preview": crate::PREVIEW,
-        "memory_root": memory.display().to_string(),
+        "bots_root": bots_root.display().to_string(),
         "steward_enabled": steward_enabled,
         "created_offers": created_offers,
         "bots_error": bots_error,
@@ -891,10 +888,10 @@ pub(crate) fn save_bot(root: &Path, home: &Path, payload: &Value) -> Result<Valu
         }
     };
 
-    let memory = memory_root(root, home);
-    let dir_buf = bot_home(&memory, &id);
+    let bots_root = default_bots_root_in(home);
+    let dir_buf = bot_home(&bots_root, &id);
     let dir_path = dir_buf.as_path();
-    let previous_home = renamed_home(&memory, home, original_id.as_deref(), &id)?;
+    let previous_home = renamed_home(&bots_root, home, original_id.as_deref(), &id)?;
     let legacy_dir = existing_pos.and_then(|pos| file.bots[pos].legacy_dir.clone());
     let own: Vec<&str> = [Some(id.as_str()), original_id.as_deref()]
         .into_iter()
@@ -981,22 +978,22 @@ pub(crate) fn save_bot(root: &Path, home: &Path, payload: &Value) -> Result<Valu
         save_created_offers(root, &offers)?;
     }
 
-    Ok(bot_view(&bot, &memory))
+    Ok(bot_view(&bot, &bots_root))
 }
 
 /// The current home of a Bot being renamed to `id`, when there is one to move along; refuses a
 /// rename onto a folder that already exists.
 fn renamed_home(
-    memory: &Path,
+    bots_root: &Path,
     home: &Path,
     original_id: Option<&str>,
     id: &str,
 ) -> Result<Option<PathBuf>, StoreError> {
-    let target = bot_home(memory, id);
+    let target = bot_home(bots_root, id);
     check_no_escaping_symlinks(&target, home).map_err(StoreError::bad_request)?;
     let previous = original_id
         .filter(|orig| *orig != id)
-        .map(|orig| bot_home(memory, orig))
+        .map(|orig| bot_home(bots_root, orig))
         .filter(|old| fs::symlink_metadata(old).is_ok());
     if previous.is_some() && fs::symlink_metadata(&target).is_ok() {
         return Err(StoreError::conflict(format!(
@@ -1027,9 +1024,8 @@ fn prepare_home(previous: Option<&Path>, dir: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// The Bot's home when it is a plain folder right under `<memory root>/bots`, never a link.
-fn deletable_bot_dir(memory: &Path, id: &str) -> Option<PathBuf> {
-    let bots = memory.join(BOTS_DIR);
+/// The Bot's home when it is a plain folder right under `~/.agentnave-bots`, never a link.
+fn deletable_bot_dir(bots: &Path, id: &str) -> Option<PathBuf> {
     let dir = bots.join(id);
     if !slug(id) || !plain_dir(&bots) || !plain_dir(&dir) {
         return None;
@@ -1095,7 +1091,8 @@ pub(crate) fn delete_bot(
         return Err(err);
     }
 
-    if remove_dir && let Some(target) = deletable_bot_dir(&memory_root(root, home), &removed.id) {
+    if remove_dir && let Some(target) = deletable_bot_dir(&default_bots_root_in(home), &removed.id)
+    {
         fs::remove_dir_all(&target)
             .map_err(|err| StoreError::internal(format!("无法删除 Bot 目录：{err}")))?;
         return Ok(true);
@@ -1222,9 +1219,13 @@ pub(crate) fn save_room(root: &Path, home: &Path, payload: &Value) -> Result<Val
         None => rooms_doc.rooms.push(room.clone()),
     }
     save_rooms_doc(root, &rooms_doc)?;
-    let memory = memory_root(root, home);
-    let conv_id =
-        room_conversations(root, &memory, &rooms_doc.rooms, &bots_doc.bots).remove(&room.id);
+    let conv_id = room_conversations(
+        root,
+        &default_bots_root_in(home),
+        &rooms_doc.rooms,
+        &bots_doc.bots,
+    )
+    .remove(&room.id);
     Ok(room_view(&room, conv_id.as_deref()))
 }
 
@@ -1270,7 +1271,7 @@ pub(crate) fn read_memory_overview(
         return Err(StoreError::bad_request("缺少 bot 参数"));
     }
     let bot = find_bot(root, bot_id)?;
-    let target_dir = bot_dir(root, home, &bot.id);
+    let target_dir = bot_dir(home, &bot.id);
     check_no_escaping_symlinks(&target_dir, home).map_err(StoreError::bad_request)?;
     let profile_raw = read_regular_bytes(&target_dir, &["PROFILE.md"]).unwrap_or_default();
     Ok(json!({
@@ -1302,7 +1303,7 @@ pub(crate) fn recall_local(
     if words.is_empty() || limit == 0 {
         return Ok(Vec::new());
     }
-    let private = bot_dir(root, home, &bot.id);
+    let private = bot_dir(home, &bot.id);
     check_no_escaping_symlinks(&private, home).map_err(StoreError::bad_request)?;
     let mut matches: Vec<(String, Value)> = Vec::new();
     for path in log_paths(&private).into_iter().rev() {

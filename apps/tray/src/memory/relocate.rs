@@ -93,7 +93,7 @@ fn paths_overlap(old_root: &Path, new_root: &Path) -> bool {
     a == b || b.starts_with(&a) || a.starts_with(&b)
 }
 
-/// Copy the entire memory root (including `bots/`) to an empty target directory, verify every
+/// Copy the entire memory root (general memory only; Bot homes live elsewhere) to an empty target directory, verify every
 /// file byte-for-byte via SHA-256, update `settings.memory.root`, and keep `old_root` intact.
 pub(crate) fn relocate(
     data_root: &Path,

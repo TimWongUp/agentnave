@@ -6,7 +6,7 @@ fn claude_and_codex_memory_permissions_add_preserve_other_fields_and_clean_on_di
     let (_temp, mut hosts) = fixture();
     let home = hosts.context.home.clone();
     let data = hosts.context.data.clone();
-    let mem_root = home.join(".agentnave-bots");
+    let mem_root = home.join(".agentnave-memory");
     save(&mem_root.join("profile.md"), "- [stated] test\n");
 
     for bin in ["claude", "codex"] {

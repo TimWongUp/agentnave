@@ -572,7 +572,7 @@ impl Terminals {
             return Response::error(409, "干净账号目录不存在");
         }
         let home = dirs::home_dir().unwrap_or_default();
-        let cwd = crate::bots::store::bot_dir(root, &home, &bot.id);
+        let cwd = crate::bots::store::bot_dir(&home, &bot.id);
         if !cwd.is_absolute() || !cwd.is_dir() {
             return Response::error(400, "Bot 目录不存在");
         }

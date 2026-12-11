@@ -17,7 +17,30 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
-const DEFAULT_MEMORY_DIR: &str = ".agentnave-bots";
+const DEFAULT_MEMORY_DIR: &str = ".agentnave-memory";
+/// The on-demand pages seeded into a memory root that has none yet (ADR-0152 §2).
+const DEFAULT_PAGES: [(&str, &str); 5] = [
+    (
+        "taste.md",
+        "品味：喜欢和不喜欢的作品、设计、风格的具体例子和理由；一句话的红线写在 preferences.md",
+    ),
+    (
+        "people.md",
+        "人物：家人、朋友、同事的称呼、关系、生日和近况；不记用户本人",
+    ),
+    (
+        "life.md",
+        "生活：住处、交通、作息、饮食、爱好、财务、物品存放；不记设备和工作",
+    ),
+    (
+        "work.md",
+        "工作：职业、所在组织、长期项目（每项一行：名称、简介、真源、阶段）；不记项目细节、命令和决策",
+    ),
+    (
+        "environment.md",
+        "环境：在用的设备、操作系统、常用工具和平台；不记密钥、排障经验和 agent 的做事方法",
+    ),
+];
 static MEMORY_SYNC: Mutex<()> = Mutex::new(());
 
 pub(crate) fn sync_lock() -> MutexGuard<'static, ()> {
@@ -43,6 +66,39 @@ pub(crate) fn saved_apps(data_root: &Path) -> Value {
         .unwrap_or_else(|| json!({}))
 }
 
+/// Seed the default on-demand pages when `memory_root` has none yet; never fills in or overwrites
+/// pages afterwards. Only the default root is created when missing: a chosen root that is absent
+/// (an unmounted volume, say) is left alone.
+pub(crate) fn seed_default_pages(memory_root: &Path, home: &Path) {
+    seed_default_pages_with(memory_root, home, crate::PREVIEW);
+}
+
+pub(crate) fn seed_default_pages_with(memory_root: &Path, home: &Path, preview: bool) {
+    if preview {
+        return;
+    }
+    if memory_root == default_root(home)
+        && let Err(error) = crate::data_files::create_private_dir(memory_root)
+    {
+        eprintln!("无法创建记忆根 {}：{error}", memory_root.display());
+        return;
+    }
+    let plain_dir = fs::symlink_metadata(memory_root).is_ok_and(|meta| meta.is_dir());
+    if !plain_dir || !l0::collect_index(memory_root).is_empty() {
+        return;
+    }
+    for (name, description) in DEFAULT_PAGES {
+        let path = memory_root.join(name);
+        if fs::symlink_metadata(&path).is_ok() {
+            continue;
+        }
+        let text = format!("---\ndescription: \"{description}\"\n---\n");
+        if let Err(error) = fs::write(&path, text) {
+            eprintln!("无法创建默认记忆页 {}：{error}", path.display());
+        }
+    }
+}
+
 /// The L0 block for the current memory root, computed afresh (ADR-0152 §2).
 pub(crate) fn current_l0(data_root: &Path, home: &Path) -> String {
     l0::generate(&effective_root(data_root, home))
@@ -50,7 +106,7 @@ pub(crate) fn current_l0(data_root: &Path, home: &Path) -> String {
 
 /// First-time memory initialization: when `settings.memory` is absent from `settings.json` on
 /// disk, inspect Keepygaga's config read-only to prefill `memory.root` (else `null` for
-/// `~/.agentnave-bots`). Never runs the `keepygaga` CLI.
+/// `~/.agentnave-memory`). Never runs the `keepygaga` CLI.
 pub(crate) fn ensure_initialized(data_root: &Path, home: &Path) {
     ensure_initialized_with(data_root, home, || keepygaga::detect_memory_root(home));
 }
@@ -133,6 +189,7 @@ pub(crate) fn sync_after_settings_save(
         let _guard = sync_lock();
         let new_root = effective_root(data_root, home);
         if new_root != old_root {
+            seed_default_pages(&new_root, home);
             let contents = history::read_contents(&new_root);
             let _ = history::save_baseline(
                 data_root,
@@ -221,6 +278,7 @@ impl Watcher {
             eprintln!("无法删除旧的 {}：{error}", legacy.display());
         }
         let root = effective_root(&self.data_root, &self.home);
+        seed_default_pages(&root, &self.home);
         let sigs = history::scan_signatures(&root);
         let contents = history::read_contents(&root);
         let root_str = root.display().to_string();

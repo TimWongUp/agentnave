@@ -136,7 +136,7 @@ fn bot_crud_validates_clean_accounts_writes_persona_and_safely_deletes_dirs() {
     assert_eq!(resp.status, 200, "{}", String::from_utf8_lossy(&resp.body));
     let created = parse_body(&resp);
     assert_eq!(created["ok"], true);
-    let default_dir = home.join(".agentnave-bots/bots/writer");
+    let default_dir = home.join(".agentnave-bots/writer");
     assert!(default_dir.is_dir());
     assert_eq!(created["bot"]["dir"], default_dir.display().to_string());
     assert_eq!(created["bot"]["persona_filename"], "CLAUDE.md");
@@ -186,7 +186,7 @@ fn bot_crud_validates_clean_accounts_writes_persona_and_safely_deletes_dirs() {
     assert_eq!(parse_body(&resp)["removed_dir"], true);
     assert!(!default_dir.exists());
 
-    // With a memory root in settings, homes live under it; a payload `dir` is ignored.
+    // A memory root in settings never moves Bot homes; a payload `dir` is ignored.
     let memory = temp.path().join("memory");
     fs::write(
         root.join("settings.json"),
@@ -213,7 +213,8 @@ fn bot_crud_validates_clean_accounts_writes_persona_and_safely_deletes_dirs() {
     assert_eq!(resp.status, 200, "{}", String::from_utf8_lossy(&resp.body));
     // ADR-0152 dropped the per-Bot memory switch: a `memory` field is ignored and never saved.
     assert!(parse_body(&resp)["bot"].get("memory").is_none());
-    let reviewer_dir = memory.join("bots/reviewer");
+    let reviewer_dir = home.join(".agentnave-bots/reviewer");
+    assert!(!memory.join("bots").exists());
     assert_eq!(
         fs::read_to_string(reviewer_dir.join("AGENTS.md")).unwrap(),
         "Review carefully"
@@ -240,7 +241,7 @@ fn bot_crud_validates_clean_accounts_writes_persona_and_safely_deletes_dirs() {
         rename.to_string().as_bytes(),
     );
     assert_eq!(resp.status, 200, "{}", String::from_utf8_lossy(&resp.body));
-    let critic_dir = memory.join("bots/critic");
+    let critic_dir = home.join(".agentnave-bots/critic");
     assert!(critic_dir.join("AGENTS.md").is_file());
     assert!(!reviewer_dir.exists());
     let resp = request_with(
@@ -269,7 +270,7 @@ fn symlink_bot_dir_is_rejected_and_never_deleted() {
     fs::create_dir_all(&target).unwrap();
     fs::write(target.join("keep.txt"), "important").unwrap();
 
-    let bots_root = home.join(".agentnave-bots/bots");
+    let bots_root = home.join(".agentnave-bots");
     fs::create_dir_all(&bots_root).unwrap();
     let link_dir = bots_root.join("linked");
     symlink(&target, &link_dir).unwrap();
@@ -405,8 +406,8 @@ fn bot_rooms_crud_cascades_on_bot_delete_and_backfills_conversation_id() {
 
     // Seed agentnave.db with bot-room conversations and verify latest matching conversation_id backfill.
     let db = crate::db::create(&root);
-    let alpha_dir = home.join(".agentnave-bots/bots").join("alpha");
-    let beta_dir = home.join(".agentnave-bots/bots").join("beta");
+    let alpha_dir = home.join(".agentnave-bots").join("alpha");
+    let beta_dir = home.join(".agentnave-bots").join("beta");
     let seats_old = json!([
         {
             "id": "alpha",
@@ -557,7 +558,7 @@ fn memory_overview_and_recall_read_the_bots_own_memory() {
     assert!(empty_mem.get("pending").is_none() && empty_mem.get("dream_needed").is_none());
     assert_eq!(empty_mem["export_prompt"], IMPORT_EXPORT_PROMPT);
 
-    let bot_dir = home.join(".agentnave-bots/bots/memo");
+    let bot_dir = home.join(".agentnave-bots/memo");
     // A leftover shared folder from before ADR-0152 is never read.
     let old_shared = home.join(".agentnave-bots/_shared");
     fs::create_dir_all(bot_dir.join("logs")).unwrap();
@@ -705,13 +706,8 @@ fn private_stdio_mcp_client_supports_concurrent_calls_queueing_prompts_and_clean
 
     let state_log = temp.path().join("server.log");
     let log_path_json = serde_json::to_string(&state_log.display().to_string()).unwrap();
-    let bot_dir_json = serde_json::to_string(
-        &home
-            .join(".agentnave-bots/bots/alpha")
-            .display()
-            .to_string(),
-    )
-    .unwrap();
+    let bot_dir_json =
+        serde_json::to_string(&home.join(".agentnave-bots/alpha").display().to_string()).unwrap();
     let fake_mcp = temp.path().join("fake-agentnave-mcp");
     let script = format!(
         r#"#!/usr/bin/env python3
@@ -1016,7 +1012,7 @@ log("eof_clean_exit")
     ));
     assert_eq!(save_prof, json!({ "ok": true, "profile_sha": "sha-saved" }));
     assert_eq!(
-        fs::read_to_string(home.join(".agentnave-bots/bots/alpha/PROFILE.md")).unwrap(),
+        fs::read_to_string(home.join(".agentnave-bots/alpha/PROFILE.md")).unwrap(),
         "新档案\n"
     );
     let missing_sha = request_with(
@@ -1242,7 +1238,7 @@ fn store_derives_homes_rejects_corrupt_rooms_on_delete_and_multibyte_log_lines()
     let ctx = test_ctx(&root, &home, &runtime);
 
     // 2. A payload `dir` (from older pages) is ignored: every home is `<memory root>/bots/<id>`.
-    let parent_dir = home.join(".agentnave-bots/bots/parent");
+    let parent_dir = home.join(".agentnave-bots/parent");
     let r1 = request_with(
         &ctx,
         "POST",
@@ -1290,19 +1286,13 @@ fn store_derives_homes_rejects_corrupt_rooms_on_delete_and_multibyte_log_lines()
     ));
     assert_eq!(own["dir"], parent_dir.display().to_string());
 
-    // 6. A memory root behind a symlinked ancestor is rejected by read_memory_overview & recall_local.
+    // 6. A Bot root behind a symlink is rejected by read_memory_overview & recall_local.
     #[cfg(unix)]
     {
-        let outside = temp.path().join("outside-parent");
-        fs::create_dir_all(outside.join("bots/parent")).unwrap();
-        fs::write(outside.join("bots/parent/PROFILE.md"), "secret").unwrap();
-        let linked_root = home.join("linked-anc");
-        std::os::unix::fs::symlink(&outside, &linked_root).unwrap();
-        fs::write(
-            root.join("settings.json"),
-            json!({"version": 1, "memory": {"root": linked_root}}).to_string(),
-        )
-        .unwrap();
+        let bots_root = home.join(".agentnave-bots");
+        let outside = temp.path().join("outside-bots");
+        fs::rename(&bots_root, &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &bots_root).unwrap();
         let mem_resp = request_with(&ctx, "GET", "/app/bots/memory?bot=parent", None, b"");
         assert_eq!(mem_resp.status, 400);
         let rec_resp = request_with(
@@ -1313,7 +1303,8 @@ fn store_derives_homes_rejects_corrupt_rooms_on_delete_and_multibyte_log_lines()
             b"",
         );
         assert_eq!(rec_resp.status, 400);
-        fs::remove_file(root.join("settings.json")).unwrap();
+        fs::remove_file(&bots_root).unwrap();
+        fs::rename(&outside, &bots_root).unwrap();
     }
 
     // 7. Rename that would produce duplicate room members fails BEFORE mutating bots.json.
@@ -1633,7 +1624,7 @@ fn steward_setup_toggle_rooms_delete_protection_and_offer_once() {
     });
     assert_eq!(post(&ctx, "/app/bots/save", &ordinary_steward).status, 400);
 
-    // Steward setup succeeds, creates ~/.agentnave-bots/bots/steward, and rejects manual team.
+    // Steward setup succeeds, creates ~/.agentnave-bots/steward, and rejects manual team.
     let mut setup = ordinary_steward.clone();
     setup["setup_steward"] = json!(true);
     setup["team"] = json!([{"kind": "seat", "id": "research-easy"}]);
@@ -1641,14 +1632,14 @@ fn steward_setup_toggle_rooms_delete_protection_and_offer_once() {
 
     setup["team"] = json!([]);
     assert_eq!(post(&ctx, "/app/bots/save", &setup).status, 200);
-    assert!(home.join(".agentnave-bots/bots/steward").is_dir());
+    assert!(home.join(".agentnave-bots/steward").is_dir());
 
     // No ordinary bot may list the steward in its team; nothing is written for it.
     let mut teamed = ordinary_steward.clone();
     teamed["id"] = json!("teamed");
     teamed["team"] = json!([{"kind": "bot", "id": "steward"}]);
     assert_eq!(post(&ctx, "/app/bots/save", &teamed).status, 400);
-    assert!(!home.join(".agentnave-bots/bots/teamed").exists());
+    assert!(!home.join(".agentnave-bots/teamed").exists());
 
     // Steward cannot be deleted.
     assert_eq!(
@@ -1739,7 +1730,7 @@ fn legacy_bot(id: &str, dir: &Path) -> Value {
 }
 
 #[test]
-fn legacy_bot_dirs_move_into_the_memory_root_once() {
+fn legacy_bot_dirs_move_to_the_fixed_bot_root_once() {
     use super::migrate::{Outcome, legacy_dirs};
 
     let temp = tempfile::tempdir().unwrap();
@@ -1751,10 +1742,14 @@ fn legacy_bot_dirs_move_into_the_memory_root_once() {
     fs::write(moved_old.join("PROFILE.md"), "档案").unwrap();
     let taken_old = temp.path().join("old/taken");
     fs::create_dir_all(&taken_old).unwrap();
-    let taken_new = home.join(".agentnave-bots/bots/taken");
+    let taken_new = home.join(".agentnave-bots/taken");
     fs::create_dir_all(&taken_new).unwrap();
     fs::write(taken_new.join("PROFILE.md"), "已在新位置").unwrap();
     let missing_old = temp.path().join("old/missing");
+    // The old default home already sits at the fixed place: only `dir` is dropped.
+    let in_place = home.join(".agentnave-bots/keeper");
+    fs::create_dir_all(&in_place).unwrap();
+    fs::write(in_place.join("PROFILE.md"), "原地").unwrap();
     let shared = home.join(".agentnave-bots/_shared");
     fs::create_dir_all(&shared).unwrap();
     fs::write(shared.join("PROFILE.md"), "共享").unwrap();
@@ -1764,6 +1759,7 @@ fn legacy_bot_dirs_move_into_the_memory_root_once() {
             legacy_bot("writer", &moved_old),
             legacy_bot("taken", &taken_old),
             legacy_bot("missing", &missing_old),
+            legacy_bot("keeper", &in_place),
         ],
     });
     fs::write(root.join("bots.json"), document.to_string()).unwrap();
@@ -1772,7 +1768,12 @@ fn legacy_bot_dirs_move_into_the_memory_root_once() {
     assert_eq!(outcomes[0], ("writer".into(), Outcome::Moved));
     assert!(matches!(&outcomes[1], (id, Outcome::Kept(_)) if id == "taken"));
     assert!(matches!(&outcomes[2], (id, Outcome::Kept(_)) if id == "missing"));
-    let moved = home.join(".agentnave-bots/bots/writer");
+    assert_eq!(outcomes[3], ("keeper".into(), Outcome::Moved));
+    assert_eq!(
+        fs::read_to_string(in_place.join("PROFILE.md")).unwrap(),
+        "原地"
+    );
+    let moved = home.join(".agentnave-bots/writer");
     assert_eq!(
         fs::read_to_string(moved.join("PROFILE.md")).unwrap(),
         "档案"
@@ -1792,6 +1793,7 @@ fn legacy_bot_dirs_move_into_the_memory_root_once() {
     assert!(saved["bots"][0].get("dir").is_none());
     assert_eq!(saved["bots"][1]["dir"], taken_old.display().to_string());
     assert_eq!(saved["bots"][2]["dir"], missing_old.display().to_string());
+    assert!(saved["bots"][3].get("dir").is_none());
 
     // A second start moves nothing new and keeps retrying the rest.
     let again = legacy_dirs(&root, &home).unwrap();
@@ -1810,8 +1812,8 @@ fn a_failed_legacy_move_keeps_dir_for_the_next_start() {
     fs::create_dir_all(&root).unwrap();
     let old = temp.path().join("old/writer");
     fs::create_dir_all(&old).unwrap();
-    // The memory root's `bots` folder cannot take new entries, so the rename fails.
-    let bots = home.join(".agentnave-bots/bots");
+    // The Bot root cannot take new entries, so the rename fails.
+    let bots = home.join(".agentnave-bots");
     fs::create_dir_all(&bots).unwrap();
     fs::set_permissions(&bots, fs::Permissions::from_mode(0o500)).unwrap();
     let document = json!({"version": 1, "bots": [legacy_bot("writer", &old)]});

@@ -983,7 +983,7 @@ All checks passed!
   const minutesAgo = (n) => new Date(Date.now() - n * 60000).toISOString();
   const seedBots = () => {
     const bot = (id, name, provider, account, model, persona, extra = {}) => ({
-      id, name, description: persona, provider, account, model, effort: "high", dir: `/Users/preview/.agentnave-bots/bots/${id}`,
+      id, name, description: persona, provider, account, model, effort: "high", dir: `/Users/preview/.agentnave-bots/${id}`,
       profile_limit_bytes: 4096, log_window_bytes: 4096, references: [], persona_filename: provider === "claude" ? "CLAUDE.md" : "AGENTS.md",
       persona_text: `# ${persona}\n`, dir_exists: true, ...extra,
     });
@@ -1036,7 +1036,7 @@ All checks passed!
   const keepBots = () => { try { sessionStorage.setItem(BOT_STORE, JSON.stringify(mockBots)); } catch { /* storage may be unavailable */ } };
   const memoryOf = (key) => (mockBots.memory[key] ||= { profile: "", facts: [] });
   const botsView = () => structuredClone({
-    preview: q.has("preview"), memory_root: "/Users/preview/.agentnave-bots", bots_error: null, rooms_error: null,
+    preview: q.has("preview"), bots_root: "/Users/preview/.agentnave-bots", bots_error: null, rooms_error: null,
     clean_accounts: q.has("noclean") ? [] : [
       { id: "c1", provider: "claude", label: "干净 Claude", dir: "/Users/preview/.agentnave-accounts/claude/c1" },
       { id: "a3", provider: "codex", label: "干净 Codex", dir: "/Users/preview/.agentnave-accounts/codex/a3" },
@@ -1087,7 +1087,7 @@ All checks passed!
     if (url.pathname === "/app/bots/memory") {
       const memory = memoryOf(bot);
       return structuredClone({
-        bot, dir: `/Users/preview/.agentnave-bots/bots/${bot}`, profile: memory.profile, profile_sha: `sha-${memory.profile.length}`,
+        bot, dir: `/Users/preview/.agentnave-bots/${bot}`, profile: memory.profile, profile_sha: `sha-${memory.profile.length}`,
         profile_bytes: new TextEncoder().encode(memory.profile).length, profile_limit_bytes: 4096, facts: memory.facts, import_job: null,
         export_prompt: "Export durable facts about me in these five Markdown sections.\n\n## Instructions\n## Identity\n## Career\n## Projects\n## Preferences\n\nOmit credentials, payment card numbers, and any other secrets.",
       });
@@ -1108,7 +1108,7 @@ All checks passed!
       if (path === "/app/bots/save") {
         const { original_id, ...fields } = body;
         const at = mockBots.bots.findIndex((b) => b.id === (original_id || body.id));
-        const bot = { persona_filename: body.provider === "claude" ? "CLAUDE.md" : "AGENTS.md", dir_exists: true, ...mockBots.bots[at], effort: null, name: null, ...fields, dir: `/Users/preview/.agentnave-bots/bots/${body.id}` };
+        const bot = { persona_filename: body.provider === "claude" ? "CLAUDE.md" : "AGENTS.md", dir_exists: true, ...mockBots.bots[at], effort: null, name: null, ...fields, dir: `/Users/preview/.agentnave-bots/${body.id}` };
         if (at >= 0) mockBots.bots[at] = bot;
         else mockBots.bots.push(bot);
         return { ok: true, bot };
@@ -1420,7 +1420,7 @@ All checks passed!
   let mockRetentionDays = null;
   let mockMemory = { root: null, apps: { claude: true, grok: true, codex: true } };
   const memoryView = () => ({
-    root: mockMemory.root || "/Users/preview/.agentnave-bots",
+    root: mockMemory.root || "/Users/preview/.agentnave-memory",
     configured_root: mockMemory.root,
     apps: structuredClone(mockMemory.apps),
     bosses: [
@@ -1660,7 +1660,7 @@ All checks passed!
       return { provider, models: (mockDecisionModels[provider] || []).map((id) => ({ id, name: id })) };
     }
     if (path === "/app/memory") return memoryView();
-    if (path === "/app/memory/l0") return { root: mockMemory.root || "/Users/preview/.agentnave-bots", text: "# 身份\n- [stated] Tim，无机检测工程师\n\n# 偏好\n- [stated] 默认使用中文回复\n- [stated] 回复先给结论" };
+    if (path === "/app/memory/l0") return { root: mockMemory.root || "/Users/preview/.agentnave-memory", text: "# 身份\n- [stated] Tim，无机检测工程师\n\n# 偏好\n- [stated] 默认使用中文回复\n- [stated] 回复先给结论" };
     if (path === "/app/settings") return { settings: { version: 1, max_running: 8, history_retention_days: mockRetentionDays, account_concurrency: {}, scorer: { default_source: null, allowed_dirs: [] }, memory: structuredClone(mockMemory) } };
     if (path === "/app/preferences") return preferencesView();
     if (path === "/app/characters" || path === "/avatars/avatar-settings" || path === "/app/video-packs") return {};

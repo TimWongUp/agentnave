@@ -1,7 +1,7 @@
-//! One start-up pass that moves pre-ADR-0152 Bot homes into the memory root.
+//! One start-up pass that moves pre-ADR-0152 Bot homes to their fixed place.
 //!
 //! A Bot whose `bots.json` entry still names its own `dir` gets that folder moved to
-//! `<memory root>/bots/<id>` when the old folder is a plain directory and the new place is free;
+//! `~/.agentnave-bots/<id>` when the old folder is a plain directory and the new place is free;
 //! the `dir` is then dropped from the file. Anything else keeps the `dir` as it is and is logged,
 //! so nothing is lost and the next start tries again. The old `_shared/` stays untouched.
 
@@ -22,13 +22,13 @@ pub(crate) enum Outcome {
 pub(crate) fn legacy_dirs(root: &Path, home: &Path) -> Result<Vec<(String, Outcome)>, StoreError> {
     let _guard = store::writing();
     let mut file = store::read_bots(root)?;
-    let memory = store::memory_root(root, home);
+    let bots_root = store::default_bots_root_in(home);
     let mut outcomes = Vec::new();
     for bot in &mut file.bots {
         let Some(old) = bot.legacy_dir.clone() else {
             continue;
         };
-        let outcome = move_home(Path::new(&old), &store::bot_home(&memory, &bot.id));
+        let outcome = move_home(Path::new(&old), &store::bot_home(&bots_root, &bot.id));
         if outcome == Outcome::Moved {
             bot.legacy_dir = None;
         }
@@ -46,6 +46,10 @@ pub(crate) fn legacy_dirs(root: &Path, home: &Path) -> Result<Vec<(String, Outco
 fn move_home(old: &Path, new: &Path) -> Outcome {
     if !old.is_absolute() || !store::plain_dir(old) {
         return Outcome::Kept(format!("旧目录 {} 不存在或不是普通目录", old.display()));
+    }
+    // The pre-ADR-0152 default already was `~/.agentnave-bots/<id>`: only the `dir` goes.
+    if store::dirs_same(old, new) {
+        return Outcome::Moved;
     }
     if fs::symlink_metadata(new).is_ok() {
         return Outcome::Kept(format!("新位置 {} 已存在", new.display()));

@@ -112,7 +112,7 @@ fn scorer_settings(value: Option<&Value>) -> Result<Value, String> {
     }))
 }
 
-/// `memory`: `root` is an absolute path or `null` (the default `~/.agentnave-bots`), and `apps`
+/// `memory`: `root` is an absolute path or `null` (the default `~/.agentnave-memory`), and `apps`
 /// maps each boss host row to its effective switch. Defaults for rows live in `rules`, not here.
 fn memory_settings(value: Option<&Value>) -> Result<Value, String> {
     let Some(value) = value else {
@@ -373,7 +373,7 @@ pub(crate) fn has_raw_memory_section(root: &Path) -> Result<bool, String> {
     Ok(object.contains_key("memory"))
 }
 
-/// The saved memory root, `None` for the default `~/.agentnave-bots` (also when the file or its
+/// The saved memory root, `None` for the default `~/.agentnave-memory` (also when the file or its
 /// `memory` section is missing or broken).
 pub fn memory_root(root: &Path) -> Option<PathBuf> {
     read(root)

@@ -25,8 +25,8 @@ pub(crate) struct Baseline {
     pub files: BTreeMap<String, String>,
 }
 
-/// Collect `(relative_posix_path -> FileSig)` for all `.md` files under `memory_root`, excluding
-/// `bots/`, `.`-prefixed dirs/files, and symlinks.
+/// Collect `(relative_posix_path -> FileSig)` for all `.md` files under `memory_root`, subpages
+/// included, excluding `.`-prefixed dirs/files and symlinks.
 pub(crate) fn scan_signatures(memory_root: &Path) -> BTreeMap<String, FileSig> {
     let mut sigs = BTreeMap::new();
     let Ok(meta) = fs::symlink_metadata(memory_root) else {
@@ -57,9 +57,6 @@ pub(crate) fn scan_signatures(memory_root: &Path) -> BTreeMap<String, FileSig> {
                 format!("{prefix}/{name}")
             };
             if kind.is_dir() {
-                if prefix.is_empty() && name == "bots" {
-                    continue;
-                }
                 stack.push((item.path(), rel));
             } else if kind.is_file()
                 && Path::new(&name)

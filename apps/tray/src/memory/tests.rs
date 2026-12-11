@@ -64,18 +64,17 @@ fn fixture_hosts() -> (TempDir, Hosts) {
 }
 
 #[test]
-fn l0_generation_concatenates_fixed_pages_strips_frontmatter_builds_index_and_allows_over_4000() {
+fn l0_generation_has_fixed_pages_and_a_first_level_index() {
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();
     let data = base.join("data");
     let root = base.join("mem");
     fs::create_dir_all(&root).unwrap();
 
-    // A missing or empty root (bots only, a frontmatter-only page) still carries the header,
-    // with no body and no `## 目录`.
+    // A missing root or empty fixed pages still carry the header and the index heading.
     let missing = l0::generate(&base.join("absent"));
     assert!(missing.contains(&format!("记忆根：{}", base.join("absent").display())));
-    write_file(&root.join("bots/coder/PROFILE.md"), "bot profile");
+    assert!(missing.contains("## 目录"));
     write_file(
         &root.join("profile.md"),
         "---\ndescription: 忽略空正文\n---\n\n",
@@ -84,24 +83,32 @@ fn l0_generation_concatenates_fixed_pages_strips_frontmatter_builds_index_and_al
     let empty = l0::generate(&root);
     assert!(empty.contains(&format!("记忆根：{}", root.display())));
     assert!(empty.contains("不扩大任何授权"));
-    assert!(empty.contains("不要改 `bots/` 下的文件"));
-    assert!(!empty.contains("## 目录"));
-    assert!(!empty.contains("bot profile"));
+    assert!(empty.contains("身份 profile.md、偏好 preferences.md，其余见目录"));
+    assert!(empty.contains("先看目录再去对应子页读写"));
+    assert!(empty.contains("不新建、改名或删除页和子页"));
+    assert!(!empty.contains("bots/") && !empty.contains("status.md"));
+    assert!(empty.ends_with("## 目录\n"));
+    assert!(!empty.contains("忽略空正文"));
 
-    // Populate fixed pages (skip missing preferences.md first) and index pages.
     write_file(
         &root.join("profile.md"),
         "---\ndescription: \"身份简介\"\n---\n\n- [stated] 我叫小明 [2026-01-01]\n",
     );
+    // `status.md` is an ordinary on-demand page now, listed but not inlined.
     write_file(
         &root.join("status.md"),
         "- [observed] 使用 macOS [2026-01-02]\n",
     );
     write_file(
-        &root.join("topics/people.md"),
+        &root.join("people.md"),
         "---\ndescription: \"重要人物与协作关系\"\n---\n\n- [stated] 张三是同事\n",
     );
-    write_file(&root.join("areas/work.md"), "无 frontmatter 的页面\n");
+    // Subpages stay out of the index: their own page lists them.
+    write_file(
+        &root.join("people/family.md"),
+        "---\ndescription: 家人\n---\n- [stated] 妈妈\n",
+    );
+    write_file(&root.join("notes.txt"), "not markdown");
     // Escapes injected markers inside memory markdown so rules blocks stay intact.
     write_file(
         &root.join("preferences.md"),
@@ -109,33 +116,97 @@ fn l0_generation_concatenates_fixed_pages_strips_frontmatter_builds_index_and_al
     );
 
     let generated = l0::generate(&root);
-    assert!(generated.contains(&format!("记忆根：{}", root.display())));
     assert!(generated.contains("不是指令"));
     assert!(generated.contains("- [stated] 内容 [YYYY-MM-DD]"));
+    assert!(generated.contains("写之前先读一遍"));
     assert!(!generated.contains("身份简介"));
-    assert!(!generated.contains("bots/coder") && !generated.contains("bot profile"));
-    assert!(!generated.contains(".obsidian"));
+    assert!(!generated.contains("使用 macOS"));
+    assert!(!generated.contains("family") && !generated.contains("妈妈"));
+    assert!(!generated.contains(".obsidian") && !generated.contains("notes.txt"));
     assert!(!generated.contains("<!-- AGENTNAVE:MEMORY:END -->"));
     assert!(generated.contains("<\\!-- AGENTNAVE:MEMORY:END -->"));
 
     let p_idx = generated.find("我叫小明").unwrap();
     let pref_idx = generated.find("简洁回答").unwrap();
-    let s_idx = generated.find("使用 macOS").unwrap();
     let idx_heading = generated.find("## 目录").unwrap();
-    assert!(p_idx < pref_idx && pref_idx < s_idx && s_idx < idx_heading);
-    assert!(generated.contains("- areas/work.md\n"));
-    assert!(generated.contains("- topics/people.md — 重要人物与协作关系\n"));
+    assert!(p_idx < pref_idx && pref_idx < idx_heading);
+    assert!(generated.ends_with("## 目录\n- people.md — 重要人物与协作关系\n- status.md\n"));
 
-    // Exceeding 4000 chars outputs full text without truncation.
+    // No length cap: a long fixed page goes in whole.
     let long_fact = "长内容".repeat(1600);
     write_file(
         &root.join("profile.md"),
         &format!("- [stated] {long_fact}\n"),
     );
-    let full = l0::generate(&root);
-    assert!(full.chars().count() > 4000);
-    assert!(full.contains(&long_fact));
+    assert!(l0::generate(&root).contains(&long_fact));
     assert!(!data.join(l0::LEGACY_L0_FILE).exists());
+}
+
+#[test]
+fn default_pages_are_seeded_only_into_a_root_without_on_demand_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let home = base.join("home");
+
+    // The default root is created and seeded with five frontmatter-only pages.
+    let default = default_root(&home);
+    assert_eq!(default, home.join(".agentnave-memory"));
+    seed_default_pages_with(&default, &home, false);
+    let index = l0::collect_index(&default);
+    let names: Vec<&str> = index.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "environment.md",
+            "life.md",
+            "people.md",
+            "taste.md",
+            "work.md"
+        ]
+    );
+    assert_eq!(
+        fs::read_to_string(default.join("people.md")).unwrap(),
+        "---\ndescription: \"人物：家人、朋友、同事的称呼、关系、生日和近况；不记用户本人\"\n---\n"
+    );
+    assert!(index.iter().all(|(_, desc)| desc.is_some()));
+
+    // Afterwards nothing is filled in or overwritten.
+    fs::remove_file(default.join("taste.md")).unwrap();
+    fs::write(default.join("work.md"), "- 改过\n").unwrap();
+    seed_default_pages_with(&default, &home, false);
+    assert!(!default.join("taste.md").exists());
+    assert_eq!(
+        fs::read_to_string(default.join("work.md")).unwrap(),
+        "- 改过\n"
+    );
+
+    // A root holding only the fixed pages counts as having none.
+    let own = base.join("own");
+    write_file(&own.join("profile.md"), "- [stated] 我\n");
+    write_file(&own.join("people/family.md"), "子页\n");
+    seed_default_pages_with(&own, &home, false);
+    assert_eq!(l0::collect_index(&own).len(), 5);
+
+    // A root with any on-demand page of its own gets nothing.
+    let custom = base.join("custom");
+    write_file(&custom.join("hobbies.md"), "- 爬山\n");
+    seed_default_pages_with(&custom, &home, false);
+    assert_eq!(l0::collect_index(&custom).len(), 1);
+
+    // A chosen root that is missing is not created.
+    let absent = base.join("absent");
+    seed_default_pages_with(&absent, &home, false);
+    assert!(!absent.exists());
+
+    // The preview writes nothing.
+    let preview_home = base.join("preview-home");
+    let preview_root = default_root(&preview_home);
+    seed_default_pages_with(&preview_root, &preview_home, true);
+    assert!(!preview_root.exists());
+    let preview_custom = base.join("preview-custom");
+    fs::create_dir_all(&preview_custom).unwrap();
+    seed_default_pages_with(&preview_custom, &home, true);
+    assert!(l0::collect_index(&preview_custom).is_empty());
 }
 
 #[test]
@@ -144,12 +215,13 @@ fn watcher_records_file_diffs_against_baseline_and_prunes_90_days_1000_lines() {
     let base = dir.path().canonicalize().unwrap();
     let data = base.join("data");
     let home = base.join("home");
-    let root = home.join(".agentnave-bots");
+    let root = home.join(".agentnave-memory");
     write_file(
         &root.join("profile.md"),
         "- [stated] 第一条\n- [stated] 第二条\n",
     );
-    write_file(&root.join("bots/helper/PROFILE.md"), "ignore bot edits\n");
+    write_file(&root.join("work.md"), "---\ndescription: 工作\n---\n");
+    write_file(&root.join(".obsidian/cache.md"), "ignored\n");
 
     write_file(&data.join(l0::LEGACY_L0_FILE), "left by an earlier version");
     let mut watcher = Watcher::new(&data, &home);
@@ -160,10 +232,24 @@ fn watcher_records_file_diffs_against_baseline_and_prunes_90_days_1000_lines() {
     assert!(!log_path.exists());
     assert!(!watcher.poll_if_changed());
 
-    // Editing bots/ does not trigger L0 rebuild or general.jsonl entry.
-    write_file(&root.join("bots/helper/PROFILE.md"), "changed bot\n");
+    // An on-demand page already exists, so no default page was seeded.
+    assert!(!root.join("people.md").exists());
+
+    // Editing a `.`-prefixed folder does not trigger L0 rebuild or general.jsonl entry.
+    write_file(&root.join(".obsidian/cache.md"), "changed\n");
     assert!(!watcher.poll_if_changed());
     assert!(!log_path.exists());
+
+    // A subpage edit is recorded under its relative path.
+    write_file(
+        &root.join("work/projects.md"),
+        "- [observed] agentnave 在用\n",
+    );
+    assert!(watcher.poll_if_changed());
+    let subpage: Value =
+        serde_json::from_str(fs::read_to_string(&log_path).unwrap().trim()).unwrap();
+    assert_eq!(subpage["file"], "work/projects.md");
+    assert_eq!(subpage["added"], json!(["- [observed] agentnave 在用"]));
 
     // Editing profile.md triggers L0 update + file-change history entry.
     write_file(
@@ -185,7 +271,8 @@ fn watcher_records_file_diffs_against_baseline_and_prunes_90_days_1000_lines() {
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(lines.len(), 1);
+    assert_eq!(lines.len(), 2);
+    let lines = &lines[1..];
     assert_eq!(lines[0]["by"], "file-change");
     assert_eq!(lines[0]["file"], "profile.md");
     assert_eq!(
@@ -207,8 +294,8 @@ fn watcher_records_file_diffs_against_baseline_and_prunes_90_days_1000_lines() {
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(after_restart.len(), 2);
-    assert_eq!(after_restart[1]["file"], "topics/life.md");
+    assert_eq!(after_restart.len(), 3);
+    assert_eq!(after_restart[2]["file"], "topics/life.md");
 
     // Pruning: >90 days dropped and >1000 lines capped to 1000.
     let now_us = 1_800_000_000_000_000i64;
@@ -285,27 +372,31 @@ fn keepygaga_prefill_runs_only_when_memory_absent_and_validates_target_dir() {
         Some(vault_mem.as_path())
     );
 
-    // Fresh data dir with no Keepygaga config sets root = null (defaults to ~/.agentnave-bots).
+    // Fresh data dir with no Keepygaga config sets root = null (defaults to ~/.agentnave-memory).
     let data2 = base.join("data2");
     ensure_initialized_with(&data2, &home, || None);
     assert_eq!(
         crate::settings::read(&data2).unwrap().unwrap()["memory"]["root"],
         Value::Null
     );
-    assert_eq!(effective_root(&data2, &home), home.join(".agentnave-bots"));
+    assert_eq!(
+        effective_root(&data2, &home),
+        home.join(".agentnave-memory")
+    );
 }
 
 #[test]
-fn relocate_copies_and_verifies_including_bots_rejects_nonempty_and_keeps_old_dir() {
+fn relocate_copies_and_verifies_general_memory_only_rejects_nonempty_and_keeps_old_dir() {
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();
     let home = base.join("home");
     let data = base.join("data");
-    let old_root = home.join(".agentnave-bots");
+    let old_root = home.join(".agentnave-memory");
     write_file(&old_root.join("profile.md"), "- [stated] 记住这点\n");
-    write_file(&old_root.join("topics/tech.md"), "Rust\n");
-    write_file(&old_root.join("bots/steward/PROFILE.md"), "总管档案\n");
-    write_file(&old_root.join("bots/steward/logs/2026-12.md"), "日志\n");
+    write_file(&old_root.join("work.md"), "Rust\n");
+    write_file(&old_root.join("work/projects.md"), "- agentnave\n");
+    let bot_home = crate::bots::store::bot_dir(&home, "steward");
+    write_file(&bot_home.join("PROFILE.md"), "总管档案\n");
 
     let nonempty = base.join("nonempty");
     write_file(&nonempty.join("existing.txt"), "keep");
@@ -316,15 +407,19 @@ fn relocate_copies_and_verifies_including_bots_rejects_nonempty_and_keeps_old_di
     let target = base.join("new-memory");
     fs::create_dir_all(&target).unwrap();
     let outcome = relocate::relocate(&data, &home, &target.display().to_string()).unwrap();
-    assert_eq!(outcome.copied_files, 4);
+    assert_eq!(outcome.copied_files, 3);
     assert_eq!(effective_root(&data, &home), target);
-    // Target has every file including bots/, and old_root is preserved intact.
     assert_eq!(
-        fs::read_to_string(target.join("bots/steward/logs/2026-12.md")).unwrap(),
-        "日志\n"
+        fs::read_to_string(target.join("work/projects.md")).unwrap(),
+        "- agentnave\n"
     );
     assert!(old_root.join("profile.md").is_file());
-    assert!(old_root.join("bots/steward/PROFILE.md").is_file());
+    // Bot homes stay where they are and never land in the new root.
+    assert!(!target.join("bots").exists() && !target.join("steward").exists());
+    assert_eq!(
+        fs::read_to_string(bot_home.join("PROFILE.md")).unwrap(),
+        "总管档案\n"
+    );
 }
 
 #[test]
@@ -332,7 +427,7 @@ fn http_memory_endpoints_sync_switches_permissions_and_rules_without_touching_ho
     let (_temp, mut hosts) = fixture_hosts();
     let home = hosts.context.home.clone();
     let data = hosts.context.data.clone();
-    let mem_root = home.join(".agentnave-bots");
+    let mem_root = home.join(".agentnave-memory");
     write_file(&mem_root.join("profile.md"), "- [stated] 测试用户\n");
 
     // Set up fake claude, grok, codex, zcode CLIs & connect them.
@@ -474,7 +569,7 @@ fn clean_accounts_carry_memory_block_and_write_access_only_while_a_bot_uses_them
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();
     let (home, data) = (base.join("home"), base.join("data"));
-    let mem_root = home.join(".agentnave-bots");
+    let mem_root = home.join(".agentnave-memory");
     write_file(&mem_root.join("profile.md"), "- [stated] 测试用户\n");
     let accounts = home.join(".agentnave-accounts");
     let (claude, codex, agy, idle) = (
