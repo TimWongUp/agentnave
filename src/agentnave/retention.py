@@ -369,8 +369,13 @@ def _score_is_active(status_path: Path) -> bool:
     return isinstance(pid, int) and not isinstance(pid, bool) and is_pid_alive(pid)
 
 
+# A task's status, results and write-once check metadata expire together (ADR-0149 §4).
+_SCORE_FILE = re.compile(r"(score-[0-9a-f]{12})(?:\.json|\.jsonl|\.checks\.json)")
+
+
 def _sweep_scores(root: Path, now: float, days: int | None, stopped: Callable[[], bool]) -> int:
-    """Delete expired score result/status pairs under data_root/scores (ADR-0046, ADR-0149)."""
+    """Delete expired score status, result and check files under data_root/scores (ADR-0046,
+    ADR-0149)."""
     if days is None:
         return 0
     scores_dir = root / SCORES_DIR
@@ -379,9 +384,9 @@ def _sweep_scores(root: Path, now: float, days: int | None, stopped: Callable[[]
     cutoff = now - days * _INTERVAL
     groups: dict[str, list[Path]] = {}
     for entry in sorted(scores_dir.iterdir()):
-        if entry.suffix not in (".json", ".jsonl"):
+        if (match := _SCORE_FILE.fullmatch(entry.name)) is None:
             continue
-        groups.setdefault(entry.stem, []).append(entry)
+        groups.setdefault(match[1], []).append(entry)
     removed = 0
     for score_id, paths in groups.items():
         if stopped():
