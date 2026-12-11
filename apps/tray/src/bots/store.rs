@@ -90,9 +90,9 @@ pub(crate) fn bot_home(bots_root: &Path, id: &str) -> PathBuf {
     bots_root.join(id)
 }
 
-/// The Bot home for a user home directory.
-pub(crate) fn bot_dir(home: &Path, id: &str) -> PathBuf {
-    bot_home(&default_bots_root_in(home), id)
+/// The Bot's home for a user home directory, its legacy `dir` included.
+pub(crate) fn bot_dir(home: &Path, bot: &BotConfig) -> PathBuf {
+    bot.home(&default_bots_root_in(home))
 }
 
 pub(crate) fn plain_entry(meta: &fs::Metadata) -> bool {
@@ -484,7 +484,7 @@ fn read_log_facts(target_dir: &Path) -> Vec<Value> {
 }
 
 pub(crate) fn bot_view(bot: &BotConfig, bots_root: &Path) -> Value {
-    let home = bot_home(bots_root, &bot.id);
+    let home = bot.home(bots_root);
     let dir = home.as_path();
     let dir_exists = plain_dir(dir);
     let persona_filename = bot.provider.persona_filename();
@@ -498,6 +498,7 @@ pub(crate) fn bot_view(bot: &BotConfig, bots_root: &Path) -> Value {
         "model": bot.model,
         "effort": bot.effort,
         "dir": dir.display().to_string(),
+        "legacy_dir": bot.legacy_dir.is_some(),
         "profile_limit_bytes": bot.profile_limit_bytes,
         "log_window_bytes": bot.log_window_bytes,
         "references": bot.references,
@@ -541,7 +542,7 @@ fn seat_matches_room_config(
         return false;
     }
     let seat_bot_dir = seat["bot_dir"].as_str().unwrap_or_default();
-    if !dirs_same(Path::new(seat_bot_dir), &bot_home(bots_root, &bot.id)) {
+    if !dirs_same(Path::new(seat_bot_dir), &bot.home(bots_root)) {
         return false;
     }
     let opts = seat.get("provider_options").and_then(Value::as_object);
@@ -566,7 +567,7 @@ fn conversation_matches_room(
     let Some(first_bot) = room.bots.first().and_then(|id| bots_by_id.get(id.as_str())) else {
         return false;
     };
-    let first_home = bot_home(bots_root, &first_bot.id);
+    let first_home = first_bot.home(bots_root);
     let expected_cwd = room.cwd.as_deref().map_or(first_home.as_path(), Path::new);
     let mut seen = HashSet::new();
     for seat in seats {
@@ -889,10 +890,18 @@ pub(crate) fn save_bot(root: &Path, home: &Path, payload: &Value) -> Result<Valu
     };
 
     let bots_root = default_bots_root_in(home);
-    let dir_buf = bot_home(&bots_root, &id);
-    let dir_path = dir_buf.as_path();
-    let previous_home = renamed_home(&bots_root, home, original_id.as_deref(), &id)?;
     let legacy_dir = existing_pos.and_then(|pos| file.bots[pos].legacy_dir.clone());
+    // A Bot still in its legacy `dir` keeps that home across edits and renames until the
+    // start-up migration moves it; the fixed place stays free for that move.
+    let dir_buf = legacy_dir
+        .as_deref()
+        .map_or_else(|| bot_home(&bots_root, &id), PathBuf::from);
+    let dir_path = dir_buf.as_path();
+    let previous_home = if legacy_dir.is_some() {
+        None
+    } else {
+        renamed_home(&bots_root, home, original_id.as_deref(), &id)?
+    };
     let own: Vec<&str> = [Some(id.as_str()), original_id.as_deref()]
         .into_iter()
         .flatten()
@@ -1091,7 +1100,10 @@ pub(crate) fn delete_bot(
         return Err(err);
     }
 
-    if remove_dir && let Some(target) = deletable_bot_dir(&default_bots_root_in(home), &removed.id)
+    // A legacy `dir` lies outside `~/.agentnave-bots` and is never deleted.
+    if remove_dir
+        && removed.legacy_dir.is_none()
+        && let Some(target) = deletable_bot_dir(&default_bots_root_in(home), &removed.id)
     {
         fs::remove_dir_all(&target)
             .map_err(|err| StoreError::internal(format!("无法删除 Bot 目录：{err}")))?;
@@ -1271,7 +1283,7 @@ pub(crate) fn read_memory_overview(
         return Err(StoreError::bad_request("缺少 bot 参数"));
     }
     let bot = find_bot(root, bot_id)?;
-    let target_dir = bot_dir(home, &bot.id);
+    let target_dir = bot_dir(home, &bot);
     check_no_escaping_symlinks(&target_dir, home).map_err(StoreError::bad_request)?;
     let profile_raw = read_regular_bytes(&target_dir, &["PROFILE.md"]).unwrap_or_default();
     Ok(json!({
@@ -1303,7 +1315,7 @@ pub(crate) fn recall_local(
     if words.is_empty() || limit == 0 {
         return Ok(Vec::new());
     }
-    let private = bot_dir(home, &bot.id);
+    let private = bot_dir(home, &bot);
     check_no_escaping_symlinks(&private, home).map_err(StoreError::bad_request)?;
     let mut matches: Vec<(String, Value)> = Vec::new();
     for path in log_paths(&private).into_iter().rev() {

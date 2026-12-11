@@ -12,6 +12,7 @@ mod tests;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 pub use client::{BotRuntime, shutdown};
 pub(crate) use request::request;
@@ -101,8 +102,8 @@ pub struct BotConfig {
     #[serde(default, rename = "memory", skip_serializing)]
     pub retired_memory: Option<Value>,
     /// A pre-ADR-0152 home folder, kept only until the start-up migration moves it into
-    /// `<memory root>/bots/<id>`; a failed move keeps it so the next start retries. Never read
-    /// as the Bot's home.
+    /// `~/.agentnave-bots/<id>`; a failed move keeps it so the next start retries. Until then it
+    /// is the Bot's home for the tray and the service alike.
     #[serde(default, rename = "dir", skip_serializing_if = "Option::is_none")]
     pub legacy_dir: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -113,6 +114,16 @@ pub struct BotConfig {
     pub references: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub team: Vec<BotTeamMember>,
+}
+
+impl BotConfig {
+    /// This Bot's home: its legacy `dir` until the start-up migration moves it, else
+    /// `<bots_root>/<id>` (ADR-0152 §1).
+    pub(crate) fn home(&self, bots_root: &Path) -> PathBuf {
+        self.legacy_dir
+            .as_deref()
+            .map_or_else(|| store::bot_home(bots_root, &self.id), PathBuf::from)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

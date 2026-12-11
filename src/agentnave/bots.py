@@ -146,17 +146,18 @@ class BotConfig(_BotDocument):
     log_window_bytes: MemoryLimit | None = None
     references: list[Nonblank] = Field(default_factory=list, max_length=32)
     team: list[BotTeamMember] = Field(default_factory=lambda: list[BotTeamMember](), max_length=32)
+    # A pre-ADR-0152 home the App has not moved to ~/.agentnave-bots/<id> yet: until it does,
+    # this folder stays the Bot's home (ADR-0152 §1).
+    dir: str | None = None
 
     @model_validator(mode="before")
     @classmethod
     def drop_legacy_fields(cls, value: object) -> object:
-        # The App moves each Bot out of its legacy `dir` on start (ADR-0152); until then the
-        # field is read and ignored, since every Bot home is <memory root>/bots/<id>. The
-        # per-Bot `memory` switch ADR-0152 dropped is read and ignored the same way.
+        # The per-Bot `memory` switch ADR-0152 dropped is read and ignored.
         if not isinstance(value, dict):
             return value
         fields = cast(dict[str, object], value)
-        return {key: item for key, item in fields.items() if key not in {"dir", "memory"}}
+        return {key: item for key, item in fields.items() if key != "memory"}
 
     @field_validator("description")
     @classmethod
@@ -178,7 +179,10 @@ class BotConfig(_BotDocument):
         return self
 
     def local_dir(self) -> Path:
-        """This Bot's home: always ~/.agentnave-bots/<id>, outside the memory root (ADR-0152)."""
+        """This Bot's home: its legacy `dir` until the App moves it, else ~/.agentnave-bots/<id>,
+        outside the memory root (ADR-0152)."""
+        if self.dir is not None:
+            return Path(self.dir)
         return default_bots_root() / self.id
 
 

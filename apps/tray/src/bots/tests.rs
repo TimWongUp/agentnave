@@ -1798,6 +1798,14 @@ fn legacy_bot_dirs_move_to_the_fixed_bot_root_once() {
     // A second start moves nothing new and keeps retrying the rest.
     let again = legacy_dirs(&root, &home).unwrap();
     assert_eq!(again.len(), 2);
+
+    // Until it moves, a blocked Bot's home is still its legacy `dir`.
+    let state = super::store::list_state_with(&root, &home, json!({}));
+    assert_eq!(state["bots"][1]["dir"], taken_old.display().to_string());
+    assert_eq!(state["bots"][1]["legacy_dir"], true);
+    assert_eq!(state["bots"][0]["legacy_dir"], false);
+    let overview = super::store::read_memory_overview(&root, &home, "taken").unwrap();
+    assert_eq!(overview["dir"], taken_old.display().to_string());
 }
 
 #[cfg(unix)]

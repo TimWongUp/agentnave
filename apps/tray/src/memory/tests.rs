@@ -500,7 +500,8 @@ fn relocate_copies_and_verifies_general_memory_only_rejects_nonempty_and_keeps_o
     write_file(&old_root.join("profile.md"), "- [stated] 记住这点\n");
     write_file(&old_root.join("work.md"), "Rust\n");
     write_file(&old_root.join("work/projects.md"), "- agentnave\n");
-    let bot_home = crate::bots::store::bot_dir(&home, "steward");
+    let bot_home =
+        crate::bots::store::bot_home(&crate::bots::store::default_bots_root_in(&home), "steward");
     write_file(&bot_home.join("PROFILE.md"), "总管档案\n");
 
     let nonempty = base.join("nonempty");

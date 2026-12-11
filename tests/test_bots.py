@@ -219,7 +219,13 @@ def test_memory_proposals_in_opening_and_multiline_label() -> None:
     assert extract_memory_proposals("完成了\n\nMemory: second paragraph") == []
 
 
-def test_legacy_dir_is_ignored_and_homes_stay_out_of_the_memory_root(tmp_path: Path) -> None:
+def test_legacy_dir_stays_the_home_until_moved_and_homes_stay_out_of_the_memory_root(
+    tmp_path: Path,
+) -> None:
+    from datetime import UTC, datetime
+
+    from agentnave.bot_memory import apply_memory_proposals
+
     legacy = {
         "id": "alpha",
         "description": "Test",
@@ -227,21 +233,40 @@ def test_legacy_dir_is_ignored_and_homes_stay_out_of_the_memory_root(tmp_path: P
         "account": "clean-1",
         "model": "claude-opus-5-5",
     }
-    # The App drops each Bot's own `dir` after moving it; until then any value is ignored, and
-    # so is the per-Bot `memory` switch ADR-0152 dropped.
+    old_home = tmp_path / "old" / "alpha"
+    # Until the App moves a Bot out of its own `dir`, that folder stays its home; the per-Bot
+    # `memory` switch ADR-0152 dropped is read and ignored.
     document = BotsFile.model_validate(
         {
             "version": 1,
             "bots": [
-                legacy | {"dir": "/tmp/bots/_shared"},
-                legacy | {"id": "beta", "dir": "/tmp/bots/_shared", "memory": False},
+                legacy | {"dir": str(old_home)},
+                legacy | {"id": "beta", "memory": False},
             ],
         }
     )
     alpha, beta = document.bots
-    assert "dir" not in alpha.model_dump() and "memory" not in beta.model_dump()
+    assert alpha.model_dump()["dir"] == str(old_home) and "memory" not in beta.model_dump()
+    assert alpha.local_dir() == old_home
+    assert beta.local_dir() == tmp_path / ".agentnave-bots" / "beta"
+
+    # Dispatch reads the persona and memory from the legacy folder, and writes land there too.
+    (old_home / "logs").mkdir(parents=True)
+    (old_home / "CLAUDE.md").write_text("旧人设", encoding="utf-8")
+    (old_home / "PROFILE.md").write_text("旧档案", encoding="utf-8")
+    context = build_bot_context(alpha, persona_filename="CLAUDE.md")
+    assert "旧人设" in context and "旧档案" in context
     data = Path(os.environ["AGENTNAVE_DATA_DIR"])
-    assert alpha.local_dir() == tmp_path / ".agentnave-bots" / "alpha"
+    apply_memory_proposals(
+        alpha,
+        [MemoryProposal("log", "write", "旧目录里的新记忆")],
+        by="task:t",
+        data_root=data,
+        now=datetime(2026, 11, 1, tzinfo=UTC),
+    )
+    assert "旧目录里的新记忆" in (old_home / "logs" / "2026-11.md").read_text(encoding="utf-8")
+    assert not (tmp_path / ".agentnave-bots" / "alpha").exists()
+
     assert memory_root() == tmp_path / ".agentnave-memory"
     data.mkdir(parents=True, exist_ok=True)
     root = tmp_path / "memory"
@@ -250,7 +275,6 @@ def test_legacy_dir_is_ignored_and_homes_stay_out_of_the_memory_root(tmp_path: P
         encoding="utf-8",
     )
     assert memory_root() == root
-    assert beta.local_dir() == tmp_path / ".agentnave-bots" / "beta"
 
 
 def test_resolve_within_dir_rejects_symlinked_root_and_ancestor(tmp_path: Path) -> None:
