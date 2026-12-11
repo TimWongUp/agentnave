@@ -2,7 +2,7 @@ use super::l0::write_bytes_atomic;
 use crate::bots::store::{plain_dir, plain_entry, plain_file};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -13,6 +13,8 @@ const BASELINE_FILE: &str = "baseline.json";
 pub const HISTORY_DAYS: i64 = 90;
 pub const HISTORY_MAX_LINES: usize = 1000;
 const DP_MAX_LINES: usize = 2500;
+/// Pages larger than this stay out of the baseline and the change history.
+pub const MAX_TRACKED_BYTES: u64 = 256 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FileSig {
@@ -75,11 +77,17 @@ pub(crate) fn scan_signatures(memory_root: &Path) -> BTreeMap<String, FileSig> {
     sigs
 }
 
-/// Read all watched `.md` file contents under `memory_root` (matching `scan_signatures`).
-pub(crate) fn read_contents(memory_root: &Path) -> BTreeMap<String, String> {
+/// Read all watched `.md` file contents under `memory_root` (matching `scan_signatures`), except
+/// pages over `MAX_TRACKED_BYTES`, whose relative paths come back separately.
+pub(crate) fn read_contents(memory_root: &Path) -> (BTreeMap<String, String>, BTreeSet<String>) {
     let sigs = scan_signatures(memory_root);
     let mut out = BTreeMap::new();
-    for rel in sigs.keys() {
+    let mut oversized = BTreeSet::new();
+    for (rel, sig) in &sigs {
+        if sig.size > MAX_TRACKED_BYTES {
+            oversized.insert(rel.clone());
+            continue;
+        }
         let full = rel
             .split('/')
             .fold(memory_root.to_path_buf(), |p, part| p.join(part));
@@ -89,7 +97,7 @@ pub(crate) fn read_contents(memory_root: &Path) -> BTreeMap<String, String> {
             out.insert(rel.clone(), text);
         }
     }
-    out
+    (out, oversized)
 }
 
 fn non_blank_lines(text: &str) -> Vec<&str> {

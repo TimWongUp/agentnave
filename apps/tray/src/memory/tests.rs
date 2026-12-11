@@ -369,6 +369,41 @@ fn watcher_keeps_the_baseline_until_the_history_append_succeeds() {
     assert!(fs::read_to_string(&log_path).unwrap().contains("三"));
 }
 
+#[test]
+fn pages_over_the_size_cap_stay_out_of_baseline_and_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let data = base.join("data");
+    let home = base.join("home");
+    let root = home.join(".agentnave-memory");
+    write_file(&root.join("profile.md"), "- [stated] 一\n");
+    let big = "- 行\n".repeat(usize::try_from(history::MAX_TRACKED_BYTES).unwrap() / 4);
+    write_file(&root.join("big.md"), &big);
+    let mut watcher = Watcher::new(&data, &home);
+    watcher.startup_sync();
+    assert!(
+        !history::load_baseline(&data)
+            .unwrap()
+            .files
+            .contains_key("big.md")
+    );
+
+    write_file(&root.join("big.md"), &format!("{big}- 新行\n"));
+    assert!(watcher.poll_if_changed());
+    assert!(
+        !data
+            .join(history::HISTORY_DIR)
+            .join(history::GENERAL_LOG)
+            .exists()
+    );
+    assert!(
+        !history::load_baseline(&data)
+            .unwrap()
+            .files
+            .contains_key("big.md")
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn memory_scans_never_follow_links_inside_the_root() {
@@ -386,7 +421,7 @@ fn memory_scans_never_follow_links_inside_the_root() {
     let sigs = history::scan_signatures(&root);
     assert_eq!(sigs.keys().collect::<Vec<_>>(), ["own.md"]);
     assert_eq!(
-        history::read_contents(&root).keys().collect::<Vec<_>>(),
+        history::read_contents(&root).0.keys().collect::<Vec<_>>(),
         ["own.md"]
     );
     let index = l0::collect_index(&root);

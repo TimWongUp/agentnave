@@ -215,7 +215,7 @@ pub(crate) fn relocate(
 
     let mut baseline = history::load_baseline(data_root).unwrap_or_else(|| Baseline {
         root: target_trimmed.to_owned(),
-        files: history::read_contents(target),
+        files: history::read_contents(target).0,
     });
     baseline.root = target_trimmed.to_owned();
     let _ = history::save_baseline(data_root, &baseline);

@@ -189,7 +189,7 @@ pub(crate) fn sync_after_settings_save(
         let new_root = effective_root(data_root, home);
         if new_root != old_root {
             seed_default_pages(&new_root, home);
-            let contents = history::read_contents(&new_root);
+            let (contents, _) = history::read_contents(&new_root);
             let _ = history::save_baseline(
                 data_root,
                 &Baseline {
@@ -309,11 +309,13 @@ impl Watcher {
     /// Diff `root` against the persisted baseline and append the changes to `general.jsonl`. The
     /// baseline only advances once the append succeeded, so a failed write is retried next poll.
     fn record_history(&mut self, root: &Path) {
-        let contents = history::read_contents(root);
+        let (contents, oversized) = history::read_contents(root);
         let root_str = root.display().to_string();
-        if let Some(base) = history::load_baseline(&self.data_root)
+        if let Some(mut base) = history::load_baseline(&self.data_root)
             && base.root == root_str
         {
+            // A page that grew past the size cap is not reported as removed.
+            base.files.retain(|rel, _| !oversized.contains(rel));
             let diffs = history::diff_file_maps(&base.files, &contents);
             if diffs.is_empty() {
                 self.history_pending = false;
