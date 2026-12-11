@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -156,8 +155,10 @@ def _setup_bots_fixture(
     beta_dir = bots_root / "bots" / "beta"
     alpha_dir.mkdir(parents=True)
     beta_dir.mkdir(parents=True)
-    # The user's shared memory (L0) the App writes, read by runs while the boss host's switch is on.
-    (data_dir / "memory-l0.md").write_text("- 称呼用户 Tim\n", encoding="utf-8")
+    # A general memory page every Bot can recall (ADR-0151); runs never carry it.
+    (bots_root / "status.md").write_text(
+        "- [stated] 用户每周五看周报 [2026-12-01]\n", encoding="utf-8"
+    )
     (data_dir / "settings.json").write_text(
         json.dumps({"version": 1, "memory": {"apps": {"claude": True}}}), encoding="utf-8"
     )
@@ -202,7 +203,6 @@ def _setup_bots_fixture(
                     "title": "单聊架构师",
                     "bots": ["alpha"],
                     "cwd": str(work_dir),
-                    "access": "read",
                 },
                 {
                     "id": "team-room",
@@ -211,7 +211,6 @@ def _setup_bots_fixture(
                     "bots": ["alpha", "beta"],
                     "lead_bot": "alpha",
                     "cwd": str(work_dir),
-                    "access": "read",
                 },
                 {
                     "id": "no-lead-room",
@@ -219,7 +218,6 @@ def _setup_bots_fixture(
                     "title": "无主管群",
                     "bots": ["alpha", "beta"],
                     "cwd": str(work_dir),
-                    "access": "read",
                 },
             ],
         }
@@ -490,8 +488,6 @@ async def test_start_bot_e2e_context_memory_resume_and_isolation(
         assert update["status"] == "succeeded"
         assert update["bot"] == "alpha"
         warnings = update.get("warnings", [])
-        # A task handed out by the boss never writes the user's shared memory.
-        assert any("dropped 2 记忆[全局]" in str(w) for w in warnings)
         assert any("sensitive" in str(w).lower() for w in warnings)
 
         # Verify fake CLI received clean CLAUDE_CONFIG_DIR and bot_context materials.
@@ -504,12 +500,15 @@ async def test_start_bot_e2e_context_memory_resume_and_isolation(
         assert traces[0]["config_dir"] == str(clean_dir)
         assert traces[0]["has_bot_materials"] is True
         assert "ALPHA_PERSONA" in traces[0]["head"]
-        assert "称呼用户 Tim" in traces[0]["head"] and "<user_memory>" in traces[0]["head"]
+        # The user's shared memory sits in the account's global rules, never in the request.
+        assert (
+            "用户每周五看周报" not in traces[0]["head"] and "<user_memory>" not in traces[0]["head"]
+        )
         assert "not a conversation with me" in traces[0]["head"]
         assert "输出先给结论" in traces[0]["head"]
         assert "recall-memory" in traces[0]["head"]
 
-        # Verify private log written at once, the global line dropped, secret blocked.
+        # Verify private log written at once, `[全局]` lines ignored, secret blocked.
         alpha_facts = list_log_facts(bots_root / "bots" / "alpha")
         assert any("uv 管理环境" in f["text"] for f in alpha_facts)
         assert not any("sk-supersecret" in f["text"] for f in alpha_facts)
@@ -684,16 +683,13 @@ async def test_bot_rooms_on_demand_pass_retention_and_memory_actions(
         assert seats_by_id["beta"]["skipped"] is True
         assert "output" not in seats_by_id["beta"]
         assert seats_by_id["alpha"]["status"] == "succeeded"
-        # A turn the user started in a room takes the 记忆[全局] log line into the inbox as
-        # [stated]; the global profile line is dropped with a note.
-        inbox = (bots_root / "inbox.md").read_text(encoding="utf-8")
-        assert re.fullmatch(r"- \[stated\] 用户每周五看周报 \[\d{4}-\d{2}-\d{2}\]\n", inbox)
-        assert "中文短句汇报" not in inbox
+        # The service no longer collects general memory: a room Bot edits it directly.
+        assert not (bots_root / "inbox.md").exists()
         # A room turn is the user's own conversation: no handed-out note.
         alpha_r3 = [t for t in _traces(trace_file) if "WRITE_MEMORIES" in t["task"]]
         assert alpha_r3 and all("not a conversation with me" not in t["head"] for t in alpha_r3)
         first_turn = [t for t in _traces(trace_file) if "第一条讨论主题" in t["task"]]
-        assert "<user_memory>" in first_turn[0]["head"]
+        assert "<user_memory>" not in first_turn[0]["head"]
 
         # Verify beta actually caught up on '第一条讨论主题' in r2.
         traces = [
@@ -757,8 +753,9 @@ async def test_bot_rooms_on_demand_pass_retention_and_memory_actions(
                 )
             ).structured_content
         )
+        # Every Bot recalls the general memory (ADR-0151): no per-Bot switch, no host switch.
         assert [(m["scope"], m.get("file")) for m in recalled["matches"]] == [
-            ("general", "inbox.md")
+            ("general", "status.md")
         ]
         for retired in ("resolve_pending", "promote_to_shared", "start_dream", "apply_dream"):
             gone = await client.call_tool("bot_memory_action", {"action": retired, "bot": "alpha"})
@@ -779,8 +776,8 @@ async def test_bot_rooms_on_demand_pass_retention_and_memory_actions(
             ).structured_content
         )
         assert imp["bot"] == "alpha"
-        # An import writes only the Bot's private memory: its 记忆[全局] lines are dropped.
-        assert "开始维护 AgentNave" not in (bots_root / "inbox.md").read_text(encoding="utf-8")
+        # An import writes only the Bot's private memory: its `[全局]` lines are ignored.
+        assert not (bots_root / "inbox.md").exists()
 
     # 5) Retention cleanup must never delete bot-room conversations even if old.
     import sqlite3
@@ -1209,11 +1206,10 @@ async def test_room_config_change_rejected_on_stale_conversation_and_bot_home_is
     )
     (data_dir / "bots.json").write_text(json.dumps(bots_doc), encoding="utf-8")
 
-    # Switch dm-alpha to write first, open conversation, then switch to read and verify stale conv rejected.
+    # Open a conversation, then move dm-alpha's folder and verify the stale conv is rejected.
     rooms_doc = json.loads((data_dir / "bot-rooms.json").read_text(encoding="utf-8"))
     for room in rooms_doc["rooms"]:
         if room["id"] == "dm-alpha":
-            room["access"] = "write"
             room["cwd"] = str(work_dir)
     (data_dir / "bot-rooms.json").write_text(json.dumps(rooms_doc), encoding="utf-8")
 
@@ -1230,9 +1226,11 @@ async def test_room_config_change_rejected_on_stale_conversation_and_bot_home_is
         assert not first.is_error
         group_id = str(_payload(first.structured_content)["group_id"])
 
+        moved_dir = tmp_path / "moved-room"
+        moved_dir.mkdir()
         for room in rooms_doc["rooms"]:
             if room["id"] == "dm-alpha":
-                room["access"] = "read"
+                room["cwd"] = str(moved_dir)
         (data_dir / "bot-rooms.json").write_text(json.dumps(rooms_doc), encoding="utf-8")
 
         stale = await client.call_tool(
@@ -1248,7 +1246,7 @@ async def test_room_config_change_rejected_on_stale_conversation_and_bot_home_is
         assert stale.is_error
         assert "configuration changed" in str(stale.content).lower()
 
-        # Starting fresh without stale conversation_id succeeds with the updated read-only config.
+        # Starting fresh without stale conversation_id succeeds with the updated config.
         fresh = await client.call_tool(
             "run_bot_room",
             {

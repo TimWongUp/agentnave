@@ -737,7 +737,9 @@ class Conversations(ConversationStore):
             task = next((item for item in record.state.tasks if item.id == location[1]), None)
             if task is not None and task.access == "write":
                 found.append(listing.cwd)
-        # Write seats of running rounds, such as a bot room seat sleeping on its children.
+        # Write seats of running rounds, such as a bot room seat sleeping on its children. A
+        # Bot room seat has no read/write setting and runs on the Bot's own permission tier, so
+        # it always counts as a writer (ADR-0151).
         for round_ in list(self._rounds.values()):
             if round_.finished:
                 continue
@@ -748,7 +750,11 @@ class Conversations(ConversationStore):
                 continue
             for run in round_.runs:
                 seat = round_.group.seats.get(run.seat_id)
-                if run.status == "running" and seat is not None and seat.access == "write":
+                if (
+                    run.status == "running"
+                    and seat is not None
+                    and (seat.access == "write" or seat.room_id is not None)
+                ):
                     found.append(seat.cwd)
         return found
 
@@ -1069,12 +1075,6 @@ class Conversations(ConversationStore):
                     isolation_ref=isolation_ref,
                 )
             request = startup.hold.request
-            # A seat a Bot hands work to reads memory as that Bot does (ADR-0151).
-            switch = self.bot_switch(bot or (lineage.dispatched_by if lineage else None))
-            request = replace(
-                request,
-                memory_context=self.memory_context(request.provider, request.account, switch),
-            )
             if forwarded:
                 request = self._prepare_forward_delivery(
                     startup,
@@ -1602,7 +1602,6 @@ class Conversations(ConversationStore):
                 result.output,
                 self.root,
                 by=_memory_author(task, invocation_id),
-                accept_global=False,  # a task handed out never writes shared memory (ADR-0151)
             )
         return []
 
@@ -1711,7 +1710,6 @@ class Conversations(ConversationStore):
                     result.output,
                     self.root,
                     by=_memory_author(settled_task, invocation_id),
-                    accept_global=False,
                 )
                 if notes:
                     existing = self.settlement_warnings.get(invocation_id)

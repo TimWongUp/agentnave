@@ -83,16 +83,14 @@ def test_private_memory_is_written_directly_with_line_history(
     log = _write(private, "logs/2026-10.md", "# Prose\n- [2026-10-01] [f-00000001] old note\n")
     profile = _write(private, "PROFILE.md", "- keep\n- remove me\n")
     proposals = [
-        MemoryProposal("private", "log", "write", "   first \n useful   fact "),
-        MemoryProposal("private", "log", "write", "first useful fact"),
-        MemoryProposal("private", "profile", "write", "stable role"),
-        MemoryProposal("private", "log", "forget", "f-00000001"),
-        MemoryProposal("private", "profile", "forget", "remove me"),
-        MemoryProposal("private", "log", "write", "password=x"),
+        MemoryProposal("log", "write", "   first \n useful   fact "),
+        MemoryProposal("log", "write", "first useful fact"),
+        MemoryProposal("profile", "write", "stable role"),
+        MemoryProposal("log", "forget", "f-00000001"),
+        MemoryProposal("profile", "forget", "remove me"),
+        MemoryProposal("log", "write", "password=x"),
     ]
-    result = apply_memory_proposals(
-        bot, proposals, by="task:inv-1", accept_global=False, data_root=tmp_path, now=WHEN
-    )
+    result = apply_memory_proposals(bot, proposals, by="task:inv-1", data_root=tmp_path, now=WHEN)
     assert (result.written, result.forgotten, result.duplicates, result.skipped_secrets) == (
         2,
         2,
@@ -121,7 +119,7 @@ def test_private_memory_is_written_directly_with_line_history(
     assert by_file["bots/writer/PROFILE.md"]["removed"] == ["- remove me"]
     # Retrying the same lines changes nothing and records nothing.
     again = apply_memory_proposals(
-        bot, proposals[:3], by="task:inv-2", accept_global=False, data_root=tmp_path, now=WHEN
+        bot, proposals[:3], by="task:inv-2", data_root=tmp_path, now=WHEN
     )
     assert (again.written, again.duplicates) == (0, 3) and len(
         _history(tmp_path, "bot-writer")
@@ -133,9 +131,8 @@ def test_profile_limit_skips_the_entry(bot: BotConfig, tmp_path: Path) -> None:
     profile = _write(small.local_dir(), "PROFILE.md", "档" * 160)
     result = apply_memory_proposals(
         small,
-        [MemoryProposal("private", "profile", "write", "x" * 60)],
+        [MemoryProposal("profile", "write", "x" * 60)],
         by="task:i",
-        accept_global=False,
         data_root=tmp_path,
     )
     assert result.over_limit == 1 and profile.read_text() == "档" * 160
@@ -155,38 +152,13 @@ def test_a_file_changed_after_reading_gives_the_write_up(
     monkeypatch.setattr(bot_memory, "_edit_private", edited_meanwhile)
     result = apply_memory_proposals(
         bot,
-        [MemoryProposal("private", "log", "write", "late fact")],
+        [MemoryProposal("log", "write", "late fact")],
         by="task:i",
-        accept_global=False,
         data_root=tmp_path,
         now=WHEN,
     )
     assert result.conflicts == ["bots/writer/logs/2026-10.md"]
     assert month.read_text() == "user edit\n" and _history(tmp_path, "bot-writer") == []
-
-
-def test_global_lines_reach_the_inbox_only_when_accepted(bot: BotConfig, tmp_path: Path) -> None:
-    proposals = [
-        MemoryProposal("shared", "log", "write", "用户喜欢简短回复"),
-        MemoryProposal("shared", "profile", "write", "dropped profile"),
-        MemoryProposal("shared", "log", "forget", "dropped forget"),
-    ]
-    inbox = memory_root() / "inbox.md"
-    refused = apply_memory_proposals(
-        bot, proposals, by="task:i", accept_global=False, data_root=tmp_path, now=WHEN
-    )
-    assert refused.global_dropped == 3 and not inbox.exists()
-    accepted = apply_memory_proposals(
-        bot, proposals, by="room:r", accept_global=True, data_root=tmp_path, now=WHEN
-    )
-    assert (accepted.inbox_written, accepted.global_dropped) == (1, 2)
-    assert inbox.read_text(encoding="utf-8") == "- [stated] 用户喜欢简短回复 [2026-10-20]\n"
-    # The App watches general memory files itself; the service records no history for them.
-    assert not (tmp_path / "memory-history").exists()
-    apply_memory_proposals(
-        bot, proposals[:1], by="room:r", accept_global=True, data_root=tmp_path, now=WHEN
-    )
-    assert inbox.read_text(encoding="utf-8").count("\n") == 1
 
 
 def test_save_profile_replaces_whole_file_after_comparing(bot: BotConfig, tmp_path: Path) -> None:
@@ -270,9 +242,8 @@ def test_recall_ignores_symlinks(bot: BotConfig, tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="leaves"):
         apply_memory_proposals(
             bot,
-            [MemoryProposal("private", "log", "write", "blocked")],
+            [MemoryProposal("log", "write", "blocked")],
             by="task:i",
-            accept_global=False,
             data_root=tmp_path,
             now=datetime(2026, 11, 1, tzinfo=UTC),
         )
@@ -301,8 +272,8 @@ from agentnave.bots import BotConfig
 from agentnave.bot_memory import apply_memory_proposals
 from agentnave.transport.sections import MemoryProposal
 bot = BotConfig.model_validate_json(sys.argv[1])
-apply_memory_proposals(bot, [MemoryProposal('private', 'log', 'write', sys.argv[2])],
-                       by='task:x', accept_global=False,
+apply_memory_proposals(bot, [MemoryProposal('log', 'write', sys.argv[2])],
+                       by='task:x',
                        data_root=Path(sys.argv[3]), now=datetime.fromisoformat(sys.argv[4]))
 """
 

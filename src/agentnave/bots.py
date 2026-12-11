@@ -142,7 +142,6 @@ class BotConfig(_BotDocument):
     account: Nonblank
     model: Nonblank
     effort: str | None = None
-    memory: bool = True
     profile_limit_bytes: MemoryLimit | None = None
     log_window_bytes: MemoryLimit | None = None
     references: list[Nonblank] = Field(default_factory=list, max_length=32)
@@ -150,13 +149,14 @@ class BotConfig(_BotDocument):
 
     @model_validator(mode="before")
     @classmethod
-    def drop_legacy_dir(cls, value: object) -> object:
+    def drop_legacy_fields(cls, value: object) -> object:
         # The App moves each Bot out of its legacy `dir` on start (ADR-0151); until then the
-        # field is read and ignored, since every Bot home is <memory root>/bots/<id>.
+        # field is read and ignored, since every Bot home is <memory root>/bots/<id>. The
+        # per-Bot `memory` switch ADR-0151 dropped is read and ignored the same way.
         if not isinstance(value, dict):
             return value
         fields = cast(dict[str, object], value)
-        return {key: item for key, item in fields.items() if key != "dir"}
+        return {key: item for key, item in fields.items() if key not in {"dir", "memory"}}
 
     @field_validator("description")
     @classmethod
@@ -200,7 +200,15 @@ class BotRoomConfig(_BotDocument):
     bots: list[Nonblank]
     lead_bot: str | None = None
     cwd: str | None = None
-    access: Literal["read", "write"] = "read"
+
+    @model_validator(mode="before")
+    @classmethod
+    def drop_legacy_access(cls, value: object) -> object:
+        # Rooms have no read/write setting since ADR-0151; an older file's `access` is ignored.
+        if not isinstance(value, dict):
+            return value
+        fields = cast(dict[str, object], value)
+        return {key: item for key, item in fields.items() if key != "access"}
 
     @field_validator("title")
     @classmethod
@@ -535,14 +543,7 @@ def build_bot_context(
     blocks.append(
         "要记住新信息时，在回复最开头单独起行写 `记忆：内容`（记进你自己的日志）；冒号前"
         "可加标签：`[档案]` 改你的档案、`[忘记]` 删旧记忆（写原内容或 `fact_id`）。写入立即"
-        "生效，记成你在任务里学到的，不要写成「用户说的」。"
-        + (
-            "`[全局]` 只用于用户在房间里亲口要你记住的关于用户本人的事，例：`记忆[全局]："
-            "…`；派来的任务里不要用。"
-            if bot.memory
-            else ""
-        )
-        + "没有要记的就不写。"
+        "生效，记成你在任务里学到的，不要写成「用户说的」。没有要记的就不写。"
     )
     dispatching = bool(worker_command and team_entries)
     if worker_command:

@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import re
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
@@ -709,7 +708,6 @@ async def test_bot_room_seat_dispatches_and_wakes_within_its_round(
                         "title": "单聊 lead",
                         "bots": ["lead"],
                         "cwd": str(work),
-                        "access": "read",
                     }
                 ],
             }
@@ -746,13 +744,13 @@ async def test_bot_room_seat_dispatches_and_wakes_within_its_round(
 
 
 @pytest.mark.asyncio
-async def test_room_takes_global_memory_only_from_the_users_own_turn(
+async def test_room_turns_write_no_general_memory_and_only_woken_turns_are_handed_out(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     trace, data, work = _setup(tmp_path, monkeypatch)
     _write_room(data, work)
     monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
-    inbox = tmp_path / ".agentnave-bots" / "inbox.md"
+    memory = tmp_path / ".agentnave-bots"
 
     async def say(plan: dict[str, Any], session: str) -> None:
         result = await client.call_tool(
@@ -767,26 +765,21 @@ async def test_room_takes_global_memory_only_from_the_users_own_turn(
         assert not result.is_error, result.content
 
     async with Client(mcp) as client:
-        # Woken by its child's results, the turn is no longer the user's: its line is dropped.
+        # Woken by its child's results, the turn is no longer the user's: it gets the note.
         await say(
             {"dispatch": [{"target": "solo"}], "then": {"reply": "记忆[全局]：叫醒轮的事"}},
             "tray-wake",
         )
-        assert not inbox.exists()
         first, woken = _one(trace, "lead"), _one(trace, "lead", woken=True)
         assert "not a conversation with me" not in first["head"]
         assert "not a conversation with me" in woken["head"]
         assert "not a conversation with me" in _one(trace, "solo")["head"]
-        # The user's own turn writes its log line to the inbox as [stated].
+        # Even the user's own turn: the service writes no general memory (ADR-0151); the Bot
+        # edits the memory pages itself.
         await say({"reply": "记忆[全局]：用户轮的事"}, "tray-user")
-        assert re.fullmatch(r"- \[stated\] 用户轮的事 \[\d{4}-\d{2}-\d{2}\]\n", inbox.read_text())
-        # With the Bot's memory switch off, even the user's own turn writes nothing global.
-        config = data / "bots.json"
-        document = json.loads(config.read_text(encoding="utf-8"))
-        next(bot for bot in document["bots"] if bot["id"] == "lead")["memory"] = False
-        config.write_text(json.dumps(document), encoding="utf-8")
-        await say({"reply": "记忆[全局]：开关关闭时的事"}, "tray-off")
-        assert "开关关闭" not in inbox.read_text()
+        assert not (memory / "inbox.md").exists()
+        general = [p for p in memory.rglob("*.md") if "bots" not in p.relative_to(memory).parts]
+        assert general == []
 
 
 def test_team_seats_resolve_from_app_seat_files_never_t3(
@@ -886,11 +879,11 @@ def _relay_idle_sync(conversations: Any) -> bool:
 
 
 @pytest.mark.asyncio
-async def test_write_room_seat_counts_as_a_writer_for_its_children(
+async def test_room_seat_counts_as_a_writer_for_its_children(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtimes: list[mcp_runtime.Runtime]
 ) -> None:
     trace, data, work = _setup(tmp_path, monkeypatch)
-    _write_room(data, work, access="write")
+    _write_room(data, work)
     monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
     async with Client(mcp) as client:
         result = await client.call_tool(
@@ -910,7 +903,7 @@ async def test_write_room_seat_counts_as_a_writer_for_its_children(
         assert runtimes[-1].conversations.collab.delegation._nodes == {}  # pyright: ignore[reportPrivateUsage]
 
 
-def _write_room(data: Path, work: Path, *, access: str = "read") -> None:
+def _write_room(data: Path, work: Path) -> None:
     (data / "bot-rooms.json").write_text(
         json.dumps(
             {
@@ -922,7 +915,6 @@ def _write_room(data: Path, work: Path, *, access: str = "read") -> None:
                         "title": "单聊 lead",
                         "bots": ["lead"],
                         "cwd": str(work),
-                        "access": access,
                     }
                 ],
             }

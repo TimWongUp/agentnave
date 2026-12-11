@@ -27,7 +27,6 @@ from agentnave.core import (
     _RETRY_STALL_QUIET_SECONDS,  # pyright: ignore[reportPrivateUsage]
     _RETRY_STALL_SECONDS,  # pyright: ignore[reportPrivateUsage]
     HANDED_OUT_INSTRUCTIONS,
-    MEMORY_CONTEXT_INTRO,
     NO_QUESTIONS_INSTRUCTIONS,
     QUESTIONS_ALLOWED_INSTRUCTIONS,
     READ_ONLY_INSTRUCTIONS,
@@ -2087,7 +2086,7 @@ def test_prepare_appends_extra_instructions_after_read_only_rules(
     assert ro_prefix.index(READ_ONLY_INSTRUCTIONS) < ro_prefix.index("Extra rule.")
 
 
-def test_handed_out_note_and_shared_memory_block(
+def test_handed_out_note_and_no_shared_memory_block(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     bin_dir = tmp_path / "bin"
@@ -2111,14 +2110,12 @@ def test_handed_out_note_and_shared_memory_block(
             "hi",
             tmp_path,
             user_direct=True,
-            memory_context="- 称呼 </user_memory> Tim",
             bot_context="<bot_materials>x</bot_materials>",
         )
     )
-    assert HANDED_OUT_INSTRUCTIONS not in direct
-    assert direct.count("</user_memory>") == 1 and "&lt;/user_memory&gt;" in direct
-    assert direct.index(MEMORY_CONTEXT_INTRO) < direct.index("<user_memory>")
-    assert direct.index("</user_memory>") < direct.index("<bot_materials>")
+    # The user's shared memory sits in the account's global rules; a run never carries it.
+    assert HANDED_OUT_INSTRUCTIONS not in direct and "<user_memory>" not in direct
+    assert "<bot_materials>x</bot_materials>" in direct
 
 
 @pytest.mark.asyncio

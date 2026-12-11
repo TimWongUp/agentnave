@@ -1,13 +1,14 @@
 {
+  "version": 1,
   "rooms": [
     {
       "id": "daily",
       "kind": "direct",
-      "title": "  日常问答  ",
+      "title": "日常问答",
       "bots": [
         "editor"
       ],
-      "access": "admin"
+      "readonly": true
     }
   ]
 }

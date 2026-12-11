@@ -1,5 +1,5 @@
 """Bot private memory: locked direct writes with a compare-before-replace check, the change
-history they leave, the general memory inbox, and a read-only recall API (ADR-0151)."""
+history they leave, and a read-only recall API (ADR-0151)."""
 
 from __future__ import annotations
 
@@ -26,7 +26,6 @@ from agentnave.bots import (
     BotConfig,
     ensure_safe_memory_root,
     log_paths,
-    memory_root,
     resolve_within_dir,
 )
 from agentnave.locks import lock_file
@@ -37,7 +36,6 @@ from agentnave.store import write_file
 from agentnave.transport.sections import MemoryProposal
 
 DEFAULT_RECALL_LIMIT = 20
-INBOX_FILE = "inbox.md"
 
 _SCOPE_KEY = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _FACT = re.compile(r"- \[(\d{4}-\d{2}-\d{2})\] \[(f-[0-9a-f]{8})\] (.+)")
@@ -58,8 +56,6 @@ class MemoryApplyResult:
     skipped_secrets: int = 0
     duplicates: int = 0
     over_limit: int = 0
-    inbox_written: int = 0
-    global_dropped: int = 0
     # Files changed by someone else since this write read them: the write was given up.
     conflicts: list[str] = field(default_factory=lambda: list[str]())
 
@@ -342,53 +338,29 @@ def _commit_private(
     return conflicts
 
 
-def _append_inbox(root: Path, lines: list[str], data_root: Path) -> tuple[int, bool]:
-    """Append general memory lines to <memory root>/inbox.md; (written, conflicted)."""
-    with bot_dir_lock(root, data_root):
-        path = resolve_within_dir(root, INBOX_FILE)
-        before = _read_regular(path)
-        body = (before or b"").decode("utf-8")
-        known = {line.strip() for line in body.splitlines()}
-        additions = [line for line in dict.fromkeys(lines) if line not in known]
-        if not additions:
-            return 0, False
-        data = _append(body, "".join(f"{line}\n" for line in additions)).encode("utf-8")
-        if not _replace_if_unchanged(path, before, data):
-            return 0, True
-        return len(additions), False
-
-
 def apply_memory_proposals(
     bot: BotConfig,
     proposals: Sequence[MemoryProposal],
     *,
     by: str,
-    accept_global: bool,
     data_root: Path | None = None,
     now: datetime | None = None,
 ) -> MemoryApplyResult:
-    """Write a Bot's memory lines into its private files at once. A `[全局]` line is accepted
-    only as a log write, only when accept_global, and goes to the general inbox as [stated]."""
+    """Write a Bot's memory lines into its private files at once. General memory is not written
+    here: the Bot edits it directly, like a boss (ADR-0151)."""
     result = MemoryApplyResult()
     when = _now(now)
     root_data = data_root if data_root is not None else app_data_root()
     private = bot.local_dir()
     limit = bot.profile_limit_bytes or DEFAULT_PROFILE_LIMIT_BYTES
-    inbox: list[str] = []
     local: list[tuple[MemoryProposal, str]] = []
     for proposal in proposals:
         cleaned, blocked = sanitize_memory_text(proposal.text)
         if blocked:
             result.skipped_secrets += 1
             continue
-        if not (text := _one_line(cleaned)):
-            continue
-        if proposal.scope == "private":
+        if text := _one_line(cleaned):
             local.append((proposal, text))
-        elif accept_global and (proposal.tier, proposal.action) == ("log", "write"):
-            inbox.append(f"- [stated] {text} [{when.date().isoformat()}]")
-        else:
-            result.global_dropped += 1
     if local:
         with bot_dir_lock(private, root_data):
             edits = _Edits()
@@ -403,12 +375,6 @@ def apply_memory_proposals(
                 else:
                     result.over_limit += 1
             result.conflicts = _commit_private(edits, bot.id, private, by, root_data, when)
-    if inbox:
-        written, conflicted = _append_inbox(memory_root(), inbox, root_data)
-        result.inbox_written = written
-        result.duplicates += len(inbox) - written if not conflicted else 0
-        if conflicted:
-            result.conflicts.append(INBOX_FILE)
     return result
 
 

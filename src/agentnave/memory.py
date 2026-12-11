@@ -1,5 +1,6 @@
-"""Shared memory contracts with the App (ADR-0151): the L0 block it writes, the line-level
-change history both sides append to, and who reads L0."""
+"""Shared memory contract with the App (ADR-0151): the line-level change history both sides
+append to. The L0 block lives in the accounts' global rules, which the App writes; the service
+neither reads nor carries it."""
 
 from __future__ import annotations
 
@@ -9,47 +10,11 @@ from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from agentnave import accounts
-from agentnave.host import tray_private_client
-from agentnave.members import read_memory_settings
-from agentnave.models import Host
 from agentnave.store import write_file
 
-L0_FILE = "memory-l0.md"
 HISTORY_DIR = "memory-history"
 HISTORY_DAYS = 90
 HISTORY_MAX_LINES = 1000
-
-
-def read_l0(data_root: Path) -> str | None:
-    """The L0 block the App wrote; None when it is missing or blank."""
-    try:
-        text = (data_root / L0_FILE).read_text(encoding="utf-8")
-    except (FileNotFoundError, NotADirectoryError):
-        return None
-    return text.strip() or None
-
-
-def reads_memory(
-    host: Host, *, provider: str, account: str | None, bot_memory: bool | None
-) -> bool:
-    """Whether a run reads L0: only a clean account does. A Bot (or a seat a Bot hands work to)
-    follows that Bot's switch; behind a boss host the host's switch must be on too, while the
-    App's own server has no boss host, so the Bot's switch decides alone."""
-    if bot_memory is False:
-        return False
-    try:
-        found = accounts.resolve(provider, account)
-    except ValueError:
-        return False
-    if found is None or found.kind != "clean":
-        return False
-    if tray_private_client():
-        return bot_memory is True
-    try:
-        return read_memory_settings().app_enabled(host.app_id or host.name or "")
-    except ValueError:
-        return False  # a broken memory section reads as every switch off
 
 
 def record_change(

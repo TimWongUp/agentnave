@@ -577,8 +577,7 @@ def _verify_existing_bot_room(
         expected_cwd = _room_seat_cwd(room, bot)
         expected_options, _ = _bot_provider_options(bot)
         changed = (
-            seat.access != room.access
-            or seat.provider != bot.provider
+            seat.provider != bot.provider
             or seat.account != bot.account
             or dict(seat.provider_options) != expected_options
             or not same_local_path(seat.bot_dir or "", bot.local_dir())
@@ -689,7 +688,6 @@ def _open_bot_room_show(
                 provider_options=options,
                 cwd=seat_cwd,
                 role=bot.name or bot.id,
-                access=room.access,
                 account=bot.account,
                 account_label=accounts.label_of(bot.account),
                 bot_id=bot.id,
@@ -705,7 +703,6 @@ def _open_bot_room_show(
             "cwd": str(seat_cwd),
             "model": bot.model,
             "role": bot.name or bot.id,
-            "access": room.access,
             "defaults_applied": applied,
         }
         if bot.effort is not None:

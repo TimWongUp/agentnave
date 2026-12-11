@@ -21,7 +21,6 @@ from agentnave.bots import (
     resolve_within_dir,
     verify_bot_account,
 )
-from agentnave.members import read_memory_settings
 from agentnave.transport.sections import MemoryProposal, extract_memory_proposals
 
 
@@ -53,7 +52,7 @@ def test_bot_file_readers_and_lookup(tmp_path: Path, monkeypatch: pytest.MonkeyP
     rooms_path.write_text(json.dumps(rooms), encoding="utf-8")
     found = read_bot_rooms(tmp_path)
     assert found is not None
-    assert found.rooms[0].title == "写作" and found.rooms[0].access == "read"
+    assert found.rooms[0].title == "写作"
     for name, read, safe in (
         ("bots.json", read_bots, read_bots_safe),
         ("bot-rooms.json", read_bot_rooms, read_bot_rooms_safe),
@@ -138,20 +137,18 @@ def test_context_uses_adapter_persona_and_bounded_materials(tmp_path: Path) -> N
         assert 0 < len(body.encode("utf-8")) <= limit
     assert "Other persona" not in context and "hidden" not in context
     assert "../recipe.md" in context and "reference file contents" not in context
-    assert "记忆[全局]：" in context and "recall-memory --query" in context
+    # General memory is edited directly, as a boss does (ADR-0151): no `[全局]` marker at all.
+    assert "[全局]" not in context and "recall-memory --query" in context
     # One memory line names the markers; writes take effect at once, with no review queue.
     assert "回复最开头单独起行写 `记忆：内容`" in context
-    assert all(tag in context for tag in ("`[档案]`", "`[全局]`", "`[忘记]`"))
+    assert all(tag in context for tag in ("`[档案]`", "`[忘记]`"))
     assert "写入立即生效" in context and "`fact_id`" in context and "待审" not in context
     assert "Dream" not in context
     # The channel command is written once, with every subcommand this run may use.
     assert context.count("py -m worker") == 1
     assert "- `ask " in context and "fetch-ref" in context and "dispatch" not in context
-    # With its memory switch off, a Bot is never told about `[全局]`.
-    quiet = build_bot_context(
-        bot.model_copy(update={"memory": False}), persona_filename=None, worker_command="py -m w"
-    )
-    assert "<persona>" not in quiet and "[全局]" not in quiet and "记忆：" in quiet
+    quiet = build_bot_context(bot, persona_filename=None, worker_command="py -m w")
+    assert "<persona>" not in quiet and "记忆：" in quiet
     assert "py -m w" in quiet and "milestone" in quiet
 
 
@@ -180,12 +177,12 @@ def test_memory_proposals_use_full_delivery_head(heading: str) -> None:
 结论：已完成。
 
 记忆：{long_fact}
-Memory[shared][profile]: shared fact
-Memory[private][forget]: f-00000001
+Memory[profile]: profile fact
+Memory[forget]: f-00000001
 
   ### 记忆
-- [全局][档案] 使用中文
-* [私域][日志] 完成整理
+- [档案] 使用中文
+* [日志] 完成整理
 
 ```markdown
 记忆：文档示例，不写入
@@ -194,24 +191,27 @@ Memory[private][forget]: f-00000001
 记忆：这一节不写入
 """
     assert extract_memory_proposals(text) == [
-        MemoryProposal("private", "log", "write", long_fact),
-        MemoryProposal("shared", "profile", "write", "shared fact"),
-        MemoryProposal("private", "log", "forget", "f-00000001"),
-        MemoryProposal("shared", "profile", "write", "使用中文"),
-        MemoryProposal("private", "log", "write", "完成整理"),
+        MemoryProposal("log", "write", long_fact),
+        MemoryProposal("profile", "write", "profile fact"),
+        MemoryProposal("log", "forget", "f-00000001"),
+        MemoryProposal("profile", "write", "使用中文"),
+        MemoryProposal("log", "write", "完成整理"),
     ]
 
 
 def test_memory_proposals_in_opening_and_multiline_label() -> None:
     assert extract_memory_proposals(
-        "Done.\n记忆[日志]：\n- 第一项\n* [全局] 第二项\n\n正文\nMemory: not a proposal"
+        "Done.\n记忆[日志]：\n- 第一项\n* [忘记] 第二项\n\n正文\nMemory: not a proposal"
     ) == [
-        MemoryProposal("private", "log", "write", "第一项"),
-        MemoryProposal("shared", "log", "write", "第二项"),
+        MemoryProposal("log", "write", "第一项"),
+        MemoryProposal("log", "forget", "第二项"),
     ]
+    # ADR-0151 dropped `记忆[全局]`: Bots edit general memory directly, so the service takes no
+    # such line, nor the old scope tags, as a memory write at all.
     assert (
         extract_memory_proposals(
-            "## Summary\n记忆[全局][private]：冲突\nMemory[unknown]: typo\n\n## Memory\n- Another section"
+            "## Summary\n记忆[全局]：用户喜欢简短回复\nMemory[shared]: x\n记忆[私域]：y\n"
+            "Memory[unknown]: typo\n\n## Memory\n- Another section"
         )
         == []
     )
@@ -226,7 +226,8 @@ def test_legacy_dir_is_ignored_and_homes_follow_the_memory_root(tmp_path: Path) 
         "account": "clean-1",
         "model": "claude-opus-5-5",
     }
-    # The App drops each Bot's own `dir` after moving it; until then any value is ignored.
+    # The App drops each Bot's own `dir` after moving it; until then any value is ignored, and
+    # so is the per-Bot `memory` switch ADR-0151 dropped.
     document = BotsFile.model_validate(
         {
             "version": 1,
@@ -237,8 +238,7 @@ def test_legacy_dir_is_ignored_and_homes_follow_the_memory_root(tmp_path: Path) 
         }
     )
     alpha, beta = document.bots
-    assert alpha.memory is True and beta.memory is False
-    assert "dir" not in alpha.model_dump()
+    assert "dir" not in alpha.model_dump() and "memory" not in beta.model_dump()
     data = Path(os.environ["AGENTNAVE_DATA_DIR"])
     assert alpha.local_dir() == tmp_path / ".agentnave-bots" / "bots" / "alpha"
     data.mkdir(parents=True, exist_ok=True)
@@ -248,8 +248,6 @@ def test_legacy_dir_is_ignored_and_homes_follow_the_memory_root(tmp_path: Path) 
         encoding="utf-8",
     )
     assert beta.local_dir() == root / "bots" / "beta"
-    switches = read_memory_settings()
-    assert switches.app_enabled("claude") and not switches.app_enabled("zcode")
 
 
 def test_resolve_within_dir_rejects_symlinked_root_and_ancestor(tmp_path: Path) -> None:

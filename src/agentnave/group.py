@@ -279,11 +279,6 @@ class Groups:
         self._rounds: dict[str, Round] = {}
         self.on_inbox_change: Callable[[], None] | None = None
 
-    def seat_memory_context(self, seat: GroupSeat) -> str | None:
-        """The user's shared memory a seat reads; the store decides (ADR-0151)."""
-        del seat
-        return None
-
     def open(self, cwd: Path, seats: list[GroupSeat], group_id: str | None = None) -> Group:
         if not cwd.is_absolute() or not cwd.is_dir():
             raise ValueError(f"group cwd must be an existing absolute directory: {cwd}")
@@ -775,10 +770,11 @@ class Groups:
                 seat.cwd,
                 state.session_id,
                 seat.provider_options,
-                read_only=seat.access == "read",
+                # A Bot room has no read/write setting: its Bots run on their own permission
+                # tier (ADR-0151), whatever an older seat saved.
+                read_only=seat.room_id is None and seat.access == "read",
                 account=seat.account,
                 bot_context=seat.bot_context,
-                memory_context=self.seat_memory_context(seat),
                 user_direct=seat.room_id is not None,
             )
             if slot is None:

@@ -29,7 +29,6 @@ from agentnave.follow_up import FollowUpLedger
 from agentnave.group import (
     Group,
     Groups,
-    GroupSeat,
     Round,
     SeatRun,
 )
@@ -41,7 +40,6 @@ from agentnave.host import (
 from agentnave.isolated import ChangeSummary, IsolatedDirs
 from agentnave.isolated.prompts import TaskIsolationInfo
 from agentnave.member_names import meeting_members, seat_identity, task_identity
-from agentnave.memory import read_l0, reads_memory
 from agentnave.models import InvocationResult
 from agentnave.naming import MemberIdentity, MemberName
 from agentnave.native_sessions import boss_key, session_file, session_model
@@ -66,9 +64,7 @@ type Decision = Literal["publish", "private"]
 type Access = Literal["read", "write"]
 
 
-def settle_bot_memory(
-    bot_id: str, output: str, data_root: Path, *, by: str, accept_global: bool
-) -> list[str]:
+def settle_bot_memory(bot_id: str, output: str, data_root: Path, *, by: str) -> list[str]:
     """Write the memory lines a succeeded bot turn put in its delivery header (ADR-0151). The
     Bot's home is derived from the memory root now, never from where its run started."""
     proposals = extract_memory_proposals(output)
@@ -81,9 +77,7 @@ def settle_bot_memory(
     if bot is None:
         return [f"Bot memory update skipped: bot {bot_id!r} is no longer registered in bots.json."]
     try:
-        applied = apply_memory_proposals(
-            bot, proposals, by=by, accept_global=accept_global and bot.memory, data_root=data_root
-        )
+        applied = apply_memory_proposals(bot, proposals, by=by, data_root=data_root)
     except (OSError, TimeoutError, ValueError) as exc:
         return [f"Bot memory update failed ({bot_id}): {exc}"]
     notes: list[str] = []
@@ -99,11 +93,6 @@ def settle_bot_memory(
     if applied.over_limit:
         notes.append(
             f"Bot {bot_id!r} skipped {applied.over_limit} profile entry/entries that would exceed its PROFILE.md limit."
-        )
-    if applied.global_dropped:
-        notes.append(
-            f"Bot {bot_id!r} dropped {applied.global_dropped} 记忆[全局] entry/entries: shared "
-            "memory takes only log lines from a turn the user started in a Bot room."
         )
     return notes
 
@@ -1042,44 +1031,19 @@ class ConversationStore(Groups):
         ):
             seat = round_.group.seats.get(run.seat_id)
             if seat is not None and seat.bot_id:
-                # The request of the run's last turn: a turn woken by children's results is no
-                # longer the user's (bot_delegation), so its 记忆[全局] lines are dropped.
-                request = self.manager.request_of(run.invocation_id) if run.invocation_id else None
                 notes = settle_bot_memory(
                     seat.bot_id,
                     run.result.output,
                     self.root,
                     by=f"room:{seat.room_id or round_.group.id}",
-                    accept_global=request is not None and request.user_direct,
                 )
                 if notes:
                     run.transport_warnings.extend(notes)
 
-    def memory_context(
-        self, provider: str, account: str | None, bot_memory: bool | None
-    ) -> str | None:
-        """The L0 block a run reads, or None (memory.reads_memory)."""
-        if not reads_memory(self.host, provider=provider, account=account, bot_memory=bot_memory):
-            return None
-        return read_l0(self.root)
-
-    def bot_switch(self, bot_id: str | None) -> bool | None:
-        """A Bot's memory switch; None when no Bot is involved, off when it is gone."""
-        if bot_id is None:
-            return None
-        document, _error = read_bots_safe(self.root)
-        found = next((bot for bot in (document.bots if document else ()) if bot.id == bot_id), None)
-        return found.memory if found is not None else False
-
-    def seat_memory_context(self, seat: GroupSeat) -> str | None:
-        return self.memory_context(seat.provider, seat.account, self.bot_switch(seat.bot_id))
-
-    def bot_memory_dirs(self, bot: BotConfig) -> tuple[Path, Path | None]:
-        """A Bot run's recall scope: its home, plus the general memory when it reads memory."""
-        reads = reads_memory(
-            self.host, provider=bot.provider, account=bot.account, bot_memory=bot.memory
-        )
-        return bot.local_dir(), memory_root() if reads else None
+    def bot_memory_dirs(self, bot: BotConfig) -> tuple[Path, Path]:
+        """A Bot run's recall scope: its home and the general memory, which every Bot reads
+        (ADR-0151)."""
+        return bot.local_dir(), memory_root()
 
     def _holds_answers(self, round_: Round) -> bool:
         return self.records[round_.group.id].state.review

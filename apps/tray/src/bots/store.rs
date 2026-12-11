@@ -1,6 +1,6 @@
 use super::{
-    Access, BotConfig, BotRoomConfig, BotRoomsFile, BotsFile, Provider, RoomKind, STEWARD_BOT_ID,
-    absolute, short, slug, team, trim, validate, validate_rooms,
+    BotConfig, BotRoomConfig, BotRoomsFile, BotsFile, Provider, RoomKind, STEWARD_BOT_ID, absolute,
+    short, slug, team, trim, validate, validate_rooms,
 };
 use crate::accounts::Kind;
 use crate::data_files::{create_private_dir, write_atomic};
@@ -504,7 +504,6 @@ pub(crate) fn bot_view(bot: &BotConfig, memory: &Path) -> Value {
         "model": bot.model,
         "effort": bot.effort,
         "dir": dir.display().to_string(),
-        "memory": bot.memory,
         "profile_limit_bytes": bot.profile_limit_bytes,
         "log_window_bytes": bot.log_window_bytes,
         "references": bot.references,
@@ -523,7 +522,6 @@ pub(crate) fn room_view(room: &BotRoomConfig, conversation_id: Option<&str>) -> 
         "bots": room.bots,
         "lead_bot": room.lead_bot,
         "cwd": room.cwd,
-        "access": room.access.as_str(),
         "conversation_id": conversation_id,
     })
 }
@@ -536,10 +534,6 @@ fn seat_matches_room_config(
     memory: &Path,
 ) -> bool {
     if seat["room_id"].as_str() != Some(room.id.as_str()) {
-        return false;
-    }
-    let seat_access = seat["access"].as_str().unwrap_or("read");
-    if seat_access != room.access.as_str() {
         return false;
     }
     if seat["provider"].as_str() != Some(bot.provider.as_str()) {
@@ -901,11 +895,6 @@ pub(crate) fn save_bot(root: &Path, home: &Path, payload: &Value) -> Result<Valu
     let dir_buf = bot_home(&memory, &id);
     let dir_path = dir_buf.as_path();
     let previous_home = renamed_home(&memory, home, original_id.as_deref(), &id)?;
-    let memory_on = match payload.get("memory") {
-        None | Some(Value::Null) => existing_pos.is_none_or(|pos| file.bots[pos].memory),
-        Some(Value::Bool(on)) => *on,
-        Some(_) => return Err(StoreError::bad_request("memory 必须为布尔值")),
-    };
     let legacy_dir = existing_pos.and_then(|pos| file.bots[pos].legacy_dir.clone());
     let own: Vec<&str> = [Some(id.as_str()), original_id.as_deref()]
         .into_iter()
@@ -951,7 +940,7 @@ pub(crate) fn save_bot(root: &Path, home: &Path, payload: &Value) -> Result<Valu
         account: account_id,
         model,
         effort,
-        memory: memory_on,
+        retired_memory: None,
         legacy_dir,
         profile_limit_bytes,
         log_window_bytes,
@@ -1187,12 +1176,6 @@ pub(crate) fn save_room(root: &Path, home: &Path, payload: &Value) -> Result<Val
             return Err(StoreError::bad_request("cwd 存在但不是安全的普通目录"));
         }
     }
-    let access: Access = match payload.get("access") {
-        None | Some(Value::Null) => Access::Read,
-        Some(raw) => serde_json::from_value(raw.clone())
-            .map_err(|_| StoreError::bad_request("access 仅支持 read 或 write"))?,
-    };
-
     let _guard = writing();
     let bots_doc = read_bots(root)?;
     let known: HashSet<&str> = bots_doc.bots.iter().map(|b| b.id.as_str()).collect();
@@ -1232,7 +1215,7 @@ pub(crate) fn save_room(root: &Path, home: &Path, payload: &Value) -> Result<Val
         bots,
         lead_bot,
         cwd,
-        access,
+        retired_access: None,
     };
     match existing_pos {
         Some(pos) => rooms_doc.rooms[pos] = room.clone(),

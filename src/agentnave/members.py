@@ -132,9 +132,6 @@ class MemorySettings:
     root: str | None = None
     apps: Mapping[str, bool] = field(default_factory=lambda: dict[str, bool]())
 
-    def app_enabled(self, app_id: str) -> bool:
-        return self.apps.get(app_id, False)
-
 
 # Runs at once per account for subscription-throttled CLIs when settings.json omits them (ADR-0127).
 DEFAULT_ACCOUNT_CONCURRENCY = 5

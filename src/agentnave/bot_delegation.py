@@ -747,7 +747,7 @@ class BotDelegationCoordinator:
                 else request.bot_context
             )
             # Woken by its children's results, not by the user: a room turn now counts as a
-            # task handed out, so it gets that note and its 记忆[全局] lines are dropped.
+            # task handed out, so it gets the note not to write the user's general memory.
             next_request = replace(
                 request,
                 prompt=message,

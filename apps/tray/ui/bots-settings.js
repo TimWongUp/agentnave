@@ -298,7 +298,6 @@
         ? h("span", {}, L(`全员 ${otherCount}`, `All ${otherCount}`))
         : (bot.team?.length > 0 && h("span", {}, L(`团队 ${bot.team.length}`, `Team ${bot.team.length}`))),
       bot.dir_exists === false && h("span.is-warn", {}, L("目录缺失", "Folder missing")),
-      bot.memory === false && h("span", {}, L("通用记忆已关", "General memory off")),
     ].filter(Boolean);
     const metaLine = h("p.bot-meta", {}, ...[...meta.map((text) => h("span", {}, text)), ...tail].flatMap((node, index) => (index ? [" · ", node] : [node])));
     return h("article.s-card.bot-card", { "data-bot": bot.id },
@@ -435,8 +434,6 @@
     // Every bot lives in <memory root>/bots/<id> (ADR-0151); the folder only shows where.
     const homeOf = (value) => (value ? `${data.memory_root}/bots/${value}` : "");
     const dir = input(bot?.dir || homeOf(seed?.id), { name: "dir", readonly: "" });
-    const memorySwitch = h("input", { type: "checkbox", name: "memory" });
-    memorySwitch.checked = seed?.memory !== false;
     const persona = h("textarea", { name: "persona", spellcheck: "false" });
     persona.value = bot?.persona_text ?? offerDraft?.persona ?? "";
     const file = h("code");
@@ -485,7 +482,6 @@
         models,
         effortField,
         field(L("工作目录", "Folder"), dir),
-        h("label.bot-check", {}, memorySwitch, h("span", {}, L("通用记忆", "General memory"))),
         team?.node || null,
         h("label.bot-field.is-block", {}, h("span", {}, L("人设", "Persona"), " ", file), persona),
       ].filter(Boolean),
@@ -493,7 +489,7 @@
       submit: async () => {
         const body = {
           id: id.value, description: description.value.trim(), provider: provider.value, account: account.value,
-          model: model.value.trim(), persona_text: persona.value, team: team ? team.value() : [], memory: memorySwitch.checked,
+          model: model.value.trim(), persona_text: persona.value, team: team ? team.value() : [],
         };
         if (bot) body.original_id = bot.id;
         if (offerDraft?.offer_id) body.offer_id = offerDraft.offer_id;
@@ -601,7 +597,6 @@
     const lead = h("select", { name: "lead_bot" });
     const leadField = field(L("默认响应", "Default responder"), lead);
     const cwd = input(room?.cwd, { name: "cwd" });
-    const access = select([["read", L("只读", "Read only")], ["write", L("读写", "Read and write")]], room?.access || "read", { name: "access" });
     const eligibleBots = () => (kind.value === "group" ? visibleBots().filter((bot) => bot.id !== STEWARD) : visibleBots());
     const chosen = () => eligibleBots().map((bot) => bot.id).filter((id) => members.has(id));
     const ready = () => {
@@ -647,13 +642,12 @@
         h("div.bot-field", {}, h("span", {}, L("成员", "Members")), list),
         leadField,
         field(L("工作目录", "Folder"), cwd),
-        field(L("权限", "Access"), access),
       ],
       confirm: L("保存", "Save"),
       submit: async () => {
         const body = {
           id: room?.id || freeId(slug(title.value) || "room", new Set(data.rooms.map((item) => item.id))),
-          kind: kind.value, title: title.value.trim(), bots: chosen(), access: access.value,
+          kind: kind.value, title: title.value.trim(), bots: chosen(),
         };
         if (room) body.original_id = room.id;
         if (kind.value === "group" && lead.value) body.lead_bot = lead.value;

@@ -9,14 +9,14 @@ const bodies = (page, path) => page.posts(path).map((request) => plain(request.b
 const bot = (id, name, extra = {}) => ({
   id, name, description: "简介", provider: "claude", account: "c1", model: "opus", effort: null, dir: `/bots/${id}`,
   profile_limit_bytes: 8192, log_window_bytes: null, references: ["/notes.md"], persona_filename: "CLAUDE.md",
-  persona_text: "# 严格评审\n细节", dir_exists: true, memory: true, ...extra,
+  persona_text: "# 严格评审\n细节", dir_exists: true, ...extra,
 });
 const botsView = (extra = {}) => ({
   preview: false, memory_root: "/home/.agentnave-bots", bots_error: null, rooms_error: null,
   clean_accounts: [{ id: "c1", provider: "claude", label: "干净 Claude", dir: "/a/c1" }],
   models_by_provider: { claude: ["opus"], codex: [], antigravity: [] },
   bots: [bot("reviewer", "老王"), bot("coder", "小码")],
-  rooms: [{ id: "squad", kind: "group", title: "小队", bots: ["reviewer", "coder"], lead_bot: "reviewer", cwd: null, access: "read", conversation_id: null }],
+  rooms: [{ id: "squad", kind: "group", title: "小队", bots: ["reviewer", "coder"], lead_bot: "reviewer", cwd: null, conversation_id: null }],
   ...extra,
 });
 
@@ -65,7 +65,7 @@ test("bots are listed, and a new one is saved with the ID that follows its name 
   await page.click(".bot-dialog-ok");
   assert.deepEqual(bodies(page, "/app/bots/save"), [{
     id: "doc-writer", description: "写文档", provider: "claude", account: "c1", model: "opus",
-    persona_text: "", team: [], memory: true, name: "Doc Writer",
+    persona_text: "", team: [], name: "Doc Writer",
   }]);
   assert.equal(page.posts("/app/bots/save")[0].action, "1");
   assert.equal(page.api.hasDrafts(), false);
@@ -145,19 +145,16 @@ test("chat makes the direct room once and opens it", async () => {
   assert.equal(page.context.location.href, "/chat/?botRoom=dm-reviewer");
 });
 
-test("a bot's memory switch is saved with the bot and shown on its card", async () => {
-  const page = await settings({ "/app/bots": botsView({ bots: [bot("reviewer", "老王"), bot("coder", "小码", { memory: false })] }) });
-  assert.doesNotMatch(page.$('.bot-card[data-bot="reviewer"] .bot-meta').textContent, /通用记忆已关/);
-  assert.match(page.$('.bot-card[data-bot="coder"] .bot-meta').textContent, /通用记忆已关/);
+test("bots have no memory switch and rooms no access setting (ADR-0151)", async () => {
+  const page = await settings();
   await page.click('.bot-card[data-bot="reviewer"] .bot-edit');
-  assert.equal(page.$("dialog [name=memory]").checked, true);
-  page.$("dialog [name=memory]").check(false);
+  assert.equal(page.$("dialog [name=memory]"), null);
   await page.click(".bot-dialog-ok");
-  assert.equal(bodies(page, "/app/bots/save")[0].memory, false);
-  await page.click('.bot-card[data-bot="coder"] .bot-edit');
-  assert.equal(page.$("dialog [name=memory]").checked, false);
+  assert.equal("memory" in bodies(page, "/app/bots/save")[0], false);
+  await page.click(".bot-room-edit");
+  assert.equal(page.$("dialog [name=access]"), null);
   await page.click(".bot-dialog-ok");
-  assert.equal(bodies(page, "/app/bots/save")[1].memory, false);
+  assert.equal("access" in bodies(page, "/app/bots/rooms/save")[0], false);
 });
 
 test("the general memory page is read-only: the memory root and the L0 text, or an empty state", async () => {

@@ -983,7 +983,7 @@ All checks passed!
   const minutesAgo = (n) => new Date(Date.now() - n * 60000).toISOString();
   const seedBots = () => {
     const bot = (id, name, provider, account, model, persona, extra = {}) => ({
-      id, name, description: persona, provider, account, model, effort: "high", dir: `/Users/preview/.agentnave-bots/bots/${id}`, memory: true,
+      id, name, description: persona, provider, account, model, effort: "high", dir: `/Users/preview/.agentnave-bots/bots/${id}`,
       profile_limit_bytes: 4096, log_window_bytes: 4096, references: [], persona_filename: provider === "claude" ? "CLAUDE.md" : "AGENTS.md",
       persona_text: `# ${persona}\n`, dir_exists: true, ...extra,
     });
@@ -997,8 +997,8 @@ All checks passed!
         bot("coder", "小码", "codex", "a3", "gpt-6.1-sol", "动手快的实现者"),
       ],
       rooms: [
-        { id: "dm-reviewer", kind: "direct", title: "老王", bots: ["reviewer"], lead_bot: null, cwd: null, access: "read", conversation_id: "bot-conv-dm" },
-        { id: "squad", kind: "group", title: "发版小队", bots: ["reviewer", "coder"], lead_bot: "reviewer", cwd: "/work/app", access: "write", conversation_id: "bot-conv-squad" },
+        { id: "dm-reviewer", kind: "direct", title: "老王", bots: ["reviewer"], lead_bot: null, cwd: null, conversation_id: "bot-conv-dm" },
+        { id: "squad", kind: "group", title: "发版小队", bots: ["reviewer", "coder"], lead_bot: "reviewer", cwd: "/work/app", conversation_id: "bot-conv-squad" },
       ],
       memory: {
         reviewer: {
@@ -1108,7 +1108,7 @@ All checks passed!
       if (path === "/app/bots/save") {
         const { original_id, ...fields } = body;
         const at = mockBots.bots.findIndex((b) => b.id === (original_id || body.id));
-        const bot = { persona_filename: body.provider === "claude" ? "CLAUDE.md" : "AGENTS.md", dir_exists: true, memory: true, ...mockBots.bots[at], effort: null, name: null, ...fields, dir: `/Users/preview/.agentnave-bots/bots/${body.id}` };
+        const bot = { persona_filename: body.provider === "claude" ? "CLAUDE.md" : "AGENTS.md", dir_exists: true, ...mockBots.bots[at], effort: null, name: null, ...fields, dir: `/Users/preview/.agentnave-bots/bots/${body.id}` };
         if (at >= 0) mockBots.bots[at] = bot;
         else mockBots.bots.push(bot);
         return { ok: true, bot };
@@ -1121,7 +1121,7 @@ All checks passed!
       if (path === "/app/bots/rooms/save") {
         const { original_id, ...fields } = body;
         const at = mockBots.rooms.findIndex((r) => r.id === (original_id || body.id));
-        const room = { lead_bot: null, cwd: null, access: "read", conversation_id: mockBots.rooms[at]?.conversation_id || null, ...fields };
+        const room = { lead_bot: null, cwd: null, conversation_id: mockBots.rooms[at]?.conversation_id || null, ...fields };
         if (at >= 0) mockBots.rooms[at] = room;
         else mockBots.rooms.push(room);
         mockBots.runtime[room.id] ||= { room_id: room.id, conversation_id: room.conversation_id, active_round_id: null, running: false, seat_stages: {}, queued_messages: [], pending_prompts: [], last_error: null };

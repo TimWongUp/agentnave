@@ -10,6 +10,7 @@ mod team;
 mod tests;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::HashSet;
 
 pub use client::{BotRuntime, shutdown};
@@ -58,23 +59,6 @@ impl RoomKind {
     }
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Access {
-    #[default]
-    Read,
-    Write,
-}
-
-impl Access {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Read => "read",
-            Self::Write => "write",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TeamTargetKind {
@@ -112,9 +96,10 @@ pub struct BotConfig {
     pub model: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    /// Attach L0 and accept `记忆[全局]` for this Bot (ADR-0151).
-    #[serde(default = "default_true")]
-    pub memory: bool,
+    /// The per-Bot memory switch earlier versions kept (ADR-0151 dropped it): read and ignored,
+    /// left out on the next save.
+    #[serde(default, rename = "memory", skip_serializing)]
+    pub retired_memory: Option<Value>,
     /// A pre-ADR-0151 home folder, kept only until the start-up migration moves it into
     /// `<memory root>/bots/<id>`; a failed move keeps it so the next start retries. Never read
     /// as the Bot's home.
@@ -151,8 +136,10 @@ pub struct BotRoomConfig {
     pub lead_bot: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
-    #[serde(default)]
-    pub access: Access,
+    /// The room read/write setting earlier versions kept (ADR-0151 dropped it): read and ignored,
+    /// left out on the next save.
+    #[serde(default, rename = "access", skip_serializing)]
+    pub retired_access: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

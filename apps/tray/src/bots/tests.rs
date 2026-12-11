@@ -211,7 +211,8 @@ fn bot_crud_validates_clean_accounts_writes_persona_and_safely_deletes_dirs() {
         create_reviewer.to_string().as_bytes(),
     );
     assert_eq!(resp.status, 200, "{}", String::from_utf8_lossy(&resp.body));
-    assert_eq!(parse_body(&resp)["bot"]["memory"], false);
+    // ADR-0151 dropped the per-Bot memory switch: a `memory` field is ignored and never saved.
+    assert!(parse_body(&resp)["bot"].get("memory").is_none());
     let reviewer_dir = memory.join("bots/reviewer");
     assert_eq!(
         fs::read_to_string(reviewer_dir.join("AGENTS.md")).unwrap(),
@@ -220,9 +221,9 @@ fn bot_crud_validates_clean_accounts_writes_persona_and_safely_deletes_dirs() {
     assert!(!temp.path().join("custom-reviewer").exists());
     let saved: Value = serde_json::from_slice(&fs::read(root.join("bots.json")).unwrap()).unwrap();
     assert!(saved["bots"][0].get("dir").is_none());
-    assert_eq!(saved["bots"][0]["memory"], false);
+    assert!(saved["bots"][0].get("memory").is_none());
 
-    // Renaming moves the home along with the id and keeps the memory switch.
+    // Renaming moves the home along with the id.
     let rename = json!({
         "original_id": "reviewer",
         "id": "critic",
@@ -239,7 +240,6 @@ fn bot_crud_validates_clean_accounts_writes_persona_and_safely_deletes_dirs() {
         rename.to_string().as_bytes(),
     );
     assert_eq!(resp.status, 200, "{}", String::from_utf8_lossy(&resp.body));
-    assert_eq!(parse_body(&resp)["bot"]["memory"], false);
     let critic_dir = memory.join("bots/critic");
     assert!(critic_dir.join("AGENTS.md").is_file());
     assert!(!reviewer_dir.exists());
@@ -465,50 +465,17 @@ fn bot_rooms_crud_cascades_on_bot_delete_and_backfills_conversation_id() {
         .find(|r| r["id"] == "team-room")
         .unwrap();
     assert_eq!(team["conversation_id"], "conv-new");
-
-    // Switching `team-room` from write -> read invalidates the stale write conversation backfill.
-    let switched = request_with(
-        &ctx,
-        "POST",
-        "/app/bots/rooms/save",
-        Some("1"),
-        json!({
-            "original_id": "team-room",
-            "id": "team-room",
-            "kind": "group",
-            "title": "团队群",
-            "bots": ["alpha", "beta"],
-            "lead_bot": "alpha",
-            "cwd": home,
-            "access": "read"
-        })
-        .to_string()
-        .as_bytes(),
+    // Rooms have no read/write setting since ADR-0151: an `access` field is ignored, never saved.
+    assert!(team.get("access").is_none());
+    let rooms_file: Value =
+        serde_json::from_slice(&fs::read(root.join("bot-rooms.json")).unwrap()).unwrap();
+    assert!(
+        rooms_file["rooms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|room| room.get("access").is_none())
     );
-    assert_eq!(switched.status, 200);
-    assert!(parse_body(&switched)["room"]["conversation_id"].is_null());
-
-    // Restore write so subsequent assertions see the room intact before deletion checks.
-    let restored = request_with(
-        &ctx,
-        "POST",
-        "/app/bots/rooms/save",
-        Some("1"),
-        json!({
-            "original_id": "team-room",
-            "id": "team-room",
-            "kind": "group",
-            "title": "团队群",
-            "bots": ["alpha", "beta"],
-            "lead_bot": "alpha",
-            "cwd": home,
-            "access": "write"
-        })
-        .to_string()
-        .as_bytes(),
-    );
-    assert_eq!(restored.status, 200);
-    assert_eq!(parse_body(&restored)["room"]["conversation_id"], "conv-new");
     let dm = state["rooms"]
         .as_array()
         .unwrap()
