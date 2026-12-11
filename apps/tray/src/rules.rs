@@ -8,7 +8,7 @@ mod request;
 mod roles;
 
 use memory::wanted_memory;
-pub use memory::{memory_bosses, memory_switches};
+pub use memory::{memory_bosses, memory_switches, sync_clean_memory};
 pub(crate) use request::request;
 
 use serde_json::{Value, json};

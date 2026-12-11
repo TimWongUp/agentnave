@@ -36,16 +36,19 @@ fn bytes_hash(bytes: &Option<Vec<u8>>) -> u64 {
     hasher.finish()
 }
 
+/// `backup` names the App's data folder and the host id to back the file up under; a clean
+/// account's file goes without one.
 fn edit_permission_file(
-    app: &Path,
+    backup: Option<(&Path, &str)>,
     home: &Path,
-    host_id: &str,
     path: &Path,
     kind: PermKind,
     add_root: Option<&Path>,
     remove_roots: &[PathBuf],
 ) -> Result<bool, String> {
-    safe_path(&app.join("backups"), home)?;
+    if let Some((app, _)) = backup {
+        safe_path(&app.join("backups"), home)?;
+    }
     for _ in 0..3 {
         let original = read_bytes(path, home)?;
         if original.is_none() && add_root.is_none() {
@@ -93,7 +96,7 @@ fn edit_permission_file(
         if bytes_hash(&current) != bytes_hash(&original) || current != original {
             continue;
         }
-        if let Some(bytes) = original.as_ref() {
+        if let (Some(bytes), Some((app, host_id))) = (original.as_ref(), backup) {
             backup_bytes(app, CONFIG_BACKUP, host_id, path, bytes, home)?;
         }
         if read_bytes(path, home)? != original {
@@ -105,6 +108,24 @@ fn edit_permission_file(
         return Ok(true);
     }
     Err("conflict:配置连续发生并发变化，请稍后重试".into())
+}
+
+/// A clean account's memory-root write access (ADR-0151 §6): `permissions.additionalDirectories`
+/// in Claude's `<dir>/settings.json`, `sandbox_workspace_write.writable_roots` in Codex's
+/// `<dir>/config.toml`. Antigravity has no such setting, so it gets none.
+pub(crate) fn sync_clean_permission(
+    provider: &str,
+    dir: &Path,
+    home: &Path,
+    add_root: Option<&Path>,
+    remove_roots: &[PathBuf],
+) -> Result<(), String> {
+    let (kind, path) = match provider {
+        "claude" => (PermKind::ClaudeSettings, dir.join("settings.json")),
+        "codex" => (PermKind::CodexConfig, dir.join("config.toml")),
+        _ => return Ok(()),
+    };
+    edit_permission_file(None, home, &path, kind, add_root, remove_roots).map(drop)
 }
 
 impl Hosts {
@@ -196,9 +217,8 @@ impl Hosts {
                 remove_roots.push(memory_root.clone());
             }
             if let Err(error) = edit_permission_file(
-                &self.context.app,
+                Some((&self.context.app, &target.host_id)),
                 &self.context.home,
-                &target.host_id,
                 &target.path,
                 target.kind,
                 add_root,

@@ -1,6 +1,7 @@
 //! The accounts page's routes: list, sign-in state, create, link, rename, sign in and remove, for
 //! named and clean accounts alike. Every write answers with the accounts as they are afterwards.
-//! Only a named account's folder is synced; a clean account's is left as the CLI makes it.
+//! A named account's folder is synced like a boss; a clean account's gets only the memory block
+//! and write access while a Bot runs on it (ADR-0151 §6).
 
 use super::{Account, Kind, auth, link, remove};
 use crate::hosts::Hosts;
@@ -116,8 +117,9 @@ fn create(ctx: &Context, payload: &Value) -> Response {
     }))
 }
 
-/// A clean account gets its folder and nothing else: no connection, rules or Skill. `shares` is
-/// the account whose quota it spends; left out or `null`, the CLI's default account.
+/// A clean account gets its folder and nothing else: no connection, orchestration rules or Skill;
+/// the memory block follows once a Bot runs on it. `shares` is the account whose quota it spends;
+/// left out or `null`, the CLI's default account.
 fn create_clean(ctx: &Context, payload: &Value) -> Response {
     let provider = payload["provider"].as_str().unwrap_or_default();
     let label = payload["label"].as_str().unwrap_or_default();
@@ -127,10 +129,19 @@ fn create_clean(ctx: &Context, payload: &Value) -> Response {
         _ => return Response::error(400, "共用额度的账号需为账号 ID"),
     };
     match super::create_clean(ctx.root, &ctx.home, provider, label, shares) {
-        Ok(account) => Response::json(&json!({
-            "account": account.value(), "state": super::state(ctx.root)
-        })),
+        Ok(account) => {
+            log_memory_failures(crate::memory::clean::sync(ctx.root, &ctx.home, &[]));
+            Response::json(&json!({
+                "account": account.value(), "state": super::state(ctx.root)
+            }))
+        }
         Err(error) => Response::error(400, &error),
+    }
+}
+
+fn log_memory_failures(failures: Vec<Value>) {
+    for failure in failures {
+        eprintln!("无法同步干净账号的记忆块：{failure}");
     }
 }
 
@@ -243,11 +254,14 @@ fn remove(ctx: &Context, app: Option<&AppHandle>, payload: &Value) -> Response {
     }
     // The connection leaves the folder while the account still names it; a folder that cannot be
     // cleaned does not keep the account from being unbound.
-    // A clean account was never synced, so there is nothing to take out or rewrite.
+    // A clean account only ever got the memory block and write access, which leave it here.
     let named = account.kind == Kind::Named;
     let unsync = named
         .then(|| crate::hosts::unsync_account(ctx.root, ctx.hosts, &account.id).err())
         .flatten();
+    log_memory_failures(crate::memory::clean::clear_account(
+        &account, ctx.root, &ctx.home,
+    ));
     if let Err(error) = super::unbind(ctx.root, &account.id) {
         return Response::error(500, &error);
     }

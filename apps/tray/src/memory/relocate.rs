@@ -1,5 +1,4 @@
 use super::history::{self, Baseline};
-use super::l0;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -218,7 +217,6 @@ pub(crate) fn relocate(
     });
     baseline.root = target_trimmed.to_owned();
     let _ = history::save_baseline(data_root, &baseline);
-    let _ = l0::sync_l0_file(data_root, target);
 
     Ok(RelocateOutcome {
         old_root,

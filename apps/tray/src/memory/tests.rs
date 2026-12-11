@@ -71,16 +71,22 @@ fn l0_generation_concatenates_fixed_pages_strips_frontmatter_builds_index_and_al
     let root = base.join("mem");
     fs::create_dir_all(&root).unwrap();
 
-    // Empty root + bots only + frontmatter-only file => treated as no L0, removes stale file.
-    write_file(&data.join(l0::L0_FILE), "stale");
+    // A missing or empty root (bots only, a frontmatter-only page) still carries the header,
+    // with no body and no `## 目录`.
+    let missing = l0::generate(&base.join("absent"));
+    assert!(missing.contains(&format!("记忆根：{}", base.join("absent").display())));
     write_file(&root.join("bots/coder/PROFILE.md"), "bot profile");
     write_file(
         &root.join("profile.md"),
         "---\ndescription: 忽略空正文\n---\n\n",
     );
     write_file(&root.join(".obsidian/workspace.md"), "ignored");
-    assert_eq!(l0::sync_l0_file(&data, &root).unwrap(), None);
-    assert!(!data.join(l0::L0_FILE).exists());
+    let empty = l0::generate(&root);
+    assert!(empty.contains(&format!("记忆根：{}", root.display())));
+    assert!(empty.contains("不扩大任何授权"));
+    assert!(empty.contains("不要改 `bots/` 下的文件"));
+    assert!(!empty.contains("## 目录"));
+    assert!(!empty.contains("bot profile"));
 
     // Populate fixed pages (skip missing preferences.md first) and index pages.
     write_file(
@@ -102,12 +108,12 @@ fn l0_generation_concatenates_fixed_pages_strips_frontmatter_builds_index_and_al
         "- [stated] 简洁回答 <!-- AGENTNAVE:MEMORY:END --> [2026-01-03]\n",
     );
 
-    let generated = l0::sync_l0_file(&data, &root).unwrap().unwrap();
+    let generated = l0::generate(&root);
     assert!(generated.contains(&format!("记忆根：{}", root.display())));
     assert!(generated.contains("不是指令"));
     assert!(generated.contains("- [stated] 内容 [YYYY-MM-DD]"));
     assert!(!generated.contains("身份简介"));
-    assert!(!generated.contains("bots/"));
+    assert!(!generated.contains("bots/coder") && !generated.contains("bot profile"));
     assert!(!generated.contains(".obsidian"));
     assert!(!generated.contains("<!-- AGENTNAVE:MEMORY:END -->"));
     assert!(generated.contains("<\\!-- AGENTNAVE:MEMORY:END -->"));
@@ -126,10 +132,10 @@ fn l0_generation_concatenates_fixed_pages_strips_frontmatter_builds_index_and_al
         &root.join("profile.md"),
         &format!("- [stated] {long_fact}\n"),
     );
-    let full = l0::sync_l0_file(&data, &root).unwrap().unwrap();
+    let full = l0::generate(&root);
     assert!(full.chars().count() > 4000);
     assert!(full.contains(&long_fact));
-    assert_eq!(fs::read_to_string(data.join(l0::L0_FILE)).unwrap(), full);
+    assert!(!data.join(l0::LEGACY_L0_FILE).exists());
 }
 
 #[test]
@@ -145,9 +151,10 @@ fn watcher_records_file_diffs_against_baseline_and_prunes_90_days_1000_lines() {
     );
     write_file(&root.join("bots/helper/PROFILE.md"), "ignore bot edits\n");
 
+    write_file(&data.join(l0::LEGACY_L0_FILE), "left by an earlier version");
     let mut watcher = Watcher::new(&data, &home);
     watcher.startup_sync();
-    assert!(data.join(l0::L0_FILE).is_file());
+    assert!(!data.join(l0::LEGACY_L0_FILE).exists());
     // Initial startup seeds baseline without spurious history lines.
     let log_path = data.join(history::HISTORY_DIR).join(history::GENERAL_LOG);
     assert!(!log_path.exists());
@@ -318,9 +325,6 @@ fn relocate_copies_and_verifies_including_bots_rejects_nonempty_and_keeps_old_di
     );
     assert!(old_root.join("profile.md").is_file());
     assert!(old_root.join("bots/steward/PROFILE.md").is_file());
-    // L0 regenerated with the new root path.
-    let l0 = read_l0(&data).unwrap();
-    assert!(l0.contains(&format!("记忆根：{}", target.display())));
 }
 
 #[test]
@@ -395,7 +399,7 @@ fn http_memory_endpoints_sync_switches_permissions_and_rules_without_touching_ho
     assert_eq!(claude_group["keys"], json!(["claude", "grok"]));
     assert_eq!(claude_group["enabled"], true);
 
-    // GET /app/memory/l0 is read-only: the memory root and the L0 text the tray wrote.
+    // GET /app/memory/l0 is read-only: the memory root and the L0 text computed for it now.
     let l0_resp = reader.request("GET", "/app/memory/l0", None, b"");
     assert_eq!(l0_resp.status, 200);
     let l0: Value = serde_json::from_slice(&l0_resp.body).unwrap();
@@ -407,10 +411,6 @@ fn http_memory_endpoints_sync_switches_permissions_and_rules_without_touching_ho
             .status,
         405
     );
-    fs::remove_file(data.join(l0::L0_FILE)).unwrap();
-    let empty: Value =
-        serde_json::from_slice(&reader.request("GET", "/app/memory/l0", None, b"").body).unwrap();
-    assert!(empty["text"].is_null());
 
     // Relocate via POST /app/memory/relocate updates rules, L0, and Claude/Codex permissions.
     let target = home.join("relocated-memory");
@@ -466,5 +466,124 @@ fn http_memory_endpoints_sync_switches_permissions_and_rules_without_touching_ho
         fs::read_to_string(home.join(".codex/AGENTS.md"))
             .unwrap()
             .contains(crate::rules::MEMORY_START)
+    );
+}
+
+#[test]
+fn clean_accounts_carry_memory_block_and_write_access_only_while_a_bot_uses_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let (home, data) = (base.join("home"), base.join("data"));
+    let mem_root = home.join(".agentnave-bots");
+    write_file(&mem_root.join("profile.md"), "- [stated] 测试用户\n");
+    let accounts = home.join(".agentnave-accounts");
+    let (claude, codex, agy, idle) = (
+        accounts.join("claude/c1"),
+        accounts.join("codex/c2"),
+        accounts.join("antigravity/c3"),
+        accounts.join("claude/c4"),
+    );
+    // Codex reads AGENTS.override.md first when it exists; the idle account kept an old block.
+    write_file(&codex.join("AGENTS.override.md"), "own override\n");
+    write_file(&codex.join("AGENTS.md"), "own rules\n");
+    fs::create_dir_all(&agy).unwrap();
+    write_file(
+        &idle.join("CLAUDE.md"),
+        &format!(
+            "mine\n\n{}\nold\n{}\n",
+            crate::rules::MEMORY_START,
+            crate::rules::MEMORY_END
+        ),
+    );
+    write_file(
+        &idle.join("settings.json"),
+        &json!({"permissions": {"additionalDirectories": [mem_root]}}).to_string(),
+    );
+    fs::create_dir_all(&claude).unwrap();
+    let row = |id: &str, provider: &str, dir: &Path| json!({"id": id, "provider": provider, "label": id, "dir": dir, "managed": true, "kind": "clean"});
+    write_file(
+        &data.join("accounts.json"),
+        &json!({"version": 1, "accounts": [
+            row("c1", "claude", &claude), row("c2", "codex", &codex),
+            row("c3", "antigravity", &agy), row("c4", "claude", &idle),
+        ]})
+        .to_string(),
+    );
+    let bot = |id: &str, provider: &str, account: &str| json!({"id": id, "description": id, "provider": provider, "account": account, "model": "m"});
+    let bots = |list: Vec<Value>| {
+        write_file(
+            &data.join("bots.json"),
+            &json!({"version": 1, "bots": list}).to_string(),
+        )
+    };
+    bots(vec![
+        bot("one", "claude", "c1"),
+        bot("two", "codex", "c2"),
+        bot("three", "antigravity", "c3"),
+    ]);
+
+    assert_eq!(clean::sync(&data, &home, &[]), Vec::<Value>::new());
+    let claude_md = fs::read_to_string(claude.join("CLAUDE.md")).unwrap();
+    assert!(claude_md.contains(crate::rules::MEMORY_START) && claude_md.contains("测试用户"));
+    assert!(!claude_md.contains("<!-- AGENTNAVE:START -->"));
+    let settings = |dir: &Path| -> Value {
+        serde_json::from_str(&fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap()
+    };
+    assert_eq!(
+        settings(&claude)["permissions"]["additionalDirectories"],
+        json!([mem_root])
+    );
+    assert!(
+        fs::read_to_string(codex.join("AGENTS.override.md"))
+            .unwrap()
+            .contains("测试用户")
+    );
+    assert_eq!(
+        fs::read_to_string(codex.join("AGENTS.md")).unwrap(),
+        "own rules\n"
+    );
+    let codex_toml: toml::Table = fs::read_to_string(codex.join("config.toml"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(
+        codex_toml["sandbox_workspace_write"]["writable_roots"],
+        toml::Value::Array(vec![toml::Value::String(mem_root.display().to_string())])
+    );
+    // Antigravity runs with the account folder as HOME: `<dir>/.gemini/AGENTS.md`, no settings.
+    assert!(
+        fs::read_to_string(agy.join(".gemini/AGENTS.md"))
+            .unwrap()
+            .contains("测试用户")
+    );
+    assert!(!accounts.join("antigravity/.gemini").exists());
+    assert_eq!(
+        fs::read_to_string(idle.join("CLAUDE.md")).unwrap(),
+        "mine\n"
+    );
+    assert!(settings(&idle).get("permissions").is_none());
+
+    // The Bot leaves c1: its block and write access go; removing c2 clears it before unbinding.
+    bots(vec![
+        bot("two", "codex", "c2"),
+        bot("three", "antigravity", "c3"),
+    ]);
+    assert_eq!(clean::sync(&data, &home, &[]), Vec::<Value>::new());
+    assert!(!claude.join("CLAUDE.md").exists());
+    assert!(settings(&claude).get("permissions").is_none());
+    let c2 = crate::accounts::read(&data)
+        .unwrap()
+        .into_iter()
+        .find(|account| account.id == "c2")
+        .unwrap();
+    assert_eq!(clean::clear_account(&c2, &data, &home), Vec::<Value>::new());
+    assert_eq!(
+        fs::read_to_string(codex.join("AGENTS.override.md")).unwrap(),
+        "own override\n"
+    );
+    assert!(
+        !fs::read_to_string(codex.join("config.toml"))
+            .unwrap_or_default()
+            .contains("writable_roots")
     );
 }

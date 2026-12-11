@@ -1,3 +1,4 @@
+pub(crate) mod clean;
 pub(crate) mod history;
 pub(crate) mod keepygaga;
 pub(crate) mod l0;
@@ -12,6 +13,7 @@ pub(crate) use request::request;
 use history::{Baseline, FileSig};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
@@ -41,8 +43,9 @@ pub(crate) fn saved_apps(data_root: &Path) -> Value {
         .unwrap_or_else(|| json!({}))
 }
 
-pub(crate) fn read_l0(data_root: &Path) -> Option<String> {
-    l0::read_l0_file(data_root)
+/// The L0 block for the current memory root, computed afresh (ADR-0151 §2).
+pub(crate) fn current_l0(data_root: &Path, home: &Path) -> String {
+    l0::generate(&effective_root(data_root, home))
 }
 
 /// First-time memory initialization: when `settings.memory` is absent from `settings.json` on
@@ -115,7 +118,7 @@ pub(crate) fn sync_apps_settings(data_root: &Path, hosts: &crate::hosts::Hosts) 
     next_apps
 }
 
-/// Reconcile `memory-l0.md`, baseline, `settings.memory.apps`, host rules, and host write
+/// Reconcile the baseline, `settings.memory.apps`, host and clean-account rules, and their write
 /// permissions after `POST /app/settings` updates `settings.json`.
 pub(crate) fn sync_after_settings_save(
     data_root: &Path,
@@ -139,22 +142,20 @@ pub(crate) fn sync_after_settings_save(
                 },
             );
         }
-        if let Err(error) = l0::sync_l0_file(data_root, &new_root) {
-            eprintln!("无法更新 memory-l0.md：{error}");
-        }
         new_root
     };
-    let guard = host_state.lock().unwrap_or_else(|p| p.into_inner());
-    let Some(hosts) = guard.as_ref() else {
-        return Vec::new();
-    };
-    let saved_apps = sync_apps_settings(data_root, hosts);
-    let mut failures = hosts.sync_memory_rules_with(&saved_apps);
     let remove_roots: Vec<PathBuf> = if new_root != old_root {
         vec![old_root.to_path_buf()]
     } else {
         Vec::new()
     };
+    let mut failures = clean::sync(data_root, home, &remove_roots);
+    let guard = host_state.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(hosts) = guard.as_ref() else {
+        return failures;
+    };
+    let saved_apps = sync_apps_settings(data_root, hosts);
+    failures.extend(hosts.sync_memory_rules_with(&saved_apps));
     failures.extend(hosts.sync_memory_permissions(&[], &remove_roots, &saved_apps));
     failures
 }
@@ -205,18 +206,21 @@ impl Watcher {
         }
     }
 
-    /// Startup pass: regenerate `memory-l0.md`, diff against a persisted baseline if it matches
-    /// the current memory root (recording offline edits to `general.jsonl`), else seed the
-    /// baseline cleanly without spurious diffs.
+    /// Startup pass: delete the L0 file earlier versions kept, diff against a persisted baseline
+    /// if it matches the current memory root (recording offline edits to `general.jsonl`), else
+    /// seed the baseline cleanly without spurious diffs.
     pub(crate) fn startup_sync(&mut self) {
         if crate::PREVIEW {
             return;
         }
         let _guard = sync_lock();
-        let root = effective_root(&self.data_root, &self.home);
-        if let Err(error) = l0::sync_l0_file(&self.data_root, &root) {
-            eprintln!("无法生成 memory-l0.md：{error}");
+        let legacy = self.data_root.join(l0::LEGACY_L0_FILE);
+        if fs::symlink_metadata(&legacy).is_ok_and(|meta| meta.is_file())
+            && let Err(error) = fs::remove_file(&legacy)
+        {
+            eprintln!("无法删除旧的 {}：{error}", legacy.display());
         }
+        let root = effective_root(&self.data_root, &self.home);
         let sigs = history::scan_signatures(&root);
         let contents = history::read_contents(&root);
         let root_str = root.display().to_string();
@@ -257,8 +261,8 @@ impl Watcher {
         self.last_sigs = sigs;
     }
 
-    /// Poll memory root `.md` mtime & size. Returns `true` when L0 / host rule memory blocks
-    /// should be refreshed.
+    /// Poll memory root `.md` mtime & size. Returns `true` when the memory blocks in host and
+    /// clean-account rules should be refreshed.
     pub(crate) fn poll_if_changed(&mut self) -> bool {
         if crate::PREVIEW {
             return false;
@@ -270,9 +274,6 @@ impl Watcher {
             return false;
         }
 
-        if let Err(error) = l0::sync_l0_file(&self.data_root, &root) {
-            eprintln!("无法更新 memory-l0.md：{error}");
-        }
         let contents = history::read_contents(&root);
         let root_str = root.display().to_string();
         let baseline = history::load_baseline(&self.data_root);

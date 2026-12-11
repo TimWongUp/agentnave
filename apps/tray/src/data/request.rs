@@ -475,6 +475,11 @@ impl Reader {
                 eprintln!("无法同步通用记忆规则块：{failure}");
             }
         }
+        drop(guard);
+        let home = dirs::home_dir().unwrap_or_default();
+        for failure in crate::memory::clean::sync(&self.root, &home, &[]) {
+            eprintln!("无法同步干净账号的记忆块：{failure}");
+        }
     }
     pub(crate) fn tool_dirs(&self) -> Option<crate::tool_dirs::ToolDirs> {
         self.tools.lock().unwrap_or_else(|p| p.into_inner()).clone()

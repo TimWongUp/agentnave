@@ -1,6 +1,6 @@
 //! The memory block's per-boss switches and wanted files (ADR-0151).
 
-use super::{App, groups, targets};
+use super::{App, BlockOp, existing, groups, targets, write_blocks};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -73,4 +73,51 @@ pub(super) fn wanted_memory(
         }
     }
     wanted
+}
+
+/// A clean account's rules as its CLI reads them under its own folder (ADR-0151 §6): Claude's and
+/// Codex's folder is their config root; Antigravity's is the `HOME` it runs under, so its root is
+/// `<dir>/.gemini/config` and the folder above that counts too.
+fn clean_app(provider: &str, dir: &Path) -> Option<App> {
+    let (id, root) = match provider {
+        "claude" => ("claude", dir.to_path_buf()),
+        "codex" => ("codex", dir.to_path_buf()),
+        "antigravity" => ("antigravity", dir.join(".gemini").join("config")),
+        _ => return None,
+    };
+    Some(App {
+        key: id,
+        id,
+        label: id,
+        root,
+    })
+}
+
+/// Put the memory block alone into the rules file a clean account's CLI reads, or take it out of
+/// every file it could read when `l0` is None. Clean accounts never get the orchestration block,
+/// and their files are not backed up: the App made the folder, and the block is all it writes.
+pub fn sync_clean_memory(provider: &str, dir: &Path, home: &Path, l0: Option<&str>) -> Vec<Value> {
+    let Some(app) = clean_app(provider, dir) else {
+        return Vec::new();
+    };
+    let text = l0.map(str::trim).filter(|text| !text.is_empty());
+    let target = text.and_then(|_| targets(&[&app], home).into_iter().next());
+    let mut paths = existing(std::slice::from_ref(&app), home);
+    if let Some(target) = &target
+        && !paths.contains(target)
+    {
+        paths.push(target.clone());
+    }
+    let no_backup = |_: &Path, _: &[u8]| Ok(());
+    let mut failures = Vec::new();
+    for path in paths {
+        let op = match (&target, text) {
+            (Some(target), Some(text)) if *target == path => BlockOp::Set(text),
+            _ => BlockOp::Remove,
+        };
+        if let Err(error) = write_blocks(&path, home, BlockOp::Keep, op, &no_backup) {
+            failures.push(json!({"path": path, "error": error}));
+        }
+    }
+    failures
 }

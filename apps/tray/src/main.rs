@@ -55,7 +55,7 @@ mod window;
 
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tauri::http::{Response, header};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -80,6 +80,9 @@ fn with_tray(app: &AppHandle, f: impl FnOnce(&tauri::tray::TrayIcon) + Send + 's
     });
 }
 const POLL: Duration = Duration::from_secs(2);
+/// How often the memory root is scanned for changes (ADR-0151 §6); start-up, the memory switches
+/// and a moved root sync at once.
+const MEMORY_POLL: Duration = Duration::from_secs(60);
 /// A preview build (`scripts/preview_tray.sh`) runs beside the installed app on the same data to
 /// show UI changes: it never changes production data, host configs or Skills, and never updates
 /// or installs. Its display preferences and voice settings, keys and cache stay separate.
@@ -237,14 +240,18 @@ fn poll(
     mut shown: Overview,
     mut memory_watcher: memory::Watcher,
 ) {
+    let mut memory_scanned = Instant::now();
     loop {
         thread::sleep(POLL);
         let overview = reader.overview();
         if let Err(error) = preferences::runtime::refresh_working(&app, &overview) {
             eprintln!("无法应用常规设置：{error}");
         }
-        if !PREVIEW && !reader.uninstalling() && memory_watcher.poll_if_changed() {
-            reader.sync_memory_rules();
+        if !PREVIEW && !reader.uninstalling() && memory_scanned.elapsed() >= MEMORY_POLL {
+            memory_scanned = Instant::now();
+            if memory_watcher.poll_if_changed() {
+                reader.sync_memory_rules();
+            }
         }
         if overview == shown {
             continue;
@@ -362,6 +369,9 @@ fn setup(app: &mut tauri::App, reader: Arc<Reader>) -> Result<(), Box<dyn std::e
         memory::ensure_initialized(reader.root(), &home);
         bots::migrate::run(reader.root(), &home);
         memory_watcher.startup_sync();
+        for failure in memory::clean::sync(reader.root(), &home, &[]) {
+            eprintln!("无法同步干净账号的记忆块：{failure}");
+        }
     }
     let host_context = hosts::Context::live(handle.path().app_data_dir()?);
     let takeover = reader.clone();

@@ -13,6 +13,7 @@ mod faults;
 mod hooks;
 pub(crate) use decision::decision_request;
 mod permissions;
+pub(crate) use permissions::sync_clean_permission;
 mod t3;
 pub(crate) use t3::t3_request;
 mod installed;
@@ -512,7 +513,10 @@ impl Hosts {
         } else {
             (
                 crate::memory::saved_apps(&self.context.data),
-                crate::memory::read_l0(&self.context.data),
+                Some(crate::memory::current_l0(
+                    &self.context.data,
+                    &self.context.home,
+                )),
             )
         };
         crate::rules::sync_with_memory(
@@ -541,11 +545,8 @@ impl Hosts {
         } else {
             self.connected_rule_apps()
         };
-        let l0 = if self.uninstalling {
-            None
-        } else {
-            crate::memory::read_l0(&self.context.data)
-        };
+        let l0 = (!self.uninstalling)
+            .then(|| crate::memory::current_l0(&self.context.data, &self.context.home));
         crate::rules::sync_memory(
             &self.all_rule_apps(),
             &connected,

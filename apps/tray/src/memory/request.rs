@@ -58,12 +58,13 @@ fn get_state(data_root: &Path, host_state: &Mutex<Option<Hosts>>) -> Response {
     }))
 }
 
-/// The memory root and the L0 block the tray wrote for it, for the read-only general-memory page.
+/// The memory root and the L0 block computed for it now, for the read-only general-memory page.
 fn get_l0(data_root: &Path, host_state: &Mutex<Option<Hosts>>) -> Response {
     let (home, _) = home_and_connected(host_state);
+    let root = super::effective_root(data_root, &home);
     Response::json(&json!({
-        "root": super::effective_root(data_root, &home),
-        "text": super::l0::read_l0_file(data_root),
+        "text": super::l0::generate(&root),
+        "root": root,
     }))
 }
 
@@ -95,7 +96,8 @@ fn relocate_root(data_root: &Path, host_state: &Mutex<Option<Hosts>>, payload: &
         }
     };
 
-    let mut failures = Vec::new();
+    let mut failures =
+        super::clean::sync(data_root, &home, std::slice::from_ref(&outcome.old_root));
     let guard = host_state.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(hosts) = guard.as_ref() {
         let saved_apps = super::sync_apps_settings(data_root, hosts);
