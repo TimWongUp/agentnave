@@ -1027,10 +1027,10 @@ fn prepare_home(previous: Option<&Path>, dir: &Path) -> Result<(), StoreError> {
 /// The Bot's home when it is a plain folder right under `~/.agentnave-bots`, never a link.
 fn deletable_bot_dir(bots: &Path, id: &str) -> Option<PathBuf> {
     let dir = bots.join(id);
-    if !slug(id) || !plain_dir(&bots) || !plain_dir(&dir) {
+    if !slug(id) || !plain_dir(bots) || !plain_dir(&dir) {
         return None;
     }
-    dirs_same(&dir, &real(&bots).join(id)).then_some(dir)
+    dirs_same(&dir, &real(bots).join(id)).then_some(dir)
 }
 
 pub(crate) fn delete_bot(
