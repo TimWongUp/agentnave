@@ -232,7 +232,7 @@ async def test_t3_recommend_passes_full_provider_config_for_cloud_providers(
         assert payload.get("results", [])[0].get("seat") == "worker-easy"
     assert seen == [
         seat_recommendation.DecisionModelConfig("openai", "gpt-6-luna", None),
-        seat_recommendation.DecisionModelConfig("typesafe", "jev-latest", None),
+        seat_recommendation.DecisionModelConfig("typesafe", "jev-1.14.0", None),
         seat_recommendation.DecisionModelConfig("openrouter", "liquid/d1.2-ultra", None),
     ]
     # Each call announces itself before the model answers, then ends that line by its id.
