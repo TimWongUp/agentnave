@@ -2304,6 +2304,14 @@ def test_configured_memory_root_is_denied(tmp_path: Path) -> None:
     with pytest.raises(ScorePathError):
         check("agents-memory/pic.png")
 
+    # A settings file or memory section that cannot be read as written refuses every local file.
+    for broken in ([1], {"version": 1, "memory": "x"}, {"version": 1, "memory": None}):
+        (data_dir / "settings.json").write_text(json.dumps(broken), encoding="utf-8")
+        with pytest.raises(ScorePathError, match="refusing local file access"):
+            check("ok.png")
+    (data_dir / "settings.json").write_text(json.dumps({"version": 1}), encoding="utf-8")
+    check("ok.png")
+
 
 @pytest.mark.asyncio
 async def test_score_rejects_bad_title_label_and_bare_number_levels(

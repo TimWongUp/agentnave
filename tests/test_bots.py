@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from typing import cast
 
 import pytest
 from pydantic import ValidationError
@@ -403,3 +404,29 @@ def test_steward_builtin_instructions_and_validation(tmp_path: Path) -> None:
         BotRoomConfig(
             id="dm-lead", kind="direct", title="总管", bots=["steward"], lead_bot="steward"
         )
+
+
+def test_memory_root_falls_back_to_the_default_on_broken_settings(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from agentnave.conversations_store import ConversationStore
+
+    data = tmp_path / "store-data"
+    data.mkdir()
+    settings = data / "settings.json"
+    default = tmp_path / ".agentnave-memory"
+    foreign = "/elsewhere" if os.name == "nt" else "C:\\elsewhere"
+    for memory in ("x", None, {"root": None}, {"root": "rel"}, {"root": foreign}, {"apps": 1}):
+        settings.write_text(json.dumps({"version": 1, "memory": memory}), encoding="utf-8")
+        assert memory_root(data) == default, memory
+    settings.write_text("not json", encoding="utf-8")
+    assert memory_root(data) == default
+
+    # A store reads the memory root from its own data root, not the process one.
+    chosen = tmp_path / "chosen"
+    settings.write_text(json.dumps({"version": 1, "memory": {"root": str(chosen)}}), "utf-8")
+    assert memory_root(data) == chosen
+    assert memory_root() == default
+    bot = _bot(tmp_path)
+    store = cast(ConversationStore, SimpleNamespace(root=data))
+    assert ConversationStore.bot_memory_dirs(store, bot) == (bot.local_dir(), chosen)

@@ -493,6 +493,21 @@ fn memory_is_isolated_validated_and_kept_on_partial_saves() {
         json!({"root": null, "apps": {}})
     );
     assert_eq!(memory_root(root.path()), None);
+    // A root that is absolute only on the other platform, or a whole broken file, means the
+    // default too, as on the service side.
+    let foreign = if cfg!(windows) {
+        "/elsewhere"
+    } else {
+        "C:\\elsewhere"
+    };
+    for raw in [
+        json!({"version": 1, "memory": {"root": foreign}}).to_string(),
+        r#"{"version":1,"memory":null}"#.to_owned(),
+        "not json".to_owned(),
+    ] {
+        fs::write(root.path().join(FILE), &raw).unwrap();
+        assert_eq!(memory_root(root.path()), None, "{raw}");
+    }
     save(root.path(), &json!({"version": 1, "max_running": 7})).unwrap();
     assert_eq!(state(root.path())["memory_error"], Value::Null);
 }

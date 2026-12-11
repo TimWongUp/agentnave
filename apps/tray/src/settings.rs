@@ -374,12 +374,13 @@ pub(crate) fn has_raw_memory_section(root: &Path) -> Result<bool, String> {
 }
 
 /// The saved memory root, `None` for the default `~/.agentnave-memory` (also when the file or its
-/// `memory` section is missing or broken).
+/// `memory` section is missing or broken, or the root is not absolute on this platform).
 pub fn memory_root(root: &Path) -> Option<PathBuf> {
     read(root)
         .ok()
         .flatten()
         .and_then(|document| document["memory"]["root"].as_str().map(PathBuf::from))
+        .filter(|path| path.is_absolute())
 }
 
 /// The effective limit: the saved one, or the default when the file is missing or broken.

@@ -433,13 +433,17 @@ def default_memory_root(home: Path | None = None) -> Path:
     return (home if home is not None else Path.home()) / ".agentnave-memory"
 
 
-def memory_root() -> Path:
-    """The memory root from settings.json `memory.root`, else `~/.agentnave-memory` (ADR-0152)."""
-    saved = read_memory_settings().root
-    path = Path(saved) if saved is not None else default_memory_root()
-    if not path.is_absolute():
-        raise ValueError("memory.root is not an absolute path on this platform")
-    return path
+def memory_root(root: Path | None = None) -> Path:
+    """The memory root from `memory.root` in settings.json under data root `root` (the process
+    one by default), else `~/.agentnave-memory` (ADR-0152). As in the App, a missing or broken
+    file or `memory` section, a null root and one not absolute on this platform all mean the
+    default; this never raises."""
+    try:
+        saved = read_memory_settings(root).root
+    except ValueError:
+        saved = None
+    path = Path(saved) if saved is not None else None
+    return path if path is not None and path.is_absolute() else default_memory_root()
 
 
 def same_local_path(a: Path | str, b: Path | str) -> bool:

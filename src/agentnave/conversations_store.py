@@ -1043,7 +1043,7 @@ class ConversationStore(Groups):
     def bot_memory_dirs(self, bot: BotConfig) -> tuple[Path, Path]:
         """A Bot run's recall scope: its home and the general memory, which every Bot reads
         (ADR-0152)."""
-        return bot.local_dir(), memory_root()
+        return bot.local_dir(), memory_root(self.root)
 
     def _holds_answers(self, round_: Round) -> bool:
         return self.records[round_.group.id].state.review

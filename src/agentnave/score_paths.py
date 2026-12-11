@@ -296,8 +296,17 @@ def _configured_memory_root(data_dir: Path) -> Path | None:
         raise ScorePathError(
             "Invalid or unreadable settings.json; refusing local file access."
         ) from None
-    memory = cast(dict[str, object], raw).get("memory") if isinstance(raw, dict) else None
-    root = cast(dict[str, object], memory).get("root") if isinstance(memory, dict) else None
+    # Like accounts.json, a settings file or memory section that cannot be read as written denies
+    # local files rather than silently dropping the memory root from the deny list.
+    if not isinstance(raw, dict):
+        raise ScorePathError("Invalid settings.json; refusing local file access.")
+    settings = cast(dict[str, object], raw)
+    if "memory" not in settings:
+        return None
+    memory = settings["memory"]
+    if not isinstance(memory, dict):
+        raise ScorePathError("Invalid settings.json memory; refusing local file access.")
+    root = cast(dict[str, object], memory).get("root")
     if root is None:
         return None
     if not isinstance(root, str) or not os.path.isabs(root):

@@ -541,9 +541,9 @@ def _checked_settings(document: object) -> dict[str, object]:
     return settings
 
 
-def _read_settings() -> dict[str, object]:
+def _read_settings(root: Path | None = None) -> dict[str, object]:
     try:
-        document = json.loads((data_root() / "settings.json").read_text(encoding="utf-8"))
+        document = json.loads(((root or data_root()) / "settings.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
     except (OSError, ValueError) as exc:
@@ -590,10 +590,11 @@ def read_scorer_settings() -> ScorerSettings:
         ) from exc
 
 
-def read_memory_settings() -> MemorySettings:
-    """The memory root and per-host switches from settings.json; a broken `memory` section
-    raises here alone and never invalidates the other settings."""
-    settings = _read_settings()
+def read_memory_settings(root: Path | None = None) -> MemorySettings:
+    """The memory root and per-host switches from settings.json under `root` (the process data
+    root by default); a broken `memory` section raises here alone and never invalidates the other
+    settings."""
+    settings = _read_settings(root)
     if "memory" not in settings:
         return MemorySettings()
     try:
