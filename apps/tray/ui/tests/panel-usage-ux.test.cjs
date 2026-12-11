@@ -362,7 +362,7 @@ test("the panel's decision strip shows only in decision mode, the newest two thi
   const seat = { id: "explorer-easy", name: "通用探索", kind: "explorer", probability: 0.9,
     candidates: [{ provider: "claude", instance: null, model: "claude-sonnet-5-5", effort: "high", account: null, status: "first", reason: null, resets_at: null, by: null }] };
   const picked = { id: "a", at: now - 2000, host: "claude", mode: "t3", access: "read", task: "t", decider: { source: "gemini", model: "gemini-x" }, error: null, outcome: "picked", picked: "explorer-easy", seats: [seat] };
-  const task = { score_id: "score-000000000001", status: "running", source: { provider: "gemini", model: "gemini-y" }, total: 40, completed: 12, created_at: new Date(now - 1000).toISOString() };
+  const task = { score_id: "score-000000000001", title: "筛选用户评论", status: "running", source: { provider: "gemini", model: "gemini-y" }, total: 40, completed: 12, created_at: new Date(now - 1000).toISOString() };
   const strip = elements.get("decision");
   const reel = elements.get("decision-reel");
   const lines = () => reel.children.map(line => `${line.children[0].textContent}:${text(line.children[1])}`);
@@ -375,7 +375,13 @@ test("the panel's decision strip shows only in decision mode, the newest two thi
   assert.equal(strip.hidden, false);
   assert.deepEqual(lines(), ["选位:通用探索 · 简单||Claude Code|claude-sonnet-5-5 · high", "打分:|gemini-y|12/40|打分中…"]);
   assert.equal(reel.children[1].getAttribute("data-tone"), "running");
+  assert.equal(reel.children[1].getAttribute("title"), "筛选用户评论");
   assert.equal(reel.children[0].getAttribute("href"), "/score/");
+  // Without task.title, tooltip falls back to time + model rather than raw score_id.
+  again();
+  await answer({ records: [picked], decision_mode: true }, { tasks: [{ ...task, title: undefined }] });
+  assert.doesNotMatch(reel.children[1].getAttribute("title"), /score-/);
+  assert.match(reel.children[1].getAttribute("title"), /gemini-y/);
   // A new pick starts: it comes in below and the oldest leaves once the slide is done.
   again();
   const running = { ...picked, id: "b", at: now, outcome: "running", picked: null };

@@ -727,3 +727,174 @@ fn device_and_inode_numbers_may_be_signed() {
     let missing = file(json!("x"));
     assert_eq!(media::recorded(&missing).is_some(), cfg!(not(unix)));
 }
+
+#[test]
+fn status_title_is_whitelisted_and_cut_when_long() {
+    let mut with_title: Value =
+        serde_json::from_str(&status(ID, "2026-12-01T00:00:00Z", "finished")).unwrap();
+    with_title["title"] = json!("  筛选高价值评论  ");
+    assert_eq!(
+        project_status(ID, &with_title, &|_| false).unwrap()["title"],
+        "筛选高价值评论"
+    );
+    with_title["title"] = json!("字".repeat(80));
+    let projected = project_status(ID, &with_title, &|_| false).unwrap();
+    assert_eq!(projected["title"].as_str().unwrap().chars().count(), 64);
+
+    // Blank or missing title is omitted.
+    with_title["title"] = json!("   ");
+    assert!(
+        project_status(ID, &with_title, &|_| false)
+            .unwrap()
+            .get("title")
+            .is_none()
+    );
+    let legacy: Value =
+        serde_json::from_str(&status(ID, "2026-12-01T00:00:00Z", "finished")).unwrap();
+    assert!(
+        project_status(ID, &legacy, &|_| false)
+            .unwrap()
+            .get("title")
+            .is_none()
+    );
+}
+
+#[test]
+fn checks_are_read_only_when_from_is_zero_and_whitelisted() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        &format!("{ID}.json"),
+        &status(ID, "2026-12-01T00:00:00Z", "finished"),
+    );
+    let first = format!("{}\n", line("a", "keep", "alpha"));
+    let second = format!("{}\n", line("b", "drop", "beta"));
+    write(
+        root.path(),
+        &format!("{ID}.jsonl"),
+        &format!("{first}{second}"),
+    );
+    write(
+        root.path(),
+        &format!("{ID}.checks.json"),
+        &json!({
+            "version": 1,
+            "extra_top": "ignored",
+            "checks": {
+                "quality": {
+                    "type": "score",
+                    "label": "综合重要度",
+                    "instructions": "打分说明",
+                    "levels": ["差", "中", "好"],
+                    "rule": { "min_score": 1.5, "min_confidence": 0.5, "secret": "drop-me" },
+                    "secret": "drop-me"
+                },
+                "tone": {
+                    "type": "choice",
+                    "label": "语气",
+                    "options": { "formal": "正式", "casual": "口语" },
+                    "rule": { "allowed": ["formal"], "min_probability": 0.6 }
+                },
+                "bad": { "type": "unknown" }
+            }
+        })
+        .to_string(),
+    );
+
+    let full = detail(root.path(), ID, 0).unwrap();
+    let checks = full["checks"].as_object().unwrap();
+    assert!(checks.contains_key("quality"));
+    assert!(checks.contains_key("tone"));
+    assert!(!checks.contains_key("bad"));
+    assert_eq!(checks["quality"]["label"], "综合重要度");
+    assert_eq!(checks["quality"]["levels"], json!(["差", "中", "好"]));
+    assert!(checks["quality"].get("secret").is_none());
+    assert!(checks["quality"]["rule"].get("secret").is_none());
+    assert_eq!(checks["quality"]["rule"]["min_score"], 1.5);
+    assert_eq!(checks["tone"]["options"]["formal"], "正式");
+
+    // Incremental polling with from > 0 must never re-read or return checks.
+    let next_poll = detail(root.path(), ID, first.len() as u64).unwrap();
+    assert!(next_poll.get("checks").is_none());
+    assert_eq!(next_poll["rows"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn oversized_damaged_or_wrong_version_checks_are_silently_ignored() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        &format!("{ID}.json"),
+        &status(ID, "2026-12-01T00:00:00Z", "finished"),
+    );
+    write(
+        root.path(),
+        &format!("{ID}.jsonl"),
+        &format!("{}\n", line("a", "keep", "alpha")),
+    );
+
+    // Oversized (> 256 KiB)
+    let big = json!({
+        "version": 1,
+        "checks": { "q": { "type": "yes_no", "instructions": "x".repeat(MAX_CHECKS_BYTES as usize + 10) } }
+    })
+    .to_string();
+    write(root.path(), &format!("{ID}.checks.json"), &big);
+    assert!(detail(root.path(), ID, 0).unwrap().get("checks").is_none());
+
+    // Damaged JSON
+    write(root.path(), &format!("{ID}.checks.json"), "{broken");
+    assert!(detail(root.path(), ID, 0).unwrap().get("checks").is_none());
+
+    // Wrong version
+    write(
+        root.path(),
+        &format!("{ID}.checks.json"),
+        &json!({ "version": 2, "checks": { "q": { "type": "yes_no" } } }).to_string(),
+    );
+    assert!(detail(root.path(), ID, 0).unwrap().get("checks").is_none());
+}
+
+#[test]
+fn why_is_whitelisted_while_legacy_rows_omit_it() {
+    let legacy = row(line("a", "drop", "old").as_bytes()).unwrap();
+    assert!(legacy.get("why").is_none());
+    assert_eq!(legacy["reasons"], json!(["quality: score 3.50 < 4"]));
+
+    let new_row = json!({
+        "id": "b",
+        "object": { "kind": "text", "text": "hello" },
+        "status": "scored",
+        "answers": {},
+        "verdict": "drop",
+        "reasons": ["tone: not allowed"],
+        "why": [
+            { "check": "tone", "code": "choice_not_allowed", "allowed": ["formal", "casual"], "extra": "drop" },
+            { "check": "quality", "code": "below_min_score", "min": 1.5 },
+            { "check": "q", "code": "provider_error", "error_code": "refused" },
+            { "check": null, "code": "network" },
+            { "check": "broken" }
+        ]
+    });
+    let parsed = row(new_row.to_string().as_bytes()).unwrap();
+    assert_eq!(
+        parsed["why"],
+        json!([
+            { "check": "tone", "code": "choice_not_allowed", "allowed": ["formal", "casual"] },
+            { "check": "quality", "code": "below_min_score", "min": 1.5 },
+            { "check": "q", "code": "provider_error", "error_code": "refused" },
+            { "check": null, "code": "network" }
+        ])
+    );
+
+    let kept = json!({
+        "id": "k",
+        "object": { "kind": "text", "text": "ok" },
+        "status": "scored",
+        "answers": {},
+        "verdict": "keep",
+        "reasons": [],
+        "why": []
+    });
+    assert_eq!(row(kept.to_string().as_bytes()).unwrap()["why"], json!([]));
+}

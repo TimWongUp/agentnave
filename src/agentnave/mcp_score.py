@@ -9,7 +9,7 @@ from typing import Annotated
 
 from mcp.server.mcpserver.context import Context
 from mcp.server.mcpserver.exceptions import ToolError
-from pydantic import Field
+from pydantic import AfterValidator, Field
 
 from agentnave import decision_engine
 from agentnave.decision_engine import DecisionModelConfig
@@ -23,7 +23,13 @@ from agentnave.decision_sources import (
     sources_supporting,
 )
 from agentnave.mcp_payloads import ScoreTaskPayload
-from agentnave.mcp_runtime import ManagerSessionId, Runtime, _conversations, _scores
+from agentnave.mcp_runtime import (
+    ManagerSessionId,
+    Runtime,
+    _conversations,
+    _scores,
+    _short_title,
+)
 from agentnave.members import ScorerSettings, SettingsFileError, data_root, read_scorer_settings
 from agentnave.score_paths import ScorePathError, check_local_file
 from agentnave.score_rules import (
@@ -32,6 +38,7 @@ from agentnave.score_rules import (
     ScoreCheckInput,
     ScoreItemInput,
     ScoreRuleInput,
+    checks_document,
     normalize_items,
     validate_checks_and_rules,
 )
@@ -160,6 +167,7 @@ def _prepare_items(
 
 
 async def _execute_score(
+    title: str,
     items: list[ScoreItemInput],
     checks: dict[str, ScoreCheckInput],
     rules: dict[str, ScoreRuleInput] | None,
@@ -213,8 +221,10 @@ async def _execute_score(
         rules=validated_rules,
         top_n=top_n,
         rank_by=resolved_rank_by,
+        title=title,
         inbox_key=inbox_key,
         uploader=uploader,
+        checks_doc=checks_document(checks, validated_rules),
     )
     score_id = job.score_id
 
@@ -237,7 +247,27 @@ async def _execute_score(
     return payload
 
 
+def _score_title(title: str) -> str:
+    cleaned = title.strip()
+    if not cleaned:
+        raise ValueError("title must not be blank")
+    checked = _short_title(cleaned)
+    assert checked is not None
+    return checked
+
+
 async def score(
+    title: Annotated[
+        str,
+        Field(
+            min_length=1,
+            description=(
+                "Short human-readable task title in the user's language saying what is being "
+                "evaluated (max 48 columns, about 24 CJK characters)."
+            ),
+        ),
+        AfterValidator(_score_title),
+    ],
     items: Annotated[
         list[ScoreItemInput],
         Field(
@@ -257,7 +287,11 @@ async def score(
         Field(
             description=(
                 "Named checks ([A-Za-z0-9_-]{1,64}): yes_no (instructions), choice (instructions "
-                "+ options map), or score (instructions + ordered levels, lowest first)."
+                "+ options map), or score (instructions + ordered levels, lowest first). One "
+                "positive question per check; the model never sees the key, so instructions must "
+                "say everything. Add a short label in the user's language for display. Score "
+                "levels describe concrete situations, never bare numbers. For a catch-all choice "
+                "use 'other', not positional names (Gemini reorders options alphabetically)."
             ),
         ),
     ],
@@ -267,7 +301,10 @@ async def score(
             description=(
                 "Optional per-check rules: yes_no min_probability; choice allowed (+ optional "
                 "min_probability); score min_score; optional min_confidence. All pass -> keep; "
-                "any fail -> drop; refused/missing/low-confidence/request error -> review."
+                "any fail -> drop; refused/missing/low-confidence/request error -> review. "
+                "min_confidence means different things per source (Gemini: top option share, "
+                "often 0.4-0.5 for multi-level score), so avoid high thresholds; Gemini yes_no "
+                "probabilities range 0.01-0.99."
             ),
         ),
     ] = None,
@@ -317,5 +354,5 @@ async def score(
     the JSONL results_path with wait(ids=[score_id]), or stop early with cancel(id=score_id).
     """
     return await _execute_score(
-        items, checks, rules, top_n, rank_by, source, cwd, manager_session_id, ctx
+        title, items, checks, rules, top_n, rank_by, source, cwd, manager_session_id, ctx
     )

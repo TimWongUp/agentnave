@@ -229,6 +229,8 @@ test("the 打分 | 选位 switch remembers the last choice and the stage follows
   const items = p.document.querySelectorAll(".sp-item");
   assert.equal(items.length, 3);
   assert.equal(items[0].getAttribute("aria-current"), "true");
+  assert.equal(items[0].querySelector(".sp-picked").textContent, "通用执行 · 简单");
+  assert.equal(items[0].querySelector(".sp-picked").getAttribute("title"), "worker-easy");
   assert.match(p.document.querySelector(".sp-hub").textContent, /^gemini-decision-1AgentNave选位$/);
   assert.equal(p.document.querySelector(".sp-cap span").textContent, "跳过 Codex，交给 Claude Code。");
   // One row per kind of seat, its tiers as pills; the picked kind is marked, its first candidate tagged.

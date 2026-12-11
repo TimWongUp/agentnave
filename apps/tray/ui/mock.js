@@ -1170,16 +1170,38 @@ All checks passed!
   }
 
   // Scoring page (/app/scores): ?scores=empty shows no task; otherwise a running task (one more object every
-  // 700 ms), three finished ones (text, local images, video/audio/PDF) and an interrupted one. `from` is the row count already seen.
+  // 700 ms), three finished ones (text, local images, video/audio/PDF) and an interrupted legacy one. `from` is the row count already seen.
   const SCORE_STARTED = Date.now();
   const SCORE_TASKS = [
-    { score_id: "score-aaaaaaaaaaaa", kind: "text", total: 48, running: true, rank_by: "quality", age: 0 },
-    { score_id: "score-bbbbbbbbbbbb", kind: "text", total: 60, rank_by: "quality", top_n: 10, age: 3600e3 },
-    { score_id: "score-cccccccccccc", kind: "image", total: 24, rank_by: "quality", top_n: 7, age: 7200e3 },
-    { score_id: "score-ffffffffffff", kind: "media", total: 6, rank_by: "quality", top_n: 3, age: 10800e3 },
-    { score_id: "score-dddddddddddd", kind: "text", total: 30, stopped: 12, rank_by: "quality", age: 86400e3 },
-    { score_id: "score-eeeeeeeeeeee", kind: "short", total: 10, rank_by: "quality", top_n: 3, age: 172800e3 },
+    { score_id: "score-aaaaaaaaaaaa", title: "新功能反馈实时筛选", kind: "text", total: 48, running: true, rank_by: "quality", age: 0 },
+    { score_id: "score-bbbbbbbbbbbb", title: "产品评论质量分级", kind: "text", total: 60, rank_by: "quality", top_n: 10, age: 3600e3 },
+    { score_id: "score-cccccccccccc", title: "旅行照片精选初筛", kind: "image", total: 24, rank_by: "quality", top_n: 7, age: 7200e3 },
+    { score_id: "score-ffffffffffff", title: "多模态素材内容审核", kind: "media", total: 6, rank_by: "quality", top_n: 3, age: 10800e3 },
+    { score_id: "score-dddddddddddd", legacy: true, kind: "text", total: 30, stopped: 12, rank_by: "quality", age: 86400e3 },
+    { score_id: "score-eeeeeeeeeeee", title: "工单优先级归类", kind: "short", total: 10, rank_by: "quality", top_n: 3, age: 172800e3 },
   ];
+  const SCORE_CHECKS = {
+    relevant: {
+      type: "yes_no",
+      label: "上手可行性",
+      instructions: "判断对象内容是否具备明确可执行的信息或实际参考价值。",
+      rule: { min_probability: 0.55 },
+    },
+    tone: {
+      type: "choice",
+      label: "表达类型",
+      instructions: "将内容归类为正式书面、轻松口语、中性客观或其他。",
+      options: { formal: "正式书面", casual: "轻松口语", neutral: "中性客观", other: "其他" },
+      rule: { allowed: ["formal", "casual", "neutral"] },
+    },
+    quality: {
+      type: "score",
+      label: "综合重要度",
+      instructions: "按信息密度、清晰度与可参考性打 0 到 4 分。",
+      levels: ["毫无价值", "较差", "一般", "较好", "极佳"],
+      rule: { min_score: 1.5, min_confidence: 0.5 },
+    },
+  };
   const scoreNoise = (i, salt) => { const x = Math.sin(i * 12.9898 + salt * 78.233) * 43758.5453; return x - Math.floor(x); };
   const SCORE_SHORT = ["Please add CSV export", "App crashes with large files", "Dark mode flickers on start", "Typo in the settings title", "Login page loads slowly", "Add keyboard shortcuts", "Sync fails on Windows", "Export to PDF", "Rename project", "Fix broken link"];
   const SCORE_TEXTS = ["The new release notes are clear and cover every breaking change.", "Hotel lobby was loud all night; the front desk shrugged when asked to move us.", "短评：电池续航比上一代好很多，但是充电速度没有变化，价格偏贵。", "A long review: " + "The battery lasts well past a full day of heavy use, the camera handles low light better than expected, and the screen is bright outdoors. ".repeat(6)];
@@ -1187,23 +1209,62 @@ All checks passed!
   const SCORE_MEDIA = [{ kind: "video", path: "clips/launch-teaser.mp4" }, { kind: "audio", path: "podcasts/episode-12.mp3" }, { kind: "pdf", path: "docs/design-spec.pdf" }];
   function scoreRow(task, i) {
     const image = task.kind === "image";
-    const relevant = scoreNoise(i, 1), quality = scoreNoise(i, 2) * 4, tone = ["formal", "casual", "neutral"][Math.floor(scoreNoise(i, 3) * 3)];
-    const levels = Object.fromEntries([0, 1, 2, 3, 4].map((level) => [String(level), Math.max(0.02, 1 - Math.abs(level - quality) / 3) / 3.4]));
+    const relevant = scoreNoise(i, 1), quality = scoreNoise(i, 2) * 4;
     const refused = i % 11 === 5;
+    const lowConf = !task.legacy && !refused && i % 13 === 7;
+    const otherTone = !task.legacy && !refused && !lowConf && i % 9 === 4;
+    const tone = otherTone ? "other" : ["formal", "casual", "neutral"][Math.floor(scoreNoise(i, 3) * 3)];
+    const levels = Object.fromEntries([0, 1, 2, 3, 4].map((level) => [String(level), Math.max(0.02, 1 - Math.abs(level - quality) / 3) / 3.4]));
+    const toneProbs = otherTone
+      ? { formal: 0.1, casual: 0.15, neutral: 0.15, other: 0.6 }
+      : { formal: 0.2, casual: 0.3, neutral: 0.5, ...(task.legacy ? {} : { other: 0.05 }), [tone]: 0.8 };
     const answers = {
       relevant: { type: "yes_no", probability: relevant, confidence: 0.6 + scoreNoise(i, 4) * 0.4 },
       tone: refused ? { type: "choice", error: { code: "refused", message: "The model declined to answer." } }
-        : { type: "choice", choice: tone, probabilities: { formal: 0.2, casual: 0.3, neutral: 0.5, [tone]: 0.8 }, confidence: 0.7 },
-      quality: { type: "score", score: quality, probabilities: levels, confidence: 0.55 + scoreNoise(i, 5) * 0.4 },
+        : { type: "choice", choice: tone, probabilities: toneProbs, confidence: 0.7 },
+      quality: { type: "score", score: quality, probabilities: levels, confidence: lowConf ? 0.42 : 0.55 + scoreNoise(i, 5) * 0.4 },
     };
-    const reasons = [], keep = relevant >= 0.3 && quality >= 1.5;
-    if (relevant < 0.3) reasons.push(`relevant: probability ${relevant.toFixed(2)} < 0.3`);
-    if (quality < 1.5) reasons.push(`quality: score ${quality.toFixed(2)} < 1.5`);
-    if (refused) reasons.splice(0, reasons.length, "tone: refused: The model declined to answer.");
+    const obj = task.kind === "media" ? SCORE_MEDIA[i % SCORE_MEDIA.length]
+      : image ? { kind: "image", path: `photos/trip/IMG_${String(2040 + i).padStart(4, "0")}.jpg` }
+        : { kind: "text", text: task.kind === "short" ? SCORE_SHORT[i % SCORE_SHORT.length] : i % 17 === 3 ? SCORE_TEXTS[3] : SCORE_TEXTS[i % 3] };
+
+    if (task.legacy) {
+      const reasons = [], keep = relevant >= 0.3 && quality >= 1.5;
+      if (relevant < 0.3) reasons.push(`relevant: probability ${relevant.toFixed(2)} < 0.3`);
+      if (quality < 1.5) reasons.push(`quality: score ${quality.toFixed(2)} < 1.5`);
+      if (refused) reasons.splice(0, reasons.length, "tone: refused: The model declined to answer.");
+      return {
+        id: String(i + 1), status: refused ? "error" : "scored", answers, reasons,
+        verdict: refused ? "review" : keep ? "keep" : "drop", score: quality, object: obj,
+      };
+    }
+
+    const why = [], reasons = [];
+    if (refused) {
+      why.push({ check: "tone", code: "provider_error", error_code: "refused" });
+      reasons.push("tone: refused: The model declined to answer.");
+    } else {
+      if (lowConf) {
+        why.push({ check: "quality", code: "low_confidence", min: 0.5 });
+        reasons.push("quality: confidence 0.42 < 0.5");
+      }
+      if (otherTone) {
+        why.push({ check: "tone", code: "choice_not_allowed", allowed: ["formal", "casual", "neutral"] });
+        reasons.push("tone: choice other not allowed");
+      }
+      if (relevant < 0.55) {
+        why.push({ check: "relevant", code: "below_min_probability", min: 0.55 });
+        reasons.push(`relevant: probability ${relevant.toFixed(2)} < 0.55`);
+      }
+      if (quality < 1.5) {
+        why.push({ check: "quality", code: "below_min_score", min: 1.5 });
+        reasons.push(`quality: score ${quality.toFixed(2)} < 1.5`);
+      }
+    }
+    const verdict = refused || lowConf ? "review" : why.length ? "drop" : "keep";
     return {
-      id: String(i + 1), status: refused ? "error" : "scored", answers, reasons,
-      verdict: refused ? "review" : keep ? "keep" : "drop", score: quality,
-      object: task.kind === "media" ? SCORE_MEDIA[i % SCORE_MEDIA.length] : image ? { kind: "image", path: `photos/trip/IMG_${String(2040 + i).padStart(4, "0")}.jpg` } : { kind: "text", text: task.kind === "short" ? SCORE_SHORT[i % SCORE_SHORT.length] : i % 17 === 3 ? SCORE_TEXTS[3] : SCORE_TEXTS[i % 3] },
+      id: String(i + 1), status: refused ? "error" : "scored", answers, reasons, why,
+      verdict, score: quality, object: obj,
     };
   }
   function scoreTask(task) {
@@ -1215,7 +1276,8 @@ All checks passed!
     return {
       rows,
       task: {
-        score_id: task.score_id, status: task.running ? (done === task.total ? "finished" : "running") : task.stopped ? "interrupted" : "finished",
+        score_id: task.score_id, ...(task.title ? { title: task.title } : {}),
+        status: task.running ? (done === task.total ? "finished" : "running") : task.stopped ? "interrupted" : "finished",
         source: { provider: task.kind === "image" ? "openai" : "gemini", model: task.kind === "image" ? "gpt-decision-1" : "gemini-decision-1" },
         total: task.total, completed: done, counts, errors: rows.filter((row) => row.status === "error").length,
         created_at: created, updated_at: created, rank_by: task.rank_by, ...(task.top_n ? { top_n: task.top_n } : {}),
@@ -1233,7 +1295,10 @@ All checks passed!
     const task = m && SCORE_TASKS.find((item) => item.score_id === m[1]);
     if (!task) throw Object.assign(new Error("404"), { status: 404 });
     const { rows, task: doc } = scoreTask(task), from = Number(m[2] || 0);
-    return { task: doc, rows: rows.slice(from), next: rows.length, more: false, skipped: 0, truncated: false };
+    return {
+      task: doc, rows: rows.slice(from), next: rows.length, more: false, skipped: 0, truncated: false,
+      ...(from === 0 && !task.legacy ? { checks: SCORE_CHECKS } : {}),
+    };
   }
 
   // Seat picks (/app/seat-picks, ADR-0150): ?picks=empty shows none; otherwise a rerouted pick, a plain one,
@@ -1479,7 +1544,7 @@ All checks passed!
     providers: [
       mockProvider("gemini", "Google Gemini", "Google Gemini", "required", "gemini-decision-1", [], { fixed_model: true }),
       mockProvider("openai", "OpenAI", "OpenAI", "required", "gpt-6-luna", [], { fixed_model: true }),
-      mockProvider("typesafe", "TypeSafe AI", "TypeSafe AI", "required", "jev-latest", ["jev-latest", "jev-1.14.0"], { catalog: true }),
+      mockProvider("typesafe", "TypeSafe AI", "TypeSafe AI", "required", "jev-1.14.0", ["jev-1.14.0", "jev-latest"], { catalog: true }),
       mockProvider("openrouter", "OpenRouter", "OpenRouter", "required", "liquid/d1.2-ultra", ["liquid/d1.2-ultra", "liquid/d1.2", "microsoft/microsoft-decision-1.1", "typesafe/jev-1.14", "perplexity/pplx-decider-v1.3:free", "parallel/decisions-fast", "google/gemini-decision-1", "openai/gpt-6-luna-decisions"], { catalog: true }),
       mockProvider("perplexity", "Perplexity", "Perplexity", "required", "pplx-decider-v1.3", ["pplx-decider-v1.3", "pplx-decider-flash-v1.3"]),
       mockProvider("custom", "自定义端点", "Custom endpoint", "optional", null, [], { catalog: true, custom_url: true, url_required: true }),

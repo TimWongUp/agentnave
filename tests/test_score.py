@@ -57,7 +57,7 @@ from agentnave.score_paths import (
     read_checked_image,
     validate_workspace_dir,
 )
-from agentnave.score_rules import ScoreRuleInput, evaluate_item
+from agentnave.score_rules import ScoreRuleInput, evaluate_check, evaluate_item
 from agentnave.score_tasks import ScoreManager, mark_orphaned_scores_interrupted
 from agentnave.transport.wait_delivery import WAIT_BYTES
 
@@ -280,6 +280,55 @@ def test_verdict_evaluation_keep_drop_and_review() -> None:
     )
     assert low_conf.verdict == "review"
     assert any("confidence" in reason for reason in low_conf.reasons)
+
+    # Structured reasons: none on keep, one controlled code per failed or unscored check.
+    assert kept.why == ()
+    assert dropped.why == (
+        {"check": "topic", "code": "choice_not_allowed", "allowed": ["tech"]},
+        {"check": "quality", "code": "below_min_score", "min": 2.0},
+    )
+    assert refused.why[0] == {
+        "check": "safe",
+        "code": "provider_error",
+        "error_code": "bad_response",
+    }
+    assert missing.why == ({"check": "quality", "code": "missing_answer"},)
+    assert low_conf.why == ({"check": "safe", "code": "low_confidence", "min": 0.7},)
+
+
+@pytest.mark.parametrize(
+    ("question", "answer", "rule", "why"),
+    [
+        (
+            YesNo("q"),
+            YesNoAnswer(0.9),
+            ScoreRuleInput(min_probability=0.5, min_confidence=0.6),
+            {"check": "k", "code": "missing_confidence", "min": 0.6},
+        ),
+        (
+            YesNo("q"),
+            YesNoAnswer(0.4),
+            ScoreRuleInput(min_probability=0.5),
+            {"check": "k", "code": "below_min_probability", "min": 0.5},
+        ),
+        (
+            Choice("q", {"a": "A", "b": "B"}),
+            ChoiceAnswer("a", {"a": 0.3, "b": 0.7}),
+            ScoreRuleInput(allowed=["a"], min_probability=0.5),
+            {"check": "k", "code": "below_min_probability", "min": 0.5},
+        ),
+        (
+            Choice("q", {"a": "A", "b": "B"}),
+            ChoiceAnswer("a", {}),
+            ScoreRuleInput(allowed=["a"], min_probability=0.5),
+            {"check": "k", "code": "missing_choice_probability"},
+        ),
+        (YesNo("q"), ScoreAnswer(1.0), None, {"check": "k", "code": "answer_type_mismatch"}),
+        (YesNo("q"), YesNoAnswer(0.9), None, None),
+    ],
+)
+def test_check_why_codes(question: Any, answer: Any, rule: ScoreRuleInput | None, why: Any) -> None:
+    assert evaluate_check("k", question, answer, rule).why == why
 
 
 # --- 3. File reading security boundary ---
@@ -882,12 +931,13 @@ async def test_score_inline_small_text_batch_and_jsonl_format(
                     {"id": "d", "kind": "text", "text": "refuse item"},
                     {"id": "e", "kind": "text", "text": "boom item"},
                 ],
+                "title": "筛选评论质量",
                 "checks": {
-                    "ok": {"type": "yes_no", "instructions": "Is it ok?"},
+                    "ok": {"type": "yes_no", "instructions": "Is it ok?", "label": "可用"},
                     "quality": {
                         "type": "score",
                         "instructions": "Quality?",
-                        "levels": ["0", "1", "2", "3"],
+                        "levels": ["poor", "fair", "good", "great"],
                     },
                 },
                 "rules": {
@@ -922,6 +972,39 @@ async def test_score_inline_small_text_batch_and_jsonl_format(
         assert by_id["d"]["answers"]["ok"]["error"]["code"] == "bad_response"
         assert by_id["e"]["verdict"] == "review"
         assert by_id["e"]["status"] == "error"
+        assert by_id["b"]["why"] == []
+        assert by_id["c"]["why"] == [
+            {"check": "ok", "code": "below_min_probability", "min": 0.7},
+            {"check": "quality", "code": "below_min_score", "min": 1.5},
+        ]
+        assert by_id["d"]["why"] == [
+            {"check": "ok", "code": "provider_error", "error_code": "bad_response"}
+        ]
+        assert by_id["e"]["why"] == [{"check": None, "code": "network"}]
+        assert by_id["e"]["reasons"] == ["network: The decision model is unreachable: reset"]
+
+        # The status file carries the title (wait replies do not); check metadata is written once.
+        assert "title" not in payload
+        status_doc = json.loads(Path(payload["status_path"]).read_text(encoding="utf-8"))
+        assert status_doc["title"] == "筛选评论质量"
+        checks_path = results_path.with_name(f"{payload['score_id']}.checks.json")
+        assert json.loads(checks_path.read_text(encoding="utf-8")) == {
+            "version": 1,
+            "checks": {
+                "ok": {
+                    "type": "yes_no",
+                    "instructions": "Is it ok?",
+                    "label": "可用",
+                    "rule": {"min_probability": 0.7},
+                },
+                "quality": {
+                    "type": "score",
+                    "instructions": "Quality?",
+                    "levels": ["poor", "fair", "good", "great"],
+                    "rule": {"min_score": 1.5},
+                },
+            },
+        }
 
         # Inline delivery already settled: restart_safe is True.
         inv = _payload((await client.call_tool("list_invocations", {})).structured_content)
@@ -955,6 +1038,7 @@ async def test_score_rejects_url_and_unsupported_modality_without_switching(
             "score",
             {
                 "items": [{"kind": "url", "url": "https://example.com/a.png"}],
+                "title": "T",
                 "checks": {"ok": {"type": "yes_no", "instructions": "ok?"}},
             },
         )
@@ -966,6 +1050,7 @@ async def test_score_rejects_url_and_unsupported_modality_without_switching(
             "score",
             {
                 "items": [{"kind": "image", "path": "sample.png"}],
+                "title": "T",
                 "checks": {"ok": {"type": "yes_no", "instructions": "ok?"}},
                 "cwd": str(workspace),
             },
@@ -979,6 +1064,7 @@ async def test_score_rejects_url_and_unsupported_modality_without_switching(
         for source in (None, "openai", "perplexity"):
             args: dict[str, Any] = {
                 "items": [{"kind": "pdf", "path": "doc.pdf"}],
+                "title": "T",
                 "checks": {"ok": {"type": "yes_no", "instructions": "ok?"}},
                 "cwd": str(workspace),
             }
@@ -1017,6 +1103,7 @@ async def test_score_image_async_wait_restart_safe_and_no_realpath_leak(
             "score",
             {
                 "items": [{"id": "img-1", "kind": "image", "path": "photo.png"}],
+                "title": "T",
                 "checks": {"sharp": {"type": "yes_no", "instructions": "Is photo sharp?"}},
                 "rules": {"sharp": {"min_probability": 0.7}},
                 "cwd": str(workspace),
@@ -1113,6 +1200,7 @@ async def test_score_cancel_stops_new_requests_and_preserves_written_lines(
             "score",
             {
                 "items": items,
+                "title": "T",
                 "checks": {"ok": {"type": "yes_no", "instructions": "ok?"}},
             },
         )
@@ -1243,24 +1331,31 @@ async def test_score_interrupted_on_shutdown_and_crash_recovery(tmp_path: Path) 
     assert len(lines) == 1 and json.loads(lines[0])["id"] == "1"
 
     # Crash recovery: dead-pid "running" file becomes "interrupted"; live-pid stays "running".
-    dead_file = root / "scores" / "score-dead.json"
-    live_file = root / "scores" / "score-live.json"
+    dead_id, live_id = "score-dead00000000", "score-11fe00000000"
+    dead_file = root / "scores" / f"{dead_id}.json"
+    live_file = root / "scores" / f"{live_id}.json"
     dead_file.write_text(
-        json.dumps({"version": 1, "score_id": "score-dead", "pid": 999999, "status": "running"}),
+        json.dumps({"version": 1, "score_id": dead_id, "pid": 999999, "status": "running"}),
         encoding="utf-8",
     )
     live_file.write_text(
-        json.dumps(
-            {"version": 1, "score_id": "score-live", "pid": os.getpid(), "status": "running"}
-        ),
+        json.dumps({"version": 1, "score_id": live_id, "pid": os.getpid(), "status": "running"}),
         encoding="utf-8",
     )
+    # Check metadata and stray names are never read as status files, even if they look running.
+    stray = {"status": "running", "pid": 999999}
+    checks_file = root / "scores" / f"{dead_id}.checks.json"
+    other_file = root / "scores" / "score-notanid.json"
+    for path in (checks_file, other_file):
+        path.write_text(json.dumps(stray), encoding="utf-8")
     recovered = mark_orphaned_scores_interrupted(
         root / "scores", pid_alive=lambda pid: pid == os.getpid()
     )
-    assert recovered == ["score-dead"]
+    assert recovered == [dead_id]
     assert json.loads(dead_file.read_text(encoding="utf-8"))["status"] == "interrupted"
     assert json.loads(live_file.read_text(encoding="utf-8"))["status"] == "running"
+    for path in (checks_file, other_file):
+        assert json.loads(path.read_text(encoding="utf-8")) == stray
 
 
 @pytest.mark.asyncio
@@ -1290,6 +1385,7 @@ async def test_score_t3_main_allowed_and_child_refused_with_identical_tool_list(
             "score",
             {
                 "items": [{"kind": "text", "text": "hello"}],
+                "title": "T",
                 "checks": {"ok": {"type": "yes_no", "instructions": "ok?"}},
             },
         )
@@ -1307,6 +1403,7 @@ async def test_score_t3_main_allowed_and_child_refused_with_identical_tool_list(
             "score",
             {
                 "items": [{"kind": "text", "text": "hello"}],
+                "title": "T",
                 "checks": {"ok": {"type": "yes_no", "instructions": "ok?"}},
             },
         )
@@ -1323,38 +1420,41 @@ def test_score_retention_cleanup(tmp_path: Path) -> None:
     now = time.time()
     old_ts = now - 40 * 86400
     fresh_ts = now - 5 * 86400
+    old, fresh, active = "score-0000000000a1", "score-0000000000b2", "score-0000000000c3"
+    exts = (".json", ".jsonl", ".checks.json")
 
-    # Expired finished job -> deleted when retention is 30 days.
-    for ext in (".json", ".jsonl"):
-        p = scores_dir / f"score-old{ext}"
-        p.write_text(json.dumps({"status": "finished", "pid": 1}), encoding="utf-8")
-        os.utime(p, (old_ts, old_ts))
+    def write_group(score_id: str, doc: dict[str, Any], ts: float) -> None:
+        for ext in exts:
+            p = scores_dir / f"{score_id}{ext}"
+            p.write_text(json.dumps(doc), encoding="utf-8")
+            os.utime(p, (ts, ts))
 
-    # Recent finished job -> preserved.
-    for ext in (".json", ".jsonl"):
-        p = scores_dir / f"score-fresh{ext}"
-        p.write_text(json.dumps({"status": "finished", "pid": 1}), encoding="utf-8")
-        os.utime(p, (fresh_ts, fresh_ts))
-
+    # Expired finished job -> status, results and check metadata deleted together.
+    write_group(old, {"status": "finished", "pid": 1}, old_ts)
+    # Recent finished job whose check metadata is old -> the whole group is preserved.
+    write_group(fresh, {"status": "finished", "pid": 1}, fresh_ts)
+    os.utime(scores_dir / f"{fresh}.checks.json", (old_ts, old_ts))
     # Active running job with live PID -> never deleted even if mtime is old.
-    for ext in (".json", ".jsonl"):
-        p = scores_dir / f"score-active{ext}"
-        p.write_text(json.dumps({"status": "running", "pid": os.getpid()}), encoding="utf-8")
-        os.utime(p, (old_ts, old_ts))
+    write_group(active, {"status": "running", "pid": os.getpid()}, old_ts)
+    # Names outside the score id pattern are not the service's and are left alone.
+    stray = scores_dir / "notes.json"
+    stray.write_text("{}", encoding="utf-8")
+    os.utime(stray, (old_ts, old_ts))
 
     # Default retention = forever -> nothing deleted.
     assert retention.cleanup(root, now=now) == 0
-    assert (scores_dir / "score-old.jsonl").exists()
+    assert (scores_dir / f"{old}.jsonl").exists()
 
-    # Configure 30-day history retention -> expired pair deleted, fresh and active preserved.
+    # Configure 30-day history retention -> expired group deleted, fresh and active preserved.
     (root / "settings.json").write_text(
         json.dumps({"version": 1, "history_retention_days": 30}), encoding="utf-8"
     )
     assert retention.cleanup(root, now=now) == 1
-    assert not (scores_dir / "score-old.jsonl").exists()
-    assert not (scores_dir / "score-old.json").exists()
-    assert (scores_dir / "score-fresh.jsonl").exists()
-    assert (scores_dir / "score-active.jsonl").exists()
+    for ext in exts:
+        assert not (scores_dir / f"{old}{ext}").exists()
+        assert (scores_dir / f"{fresh}{ext}").exists()
+        assert (scores_dir / f"{active}{ext}").exists()
+    assert stray.exists()
 
 
 @pytest.mark.asyncio
@@ -1387,7 +1487,7 @@ async def test_wait_budget_trims_score_top_and_preserves_pending_ids(
         "quality": {
             "type": "score",
             "instructions": "Quality?",
-            "levels": ["0", "1", "2", "3"],
+            "levels": ["poor", "fair", "good", "great"],
         }
     }
 
@@ -1395,14 +1495,14 @@ async def test_wait_budget_trims_score_top_and_preserves_pending_ids(
         async with Client(mcp) as client:
             big_res = await client.call_tool(
                 "score",
-                {"items": long_items, "checks": checks, "top_n": 60},
+                {"items": long_items, "title": "T", "checks": checks, "top_n": 60},
             )
             assert not big_res.is_error, big_res.content
             big_id = str(_payload(big_res.structured_content)["score_id"])
 
             pend_res = await client.call_tool(
                 "score",
-                {"items": pending_items, "checks": checks},
+                {"items": pending_items, "title": "T", "checks": checks},
             )
             assert not pend_res.is_error, pend_res.content
             pend_id = str(_payload(pend_res.structured_content)["score_id"])
@@ -1570,11 +1670,12 @@ async def test_wait_reads_finished_score_from_disk_after_hot_swap_and_blocks_inj
                     "score",
                     {
                         "items": items,
+                        "title": "T",
                         "checks": {
                             "quality": {
                                 "type": "score",
                                 "instructions": "Quality?",
-                                "levels": ["0", "1", "2", "3"],
+                                "levels": ["poor", "fair", "good", "great"],
                             }
                         },
                         "top_n": 1,
@@ -1640,6 +1741,7 @@ async def _score_files(
         "score",
         {
             "items": items,
+            "title": "T",
             "checks": {"ok": {"type": "yes_no", "instructions": "Is it ok?"}},
             "rules": {"ok": {"min_probability": 0.5}},
             "cwd": str(workspace),
@@ -1706,6 +1808,8 @@ async def test_media_items_upload_poll_score_by_uri_and_always_delete(
         finished, rows = await _wait_rows(client, started["score_id"])
         assert rows["bad"]["status"] == "error" and rows["bad"]["verdict"] == "review"
         assert "cannot decode" in rows["bad"]["reasons"][0]
+        code = rows["bad"]["reasons"][0].split(":", 1)[0]
+        assert rows["bad"]["why"] == [{"check": None, "code": code}]
         assert "files/f3" in gemini_files.deleted()
 
         gemini_files.states = ["ACTIVE"]
@@ -1772,8 +1876,9 @@ async def test_only_video_rows_record_the_uploaded_file_and_replies_never_echo_i
                     {"id": "p", "kind": "pdf", "path": "doc.pdf"},
                     {"id": "i", "kind": "image", "path": "pic.png"},
                 ],
+                "title": "T",
                 "checks": {
-                    "quality": {"type": "score", "instructions": "Q?", "levels": ["0", "3"]}
+                    "quality": {"type": "score", "instructions": "Q?", "levels": ["poor", "great"]}
                 },
                 "top_n": 4,
                 "cwd": str(workspace),
@@ -1921,6 +2026,7 @@ async def test_score_default_source_precedence_and_no_fallback_on_missing_key(
                 "score",
                 {
                     "items": [{"id": "t1", "kind": "text", "text": "hello"}],
+                    "title": "T",
                     "checks": {"ok": {"type": "yes_no", "instructions": "ok?"}},
                 },
             )
@@ -1936,6 +2042,7 @@ async def test_score_default_source_precedence_and_no_fallback_on_missing_key(
                 "score",
                 {
                     "items": [{"id": "t2", "kind": "text", "text": "hello"}],
+                    "title": "T",
                     "checks": {"ok": {"type": "yes_no", "instructions": "ok?"}},
                 },
             )
@@ -1947,6 +2054,7 @@ async def test_score_default_source_precedence_and_no_fallback_on_missing_key(
                 "score",
                 {
                     "items": [{"id": "t3", "kind": "text", "text": "hello"}],
+                    "title": "T",
                     "checks": {"ok": {"type": "yes_no", "instructions": "ok?"}},
                     "source": "openai",
                 },
@@ -1964,6 +2072,7 @@ async def test_score_default_source_precedence_and_no_fallback_on_missing_key(
             "score",
             {
                 "items": [{"id": "t4", "kind": "text", "text": "hello"}],
+                "title": "T",
                 "checks": {"ok": {"type": "yes_no", "instructions": "ok?"}},
             },
         )
@@ -2038,6 +2147,7 @@ async def test_score_allowed_dirs_boundary_denylist_broad_ignore_and_required_cw
             "score",
             {
                 "items": [{"id": "ok1", "kind": "image", "path": str(allowed_img)}],
+                "title": "T",
                 "checks": {"ok": {"type": "yes_no", "instructions": "ok?"}},
                 "cwd": str(workspace),
             },
@@ -2052,6 +2162,7 @@ async def test_score_allowed_dirs_boundary_denylist_broad_ignore_and_required_cw
             "score",
             {
                 "items": [{"id": "no-cwd", "kind": "image", "path": str(allowed_img)}],
+                "title": "T",
                 "checks": {"ok": {"type": "yes_no", "instructions": "ok?"}},
             },
         )
@@ -2064,6 +2175,7 @@ async def test_score_allowed_dirs_boundary_denylist_broad_ignore_and_required_cw
             "score",
             {
                 "items": [{"id": "out", "kind": "image", "path": str(outside_img)}],
+                "title": "T",
                 "checks": {"ok": {"type": "yes_no", "instructions": "ok?"}},
                 "cwd": str(workspace),
             },
@@ -2077,6 +2189,7 @@ async def test_score_allowed_dirs_boundary_denylist_broad_ignore_and_required_cw
                 "score",
                 {
                     "items": [{"id": "bad", "kind": "image", "path": str(bad_file)}],
+                    "title": "T",
                     "checks": {"ok": {"type": "yes_no", "instructions": "ok?"}},
                     "cwd": str(workspace),
                 },
@@ -2089,6 +2202,7 @@ async def test_score_allowed_dirs_boundary_denylist_broad_ignore_and_required_cw
             "score",
             {
                 "items": [{"id": "ssh", "kind": "image", "path": str(ssh_secret)}],
+                "title": "T",
                 "checks": {"ok": {"type": "yes_no", "instructions": "ok?"}},
                 "cwd": str(workspace),
             },
@@ -2189,3 +2303,117 @@ def test_configured_memory_root_is_denied(tmp_path: Path) -> None:
     check("ok.png")
     with pytest.raises(ScorePathError):
         check("agents-memory/pic.png")
+
+
+@pytest.mark.asyncio
+async def test_score_rejects_bad_title_label_and_bare_number_levels(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _FakeClient:
+        def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> Answers:
+            return {"ok": YesNoAnswer(0.9)}
+
+    def make_client(_cfg: DecisionModelConfig) -> _FakeClient:
+        return _FakeClient()
+
+    monkeypatch.setattr(decision_engine, "client_for_config", make_client)
+    items = [{"kind": "text", "text": "x"}]
+    ok_check = {"type": "yes_no", "instructions": "ok?"}
+
+    def levels(*values: str) -> dict[str, Any]:
+        return {"q": {"type": "score", "instructions": "q?", "levels": list(values)}}
+
+    async with Client(mcp) as client:
+
+        async def error_text(args: dict[str, Any]) -> str:
+            res = await client.call_tool("score", {"items": items, **args})
+            assert res.is_error, args
+            return "".join(getattr(part, "text", "") for part in res.content)
+
+        assert "title" in await error_text({"checks": {"ok": ok_check}})
+        assert "48" in await error_text({"title": "长" * 25, "checks": {"ok": ok_check}})
+        for blank in ("", "   ", "\t\n"):
+            assert "title" in await error_text({"title": blank, "checks": {"ok": ok_check}})
+        for label in ("", "   ", "x" * 49):
+            text = await error_text({"title": "T", "checks": {"ok": {**ok_check, "label": label}}})
+            assert "label" in text
+        for bare in (("0", "1", "2"), (" 1 ", "2.5", "-3")):
+            text = await error_text({"title": "T", "checks": levels(*bare)})
+            assert "bare numbers" in text
+        # 24 CJK characters, a 48-column label, explicit null label and levels with words all pass.
+        res = await client.call_tool(
+            "score",
+            {
+                "items": items,
+                "title": "长" * 24,
+                "checks": {
+                    "ok": {**ok_check, "label": "x" * 48},
+                    "null_lbl": {**ok_check, "label": None},
+                    **levels("0 - off topic", "1"),
+                },
+            },
+        )
+        assert not res.is_error, res.content
+
+
+@pytest.mark.asyncio
+async def test_oversized_check_metadata_is_skipped_and_job_still_runs(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    class _FakeClient:
+        def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> Answers:
+            return {"ok": YesNoAnswer(0.9)}
+
+    from agentnave.score_tasks import MAX_CHECKS_FILE_BYTES, PreparedScoreItem
+
+    manager = ScoreManager(tmp_path / "data", progress_interval=0.05)
+    item = PreparedScoreItem(index=0, id="1", kind="text", text="hello")
+    big = {"version": 1, "checks": {"ok": {"instructions": "x" * MAX_CHECKS_FILE_BYTES}}}
+    with caplog.at_level("WARNING", logger="agentnave.score_tasks"):
+        job = manager.start_job(
+            config=DecisionModelConfig("gemini", "gemini-decision-1"),
+            client=_FakeClient(),
+            items=[item],
+            questions={"ok": YesNo("ok?")},
+            rules={},
+            title="T",
+            checks_doc=big,
+        )
+        assert await manager.wait(job.score_id, 5.0)
+    assert not job.checks_path.exists()
+    assert "Skipped check metadata" in caplog.text
+    assert json.loads(job.status_path.read_text(encoding="utf-8"))["status"] == "finished"
+
+
+@pytest.mark.asyncio
+async def test_file_read_failure_row_has_object_level_why(tmp_path: Path) -> None:
+    workspace, home = tmp_path / "ws", tmp_path / "home"
+    workspace.mkdir()
+    home.mkdir()
+    (workspace / "a.png").write_bytes(PNG_BYTES)
+    checked = _gemini_check("a.png", workspace, home, "image")
+    (workspace / "a.png").unlink()
+
+    class _NeverCalled:
+        def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> Answers:
+            raise AssertionError("no request for an unreadable file")
+
+    from agentnave.score_tasks import PreparedScoreItem
+
+    manager = ScoreManager(tmp_path / "data", progress_interval=0.05)
+    job = manager.start_job(
+        config=DecisionModelConfig("gemini", "gemini-decision-1"),
+        client=_NeverCalled(),
+        items=[PreparedScoreItem(index=0, id="1", kind="image", file=checked)],
+        questions={"ok": YesNo("ok?")},
+        rules={},
+    )
+    assert await manager.wait(job.score_id, 5.0)
+    (row,) = [json.loads(line) for line in job.results_path.read_text().splitlines()]
+    assert row["status"] == "error" and row["verdict"] == "review"
+    assert row["why"] == [{"check": None, "code": "file_error"}]
+    # Started without a title (an older status file shape) the task still reads back from disk.
+    status_doc = json.loads(job.status_path.read_text(encoding="utf-8"))
+    assert "title" not in status_doc
+    restarted = ScoreManager(tmp_path / "data")
+    assert restarted.payload(job.score_id)["status"] == "finished"

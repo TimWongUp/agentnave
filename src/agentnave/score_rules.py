@@ -12,7 +12,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 from agentnave.decision_model import (
     MAX_LEVELS,
@@ -34,6 +34,7 @@ type CheckFailureReason = Literal["none", "assertion", "error"]
 type CheckKind = Literal["yes_no", "choice", "score"]
 
 _QUESTION_KEY = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_NUMERIC_LEVEL = re.compile(r"[+-]?\d+(?:\.\d+)?")
 MAX_SCORE_ITEMS = 1000
 MAX_TOP_N = 100
 
@@ -67,11 +68,28 @@ class ScoreItemInput(BaseModel):
         return self
 
 
+def _short_label(label: str | None) -> str | None:
+    if label is None:
+        return None
+    cleaned = label.strip()
+    if not cleaned:
+        raise ValueError("label must not be blank")
+    # Imported lazily: mcp_runtime imports score_tasks, which imports this module.
+    from agentnave.mcp_runtime import _short_title
+
+    try:
+        checked = _short_title(cleaned)
+    except ValueError as exc:
+        raise ValueError(str(exc).replace("title", "label", 1)) from None
+    return checked
+
+
 class ScoreCheckInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     type: CheckKind
     instructions: Annotated[str, Field(min_length=1)]
+    label: Annotated[str | None, Field(min_length=1), AfterValidator(_short_label)] = None
     options: dict[str, str] | None = None
     levels: list[str] | None = None
 
@@ -94,6 +112,11 @@ class ScoreCheckInput(BaseModel):
                 raise ValueError(f"score check requires 2 to {MAX_LEVELS} levels")
             if any(not level for level in self.levels):
                 raise ValueError("score levels must be non-empty strings")
+            if all(_NUMERIC_LEVEL.fullmatch(level.strip()) for level in self.levels):
+                raise ValueError(
+                    "score levels are all bare numbers; the model never sees level indexes, so "
+                    "describe the concrete situation each level stands for"
+                )
         return self
 
     def to_question(self) -> Question:
@@ -124,6 +147,8 @@ class CheckEvaluation:
     failure_reason: CheckFailureReason
     score: float | None = None
     reason: str | None = None
+    # Structured counterpart of `reason` for the tray: {"check", "code", ...threshold}.
+    why: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -132,6 +157,7 @@ class ItemEvaluation:
     reasons: tuple[str, ...]
     score: float | None
     has_error: bool
+    why: tuple[dict[str, Any], ...] = ()
 
 
 def normalize_items(items: Sequence[ScoreItemInput]) -> list[tuple[str, ScoreItemInput]]:
@@ -240,6 +266,7 @@ def _check_confidence(
             unscored=True,
             failure_reason="error",
             reason=f"{key}: confidence missing (need >= {min_confidence:g})",
+            why={"check": key, "code": "missing_confidence", "min": min_confidence},
         )
     if confidence < min_confidence:
         return CheckEvaluation(
@@ -247,6 +274,7 @@ def _check_confidence(
             unscored=True,
             failure_reason="error",
             reason=f"{key}: confidence {confidence:.2f} < {min_confidence:g}",
+            why={"check": key, "code": "low_confidence", "min": min_confidence},
         )
     return None
 
@@ -264,6 +292,7 @@ def evaluate_check(
             unscored=True,
             failure_reason="error",
             reason=f"{key}: missing answer",
+            why={"check": key, "code": "missing_answer"},
         )
     if isinstance(answer, DecisionError):
         return CheckEvaluation(
@@ -271,6 +300,7 @@ def evaluate_check(
             unscored=True,
             failure_reason="error",
             reason=f"{key}: {answer.code}: {answer.message}",
+            why={"check": key, "code": "provider_error", "error_code": answer.code},
         )
     if isinstance(question, YesNo) and isinstance(answer, YesNoAnswer):
         if low_conf := _check_confidence(
@@ -288,6 +318,7 @@ def evaluate_check(
                 failure_reason="assertion",
                 score=answer.probability,
                 reason=f"{key}: probability {answer.probability:.2f} < {rule.min_probability:g}",
+                why={"check": key, "code": "below_min_probability", "min": rule.min_probability},
             )
         return CheckEvaluation(
             passed=True, unscored=False, failure_reason="none", score=answer.probability
@@ -306,6 +337,7 @@ def evaluate_check(
                     failure_reason="assertion",
                     score=chosen_prob,
                     reason=f"{key}: choice {answer.choice!r} not in {rule.allowed}",
+                    why={"check": key, "code": "choice_not_allowed", "allowed": list(rule.allowed)},
                 )
             if rule.min_probability is not None:
                 if chosen_prob is None:
@@ -314,6 +346,7 @@ def evaluate_check(
                         unscored=True,
                         failure_reason="error",
                         reason=f"{key}: probability missing for choice {answer.choice!r}",
+                        why={"check": key, "code": "missing_choice_probability"},
                     )
                 if chosen_prob < rule.min_probability:
                     return CheckEvaluation(
@@ -322,6 +355,11 @@ def evaluate_check(
                         failure_reason="assertion",
                         score=chosen_prob,
                         reason=f"{key}: probability {chosen_prob:.2f} < {rule.min_probability:g}",
+                        why={
+                            "check": key,
+                            "code": "below_min_probability",
+                            "min": rule.min_probability,
+                        },
                     )
         return CheckEvaluation(
             passed=True, unscored=False, failure_reason="none", score=chosen_prob
@@ -338,6 +376,7 @@ def evaluate_check(
                 failure_reason="assertion",
                 score=answer.score,
                 reason=f"{key}: score {answer.score:.2f} < {rule.min_score:g}",
+                why={"check": key, "code": "below_min_score", "min": rule.min_score},
             )
         return CheckEvaluation(
             passed=True, unscored=False, failure_reason="none", score=answer.score
@@ -347,6 +386,7 @@ def evaluate_check(
         unscored=True,
         failure_reason="error",
         reason=f"{key}: answer type mismatch",
+        why={"check": key, "code": "answer_type_mismatch"},
     )
 
 
@@ -370,13 +410,35 @@ def evaluate_item(
     any_failed = any(not ev.passed for ev in evaluations)
     verdict: Verdict = "review" if any_unscored else "drop" if any_failed else "keep"
     reasons = tuple(ev.reason for ev in evaluations if ev.reason is not None)
+    why = tuple(ev.why for ev in evaluations if ev.why is not None)
     rank_score: float | None = None
     if rank_by is not None:
         raw = answers.get(rank_by)
         if isinstance(raw, ScoreAnswer):
             rank_score = raw.score
     has_error = any(isinstance(answers.get(key), DecisionError) for key in questions)
-    return ItemEvaluation(verdict=verdict, reasons=reasons, score=rank_score, has_error=has_error)
+    return ItemEvaluation(
+        verdict=verdict, reasons=reasons, score=rank_score, has_error=has_error, why=why
+    )
+
+
+def checks_document(
+    checks: Mapping[str, ScoreCheckInput], rules: Mapping[str, ScoreRuleInput]
+) -> dict[str, Any]:
+    """Write-once check metadata for the tray: `scores/<score_id>.checks.json` (ADR-0149 §4)."""
+    entries: dict[str, dict[str, Any]] = {}
+    for key, check in checks.items():
+        entry: dict[str, Any] = {"type": check.type, "instructions": check.instructions}
+        if check.label is not None:
+            entry["label"] = check.label
+        if check.options is not None:
+            entry["options"] = dict(check.options)
+        if check.levels is not None:
+            entry["levels"] = list(check.levels)
+        if (rule := rules.get(key)) is not None:
+            entry["rule"] = rule.model_dump(exclude_none=True)
+        entries[key] = entry
+    return {"version": 1, "checks": entries}
 
 
 def serialize_answers(

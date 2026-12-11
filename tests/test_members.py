@@ -2674,7 +2674,7 @@ def test_decision_seats_multi_provider_defaults_and_validation() -> None:
 
     # TypeSafe and OpenRouter provide defaults and allow visible ASCII model IDs up to 200 chars.
     ts = DecisionSeatsFile.model_validate({"version": 1, "decision_provider": "typesafe"})
-    assert ts.decision_model == "jev-latest"
+    assert ts.decision_model == "jev-1.14.0"
     or_doc = DecisionSeatsFile.model_validate({"version": 1, "decision_provider": "openrouter"})
     assert or_doc.decision_model == "liquid/d1.2-ultra"
     custom_id = "m" * 200

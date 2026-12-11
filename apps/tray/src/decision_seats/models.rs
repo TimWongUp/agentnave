@@ -73,10 +73,10 @@ pub(super) const SOURCES: [Source; 6] = [
         name_zh: "TypeSafe AI",
         name_en: "TypeSafe AI",
         key: Key::Required,
-        model: Model::Default("jev-latest"),
+        model: Model::Default("jev-1.14.0"),
         address: Address::None,
         catalog: true,
-        recommended: &["jev-latest", "jev-1.14.0"],
+        recommended: &["jev-1.14.0", "jev-latest"],
     },
     Source {
         id: "openrouter",
