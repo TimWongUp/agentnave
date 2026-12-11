@@ -235,7 +235,7 @@ fn post_delete_bot(ctx: &RequestContext<'_>, payload: &Value) -> Response {
 }
 
 /// A Bot added, removed or moved to another account changes which clean accounts carry the
-/// memory block (ADR-0151 §6).
+/// memory block (ADR-0152 §6).
 fn sync_clean_memory(ctx: &RequestContext<'_>) {
     for failure in crate::memory::clean::sync(ctx.root, &ctx.home, &[]) {
         eprintln!("无法同步干净账号的记忆块：{failure}");

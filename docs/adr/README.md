@@ -36,13 +36,13 @@
 | 0034 | [模型与档位以 CLI 自己给出的为准](0034-models-and-efforts-from-each-cli.md) | 部分修订 | 0075 |
 | 0035 | [员工卡片一行设好一个 CLI，需要时再分开两个场景](0035-member-cards-one-row-per-cli.md) | 部分取代 | 0042、0050 |
 | 0036 | [本服务的 Skill 只由 App 管理](0036-app-owns-service-skills.md) | 已接受 | 0091 |
-| 0037 | [App 写入编排规则，Explorer 与 Worker 分简单、困难两档](0037-app-writes-orchestration-rules.md) | 部分取代 | 0038、0041、0044、0051、0052、0068、0083、0087、0121、0122、0151 |
+| 0037 | [App 写入编排规则，Explorer 与 Worker 分简单、困难两档](0037-app-writes-orchestration-rules.md) | 部分取代 | 0038、0041、0044、0051、0052、0068、0083、0087、0121、0122、0152 |
 | 0038 | [私聊的 role 指明工位时，服务套用 App 里的工位设置](0038-role-applies-app-seat.md) | 部分取代 | 0043、0050、0052、0053、0063、0087、0089、0093、0121、0140 |
 | 0039 | [单席失败提醒一次，并联轮内可补跑](0039-retry-lost-seat-within-round.md) | 部分修订 | 0104 |
 | 0040 | [工作区按会话记录显示 boss 的入口，接入按配置文件划分](0040-boss-app-from-session-records.md) | 部分修订 | 0071 |
 | 0041 | [编排档位按 boss 选择，读同一文件的 boss 共用一档](0041-orchestration-mode-per-boss.md) | 已接受 | 0083、0087、0121 |
 | 0042 | [组员模型带档位，服务每次传模型与档位](0042-pass-cli-default-effort.md) | 已接受 | — |
-| 0043 | [服务统一追加非交互与只读说明](0043-service-prompt-instructions.md) | 部分修订 | 0062、0107、0114、0133、0142、0143、0144、0151 |
+| 0043 | [服务统一追加非交互与只读说明](0043-service-prompt-instructions.md) | 部分修订 | 0062、0107、0114、0133、0142、0143、0144、0152 |
 | 0044 | [会议语音使用云端引擎并允许配置摘要接口](0044-meeting-voice-cloud-and-key-input.md) | 部分修订 | 0123 |
 | 0045 | [去掉浏览器看板](0045-remove-browser-dashboard.md) | 已接受 | 0046 |
 | 0046 | [历史自动清理由服务执行](0046-service-history-retention.md) | 部分修订 | 0099、0142、0143、0144、0149、0150 |
@@ -105,7 +105,7 @@
 | 0104 | [App 内 boss 由 App 提示收件](0104-in-app-boss-push.md) | 部分修订 | 0105、0107、0114、0139 |
 | 0106 | [托盘拥有本机 CLI 用量统计与折算花费面板](0106-tray-usage-panel.md) | 部分修订 | 0129、0145 |
 | 0107 | [固定档专项不再排除在小事边界外，收尾改为服务语义汇报，顺位回执自带说明](0107-specialist-scope-closing-and-fallback-note.md) | 部分修订 | 0114、0133 |
-| 0108 | [支持按账号隔离运行，第一期开放 Claude](0108-multi-account-isolation.md) | 部分修订 | 0118、0121、0144、0151 |
+| 0108 | [支持按账号隔离运行，第一期开放 Claude](0108-multi-account-isolation.md) | 部分修订 | 0118、0121、0144、0152 |
 | 0113 | [多 agent 聊天桌面端另立项目，AgentNave 保持以 MCP 编排为主](0113-chat-desktop-split-out.md) | 部分修订 | 0115、0139、0144、0149 |
 | 0114 | [Claude 与 agy 保持交互 TUI，boss 以用户身份驱动，结果靠宿主自己唤醒收取](0114-tui-runtime-like-a-user.md) | 部分修订 | 0121、0131、0133、0134、0136、0139、0141、0117 |
 | 0115 | [托盘显示 Git 与 PR 状态，并提供基础 Git 操作](0115-tray-git-status-and-basic-ops.md) | 部分修订 | 0126、0139 |
@@ -135,14 +135,14 @@
 | 0141 | [Antigravity 员工派发改用 ACP](0141-antigravity-runs-over-acp.md) | 部分修订 | 0143 |
 | 0142 | [通用上下文传输底座](0142-structured-context-transport-base.md) | 已接受 | 0144 |
 | 0143 | [二楼受控协作与高级编排层](0143-layer2-controlled-collab-and-queue.md) | 部分修订 | 0117、0144、0146、0148 |
-| 0144 | [bot 是带人设与记忆的专项子代理，跑在干净账号里](0144-bots-on-clean-accounts.md) | 部分修订 | 0146、0147、0149、0150、0151 |
+| 0144 | [bot 是带人设与记忆的专项子代理，跑在干净账号里](0144-bots-on-clean-accounts.md) | 部分修订 | 0146、0147、0149、0150、0152 |
 | 0145 | [托盘用量页显示各 CLI 的订阅额度](0145-tray-subscription-quota.md) | 部分修订 | 0150 |
 | 0146 | [受控通道凭据改为进程级槽位加轮间开关，并按父留子杀接通 WarmPool 复用](0146-process-scoped-worker-channel-for-warm-reuse.md) | 已接受 | — |
 | 0147 | [内置可开关的总管 Bot，只出建 Bot 提议卡并按全员名单转交](0147-steward-bot.md) | 已接受 | — |
 | 0148 | [Pi 员工派发改用 RPC 模式并支持运行中插话](0148-pi-runs-over-rpc-with-live-steer.md) | 已接受 | — |
 | 0149 | [决策模型做成通用打分器，供 agent、选工位与记忆分类共用](0149-generic-decision-scorer.md) | 部分修订 | 0150 |
 | 0150 | [记录每次选位并在「打分」页可视化；候选按托盘查到的额度过滤](0150-seat-pick-records-and-quota-aware-candidates.md) | 已接受 | — |
-| 0151 | [通用记忆与 Bot 记忆放在同一个记忆根，由 AgentNave 管理；关于用户的事实只收用户本人的话，做梦只写通用记忆](0151-shared-memory-and-dreaming.md) | 已接受 | — |
+| 0152 | [通用记忆与 Bot 记忆放在同一个记忆根，由 AgentNave 管理；关于用户的事实只收用户本人的话，做梦只写通用记忆](0152-shared-memory-and-dreaming.md) | 已接受 | — |
 
 ## 已取代或撤销
 

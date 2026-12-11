@@ -1,7 +1,7 @@
 //! App settings shared with the service: `settings.json` in the data root.
 //!
 //! The service reads `max_running` and `account_concurrency` before each start, retention
-//! before each cleanup pass, and `memory` (ADR-0151) for the memory root and per-host switches. The App also caps how many desks an office draws. Only the App writes
+//! before each cleanup pass, and `memory` (ADR-0152) for the memory root and per-host switches. The App also caps how many desks an office draws. Only the App writes
 //! the file.
 
 use std::fs;

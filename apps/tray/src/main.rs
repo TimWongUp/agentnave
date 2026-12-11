@@ -80,7 +80,7 @@ fn with_tray(app: &AppHandle, f: impl FnOnce(&tauri::tray::TrayIcon) + Send + 's
     });
 }
 const POLL: Duration = Duration::from_secs(2);
-/// How often the memory root is scanned for changes (ADR-0151 §6); start-up, the memory switches
+/// How often the memory root is scanned for changes (ADR-0152 §6); start-up, the memory switches
 /// and a moved root sync at once.
 const MEMORY_POLL: Duration = Duration::from_secs(60);
 /// A preview build (`scripts/preview_tray.sh`) runs beside the installed app on the same data to
@@ -362,7 +362,7 @@ fn setup(app: &mut tauri::App, reader: Arc<Reader>) -> Result<(), Box<dyn std::e
     if let Err(error) = preferences::autostart::repair(handle) {
         eprintln!("无法修复开机启动路径：{error}");
     }
-    // Before any Bot page or room reads a Bot home (ADR-0151); the preview never moves real data.
+    // Before any Bot page or room reads a Bot home (ADR-0152); the preview never moves real data.
     let home = dirs::home_dir().unwrap_or_default();
     let mut memory_watcher = memory::Watcher::new(reader.root(), &home);
     if !PREVIEW {

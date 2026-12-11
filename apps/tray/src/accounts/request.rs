@@ -1,7 +1,7 @@
 //! The accounts page's routes: list, sign-in state, create, link, rename, sign in and remove, for
 //! named and clean accounts alike. Every write answers with the accounts as they are afterwards.
 //! A named account's folder is synced like a boss; a clean account's gets only the memory block
-//! and write access while a Bot runs on it (ADR-0151 §6).
+//! and write access while a Bot runs on it (ADR-0152 §6).
 
 use super::{Account, Kind, auth, link, remove};
 use crate::hosts::Hosts;

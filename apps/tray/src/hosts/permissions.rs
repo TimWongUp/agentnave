@@ -110,7 +110,7 @@ fn edit_permission_file(
     Err("conflict:配置连续发生并发变化，请稍后重试".into())
 }
 
-/// A clean account's memory-root write access (ADR-0151 §6): `permissions.additionalDirectories`
+/// A clean account's memory-root write access (ADR-0152 §6): `permissions.additionalDirectories`
 /// in Claude's `<dir>/settings.json`, `sandbox_workspace_write.writable_roots` in Codex's
 /// `<dir>/config.toml`. Antigravity has no such setting, so it gets none.
 pub(crate) fn sync_clean_permission(

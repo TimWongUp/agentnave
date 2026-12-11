@@ -145,7 +145,7 @@ test("chat makes the direct room once and opens it", async () => {
   assert.equal(page.context.location.href, "/chat/?botRoom=dm-reviewer");
 });
 
-test("bots have no memory switch and rooms no access setting (ADR-0151)", async () => {
+test("bots have no memory switch and rooms no access setting (ADR-0152)", async () => {
   const page = await settings();
   await page.click('.bot-card[data-bot="reviewer"] .bot-edit');
   assert.equal(page.$("dialog [name=memory]"), null);

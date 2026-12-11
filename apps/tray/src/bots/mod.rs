@@ -96,11 +96,11 @@ pub struct BotConfig {
     pub model: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    /// The per-Bot memory switch earlier versions kept (ADR-0151 dropped it): read and ignored,
+    /// The per-Bot memory switch earlier versions kept (ADR-0152 dropped it): read and ignored,
     /// left out on the next save.
     #[serde(default, rename = "memory", skip_serializing)]
     pub retired_memory: Option<Value>,
-    /// A pre-ADR-0151 home folder, kept only until the start-up migration moves it into
+    /// A pre-ADR-0152 home folder, kept only until the start-up migration moves it into
     /// `<memory root>/bots/<id>`; a failed move keeps it so the next start retries. Never read
     /// as the Bot's home.
     #[serde(default, rename = "dir", skip_serializing_if = "Option::is_none")]
@@ -136,7 +136,7 @@ pub struct BotRoomConfig {
     pub lead_bot: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
-    /// The room read/write setting earlier versions kept (ADR-0151 dropped it): read and ignored,
+    /// The room read/write setting earlier versions kept (ADR-0152 dropped it): read and ignored,
     /// left out on the next save.
     #[serde(default, rename = "access", skip_serializing)]
     pub retired_access: Option<Value>,

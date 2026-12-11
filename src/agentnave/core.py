@@ -915,7 +915,7 @@ _MAX_DELIVERED_BOT_CONTEXTS = 256
 
 def _carried_context(request: InvocationRequest) -> str | None:
     """The bot materials a run carries, sent once per resumed session. The user's shared memory
-    is never carried: it sits in the account's global rules (ADR-0151)."""
+    is never carried: it sits in the account's global rules (ADR-0152)."""
     return (request.bot_context or "").strip() or None
 
 

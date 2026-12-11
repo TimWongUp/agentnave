@@ -1,4 +1,4 @@
-"""Shared memory contract with the App (ADR-0151): the line-level change history both sides
+"""Shared memory contract with the App (ADR-0152): the line-level change history both sides
 append to. The L0 block lives in the accounts' global rules, which the App writes; the service
 neither reads nor carries it."""
 

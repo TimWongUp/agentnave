@@ -211,7 +211,7 @@ fn bot_crud_validates_clean_accounts_writes_persona_and_safely_deletes_dirs() {
         create_reviewer.to_string().as_bytes(),
     );
     assert_eq!(resp.status, 200, "{}", String::from_utf8_lossy(&resp.body));
-    // ADR-0151 dropped the per-Bot memory switch: a `memory` field is ignored and never saved.
+    // ADR-0152 dropped the per-Bot memory switch: a `memory` field is ignored and never saved.
     assert!(parse_body(&resp)["bot"].get("memory").is_none());
     let reviewer_dir = memory.join("bots/reviewer");
     assert_eq!(
@@ -465,7 +465,7 @@ fn bot_rooms_crud_cascades_on_bot_delete_and_backfills_conversation_id() {
         .find(|r| r["id"] == "team-room")
         .unwrap();
     assert_eq!(team["conversation_id"], "conv-new");
-    // Rooms have no read/write setting since ADR-0151: an `access` field is ignored, never saved.
+    // Rooms have no read/write setting since ADR-0152: an `access` field is ignored, never saved.
     assert!(team.get("access").is_none());
     let rooms_file: Value =
         serde_json::from_slice(&fs::read(root.join("bot-rooms.json")).unwrap()).unwrap();
@@ -558,7 +558,7 @@ fn memory_overview_and_recall_read_the_bots_own_memory() {
     assert_eq!(empty_mem["export_prompt"], IMPORT_EXPORT_PROMPT);
 
     let bot_dir = home.join(".agentnave-bots/bots/memo");
-    // A leftover shared folder from before ADR-0151 is never read.
+    // A leftover shared folder from before ADR-0152 is never read.
     let old_shared = home.join(".agentnave-bots/_shared");
     fs::create_dir_all(bot_dir.join("logs")).unwrap();
     fs::create_dir_all(old_shared.join("logs")).unwrap();

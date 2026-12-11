@@ -1,4 +1,4 @@
-//! One start-up pass that moves pre-ADR-0151 Bot homes into the memory root.
+//! One start-up pass that moves pre-ADR-0152 Bot homes into the memory root.
 //!
 //! A Bot whose `bots.json` entry still names its own `dir` gets that folder moved to
 //! `<memory root>/bots/<id>` when the old folder is a plain directory and the new place is free;

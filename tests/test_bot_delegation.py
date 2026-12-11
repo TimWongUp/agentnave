@@ -774,7 +774,7 @@ async def test_room_turns_write_no_general_memory_and_only_woken_turns_are_hande
         assert "not a conversation with me" not in first["head"]
         assert "not a conversation with me" in woken["head"]
         assert "not a conversation with me" in _one(trace, "solo")["head"]
-        # Even the user's own turn: the service writes no general memory (ADR-0151); the Bot
+        # Even the user's own turn: the service writes no general memory (ADR-0152); the Bot
         # edits the memory pages itself.
         await say({"reply": "记忆[全局]：用户轮的事"}, "tray-user")
         assert not (memory / "inbox.md").exists()

@@ -155,7 +155,7 @@ def _setup_bots_fixture(
     beta_dir = bots_root / "bots" / "beta"
     alpha_dir.mkdir(parents=True)
     beta_dir.mkdir(parents=True)
-    # A general memory page every Bot can recall (ADR-0151); runs never carry it.
+    # A general memory page every Bot can recall (ADR-0152); runs never carry it.
     (bots_root / "status.md").write_text(
         "- [stated] 用户每周五看周报 [2026-12-01]\n", encoding="utf-8"
     )
@@ -753,7 +753,7 @@ async def test_bot_rooms_on_demand_pass_retention_and_memory_actions(
                 )
             ).structured_content
         )
-        # Every Bot recalls the general memory (ADR-0151): no per-Bot switch, no host switch.
+        # Every Bot recalls the general memory (ADR-0152): no per-Bot switch, no host switch.
         assert [(m["scope"], m.get("file")) for m in recalled["matches"]] == [
             ("general", "status.md")
         ]

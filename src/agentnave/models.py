@@ -117,7 +117,7 @@ class InvocationRequest:
     # A registered named account of the provider; None runs the default account (ADR-0108).
     account: str | None = None
     bot_context: str | None = None
-    # A turn the user started in a Bot room; every other run is a task handed out (ADR-0151).
+    # A turn the user started in a Bot room; every other run is a task handed out (ADR-0152).
     user_direct: bool = False
 
     def __post_init__(self) -> None:

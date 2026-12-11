@@ -431,7 +431,7 @@
     const models = h("datalist", { id: "bot-models" });
     const effort = h("select", { name: "effort" });
     const effortField = field(L("推理档", "Effort"), effort);
-    // Every bot lives in <memory root>/bots/<id> (ADR-0151); the folder only shows where.
+    // Every bot lives in <memory root>/bots/<id> (ADR-0152); the folder only shows where.
     const homeOf = (value) => (value ? `${data.memory_root}/bots/${value}` : "");
     const dir = input(bot?.dir || homeOf(seed?.id), { name: "dir", readonly: "" });
     const persona = h("textarea", { name: "persona", spellcheck: "false" });

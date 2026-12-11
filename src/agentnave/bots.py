@@ -150,9 +150,9 @@ class BotConfig(_BotDocument):
     @model_validator(mode="before")
     @classmethod
     def drop_legacy_fields(cls, value: object) -> object:
-        # The App moves each Bot out of its legacy `dir` on start (ADR-0151); until then the
+        # The App moves each Bot out of its legacy `dir` on start (ADR-0152); until then the
         # field is read and ignored, since every Bot home is <memory root>/bots/<id>. The
-        # per-Bot `memory` switch ADR-0151 dropped is read and ignored the same way.
+        # per-Bot `memory` switch ADR-0152 dropped is read and ignored the same way.
         if not isinstance(value, dict):
             return value
         fields = cast(dict[str, object], value)
@@ -178,7 +178,7 @@ class BotConfig(_BotDocument):
         return self
 
     def local_dir(self) -> Path:
-        """This Bot's home: always <memory root>/bots/<id> (ADR-0151)."""
+        """This Bot's home: always <memory root>/bots/<id> (ADR-0152)."""
         return memory_root() / BOTS_DIR_NAME / self.id
 
 
@@ -204,7 +204,7 @@ class BotRoomConfig(_BotDocument):
     @model_validator(mode="before")
     @classmethod
     def drop_legacy_access(cls, value: object) -> object:
-        # Rooms have no read/write setting since ADR-0151; an older file's `access` is ignored.
+        # Rooms have no read/write setting since ADR-0152; an older file's `access` is ignored.
         if not isinstance(value, dict):
             return value
         fields = cast(dict[str, object], value)
@@ -426,7 +426,7 @@ def default_bots_root(home: Path | None = None) -> Path:
 
 
 def memory_root() -> Path:
-    """The memory root from settings.json `memory.root`, else `~/.agentnave-bots` (ADR-0151)."""
+    """The memory root from settings.json `memory.root`, else `~/.agentnave-bots` (ADR-0152)."""
     saved = read_memory_settings().root
     path = Path(saved) if saved is not None else default_bots_root()
     if not path.is_absolute():
@@ -508,7 +508,7 @@ def build_bot_context(
 ) -> str:
     """Persona and private memory materials, then the controlled channel command written once:
     memory recall, dispatch to the team (with team_entries) and the worker subcommands. The
-    user's shared memory (L0) goes with the request, not here (ADR-0151)."""
+    user's shared memory (L0) goes with the request, not here (ADR-0152)."""
     private = bot.local_dir()
     materials = (
         ("persona", _material(private, persona_filename) if persona_filename else ""),

@@ -1,4 +1,4 @@
-//! The memory block and memory-root write access in clean accounts a Bot runs on (ADR-0151 §6).
+//! The memory block and memory-root write access in clean accounts a Bot runs on (ADR-0152 §6).
 //! Clean accounts never join the host registry and get nothing else from the App: no
 //! orchestration block, MCP entry or Skill. A clean account no Bot names gets neither, and loses
 //! what an earlier sync gave it.

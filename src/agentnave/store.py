@@ -129,7 +129,7 @@ class RoundRecord(BaseModel):
 
 # How a Bot task runs: "auto" may dispatch to its team, "import" only imports memory.
 type BotMemoryMode = Literal["auto", "import"]
-# Saved records may still hold modes retired with the review queue and Dream (ADR-0151).
+# Saved records may still hold modes retired with the review queue and Dream (ADR-0152).
 type StoredBotMemoryMode = (
     BotMemoryMode | Literal["shared_pending_only", "private_pending_only", "disabled"]
 )

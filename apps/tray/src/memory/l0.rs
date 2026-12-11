@@ -141,7 +141,7 @@ pub(crate) fn collect_index(memory_root: &Path) -> Vec<(String, Option<String>)>
 }
 
 /// Generate the full L0 text from `memory_root`, computed afresh for every rules write and page
-/// request (ADR-0151 §2). The header always goes in, so an empty memory root still tells the agent
+/// request (ADR-0152 §2). The header always goes in, so an empty memory root still tells the agent
 /// where and how the first memory is written; only the empty body and `## 目录` are left out.
 pub(crate) fn generate(memory_root: &Path) -> String {
     let is_dir = fs::symlink_metadata(memory_root).is_ok_and(|meta| meta.is_dir());

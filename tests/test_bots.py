@@ -137,7 +137,7 @@ def test_context_uses_adapter_persona_and_bounded_materials(tmp_path: Path) -> N
         assert 0 < len(body.encode("utf-8")) <= limit
     assert "Other persona" not in context and "hidden" not in context
     assert "../recipe.md" in context and "reference file contents" not in context
-    # General memory is edited directly, as a boss does (ADR-0151): no `[全局]` marker at all.
+    # General memory is edited directly, as a boss does (ADR-0152): no `[全局]` marker at all.
     assert "[全局]" not in context and "recall-memory --query" in context
     # One memory line names the markers; writes take effect at once, with no review queue.
     assert "回复最开头单独起行写 `记忆：内容`" in context
@@ -206,7 +206,7 @@ def test_memory_proposals_in_opening_and_multiline_label() -> None:
         MemoryProposal("log", "write", "第一项"),
         MemoryProposal("log", "forget", "第二项"),
     ]
-    # ADR-0151 dropped `记忆[全局]`: Bots edit general memory directly, so the service takes no
+    # ADR-0152 dropped `记忆[全局]`: Bots edit general memory directly, so the service takes no
     # such line, nor the old scope tags, as a memory write at all.
     assert (
         extract_memory_proposals(
@@ -227,7 +227,7 @@ def test_legacy_dir_is_ignored_and_homes_follow_the_memory_root(tmp_path: Path) 
         "model": "claude-opus-5-5",
     }
     # The App drops each Bot's own `dir` after moving it; until then any value is ignored, and
-    # so is the per-Bot `memory` switch ADR-0151 dropped.
+    # so is the per-Bot `memory` switch ADR-0152 dropped.
     document = BotsFile.model_validate(
         {
             "version": 1,

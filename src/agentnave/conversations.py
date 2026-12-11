@@ -739,7 +739,7 @@ class Conversations(ConversationStore):
                 found.append(listing.cwd)
         # Write seats of running rounds, such as a bot room seat sleeping on its children. A
         # Bot room seat has no read/write setting and runs on the Bot's own permission tier, so
-        # it always counts as a writer (ADR-0151).
+        # it always counts as a writer (ADR-0152).
         for round_ in list(self._rounds.values()):
             if round_.finished:
                 continue

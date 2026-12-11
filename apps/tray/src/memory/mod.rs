@@ -43,7 +43,7 @@ pub(crate) fn saved_apps(data_root: &Path) -> Value {
         .unwrap_or_else(|| json!({}))
 }
 
-/// The L0 block for the current memory root, computed afresh (ADR-0151 §2).
+/// The L0 block for the current memory root, computed afresh (ADR-0152 §2).
 pub(crate) fn current_l0(data_root: &Path, home: &Path) -> String {
     l0::generate(&effective_root(data_root, home))
 }

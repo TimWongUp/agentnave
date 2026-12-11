@@ -1,5 +1,5 @@
 """Bot private memory: locked direct writes with a compare-before-replace check, the change
-history they leave, and a read-only recall API (ADR-0151)."""
+history they leave, and a read-only recall API (ADR-0152)."""
 
 from __future__ import annotations
 
@@ -347,7 +347,7 @@ def apply_memory_proposals(
     now: datetime | None = None,
 ) -> MemoryApplyResult:
     """Write a Bot's memory lines into its private files at once. General memory is not written
-    here: the Bot edits it directly, like a boss (ADR-0151)."""
+    here: the Bot edits it directly, like a boss (ADR-0152)."""
     result = MemoryApplyResult()
     when = _now(now)
     root_data = data_root if data_root is not None else app_data_root()

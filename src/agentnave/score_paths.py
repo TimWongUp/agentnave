@@ -286,7 +286,7 @@ def _registered_account_dirs(data_dir: Path, home_dir: Path) -> list[Path]:
 
 
 def _configured_memory_root(data_dir: Path) -> Path | None:
-    """settings.json `memory.root` (ADR-0151); the default root is denied with the home dirs."""
+    """settings.json `memory.root` (ADR-0152); the default root is denied with the home dirs."""
     try:
         raw: object = json.loads((data_dir / "settings.json").read_text(encoding="utf-8"))
     except FileNotFoundError:

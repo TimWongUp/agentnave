@@ -140,7 +140,7 @@ fn t3_seats_route_validates_reads_t3_cache_and_syncs_rules_on_save_disable_and_d
         "{}",
         String::from_utf8_lossy(&res_off.body)
     );
-    // The memory block alone may be there (ADR-0151); no orchestration block.
+    // The memory block alone may be there (ADR-0152); no orchestration block.
     let off_claude = fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap();
     assert!(off_claude.starts_with("# 我的规则\n"));
     assert!(!off_claude.contains("<!-- AGENTNAVE:START -->"));

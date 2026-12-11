@@ -125,7 +125,7 @@ class ScorerSettings:
 
 @dataclass(frozen=True)
 class MemorySettings:
-    """The `memory` section of settings.json (ADR-0151). `root` None means the default
+    """The `memory` section of settings.json (ADR-0152). `root` None means the default
     `~/.agentnave-bots`; `apps` holds the App's effective switch per boss host row, and a row it
     does not name is off. The defaults live in the App alone."""
 

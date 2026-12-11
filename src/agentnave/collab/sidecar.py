@@ -66,7 +66,7 @@ ENV_PYTHON = "AGENTNAVE_WORKER_PYTHON"
 type AllowedRefMap = Mapping[str, tuple[AllowedRef, ...]]
 type FetchRefCallback = Callable[[WorkerBinding, str, AllowedRef], dict[str, object]]
 type AskNotifyCallback = Callable[[str, MailRecord], None]
-# A Bot's home and, when it reads the user's shared memory, the memory root (ADR-0151).
+# A Bot's home and, when it reads the user's shared memory, the memory root (ADR-0152).
 type BotMemoryDirs = tuple[Path, Path | None]
 type DispatchCallback = Callable[[WorkerBinding, DispatchRequest], Awaitable[dict[str, object]]]
 type ProposeBotCallback = Callable[[WorkerBinding, ProposeBotRequest], Awaitable[dict[str, object]]]

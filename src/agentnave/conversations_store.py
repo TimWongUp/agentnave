@@ -65,7 +65,7 @@ type Access = Literal["read", "write"]
 
 
 def settle_bot_memory(bot_id: str, output: str, data_root: Path, *, by: str) -> list[str]:
-    """Write the memory lines a succeeded bot turn put in its delivery header (ADR-0151). The
+    """Write the memory lines a succeeded bot turn put in its delivery header (ADR-0152). The
     Bot's home is derived from the memory root now, never from where its run started."""
     proposals = extract_memory_proposals(output)
     if not proposals:
@@ -1042,7 +1042,7 @@ class ConversationStore(Groups):
 
     def bot_memory_dirs(self, bot: BotConfig) -> tuple[Path, Path]:
         """A Bot run's recall scope: its home and the general memory, which every Bot reads
-        (ADR-0151)."""
+        (ADR-0152)."""
         return bot.local_dir(), memory_root()
 
     def _holds_answers(self, round_: Round) -> bool:

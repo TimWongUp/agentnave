@@ -1,4 +1,4 @@
-//! The memory block's per-boss switches and wanted files (ADR-0151).
+//! The memory block's per-boss switches and wanted files (ADR-0152).
 
 use super::{App, BlockOp, existing, groups, targets, write_blocks};
 use serde_json::{Value, json};
@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 /// The boss rows whose global rules carried Keepygaga's memory block (`~/.claude/CLAUDE.md`,
 /// `~/.codex/AGENTS.md`, `~/.gemini/AGENTS.md`, `~/.grok/AGENTS.md`, `~/.hermes/SOUL.md`), so the
-/// memory block starts on for them and off for the rest (ADR-0151). The only copy of this default:
+/// memory block starts on for them and off for the rest (ADR-0152). The only copy of this default:
 /// the service treats a row missing from `settings.memory.apps` as off.
 const MEMORY_ON_BY_DEFAULT: [&str; 5] = ["claude", "codex", "antigravity", "grok", "hermes"];
 
@@ -75,7 +75,7 @@ pub(super) fn wanted_memory(
     wanted
 }
 
-/// A clean account's rules as its CLI reads them under its own folder (ADR-0151 §6): Claude's and
+/// A clean account's rules as its CLI reads them under its own folder (ADR-0152 §6): Claude's and
 /// Codex's folder is their config root; Antigravity's is the `HOME` it runs under, so its root is
 /// `<dir>/.gemini/config` and the folder above that counts too.
 fn clean_app(provider: &str, dir: &Path) -> Option<App> {

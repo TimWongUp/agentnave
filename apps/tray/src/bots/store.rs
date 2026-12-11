@@ -86,7 +86,7 @@ pub(crate) fn default_bots_root_in(home: &Path) -> PathBuf {
     home.join(BOTS_ROOT_DIR)
 }
 
-/// The memory root (ADR-0151): `settings.memory.root` in the data root, else `~/.agentnave-bots`.
+/// The memory root (ADR-0152): `settings.memory.root` in the data root, else `~/.agentnave-bots`.
 pub(crate) fn memory_root(data: &Path, home: &Path) -> PathBuf {
     crate::settings::memory_root(data).unwrap_or_else(|| default_bots_root_in(home))
 }
