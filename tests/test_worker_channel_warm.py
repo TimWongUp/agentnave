@@ -113,7 +113,7 @@ def _setup(
     )
     bots: list[dict[str, Any]] = []
     for bot_id, team in teams.items():
-        bot_dir = tmp_path / ".agentnave-bots" / "bots" / bot_id
+        bot_dir = tmp_path / ".agentnave-bots" / bot_id
         bot_dir.mkdir(parents=True)
         bots.append(
             {
