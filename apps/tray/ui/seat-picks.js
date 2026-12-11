@@ -25,7 +25,7 @@ window.SeatPicks = (() => {
     : record.outcome === "picked" ? (isRerouted(record) ? "rerouted" : "picked") : record.outcome);
   const OUTCOME = () => ({
     running: L("打分中", "Scoring"), ended: L("没有结果", "No result"), picked: L("已选中", "Picked"),
-    rerouted: L("改道", "Rerouted"), unavailable: L("无可用", "Unavailable"), failed: L("失败", "Failed"),
+    rerouted: L("改道", "Rerouted"), unavailable: L("没有可用工位", "No seat available"), failed: L("出错", "Failed"),
   });
   const reduced = () => Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
   const canFly = () => !reduced() && !document.hidden && typeof window.requestAnimationFrame === "function";
@@ -269,7 +269,7 @@ window.SeatPicks = (() => {
     ui.card.replaceChildren(
       h("div.sp-foot", {},
         h("p.sp-cap", {}, ...(record?.task ? [h("b", { title: record.task }, record.task)] : []), h("span", {}, caption)),
-        h("div.sp-stats", {}, stat(L("选位", "Picks"), counts.picks), stat(L("改道", "Rerouted"), counts.rerouted), stat(L("失败", "Failed"), counts.failed))),
+        h("div.sp-stats", {}, stat(L("选位次数", "Picks"), counts.picks), stat(L("改道次数", "Rerouted"), counts.rerouted), stat(L("失败次数", "Failed"), counts.failed))),
       ui.stage);
     scheduleWires();
   }
@@ -277,14 +277,14 @@ window.SeatPicks = (() => {
   // ---- the latest picks under the stage ------------------------------------------------
   function renderRecent() {
     const latest = records().slice(0, RECENT);
-    const sig = latest.map(record => `${record.id}|${tone(record)}`).join(",");
+    const sig = latest.map(record => `${record.id}|${tone(record)}|${record.picked || ""}`).join(",");
     if (ui.recentSig !== sig) {
       ui.recentSig = sig;
       ui.recent.replaceChildren(...latest.map(record => h("button.sp-item", { type: "button", "data-id": record.id, title: record.task || "" },
         h("span.sp-mark", { "data-tone": tone(record), title: OUTCOME()[tone(record)] }),
         h("span.sp-time", {}, Logic.stamp(record.at)),
         h("span.sp-task", {}, record.task || "—"),
-        h("span.sp-picked", record.picked ? {} : { "data-empty": "1" }, record.picked || OUTCOME()[tone(record)] || "—"),
+        h("span.sp-picked", record.picked ? { title: record.picked } : { "data-empty": "1" }, record.picked ? Logic.pickedLabel(record, L) : (OUTCOME()[tone(record)] || "—")),
         ...(["rerouted", "failed", "ended"].includes(tone(record)) ? [h("span.sp-flag", { "data-tone": tone(record) }, OUTCOME()[tone(record)])] : []))));
     }
     for (const item of ui.recent.querySelectorAll(".sp-item")) item.setAttribute("aria-current", String(item.dataset.id === state.id));

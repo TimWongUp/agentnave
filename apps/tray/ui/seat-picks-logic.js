@@ -200,5 +200,13 @@ window.SeatPickLogic = (() => {
     });
   }
 
-  return { tier, groups, stamp, resetText, why, blockedText, who, modelText, candidateName, deciderName, pickedSeat, pickedCandidate, percent, routeOrder, rerouted, caption, STALE_MS, live, ended, runningCaption, board };
+  function pickedLabel(record, L = zh => zh) {
+    const seat = pickedSeat(record);
+    if (!seat) return record?.picked || "";
+    const head = seat.kind === "image" ? L("生图", "Image") : seat.name || record.picked;
+    const sub = tier(seat, L);
+    return [head, sub].filter(Boolean).join(" · ");
+  }
+
+  return { tier, groups, stamp, resetText, why, blockedText, who, modelText, candidateName, deciderName, pickedSeat, pickedCandidate, pickedLabel, percent, routeOrder, rerouted, caption, STALE_MS, live, ended, runningCaption, board };
 })();

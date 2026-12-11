@@ -25,9 +25,8 @@
         : record.outcome === "failed" ? L("决策模型出错", "Decision model failed") : L("没有可用工位", "No seat available");
       return [record.outcome === "failed" ? "failed" : "none", [h("span.decision-note", {}, why)]];
     }
-    const seat = Logic.pickedSeat(record);
     const first = Logic.pickedCandidate(record);
-    const label = [seat?.kind === "image" ? L("生图", "Image") : seat?.name || record.picked, seat ? Logic.tier(seat, L) : ""].filter(Boolean).join(" · ");
+    const label = Logic.pickedLabel(record, L);
     return ["picked", [h("b", { title: record.picked }, label),
       ...(first ? [AN.hostTile(first.provider), h("span.decision-who", {}, Logic.who(first, cli)), h("code", {}, Logic.modelText(first))] : [])]];
   }
@@ -41,11 +40,17 @@
       h("span.decision-note", {}, running ? L("打分中…", "scoring…") : SCORE_STATUS()[task.status] || task.status)]];
   }
 
+  function scoreTitle(task) {
+    if (task?.title) return task.title;
+    const at = Date.parse(task?.created_at);
+    return [Number.isFinite(at) ? Logic.stamp(at) : "", task?.source?.model].filter(Boolean).join(" · ");
+  }
+
   // The newest two, the newer at the bottom; a scoring task counts from when it was created.
   function newest(picks, tasks, now) {
     const items = [
       ...(picks || []).map(record => ({ key: `pick:${record.id}`, at: record.at, kind: "pick", page: "picks", parts: pickParts(record, now), title: record.task || "" })),
-      ...(tasks || []).map(task => ({ key: `score:${task.score_id}`, at: Date.parse(task.created_at) || 0, kind: "score", page: "score", parts: scoreParts(task), title: task.score_id })),
+      ...(tasks || []).map(task => ({ key: `score:${task.score_id}`, at: Date.parse(task.created_at) || 0, kind: "score", page: "score", parts: scoreParts(task), title: scoreTitle(task) })),
     ];
     return items.sort((a, b) => b.at - a.at).slice(0, 2).reverse();
   }
@@ -91,7 +96,7 @@
       if (mine !== seq) return;
       const items = picks.decision_mode ? newest(picks.records, scores.tasks, Date.now()) : [];
       strip.hidden = !items.length;
-      const sig = JSON.stringify(items.map(item => [item.key, item.parts[0], item.parts[1].map(kid => kid.textContent)]));
+      const sig = JSON.stringify(items.map(item => [item.key, item.title, item.parts[0], item.parts[1].map(kid => kid.textContent)]));
       if (!strip.hidden && sig !== strip.dataset.sig) {
         strip.dataset.sig = sig;
         render(items);
