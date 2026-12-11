@@ -1237,7 +1237,7 @@ fn store_derives_homes_rejects_corrupt_rooms_on_delete_and_multibyte_log_lines()
     let runtime = BotRuntime::default();
     let ctx = test_ctx(&root, &home, &runtime);
 
-    // 2. A payload `dir` (from older pages) is ignored: every home is `<memory root>/bots/<id>`.
+    // 2. A payload `dir` (from older pages) is ignored: every new home is `~/.agentnave-bots/<id>`.
     let parent_dir = home.join(".agentnave-bots/parent");
     let r1 = request_with(
         &ctx,

@@ -66,7 +66,8 @@ type Access = Literal["read", "write"]
 
 def settle_bot_memory(bot_id: str, output: str, data_root: Path, *, by: str) -> list[str]:
     """Write the memory lines a succeeded bot turn put in its delivery header (ADR-0152). The
-    Bot's home is derived from the memory root now, never from where its run started."""
+    Bot's home comes from bots.json (`~/.agentnave-bots/<id>`, or its legacy `dir` until the App
+    moves it), never from where its run started."""
     proposals = extract_memory_proposals(output)
     if not proposals:
         return []

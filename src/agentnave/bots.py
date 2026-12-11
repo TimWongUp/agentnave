@@ -520,7 +520,8 @@ def build_bot_context(
 ) -> str:
     """Persona and private memory materials, then the controlled channel command written once:
     memory recall, dispatch to the team (with team_entries) and the worker subcommands. The
-    user's shared memory (L0) goes with the request, not here (ADR-0152)."""
+    user's general memory is not carried here or with the request: its resident block lives in
+    the clean account's global rules (ADR-0152)."""
     private = bot.local_dir()
     materials = (
         ("persona", _material(private, persona_filename) if persona_filename else ""),
