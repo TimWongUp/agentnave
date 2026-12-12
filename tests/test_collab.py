@@ -1913,83 +1913,54 @@ async def test_real_e2e_fetch_ref_against_real_conversations_db(
         assert "line4-dddd" in text
 
         # Missing conversation vs out-of-workspace (and None owner) errors stay distinct on the worker path.
+        from agentnave.collab.sidecar import SidecarError
         from agentnave.store import Conversation, TaskRecord
 
-        conv.db.save(
-            None,
-            Conversation(
-                id="conv-foreign",
-                kind="task",
-                title="foreign",
-                created="2026-01-01T00:00:00Z",
-                manager_session="ws-foreign",
-                tasks=[
-                    TaskRecord(
-                        id="t-foreign",
-                        provider="claude",
-                        model="sonnet",
-                        cwd="/tmp",
-                        time="2026-01-01T00:00:00Z",
-                        prompt="p",
-                        output="x",
-                        status="succeeded",
-                    )
-                ],
-            ),
-            None,
-        )
-        conv.db.save(
-            None,
-            Conversation(
-                id="conv-orphan",
-                kind="task",
-                title="orphan",
-                created="2026-01-01T00:00:00Z",
-                manager_session=None,
-                tasks=[
-                    TaskRecord(
-                        id="t-orphan",
-                        provider="claude",
-                        model="sonnet",
-                        cwd="/tmp",
-                        time="2026-01-01T00:00:00Z",
-                        prompt="p",
-                        output="x",
-                        status="succeeded",
-                    )
-                ],
-            ),
-            None,
-        )
+        for cid, owner in (("conv-foreign", "ws-foreign"), ("conv-orphan", None)):
+            conv.db.save(
+                None,
+                Conversation(
+                    id=cid,
+                    kind="task",
+                    title=cid,
+                    created="2026-01-01T00:00:00Z",
+                    manager_session=owner,
+                    tasks=[
+                        TaskRecord(
+                            id=f"t-{cid}",
+                            provider="claude",
+                            model="sonnet",
+                            cwd="/tmp",
+                            time="2026-01-01T00:00:00Z",
+                            prompt="p",
+                            output="x",
+                            status="succeeded",
+                        )
+                    ],
+                ),
+                None,
+            )
+        foreign_ref, orphan_ref = "conv-foreign:t:t-conv-foreign", "conv-orphan:t:t-conv-orphan"
         missing_env = await conv.collab.register_worker_channel(
             invocation_id="inv-reader-err",
             workspace_id=ws_id,
             conversation_id=started.conversation_id,
             allowed_refs=build_allowed_refs(
-                authorized_refs=("conv-missing:t:1", "conv-foreign:t:1", "conv-orphan:t:1"),
+                authorized_refs=("conv-missing:t:1", foreign_ref, orphan_ref),
                 forwards=(),
             ),
         )
-        from agentnave.collab.sidecar import SidecarError
-
-        with pytest.raises(SidecarError, match="Unknown or inaccessible message reference"):
-            await conv.collab.sidecar.dispatch_action(
-                "inv-reader-err",
-                missing_env[ENV_AUTH],
-                {"action": "fetch-ref", "ref": "conv-missing:t:1"},
-            )
-        with pytest.raises(SidecarError, match="outside this workspace"):
-            await conv.collab.sidecar.dispatch_action(
-                "inv-reader-err",
-                missing_env[ENV_AUTH],
-                {"action": "fetch-ref", "ref": "conv-foreign:t:1"},
-            )
-        with pytest.raises(SidecarError, match="outside this workspace"):
-            await conv.collab.sidecar.dispatch_action(
-                "inv-reader-err",
-                missing_env[ENV_AUTH],
-                {"action": "fetch-ref", "ref": "conv-orphan:t:1"},
-            )
+        for bad_ref, pattern in (
+            ("conv-missing:t:1", "Unknown or inaccessible message reference"),
+            (foreign_ref, "outside this workspace"),
+            (orphan_ref, "outside this workspace"),
+        ):
+            with pytest.raises(SidecarError, match=pattern):
+                await conv.collab.sidecar.dispatch_action(
+                    "inv-reader-err",
+                    missing_env[ENV_AUTH],
+                    {"action": "fetch-ref", "ref": bad_ref},
+                )
     finally:
         await manager.shutdown()
         await conv.close()

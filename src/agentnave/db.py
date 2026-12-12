@@ -199,29 +199,21 @@ class Database:
             raise OSError(str(exc)) from exc
         return None if row is None else int(row[0])
 
-    def conversation_workspaces(self, ids: Iterable[str] | None = None) -> dict[str, str | None]:
+    def conversation_workspace(self, conversation_id: str) -> tuple[bool, str | None]:
+        """Return (exists, manager_session) for one conversation id."""
         connection = self._read()
         if connection is None:
-            return {}
+            return False, None
         try:
-            if ids is None:
-                return dict(connection.execute("SELECT id, manager_session FROM conversations"))
-            unique = list(dict.fromkeys(ids))
-            if not unique:
-                return {}
-            found: dict[str, str | None] = {}
-            for start in range(0, len(unique), _SQL_CHUNK):
-                chunk = unique[start : start + _SQL_CHUNK]
-                marks = ",".join("?" * len(chunk))
-                found.update(
-                    connection.execute(
-                        f"SELECT id, manager_session FROM conversations WHERE id IN ({marks})",
-                        chunk,
-                    )
-                )
-            return found
+            row = connection.execute(
+                "SELECT manager_session FROM conversations WHERE id = ?",
+                (conversation_id,),
+            ).fetchone()
         except sqlite3.Error as exc:
             raise OSError(str(exc)) from exc
+        if row is None:
+            return False, None
+        return True, None if row[0] is None else str(row[0])
 
     def conversations_in_workspaces(self, workspaces: Iterable[str]) -> list[str]:
         """Ids of conversations owned by any of `workspaces`, sorted by id."""

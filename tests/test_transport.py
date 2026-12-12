@@ -377,6 +377,7 @@ def test_history_and_forward_authorization_ordering_and_error_priority(
     def _q(
         *,
         cid: str | None = None,
+        mode: str | None = None,
         scope: str = "workspace",
         session: str | None = "ws-main",
         refs: list[str] | None = None,
@@ -385,7 +386,7 @@ def test_history_and_forward_authorization_ordering_and_error_priority(
             conv,
             HistoryQuery(
                 conversation_id=cid,
-                mode="index",
+                mode=cast(Any, mode or ("timeline" if refs is not None else "index")),
                 scope=cast(Any, scope),
                 manager_session_id=session,
                 refs=refs,
@@ -398,6 +399,12 @@ def test_history_and_forward_authorization_ordering_and_error_priority(
             Snapshots(),
             "owner",
         )
+
+    # Workspace history requires a known manager_session_id (both range and refs paths).
+    with pytest.raises(ValueError, match="Workspace history requires a known manager_session_id"):
+        _q(scope="workspace", session=None)
+    with pytest.raises(ValueError, match="Workspace history requires a known manager_session_id"):
+        _q(scope="workspace", session=None, refs=[ref_a])
 
     # Workspace range query includes own + direct handover only, ordered by conversation id (not created).
     listed = cast(list[dict[str, object]], _q()["items"])
