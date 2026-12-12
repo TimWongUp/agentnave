@@ -74,6 +74,31 @@ def worker(root: Path) -> None:
     )
 
 
+def check_call(root: Path, name: str, arguments: dict[str, Any]) -> None:
+    tasks = arguments.get("tasks") or [{}]
+    task = tasks[0]
+    if name not in ("start_agent", "wait"):
+        raise ValueError("unexpected tool")
+    if name == "start_agent":
+        allowed = {
+            "prompt",
+            "cwd",
+            "seat",
+            "access",
+            "session_id",
+            "forward",
+            "forward_mode",
+        }
+        if (
+            len(tasks) != 1
+            or set(task) - allowed
+            or task.get("access") != "read"
+            or task.get("seat") not in (None, "auto", "reader")
+            or task.get("cwd", arguments.get("cwd", str(root / "work"))) != str(root / "work")
+        ):
+            raise ValueError("expected one read-only task in the fixture")
+
+
 def serve(root: Path) -> None:
     for key in list(os.environ):
         if key.startswith(("AGENTNAVE_", "T3CODE_")):
@@ -126,8 +151,7 @@ def serve(root: Path) -> None:
     async def call(server, name, arguments, context=None):
         before, ns, selection = scans, scan_ns, seat_ns
         start = time.perf_counter_ns()
-        tasks = arguments.get("tasks") or [{}]
-        task = tasks[0]
+        task = (arguments.get("tasks") or [{}])[0]
         action = "resume" if name == "start_agent" and task.get("session_id") else name
         entry = dict(
             action=action,
@@ -137,27 +161,7 @@ def serve(root: Path) -> None:
             ok=False,
         )
         try:
-            if name not in ("start_agent", "wait"):
-                raise ValueError("unexpected tool")
-            if name == "start_agent":
-                allowed = {
-                    "prompt",
-                    "cwd",
-                    "seat",
-                    "access",
-                    "session_id",
-                    "forward",
-                    "forward_mode",
-                }
-                if (
-                    len(tasks) != 1
-                    or set(task) - allowed
-                    or task.get("access") != "read"
-                    or task.get("seat") not in (None, "auto", "reader")
-                    or task.get("cwd", arguments.get("cwd", str(root / "work")))
-                    != str(root / "work")
-                ):
-                    raise ValueError("expected one read-only task in the fixture")
+            check_call(root, name, arguments)
             result = await original(server, name, arguments, context)
             payload = result.structured_content or {}
             updates = payload.get("wait", payload).get("updates", [])
