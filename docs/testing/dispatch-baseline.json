@@ -320,34 +320,61 @@
       "effort": "high",
       "reported_model": null,
       "tokens": {
-        "input_tokens": 273292,
-        "cached_input_tokens": 255104,
+        "input_tokens": 68341,
+        "cached_input_tokens": 59776,
         "cache_write_input_tokens": 0,
-        "output_tokens": 8089,
-        "reasoning_output_tokens": 6254
+        "output_tokens": 614,
+        "reasoning_output_tokens": 196
       },
       "native_turns": null,
-      "wall_ms": 70479,
+      "wall_ms": 16546,
       "exit_code": 0,
       "malformed_calls": 0,
-      "outcome": "no_dispatch",
+      "outcome": "pass",
       "calls": [
         {
-          "action": "wait",
-          "args_bytes": 26,
+          "action": "start_agent",
+          "args_bytes": 444,
           "ok": true,
-          "reply_bytes": 98,
-          "received": [],
-          "auto": false,
+          "reply_bytes": 1291,
+          "received": [
+            "ready"
+          ],
+          "auto": true,
           "scans": 0,
           "scan_ms": 0.0,
-          "ms": 0.589,
-          "offset_ms": 22030.002
+          "ms": 1662.54,
+          "offset_ms": 7040.206
+        },
+        {
+          "action": "resume",
+          "args_bytes": 226,
+          "ok": true,
+          "reply_bytes": 871,
+          "received": [
+            "code"
+          ],
+          "auto": false,
+          "scans": 3,
+          "scan_ms": 1.956,
+          "ms": 261.363,
+          "offset_ms": 10604.723
         }
       ],
-      "workers": [],
-      "args_bytes": 26,
-      "reply_bytes": 98
+      "workers": [
+        {
+          "resume": false,
+          "prompt_bytes": 1791,
+          "attachment": false
+        },
+        {
+          "resume": true,
+          "prompt_bytes": 1630,
+          "attachment": false
+        }
+      ],
+      "args_bytes": 670,
+      "reply_bytes": 2162
     },
     {
       "profile": "claude",

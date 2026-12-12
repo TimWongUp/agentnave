@@ -41,6 +41,7 @@ def command(name: str, root: Path, env: dict[str, str]) -> list[str]:
             "mcp_servers.agn_eval.command": server["command"],
             "mcp_servers.agn_eval.args": server["args"],
             "mcp_servers.agn_eval.required": True,
+            "mcp_servers.agn_eval.default_tools_approval_mode": "approve",
         }
         base = settings.get("openai_base_url", "")
         if not re.fullmatch(r"http://127[.]0[.]0[.]1:[0-9]+(/backend-api/codex)?/?", base):

@@ -102,3 +102,15 @@ def test_live_delta_keeps_failures_out_of_speed_comparisons(bench: ModuleType) -
         "tokens": {"input_tokens": -12},
         "tool_calls": 0,
     }
+
+
+def test_codex_boss_command_approves_eval_mcp_tools(bench: ModuleType, tmp_path: Path) -> None:
+    codex_home = tmp_path / "codex_home"
+    codex_home.mkdir()
+    catalog = codex_home / "models.json"
+    catalog.write_text(json.dumps({"models": [{"slug": bench.live.PROFILES["codex"][0]}]}))
+    (codex_home / "config.toml").write_text(
+        f'model_catalog_json = "{catalog}"\nopenai_base_url = "http://127.0.0.1:8317/backend-api/codex"\n'
+    )
+    cmd = bench.live.command("codex", tmp_path, {"CODEX_HOME": str(codex_home)})
+    assert 'mcp_servers.agn_eval.default_tools_approval_mode="approve"' in cmd
