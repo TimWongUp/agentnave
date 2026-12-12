@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from contextlib import suppress
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, NamedTuple
 
 from mcp.server.mcpserver.context import Context
 from mcp.server.mcpserver.exceptions import ToolError
@@ -18,7 +18,7 @@ from agentnave.conversations import (
     Conversations,
 )
 from agentnave.conversations_store import naming_peers
-from agentnave.db import Workspace
+from agentnave.db import ConversationMeta, Workspace
 from agentnave.mcp_isolated import attach_handover_isolated_dirs
 from agentnave.mcp_payloads import (
     BotSummary,
@@ -51,7 +51,7 @@ from agentnave.members import (
 from agentnave.members import list_members as read_member_list
 from agentnave.models import ACCOUNT_ID
 from agentnave.native_sessions import shared_session_id
-from agentnave.store import Conversation, Record
+from agentnave.store import Record, Unavailable
 from agentnave.transport.read_api import (
     HistoryMode,
     HistoryQuery,
@@ -108,7 +108,6 @@ async def list_all(
     """
     conversations = _conversations(ctx)
     try:
-        writable = conversations.scan()
         workspace = conversations.reading_workspace(manager_session_id)
     except (OSError, ValueError) as exc:
         raise _rejected(exc) from exc
@@ -121,9 +120,20 @@ async def list_all(
             "list needs manager_session_id for this boss chat, or scope='all'. Correct the "
             "request and retry."
         )
-    states = sorted(
-        (record.state for record in conversations.records.values()),
-        key=lambda state: (views.updated(state), state.created),
+    shown = workspace_id or workspace if scope == "mine" else None
+    try:
+        # Metadata only: no conversation is loaded, and only the returned page is probed.
+        rows = conversations.db.summaries(shown)
+    except OSError as exc:
+        raise _rejected(exc) from exc
+    unavailable = [
+        Unavailable(path=f"{conversations.db.path}#{row.id}", reason="unreadable saved history")
+        for row in rows
+        if not row.valid
+    ]
+    listed = sorted(
+        (_Listed(row, _updated(row)) for row in rows if row.valid),
+        key=lambda item: (item.updated, item.row.created),
         reverse=True,
     )
     invocations, omitted = _boss_invocations(ctx, conversations, workspace)
@@ -131,69 +141,85 @@ async def list_all(
         "scope": scope,
         "invocations": invocations,
         "total": 0,
-        "unavailable": conversations.unavailable,
+        "unavailable": unavailable,
     }
     if omitted:
         result["invocations_omitted"] = omitted
     if scope == "mine":
-        shown = workspace_id or workspace
-        mine = [
-            state
-            for state in states
-            if state.manager_session == shown and (kind is None or state.kind == kind)
-        ]
-        result["conversations"] = [
-            _summary(state, writable) for state in mine[offset : offset + limit]
-        ]
+        mine = [item for item in listed if kind is None or item.row.kind == kind]
+        page = mine[offset : offset + limit]
+        writable = conversations.probe_writable(item.row.id for item in page)
+        result["conversations"] = [_summary(item, writable) for item in page]
         result["total"] = len(mine)
     else:
-        workspaces = _workspaces(states, kind, workspace, writable)
-        result["workspaces"] = workspaces[offset : offset + limit]
-        result["total"] = len(workspaces)
+        groups = _workspaces(listed, kind)
+        shown_groups = groups[offset : offset + limit]
+        writable = conversations.probe_writable(group.latest.row.id for group in shown_groups)
+        result["workspaces"] = [
+            _workspace_summary(group, workspace, writable) for group in shown_groups
+        ]
+        result["total"] = len(groups)
     return result
 
 
-def _summary(state: Conversation, writable: dict[str, bool]) -> ConversationSummary:
+class _Listed(NamedTuple):
+    row: ConversationMeta
+    updated: str
+
+
+class _Group(NamedTuple):
+    key: str | None
+    newest: _Listed  # its most recent conversation of any kind
+    first: _Listed  # its earliest conversation, which names it
+    latest: _Listed  # its most recent conversation of the asked kind
+    shown_count: int  # conversations of the asked kind
+
+
+def _updated(row: ConversationMeta) -> str:
+    return views.updated_at(row.created, row.entry_times, row.task_spans)
+
+
+def _summary(item: _Listed, writable: dict[str, bool]) -> ConversationSummary:
     return {
-        "conversation_id": state.id,
-        "title": state.title,
-        "kind": state.kind,
-        "writable": writable.get(state.id, True),
-        "created": state.created,
-        "updated": views.updated(state),
+        "conversation_id": item.row.id,
+        "title": item.row.title,
+        "kind": item.row.kind,
+        "writable": writable.get(item.row.id, True),
+        "created": item.row.created,
+        "updated": item.updated,
     }
 
 
-def _workspaces(
-    states: list[Conversation],
-    kind: Literal["show", "task"] | None,
-    workspace: str | None,
-    writable: dict[str, bool],
-) -> list[WorkspaceSummary]:
+def _workspaces(listed: list[_Listed], kind: Literal["show", "task"] | None) -> list[_Group]:
     """Conversations by workspace, newest first. A workspace is named by its first
     conversation, and only workspaces holding conversations of the asked kind are listed."""
-    groups: dict[str | None, list[Conversation]] = {}
-    for state in states:
-        groups.setdefault(state.manager_session, []).append(state)
-    found: list[WorkspaceSummary] = []
+    groups: dict[str | None, list[_Listed]] = {}
+    for item in listed:
+        groups.setdefault(item.row.manager_session, []).append(item)
+    found: list[_Group] = []
     for key, members in groups.items():
-        shown = [state for state in members if kind is None or state.kind == kind]
-        if not shown:
-            continue
-        first = min(members, key=lambda state: (state.created, state.id))
-        item: WorkspaceSummary = {
-            "title": first.title,
-            "mine": key is not None and key == workspace,
-            "updated": views.updated(members[0]),
-            "conversation_count": len(shown),
-            "latest": _summary(shown[0], writable),
-        }
-        if key is not None:
-            item["workspace_id"] = key
-        if members[0].host is not None:
-            item["host"] = members[0].host
-        found.append(item)
+        shown = [item for item in members if kind is None or item.row.kind == kind]
+        if shown:
+            first = min(members, key=lambda item: (item.row.created, item.row.id))
+            found.append(_Group(key, members[0], first, shown[0], len(shown)))
     return found
+
+
+def _workspace_summary(
+    group: _Group, workspace: str | None, writable: dict[str, bool]
+) -> WorkspaceSummary:
+    item: WorkspaceSummary = {
+        "title": group.first.row.title,
+        "mine": group.key is not None and group.key == workspace,
+        "updated": group.newest.updated,
+        "conversation_count": group.shown_count,
+        "latest": _summary(group.latest, writable),
+    }
+    if group.key is not None:
+        item["workspace_id"] = group.key
+    if group.newest.row.host is not None:
+        item["host"] = group.newest.row.host
+    return item
 
 
 def _boss_invocations(
@@ -341,7 +367,7 @@ def _workspace_label(item: Workspace, records: list[Record]) -> dict[str, Any]:
 def _handover_conversations(
     conversations: Conversations, records: list[Record]
 ) -> list[dict[str, Any]]:
-    writable = conversations.scan()
+    writable = conversations.probe_writable(record.state.id for record in records)
     return [
         {
             "conversation_id": record.state.id,

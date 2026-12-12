@@ -459,14 +459,23 @@ def _status(state: Conversation) -> str:
 
 def updated(state: Conversation) -> str:
     """When the conversation last saw activity: a message, a task start or a task end."""
-    times = [_time(state.created)] + [_time(entry.time) for entry in state.entries]
+    return updated_at(
+        state.created,
+        [entry.time for entry in state.entries],
+        [(task.time, task.elapsed_ms) for task in state.tasks],
+    )
+
+
+def updated_at(created: str, entry_times: list[str], task_spans: list[tuple[str, int]]) -> str:
+    """updated() from the saved times alone, for listings that do not load conversations."""
+    times = [_time(created)] + [_time(time) for time in entry_times]
     times += [
-        start + timedelta(milliseconds=task.elapsed_ms)
-        for task in state.tasks
-        if (start := _time(task.time)) is not None
+        start + timedelta(milliseconds=elapsed)
+        for time, elapsed in task_spans
+        if (start := _time(time)) is not None
     ]
     known = [time for time in times if time is not None]
-    return max(known).isoformat() if known else state.created
+    return max(known).isoformat() if known else created
 
 
 def _time(text: str) -> datetime | None:

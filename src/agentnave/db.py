@@ -14,6 +14,8 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Literal, NamedTuple
 
+from pydantic_core import to_json
+
 from agentnave.locks import locked_conversations, remove_seats
 from agentnave.store import Conversation, EntryRecord, RoundRecord, TaskRecord, now
 from agentnave.transport.artifacts import IsolationFacts
@@ -202,6 +204,168 @@ class Database:
             return dict(connection.execute("SELECT id, manager_session FROM conversations"))
         except sqlite3.Error as exc:
             raise OSError(str(exc)) from exc
+
+    def session_conversations(self, session_id: str) -> set[str]:
+        """Ids of every conversation whose saved text may record this native session.
+
+        Tasks match exactly through tasks_session, across every provider; meeting sessions and
+        round seats match as substrings of their JSON, in every escaping the writers use, so
+        the result is a superset the caller filters against the loaded state.
+        """
+        connection = self._read()
+        if connection is None or not session_id:
+            return set()
+        needles = sorted(
+            {
+                session_id,
+                json.dumps(session_id)[1:-1],
+                json.dumps(session_id, ensure_ascii=False)[1:-1],
+                to_json(session_id).decode()[1:-1],
+            }
+        )
+        matches = " OR ".join(["instr({0}, ?) > 0"] * len(needles))
+        try:
+            found = {
+                str(row[0])
+                for row in connection.execute(
+                    # Loose index scan: one tasks_session seek per saved provider.
+                    "WITH RECURSIVE p(provider) AS (SELECT MIN(provider) FROM tasks UNION ALL "
+                    "SELECT (SELECT MIN(provider) FROM tasks WHERE provider > p.provider) "
+                    "FROM p WHERE p.provider IS NOT NULL) SELECT DISTINCT conversation_id "
+                    "FROM tasks WHERE provider IN (SELECT provider FROM p) AND session_id = ?",
+                    (session_id,),
+                )
+            }
+            found.update(
+                str(row[0])
+                for row in connection.execute(
+                    "SELECT id FROM conversations WHERE kind = 'show' AND ("
+                    + matches.format("sessions")
+                    + ")",
+                    needles,
+                )
+            )
+            found.update(
+                str(row[0])
+                for row in connection.execute(
+                    "SELECT DISTINCT conversation_id FROM rounds WHERE " + matches.format("body"),
+                    needles,
+                )
+            )
+        except sqlite3.Error as exc:
+            raise OSError(str(exc)) from exc
+        return found
+
+    def round_conversation(self, round_id: str) -> str | None:
+        """The conversation holding a saved round."""
+        connection = self._read()
+        if connection is None:
+            return None
+        try:
+            row = connection.execute(
+                "SELECT conversation_id FROM rounds WHERE id = ?", (round_id,)
+            ).fetchone()
+        except sqlite3.Error as exc:
+            raise OSError(str(exc)) from exc
+        return None if row is None else str(row[0])
+
+    def workspace_conversations(self, workspace: str) -> list[str]:
+        """Ids of a workspace's conversations, oldest first."""
+        connection = self._read()
+        if connection is None:
+            return []
+        try:
+            rows = connection.execute(
+                "SELECT id FROM conversations WHERE manager_session = ? ORDER BY created, id",
+                (workspace,),
+            ).fetchall()
+        except sqlite3.Error as exc:
+            raise OSError(str(exc)) from exc
+        return [str(row[0]) for row in rows]
+
+    def first_title(self, workspace: str) -> str | None:
+        """The title of a workspace's earliest conversation."""
+        connection = self._read()
+        if connection is None:
+            return None
+        try:
+            row = connection.execute(
+                "SELECT title FROM conversations WHERE manager_session = ? "
+                "ORDER BY created, id LIMIT 1",
+                (workspace,),
+            ).fetchone()
+        except sqlite3.Error as exc:
+            raise OSError(str(exc)) from exc
+        return None if row is None else str(row[0])
+
+    def summaries(self, workspace: str | None = None) -> list[ConversationMeta]:
+        """List metadata of every conversation, or one workspace's, without loading bodies
+        into models. A row whose saved JSON does not parse comes back with valid=False."""
+        connection = self._read()
+        if connection is None:
+            return []
+        where, join, params = "", "", ()
+        if workspace is not None:
+            where = " WHERE c.manager_session = ?"
+            join = " JOIN conversations c ON c.id = b.conversation_id"
+            params = (workspace,)
+        try:
+            connection.execute("BEGIN")
+            try:
+                headers = connection.execute(
+                    "SELECT c.id, c.kind, c.title, c.created, c.host, c.manager_session, "
+                    "json_valid(c.seats) AND json_valid(c.sessions) FROM conversations c" + where,
+                    params,
+                ).fetchall()
+                entries = connection.execute(
+                    "SELECT b.conversation_id, json_valid(b.body), CASE WHEN json_valid(b.body) "
+                    "THEN json_extract(b.body, '$.time') END FROM entries b" + join + where,
+                    params,
+                ).fetchall()
+                tasks = connection.execute(
+                    "SELECT b.conversation_id, json_valid(b.body), CASE WHEN json_valid(b.body) "
+                    "THEN json_extract(b.body, '$.time') END, CASE WHEN json_valid(b.body) "
+                    "THEN json_extract(b.body, '$.elapsed_ms') END FROM tasks b" + join + where,
+                    params,
+                ).fetchall()
+                broken_rounds = connection.execute(
+                    "SELECT DISTINCT b.conversation_id FROM rounds b"
+                    + join
+                    + (where + " AND" if where else " WHERE")
+                    + " NOT json_valid(b.body)",
+                    params,
+                ).fetchall()
+            finally:
+                connection.execute("COMMIT")
+        except sqlite3.Error as exc:
+            raise OSError(str(exc)) from exc
+        broken = {str(row[0]) for row in broken_rounds}
+        entry_times: dict[str, list[str]] = {}
+        for conversation_id, valid, time_ in entries:
+            if not valid or not isinstance(time_, str):
+                broken.add(conversation_id)
+            else:
+                entry_times.setdefault(conversation_id, []).append(time_)
+        task_spans: dict[str, list[tuple[str, int]]] = {}
+        for conversation_id, valid, time_, elapsed in tasks:
+            if not valid or not isinstance(time_, str):
+                broken.add(conversation_id)
+            else:
+                task_spans.setdefault(conversation_id, []).append((time_, int(elapsed or 0)))
+        return [
+            ConversationMeta(
+                id=str(id_),
+                kind=kind,
+                title=str(title),
+                created=str(created),
+                host=host,
+                manager_session=manager_session,
+                entry_times=entry_times.get(id_, []),
+                task_spans=task_spans.get(id_, []),
+                valid=bool(valid) and id_ not in broken,
+            )
+            for id_, kind, title, created, host, manager_session, valid in headers
+        ]
 
     def public_sources(self, conversation: str, message_id: str | None = None) -> Generator[Source]:
         try:
@@ -581,6 +745,20 @@ class Workspace(NamedTuple):
     origin: str | None
     # The named account the owner boss runs as; None is the default account (ADR-0108).
     owner_account: str | None
+
+
+class ConversationMeta(NamedTuple):
+    """What list shows of a conversation, read without loading it (Database.summaries)."""
+
+    id: str
+    kind: Literal["show", "task"]
+    title: str
+    created: str
+    host: str | None
+    manager_session: str | None
+    entry_times: list[str]
+    task_spans: list[tuple[str, int]]  # (start time, elapsed ms) per task
+    valid: bool
 
 
 class WorkspaceLink(NamedTuple):

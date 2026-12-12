@@ -26,6 +26,10 @@ from agentnave.transport.artifacts import (
 )
 from agentnave.transport.history import Source
 from agentnave.transport.packer import Body, Snapshots, measure, pack
+from agentnave.transport.read_api import (
+    _PIECE_TOKENS,  # pyright: ignore[reportPrivateUsage]
+    _ref_pieces,  # pyright: ignore[reportPrivateUsage]
+)
 from agentnave.transport.references import check_version, extract, parse_reference
 from agentnave.transport.search import search_sources
 from agentnave.transport.sections import index_message
@@ -272,3 +276,36 @@ def test_artifact_row_skips_unc_paths_and_search_respects_deadline(
             limit=5,
             deadline_seconds=-1.0,
         )
+
+
+def test_ref_pieces_split_at_lines_and_cut_only_an_overlong_line() -> None:
+    lines = [f"line {n:04} " + "x" * 90 + "\n" for n in range(400)]
+    text = "".join(lines[:300]) + "中" * 9000 + "\n" + "".join(lines[300:]) + "tail"
+    item: dict[str, object] = {
+        "message_id": "c:t:1",
+        "conversation_id": "c",
+        "kind": "task",
+        "status": "succeeded",
+        "line_start": 5,
+        "line_end": 5 + len(text.splitlines()) - 1,
+        "content_sha": "abc",
+        "capture_incomplete": True,
+        "text": text,
+    }
+    assert _ref_pieces(item | {"text": "small\n"}) == [item | {"text": "small\n"}]
+    pieces = _ref_pieces(item)
+    assert len(pieces) > 3
+    assert "".join(cast(str, piece["text"]) for piece in pieces) == text
+    assert all(measure(piece["text"])[1] <= _PIECE_TOKENS + 2 for piece in pieces)
+    assert pieces[0]["line_start"] == 5 and pieces[-1]["line_end"] == item["line_end"]
+    for number, piece in enumerate(pieces, 1):
+        assert piece["part"] == number and piece["parts"] == len(pieces)
+        assert piece["content_sha"] == "abc" and piece["capture_incomplete"] is True
+        body = cast(str, piece["text"])
+        first, last = cast(int, piece["line_start"]), cast(int, piece["line_end"])
+        assert text.splitlines(keepends=True)[first - 5 : last - 4] == body.splitlines(
+            keepends=True
+        ) or (first == last and body in text.splitlines(keepends=True)[first - 5])
+    # The CJK line is longer than a piece: it is cut, and each cut keeps line 305.
+    cut = [piece for piece in pieces if "中" in cast(str, piece["text"])]
+    assert len(cut) >= 2 and {(p["line_start"], p["line_end"]) for p in cut} == {(305, 305)}

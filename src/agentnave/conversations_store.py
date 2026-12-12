@@ -9,7 +9,7 @@ import os
 import sys
 import time
 from collections import defaultdict
-from collections.abc import Generator
+from collections.abc import Generator, Iterable
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -39,6 +39,7 @@ from agentnave.host import (
 )
 from agentnave.isolated import ChangeSummary, IsolatedDirs
 from agentnave.isolated.prompts import TaskIsolationInfo
+from agentnave.locks import lock_file
 from agentnave.member_names import meeting_members, seat_identity, task_identity
 from agentnave.models import InvocationResult
 from agentnave.naming import MemberIdentity, MemberName
@@ -232,6 +233,15 @@ def _project(record: Record) -> bytes:
     return _json(views.snapshot(record.state, naming_peers(record)))
 
 
+def records_session(state: Conversation, session_id: str) -> bool:
+    """Whether a task, a meeting seat's current session or a saved round seat ran it."""
+    return (
+        any(task.session_id == session_id for task in state.tasks)
+        or any(saved.session_id == session_id for saved in state.sessions.values())
+        or any(seat.session_id == session_id for round_ in state.rounds for seat in round_.seats)
+    )
+
+
 def _json(data: object) -> bytes:
     return json.dumps(data, ensure_ascii=False).encode()
 
@@ -393,13 +403,90 @@ class ConversationStore(Groups):
             )
         return False
 
-    def record(self, conversation_id: str) -> Record:
-        if conversation_id not in self.records:
-            self.scan()
+    @naming_scope()
+    def load(self, conversation_id: str) -> Record | None:
+        """Load or refresh one saved conversation, as scan() does for each; None once it is
+        gone or unreadable. Another server's newer save is read again."""
+        record = self.records.get(conversation_id)
         try:
-            return self.records[conversation_id]
-        except KeyError:
-            raise KeyError(f"unknown conversation_id: {conversation_id}") from None
+            if record is None:
+                record = Record.read(self.db, self.locks, conversation_id)
+                self.records[conversation_id] = record
+                record.refresh()
+                return record
+            rev = self.db.revision(conversation_id)
+            if rev is None:
+                raise FileNotFoundError(conversation_id)
+            if record.needs_refresh(rev):
+                record.refresh()
+            return record
+        except FileNotFoundError:
+            if record is None or record.lock is None:
+                self._forget(conversation_id)  # deleted by another server or the App
+                return None
+            return record
+        except (OSError, ValueError) as exc:
+            if isinstance(exc, OSError) and record is not None:
+                return record  # Keep the last readable state through transient I/O failures.
+            self._forget(conversation_id)
+            return None
+
+    def load_many(self, conversation_ids: Iterable[str]) -> list[Record]:
+        return [record for key in conversation_ids if (record := self.load(key)) is not None]
+
+    def session_records(self, session_id: str) -> list[Record]:
+        """Every saved conversation that records this native session, fresh from the database,
+        plus ones of this process that do: the history ownership and account checks need."""
+        found = self.db.session_conversations(session_id)
+        found.update(
+            key for key, record in self.records.items() if records_session(record.state, session_id)
+        )
+        return [
+            record
+            for record in self.load_many(sorted(found))
+            if records_session(record.state, session_id)
+        ]
+
+    def workspace_records(self, workspace_id: str) -> list[Record]:
+        """One workspace's saved conversations, oldest first, without loading the others."""
+        ids = self.db.workspace_conversations(workspace_id)
+        ids += sorted(
+            key
+            for key, record in self.records.items()
+            if record.state.manager_session == workspace_id and key not in ids
+        )
+        return sorted(
+            (
+                record
+                for record in self.load_many(ids)
+                if record.state.manager_session == workspace_id
+            ),
+            key=lambda record: (record.state.created, record.state.id),
+        )
+
+    def probe_writable(self, conversation_ids: Iterable[str]) -> dict[str, bool]:
+        """Whether this process could write each conversation now, by its lock alone."""
+        found: dict[str, bool] = {}
+        for key in conversation_ids:
+            record = self.records.get(key)
+            try:
+                if record is not None:
+                    found[key] = record.probe()
+                    continue
+                self.locks.mkdir(parents=True, mode=0o700, exist_ok=True)
+                Record._unlock(lock_file(self.locks / f"{key}.lock", "busy"))  # pyright: ignore[reportPrivateUsage]
+                found[key] = True
+            except ValueError:
+                found[key] = False
+            except OSError:
+                found[key] = True  # As scan(): writable unless another server holds it.
+        return found
+
+    def record(self, conversation_id: str) -> Record:
+        record = self.records.get(conversation_id) or self.load(conversation_id)
+        if record is None:
+            raise KeyError(f"unknown conversation_id: {conversation_id}")
+        return record
 
     def writable(self, conversation_id: str) -> Record:
         record = self.record(conversation_id)
@@ -798,17 +885,6 @@ class ConversationStore(Groups):
 
     # Handover (ADR-0033)
 
-    def _workspace_records(self, workspace_id: str) -> list[Record]:
-        self.scan()
-        return sorted(
-            (
-                record
-                for record in self.records.values()
-                if record.state.manager_session == workspace_id
-            ),
-            key=lambda record: (record.state.created, record.state.id),
-        )
-
     def release(
         self,
         session_id: str | None,
@@ -826,7 +902,7 @@ class ConversationStore(Groups):
             raise ValueError("handover needs manager_session_id for this boss chat")
         if cwd is not None and not Path(cwd).is_absolute():
             raise ValueError("handover cwd must be an absolute directory")
-        records = self._workspace_records(workspace)
+        records = self.workspace_records(workspace)
         row = self.db.workspace(workspace)
         title = title.strip() if title else None
         if records:
@@ -851,7 +927,7 @@ class ConversationStore(Groups):
 
         A row with neither conversations nor a title of its own lost its last conversation.
         """
-        found = [(item, self._workspace_records(item.id)) for item in self.db.waiting()]
+        found = [(item, self.workspace_records(item.id)) for item in self.db.waiting()]
         return [(item, records) for item, records in found if records or item.title]
 
     def claim(
@@ -861,7 +937,7 @@ class ConversationStore(Groups):
         boss = self._boss(session_id)
         if boss is None:
             raise ValueError("handover needs manager_session_id for this boss chat")
-        records = self._workspace_records(workspace_id)
+        records = self.workspace_records(workspace_id)
         row = self.db.workspace(workspace_id)
         if not records and (row is None or not row.title):
             raise ValueError(f"workspace {workspace_id} has no saved conversations")

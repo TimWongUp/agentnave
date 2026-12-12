@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from itertools import chain
 from typing import TYPE_CHECKING, Literal, cast
@@ -10,6 +11,7 @@ from agentnave.transport.artifacts import artifact_row
 from agentnave.transport.packer import DEFAULT_TOKENS, Body, Snapshots, describe, measure, pack
 from agentnave.transport.references import check_version, extract, parse_reference
 from agentnave.transport.search import search_sources
+from agentnave.transport.sections import estimate_tokens
 
 if TYPE_CHECKING:
     from agentnave.conversations import Conversations
@@ -111,6 +113,48 @@ def _references(
     return results
 
 
+# Text tokens per ref piece; with its metadata a piece always fits one cursor page.
+_PIECE_TOKENS = DEFAULT_TOKENS // 2
+
+
+def _text_tokens(text: str) -> int:
+    return estimate_tokens(json.dumps(text, ensure_ascii=False)[1:-1]) + 1
+
+
+def _ref_pieces(item: dict[str, object]) -> list[dict[str, object]]:
+    """One ref, or its text in consecutive line-aligned pieces that join back to it exactly.
+    A single line longer than a piece is cut by characters and keeps its line number."""
+    text = cast(str, item["text"])
+    if _text_tokens(text) <= _PIECE_TOKENS:
+        return [item]
+    spans: list[tuple[int, int, str]] = []
+    line = cast(int, item["line_start"]) or 1
+    buffer: list[str] = []
+    buffer_first, buffer_tokens = line, 0
+    for raw in text.splitlines(keepends=True):
+        cost = _text_tokens(raw)
+        if buffer and buffer_tokens + cost > _PIECE_TOKENS:
+            spans.append((buffer_first, line - 1, "".join(buffer)))
+            buffer, buffer_first, buffer_tokens = [], line, 0
+        if cost > _PIECE_TOKENS:
+            # At most 1.5 tokens per character (CJK or an escaped control character).
+            width = _PIECE_TOKENS * 2 // 3
+            spans.extend((line, line, raw[at : at + width]) for at in range(0, len(raw), width))
+            buffer_first = line + 1
+        else:
+            buffer.append(raw)
+            buffer_tokens += cost
+        line += 1
+    if buffer:
+        spans.append((buffer_first, line - 1, "".join(buffer)))
+    return [
+        item
+        | {"line_start": first, "line_end": last, "text": piece, "part": number}
+        | {"parts": len(spans)}
+        for number, (first, last, piece) in enumerate(spans, 1)
+    ]
+
+
 def query_history(
     conversations: Conversations,
     args: HistoryQuery,
@@ -119,7 +163,16 @@ def query_history(
 ) -> dict[str, object]:
     owners, scope, ids = _allowed(conversations, args)
     if args.refs is not None:
-        return {"items": _references(conversations, args, owners, scope)}
+        items = _references(conversations, args, owners, scope)
+        if measure(items)[1] <= DEFAULT_TOKENS:
+            return {"items": items}
+        # Never cut text: split oversized refs into consecutive pieces and page them.
+        pieces = [piece for item in items for piece in _ref_pieces(item)]
+        first, cursor = snapshots.page(owner, snapshots.put(owner, pieces))
+        return {
+            "items": first,
+            **({"cursor": cursor, "cursor_lifetime": "process"} if cursor else {}),
+        }
     sources = (
         source
         for source in chain.from_iterable(conversations.db.public_sources(key) for key in ids)
