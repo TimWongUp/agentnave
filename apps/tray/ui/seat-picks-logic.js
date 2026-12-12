@@ -95,14 +95,6 @@ window.SeatPickLogic = (() => {
     .sort((a, b) => (RANK[a.candidate.status] ?? 3) - (RANK[b.candidate.status] ?? 3) || a.index - b.index)
     .map(item => item.candidate);
 
-  // Rerouted when the picked seat has at least one skipped candidate ordered before its first candidate.
-  function rerouted(record) {
-    if (record?.outcome !== "picked") return false;
-    const candidates = pickedSeat(record)?.candidates || [];
-    const first = candidates.findIndex(candidate => candidate.status === "first");
-    return first > 0 && candidates.slice(0, first).some(candidate => candidate.status === "skipped");
-  }
-
   // The one line under the stage, like magpie's caption: where the pick went, and around what.
   function caption(record, L, cli) {
     if (record.outcome === "failed") return L("决策模型没有答上来，这次没有选出工位。", "The decision model did not answer; no seat was picked.");
@@ -208,5 +200,5 @@ window.SeatPickLogic = (() => {
     return [head, sub].filter(Boolean).join(" · ");
   }
 
-  return { tier, groups, stamp, resetText, why, blockedText, who, modelText, candidateName, deciderName, pickedSeat, pickedCandidate, pickedLabel, percent, routeOrder, rerouted, caption, STALE_MS, live, ended, runningCaption, board };
+  return { tier, groups, stamp, resetText, why, blockedText, who, modelText, candidateName, deciderName, pickedSeat, pickedCandidate, pickedLabel, percent, routeOrder, caption, STALE_MS, live, ended, runningCaption, board };
 })();

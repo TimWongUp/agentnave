@@ -20,9 +20,8 @@ window.SeatPicks = (() => {
   const records = () => state.data?.records || [];
   const byId = id => records().find(record => record.id === id) || null;
   const shown = () => byId(state.id);
-  const isRerouted = record => (typeof record.rerouted === "boolean" ? record.rerouted : Logic.rerouted(record));
   const tone = record => (Logic.live(record, now()) ? "running" : Logic.ended(record, now()) ? "ended"
-    : record.outcome === "picked" ? (isRerouted(record) ? "rerouted" : "picked") : record.outcome);
+    : record.outcome === "picked" ? (record.rerouted ? "rerouted" : "picked") : record.outcome);
   const OUTCOME = () => ({
     running: L("打分中", "Scoring"), ended: L("没有结果", "No result"), picked: L("已选中", "Picked"),
     rerouted: L("改道", "Rerouted"), unavailable: L("没有可用工位", "No seat available"), failed: L("出错", "Failed"),
