@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from collections.abc import Generator
+from collections.abc import Generator, Iterable
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Literal, NamedTuple
@@ -29,6 +29,8 @@ SCHEMA_VERSION = 6
 # Where the migrations before the owner_account column end; the last step adds it.
 _V4 = 4
 NAME = "agentnave.db"
+# Stay well below SQLite's variable limit (999 on older builds) for IN (...) clauses.
+_SQL_CHUNK = 500
 
 type ClaimStatus = Literal["claimed", "withdrawn", "yours"]
 
@@ -197,14 +199,54 @@ class Database:
             raise OSError(str(exc)) from exc
         return None if row is None else int(row[0])
 
-    def conversation_workspaces(self) -> dict[str, str | None]:
+    def conversation_workspaces(self, ids: Iterable[str] | None = None) -> dict[str, str | None]:
         connection = self._read()
         if connection is None:
             return {}
         try:
-            return dict(connection.execute("SELECT id, manager_session FROM conversations"))
+            if ids is None:
+                return dict(connection.execute("SELECT id, manager_session FROM conversations"))
+            unique = list(dict.fromkeys(ids))
+            if not unique:
+                return {}
+            found: dict[str, str | None] = {}
+            for start in range(0, len(unique), _SQL_CHUNK):
+                chunk = unique[start : start + _SQL_CHUNK]
+                marks = ",".join("?" * len(chunk))
+                found.update(
+                    connection.execute(
+                        f"SELECT id, manager_session FROM conversations WHERE id IN ({marks})",
+                        chunk,
+                    )
+                )
+            return found
         except sqlite3.Error as exc:
             raise OSError(str(exc)) from exc
+
+    def conversations_in_workspaces(self, workspaces: Iterable[str]) -> list[str]:
+        """Ids of conversations owned by any of `workspaces`, sorted by id."""
+        connection = self._read()
+        if connection is None:
+            return []
+        unique = list(dict.fromkeys(workspaces))
+        if not unique:
+            return []
+        found: list[str] = []
+        try:
+            for start in range(0, len(unique), _SQL_CHUNK):
+                chunk = unique[start : start + _SQL_CHUNK]
+                marks = ",".join("?" * len(chunk))
+                found.extend(
+                    str(row[0])
+                    for row in connection.execute(
+                        f"SELECT id FROM conversations WHERE manager_session IN ({marks})",
+                        chunk,
+                    )
+                )
+        except sqlite3.Error as exc:
+            raise OSError(str(exc)) from exc
+        found.sort()
+        return found
 
     def session_conversations(self, session_id: str) -> set[str]:
         """Ids of every conversation whose saved text may record this native session.

@@ -28,7 +28,9 @@ from agentnave.transport.history import Source
 from agentnave.transport.packer import Body, Snapshots, measure, pack
 from agentnave.transport.read_api import (
     _PIECE_TOKENS,  # pyright: ignore[reportPrivateUsage]
+    HistoryQuery,
     _ref_pieces,  # pyright: ignore[reportPrivateUsage]
+    query_history,
 )
 from agentnave.transport.references import check_version, extract, parse_reference
 from agentnave.transport.search import search_sources
@@ -309,3 +311,133 @@ def test_ref_pieces_split_at_lines_and_cut_only_an_overlong_line() -> None:
     # The CJK line is longer than a piece: it is cut, and each cut keeps line 305.
     cut = [piece for piece in pieces if "中" in cast(str, piece["text"])]
     assert len(cut) >= 2 and {(p["line_start"], p["line_end"]) for p in cut} == {(305, 305)}
+
+
+def test_history_and_forward_authorization_ordering_and_error_priority(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from agentnave.conversations import Conversations
+    from agentnave.core import InvocationManager
+    from agentnave.mcp_recommend import forwarded_decision_brief
+
+    def _no_host_session(_host: object) -> None:
+        return None
+
+    monkeypatch.setattr("agentnave.conversations_store.host_session_id", _no_host_session)
+    conv = Conversations(InvocationManager(), root=tmp_path)
+    db = conv.db
+    ws_main = conv.reading_workspace("ws-main")
+    assert ws_main is not None
+
+    def _seed(cid: str, manager_session: str | None, created: str, output: str) -> str:
+        task_id = f"inv-{cid}"
+        state = Conversation(
+            id=cid,
+            kind="task",
+            title=cid,
+            created=created,
+            manager_session=manager_session,
+            tasks=[
+                TaskRecord(
+                    id=task_id,
+                    provider="claude",
+                    model="sonnet",
+                    cwd="/tmp",
+                    time=created,
+                    prompt="p",
+                    output=output,
+                    status="succeeded",
+                )
+            ],
+        )
+        db.save(None, state, None)
+        return f"{cid}:t:{task_id}"
+
+    ref_b = _seed("conv-b", ws_main, "2026-01-01T00:00:00Z", "body-b")
+    ref_a = _seed("conv-a", ws_main, "2026-01-02T00:00:00Z", "body-a")
+    ref_direct = _seed("conv-0", "ws-src", "2026-01-03T00:00:00Z", "body-direct")
+    ref_hop2 = _seed("conv-hop2", "ws-hop2", "2026-01-04T00:00:00Z", "body-hop2")
+    ref_other = _seed("conv-other", "ws-other", "2026-01-05T00:00:00Z", "body-other")
+    ref_orphan = _seed("conv-orphan", None, "2026-01-06T00:00:00Z", "body-orphan")
+
+    # Direct handover ws-src -> ws_main, and ws-hop2 -> ws-src (non-transitive for ws_main).
+    with sqlite3.connect(db.path) as conn:
+        conn.execute(
+            "INSERT INTO workspace_links (source_workspace, target_boss, target_workspace, claimed_at) "
+            "VALUES ('ws-src', ?, ?, '2026-01-03T00:00:00Z'), "
+            "('ws-hop2', 'ws-src', 'ws-src', '2026-01-02T00:00:00Z')",
+            (ws_main, ws_main),
+        )
+        conn.commit()
+
+    def _q(
+        *,
+        cid: str | None = None,
+        scope: str = "workspace",
+        session: str | None = "ws-main",
+        refs: list[str] | None = None,
+    ) -> dict[str, object]:
+        return query_history(
+            conv,
+            HistoryQuery(
+                conversation_id=cid,
+                mode="index",
+                scope=cast(Any, scope),
+                manager_session_id=session,
+                refs=refs,
+                query=None,
+                file_filter=None,
+                regex=False,
+                since_round=0,
+                limit=None,
+            ),
+            Snapshots(),
+            "owner",
+        )
+
+    # Workspace range query includes own + direct handover only, ordered by conversation id (not created).
+    listed = cast(list[dict[str, object]], _q()["items"])
+    assert [item["message_id"] for item in listed] == [ref_direct, ref_a, ref_b]
+
+    # Explicit refs keep caller order and duplicates, and allow direct handover.
+    got = cast(list[dict[str, object]], _q(refs=[ref_b, ref_direct, ref_b])["items"])
+    assert [item["message_id"] for item in got] == [ref_b, ref_direct, ref_b]
+
+    # Non-transitive hop-2 is rejected.
+    with pytest.raises(ValueError, match="Unknown or inaccessible message reference"):
+        _q(refs=[ref_hop2])
+
+    # A later malformed ref must not override an earlier ref's authorization error.
+    with pytest.raises(ValueError, match="Unknown or inaccessible message reference"):
+        _q(refs=["conv-missing:t:1", "not-a-valid-ref"])
+
+    # Missing key vs owner=None vs owned conversation when manager_session_id is omitted.
+    orphan = cast(
+        list[dict[str, object]],
+        _q(cid="conv-orphan", scope="conversation", session=None, refs=[ref_orphan])["items"],
+    )
+    assert [item["text"] for item in orphan] == ["body-orphan"]
+    with pytest.raises(ValueError, match="belongs to a workspace; pass manager_session_id"):
+        _q(cid="conv-other", scope="conversation", session=None)
+    with pytest.raises(ValueError, match="Unknown or inaccessible conversation_id"):
+        _q(cid="conv-missing", scope="conversation", session=None)
+    with pytest.raises(ValueError, match="belongs to a workspace; pass manager_session_id"):
+        _q(cid=None, scope="conversation", session=None, refs=[ref_other])
+    with pytest.raises(ValueError, match="Unknown or inaccessible message reference"):
+        _q(cid=None, scope="conversation", session=None, refs=["conv-missing:t:1"])
+
+    # forwarded_decision_brief allows direct handover and preserves first-error priority over later bad refs.
+    ctx = cast(
+        Any,
+        SimpleNamespace(
+            request_context=SimpleNamespace(lifespan_context=SimpleNamespace(conversations=conv))
+        ),
+    )
+    brief = forwarded_decision_brief(ctx, "do work", [ref_direct, ref_a], "ws-main")
+    assert "do work" in brief
+    with pytest.raises(ToolError, match="is not in this manager workspace"):
+        forwarded_decision_brief(ctx, "do work", [ref_hop2, "not-a-valid-ref"], "ws-main")

@@ -152,11 +152,13 @@ def forwarded_decision_brief(
         scope = reading_scope(conversations, session)
         if not scope:
             raise ValueError("forwarding needs a known manager session")
-        owners = conversations.db.conversation_workspaces()
         heads: list[dict[str, str]] = []
         for item in forward:
             ref = parse_reference(item if isinstance(item, str) else item.message_id)
-            if owners.get(ref.conversation_id) not in scope:
+            owner = conversations.db.conversation_workspaces([ref.conversation_id]).get(
+                ref.conversation_id
+            )
+            if owner not in scope:
                 raise ValueError(f"forward id {ref.message_id} is not in this manager workspace")
             found = conversations.db.forward_head(ref.conversation_id, ref.message_id)
             if found is None:

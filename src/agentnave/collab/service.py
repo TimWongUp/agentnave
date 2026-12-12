@@ -301,7 +301,7 @@ class CollabHub:
     ) -> dict[str, object]:
         ref = parse_reference(raw_ref)
         conv_id = ref.conversation_id
-        owners = self._conversations.db.conversation_workspaces()
+        owners = self._conversations.db.conversation_workspaces([conv_id])
         if conv_id not in owners:
             raise ValueError(f"Unknown or inaccessible message reference {ref.message_id}")
         linked = self._conversations.db.linked_sources(binding.workspace_id, None)
