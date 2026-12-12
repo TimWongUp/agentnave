@@ -8,7 +8,7 @@
 {
   const { h, L, art } = AN;
   const CONTENT = {
-    general: "general-main", hosts: "host-cards", members: "cli-cards", bots: "bots-settings", orchestration: "rule-files",
+    general: "general-main", hosts: "host-cards", members: "cli-cards", bots: "bots-settings", memory: "memory-settings", orchestration: "rule-files",
     scorer: "scorer-settings", avatars: "avatar-settings", voice: "voice-settings", storage: "storage-settings", advanced: "skill-list",
   };
   const CHARACTER = "deepseek";

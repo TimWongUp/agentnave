@@ -96,7 +96,7 @@
     modes: {},
   };
   let detected = {};
-  let currentTab = "members"; // "general" | "hosts" | "members" | "bots" | "orchestration" | "avatars" | "voice" | "storage" | "advanced" | "about"
+  let currentTab = "members"; // "general" | "hosts" | "members" | "bots" | "memory" | "orchestration" | "avatars" | "voice" | "storage" | "advanced" | "about"
   let dirty = false;
   let savedSnapshot = ""; // The document as last loaded or saved; dirty compares against it.
   let savedVersion = 0;
@@ -770,7 +770,7 @@
     const hadTab = Boolean(currentTab);
     currentTab = tab;
     window.AgentNavePaneLoader?.show(tab);
-    for (const id of ["general", "hosts", "members", "bots", "orchestration", "scorer", "avatars", "voice", "storage", "advanced", "about"]) {
+    for (const id of ["general", "hosts", "members", "bots", "memory", "orchestration", "scorer", "avatars", "voice", "storage", "advanced", "about"]) {
       if (tab === id) $("nav-" + id).setAttribute("aria-current", "page");
       else $("nav-" + id).removeAttribute("aria-current");
       $("pane-" + id).hidden = tab !== id;
@@ -789,6 +789,7 @@
     }
     if (tab === "voice") window.AgentNaveVoiceSettings?.load();
     if (tab === "scorer") window.AgentNaveScorerSettings?.load();
+    if (tab === "memory") window.AgentNaveMemorySettings?.load();
     if (tab === "bots") window.AgentNaveBotsSettings?.load();
     if (tab === "about") S.loadStatus().then(S.checkIfStale);
     if (tab === "members") {

@@ -1,0 +1,364 @@
+use super::json::{clean_json, json_fields, json_indent, json_set, line_indent};
+use super::yaml::newline;
+use serde_json::{Value, json};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+fn expand_home(raw: &str, home: &Path) -> PathBuf {
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        return home.join(rest);
+    }
+    PathBuf::from(raw)
+}
+
+fn clean_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if out.parent().is_some() {
+                    out.pop();
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn normalize_path(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| clean_lexical(path))
+}
+
+fn same_path(entry: &str, target: &Path, home: &Path) -> bool {
+    let candidate = expand_home(entry.trim(), home);
+    if !candidate.is_absolute() {
+        return false;
+    }
+    let a = normalize_path(&candidate);
+    let b = normalize_path(target);
+    if cfg!(windows) {
+        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+    } else {
+        a == b
+    }
+}
+
+fn covered_by(target: &Path, entries: &[String], home: &Path) -> bool {
+    let norm_target = normalize_path(target);
+    entries.iter().any(|entry| {
+        let candidate = expand_home(entry.trim(), home);
+        if !candidate.is_absolute() {
+            return false;
+        }
+        let norm_cand = normalize_path(&candidate);
+        if cfg!(windows) {
+            let t = norm_target.to_string_lossy().to_lowercase();
+            let c = norm_cand.to_string_lossy().to_lowercase();
+            t == c || Path::new(&t).starts_with(Path::new(&c))
+        } else {
+            norm_target.starts_with(&norm_cand)
+        }
+    })
+}
+
+/// Which entries a removal may take out: every entry naming a removed root (a clean account's
+/// file, which AgentNave alone writes), or only the entries AgentNave itself added to a host's
+/// file, so the user's own entries for the same folder stay.
+#[derive(Clone, Copy)]
+pub(in crate::hosts) enum Removable<'a> {
+    Any,
+    Only(&'a [String]),
+}
+
+/// What one edit did to the list: the entry it added, if any, and the entries it removed.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(in crate::hosts) struct DirsChange {
+    pub added: Option<String>,
+    pub removed: Vec<String>,
+}
+
+fn compute_next_dirs(
+    orig: &[String],
+    add_root: Option<&Path>,
+    remove_roots: &[PathBuf],
+    removable: Removable<'_>,
+    home: &Path,
+) -> (Vec<String>, DirsChange) {
+    let mut change = DirsChange::default();
+    let mut next = Vec::with_capacity(orig.len() + 1);
+    for entry in orig {
+        let allowed = match removable {
+            Removable::Any => true,
+            Removable::Only(owned) => owned.contains(entry),
+        };
+        if allowed && remove_roots.iter().any(|rem| same_path(entry, rem, home)) {
+            change.removed.push(entry.clone());
+        } else {
+            next.push(entry.clone());
+        }
+    }
+    if let Some(root) = add_root
+        && !covered_by(root, &next, home)
+    {
+        let entry = root.display().to_string();
+        change.added = Some(entry.clone());
+        next.push(entry);
+    }
+    (next, change)
+}
+
+pub(in crate::hosts) fn update_claude_memory_dirs(
+    raw: &str,
+    add_root: Option<&Path>,
+    remove_roots: &[PathBuf],
+    removable: Removable<'_>,
+    home: &Path,
+) -> Result<Option<(String, DirsChange)>, String> {
+    if raw.trim().is_empty() && add_root.is_none() {
+        return Ok(None);
+    }
+    let base = if raw.trim().is_empty() { "{}" } else { raw };
+    let parsed: Value = serde_json::from_str(&clean_json(base)?)
+        .map_err(|_| "parse_failed:Claude settings.json 的 JSON 格式有误，请先修复该文件后重试")?;
+    let top_fields = json_fields(base).map_err(|e| format!("parse_failed:{e}"))?;
+    let root_obj = parsed
+        .as_object()
+        .ok_or("parse_failed:Claude settings.json 顶层必须为对象")?;
+
+    let (perm_obj, orig_dirs) = match root_obj.get("permissions") {
+        None => (None, Vec::new()),
+        Some(perm_val) => {
+            let perm_map = perm_val
+                .as_object()
+                .ok_or("parse_failed:Claude settings.json 的 permissions 必须为对象")?;
+            if let Some(perm_field) = top_fields.iter().find(|f| f.0 == "permissions") {
+                json_fields(&base[perm_field.1.clone()])
+                    .map_err(|e| format!("parse_failed:{e}"))?;
+            }
+            let dirs = match perm_map.get("additionalDirectories") {
+                None => Vec::new(),
+                Some(Value::Array(items)) => {
+                    let mut out = Vec::with_capacity(items.len());
+                    for item in items {
+                        let s = item.as_str().ok_or(
+                            "parse_failed:Claude settings.json 的 permissions.additionalDirectories 每项都必须为字符串",
+                        )?;
+                        out.push(s.to_owned());
+                    }
+                    out
+                }
+                Some(_) => {
+                    return Err(
+                        "parse_failed:Claude settings.json 的 permissions.additionalDirectories 必须为数组"
+                            .into(),
+                    );
+                }
+            };
+            (Some(perm_map), dirs)
+        }
+    };
+
+    let (next_dirs, change) =
+        compute_next_dirs(&orig_dirs, add_root, remove_roots, removable, home);
+    if next_dirs == orig_dirs {
+        return Ok(None);
+    }
+
+    let eol = newline(base);
+    let step = json_indent(base);
+    let mut rendered = if next_dirs.is_empty() {
+        if let Some(perm_map) = perm_obj
+            && let Some(perm_field) = top_fields.iter().find(|f| f.0 == "permissions")
+        {
+            if perm_map.len() == 1 && perm_map.contains_key("additionalDirectories") {
+                json_set(base, "permissions", None, "", step, eol)
+                    .map_err(|e| format!("write_failed:{e}"))?
+            } else {
+                let indent = line_indent(base, perm_field.2.start).unwrap_or("");
+                let changed = json_set(
+                    &base[perm_field.1.clone()],
+                    "additionalDirectories",
+                    None,
+                    indent,
+                    step,
+                    eol,
+                )
+                .map_err(|e| format!("write_failed:{e}"))?;
+                let mut out = base.to_owned();
+                out.replace_range(perm_field.1.clone(), &changed);
+                out
+            }
+        } else {
+            return Ok(None);
+        }
+    } else {
+        let new_arr = Value::Array(next_dirs.into_iter().map(Value::String).collect());
+        if let Some(perm_field) = top_fields.iter().find(|f| f.0 == "permissions") {
+            let indent = line_indent(base, perm_field.2.start).unwrap_or("");
+            let changed = json_set(
+                &base[perm_field.1.clone()],
+                "additionalDirectories",
+                Some(&new_arr),
+                indent,
+                step,
+                eol,
+            )
+            .map_err(|e| format!("write_failed:{e}"))?;
+            let mut out = base.to_owned();
+            out.replace_range(perm_field.1.clone(), &changed);
+            out
+        } else {
+            json_set(
+                base,
+                "permissions",
+                Some(&json!({ "additionalDirectories": new_arr })),
+                "",
+                step,
+                eol,
+            )
+            .map_err(|e| format!("write_failed:{e}"))?
+        }
+    };
+
+    if !rendered.is_empty() && !rendered.ends_with('\n') {
+        rendered.push_str(eol);
+    }
+    let after: Value = serde_json::from_str(&clean_json(&rendered)?)
+        .map_err(|_| "write_failed:Claude settings.json 写后校验失败")?;
+    let mut expected = parsed;
+    if let Some(perms) = expected
+        .get_mut("permissions")
+        .and_then(Value::as_object_mut)
+    {
+        perms.remove("additionalDirectories");
+        if perms.is_empty() {
+            expected.as_object_mut().unwrap().remove("permissions");
+        }
+    }
+    let mut actual_rest = after;
+    if let Some(perms) = actual_rest
+        .get_mut("permissions")
+        .and_then(Value::as_object_mut)
+    {
+        perms.remove("additionalDirectories");
+        if perms.is_empty() {
+            actual_rest.as_object_mut().unwrap().remove("permissions");
+        }
+    }
+    if actual_rest != expected {
+        return Err("write_failed:Claude settings.json 写后校验发现其他字段变化".into());
+    }
+    Ok(Some((rendered, change)))
+}
+
+pub(in crate::hosts) fn update_codex_memory_roots(
+    raw: &str,
+    add_root: Option<&Path>,
+    remove_roots: &[PathBuf],
+    removable: Removable<'_>,
+    home: &Path,
+) -> Result<Option<(String, DirsChange)>, String> {
+    if raw.trim().is_empty() && add_root.is_none() {
+        return Ok(None);
+    }
+    let mut doc: toml_edit::DocumentMut = raw
+        .parse()
+        .map_err(|_| "parse_failed:Codex config.toml 的 TOML 格式有误，请先修复该文件后重试")?;
+    let before_table: toml::Table = toml::from_str(raw)
+        .map_err(|_| "parse_failed:Codex config.toml 的 TOML 格式有误，请先修复该文件后重试")?;
+
+    let full_access =
+        doc.get("sandbox_mode").and_then(|v| v.as_str()) == Some("danger-full-access");
+    let effective_add = (!full_access).then_some(add_root).flatten();
+
+    let orig_roots = match doc.get("sandbox_workspace_write") {
+        None => Vec::new(),
+        Some(item) => {
+            let table = item
+                .as_table_like()
+                .ok_or("parse_failed:Codex config.toml 的 sandbox_workspace_write 必须为表")?;
+            match table.get("writable_roots") {
+                None => Vec::new(),
+                Some(roots_item) => {
+                    let arr = roots_item
+                        .as_value()
+                        .and_then(|v| v.as_array())
+                        .ok_or(
+                            "parse_failed:Codex config.toml 的 sandbox_workspace_write.writable_roots 必须为数组",
+                        )?;
+                    let mut out = Vec::with_capacity(arr.len());
+                    for entry in arr {
+                        let s = entry.as_str().ok_or(
+                            "parse_failed:Codex config.toml 的 writable_roots 每项都必须为字符串",
+                        )?;
+                        out.push(s.to_owned());
+                    }
+                    out
+                }
+            }
+        }
+    };
+
+    let (next_roots, change) =
+        compute_next_dirs(&orig_roots, effective_add, remove_roots, removable, home);
+    if next_roots == orig_roots {
+        return Ok(None);
+    }
+
+    if next_roots.is_empty() {
+        if let Some(table) = doc
+            .get_mut("sandbox_workspace_write")
+            .and_then(|v| v.as_table_like_mut())
+        {
+            table.remove("writable_roots");
+            if table.is_empty() {
+                doc.remove("sandbox_workspace_write");
+            }
+        }
+    } else {
+        if doc.get("sandbox_workspace_write").is_none() {
+            let mut tbl = toml_edit::Table::new();
+            tbl.set_implicit(false);
+            doc["sandbox_workspace_write"] = toml_edit::Item::Table(tbl);
+        }
+        let mut arr = toml_edit::Array::new();
+        for root in &next_roots {
+            arr.push(root.as_str());
+        }
+        doc["sandbox_workspace_write"]["writable_roots"] = toml_edit::value(arr);
+    }
+
+    let eol = newline(raw);
+    let mut rendered = doc.to_string().replace("\r\n", "\n").replace('\n', eol);
+    if !rendered.is_empty() && !rendered.ends_with('\n') {
+        rendered.push_str(eol);
+    }
+    let after_table: toml::Table =
+        toml::from_str(&rendered).map_err(|_| "write_failed:Codex config.toml 写后校验失败")?;
+    let mut expected_rest = before_table;
+    if let Some(tbl) = expected_rest
+        .get_mut("sandbox_workspace_write")
+        .and_then(toml::Value::as_table_mut)
+    {
+        tbl.remove("writable_roots");
+        if tbl.is_empty() {
+            expected_rest.remove("sandbox_workspace_write");
+        }
+    }
+    let mut actual_rest = after_table;
+    if let Some(tbl) = actual_rest
+        .get_mut("sandbox_workspace_write")
+        .and_then(toml::Value::as_table_mut)
+    {
+        tbl.remove("writable_roots");
+        if tbl.is_empty() {
+            actual_rest.remove("sandbox_workspace_write");
+        }
+    }
+    if actual_rest != expected_rest {
+        return Err("write_failed:Codex config.toml 写后校验发现其他字段变化".into());
+    }
+    Ok(Some((rendered, change)))
+}

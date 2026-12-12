@@ -325,3 +325,10 @@ dialog.account-login > h2 { margin: 0 0 10px; font-size: 15px; font-weight: 650;
 .scorer-dir-path { min-width: 0; overflow-wrap: anywhere; }
 .scorer-dir-remove { width: 100%; min-width: 0; }
 .scorer-dir-actions { display: flex; align-items: center; }
+
+/* 记忆: root path display with relocate action and host toggles. */
+.memory-root-control { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 12px; min-width: 0; }
+.memory-root-path { min-width: 0; overflow-wrap: anywhere; }
+.s-label.memory-boss-label { flex-wrap: nowrap; gap: 8px; }
+.s-label.memory-boss-label > span { min-width: 0; }
+

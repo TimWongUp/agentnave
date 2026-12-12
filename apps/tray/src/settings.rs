@@ -1,7 +1,7 @@
 //! App settings shared with the service: `settings.json` in the data root.
 //!
-//! The service reads `max_running` and `account_concurrency` before each start and retention
-//! before each cleanup pass. The App also caps how many desks an office draws. Only the App writes
+//! The service reads `max_running` and `account_concurrency` before each start, retention
+//! before each cleanup pass, and `memory` (ADR-0152) for the memory root and per-host switches. The App also caps how many desks an office draws. Only the App writes
 //! the file.
 
 use std::fs;
@@ -26,6 +26,10 @@ fn default_scorer() -> Value {
     json!({"default_source": null, "allowed_dirs": []})
 }
 
+fn default_memory() -> Value {
+    json!({"root": null, "apps": {}})
+}
+
 pub fn defaults() -> Value {
     json!({
         "version": 1,
@@ -33,6 +37,7 @@ pub fn defaults() -> Value {
         "history_retention_days": null,
         "account_concurrency": {},
         "scorer": default_scorer(),
+        "memory": default_memory(),
     })
 }
 
@@ -55,7 +60,7 @@ fn account_limits(value: Option<&Value>) -> Result<Map<String, Value>, String> {
         .ok_or_else(|| "account_concurrency 必须为对象，值为 null 或 1–10 的整数".into())
 }
 
-fn valid_scorer_dir_syntax(dir: &str) -> bool {
+pub(crate) fn valid_dir_syntax(dir: &str) -> bool {
     if dir.trim().is_empty() || dir.chars().any(|c| c.is_control()) {
         return false;
     }
@@ -92,7 +97,7 @@ fn scorer_settings(value: Option<&Value>) -> Result<Value, String> {
             }
             let mut dirs = Vec::with_capacity(items.len());
             for item in items {
-                let Some(dir) = item.as_str().filter(|dir| valid_scorer_dir_syntax(dir)) else {
+                let Some(dir) = item.as_str().filter(|dir| valid_dir_syntax(dir)) else {
                     return Err("scorer.allowed_dirs 每项都必须为绝对路径".into());
                 };
                 dirs.push(Value::String(dir.to_owned()));
@@ -105,6 +110,28 @@ fn scorer_settings(value: Option<&Value>) -> Result<Value, String> {
         "default_source": default_source,
         "allowed_dirs": allowed_dirs,
     }))
+}
+
+/// `memory`: `root` is an absolute path or `null` (the default `~/.agentnave-memory`), and `apps`
+/// maps each boss host row to its effective switch. Defaults for rows live in `rules`, not here.
+fn memory_settings(value: Option<&Value>) -> Result<Value, String> {
+    let Some(value) = value else {
+        return Ok(default_memory());
+    };
+    let object = value
+        .as_object()
+        .ok_or_else(|| "memory 必须为 JSON 对象".to_string())?;
+    let root = match object.get("root") {
+        None | Some(Value::Null) => Value::Null,
+        Some(Value::String(root)) if valid_dir_syntax(root) => json!(root),
+        Some(_) => return Err("memory.root 必须为 null 或绝对路径".into()),
+    };
+    let apps = match object.get("apps") {
+        None => Map::new(),
+        Some(Value::Object(apps)) if apps.values().all(Value::is_boolean) => apps.clone(),
+        Some(_) => return Err("memory.apps 必须为对象，值为 true 或 false".into()),
+    };
+    Ok(json!({"root": root, "apps": apps}))
 }
 
 fn clean_lexical(path: &Path) -> PathBuf {
@@ -138,7 +165,10 @@ fn unix_identity(path: &Path) -> Option<(u64, u64)> {
     (meta.ino() != 0).then_some((meta.dev(), meta.ino()))
 }
 
-fn too_broad_dir(dir: &str, home: Option<&Path>) -> bool {
+pub(crate) fn too_broad_dir(dir: &str, home: Option<&Path>) -> bool {
+    // A verbatim `\\?\C:\…` path (what `canonicalize` returns on Windows) is a plain local path.
+    let plain_dir = crate::projects::path::plain(Path::new(dir));
+    let dir = plain_dir.to_str().unwrap_or(dir);
     let slash = dir.replace('/', "\\");
     if slash.starts_with("\\\\") || slash.starts_with("\\??\\") {
         return true;
@@ -164,7 +194,7 @@ fn too_broad_dir(dir: &str, home: Option<&Path>) -> bool {
         return true;
     }
     if let Some(home) = home {
-        let mut home_variants = vec![clean_lexical(home)];
+        let mut home_variants = vec![clean_lexical(&crate::projects::path::plain(home))];
         if let Ok(resolved_home) = fs::canonicalize(home) {
             home_variants.push(clean_lexical(&crate::projects::path::plain(&resolved_home)));
         }
@@ -263,26 +293,36 @@ pub fn validate(document: &Value) -> Result<Value, String> {
     let mut normalized = validate_core(document)?;
     let scorer = scorer_settings(document.get("scorer"))?;
     normalized.insert("scorer".into(), scorer);
+    let memory = memory_settings(document.get("memory"))?;
+    normalized.insert("memory".into(), memory);
     Ok(Value::Object(normalized))
 }
 
-/// Validates core settings strictly while isolating a broken `scorer` block: when only `scorer`
-/// is invalid, `scorer` falls back to defaults and its error is returned separately.
-pub(crate) fn validate_with_scorer_isolation(
-    document: &Value,
-) -> Result<(Value, Option<String>), String> {
+/// Errors of the sections that are checked apart, so one broken section never invalidates the
+/// rest of the file.
+#[derive(Debug, Default)]
+pub(crate) struct SectionErrors {
+    pub scorer: Option<String>,
+    pub memory: Option<String>,
+}
+
+/// Validates core settings strictly while isolating a broken `scorer` or `memory` block: an
+/// invalid one falls back to its defaults and its error is returned separately.
+pub(crate) fn validate_isolated(document: &Value) -> Result<(Value, SectionErrors), String> {
     let mut normalized = validate_core(document)?;
-    let scorer_error = match scorer_settings(document.get("scorer")) {
-        Ok(scorer) => {
-            normalized.insert("scorer".into(), scorer);
-            None
-        }
-        Err(error) => {
-            normalized.insert("scorer".into(), default_scorer());
-            Some(error)
-        }
+    let isolate = |checked: Result<Value, String>, default: fn() -> Value| match checked {
+        Ok(value) => (value, None),
+        Err(error) => (default(), Some(error)),
     };
-    Ok((Value::Object(normalized), scorer_error))
+    let (scorer, scorer_error) = isolate(scorer_settings(document.get("scorer")), default_scorer);
+    let (memory, memory_error) = isolate(memory_settings(document.get("memory")), default_memory);
+    normalized.insert("scorer".into(), scorer);
+    normalized.insert("memory".into(), memory);
+    let errors = SectionErrors {
+        scorer: scorer_error,
+        memory: memory_error,
+    };
+    Ok((Value::Object(normalized), errors))
 }
 
 fn validate_for_save_with_home(document: &Value, home: Option<&Path>) -> Result<Value, String> {
@@ -290,14 +330,18 @@ fn validate_for_save_with_home(document: &Value, home: Option<&Path>) -> Result<
     if document.get("scorer").is_some() {
         check_scorer_dirs_not_broad(&validated["scorer"], home)?;
     }
+    if let Some(root) = validated["memory"]["root"].as_str()
+        && document.get("memory").is_some()
+        && too_broad_dir(root, home)
+    {
+        return Err(
+            "记忆根范围过大：不能使用根目录、主目录、主目录的上级目录、盘符根或 UNC 根".into(),
+        );
+    }
     Ok(validated)
 }
 
-pub fn validate_for_save(document: &Value) -> Result<Value, String> {
-    validate_for_save_with_home(document, dirs::home_dir().as_deref())
-}
-
-fn read_parts(root: &Path) -> Result<Option<(Value, Option<String>)>, String> {
+fn read_parts(root: &Path) -> Result<Option<(Value, SectionErrors)>, String> {
     let content = match fs::read(root.join(FILE)) {
         Ok(content) => content,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
@@ -305,15 +349,41 @@ fn read_parts(root: &Path) -> Result<Option<(Value, Option<String>)>, String> {
     };
     let document: Value =
         serde_json::from_slice(&content).map_err(|error| format!("{FILE} 损坏：{error}"))?;
-    validate_with_scorer_isolation(&document)
+    validate_isolated(&document)
         .map(Some)
         .map_err(|error| format!("{FILE} 格式错误：{error}"))
 }
 
-/// The saved document; `None` when there is none yet. A broken `scorer` falls back to defaults
-/// so it never invalidates `max_running`, retention, or per-account concurrency.
+/// The saved document; `None` when there is none yet. A broken `scorer` or `memory` falls back
+/// to defaults so it never invalidates `max_running`, retention, or per-account concurrency.
 pub fn read(root: &Path) -> Result<Option<Value>, String> {
     read_parts(root).map(|opt| opt.map(|(document, _)| document))
+}
+
+/// Whether `settings.json` already contains a `"memory"` field on disk. Returns `Err` if the
+/// existing file cannot be read or parsed as a JSON object (so startup never overwrites it).
+pub(crate) fn has_raw_memory_section(root: &Path) -> Result<bool, String> {
+    let content = match fs::read(root.join(FILE)) {
+        Ok(content) => content,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(format!("无法读取 {FILE}：{error}")),
+    };
+    let document: Value =
+        serde_json::from_slice(&content).map_err(|error| format!("{FILE} 损坏：{error}"))?;
+    let object = document
+        .as_object()
+        .ok_or_else(|| format!("{FILE} 格式错误：设置必须为 JSON 对象"))?;
+    Ok(object.contains_key("memory"))
+}
+
+/// The saved memory root, `None` for the default `~/.agentnave-memory` (also when the file or its
+/// `memory` section is missing or broken, or the root is not absolute on this platform).
+pub fn memory_root(root: &Path) -> Option<PathBuf> {
+    read(root)
+        .ok()
+        .flatten()
+        .and_then(|document| document["memory"]["root"].as_str().map(PathBuf::from))
+        .filter(|path| path.is_absolute())
 }
 
 /// The effective limit: the saved one, or the default when the file is missing or broken.
@@ -349,34 +419,42 @@ pub fn account_concurrency(root: &Path, provider: &str) -> Option<u64> {
 /// What the settings page shows; a broken file reports why and offers the defaults to save.
 pub fn state(root: &Path) -> Value {
     match read_parts(root) {
-        Ok(Some((document, scorer_error))) => json!({
+        Ok(Some((document, errors))) => json!({
             "settings": document,
             "saved": true,
             "error": null,
-            "scorer_error": scorer_error.map(|error| format!("{FILE} 格式错误：{error}")),
+            "scorer_error": errors.scorer.map(|error| format!("{FILE} 格式错误：{error}")),
+            "memory_error": errors.memory.map(|error| format!("{FILE} 格式错误：{error}")),
         }),
         Ok(None) => json!({
             "settings": defaults(),
             "saved": false,
             "error": null,
             "scorer_error": null,
+            "memory_error": null,
         }),
         Err(error) => json!({
             "settings": defaults(),
             "saved": false,
             "error": error,
             "scorer_error": null,
+            "memory_error": null,
         }),
     }
 }
 
 /// Save over the file on disk: the given keys win and keys this build does not know stay,
 /// so a page that saves one setting keeps the others, the service's and newer versions'.
+#[cfg(test)]
 pub fn save(root: &Path, document: &Value) -> Result<(), String> {
     save_with_home(root, document, dirs::home_dir().as_deref())
 }
 
-fn save_with_home(root: &Path, document: &Value, home: Option<&Path>) -> Result<(), String> {
+pub(crate) fn save_with_home(
+    root: &Path,
+    document: &Value,
+    home: Option<&Path>,
+) -> Result<(), String> {
     let given = document.as_object().ok_or("设置必须为 JSON 对象")?;
     validate_for_save_with_home(document, home)?;
     let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
@@ -397,6 +475,9 @@ fn save_with_home(root: &Path, document: &Value, home: Option<&Path>) -> Result<
     if scorer_settings(merged.get("scorer")).is_err() {
         merged.remove("scorer");
     }
+    if memory_settings(merged.get("memory")).is_err() {
+        merged.remove("memory");
+    }
     merged.extend(given.clone());
     let known = validate(&Value::Object(merged.clone()))?;
     merged.extend(known.as_object().cloned().unwrap_or_default());
@@ -407,12 +488,13 @@ pub(crate) fn pick_dir(
     app: Option<&tauri::AppHandle>,
     method: &str,
     action: Option<&str>,
+    can_create: bool,
 ) -> crate::response::Response {
     crate::response::action(method, action, || {
         let Some(app) = app else {
             return crate::response::Response::error(500, "无法打开文件夹选择器");
         };
-        match crate::video_packs::picker::choose(app, false) {
+        match crate::video_packs::picker::choose(app, can_create) {
             Ok(path) => crate::response::Response::json(
                 &json!({"path": path.map(|path| path.display().to_string())}),
             ),
@@ -421,11 +503,22 @@ pub(crate) fn pick_dir(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn request(
     root: &std::path::Path,
     method: &str,
     action: Option<&str>,
     body: &[u8],
+) -> crate::response::Response {
+    request_with_home(root, method, action, body, dirs::home_dir().as_deref())
+}
+
+pub(crate) fn request_with_home(
+    root: &std::path::Path,
+    method: &str,
+    action: Option<&str>,
+    body: &[u8],
+    home: Option<&Path>,
 ) -> crate::response::Response {
     use crate::response::{Response, save, with_payload};
 
@@ -439,8 +532,8 @@ pub(crate) fn request(
         save(
             root,
             &payload,
-            crate::settings::validate_for_save,
-            crate::settings::save,
+            |doc| validate_for_save_with_home(doc, home),
+            |root, doc| save_with_home(root, doc, home),
         )
     })
 }

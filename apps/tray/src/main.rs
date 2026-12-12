@@ -19,6 +19,7 @@ mod hosts;
 mod isolated;
 mod manage;
 mod members;
+mod memory;
 mod model_aliases;
 mod navigation;
 mod orchestration_roles;
@@ -54,7 +55,7 @@ mod window;
 
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tauri::http::{Response, header};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -79,6 +80,9 @@ fn with_tray(app: &AppHandle, f: impl FnOnce(&tauri::tray::TrayIcon) + Send + 's
     });
 }
 const POLL: Duration = Duration::from_secs(2);
+/// How often the memory root is scanned for changes (ADR-0152 §6); start-up, the memory switches
+/// and a moved root sync at once.
+const MEMORY_POLL: Duration = Duration::from_secs(60);
 /// A preview build (`scripts/preview_tray.sh`) runs beside the installed app on the same data to
 /// show UI changes: it never changes production data, host configs or Skills, and never updates
 /// or installs. Its display preferences and voice settings, keys and cache stay separate.
@@ -230,12 +234,24 @@ fn main() {
     });
 }
 
-fn poll(app: AppHandle, reader: Arc<Reader>, mut shown: Overview) {
+fn poll(
+    app: AppHandle,
+    reader: Arc<Reader>,
+    mut shown: Overview,
+    mut memory_watcher: memory::Watcher,
+) {
+    let mut memory_scanned = Instant::now();
     loop {
         thread::sleep(POLL);
         let overview = reader.overview();
         if let Err(error) = preferences::runtime::refresh_working(&app, &overview) {
             eprintln!("无法应用常规设置：{error}");
+        }
+        if !PREVIEW && !reader.uninstalling() && memory_scanned.elapsed() >= MEMORY_POLL {
+            memory_scanned = Instant::now();
+            if memory_watcher.poll_if_changed() {
+                reader.sync_memory_rules();
+            }
         }
         if overview == shown {
             continue;
@@ -346,6 +362,17 @@ fn setup(app: &mut tauri::App, reader: Arc<Reader>) -> Result<(), Box<dyn std::e
     if let Err(error) = preferences::autostart::repair(handle) {
         eprintln!("无法修复开机启动路径：{error}");
     }
+    // Before any Bot page or room reads a Bot home (ADR-0152); the preview never moves real data.
+    let home = dirs::home_dir().unwrap_or_default();
+    let mut memory_watcher = memory::Watcher::new(reader.root(), &home);
+    if !PREVIEW {
+        memory::ensure_initialized(reader.root(), &home);
+        bots::migrate::run(reader.root(), &home);
+        memory_watcher.startup_sync();
+        for failure in memory::clean::sync(reader.root(), &home, &[]) {
+            eprintln!("无法同步干净账号的记忆块：{failure}");
+        }
+    }
     let host_context = hosts::Context::live(handle.path().app_data_dir()?);
     let takeover = reader.clone();
     window::build_panel(handle)?;
@@ -429,7 +456,7 @@ fn setup(app: &mut tauri::App, reader: Arc<Reader>) -> Result<(), Box<dyn std::e
     usage::start(reader.clone());
     isolated::cleanup::start(handle.clone(), reader.clone());
     alerts::start(handle.clone(), reader.clone());
-    thread::spawn(move || poll(handle, reader, overview));
+    thread::spawn(move || poll(handle, reader, overview, memory_watcher));
     Ok(())
 }
 
@@ -558,7 +585,10 @@ impl ProtocolRequest {
             (_, "/app/voice/player" | "/app/voice/player/command") => {
                 voice::player::request(app, label, method, path, action, self.request.body())
             }
-            (_, "/app/settings/scorer/pick") => settings::pick_dir(Some(app), method, action),
+            (_, "/app/settings/scorer/pick") => {
+                settings::pick_dir(Some(app), method, action, false)
+            }
+            (_, "/app/memory/pick") => settings::pick_dir(Some(app), method, action, true),
             (_, "/app/preferences") => {
                 preferences::runtime::request(app, method, action, self.request.body())
             }
@@ -599,6 +629,8 @@ mod tests {
             ("POST", "/app/accounts/remove"),
             ("POST", "/app/settings"),
             ("POST", "/app/settings/scorer/pick"),
+            ("POST", "/app/memory/pick"),
+            ("POST", "/app/memory/relocate"),
             ("POST", "/app/characters/gpt"),
             ("POST", "/app/service/install"),
             ("POST", "/app/update/apply"),
@@ -624,11 +656,7 @@ mod tests {
             ("POST", "/app/bots/rooms/cancel"),
             ("POST", "/app/bots/rooms/answer-prompt"),
             ("POST", "/app/bots/memory/save-profile"),
-            ("POST", "/app/bots/memory/resolve"),
-            ("POST", "/app/bots/memory/promote"),
             ("POST", "/app/bots/memory/import"),
-            ("POST", "/app/bots/memory/dream"),
-            ("POST", "/app/bots/memory/apply-dream"),
         ] {
             assert!(preview_refuses(true, method, path), "{method} {path}");
             assert!(!preview_refuses(false, method, path), "{method} {path}");

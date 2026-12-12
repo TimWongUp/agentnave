@@ -381,21 +381,30 @@ def test_app_file_samples_agree_with_the_tray(
     from agentnave.members import (
         DEFAULT_MAX_RUNNING,
         read_history_retention_days,
+        read_memory_settings,
         read_scorer_settings,
     )
 
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    section_readers = {"scorer": read_scorer_settings, "memory": read_memory_settings}
 
     def check() -> object:
         if sample.parent.name == "settings":
             (tmp_path / "settings.json").write_bytes(sample.read_bytes())
             caplog.clear()
-            if sample.stem.startswith("invalid-scorer-"):
+            section = next(
+                (name for name in section_readers if sample.stem.startswith(f"invalid-{name}-")),
+                None,
+            )
+            if section is not None:
+                # A broken section fails only its own reader, never the rest of the file.
                 assert read_max_running() == DEFAULT_MAX_RUNNING
                 assert read_account_concurrencies()
                 assert read_history_retention_days(tmp_path) is None
                 assert "History cleanup is disabled" not in caplog.text
-                return read_scorer_settings()
+                other = "memory" if section == "scorer" else "scorer"
+                section_readers[other]()
+                return section_readers[section]()
             days = read_history_retention_days(tmp_path)
             if "History cleanup is disabled" in caplog.text:
                 raise SettingsFileError("invalid history_retention_days")
@@ -403,6 +412,7 @@ def test_app_file_samples_agree_with_the_tray(
                 read_max_running(),
                 read_account_concurrencies(),
                 read_scorer_settings(),
+                read_memory_settings(),
                 days,
             )
         return APP_MODELS[sample.parent.name].model_validate_json(sample.read_bytes())

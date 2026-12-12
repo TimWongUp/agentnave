@@ -66,6 +66,7 @@ ENV_PYTHON = "AGENTNAVE_WORKER_PYTHON"
 type AllowedRefMap = Mapping[str, tuple[AllowedRef, ...]]
 type FetchRefCallback = Callable[[WorkerBinding, str, AllowedRef], dict[str, object]]
 type AskNotifyCallback = Callable[[str, MailRecord], None]
+# A Bot's home and, when it reads the user's shared memory, the memory root (ADR-0152).
 type BotMemoryDirs = tuple[Path, Path | None]
 type DispatchCallback = Callable[[WorkerBinding, DispatchRequest], Awaitable[dict[str, object]]]
 type ProposeBotCallback = Callable[[WorkerBinding, ProposeBotRequest], Awaitable[dict[str, object]]]
@@ -75,7 +76,7 @@ class _BoundBotMemory(NamedTuple):
     """Canonical directories captured when signing a channel slot's token."""
 
     private: Path
-    shared: Path | None
+    general: Path | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -581,11 +582,11 @@ class WorkerSidecar:
         if isinstance(bot_memory, _BoundBotMemory):
             memory_dirs = bot_memory
         elif bot_memory is not None:
-            private, shared = bot_memory
-            if not private.is_absolute() or (shared is not None and not shared.is_absolute()):
+            private, general = bot_memory
+            if not private.is_absolute() or (general is not None and not general.is_absolute()):
                 raise ValueError("Worker bot memory directories must be absolute")
             memory_dirs = _BoundBotMemory(
-                private.resolve(), shared.resolve() if shared is not None else None
+                private.resolve(), general.resolve() if general is not None else None
             )
         endpoint = await self.ensure_started()
         while (prior_close := self._pending_ask_closes.get(invocation_id)) is not None:
@@ -1025,12 +1026,12 @@ class WorkerSidecar:
         limit = payload.get("limit", DEFAULT_RECALL_LIMIT)
         if type(limit) is not int or limit < 1:
             raise SidecarError(400, "invalid_argument", "limit must be a positive integer")
-        private, shared = binding.bot_memory
+        private, general = binding.bot_memory
 
         def recall() -> object:
             try:
                 unchanged = private.resolve() == private and (
-                    shared is None or shared.resolve() == shared
+                    general is None or general.resolve() == general
                 )
             except (OSError, RuntimeError):
                 unchanged = False
@@ -1038,7 +1039,7 @@ class WorkerSidecar:
                 raise SidecarError(
                     403, "memory_not_authorized", "A bound bot memory directory changed"
                 )
-            return recall_memories(private, shared, query, limit=limit)
+            return recall_memories(private, general, query, limit=limit)
 
         items = await asyncio.to_thread(recall)
         if not binding.active:

@@ -15,7 +15,7 @@ from mcp.client import Client
 
 from agentnave import mcp_runtime
 from agentnave.adapters.base import AdapterHooks
-from agentnave.bot_memory import list_log_facts, list_pending
+from agentnave.bot_memory import list_log_facts
 from agentnave.core import SUBAGENT_INSTRUCTIONS, TASK_SEPARATOR
 from agentnave.host import Host
 from agentnave.mcp_server import mcp
@@ -29,6 +29,11 @@ def _meetings_mode(_host: Host) -> Literal["meetings"]:
 
 def _payload(value: object) -> dict[str, Any]:
     return cast(dict[str, Any], value)
+
+
+def _traces(trace_file: Path) -> list[dict[str, Any]]:
+    lines = trace_file.read_text(encoding="utf-8").splitlines()
+    return [json.loads(line) for line in lines if line.strip()]
 
 
 def _install_bot_fake_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -80,6 +85,7 @@ def _install_bot_fake_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         "        '记忆：\\n'\n"
         "        '- 项目默认使用 uv 管理环境\\n'\n"
         "        '- [全局][档案] 用户偏好中文短句汇报\\n'\n"
+        "        '- [全局] 用户每周五看周报\\n'\n"
         "        '- 禁止存密码 api_key=sk-supersecret12345678\\n'\n"
         "    )\n"
         "elif '<memory_import_instructions>' in task and 'IMPORT_UNTAGGED' in task:\n"
@@ -147,13 +153,17 @@ def _setup_bots_fixture(
     bots_root = tmp_path / ".agentnave-bots"
     alpha_dir = bots_root / "alpha"
     beta_dir = bots_root / "beta"
-    shared_dir = bots_root / "_shared"
     alpha_dir.mkdir(parents=True)
     beta_dir.mkdir(parents=True)
-    shared_dir.mkdir(parents=True)
+    # A general memory page every Bot can recall (ADR-0152); runs never carry it.
+    memory = tmp_path / ".agentnave-memory"
+    memory.mkdir()
+    (memory / "life.md").write_text("- [stated] 用户每周五看周报 [2026-12-01]\n", encoding="utf-8")
+    (data_dir / "settings.json").write_text(
+        json.dumps({"version": 1, "memory": {"apps": {"claude": True}}}), encoding="utf-8"
+    )
     (alpha_dir / "CLAUDE.md").write_text("ALPHA_PERSONA: 专注架构设计。", encoding="utf-8")
     (beta_dir / "CLAUDE.md").write_text("BETA_PERSONA: 专注运营文案。", encoding="utf-8")
-    (shared_dir / "PROFILE.md").write_text("- 称呼用户 Tim\n", encoding="utf-8")
     (alpha_dir / "PROFILE.md").write_text("- 输出先给结论\n", encoding="utf-8")
 
     bots_doc = {
@@ -167,7 +177,6 @@ def _setup_bots_fixture(
                 "account": "claude-clean",
                 "model": "claude-opus-5-5",
                 "effort": "high",
-                "dir": str(alpha_dir),
                 "references": ["/tmp/spec.md"],
             },
             {
@@ -177,7 +186,6 @@ def _setup_bots_fixture(
                 "provider": "claude",
                 "account": "claude-clean",
                 "model": "claude-sonnet-4-6",
-                "dir": str(beta_dir),
             },
         ],
     }
@@ -195,7 +203,6 @@ def _setup_bots_fixture(
                     "title": "单聊架构师",
                     "bots": ["alpha"],
                     "cwd": str(work_dir),
-                    "access": "read",
                 },
                 {
                     "id": "team-room",
@@ -204,7 +211,6 @@ def _setup_bots_fixture(
                     "bots": ["alpha", "beta"],
                     "lead_bot": "alpha",
                     "cwd": str(work_dir),
-                    "access": "read",
                 },
                 {
                     "id": "no-lead-room",
@@ -212,12 +218,21 @@ def _setup_bots_fixture(
                     "title": "无主管群",
                     "bots": ["alpha", "beta"],
                     "cwd": str(work_dir),
-                    "access": "read",
                 },
             ],
         }
         (data_dir / "bot-rooms.json").write_text(json.dumps(rooms_doc), encoding="utf-8")
     return data_dir, bots_root, clean_dir, work_dir
+
+
+def _move_memory_root(data: Path, root: Path) -> None:
+    """Point settings.json at another memory root, as the App does after moving it."""
+    path = data / "settings.json"
+    settings: dict[str, Any] = (
+        json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"version": 1}
+    )
+    settings["memory"] = {"root": str(root)}
+    path.write_text(json.dumps(settings), encoding="utf-8")
 
 
 @pytest.mark.asyncio
@@ -473,7 +488,6 @@ async def test_start_bot_e2e_context_memory_resume_and_isolation(
         assert update["status"] == "succeeded"
         assert update["bot"] == "alpha"
         warnings = update.get("warnings", [])
-        assert any("review" in str(w).lower() for w in warnings)
         assert any("sensitive" in str(w).lower() for w in warnings)
 
         # Verify fake CLI received clean CLAUDE_CONFIG_DIR and bot_context materials.
@@ -486,18 +500,20 @@ async def test_start_bot_e2e_context_memory_resume_and_isolation(
         assert traces[0]["config_dir"] == str(clean_dir)
         assert traces[0]["has_bot_materials"] is True
         assert "ALPHA_PERSONA" in traces[0]["head"]
-        assert "称呼用户 Tim" in traces[0]["head"]
+        # The user's shared memory sits in the account's global rules, never in the request.
+        assert (
+            "用户每周五看周报" not in traces[0]["head"] and "<user_memory>" not in traces[0]["head"]
+        )
+        assert "not a conversation with me" in traces[0]["head"]
         assert "输出先给结论" in traces[0]["head"]
         assert "recall-memory" in traces[0]["head"]
 
-        # Verify private log written, global profile queued in _shared/pending.json, secret blocked.
+        # Verify private log written at once, `[全局]` lines ignored, secret blocked.
         alpha_facts = list_log_facts(bots_root / "alpha")
         assert any("uv 管理环境" in f["text"] for f in alpha_facts)
         assert not any("sk-supersecret" in f["text"] for f in alpha_facts)
-        shared_pending = list_pending(bots_root / "_shared")
-        assert len(shared_pending) == 1
-        assert shared_pending[0]["tier"] == "profile"
-        assert "中文短句汇报" in shared_pending[0]["text"]
+        assert not (tmp_path / ".agentnave-memory" / "inbox.md").exists()
+        assert not (bots_root / "alpha" / "pending.json").exists()
 
         # 2) Failed run must never persist memory.
         fail_res = await client.call_tool(
@@ -665,6 +681,13 @@ async def test_bot_rooms_on_demand_pass_retention_and_memory_actions(
         assert seats_by_id["beta"]["skipped"] is True
         assert "output" not in seats_by_id["beta"]
         assert seats_by_id["alpha"]["status"] == "succeeded"
+        # The service no longer collects general memory: a room Bot edits it directly.
+        assert not (tmp_path / ".agentnave-memory" / "inbox.md").exists()
+        # A room turn is the user's own conversation: no handed-out note.
+        alpha_r3 = [t for t in _traces(trace_file) if "WRITE_MEMORIES" in t["task"]]
+        assert alpha_r3 and all("not a conversation with me" not in t["head"] for t in alpha_r3)
+        first_turn = [t for t in _traces(trace_file) if "第一条讨论主题" in t["task"]]
+        assert "<user_memory>" not in first_turn[0]["head"]
 
         # Verify beta actually caught up on '第一条讨论主题' in r2.
         traces = [
@@ -676,88 +699,81 @@ async def test_bot_rooms_on_demand_pass_retention_and_memory_actions(
         assert len(beta_r2) == 1
         assert "第一条讨论主题" in beta_r2[0]["task"]
 
-        # 4) bot_memory_action: overview, resolve_pending, promote_to_shared, recall, import, dream.
+        # 4) bot_memory_action: overview, save_profile, recall, import.
         ov = _payload(
             (
-                await client.call_tool(
-                    "bot_memory_action", {"action": "overview", "scope": "shared", "bot": "alpha"}
-                )
+                await client.call_tool("bot_memory_action", {"action": "overview", "bot": "alpha"})
             ).structured_content
         )
-        assert len(ov["pending"]) == 1
-        pending_id = ov["pending"][0]["id"]
-        approved = _payload(
+        assert set(ov) == {
+            "bot",
+            "dir",
+            "profile",
+            "profile_sha",
+            "profile_limit_bytes",
+            "facts",
+            "export_prompt",
+        }
+        stale = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "save_profile",
+                "bot": "alpha",
+                "new_profile": "- 不该写入\n",
+                "expected_profile_sha": "0" * 64,
+            },
+        )
+        assert stale.is_error and "changed since" in str(stale.content)
+        saved = _payload(
             (
                 await client.call_tool(
                     "bot_memory_action",
                     {
-                        "action": "resolve_pending",
-                        "scope": "shared",
+                        "action": "save_profile",
                         "bot": "alpha",
-                        "item_id": pending_id,
-                        "decision": "approve",
+                        "new_profile": "- 精简后档案：输出先给结论\n",
+                        "expected_profile_sha": ov["profile_sha"],
                     },
                 )
             ).structured_content
         )
-        assert approved["item"]["status"] == "approved"
-        assert "中文短句汇报" in (bots_root / "_shared" / "PROFILE.md").read_text(encoding="utf-8")
-
-        alpha_facts = list_log_facts(bots_root / "alpha")
-        promoted = _payload(
-            (
-                await client.call_tool(
-                    "bot_memory_action",
-                    {
-                        "action": "promote_to_shared",
-                        "bot": "alpha",
-                        "fact_ids": [alpha_facts[0]["fact_id"]],
-                    },
-                )
-            ).structured_content
-        )
-        assert promoted["result"]["created"] == [alpha_facts[0]["fact_id"]]
+        profile = bots_root / "alpha" / "PROFILE.md"
+        assert profile.read_text(encoding="utf-8") == "- 精简后档案：输出先给结论\n"
+        assert saved["profile_sha"] != ov["profile_sha"]
+        history = (data_dir / "memory-history" / "bot-alpha.jsonl").read_text(encoding="utf-8")
+        assert '"by": "app"' in history and '"by": "room:team-room"' in history
 
         recalled = _payload(
             (
                 await client.call_tool(
                     "bot_memory_action",
-                    {"action": "recall", "bot": "alpha", "query": "uv"},
+                    {"action": "recall", "bot": "alpha", "query": "周报"},
                 )
             ).structured_content
         )
-        assert len(recalled["matches"]) >= 1
-
-        dream_started = _payload(
+        # Every Bot recalls the general memory (ADR-0152): no per-Bot switch, no host switch.
+        assert [(m["scope"], m.get("file")) for m in recalled["matches"]] == [
+            ("general", "life.md")
+        ]
+        # A memory root reached through a link (like /tmp on macOS) is resolved before recall.
+        linked = tmp_path / "linked-memory"
+        linked.symlink_to(tmp_path / ".agentnave-memory", target_is_directory=True)
+        (data_dir / "settings.json").write_text(
+            json.dumps({"version": 1, "memory": {"root": str(linked), "apps": {}}}),
+            encoding="utf-8",
+        )
+        via_link = _payload(
             (
                 await client.call_tool(
                     "bot_memory_action",
-                    {
-                        "action": "start_dream",
-                        "bot": "alpha",
-                        "wait": True,
-                        "manager_session_id": "tray-dream",
-                    },
+                    {"action": "recall", "bot": "alpha", "query": "周报"},
                 )
             ).structured_content
         )
-        assert Path(dream_started["backup"]).is_dir()
-
-        dream_applied = _payload(
-            (
-                await client.call_tool(
-                    "bot_memory_action",
-                    {
-                        "action": "apply_dream",
-                        "bot": "alpha",
-                        "new_profile": "- 精简后档案：输出先给结论",
-                        "summary_text": "完成首轮日志整理",
-                    },
-                )
-            ).structured_content
-        )
-        assert dream_applied["profile_updated"] is True
-        assert dream_applied["summary_written"] is True
+        assert [m.get("file") for m in via_link["matches"]] == ["life.md"]
+        for retired in ("resolve_pending", "promote_to_shared", "start_dream", "apply_dream"):
+            gone = await client.call_tool("bot_memory_action", {"action": retired, "bot": "alpha"})
+            assert gone.is_error
 
         imp = _payload(
             (
@@ -766,7 +782,6 @@ async def test_bot_rooms_on_demand_pass_retention_and_memory_actions(
                     {
                         "action": "start_import",
                         "bot": "alpha",
-                        "scope": "shared",
                         "raw_text": "## Instructions\n[2026-11-01] - 回复先给结论",
                         "wait": True,
                         "manager_session_id": "tray-import",
@@ -775,7 +790,8 @@ async def test_bot_rooms_on_demand_pass_retention_and_memory_actions(
             ).structured_content
         )
         assert imp["bot"] == "alpha"
-        assert any("回复先给结论" in p["text"] for p in list_pending(bots_root / "_shared"))
+        # An import writes only the Bot's private memory: its `[全局]` lines are ignored.
+        assert not (tmp_path / ".agentnave-memory" / "inbox.md").exists()
 
     # 5) Retention cleanup must never delete bot-room conversations even if old.
     import sqlite3
@@ -933,9 +949,9 @@ async def test_queued_continuation_preserves_bot_identity_and_memory(
         assert update2["status"] == "succeeded"
         assert update2["bot"] == "alpha"
 
-        # Queued continuation must still settle memories into alpha's logs and _shared pending.
+        # A queued continuation still settles memories into alpha's logs, and no global line.
         assert any("uv 管理环境" in f["text"] for f in list_log_facts(bots_root / "alpha"))
-        assert any("中文短句汇报" in p["text"] for p in list_pending(bots_root / "_shared"))
+        assert not (tmp_path / ".agentnave-memory" / "inbox.md").exists()
 
         # Subsequent beta resume of the continued session_id must still be blocked.
         hijack = await client.call_tool(
@@ -1018,10 +1034,11 @@ async def test_start_bot_rejects_room_session_and_snapshots_bot_dir_mid_run(
         assert after_fail_resume.is_error
         assert "meeting or bot room" in str(after_fail_resume.content).lower()
 
-        # 2) Changing alpha's dir in bots.json while a turn is running must still settle into
-        # the original launch-time directory, never the newly configured directory.
-        relocated_dir = bots_root / "alpha-relocated"
-        relocated_dir.mkdir(parents=True)
+        # 2) Moving the memory root while a turn is running leaves the Bot's home where it is:
+        # Bot homes live outside the memory root (ADR-0152).
+        relocated = tmp_path / "relocated"
+        relocated.mkdir()
+        launch_facts = list_log_facts(bots_root / "alpha")
         started = await client.call_tool(
             "start_bot",
             {
@@ -1035,9 +1052,7 @@ async def test_start_bot_rejects_room_session_and_snapshots_bot_dir_mid_run(
         assert not started.is_error
         inv_id = str(_payload(started.structured_content)["invocation_id"])
 
-        bots_doc = json.loads((data_dir / "bots.json").read_text(encoding="utf-8"))
-        bots_doc["bots"][0]["dir"] = str(relocated_dir)
-        (data_dir / "bots.json").write_text(json.dumps(bots_doc), encoding="utf-8")
+        _move_memory_root(data_dir, tmp_path / "relocated")
 
         waited = _payload(
             (
@@ -1047,15 +1062,14 @@ async def test_start_bot_rejects_room_session_and_snapshots_bot_dir_mid_run(
             ).structured_content
         )
         assert _payload(waited["updates"][0])["status"] == "succeeded"
-        assert any("uv 管理环境" in f["text"] for f in list_log_facts(bots_root / "alpha"))
-        assert list_log_facts(relocated_dir) == []
+        after_move = list_log_facts(bots_root / "alpha")
+        assert launch_facts == [] and any("uv 管理环境" in f["text"] for f in after_move)
+        assert list(relocated.iterdir()) == []
 
-        # 3) A rejected run_bot_room while a round is busy must not overwrite the running seat's
-        # bot_dir snapshot or leak its worker channel.
-        relocated_dir_2 = bots_root / "alpha-relocated-2"
-        relocated_dir_2.mkdir(parents=True)
-        (relocated_dir / "CLAUDE.md").write_text("ALPHA_PERSONA: relocated", encoding="utf-8")
-        (relocated_dir_2 / "CLAUDE.md").write_text("ALPHA_PERSONA: relocated2", encoding="utf-8")
+        # 3) A rejected run_bot_room while a round is busy must not leak its worker channel, and
+        # the round still settles into the Bot's own home.
+        relocated_2 = tmp_path / "relocated-2"
+        relocated_2.mkdir()
         busy_start = await client.call_tool(
             "run_bot_room",
             {
@@ -1070,8 +1084,7 @@ async def test_start_bot_rejects_room_session_and_snapshots_bot_dir_mid_run(
         busy_group_id = str(busy_payload["group_id"])
         busy_round_id = str(_payload(busy_payload["round"])["round_id"])
 
-        bots_doc["bots"][0]["dir"] = str(relocated_dir_2)
-        (data_dir / "bots.json").write_text(json.dumps(bots_doc), encoding="utf-8")
+        _move_memory_root(data_dir, tmp_path / "relocated-2")
 
         rejected_busy = await client.call_tool(
             "run_bot_room",
@@ -1090,14 +1103,15 @@ async def test_start_bot_rejects_room_session_and_snapshots_bot_dir_mid_run(
             "wait", {"ids": [busy_round_id], "manager_session_id": "tray-busy-room"}
         )
         assert not busy_done.is_error
-        assert any("uv 管理环境" in f["text"] for f in list_log_facts(relocated_dir))
-        assert list_log_facts(relocated_dir_2) == []
+        # The same fact again is a duplicate in the Bot's own home; nothing lands elsewhere.
+        assert list_log_facts(bots_root / "alpha") == after_move
+        assert list(relocated_2.iterdir()) == []
         inv_list = _payload((await client.call_tool("list_invocations", {})).structured_content)
         assert inv_list["restart_safe"] is True
 
 
 @pytest.mark.asyncio
-async def test_room_ownership_recall_channel_import_mode_and_dream_cas(
+async def test_room_ownership_recall_channel_and_import_writes_private(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     trace_file = _install_bot_fake_claude(tmp_path, monkeypatch)
@@ -1159,126 +1173,34 @@ async def test_room_ownership_recall_channel_import_mode_and_dream_cas(
         assert wrong_room.is_error
         assert "does not belong to bot room" in str(wrong_room.content).lower()
 
-        # 3) start_import(scope="shared") routes even untagged proposals to _shared/pending.json,
-        # never directly into private logs.
+        # 3) An import writes its lines straight into the Bot's private memory.
         before_private = len(list_log_facts(bots_root / "alpha"))
         imp = await client.call_tool(
             "bot_memory_action",
             {
                 "action": "start_import",
                 "bot": "alpha",
-                "scope": "shared",
                 "raw_text": "IMPORT_UNTAGGED\n偏好简洁输出",
                 "wait": True,
                 "manager_session_id": "tray-import-mode",
             },
         )
         assert not imp.is_error
-        assert len(list_log_facts(bots_root / "alpha")) == before_private
-        assert any(
-            "未带全局标签的导入条目" in p["text"] for p in list_pending(bots_root / "_shared")
-        )
-
-        # 4) start_dream(scope="shared") backs up _shared, suppresses auto memory writes, and
-        # enforces expected_profile_sha CAS + dream_id idempotency.
-        dream = await client.call_tool(
-            "bot_memory_action",
-            {
-                "action": "start_dream",
-                "bot": "alpha",
-                "scope": "shared",
-                "wait": True,
-                "manager_session_id": "tray-dream-shared",
-            },
-        )
-        assert not dream.is_error
-        dream_data = _payload(dream.structured_content)
-        assert dream_data["scope"] == "shared"
-        assert str(bots_root / "_shared" / ".backups") in str(dream_data["backup"])
-        assert len(list_log_facts(bots_root / "alpha")) == before_private
-        assert not any(
-            "Dream 不应自动写日志" in f["text"] for f in list_log_facts(bots_root / "alpha")
-        )
-
-        base_sha = str(dream_data["base_profile_sha"])
-        dream_id = str(dream_data["dream_id"])
-
-        # Concurrent edit to _shared/PROFILE.md causes apply_dream with stale SHA to fail.
-        shared_profile = bots_root / "_shared" / "PROFILE.md"
-        shared_profile.write_text("- 称呼用户 Tim\n- 刚批准的新条款\n", encoding="utf-8")
-        stale = await client.call_tool(
-            "bot_memory_action",
-            {
-                "action": "apply_dream",
-                "bot": "alpha",
-                "scope": "shared",
-                "new_profile": "- 旧 Dream 覆盖\n",
-                "summary_text": "stale",
-                "expected_profile_sha": base_sha,
-                "dream_id": dream_id,
-            },
-        )
-        assert stale.is_error
-        assert "profile.md changed" in str(stale.content).lower()
-
-        # Re-read fresh profile_sha from overview, apply once, then replay idempotently.
-        ov = _payload(
-            (
-                await client.call_tool(
-                    "bot_memory_action", {"action": "overview", "scope": "shared", "bot": "alpha"}
-                )
-            ).structured_content
-        )
-        fresh_sha = str(ov["profile_sha"])
-        ok1 = _payload(
-            (
-                await client.call_tool(
-                    "bot_memory_action",
-                    {
-                        "action": "apply_dream",
-                        "bot": "alpha",
-                        "scope": "shared",
-                        "new_profile": "- 整理后的全局档案\n",
-                        "summary_text": "整理全局记忆",
-                        "expected_profile_sha": fresh_sha,
-                        "dream_id": dream_id,
-                    },
-                )
-            ).structured_content
-        )
-        assert ok1["already_applied"] is False
-        assert ok1["profile_updated"] is True
-
-        ok2 = _payload(
-            (
-                await client.call_tool(
-                    "bot_memory_action",
-                    {
-                        "action": "apply_dream",
-                        "bot": "alpha",
-                        "scope": "shared",
-                        "new_profile": "- 重复提交不应生效\n",
-                        "summary_text": "重复提交",
-                        "expected_profile_sha": fresh_sha,
-                        "dream_id": dream_id,
-                    },
-                )
-            ).structured_content
-        )
-        assert ok2["already_applied"] is True
-        assert shared_profile.read_text(encoding="utf-8") == "- 整理后的全局档案\n"
+        facts = list_log_facts(bots_root / "alpha")
+        assert len(facts) == before_private + 1
+        assert facts[-1]["text"] == "未带全局标签的导入条目"
 
 
 @pytest.mark.asyncio
-async def test_room_config_change_rejected_on_stale_conversation_and_custom_dir_shares_global(
+async def test_room_config_change_rejected_on_stale_conversation_and_bot_home_is_derived(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _install_bot_fake_claude(tmp_path, monkeypatch)
     data_dir, bots_root, _, work_dir = _setup_bots_fixture(tmp_path, monkeypatch)
     monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
 
-    # Add a custom-directory bot outside bots_root; its global memory must still share bots_root/_shared.
-    custom_dir = tmp_path / "custom-elsewhere" / "gamma"
+    # Add another bot; its home is derived from the memory root like every other.
+    custom_dir = bots_root / "gamma"
     custom_dir.mkdir(parents=True)
     (custom_dir / "CLAUDE.md").write_text("GAMMA_PERSONA", encoding="utf-8")
     (custom_dir / "logs").mkdir()
@@ -1294,16 +1216,14 @@ async def test_room_config_change_rejected_on_stale_conversation_and_custom_dir_
             "provider": "claude",
             "account": "claude-clean",
             "model": "claude-opus-5-5",
-            "dir": str(custom_dir),
         }
     )
     (data_dir / "bots.json").write_text(json.dumps(bots_doc), encoding="utf-8")
 
-    # Switch dm-alpha to write first, open conversation, then switch to read and verify stale conv rejected.
+    # Open a conversation, then move dm-alpha's folder and verify the stale conv is rejected.
     rooms_doc = json.loads((data_dir / "bot-rooms.json").read_text(encoding="utf-8"))
     for room in rooms_doc["rooms"]:
         if room["id"] == "dm-alpha":
-            room["access"] = "write"
             room["cwd"] = str(work_dir)
     (data_dir / "bot-rooms.json").write_text(json.dumps(rooms_doc), encoding="utf-8")
 
@@ -1320,9 +1240,11 @@ async def test_room_config_change_rejected_on_stale_conversation_and_custom_dir_
         assert not first.is_error
         group_id = str(_payload(first.structured_content)["group_id"])
 
+        moved_dir = tmp_path / "moved-room"
+        moved_dir.mkdir()
         for room in rooms_doc["rooms"]:
             if room["id"] == "dm-alpha":
-                room["access"] = "read"
+                room["cwd"] = str(moved_dir)
         (data_dir / "bot-rooms.json").write_text(json.dumps(rooms_doc), encoding="utf-8")
 
         stale = await client.call_tool(
@@ -1338,7 +1260,7 @@ async def test_room_config_change_rejected_on_stale_conversation_and_custom_dir_
         assert stale.is_error
         assert "configuration changed" in str(stale.content).lower()
 
-        # Starting fresh without stale conversation_id succeeds with the updated read-only config.
+        # Starting fresh without stale conversation_id succeeds with the updated config.
         fresh = await client.call_tool(
             "run_bot_room",
             {
@@ -1351,51 +1273,25 @@ async def test_room_config_change_rejected_on_stale_conversation_and_custom_dir_
         assert not fresh.is_error
         assert str(_payload(fresh.structured_content)["group_id"]) != group_id
 
-        # Custom-dir gamma promotes to the exact same canonical _shared seen by overview(bot=None),
-        # and start_import(scope="shared") settles its global proposals there too.
-        promoted = await client.call_tool(
-            "bot_memory_action",
-            {"action": "promote_to_shared", "bot": "gamma", "fact_ids": ["f-11223344"]},
-        )
-        assert not promoted.is_error
-        imported_shared = await client.call_tool(
+        imported = await client.call_tool(
             "bot_memory_action",
             {
                 "action": "start_import",
                 "bot": "gamma",
-                "scope": "shared",
-                "raw_text": "IMPORT_UNTAGGED 自定义目录全局导入",
+                "raw_text": "IMPORT_UNTAGGED 自定义目录导入",
                 "wait": True,
                 "manager_session_id": "tray-config-check",
             },
         )
-        assert not imported_shared.is_error
-        shared_ov = _payload(
+        assert not imported.is_error
+        gamma_ov = _payload(
             (
-                await client.call_tool(
-                    "bot_memory_action", {"action": "overview", "scope": "shared"}
-                )
+                await client.call_tool("bot_memory_action", {"action": "overview", "bot": "gamma"})
             ).structured_content
         )
-        assert shared_ov["dir"] == str(bots_root / "_shared")
-        assert any("自定义目录事实" in f["text"] for f in shared_ov["facts"])
-        assert any("未带全局标签的导入条目" in p["text"] for p in shared_ov["pending"])
-        assert not (custom_dir.parent / "_shared").exists()
-
-        # apply_dream rejects mismatched expected_dir inside Python lock.
-        bad_dir_dream = await client.call_tool(
-            "bot_memory_action",
-            {
-                "action": "apply_dream",
-                "bot": "gamma",
-                "scope": "private",
-                "new_profile": "- 错目录\n",
-                "summary_text": "bad dir",
-                "expected_dir": str(bots_root / "alpha"),
-            },
-        )
-        assert bad_dir_dream.is_error
-        assert "changed" in str(bad_dir_dream.content).lower()
+        assert gamma_ov["dir"] == str(custom_dir)
+        texts = {f["text"] for f in gamma_ov["facts"]}
+        assert {"自定义目录事实", "未带全局标签的导入条目"} <= texts
 
         # POSIX literal backslash in cwd must not alias a nested directory.
         if sys.platform != "win32":
@@ -1435,25 +1331,25 @@ async def test_room_config_change_rejected_on_stale_conversation_and_custom_dir_
             assert bs_stale.is_error
             assert "configuration changed" in str(bs_stale.content).lower()
 
-        # Replacing _shared with a symlink to outside must be rejected on both read and write.
-        outside = tmp_path / "outside-shared"
+        # Replacing a Bot home with a symlink to outside is rejected on both read and write.
+        outside = tmp_path / "outside-home"
         outside.mkdir()
-        shutil.rmtree(bots_root / "_shared")
+        shutil.rmtree(custom_dir)
         try:
-            (bots_root / "_shared").symlink_to(outside, target_is_directory=True)
+            custom_dir.symlink_to(outside, target_is_directory=True)
         except OSError:
             return
         bad_read = await client.call_tool(
-            "bot_memory_action", {"action": "overview", "scope": "shared"}
+            "bot_memory_action", {"action": "overview", "bot": "gamma"}
         )
         assert bad_read.is_error
         bad_write = await client.call_tool(
             "bot_memory_action",
             {
-                "action": "apply_dream",
-                "scope": "shared",
+                "action": "save_profile",
+                "bot": "gamma",
                 "new_profile": "- 越界写入\n",
-                "summary_text": "bad",
+                "expected_profile_sha": gamma_ov["profile_sha"],
             },
         )
         assert bad_write.is_error
@@ -1501,10 +1397,10 @@ async def test_resumed_bot_turn_sends_its_context_only_when_new_or_changed(
     assert first.count("worker_cli") == 1 and "- `ask " in first
     for unchanged in (second, fourth):
         assert "<bot_materials>" not in unchanged and "ALPHA_PERSONA" not in unchanged
-        assert "worker_cli" not in unchanged and "Bot 材料已更新" not in unchanged
-    assert third.index("Bot 材料已更新") < third.index("<bot_materials>")
+        assert "worker_cli" not in unchanged and "以下材料已更新" not in unchanged
+    assert third.index("以下材料已更新") < third.index("<bot_materials>")
     assert "改成先列风险" in third and "输出先给结论" not in third
-    assert "<bot_materials>" in fifth and "Bot 材料已更新" not in fifth
+    assert "<bot_materials>" in fifth and "以下材料已更新" not in fifth
 
 
 @pytest.mark.asyncio
@@ -1667,7 +1563,10 @@ async def test_legacy_group_room_without_cwd_resumes_with_each_seat_moved_home(
     upgraded = [t for t in traces() if "AFTER_UPGRADE" in t["task"]]
     assert len(upgraded) == 2
     by_cwd = {Path(t["cwd"]).resolve(): t for t in upgraded}
-    alpha, beta = by_cwd[(bots_root / "alpha").resolve()], by_cwd[(bots_root / "beta").resolve()]
+    alpha, beta = (
+        by_cwd[(bots_root / "alpha").resolve()],
+        by_cwd[(bots_root / "beta").resolve()],
+    )
     # alpha keeps its dir and native session; beta starts afresh at home with the room history.
     assert "--resume=sess-alpha" in alpha["argv"]
     assert not any(arg.startswith("--resume") for arg in beta["argv"])
@@ -1909,7 +1808,6 @@ async def test_steward_excluded_from_start_bot_and_list_members_and_disabled_gat
         "provider": "claude",
         "account": "claude-clean",
         "model": "claude-sonnet-4-6",
-        "dir": str(steward_dir),
     }
 
     # Only steward configured -> start_bot must NOT be published and list_members.bots is empty.
@@ -1931,7 +1829,6 @@ async def test_steward_excluded_from_start_bot_and_list_members_and_disabled_gat
         "provider": "claude",
         "account": "claude-clean",
         "model": "claude-sonnet-4-6",
-        "dir": str(bots_root / "alpha"),
     }
     (data_dir / "bots.json").write_text(
         json.dumps({"version": 1, "steward_enabled": True, "bots": [steward_entry, alpha_entry]}),
@@ -1988,11 +1885,16 @@ async def test_steward_excluded_from_start_bot_and_list_members_and_disabled_gat
         )
         assert disabled_res.is_error
         # Nor through the memory center.
-        dream_res = await client.call_tool(
+        import_res = await client.call_tool(
             "bot_memory_action",
-            {"action": "start_dream", "bot": "steward", "manager_session_id": "tray-1"},
+            {
+                "action": "start_import",
+                "bot": "steward",
+                "raw_text": "- fact",
+                "manager_session_id": "tray-1",
+            },
         )
-        assert dream_res.is_error
+        assert import_res.is_error and "disabled" in str(import_res.content).lower()
 
 
 @pytest.mark.asyncio
@@ -2018,7 +1920,6 @@ async def test_steward_propose_bot_sidecar_validation_and_persistence(
             "provider": "claude",
             "account": "claude-clean",
             "model": "claude-sonnet-4-6",
-            "dir": str(steward_dir),
         },
     )
     (data_dir / "bots.json").write_text(json.dumps(bots_doc), encoding="utf-8")

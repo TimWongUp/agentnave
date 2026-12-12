@@ -1,0 +1,286 @@
+use super::*;
+
+#[test]
+fn claude_and_codex_memory_permissions_add_preserve_other_fields_and_clean_on_disable_or_uninstall()
+{
+    let (_temp, mut hosts) = fixture();
+    let home = hosts.context.home.clone();
+    let data = hosts.context.data.clone();
+    let mem_root = home.join(".agentnave-memory");
+    save(&mem_root.join("profile.md"), "- [stated] test\n");
+
+    for bin in ["claude", "codex"] {
+        executable_file(&hosts.context.search[0].join(bin), "#!/bin/sh\nexit 0\n");
+    }
+
+    // Seed Claude settings.json with unrelated keys, JSONC comment, and existing additionalDirectories.
+    save(
+        &home.join(".claude/settings.json"),
+        "// user comment\n{\n  \"model\": \"opus\",\n  \"permissions\": {\n    \"defaultMode\": \"plan\",\n    \"additionalDirectories\": [\"/tmp/existing\"]\n  }\n}\n",
+    );
+    // Seed Codex config.toml with comments and unrelated sandbox_workspace_write setting.
+    save(
+        &home.join(".codex/config.toml"),
+        "# user codex config\nmodel = \"gpt-5\"\n\n[sandbox_workspace_write]\nnetwork_access = true\n",
+    );
+
+    hosts.action("connect", &json!({"id": "claude"})).unwrap();
+    hosts.action("connect", &json!({"id": "codex"})).unwrap();
+
+    // Sync: adds mem_root to both Claude and Codex while preserving comments & existing fields.
+    assert!(sync_orchestration(&data, &hosts, &[]).is_empty());
+
+    let claude_raw = fs::read_to_string(home.join(".claude/settings.json")).unwrap();
+    assert!(claude_raw.contains("// user comment"));
+    let claude_json: Value = serde_json::from_str(
+        &claude_raw
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .unwrap();
+    assert_eq!(claude_json["model"], "opus");
+    assert_eq!(claude_json["permissions"]["defaultMode"], "plan");
+    assert_eq!(
+        claude_json["permissions"]["additionalDirectories"],
+        json!(["/tmp/existing", mem_root.display().to_string()])
+    );
+
+    let codex_raw = fs::read_to_string(home.join(".codex/config.toml")).unwrap();
+    assert!(codex_raw.contains("# user codex config"));
+    let codex_toml: toml::Table = codex_raw.parse().unwrap();
+    assert_eq!(codex_toml["model"].as_str(), Some("gpt-5"));
+    assert_eq!(
+        codex_toml["sandbox_workspace_write"]["network_access"].as_bool(),
+        Some(true)
+    );
+    assert_eq!(
+        codex_toml["sandbox_workspace_write"]["writable_roots"],
+        toml::Value::Array(vec![toml::Value::String(mem_root.display().to_string())])
+    );
+
+    // Relocation: removes old_root and adds new_root while preserving /tmp/existing and network_access.
+    let new_root = home.join("Vault/memory");
+    fs::create_dir_all(&new_root).unwrap();
+    crate::memory::relocate::relocate(&data, &home, &new_root.display().to_string()).unwrap();
+    let saved_apps = crate::memory::saved_apps(&data);
+    assert!(
+        hosts
+            .sync_memory_permissions(&[], std::slice::from_ref(&mem_root), &saved_apps)
+            .is_empty()
+    );
+    let claude_reloc: Value = serde_json::from_str(
+        &fs::read_to_string(home.join(".claude/settings.json"))
+            .unwrap()
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .unwrap();
+    assert_eq!(
+        claude_reloc["permissions"]["additionalDirectories"],
+        json!(["/tmp/existing", new_root.display().to_string()])
+    );
+
+    // Uninstall removes memory permissions (keeping /tmp/existing and network_access) and memory rule blocks.
+    let mut watcher = crate::memory::Watcher::new(&data, &home);
+    watcher.startup_sync();
+    assert!(hosts.sync_memory_rules().is_empty());
+    assert!(
+        fs::read_to_string(home.join(".claude/CLAUDE.md"))
+            .unwrap()
+            .contains(crate::rules::MEMORY_START)
+    );
+    assert!(hosts.uninstall().is_empty());
+    assert!(!home.join(".claude/CLAUDE.md").exists());
+    assert!(!home.join(".codex/AGENTS.md").exists());
+
+    let claude_after: Value = serde_json::from_str(
+        &fs::read_to_string(home.join(".claude/settings.json"))
+            .unwrap()
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .unwrap();
+    assert_eq!(
+        claude_after["permissions"]["additionalDirectories"],
+        json!(["/tmp/existing"])
+    );
+    let codex_after: toml::Table = fs::read_to_string(home.join(".codex/config.toml"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(
+        codex_after["sandbox_workspace_write"]["network_access"].as_bool(),
+        Some(true)
+    );
+    assert!(
+        codex_after["sandbox_workspace_write"]
+            .as_table()
+            .unwrap()
+            .get("writable_roots")
+            .is_none()
+    );
+}
+
+#[test]
+fn codex_full_access_and_parent_coverage_skip_redundant_entries_and_bad_config_reports_error() {
+    let (_temp, mut hosts) = fixture();
+    let home = hosts.context.home.clone();
+    let data = hosts.context.data.clone();
+    let parent_dir = home.join("Vault");
+    let mem_root = parent_dir.join("agents-memory");
+    fs::create_dir_all(&mem_root).unwrap();
+    crate::settings::save_with_home(
+        &data,
+        &json!({"version": 1, "memory": {"root": mem_root.display().to_string(), "apps": {"claude": true, "codex": true}}}),
+        Some(&home),
+    )
+    .unwrap();
+
+    for bin in ["claude", "codex"] {
+        executable_file(&hosts.context.search[0].join(bin), "#!/bin/sh\nexit 0\n");
+    }
+    hosts.action("connect", &json!({"id": "claude"})).unwrap();
+    hosts.action("connect", &json!({"id": "codex"})).unwrap();
+
+    // Parent directory already covers mem_root in Claude settings.json -> no duplicate added.
+    save(
+        &home.join(".claude/settings.json"),
+        &json!({"permissions": {"additionalDirectories": [parent_dir.display().to_string()]}})
+            .to_string(),
+    );
+    // Codex has sandbox_mode = "danger-full-access" -> writable_roots skipped.
+    save(
+        &home.join(".codex/config.toml"),
+        "sandbox_mode = \"danger-full-access\"\n\n[mcp_servers.agentnave]\ncommand = \"agentnave-mcp\"\n",
+    );
+    let saved_apps = crate::memory::saved_apps(&data);
+    assert!(
+        hosts
+            .sync_memory_permissions(&[], &[], &saved_apps)
+            .is_empty()
+    );
+    let claude_json: Value =
+        serde_json::from_str(&fs::read_to_string(home.join(".claude/settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        claude_json["permissions"]["additionalDirectories"],
+        json!([parent_dir.display().to_string()])
+    );
+    let codex_raw = fs::read_to_string(home.join(".codex/config.toml")).unwrap();
+    assert!(!codex_raw.contains("writable_roots"));
+
+    // Malformed Claude settings.json fails cleanly without clobbering file.
+    save(
+        &home.join(".claude/settings.json"),
+        "{\"permissions\": 123}",
+    );
+    let failures = hosts.sync_memory_permissions(&[], &[], &saved_apps);
+    assert_eq!(failures.len(), 1);
+    assert_eq!(
+        fs::read_to_string(home.join(".claude/settings.json")).unwrap(),
+        "{\"permissions\": 123}"
+    );
+}
+
+#[test]
+fn memory_permissions_only_remove_entries_agentnave_added() {
+    let (_temp, mut hosts) = fixture();
+    let home = hosts.context.home.clone();
+    let data = hosts.context.data.clone();
+    let mem_root = home.join(".agentnave-memory");
+    fs::create_dir_all(&mem_root).unwrap();
+    for bin in ["claude", "codex"] {
+        executable_file(&hosts.context.search[0].join(bin), "#!/bin/sh\nexit 0\n");
+    }
+    let claude_path = home.join(".claude/settings.json");
+    let codex_path = home.join(".codex/config.toml");
+    // The user's own entry for the same folder, written another way.
+    let user_claude =
+        json!({"permissions": {"additionalDirectories": ["~/.agentnave-memory/"]}}).to_string();
+    save(&claude_path, &user_claude);
+    save(&codex_path, "model = \"gpt-5\"\n");
+    hosts.action("connect", &json!({"id": "claude"})).unwrap();
+    hosts.action("connect", &json!({"id": "codex"})).unwrap();
+    let user_claude = fs::read_to_string(&claude_path).unwrap();
+    let switch = |claude: bool, codex: bool| {
+        crate::settings::save_with_home(
+            &data,
+            &json!({"version": 1, "memory": {"root": null, "apps": {"claude": claude, "codex": codex}}}),
+            Some(&home),
+        )
+        .unwrap();
+        crate::memory::saved_apps(&data)
+    };
+    let roots = |raw: &str| -> Option<toml::Value> {
+        let table: toml::Table = raw.parse().unwrap();
+        table
+            .get("sandbox_workspace_write")
+            .and_then(|t| t.get("writable_roots"))
+            .cloned()
+    };
+
+    // Switching on adds the root only where it is missing, and records that one entry.
+    assert!(
+        hosts
+            .sync_memory_permissions(&[], &[], &switch(true, true))
+            .is_empty()
+    );
+    assert_eq!(fs::read_to_string(&claude_path).unwrap(), user_claude);
+    let codex_on = fs::read_to_string(&codex_path).unwrap();
+    assert_eq!(
+        roots(&codex_on),
+        Some(toml::Value::Array(vec![toml::Value::String(
+            mem_root.display().to_string()
+        )]))
+    );
+    let owners: Value =
+        serde_json::from_slice(&fs::read(data.join("memory-permissions.json")).unwrap()).unwrap();
+    assert_eq!(
+        owners["added"],
+        json!({codex_path.display().to_string(): [mem_root.display().to_string()]})
+    );
+
+    // Switching off removes AgentNave's entry and keeps the user's.
+    assert!(
+        hosts
+            .sync_memory_permissions(&[], &[], &switch(false, false))
+            .is_empty()
+    );
+    assert_eq!(fs::read_to_string(&claude_path).unwrap(), user_claude);
+    assert_eq!(roots(&fs::read_to_string(&codex_path).unwrap()), None);
+    let owners: Value =
+        serde_json::from_slice(&fs::read(data.join("memory-permissions.json")).unwrap()).unwrap();
+    assert_eq!(owners["added"], json!({}));
+
+    // A host never switched on keeps an entry the user wrote, and so does a broken record.
+    let user_codex = format!(
+        "{}\n[sandbox_workspace_write]\nwritable_roots = ['{}']\n",
+        fs::read_to_string(&codex_path).unwrap(),
+        mem_root.display()
+    );
+    save(&codex_path, &user_codex);
+    assert!(
+        hosts
+            .sync_memory_permissions(&[], &[], &switch(false, false))
+            .is_empty()
+    );
+    assert_eq!(fs::read_to_string(&codex_path).unwrap(), user_codex);
+    fs::write(data.join("memory-permissions.json"), "not json").unwrap();
+    assert!(hosts.uninstall().is_empty());
+    assert_eq!(
+        roots(&fs::read_to_string(&codex_path).unwrap()),
+        roots(&user_codex)
+    );
+    let claude_after: Value =
+        serde_json::from_str(&fs::read_to_string(&claude_path).unwrap()).unwrap();
+    assert_eq!(
+        claude_after["permissions"]["additionalDirectories"],
+        json!(["~/.agentnave-memory/"])
+    );
+}

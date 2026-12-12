@@ -1662,6 +1662,155 @@ fn codex_tool_search_shared_entry_migrates_and_deduplicates() {
 }
 
 #[test]
+fn memory_switches_default_to_the_keepygaga_hosts_and_follow_shared_files() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let app = |key, id, root: &str| App {
+        key,
+        id,
+        label: key,
+        root: h.join(root),
+    };
+    let apps = [
+        app("claude", "claude", ".claude"),
+        app("grok", "grok", ".grok"),
+        app("codex", "codex", ".codex"),
+        app("antigravity", "antigravity", ".gemini/config"),
+        app("hermes", "hermes", ".hermes"),
+        app("zcode", "zcode", ".zcode"),
+        app("codebuddy", "codebuddy", ".codebuddy"),
+    ];
+    assert_eq!(
+        memory_switches(&apps, h, &json!({})),
+        json!({
+            "claude": true, "grok": true, "codex": true, "antigravity": true,
+            "hermes": true, "zcode": false, "codebuddy": false,
+        })
+    );
+    // Grok reads Claude's file, so a saved switch on either row covers both.
+    let saved = json!({"grok": false, "zcode": true});
+    let switches = memory_switches(&apps, h, &saved);
+    assert_eq!(switches["claude"], false);
+    assert_eq!(switches["grok"], false);
+    assert_eq!(switches["zcode"], true);
+    assert_eq!(switches["codex"], true);
+}
+
+#[test]
+fn memory_block_syncs_independently_from_orchestration_and_guards_markers() {
+    let home = tempfile::tempdir().unwrap();
+    let h = &home.path().canonicalize().unwrap();
+    let app = |id, label, root: &str| App {
+        key: id,
+        id,
+        label,
+        root: h.join(root),
+    };
+    let installed = [
+        app("claude", "Claude", ".claude"),
+        app("grok", "Grok", ".grok"),
+        app("codex", "Codex", ".codex"),
+        app("zcode", "ZCode", ".zcode"),
+    ];
+    let connected = &installed;
+    let backups = std::cell::RefCell::new(Vec::<PathBuf>::new());
+    let backup = |path: &Path, _: &[u8]| {
+        backups.borrow_mut().push(path.to_path_buf());
+        Ok(())
+    };
+    std::fs::create_dir_all(h.join(".claude")).unwrap();
+    let own = "# 我的规则\n\n- 保留\n";
+    std::fs::write(h.join(".claude/CLAUDE.md"), own).unwrap();
+
+    // Sync both orchestration and L0 memory together.
+    let doc = json!({"version": 1, "preset": "split"});
+    let l0 = "记忆根：/tmp/mem\n- [stated] 测试";
+    let saved = json!({"claude": true, "grok": true, "codex": true, "zcode": false});
+    let failures = sync_with_memory(
+        &installed,
+        connected,
+        h,
+        &doc,
+        None,
+        &[],
+        &backup,
+        false,
+        &saved,
+        Some(l0),
+    );
+    assert!(failures.is_empty(), "{failures:?}");
+
+    let claude_md = std::fs::read_to_string(h.join(".claude/CLAUDE.md")).unwrap();
+    assert!(claude_md.contains(START));
+    assert!(claude_md.contains(&memory_block(l0)));
+    // Grok shares Claude's file so it gets no duplicate memory block.
+    assert!(!h.join(".grok/AGENTS.md").exists());
+    // Codex has memory enabled -> gets both blocks.
+    assert!(
+        std::fs::read_to_string(h.join(".codex/AGENTS.md"))
+            .unwrap()
+            .contains(&memory_block(l0))
+    );
+    // ZCode has memory disabled -> gets orchestration only, no memory block.
+    let zcode_md = std::fs::read_to_string(h.join(".zcode/AGENTS.md")).unwrap();
+    assert!(zcode_md.contains(START) && !zcode_md.contains(MEMORY_START));
+
+    // Unchanged sync writes nothing (no extra backups).
+    backups.borrow_mut().clear();
+    assert!(sync_memory(&installed, connected, h, &saved, Some(l0), &[], &backup).is_empty());
+    assert!(backups.borrow().is_empty());
+
+    // Turning orchestration off keeps the memory block and user content intact.
+    assert!(
+        sync_with_memory(
+            &installed,
+            connected,
+            h,
+            &json!({"preset": "off"}),
+            None,
+            &[],
+            &backup,
+            false,
+            &saved,
+            Some(l0),
+        )
+        .is_empty()
+    );
+    assert_eq!(
+        std::fs::read_to_string(h.join(".claude/CLAUDE.md")).unwrap(),
+        format!("{own}\n{}\n", memory_block(l0))
+    );
+    assert!(!h.join(".zcode/AGENTS.md").exists());
+
+    // Turning L0 off (empty/None) removes all remaining memory blocks cleanly.
+    assert!(sync_memory(&installed, connected, h, &saved, None, &[], &backup).is_empty());
+    assert_eq!(
+        std::fs::read_to_string(h.join(".claude/CLAUDE.md")).unwrap(),
+        own
+    );
+    assert!(!h.join(".codex/AGENTS.md").exists());
+
+    // Round-trip splice_memory when file already holds an orchestration block.
+    let with_orch = splice(own, Some("orch")).unwrap();
+    let with_both = splice_memory(&with_orch, Some(l0)).unwrap();
+    assert_eq!(splice_memory(&with_both, None).unwrap(), with_orch);
+    let orch_removed_first = splice(&with_both, None).unwrap();
+    assert_eq!(orch_removed_first, format!("{own}\n{}\n", memory_block(l0)));
+
+    // Lone/broken memory marker is refused without touching file.
+    let broken = format!("mine\n{MEMORY_START}\npartial\n");
+    std::fs::write(h.join(".codex/AGENTS.md"), &broken).unwrap();
+    let failures = sync_memory(&installed, connected, h, &saved, Some(l0), &[], &backup);
+    assert_eq!(failures.len(), 1);
+    assert_eq!(
+        std::fs::read_to_string(h.join(".codex/AGENTS.md")).unwrap(),
+        broken
+    );
+    assert!(check_custom(MEMORY_START).is_err());
+    assert!(check_custom(MEMORY_END).is_err());
+}
+
+#[test]
 fn codex_lookup_clause_only_appears_in_codex_rule_files() {
     let home = tempfile::tempdir().unwrap();
     let apps = [

@@ -21,8 +21,8 @@ if TYPE_CHECKING:
     from agentnave.conversations import Conversations
 
 from agentnave import accounts, views
-from agentnave.bot_memory import MemoryApplyMode, apply_memory_proposals_to_dir
-from agentnave.bots import read_bots_safe
+from agentnave.bot_memory import apply_memory_proposals
+from agentnave.bots import BotConfig, memory_root, read_bots_safe
 from agentnave.core import InvocationManager
 from agentnave.db import ClaimStatus, Database, Workspace
 from agentnave.follow_up import FollowUpLedger
@@ -64,52 +64,36 @@ type Decision = Literal["publish", "private"]
 type Access = Literal["read", "write"]
 
 
-def settle_bot_memory(
-    bot_id: str,
-    output: str,
-    data_root: Path,
-    *,
-    bot_dir: str | None = None,
-    mode: Literal["auto", "shared_pending_only", "private_pending_only", "disabled"] | None = None,
-) -> list[str]:
-    """Extract and apply delivery-header memory proposals for a succeeded bot turn."""
-    if mode == "disabled":
-        return []
+def settle_bot_memory(bot_id: str, output: str, data_root: Path, *, by: str) -> list[str]:
+    """Write the memory lines a succeeded bot turn put in its delivery header (ADR-0152). The
+    Bot's home comes from bots.json (`~/.agentnave-bots/<id>`, or its legacy `dir` until the App
+    moves it), never from where its run started."""
     proposals = extract_memory_proposals(output)
     if not proposals:
         return []
-    target_dir: Path | None = Path(bot_dir) if bot_dir else None
-    if target_dir is None:
-        document, read_error = read_bots_safe(data_root)
-        if read_error is not None:
-            return [f"Bot memory update skipped ({bot_id}): {read_error}"]
-        bot = next(
-            (item for item in (document.bots if document else ()) if item.id == bot_id), None
-        )
-        if bot is None:
-            return [
-                f"Bot memory update skipped: bot {bot_id!r} is no longer registered in bots.json."
-            ]
-        target_dir = bot.local_dir()
-    apply_mode: MemoryApplyMode = mode if mode is not None else "auto"
+    document, read_error = read_bots_safe(data_root)
+    if read_error is not None:
+        return [f"Bot memory update skipped ({bot_id}): {read_error}"]
+    bot = next((item for item in (document.bots if document else ()) if item.id == bot_id), None)
+    if bot is None:
+        return [f"Bot memory update skipped: bot {bot_id!r} is no longer registered in bots.json."]
     try:
-        applied = apply_memory_proposals_to_dir(
-            bot_id, target_dir, proposals, data_root=data_root, mode=apply_mode
-        )
+        applied = apply_memory_proposals(bot, proposals, by=by, data_root=data_root)
     except (OSError, TimeoutError, ValueError) as exc:
         return [f"Bot memory update failed ({bot_id}): {exc}"]
     notes: list[str] = []
-    if applied.pending:
+    if applied.conflicts:
         notes.append(
-            f"Bot {bot_id!r} queued {applied.pending} memory proposal(s) for review in the AgentNave App."
+            f"Bot {bot_id!r} gave up a memory write: {', '.join(applied.conflicts)} changed after "
+            "it was read. Nothing was queued or retried."
         )
     if applied.skipped_secrets:
         notes.append(
             f"Bot {bot_id!r} skipped {applied.skipped_secrets} memory entry/entries containing sensitive credentials."
         )
-    if applied.dream_recommended:
+    if applied.over_limit:
         notes.append(
-            f"Bot {bot_id!r} memory logs reached the consolidation threshold; run Dream consolidation in the AgentNave App."
+            f"Bot {bot_id!r} skipped {applied.over_limit} profile entry/entries that would exceed its PROFILE.md limit."
         )
     return notes
 
@@ -1049,10 +1033,18 @@ class ConversationStore(Groups):
             seat = round_.group.seats.get(run.seat_id)
             if seat is not None and seat.bot_id:
                 notes = settle_bot_memory(
-                    seat.bot_id, run.result.output, self.root, bot_dir=seat.bot_dir
+                    seat.bot_id,
+                    run.result.output,
+                    self.root,
+                    by=f"room:{seat.room_id or round_.group.id}",
                 )
                 if notes:
                     run.transport_warnings.extend(notes)
+
+    def bot_memory_dirs(self, bot: BotConfig) -> tuple[Path, Path]:
+        """A Bot run's recall scope: its home and the general memory, which every Bot reads
+        (ADR-0152)."""
+        return bot.local_dir(), memory_root(self.root)
 
     def _holds_answers(self, round_: Round) -> bool:
         return self.records[round_.group.id].state.review

@@ -95,6 +95,7 @@ from agentnave.store import (
     RoundRecord,
     SeatRecord,
     SessionRecord,
+    StoredBotMemoryMode,
     TaskLineage,
     TaskRecord,
     now,
@@ -736,7 +737,9 @@ class Conversations(ConversationStore):
             task = next((item for item in record.state.tasks if item.id == location[1]), None)
             if task is not None and task.access == "write":
                 found.append(listing.cwd)
-        # Write seats of running rounds, such as a bot room seat sleeping on its children.
+        # Write seats of running rounds, such as a bot room seat sleeping on its children. A
+        # Bot room seat has no read/write setting and runs on the Bot's own permission tier, so
+        # it always counts as a writer (ADR-0152).
         for round_ in list(self._rounds.values()):
             if round_.finished:
                 continue
@@ -747,7 +750,11 @@ class Conversations(ConversationStore):
                 continue
             for run in round_.runs:
                 seat = round_.group.seats.get(run.seat_id)
-                if run.status == "running" and seat is not None and seat.access == "write":
+                if (
+                    run.status == "running"
+                    and seat is not None
+                    and (seat.access == "write" or seat.room_id is not None)
+                ):
                     found.append(seat.cwd)
         return found
 
@@ -1004,9 +1011,7 @@ class Conversations(ConversationStore):
         worker_channel_env: dict[str, str] | None = None,
         bot: str | None = None,
         bot_dir: str | None = None,
-        bot_memory_mode: (
-            Literal["auto", "shared_pending_only", "private_pending_only", "disabled"] | None
-        ) = None,
+        bot_memory_mode: StoredBotMemoryMode | None = None,
         lineage: TaskLineage | None = None,
         on_turn_complete: TurnCompleteCallback | None = None,
         on_cancel: Callable[[str], None] | None = None,
@@ -1218,9 +1223,7 @@ class Conversations(ConversationStore):
         *,
         bot: str | None = None,
         bot_dir: str | None = None,
-        bot_memory_mode: (
-            Literal["auto", "shared_pending_only", "private_pending_only", "disabled"] | None
-        ) = None,
+        bot_memory_mode: StoredBotMemoryMode | None = None,
         explicit_model: bool = False,
     ) -> TaskRecord:
         return TaskRecord(
@@ -1602,8 +1605,7 @@ class Conversations(ConversationStore):
                 task.bot,
                 result.output,
                 self.root,
-                bot_dir=task.bot_dir,
-                mode=task.bot_memory_mode,
+                by=_memory_author(task, invocation_id),
             )
         return []
 
@@ -1711,8 +1713,7 @@ class Conversations(ConversationStore):
                     settled_task.bot,
                     result.output,
                     self.root,
-                    bot_dir=settled_task.bot_dir,
-                    mode=settled_task.bot_memory_mode,
+                    by=_memory_author(settled_task, invocation_id),
                 )
                 if notes:
                     existing = self.settlement_warnings.get(invocation_id)
@@ -1723,6 +1724,10 @@ class Conversations(ConversationStore):
         finally:
             if event is not None:
                 event.set()
+
+
+def _memory_author(task: TaskRecord, invocation_id: str) -> str:
+    return f"{'import' if task.bot_memory_mode == 'import' else 'task'}:{invocation_id}"
 
 
 __all__ = [

@@ -2,6 +2,7 @@
 //! local storage, and private STDIO MCP client (ADR-0144).
 
 mod client;
+pub(crate) mod migrate;
 mod request;
 pub(crate) mod store;
 mod team;
@@ -9,7 +10,9 @@ mod team;
 mod tests;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 pub use client::{BotRuntime, shutdown};
 pub(crate) use request::request;
@@ -57,23 +60,6 @@ impl RoomKind {
     }
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Access {
-    #[default]
-    Read,
-    Write,
-}
-
-impl Access {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Read => "read",
-            Self::Write => "write",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TeamTargetKind {
@@ -111,7 +97,15 @@ pub struct BotConfig {
     pub model: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    pub dir: String,
+    /// The per-Bot memory switch earlier versions kept (ADR-0152 dropped it): read and ignored,
+    /// left out on the next save.
+    #[serde(default, rename = "memory", skip_serializing)]
+    pub retired_memory: Option<Value>,
+    /// A pre-ADR-0152 home folder, kept only until the start-up migration moves it into
+    /// `~/.agentnave-bots/<id>`; a failed move keeps it so the next start retries. Until then it
+    /// is the Bot's home for the tray and the service alike.
+    #[serde(default, rename = "dir", skip_serializing_if = "Option::is_none")]
+    pub legacy_dir: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile_limit_bytes: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -120,6 +114,18 @@ pub struct BotConfig {
     pub references: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub team: Vec<BotTeamMember>,
+}
+
+impl BotConfig {
+    /// This Bot's home: its legacy `dir` until the start-up migration moves it, else
+    /// `<bots_root>/<id>` (ADR-0152 §1).
+    pub(crate) fn home(&self, bots_root: &Path) -> PathBuf {
+        self.legacy_dir
+            .as_deref()
+            .map(Path::new)
+            .filter(|dir| dir.is_absolute())
+            .map_or_else(|| store::bot_home(bots_root, &self.id), Path::to_path_buf)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,8 +149,10 @@ pub struct BotRoomConfig {
     pub lead_bot: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
-    #[serde(default)]
-    pub access: Access,
+    /// The room read/write setting earlier versions kept (ADR-0152 dropped it): read and ignored,
+    /// left out on the next save.
+    #[serde(default, rename = "access", skip_serializing)]
+    pub retired_access: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,7 +195,7 @@ pub(crate) fn absolute(value: &str) -> bool {
 }
 
 pub(crate) fn slug(value: &str) -> bool {
-    !matches!(value, "_shared" | "all" | "everyone" | STEWARD_BOT_ID)
+    !matches!(value, "all" | "everyone" | STEWARD_BOT_ID)
         && matches!(value.as_bytes(), [first, rest @ ..]
             if (first.is_ascii_lowercase() || first.is_ascii_digit())
                 && rest.len() <= 63
@@ -213,27 +221,12 @@ fn parse<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, String> {
     serde_json::from_value(document).map_err(|e| e.to_string())
 }
 
-pub(crate) fn dir_key(value: &str) -> String {
-    let parts = path_segments(value);
-    if is_windows_drive(value) {
-        let drive = value.as_bytes()[0].to_ascii_lowercase() as char;
-        let lowered: Vec<String> = parts.into_iter().map(|part| part.to_lowercase()).collect();
-        return format!("{drive}:/{}", lowered.join("/"));
-    }
-    format!("/{}", parts.join("/"))
-}
-
-pub(crate) fn dir_leaf(value: &str) -> &str {
-    path_segments(value).pop().unwrap_or("")
-}
-
 pub fn validate(raw: &str) -> Result<(), String> {
     let document: BotsFile = parse(raw)?;
     if document.version != 1 {
         return Err("bots.json needs version 1".into());
     }
     let mut ids = HashSet::new();
-    let mut dirs = HashSet::new();
     for bot in &document.bots {
         if !bot_id(&bot.id) || !ids.insert(&bot.id) {
             return Err("bot ids must be valid, non-reserved and unique".into());
@@ -246,15 +239,6 @@ pub fn validate(raw: &str) -> Result<(), String> {
         }
         if trim(&bot.account).is_empty() || trim(&bot.model).is_empty() {
             return Err(format!("{}: account and model must not be blank", bot.id));
-        }
-        if !absolute(&bot.dir) {
-            return Err(format!("{}: dir must be an absolute path", bot.id));
-        }
-        if dir_leaf(&bot.dir).eq_ignore_ascii_case("_shared") {
-            return Err(format!("{}: dir must not use reserved '_shared'", bot.id));
-        }
-        if !dirs.insert(dir_key(&bot.dir)) {
-            return Err("each bot must use a distinct dir".into());
         }
         if [bot.profile_limit_bytes, bot.log_window_bytes]
             .into_iter()

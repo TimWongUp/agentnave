@@ -114,29 +114,6 @@ fn bot_crud_validates_clean_accounts_writes_persona_and_safely_deletes_dirs() {
     );
     assert_eq!(resp.status, 400);
 
-    // Reject traversal and reserved `_shared` directory.
-    for bad_dir in [
-        home.join(".agentnave-bots/../escape").display().to_string(),
-        home.join(".agentnave-bots/_shared").display().to_string(),
-    ] {
-        let payload = json!({
-            "id": "writer",
-            "description": "写作助手",
-            "provider": "claude",
-            "account": "a1",
-            "model": "sonnet",
-            "dir": bad_dir
-        });
-        let resp = request_with(
-            &ctx,
-            "POST",
-            "/app/bots/save",
-            Some("1"),
-            payload.to_string().as_bytes(),
-        );
-        assert_eq!(resp.status, 400, "bad_dir={bad_dir}");
-    }
-
     // Create default-dir claude bot with persona text.
     let create_writer = json!({
         "id": "writer",
@@ -174,46 +151,6 @@ fn bot_crud_validates_clean_accounts_writes_persona_and_safely_deletes_dirs() {
         assert_eq!(mode, 0o700);
     }
 
-    // Create custom-dir codex bot (`AGENTS.md`).
-    let custom_dir = temp.path().join("custom-reviewer");
-    let create_reviewer = json!({
-        "id": "reviewer",
-        "description": "代码评审",
-        "provider": "codex",
-        "account": "a2",
-        "model": "o3",
-        "dir": custom_dir,
-        "persona_text": "Review carefully"
-    });
-    let resp = request_with(
-        &ctx,
-        "POST",
-        "/app/bots/save",
-        Some("1"),
-        create_reviewer.to_string().as_bytes(),
-    );
-    assert_eq!(resp.status, 200);
-    assert_eq!(
-        fs::read_to_string(custom_dir.join("AGENTS.md")).unwrap(),
-        "Review carefully"
-    );
-
-    // Delete `reviewer` with `remove_dir: true` — custom dir outside default_bots_root MUST stay!
-    let resp = request_with(
-        &ctx,
-        "POST",
-        "/app/bots/delete",
-        Some("1"),
-        json!({ "id": "reviewer", "remove_dir": true })
-            .to_string()
-            .as_bytes(),
-    );
-    assert_eq!(resp.status, 200);
-    let del_custom = parse_body(&resp);
-    assert_eq!(del_custom["ok"], true);
-    assert_eq!(del_custom["removed_dir"], false);
-    assert!(custom_dir.is_dir());
-
     // Delete `writer` with `remove_dir` omitted -> preserves directory by default.
     let resp = request_with(
         &ctx,
@@ -248,6 +185,76 @@ fn bot_crud_validates_clean_accounts_writes_persona_and_safely_deletes_dirs() {
     assert_eq!(resp.status, 200);
     assert_eq!(parse_body(&resp)["removed_dir"], true);
     assert!(!default_dir.exists());
+
+    // A memory root in settings never moves Bot homes; a payload `dir` is ignored.
+    let memory = temp.path().join("memory");
+    fs::write(
+        root.join("settings.json"),
+        json!({"version": 1, "memory": {"root": memory}}).to_string(),
+    )
+    .unwrap();
+    let create_reviewer = json!({
+        "id": "reviewer",
+        "description": "代码评审",
+        "provider": "codex",
+        "account": "a2",
+        "model": "o3",
+        "dir": temp.path().join("custom-reviewer"),
+        "memory": false,
+        "persona_text": "Review carefully"
+    });
+    let resp = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/save",
+        Some("1"),
+        create_reviewer.to_string().as_bytes(),
+    );
+    assert_eq!(resp.status, 200, "{}", String::from_utf8_lossy(&resp.body));
+    // ADR-0152 dropped the per-Bot memory switch: a `memory` field is ignored and never saved.
+    assert!(parse_body(&resp)["bot"].get("memory").is_none());
+    let reviewer_dir = home.join(".agentnave-bots").join("reviewer");
+    assert!(!memory.join("bots").exists());
+    assert_eq!(
+        fs::read_to_string(reviewer_dir.join("AGENTS.md")).unwrap(),
+        "Review carefully"
+    );
+    assert!(!temp.path().join("custom-reviewer").exists());
+    let saved: Value = serde_json::from_slice(&fs::read(root.join("bots.json")).unwrap()).unwrap();
+    assert!(saved["bots"][0].get("dir").is_none());
+    assert!(saved["bots"][0].get("memory").is_none());
+
+    // Renaming moves the home along with the id.
+    let rename = json!({
+        "original_id": "reviewer",
+        "id": "critic",
+        "description": "代码评审",
+        "provider": "codex",
+        "account": "a2",
+        "model": "o3"
+    });
+    let resp = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/save",
+        Some("1"),
+        rename.to_string().as_bytes(),
+    );
+    assert_eq!(resp.status, 200, "{}", String::from_utf8_lossy(&resp.body));
+    let critic_dir = home.join(".agentnave-bots").join("critic");
+    assert!(critic_dir.join("AGENTS.md").is_file());
+    assert!(!reviewer_dir.exists());
+    let resp = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/delete",
+        Some("1"),
+        json!({ "id": "critic", "remove_dir": true })
+            .to_string()
+            .as_bytes(),
+    );
+    assert_eq!(parse_body(&resp)["removed_dir"], true);
+    assert!(!critic_dir.exists());
 }
 
 #[cfg(unix)]
@@ -287,7 +294,7 @@ fn symlink_bot_dir_is_rejected_and_never_deleted() {
     );
     assert_eq!(resp.status, 400);
 
-    // Even if bots.json were hand-edited to point at a symlink under default_bots_root, delete refuses to remove it.
+    // Even if bots.json were hand-edited to list a Bot whose home is a symlink, delete refuses to remove it.
     let bots_json = json!({
         "version": 1,
         "bots": [{
@@ -295,8 +302,7 @@ fn symlink_bot_dir_is_rejected_and_never_deleted() {
             "description": "hand edited",
             "provider": "claude",
             "account": "a1",
-            "model": "sonnet",
-            "dir": link_dir
+            "model": "sonnet"
         }]
     });
     fs::write(root.join("bots.json"), bots_json.to_string()).unwrap();
@@ -460,50 +466,17 @@ fn bot_rooms_crud_cascades_on_bot_delete_and_backfills_conversation_id() {
         .find(|r| r["id"] == "team-room")
         .unwrap();
     assert_eq!(team["conversation_id"], "conv-new");
-
-    // Switching `team-room` from write -> read invalidates the stale write conversation backfill.
-    let switched = request_with(
-        &ctx,
-        "POST",
-        "/app/bots/rooms/save",
-        Some("1"),
-        json!({
-            "original_id": "team-room",
-            "id": "team-room",
-            "kind": "group",
-            "title": "团队群",
-            "bots": ["alpha", "beta"],
-            "lead_bot": "alpha",
-            "cwd": home,
-            "access": "read"
-        })
-        .to_string()
-        .as_bytes(),
+    // Rooms have no read/write setting since ADR-0152: an `access` field is ignored, never saved.
+    assert!(team.get("access").is_none());
+    let rooms_file: Value =
+        serde_json::from_slice(&fs::read(root.join("bot-rooms.json")).unwrap()).unwrap();
+    assert!(
+        rooms_file["rooms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|room| room.get("access").is_none())
     );
-    assert_eq!(switched.status, 200);
-    assert!(parse_body(&switched)["room"]["conversation_id"].is_null());
-
-    // Restore write so subsequent assertions see the room intact before deletion checks.
-    let restored = request_with(
-        &ctx,
-        "POST",
-        "/app/bots/rooms/save",
-        Some("1"),
-        json!({
-            "original_id": "team-room",
-            "id": "team-room",
-            "kind": "group",
-            "title": "团队群",
-            "bots": ["alpha", "beta"],
-            "lead_bot": "alpha",
-            "cwd": home,
-            "access": "write"
-        })
-        .to_string()
-        .as_bytes(),
-    );
-    assert_eq!(restored.status, 200);
-    assert_eq!(parse_body(&restored)["room"]["conversation_id"], "conv-new");
     let dm = state["rooms"]
         .as_array()
         .unwrap()
@@ -542,7 +515,7 @@ fn bot_rooms_crud_cascades_on_bot_delete_and_backfills_conversation_id() {
 }
 
 #[test]
-fn memory_overview_and_recall_work_across_private_and_shared_layers() {
+fn memory_overview_and_recall_read_the_bots_own_memory() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("data");
     let home = temp.path().join("home");
@@ -572,7 +545,7 @@ fn memory_overview_and_recall_work_across_private_and_shared_layers() {
     let empty_mem = parse_body(&request_with(
         &ctx,
         "GET",
-        "/app/bots/memory?scope=private&bot=memo",
+        "/app/bots/memory?bot=memo",
         None,
         b"",
     ));
@@ -582,48 +555,15 @@ fn memory_overview_and_recall_work_across_private_and_shared_layers() {
     );
     assert_eq!(empty_mem["profile_bytes"], 0);
     assert_eq!(empty_mem["profile_limit_bytes"], 2048);
-    assert_eq!(empty_mem["dream_needed"], false);
+    assert!(empty_mem.get("pending").is_none() && empty_mem.get("dream_needed").is_none());
     assert_eq!(empty_mem["export_prompt"], IMPORT_EXPORT_PROMPT);
 
-    let bot_dir = home.join(".agentnave-bots/memo");
-    let shared_dir = home.join(".agentnave-bots/_shared");
+    let bot_dir = home.join(".agentnave-bots").join("memo");
+    // A leftover shared folder from before ADR-0152 is never read.
+    let old_shared = home.join(".agentnave-bots").join("_shared");
     fs::create_dir_all(bot_dir.join("logs")).unwrap();
-    fs::create_dir_all(shared_dir.join("logs")).unwrap();
+    fs::create_dir_all(old_shared.join("logs")).unwrap();
     fs::write(bot_dir.join("PROFILE.md"), "核心档案\n").unwrap();
-    fs::write(
-        bot_dir.join("pending.json"),
-        json!([
-            {
-                "id": "p-1",
-                "source_bot": "memo",
-                "scope": "private",
-                "tier": "profile",
-                "action": "write",
-                "text": "待审条目",
-                "created_at": "2026-12-01T00:00:00Z",
-                "status": "pending"
-            },
-            {
-                "id": "p-2",
-                "source_bot": "memo",
-                "scope": "private",
-                "tier": "profile",
-                "action": "write",
-                "text": "已审条目",
-                "created_at": "2026-12-01T00:00:00Z",
-                "status": "approved"
-            }
-        ])
-        .to_string(),
-    )
-    .unwrap();
-    fs::write(
-        bot_dir.join("updates.json"),
-        json!([{"created_at": "2026-12-02T00:00:00Z", "summary": "首轮整理"}]).to_string(),
-    )
-    .unwrap();
-
-    // Write 30 log entries -> dream_needed becomes true.
     let mut lines = String::new();
     for i in 0..30 {
         let day = format!("{:02}", (i % 28) + 1);
@@ -636,7 +576,7 @@ fn memory_overview_and_recall_work_across_private_and_shared_layers() {
     }
     fs::write(bot_dir.join("logs/2026-12.md"), lines).unwrap();
     fs::write(
-        shared_dir.join("logs/2026-12.md"),
+        old_shared.join("logs/2026-12.md"),
         "- [2026-12-29] [f-abcdef01] Shared RUST architecture rule\n",
     )
     .unwrap();
@@ -644,7 +584,7 @@ fn memory_overview_and_recall_work_across_private_and_shared_layers() {
     let mem = parse_body(&request_with(
         &ctx,
         "GET",
-        "/app/bots/memory?scope=private&bot=memo",
+        "/app/bots/memory?bot=memo",
         None,
         b"",
     ));
@@ -655,44 +595,21 @@ fn memory_overview_and_recall_work_across_private_and_shared_layers() {
         "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     );
     assert_eq!(mem["facts"].as_array().unwrap().len(), 30);
-    assert_eq!(mem["pending"].as_array().unwrap().len(), 1);
-    assert_eq!(mem["pending"][0]["id"], "p-1");
-    assert_eq!(mem["updates"].as_array().unwrap().len(), 1);
-    assert_eq!(mem["dream_needed"], true);
 
-    // Byte threshold also triggers dream_needed even with < 30 entries.
-    fs::write(
-        shared_dir.join("logs/2026-11.md"),
-        format!("- [2026-11-01] [f-11111111] {}\n", "x".repeat(12_288)),
-    )
-    .unwrap();
-    let shared_mem = parse_body(&request_with(
-        &ctx,
-        "GET",
-        "/app/bots/memory?scope=shared",
-        None,
-        b"",
-    ));
-    assert_eq!(shared_mem["dream_needed"], true);
-
-    // Recall: case-insensitive multi-word AND matching across private and shared, sorted desc by date.
+    // Recall: case-insensitive multi-word AND matching over this Bot's own log only.
     let recall = parse_body(&request_with(
         &ctx,
         "GET",
-        "/app/bots/memory/recall?bot=memo&query=rust%20architecture&limit=5",
+        "/app/bots/memory/recall?bot=memo&query=rust%20backend&limit=5",
         None,
         b"",
     ));
     let matches = recall["matches"].as_array().unwrap();
     assert_eq!(matches.len(), 1);
-    assert_eq!(matches[0]["scope"], "shared");
-    assert_eq!(matches[0]["fact_id"], "f-abcdef01");
-
-    let recall_both = store::recall_local(&root, &home, "memo", "RUST", 10).unwrap();
-    assert_eq!(recall_both.len(), 2);
-    assert_eq!(recall_both[0]["date"], "2026-12-29");
-    assert_eq!(recall_both[0]["scope"], "shared");
-    assert_eq!(recall_both[1]["scope"], "private");
+    assert_eq!(matches[0]["fact_id"], "f-00000005");
+    assert!(matches[0].get("scope").is_none());
+    let rust = store::recall_local(&root, &home, "memo", "RUST", 10).unwrap();
+    assert_eq!(rust.len(), 1);
 }
 
 #[test]
@@ -789,8 +706,14 @@ fn private_stdio_mcp_client_supports_concurrent_calls_queueing_prompts_and_clean
 
     let state_log = temp.path().join("server.log");
     let log_path_json = serde_json::to_string(&state_log.display().to_string()).unwrap();
-    let bot_dir_json =
-        serde_json::to_string(&home.join(".agentnave-bots/alpha").display().to_string()).unwrap();
+    let bot_dir_json = serde_json::to_string(
+        &home
+            .join(".agentnave-bots")
+            .join("alpha")
+            .display()
+            .to_string(),
+    )
+    .unwrap();
     let fake_mcp = temp.path().join("fake-agentnave-mcp");
     let script = format!(
         r#"#!/usr/bin/env python3
@@ -939,25 +862,18 @@ def handle(msg):
         if args.get("action") == "fail_test":
             send({{"jsonrpc": "2.0", "id": mid, "result": {{"isError": True, "content": [{{"type": "text", "text": "simulated error"}}]}}}})
             return
-        if args.get("action") == "apply_dream":
-            prof = args.get("new_profile")
-            if prof is not None:
-                bdir = os.path.join({bot_dir_json})
-                os.makedirs(bdir, exist_ok=True)
-                with open(os.path.join(bdir, "PROFILE.md"), "w") as pf:
-                    pf.write(prof)
-            send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": {{"already_applied": False, "profile_updated": prof is not None, "forgotten": args.get("fact_ids") or [], "backup": "/tmp/backup-1"}}}}}})
-            return
-        if args.get("action") == "promote_to_shared":
-            send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": {{"result": {{"created": args.get("fact_ids") or []}}}}}}}})
+        log("memory:" + json.dumps(args, sort_keys=True))
+        if args.get("action") == "save_profile":
+            bdir = os.path.join({bot_dir_json})
+            os.makedirs(bdir, exist_ok=True)
+            with open(os.path.join(bdir, "PROFILE.md"), "w") as pf:
+                pf.write(args["new_profile"])
+            send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": {{"profile_sha": "sha-saved"}}}}}})
             return
         if args.get("action") == "start_import":
             send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": {{"invocation_id": "inv-imp-1"}}}}}})
             return
-        if args.get("action") == "start_dream":
-            send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": {{"invocation_id": "inv-drm-1", "dream_id": "dream-1", "base_profile_sha": "abc123", "backup": "/tmp/backup-2", "target_dir": {bot_dir_json}}}}}}})
-            return
-        send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": {{"item": {{"id": args.get("item_id"), "status": "approved"}}}}}}}})
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": {{}}}}}})
 
 for line in sys.stdin:
     line = line.strip()
@@ -1090,171 +1006,99 @@ log("eof_clean_exit")
     }
 
     // 5. Concurrent `bot_memory_action` works even while background `wait` is blocked!
-    let resolve_resp = parse_body(&request_with(
-        &ctx,
-        "POST",
-        "/app/bots/memory/resolve",
-        Some("1"),
-        json!({
-            "scope": "private",
-            "bot": "alpha",
-            "item_id": "p-item-1",
-            "decision": "approve"
-        })
-        .to_string()
-        .as_bytes(),
-    ));
-    assert_eq!(resolve_resp["ok"], true);
-    assert_eq!(resolve_resp["item"]["status"], "approved");
-
-    // 5b. Memory POST endpoints match exact JSON contracts.
+    // A manual save goes through `save_profile` with the sha the page read, never a Dream apply.
     let save_prof = parse_body(&request_with(
         &ctx,
         "POST",
         "/app/bots/memory/save-profile",
         Some("1"),
-        json!({ "scope": "private", "bot": "alpha", "profile": "新档案\n" })
+        json!({ "bot": "alpha", "profile": "新档案\n", "expected_profile_sha": "sha-read" })
             .to_string()
             .as_bytes(),
     ));
-    assert_eq!(save_prof["ok"], true);
-    assert_eq!(save_prof["backup"], "/tmp/backup-1");
-    assert_ne!(
-        save_prof["profile_sha"],
-        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    assert_eq!(save_prof, json!({ "ok": true, "profile_sha": "sha-saved" }));
+    assert_eq!(
+        fs::read_to_string(
+            home.join(".agentnave-bots")
+                .join("alpha")
+                .join("PROFILE.md")
+        )
+        .unwrap(),
+        "新档案\n"
     );
-
-    let promote = parse_body(&request_with(
+    let missing_sha = request_with(
         &ctx,
         "POST",
-        "/app/bots/memory/promote",
+        "/app/bots/memory/save-profile",
         Some("1"),
-        json!({ "bot": "alpha", "fact_ids": ["f-00000001"] })
+        json!({ "bot": "alpha", "profile": "x" })
             .to_string()
             .as_bytes(),
-    ));
-    assert_eq!(
-        promote,
-        json!({ "ok": true, "result": { "created": ["f-00000001"] } })
     );
+    assert_eq!(missing_sha.status, 400);
 
+    // An import writes only this Bot's private memory: the request carries no scope.
     let import = parse_body(&request_with(
         &ctx,
         "POST",
         "/app/bots/memory/import",
         Some("1"),
-        json!({ "bot": "alpha", "scope": "private", "raw_text": "- [2026-12-01] likes rust" })
+        json!({ "bot": "alpha", "scope": "shared", "raw_text": "- [2026-12-01] likes rust" })
             .to_string()
             .as_bytes(),
     ));
     assert_eq!(import, json!({ "ok": true, "invocation_id": "inv-imp-1" }));
-
-    let dream = parse_body(&request_with(
+    let calls = fs::read_to_string(&state_log).unwrap();
+    let import_call = calls
+        .lines()
+        .find(|line| line.contains("start_import"))
+        .and_then(|line| line.strip_prefix("memory:"))
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .unwrap();
+    assert!(import_call.get("scope").is_none());
+    assert_eq!(import_call["bot"], "alpha");
+    assert_eq!(import_call["wait"], false);
+    let overview = parse_body(&request_with(
         &ctx,
-        "POST",
-        "/app/bots/memory/dream",
-        Some("1"),
-        json!({ "bot": "alpha", "scope": "private" })
-            .to_string()
-            .as_bytes(),
+        "GET",
+        "/app/bots/memory?bot=alpha",
+        None,
+        b"",
     ));
-    assert_eq!(
-        dream,
-        json!({
-            "ok": true,
-            "invocation_id": "inv-drm-1",
-            "dream_id": "dream-1",
-            "base_profile_sha": "abc123",
-            "backup": "/tmp/backup-2",
-            "target_dir": home.join(".agentnave-bots").join("alpha").display().to_string()
-        })
-    );
-
-    let alpha_dir = home.join(".agentnave-bots").join("alpha");
-    // Missing expected_dir / expected_profile_sha or blank new_profile must be rejected.
-    let missing_guard = request_with(
-        &ctx,
-        "POST",
-        "/app/bots/memory/apply-dream",
-        Some("1"),
-        json!({
-            "bot": "alpha",
-            "scope": "private",
-            "fact_ids": ["f-00000002"],
-            "dream_id": "dream-1"
-        })
-        .to_string()
-        .as_bytes(),
-    );
-    assert_eq!(missing_guard.status, 400);
-
-    let blank_profile = request_with(
-        &ctx,
-        "POST",
-        "/app/bots/memory/apply-dream",
-        Some("1"),
-        json!({
-            "bot": "alpha",
-            "scope": "private",
-            "new_profile": "   ",
-            "fact_ids": ["f-00000002"],
-            "expected_dir": alpha_dir,
-            "expected_profile_sha": "abc123",
-            "dream_id": "dream-1"
-        })
-        .to_string()
-        .as_bytes(),
-    );
-    assert_eq!(blank_profile.status, 400);
-
-    // Trailing space in expected_dir must be preserved verbatim (never trimmed to match `alpha`).
-    #[cfg(unix)]
-    {
-        let trailing_space = request_with(
+    assert_eq!(overview["import_job"]["bot"], "alpha");
+    assert!(overview["import_job"].get("scope").is_none());
+    for gone in [
+        "resolve",
+        "promote",
+        "dream",
+        "apply-dream",
+        "dismiss-dream",
+    ] {
+        let resp = request_with(
             &ctx,
             "POST",
-            "/app/bots/memory/apply-dream",
+            &format!("/app/bots/memory/{gone}"),
             Some("1"),
-            json!({
-                "bot": "alpha",
-                "scope": "private",
-                "fact_ids": ["f-00000002"],
-                "expected_dir": format!("{} ", alpha_dir.display()),
-                "expected_profile_sha": "abc123",
-                "dream_id": "dream-1"
-            })
-            .to_string()
-            .as_bytes(),
+            b"{}",
         );
-        assert_eq!(trailing_space.status, 409);
+        assert_eq!(resp.status, 404, "{gone}");
     }
-
-    let apply = parse_body(&request_with(
+    let dismissed = parse_body(&request_with(
         &ctx,
         "POST",
-        "/app/bots/memory/apply-dream",
+        "/app/bots/memory/dismiss-import",
         Some("1"),
-        json!({
-            "bot": "alpha",
-            "scope": "private",
-            "fact_ids": ["f-00000002"],
-            "expected_dir": alpha_dir,
-            "expected_profile_sha": "abc123",
-            "dream_id": "dream-1"
-        })
-        .to_string()
-        .as_bytes(),
+        json!({ "bot": "alpha" }).to_string().as_bytes(),
     ));
-    assert_eq!(
-        apply,
-        json!({
-            "ok": true,
-            "already_applied": false,
-            "profile_updated": false,
-            "forgotten": ["f-00000002"],
-            "backup": "/tmp/backup-1"
-        })
-    );
+    assert_eq!(dismissed, json!({ "ok": true }));
+    let overview = parse_body(&request_with(
+        &ctx,
+        "GET",
+        "/app/bots/memory?bot=alpha",
+        None,
+        b"",
+    ));
+    assert!(overview["import_job"].is_null());
 
     // 6. Error propagation test.
     let err = runtime.call_tool(
@@ -1392,31 +1236,7 @@ fn resolve_launcher_prefers_active_launcher_then_uv_tools() {
 }
 
 #[test]
-fn parse_dream_output_requires_structured_json_and_rejects_plain_text() {
-    let fenced = super::client::parse_dream_output(
-        "整理完成：\n```json\n{\"new_profile\": \"- 精简档案\", \"forget_fact_ids\": [\"f-12345678\"], \"summary_text\": \"合并 3 条日志\"}\n```",
-    )
-    .unwrap();
-    assert_eq!(fenced.new_profile.as_deref(), Some("- 精简档案"));
-    assert_eq!(fenced.forget_fact_ids, vec!["f-12345678"]);
-    assert_eq!(fenced.summary_text.as_deref(), Some("合并 3 条日志"));
-
-    // Plain markdown or non-structured prose must never be treated as a PROFILE.md overwrite.
-    assert!(super::client::parse_dream_output("- 纯文本新档案\n").is_none());
-    assert!(super::client::parse_dream_output("{\"summary_text\": \"only summary\"}").is_none());
-    assert!(super::client::parse_dream_output("   ").is_none());
-
-    // Blank new_profile alongside forget_fact_ids normalizes to None so PROFILE.md is never wiped.
-    let forget_only = super::client::parse_dream_output(
-        "{\"new_profile\": \"\", \"forget_fact_ids\": [\"f-12345678\"]}",
-    )
-    .unwrap();
-    assert!(forget_only.new_profile.is_none());
-    assert_eq!(forget_only.forget_fact_ids, vec!["f-12345678"]);
-}
-
-#[test]
-fn store_rejects_overlapping_dirs_corrupt_rooms_on_delete_and_multibyte_log_lines() {
+fn store_derives_homes_rejects_corrupt_rooms_on_delete_and_multibyte_log_lines() {
     // 1. Multi-byte UTF-8 across byte offset 10 must never panic `parse_fact_line`.
     assert!(store::parse_fact_line("- [中文日期测试长度超过十字节] [f-12345678] text").is_none());
     assert!(store::parse_fact_line("- [2026-12-01] [f-12345678] 正常记录").is_some());
@@ -1428,30 +1248,7 @@ fn store_rejects_overlapping_dirs_corrupt_rooms_on_delete_and_multibyte_log_line
     let runtime = BotRuntime::default();
     let ctx = test_ctx(&root, &home, &runtime);
 
-    // 2. Reject filesystem root `/` and current-platform non-absolute paths (e.g. Windows drive on Unix).
-    #[cfg(unix)]
-    {
-        for bad_path in ["/", r"C:\bots\winpath"] {
-            let bad_bot = json!({
-                "id": "badpath",
-                "description": "bad",
-                "provider": "claude",
-                "account": "a1",
-                "model": "sonnet",
-                "dir": bad_path,
-            });
-            let resp = request_with(
-                &ctx,
-                "POST",
-                "/app/bots/save",
-                Some("1"),
-                bad_bot.to_string().as_bytes(),
-            );
-            assert_eq!(resp.status, 400, "bad_path={bad_path}");
-        }
-    }
-
-    // 3. Create parent bot, then verify nested child dir & case-alias dir are rejected.
+    // 2. A payload `dir` (from older pages) is ignored: every new home is `~/.agentnave-bots/<id>`.
     let parent_dir = home.join(".agentnave-bots").join("parent");
     let r1 = request_with(
         &ctx,
@@ -1464,51 +1261,13 @@ fn store_rejects_overlapping_dirs_corrupt_rooms_on_delete_and_multibyte_log_line
             "provider": "claude",
             "account": "a1",
             "model": "sonnet",
-            "dir": parent_dir,
+            "dir": "/",
         })
         .to_string()
         .as_bytes(),
     );
     assert_eq!(r1.status, 200);
-
-    let nested = request_with(
-        &ctx,
-        "POST",
-        "/app/bots/save",
-        Some("1"),
-        json!({
-            "id": "child",
-            "description": "child",
-            "provider": "claude",
-            "account": "a1",
-            "model": "sonnet",
-            "dir": parent_dir.join("nested"),
-        })
-        .to_string()
-        .as_bytes(),
-    );
-    assert_eq!(nested.status, 400);
-
-    #[cfg(any(target_os = "macos", windows))]
-    {
-        let alias = request_with(
-            &ctx,
-            "POST",
-            "/app/bots/save",
-            Some("1"),
-            json!({
-                "id": "parent-alias",
-                "description": "alias",
-                "provider": "claude",
-                "account": "a1",
-                "model": "sonnet",
-                "dir": home.join(".agentnave-bots").join("PARENT"),
-            })
-            .to_string()
-            .as_bytes(),
-        );
-        assert_eq!(alias.status, 400);
-    }
+    assert!(parent_dir.is_dir());
 
     // 4. Corrupt bot-rooms.json blocks delete_bot before mutating bots.json.
     fs::write(root.join("bot-rooms.json"), "{corrupt").unwrap();
@@ -1525,123 +1284,38 @@ fn store_rejects_overlapping_dirs_corrupt_rooms_on_delete_and_multibyte_log_line
     assert!(store::find_bot(&root, "parent").is_ok());
     assert!(parent_dir.is_dir());
 
-    // 5. Custom-dir bot uses the single canonical `_shared` directory.
+    // 5. The overview needs a Bot; there is no shared scope any more.
     fs::remove_file(root.join("bot-rooms.json")).unwrap();
-    let custom_dir = temp.path().join("elsewhere").join("custom");
-    let r2 = request_with(
-        &ctx,
-        "POST",
-        "/app/bots/save",
-        Some("1"),
-        json!({
-            "id": "custom",
-            "description": "custom dir",
-            "provider": "claude",
-            "account": "a1",
-            "model": "sonnet",
-            "dir": custom_dir,
-        })
-        .to_string()
-        .as_bytes(),
-    );
-    assert_eq!(r2.status, 200);
-    let shared_for_none = parse_body(&request_with(
+    let no_bot = request_with(&ctx, "GET", "/app/bots/memory", None, b"");
+    assert_eq!(no_bot.status, 400);
+    let own = parse_body(&request_with(
         &ctx,
         "GET",
-        "/app/bots/memory?scope=shared",
+        "/app/bots/memory?bot=parent",
         None,
         b"",
     ));
-    let shared_for_custom = parse_body(&request_with(
-        &ctx,
-        "GET",
-        "/app/bots/memory?scope=shared&bot=custom",
-        None,
-        b"",
-    ));
-    assert_eq!(shared_for_none["dir"], shared_for_custom["dir"]);
+    assert_eq!(own["dir"], parent_dir.display().to_string());
 
-    // 6. POSIX literal backslash in a custom parent directory must never alias a default bot dir.
+    // 6. A Bot root behind a symlink is rejected by read_memory_overview & recall_local.
     #[cfg(unix)]
     {
-        let victim_dir = home.join(".agentnave-bots").join("victim");
-        fs::create_dir_all(&victim_dir).unwrap();
-        let weird_parent = home.join(r".agentnave-bots\");
-        let weird_dir = weird_parent.join("victim");
-        fs::create_dir_all(&weird_dir).unwrap();
-        assert!(!store::dirs_same(&weird_dir, &victim_dir));
-        let r3 = request_with(
-            &ctx,
-            "POST",
-            "/app/bots/save",
-            Some("1"),
-            json!({
-                "id": "weird",
-                "description": "backslash parent",
-                "provider": "claude",
-                "account": "a1",
-                "model": "sonnet",
-                "dir": weird_dir,
-            })
-            .to_string()
-            .as_bytes(),
-        );
-        assert_eq!(r3.status, 200);
-        let del = parse_body(&request_with(
-            &ctx,
-            "POST",
-            "/app/bots/delete",
-            Some("1"),
-            json!({ "id": "weird", "remove_dir": true })
-                .to_string()
-                .as_bytes(),
-        ));
-        assert_eq!(del["removed_dir"], false);
-        assert!(
-            victim_dir.is_dir(),
-            "unrelated default dir must never be deleted"
-        );
-        assert!(weird_dir.is_dir());
-
-        // Symlinked ancestor directory is rejected by read_memory_overview & recall_local.
-        let outside = temp.path().join("outside-parent");
-        fs::create_dir_all(outside.join("secret-bot")).unwrap();
-        fs::write(outside.join("secret-bot").join("PROFILE.md"), "secret").unwrap();
-        let linked_root = home.join("linked-anc");
-        std::os::unix::fs::symlink(&outside, &linked_root).unwrap();
-        let linked_bot_dir = linked_root.join("secret-bot");
-        fs::write(
-            root.join("bots.json"),
-            json!({
-                "version": 1,
-                "bots": [{
-                    "id": "linkedbot",
-                    "description": "linked",
-                    "provider": "claude",
-                    "account": "a1",
-                    "model": "sonnet",
-                    "dir": linked_bot_dir
-                }]
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let mem_resp = request_with(
-            &ctx,
-            "GET",
-            "/app/bots/memory?scope=private&bot=linkedbot",
-            None,
-            b"",
-        );
+        let bots_root = home.join(".agentnave-bots");
+        let outside = temp.path().join("outside-bots");
+        fs::rename(&bots_root, &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &bots_root).unwrap();
+        let mem_resp = request_with(&ctx, "GET", "/app/bots/memory?bot=parent", None, b"");
         assert_eq!(mem_resp.status, 400);
         let rec_resp = request_with(
             &ctx,
             "GET",
-            "/app/bots/memory/recall?bot=linkedbot&query=secret",
+            "/app/bots/memory/recall?bot=parent&query=secret",
             None,
             b"",
         );
         assert_eq!(rec_resp.status, 400);
+        fs::remove_file(&bots_root).unwrap();
+        fs::rename(&outside, &bots_root).unwrap();
     }
 
     // 7. Rename that would produce duplicate room members fails BEFORE mutating bots.json.
@@ -1654,8 +1328,7 @@ fn store_rejects_overlapping_dirs_corrupt_rooms_on_delete_and_multibyte_log_line
                 "description": "old",
                 "provider": "claude",
                 "account": "a1",
-                "model": "sonnet",
-                "dir": home.join(".agentnave-bots").join("old-bot")
+                "model": "sonnet"
             }]
         })
         .to_string(),
@@ -1687,8 +1360,7 @@ fn store_rejects_overlapping_dirs_corrupt_rooms_on_delete_and_multibyte_log_line
             "description": "renamed",
             "provider": "claude",
             "account": "a1",
-            "model": "sonnet",
-            "dir": home.join(".agentnave-bots").join("old-bot")
+            "model": "sonnet"
         })
         .to_string()
         .as_bytes(),
@@ -1971,14 +1643,14 @@ fn steward_setup_toggle_rooms_delete_protection_and_offer_once() {
 
     setup["team"] = json!([]);
     assert_eq!(post(&ctx, "/app/bots/save", &setup).status, 200);
-    assert!(home.join(".agentnave-bots/steward").is_dir());
+    assert!(home.join(".agentnave-bots").join("steward").is_dir());
 
     // No ordinary bot may list the steward in its team; nothing is written for it.
     let mut teamed = ordinary_steward.clone();
     teamed["id"] = json!("teamed");
     teamed["team"] = json!([{"kind": "bot", "id": "steward"}]);
     assert_eq!(post(&ctx, "/app/bots/save", &teamed).status, 400);
-    assert!(!home.join(".agentnave-bots/teamed").exists());
+    assert!(!home.join(".agentnave-bots").join("teamed").exists());
 
     // Steward cannot be deleted.
     assert_eq!(
@@ -2055,4 +1727,175 @@ fn steward_setup_toggle_rooms_delete_protection_and_offer_once() {
         "offer_id": "offer-123"
     });
     assert_eq!(post(&ctx, "/app/bots/save", &dup_offer).status, 409);
+}
+
+fn legacy_bot(id: &str, dir: &Path) -> Value {
+    json!({
+        "id": id,
+        "description": "迁移前的 Bot",
+        "provider": "claude",
+        "account": "a1",
+        "model": "sonnet",
+        "dir": dir,
+    })
+}
+
+#[test]
+fn legacy_bot_dirs_move_to_the_fixed_bot_root_once() {
+    use super::migrate::{Outcome, legacy_dirs};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    fs::create_dir_all(&root).unwrap();
+    let moved_old = temp.path().join("old/writer");
+    fs::create_dir_all(moved_old.join("logs")).unwrap();
+    fs::write(moved_old.join("PROFILE.md"), "档案").unwrap();
+    let taken_old = temp.path().join("old/taken");
+    fs::create_dir_all(&taken_old).unwrap();
+    let taken_new = home.join(".agentnave-bots").join("taken");
+    fs::create_dir_all(&taken_new).unwrap();
+    fs::write(taken_new.join("PROFILE.md"), "已在新位置").unwrap();
+    let missing_old = temp.path().join("old/missing");
+    // The old default home already sits at the fixed place: only `dir` is dropped.
+    let in_place = home.join(".agentnave-bots").join("keeper");
+    fs::create_dir_all(&in_place).unwrap();
+    fs::write(in_place.join("PROFILE.md"), "原地").unwrap();
+    let shared = home.join(".agentnave-bots").join("_shared");
+    fs::create_dir_all(&shared).unwrap();
+    fs::write(shared.join("PROFILE.md"), "共享").unwrap();
+    let document = json!({
+        "version": 1,
+        "bots": [
+            legacy_bot("writer", &moved_old),
+            legacy_bot("taken", &taken_old),
+            legacy_bot("missing", &missing_old),
+            legacy_bot("keeper", &in_place),
+        ],
+    });
+    fs::write(root.join("bots.json"), document.to_string()).unwrap();
+
+    let outcomes = legacy_dirs(&root, &home).unwrap();
+    assert_eq!(outcomes[0], ("writer".into(), Outcome::Moved));
+    assert!(matches!(&outcomes[1], (id, Outcome::Kept(_)) if id == "taken"));
+    assert!(matches!(&outcomes[2], (id, Outcome::Kept(_)) if id == "missing"));
+    assert_eq!(outcomes[3], ("keeper".into(), Outcome::Moved));
+    assert_eq!(
+        fs::read_to_string(in_place.join("PROFILE.md")).unwrap(),
+        "原地"
+    );
+    let moved = home.join(".agentnave-bots").join("writer");
+    assert_eq!(
+        fs::read_to_string(moved.join("PROFILE.md")).unwrap(),
+        "档案"
+    );
+    assert!(moved.join("logs").is_dir() && !moved_old.exists());
+    // The new place already had a home: nothing moves, both folders and the `dir` stay.
+    assert!(taken_old.is_dir());
+    assert_eq!(
+        fs::read_to_string(taken_new.join("PROFILE.md")).unwrap(),
+        "已在新位置"
+    );
+    assert_eq!(
+        fs::read_to_string(shared.join("PROFILE.md")).unwrap(),
+        "共享"
+    );
+    let saved: Value = serde_json::from_slice(&fs::read(root.join("bots.json")).unwrap()).unwrap();
+    assert!(saved["bots"][0].get("dir").is_none());
+    assert_eq!(saved["bots"][1]["dir"], taken_old.display().to_string());
+    assert_eq!(saved["bots"][2]["dir"], missing_old.display().to_string());
+    assert!(saved["bots"][3].get("dir").is_none());
+
+    // A second start moves nothing new and keeps retrying the rest.
+    let again = legacy_dirs(&root, &home).unwrap();
+    assert_eq!(again.len(), 2);
+
+    // Until it moves, a blocked Bot's home is still its legacy `dir`.
+    let state = super::store::list_state_with(&root, &home, json!({}));
+    assert_eq!(state["bots"][1]["dir"], taken_old.display().to_string());
+    assert_eq!(state["bots"][1]["legacy_dir"], true);
+    assert_eq!(state["bots"][0]["legacy_dir"], false);
+    let overview = super::store::read_memory_overview(&root, &home, "taken").unwrap();
+    assert_eq!(overview["dir"], taken_old.display().to_string());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_legacy_move_keeps_dir_for_the_next_start() {
+    use super::migrate::{Outcome, legacy_dirs};
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    fs::create_dir_all(&root).unwrap();
+    let old = temp.path().join("old/writer");
+    fs::create_dir_all(&old).unwrap();
+    // The Bot root cannot take new entries, so the rename fails.
+    let bots = home.join(".agentnave-bots");
+    fs::create_dir_all(&bots).unwrap();
+    fs::set_permissions(&bots, fs::Permissions::from_mode(0o500)).unwrap();
+    let document = json!({"version": 1, "bots": [legacy_bot("writer", &old)]});
+    fs::write(root.join("bots.json"), document.to_string()).unwrap();
+    let before = fs::read(root.join("bots.json")).unwrap();
+
+    let outcomes = legacy_dirs(&root, &home).unwrap();
+    fs::set_permissions(&bots, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(matches!(&outcomes[0], (id, Outcome::Kept(_)) if id == "writer"));
+    assert!(old.is_dir() && !bots.join("writer").exists());
+    assert_eq!(fs::read(root.join("bots.json")).unwrap(), before);
+}
+
+#[test]
+fn a_legacy_dir_on_another_bots_fixed_home_is_never_shared_or_deleted() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    seed_clean_accounts(&root, &home);
+    // A pre-ADR-0152 rename left Bot `a` in `b`'s old folder, and its move is blocked.
+    let a_home = home.join(".agentnave-bots").join("b");
+    fs::create_dir_all(&a_home).unwrap();
+    fs::write(a_home.join("PROFILE.md"), "a 的档案").unwrap();
+    fs::create_dir_all(home.join(".agentnave-bots").join("a")).unwrap();
+    let mut relative = legacy_bot("rel", Path::new("rel/x"));
+    relative["account"] = json!("a1");
+    let document = json!({"version": 1, "bots": [legacy_bot("a", &a_home), relative]});
+    fs::write(root.join("bots.json"), document.to_string()).unwrap();
+    let runtime = BotRuntime::default();
+    let ctx = test_ctx(&root, &home, &runtime);
+
+    // Only an absolute `dir` is a home, as the service reads it.
+    let state = super::store::list_state_with(&root, &home, json!({}));
+    assert_eq!(
+        state["bots"][1]["dir"],
+        home.join(".agentnave-bots")
+            .join("rel")
+            .display()
+            .to_string()
+    );
+
+    let new_b = json!({
+        "id": "b", "description": "新 Bot", "provider": "claude", "account": "a1", "model": "sonnet"
+    });
+    assert_eq!(post(&ctx, "/app/bots/save", &new_b).status, 409);
+    assert_eq!(
+        fs::read_to_string(a_home.join("PROFILE.md")).unwrap(),
+        "a 的档案"
+    );
+
+    // Even a hand-written `b` there never takes `a`'s folder away on delete.
+    let mut doc: Value =
+        serde_json::from_slice(&fs::read(root.join("bots.json")).unwrap()).unwrap();
+    let mut plain_b = legacy_bot("b", &a_home);
+    plain_b.as_object_mut().unwrap().remove("dir");
+    doc["bots"].as_array_mut().unwrap().push(plain_b);
+    fs::write(root.join("bots.json"), doc.to_string()).unwrap();
+    let resp = post(
+        &ctx,
+        "/app/bots/delete",
+        &json!({"id": "b", "remove_dir": true}),
+    );
+    assert_eq!(resp.status, 200);
+    assert_eq!(parse_body(&resp)["removed_dir"], false);
+    assert!(a_home.join("PROFILE.md").is_file());
 }

@@ -997,29 +997,18 @@ All checks passed!
         bot("coder", "小码", "codex", "a3", "gpt-6.1-sol", "动手快的实现者"),
       ],
       rooms: [
-        { id: "dm-reviewer", kind: "direct", title: "老王", bots: ["reviewer"], lead_bot: null, cwd: null, access: "read", conversation_id: "bot-conv-dm" },
-        { id: "squad", kind: "group", title: "发版小队", bots: ["reviewer", "coder"], lead_bot: "reviewer", cwd: "/work/app", access: "write", conversation_id: "bot-conv-squad" },
+        { id: "dm-reviewer", kind: "direct", title: "老王", bots: ["reviewer"], lead_bot: null, cwd: null, conversation_id: "bot-conv-dm" },
+        { id: "squad", kind: "group", title: "发版小队", bots: ["reviewer", "coder"], lead_bot: "reviewer", cwd: "/work/app", conversation_id: "bot-conv-squad" },
       ],
       memory: {
-        _shared: {
-          profile: "- 回复用中文\n",
-          facts: [{ date: "2026-12-01", fact_id: "f-0a1b2c3d", text: "发版只走自动流程", file: "logs/2026-12.md" }],
-          pending: [{ id: "p-shared-1", source_bot: "coder", scope: "shared", tier: "log", action: "write", text: "测试默认用 fake executable", created_at: minutesAgo(90), status: "pending" }],
-          updates: [],
-        },
         reviewer: {
           profile: "- 偏好小而完整的改动\n",
           facts: [
             { date: "2026-12-05", fact_id: "f-1111aaaa", text: "评审先看失败路径", file: "logs/2026-12.md" },
             { date: "2026-12-03", fact_id: "f-2222bbbb", text: "不为单一变化新建测试框架", file: "logs/2026-12.md" },
           ],
-          pending: [
-            { id: "p-rev-1", source_bot: "reviewer", scope: "private", tier: "profile", action: "write", text: "结论放第一句", created_at: minutesAgo(40), status: "pending" },
-            { id: "p-rev-2", source_bot: "reviewer", scope: "private", tier: "log", action: "forget", text: "旧的评审清单", created_at: minutesAgo(30), status: "pending" },
-          ],
-          updates: [{ created_at: minutesAgo(3000), summary: "合并了 4 条重复记录", dream_id: "dream-1" }],
         },
-        coder: { profile: "", facts: [], pending: [], updates: [] },
+        coder: { profile: "", facts: [] },
       },
       runtime: {
         "dm-reviewer": runtime("dm-reviewer", "bot-conv-dm"),
@@ -1045,17 +1034,15 @@ All checks passed!
   try { mockBots = JSON.parse(sessionStorage.getItem(BOT_STORE)); } catch { /* storage may be unavailable */ }
   mockBots ||= seedBots();
   const keepBots = () => { try { sessionStorage.setItem(BOT_STORE, JSON.stringify(mockBots)); } catch { /* storage may be unavailable */ } };
-  const pendingIn = (key) => (mockBots.memory[key]?.pending || []).filter((p) => p.status === "pending").length;
-  const memoryOf = (key) => (mockBots.memory[key] ||= { profile: "", facts: [], pending: [], updates: [] });
+  const memoryOf = (key) => (mockBots.memory[key] ||= { profile: "", facts: [] });
   const botsView = () => structuredClone({
-    preview: q.has("preview"), default_bots_root: "/Users/preview/.agentnave-bots", bots_error: null, rooms_error: null,
+    preview: q.has("preview"), bots_root: "/Users/preview/.agentnave-bots", bots_error: null, rooms_error: null,
     clean_accounts: q.has("noclean") ? [] : [
       { id: "c1", provider: "claude", label: "干净 Claude", dir: "/Users/preview/.agentnave-accounts/claude/c1" },
       { id: "a3", provider: "codex", label: "干净 Codex", dir: "/Users/preview/.agentnave-accounts/codex/a3" },
     ],
     models_by_provider: { claude: ["claude-opus-5-5", "claude-sonnet-5-5"], codex: ["gpt-6.1-sol", "gpt-5.4-turbo"], antigravity: ["gemini-4-argon-high"] },
-    bots: mockBots.bots.map((bot) => ({ ...bot, pending_count: pendingIn(bot.id), dream_needed: bot.id === "reviewer" })),
-    shared_pending_count: pendingIn("_shared"), shared_dream_needed: false,
+    bots: mockBots.bots,
     rooms: mockBots.rooms,
   });
 
@@ -1096,20 +1083,18 @@ All checks passed!
     const url = new URL(path, "http://mock");
     if (url.pathname === "/app/bots") return botsView();
     if (url.pathname === "/app/bots/rooms/runtime") return structuredClone({ preview: q.has("preview"), rooms: mockBots.runtime });
-    const scope = url.searchParams.get("scope"), bot = url.searchParams.get("bot");
+    const bot = url.searchParams.get("bot");
     if (url.pathname === "/app/bots/memory") {
-      const memory = memoryOf(scope === "shared" ? "_shared" : bot);
+      const memory = memoryOf(bot);
       return structuredClone({
-        scope, bot, dir: `/Users/preview/.agentnave-bots/${bot || "_shared"}`, profile: memory.profile, profile_sha: `sha-${memory.profile.length}`,
-        profile_bytes: new TextEncoder().encode(memory.profile).length, profile_limit_bytes: 4096, facts: memory.facts, pending: memory.pending,
-        updates: memory.updates, dream_needed: bot === "reviewer" && scope === "private",
+        bot, dir: `/Users/preview/.agentnave-bots/${bot}`, profile: memory.profile, profile_sha: `sha-${memory.profile.length}`,
+        profile_bytes: new TextEncoder().encode(memory.profile).length, profile_limit_bytes: 4096, facts: memory.facts, import_job: null,
         export_prompt: "Export durable facts about me in these five Markdown sections.\n\n## Instructions\n## Identity\n## Career\n## Projects\n## Preferences\n\nOmit credentials, payment card numbers, and any other secrets.",
       });
     }
     if (url.pathname === "/app/bots/memory/recall") {
       const query = String(url.searchParams.get("query") || "").toLowerCase();
-      const matches = [["private", bot], ["shared", "_shared"]].flatMap(([layer, key]) => memoryOf(key).facts
-        .filter((f) => f.text.toLowerCase().includes(query)).map(({ date, fact_id, text }) => ({ scope: layer, date, fact_id, text })));
+      const matches = memoryOf(bot).facts.filter((f) => f.text.toLowerCase().includes(query)).map(({ date, fact_id, text }) => ({ date, fact_id, text }));
       return { matches };
     }
     throw Object.assign(new Error("404"), { status: 404 });
@@ -1117,13 +1102,13 @@ All checks passed!
 
   function botPost(path, body) {
     if (q.has("preview")) throw Object.assign(new Error("预览版只读，不能修改 Bot 数据"), { status: 403 });
-    const memory = () => memoryOf(body.scope === "shared" ? "_shared" : body.bot);
+    const memory = () => memoryOf(body.bot);
     const runtime = () => structuredClone(mockBots.runtime[body.room_id]);
     const result = (() => {
       if (path === "/app/bots/save") {
         const { original_id, ...fields } = body;
         const at = mockBots.bots.findIndex((b) => b.id === (original_id || body.id));
-        const bot = { persona_filename: body.provider === "claude" ? "CLAUDE.md" : "AGENTS.md", dir_exists: true, ...mockBots.bots[at], effort: null, name: null, ...fields };
+        const bot = { persona_filename: body.provider === "claude" ? "CLAUDE.md" : "AGENTS.md", dir_exists: true, ...mockBots.bots[at], effort: null, name: null, ...fields, dir: `/Users/preview/.agentnave-bots/${body.id}` };
         if (at >= 0) mockBots.bots[at] = bot;
         else mockBots.bots.push(bot);
         return { ok: true, bot };
@@ -1136,7 +1121,7 @@ All checks passed!
       if (path === "/app/bots/rooms/save") {
         const { original_id, ...fields } = body;
         const at = mockBots.rooms.findIndex((r) => r.id === (original_id || body.id));
-        const room = { lead_bot: null, cwd: null, access: "read", conversation_id: mockBots.rooms[at]?.conversation_id || null, ...fields };
+        const room = { lead_bot: null, cwd: null, conversation_id: mockBots.rooms[at]?.conversation_id || null, ...fields };
         if (at >= 0) mockBots.rooms[at] = room;
         else mockBots.rooms.push(room);
         mockBots.runtime[room.id] ||= { room_id: room.id, conversation_id: room.conversation_id, active_round_id: null, running: false, seat_stages: {}, queued_messages: [], pending_prompts: [], last_error: null };
@@ -1150,25 +1135,10 @@ All checks passed!
       if (path === "/app/bots/terminal") return { session: { id: 2 } };
       if (path === "/app/bots/memory/save-profile") {
         memory().profile = body.profile;
-        return { ok: true, profile_sha: `sha-${body.profile.length}`, backup: null };
-      }
-      if (path === "/app/bots/memory/resolve") {
-        const item = memory().pending.find((p) => p.id === body.item_id);
-        if (!item) throw new Error("没有这条待审记忆");
-        item.status = body.decision === "approve" ? "approved" : "rejected";
-        return { ok: true, item };
-      }
-      if (path === "/app/bots/memory/promote") {
-        const facts = memoryOf(body.bot).facts.filter((f) => body.fact_ids.includes(f.fact_id));
-        memoryOf("_shared").facts.push(...facts);
-        return { ok: true, result: { created: facts.map((f) => f.fact_id), already_in_shared: [], skipped_sensitive: [], missing: [] } };
+        return { ok: true, profile_sha: `sha-${body.profile.length}` };
       }
       if (path === "/app/bots/memory/import") return { ok: true, invocation_id: "mock-import" };
-      if (path === "/app/bots/memory/dream") {
-        memory().updates.push({ created_at: new Date().toISOString(), summary: "预览：整理任务已开始", dream_id: `dream-${Date.now()}` });
-        return { ok: true, invocation_id: "mock-dream", dream_id: "dream-mock", base_profile_sha: "sha", backup: null };
-      }
-      if (path === "/app/bots/memory/apply-dream") return { ok: true, already_applied: false, profile_updated: false, forgotten: [], backup: null };
+      if (path === "/app/bots/memory/dismiss-import") return { ok: true };
       const state = mockBots.runtime[body.room_id];
       if (path === "/app/bots/rooms/send") {
         const room = mockBots.rooms.find((r) => r.id === body.room_id);
@@ -1399,7 +1369,7 @@ All checks passed!
     if (!match) return path;
     const params = new URLSearchParams(location.search);
     params.set("page", match[1]);
-    for (const key of ["group", "botRoom", "draft"]) params.delete(key);
+    for (const key of ["group", "botRoom"]) params.delete(key);
     for (const [key, value] of new URLSearchParams(match[3] || "")) params.set(key, value);
     if (match[1] === "chat" && match[2]) params.set("group", decodeURIComponent(match[2]));
     return `preview.html?${params}${match[4] || ""}`;
@@ -1513,6 +1483,18 @@ All checks passed!
     error: null,
   });
   let mockRetentionDays = null;
+  let mockMemory = { root: null, apps: { claude: true, grok: true, codex: true } };
+  const memoryView = () => ({
+    root: mockMemory.root || "/Users/preview/.agentnave-memory",
+    configured_root: mockMemory.root,
+    apps: structuredClone(mockMemory.apps),
+    bosses: [
+      { keys: ["claude", "grok"], labels: ["Claude", "Grok"], ids: ["claude", "grok"], mark: "claude", enabled: mockMemory.apps.claude !== false },
+      { keys: ["codex"], labels: ["Codex"], ids: ["codex"], mark: "codex", enabled: mockMemory.apps.codex !== false },
+    ],
+    error: null,
+    memory_error: null,
+  });
   let mockVoiceCacheBytes = 14820352, mockPlayer = null;
   const mockVoice = {
     enabled: true,
@@ -1742,7 +1724,9 @@ All checks passed!
       const provider = new URLSearchParams(path.split("?")[1]).get("provider");
       return { provider, models: (mockDecisionModels[provider] || []).map((id) => ({ id, name: id })) };
     }
-    if (path === "/app/settings") return { settings: { version: 1, max_running: 8, history_retention_days: mockRetentionDays, account_concurrency: {}, scorer: { default_source: null, allowed_dirs: [] } } };
+    if (path === "/app/memory") return memoryView();
+    if (path === "/app/memory/l0") return { root: mockMemory.root || "/Users/preview/.agentnave-memory", text: "# 身份\n- [stated] Tim，无机检测工程师\n\n# 偏好\n- [stated] 默认使用中文回复\n- [stated] 回复先给结论" };
+    if (path === "/app/settings") return { settings: { version: 1, max_running: 8, history_retention_days: mockRetentionDays, account_concurrency: {}, scorer: { default_source: null, allowed_dirs: [] }, memory: structuredClone(mockMemory) } };
     if (path === "/app/preferences") return preferencesView();
     if (path === "/app/characters" || path === "/avatars/avatar-settings" || path === "/app/video-packs") return {};
     if (path === "/app/storage") return { path: "/preview/.agentnave", bytes: 48234496, retention_days: mockRetentionDays };
@@ -1912,7 +1896,17 @@ All checks passed!
     if (path === "/app/settings") {
       if (q.has("preview")) throw Object.assign(new Error("预览版不修改正式数据"), { status: 403 });
       if (Object.hasOwn(body, "history_retention_days")) mockRetentionDays = body.history_retention_days;
-      return { settings: { version: 1, max_running: 8, history_retention_days: mockRetentionDays, account_concurrency: {}, scorer: body.scorer || { default_source: null, allowed_dirs: [] } } };
+      if (body.memory && typeof body.memory === "object") mockMemory = structuredClone(body.memory);
+      return { settings: { version: 1, max_running: 8, history_retention_days: mockRetentionDays, account_concurrency: {}, scorer: body.scorer || { default_source: null, allowed_dirs: [] }, memory: structuredClone(mockMemory) } };
+    }
+    if (path === "/app/memory/pick") {
+      if (q.has("preview")) throw Object.assign(new Error("预览版不修改正式数据"), { status: 403 });
+      return { path: null };
+    }
+    if (path === "/app/memory/relocate") {
+      if (q.has("preview")) throw Object.assign(new Error("预览版不修改正式数据"), { status: 403 });
+      if (body.target) mockMemory.root = body.target;
+      return { ok: true, root: mockMemory.root, copied_files: 0, failures: [] };
     }
     if (path === "/app/settings/scorer/pick") {
       if (q.has("preview")) throw Object.assign(new Error("预览版不修改正式数据"), { status: 403 });

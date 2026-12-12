@@ -26,6 +26,7 @@ from agentnave.core import (
     _MAX_STDOUT_BYTES,  # pyright: ignore[reportPrivateUsage]
     _RETRY_STALL_QUIET_SECONDS,  # pyright: ignore[reportPrivateUsage]
     _RETRY_STALL_SECONDS,  # pyright: ignore[reportPrivateUsage]
+    HANDED_OUT_INSTRUCTIONS,
     NO_QUESTIONS_INSTRUCTIONS,
     QUESTIONS_ALLOWED_INSTRUCTIONS,
     READ_ONLY_INSTRUCTIONS,
@@ -2108,6 +2109,38 @@ def test_prepare_appends_extra_instructions_after_read_only_rules(
     assert readonly.stdin is not None
     ro_prefix = readonly.stdin.decode("utf-8").split(TASK_SEPARATOR, 1)[0]
     assert ro_prefix.index(READ_ONLY_INSTRUCTIONS) < ro_prefix.index("Extra rule.")
+
+
+def test_handed_out_note_and_no_shared_memory_block(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    exe = bin_dir / ("claude.cmd" if os.name == "nt" else "claude")
+    exe.write_text("#!/bin/sh\n", encoding="utf-8")
+    exe.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    manager = InvocationManager()
+
+    def prefix(request: InvocationRequest) -> str:
+        stdin = manager.prepare(request).stdin
+        assert stdin is not None
+        return stdin.decode("utf-8").split(TASK_SEPARATOR, 1)[0]
+
+    handed = prefix(InvocationRequest("claude", "task", tmp_path))
+    assert HANDED_OUT_INSTRUCTIONS in handed and "<user_memory>" not in handed
+    direct = prefix(
+        InvocationRequest(
+            "claude",
+            "hi",
+            tmp_path,
+            user_direct=True,
+            bot_context="<bot_materials>x</bot_materials>",
+        )
+    )
+    # The user's shared memory sits in the account's global rules; a run never carries it.
+    assert HANDED_OUT_INSTRUCTIONS not in direct and "<user_memory>" not in direct
+    assert "<bot_materials>x</bot_materials>" in direct
 
 
 @pytest.mark.asyncio

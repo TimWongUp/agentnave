@@ -8,7 +8,6 @@
       "provider": "claude",
       "account": "clean-claude",
       "model": "sonnet",
-      "dir": "/tmp/bots/writer",
       "team": [
         {
           "kind": "bot",

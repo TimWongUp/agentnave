@@ -209,7 +209,6 @@ def _setup(
                 "provider": "claude",
                 "account": "claude-clean",
                 "model": "claude-sonnet-4-6",
-                "dir": str(bot_dir),
                 "team": team,
             }
         )
@@ -242,6 +241,16 @@ def _setup(
     work = tmp_path / "work"
     work.mkdir()
     return trace, data_dir, work
+
+
+def _move_memory_root(data: Path, root: Path) -> None:
+    """Point settings.json at another memory root, as the App does after moving it."""
+    path = data / "settings.json"
+    settings: dict[str, Any] = (
+        json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"version": 1}
+    )
+    settings["memory"] = {"root": str(root)}
+    path.write_text(json.dumps(settings), encoding="utf-8")
 
 
 @pytest.fixture
@@ -699,7 +708,6 @@ async def test_bot_room_seat_dispatches_and_wakes_within_its_round(
                         "title": "单聊 lead",
                         "bots": ["lead"],
                         "cwd": str(work),
-                        "access": "read",
                     }
                 ],
             }
@@ -733,6 +741,44 @@ async def test_bot_room_seat_dispatches_and_wakes_within_its_round(
         assert view["round"]["seats"][0]["invocation_id"] == seat_run  # pyright: ignore[reportIndexIssue]
         answers = [m for m in view["messages"] if m["kind"] == "answer"]  # pyright: ignore[reportIndexIssue, reportUnknownVariableType]
         assert [m["invocation_id"] for m in answers] == [seat_run]  # pyright: ignore[reportUnknownVariableType]
+
+
+@pytest.mark.asyncio
+async def test_room_turns_write_no_general_memory_and_only_woken_turns_are_handed_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trace, data, work = _setup(tmp_path, monkeypatch)
+    _write_room(data, work)
+    monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
+    memory = tmp_path / ".agentnave-memory"
+
+    async def say(plan: dict[str, Any], session: str) -> None:
+        result = await client.call_tool(
+            "run_bot_room",
+            {
+                "room_id": "dm-lead",
+                "prompt": _plan(plan),
+                "wait": True,
+                "manager_session_id": session,
+            },
+        )
+        assert not result.is_error, result.content
+
+    async with Client(mcp) as client:
+        # Woken by its child's results, the turn is no longer the user's: it gets the note.
+        await say(
+            {"dispatch": [{"target": "solo"}], "then": {"reply": "记忆[全局]：叫醒轮的事"}},
+            "tray-wake",
+        )
+        first, woken = _one(trace, "lead"), _one(trace, "lead", woken=True)
+        assert "not a conversation with me" not in first["head"]
+        assert "not a conversation with me" in woken["head"]
+        assert "not a conversation with me" in _one(trace, "solo")["head"]
+        # Even the user's own turn: the service writes no general memory (ADR-0152); the Bot
+        # edits the memory pages itself.
+        await say({"reply": "记忆[全局]：用户轮的事"}, "tray-user")
+        assert not (memory / "inbox.md").exists()
+        assert list(memory.rglob("*.md")) == []
 
 
 def test_team_seats_resolve_from_app_seat_files_never_t3(
@@ -832,11 +878,11 @@ def _relay_idle_sync(conversations: Any) -> bool:
 
 
 @pytest.mark.asyncio
-async def test_write_room_seat_counts_as_a_writer_for_its_children(
+async def test_room_seat_counts_as_a_writer_for_its_children(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtimes: list[mcp_runtime.Runtime]
 ) -> None:
     trace, data, work = _setup(tmp_path, monkeypatch)
-    _write_room(data, work, access="write")
+    _write_room(data, work)
     monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
     async with Client(mcp) as client:
         result = await client.call_tool(
@@ -856,7 +902,7 @@ async def test_write_room_seat_counts_as_a_writer_for_its_children(
         assert runtimes[-1].conversations.collab.delegation._nodes == {}  # pyright: ignore[reportPrivateUsage]
 
 
-def _write_room(data: Path, work: Path, *, access: str = "read") -> None:
+def _write_room(data: Path, work: Path) -> None:
     (data / "bot-rooms.json").write_text(
         json.dumps(
             {
@@ -868,7 +914,6 @@ def _write_room(data: Path, work: Path, *, access: str = "read") -> None:
                         "title": "单聊 lead",
                         "bots": ["lead"],
                         "cwd": str(work),
-                        "access": access,
                     }
                 ],
             }
@@ -1277,8 +1322,8 @@ def test_roster_lists_configured_seats_of_every_kind_and_drops_deleted_ones(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("edit", ["shared_profile", "team_description", "relocate_bot"])
-async def test_wake_up_refreshes_shared_profile_and_team_but_respects_original_dir_scope(
+@pytest.mark.parametrize("edit", ["private_profile", "team_description", "relocate_bot"])
+async def test_wake_up_refreshes_profile_and_team_but_respects_original_dir_scope(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtimes: list[Any], edit: str
 ) -> None:
     trace, data, work = _setup(tmp_path, monkeypatch)
@@ -1290,10 +1335,9 @@ async def test_wake_up_refreshes_shared_profile_and_team_but_respects_original_d
             work,
         )
         await _until(lambda: any(line["me"] == "solo" for line in _traces(trace)))
-        if edit == "shared_profile":
-            shared = tmp_path / ".agentnave-bots" / "_shared"
-            shared.mkdir(exist_ok=True)
-            (shared / "PROFILE.md").write_text("REFRESH_PROBE", encoding="utf-8")
+        if edit == "private_profile":
+            lead_home = tmp_path / ".agentnave-bots" / "lead"
+            (lead_home / "PROFILE.md").write_text("REFRESH_PROBE", encoding="utf-8")
         else:
             config = data / "bots.json"
             document = json.loads(config.read_text(encoding="utf-8"))
@@ -1301,10 +1345,10 @@ async def test_wake_up_refreshes_shared_profile_and_team_but_respects_original_d
             if edit == "team_description":
                 next(m for m in lead["team"] if m["id"] == "solo")["description"] = "REFRESH_PROBE"
             else:
-                new_dir = tmp_path / ".agentnave-bots" / "relocated-lead"
+                new_dir = tmp_path / "relocated" / "bots" / "lead"
                 new_dir.mkdir(parents=True)
                 (new_dir / "PROFILE.md").write_text("REFRESH_PROBE", encoding="utf-8")
-                lead["dir"] = str(new_dir)
+                _move_memory_root(data, tmp_path / "relocated")
             config.write_text(json.dumps(document), encoding="utf-8")
         done = await runtimes[-1].conversations.manager.wait(parent)
         assert done is not None and done.status is InvocationStatus.SUCCEEDED
@@ -1345,10 +1389,9 @@ async def test_consecutive_wake_relocation_does_not_resurrect_removed_team_membe
 
         # Second sleep: once wake #1 dispatches explore, relocate lead's dir before wake #2.
         await _until(lambda: any(line["me"] == "seat" for line in _traces(trace)))
-        new_dir = tmp_path / ".agentnave-bots" / "relocated-lead-2"
+        new_dir = tmp_path / "relocated-2" / "bots" / "lead"
         new_dir.mkdir(parents=True)
-        lead["dir"] = str(new_dir)
-        config.write_text(json.dumps(document), encoding="utf-8")
+        _move_memory_root(data, tmp_path / "relocated-2")
 
         done = await runtimes[-1].conversations.manager.wait(parent)
         assert done is not None and done.status is InvocationStatus.SUCCEEDED
@@ -1370,11 +1413,6 @@ def test_steward_auto_roster_excludes_self_and_seats_and_respects_enabled(tmp_pa
 
     data = tmp_path / "data"
     data.mkdir()
-    steward_dir = tmp_path / "steward"
-    alpha_dir = tmp_path / "alpha"
-    beta_dir = tmp_path / "beta"
-    for d in (steward_dir, alpha_dir, beta_dir):
-        d.mkdir()
     steward = BotConfig(
         id="steward",
         name="总管",
@@ -1382,7 +1420,6 @@ def test_steward_auto_roster_excludes_self_and_seats_and_respects_enabled(tmp_pa
         provider="claude",
         account="c1",
         model="sonnet",
-        dir=str(steward_dir),
     )
     bots_doc = {
         "version": 1,
@@ -1396,7 +1433,6 @@ def test_steward_auto_roster_excludes_self_and_seats_and_respects_enabled(tmp_pa
                 "provider": "claude",
                 "account": "c1",
                 "model": "sonnet",
-                "dir": str(alpha_dir),
             },
             {
                 "id": "beta",
@@ -1404,7 +1440,6 @@ def test_steward_auto_roster_excludes_self_and_seats_and_respects_enabled(tmp_pa
                 "provider": "claude",
                 "account": "c1",
                 "model": "sonnet",
-                "dir": str(beta_dir),
             },
         ],
     }

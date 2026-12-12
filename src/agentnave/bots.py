@@ -7,28 +7,29 @@ import re
 import sys
 from html import escape
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Annotated, Literal
+from typing import Annotated, Literal, cast
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from agentnave import accounts
 from agentnave.accounts import Account, AccountsFile
-from agentnave.members import _read_app_file, data_root  # pyright: ignore[reportPrivateUsage]
+from agentnave.members import (
+    _read_app_file,  # pyright: ignore[reportPrivateUsage]
+    data_root,
+    read_memory_settings,
+)
 
 DEFAULT_PROFILE_LIMIT_BYTES = 4096
 DEFAULT_LOG_WINDOW_BYTES = 4096
 MAX_MEMORY_LIMIT_BYTES = 65536
 MAX_IMPORT_CHARS = 100_000
-DEFAULT_DREAM_LOG_ENTRIES = 30
-DEFAULT_DREAM_LOG_BYTES = 12288
-SHARED_DIR_NAME = "_shared"
+BOTS_DIR_NAME = "bots"
 STEWARD_BOT_ID = "steward"
 STEWARD_DEFAULT_NAME = "总管"
 MAX_PROPOSE_PERSONA_BYTES = 8192
-_SHARED_LOG_WINDOW_BYTES = 2048
 _SLUG = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _SEAT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
-_RESERVED = {SHARED_DIR_NAME, "all", "everyone", STEWARD_BOT_ID}
+_RESERVED = {"all", "everyone", STEWARD_BOT_ID}
 _WINDOWS_DRIVE = re.compile(r"[A-Za-z]:[/\\]")
 
 STEWARD_BUILTIN_INSTRUCTIONS = (
@@ -38,7 +39,7 @@ STEWARD_BUILTIN_INSTRUCTIONS = (
     "原语输出一张「新建 Bot」提议卡（只出提议卡，不直接落盘；最终由用户在卡片上点创建、编辑或忽略）。\n"
     "2. 按名单转交：把具体专项工作用 `dispatch` 单向派给下方团队名单里合适的 Bot，不要自己替专项 "
     "Bot 干活；团队名单自动等于除总管外的全部 Bot（不含工位）。\n"
-    "3. 答疑：解答 Bot 怎么用、人设与双层记忆怎么审阅和管理。\n"
+    "3. 答疑：解答 Bot 怎么用、人设与记忆怎么查看和管理。\n"
     "始终用用户消息（kind=task 的 text）所用的语言回复，不跟随外层说明文字的语言。"
 )
 
@@ -94,7 +95,6 @@ validate_short_text = _short_text
 type Slug = Annotated[str, AfterValidator(_slug)]
 type BotId = Annotated[str, AfterValidator(_bot_id)]
 type Nonblank = Annotated[str, AfterValidator(_nonblank)]
-type AbsolutePath = Annotated[str, AfterValidator(_absolute)]
 type MemoryLimit = Annotated[int, Field(ge=512, le=MAX_MEMORY_LIMIT_BYTES)]
 
 
@@ -142,11 +142,22 @@ class BotConfig(_BotDocument):
     account: Nonblank
     model: Nonblank
     effort: str | None = None
-    dir: AbsolutePath
     profile_limit_bytes: MemoryLimit | None = None
     log_window_bytes: MemoryLimit | None = None
     references: list[Nonblank] = Field(default_factory=list, max_length=32)
     team: list[BotTeamMember] = Field(default_factory=lambda: list[BotTeamMember](), max_length=32)
+    # A pre-ADR-0152 home the App has not moved to ~/.agentnave-bots/<id> yet: until it does,
+    # this folder stays the Bot's home (ADR-0152 §1).
+    dir: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def drop_legacy_fields(cls, value: object) -> object:
+        # The per-Bot `memory` switch ADR-0152 dropped is read and ignored.
+        if not isinstance(value, dict):
+            return value
+        fields = cast(dict[str, object], value)
+        return {key: item for key, item in fields.items() if key != "memory"}
 
     @field_validator("description")
     @classmethod
@@ -167,27 +178,17 @@ class BotConfig(_BotDocument):
             seen.add(key)
         return self
 
+    def legacy_dir(self) -> Path | None:
+        """The pre-ADR-0152 `dir` until the App moves it; only an absolute path counts, the same
+        as the tray reads it."""
+        if self.dir and Path(self.dir).is_absolute():
+            return Path(self.dir)
+        return None
+
     def local_dir(self) -> Path:
-        path = Path(self.dir)
-        if not path.is_absolute():
-            raise ValueError(f"Bot {self.id!r} directory is not absolute on this platform")
-        return path
-
-
-def dir_key(value: str) -> str:
-    """Platform-neutral normalized directory key for cross-end duplicate detection."""
-    parts = _path_segments(value)
-    if _WINDOWS_DRIVE.match(value):
-        return f"{value[0].lower()}:/" + "/".join(p.lower() for p in parts)
-    return "/" + "/".join(parts)
-
-
-_dir_key = dir_key
-
-
-def _dir_leaf(value: str) -> str:
-    parts = _path_segments(value)
-    return parts[-1] if parts else ""
+        """This Bot's home: its legacy `dir` until the App moves it, else ~/.agentnave-bots/<id>,
+        outside the memory root (ADR-0152)."""
+        return self.legacy_dir() or default_bots_root() / self.id
 
 
 class BotsFile(_VersionedDocument):
@@ -198,14 +199,6 @@ class BotsFile(_VersionedDocument):
     def unique_ids(self) -> BotsFile:
         if len({bot.id for bot in self.bots}) != len(self.bots):
             raise ValueError("bot ids must be unique")
-        seen_dirs: set[str] = set()
-        for bot in self.bots:
-            if _dir_leaf(bot.dir).lower() == SHARED_DIR_NAME:
-                raise ValueError(f"bot {bot.id!r} dir must not use reserved {SHARED_DIR_NAME!r}")
-            key = _dir_key(bot.dir)
-            if key in seen_dirs:
-                raise ValueError("each bot must use a distinct dir")
-            seen_dirs.add(key)
         return self
 
 
@@ -216,7 +209,15 @@ class BotRoomConfig(_BotDocument):
     bots: list[Nonblank]
     lead_bot: str | None = None
     cwd: str | None = None
-    access: Literal["read", "write"] = "read"
+
+    @model_validator(mode="before")
+    @classmethod
+    def drop_legacy_access(cls, value: object) -> object:
+        # Rooms have no read/write setting since ADR-0152; an older file's `access` is ignored.
+        if not isinstance(value, dict):
+            return value
+        fields = cast(dict[str, object], value)
+        return {key: item for key, item in fields.items() if key != "access"}
 
     @field_validator("title")
     @classmethod
@@ -433,9 +434,21 @@ def default_bots_root(home: Path | None = None) -> Path:
     return (home if home is not None else Path.home()) / ".agentnave-bots"
 
 
-def default_shared_dir(bot: BotConfig | None = None, *, home: Path | None = None) -> Path:
-    del bot
-    return default_bots_root(home) / SHARED_DIR_NAME
+def default_memory_root(home: Path | None = None) -> Path:
+    return (home if home is not None else Path.home()) / ".agentnave-memory"
+
+
+def memory_root(root: Path | None = None) -> Path:
+    """The memory root from `memory.root` in settings.json under data root `root` (the process
+    one by default), else `~/.agentnave-memory` (ADR-0152). As in the App, a missing or broken
+    file or `memory` section, a null root and one not absolute on this platform all mean the
+    default; this never raises."""
+    try:
+        saved = read_memory_settings(root).root
+    except ValueError:
+        saved = None
+    path = Path(saved) if saved is not None else None
+    return path if path is not None and path.is_absolute() else default_memory_root()
 
 
 def same_local_path(a: Path | str, b: Path | str) -> bool:
@@ -505,27 +518,24 @@ def build_bot_context(
     bot: BotConfig,
     *,
     persona_filename: str | None,
-    shared_dir: Path | None = None,
-    include_memory_hint: bool = True,
     worker_command: str | None = None,
     team_entries: tuple[tuple[str, str, str, str], ...] = (),
     allow_ask: bool = True,
     allow_propose_bot: bool = False,
 ) -> str:
-    """Persona and memory materials, then the controlled channel command written once: memory
-    recall, dispatch to the team (with team_entries) and the worker subcommands."""
+    """Persona and private memory materials, then the controlled channel command written once:
+    memory recall, dispatch to the team (with team_entries) and the worker subcommands. The
+    user's general memory is not carried here or with the request: its resident block lives in
+    the clean account's global rules (ADR-0152)."""
     private = bot.local_dir()
-    shared = shared_dir if shared_dir is not None else default_shared_dir(bot)
     materials = (
         ("persona", _material(private, persona_filename) if persona_filename else ""),
-        ("shared_profile", _material(shared, "PROFILE.md", DEFAULT_PROFILE_LIMIT_BYTES)),
         (
             "private_profile",
             _material(
                 private, "PROFILE.md", bot.profile_limit_bytes or DEFAULT_PROFILE_LIMIT_BYTES
             ),
         ),
-        ("shared_logs", _recent_logs(shared, _SHARED_LOG_WINDOW_BYTES)),
         ("private_logs", _recent_logs(private, bot.log_window_bytes or DEFAULT_LOG_WINDOW_BYTES)),
         ("references", "\n".join(f"- {reference}" for reference in bot.references)),
     )
@@ -548,13 +558,11 @@ def build_bot_context(
         f"<{tag}>\n{escape(body, quote=False)}\n</{tag}>" for tag, body in materials if body
     )
     blocks.append("</bot_materials>")
-    if include_memory_hint:
-        blocks.append(
-            "要记住新信息时，在回复最开头单独起行写 `记忆：内容`（直接记进你自己的日志）；冒号前"
-            "可加标签：`[档案]` 改你的档案、`[全局]` 提给所有 bot 共享、`[忘记]` 删旧记忆（写原"
-            "内容或 `fact_id`），带标签的条目均进待审队列、用户批准后生效，例："
-            "`记忆[全局][档案]：…`。没有要记的就不写。"
-        )
+    blocks.append(
+        "要记住新信息时，在回复最开头单独起行写 `记忆：内容`（记进你自己的日志）；冒号前"
+        "可加标签：`[档案]` 改你的档案、`[忘记]` 删旧记忆（写原内容或 `fact_id`）。写入立即"
+        "生效，记成你在任务里学到的，不要写成「用户说的」。没有要记的就不写。"
+    )
     dispatching = bool(worker_command and team_entries)
     if worker_command:
         windows_note = "（cmd.exe 下去掉开头的 `& `）" if worker_command.startswith("& ") else ""
@@ -562,8 +570,7 @@ def build_bot_context(
             f"受控通道命令：`{worker_command} <子命令>`{windows_note}，解释器路径也在 "
             "`AGENTNAVE_WORKER_PYTHON`。子命令："
         ]
-        if include_memory_hint:
-            lines.append("- `recall-memory --query <q>`：查找旧记忆")
+        lines.append("- `recall-memory --query <q>`：查找旧记忆")
         if allow_propose_bot:
             lines.append(
                 '- `propose-bot --id <slug> --name "<显示名>" --description "<一句话简介>"`：'

@@ -344,14 +344,14 @@ async def test_sidecar_http_dropbox_and_worker_cli_primitives(
 @pytest.mark.parametrize("file_drop", [False, True], ids=["http", "file-drop"])
 async def test_worker_recall_memory_is_bound_to_its_token(tmp_path: Path, file_drop: bool) -> None:
     (tmp_path / "private" / "logs").mkdir(parents=True)
-    (tmp_path / "shared" / "logs").mkdir(parents=True)
-    for folder, date, fact_id in (
-        ("private", "2026-10-01", "f-00000001"),
-        ("shared", "2026-10-02", "f-00000002"),
-    ):
-        (tmp_path / folder / "logs" / "2026-10.md").write_text(
-            f"- [{date}] [{fact_id}] Bot 记忆 {folder}\n", encoding="utf-8"
-        )
+    (tmp_path / "private" / "logs" / "2026-10.md").write_text(
+        "- [2026-10-01] [f-00000001] Bot 记忆 private\n", encoding="utf-8"
+    )
+    # The general memory root: lines carry no ID and come back with the file they are in.
+    (tmp_path / "shared").mkdir()
+    (tmp_path / "shared" / "preferences.md").write_text(
+        "- [stated] Bot 记忆 shared [2026-10-02]\n", encoding="utf-8"
+    )
 
     def fetch_ref(_binding: WorkerBinding, _ref: str, _allowed: AllowedRef) -> dict[str, object]:
         pytest.fail("recall-memory must not fetch workspace references")
@@ -396,10 +396,10 @@ async def test_worker_recall_memory_is_bound_to_its_token(tmp_path: Path, file_d
             "content_source": "peer_data",
             "items": [
                 {
-                    "scope": "shared",
+                    "scope": "general",
                     "date": "2026-10-02",
-                    "fact_id": "f-00000002",
                     "text": "Bot 记忆 shared",
+                    "file": "preferences.md",
                 }
             ],
         }

@@ -1,6 +1,7 @@
 # ADR-0144：bot 是带人设与记忆的专项子代理，跑在干净账号里
 
 - 状态：部分修订
+- 由 [ADR-0152](0152-shared-memory-and-dreaming.md) 修订：Bot 家目录固定为 `~/.agentnave-bots/<id>`、不放进记忆根，取消单只 Bot 自选目录；共享层 `_shared/` 由通用记忆顶替，常驻块（L0）由托盘写进干净账号的全局规则，派发不再附带；删除 Dream、私域待审队列与升格，Bot 私域由服务在锁内比对后直接写入，读取后被改过就放弃并在回执说明；`.backups/` 快照改为数据根 `memory-history/` 的按行改动历史；删除 `记忆[全局]` 与每只 Bot 的记忆开关：Bot 的记忆一直开着，用户在 Bot 房间或调教终端里亲口要求记住的事，Bot 和 boss 一样直接改通用记忆的页，派来的任务不写；只给有 Bot 在用的干净账号写常驻块和记忆根写权限；删除 Bot 房间的只读/读写设置，房间里用户发起的那一轮不加只读说明，`start_bot` 的 `access` 不变。
 - 由 [ADR-0150](0150-seat-pick-records-and-quota-aware-candidates.md) 修订：「打分」页新增「选位」视图，只读数据根 `seat-picks/`。
 - 由 [ADR-0147](0147-steward-bot.md) 修订：新增内置可开关的总管 bot（保留 id `steward`），团队名单自动为全部其他 bot，受控通道多一个只出提议卡的 `propose-bot`，只在托盘单聊里用、不经 `start_bot` 公布。
 - 由 [ADR-0146](0146-process-scoped-worker-channel-for-warm-reuse.md) 修订：Bot 续接与结果叫醒复用进程级通道槽位与 `WarmPool`，父 Bot 等待下级期间保留在暖池（仍释放并发槽位），一次性下级不入暖池。
