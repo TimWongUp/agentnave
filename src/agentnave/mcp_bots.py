@@ -10,14 +10,12 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-import anyio
 from mcp.server.mcpserver.context import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import CallToolResult
 from pydantic import AfterValidator, Field
 
 from agentnave import accounts, provider_health
-from agentnave import mcp_runtime as runtime
 from agentnave.account_limits import AccountCapacityError
 from agentnave.bot_delegation import Hooks
 from agentnave.bot_memory import (
@@ -41,7 +39,7 @@ from agentnave.bots import (
 )
 from agentnave.conversations import Conversations, TaskStart
 from agentnave.group import GroupSeat
-from agentnave.mcp_gather import deliver_gathered, gather_wait, until_gathered
+from agentnave.mcp_gather import point_at_wait, wait_for_handles
 from agentnave.mcp_payloads import GroupSeatPayload, ShowRunPayload, TaskStartPayload
 from agentnave.mcp_runtime import (
     ManagerModel,
@@ -50,7 +48,6 @@ from agentnave.mcp_runtime import (
     _conversations,
     _manager,
     _short_title,
-    _unreceived,
     invocation_request_error,
     round_payload,
 )
@@ -60,7 +57,6 @@ from agentnave.mcp_tasks import (
     waited_dispatch,
     writer_start,
 )
-from agentnave.mcp_wait_tasks import WaitArguments, start_wait_task, wait_task_request
 from agentnave.members import (
     PermissionFileError,
     ProviderOption,
@@ -404,37 +400,6 @@ async def _launch_bot_task(
     return payload
 
 
-async def _wait_for_bot(
-    ctx: Context[Runtime],
-    payload: TaskStartPayload,
-    handle: str,
-    manager_session_id: str | None,
-    *,
-    tool_name: str,
-) -> None:
-    request = wait_task_request(tool_name)
-    if request is not None:
-        arguments = WaitArguments([handle], True, None, manager_session_id, None, gather=True)
-        request.task = start_wait_task(ctx, arguments, receipt=dict(payload))
-        return
-    await until_gathered([handle], manager_session_id, ctx, runtime.WAIT_SECONDS)
-    with anyio.CancelScope(shield=True):
-        waited = await gather_wait([handle], manager_session_id, ctx)
-        await deliver_gathered(payload, waited, [handle], manager_session_id, ctx)
-
-
-def _point_bot_at_wait(
-    ctx: Context[Runtime], payload: TaskStartPayload, manager_session_id: str | None
-) -> None:
-    conversations = _conversations(ctx)
-    ctx.request_context.lifespan_context.refresh_inbox()
-    if unreceived := _unreceived(conversations, manager_session_id):
-        payload["unreceived"] = unreceived
-    payload["next"] = runtime.wait_guidance(
-        ctx=ctx, boss_key=conversations.boss_key_of(manager_session_id)
-    )
-
-
 async def start_bot(
     bot: Annotated[str, Field(min_length=1, description="Configured bot id from bots.json.")],
     prompt: Annotated[
@@ -482,9 +447,11 @@ async def start_bot(
     )
     if handle := payload.get("invocation_id"):
         if wait:
-            await _wait_for_bot(ctx, payload, handle, manager_session_id, tool_name="start_bot")
+            await wait_for_handles(
+                ctx, payload, [handle], manager_session_id, tool_name="start_bot"
+            )
         else:
-            _point_bot_at_wait(ctx, payload, manager_session_id)
+            point_at_wait(ctx, payload, manager_session_id)
     return CallToolResult(content=[], structured_content=dict(payload))
 
 
@@ -885,9 +852,9 @@ async def bot_memory_action(
     )
     if handle := payload.get("invocation_id"):
         if wait:
-            await _wait_for_bot(
-                ctx, payload, handle, manager_session_id, tool_name="bot_memory_action"
+            await wait_for_handles(
+                ctx, payload, [handle], manager_session_id, tool_name="bot_memory_action"
             )
         else:
-            _point_bot_at_wait(ctx, payload, manager_session_id)
+            point_at_wait(ctx, payload, manager_session_id)
     return dict(payload)
