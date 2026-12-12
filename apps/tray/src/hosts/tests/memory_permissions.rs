@@ -260,7 +260,7 @@ fn memory_permissions_only_remove_entries_agentnave_added() {
 
     // A host never switched on keeps an entry the user wrote, and so does a broken record.
     let user_codex = format!(
-        "{}\n[sandbox_workspace_write]\nwritable_roots = [\"{}\"]\n",
+        "{}\n[sandbox_workspace_write]\nwritable_roots = ['{}']\n",
         fs::read_to_string(&codex_path).unwrap(),
         mem_root.display()
     );
