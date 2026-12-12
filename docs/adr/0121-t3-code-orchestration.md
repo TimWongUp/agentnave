@@ -96,7 +96,7 @@ T3 支持的提供方远多于 AgentNave（含 ACP Registry 里的 CodeBuddy 等
    - MCP 说明在所有已识别 T3 宿主的主线程与子线程之间保持逐字节一致：T3 编排生效时发布同一句宿主会话 ID 说明及一致的工具投影，Claude 的常驻入口是 `recommend_seat`。App 接入 T3 Antigravity profile 时预载该入口。未生效时两类连接共用附条件式子线程提示的说明。
    - T3 专用块给勾选但通用页关闭的 boss：共用条目（授权与谁来做、评审与验收）、只在用户要求时并行写入和开会、一句点名勾选的 CLI 的限定句「以上只对 T3 Code 里的 Codex CLI 适用；其他读到这里的 CLI，以及不在 T3 Code 里时，只按用户当次明确的要求派发，不主动通过 AgentNave 派发」（同文件没勾选的读者不适用其中的授权），再接 T3 派法；认得出的 CLI 用「由 boss 选工位」那一种，没有「不在 T3 Code 里时这样派」一节，节标题也不写「不用上面的派法和工位」。
 
-   T3 派法见 `orchestration_rules.json`。首条要求本机用 `recommend_seat`，直接采用回执的目标，只有派到其他机器才调 `orchestrator_capabilities`。
+   T3 派法见 `src/agentnave/orchestration_rules.json`，不在此重复条文；本机与远程的选位边界见 [ADR-0138](0138-t3-seats-are-per-machine.md)。
 
 6. **后台等**。只要识别为 T3 主线程，不看 T3 编排是否打开，Claude、Codex 和 Antigravity 的会议和 AgentNave 派发都用后台命令等收件箱；Claude 与 Codex 在命令结束时由 T3 叫醒，Antigravity 用 `run_command` 把 `WaitMsBeforeAsync` 设成 500 让命令转后台，命令结束时 agy 自己唤醒，不调用 `t3_background_wait`；Antigravity 仍要求 `agy --version` 不低于 [ADR-0114](0114-tui-runtime-like-a-user.md) 的门槛，探测不通过时退回阻塞等待，探测只放行 T3 启动用的 `acp` 子命令；CodeBuddy 在 T3 主线程用阻塞 `wait`，因为它的后台命令结束后不会被唤醒（2026-11-25 实测）；`grok agent …` 模式按 [ADR-0114](0114-tui-runtime-like-a-user.md) 的非交互宿主处理，只能前台等，探测不放行，交互式 `grok` 不变；Windows 上命令的引号没有核实过能在 T3 用的终端里运行，等待不变；其他宿主在 T3 里没有识别，等待不变；提前返回（如卡住提醒）处理后要重新挂上。
 7. **转交**。T3 内换账号、分叉、新线程用 T3 的；跨出或跨进 T3 用 AgentNave 转交；没说去哪就问。T3 里换账号后聊天 ID 会变，旧会议不能续开，第一版接受。

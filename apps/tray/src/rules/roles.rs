@@ -62,6 +62,7 @@ const LEGACY_T3_PICK_DECISION_PREV: &str = "- 任何派出的任务（含只读�
 const LEGACY_T3_PICK_BOSS_PREV: &str = "- 任何派出的任务（含只读调查和评审）先调 AgentNave `recommend_seat`：不带任务先取 T3 工位，按任务类型和难度选一个填进 `seat`，再按回执用 `delegate_task`；工位是用户指定的设置，同 CLI 也这样派，不用 `start_agent`、`start_agents`。";
 const LEGACY_T3_TAIL_MODEL: &str = "- 用户点名 CLI、T3 账号或模型时，按 T3 的模型列表直接派，说明用了哪个模型；用不了就告诉用户，不换别的。";
 /// The T3 named-model line before it covered dispatch to another machine (ADR-0138).
+const LEGACY_T3_ENTRY_PREV: &str = "- 派本机任务用 `recommend_seat` 代替 `orchestrator_capabilities`，回执里的 target 直接填进 `delegate_task`；只有派到其他机器才调 `orchestrator_capabilities`。";
 const LEGACY_T3_TAIL_MODEL_PREV: &str = "- 用户点名 CLI、T3 账号或模型时按 T3 的模型列表直接派，说明用了哪个；用不了就告诉用户，不换别的。";
 /// The T3 named-model line before a quota limit allowed switching to a backup.
 const LEGACY_T3_TAIL_MODEL_NO_FALLBACK: &str = "- 用户点名 CLI、T3 账号或模型时按 T3 的模型列表直接派；派到其他机器时工位不适用，不调 `recommend_seat`，从那台的模型列表依次取点名的、收藏的、按难度合用的，显式填 `providerInstanceId` 和 `model`。都说明用了哪个；点名的用不了就告诉用户，不换别的。";
@@ -296,6 +297,10 @@ fn migrate_current_generation(mut text: String) -> String {
         (LEGACY_DISPATCH_MODEL_LINE, model_line),
         (LEGACY_DISPATCH_MODEL_LINE_PREV, model_line),
         (LEGACY_T3_HEAD, super::catalog::section("t3_head").trim()),
+        (
+            LEGACY_T3_ENTRY_PREV,
+            super::catalog::section("t3_entry").trim_start(),
+        ),
         (LEGACY_T3_PICK_DECISION, t3_decision.as_str()),
         (LEGACY_T3_PICK_BOSS, t3_boss.as_str()),
         (LEGACY_T3_PICK_DECISION_PREV, t3_decision.as_str()),
