@@ -203,7 +203,8 @@ def _page_items(items: list[dict[str, object]]) -> list[dict[str, object]]:
 
 
 class Snapshots:
-    """Bounded, process-local continuations of index metadata, never source bodies."""
+    """Bounded, process-local continuations of index metadata, and of the message slices an
+    oversized refs read asked for; never other source bodies."""
 
     def __init__(self) -> None:
         self._items: dict[str, tuple[float, str, list[dict[str, object]]]] = {}

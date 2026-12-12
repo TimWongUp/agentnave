@@ -25,6 +25,7 @@ from agentnave.mcp_gather import deliver_gathered, gather_wait, until_gathered
 from agentnave.mcp_isolated import IsolationInput
 from agentnave.mcp_payloads import BatchStartPayload, NotStartedPayload, TaskStartPayload
 from agentnave.mcp_recommend import (
+    check_auto_seat,
     choose_auto_seat,
     forwarded_decision_brief,
     recommendation_payload,
@@ -231,12 +232,15 @@ async def _start_one(
     requested = cast(str | None, task.seat)
     recommendation: Recommendation | None = None
     if requested == AUTO_SEAT:
+        where = task.cwd or dispatch.cwd
+        access = check_auto_seat(task.access, task.provider, where, session_id)
+        assert where is not None  # checked above
+        if problem := _new_task_problem(task, where):
+            raise ToolError(problem)
+        _check_capacity(ctx, 1)
         recommendation = await choose_auto_seat(
             forwarded_decision_brief(ctx, task.prompt, task.forward, dispatch.manager_session_id),
-            task.access,
-            task.provider,
-            task.cwd or dispatch.cwd,
-            session_id,
+            access,
             task.isolation is not None,
         )
         requested = recommendation.seat
@@ -256,6 +260,16 @@ def _auto(task: StartTask, decision: bool) -> bool:
     return decision and (seat == AUTO_SEAT or (seat is None and task.provider is None))
 
 
+def _new_task_problem(task: StartTask, cwd: str) -> str | None:
+    """What a new task's cwd or role gets wrong, checked before any decision or start."""
+    try:
+        InvocationRequest(provider="codex", prompt="-", cwd=Path(cwd))
+        normalize_role(task.role)
+    except ValueError as exc:
+        return str(exc)
+    return None
+
+
 def _check_batch_tasks(tasks: list[StartTask], cwd: str | None, decision: bool) -> None:
     """Reject the whole batch on invalid fields, cwd or role before making a decision."""
     for index, one in enumerate(tasks):
@@ -264,11 +278,8 @@ def _check_batch_tasks(tasks: list[StartTask], cwd: str | None, decision: bool) 
         where = one.cwd or cwd
         if where is None:
             raise _unusable(index, "cwd is required: pass it here or at the top level")
-        try:
-            InvocationRequest(provider="codex", prompt="-", cwd=Path(where))
-            normalize_role(one.role)
-        except ValueError as exc:
-            raise _unusable(index, str(exc)) from exc
+        if problem := _new_task_problem(one, where):
+            raise _unusable(index, problem)
         if _auto(one, decision):
             if one.access is None:
                 raise _unusable(index, "seat='auto' needs access (read or write)")

@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Literal, cast
 
 from agentnave import accounts, quota_snapshot
+from agentnave.read_snapshot import shared
 from agentnave.t3 import t3_home
 from agentnave.t3_quota import exhausted_windows
 
@@ -103,11 +104,18 @@ def format_utc(moment: datetime) -> str:
     return moment.astimezone(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
+def _bounded_text(path: Path) -> str | None:
+    if not path.is_file() or path.stat().st_size > _MAX_CACHE_BYTES:
+        return None
+    return path.read_text(encoding="utf-8")
+
+
 def _read_bounded_dict(path: Path) -> dict[object, object] | None:
     try:
-        if not path.is_file() or path.stat().st_size > _MAX_CACHE_BYTES:
+        text = shared(path, _bounded_text)
+        if text is None:
             return None
-        loaded = cast(object, json.loads(path.read_text(encoding="utf-8")))
+        loaded = cast(object, json.loads(text))
     except (OSError, ValueError, RecursionError):
         return None
     return cast(dict[object, object], loaded) if isinstance(loaded, dict) else None

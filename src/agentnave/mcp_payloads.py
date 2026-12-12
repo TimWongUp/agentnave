@@ -373,6 +373,8 @@ class WaitPayload(TypedDict):
     updates: list[InvocationPayload]
     rounds: list[RoundPayload]
     scores: NotRequired[list[ScoreTaskPayload]]
+    # include_output=false received finished results: they are not returned again; how to read them.
+    omitted_note: NotRequired[str]
     # Only when all_finished closes an inbox wait: ends delivered by earlier waits that still need
     # the boss, and isolated directories still unreleased. Each item is listed once.
     follow_up: NotRequired[list[FollowUpPayload]]

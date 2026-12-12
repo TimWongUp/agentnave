@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -42,6 +43,7 @@ from agentnave.store import (
     SessionRecord,
     TaskRecord,
 )
+from agentnave.task_start import check_session_account
 
 
 @pytest.fixture(autouse=True)
@@ -2030,7 +2032,7 @@ async def test_write_receipts_are_small_and_list_reads_old_history(
     monkeypatch.setattr(Conversations, "scan", count_scan)
     async with Client(mcp) as client:
         listed = await _call(client, "list", {"scope": "all"})
-        assert scans == 1
+        assert scans == 0  # list reads metadata, never loading every conversation
         workspaces = cast(list[dict[str, Any]], listed["workspaces"])
         assert workspaces[0]["latest"]["title"] == "History"
         assert "dashboard_url" not in listed and "dashboard_error" not in listed
@@ -6423,3 +6425,467 @@ async def test_read_conversation_cursor_omits_conversation_id_and_timeline_keeps
             "read_conversation", {"scope": "workspace", "manager_session_id": "owner"}
         )
         assert bare_ws.is_error
+
+
+def _seed_history(root: Path, count: int) -> set[str]:
+    """Saved task history spread over several other workspaces, never loaded by the tests."""
+    db = Database(root)
+    try:
+        for i in range(count):
+            key = f"seeded-{i:04}"
+            task = TaskRecord(
+                id=key,
+                provider="claude",
+                model="haiku",
+                cwd=str(root),
+                prompt="old",
+                time=f"2020-01-01T00:00:{i % 60:02}+00:00",
+                session_id=key,
+                status="succeeded",
+                output="old",
+            )
+            state = Conversation(
+                id=key, title=key, kind="task", created="2020-01-01T00:00:00+00:00", tasks=[task]
+            )
+            state.manager_session = f"s-{i % 4:032x}"
+            db.save(None, state, None)
+    finally:
+        db.close()
+    return {f"seeded-{i:04}" for i in range(count)}
+
+
+@pytest.mark.asyncio
+async def test_resume_forward_read_and_list_load_only_their_targets(
+    tmp_path: Path, data_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def start(session: str, **task: object) -> dict[str, object]:
+        return {
+            "tasks": [{"prompt": "check", "access": "read", **task}],
+            "cwd": str(tmp_path),
+            "manager_session_id": session,
+        }
+
+    scans = 0
+    loaded: set[str] = set()
+    original_load = Conversations.load
+
+    def count_scan(_studio: Conversations) -> dict[str, bool]:
+        nonlocal scans
+        scans += 1
+        return {}
+
+    def count_load(studio: Conversations, conversation_id: str) -> Record | None:
+        loaded.add(conversation_id)
+        return original_load(studio, conversation_id)
+
+    seeded = _seed_history(data_root, 120)
+    monkeypatch.setattr(Conversations, "scan", count_scan)
+    monkeypatch.setattr(Conversations, "load", count_load)
+    async with Client(mcp) as client:
+        first = await _call(client, "start_agent", start("owner", provider="claude"))
+        done = await _wait_task(client, first["invocation_id"])
+        intruder = await _call(client, "start_agent", start("intruder", provider="claude"))
+        theirs = await _wait_task(client, intruder["invocation_id"])
+        resumed = await _call(client, "start_agent", start("owner", session_id=done["session_id"]))
+        assert resumed["conversation_id"] == first["conversation_id"]
+        await _wait_task(client, resumed["invocation_id"])
+        attached = await _call(
+            client,
+            "start_agent",
+            start(
+                "owner",
+                session_id=done["session_id"],
+                forward=[done["message_id"]],
+                forward_mode="attach",
+            ),
+        )
+        sent = json.loads(str((await _wait_task(client, attached["invocation_id"]))["output"]))
+        assert attached["conversation_id"] == first["conversation_id"]
+        (index,) = (data_root / "attachments" / str(first["conversation_id"])).glob("*/INDEX.md")
+        assert str(index) in sent["prompt"]
+        # The binding made for the attachment still refuses another workspace's session.
+        foreign = await client.call_tool(
+            "start_agent",
+            start(
+                "intruder",
+                provider="claude",
+                session_id=done["session_id"],
+                forward=[theirs["message_id"]],
+                forward_mode="attach",
+            ),
+        )
+        assert foreign.is_error and "different manager session" in str(foreign.content)
+        # Another workspace's message cannot be forwarded either.
+        stolen = await client.call_tool(
+            "start_agent", start("owner", provider="claude", forward=[theirs["message_id"]])
+        )
+        assert stolen.is_error and "not in this manager workspace" in str(stolen.content)
+        read = await _call(
+            client,
+            "read_conversation",
+            {"conversation_id": first["conversation_id"], "manager_session_id": "owner"},
+        )
+        assert len(cast(list[object], read["tasks"])) == 3
+        mine = await _call(client, "list", {"manager_session_id": "owner", "limit": 1})
+        assert mine["total"] == 1
+        every = await _call(client, "list", {"scope": "all", "manager_session_id": "owner"})
+        assert every["total"] == 6  # owner, intruder and the four seeded workspaces
+        seeded_ws = [
+            w
+            for w in cast(list[dict[str, Any]], every["workspaces"])
+            if w["title"] == "seeded-0000"
+        ]
+        assert seeded_ws[0]["conversation_count"] == 30
+    assert scans == 0
+    assert not loaded & seeded
+
+
+@pytest.mark.asyncio
+async def test_list_reads_metadata_pages_and_probes_only_the_page(
+    data_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seeded = _seed_history(data_root, 40)
+    # A later message makes this one the newest, though it was created first.
+    holder = Record.read(Database(data_root), data_root / "locks", "seeded-0000")
+    holder.acquire()
+    holder.state.tasks[0].time = "2021-01-01T00:00:00+00:00"
+    holder.state.tasks[0].elapsed_ms = 1500
+    holder.save()
+    with sqlite3.connect(data_root / "agentnave.db") as connection:
+        connection.execute(
+            "UPDATE tasks SET body = '{broken' WHERE conversation_id = 'seeded-0004'"
+        )
+    probed: list[str] = []
+    original = Conversations.probe_writable
+
+    def count_probe(studio: Conversations, ids: Any) -> dict[str, bool]:
+        ids = list(ids)
+        probed.extend(ids)
+        return original(studio, ids)
+
+    monkeypatch.setattr(Conversations, "probe_writable", count_probe)
+    try:
+        async with Client(mcp) as client:
+            mine = await _call(
+                client, "list", {"workspace_id": f"s-{0:032x}", "limit": 3, "offset": 0}
+            )
+            rows = cast(list[dict[str, Any]], mine["conversations"])
+            assert mine["total"] == 9  # seeded-0004 does not parse
+            assert rows[0]["conversation_id"] == "seeded-0000"
+            assert rows[0]["updated"] == "2021-01-01T00:00:01.500000+00:00"
+            assert rows[0]["writable"] is False  # held by another writer
+            assert [r["writable"] for r in rows[1:]] == [True, True]
+            broken = cast(list[dict[str, str]], mine["unavailable"])
+            assert [u["path"].rsplit("#", 1)[-1] for u in broken] == ["seeded-0004"]
+            assert sorted(probed) == sorted(r["conversation_id"] for r in rows)
+            following = await _call(
+                client, "list", {"workspace_id": f"s-{0:032x}", "limit": 3, "offset": 3}
+            )
+            later = cast(list[dict[str, Any]], following["conversations"])
+            assert not {r["conversation_id"] for r in later} & {r["conversation_id"] for r in rows}
+            shows = await _call(client, "list", {"workspace_id": f"s-{0:032x}", "kind": "show"})
+            assert shows["total"] == 0 and shows["conversations"] == []
+            probed.clear()
+            every = await _call(client, "list", {"scope": "all", "limit": 2})
+            workspaces = cast(list[dict[str, Any]], every["workspaces"])
+            assert every["total"] == 4
+            assert workspaces[0]["workspace_id"] == f"s-{0:032x}"
+            assert workspaces[0]["latest"]["conversation_id"] == "seeded-0000"
+            assert workspaces[0]["title"] == "seeded-0000"
+            assert len(probed) == 2 and set(probed) <= seeded
+            assert (await _call(client, "list", {"scope": "all", "kind": "show"}))["total"] == 0
+    finally:
+        holder.release()
+
+
+@pytest.mark.asyncio
+async def test_session_records_cover_every_binding_without_a_scan(data_root: Path) -> None:
+    special = 'sess "quoted" \\ back/slash 中文\u0001'
+    seat = SeatRecord(id="a", provider="claude", cwd="/tmp")
+    task = TaskRecord(
+        id="t", provider="claude", model="m", cwd="/tmp", prompt="p", time="1", session_id="s-task"
+    )
+    bot_task = task.model_copy(update={"id": "b", "session_id": "s-bot", "bot": "helper"})
+    states = [
+        Conversation(id="task", title="T", kind="task", created="1", tasks=[task, bot_task]),
+        Conversation(
+            id="show",
+            title="S",
+            kind="show",
+            created="1",
+            seats=[seat],
+            sessions={"a": SessionRecord(session_id=special)},
+        ),
+        Conversation(
+            id="round",
+            title="R",
+            kind="show",
+            created="1",
+            seats=[seat],
+            rounds=[
+                RoundRecord(
+                    id="r1",
+                    number=1,
+                    order="parallel",
+                    status="finished",
+                    seats=[SeatRunRecord(seat_id="a", status="failed", session_id="s-round")],
+                )
+            ],
+        ),
+    ]
+    for state, workspace in zip(states, ("ws-a", "ws-b", "ws-c"), strict=True):
+        state.manager_session = workspace
+        _create(data_root, state).release()
+    db = Database(data_root)
+    assert db.session_conversations("s-task") == {"task"}
+    assert db.session_conversations(special) == {"show"}
+    assert db.session_conversations("s-round") == {"round"}
+    assert db.session_conversations("absent") == set()
+    db.close()
+    manager = InvocationManager()
+    studio = Conversations(manager, data_root)
+    try:
+        assert studio.resume_task("s-task", "claude", None, workspace="ws-a") is not None
+        assert studio.resume_task("s-bot", "claude", None, workspace="ws-a") is not None
+        for session, workspace in (
+            ("s-task", "ws-b"),
+            ("s-bot", "ws-c"),
+            (special, "ws-a"),
+            ("s-round", "ws-a"),
+        ):
+            with pytest.raises(ValueError, match="cannot be resumed across workspaces"):
+                studio.resume_task(session, None, None, workspace=workspace)
+        with pytest.raises(ValueError, match="cannot change provider"):
+            studio.resume_task("s-task", "codex", None, workspace="ws-a")
+        with pytest.raises(ValueError, match="keeps its sessions"):
+            check_session_account(studio.session_records("s-task"), "s-task", "claude", "work")
+        with pytest.raises(ValueError, match="keeps its sessions"):
+            check_session_account(studio.session_records(special), special, "claude", "work")
+        assert set(studio.records) == {"task", "show", "round"}
+        # Another server's later binding is read again, not served from memory.
+        other = Record.read(Database(data_root), data_root / "locks", "show")
+        other.acquire()
+        other.state.sessions["a"] = SessionRecord(session_id="s-new")
+        other.save()
+        other.release()
+        assert [r.state.id for r in studio.session_records("s-new")] == ["show"]
+        assert studio.session_records(special) == []
+        _drop(data_root, "round")
+        assert studio.session_records("s-round") == []
+        assert "round" not in studio.records
+    finally:
+        await studio.close()
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_invalid_single_auto_seat_task_is_refused_before_the_decision_model(
+    tmp_path: Path, data_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave import mcp_dispatch
+
+    decided: list[str] = []
+
+    async def capture(task: str, *_args: object) -> Any:
+        decided.append(task)
+        raise mcp_dispatch.ToolError("the decision model must not be reached")
+
+    def decision_enabled(_host: object) -> bool:
+        return True
+
+    monkeypatch.setattr(mcp_dispatch, "choose_auto_seat", capture)
+    monkeypatch.setattr(mcp_dispatch, "orchestration_decision", decision_enabled)
+
+    async def refused(problem: str, cwd: str, **task: object) -> None:
+        result = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [{"prompt": "check", "access": "read", "seat": "auto", **task}],
+                "cwd": cwd,
+                "manager_session_id": "owner",
+            },
+        )
+        assert result.is_error and problem in str(result.content), result.content
+
+    async with Client(mcp) as client:
+        await refused("absolute path", "relative/dir")
+        await refused("not a directory", str(tmp_path / "missing"))
+        await refused("role must contain", str(tmp_path), role="two\nlines")
+        await refused("role must contain", str(tmp_path), role="\x07", isolation={})
+
+        def full(_studio: Conversations) -> tuple[int, int]:
+            return 2, 2
+
+        monkeypatch.setattr(Conversations, "capacity", full)
+        await refused("capacity", str(tmp_path))
+    assert decided == []
+    assert not (data_root / "conversations").exists() or not any(
+        (data_root / "conversations").iterdir()
+    )
+
+
+@pytest.mark.asyncio
+async def test_compact_inbox_wait_says_how_to_read_back_the_results_it_received(
+    tmp_path: Path, data_root: Path
+) -> None:
+    async with Client(mcp) as client:
+        started = await _call(
+            client,
+            "start_agent",
+            {
+                "tasks": [
+                    {"provider": "claude", "prompt": "check", "access": "read"},
+                    {
+                        "provider": "claude",
+                        "prompt": f"{PRIVATE_NOTE_HEADER}SLEEP",
+                        "access": "read",
+                    },
+                ],
+                "cwd": str(tmp_path),
+                "manager_session_id": "owner",
+            },
+        )
+        quick, slow = (str(item["invocation_id"]) for item in started["results"])  # type: ignore[union-attr]
+        waited = await _call(
+            client, "wait", {"include_output": False, "manager_session_id": "owner"}
+        )
+        (update,) = cast(list[dict[str, object]], waited["updates"])
+        assert update["invocation_id"] == quick and update["status"] == "succeeded"
+        assert "output" not in update
+        note = str(waited["omitted_note"])
+        assert "1 finished result" in note and "will not return them again" in note
+        assert "read_conversation(scope='workspace', refs=[message_id])" in note
+        # A pending handle keeps the guidance to wait again.
+        assert waited["pending_ids"] == [slow] and "next" in waited
+        read = await _call(
+            client,
+            "read_conversation",
+            {
+                "scope": "workspace",
+                "refs": [update["message_id"]],
+                "manager_session_id": "owner",
+            },
+        )
+        (item,) = cast(list[dict[str, object]], read["items"])
+        assert item["message_id"] == update["message_id"]
+        assert json.loads(str(item["text"]))["prompt"].endswith("check")
+        await _cancel(client, slow)
+        full = await _call(client, "wait", {"ids": [quick]})
+        assert "omitted_note" not in full
+
+
+@pytest.mark.asyncio
+async def test_oversized_refs_page_whole_text_through_a_cursor(
+    tmp_path: Path, data_root: Path
+) -> None:
+    # The fake CLI answers with its prompt as one JSON line: the ref is cut by characters.
+    prompt = "".join(f"line {n:04} " + "x" * 90 + "\n" for n in range(400)) + "中" * 9000
+    async with Client(mcp) as client:
+        started = await _call(
+            client,
+            "start_agent",
+            {
+                "tasks": [{"provider": "claude", "prompt": prompt, "access": "read"}],
+                "cwd": str(tmp_path),
+                "manager_session_id": "owner",
+            },
+        )
+        done = await _wait_task(client, started["invocation_id"])
+        args: dict[str, object] = {
+            "scope": "workspace",
+            "refs": [done["message_id"]],
+            "manager_session_id": "owner",
+        }
+        page = await _call(client, "read_conversation", args)
+        pieces = cast(list[dict[str, Any]], page["items"])
+        assert page["cursor_lifetime"] == "process"
+        stranger = await client.call_tool(
+            "read_conversation", {"cursor": page["cursor"], "manager_session_id": "stranger"}
+        )
+        assert stranger.is_error
+        while cursor := page.get("cursor"):
+            page = await _call(
+                client, "read_conversation", {"cursor": cursor, "manager_session_id": "owner"}
+            )
+            pieces += cast(list[dict[str, Any]], page["items"])
+    state = _state(data_root, started["conversation_id"])
+    full = state["tasks"][0]["output"]
+    assert "".join(piece["text"] for piece in pieces) == full
+    assert [piece["part"] for piece in pieces] == list(range(1, len(pieces) + 1))
+    assert {piece["parts"] for piece in pieces} == {len(pieces)}
+    assert {piece["content_sha"] for piece in pieces} == {pieces[0]["content_sha"]}
+    assert {piece["message_id"] for piece in pieces} == {done["message_id"]}
+    total = len(full.splitlines())
+    assert pieces[0]["line_start"] == 1 and pieces[-1]["line_end"] == total
+    for before, after in zip(pieces, pieces[1:], strict=False):
+        # A line cut by characters keeps its number across the pieces that carry it.
+        assert after["line_start"] in (before["line_end"], before["line_end"] + 1)
+        assert after["line_start"] == before["line_end"] + before["text"].endswith("\n")
+
+
+@pytest.mark.asyncio
+async def test_list_isolates_invalid_task_elapsed_ms_and_broken_lock_dir(
+    tmp_path: Path, data_root: Path
+) -> None:
+    async with Client(mcp) as client:
+        created: dict[str, str] = {}
+        for label in ("good", "numeric_str", "bad_str", "huge_float", "overflow_int"):
+            started = await _call(
+                client,
+                "start_agent",
+                {
+                    "tasks": [{"provider": "claude", "prompt": label, "access": "read"}],
+                    "cwd": str(tmp_path),
+                    "manager_session_id": "owner",
+                },
+            )
+            await _wait_task(client, started["invocation_id"])
+            created[label] = str(started["conversation_id"])
+
+        with sqlite3.connect(data_root / "agentnave.db") as conn:
+            conn.execute(
+                "UPDATE tasks SET body = json_set(body, '$.elapsed_ms', '1200') "
+                "WHERE conversation_id = ?",
+                (created["numeric_str"],),
+            )
+            conn.execute(
+                "UPDATE tasks SET body = json_set(body, '$.elapsed_ms', 'bad') "
+                "WHERE conversation_id = ?",
+                (created["bad_str"],),
+            )
+            conn.execute(
+                "UPDATE tasks SET body = json_set(body, '$.elapsed_ms', 1e100) "
+                "WHERE conversation_id = ?",
+                (created["huge_float"],),
+            )
+            conn.execute(
+                "UPDATE tasks SET body = json_set(body, '$.elapsed_ms', 9999999999999999) "
+                "WHERE conversation_id = ?",
+                (created["overflow_int"],),
+            )
+            conn.commit()
+
+        listed = await _call(client, "list", {"manager_session_id": "owner"})
+        ids = {
+            item["conversation_id"] for item in cast(list[dict[str, Any]], listed["conversations"])
+        }
+        assert created["good"] in ids
+        assert created["numeric_str"] in ids
+        unavailable_paths = [
+            str(item["path"]) for item in cast(list[dict[str, Any]], listed["unavailable"])
+        ]
+        for broken in ("bad_str", "huge_float", "overflow_int"):
+            assert created[broken] not in ids
+            assert any(created[broken] in path for path in unavailable_paths)
+
+    # A broken lock directory must report writable=False instead of pretending writable.
+    locks_dir = data_root / "locks"
+    if locks_dir.exists():
+        shutil.rmtree(locks_dir)
+    locks_dir.write_text("not a directory")
+    studio = Conversations(InvocationManager(), data_root)
+    try:
+        assert studio.probe_writable([created["good"]]) == {created["good"]: False}
+    finally:
+        await studio.manager.shutdown()
+        await studio.close()

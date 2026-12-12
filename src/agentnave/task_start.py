@@ -526,7 +526,10 @@ def resolve_start(
     if session_id is not None:
         reject_foreign_seat(explicit_seat, arguments.provider, arguments.resumed_task, host)
         check_session_account(
-            conversations.records.values(), session_id, arguments.provider, arguments.account
+            conversations.session_records(session_id),
+            session_id,
+            arguments.provider,
+            arguments.account,
         )
     arguments.resolve_seat(host, provider_options)
     if arguments.access == "read":

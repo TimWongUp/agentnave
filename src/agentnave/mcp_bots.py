@@ -69,7 +69,7 @@ from agentnave.members import (
     validate_provider_options,
 )
 from agentnave.models import InvocationRequest, validate_invocation_inputs
-from agentnave.store import BOT_ROOM_HOST, BotMemoryMode, TaskLineage, TaskRecord
+from agentnave.store import BOT_ROOM_HOST, BotMemoryMode, Record, TaskLineage, TaskRecord
 from agentnave.task_isolation import check_resumed_cwd_not_redirected, shares_work_tree
 from agentnave.task_start import READ_ONLY_APPLIED, check_session_account
 
@@ -123,8 +123,8 @@ def _bot_provider_options(bot: BotConfig) -> tuple[dict[str, ProviderOption], li
     return options, applied
 
 
-def _session_belongs_to_show(conversations: Conversations, session_id: str, provider: str) -> bool:
-    for record in conversations.records.values():
+def _session_belongs_to_show(records: list[Record], session_id: str, provider: str) -> bool:
+    for record in records:
         state = record.state
         if state.kind != "show":
             continue
@@ -153,7 +153,8 @@ def _resolve_bot_resume(
     resumed: TaskRecord | None = None
     if session_id is not None:
         resumed = conversations.resume_task(session_id, bot.provider, manager_session_id)
-        if _session_belongs_to_show(conversations, session_id, bot.provider):
+        recorded = conversations.session_records(session_id)
+        if _session_belongs_to_show(recorded, session_id, bot.provider):
             raise ValueError(
                 f"session_id {session_id!r} belongs to a meeting or bot room and cannot be resumed "
                 f"via start_bot; omit session_id to start a separate thread for bot {bot.id!r}"
@@ -166,7 +167,7 @@ def _resolve_bot_resume(
                     "a separate thread for this bot"
                 )
             cwd = cwd or resumed.cwd
-        check_session_account(conversations.records.values(), session_id, bot.provider, bot.account)
+        check_session_account(recorded, session_id, bot.provider, bot.account)
     if cwd is None:
         raise ValueError("cwd is required for a new bot task; pass an absolute existing directory")
     return cwd, resumed
@@ -544,10 +545,7 @@ def _verify_existing_bot_room(
     *,
     manager_session_id: str | None = None,
 ) -> None:
-    record = conversations.records.get(group_id)
-    if record is None:
-        conversations.scan()
-        record = conversations.records.get(group_id)
+    record = conversations.records.get(group_id) or conversations.load(group_id)
     if record is None:
         raise ToolError(f"Unknown bot room conversation_id: {group_id}")
     state = record.state

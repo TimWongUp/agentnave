@@ -143,6 +143,8 @@ class _TaskStartup:
     on_turn_complete: TurnCompleteCallback | None = None
     on_cancel: Callable[[str], None] | None = None
     keep_warm: bool = True
+    # The record was bound under native_lock, ownership checked; start_task reuses the binding.
+    bound: bool = False
 
 
 def _saved_seat_options(seat: SeatRecord) -> dict[str, ProviderOption]:
@@ -564,12 +566,9 @@ class Conversations(ConversationStore):
     def decide(self, round_id: str, decisions: dict[str, Decision]) -> RoundRecord:
         """Validate the whole batch, save it, then let the round (or saved history) apply it."""
         record = next((item for item in self.records.values() if _find(item.state, round_id)), None)
-        if record is None:
-            self.scan()
-            record = next(
-                (item for item in self.records.values() if _find(item.state, round_id)), None
-            )
-        if record is None:
+        if record is None and (saved_in := self.db.round_conversation(round_id)) is not None:
+            record = self.load(saved_in)
+        if record is None or _find(record.state, round_id) is None:
             raise KeyError(f"unknown round_id: {round_id}")
         with self._writing(record.state.id) as record:
             saved = _find(record.state, round_id)
@@ -819,7 +818,6 @@ class Conversations(ConversationStore):
                 "forwarding needs a known manager session; pass manager_session_id or "
                 "configure AGENTNAVE_HOST_SESSION_ID"
             )
-        self.scan()  # Include records another server saved.
         boss = self._bosses.get(manager_session)
         linked = self.db.linked_sources(manager_session, boss[0] if boss else None)
         try:
@@ -848,7 +846,8 @@ class Conversations(ConversationStore):
         if len(parts) != 3 or parts[1] not in ("t", "e"):
             raise ForwardError(f"forward id {message_id} is not a workspace message id")
         conversation_id, kind, local = parts
-        record = self.records.get(conversation_id)
+        # Only the referenced conversation, read again if another server saved it since.
+        record = self.load(conversation_id)
         if record is None or (kind == "e" and record.state.kind != "show"):
             raise _missing_forward(message_id)
         source_workspace = record.state.manager_session
@@ -856,7 +855,7 @@ class Conversations(ConversationStore):
         if source_workspace != manager_session:
             if source_workspace is None or source_workspace not in linked:
                 raise ForwardError(f"forward id {message_id} is not in this manager workspace")
-            prefix = linked_source_prefix(self.records.values(), self.db, source_workspace)
+            prefix = linked_source_prefix(self.db, source_workspace)
         if kind == "t":
             task = next((item for item in record.state.tasks if item.id == local), None)
             if task is None:
@@ -970,9 +969,8 @@ class Conversations(ConversationStore):
         manager_session = (
             workspace if workspace is not None else self._manager_session(manager_session_id)
         )
-        self.scan()
         return latest_session_task(
-            self.records.values(),
+            self.session_records(session_id),
             session_id,
             provider,
             manager_session,
@@ -1104,8 +1102,12 @@ class Conversations(ConversationStore):
             # Held by the run until it ends: no other server can resume this session meanwhile.
             if startup.native_lock is None:
                 startup.native_lock = self.manager.reserve(request)
-            record = self._bind_task_record(
-                startup, request, conversation_id, manager_session, title
+            record = (
+                startup.record
+                if startup.bound and startup.record is not None
+                else self._bind_task_record(
+                    startup, request, conversation_id, manager_session, title
+                )
             )
             info = startup.hold.info
             task = self._new_task_record(
@@ -1197,6 +1199,7 @@ class Conversations(ConversationStore):
             # Bind under the native lock before opening the receiving conversation's data root.
             startup.native_lock = self.manager.reserve(request)
             record = self._bind_task_record(startup, request, conversation_id, session, title)
+            startup.bound = True
             try:
                 package = write_package(self.root, ("attachments", record.state.id), material)
             except (OSError, ValueError):
@@ -1533,9 +1536,9 @@ class Conversations(ConversationStore):
             )
         if request.session_id:
             # Under the native-session lock, include other chats' active bindings.
-            self.scan()
+            bound = self.session_records(request.session_id)
             check_foreign_session(
-                self.records.values(),
+                bound,
                 request.session_id,
                 cast(ProviderName, request.provider),
                 manager_session,
@@ -1549,7 +1552,7 @@ class Conversations(ConversationStore):
                 startup.record = max(
                     (
                         item
-                        for item in self.records.values()
+                        for item in bound
                         if item.state.kind == "task"
                         and item.state.manager_session == manager_session
                         and any(map(resumes, item.state.tasks))

@@ -480,10 +480,7 @@ def _open_show(
 
 
 def _reject_bot_room(conversations: Conversations, group_id: str) -> None:
-    record = conversations.records.get(group_id)
-    if record is None:
-        conversations.scan()
-        record = conversations.records.get(group_id)
+    record = conversations.records.get(group_id) or conversations.load(group_id)
     if record is not None and record.state.host == BOT_ROOM_HOST:
         raise ToolError(
             "This conversation is a Bot room managed by the AgentNave App and cannot be "
@@ -787,8 +784,7 @@ async def decide_answers(
         conversations = _conversations(ctx)
         target_group = conversations.round_conversation(round_id)
         if target_group is None:
-            conversations.scan()
-            target_group = conversations.round_conversation(round_id)
+            target_group = conversations.db.round_conversation(round_id)
         if target_group is not None:
             _reject_bot_room(conversations, target_group)
         saved = conversations.decide(round_id, decisions)

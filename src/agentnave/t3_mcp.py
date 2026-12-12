@@ -28,6 +28,7 @@ from agentnave.members import (
 )
 from agentnave.members import list_members as read_member_list
 from agentnave.orchestration_roles import MeetingStatus
+from agentnave.read_snapshot import shared_reads
 from agentnave.t3 import current_t3_mode
 from agentnave.t3_recommend import (
     MAX_T3_TASKS,
@@ -96,21 +97,22 @@ async def t3_recommend_seat(
     """List the T3 Code seat catalog or choose T3 seats and ordered delegate_task targets; never starts anything."""
     from agentnave import mcp_runtime as runtime
 
-    try:
-        doc = effective_t3_seats(runtime.HOST)
-    except (T3SeatsFileError, MemberFileError) as exc:
-        raise ToolError(f"config_error: {exc}") from None
-    mode = t3_host_mode(runtime.HOST)
-    if doc is None or mode is None:
-        raise ToolError("not_enabled: T3 orchestration is not active for this connection.")
-    if not tasks:
-        return catalog_t3_seats(doc, mode=mode)
-    payload = await recommend_t3_seats(tasks, doc, mode=mode, host=runtime.HOST.name)
-    if runtime.HOST.name == "antigravity" and any(
-        item["status"] == "selected" for item in payload.get("results", ())
-    ):
-        payload["next"] += antigravity_delegate_next()
-    return payload
+    with shared_reads():  # one request: each App or T3 file is read once
+        try:
+            doc = effective_t3_seats(runtime.HOST)
+        except (T3SeatsFileError, MemberFileError) as exc:
+            raise ToolError(f"config_error: {exc}") from None
+        mode = t3_host_mode(runtime.HOST)
+        if doc is None or mode is None:
+            raise ToolError("not_enabled: T3 orchestration is not active for this connection.")
+        if not tasks:
+            return catalog_t3_seats(doc, mode=mode)
+        payload = await recommend_t3_seats(tasks, doc, mode=mode, host=runtime.HOST.name)
+        if runtime.HOST.name == "antigravity" and any(
+            item["status"] == "selected" for item in payload.get("results", ())
+        ):
+            payload["next"] += antigravity_delegate_next()
+        return payload
 
 
 def _discussion_only_members(members: Sequence[ListedMember]) -> list[ListedMember]:
