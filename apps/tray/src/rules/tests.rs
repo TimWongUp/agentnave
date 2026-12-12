@@ -1558,6 +1558,18 @@ fn legacy_generated_sentences_migrate_verbatim_to_current_wording() {
     );
     assert_eq!(roles::migrate_legacy(&migrated_extras), migrated_extras);
     assert!(!migrated_extras.contains("orchestrator_capabilities"));
+
+    // Whole-line migration for the old t3_entry: preserves CRLF/prefix/suffix and deduplicates.
+    let old_entry = "- 派本机任务用 `recommend_seat` 代替 `orchestrator_capabilities`，回执里的 target 直接填进 `delegate_task`；只有派到其他机器才调 `orchestrator_capabilities`。";
+    let current_entry = catalog::section("t3_entry").trim_start();
+    let custom_with_affixes =
+        format!("{old_entry}\r\n{old_entry}\r\n前缀 {old_entry}\r\n{old_entry} 后缀");
+    let migrated_affixes = roles::migrate_legacy(&custom_with_affixes);
+    assert_eq!(
+        migrated_affixes,
+        format!("{current_entry}\r\n前缀 {old_entry}\r\n{old_entry} 后缀")
+    );
+    assert_eq!(roles::migrate_legacy(&migrated_affixes), migrated_affixes);
 }
 
 #[test]
