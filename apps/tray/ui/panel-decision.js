@@ -48,11 +48,17 @@
 
   // The newest two, the newer at the bottom; a scoring task counts from when it was created.
   function newest(picks, tasks, now) {
-    const items = [
-      ...(picks || []).map(record => ({ key: `pick:${record.id}`, at: record.at, kind: "pick", page: "picks", parts: pickParts(record, now), title: record.task || "" })),
-      ...(tasks || []).map(task => ({ key: `score:${task.score_id}`, at: Date.parse(task.created_at) || 0, kind: "score", page: "score", parts: scoreParts(task), title: scoreTitle(task) })),
-    ];
-    return items.sort((a, b) => b.at - a.at).slice(0, 2).reverse();
+    let first = null, second = null;
+    const offer = (kind, at, raw) => {
+      if (!first || at > first.at) { second = first; first = { kind, at, raw }; }
+      else if (!second || at > second.at) { second = { kind, at, raw }; }
+    };
+    for (const record of picks || []) offer("pick", Number(record.at) || 0, record);
+    for (const task of tasks || []) offer("score", Date.parse(task.created_at) || 0, task);
+    const chosen = second ? [second, first] : first ? [first] : [];
+    return chosen.map(({ kind, at, raw }) => (kind === "pick"
+      ? { key: `pick:${raw.id}`, at, kind, page: "picks", parts: pickParts(raw, now), title: raw.task || "" }
+      : { key: `score:${raw.score_id}`, at, kind, page: "score", parts: scoreParts(raw), title: scoreTitle(raw) }));
   }
   function line(item) {
     const [tone, kids] = item.parts;
