@@ -7,7 +7,6 @@ to rows and back. sqlite3 errors surface as OSError, like the file writes they r
 from __future__ import annotations
 
 import json
-import math
 import sqlite3
 import time
 from collections.abc import Generator
@@ -15,6 +14,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Literal, NamedTuple
 
+from pydantic import TypeAdapter, ValidationError
 from pydantic_core import to_json
 
 from agentnave.locks import locked_conversations, remove_seats
@@ -994,16 +994,16 @@ def _save_rounds(
     connection.executemany("DELETE FROM rounds WHERE id = ?", [(item,) for item in gone])
 
 
+_INT_ADAPTER = TypeAdapter(int)
+
+
 def _elapsed_ms(value: object) -> int | None:
     if value is None:
         return 0
-    if isinstance(value, bool):
+    try:
+        return _INT_ADAPTER.validate_python(value)
+    except ValidationError:
         return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float) and math.isfinite(value) and value.is_integer():
-        return int(value)
-    return None
 
 
 def _save_tasks(

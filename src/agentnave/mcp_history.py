@@ -126,16 +126,25 @@ async def list_all(
         rows = conversations.db.summaries(shown)
     except OSError as exc:
         raise _rejected(exc) from exc
-    unavailable = [
-        Unavailable(path=f"{conversations.db.path}#{row.id}", reason="unreadable saved history")
-        for row in rows
-        if not row.valid
-    ]
-    listed = sorted(
-        (_Listed(row, _updated(row)) for row in rows if row.valid),
-        key=lambda item: (item.updated, item.row.created),
-        reverse=True,
-    )
+    unavailable: list[Unavailable] = []
+    entries: list[_Listed] = []
+    for row in rows:
+        if not row.valid:
+            unavailable.append(
+                Unavailable(
+                    path=f"{conversations.db.path}#{row.id}", reason="unreadable saved history"
+                )
+            )
+            continue
+        try:
+            entries.append(_Listed(row, _updated(row)))
+        except (OverflowError, ValueError, TypeError):
+            unavailable.append(
+                Unavailable(
+                    path=f"{conversations.db.path}#{row.id}", reason="unreadable saved history"
+                )
+            )
+    listed = sorted(entries, key=lambda item: (item.updated, item.row.created), reverse=True)
     invocations, omitted = _boss_invocations(ctx, conversations, workspace)
     result: ListPayload = {
         "scope": scope,

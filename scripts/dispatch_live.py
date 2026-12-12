@@ -31,9 +31,11 @@ def command(name: str, root: Path, env: dict[str, str]) -> list[str]:
     config = json.dumps({"mcpServers": {"agn_eval": server}})
     if name == "codex":
         home = Path(env.get("CODEX_HOME", Path.home() / ".codex"))
-        settings = tomllib.loads((home / "config.toml").read_text())
+        settings = tomllib.loads((home / "config.toml").read_text(encoding="utf-8"))
         catalog = settings["model_catalog_json"]
-        if model not in [x["slug"] for x in json.loads(Path(catalog).read_text())["models"]]:
+        if model not in [
+            x["slug"] for x in json.loads(Path(catalog).read_text(encoding="utf-8"))["models"]
+        ]:
             raise ValueError("missing DeepSeek in Codex catalog")
         flags = {
             "model_catalog_json": catalog,

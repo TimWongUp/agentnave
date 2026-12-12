@@ -6828,45 +6828,55 @@ async def test_list_isolates_invalid_task_elapsed_ms_and_broken_lock_dir(
     tmp_path: Path, data_root: Path
 ) -> None:
     async with Client(mcp) as client:
-        good = await _call(
-            client,
-            "start_agent",
-            {
-                "tasks": [{"provider": "claude", "prompt": "good", "access": "read"}],
-                "cwd": str(tmp_path),
-                "manager_session_id": "owner",
-            },
-        )
-        await _wait_task(client, good["invocation_id"])
-        bad = await _call(
-            client,
-            "start_agent",
-            {
-                "tasks": [{"provider": "claude", "prompt": "bad", "access": "read"}],
-                "cwd": str(tmp_path),
-                "manager_session_id": "owner",
-            },
-        )
-        await _wait_task(client, bad["invocation_id"])
+        created: dict[str, str] = {}
+        for label in ("good", "numeric_str", "bad_str", "huge_float", "overflow_int"):
+            started = await _call(
+                client,
+                "start_agent",
+                {
+                    "tasks": [{"provider": "claude", "prompt": label, "access": "read"}],
+                    "cwd": str(tmp_path),
+                    "manager_session_id": "owner",
+                },
+            )
+            await _wait_task(client, started["invocation_id"])
+            created[label] = str(started["conversation_id"])
 
         with sqlite3.connect(data_root / "agentnave.db") as conn:
             conn.execute(
+                "UPDATE tasks SET body = json_set(body, '$.elapsed_ms', '1200') "
+                "WHERE conversation_id = ?",
+                (created["numeric_str"],),
+            )
+            conn.execute(
                 "UPDATE tasks SET body = json_set(body, '$.elapsed_ms', 'bad') "
                 "WHERE conversation_id = ?",
-                (bad["conversation_id"],),
+                (created["bad_str"],),
+            )
+            conn.execute(
+                "UPDATE tasks SET body = json_set(body, '$.elapsed_ms', 1e100) "
+                "WHERE conversation_id = ?",
+                (created["huge_float"],),
+            )
+            conn.execute(
+                "UPDATE tasks SET body = json_set(body, '$.elapsed_ms', 9999999999999999) "
+                "WHERE conversation_id = ?",
+                (created["overflow_int"],),
             )
             conn.commit()
 
         listed = await _call(client, "list", {"manager_session_id": "owner"})
-        ids = [
+        ids = {
             item["conversation_id"] for item in cast(list[dict[str, Any]], listed["conversations"])
+        }
+        assert created["good"] in ids
+        assert created["numeric_str"] in ids
+        unavailable_paths = [
+            str(item["path"]) for item in cast(list[dict[str, Any]], listed["unavailable"])
         ]
-        assert good["conversation_id"] in ids
-        assert bad["conversation_id"] not in ids
-        assert any(
-            str(bad["conversation_id"]) in str(item["path"])
-            for item in cast(list[dict[str, Any]], listed["unavailable"])
-        )
+        for broken in ("bad_str", "huge_float", "overflow_int"):
+            assert created[broken] not in ids
+            assert any(created[broken] in path for path in unavailable_paths)
 
     # A broken lock directory must report writable=False instead of pretending writable.
     locks_dir = data_root / "locks"
@@ -6875,9 +6885,7 @@ async def test_list_isolates_invalid_task_elapsed_ms_and_broken_lock_dir(
     locks_dir.write_text("not a directory")
     studio = Conversations(InvocationManager(), data_root)
     try:
-        assert studio.probe_writable([str(good["conversation_id"])]) == {
-            str(good["conversation_id"]): False
-        }
+        assert studio.probe_writable([created["good"]]) == {created["good"]: False}
     finally:
         await studio.manager.shutdown()
         await studio.close()
