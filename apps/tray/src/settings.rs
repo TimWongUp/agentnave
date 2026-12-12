@@ -166,6 +166,9 @@ fn unix_identity(path: &Path) -> Option<(u64, u64)> {
 }
 
 pub(crate) fn too_broad_dir(dir: &str, home: Option<&Path>) -> bool {
+    // A verbatim `\\?\C:\…` path (what `canonicalize` returns on Windows) is a plain local path.
+    let plain_dir = crate::projects::path::plain(Path::new(dir));
+    let dir = plain_dir.to_str().unwrap_or(dir);
     let slash = dir.replace('/', "\\");
     if slash.starts_with("\\\\") || slash.starts_with("\\??\\") {
         return true;
@@ -191,7 +194,7 @@ pub(crate) fn too_broad_dir(dir: &str, home: Option<&Path>) -> bool {
         return true;
     }
     if let Some(home) = home {
-        let mut home_variants = vec![clean_lexical(home)];
+        let mut home_variants = vec![clean_lexical(&crate::projects::path::plain(home))];
         if let Ok(resolved_home) = fs::canonicalize(home) {
             home_variants.push(clean_lexical(&crate::projects::path::plain(&resolved_home)));
         }

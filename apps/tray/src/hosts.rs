@@ -32,7 +32,7 @@ mod skill;
 mod snapshot;
 mod split;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod timeouts;
 mod transaction;
 

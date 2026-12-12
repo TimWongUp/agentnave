@@ -1,5 +1,6 @@
 use super::*;
 use crate::data::Reader;
+use crate::hosts::tests::executable_file;
 use crate::hosts::{Context, Hosts};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -13,15 +14,6 @@ fn write_file(path: &Path, text: &str) {
         fs::create_dir_all(parent).unwrap();
     }
     fs::write(path, text).unwrap();
-}
-
-fn executable_file(path: &Path, body: &str) {
-    write_file(path, body);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-    }
 }
 
 fn fixture_hosts() -> (TempDir, Hosts) {

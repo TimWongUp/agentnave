@@ -135,7 +135,7 @@ def test_profile_limit_skips_the_entry(bot: BotConfig, tmp_path: Path) -> None:
         by="task:i",
         data_root=tmp_path,
     )
-    assert result.over_limit == 1 and profile.read_text() == "档" * 160
+    assert result.over_limit == 1 and profile.read_text(encoding="utf-8") == "档" * 160
 
 
 def test_a_file_changed_after_reading_gives_the_write_up(

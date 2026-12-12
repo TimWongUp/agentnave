@@ -70,7 +70,7 @@ fn launcher_in(tools: &Path) -> PathBuf {
     }
 }
 /// A fake CLI under the name this platform looks for; only POSIX tests ever run its script.
-fn executable_file(path: &Path, text: &str) {
+pub(crate) fn executable_file(path: &Path, text: &str) {
     let launcher = path.ends_with("agentnave/bin/agentnave-mcp");
     let path = &if !cfg!(windows) {
         path.to_owned()
