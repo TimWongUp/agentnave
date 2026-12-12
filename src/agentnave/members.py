@@ -75,6 +75,7 @@ from agentnave.orchestration_roles import (
 from agentnave.orchestration_roles import (
     SeatReplacement as SeatReplacement,
 )
+from agentnave.read_snapshot import read_utf8, scoped, shared
 from agentnave.retired_providers import without_retired
 from agentnave.seat_fallbacks import (
     meeting_statuses as _meeting_statuses,
@@ -397,7 +398,7 @@ def _read_app_file[T: BaseModel](name: str, model: type[T], error: type[ValueErr
     """One App settings file of the data root; None when missing. A broken file raises `error`
     with the App repair hint, never a fallback that would run with other settings."""
     try:
-        content = (data_root() / name).read_text(encoding="utf-8")
+        content = shared(data_root() / name, read_utf8)
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as exc:
@@ -543,7 +544,7 @@ def _checked_settings(document: object) -> dict[str, object]:
 
 def _read_settings(root: Path | None = None) -> dict[str, object]:
     try:
-        document = json.loads(((root or data_root()) / "settings.json").read_text(encoding="utf-8"))
+        document = json.loads(shared((root or data_root()) / "settings.json", read_utf8))
     except FileNotFoundError:
         return {}
     except (OSError, ValueError) as exc:
@@ -637,7 +638,7 @@ def _field(value: object, key: str) -> object:
 def _cli_defaults(provider: str) -> object:
     """One CLI's entry in the defaults the App last detected; None when missing or broken."""
     try:
-        document = json.loads((data_root() / "cli-defaults.json").read_text(encoding="utf-8"))
+        document = json.loads(shared(data_root() / "cli-defaults.json", read_utf8))
     except (OSError, ValueError):
         return None
     return _field(_field(document, "clis"), provider)
@@ -1133,6 +1134,7 @@ def _account_listings(
     return result
 
 
+@scoped  # one request: each App file is read once
 def list_members(excluded: frozenset[str], host: Host) -> MemberList:
     @cache
     def installed(provider: str) -> bool:

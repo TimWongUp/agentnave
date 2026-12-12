@@ -3580,3 +3580,55 @@ def test_seat_pick_record_turns_a_non_finite_probability_into_null(tmp_path: Pat
     )
     [path] = (tmp_path / "seat-picks").iterdir()
     assert json.loads(path.read_text(encoding="utf-8"))["seats"][0]["probability"] is None
+
+
+@pytest.mark.asyncio
+async def test_one_seat_selection_reads_each_app_file_once_and_keeps_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from collections import Counter
+    from datetime import UTC, datetime, timedelta
+
+    from agentnave import provider_health, read_snapshot
+    from agentnave.seat_recommendation import recommend
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(AdapterHooks, "is_installed", _installed_cli)
+    (tmp_path / "orchestration.json").write_text(json.dumps({"version": 1, "preset": "decision"}))
+    _write_decision_seats(
+        tmp_path,
+        [
+            _custom_seat("write-a", "grok", "write"),
+            _custom_seat("write-b", "pi", "write"),
+            _custom_seat("write-c", "grok", "write", effort="high"),
+            _custom_seat("read-only", "grok", "read"),
+            _custom_seat("read-cooling", "pi", "read"),
+        ],
+    )
+    provider_health.record(
+        tmp_path, "pi", "quota", "shared", datetime.now(UTC) + timedelta(hours=1)
+    )
+    reads: Counter[str] = Counter()
+    original = Path.read_text
+
+    def counted(path: Path, *args: Any, **kwargs: Any) -> str:
+        if path.parent == tmp_path:
+            reads[path.name] += 1
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", counted)
+    host = Host("codex", "env", "codex")
+    listed = list_members(frozenset(), host)
+    assert len(listed.orchestration.custom_seats) == 5
+    assert reads and max(reads.values()) == 1, reads
+    assert read_snapshot._CURRENT.get() is None  # pyright: ignore[reportPrivateUsage]
+
+    reads.clear()
+    found = await recommend("read the logs", "read", host, frozenset())
+    assert found.seat == "read-only" and not found.decision_model_called
+    assert reads and max(reads.values()) == 1, reads
+    # Nothing outlives the request: the next one reads the files again and sees the change.
+    reads.clear()
+    _write_decision_seats(tmp_path, [_custom_seat("read-new", "grok", "read")])
+    assert (await recommend("read the logs", "read", host, frozenset())).seat == "read-new"
+    assert reads["decision-seats.json"] == 1

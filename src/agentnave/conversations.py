@@ -143,6 +143,8 @@ class _TaskStartup:
     on_turn_complete: TurnCompleteCallback | None = None
     on_cancel: Callable[[str], None] | None = None
     keep_warm: bool = True
+    # The record was bound under native_lock, ownership checked; start_task reuses the binding.
+    bound: bool = False
 
 
 def _saved_seat_options(seat: SeatRecord) -> dict[str, ProviderOption]:
@@ -1104,8 +1106,12 @@ class Conversations(ConversationStore):
             # Held by the run until it ends: no other server can resume this session meanwhile.
             if startup.native_lock is None:
                 startup.native_lock = self.manager.reserve(request)
-            record = self._bind_task_record(
-                startup, request, conversation_id, manager_session, title
+            record = (
+                startup.record
+                if startup.bound and startup.record is not None
+                else self._bind_task_record(
+                    startup, request, conversation_id, manager_session, title
+                )
             )
             info = startup.hold.info
             task = self._new_task_record(
@@ -1197,6 +1203,7 @@ class Conversations(ConversationStore):
             # Bind under the native lock before opening the receiving conversation's data root.
             startup.native_lock = self.manager.reserve(request)
             record = self._bind_task_record(startup, request, conversation_id, session, title)
+            startup.bound = True
             try:
                 package = write_package(self.root, ("attachments", record.state.id), material)
             except (OSError, ValueError):

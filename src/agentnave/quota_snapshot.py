@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from agentnave import accounts, provider_health
+from agentnave.read_snapshot import shared
 
 QUOTA_FILE = "quota.json"
 _MAX_BYTES = 1024 * 1024
@@ -103,13 +104,17 @@ def _accounts(document: object) -> _Accounts:
 
 def read(root: Path) -> _Accounts:
     """Each account's check time and windows; empty when there is no usable snapshot."""
-    path = root / QUOTA_FILE
     try:
-        if not path.is_file() or path.stat().st_size > _MAX_BYTES:
-            return {}
-        return _accounts(json.loads(path.read_text(encoding="utf-8")))
+        text = shared(root / QUOTA_FILE, _bounded_text)
+        return _accounts(json.loads(text)) if text is not None else {}
     except (OSError, ValueError, RecursionError):
         return {}
+
+
+def _bounded_text(path: Path) -> str | None:
+    if not path.is_file() or path.stat().st_size > _MAX_BYTES:
+        return None
+    return path.read_text(encoding="utf-8")
 
 
 def _token(name: str) -> str:

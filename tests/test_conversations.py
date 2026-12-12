@@ -6423,3 +6423,157 @@ async def test_read_conversation_cursor_omits_conversation_id_and_timeline_keeps
             "read_conversation", {"scope": "workspace", "manager_session_id": "owner"}
         )
         assert bare_ws.is_error
+
+
+@pytest.mark.asyncio
+async def test_resume_scans_history_twice_and_attached_resume_three_times(
+    tmp_path: Path, data_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def start(session: str, **task: object) -> dict[str, object]:
+        return {
+            "tasks": [{"prompt": "check", "access": "read", **task}],
+            "cwd": str(tmp_path),
+            "manager_session_id": session,
+        }
+
+    scans = 0
+    original_scan = Conversations.scan
+
+    def count_scan(studio: Conversations) -> dict[str, bool]:
+        nonlocal scans
+        scans += 1
+        return original_scan(studio)
+
+    async with Client(mcp) as client:
+        first = await _call(client, "start_agent", start("owner", provider="claude"))
+        done = await _wait_task(client, first["invocation_id"])
+        intruder = await _call(client, "start_agent", start("intruder", provider="claude"))
+        theirs = await _wait_task(client, intruder["invocation_id"])
+        monkeypatch.setattr(Conversations, "scan", count_scan)
+        resumed = await _call(client, "start_agent", start("owner", session_id=done["session_id"]))
+        assert scans == 2  # the start's lookup, then the ownership check under the native lock
+        await _wait_task(client, resumed["invocation_id"])
+        scans = 0
+        attached = await _call(
+            client,
+            "start_agent",
+            start(
+                "owner",
+                session_id=done["session_id"],
+                forward=[done["message_id"]],
+                forward_mode="attach",
+            ),
+        )
+        assert scans == 3  # the attachment's binding is reused by the start
+        sent = json.loads(str((await _wait_task(client, attached["invocation_id"]))["output"]))
+        assert attached["conversation_id"] == first["conversation_id"]
+        (index,) = (data_root / "attachments" / str(first["conversation_id"])).glob("*/INDEX.md")
+        assert str(index) in sent["prompt"]
+        # The binding made for the attachment still refuses another workspace's session.
+        foreign = await client.call_tool(
+            "start_agent",
+            start(
+                "intruder",
+                provider="claude",
+                session_id=done["session_id"],
+                forward=[theirs["message_id"]],
+                forward_mode="attach",
+            ),
+        )
+        assert foreign.is_error and "different manager session" in str(foreign.content)
+
+
+@pytest.mark.asyncio
+async def test_invalid_single_auto_seat_task_is_refused_before_the_decision_model(
+    tmp_path: Path, data_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave import mcp_dispatch
+
+    decided: list[str] = []
+
+    async def capture(task: str, *_args: object) -> Any:
+        decided.append(task)
+        raise mcp_dispatch.ToolError("the decision model must not be reached")
+
+    def decision_enabled(_host: object) -> bool:
+        return True
+
+    monkeypatch.setattr(mcp_dispatch, "choose_auto_seat", capture)
+    monkeypatch.setattr(mcp_dispatch, "orchestration_decision", decision_enabled)
+
+    async def refused(problem: str, cwd: str, **task: object) -> None:
+        result = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [{"prompt": "check", "access": "read", "seat": "auto", **task}],
+                "cwd": cwd,
+                "manager_session_id": "owner",
+            },
+        )
+        assert result.is_error and problem in str(result.content), result.content
+
+    async with Client(mcp) as client:
+        await refused("absolute path", "relative/dir")
+        await refused("not a directory", str(tmp_path / "missing"))
+        await refused("role must contain", str(tmp_path), role="two\nlines")
+        await refused("role must contain", str(tmp_path), role="\x07", isolation={})
+
+        def full(_studio: Conversations) -> tuple[int, int]:
+            return 2, 2
+
+        monkeypatch.setattr(Conversations, "capacity", full)
+        await refused("capacity", str(tmp_path))
+    assert decided == []
+    assert not (data_root / "conversations").exists() or not any(
+        (data_root / "conversations").iterdir()
+    )
+
+
+@pytest.mark.asyncio
+async def test_compact_inbox_wait_says_how_to_read_back_the_results_it_received(
+    tmp_path: Path, data_root: Path
+) -> None:
+    async with Client(mcp) as client:
+        started = await _call(
+            client,
+            "start_agent",
+            {
+                "tasks": [
+                    {"provider": "claude", "prompt": "check", "access": "read"},
+                    {
+                        "provider": "claude",
+                        "prompt": f"{PRIVATE_NOTE_HEADER}SLEEP",
+                        "access": "read",
+                    },
+                ],
+                "cwd": str(tmp_path),
+                "manager_session_id": "owner",
+            },
+        )
+        quick, slow = (str(item["invocation_id"]) for item in started["results"])  # type: ignore[union-attr]
+        waited = await _call(
+            client, "wait", {"include_output": False, "manager_session_id": "owner"}
+        )
+        (update,) = cast(list[dict[str, object]], waited["updates"])
+        assert update["invocation_id"] == quick and update["status"] == "succeeded"
+        assert "output" not in update
+        note = str(waited["omitted_note"])
+        assert "1 finished result" in note and "will not return them again" in note
+        assert "read_conversation(scope='workspace', refs=[message_id])" in note
+        # A pending handle keeps the guidance to wait again.
+        assert waited["pending_ids"] == [slow] and "next" in waited
+        read = await _call(
+            client,
+            "read_conversation",
+            {
+                "scope": "workspace",
+                "refs": [update["message_id"]],
+                "manager_session_id": "owner",
+            },
+        )
+        (item,) = cast(list[dict[str, object]], read["items"])
+        assert item["message_id"] == update["message_id"]
+        assert json.loads(str(item["text"]))["prompt"].endswith("check")
+        await _cancel(client, slow)
+        full = await _call(client, "wait", {"ids": [quick]})
+        assert "omitted_note" not in full

@@ -29,6 +29,7 @@ from agentnave.orchestration_roles import (
     ProviderName,
     SeatMetadata,
 )
+from agentnave.read_snapshot import scoped
 from agentnave.transport.sections import opening
 
 # What the decision model reads of a task: all of it up to this many characters, otherwise
@@ -340,6 +341,7 @@ def _only(seat_id: str, seat: CustomSeatStatus) -> Recommendation:
     )
 
 
+@scoped
 async def recommend(
     task: str,
     access: Access,
@@ -376,6 +378,7 @@ async def recommend(
     return found
 
 
+@scoped
 async def recommend_many(
     tasks: Sequence[tuple[str, Access, bool]], host: Host, excluded: frozenset[str]
 ) -> list[Recommendation | RecommendationError]:

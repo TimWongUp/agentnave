@@ -13,6 +13,7 @@ from agentnave import accounts
 from agentnave.background_tasks import BACKGROUND_TASKS_PENDING
 from agentnave.locks import lock_file, release_and_remove
 from agentnave.models import InvocationResult, InvocationStatus
+from agentnave.read_snapshot import read_utf8, shared
 from agentnave.store import write_file
 
 type Code = Literal["auth", "billing", "quota"]
@@ -73,9 +74,10 @@ def _root(root: Path | None) -> Path:
     return root if root is not None else data_root()
 
 
-def _read(path: Path) -> dict[str, Any] | None:
+def _read(path: Path, *, snapshot: bool = False) -> dict[str, Any] | None:
+    """snapshot: share the read within a selection request; writers under the lock read fresh."""
     try:
-        document = json.loads(path.read_text(encoding="utf-8"))
+        document = json.loads(shared(path, read_utf8) if snapshot else read_utf8(path))
         return cast(dict[str, Any], document) if isinstance(document, dict) else None
     except (OSError, ValueError):
         return None
@@ -156,7 +158,7 @@ def _active(document: dict[str, Any] | None, now: datetime) -> dict[Key, Health]
 
 
 def active(root: Path | None = None) -> dict[Key, Health]:
-    return _active(_read(_root(root) / "provider-health.json"), datetime.now(UTC))
+    return _active(_read(_root(root) / "provider-health.json", snapshot=True), datetime.now(UTC))
 
 
 def matching(
@@ -420,7 +422,7 @@ def quota_cleared(
     root: Path | None, provider: str, account: str | None, model: str | None
 ) -> datetime | None:
     """The latest clear that covers this account's model, if one was recorded."""
-    document = _read(_root(root) / "provider-health.json")
+    document = _read(_root(root) / "provider-health.json", snapshot=True)
     table = document.get(_CLEARED) if document is not None else None
     levels = cast(dict[str, Any], table).get(provider) if isinstance(table, dict) else None
     level = cast(dict[str, Any], levels).get(account or "") if isinstance(levels, dict) else None

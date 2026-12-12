@@ -174,18 +174,13 @@ def forwarded_decision_brief(
         raise ToolError(str(exc)) from exc
 
 
-async def choose_auto_seat(
-    prompt: str,
+def check_auto_seat(
     access: Literal["read", "write"] | None,
     provider: str | None,
     cwd: str | None,
     session_id: str | None,
-    isolated: bool,
-) -> Recommendation:
-    """For a dispatch task with seat="auto", return the seat the decision model picks, or a refusal before any
-    task starts. Everything cheap is checked first so a refused call costs no decision. A
-    native seat is returned as is; start_agent answers with a not_started receipt for it.
-    isolated: the call asks for a new isolated directory."""
+) -> Literal["read", "write"]:
+    """Refuse a seat="auto" task whose fields leave nothing to choose; returns its access."""
     if session_id is not None:
         raise ToolError(
             "seat='auto' cannot be combined with session_id: a resumed thread keeps its seat. "
@@ -200,6 +195,16 @@ async def choose_auto_seat(
         raise ToolError("seat='auto' needs access (read or write).")
     if cwd is None:
         raise ToolError("cwd is required for a new task; pass an absolute existing directory")
+    return access
+
+
+async def choose_auto_seat(
+    prompt: str, access: Literal["read", "write"], isolated: bool
+) -> Recommendation:
+    """The seat the decision model picks for a seat="auto" task whose fields start_agent has
+    already checked, so a refused call costs no decision. A native seat is returned as is;
+    start_agent answers with a not_started receipt for it.
+    isolated: the call asks for a new isolated directory."""
     return await recommend_or_raise(prompt, access, isolated=isolated)
 
 

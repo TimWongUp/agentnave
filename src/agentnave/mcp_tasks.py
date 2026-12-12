@@ -458,11 +458,6 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
     seat_applied: list[str] = []
     fallback = None
     conversations = _conversations(ctx)
-    if session_id is not None:
-        try:
-            conversations.resume_task(session_id, provider, manager_session_id)
-        except ValueError as exc:
-            raise ToolError(str(exc)) from exc
     claim: tuple[str, str, str | None, str] | None = None
     try:
         try:
@@ -1359,6 +1354,32 @@ def _score_wait_items(
     return items
 
 
+def _omitted_note(
+    tasks: list[InvocationPayload], rounds: list[RoundPayload], scores: list[ScoreTaskPayload]
+) -> str | None:
+    """How to read back finished results this include_output=false wait received for good."""
+    if not tasks and not rounds and not scores:
+        return None
+    ways: list[str] = []
+    if tasks or rounds:
+        ways.append(
+            "read a task's body with read_conversation(scope='workspace', refs=[message_id]), "
+            "a meeting round's with read_conversation(conversation_id=group_id, "
+            "since_round=round)"
+        )
+    if scores:
+        ways.append(
+            "call wait(ids=[score_id]) for a score's summary again; its full results stay at "
+            "results_path"
+        )
+    return (
+        f"This wait received {len(tasks) + len(rounds) + len(scores)} finished result(s); later "
+        "inbox waits will not return them again. include_output=false left out their bodies: "
+        + "; ".join(ways)
+        + "."
+    )
+
+
 def _wait_payload(
     manager: InvocationManager,
     conversations: Conversations,
@@ -1451,6 +1472,14 @@ def _wait_payload(
     }
     if score_items:
         payload["scores"] = score_items
+    if not include_output and (
+        note := _omitted_note(
+            [u for u in updates if u["invocation_id"] in conversations.delivered_tasks],
+            [r for r in rounds if r["round_id"] in conversations.delivered_rounds],
+            [s for s in score_items if s["reason"] == "finished"],
+        )
+    ):
+        payload["omitted_note"] = note
     if pending_ids:
         payload["next"] = runtime.wait_guidance(
             again=True,
