@@ -476,10 +476,8 @@ class ConversationStore(Groups):
                 self.locks.mkdir(parents=True, mode=0o700, exist_ok=True)
                 Record._unlock(lock_file(self.locks / f"{key}.lock", "busy"))  # pyright: ignore[reportPrivateUsage]
                 found[key] = True
-            except ValueError:
+            except (ValueError, OSError):
                 found[key] = False
-            except OSError:
-                found[key] = True  # As scan(): writable unless another server holds it.
         return found
 
     def record(self, conversation_id: str) -> Record:

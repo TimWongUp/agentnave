@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -6820,3 +6821,63 @@ async def test_oversized_refs_page_whole_text_through_a_cursor(
         # A line cut by characters keeps its number across the pieces that carry it.
         assert after["line_start"] in (before["line_end"], before["line_end"] + 1)
         assert after["line_start"] == before["line_end"] + before["text"].endswith("\n")
+
+
+@pytest.mark.asyncio
+async def test_list_isolates_invalid_task_elapsed_ms_and_broken_lock_dir(
+    tmp_path: Path, data_root: Path
+) -> None:
+    async with Client(mcp) as client:
+        good = await _call(
+            client,
+            "start_agent",
+            {
+                "tasks": [{"provider": "claude", "prompt": "good", "access": "read"}],
+                "cwd": str(tmp_path),
+                "manager_session_id": "owner",
+            },
+        )
+        await _wait_task(client, good["invocation_id"])
+        bad = await _call(
+            client,
+            "start_agent",
+            {
+                "tasks": [{"provider": "claude", "prompt": "bad", "access": "read"}],
+                "cwd": str(tmp_path),
+                "manager_session_id": "owner",
+            },
+        )
+        await _wait_task(client, bad["invocation_id"])
+
+        with sqlite3.connect(data_root / "agentnave.db") as conn:
+            conn.execute(
+                "UPDATE tasks SET body = json_set(body, '$.elapsed_ms', 'bad') "
+                "WHERE conversation_id = ?",
+                (bad["conversation_id"],),
+            )
+            conn.commit()
+
+        listed = await _call(client, "list", {"manager_session_id": "owner"})
+        ids = [
+            item["conversation_id"] for item in cast(list[dict[str, Any]], listed["conversations"])
+        ]
+        assert good["conversation_id"] in ids
+        assert bad["conversation_id"] not in ids
+        assert any(
+            str(bad["conversation_id"]) in str(item["path"])
+            for item in cast(list[dict[str, Any]], listed["unavailable"])
+        )
+
+    # A broken lock directory must report writable=False instead of pretending writable.
+    locks_dir = data_root / "locks"
+    if locks_dir.exists():
+        shutil.rmtree(locks_dir)
+    locks_dir.write_text("not a directory")
+    studio = Conversations(InvocationManager(), data_root)
+    try:
+        assert studio.probe_writable([str(good["conversation_id"])]) == {
+            str(good["conversation_id"]): False
+        }
+    finally:
+        await studio.manager.shutdown()
+        await studio.close()

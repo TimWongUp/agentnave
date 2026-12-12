@@ -7,6 +7,7 @@ to rows and back. sqlite3 errors surface as OSError, like the file writes they r
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import time
 from collections.abc import Generator
@@ -348,10 +349,11 @@ class Database:
                 entry_times.setdefault(conversation_id, []).append(time_)
         task_spans: dict[str, list[tuple[str, int]]] = {}
         for conversation_id, valid, time_, elapsed in tasks:
-            if not valid or not isinstance(time_, str):
+            duration = _elapsed_ms(elapsed)
+            if not valid or not isinstance(time_, str) or duration is None:
                 broken.add(conversation_id)
             else:
-                task_spans.setdefault(conversation_id, []).append((time_, int(elapsed or 0)))
+                task_spans.setdefault(conversation_id, []).append((time_, duration))
         return [
             ConversationMeta(
                 id=str(id_),
@@ -990,6 +992,18 @@ def _save_rounds(
             )
     gone = set(before) - {round_.id for round_ in new}
     connection.executemany("DELETE FROM rounds WHERE id = ?", [(item,) for item in gone])
+
+
+def _elapsed_ms(value: object) -> int | None:
+    if value is None:
+        return 0
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and math.isfinite(value) and value.is_integer():
+        return int(value)
+    return None
 
 
 def _save_tasks(
