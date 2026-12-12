@@ -1355,26 +1355,35 @@ def _score_wait_items(
 
 
 def _omitted_note(
-    tasks: list[InvocationPayload], rounds: list[RoundPayload], scores: list[ScoreTaskPayload]
+    conversations: Conversations,
+    updates: list[InvocationPayload],
+    rounds: list[RoundPayload],
+    score_items: list[ScoreTaskPayload],
 ) -> str | None:
     """How to read back finished results this include_output=false wait received for good."""
-    if not tasks and not rounds and not scores:
+    tasks = [u for u in updates if u["invocation_id"] in conversations.delivered_tasks]
+    finished_rounds = [r for r in rounds if r["round_id"] in conversations.delivered_rounds]
+    scores = [s for s in score_items if s["reason"] == "finished"]
+    if not tasks and not finished_rounds:
         return None
     ways: list[str] = []
-    if tasks or rounds:
+    if tasks:
         ways.append(
-            "read a task's body with read_conversation(scope='workspace', refs=[message_id]), "
-            "a meeting round's with read_conversation(conversation_id=group_id, "
+            "read a task's body with read_conversation(scope='workspace', refs=[message_id])"
+        )
+    if finished_rounds:
+        ways.append(
+            "read a meeting round's body with read_conversation(conversation_id=group_id, "
             "since_round=round)"
         )
     if scores:
         ways.append(
-            "call wait(ids=[score_id]) for a score's summary again; its full results stay at "
-            "results_path"
+            "finished score(s) already include their summary here (re-fetch with "
+            "wait(ids=[score_id]) or read results_path)"
         )
     return (
-        f"This wait received {len(tasks) + len(rounds) + len(scores)} finished result(s); later "
-        "inbox waits will not return them again. include_output=false left out their bodies: "
+        f"This wait received {len(tasks) + len(finished_rounds)} finished result(s); later inbox "
+        "waits will not return them again. include_output=false left out their bodies: "
         + "; ".join(ways)
         + "."
     )
@@ -1472,13 +1481,7 @@ def _wait_payload(
     }
     if score_items:
         payload["scores"] = score_items
-    if not include_output and (
-        note := _omitted_note(
-            [u for u in updates if u["invocation_id"] in conversations.delivered_tasks],
-            [r for r in rounds if r["round_id"] in conversations.delivered_rounds],
-            [s for s in score_items if s["reason"] == "finished"],
-        )
-    ):
+    if not include_output and (note := _omitted_note(conversations, updates, rounds, score_items)):
         payload["omitted_note"] = note
     if pending_ids:
         payload["next"] = runtime.wait_guidance(
