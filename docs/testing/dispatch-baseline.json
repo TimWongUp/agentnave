@@ -1,0 +1,639 @@
+{
+  "version": 1,
+  "offline": [
+    {
+      "history": 0,
+      "schema_bytes": {
+        "start_agent": 2062,
+        "wait": 3281
+      },
+      "warm_samples": 5,
+      "stages": {
+        "dispatch": {
+          "first": {
+            "start_ms": 9.459,
+            "seat_ms": 0.77,
+            "wait_ms": 956.286,
+            "total_ms": 965.745,
+            "spawn_wait_ms": 1.378,
+            "excluding_spawn_wait_ms": 964.367,
+            "delivery_ms": 210.053,
+            "start_scans": 0,
+            "start_scan_ms": 0.0,
+            "wait_scans": 0,
+            "wait_scan_ms": 0.0,
+            "args_bytes": 164,
+            "receipt_bytes": 1031,
+            "inbox_bytes": 373,
+            "prompt_bytes": 1571
+          },
+          "median": {
+            "start_ms": 5.78,
+            "seat_ms": 0.937,
+            "wait_ms": 1569.387,
+            "total_ms": 1580.65,
+            "spawn_wait_ms": 1325.026,
+            "excluding_spawn_wait_ms": 245.616,
+            "delivery_ms": 210.309,
+            "start_scans": 0,
+            "start_scan_ms": 0.0,
+            "wait_scans": 0,
+            "wait_scan_ms": 0.0,
+            "args_bytes": 164,
+            "receipt_bytes": 853,
+            "inbox_bytes": 376,
+            "prompt_bytes": 1571
+          }
+        },
+        "resume": {
+          "first": {
+            "start_ms": 4.472,
+            "seat_ms": 0.0,
+            "wait_ms": 2247.791,
+            "total_ms": 2252.263,
+            "spawn_wait_ms": 2008.043,
+            "excluding_spawn_wait_ms": 244.22,
+            "delivery_ms": 208.976,
+            "start_scans": 3,
+            "start_scan_ms": 0.379,
+            "wait_scans": 0,
+            "wait_scan_ms": 0.0,
+            "args_bytes": 120,
+            "receipt_bytes": 604,
+            "inbox_bytes": 380,
+            "prompt_bytes": 1571
+          },
+          "median": {
+            "start_ms": 5.566,
+            "seat_ms": 0.0,
+            "wait_ms": 2774.472,
+            "total_ms": 2779.88,
+            "spawn_wait_ms": 2526.749,
+            "excluding_spawn_wait_ms": 256.503,
+            "delivery_ms": 211.75,
+            "start_scans": 3,
+            "start_scan_ms": 1.148,
+            "wait_scans": 0,
+            "wait_scan_ms": 0.0,
+            "args_bytes": 120,
+            "receipt_bytes": 607,
+            "inbox_bytes": 383,
+            "prompt_bytes": 1571
+          }
+        },
+        "attach": {
+          "first": {
+            "start_ms": 4.613,
+            "seat_ms": 0.0,
+            "wait_ms": 2625.938,
+            "total_ms": 2630.551,
+            "spawn_wait_ms": 2362.051,
+            "excluding_spawn_wait_ms": 268.5,
+            "delivery_ms": 210.911,
+            "start_scans": 5,
+            "start_scan_ms": 0.476,
+            "wait_scans": 0,
+            "wait_scan_ms": 0.0,
+            "args_bytes": 226,
+            "receipt_bytes": 604,
+            "inbox_bytes": 380,
+            "prompt_bytes": 2437
+          },
+          "median": {
+            "start_ms": 8.225,
+            "seat_ms": 0.0,
+            "wait_ms": 2500.979,
+            "total_ms": 2511.973,
+            "spawn_wait_ms": 2263.217,
+            "excluding_spawn_wait_ms": 255.423,
+            "delivery_ms": 212.025,
+            "start_scans": 5,
+            "start_scan_ms": 1.754,
+            "wait_scans": 0,
+            "wait_scan_ms": 0.0,
+            "args_bytes": 226,
+            "receipt_bytes": 607,
+            "inbox_bytes": 383,
+            "prompt_bytes": 2440
+          }
+        }
+      }
+    },
+    {
+      "history": 2000,
+      "schema_bytes": {
+        "start_agent": 2062,
+        "wait": 3281
+      },
+      "warm_samples": 5,
+      "stages": {
+        "dispatch": {
+          "first": {
+            "start_ms": 8.84,
+            "seat_ms": 0.749,
+            "wait_ms": 842.72,
+            "total_ms": 851.56,
+            "spawn_wait_ms": 1.435,
+            "excluding_spawn_wait_ms": 850.125,
+            "delivery_ms": 216.794,
+            "start_scans": 0,
+            "start_scan_ms": 0.0,
+            "wait_scans": 0,
+            "wait_scan_ms": 0.0,
+            "args_bytes": 164,
+            "receipt_bytes": 1031,
+            "inbox_bytes": 373,
+            "prompt_bytes": 1571
+          },
+          "median": {
+            "start_ms": 9.907,
+            "seat_ms": 1.404,
+            "wait_ms": 1994.453,
+            "total_ms": 1999.528,
+            "spawn_wait_ms": 1721.602,
+            "excluding_spawn_wait_ms": 272.237,
+            "delivery_ms": 211.716,
+            "start_scans": 0,
+            "start_scan_ms": 0.0,
+            "wait_scans": 0,
+            "wait_scan_ms": 0.0,
+            "args_bytes": 164,
+            "receipt_bytes": 853,
+            "inbox_bytes": 376,
+            "prompt_bytes": 1571
+          }
+        },
+        "resume": {
+          "first": {
+            "start_ms": 456.874,
+            "seat_ms": 0.0,
+            "wait_ms": 1620.045,
+            "total_ms": 2076.919,
+            "spawn_wait_ms": 1355.557,
+            "excluding_spawn_wait_ms": 721.362,
+            "delivery_ms": 212.154,
+            "start_scans": 3,
+            "start_scan_ms": 446.582,
+            "wait_scans": 0,
+            "wait_scan_ms": 0.0,
+            "args_bytes": 120,
+            "receipt_bytes": 604,
+            "inbox_bytes": 380,
+            "prompt_bytes": 1571
+          },
+          "median": {
+            "start_ms": 163.684,
+            "seat_ms": 0.0,
+            "wait_ms": 1736.643,
+            "total_ms": 1895.24,
+            "spawn_wait_ms": 1488.653,
+            "excluding_spawn_wait_ms": 430.131,
+            "delivery_ms": 212.926,
+            "start_scans": 3,
+            "start_scan_ms": 152.48,
+            "wait_scans": 0,
+            "wait_scan_ms": 0.0,
+            "args_bytes": 120,
+            "receipt_bytes": 607,
+            "inbox_bytes": 383,
+            "prompt_bytes": 1571
+          }
+        },
+        "attach": {
+          "first": {
+            "start_ms": 267.494,
+            "seat_ms": 0.0,
+            "wait_ms": 1355.924,
+            "total_ms": 1623.418,
+            "spawn_wait_ms": 1099.514,
+            "excluding_spawn_wait_ms": 523.904,
+            "delivery_ms": 215.712,
+            "start_scans": 5,
+            "start_scan_ms": 253.163,
+            "wait_scans": 0,
+            "wait_scan_ms": 0.0,
+            "args_bytes": 226,
+            "receipt_bytes": 604,
+            "inbox_bytes": 380,
+            "prompt_bytes": 2437
+          },
+          "median": {
+            "start_ms": 255.983,
+            "seat_ms": 0.0,
+            "wait_ms": 1093.321,
+            "total_ms": 1349.304,
+            "spawn_wait_ms": 838.713,
+            "excluding_spawn_wait_ms": 510.591,
+            "delivery_ms": 216.059,
+            "start_scans": 5,
+            "start_scan_ms": 242.443,
+            "wait_scans": 0,
+            "wait_scan_ms": 0.0,
+            "args_bytes": 226,
+            "receipt_bytes": 607,
+            "inbox_bytes": 383,
+            "prompt_bytes": 2440
+          }
+        }
+      }
+    }
+  ],
+  "environment": {
+    "date": "2026-12-12",
+    "revision": "3232834edc92932d4b8251da2c5fc4c04aaee549",
+    "platform": "macOS 26.5.2 arm64",
+    "python": "3.14.5",
+    "mcp": "2.1.1",
+    "cli": {
+      "agy": "1.5.29",
+      "codex": "0.177.3",
+      "claude": "2.1.339",
+      "codebuddy": "2.190.0"
+    }
+  },
+  "boss": [
+    {
+      "profile": "agy",
+      "model": "gemini-4-hydrogen",
+      "effort": "medium",
+      "reported_model": "gemini-4-hydrogen",
+      "tokens": {
+        "input_tokens": 19388,
+        "output_tokens": 1194,
+        "thinking_tokens": 822,
+        "cache_read_tokens": 28102,
+        "total_tokens": 20582
+      },
+      "native_turns": 1,
+      "wall_ms": 24086,
+      "exit_code": 0,
+      "malformed_calls": 0,
+      "outcome": "pass",
+      "calls": [
+        {
+          "action": "start_agent",
+          "args_bytes": 184,
+          "ok": true,
+          "reply_bytes": 1291,
+          "received": [
+            "ready"
+          ],
+          "auto": true,
+          "scans": 0,
+          "scan_ms": 0.0,
+          "ms": 818.353,
+          "offset_ms": 12940.411
+        },
+        {
+          "action": "resume",
+          "args_bytes": 126,
+          "ok": true,
+          "reply_bytes": 871,
+          "received": [
+            "code"
+          ],
+          "auto": false,
+          "scans": 3,
+          "scan_ms": 0.52,
+          "ms": 249.187,
+          "offset_ms": 21205.817
+        }
+      ],
+      "workers": [
+        {
+          "resume": false,
+          "prompt_bytes": 1581,
+          "attachment": false
+        },
+        {
+          "resume": true,
+          "prompt_bytes": 1567,
+          "attachment": false
+        }
+      ],
+      "args_bytes": 310,
+      "reply_bytes": 2162
+    },
+    {
+      "profile": "codex",
+      "model": "trae-cn/deepseek-v4.1-flash-max",
+      "effort": "high",
+      "reported_model": null,
+      "tokens": {
+        "input_tokens": 273292,
+        "cached_input_tokens": 255104,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 8089,
+        "reasoning_output_tokens": 6254
+      },
+      "native_turns": null,
+      "wall_ms": 70479,
+      "exit_code": 0,
+      "malformed_calls": 0,
+      "outcome": "no_dispatch",
+      "calls": [
+        {
+          "action": "wait",
+          "args_bytes": 26,
+          "ok": true,
+          "reply_bytes": 98,
+          "received": [],
+          "auto": false,
+          "scans": 0,
+          "scan_ms": 0.0,
+          "ms": 0.589,
+          "offset_ms": 22030.002
+        }
+      ],
+      "workers": [],
+      "args_bytes": 26,
+      "reply_bytes": 98
+    },
+    {
+      "profile": "claude",
+      "model": "sonnet",
+      "effort": "medium",
+      "reported_model": "claude-sonnet-5-5",
+      "tokens": {
+        "input_tokens": 6,
+        "cache_creation_input_tokens": 10362,
+        "cache_read_input_tokens": 27502,
+        "output_tokens": 504
+      },
+      "native_turns": 3,
+      "wall_ms": 9466,
+      "exit_code": 0,
+      "malformed_calls": 0,
+      "outcome": "pass",
+      "calls": [
+        {
+          "action": "start_agent",
+          "args_bytes": 255,
+          "ok": true,
+          "reply_bytes": 1291,
+          "received": [
+            "ready"
+          ],
+          "auto": true,
+          "scans": 0,
+          "scan_ms": 0.0,
+          "ms": 814.934,
+          "offset_ms": 4161.939
+        },
+        {
+          "action": "resume",
+          "args_bytes": 250,
+          "ok": true,
+          "reply_bytes": 844,
+          "received": [
+            "code"
+          ],
+          "auto": false,
+          "scans": 3,
+          "scan_ms": 1.077,
+          "ms": 272.979,
+          "offset_ms": 7900.933
+        }
+      ],
+      "workers": [
+        {
+          "resume": false,
+          "prompt_bytes": 1652,
+          "attachment": false
+        },
+        {
+          "resume": true,
+          "prompt_bytes": 1609,
+          "attachment": false
+        }
+      ],
+      "args_bytes": 505,
+      "reply_bytes": 2135
+    },
+    {
+      "profile": "codebuddy",
+      "model": "deepseek-v4.1-flash",
+      "effort": "high",
+      "reported_model": "deepseek-v4.1-flash",
+      "tokens": {
+        "input_tokens": 47857,
+        "output_tokens": 609,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 34816
+      },
+      "native_turns": 11,
+      "wall_ms": 19694,
+      "exit_code": 0,
+      "malformed_calls": 0,
+      "outcome": "pass",
+      "calls": [
+        {
+          "action": "start_agent",
+          "args_bytes": 415,
+          "ok": true,
+          "reply_bytes": 1291,
+          "received": [
+            "ready"
+          ],
+          "auto": true,
+          "scans": 0,
+          "scan_ms": 0.0,
+          "ms": 828.274,
+          "offset_ms": 11999.986
+        },
+        {
+          "action": "resume",
+          "args_bytes": 290,
+          "ok": true,
+          "reply_bytes": 844,
+          "received": [
+            "code"
+          ],
+          "auto": false,
+          "scans": 3,
+          "scan_ms": 0.537,
+          "ms": 248.613,
+          "offset_ms": 17354.848
+        }
+      ],
+      "workers": [
+        {
+          "resume": false,
+          "prompt_bytes": 1812,
+          "attachment": false
+        },
+        {
+          "resume": true,
+          "prompt_bytes": 1649,
+          "attachment": false
+        }
+      ],
+      "args_bytes": 705,
+      "reply_bytes": 2135
+    }
+  ],
+  "worker": [
+    {
+      "profile": "agy",
+      "model": "gemini-4-hydrogen",
+      "effort": "medium",
+      "turns": [
+        {
+          "stage": "dispatch",
+          "brief_bytes": 67,
+          "start_ms": 14.464,
+          "total_ms": 7374.235,
+          "wait_ms": 7359.771,
+          "reply_bytes": 1507,
+          "prompt_bytes": 1597,
+          "reported_model": "gemini-4-hydrogen-medium",
+          "tokens": {
+            "input_tokens": 20050,
+            "cache_read_tokens": 0,
+            "output_tokens": 39
+          }
+        },
+        {
+          "stage": "resume",
+          "brief_bytes": 65,
+          "start_ms": 5.454,
+          "total_ms": 2829.626,
+          "wait_ms": 2824.172,
+          "reply_bytes": 1083,
+          "prompt_bytes": 1595,
+          "reported_model": "gemini-4-hydrogen-medium",
+          "tokens": {
+            "input_tokens": 23072,
+            "cache_read_tokens": 0,
+            "output_tokens": 51
+          }
+        }
+      ],
+      "outcome": "pass"
+    },
+    {
+      "profile": "codex",
+      "model": "trae-cn/deepseek-v4.1-flash-max",
+      "effort": "high",
+      "turns": [
+        {
+          "stage": "dispatch",
+          "brief_bytes": 67,
+          "start_ms": 17.301,
+          "total_ms": 5859.64,
+          "wait_ms": 5842.339,
+          "reply_bytes": 1506,
+          "prompt_bytes": 1613,
+          "reported_model": "trae-cn/deepseek-v4.1-flash-max",
+          "tokens": {
+            "input_tokens": 17941,
+            "cached_input_tokens": 16384,
+            "cache_write_input_tokens": 0,
+            "output_tokens": 39,
+            "reasoning_output_tokens": 36,
+            "total_tokens": 17980
+          }
+        },
+        {
+          "stage": "resume",
+          "brief_bytes": 65,
+          "start_ms": 10.702,
+          "total_ms": 1555.013,
+          "wait_ms": 1544.311,
+          "reply_bytes": 1094,
+          "prompt_bytes": 1611,
+          "reported_model": "trae-cn/deepseek-v4.1-flash-max",
+          "tokens": {
+            "input_tokens": 20355,
+            "cached_input_tokens": 17920,
+            "cache_write_input_tokens": 0,
+            "output_tokens": 35,
+            "reasoning_output_tokens": 28,
+            "total_tokens": 20390
+          }
+        }
+      ],
+      "outcome": "pass"
+    },
+    {
+      "profile": "claude",
+      "model": "sonnet",
+      "effort": "medium",
+      "turns": [
+        {
+          "stage": "dispatch",
+          "brief_bytes": 67,
+          "start_ms": 13.229,
+          "total_ms": 4394.114,
+          "wait_ms": 4380.885,
+          "reply_bytes": 1626,
+          "prompt_bytes": 1297,
+          "reported_model": "claude-sonnet-5-5",
+          "tokens": {
+            "input_tokens": 2,
+            "cache_creation_input_tokens": 26306,
+            "cache_read_input_tokens": 26648,
+            "output_tokens": 4
+          }
+        },
+        {
+          "stage": "resume",
+          "brief_bytes": 65,
+          "start_ms": 11.78,
+          "total_ms": 4080.108,
+          "wait_ms": 4068.328,
+          "reply_bytes": 1042,
+          "prompt_bytes": 1295,
+          "reported_model": "claude-sonnet-5-5",
+          "tokens": {
+            "input_tokens": 2,
+            "cache_creation_input_tokens": 17752,
+            "cache_read_input_tokens": 35673,
+            "output_tokens": 9
+          }
+        }
+      ],
+      "outcome": "pass"
+    },
+    {
+      "profile": "codebuddy",
+      "model": "deepseek-v4.1-flash",
+      "effort": "high",
+      "turns": [
+        {
+          "stage": "dispatch",
+          "brief_bytes": 67,
+          "start_ms": 12.882,
+          "total_ms": 9809.647,
+          "wait_ms": 9796.765,
+          "reply_bytes": 1465,
+          "prompt_bytes": 1613,
+          "reported_model": "deepseek-v4.1-flash",
+          "tokens": {
+            "inputTokens": 31500,
+            "outputTokens": 143,
+            "totalTokens": 31643,
+            "cached_tokens": 512
+          }
+        },
+        {
+          "stage": "resume",
+          "brief_bytes": 65,
+          "start_ms": 7.291,
+          "total_ms": 4006.623,
+          "wait_ms": 3999.332,
+          "reply_bytes": 1045,
+          "prompt_bytes": 1611,
+          "reported_model": "deepseek-v4.1-flash",
+          "tokens": {
+            "inputTokens": 31997,
+            "outputTokens": 29,
+            "totalTokens": 32026,
+            "cached_tokens": 31488
+          }
+        }
+      ],
+      "outcome": "pass"
+    }
+  ]
+}
