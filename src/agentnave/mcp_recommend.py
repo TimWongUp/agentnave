@@ -206,11 +206,3 @@ async def choose_auto_seat(
     start_agent answers with a not_started receipt for it.
     isolated: the call asks for a new isolated directory."""
     return await recommend_or_raise(prompt, access, isolated=isolated)
-
-
-def native_seat_message(found: Recommendation) -> str:
-    """Why a chosen seat on the host's own CLI starts nothing, and how to run it instead."""
-    return (
-        f"the chosen seat {found.seat} ({found.role}) is the host's own CLI, so nothing was "
-        "started. " + runtime.native_seat_guidance(runtime.HOST, found.model, found.effort)
-    )
