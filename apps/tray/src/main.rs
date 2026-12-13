@@ -13,6 +13,7 @@ mod data_files;
 mod db;
 mod decision_seats;
 mod detect;
+mod dream;
 mod endpoint;
 mod git_pr;
 mod hosts;
@@ -109,7 +110,10 @@ fn update_blocks_new_work(method: &str, path: &str) -> bool {
     method == "POST"
         && matches!(
             route,
-            "/app/bots/memory/import" | "/app/bots/memory/save-profile" | "/app/accounts/login"
+            "/app/bots/memory/import"
+                | "/app/bots/memory/save-profile"
+                | "/app/memory/dream/run"
+                | "/app/accounts/login"
         )
 }
 
@@ -464,6 +468,7 @@ fn setup(app: &mut tauri::App, reader: Arc<Reader>) -> Result<(), Box<dyn std::e
     });
     usage::start(reader.clone());
     isolated::cleanup::start(handle.clone(), reader.clone());
+    dream::start(handle.clone(), reader.clone());
     alerts::start(handle.clone(), reader.clone());
     thread::spawn(move || poll(handle, reader, overview, memory_watcher));
     Ok(())
@@ -553,6 +558,9 @@ impl ProtocolRequest {
             }
             _ if path.starts_with("/app/git-pr/") => {
                 git_pr::request(app, reader, method, path, action, self.request.body())
+            }
+            _ if path == "/app/memory/dream" || path.starts_with("/app/memory/dream/") => {
+                dream::request(app, reader, method, path, action, self.request.body())
             }
             _ if path == "/app/isolated/cleanup" || path == "/app/isolated/cleanup/run" => {
                 isolated::cleanup::request(app, reader, method, path, action)
@@ -646,6 +654,8 @@ mod tests {
             ("POST", "/app/settings/scorer/pick"),
             ("POST", "/app/memory/pick"),
             ("POST", "/app/memory/relocate"),
+            ("POST", "/app/memory/dream/settings"),
+            ("POST", "/app/memory/dream/run"),
             ("POST", "/app/characters/gpt"),
             ("POST", "/app/service/install"),
             ("POST", "/app/update/apply"),
@@ -760,7 +770,11 @@ mod tests {
             preview_refuses(true, "POST", "/app/hosts/reload-copy"),
             !cfg!(unix)
         );
-        for blocked in ["/app/bots/memory/import", "/app/accounts/login"] {
+        for blocked in [
+            "/app/bots/memory/import",
+            "/app/memory/dream/run",
+            "/app/accounts/login",
+        ] {
             assert!(update_blocks_new_work("POST", blocked), "{blocked}");
         }
         for allowed in [

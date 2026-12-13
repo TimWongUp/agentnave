@@ -789,7 +789,10 @@
     }
     if (tab === "voice") window.AgentNaveVoiceSettings?.load();
     if (tab === "scorer") window.AgentNaveScorerSettings?.load();
-    if (tab === "memory") window.AgentNaveMemorySettings?.load();
+    if (tab === "memory") {
+      window.AgentNaveMemorySettings?.load();
+      window.AgentNaveMemoryDream?.load();
+    }
     if (tab === "bots") window.AgentNaveBotsSettings?.load();
     if (tab === "about") S.loadStatus().then(S.checkIfStale);
     if (tab === "members") {

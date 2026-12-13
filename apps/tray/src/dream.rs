@@ -1,0 +1,254 @@
+//! Dreaming from the tray (ADR-0152 §5, ADR-0153 phase 5): at the user's daily time, or on
+//! request from the general-memory page, ask the service over the private STDIO channel for
+//! the day's plan (`bot_memory_action` `dream_plan`) and run its items one at a time
+//! (`dream_run`). The service checks and does the work; the tray only triggers, waits and
+//! shows what came back. Off until the user turns it on; a preview build never runs it.
+
+mod run;
+mod store;
+#[cfg(test)]
+mod tests;
+
+use crate::bots::BotRuntime;
+use crate::data::Reader;
+use crate::response::{self, Response};
+use chrono::{Local, NaiveDate, NaiveDateTime};
+use run::{Backend, Job, Trigger};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, SystemTime};
+use store::Schedule;
+use tauri::{AppHandle, Manager};
+
+/// Let the tray settle before the first look, which is also the catch-up for a missed day.
+const FIRST_DELAY: Duration = Duration::from_secs(60);
+const TICK: Duration = Duration::from_secs(60);
+
+/// How a long private call ended without a result.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CallFailure {
+    /// The service answered with an error, or was never reached: nothing ran.
+    Rejected(String),
+    /// Timed out or lost the connection after sending: the service may still be working.
+    Unknown(String),
+}
+
+struct Service {
+    app: AppHandle,
+    root: PathBuf,
+    app_data: Option<PathBuf>,
+    tool_dirs: Option<crate::tool_dirs::ToolDirs>,
+}
+
+impl Service {
+    fn new(app: &AppHandle, reader: &Reader) -> Self {
+        Self {
+            app: app.clone(),
+            root: reader.root().to_path_buf(),
+            app_data: app.path().app_data_dir().ok(),
+            tool_dirs: reader.tool_dirs(),
+        }
+    }
+}
+
+impl Backend for Service {
+    fn call(&self, arguments: Value, timeout: Duration) -> Result<Value, CallFailure> {
+        self.app.state::<BotRuntime>().call_tool_waiting(
+            &self.root,
+            self.app_data.as_deref(),
+            self.tool_dirs.as_ref(),
+            "bot_memory_action",
+            arguments,
+            timeout,
+        )
+    }
+
+    fn blocked(&self) -> Option<String> {
+        crate::update::new_work_blocked(&self.app, &self.root)
+    }
+
+    fn seat_missing(&self, seat: &str) -> bool {
+        !seat_listed(&self.root, seat)
+    }
+
+    fn now(&self) -> String {
+        crate::update::rfc3339(SystemTime::now())
+    }
+}
+
+fn seats(root: &Path) -> Vec<Value> {
+    crate::bots::store::collect_import_seats(root)
+}
+
+fn seat_listed(root: &Path, seat: &str) -> bool {
+    seats(root).iter().any(|item| item["id"] == seat)
+}
+
+/// The scheduled day due now, if it has not run yet: today once its time has passed, else
+/// yesterday. Only the latest slot is ever caught up, and never one from before the schedule
+/// took effect.
+pub(crate) fn due_day(
+    now: NaiveDateTime,
+    schedule: &Schedule,
+    done: Option<NaiveDate>,
+) -> Option<NaiveDate> {
+    if !schedule.enabled || schedule.seat.is_none() {
+        return None;
+    }
+    let day = if now.time() >= schedule.time {
+        now.date()
+    } else {
+        now.date().pred_opt()?
+    };
+    let slot = day.and_time(schedule.time);
+    if schedule.since.is_some_and(|since| slot < since) || done.is_some_and(|d| d >= day) {
+        return None;
+    }
+    Some(day)
+}
+
+/// Start the daily check. A preview build never dreams.
+pub(crate) fn start(app: AppHandle, reader: Arc<Reader>) {
+    if crate::PREVIEW {
+        return;
+    }
+    store::settle_interrupted(reader.root());
+    thread::spawn(move || {
+        thread::sleep(FIRST_DELAY);
+        loop {
+            tick(&app, &reader);
+            thread::sleep(TICK);
+        }
+    });
+}
+
+fn tick(app: &AppHandle, reader: &Reader) {
+    if reader.uninstalling() {
+        return;
+    }
+    let root = reader.root();
+    let (Ok(schedule), Ok(runs)) = (store::read_schedule(root), store::read_runs(root)) else {
+        return;
+    };
+    let Some(day) = due_day(
+        Local::now().naive_local(),
+        &schedule,
+        store::auto_day(&runs),
+    ) else {
+        return;
+    };
+    let Some(seat) = schedule.seat.as_deref() else {
+        return;
+    };
+    // A manual run holds the slot: look again next minute.
+    let Some(_hold) = app.state::<BotRuntime>().hold_dream() else {
+        return;
+    };
+    let job = Job {
+        root,
+        day,
+        seat,
+        prefilter: schedule.prefilter,
+        trigger: Trigger::Auto,
+        consume: Some(day),
+    };
+    run::run(&job, &Service::new(app, reader));
+}
+
+fn state(app: &AppHandle, root: &Path) -> Value {
+    let (schedule, schedule_error) = match store::read_schedule(root) {
+        Ok(schedule) => (schedule, None),
+        Err(error) => (Schedule::default(), Some(error)),
+    };
+    let (last, runs_error) = match store::read_runs(root) {
+        Ok(runs) => (runs["last"].clone(), None),
+        Err(error) => (Value::Null, Some(error)),
+    };
+    json!({
+        "schedule": store::schedule_json(&schedule),
+        "seats": seats(root),
+        "running": app.state::<BotRuntime>().dreaming(),
+        "last": last,
+        "error": schedule_error.or(runs_error),
+    })
+}
+
+fn save_settings(app: &AppHandle, root: &Path, payload: &Value) -> Response {
+    let next = match store::validate(payload) {
+        Ok(next) => next,
+        Err(error) => return Response::error(400, &error),
+    };
+    if let Some(seat) = next.seat.as_deref()
+        && !seat_listed(root, seat)
+    {
+        return Response::error(400, "所选工位已不可用，请重新选择");
+    }
+    match store::save_schedule(root, &next, Local::now().naive_local()) {
+        Ok(()) => Response::json(&state(app, root)),
+        Err(error) => Response::error(500, &error),
+    }
+}
+
+fn run_now(app: &AppHandle, reader: &Reader) -> Response {
+    if crate::PREVIEW {
+        return Response::error(403, "预览版只读：请在正式版里保存改动");
+    }
+    let root = reader.root().to_path_buf();
+    let schedule = match store::read_schedule(&root) {
+        Ok(schedule) => schedule,
+        Err(error) => return Response::error(409, &error),
+    };
+    let Some(seat) = schedule.seat.clone() else {
+        return Response::error(400, "先选一个做梦用的工位");
+    };
+    if !seat_listed(&root, &seat) {
+        return Response::error(400, "所选工位已不可用，请重新选择");
+    }
+    let Some(hold) = app.state::<BotRuntime>().hold_dream() else {
+        return Response::error(409, "做梦正在进行");
+    };
+    let now = Local::now().naive_local();
+    let day = now.date();
+    // Run after today's scheduled time, a manual run stands in for it.
+    let consume = (schedule.enabled && now.time() >= schedule.time).then_some(day);
+    let service = Service::new(app, reader);
+    thread::spawn(move || {
+        let _hold = hold;
+        let job = Job {
+            root: &service.root,
+            day,
+            seat: &seat,
+            prefilter: schedule.prefilter,
+            trigger: Trigger::Manual,
+            consume,
+        };
+        run::run(&job, &service);
+    });
+    Response::json(&state(app, &root))
+}
+
+/// `GET /app/memory/dream`, `POST /app/memory/dream/settings` and `POST /app/memory/dream/run`.
+pub(crate) fn request(
+    app: &AppHandle,
+    reader: &Reader,
+    method: &str,
+    path: &str,
+    action: Option<&str>,
+    body: &[u8],
+) -> Response {
+    let root = reader.root();
+    match path {
+        "/app/memory/dream" if method == "GET" => Response::json(&state(app, root)),
+        "/app/memory/dream" => Response::error(405, "此路由只接受 GET"),
+        "/app/memory/dream/settings" => response::post(method, action, body, |payload| {
+            if crate::PREVIEW {
+                return Response::error(403, "预览版只读：请在正式版里保存改动");
+            }
+            save_settings(app, root, &payload)
+        }),
+        "/app/memory/dream/run" => response::action(method, action, || run_now(app, reader)),
+        _ => Response::not_found(),
+    }
+}

@@ -1,3 +1,4 @@
+use crate::dream::CallFailure;
 use crate::process::{ProcessTreeGuard, spawn_process_tree};
 use crate::tool_dirs::ToolDirs;
 use serde::Serialize;
@@ -44,6 +45,7 @@ impl Default for BotRuntime {
                 in_flight_spawns: Mutex::new(Vec::new()),
                 active_probes: Mutex::new(Vec::new()),
                 import_jobs: Mutex::new(HashMap::new()),
+                dreaming: Arc::new(AtomicBool::new(false)),
                 stopping: AtomicBool::new(false),
                 launcher_override: Mutex::new(None),
                 probe_timeout: Mutex::new(PREFLIGHT_PROBE_TIMEOUT),
@@ -64,6 +66,9 @@ struct BotRuntimeInner {
     /// (`restart_safe`), and torn down on drop or `shutdown_now`.
     active_probes: Mutex<Vec<Arc<McpClient>>>,
     import_jobs: Mutex<HashMap<String, ImportJob>>,
+    /// A tray dream run (`crate::dream`) holds this across and between its RPCs; it blocks
+    /// updates and client recycling like an import job (ADR-0153 phase 5).
+    dreaming: Arc<AtomicBool>,
     stopping: AtomicBool,
     launcher_override: Mutex<Option<PathBuf>>,
     probe_timeout: Mutex<Duration>,
@@ -94,6 +99,15 @@ impl Drop for EphemeralProbe<'_> {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .retain(|c| !Arc::ptr_eq(c, &self.client));
+    }
+}
+
+/// The single tray dream slot; dropping it frees the slot.
+pub(crate) struct DreamHold(Arc<AtomicBool>);
+
+impl Drop for DreamHold {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
     }
 }
 
@@ -495,7 +509,9 @@ impl BotRuntime {
     /// service upgrade writes `active.json` so subsequent calls connect to the newly installed
     /// service without setting `stopping` or interrupting active work.
     pub(crate) fn recycle_idle_client(&self) -> bool {
-        if self.inner.starting_spawns.load(Ordering::SeqCst) > 0 {
+        if self.inner.starting_spawns.load(Ordering::SeqCst) > 0
+            || self.inner.dreaming.load(Ordering::SeqCst)
+        {
             return false;
         }
         if !self
@@ -554,6 +570,33 @@ impl BotRuntime {
     ) -> Result<Value, String> {
         self.inner
             .call_tool(root, app_data, tool_dirs, name, arguments, CALL_TIMEOUT)
+    }
+
+    /// Take the single tray dream slot, or `None` while another dream run holds it.
+    pub(crate) fn hold_dream(&self) -> Option<DreamHold> {
+        self.inner
+            .dreaming
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+            .then(|| DreamHold(Arc::clone(&self.inner.dreaming)))
+    }
+
+    pub(crate) fn dreaming(&self) -> bool {
+        self.inner.dreaming.load(Ordering::SeqCst)
+    }
+
+    /// A private call with its own timeout that tells a rejection from an unknown outcome.
+    pub(crate) fn call_tool_waiting(
+        &self,
+        root: &Path,
+        app_data: Option<&Path>,
+        tool_dirs: Option<&ToolDirs>,
+        name: &str,
+        arguments: Value,
+        timeout: Duration,
+    ) -> Result<Value, CallFailure> {
+        self.inner
+            .call_tool_classified(root, app_data, tool_dirs, name, arguments, timeout)
     }
 
     pub(crate) fn spawn_import_wait(
@@ -656,6 +699,14 @@ impl BotRuntime {
                 .import_jobs
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
+            if self.inner.dreaming.load(Ordering::SeqCst) {
+                blockers.push(crate::update::Blocker {
+                    kind: "memory_dream".to_owned(),
+                    source: "tray-dream".to_owned(),
+                    summary: "记忆页的做梦正在运行".to_owned(),
+                    action: "请等待做梦结束后再重试".to_owned(),
+                });
+            }
             for job in jobs.values() {
                 if !matches!(
                     job.status.as_str(),
@@ -754,7 +805,9 @@ impl BotRuntime {
     }
 
     fn shared_channel_active(&self) -> bool {
-        if self.inner.starting_spawns.load(Ordering::SeqCst) > 0 {
+        if self.inner.starting_spawns.load(Ordering::SeqCst) > 0
+            || self.inner.dreaming.load(Ordering::SeqCst)
+        {
             return true;
         }
         if !self
@@ -933,6 +986,7 @@ impl BotRuntimeInner {
     fn is_client_stale_and_idle(&self, client: &McpClient, wanted: Option<&Path>) -> bool {
         wanted.is_some_and(|path| client.launcher != path)
             && !self.has_active_import_job()
+            && !self.dreaming.load(Ordering::SeqCst)
             && client
                 .pending
                 .lock()
@@ -1045,9 +1099,26 @@ impl BotRuntimeInner {
         arguments: Value,
         timeout: Duration,
     ) -> Result<Value, String> {
-        let client = self.get_client(root, app_data, tool_dirs)?;
+        self.call_tool_classified(root, app_data, tool_dirs, name, arguments, timeout)
+            .map_err(|(CallFailure::Rejected(err) | CallFailure::Unknown(err))| err)
+    }
+
+    fn call_tool_classified(
+        &self,
+        root: &Path,
+        app_data: Option<&Path>,
+        tool_dirs: Option<&ToolDirs>,
+        name: &str,
+        arguments: Value,
+        timeout: Duration,
+    ) -> Result<Value, CallFailure> {
+        let client = self
+            .get_client(root, app_data, tool_dirs)
+            .map_err(CallFailure::Rejected)?;
+        let started = Instant::now();
         let result = client.call_tool(name, arguments, timeout);
-        if result.is_err() && !client.is_alive() {
+        let alive = client.is_alive();
+        if result.is_err() && !alive {
             let removed = {
                 let mut guard = self.client.lock().unwrap_or_else(|p| p.into_inner());
                 if guard
@@ -1063,7 +1134,13 @@ impl BotRuntimeInner {
                 dead.shutdown();
             }
         }
-        result
+        result.map_err(|err| {
+            if !alive || started.elapsed() >= timeout {
+                CallFailure::Unknown(err)
+            } else {
+                CallFailure::Rejected(err)
+            }
+        })
     }
 
     fn shutdown_now(&self) {
