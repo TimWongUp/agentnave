@@ -170,14 +170,10 @@ def test_prefilter_drops_only_clear_rejections(data: Path, memory: Path) -> None
 
 
 def test_prefilter_emptying_every_source_skips_the_run(data: Path, memory: Path) -> None:
-    plan = _plan(
-        data,
-        memory,
-        [_source()],
-        prefilter=True,
-        scorer=lambda text: {"worth": YesNoAnswer(probability=0.0)},
-        excerpts={"s1": "寒暄"},
-    )
+    def reject(_text: str) -> Answers:
+        return {"worth": YesNoAnswer(probability=0.0)}
+
+    plan = _plan(data, memory, [_source()], prefilter=True, scorer=reject, excerpts={"s1": "寒暄"})
     assert plan.state == "no_new_sources"
     assert plan.excluded == ("s1",)
     assert not journal_path(data, DAY).exists()
