@@ -2,7 +2,7 @@
 //! and record what each one actually returned. Nothing is retried here.
 
 use super::CallFailure;
-use super::store;
+use super::store::{self, Target};
 use chrono::NaiveDate;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -38,8 +38,9 @@ pub(crate) trait Backend {
     fn call(&self, arguments: Value, timeout: Duration) -> Result<Value, CallFailure>;
     /// Why new work may not start now (an update is draining), checked before every call.
     fn blocked(&self) -> Option<String>;
-    /// The chosen seat is no longer a configured writable local seat.
-    fn seat_missing(&self, seat: &str) -> bool;
+    /// Why the saved pick cannot run now, from local files only (a legacy seat no longer a
+    /// writable local seat, an account no longer registered); never a CLI probe.
+    fn target_missing(&self, target: &Target) -> Option<String>;
     /// After an unknown outcome the service may still be working: keep the dream slot (and so
     /// the restart protection) until the service reports it can restart, or the channel ends.
     fn wait_until_safe(&self);
@@ -49,7 +50,7 @@ pub(crate) trait Backend {
 pub(crate) struct Job<'a> {
     pub root: &'a Path,
     pub day: NaiveDate,
-    pub seat: &'a str,
+    pub target: &'a Target,
     pub prefilter: bool,
     pub trigger: Trigger,
     /// The scheduled day this run uses up once the service accepts the plan, so the scheduler
@@ -87,15 +88,36 @@ pub(crate) fn plan_items(plan: &Value) -> Result<Vec<(Option<String>, String)>, 
 }
 
 fn record(job: &Job, started: &str, state: &str, error: Option<&str>, items: &[Value]) -> Value {
-    json!({
+    let mut record = json!({
         "day": job.day.format("%Y-%m-%d").to_string(),
         "trigger": job.trigger.as_str(),
-        "seat": job.seat,
         "started_at": started,
         "state": state,
         "error": error,
         "items": items,
-    })
+    });
+    job.target.write_into(&mut record);
+    record
+}
+
+/// One `dream_run` request: the pick goes flat beside the other fields, the direct one without
+/// its unset `account`/`effort` and never with a seat.
+fn run_arguments(job: &Job, day: &str, bot: Option<&str>, scope: &str) -> Value {
+    let mut arguments = json!({
+        "action": "dream_run",
+        "day": day,
+        "bot": bot,
+        "scope": scope,
+        "prefilter": job.prefilter,
+        "manager_session_id": MANAGER_SESSION,
+    });
+    job.target.write_into(&mut arguments);
+    if let Some(fields) = arguments.as_object_mut() {
+        fields.retain(|key, value| {
+            !(matches!(key.as_str(), "account" | "effort") && value.is_null())
+        });
+    }
+    arguments
 }
 
 fn save(job: &Job, last: &Value) {
@@ -135,12 +157,8 @@ pub(crate) fn run(job: &Job, backend: &dyn Backend) -> Value {
         last
     };
     save(job, &record(job, &started, "running", None, &items));
-    if backend.seat_missing(job.seat) {
-        return finish(
-            "finished",
-            Some("所选工位已不可用，请在记忆页重新选择"),
-            &items,
-        );
+    if let Some(reason) = backend.target_missing(job.target) {
+        return finish("finished", Some(&reason), &items);
     }
     if let Some(reason) = backend.blocked() {
         return finish("finished", Some(&reason), &items);
@@ -191,15 +209,7 @@ pub(crate) fn run(job: &Job, backend: &dyn Backend) -> Value {
         items[index]["status"] = json!("running");
         save(job, &record(job, &started, "running", None, &items));
         let outcome = backend.call(
-            json!({
-                "action": "dream_run",
-                "day": day,
-                "bot": bot,
-                "scope": scope,
-                "seat": job.seat,
-                "prefilter": job.prefilter,
-                "manager_session_id": MANAGER_SESSION,
-            }),
+            run_arguments(job, &day, bot.as_deref(), scope),
             ITEM_TIMEOUT,
         );
         let (status, summary, unknown) = item_result(outcome);

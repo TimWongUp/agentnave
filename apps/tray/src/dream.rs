@@ -4,6 +4,7 @@
 //! (`dream_run`). The service checks and does the work; the tray only triggers, waits and
 //! shows what came back. Off until the user turns it on; a preview build never runs it.
 
+mod catalog;
 mod run;
 mod store;
 #[cfg(test)]
@@ -19,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, SystemTime};
-use store::Schedule;
+use store::{Schedule, Target};
 use tauri::{AppHandle, Manager};
 
 /// Let the tray settle before the first look, which is also the catch-up for a missed day.
@@ -74,8 +75,8 @@ impl Backend for Service {
         crate::update::new_work_blocked(&self.app, &self.root)
     }
 
-    fn seat_missing(&self, seat: &str) -> bool {
-        !seat_listed(&self.root, seat)
+    fn target_missing(&self, target: &Target) -> Option<String> {
+        target_missing(&self.root, target)
     }
 
     fn wait_until_safe(&self) {
@@ -140,6 +141,54 @@ fn seat_listed(root: &Path, seat: &str) -> bool {
     seats(root).iter().any(|item| item["id"] == seat)
 }
 
+const SEAT_GONE: &str = "原先选的工位已不可用，请在记忆页重新选择客户端和模型";
+
+/// Why the saved pick cannot run, from local files only: a run never probes a CLI.
+fn target_missing(root: &Path, target: &Target) -> Option<String> {
+    match target {
+        Target::Seat(seat) => (!seat_listed(root, seat)).then(|| SEAT_GONE.to_owned()),
+        Target::Direct {
+            provider, account, ..
+        } => {
+            let accounts = crate::accounts::read(root);
+            catalog::account_problem(
+                provider,
+                account.as_deref(),
+                accounts.as_deref().map_err(String::as_str),
+            )
+        }
+    }
+}
+
+/// A pick the page saves: a legacy seat only as the schedule already had it, a new direct pick
+/// only when this machine has it. An unchanged direct pick is kept as it is.
+fn save_problem(root: &Path, previous: Option<&Target>, next: &Schedule) -> Option<String> {
+    let target = next.target.as_ref()?;
+    match target {
+        Target::Seat(seat) if previous.and_then(Target::seat) != Some(seat.as_str()) => {
+            Some("不能再选工位，请直选客户端和模型".into())
+        }
+        Target::Seat(seat) => (next.enabled && !seat_listed(root, seat)).then(|| SEAT_GONE.into()),
+        Target::Direct { .. } if previous == Some(target) => None,
+        Target::Direct {
+            provider,
+            model,
+            effort,
+            ..
+        } => target_missing(root, target).or_else(|| {
+            let detected = crate::detect::detected(false, crate::members::codex_source);
+            let members = crate::members::read(root).ok().flatten();
+            catalog::model_problem(
+                provider,
+                model,
+                effort.as_deref(),
+                &detected,
+                members.as_ref(),
+            )
+        }),
+    }
+}
+
 /// The scheduled day due now, if it has not run yet: today once its time has passed, else
 /// yesterday. Only the latest slot is ever caught up, and never one from before the schedule
 /// took effect.
@@ -148,7 +197,7 @@ pub(crate) fn due_day(
     schedule: &Schedule,
     done: Option<NaiveDate>,
 ) -> Option<NaiveDate> {
-    if !schedule.enabled || schedule.seat.is_none() {
+    if !schedule.enabled || schedule.target.is_none() {
         return None;
     }
     let day = if now.time() >= schedule.time {
@@ -199,7 +248,7 @@ fn tick(app: &AppHandle, reader: &Reader, tried: &mut Option<NaiveDate>) {
     if *tried == Some(day) {
         return;
     }
-    let Some(seat) = schedule.seat.as_deref() else {
+    let Some(target) = schedule.target.as_ref() else {
         return;
     };
     // A manual run holds the slot: look again next minute.
@@ -210,7 +259,7 @@ fn tick(app: &AppHandle, reader: &Reader, tried: &mut Option<NaiveDate>) {
     let job = Job {
         root,
         day,
-        seat,
+        target,
         prefilter: schedule.prefilter,
         trigger: Trigger::Auto,
         consume: Some(day),
@@ -258,10 +307,9 @@ fn save_settings(app: &AppHandle, root: &Path, payload: &Value) -> Response {
         Ok(next) => next,
         Err(error) => return Response::error(400, &error),
     };
-    if let Some(seat) = next.seat.as_deref()
-        && !seat_listed(root, seat)
-    {
-        return Response::error(400, "所选工位已不可用，请重新选择");
+    let previous = store::read_schedule(root).ok().and_then(|s| s.target);
+    if let Some(problem) = save_problem(root, previous.as_ref(), &next) {
+        return Response::error(400, &problem);
     }
     match store::save_schedule(root, &next, Local::now().naive_local()) {
         Ok(()) => Response::json(&state(app, root)),
@@ -278,11 +326,11 @@ fn run_now(app: &AppHandle, reader: &Reader) -> Response {
         Ok(schedule) => schedule,
         Err(error) => return Response::error(409, &error),
     };
-    let Some(seat) = schedule.seat.clone() else {
-        return Response::error(400, "先选一个做梦用的工位");
+    let Some(target) = schedule.target.clone() else {
+        return Response::error(400, "先选好做梦用的客户端和模型");
     };
-    if !seat_listed(&root, &seat) {
-        return Response::error(400, "所选工位已不可用，请重新选择");
+    if let Some(problem) = target_missing(&root, &target) {
+        return Response::error(400, &problem);
     }
     let Some(hold) = app.state::<BotRuntime>().hold_dream() else {
         return Response::error(409, "做梦正在进行");
@@ -297,7 +345,7 @@ fn run_now(app: &AppHandle, reader: &Reader) -> Response {
         let job = Job {
             root: &service.root,
             day,
-            seat: &seat,
+            target: &target,
             prefilter: schedule.prefilter,
             trigger: Trigger::Manual,
             consume,
