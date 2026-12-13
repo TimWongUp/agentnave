@@ -2,6 +2,7 @@
 
 - 状态：部分修订
 - 由 [ADR-0144](0144-bots-on-clean-accounts.md) 修订：（1）内嵌终端可以在 bot 的家目录里、用 bot 的干净账号打开 CLI，供用户调教 bot；（2）托盘仅为 Bot 单聊与按需唤醒群聊房设受限发话框与交互审批卡例外，走私有 STDIO 直连本机 `agentnave-mcp`，普通 boss 对话仍交给宿主，预览版仍严格只读拦截。
+- 由 [ADR-0153](0153-specialist-identity-and-execution.md) 第一期修订：撤掉聊天终端与 Bot 调教终端，以及 Bot 房间的发话框例外；账号登录终端保留。
 - 日期：2026-11-30
 - 取代：
   - [ADR-0109](0109-in-app-derived-sessions.md)（派生会话是开在 App 终端里的子代理）。

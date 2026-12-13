@@ -683,6 +683,23 @@ Use this paired procedure for repair and rollback too. Host registrations retain
 launcher path. Recheck configuration and restart after changes. There is no cross-host
 transaction or automatic host configuration update.
 
+### Upgrading past v1.19.1
+
+Versions after v1.19.1 remove chat from the tray: new, resumed and handed-over CLI chat
+terminals, the Bot coaching terminal, the steward and its proposals, sending in Bot rooms, team
+rosters and multi-level dispatch. Account sign-in terminals, `start_bot`, `start_agent`, memory
+import, ordinary meetings and workspace handover stay. Old rooms, the steward's history and
+assets, proposal cards and dispatch trees are kept as read-only records, and old Bot
+configuration files still load.
+
+Install v1.19.1 first and wrap up there, following the next section: answer approvals and
+questions, collect results, finish or cancel room turns and child tasks, drain queued messages
+and close terminals. From v1.19.0 or older, download v1.19.1 from its release page instead of
+using the in-App update, which would offer the latest version. Manual installs have no
+preflight, so check these by hand. Skipping v1.19.1, replacing files by hand or force-quitting
+may interrupt tasks and lose unsaved output; later versions show only the interruption and the
+saved history, and never write back, restore or re-dispatch those calls.
+
 ### Upgrading to v1.19.1
 
 v1.19.1 starts providing an update preflight in the tray: before replacing the service or App it
