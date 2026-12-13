@@ -9,8 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, cast, get_args
 
-from agentnave import accounts, provider_health, quota_snapshot
-from agentnave.account_limits import full_accounts, full_reason
+from agentnave import account_limits, accounts, provider_health, quota_snapshot
+from agentnave.account_limits import full_reason
 from agentnave.accounts import ACCOUNT_PROVIDERS, Account, AccountsFile
 from agentnave.adapters import get_adapter
 from agentnave.bots import (
@@ -419,7 +419,7 @@ def _evaluate_specialist_choices(
         matched.append((idx, choice, clean_acc, clean_reason, same_host))
         if clean_acc is not None:
             clean_pairs.append((choice.provider, clean_acc.id))
-    full = full_accounts(clean_pairs) if clean_pairs else {}
+    full = account_limits.full_accounts(clean_pairs) if clean_pairs else {}
 
     skipped: list[SkippedChoice] = []
     usable: list[tuple[int, ReviewSeat, Account]] = []
@@ -915,7 +915,7 @@ def evaluate_legacy_binding(
     cli_only = is_t3_main or orchestration_enabled(host)
     mode = _member_modes(document, excluded, installed, cli_only=cli_only)["task"]
     active_health = provider_health.active(effective_root)
-    full = full_accounts([(provider, matched_clean.id)])
+    full = account_limits.full_accounts([(provider, matched_clean.id)])
     reason = _check_specialist_choice_runtime(
         choice,
         matched_clean,
@@ -956,6 +956,25 @@ def verify_bot_seat_access(
     """Re-verify that an existing seat still permits the requested access (e.g., on resume)."""
     _seat_cfg, is_image, _randomize, seat_access = _lookup_seat_for_bot(seat_name, host)
     _check_seat_access(seat_name.strip(), seat_access, is_image, access)
+
+
+def specialist_selectable_choices(
+    seat_name: str | None,
+    host: Host,
+    *,
+    allow_fallback: bool,
+) -> int:
+    """How many configured seat choices a specialist start may try on capacity race."""
+    if not allow_fallback or not seat_name or not seat_name.strip():
+        return 1
+    try:
+        seat_cfg, _is_image, _randomize, _seat_access = _lookup_seat_for_bot(seat_name, host)
+    except (MemberFileError, ValueError):
+        return 1
+    total = 1 + len(seat_cfg.fallbacks)
+    if (group_fb := specialist_fallback_seat(seat_name, host)) is not None:
+        total += 1 + len(group_fb[1].fallbacks)
+    return total
 
 
 def verify_bot_pinned_target(
@@ -1060,7 +1079,7 @@ def verify_bot_pinned_target(
     cli_only = is_t3_main or orchestration_enabled(host)
     mode = _member_modes(document, excluded, installed, cli_only=cli_only)["task"]
     active_health = provider_health.active(root)
-    full = full_accounts([(matched_clean.provider, matched_clean.id)])
+    full = account_limits.full_accounts([(matched_clean.provider, matched_clean.id)])
     reason = _check_specialist_choice_runtime(
         matched_choice,
         matched_clean,
@@ -1112,6 +1131,7 @@ def verify_bot_pinned_target(
                     seat=seat.strip(),
                     seat_fallback=receipt,
                 )
+            raise ValueError(_format_unavailable_seat(seat, skipped))
         raise ValueError(
             f"Recommended candidate {matched_clean.provider}/{matched_choice.model} "
             f"(account={matched_clean.id}) on seat {seat!r} is currently unavailable: {reason}. "
