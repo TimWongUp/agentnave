@@ -672,6 +672,9 @@ mod tests {
             ("POST", "/app/bots/rooms/answer-prompt"),
             ("POST", "/app/bots/memory/save-profile"),
             ("POST", "/app/bots/memory/import"),
+            ("POST", "/app/bots/skills/pick-root"),
+            ("POST", "/app/bots/skills/pick-file"),
+            ("POST", "/app/bots/skills/relink"),
         ] {
             assert!(preview_refuses(true, method, path), "{method} {path}");
             assert!(!preview_refuses(false, method, path), "{method} {path}");

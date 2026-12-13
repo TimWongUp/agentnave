@@ -1,4 +1,5 @@
 use super::client::BotRuntime;
+use super::skills::{self, BotSkillRef};
 use super::store::{self, DEFAULT_RECALL_LIMIT, StoreError};
 use super::trim;
 use crate::response::{self, Response};
@@ -7,6 +8,33 @@ use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 
+pub(crate) trait SkillPicker {
+    fn pick_root(&self) -> Result<Option<PathBuf>, String>;
+    fn pick_files(
+        &self,
+        initial_dir: Option<&Path>,
+        multiple: bool,
+    ) -> Result<Vec<PathBuf>, String>;
+}
+
+struct AppSkillPicker<'a> {
+    app: &'a AppHandle,
+}
+
+impl SkillPicker for AppSkillPicker<'_> {
+    fn pick_root(&self) -> Result<Option<PathBuf>, String> {
+        crate::video_packs::picker::choose(self.app, false)
+    }
+
+    fn pick_files(
+        &self,
+        initial_dir: Option<&Path>,
+        multiple: bool,
+    ) -> Result<Vec<PathBuf>, String> {
+        crate::video_packs::picker::choose_files(self.app, initial_dir, multiple)
+    }
+}
+
 pub(crate) struct RequestContext<'a> {
     pub root: &'a Path,
     pub home: PathBuf,
@@ -14,6 +42,7 @@ pub(crate) struct RequestContext<'a> {
     pub tool_dirs: Option<ToolDirs>,
     pub runtime: &'a BotRuntime,
     pub models_override: Option<Value>,
+    pub picker: Option<&'a dyn SkillPicker>,
 }
 
 pub(crate) fn request(
@@ -29,6 +58,7 @@ pub(crate) fn request(
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_default();
+    let picker = AppSkillPicker { app };
     let ctx = RequestContext {
         root: reader.root(),
         home,
@@ -36,6 +66,7 @@ pub(crate) fn request(
         tool_dirs: reader.tool_dirs(),
         runtime: &runtime,
         models_override: None,
+        picker: Some(&picker),
     };
     request_with(&ctx, method, path, action, body)
 }
@@ -75,6 +106,15 @@ pub(crate) fn request_with(
         }),
         (_, "/app/bots/memory/dismiss-import") => response::post(method, action, body, |payload| {
             post_memory_dismiss_import(ctx, &payload)
+        }),
+        (_, "/app/bots/skills/pick-root") => {
+            response::action(method, action, || post_skill_pick_root(ctx))
+        }
+        (_, "/app/bots/skills/pick-file") => response::post(method, action, body, |payload| {
+            post_skill_pick_file(ctx, &payload)
+        }),
+        (_, "/app/bots/skills/relink") => response::post(method, action, body, |payload| {
+            post_skill_relink(ctx, &payload)
         }),
         (
             _,
@@ -304,4 +344,124 @@ fn post_memory_dismiss_import(ctx: &RequestContext<'_>, payload: &Value) -> Resp
     };
     ctx.runtime.clear_import_job(bot);
     Response::json(&json!({ "ok": true }))
+}
+
+fn post_skill_pick_root(ctx: &RequestContext<'_>) -> Response {
+    let Some(picker) = ctx.picker else {
+        return Response::error(500, "无法打开技能库文件夹选择器");
+    };
+    match picker.pick_root() {
+        Ok(None) => Response::json(&json!({ "root": Value::Null })),
+        Ok(Some(dir)) => match skills::validate_picked_root(&dir) {
+            Ok(cleaned) => Response::json(&json!({ "root": cleaned })),
+            Err(err) => Response::error(400, &err),
+        },
+        Err(err) => Response::error(500, &err),
+    }
+}
+
+fn post_skill_pick_file(ctx: &RequestContext<'_>, payload: &Value) -> Response {
+    let Some(picker) = ctx.picker else {
+        return Response::error(500, "无法打开技能文件选择器");
+    };
+    let root = match req_nonblank(payload, "root") {
+        Ok(root) => root,
+        Err(reply) => return reply,
+    };
+    let multiple = match payload.get("multiple") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(v)) => *v,
+        Some(_) => return Response::error(400, "multiple 必须为布尔值"),
+    };
+    let initial_dir = match skills::canonical_root_dir(root) {
+        Ok(dir) => dir,
+        Err(err) => return Response::error(400, &err),
+    };
+    let picked = match picker.pick_files(Some(&initial_dir), multiple) {
+        Ok(files) => files,
+        Err(err) => return Response::error(500, &err),
+    };
+    if picked.is_empty() {
+        return Response::json(&json!({ "skills": [], "rejected": [] }));
+    }
+    let mut accepted = Vec::new();
+    let mut rejected = Vec::new();
+    for file in picked {
+        match skills::skill_from_picked_file(root, &file) {
+            Ok(status) => accepted.push(status),
+            Err(reason) => rejected.push(reason),
+        }
+    }
+    if accepted.is_empty() && !rejected.is_empty() {
+        return Response::error(400, &rejected.join("；"));
+    }
+    Response::json(&json!({
+        "skills": accepted,
+        "rejected": rejected,
+    }))
+}
+
+fn post_skill_relink(ctx: &RequestContext<'_>, payload: &Value) -> Response {
+    let Some(picker) = ctx.picker else {
+        return Response::error(500, "无法打开文件选择器");
+    };
+    let mode = match req_nonblank(payload, "mode") {
+        Ok(mode) => mode,
+        Err(reply) => return reply,
+    };
+    match mode {
+        "root" => {
+            let path = match req_nonblank(payload, "path") {
+                Ok(path) => path,
+                Err(reply) => return reply,
+            };
+            if let Err(err) = skills::validate_skill_path(path) {
+                return Response::error(400, &err);
+            }
+            let picked = match picker.pick_root() {
+                Ok(dir) => dir,
+                Err(err) => return Response::error(500, &err),
+            };
+            let Some(dir) = picked else {
+                return Response::json(&json!({ "cancelled": true, "skill": Value::Null }));
+            };
+            let new_root = match skills::validate_picked_root(&dir) {
+                Ok(root) => root,
+                Err(err) => return Response::error(400, &err),
+            };
+            let status = skills::inspect_skill(&BotSkillRef {
+                root: new_root,
+                path: path.to_owned(),
+            });
+            Response::json(&json!({
+                "cancelled": false,
+                "skill": status,
+            }))
+        }
+        "file" => {
+            let root = match req_nonblank(payload, "root") {
+                Ok(root) => root,
+                Err(reply) => return reply,
+            };
+            let initial_dir = match skills::canonical_root_dir(root) {
+                Ok(dir) => dir,
+                Err(err) => return Response::error(400, &err),
+            };
+            let picked = match picker.pick_files(Some(&initial_dir), false) {
+                Ok(files) => files,
+                Err(err) => return Response::error(500, &err),
+            };
+            let Some(file) = picked.into_iter().next() else {
+                return Response::json(&json!({ "cancelled": true, "skill": Value::Null }));
+            };
+            match skills::skill_from_picked_file(root, &file) {
+                Ok(status) => Response::json(&json!({
+                    "cancelled": false,
+                    "skill": status,
+                })),
+                Err(err) => Response::error(400, &err),
+            }
+        }
+        _ => Response::error(400, "mode 仅支持 root 或 file"),
+    }
 }
