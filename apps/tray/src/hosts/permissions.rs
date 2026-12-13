@@ -20,43 +20,49 @@ struct TargetEntry {
     path: PathBuf,
     host_id: String,
     enabled: bool,
+    cleanup_only: bool,
+}
+
+fn normalized_match_path(path: PathBuf) -> PathBuf {
+    #[cfg(any(target_os = "macos", windows))]
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) {
+        return parent.join(name.to_lowercase());
+    }
+    path
 }
 
 fn canonical_file_path(path: &Path) -> Option<PathBuf> {
-    if let Ok(real) = fs::canonicalize(path) {
-        return Some(real);
-    }
-    if path.is_symlink() {
-        let target = fs::read_link(path).ok()?;
-        let joined = if target.is_absolute() {
-            target
-        } else {
-            path.parent()?.join(target)
-        };
-        if let Ok(real) = fs::canonicalize(&joined) {
-            return Some(real);
+    let mut current = path.to_path_buf();
+    for _ in 0..16 {
+        if let Ok(real) = fs::canonicalize(&current) {
+            return Some(normalized_match_path(real));
         }
-        return Some(
-            joined
-                .parent()?
-                .canonicalize()
-                .ok()?
-                .join(joined.file_name()?),
-        );
+        if current.is_symlink() {
+            let target = fs::read_link(&current).ok()?;
+            current = if target.is_absolute() {
+                target
+            } else {
+                current.parent()?.join(target)
+            };
+            continue;
+        }
+        let parent = current.parent()?.canonicalize().ok()?;
+        return Some(normalized_match_path(parent.join(current.file_name()?)));
     }
-    Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?))
+    None
 }
 
-/// An account whose settings file symlinks to another confirmed account's non-symlink file
+/// An account whose settings file symlinks to another confirmed active account's non-symlink file
 /// (for example `~/.claude_personal/settings.json -> ~/.claude/settings.json`, matching
 /// `rules::share_linked`) shares that real file so it is written once and the link is neither
-/// replaced nor reported as blocked. Links to anything outside those safe targets stay untouched
-/// so `safe_path` still rejects them.
+/// replaced nor reported as blocked. Cleanup-only `also_targets` never act as merge destinations
+/// so unbinding an account cannot receive new permissions; links outside active safe targets stay
+/// untouched so `safe_path` still rejects them.
 fn share_linked_targets(mut targets: Vec<TargetEntry>, home: &Path) -> Vec<TargetEntry> {
     let safe_real: Vec<(usize, PermKind, PathBuf)> = targets
         .iter()
         .enumerate()
-        .filter(|(_, target)| safe_path(&target.path, home).is_ok())
+        .filter(|(_, target)| !target.cleanup_only && safe_path(&target.path, home).is_ok())
         .filter_map(|(index, target)| {
             Some((index, target.kind, canonical_file_path(&target.path)?))
         })
@@ -295,6 +301,7 @@ impl Hosts {
                     path,
                     host_id: host.id.to_owned(),
                     enabled,
+                    cleanup_only: false,
                 });
             }
         }
@@ -305,6 +312,7 @@ impl Hosts {
                     path: path.clone(),
                     host_id: host_id.clone(),
                     enabled: false,
+                    cleanup_only: true,
                 });
             }
         }

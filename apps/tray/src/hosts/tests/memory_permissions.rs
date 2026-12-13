@@ -346,3 +346,95 @@ fn linked_claude_account_settings_shares_real_file_while_external_symlink_stays_
     );
     assert_eq!(fs::read_to_string(&external).unwrap(), r#"{"keep":true}"#);
 }
+
+#[test]
+#[cfg(unix)]
+fn linked_cleanup_only_target_never_gains_permissions_and_multihop_dangling_link_merges() {
+    let (_temp, mut hosts) = fixture();
+    let home = hosts.context.home.clone();
+    let data = hosts.context.data.clone();
+    let mem_root = home.join(".agentnave-memory");
+    save(&mem_root.join("profile.md"), "- [stated] test\n");
+    executable_file(
+        &hosts.context.search[0].join("claude"),
+        "#!/bin/sh\nexit 0\n",
+    );
+
+    // 1. Multi-hop dangling symlink (with case difference on macOS) before ~/.claude/settings.json exists.
+    fs::create_dir_all(home.join(".claude")).unwrap();
+    let real_settings = home.join(".claude/settings.json");
+    let target_name = if cfg!(target_os = "macos") {
+        home.join(".claude/Settings.json")
+    } else {
+        real_settings.clone()
+    };
+    let hop = home.join("hop-settings.json");
+    std::os::unix::fs::symlink(&target_name, &hop).unwrap();
+    let account = crate::accounts::create(&data, &home, "个人").unwrap();
+    let linked_settings = account.dir.join("settings.json");
+    std::os::unix::fs::symlink(&hop, &linked_settings).unwrap();
+    hosts.refresh();
+
+    let personal_id = hosts
+        .registry()
+        .into_iter()
+        .find(|h| h.root.path == account.dir)
+        .unwrap()
+        .id;
+    hosts
+        .action("connect", &json!({"id": personal_id}))
+        .unwrap();
+
+    let saved_apps = json!({ "claude": false, personal_id: true });
+    assert!(
+        hosts
+            .sync_memory_permissions(&[], &[], &saved_apps)
+            .is_empty()
+    );
+    assert!(linked_settings.is_symlink());
+    let created: Value =
+        serde_json::from_str(&fs::read_to_string(&real_settings).unwrap()).unwrap();
+    assert_eq!(
+        created["permissions"]["additionalDirectories"],
+        json!([mem_root.display().to_string()])
+    );
+
+    // 2. Cleanup-only also_targets must never absorb an active symlink's enabled=true.
+    let unbound_dir = home.join(".claude_unbound");
+    let unbound_settings = unbound_dir.join("settings.json");
+    save(
+        &unbound_settings,
+        &json!({"permissions": {"additionalDirectories": [mem_root.display().to_string()]}})
+            .to_string(),
+    );
+    crate::data_files::write_atomic(
+        &data,
+        crate::hosts::permissions::OWNERS_FILE,
+        &json!({"version": 1, "added": {unbound_settings.display().to_string(): [mem_root.display().to_string()]}}),
+    )
+    .unwrap();
+    fs::remove_file(&linked_settings).unwrap();
+    std::os::unix::fs::symlink(&unbound_settings, &linked_settings).unwrap();
+
+    let also = [(
+        crate::hosts::permissions::PermKind::ClaudeSettings,
+        unbound_settings.clone(),
+        "claude@unbound".to_owned(),
+    )];
+    let failures = hosts.sync_memory_permissions(&also, &[], &saved_apps);
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(
+        failures[0]["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("symlink_path:"),
+        "{failures:?}"
+    );
+    let cleaned: Value =
+        serde_json::from_str(&fs::read_to_string(&unbound_settings).unwrap()).unwrap();
+    assert!(
+        cleaned["permissions"].is_null()
+            || cleaned["permissions"]["additionalDirectories"].is_null(),
+        "cleanup-only target should have its owned entry removed: {cleaned}"
+    );
+}
