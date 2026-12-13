@@ -11,6 +11,8 @@ import asyncio
 import json
 import os
 import stat
+import subprocess
+import sys
 import time
 import tomllib
 from pathlib import Path
@@ -19,12 +21,16 @@ from typing import Any, cast
 import pytest
 from mcp.client import Client
 
+from agentnave import bot_projects
 from agentnave import dream as dream_mod
 from agentnave.adapters.base import AdapterHooks
+from agentnave.bots import BotConfig, read_bots
 from agentnave.decision_model import Answers, DecisionError, YesNoAnswer
 from agentnave.dream import adapt_general_sources, load_dream_skill
 from agentnave.general_dream import journal_path
 from agentnave.mcp_server import mcp
+from agentnave.specialist_dream import finish_specialist_dream, prepare_specialist_dream
+from agentnave.transport.sections import MemoryProposal
 from agentnave.update_guard import GUARD_FILENAME, GUARD_VERSION
 
 DAY = "2026-12-14"
@@ -91,6 +97,12 @@ def _install_fake_dream_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         "elif mode == 'fail':\n"
         "    print(json.dumps({'type': 'result', 'result': '模拟失败', 'session_id': 'sess-fail', 'num_turns': 1, 'is_error': True}))\n"
         "    sys.exit(1)\n"
+        "elif mode == 'specialist_json':\n"
+        "    reply_json = json.dumps(mode_doc['payload'], ensure_ascii=False)\n"
+        "    print(json.dumps({'type': 'result', 'result': f'```json\\n{reply_json}\\n```', 'session_id': 'sess-sdream', 'num_turns': 1, 'is_error': False}))\n"
+        "    sys.exit(0)\n"
+        "elif mode == 'specialist_sleep':\n"
+        "    time.sleep(5.0)\n"
         "elif mode == 'append_work':\n"
         "    p = cwd / 'work.md'\n"
         "    p.write_text(p.read_text(encoding='utf-8') + '- [observed] 假数据项目进展 [2026-12-14]\\n', encoding='utf-8')\n"
@@ -100,7 +112,7 @@ def _install_fake_dream_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     if os.name == "nt":
         wrapper = tmp_path / "claude.cmd"
-        wrapper.write_text(f'@"{os.sys.executable}" "%~dp0claude.py" %*\r\n', encoding="utf-8")
+        wrapper.write_text(f'@"{sys.executable}" "%~dp0claude.py" %*\r\n', encoding="utf-8")
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ.get('PATH', '')}")
     monkeypatch.setattr(AdapterHooks, "is_installed", _always_installed)
     return trace_file, mode_file
@@ -288,6 +300,8 @@ async def test_dream_run_happy_path_duplicate_and_new_turn(
         assert Path(traces[0]["cwd"]) != mem_dir
         assert not Path(traces[0]["cwd"]).exists()  # cleaned up, zero residue
         assert str(mem_dir) not in traces[0]["prompt"]
+        assert "本轮工作副本目录" in traces[0]["prompt"]
+        assert "定时任务提示词" in traces[0]["prompt"]
         assert "provenance=unknown" in traces[0]["prompt"]
         assert traces[0]["tray_private_env"] is None
 
@@ -662,11 +676,11 @@ async def test_dream_run_prefilter_update_guard_and_scope_validation(
         assert "claude:keep" in traces[0]["prompt"]
         assert "claude:err" in traces[0]["prompt"]
 
-        # Rejects steward, blank bot, unmerged specialist bot, bad general scope, and update drain.
+        # Rejects steward, blank bot, unknown specialist bot, bad general scope, and update drain.
         for bad_args in [
             {"bot": "steward", "scope": "p-123"},
             {"bot": "   ", "scope": "p-123"},
-            {"bot": "analyst", "scope": "p-123"},
+            {"bot": "unknown-bot", "scope": "p-123"},
             {"bot": None, "scope": "not-general"},
         ]:
             bad = await client.call_tool(
@@ -710,3 +724,332 @@ async def test_dream_run_prefilter_update_guard_and_scope_validation(
             },
         )
         assert drained.is_error
+
+
+def _setup_v3_specialist(tmp_path: Path, data_dir: Path) -> tuple[BotConfig, str, list[str]]:
+    bots_root = tmp_path / "bots-root"
+    (bots_root / "analyst").mkdir(parents=True)
+    (bots_root / "steward").mkdir(parents=True)
+    (data_dir / "bots.json").write_text(
+        json.dumps(
+            {
+                "version": 3,
+                "root": str(bots_root),
+                "bots": [
+                    {"id": "analyst", "name": "Analyst", "description": "Code analyst"},
+                    {"id": "steward", "name": "Steward", "description": "Retired steward"},
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    doc = read_bots(data_dir)
+    assert doc is not None
+    bot = next(entry for entry in doc.bots if entry.id == "analyst")
+    proj1 = tmp_path / "repo-alpha"
+    proj1.mkdir(parents=True)
+    subprocess.run(["git", "init", str(proj1)], check=True, capture_output=True)
+    scope1 = bot_projects.resolve_project(proj1)
+    assert scope1 is not None
+    bot_projects.apply_project_observations(
+        bot,
+        scope1,
+        [
+            MemoryProposal(
+                tier="log", action="write", text="先核对契约夹具再改双端实现，可显著降低漂移"
+            )
+        ],
+        source="task:t-1",
+        data_root=data_dir,
+    )
+    bot_projects.apply_project_observations(
+        bot,
+        scope1,
+        [
+            MemoryProposal(
+                tier="log",
+                action="write",
+                text="改动公共协议前先跑契约回归测试，能提前暴露字段缺漏",
+            )
+        ],
+        source="task:t-2",
+        data_root=data_dir,
+    )
+    obs = bot_projects.read_project_observations(bot, scope1.key)
+    return bot, scope1.key, [item["fact_id"] for item in obs]
+
+
+@pytest.mark.asyncio
+async def test_specialist_dream_plan_run_retract_and_non_leaking_diary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_dir, _mem_dir, trace_file, mode_file = _setup_dream_env(tmp_path, monkeypatch)
+    bot, scope_key, fact_ids = _setup_v3_specialist(tmp_path, data_dir)
+
+    async with Client(mcp) as client:
+        plan = _payload(
+            (
+                await client.call_tool("bot_memory_action", {"action": "dream_plan", "day": DAY})
+            ).structured_content
+        )
+        assert plan == {
+            "items": [
+                {"bot": None, "scope": "general"},
+                {"bot": "analyst", "scope": scope_key},
+            ]
+        }
+
+        prepared = prepare_specialist_dream(bot, scope_key, day=DAY, data_root=data_dir)
+        assert prepared is not None
+        snap = prepared.snapshot
+        mode_file.write_text(
+            json.dumps(
+                {
+                    "mode": "specialist_json",
+                    "payload": {
+                        "bot": "analyst",
+                        "scope": scope_key,
+                        "expected_methods_sha": snap.methods_sha,
+                        "expected_logs_sha": snap.project_logs_sha,
+                        "proposals": [
+                            {
+                                "action": "promote",
+                                "text": "修改跨端协议前先核对黄金夹具并执行契约回归测试",
+                                "sources": [
+                                    f"{scope_key}/{fact_ids[0]}",
+                                    f"{scope_key}/{fact_ids[1]}",
+                                ],
+                                "evidence": "test:contract-regression",
+                                "applicability": "涉及跨进程或跨语言共享协议的任何仓库",
+                            }
+                        ],
+                    },
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+        run_res = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "dream_run",
+                "day": DAY,
+                "bot": "analyst",
+                "scope": scope_key,
+                "seat": "dream-seat",
+                "prefilter": False,
+                "manager_session_id": "tray-dream",
+            },
+        )
+        assert not run_res.is_error
+        assert _payload(run_res.structured_content)["status"] == "completed"
+
+        # Isolated read-only temp cwd was cleaned up.
+        traces = [json.loads(line) for line in trace_file.read_text(encoding="utf-8").splitlines()]
+        assert len(traces) == 1
+        assert not Path(traces[0]["cwd"]).exists()
+
+        # Method landed, history recorded, and shared diary leaks no private text.
+        _sha, methods = bot_projects.read_methods(bot)
+        assert len(methods) == 1
+        method_id = methods[0]["method_id"]
+        diary = (data_dir / "dreams" / f"{DAY}.md").read_text(encoding="utf-8")
+        assert f"[specialist:analyst] [scope:{scope_key}]" in diary
+        assert "黄金夹具" not in diary
+        assert "降低漂移" not in diary
+
+        # Re-running with no new observations skips without calling the CLI.
+        skip_res = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "dream_run",
+                "day": DAY,
+                "bot": "analyst",
+                "scope": scope_key,
+                "seat": "dream-seat",
+                "prefilter": False,
+                "manager_session_id": "tray-dream",
+            },
+        )
+        assert not skip_res.is_error
+        assert _payload(skip_res.structured_content)["status"] == "skipped"
+        assert len(trace_file.read_text(encoding="utf-8").splitlines()) == 1
+
+        # Retract the promoted method on a subsequent verified observation.
+        proj1 = tmp_path / "repo-alpha"
+        scope1 = bot_projects.resolve_project(proj1)
+        assert scope1 is not None
+        bot_projects.apply_project_observations(
+            bot,
+            scope1,
+            [
+                MemoryProposal(
+                    tier="log",
+                    action="write",
+                    text="该规则已由自动校验替代，无需重复手工步骤",
+                )
+            ],
+            source="task:t-3",
+            data_root=data_dir,
+        )
+        obs_after = bot_projects.read_project_observations(bot, scope_key)
+        third_id = obs_after[-1]["fact_id"]
+        prep2 = prepare_specialist_dream(bot, scope_key, day=DAY, data_root=data_dir)
+        assert prep2 is not None
+        mode_file.write_text(
+            json.dumps(
+                {
+                    "mode": "specialist_json",
+                    "payload": {
+                        "bot": "analyst",
+                        "scope": scope_key,
+                        "expected_methods_sha": prep2.snapshot.methods_sha,
+                        "expected_logs_sha": prep2.snapshot.project_logs_sha,
+                        "proposals": [
+                            {
+                                "action": "retract",
+                                "method_id": method_id,
+                                "sources": [f"{scope_key}/{third_id}"],
+                                "evidence": "review:superseded-by-ci",
+                                "reason": "outdated",
+                            }
+                        ],
+                    },
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        retract_res = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "dream_run",
+                "day": DAY,
+                "bot": "analyst",
+                "scope": scope_key,
+                "seat": "dream-seat",
+                "prefilter": False,
+                "manager_session_id": "tray-dream",
+            },
+        )
+        assert not retract_res.is_error
+        assert _payload(retract_res.structured_content)["status"] == "completed"
+        assert bot_projects.read_methods(bot)[1] == []
+
+
+@pytest.mark.asyncio
+async def test_specialist_dream_stale_snapshot_reconcile_and_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_dir, _mem_dir, trace_file, mode_file = _setup_dream_env(tmp_path, monkeypatch)
+    bot, scope_key, fact_ids = _setup_v3_specialist(tmp_path, data_dir)
+
+    async with Client(mcp) as client:
+        # 1. Stale snapshot (wrong methods_sha) is rejected cleanly.
+        mode_file.write_text(
+            json.dumps(
+                {
+                    "mode": "specialist_json",
+                    "payload": {
+                        "bot": "analyst",
+                        "scope": scope_key,
+                        "expected_methods_sha": "0" * 64,
+                        "expected_logs_sha": "0" * 64,
+                        "proposals": [],
+                    },
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        stale_res = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "dream_run",
+                "day": DAY,
+                "bot": "analyst",
+                "scope": scope_key,
+                "seat": "dream-seat",
+                "prefilter": False,
+                "manager_session_id": "tray-dream",
+            },
+        )
+        assert not stale_res.is_error
+        assert _payload(stale_res.structured_content)["status"] == "failed"
+
+        # 2. Timeout protection cancels the child invocation and restores restart_safe.
+        monkeypatch.setattr(dream_mod, "DREAM_ITEM_TIMEOUT_SECONDS", 0.25)
+        mode_file.write_text(json.dumps({"mode": "specialist_sleep"}), encoding="utf-8")
+        timeout_res = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "dream_run",
+                "day": DAY,
+                "bot": "analyst",
+                "scope": scope_key,
+                "seat": "dream-seat",
+                "prefilter": False,
+                "manager_session_id": "tray-dream",
+            },
+        )
+        assert not timeout_res.is_error
+        assert _payload(timeout_res.structured_content)["status"] == "failed"
+        inv = _payload((await client.call_tool("list_invocations", {})).structured_content)
+        assert inv["restart_safe"] is True
+        monkeypatch.setattr(dream_mod, "DREAM_ITEM_TIMEOUT_SECONDS", 7200.0)
+
+        # 3. Interrupted partial commit is reconciled on dream_run without spawning the CLI.
+        prep = prepare_specialist_dream(bot, scope_key, day=DAY, data_root=data_dir)
+        assert prep is not None
+
+        def _crash_after_write(stage: str) -> None:
+            if stage == "after_methods_write":
+                raise RuntimeError("simulated crash after methods.md write")
+
+        with pytest.raises(RuntimeError, match="simulated crash"):
+            finish_specialist_dream(
+                bot,
+                prep,
+                {
+                    "bot": "analyst",
+                    "scope": scope_key,
+                    "expected_methods_sha": prep.snapshot.methods_sha,
+                    "expected_logs_sha": prep.snapshot.project_logs_sha,
+                    "proposals": [
+                        {
+                            "action": "promote",
+                            "text": "跨端改动前先验证黄金夹具并跑回归测试",
+                            "sources": [
+                                f"{scope_key}/{fact_ids[0]}",
+                                f"{scope_key}/{fact_ids[1]}",
+                            ],
+                            "evidence": "test:recovery-check",
+                            "applicability": "通用跨端仓库",
+                        }
+                    ],
+                },
+                data_root=data_dir,
+                _fault_hook=_crash_after_write,
+            )
+        calls_before = len(trace_file.read_text(encoding="utf-8").splitlines())
+        rec_res = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "dream_run",
+                "day": DAY,
+                "bot": "analyst",
+                "scope": scope_key,
+                "seat": "dream-seat",
+                "prefilter": False,
+                "manager_session_id": "tray-dream",
+            },
+        )
+        assert not rec_res.is_error
+        rec_payload = _payload(rec_res.structured_content)
+        assert rec_payload["status"] == "completed"
+        assert "recovered_partial_commit" in rec_payload["summary"]
+        assert len(trace_file.read_text(encoding="utf-8").splitlines()) == calls_before
+        diary = (data_dir / "dreams" / f"{DAY}.md").read_text(encoding="utf-8")
+        assert "recovered=1" in diary

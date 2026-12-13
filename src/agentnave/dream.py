@@ -36,8 +36,15 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from agentnave import decision_engine, provider_health, seat_fallbacks
 from agentnave.account_limits import AccountCapacityError
+from agentnave.bot_roots import BotAssetsBlocked
 from agentnave.bot_seats import lookup_tray_seat
-from agentnave.bots import STEWARD_BOT_ID, memory_root, resolve_within_dir
+from agentnave.bots import (
+    STEWARD_BOT_ID,
+    BotConfig,
+    memory_root,
+    read_bots,
+    resolve_within_dir,
+)
 from agentnave.decision_model import Answers, DecisionError, DecisionRequest
 from agentnave.dream_sources import dream_sources
 from agentnave.general_dream import (
@@ -58,6 +65,13 @@ from agentnave.host import tray_private_client
 from agentnave.mcp_score import resolve_score_source
 from agentnave.members import MemberFileError, apply_seat, validate_provider_options
 from agentnave.models import InvocationRequest, InvocationResult
+from agentnave.specialist_dream import (
+    append_specialist_diary,
+    finish_specialist_dream,
+    plan_specialist_dreams,
+    prepare_specialist_dream,
+    reconcile_specialist_dream,
+)
 from agentnave.store import write_file
 from agentnave.task_start import apply_task_defaults
 from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
@@ -71,6 +85,7 @@ _MAX_EXCERPT_BYTES = 16_384
 _MAX_EXCERPT_CHARS = 4_000
 _DB_SUFFIXES = frozenset({".db", ".sqlite", ".sqlite3"})
 _CORE_SOURCE_KEYS = frozenset({"id", "path", "provider", "provenance", "time"})
+DREAM_ITEM_TIMEOUT_SECONDS = 2 * 60 * 60.0
 
 
 class DreamTracker:
@@ -363,30 +378,21 @@ def _land_validated_changes(memory_dir: Path, changed: Mapping[str, str]) -> Non
         write_file(target, text.encode("utf-8"))
 
 
-async def run_dream_seat(
+def _build_dream_request(
     ctx: Context[Runtime],
     *,
     seat_name: str,
     prompt: str,
     cwd: Path,
     access: Literal["read", "write"],
-    title: str,
-    manager_session_id: str | None,
-) -> InvocationResult:
-    """Run one configured local seat once and wait synchronously until settled.
-
-    Shared execution channel for general dreaming and future specialist dreaming. Uses the
-    user's existing local seat configuration and permission tier without expanding `start_agent`.
-    """
+) -> InvocationRequest:
     from agentnave.mcp_runtime import (
         _conversations,
-        _manager,
         invocation_request_error,
         task_excluded_providers,
     )
 
     conversations = _conversations(ctx)
-    manager = _manager(ctx)
     try:
         seat_cfg, _is_image, randomize = lookup_tray_seat(seat_name)
     except (MemberFileError, ValueError) as exc:
@@ -394,10 +400,7 @@ async def run_dream_seat(
 
     excluded = task_excluded_providers()
     chosen, _fallback = seat_fallbacks.select(
-        seat_cfg,
-        conversations.host,
-        excluded,
-        randomize=randomize,
+        seat_cfg, conversations.host, excluded, randomize=randomize
     )
     options, seat_applied = apply_seat(chosen, chosen.provider, {})
     options, _applied = apply_task_defaults(
@@ -412,9 +415,7 @@ async def run_dream_seat(
     )
     try:
         provider_health.check(
-            conversations.root,
-            [(chosen.provider, chosen.account, chosen.model)],
-            resume=False,
+            conversations.root, [(chosen.provider, chosen.account, chosen.model)], resume=False
         )
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
@@ -430,6 +431,33 @@ async def run_dream_seat(
     )
     try:
         validate_provider_options(request)
+    except ValueError as exc:
+        raise invocation_request_error(chosen.provider, exc) from exc
+    return request
+
+
+async def run_dream_seat(
+    ctx: Context[Runtime],
+    *,
+    seat_name: str,
+    prompt: str,
+    cwd: Path,
+    access: Literal["read", "write"],
+    title: str,
+    manager_session_id: str | None,
+    timeout_seconds: float | None = None,
+) -> InvocationResult:
+    """Run one configured local seat once and wait synchronously until settled.
+
+    Shared execution channel for general and specialist dreaming. Uses the user's existing
+    local seat configuration and permission tier without expanding `start_agent`.
+    """
+    from agentnave.mcp_runtime import _conversations, _manager
+
+    conversations = _conversations(ctx)
+    manager = _manager(ctx)
+    request = _build_dream_request(ctx, seat_name=seat_name, prompt=prompt, cwd=cwd, access=access)
+    try:
         hold = await conversations.acquire_task_isolation(
             request,
             manager_session_id,
@@ -440,8 +468,6 @@ async def run_dream_seat(
         )
     except AccountCapacityError as exc:
         raise ToolError(str(exc)) from exc
-    except ValueError as exc:
-        raise invocation_request_error(chosen.provider, exc) from exc
 
     try:
         started = conversations.start_task(
@@ -463,14 +489,16 @@ async def run_dream_seat(
         raise
 
     invocation_id = started.invocation_id
+    eff_timeout = DREAM_ITEM_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
     try:
-        result = await manager.wait(invocation_id)
+        result = await manager.wait(invocation_id, eff_timeout)
     except asyncio.CancelledError:
         await manager.cancel(invocation_id, mark_read=True)
         raise
-    manager.mark_result_read(invocation_id)
     if result is None:
-        raise RuntimeError(f"Dream invocation {invocation_id} ended without a result.")
+        await manager.cancel(invocation_id, mark_read=True)
+        raise TimeoutError(f"做梦运行超时（{int(eff_timeout)} 秒），已取消且未落盘。")
+    manager.mark_result_read(invocation_id)
     return result
 
 
@@ -577,15 +605,25 @@ async def _run_general_dream(
             return {"status": "conflict", "summary": summary}
 
         await asyncio.to_thread(_populate_work_copy, work_root, plan.baseline)
-        invocation = await run_dream_seat(
-            ctx,
-            seat_name=seat,
-            prompt=plan.prompt,
-            cwd=work_root,
-            access="write",
-            title=f"通用记忆整理 · {day}",
-            manager_session_id=manager_session_id,
-        )
+        try:
+            invocation = await run_dream_seat(
+                ctx,
+                seat_name=seat,
+                prompt=plan.prompt,
+                cwd=work_root,
+                access="write",
+                title=f"通用记忆整理 · {day}",
+                manager_session_id=manager_session_id,
+            )
+        except TimeoutError as exc:
+            res = await asyncio.to_thread(
+                finish_general_dream,
+                plan,
+                outcome="failed",
+                summary=f"通用记忆 {day}：{exc}",
+            )
+            plan = None
+            return {"status": res.status, "summary": res.summary}
         active_plan = plan
         plan = None
         return await _settle_general_work_copy(active_plan, work_root, invocation)
@@ -614,6 +652,101 @@ async def _run_general_dream(
             shutil.rmtree(staging_parent, ignore_errors=True)
 
 
+def _lookup_specialist_by_id(data_dir: Path, bot_id: str) -> BotConfig:
+    try:
+        doc = read_bots(data_dir)
+    except (MemberFileError, ValueError) as exc:
+        raise ToolError(str(exc)) from exc
+    if doc is not None:
+        for entry in doc.bots:
+            if entry.id == bot_id:
+                return entry
+    raise ToolError(f"未找到稳定标识为 {bot_id!r} 的专业员工。")
+
+
+async def _run_specialist_dream(
+    ctx: Context[Runtime],
+    *,
+    day: str,
+    bot_id: str,
+    scope: str,
+    seat: str,
+    manager_session_id: str | None,
+) -> dict[str, str]:
+    from agentnave.mcp_runtime import _conversations
+
+    data_dir = _conversations(ctx).root
+    bot_cfg = await asyncio.to_thread(_lookup_specialist_by_id, data_dir, bot_id)
+    try:
+        reconciled = await asyncio.to_thread(
+            reconcile_specialist_dream, bot_cfg, scope, data_root=data_dir
+        )
+    except BotAssetsBlocked as exc:
+        return {"status": "conflict", "summary": str(exc)}
+    except TimeoutError:
+        return {"status": "conflict", "summary": f"员工 {bot_id}（{scope}）目录锁超时，未修改。"}
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+
+    if reconciled is not None:
+        if reconciled.status == "conflict":
+            return {"status": "conflict", "summary": reconciled.summary}
+        await asyncio.to_thread(append_specialist_diary, data_dir, day, reconciled)
+
+    try:
+        prepared = await asyncio.to_thread(
+            prepare_specialist_dream, bot_cfg, scope, day=day, data_root=data_dir
+        )
+    except BotAssetsBlocked as exc:
+        return {"status": "conflict", "summary": str(exc)}
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+
+    if prepared is None:
+        if reconciled is not None:
+            return {"status": reconciled.status, "summary": reconciled.summary}
+        return {
+            "status": "skipped",
+            "summary": f"员工 {bot_id}（{scope}）没有待整理的新观察，已跳过。",
+        }
+
+    work_dir: Path | None = None
+    try:
+        work_dir = Path(tempfile.mkdtemp(prefix="agentnave-sdream-"))
+        try:
+            invocation = await run_dream_seat(
+                ctx,
+                seat_name=seat,
+                prompt=prepared.prompt,
+                cwd=work_dir,
+                access="read",
+                title=f"员工经验整理 · {bot_cfg.name or bot_cfg.id}",
+                manager_session_id=manager_session_id,
+            )
+        except TimeoutError as exc:
+            return {"status": "failed", "summary": f"员工 {bot_id}（{scope}）：{exc}"}
+        if invocation.status != "succeeded":
+            detail = (
+                invocation.error.message
+                if invocation.error is not None and invocation.error.message
+                else f"工位运行未完成（status={invocation.status}）"
+            )
+            return {"status": "failed", "summary": f"员工 {bot_id}（{scope}）：{detail}"}
+
+        fresh_bot = await asyncio.to_thread(_lookup_specialist_by_id, data_dir, bot_id)
+        settled = await asyncio.to_thread(
+            finish_specialist_dream,
+            fresh_bot,
+            prepared,
+            invocation.output,
+            data_root=data_dir,
+        )
+        return {"status": settled.status, "summary": settled.summary}
+    finally:
+        if work_dir is not None:
+            shutil.rmtree(work_dir, ignore_errors=True)
+
+
 async def handle_dream_action(
     ctx: Context[Runtime],
     *,
@@ -631,11 +764,20 @@ async def handle_dream_action(
     _require_tray_private()
     _refuse_preview()
     day_str, day_date = _parse_day(day)
+    conversations = _conversations(ctx)
 
     if action == "dream_plan":
-        return {"items": [{"bot": None, "scope": GENERAL_SCOPE}]}
+        items: list[dict[str, object]] = [{"bot": None, "scope": GENERAL_SCOPE}]
+        try:
+            specialist_items = await asyncio.to_thread(
+                plan_specialist_dreams, day=day_str, data_root=conversations.root
+            )
+        except (BotAssetsBlocked, MemberFileError, ValueError) as exc:
+            raise ToolError(str(exc)) from exc
+        for item in specialist_items:
+            items.append({"bot": item["bot"], "scope": item["scope"]})
+        return {"items": items}
 
-    conversations = _conversations(ctx)
     try:
         ensure_new_work_allowed(conversations.root, action="执行记忆整理")
     except UpdateGuardError as exc:
@@ -648,6 +790,7 @@ async def handle_dream_action(
         raise ToolError("dream_run requires a configured local seat id.")
     cleaned_seat = seat.strip()
 
+    cleaned_bot: str | None = None
     if bot is None:
         if cleaned_scope != GENERAL_SCOPE:
             raise ToolError(f"通用做梦的 scope 必须是 {GENERAL_SCOPE!r}。")
@@ -657,28 +800,38 @@ async def handle_dream_action(
             raise ToolError("员工 id 不能为空。")
         if cleaned_bot == STEWARD_BOT_ID:
             raise ToolError("总管已退役，不能执行做梦。")
-        raise ToolError(
-            f"员工做梦整理模块尚未合流，暂不支持员工 {cleaned_bot!r} 的范围 {cleaned_scope!r}。"
-        )
 
     dreams = ctx.request_context.lifespan_context.dreams
-    token = dreams.begin(day_str, bot, cleaned_scope)
+    token = dreams.begin(day_str, cleaned_bot, cleaned_scope)
     if token is None:
+        label = (
+            f"通用记忆 {day_str}"
+            if cleaned_bot is None
+            else f"员工 {cleaned_bot}（{cleaned_scope}）"
+        )
         return {
             "status": "conflict",
-            "summary": f"通用记忆 {day_str} 已经有梦境在运行，这次按冲突处理，不再启动。",
+            "summary": f"{label} 已经有梦境在运行，这次按冲突处理，不再启动。",
         }
     try:
-        return cast(
-            dict[str, Any],
-            await _run_general_dream(
+        if cleaned_bot is None:
+            result = await _run_general_dream(
                 ctx,
                 day=day_str,
                 day_date=day_date,
                 seat=cleaned_seat,
                 prefilter=prefilter,
                 manager_session_id=manager_session_id,
-            ),
-        )
+            )
+        else:
+            result = await _run_specialist_dream(
+                ctx,
+                day=day_str,
+                bot_id=cleaned_bot,
+                scope=cleaned_scope,
+                seat=cleaned_seat,
+                manager_session_id=manager_session_id,
+            )
+        return cast(dict[str, Any], result)
     finally:
-        dreams.end(day_str, bot, cleaned_scope, token)
+        dreams.end(day_str, cleaned_bot, cleaned_scope, token)
