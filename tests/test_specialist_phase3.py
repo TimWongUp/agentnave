@@ -1463,3 +1463,226 @@ async def test_review_fixes_batch_legacy_same_host_skip_and_t3_image_exemption(
         )
         assert not img_start.is_error
         assert _payload(img_start.structured_content)["seat"] == "art-img"
+
+
+@pytest.mark.asyncio
+async def test_legacy_direct_execution_enforces_same_host_skip_and_keeps_exemptions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Direct start_bot and start_agent (single & batch) must share legacy same-host skip &
+    platform checks while keeping cross-origin accounts, T3 main exemption, and tray import."""
+    from agentnave.bot_seats import resolve_bot_execution_target
+
+    trace_file = _install_fake_claude(tmp_path, monkeypatch)
+    clean_same = tmp_path / "clean-same"
+    clean_other = tmp_path / "clean-other"
+    other_origin = tmp_path / "origin-acct-b"
+    clean_agy = tmp_path / "clean-agy"
+    for folder in (clean_same, clean_other, other_origin, clean_agy):
+        folder.mkdir(parents=True, exist_ok=True)
+
+    data_dir, work_dir = _setup_data_env(
+        tmp_path,
+        monkeypatch,
+        host=Host(name="claude", source="env"),
+        bots=[
+            {
+                "id": "legacy-same",
+                "name": "同源旧绑定",
+                "description": "共享默认 Claude 原账号",
+                "provider": "claude",
+                "account": "claude-same",
+                "model": "sonnet",
+            },
+            {
+                "id": "legacy-other",
+                "name": "跨源旧绑定",
+                "description": "共享另一原账号 acct-b",
+                "provider": "claude",
+                "account": "claude-other",
+                "model": "sonnet",
+            },
+            {
+                "id": "legacy-agy",
+                "name": "Agy旧绑定",
+                "description": "Windows 平台受限验证",
+                "provider": "antigravity",
+                "account": "agy-clean",
+                "model": "gemini-3-pro",
+            },
+        ],
+        seats=[
+            {
+                "id": "w-other",
+                "kind": "worker",
+                "role": "通用实现",
+                "description": "跨原账号 Claude 席位",
+                "access": "write",
+                "difficulty": "easy",
+                "provider": "claude",
+                "account": "claude-other",
+                "model": "sonnet",
+            }
+        ],
+        orchestration_preset="decision",
+        accounts=[
+            {
+                "id": "acct-b",
+                "provider": "claude",
+                "label": "Account B",
+                "dir": str(other_origin),
+                "managed": True,
+            },
+            {
+                "id": "claude-same",
+                "provider": "claude",
+                "label": "Clean Same",
+                "dir": str(clean_same),
+                "managed": True,
+                "kind": "clean",
+                "shares": None,
+            },
+            {
+                "id": "claude-other",
+                "provider": "claude",
+                "label": "Clean Other",
+                "dir": str(clean_other),
+                "managed": True,
+                "kind": "clean",
+                "shares": "acct-b",
+            },
+            {
+                "id": "agy-clean",
+                "provider": "antigravity",
+                "label": "Clean Agy",
+                "dir": str(clean_agy),
+                "managed": True,
+                "kind": "clean",
+                "shares": None,
+            },
+        ],
+    )
+    (data_dir / "orchestration.json").write_text(
+        json.dumps({"version": 1, "preset": "decision", "host_cli": {"claude": "skip"}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(mcp_runtime, "EXCLUDED_PROVIDERS", frozenset[str]())
+
+    async with Client(mcp) as client:
+        # 1) Negative: non-T3 host_cli[claude]="skip" blocks same-origin legacy bot on
+        #    start_bot, start_agent single, and start_agent batch alike (0 launches).
+        sb_skip = await client.call_tool(
+            "start_bot",
+            {
+                "bot": "legacy-same",
+                "prompt": "应被同源 skip 拦下",
+                "cwd": str(work_dir),
+                "manager_session_id": "boss-skip-1",
+            },
+        )
+        assert sb_skip.is_error
+        assert "host's own CLI" in str(sb_skip.content)
+
+        sa_single_skip = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [{"prompt": "单派也应拦下", "bot": "legacy-same"}],
+                "cwd": str(work_dir),
+                "manager_session_id": "boss-skip-1",
+            },
+        )
+        assert sa_single_skip.is_error
+        assert "host's own CLI" in str(sa_single_skip.content)
+        assert len(_read_traces(trace_file)) == 0
+
+        sa_batch = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [
+                    {"prompt": "跨源旧绑定应放行", "bot": "legacy-other"},
+                    {"prompt": "同源旧绑定批内也应拦下", "bot": "legacy-same"},
+                ],
+                "cwd": str(work_dir),
+                "wait": True,
+                "manager_session_id": "boss-skip-2",
+            },
+        )
+        assert not sa_batch.is_error
+        batch_results = cast(list[dict[str, Any]], _payload(sa_batch.structured_content)["results"])
+        assert batch_results[0]["bot"] == "legacy-other"
+        assert batch_results[0]["account"] == "claude-other"
+        assert batch_results[1]["status"] == "not_started"
+        assert "host's own CLI" in str(batch_results[1]["error"]["message"])
+        w_batch = await client.call_tool(
+            "wait",
+            {
+                "ids": [batch_results[0]["invocation_id"]],
+                "wait_seconds": 270,
+                "manager_session_id": "boss-skip-2",
+            },
+        )
+        assert not w_batch.is_error
+        assert len(_read_traces(trace_file)) == 1
+
+        # 2) Allow: cross-origin legacy bot via start_bot succeeds under host_cli[claude]="skip".
+        sb_other_ok = await client.call_tool(
+            "start_bot",
+            {
+                "bot": "legacy-other",
+                "prompt": "跨原账号允许执行",
+                "cwd": str(work_dir),
+                "wait": True,
+                "manager_session_id": "boss-skip-3",
+            },
+        )
+        assert not sb_other_ok.is_error
+        assert _payload(sb_other_ok.structured_content)["account"] == "claude-other"
+        assert len(_read_traces(trace_file)) == 2
+
+        # 3) Allow: tray private import of same-origin legacy bot still succeeds under skip.
+        monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
+        import_ok = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "start_import",
+                "bot": "legacy-same",
+                "raw_text": "历史经验：保持简洁。",
+                "wait": True,
+                "manager_session_id": "tray-skip-import",
+            },
+        )
+        assert not import_ok.is_error
+        assert len(_read_traces(trace_file)) == 3
+        monkeypatch.delenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", raising=False)
+
+    # 4) Allow: T3 main thread exempts same-origin legacy bot even under host_cli[claude]="skip".
+    (data_dir / "t3-seats.json").write_text(_sample_t3_doc().model_dump_json(), encoding="utf-8")
+    monkeypatch.setenv("T3CODE_THREAD_ID", "thread:main-legacy-exempt")
+    monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "t3-code")
+    t3.reset_t3_mode_cache()
+    async with Client(mcp) as client:
+        t3_ok = await client.call_tool(
+            "start_bot",
+            {
+                "bot": "legacy-same",
+                "prompt": "T3 主线程豁免同源 skip",
+                "cwd": str(work_dir),
+                "wait": True,
+                "manager_session_id": "t3-skip-exempt",
+            },
+        )
+        assert not t3_ok.is_error
+        assert _payload(t3_ok.structured_content)["account"] == "claude-same"
+        assert len(_read_traces(trace_file)) == 4
+
+    # 5) Platform guard: Windows rejects Antigravity clean legacy binding on direct execution.
+    agy_bot = bots_mod.find_bot("legacy-agy", data_dir)
+    monkeypatch.setattr(sys, "platform", "win32")
+    with pytest.raises(ValueError, match="Antigravity clean accounts are unsupported on Windows"):
+        resolve_bot_execution_target(
+            agy_bot,
+            seat=None,
+            host=Host(name="codex", source="env"),
+            excluded=frozenset(),
+            root=data_dir,
+        )

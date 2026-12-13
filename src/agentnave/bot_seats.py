@@ -1107,29 +1107,17 @@ def resolve_bot_execution_target(
             "pass seat='<seat_id>' to choose an existing configured seat from list_members."
         )
     provider, account, model, effort = binding
-    verify_clean_account(provider, account, root=root, bot_id=bot.id)
-    if not tray_import:
-        # Honor hard dispatch bans (members.json modes.task / host excluded providers) even on
-        # legacy bindings; do not conflate orchestration=off/meetings with a hard ban.
-        document = read_members()
-        is_t3_main = current_t3_mode(host) == "main"
-
-        def installed(name: str) -> bool:
-            return get_adapter(name).is_installed()
-
-        mode = _member_modes(
-            document, excluded, installed, cli_only=is_t3_main or orchestration_enabled(host)
-        )["task"]
-        effective_excluded = excluded - {host.provider} if host.provider is not None else excluded
-        if provider in effective_excluded:
-            raise ValueError(f"CLI {provider!r} is excluded by this host")
-        if mode.restricted and all(m.provider != provider for m in mode.members):
-            raise ValueError(f"CLI {provider!r} is disabled for task dispatch in the App")
-    return SpecialistTarget(
-        provider=provider,
-        account=account,
-        model=model,
-        effort=_normalize_effort(effort),
-        seat=None,
-        seat_fallback=None,
-    )
+    if tray_import:
+        verify_clean_account(provider, account, root=root, bot_id=bot.id)
+        return SpecialistTarget(
+            provider=provider,
+            account=account,
+            model=model,
+            effort=_normalize_effort(effort),
+            seat=None,
+            seat_fallback=None,
+        )
+    target, reason = evaluate_legacy_binding(bot, host, excluded, root=root)
+    if target is None:
+        raise ValueError(reason or f"Legacy binding for specialist {bot.id!r} is unavailable.")
+    return target
