@@ -644,6 +644,12 @@ async def bot_memory_action(
             raise ToolError(str(exc)) from exc
         return {"matches": matches}
     if action == "save_profile":
+        from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
+
+        try:
+            ensure_new_work_allowed(root, action="保存 Bot 档案")
+        except UpdateGuardError as exc:
+            raise ToolError(str(exc)) from exc
         if config.id == STEWARD_BOT_ID:
             raise ToolError(
                 "Steward bot is retired and retained read-only; PROFILE.md cannot be modified for steward."
