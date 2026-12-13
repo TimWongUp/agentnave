@@ -18,6 +18,7 @@ pub use client::{BotRuntime, shutdown};
 pub(crate) use request::request;
 
 pub(crate) const STEWARD_BOT_ID: &str = "steward";
+pub(crate) const PERSONA_FILENAME: &str = "PERSONA.md";
 /// The answer to a page or caller still reaching for the tray's Bot rooms, steward or tuning
 /// terminal (ADR-0153): chats live in the host; old rooms are history only.
 pub(crate) const RETIRED: &str =
@@ -96,10 +97,13 @@ pub struct BotConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub description: String,
-    pub provider: Provider,
-    pub account: String,
-    pub model: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<Provider>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     /// The per-Bot memory switch earlier versions kept (ADR-0152 dropped it): read and ignored,
     /// left out on the next save.
@@ -129,6 +133,14 @@ impl BotConfig {
             .map(Path::new)
             .filter(|dir| dir.is_absolute())
             .map_or_else(|| store::bot_home(bots_root, &self.id), Path::to_path_buf)
+    }
+
+    /// Whether this entry satisfies the strict v1 schema (provider, account, and model all set
+    /// and non-blank).
+    pub(crate) fn is_v1_compatible(&self) -> bool {
+        self.provider.is_some()
+            && self.account.as_deref().is_some_and(|s| !trim(s).is_empty())
+            && self.model.as_deref().is_some_and(|s| !trim(s).is_empty())
     }
 }
 
@@ -227,8 +239,8 @@ fn parse<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, String> {
 
 pub fn validate(raw: &str) -> Result<(), String> {
     let document: BotsFile = parse(raw)?;
-    if document.version != 1 {
-        return Err("bots.json needs version 1".into());
+    if !matches!(document.version, 1 | 2) {
+        return Err("bots.json needs version 1 or 2".into());
     }
     let mut ids = HashSet::new();
     for bot in &document.bots {
@@ -241,8 +253,22 @@ pub fn validate(raw: &str) -> Result<(), String> {
         if !short(&bot.description, 200) {
             return Err(format!("{}: description must be 1–200 characters", bot.id));
         }
-        if trim(&bot.account).is_empty() || trim(&bot.model).is_empty() {
-            return Err(format!("{}: account and model must not be blank", bot.id));
+        if document.version == 1 {
+            if bot.provider.is_none() {
+                return Err(format!("{}: provider is required in bots.json v1", bot.id));
+            }
+            if bot.account.as_deref().is_none_or(|s| trim(s).is_empty())
+                || bot.model.as_deref().is_none_or(|s| trim(s).is_empty())
+            {
+                return Err(format!("{}: account and model must not be blank", bot.id));
+            }
+        } else if bot.account.as_deref().is_some_and(|s| trim(s).is_empty())
+            || bot.model.as_deref().is_some_and(|s| trim(s).is_empty())
+        {
+            return Err(format!(
+                "{}: account and model must not be blank when set",
+                bot.id
+            ));
         }
         if [bot.profile_limit_bytes, bot.log_window_bytes]
             .into_iter()

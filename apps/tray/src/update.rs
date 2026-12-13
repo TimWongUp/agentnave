@@ -3,7 +3,7 @@
 //! revised): the new app is downloaded, the service is upgraded to its version, and only then is
 //! the app installed and restarted; a failed service upgrade leaves the app as it was.
 
-mod guard;
+pub(crate) mod guard;
 mod service;
 pub(crate) use guard::Blocker;
 pub(crate) use service::*;

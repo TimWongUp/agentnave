@@ -22,7 +22,7 @@ const GUARD_VERSION: u64 = 1;
 const DRAINING_STALE_MS: u64 = 120_000;
 /// Connections older than this without a heartbeat are treated as stale (aligned with `reload.rs`).
 const CONNECTION_STALE_SECONDS: u64 = 120;
-const PREFLIGHT_WAIT: Duration = Duration::from_millis(2500);
+pub(crate) const PREFLIGHT_WAIT: Duration = Duration::from_millis(2500);
 const PREFLIGHT_POLL: Duration = Duration::from_millis(150);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 
@@ -256,6 +256,29 @@ fn clear_locked(root: &Path) {
     if let Some(path) = guard_path(root) {
         let _ = fs::remove_file(path);
     }
+}
+
+/// Enter a temporary `draining` window for a config format upgrade (ADR-0153 Phase 2).
+///
+/// Unlike `enter_preflight`, this refuses if any guard (`draining` or `service_upgraded`) is
+/// already active so a config migration never overwrites or clears an in-progress update guard.
+pub(crate) fn enter_format_upgrade(root: &Path, app_version: &str) -> Result<UpdateGuard, String> {
+    let _io = GUARD_IO_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(active) = read_active(root) {
+        return Err(active.blocking_message());
+    }
+    let ts = now_ms();
+    let guard = UpdateGuard {
+        version: GUARD_VERSION,
+        state: "draining".to_owned(),
+        target_version: app_version.to_owned(),
+        app_version: app_version.to_owned(),
+        pid: Some(std::process::id()),
+        started_ms: ts,
+        updated_ms: ts,
+    };
+    write_guard_locked(root, &guard)?;
+    Ok(guard)
 }
 
 /// Enter draining (or refresh an existing `service_upgraded` guard with a fresh `started_ms` for

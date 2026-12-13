@@ -677,9 +677,30 @@ fn clean_accounts_carry_memory_block_and_write_access_only_while_a_bot_uses_them
         accounts.join("claude/c4"),
     );
     // Codex reads AGENTS.override.md first when it exists; the idle account kept an old block.
-    write_file(&codex.join("AGENTS.override.md"), "own override\n");
+    write_file(
+        &codex.join("AGENTS.override.md"),
+        &format!(
+            "own override\n\n{}\nold codex block\n{}\n",
+            crate::rules::MEMORY_START,
+            crate::rules::MEMORY_END
+        ),
+    );
     write_file(&codex.join("AGENTS.md"), "own rules\n");
-    fs::create_dir_all(&agy).unwrap();
+    write_file(
+        &codex.join("config.toml"),
+        &format!(
+            "[sandbox_workspace_write]\nwritable_roots = [\"{}\"]\n",
+            mem_root.display().to_string().replace('\\', "\\\\")
+        ),
+    );
+    write_file(
+        &agy.join(".gemini/AGENTS.md"),
+        &format!(
+            "{}\nold agy block\n{}\n",
+            crate::rules::MEMORY_START,
+            crate::rules::MEMORY_END
+        ),
+    );
     write_file(
         &idle.join("CLAUDE.md"),
         &format!(
@@ -703,37 +724,42 @@ fn clean_accounts_carry_memory_block_and_write_access_only_while_a_bot_uses_them
         .to_string(),
     );
     let bot = |id: &str, provider: &str, account: &str| json!({"id": id, "description": id, "provider": provider, "account": account, "model": "m"});
-    let bots = |list: Vec<Value>| {
-        write_file(
-            &data.join("bots.json"),
-            &json!({"version": 1, "bots": list}).to_string(),
-        )
-    };
-    bots(vec![
-        bot("one", "claude", "c1"),
-        bot("two", "codex", "c2"),
-        bot("three", "antigravity", "c3"),
-    ]);
-
-    assert_eq!(clean::sync(&data, &home, &[]), Vec::<Value>::new());
-    let claude_md = fs::read_to_string(claude.join("CLAUDE.md")).unwrap();
-    assert!(claude_md.contains(crate::rules::MEMORY_START) && claude_md.contains("测试用户"));
-    assert!(!claude_md.contains("<!-- AGENTNAVE:START -->"));
-    let settings = |dir: &Path| -> Value {
-        serde_json::from_str(&fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap()
-    };
-    assert_eq!(
-        settings(&claude)["permissions"]["additionalDirectories"],
-        json!([mem_root])
+    write_file(
+        &data.join("bots.json"),
+        &json!({"version": 1, "bots": [
+            bot("one", "claude", "c1"),
+            bot("two", "codex", "c2"),
+            bot("three", "antigravity", "c3"),
+        ]})
+        .to_string(),
     );
-    assert!(
-        fs::read_to_string(codex.join("AGENTS.override.md"))
-            .unwrap()
-            .contains("测试用户")
+
+    // ADR-0153 Phase 2: permanent clean-account memory sync is retired.
+    // `clean::sync` never writes memory blocks or directory permissions, removes only provably
+    // AGN-managed memory blocks, and NEVER deletes unowned native permissions.
+    assert_eq!(clean::sync(&data, &home, &[]), Vec::<Value>::new());
+    assert!(!claude.join("CLAUDE.md").exists());
+    assert!(!claude.join("settings.json").exists());
+    assert_eq!(
+        fs::read_to_string(codex.join("AGENTS.override.md")).unwrap(),
+        "own override\n"
     );
     assert_eq!(
         fs::read_to_string(codex.join("AGENTS.md")).unwrap(),
         "own rules\n"
+    );
+    assert!(!agy.join(".gemini/AGENTS.md").exists());
+    assert_eq!(
+        fs::read_to_string(idle.join("CLAUDE.md")).unwrap(),
+        "mine\n"
+    );
+
+    // Unowned legacy permissions in Claude settings.json and Codex config.toml are preserved as-is!
+    let idle_settings: Value =
+        serde_json::from_str(&fs::read_to_string(idle.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(
+        idle_settings["permissions"]["additionalDirectories"],
+        json!([mem_root])
     );
     let codex_toml: toml::Table = fs::read_to_string(codex.join("config.toml"))
         .unwrap()
@@ -743,40 +769,45 @@ fn clean_accounts_carry_memory_block_and_write_access_only_while_a_bot_uses_them
         codex_toml["sandbox_workspace_write"]["writable_roots"],
         toml::Value::Array(vec![toml::Value::String(mem_root.display().to_string())])
     );
-    // Antigravity runs with the account folder as HOME: `<dir>/.gemini/AGENTS.md`, no settings.
-    assert!(
-        fs::read_to_string(agy.join(".gemini/AGENTS.md"))
-            .unwrap()
-            .contains("测试用户")
-    );
-    assert!(!accounts.join("antigravity/.gemini").exists());
-    assert_eq!(
-        fs::read_to_string(idle.join("CLAUDE.md")).unwrap(),
-        "mine\n"
-    );
-    assert!(settings(&idle).get("permissions").is_none());
 
-    // The Bot leaves c1: its block and write access go; removing c2 clears it before unbinding.
-    bots(vec![
-        bot("two", "codex", "c2"),
-        bot("three", "antigravity", "c3"),
-    ]);
-    assert_eq!(clean::sync(&data, &home, &[]), Vec::<Value>::new());
-    assert!(!claude.join("CLAUDE.md").exists());
-    assert!(settings(&claude).get("permissions").is_none());
+    // `clear_account` and `clear_all` also leave unowned native permissions untouched.
     let c2 = crate::accounts::read(&data)
         .unwrap()
         .into_iter()
         .find(|account| account.id == "c2")
         .unwrap();
     assert_eq!(clean::clear_account(&c2, &data, &home), Vec::<Value>::new());
-    assert_eq!(
-        fs::read_to_string(codex.join("AGENTS.override.md")).unwrap(),
-        "own override\n"
-    );
     assert!(
-        !fs::read_to_string(codex.join("config.toml"))
-            .unwrap_or_default()
+        fs::read_to_string(codex.join("config.toml"))
+            .unwrap()
             .contains("writable_roots")
     );
+
+    // Residual unowned permissions are surfaced explicitly with path, setting key, and impact.
+    let warnings = clean::legacy_permission_warnings(&data, &home);
+    assert_eq!(warnings.len(), 2);
+    let codex_warn = warnings
+        .iter()
+        .find(|w| w["account_id"] == "c2")
+        .expect("codex warning");
+    assert_eq!(
+        codex_warn["setting_key"],
+        "sandbox_workspace_write.writable_roots"
+    );
+    assert_eq!(codex_warn["includes_memory_root"], true);
+    assert!(
+        codex_warn["message"]
+            .as_str()
+            .unwrap()
+            .contains("未自动撤销")
+    );
+    let claude_warn = warnings
+        .iter()
+        .find(|w| w["account_id"] == "c4")
+        .expect("claude warning");
+    assert_eq!(
+        claude_warn["setting_key"],
+        "permissions.additionalDirectories"
+    );
+    assert_eq!(claude_warn["includes_memory_root"], true);
 }

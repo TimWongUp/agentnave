@@ -49,33 +49,43 @@ async function settings(routes = {}) {
   return { ...page, api, root, $, click };
 }
 
-test("bots are listed, and a new one is saved with the ID that follows its name and shows its folder", async () => {
+test("bots are listed, and a new one is saved with the ID that follows its name without requiring CLI/account/model", async () => {
   const page = await settings();
   assert.equal(page.root.querySelectorAll(".bot-card").length, 2); // no steward setup card any more
   assert.equal(page.root.querySelector(".bot-persona").textContent, "严格评审");
   await page.click(".bot-new");
+  assert.equal(page.$("dialog [name=provider]"), null);
+  assert.equal(page.$("dialog [name=account]"), null);
+  assert.equal(page.$("dialog [name=model]"), null);
   page.$("dialog [name=name]").type("Doc Writer");
   assert.equal(page.$("dialog [name=id]").value, "doc-writer");
   assert.equal(page.$("dialog [name=dir]").value, "/home/.agentnave-bots/doc-writer");
   assert.equal(page.$(".bot-dialog-ok").disabled, true);
   assert.equal(page.api.hasDrafts(), true);
   page.$("dialog [name=description]").type("写文档");
-  page.$("dialog [name=model]").type("opus");
+  assert.equal(page.$(".bot-dialog-ok").disabled, false);
   await page.click(".bot-dialog-ok");
   assert.deepEqual(bodies(page, "/app/bots/save"), [{
-    id: "doc-writer", description: "写文档", provider: "claude", account: "c1", model: "opus",
-    persona_text: "", name: "Doc Writer",
+    id: "doc-writer", description: "写文档", persona_text: "", name: "Doc Writer",
   }]);
   assert.equal(page.posts("/app/bots/save")[0].action, "1");
   assert.equal(page.api.hasDrafts(), false);
 });
 
-test("editing a bot keeps the settings the form does not show", async () => {
+test("editing a bot locks its stable ID, allows renaming display name, and keeps hidden settings", async () => {
   const page = await settings();
   await page.click('.bot-card[data-bot="reviewer"] .bot-edit');
+  assert.equal(page.$("dialog [name=id]").getAttribute("readonly"), "");
+  assert.match(page.$("dialog [name=legacy_source]").value, /Claude/);
+  page.$("dialog [name=name]").type("资深老王");
   await page.click(".bot-dialog-ok");
   const [body] = bodies(page, "/app/bots/save");
   assert.equal(body.original_id, "reviewer");
+  assert.equal(body.id, "reviewer");
+  assert.equal(body.name, "资深老王");
+  assert.equal("provider" in body, false);
+  assert.equal("account" in body, false);
+  assert.equal("model" in body, false);
   assert.equal(body.profile_limit_bytes, 8192);
   assert.deepEqual(body.references, ["/notes.md"]);
 });
@@ -123,12 +133,54 @@ test("deleting a bot keeps its folder unless the box is ticked", async () => {
   assert.equal(bodies(page, "/app/bots/delete")[1].remove_dir, true);
 });
 
-test("without a clean account the page points at the employees section", async () => {
-  const page = await settings({ "/app/bots": botsView({ clean_accounts: [] }) });
-  assert.equal(page.$(".bot-new").disabled, true);
+test("without a clean account specialists can still be created and a skippable setup prompt appears", async () => {
+  const page = await settings({ "/app/bots": botsView({ clean_accounts: [], bots: [] }) });
+  assert.equal(page.$(".bot-new").disabled, false);
   assert.equal(page.$(".bot-clean-entry").hidden, false);
+  assert.match(page.$(".bot-env-status").textContent, /尚未配置/);
+
+  await page.click(".bot-new");
+  page.$("dialog [name=name]").type("Video Maker");
+  page.$("dialog [name=description]").type("产品演示与剪辑");
+  await page.click(".bot-dialog-ok");
+  assert.equal(page.$(".bot-env-prompt").hidden, false);
+  assert.match(page.$(".bot-env-prompt").textContent, /已登记不代表已登录/);
+
+  await page.click(".bot-env-skip");
+  assert.equal(page.$(".bot-env-prompt").hidden, true);
+
   await page.click(".bot-clean-entry");
   assert.equal(page.context.location.hash, "members");
+});
+
+test("environment status flags same-source ambiguity and legacy unowned clean permissions are warned", async () => {
+  const page = await settings({
+    "/app/bots": botsView({
+      clean_accounts: [
+        { id: "c1", provider: "claude", label: "干净 A", dir: "/a/c1", shares: null },
+        { id: "c2", provider: "claude", label: "干净 B", dir: "/a/c2", shares: null },
+      ],
+      legacy_clean_permissions: [{
+        account_id: "c1",
+        account_label: "干净 A",
+        provider: "claude",
+        config_path: "/a/c1/settings.json",
+        setting_key: "permissions.additionalDirectories",
+        paths: ["/home/.agentnave-memory"],
+        includes_memory_root: true,
+        message: "独立环境「干净 A」（claude）的 /a/c1/settings.json 仍保留 permissions.additionalDirectories，未自动撤销。",
+      }],
+      bots: [
+        bot("solo", "独立专家", { provider: null, account: null, model: null, persona_filename: "PERSONA.md" }),
+        bot("legacy-gone", "旧员工", { account: "deleted-env" }),
+      ],
+    }),
+  });
+  assert.match(page.$(".bot-env-status").textContent, /已登记不代表已登录/);
+  assert.match(page.$(".bot-env-status").textContent, /同源存在多个独立环境/);
+  assert.match(page.$(".bot-legacy-perm").textContent, /未自动撤销/);
+  assert.match(page.$('.bot-card[data-bot="solo"] .bot-meta').textContent, /独立身份/);
+  assert.match(page.$('.bot-card[data-bot="legacy-gone"] .bot-meta').textContent, /原环境已移除/);
 });
 
 test("bots have no memory switch (ADR-0152)", async () => {

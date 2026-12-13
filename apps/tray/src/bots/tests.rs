@@ -137,9 +137,9 @@ fn bot_crud_validates_clean_accounts_writes_persona_and_safely_deletes_dirs() {
     let default_dir = home.join(".agentnave-bots").join("writer");
     assert!(default_dir.is_dir());
     assert_eq!(created["bot"]["dir"], default_dir.display().to_string());
-    assert_eq!(created["bot"]["persona_filename"], "CLAUDE.md");
+    assert_eq!(created["bot"]["persona_filename"], "PERSONA.md");
     assert_eq!(
-        fs::read_to_string(default_dir.join("CLAUDE.md")).unwrap(),
+        fs::read_to_string(default_dir.join("PERSONA.md")).unwrap(),
         "# 你是 Writer\n保持简洁。\n"
     );
     #[cfg(unix)]
@@ -214,7 +214,7 @@ fn bot_crud_validates_clean_accounts_writes_persona_and_safely_deletes_dirs() {
     let reviewer_dir = home.join(".agentnave-bots").join("reviewer");
     assert!(!memory.join("bots").exists());
     assert_eq!(
-        fs::read_to_string(reviewer_dir.join("AGENTS.md")).unwrap(),
+        fs::read_to_string(reviewer_dir.join("PERSONA.md")).unwrap(),
         "Review carefully"
     );
     assert!(!temp.path().join("custom-reviewer").exists());
@@ -222,8 +222,8 @@ fn bot_crud_validates_clean_accounts_writes_persona_and_safely_deletes_dirs() {
     assert!(saved["bots"][0].get("dir").is_none());
     assert!(saved["bots"][0].get("memory").is_none());
 
-    // Renaming moves the home along with the id.
-    let rename = json!({
+    // Identity ID is immutable (ADR-0153 Phase 2); only display name changes.
+    let change_id = json!({
         "original_id": "reviewer",
         "id": "critic",
         "description": "代码评审",
@@ -236,23 +236,44 @@ fn bot_crud_validates_clean_accounts_writes_persona_and_safely_deletes_dirs() {
         "POST",
         "/app/bots/save",
         Some("1"),
-        rename.to_string().as_bytes(),
+        change_id.to_string().as_bytes(),
+    );
+    assert_eq!(resp.status, 400);
+    assert!(reviewer_dir.join("PERSONA.md").is_file());
+
+    let rename_display = json!({
+        "original_id": "reviewer",
+        "id": "reviewer",
+        "name": "首席评审官",
+        "description": "代码评审"
+    });
+    let resp = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/save",
+        Some("1"),
+        rename_display.to_string().as_bytes(),
     );
     assert_eq!(resp.status, 200, "{}", String::from_utf8_lossy(&resp.body));
-    let critic_dir = home.join(".agentnave-bots").join("critic");
-    assert!(critic_dir.join("AGENTS.md").is_file());
-    assert!(!reviewer_dir.exists());
+    let renamed = parse_body(&resp);
+    assert_eq!(renamed["bot"]["id"], "reviewer");
+    assert_eq!(renamed["bot"]["name"], "首席评审官");
+    assert_eq!(renamed["bot"]["provider"], "codex");
+    assert_eq!(renamed["bot"]["account"], "a2");
+    assert_eq!(renamed["bot"]["model"], "o3");
+    assert!(reviewer_dir.join("PERSONA.md").is_file());
+
     let resp = request_with(
         &ctx,
         "POST",
         "/app/bots/delete",
         Some("1"),
-        json!({ "id": "critic", "remove_dir": true })
+        json!({ "id": "reviewer", "remove_dir": true })
             .to_string()
             .as_bytes(),
     );
     assert_eq!(parse_body(&resp)["removed_dir"], true);
-    assert!(!critic_dir.exists());
+    assert!(!reviewer_dir.exists());
 }
 
 #[cfg(unix)]
@@ -890,7 +911,8 @@ fn store_derives_homes_and_reads_multibyte_log_lines() {
         fs::rename(&outside, &bots_root).unwrap();
     }
 
-    // 7. Rename that would produce duplicate room members fails BEFORE mutating bots.json.
+    // 7. Editing an existing bot's display name never touches `bot-rooms.json`, even if broken;
+    // changing its stable ID is rejected.
     fs::write(
         root.join("bots.json"),
         json!({
@@ -918,7 +940,7 @@ fn store_derives_homes_and_reads_multibyte_log_lines() {
     })
     .to_string();
     fs::write(root.join("bot-rooms.json"), &rooms_before).unwrap();
-    let rename_with_old_room = request_with(
+    let reject_id_change = request_with(
         &ctx,
         "POST",
         "/app/bots/save",
@@ -934,34 +956,34 @@ fn store_derives_homes_and_reads_multibyte_log_lines() {
         .to_string()
         .as_bytes(),
     );
-    assert_eq!(rename_with_old_room.status, 200);
-    assert!(store::find_bot(&root, "old-bot").is_err());
-    assert!(store::find_bot(&root, "target-bot").is_ok());
+    assert_eq!(reject_id_change.status, 400);
+    assert!(store::find_bot(&root, "old-bot").is_ok());
     assert_eq!(
         fs::read_to_string(root.join("bot-rooms.json")).unwrap(),
         rooms_before
     );
 
-    // Even a broken legacy `bot-rooms.json` never blocks renaming a Bot and stays untouched.
+    // Even a broken legacy `bot-rooms.json` never blocks updating a Bot's display name.
     fs::write(root.join("bot-rooms.json"), "{broken").unwrap();
-    let rename_with_broken_room = request_with(
+    let rename_display = request_with(
         &ctx,
         "POST",
         "/app/bots/save",
         Some("1"),
         json!({
-            "original_id": "target-bot",
-            "id": "fresh-bot",
-            "description": "renamed again",
-            "provider": "claude",
-            "account": "a1",
-            "model": "sonnet"
+            "original_id": "old-bot",
+            "id": "old-bot",
+            "name": "新名字",
+            "description": "renamed display"
         })
         .to_string()
         .as_bytes(),
     );
-    assert_eq!(rename_with_broken_room.status, 200);
-    assert!(store::find_bot(&root, "fresh-bot").is_ok());
+    assert_eq!(rename_display.status, 200);
+    assert_eq!(
+        store::find_bot(&root, "old-bot").unwrap().name.as_deref(),
+        Some("新名字")
+    );
     assert_eq!(
         fs::read_to_string(root.join("bot-rooms.json")).unwrap(),
         "{broken"
@@ -1636,4 +1658,257 @@ fn every_segment_of_an_old_room_reads_through_the_office_routes_without_writing(
     assert_eq!(fs::read(crate::db::path(&root)).unwrap(), db_before);
     assert_eq!(fs::read(root.join("bot-rooms.json")).unwrap(), rooms_before);
     assert_eq!(fs::read(&lock).unwrap(), b"old owner");
+}
+
+#[test]
+fn phase2_bots_v1_v2_schema_validation_and_persona_fallback() {
+    // v1 remains strict: missing provider/account/model is rejected.
+    let v1_missing = json!({
+        "version": 1,
+        "bots": [{ "id": "solo", "description": "独立专家" }]
+    });
+    assert!(super::validate(&v1_missing.to_string()).is_err());
+
+    // v2 accepts absent or null provider/account/model/effort, preserves legacy values, rejects
+    // blank strings and unknown fields, and rejects unsupported versions like v3.
+    let v2_valid = json!({
+        "version": 2,
+        "bots": [
+            { "id": "solo", "name": "视频师", "description": "独立专家" },
+            {
+                "id": "nulls",
+                "description": "空字段",
+                "provider": null,
+                "account": null,
+                "model": null,
+                "effort": null
+            },
+            {
+                "id": "legacy",
+                "description": "旧员工",
+                "provider": "claude",
+                "account": "c1",
+                "model": "opus",
+                "effort": "high"
+            }
+        ]
+    });
+    assert!(super::validate(&v2_valid.to_string()).is_ok());
+
+    let v2_blank_model = json!({
+        "version": 2,
+        "bots": [{ "id": "solo", "description": "独立专家", "model": "   " }]
+    });
+    assert!(super::validate(&v2_blank_model.to_string()).is_err());
+
+    let v2_unknown = json!({
+        "version": 2,
+        "bots": [{ "id": "solo", "description": "独立专家", "seat": "impl" }]
+    });
+    assert!(super::validate(&v2_unknown.to_string()).is_err());
+
+    let v3_future = json!({
+        "version": 3,
+        "bots": [{ "id": "solo", "description": "未来版本" }]
+    });
+    assert!(super::validate(&v3_future.to_string()).is_err());
+
+    // Legacy persona fallback: reads CLAUDE.md when PERSONA.md is absent, prefers PERSONA.md once present.
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    fs::create_dir_all(&root).unwrap();
+    let bot_dir = home.join(".agentnave-bots").join("legacy");
+    fs::create_dir_all(&bot_dir).unwrap();
+    fs::write(bot_dir.join("CLAUDE.md"), "# 旧人设\n").unwrap();
+    fs::write(
+        root.join("bots.json"),
+        json!({
+            "version": 1,
+            "bots": [{
+                "id": "legacy",
+                "description": "旧员工",
+                "provider": "claude",
+                "account": "removed-account",
+                "model": "opus"
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let state = store::list_state_with(&root, &home, json!({}));
+    assert_eq!(state["bots"][0]["persona_filename"], "CLAUDE.md");
+    assert_eq!(state["bots"][0]["persona_text"], "# 旧人设\n");
+
+    // Editing a legacy employee whose clean account was deleted still succeeds, preserves legacy
+    // binding, keeps bots.json at v1 (no unnecessary format upgrade), and writes PERSONA.md.
+    let runtime = BotRuntime::default();
+    let ctx = test_ctx(&root, &home, &runtime);
+    let edit_resp = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/save",
+        Some("1"),
+        json!({
+            "original_id": "legacy",
+            "id": "legacy",
+            "name": "改名后的旧员工",
+            "description": "旧员工新简介",
+            "persona_text": "# 新人设\n"
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    assert_eq!(
+        edit_resp.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&edit_resp.body)
+    );
+    let saved_doc: Value =
+        serde_json::from_slice(&fs::read(root.join("bots.json")).unwrap()).unwrap();
+    assert_eq!(saved_doc["version"], 1);
+    assert_eq!(saved_doc["bots"][0]["name"], "改名后的旧员工");
+    assert_eq!(saved_doc["bots"][0]["account"], "removed-account");
+    assert_eq!(
+        fs::read_to_string(bot_dir.join("PERSONA.md")).unwrap(),
+        "# 新人设\n"
+    );
+    let state_after = store::list_state_with(&root, &home, json!({}));
+    assert_eq!(state_after["bots"][0]["persona_filename"], "PERSONA.md");
+    assert_eq!(state_after["bots"][0]["persona_text"], "# 新人设\n");
+}
+
+#[test]
+fn phase2_accountless_create_and_v1_to_v2_quiescence_window() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    fs::create_dir_all(root.join("connections")).unwrap();
+    let runtime = BotRuntime::default();
+
+    // Seed an existing v1 bots.json with a legacy bot and NO clean accounts at all.
+    let v1_before = json!({
+        "version": 1,
+        "bots": [{
+            "id": "legacy",
+            "description": "旧员工",
+            "provider": "claude",
+            "account": "gone",
+            "model": "opus"
+        }]
+    })
+    .to_string();
+    fs::write(root.join("bots.json"), &v1_before).unwrap();
+
+    let new_specialist = json!({
+        "id": "video-maker",
+        "name": "视频制作师",
+        "description": "负责产品演示与剪辑",
+        "persona_text": "# 视频制作师\n先看脚本再录屏。\n"
+    });
+    let quiescence = store::UpgradeQuiescence {
+        runtime: &runtime,
+        wait_budget: std::time::Duration::from_millis(40),
+    };
+
+    // 1. Busy live connection blocks v1->v2 upgrade; bots.json stays v1, guard is cleared, no dir created.
+    let conn_path = root
+        .join("connections")
+        .join(format!("{}-busy.json", std::process::id()));
+    let future_ms = crate::update::guard::now_ms() + 60_000;
+    fs::write(
+        &conn_path,
+        json!({
+            "host": "claude",
+            "ended_ms": Value::Null,
+            "activity": {
+                "checked_ms": future_ms,
+                "verified": true,
+                "restart_safe": false,
+                "blockers": [{ "kind": "running_task", "summary": "有任务执行中", "action": "等任务结束" }]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let err = store::save_bot_with(&root, &home, &new_specialist, Some(&quiescence)).unwrap_err();
+    assert_eq!(err.status, 409);
+    assert_eq!(
+        fs::read_to_string(root.join("bots.json")).unwrap(),
+        v1_before
+    );
+    assert!(crate::update::guard::read_active(&root).is_none());
+    assert!(!home.join(".agentnave-bots/video-maker").exists());
+
+    // 2. Unverified / legacy connection (no recent checked_ms) also blocks v1->v2 upgrade.
+    fs::write(
+        &conn_path,
+        json!({
+            "host": "codex",
+            "ended_ms": Value::Null
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let err = store::save_bot_with(&root, &home, &new_specialist, Some(&quiescence)).unwrap_err();
+    assert_eq!(err.status, 409);
+    assert_eq!(
+        fs::read_to_string(root.join("bots.json")).unwrap(),
+        v1_before
+    );
+    assert!(crate::update::guard::read_active(&root).is_none());
+
+    // 3. Existing `service_upgraded` guard blocks v1->v2 upgrade AND is NOT cleared.
+    fs::remove_file(&conn_path).unwrap();
+    crate::update::guard::mark_service_upgraded(&root, "9.9.9", "1.19.1").unwrap();
+    let err = store::save_bot_with(&root, &home, &new_specialist, Some(&quiescence)).unwrap_err();
+    assert_eq!(err.status, 409);
+    assert_eq!(
+        fs::read_to_string(root.join("bots.json")).unwrap(),
+        v1_before
+    );
+    assert!(crate::update::guard::read_active(&root).is_some_and(|g| g.is_service_upgraded()));
+    crate::update::guard::clear(&root);
+
+    // 4. Verified idle connection allows atomic v1->v2 upgrade with zero clean accounts.
+    fs::write(
+        &conn_path,
+        json!({
+            "host": "claude",
+            "ended_ms": Value::Null,
+            "activity": {
+                "checked_ms": future_ms,
+                "verified": true,
+                "restart_safe": true,
+                "blockers": []
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let saved = store::save_bot_with(&root, &home, &new_specialist, Some(&quiescence)).unwrap();
+    assert_eq!(saved["id"], "video-maker");
+    assert_eq!(saved["provider"], Value::Null);
+    assert_eq!(saved["account"], Value::Null);
+    assert_eq!(saved["model"], Value::Null);
+    assert_eq!(saved["persona_filename"], "PERSONA.md");
+    assert!(crate::update::guard::read_active(&root).is_none());
+
+    let doc: Value = serde_json::from_slice(&fs::read(root.join("bots.json")).unwrap()).unwrap();
+    assert_eq!(doc["version"], 2);
+    assert_eq!(doc["bots"].as_array().unwrap().len(), 2);
+
+    // 5. Deleting the v2 specialist keeps bots.json at v2 (never downgrades back to v1).
+    store::delete_bot(&root, &home, "video-maker", true).unwrap();
+    let doc_after: Value =
+        serde_json::from_slice(&fs::read(root.join("bots.json")).unwrap()).unwrap();
+    assert_eq!(doc_after["version"], 2);
+
+    // 6. Future version v3 is rejected on read and never overwritten on write.
+    let v3_raw = json!({ "version": 3, "bots": [] }).to_string();
+    fs::write(root.join("bots.json"), &v3_raw).unwrap();
+    let err = store::save_bot_with(&root, &home, &new_specialist, Some(&quiescence)).unwrap_err();
+    assert_eq!(err.status, 409);
+    assert_eq!(fs::read_to_string(root.join("bots.json")).unwrap(), v3_raw);
 }

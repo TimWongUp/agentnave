@@ -4,6 +4,9 @@
 .bot-group-head button { height: 28px; padding: 0 12px; font-size: 13px; }
 .bot-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; }
 .bot-cards:empty, .bot-jobs:empty { display: none; }
+.bot-env-status { margin: 0 0 12px; font-size: 13px; line-height: 20px; }
+.bot-env-prompt { margin: 0 0 12px; }
+.bot-env-prompt-actions { display: flex; align-items: center; gap: 6px; flex: none; }
 
 /* A bot: portrait, name, one line of what it is, one line of what it runs on; its actions below. */
 .bot-card { position: relative; display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 16px 18px; }

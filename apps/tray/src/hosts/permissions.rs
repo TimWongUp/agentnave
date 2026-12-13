@@ -138,33 +138,6 @@ fn edit_permission_file(
     Err("conflict:配置连续发生并发变化，请稍后重试".into())
 }
 
-/// A clean account's memory-root write access (ADR-0152 §6): `permissions.additionalDirectories`
-/// in Claude's `<dir>/settings.json`, `sandbox_workspace_write.writable_roots` in Codex's
-/// `<dir>/config.toml`. Antigravity has no such setting, so it gets none.
-pub(crate) fn sync_clean_permission(
-    provider: &str,
-    dir: &Path,
-    home: &Path,
-    add_root: Option<&Path>,
-    remove_roots: &[PathBuf],
-) -> Result<(), String> {
-    let (kind, path) = match provider {
-        "claude" => (PermKind::ClaudeSettings, dir.join("settings.json")),
-        "codex" => (PermKind::CodexConfig, dir.join("config.toml")),
-        _ => return Ok(()),
-    };
-    edit_permission_file(
-        None,
-        home,
-        &path,
-        kind,
-        add_root,
-        remove_roots,
-        Removable::Any,
-    )
-    .map(drop)
-}
-
 impl Hosts {
     pub(crate) fn memory_permission_targets(&self) -> Vec<(PermKind, PathBuf, String)> {
         let mut out = Vec::new();

@@ -63,12 +63,11 @@ fn covered_by(target: &Path, entries: &[String], home: &Path) -> bool {
     })
 }
 
-/// Which entries a removal may take out: every entry naming a removed root (a clean account's
-/// file, which AgentNave alone writes), or only the entries AgentNave itself added to a host's
-/// file, so the user's own entries for the same folder stay.
+/// Which entries a removal may take out: only the entries AgentNave itself added to a host's
+/// file, so the user's own entries for the same folder stay (ADR-0153 forbids deleting unowned
+/// entries by path).
 #[derive(Clone, Copy)]
 pub(in crate::hosts) enum Removable<'a> {
-    Any,
     Only(&'a [String]),
 }
 
@@ -89,10 +88,8 @@ fn compute_next_dirs(
     let mut change = DirsChange::default();
     let mut next = Vec::with_capacity(orig.len() + 1);
     for entry in orig {
-        let allowed = match removable {
-            Removable::Any => true,
-            Removable::Only(owned) => owned.contains(entry),
-        };
+        let Removable::Only(owned) = removable;
+        let allowed = owned.contains(entry);
         if allowed && remove_roots.iter().any(|rem| same_path(entry, rem, home)) {
             change.removed.push(entry.clone());
         } else {

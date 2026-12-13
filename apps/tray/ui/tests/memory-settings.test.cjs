@@ -235,3 +235,36 @@ test("memory-settings shows memory_error while keeping controls fixable", async 
   assert.equal(posts[0].path, "/app/settings");
   assert.equal(notice.textContent, "已保存");
 });
+
+test("memory-settings renders conservative warnings for unowned legacy clean-account permissions", async () => {
+  const root = h("div"), notice = h("div"), pane = h("section");
+  const context = vm.createContext({
+    AN: {
+      h,
+      $: (id) => (id === "memory-settings" ? root : id === "notice" ? notice : id === "pane-memory" ? pane : null),
+      L: (zh) => zh,
+      load: async () => ({
+        root: "/Users/me/.agentnave-memory",
+        configured_root: null,
+        apps: {},
+        bosses: [],
+        legacy_clean_permissions: [{
+          account_id: "c1",
+          message: "独立环境「c1」（claude）的 /a/c1/settings.json 仍保留 permissions.additionalDirectories，未自动撤销。",
+        }],
+        error: null,
+        memory_error: null,
+      }),
+      post: async () => ({}),
+    },
+    document: { hidden: false, addEventListener() {} },
+    addEventListener() {},
+    window: {},
+  });
+  vm.runInContext(readFileSync(`${__dirname}/../memory-settings.js`, "utf8"), context);
+  await context.window.AgentNaveMemorySettings.load();
+
+  const warns = root.findAll((n) => n.className.includes("memory-legacy-perm"));
+  assert.equal(warns.length, 1);
+  assert.match(warns[0].children[0].textContent, /未自动撤销/);
+});
