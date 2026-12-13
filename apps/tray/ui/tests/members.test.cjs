@@ -13,12 +13,16 @@ function editor(fetch = async () => { throw new Error("unexpected request"); }, 
   };
   const context = vm.createContext({
     AN: { shellOS: () => os, art: { url: (name) => `/art/${name}` } }, structuredClone, fetch, URL, setTimeout: () => 0,
+    CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
     document: {
       getElementById: control,
       createElement: (tag) => ({ tag, dataset: {}, setAttribute() {}, addEventListener() {}, appendChild() {} }),
       createTextNode: (text) => text,
     },
-    window: { addEventListener: (name, fn) => { listeners[name] = fn; } },
+    window: {
+      addEventListener: (name, fn) => { listeners[name] = fn; },
+      dispatchEvent: (event) => { listeners[event?.type]?.(event); return true; },
+    },
   });
   const run = (code) => vm.runInContext(code, context);
   const load = (file) => {
