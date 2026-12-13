@@ -19,7 +19,7 @@ from pydantic import (
 )
 
 from agentnave import mcp_runtime as runtime
-from agentnave.bots import general_memory_authorized
+from agentnave.bots import general_memory_authorized, resolve_bot_identifier
 from agentnave.conversations_store import normalize_role
 from agentnave.mcp_bots import (
     _launch_bot_task,  # pyright: ignore[reportPrivateUsage]
@@ -56,6 +56,7 @@ from agentnave.members import (
     SettingsFileError,
     orchestration_decision,
     orchestration_enabled,
+    orchestration_mode,
 )
 from agentnave.models import ACCOUNT_ID, InvocationRequest, ProviderOption
 from agentnave.orchestration_roles import AUTO_SEAT, ReviewSlot
@@ -97,14 +98,7 @@ class StartTask(BaseModel):
     seat: Annotated[OrchestrationRole | ReviewSlot | None, WrapValidator(_own_seat)] = None
     bot: Annotated[
         str | None,
-        Field(
-            min_length=1,
-            max_length=128,
-            description=(
-                "Optional specialist id or unique display name from list_members. Fixes the "
-                "specialist identity and runs it in its clean environment."
-            ),
-        ),
+        Field(min_length=1, max_length=128, description="Specialist id or unique name."),
     ] = None
     cwd: Annotated[str | None, Field(min_length=1)] = None
     session_id: Annotated[str | None, Field(min_length=1)] = None
@@ -172,14 +166,10 @@ async def start_agent(
     *,
     ctx: Context[Runtime],
 ) -> Annotated[CallToolResult, dict[str, Any]]:
-    """Start or resume 1–8 private CLI subagents (`prompt` + abs `cwd`; top-level `cwd` defaults).
-    Set `access` (`read`/`write`). Pick a `seat` (or `seat="auto"` in decision mode to jointly
-    evaluate normal seats and configured specialists; briefs go to an external model, omit
-    secrets), or pass `bot` (stable id or unique display name) to fix a specialist.
-    Single task: pass `session_id` to resume a non-specialist thread (inherits `cwd`, re-pass
-    `access`), or `isolation: {}` on a new task for a git worktree (a second concurrent writer
-    auto-isolates). `wait=true` waits until all end or one needs input (<=270s). See
-    `agentnave-manager` for advanced fields.
+    """Start or resume 1–8 CLI subagents (`prompt` + abs `cwd`, `access` read/write). Pick `seat`
+    (or `seat="auto"` in decision mode for seats/specialists; omit secrets) or `bot` (id/unique
+    name). Single task: `session_id` resumes non-bot thread; `isolation: {}` uses a git worktree
+    (concurrent writers auto-isolate). `wait=true` waits <=270s. See `agentnave-manager`.
     """
     from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
 
@@ -210,10 +200,15 @@ def _bot_task_conflict(task: StartTask) -> str | None:
     if task.bot is None:
         return None
     if not orchestration_enabled(runtime.HOST):
+        if orchestration_mode(runtime.HOST) == "meetings":
+            return (
+                "start_agent cannot dispatch specialists in meetings-only mode (ADR-0153); "
+                "switch orchestration mode in the AgentNave App to dispatch specialists"
+            )
         return (
-            "start_agent cannot dispatch specialists when orchestration is off or meetings-only "
-            "for this host; use start_bot for direct specialist invocation, or enable orchestration "
-            "in the AgentNave App"
+            "start_agent cannot dispatch specialists when orchestration is off for this host; "
+            "use start_bot for direct specialist invocation, or enable orchestration in the "
+            "AgentNave App"
         )
     if task.session_id is not None:
         return (
@@ -391,11 +386,22 @@ def _unusable(index: int, problem: str) -> ToolError:
     return ToolError(f"tasks[{index}]: {problem}. Nothing was started. Correct and retry.")
 
 
-def _auto(task: StartTask, decision: bool) -> bool:
+def _bot_has_legacy_binding(identifier: str, root: Path) -> bool:
+    try:
+        return resolve_bot_identifier(identifier, root=root).legacy_binding() is not None
+    except ValueError:
+        return False
+
+
+def _auto(task: StartTask, decision: bool, root: Path) -> bool:
     """Whether the decision model picks this batch item's seat."""
     seat = cast(str | None, task.seat)
     if task.bot is not None:
-        return decision and seat in (None, AUTO_SEAT)
+        if not decision:
+            return False
+        if seat == AUTO_SEAT:
+            return True
+        return seat is None and not _bot_has_legacy_binding(task.bot, root)
     return decision and (seat == AUTO_SEAT or (seat is None and task.provider is None))
 
 
@@ -409,7 +415,7 @@ def _new_task_problem(task: StartTask, cwd: str) -> str | None:
     return None
 
 
-def _check_batch_tasks(tasks: list[StartTask], cwd: str | None, decision: bool) -> None:
+def _check_batch_tasks(tasks: list[StartTask], cwd: str | None, decision: bool, root: Path) -> None:
     """Reject the whole batch on invalid fields, cwd or role before making a decision."""
     for index, one in enumerate(tasks):
         if conflict := _bot_task_conflict(one):
@@ -421,7 +427,7 @@ def _check_batch_tasks(tasks: list[StartTask], cwd: str | None, decision: bool) 
             raise _unusable(index, "cwd is required: pass it here or at the top level")
         if problem := _new_task_problem(one, where):
             raise _unusable(index, problem)
-        if _auto(one, decision):
+        if _auto(one, decision, root):
             if one.access is None:
                 raise _unusable(index, "seat='auto' needs access (read or write)")
             if one.provider is not None:
@@ -468,14 +474,14 @@ type _Choice = Recommendation | RecommendationError | ToolError
 
 
 async def _recommended(
-    ctx: Context[Runtime], tasks: list[StartTask], dispatch: Dispatch, decision: bool
+    ctx: Context[Runtime], tasks: list[StartTask], dispatch: Dispatch, decision: bool, root: Path
 ) -> dict[int, _Choice]:
     """The decision model's seats for the batch items it picks, from one request."""
     by_index: dict[int, _Choice] = {}
     briefed: list[BatchTaskSpec] = []
     indices: list[int] = []
     for index, one in enumerate(tasks):
-        if not _auto(one, decision):
+        if not _auto(one, decision, root):
             continue
         try:
             brief = forwarded_decision_brief(
@@ -501,9 +507,10 @@ async def _start_batch(
     ctx: Context[Runtime], tasks: list[StartTask], dispatch: Dispatch
 ) -> BatchStartPayload:
     decision = orchestration_decision(runtime.HOST)
+    root = _conversations(ctx).root
     _check_capacity(ctx, len(tasks))
-    _check_batch_tasks(tasks, dispatch.cwd, decision)
-    chosen = await _recommended(ctx, tasks, dispatch, decision)
+    _check_batch_tasks(tasks, dispatch.cwd, decision, root)
+    chosen = await _recommended(ctx, tasks, dispatch, decision, root)
     results: list[TaskStartPayload | NotStartedPayload] = [
         await _started(ctx, one, chosen.get(index), dispatch) for index, one in enumerate(tasks)
     ]

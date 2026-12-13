@@ -7,12 +7,12 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, cast
 
 import pytest
 from mcp.client import Client
 
-from agentnave import mcp_runtime
+from agentnave import mcp_runtime, t3
 from agentnave.adapters.base import AdapterHooks
 from agentnave.bot_memory import list_log_facts
 from agentnave.core import SUBAGENT_INSTRUCTIONS, TASK_SEPARATOR
@@ -20,10 +20,6 @@ from agentnave.host import Host
 from agentnave.mcp_server import mcp
 from agentnave.retention import cleanup as cleanup_expired
 from agentnave.t3 import reset_t3_mode_cache
-
-
-def _meetings_mode(_host: Host) -> Literal["meetings"]:
-    return "meetings"
 
 
 def _payload(value: object) -> dict[str, Any]:
@@ -296,7 +292,9 @@ async def test_start_bot_conditional_discovery_and_t3_routing(
             "manager_model",
         }
         bot_schema = _payload(props["bot"])
-        assert bot_schema["enum"] == ["alpha", "beta"]
+        assert "enum" not in bot_schema
+        assert "alpha" in str(bot_schema["description"])
+        assert "beta" in str(bot_schema["description"])
         assert "架构师" in str(bot_schema["description"])
 
         members_res = await client.call_tool("list_members", {})
@@ -599,8 +597,32 @@ async def test_queued_continuation_preserves_bot_identity_and_memory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _install_bot_fake_claude(tmp_path, monkeypatch)
-    _, bots_root, _, work_dir = _setup_bots_fixture(tmp_path, monkeypatch)
-    monkeypatch.setattr(mcp_runtime, "orchestration_mode", _meetings_mode)
+    data_dir, bots_root, _, work_dir = _setup_bots_fixture(tmp_path, monkeypatch)
+    (data_dir / "t3-seats.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "enabled": True,
+                "bosses": ["codex"],
+                "seats": [
+                    {
+                        "id": "worker-easy",
+                        "kind": "worker",
+                        "role": "通用实现",
+                        "description": "常规代码修改",
+                        "access": "write",
+                        "difficulty": "easy",
+                        "candidates": [{"instance": "t3-codex", "model": "gpt-5.4"}],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(mcp_runtime, "HOST", Host(name="codex", source="env"))
+    monkeypatch.setattr(mcp_runtime, "EXCLUDED_PROVIDERS", frozenset[str]())
+    monkeypatch.setenv("T3CODE_THREAD_ID", "thread:main-queue")
+    t3.reset_t3_mode_cache()
 
     async with Client(mcp) as client:
         tools = await client.list_tools()
@@ -1372,7 +1394,11 @@ async def test_steward_retired_and_legacy_team_bot_runs_without_delegation(
     async with Client(mcp) as client:
         tools = await client.list_tools()
         start_bot_tool = next(tool for tool in tools.tools if tool.name == "start_bot")
-        assert start_bot_tool.input_schema["properties"]["bot"]["enum"] == ["alpha", "beta"]
+        bot_prop = _payload(start_bot_tool.input_schema["properties"])["bot"]
+        assert "enum" not in bot_prop
+        assert "alpha" in str(bot_prop["description"])
+        assert "beta" in str(bot_prop["description"])
+        assert "steward" not in str(bot_prop["description"])
         listed = await client.call_tool("list_members", {})
         assert [b["id"] for b in _payload(listed.structured_content)["bots"]] == ["alpha", "beta"]
 

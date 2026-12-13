@@ -1181,8 +1181,14 @@ async def test_hard_dispatch_ban_vs_meetings_off_and_read_seat_write_guard(
     )
 
     async with Client(mcp) as client:
-        # 1) In meetings mode: start_agent(bot=...) is refused, recommend_seat is not_enabled,
-        #    while direct start_bot remains allowed (per architecture.md & ADR-0153).
+        # 1) In meetings-only mode: start_bot and send_to_agent are hidden and refused,
+        #    start_agent(bot=...) and recommend_seat are refused, while history reading works!
+        listed_meetings = {t.name for t in (await client.list_tools()).tools}
+        assert "start_bot" not in listed_meetings
+        assert "send_to_agent" not in listed_meetings
+        assert "run_round" in listed_meetings
+        assert "list" in listed_meetings
+
         sa_refused = await client.call_tool(
             "start_agent",
             {
@@ -1192,7 +1198,22 @@ async def test_hard_dispatch_ban_vs_meetings_off_and_read_seat_write_guard(
             },
         )
         assert sa_refused.is_error
-        assert "start_bot" in str(sa_refused.content)
+        assert "meetings-only" in str(sa_refused.content)
+        assert "start_bot" not in str(sa_refused.content)
+
+        sb_meetings_refused = await client.call_tool(
+            "start_bot",
+            {
+                "bot": "video",
+                "seat": "w-seat",
+                "prompt": "只开会档不能绕过",
+                "cwd": str(work_dir),
+                "access": "write",
+                "manager_session_id": "boss-m-1",
+            },
+        )
+        assert sb_meetings_refused.is_error
+        assert "meetings-only" in str(sb_meetings_refused.content)
 
         rec_refused = await client.call_tool(
             "recommend_seat", {"task": "做视频", "access": "write"}
@@ -1200,7 +1221,20 @@ async def test_hard_dispatch_ban_vs_meetings_off_and_read_seat_write_guard(
         assert rec_refused.is_error
         assert "not_enabled" in str(rec_refused.content)
 
-        # 2) Read-only seat rejects access="write" on start_bot (cannot upgrade read seat to write).
+        history_ok = await client.call_tool("list", {"manager_session_id": "boss-m-1"})
+        assert not history_ok.is_error
+
+        # 2) Switch to off mode (normal auto-dispatch simply off, NOT meetings-only):
+        #    start_bot is published WITHOUT enum and allows direct naming by unique display name,
+        #    while read-only seat still rejects access="write".
+        (data_dir / "orchestration.json").write_text(
+            json.dumps({"version": 1, "preset": "off"}), encoding="utf-8"
+        )
+        listed_off = {t.name: t for t in (await client.list_tools()).tools}
+        assert "start_bot" in listed_off
+        bot_prop = _payload(listed_off["start_bot"].input_schema["properties"])["bot"]
+        assert "enum" not in bot_prop
+
         upgrade_refused = await client.call_tool(
             "start_bot",
             {
@@ -1215,7 +1249,7 @@ async def test_hard_dispatch_ban_vs_meetings_off_and_read_seat_write_guard(
         assert upgrade_refused.is_error
         assert "read-only" in str(upgrade_refused.content)
 
-        # Direct start_bot on a writable seat in meetings mode succeeds (and accepts unique name).
+        # Direct start_bot on a writable seat in off mode succeeds (and accepts unique display name).
         direct_ok = await client.call_tool(
             "start_bot",
             {
@@ -1290,5 +1324,142 @@ async def test_tool_descriptions_reflect_specialist_fields(
 
         sb_tool = listed["start_bot"]
         assert "unique display name" in (sb_tool.description or "")
-        bot_prop_desc = str(_payload(sb_tool.input_schema["properties"])["bot"]["description"])
-        assert "unique display name" in bot_prop_desc
+        bot_prop = _payload(sb_tool.input_schema["properties"])["bot"]
+        assert "enum" not in bot_prop
+        assert "unique display name" in str(bot_prop["description"])
+
+
+@pytest.mark.asyncio
+async def test_review_fixes_batch_legacy_same_host_skip_and_t3_image_exemption(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cover review findings: batch legacy bot parity, non-T3 legacy skip, and T3 image exemption."""
+    from agentnave.bot_seats import evaluate_legacy_binding
+
+    trace_file = _install_fake_claude(tmp_path, monkeypatch)
+
+    # 1) Decision-mode batch with legacy-bound bot omitting seat & access succeeds (matches single).
+    data_dir, work_dir = _setup_data_env(
+        tmp_path,
+        monkeypatch,
+        host=Host(name="codex", source="env"),
+        bots=[
+            {
+                "id": "legacy",
+                "name": "旧版专员",
+                "description": "保留旧绑定",
+                "provider": "claude",
+                "account": "claude-clean",
+                "model": "sonnet",
+            }
+        ],
+        seats=[
+            {
+                "id": "w-seat",
+                "kind": "worker",
+                "role": "通用实现",
+                "description": "写代码",
+                "access": "write",
+                "difficulty": "easy",
+                "provider": "claude",
+                "model": "sonnet",
+            }
+        ],
+        orchestration_preset="decision",
+    )
+    async with Client(mcp) as client:
+        batch_res = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [
+                    {"prompt": "任务A", "seat": "w-seat", "access": "read"},
+                    {"prompt": "任务B", "bot": "legacy"},  # omits seat & access!
+                ],
+                "cwd": str(work_dir),
+                "wait": True,
+                "manager_session_id": "boss-legacy-batch",
+            },
+        )
+        assert not batch_res.is_error
+        results = cast(list[dict[str, Any]], _payload(batch_res.structured_content)["results"])
+        assert len(results) == 2
+        assert results[1]["bot"] == "legacy"
+        assert results[1]["account"] == "claude-clean"
+        assert len(_read_traces(trace_file)) == 2
+
+    # 2) Non-T3 host_cli_mode == "skip" blocks a same-host legacy-bound bot.
+    (data_dir / "orchestration.json").write_text(
+        json.dumps({"version": 1, "preset": "decision", "host_cli": {"claude": "skip"}}),
+        encoding="utf-8",
+    )
+    legacy_cfg = bots_mod.find_bot("legacy", data_dir)
+    target, reason = evaluate_legacy_binding(
+        legacy_cfg, Host(name="claude", source="env"), frozenset(), root=data_dir
+    )
+    assert target is None
+    assert reason is not None and "host's own CLI" in reason
+
+    # 3) T3 main thread exempts a same-host local image seat for specialist recommendation & start_bot.
+    monkeypatch.setenv("T3CODE_THREAD_ID", "thread:main-img")
+    monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "t3-code")
+    t3.reset_t3_mode_cache()
+    _setup_data_env(
+        tmp_path,
+        monkeypatch,
+        host=Host(name="claude", source="env"),
+        bots=[{"id": "artist", "name": "插画师", "description": "生成宣传插画"}],
+        seats=[
+            {
+                "id": "art-img",
+                "kind": "image",
+                "role": "插画",
+                "description": "生图",
+                "access": "write",
+                "provider": "claude",
+                "model": "sonnet",
+            }
+        ],
+        orchestration_preset="decision",
+    )
+    (data_dir / "t3-seats.json").write_text(_sample_t3_doc().model_dump_json(), encoding="utf-8")
+
+    def _img_probe(_inst: str, _model: str) -> InstanceAvailability:
+        return InstanceAvailability(available=True)
+
+    def _img_probe_factory() -> Callable[[str, str], InstanceAvailability]:
+        return _img_probe
+
+    monkeypatch.setattr("agentnave.t3_recommend.probe_for", _img_probe_factory)
+
+    async with Client(mcp) as client:
+        t3_img_rec = await client.call_tool(
+            "recommend_seat",
+            {
+                "tasks": [
+                    {
+                        "task": "画一张封面图",
+                        "access": "write",
+                        "bot": "artist",
+                        "seat": "art-img",
+                    }
+                ]
+            },
+        )
+        assert not t3_img_rec.is_error
+        img_item = _payload(t3_img_rec.structured_content)["results"][0]
+        assert img_item["status"] == "selected"
+        assert img_item["start_bot"]["seat"] == "art-img"
+        assert img_item["start_bot"]["provider"] == "claude"
+
+        img_start = await client.call_tool(
+            "start_bot",
+            {
+                **img_item["start_bot"],
+                "prompt": "画一张封面图",
+                "cwd": str(work_dir),
+                "wait": True,
+                "manager_session_id": "t3-img-boss",
+            },
+        )
+        assert not img_start.is_error
+        assert _payload(img_start.structured_content)["seat"] == "art-img"

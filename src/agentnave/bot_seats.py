@@ -207,8 +207,14 @@ def _lookup_seat_for_bot(
         raise ValueError(
             "seat='auto' is not supported by start_bot; pass a specific configured seat id from list_members."
         )
+    is_t3_main = current_t3_mode(host) == "main"
     if orchestration_decision(host):
-        custom = decision_seats_for(host) or {}
+        if is_t3_main:
+            # T3 main threads exempt same-host image seats (ADR-0153); let _match_clean_environment filter.
+            decision_doc = read_decision_seats()
+            custom = {s.id: s for s in decision_doc.seats} if decision_doc is not None else {}
+        else:
+            custom = decision_seats_for(host) or {}
         if cleaned in custom:
             found = custom[cleaned]
             return (
@@ -228,6 +234,10 @@ def _lookup_seat_for_bot(
             "choose a seat from list_members."
         )
     if orchestration_enabled(host):
+        if is_t3_main and cleaned == "image-generator":
+            roles = _read_app_file("orchestration.json", OrchestrationFile, MemberFileError)
+            if roles is not None and roles.image_generation is not None:
+                return roles.image_generation, True, False, "write"
         found_seat = role_seat(cleaned, host, required=True)
         assert found_seat is not None
         if cleaned == "image-generator":
@@ -238,7 +248,7 @@ def _lookup_seat_for_bot(
         )
         return found_seat, False, False, seat_access
 
-    # T3 main, meetings-only, or orchestration-off hosts can still invoke specialists on local AGN seats.
+    # T3 main or orchestration-off hosts can still invoke specialists on local AGN seats.
     if resolved := resolve_review_slot_name(cleaned):
         canonical, _legacy = resolved
         slot_cfg = resolve_local_slots()[canonical]
@@ -259,7 +269,8 @@ def _lookup_seat_for_bot(
         roles = _read_app_file("orchestration.json", OrchestrationFile, MemberFileError)
         if roles is not None:
             if cleaned == "image-generator":
-                if (img := roles.image_seat(host)) is not None:
+                img = roles.image_generation if is_t3_main else roles.image_seat(host)
+                if img is not None:
                     return img, True, False, "write"
             else:
                 definition = seat_role(cleaned)
@@ -685,6 +696,8 @@ def _collect_local_specialist_seat_defs(
                 )
             )
 
+    is_t3_main = current_t3_mode(host) == "main"
+
     def _add_orchestration_seats(roles: OrchestrationFile) -> None:
         for role_def in role_catalog():
             if not roles.group_enabled(role_def.group):
@@ -708,7 +721,7 @@ def _collect_local_specialist_seat_defs(
                     )
                 )
         if wanted == "write" and not staged:
-            img = roles.image_seat(host)
+            img = roles.image_generation if is_t3_main else roles.image_seat(host)
             if img is not None:
                 entries.append(
                     (
@@ -725,8 +738,13 @@ def _collect_local_specialist_seat_defs(
                 )
 
     if orchestration_decision(host):
-        custom = decision_seats_for(host) or {}
-        _add_custom_seats(custom.values(), randomize=random_candidates_enabled(host))
+        if is_t3_main:
+            decision_doc = read_decision_seats()
+            raw_seats = decision_doc.seats if decision_doc is not None else ()
+            _add_custom_seats(raw_seats, randomize=random_candidates_enabled(host))
+        else:
+            custom = decision_seats_for(host) or {}
+            _add_custom_seats(custom.values(), randomize=random_candidates_enabled(host))
         return entries
 
     if orchestration_enabled(host):
@@ -870,8 +888,19 @@ def evaluate_legacy_binding(
         clean_acc = verify_clean_account(provider, account, root=effective_root, bot_id=bot.id)
     except ValueError as exc:
         return None, str(exc)
-    document = read_members()
     is_t3_main = current_t3_mode(host) == "main"
+    accounts_doc = _read_accounts_doc(effective_root)
+    choice = ReviewSeat(provider=provider, model=model, effort=effort or "", account=clean_acc.id)
+    matched_clean, clean_reason, _same_host = _match_clean_environment(
+        choice, accounts_doc, host, is_image=False, is_t3_main=is_t3_main
+    )
+    if clean_reason is not None or matched_clean is None:
+        return (
+            None,
+            f"Legacy binding {provider}/{model} (account={clean_acc.id}) for specialist {bot.id!r} "
+            f"is unavailable: {clean_reason or 'No clean environment available'}",
+        )
+    document = read_members()
 
     def installed(name: str) -> bool:
         return get_adapter(name).is_installed()
@@ -879,11 +908,10 @@ def evaluate_legacy_binding(
     cli_only = is_t3_main or orchestration_enabled(host)
     mode = _member_modes(document, excluded, installed, cli_only=cli_only)["task"]
     active_health = provider_health.active(effective_root)
-    full = full_accounts([(provider, clean_acc.id)])
-    choice = ReviewSeat(provider=provider, model=model, effort=effort or "", account=clean_acc.id)
+    full = full_accounts([(provider, matched_clean.id)])
     reason = _check_specialist_choice_runtime(
         choice,
-        clean_acc,
+        matched_clean,
         document=document,
         mode=mode,
         excluded=excluded,

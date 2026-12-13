@@ -72,6 +72,7 @@ from agentnave.members import (
     ProviderName,
     ProviderOption,
     apply_permission,
+    orchestration_mode,
     read_permissions,
     validate_provider_options,
 )
@@ -677,9 +678,19 @@ async def start_bot(
     recommend_seat choice verbatim without re-rolling. Set access='write' for file edits (read-only
     seats reject access='write'; concurrent writes auto-isolate). Receive results, cancel, or
     answer native prompts with wait, cancel, and answer_prompt."""
+    from agentnave.t3_mcp import t3_state_for_host
     from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
 
     conversations = _conversations(ctx)
+    if (
+        t3_state_for_host(conversations.host)[0] is None
+        and orchestration_mode(conversations.host) == "meetings"
+    ):
+        raise ToolError(
+            "Refused: start_bot is disabled in meetings-only mode (ADR-0153). "
+            "Use run_round for meetings, list/read_conversation for history, or switch "
+            "orchestration mode in the AgentNave App to dispatch specialists."
+        )
     try:
         ensure_new_work_allowed(conversations.root, action="启动或续接 Bot")
     except UpdateGuardError as exc:
