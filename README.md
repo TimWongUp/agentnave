@@ -102,11 +102,13 @@ Grok Bot 只能在 Linux 上接入，不支持 macOS 和 Windows App，也看不
 
 ### 方式二：手动安装（Linux，或不装 App）
 
-当前配套版本是 **`v1.19.0`**，运行时和 Skill 都要从这个 tag 安装：
+当前配套版本是 **`v1.19.1`**（移除旧 Bot 入口前的过渡版），运行时和 Skill 都要从这个 tag 安装：
 
 ```bash
-uv tool install --python 3.12 "git+https://github.com/TimWongUp/agentnave.git@v1.19.0"
+uv tool install --python 3.12 "git+https://github.com/TimWongUp/agentnave.git@v1.19.1"
 ```
+
+从 v1.19.0 或更早版本首次升级前，请先在旧版收尾在途任务；旧版更新器没有本版的更新前检查，手动跳版或使用其他数据根也不会被检查。本版仍保留旧 Bot、总管和房间入口。
 
 然后按[安装指南](docs/installation.md)注册 MCP、安装 [agentnave-manager](skills/agentnave-manager/SKILL.md)（只开会档改装 [agentnave-meeting](skills/agentnave-meeting/SKILL.md)）和 [agentnave-handover](skills/agentnave-handover/SKILL.md) Skill，再做验证。
 安装指南本来就是写给 Agent 看的，可以直接交给你的 Agent，让它照着检查和安装。

@@ -105,11 +105,13 @@ To build and switch to a merged commit locally, use the [macOS install and rollb
 
 ### Option 2: manual install (Linux, or without the App)
 
-The paired release is **`v1.19.0`**; install both the runtime and the Skill from that tag:
+The paired release is **`v1.19.1`** (the transition release before old Bot entries are removed); install both the runtime and the Skill from that tag:
 
 ```bash
-uv tool install --python 3.12 "git+https://github.com/TimWongUp/agentnave.git@v1.19.0"
+uv tool install --python 3.12 "git+https://github.com/TimWongUp/agentnave.git@v1.19.1"
 ```
+
+Before upgrading from v1.19.0 or an older build, finish in-flight work in the old build; those updaters have no preflight, and manual version skips or a different data root are not checked. Old Bot, steward and room entries remain in this release.
 
 Then follow the [installation guide](docs/installation.md) to register the MCP server, install the
 [agentnave-manager](skills/agentnave-manager/SKILL.md) (or [agentnave-meeting](skills/agentnave-meeting/SKILL.md) for the Meetings only preset) and [agentnave-handover](skills/agentnave-handover/SKILL.md) Skills and verify both. The guide is written for Agents, so you

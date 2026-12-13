@@ -15,7 +15,7 @@ model options, waiting, cancellation, and session continuation. Neither installs
 sets the calling Agent's planning, review, or retry workflow. Hosts without Skill support can
 use MCP alone, but must supply their own calling guidance.
 
-**Paired release:** `v1.19.0` contains the runtime source, `agentnave-manager` Skill and all nine
+**Paired release:** `v1.19.1` contains the runtime source, `agentnave-manager` Skill and all nine
 CLI reference files. Install both components from this tag.
 
 ## Local macOS builds
@@ -76,7 +76,7 @@ not inspect process ancestry to disable tools; host identification remains best-
 
 Current AgentNave source supports Windows, macOS, and Linux. Install `uv` and Git. Set
 `AGENTNAVE_RELEASE` to a chosen published tag that supports the target platform, and use the same
-value for the Skill in step 4. The paired release for this version is `v1.19.0`, which supports
+value for the Skill in step 4. The paired release for this version is `v1.19.1`, which supports
 Windows, macOS, and Linux.
 
 Inspect the current installation before running an install command:
@@ -683,13 +683,36 @@ Use this paired procedure for repair and rollback too. Host registrations retain
 launcher path. Recheck configuration and restart after changes. There is no cross-host
 transaction or automatic host configuration update.
 
+### Upgrading to v1.19.1
+
+v1.19.1 is the one transition release before the old Bot entries are removed. It changes only
+version metadata and upgrade notes; business behavior, workflows and architecture are unchanged,
+and old Bot, steward and room entries remain available for viewing history, replying, collecting
+results and cancelling.
+
+Finish or cancel in-flight work in the old build first: answer pending approvals and questions,
+collect unread results, drain queued messages and close embedded terminals. The App's update
+preflight then pauses new work and checks those items plus live host connections under the current
+data root; it defers the update and lists what to wrap up when anything is unsettled. Builds before
+v1.19.1 have no preflight (the first upgrade to this version still runs the old updater), and a
+cross-version install, a skipped version or a force quit can still interrupt tasks and lose
+unsaved output. The preflight covers only managed processes and connections under the current data
+root; another `AGENTNAVE_DATA_DIR`, unmanaged processes and manual cross-version installs are not
+scanned, so wrap them up by hand. If the App install fails after the service replacement,
+protection stays active across restarts and the update can be retried until both sides match.
+
+After upgrading, reconnect the host's AgentNave MCP when the App prompts; reconnecting ends tasks
+running on that connection, so finish them first. Restart the host if the connection still uses the
+old service. A manual installation reinstalls the runtime and Skills from `@v1.19.1` and reconnects
+MCP; the Skill content is unchanged from v1.19.0.
+
 ### Upgrading to v1.19.0
 
 Update or replace the App and reconnect hosts as prompted. This release keeps `agentnave.db` at schema v6 and `mail.db` at v1; the tray adds a `quota_periods` table to `usage.db` automatically on open. For rollback compatibility, note that Bot room conversations (`host="bot-room"`) and Bot proposal cards (`kind="bot_offer"`) fail validation and appear unavailable in v1.18.0, and creating clean accounts, renaming default accounts (`kind`/`shares`/`default_labels`), or selecting the new Perplexity decision provider causes v1.18.0 to reject `accounts.json` or `decision-seats.json` unless pre-upgrade configs are restored. On first launch without existing AgentNave memory settings, a valid Keepygaga memory root is adopted automatically; regardless of Keepygaga, startup syncs memory rules to connected hosts with memory enabled (and syncs directory permissions for Claude and Codex). Eligible legacy Bot directories in `bots.json` are moved into `~/.agentnave-bots/<id>` with custom `dir` cleared when the destination is free; if occupied, the old folder and `dir` are kept and retried on a later start. For a manual installation, reinstall the runtime and Skills from `@v1.19.0` (replacing the full Skill directories to pick up updated `agentnave-manager`, `agentnave-meeting`, `agentnave-handover` and `agentnave-review` instructions) and reconnect MCP. Single-task, resume, and batch dispatch are now unified under `start_agent(tasks=[...])` (move single-task fields such as `prompt`, `seat`, `provider`, and `session_id` into `tasks[0]`); old top-level single-task arguments and the separate `start_agents` tool have been removed. On CLIs without native live steer, `send_to_agent(mode="steer", fallback="queue")` now cancels the active turn and attempts resume when eligible (rather than always queuing); use `mode="queue"` if you rely on queuing. The built-in `ollama` decision source has been removed (custom loopback endpoints remain supported); switch to a cloud provider or a compatible custom endpoint in Settings if you used `ollama` before.
 
 Upgrading from v1.17 or earlier still requires the applicable earlier upgrade instructions, including the `agentnave.db` v4-to-v6 migration in [v1.18.0](releases/v1.18.0.md), plus [v1.17.0](releases/v1.17.0.md), [v1.16.0](releases/v1.16.0.md), [v1.14.0](releases/v1.14.0.md) and [v1.13.0](releases/v1.13.0.md).
 
-See [v1.19.0 release notes](releases/v1.19.0.md). Earlier upgrade instructions remain in [the release archive](releases/v1.18.0.md).
+See [v1.19.1 release notes](releases/v1.19.1.md). Earlier upgrade instructions remain in [v1.19.0](releases/v1.19.0.md).
 
 ## Uninstall
 
