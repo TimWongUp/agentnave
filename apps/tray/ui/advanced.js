@@ -1,6 +1,6 @@
 "use strict";
 {
-  // Settings -> 评审设置 and 编排: Skills, orchestration and review seats. Viewing and picking
+  // Settings -> 评审门控 and 编排与工位: Skills, orchestration and review seats. Viewing and picking
   // only change the drafts here; nothing is written until 保存设置. Sections save independently, so
   // one that fails stays unsaved for another try while the others land.
 
@@ -453,7 +453,7 @@
       }, String(n))));
     box.replaceChildren(el("div", { className: "s-row" }, el("span", { className: "s-label" }, sizeLabel),
       el("div", { className: "s-control" }, sizes,
-        el("span", { className: "s-muted" }, AN.L("会议席位的模型从「员工」中选择", "Meeting seat models are chosen in Employees")))),
+        el("span", { className: "s-muted" }, AN.L("会议席位的模型从「客户端与环境」中选择", "Meeting seat models are chosen in Clients & environments")))),
       ...Array.from({ length: count }, (_, i) => {
         const label = AN.L(`席位 ${i + 1}`, `Seat ${i + 1}`);
         return seatRow(`meeting/${i}`, label, label, seats[i] ?? null, (seat) => setMeetingSeat(i, seat),
@@ -629,12 +629,12 @@
       return doc;
     };
     // Until 员工 is read there is nothing to add to: an empty document would replace the file.
-    if (!S.savedSnapshot && !S.documentError) throw new Error(AN.L("员工配置还在读取，请稍后再保存", "Employee settings are still loading; please save in a moment"));
+    if (!S.savedSnapshot && !S.documentError) throw new Error(AN.L("客户端配置还在读取，请稍后再保存", "Client settings are still loading; please save in a moment"));
     const saved = JSON.parse(S.savedSnapshot || JSON.stringify({ version: 1, clis: {}, modes: {} }));
     const pool = saved.clis?.[seat.provider]?.allowed_models;
     if (pool && !hasModel(seat.provider, pool, seat.model)) throw new Error(AN.L(`${seat.model} 不在 ${PROVIDER_NAMES[seat.provider]} 的可用模型里`, `${seat.model} is not in the available models of ${PROVIDER_NAMES[seat.provider]}`));
     if (hasModel(seat.provider, Object.keys(saved.clis?.[seat.provider]?.models || {}), seat.model)) return;
-    if (S.documentError) throw new Error(AN.L("配置文件有错误，请先在“员工”里修复", "Configuration file has errors; fix them in “Employees” first"));
+    if (S.documentError) throw new Error(AN.L("配置文件有错误，请先在“客户端与环境”里修复", "Configuration file has errors; fix them in “Clients & environments” first"));
     await apiPostMembers(add(saved));
     S.savedSnapshot = JSON.stringify(saved);
     add(S.currentDoc);
@@ -805,7 +805,7 @@
   function seatSelects(key, name, seat, onSet, unset = AN.L("自动", "Auto"), modelLabel = AN.L(`${name}的模型`, `Model for ${name}`), scene = "task", taken = new Set((seat?.fallbacks || []).map((pick) => choiceKey(pick, scene)))) {
     const provider = seat?.provider || "";
     const usable = cliUsable(scene);
-    const note = (p) => !usable(p) ? AN.L("（员工里已停用）", " (disabled in Employees)")
+    const note = (p) => !usable(p) ? AN.L("（客户端里已停用）", " (disabled in Clients)")
       : seatModels(p).length ? "" : AN.L("（没有可选模型）", " (no models available)");
     const free = (p, account) => seatModels(p).filter((m) => !taken.has(pairKey(p, m, account)));
     const hasChoice = (p, account) => scene === "discussion"

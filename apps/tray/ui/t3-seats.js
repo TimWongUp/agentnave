@@ -2,7 +2,7 @@
 {
   // Settings -> 编排 -> T3 Code (ADR-0121): the bosses T3 orchestration is on for, the T3 dispatch
   // switch (following the active orchestration preset), random-candidates switch and T3 task seat cards. The T3 review roles sit on Settings ->
-  // 评审设置. All saved to t3-seats.json from the shared save bar; never writes T3 Code's own files.
+  // 评审门控. All saved to t3-seats.json from the shared save bar; never writes T3 Code's own files.
 
   const S = AN.settings ||= {};
   const { $, el, sameJson } = S;

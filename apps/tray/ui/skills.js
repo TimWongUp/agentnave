@@ -1,7 +1,7 @@
 "use strict";
 {
 "use strict";
-// Settings -> 评审设置. Optional Skills from GET /app/skills, switched per host with POST
+// Settings -> 评审门控. Optional Skills from GET /app/skills, switched per host with POST
 // /app/hosts/skill when 保存设置 is pressed; until then a picked switch only sits in S.want.
 // The review gate's seats are drawn by advanced.js (renderReviewSeats) into the card built here.
 const { h, $, load, post, L } = AN;
@@ -14,7 +14,7 @@ const SETTINGS = {
   "agentnave-review": () => [
     h("div.s-tools.scope-bar", { id: "review-scope", hidden: true }),
     h("div.s-group", { id: "review-seats-group" }, h("h2.s-title", {}, L("评审工位", "Review seats"),
-      AN.settings.settingTip(L("选“自动”时由 boss 按员工挑选；你在对话里点名的 CLI 和模型优先于这里。boss 应用用不了所选 CLI 时改用它自己的子代理，所选模型不在员工里时改找提供同一模型的其他 CLI。", "When set to “Auto”, the boss picks from configured employees; CLIs and models you name in chat take precedence. If the boss app cannot use the chosen CLI, it falls back to its own subagent; if the chosen model is not in employees, it looks for another CLI offering the same model."))),
+      AN.settings.settingTip(L("选“自动”时由主助手从已启用的客户端里挑选；你在对话里点名的 CLI 和模型优先于这里。主助手用不了所选 CLI 时改用它自己的子代理，所选模型不在已启用的客户端里时改找提供同一模型的其他 CLI。", "When set to “Auto”, the main assistant picks from enabled clients; CLIs and models you name in chat take precedence. If the main assistant cannot use the chosen CLI, it falls back to its own subagent; if the chosen model is not offered by an enabled client, it looks for another CLI offering the same model."))),
     h("div.s-card", {}, h("div.s-wrap", { id: "review-seats" }))),
     h("div.s-group", { id: "t3-review-seats", hidden: true }),
   ],
@@ -137,7 +137,7 @@ async function refresh() {
     render();
     AN.settings.renderAdvancedBar();
   } catch (e) {
-    $("skill-list").replaceChildren(h("p.s-muted", {}, L(`读取评审设置失败：${e.message || "未知错误"}`, `Failed to load review settings: ${e.message || "Unknown error"}`)));
+    $("skill-list").replaceChildren(h("p.s-muted", {}, L(`读取评审门控失败：${e.message || "未知错误"}`, `Failed to load review gate: ${e.message || "Unknown error"}`)));
   }
 }
 
