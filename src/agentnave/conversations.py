@@ -86,6 +86,7 @@ from agentnave.models import (
 )
 from agentnave.orchestration_roles import SeatChoice
 from agentnave.store import (
+    BotProjectRecord,
     Conversation,
     EntryRecord,
     Record,
@@ -932,6 +933,8 @@ class Conversations(ConversationStore):
         bot_dir: str | None = None,
         bot_memory_mode: StoredBotMemoryMode | None = None,
         bot_general_memory: bool | None = None,
+        bot_memory_layout: Literal[3] | None = None,
+        bot_project: BotProjectRecord | None = None,
         lineage: TaskLineage | None = None,
         on_turn_complete: TurnCompleteCallback | None = None,
         on_cancel: Callable[[str], None] | None = None,
@@ -1046,6 +1049,8 @@ class Conversations(ConversationStore):
                 bot_dir=bot_dir,
                 bot_memory_mode=bot_memory_mode,
                 bot_general_memory=bot_general_memory,
+                bot_memory_layout=bot_memory_layout,
+                bot_project=bot_project,
                 explicit_model=explicit_model,
             )
             if lineage is not None:
@@ -1151,6 +1156,8 @@ class Conversations(ConversationStore):
         bot_dir: str | None = None,
         bot_memory_mode: StoredBotMemoryMode | None = None,
         bot_general_memory: bool | None = None,
+        bot_memory_layout: Literal[3] | None = None,
+        bot_project: BotProjectRecord | None = None,
         explicit_model: bool = False,
     ) -> TaskRecord:
         return TaskRecord(
@@ -1176,6 +1183,8 @@ class Conversations(ConversationStore):
             bot_dir=bot_dir,
             bot_memory_mode=bot_memory_mode,
             bot_general_memory=bot_general_memory,
+            bot_memory_layout=bot_memory_layout,
+            bot_project=bot_project,
             access=declared,
             isolation_id=info.id if info is not None else None,
             isolation_path=info.path if info is not None else None,
@@ -1534,6 +1543,8 @@ class Conversations(ConversationStore):
                 result.output,
                 self.root,
                 by=_memory_author(task, invocation_id),
+                layout=task.bot_memory_layout,
+                project=task.bot_project,
             )
         return []
 
@@ -1642,6 +1653,8 @@ class Conversations(ConversationStore):
                     result.output,
                     self.root,
                     by=_memory_author(settled_task, invocation_id),
+                    layout=settled_task.bot_memory_layout,
+                    project=settled_task.bot_project,
                 )
                 if notes:
                     existing = self.settlement_warnings.get(invocation_id)

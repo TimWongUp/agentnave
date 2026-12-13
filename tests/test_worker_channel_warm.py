@@ -130,7 +130,8 @@ def _setup(
                 "team": team,
             }
         )
-    (data_dir / "bots.json").write_text(json.dumps({"version": 1, "bots": bots}), encoding="utf-8")
+    bots_doc = {"version": 3, "root": str(tmp_path / ".agentnave-bots"), "bots": bots}
+    (data_dir / "bots.json").write_text(json.dumps(bots_doc), encoding="utf-8")
     work = tmp_path / "work"
     work.mkdir()
     rooms = {

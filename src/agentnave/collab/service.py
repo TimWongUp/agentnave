@@ -636,6 +636,7 @@ class CollabHub:
                 bot_config = None
                 resolved_skills = ()
                 if task.bot is not None:
+                    from agentnave.bot_roots import check_bot_continuation
                     from agentnave.bots import (
                         find_bot,
                         general_memory_authorized,
@@ -643,6 +644,9 @@ class CollabHub:
                     )
 
                     bot_config = find_bot(task.bot, root=self._conversations.root)
+                    check_bot_continuation(
+                        bot_config, task.bot_memory_layout, self._conversations.root
+                    )
                     if task.bot_memory_mode != "import":
                         resolved_skills = tuple(verify_bot_skills(bot_config))
                     authorized = general_memory_authorized(
@@ -669,12 +673,14 @@ class CollabHub:
                         iso_root = None
                     next_bot_memory = spec.bot_memory
                     if task.bot is not None and next_bot_memory is not None:
-                        private_dir, _old_general = next_bot_memory
+                        from agentnave.bot_memory import BotMemoryScope
                         from agentnave.bots import memory_root
 
-                        next_bot_memory = (
-                            private_dir,
+                        next_bot_memory = BotMemoryScope(
+                            next_bot_memory[0],
                             memory_root(self._conversations.root) if next_general_memory else None,
+                            scoped=task.bot_memory_layout == 3,
+                            project=task.bot_project.key if task.bot_project is not None else None,
                         )
                     worker_env = await self.register_worker_channel(
                         invocation_id=reserved_id,
@@ -708,6 +714,8 @@ class CollabHub:
                             else None
                         ),
                         resolved_skills=resolved_skills,
+                        project=task.bot_project.key if task.bot_project is not None else None,
+                        importing=task.bot_memory_mode == "import",
                     )
                     next_request = replace(next_request, bot_context=fresh_context)
                 started = self._conversations.start_task(
@@ -725,6 +733,8 @@ class CollabHub:
                     bot_dir=task.bot_dir,
                     bot_memory_mode=task.bot_memory_mode,
                     bot_general_memory=next_general_memory,
+                    bot_memory_layout=task.bot_memory_layout,
+                    bot_project=task.bot_project,
                 )
                 if reserved_id is not None:
                     self.sidecar.bind_conversation(

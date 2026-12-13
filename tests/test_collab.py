@@ -413,7 +413,8 @@ async def test_worker_recall_memory_is_bound_to_its_token(tmp_path: Path, file_d
         sidecar.revoke("bot-inv", retain_spec=True)
         assert sidecar.restart_safe()
         spec = sidecar.take_channel_spec("bot-inv")
-        assert spec is not None and spec.bot_memory == (
+        assert spec is not None and spec.bot_memory is not None
+        assert spec.bot_memory[:2] == (
             (tmp_path / "private").resolve(),
             (tmp_path / "shared").resolve(),
         )
