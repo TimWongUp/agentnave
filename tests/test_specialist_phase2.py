@@ -12,6 +12,7 @@ import pytest
 from mcp.client import Client
 
 from agentnave import mcp_runtime
+from agentnave.adapters import codex as codex_adapter
 from agentnave.adapters.base import AdapterHooks
 from agentnave.bot_memory import list_log_facts
 from agentnave.bot_seats import resolve_bot_execution_target
@@ -31,6 +32,13 @@ def _payload(value: object) -> dict[str, Any]:
     return cast(dict[str, Any], value)
 
 
+def _assert_wait_succeeded(data: dict[str, Any]) -> None:
+    wait_block = _payload(data.get("wait") or {})
+    updates = cast(list[dict[str, Any]], wait_block.get("updates") or [])
+    assert updates, f"expected wait updates, got: {data}"
+    assert updates[0]["status"] == "succeeded", f"invocation did not succeed: {updates[0]}"
+
+
 def _install_fake_claude_and_codex(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Install fake claude and codex executables that record config dirs, prompts, and recall."""
     trace_file = tmp_path / "phase2_traces.jsonl"
@@ -39,7 +47,7 @@ def _install_fake_claude_and_codex(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     claude.write_text(
         "#!/usr/bin/env python3\n"
         "import json, os, subprocess, sys\n"
-        "prompt = sys.stdin.buffer.read().decode()\n"
+        "prompt = sys.stdin.buffer.read().decode('utf-8')\n"
         f"assert prompt.startswith({SUBAGENT_INSTRUCTIONS!r})\n"
         f"head, task = prompt.split({TASK_SEPARATOR!r}, 1)\n"
         "recall_out = None\n"
@@ -69,8 +77,9 @@ def _install_fake_claude_and_codex(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         "else:\n"
         "    reply = f'CLAUDE_OK:{recall_out or task.strip()}'\n"
         "sess = 'sess-claude-' + ('video-gen' if 'GEN_TURN' in task else 'video' if 'VIDEO_PERSONA' in head else 'qa')\n"
-        "print(json.dumps({'type': 'result', 'result': reply, 'session_id': sess, "
-        "'num_turns': 1, 'is_error': False}))\n",
+        "sys.stdout.buffer.write((json.dumps({'type': 'result', 'result': reply, 'session_id': sess, "
+        "'num_turns': 1, 'is_error': False}, ensure_ascii=False) + '\\n').encode('utf-8'))\n"
+        "sys.stdout.buffer.flush()\n",
         encoding="utf-8",
     )
     claude.chmod(0o755)
@@ -84,12 +93,12 @@ def _install_fake_claude_and_codex(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         "#!/usr/bin/env python3\n"
         "import json, os, sys\n"
         "def out(value):\n"
-        "    sys.stdout.write(json.dumps(value) + '\\n')\n"
-        "    sys.stdout.flush()\n"
+        "    sys.stdout.buffer.write((json.dumps(value, ensure_ascii=False) + '\\n').encode('utf-8'))\n"
+        "    sys.stdout.buffer.flush()\n"
         "thread = 'sess-codex-1'\n"
         "turns = 0\n"
-        "for line in sys.stdin:\n"
-        "    msg = json.loads(line)\n"
+        "for raw_line in sys.stdin.buffer:\n"
+        "    msg = json.loads(raw_line.decode('utf-8'))\n"
         "    method = msg.get('method')\n"
         "    if method == 'initialize':\n"
         "        out({'id': msg['id'], 'result': {}})\n"
@@ -130,6 +139,8 @@ def _install_fake_claude_and_codex(tmp_path: Path, monkeypatch: pytest.MonkeyPat
             f'@"{sys.executable}" "%~dp0codex.py" %*\n', encoding="utf-8"
         )
 
+    monkeypatch.setattr(codex_adapter, "_DESKTOP_CODEX_PATHS", ())
+    monkeypatch.setattr(codex_adapter, "_WINDOWS_DESKTOP_CODEX_PATHS", ())
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
 
     def _installed(_self: object) -> bool:
@@ -599,6 +610,7 @@ async def test_phase2_mcp_e2e_seats_shared_env_memory_auth_and_import(
         assert "60fps" not in traces[-1]["head"]
 
         # 5) Switch `video` to seat-codex (different CLI/model) -> preserves persona & 60fps fact!
+        before_codex = len(traces)
         v2 = await client.call_tool(
             "start_bot",
             {
@@ -612,12 +624,15 @@ async def test_phase2_mcp_e2e_seats_shared_env_memory_auth_and_import(
         )
         assert v2.is_error is False
         v2_data = _payload(v2.structured_content)
+        _assert_wait_succeeded(v2_data)
         assert (v2_data["provider"], v2_data["account"], v2_data["seat"]) == (
             "codex",
             "codex-clean",
             "seat-codex",
         )
         traces = _read_traces(trace_file)
+        assert len(traces) == before_codex + 1
+        assert traces[-1]["provider"] == "codex"
         assert traces[-1]["config_dir"] == str(clean_codex)
         assert "VIDEO_PERSONA" in traces[-1]["head"]
         assert "60fps" in traces[-1]["head"]
@@ -996,6 +1011,7 @@ async def test_legacy_bound_bot_cross_provider_resume_and_queued_continuation_ti
         )
         assert first.is_error is False
         first_data = _payload(first.structured_content)
+        _assert_wait_succeeded(first_data)
         assert first_data["provider"] == "codex"
         inv_id = str(first_data["invocation_id"])
         conv_id = str(first_data["conversation_id"])
@@ -1012,9 +1028,12 @@ async def test_legacy_bound_bot_cross_provider_resume_and_queued_continuation_ti
         )
         assert resumed.is_error is False
         resumed_data = _payload(resumed.structured_content)
+        _assert_wait_succeeded(resumed_data)
         assert (resumed_data["provider"], resumed_data["account"]) == ("codex", "codex-clean")
         traces = _read_traces(trace_file)
+        assert len(traces) == 2
         assert traces[-1]["provider"] == "codex"
+        assert traces[-1]["config_dir"] == str(clean_codex)
 
         # S1: A legacy task with bot_general_memory=None must conservatively refuse queued
         # continuation when the current host does not authorize general memory.
