@@ -761,7 +761,7 @@ pub(crate) fn collect_import_seats(root: &Path) -> Vec<Value> {
 
 /// Whether `bot` still has a complete legacy binding pointing to an existing clean account.
 pub(crate) fn has_valid_legacy_binding(root: &Path, bot: &BotConfig) -> bool {
-    if !bot.is_v1_compatible() {
+    if !bot.has_complete_legacy_binding() {
         return false;
     }
     let (Some(provider), Some(account_id)) = (bot.provider, bot.account.as_deref()) else {

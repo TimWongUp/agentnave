@@ -140,13 +140,18 @@ impl BotConfig {
             .map_or_else(|| store::bot_home(bots_root, &self.id), Path::to_path_buf)
     }
 
-    /// Whether this entry satisfies the strict v1 schema (provider, account, and model all set
-    /// and non-blank, and no v2-only `skills` references).
-    pub(crate) fn is_v1_compatible(&self) -> bool {
+    /// Whether this entry still carries a complete legacy binding (provider, account, and model
+    /// all set and non-blank), regardless of v2-only fields such as `skills`.
+    pub(crate) fn has_complete_legacy_binding(&self) -> bool {
         self.provider.is_some()
             && self.account.as_deref().is_some_and(|s| !trim(s).is_empty())
             && self.model.as_deref().is_some_and(|s| !trim(s).is_empty())
-            && self.skills.is_empty()
+    }
+
+    /// Whether this entry satisfies the strict v1 schema (provider, account, and model all set
+    /// and non-blank, and no v2-only `skills` references).
+    pub(crate) fn is_v1_compatible(&self) -> bool {
+        self.has_complete_legacy_binding() && self.skills.is_empty()
     }
 }
 

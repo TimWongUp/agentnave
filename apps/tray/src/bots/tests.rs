@@ -2295,7 +2295,15 @@ fn phase2_import_seat_collection_validation_and_private_service_bots_version() {
             "version": 2,
             "bots": [
                 { "id": "solo", "description": "独立员工" },
-                { "id": "bound", "description": "旧绑定员工", "provider": "claude", "account": "a1", "model": "sonnet" }
+                { "id": "bound", "description": "旧绑定员工", "provider": "claude", "account": "a1", "model": "sonnet" },
+                {
+                    "id": "bound-with-skills",
+                    "description": "旧绑定加技能员工",
+                    "provider": "claude",
+                    "account": "a1",
+                    "model": "sonnet",
+                    "skills": [{ "root": "/Users/tim/skills", "path": "video/SKILL.md" }]
+                }
             ]
         })
         .to_string(),
@@ -2414,16 +2422,48 @@ for line in sys.stdin:
         String::from_utf8_lossy(&bound_default.body)
     );
 
+    // 4b. Legacy-bound specialist upgraded to v2 with `skills` still allows seatless import
+    // (ADR-0153 D1: `has_valid_legacy_binding` does not depend on `is_v1_compatible`).
+    let bound_skills_cfg = super::store::find_bot(&root, "bound-with-skills").unwrap();
+    assert!(!bound_skills_cfg.is_v1_compatible());
+    assert!(super::store::has_valid_legacy_binding(
+        &root,
+        &bound_skills_cfg
+    ));
+    let mut missing_acc_cfg = bound_skills_cfg.clone();
+    missing_acc_cfg.account = Some("no-such-clean-account".into());
+    assert!(!super::store::has_valid_legacy_binding(
+        &root,
+        &missing_acc_cfg
+    ));
+    let bound_skills_import = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/memory/import",
+        Some("1"),
+        json!({ "bot": "bound-with-skills", "raw_text": "- [2026-12-01] skill fact" })
+            .to_string()
+            .as_bytes(),
+    );
+    assert_eq!(
+        bound_skills_import.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&bound_skills_import.body)
+    );
+
     let logged: Vec<Value> = fs::read_to_string(&log_file)
         .unwrap()
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(logged.len(), 2);
+    assert_eq!(logged.len(), 3);
     assert_eq!(logged[0]["bot"], "solo");
     assert_eq!(logged[0]["seat"], "impl-codex");
     assert_eq!(logged[1]["bot"], "bound");
     assert!(logged[1].get("seat").is_none());
+    assert_eq!(logged[2]["bot"], "bound-with-skills");
+    assert!(logged[2].get("seat").is_none());
 
     // Wait briefly for background import wait jobs to settle before checking preflight blockers.
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -2919,22 +2959,21 @@ fn phase3_skills_runtime_inspection_symlinks_and_cross_device_preservation() {
     let outside_skill = outside.join("SKILL.md");
     fs::write(&outside_skill, "# Outside secret\n").unwrap();
 
-    // Valid regular readable file.
+    // Valid regular readable file (resolved_path strips Windows verbatim `\\?\` prefix).
     let ok = super::skills::inspect_skill(&super::BotSkillRef {
         root: lib_a.display().to_string(),
         path: "video/edit/SKILL.md".into(),
     });
     assert!(ok.ok);
     assert_eq!(ok.status, "ok");
-    assert_eq!(
-        ok.resolved_path,
-        Some(
-            fs::canonicalize(&valid_skill)
-                .unwrap()
-                .display()
-                .to_string()
-        )
+    let expected_resolved = super::picker::strip_verbatim_prefix(
+        &fs::canonicalize(&valid_skill)
+            .unwrap()
+            .display()
+            .to_string(),
     );
+    assert!(!expected_resolved.starts_with(r"\\?\"));
+    assert_eq!(ok.resolved_path, Some(expected_resolved));
 
     // Missing file inside existing root.
     let missing_file = super::skills::inspect_skill(&super::BotSkillRef {
