@@ -14,8 +14,6 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
 
-from agentnave.bot_delegation import BotDelegationCoordinator
-from agentnave.bots import read_bots
 from agentnave.collab.board import (
     confirm_fact,
     handover_board_overview,
@@ -31,23 +29,16 @@ from agentnave.collab.sidecar import (
     AllowedRef,
     AllowedRefMap,
     BotMemoryDirs,
-    DelegationSpec,
-    DispatchRequest,
-    ProposeBotRequest,
-    SidecarError,
     WorkerBinding,
     WorkerSidecar,
 )
 from agentnave.core import (
-    SteerAwaitingDelegatesError,
     SteerBlockedByPromptError,
     SteerRejectedError,
     SteerUnsupportedError,
     WorkerAskNotice,
 )
 from agentnave.models import InvocationRequest, InvocationResult, InvocationStatus
-from agentnave.native_prompts import mask_secrets
-from agentnave.store import TaskLineage
 from agentnave.transport.read_api import reading_scope
 from agentnave.transport.references import check_version, extract, parse_reference
 
@@ -136,11 +127,8 @@ class CollabHub:
             data_root=root,
             fetch_ref=self._fetch_authorized_ref,
             on_ask=self._on_worker_ask,
-            on_dispatch=self._on_worker_dispatch,
-            on_propose_bot=self._on_worker_propose_bot,
         )
         self.continuations: dict[str, dict[str, object]] = {}
-        self.delegation = BotDelegationCoordinator(conversations, root)
         self.in_flight_steers: dict[str, tuple[int, asyncio.Event]] = {}
         self._restarting_steers: set[str] = set()
         # queue_id -> next invocation, read once by the steer that asked for the restart; wait
@@ -152,7 +140,6 @@ class CollabHub:
         return (
             self.queue.restart_safe()
             and self.sidecar.restart_safe()
-            and self.delegation.restart_safe()
             and not self.in_flight_steers
             and not self._restarting_steers
             and not self._restart_outcomes
@@ -188,91 +175,6 @@ class CollabHub:
                 cleared.set()
             else:
                 self.in_flight_steers[invocation_id] = (count - 1, cleared)
-
-    async def _on_worker_dispatch(
-        self, binding: WorkerBinding, request: DispatchRequest
-    ) -> dict[str, object]:
-        return await self.delegation.dispatch(binding, request)
-
-    async def _on_worker_propose_bot(
-        self, binding: WorkerBinding, request: ProposeBotRequest
-    ) -> dict[str, object]:
-        from agentnave.accounts import AccountsFile
-        from agentnave.bots import _read_config  # pyright: ignore[reportPrivateUsage]
-
-        root = self._conversations.root
-        try:
-            bots_doc = read_bots(root)
-        except ValueError as exc:
-            raise SidecarError(409, "bots_config_invalid", str(exc)) from exc
-        if bots_doc is not None and not bots_doc.steward_enabled:
-            raise SidecarError(403, "steward_disabled", "Steward is disabled in bots.json")
-        if bots_doc is not None and any(bot.id == request.id for bot in bots_doc.bots):
-            raise SidecarError(
-                409,
-                "bot_id_taken",
-                f"Bot id {request.id!r} already exists in bots.json; choose another id",
-            )
-        provider = request.provider
-        if provider == "antigravity" and sys.platform == "win32":
-            raise SidecarError(
-                400, "invalid_argument", "Antigravity clean accounts are unsupported on Windows"
-            )
-        if request.account is not None:
-            try:
-                accounts_doc = _read_config("accounts.json", AccountsFile, root)
-            except ValueError as exc:
-                raise SidecarError(409, "accounts_config_invalid", str(exc)) from exc
-            clean_matches = [
-                acc
-                for acc in (accounts_doc.accounts if accounts_doc is not None else ())
-                if acc.id == request.account
-                and acc.kind == "clean"
-                and (provider is None or acc.provider == provider)
-            ]
-            if not clean_matches:
-                raise SidecarError(
-                    400,
-                    "invalid_account",
-                    f"Account {request.account!r} is not a registered clean account"
-                    + (f" for {provider}" if provider else ""),
-                )
-            matched = clean_matches[0]
-            if matched.provider == "antigravity" and sys.platform == "win32":
-                raise SidecarError(
-                    400, "invalid_argument", "Antigravity clean accounts are unsupported on Windows"
-                )
-            provider = matched.provider
-        if not binding.conversation_id:
-            raise SidecarError(
-                409, "no_conversation", "Steward propose-bot requires an active direct chat room"
-            )
-        offer_id = uuid.uuid4().hex
-        offer: dict[str, object] = {
-            "offer_id": offer_id,
-            "id": request.id,
-            "name": request.name,
-            "description": request.description,
-        }
-        if request.persona is not None:
-            offer["persona"] = mask_secrets(request.persona)
-        if provider is not None:
-            offer["provider"] = provider
-        if request.account is not None:
-            offer["account"] = request.account
-        if request.model is not None:
-            offer["model"] = request.model
-        try:
-            self._conversations.append_bot_offer(binding.conversation_id, "steward", offer)
-        except (KeyError, ValueError, OSError) as exc:
-            raise SidecarError(409, "offer_persist_failed", str(exc)) from exc
-        return {
-            "ok": True,
-            "offer_id": offer_id,
-            "offer": offer,
-            "next": "Proposal card posted to the direct chat. Do not create files yourself; "
-            "wait for the user to click Create, Edit, or Ignore.",
-        }
 
     async def close(self) -> None:
         await self.sidecar.close()
@@ -361,8 +263,6 @@ class CollabHub:
         isolated_root: Path | None = None,
         bot_memory: BotMemoryDirs | None = None,
         allow_ask: bool = True,
-        delegation: DelegationSpec | None = None,
-        allow_propose_bot: bool = False,
         resume_session: tuple[str, str] | None = None,
     ) -> dict[str, str]:
         """resume_session is the (provider, native session) this turn resumes: its kept
@@ -381,8 +281,6 @@ class CollabHub:
             isolated_root=isolated_root,
             bot_memory=bot_memory,
             allow_ask=allow_ask,
-            delegation=delegation,
-            allow_propose_bot=allow_propose_bot,
             reuse_token=reuse_token,
             defer_activate=reuse_token is not None,
         )
@@ -462,8 +360,6 @@ class CollabHub:
         fallback: Literal["error", "queue"] = "error",
         boss_bot_only: bool = False,
     ) -> dict[str, object]:
-        if invocation_id in self.delegation.delegated_invocations:
-            raise ValueError("Cannot send directly to a bot's delegated child")
         record, workspace_id, boss_key = self._require_task_owner(invocation_id, manager_session_id)
         restarting = invocation_id in self._restarting_steers
         if boss_bot_only:
@@ -540,7 +436,6 @@ class CollabHub:
             except (
                 SteerUnsupportedError,
                 SteerBlockedByPromptError,
-                SteerAwaitingDelegatesError,
                 SteerRejectedError,
             ) as exc:
                 if fallback == "queue":
@@ -577,7 +472,7 @@ class CollabHub:
             self._conversations.manager.check_steer_preconditions(
                 invocation_id, require_live_steer=False
             )
-        except (SteerBlockedByPromptError, SteerAwaitingDelegatesError) as exc:
+        except SteerBlockedByPromptError as exc:
             if fallback == "queue":
                 self._require_task_owner(invocation_id, manager_session_id)
                 return enqueue(exc)
@@ -732,8 +627,6 @@ class CollabHub:
                     record, task, session_id, queued.message
                 )
                 worker_env: dict[str, str] | None = None
-                on_turn_complete = on_cancel = None
-                lineage: TaskLineage | None = None
                 if spec is not None:
                     reserved_id = str(uuid.uuid4())
                     ws_id = record.state.manager_session or queued.workspace_id
@@ -742,20 +635,6 @@ class CollabHub:
                     )
                     if iso_root is not None and not iso_root.is_dir():
                         iso_root = None
-                    # A team bot keeps its dispatch authority, re-bound to the new run (ADR-0144 §8).
-                    delegation = (
-                        replace(
-                            spec.delegation,
-                            wake_result_ids=frozenset(),
-                            root_invocation_id=(
-                                reserved_id
-                                if spec.delegation.depth == 1
-                                else spec.delegation.root_invocation_id
-                            ),
-                        )
-                        if spec.delegation is not None
-                        else None
-                    )
                     worker_env = await self.register_worker_channel(
                         invocation_id=reserved_id,
                         workspace_id=ws_id,
@@ -764,27 +643,8 @@ class CollabHub:
                         isolated_root=iso_root,
                         bot_memory=spec.bot_memory,
                         allow_ask=spec.allow_ask,
-                        delegation=delegation,
                         resume_session=(next_request.provider, session_id),
                     )
-                    if delegation is not None:
-                        on_turn_complete, on_cancel = self.delegation.track(
-                            reserved_id,
-                            delegation,
-                            workspace_id=ws_id,
-                            conversation_id=record.state.id,
-                            bot_memory=spec.bot_memory,
-                            isolated_root=iso_root,
-                            allow_ask=spec.allow_ask,
-                            task_backed=True,
-                        )
-                        lineage = TaskLineage(
-                            invocation_id=reserved_id,
-                            root_invocation_id=delegation.root_invocation_id,
-                            delegation_depth=delegation.depth,
-                            parent_invocation_id=task.parent_invocation_id,
-                            dispatched_by=task.dispatched_by,
-                        )
                 started = self._conversations.start_task(
                     next_request,
                     None,
@@ -799,18 +659,12 @@ class CollabHub:
                     bot=task.bot,
                     bot_dir=task.bot_dir,
                     bot_memory_mode=task.bot_memory_mode,
-                    lineage=lineage,
-                    on_turn_complete=on_turn_complete,
-                    on_cancel=on_cancel,
                 )
                 if reserved_id is not None:
                     self.sidecar.bind_conversation(
                         started.invocation_id,
                         started.conversation_id,
                         workspace_id=record.state.manager_session,
-                    )
-                    self.delegation.bind_conversation(
-                        started.invocation_id, started.conversation_id
                     )
                 self.queue.transfer(invocation_id, started.invocation_id)
                 if self.is_boss_bot_invocation(invocation_id):
@@ -825,7 +679,6 @@ class CollabHub:
                 }
             except Exception as exc:
                 if reserved_id is not None:
-                    self.delegation.untrack(reserved_id)
                     self.revoke_worker_channel(reserved_id)
                 _LOG.warning(
                     "Auto-continuation of queued turn failed for %s: %s", invocation_id, exc
