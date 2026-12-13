@@ -2,9 +2,11 @@
 //! local storage, and private STDIO MCP client (ADR-0144).
 
 mod client;
-pub(crate) mod migrate;
 pub(crate) mod picker;
 mod request;
+pub(crate) mod roots;
+#[cfg(test)]
+mod roots_tests;
 pub(crate) mod skills;
 pub(crate) mod store;
 mod team;
@@ -112,9 +114,9 @@ pub struct BotConfig {
     /// left out on the next save.
     #[serde(default, rename = "memory", skip_serializing)]
     pub retired_memory: Option<Value>,
-    /// A pre-ADR-0152 home folder, kept only until the start-up migration moves it into
-    /// `~/.agentnave-bots/<id>`; a failed move keeps it so the next start retries. Until then it
-    /// is the Bot's home for the tray and the service alike.
+    /// A pre-ADR-0152 home folder (v1/v2 only). It stays the Bot's home for the tray and the
+    /// service alike until the move to v3 copies it into the specialist root (ADR-0153); v3
+    /// never carries it, and the old folder itself is never removed.
     #[serde(default, rename = "dir", skip_serializing_if = "Option::is_none")]
     pub legacy_dir: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -130,8 +132,8 @@ pub struct BotConfig {
 }
 
 impl BotConfig {
-    /// This Bot's home: its legacy `dir` until the start-up migration moves it, else
-    /// `<bots_root>/<id>` (ADR-0152 §1).
+    /// This Bot's home: its legacy `dir` until the move to v3 merges it, else
+    /// `<bots_root>/<id>` (ADR-0152 §1, ADR-0153).
     pub(crate) fn home(&self, bots_root: &Path) -> PathBuf {
         self.legacy_dir
             .as_deref()
@@ -147,12 +149,6 @@ impl BotConfig {
             && self.account.as_deref().is_some_and(|s| !trim(s).is_empty())
             && self.model.as_deref().is_some_and(|s| !trim(s).is_empty())
     }
-
-    /// Whether this entry satisfies the strict v1 schema (provider, account, and model all set
-    /// and non-blank, and no v2-only `skills` references).
-    pub(crate) fn is_v1_compatible(&self) -> bool {
-        self.has_complete_legacy_binding() && self.skills.is_empty()
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,9 +156,23 @@ impl BotConfig {
 pub struct BotsFile {
     #[serde(default = "v1")]
     pub version: u8,
+    /// The chosen specialist root, the single source of truth from v3 on (required there,
+    /// refused in v1/v2, which always use `~/.agentnave-bots`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
     #[serde(default = "default_true")]
     pub steward_enabled: bool,
     pub bots: Vec<BotConfig>,
+}
+
+impl BotsFile {
+    /// The specialist root this file names: its v3 `root`, else the default under `home`.
+    pub(crate) fn bots_root(&self, home: &Path) -> PathBuf {
+        match (self.version, self.root.as_deref()) {
+            (roots::BOTS_VERSION, Some(root)) => PathBuf::from(root),
+            _ => store::default_bots_root_in(home),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -252,8 +262,26 @@ pub fn validate(raw: &str) -> Result<(), String> {
     let raw_value: serde_json::Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
     let document: BotsFile =
         serde_json::from_value(raw_value.clone()).map_err(|e| e.to_string())?;
-    if !matches!(document.version, 1 | 2) {
-        return Err("bots.json needs version 1 or 2".into());
+    if !matches!(document.version, 1..=roots::BOTS_VERSION) {
+        return Err("bots.json needs version 1, 2 or 3".into());
+    }
+    if document.version == roots::BOTS_VERSION {
+        match document.root.as_deref() {
+            Some(root) if absolute(root) && root.trim() == root && !root.contains(['\r', '\n']) => {
+            }
+            _ => return Err("bots.json v3 needs an absolute root".into()),
+        }
+        // Key presence, as the service checks it: `"dir": null` is refused too.
+        if let Some(item) = raw_value
+            .get("bots")
+            .and_then(Value::as_array)
+            .and_then(|items| items.iter().find(|item| item.get("dir").is_some()))
+        {
+            let id = item.get("id").and_then(Value::as_str).unwrap_or("?");
+            return Err(format!("{id}: dir is not allowed in bots.json v3"));
+        }
+    } else if raw_value.get("root").is_some() {
+        return Err("root is only allowed in bots.json v3".into());
     }
     if document.version == 1
         && let Some(bots_arr) = raw_value.get("bots").and_then(Value::as_array)

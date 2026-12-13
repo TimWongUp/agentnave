@@ -45,7 +45,7 @@ def test_bot_file_readers_and_lookup(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert read_bot_rooms_safe(tmp_path) == (None, None)
     bot = _bot(tmp_path)
     (tmp_path / "bots.json").write_text(json.dumps({"bots": [bot.model_dump()]}), encoding="utf-8")
-    assert find_bot("writer", tmp_path) == bot
+    assert find_bot("writer", tmp_path).model_dump() == bot.model_dump()
     assert read_bots() is None
     with pytest.raises(ValueError, match="not registered"):
         find_bot("missing", tmp_path)
@@ -142,16 +142,19 @@ def test_context_uses_adapter_persona_and_bounded_materials(tmp_path: Path) -> N
     assert "../recipe.md" in context and "reference file contents" not in context
     # General memory is edited directly, as a boss does (ADR-0152): no `[全局]` marker at all.
     assert "[全局]" not in context and "recall-memory --query" in context
-    # One memory line names the markers; writes take effect at once, with no review queue.
-    assert "回复最开头单独起行写 `记忆：内容`" in context
-    assert all(tag in context for tag in ("`[档案]`", "`[忘记]`"))
-    assert "写入立即生效" in context and "`fact_id`" in context and "待审" not in context
+    # A legacy (v1/v2) run settles no new experience, so it promises no write and points at
+    # the tray upgrade instead (ADR-0153); an import still names the legacy markers.
+    assert "不会记录新的员工经验" in context and "托盘" in context
+    assert "写入立即生效" not in context and "待审" not in context
+    imported = build_bot_context(bot, persona_filename=None, importing=True)
+    assert "回复最开头单独起行写 `记忆：内容`" in imported
+    assert all(tag in imported for tag in ("`[档案]`", "`[忘记]`", "`fact_id`"))
     assert "Dream" not in context
     # The channel command is written once, with every subcommand this run may use.
     assert context.count("py -m worker") == 1
     assert "- `ask " in context and "fetch-ref" in context and "dispatch" not in context
     quiet = build_bot_context(bot, persona_filename=None, worker_command="py -m w")
-    assert "<persona>" not in quiet and "记忆：" in quiet
+    assert "<persona>" not in quiet and "不会记录新的员工经验" in quiet
     assert "py -m w" in quiet and "milestone" in quiet
 
 
@@ -428,8 +431,8 @@ def test_memory_root_falls_back_to_the_default_on_broken_settings(tmp_path: Path
     assert memory_root() == default
     bot = _bot(tmp_path)
     store = cast(ConversationStore, SimpleNamespace(root=data))
-    assert ConversationStore.bot_memory_dirs(store, bot) == (bot.local_dir(), None)
-    assert ConversationStore.bot_memory_dirs(store, bot, include_general=True) == (
+    assert ConversationStore.bot_memory_dirs(store, bot)[:2] == (bot.local_dir(), None)
+    assert ConversationStore.bot_memory_dirs(store, bot, include_general=True)[:2] == (
         bot.local_dir(),
         chosen,
     )

@@ -64,7 +64,7 @@ for line in sys.stdin:
         result = {"tools":[{"name":"probe", "inputSchema":schema}] if schema is not None else []}
     elif message["params"]["name"] == "list_invocations":
         busy = [{"status": "succeeded", "result_read": False}] if os.path.exists(sys.argv[1]) else []
-        result = {"structuredContent": {"invocations": busy, "restart_safe": True, "bots_version": 2}}
+        result = {"structuredContent": {"invocations": busy, "restart_safe": True, "bots_version": 3}}
     else:
         session = os.environ.get("AGENTNAVE_MANAGER_SESSION")
         result = {"structuredContent": {"pid": os.getpid(), "session": session, "listens": len(listens)}}
@@ -374,7 +374,7 @@ def test_relay_observes_delivered_interfaces_across_updates_and_reconnects(
             assert isinstance(activity["in_flight"], int) and activity["in_flight"] >= 0
             assert isinstance(activity["blockers"], list)
             assert isinstance(activity["checked_ms"], int) and activity["checked_ms"] > 0
-            assert type(activity["bots_version"]) is int and activity["bots_version"] == 2
+            assert type(activity["bots_version"]) is int and activity["bots_version"] == 3
 
         assert set(initial) - {"activity"} == expected_keys
         _assert_activity_shape(initial)
@@ -385,6 +385,9 @@ def test_relay_observes_delivered_interfaces_across_updates_and_reconnects(
         # The periodic probe changes activity on its own schedule, so park it meanwhile.
         path = host.relay.connection_path
         with host.activity_parked():
+            # The last probe before parking may not be published yet: publish the latest state
+            # first so the baseline below is what an unchanged publish must leave alone.
+            host.relay._publish_connection()  # pyright: ignore[reportPrivateUsage]
             written = path.stat()
             before = path.read_bytes()
             os.utime(path, ns=(0, 0))

@@ -45,6 +45,14 @@ fn seed_clean_accounts(root: &Path, home: &Path) {
     });
     fs::create_dir_all(root).unwrap();
     fs::write(root.join("accounts.json"), doc.to_string()).unwrap();
+    seed_v3(root, home, json!([]));
+}
+
+/// A `bots.json` already on v3 at the default specialist root, so a save needs no format move.
+pub(super) fn seed_v3(root: &Path, home: &Path, bots: Value) {
+    fs::create_dir_all(root).unwrap();
+    let doc = json!({"version": 3, "root": home.join(".agentnave-bots"), "bots": bots});
+    fs::write(root.join("bots.json"), doc.to_string()).unwrap();
 }
 
 fn test_ctx<'a>(root: &'a Path, home: &Path, runtime: &'a BotRuntime) -> RequestContext<'a> {
@@ -434,7 +442,7 @@ fn memory_overview_and_recall_read_the_bots_own_memory() {
     let matches = recall["matches"].as_array().unwrap();
     assert_eq!(matches.len(), 1);
     assert_eq!(matches[0]["fact_id"], "f-00000005");
-    assert!(matches[0].get("scope").is_none());
+    assert_eq!(matches[0]["scope"], "legacy");
     let rust = store::recall_local(&root, &home, "memo", "RUST", 10).unwrap();
     assert_eq!(rust.len(), 1);
 }
@@ -918,7 +926,8 @@ fn store_derives_homes_and_reads_multibyte_log_lines() {
     fs::write(
         root.join("bots.json"),
         json!({
-            "version": 1,
+            "version": 3,
+            "root": home.join(".agentnave-bots"),
             "bots": [{
                 "id": "old-bot",
                 "description": "old",
@@ -1048,112 +1057,6 @@ fn legacy_bot(id: &str, dir: &Path) -> Value {
 }
 
 #[test]
-fn legacy_bot_dirs_move_to_the_fixed_bot_root_once() {
-    use super::migrate::{Outcome, legacy_dirs};
-
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("data");
-    let home = temp.path().join("home");
-    fs::create_dir_all(&root).unwrap();
-    let moved_old = temp.path().join("old/writer");
-    fs::create_dir_all(moved_old.join("logs")).unwrap();
-    fs::write(moved_old.join("PROFILE.md"), "档案").unwrap();
-    let taken_old = temp.path().join("old/taken");
-    fs::create_dir_all(&taken_old).unwrap();
-    let taken_new = home.join(".agentnave-bots").join("taken");
-    fs::create_dir_all(&taken_new).unwrap();
-    fs::write(taken_new.join("PROFILE.md"), "已在新位置").unwrap();
-    let missing_old = temp.path().join("old/missing");
-    // The old default home already sits at the fixed place: only `dir` is dropped.
-    let in_place = home.join(".agentnave-bots").join("keeper");
-    fs::create_dir_all(&in_place).unwrap();
-    fs::write(in_place.join("PROFILE.md"), "原地").unwrap();
-    let shared = home.join(".agentnave-bots").join("_shared");
-    fs::create_dir_all(&shared).unwrap();
-    fs::write(shared.join("PROFILE.md"), "共享").unwrap();
-    let document = json!({
-        "version": 1,
-        "bots": [
-            legacy_bot("writer", &moved_old),
-            legacy_bot("taken", &taken_old),
-            legacy_bot("missing", &missing_old),
-            legacy_bot("keeper", &in_place),
-        ],
-    });
-    fs::write(root.join("bots.json"), document.to_string()).unwrap();
-
-    let outcomes = legacy_dirs(&root, &home).unwrap();
-    assert_eq!(outcomes[0], ("writer".into(), Outcome::Moved));
-    assert!(matches!(&outcomes[1], (id, Outcome::Kept(_)) if id == "taken"));
-    assert!(matches!(&outcomes[2], (id, Outcome::Kept(_)) if id == "missing"));
-    assert_eq!(outcomes[3], ("keeper".into(), Outcome::Moved));
-    assert_eq!(
-        fs::read_to_string(in_place.join("PROFILE.md")).unwrap(),
-        "原地"
-    );
-    let moved = home.join(".agentnave-bots").join("writer");
-    assert_eq!(
-        fs::read_to_string(moved.join("PROFILE.md")).unwrap(),
-        "档案"
-    );
-    assert!(moved.join("logs").is_dir() && !moved_old.exists());
-    // The new place already had a home: nothing moves, both folders and the `dir` stay.
-    assert!(taken_old.is_dir());
-    assert_eq!(
-        fs::read_to_string(taken_new.join("PROFILE.md")).unwrap(),
-        "已在新位置"
-    );
-    assert_eq!(
-        fs::read_to_string(shared.join("PROFILE.md")).unwrap(),
-        "共享"
-    );
-    let saved: Value = serde_json::from_slice(&fs::read(root.join("bots.json")).unwrap()).unwrap();
-    assert!(saved["bots"][0].get("dir").is_none());
-    assert_eq!(saved["bots"][1]["dir"], taken_old.display().to_string());
-    assert_eq!(saved["bots"][2]["dir"], missing_old.display().to_string());
-    assert!(saved["bots"][3].get("dir").is_none());
-
-    // A second start moves nothing new and keeps retrying the rest.
-    let again = legacy_dirs(&root, &home).unwrap();
-    assert_eq!(again.len(), 2);
-
-    // Until it moves, a blocked Bot's home is still its legacy `dir`.
-    let state = super::store::list_state_with(&root, &home, json!({}));
-    assert_eq!(state["bots"][1]["dir"], taken_old.display().to_string());
-    assert_eq!(state["bots"][1]["legacy_dir"], true);
-    assert_eq!(state["bots"][0]["legacy_dir"], false);
-    let overview = super::store::read_memory_overview(&root, &home, "taken").unwrap();
-    assert_eq!(overview["dir"], taken_old.display().to_string());
-}
-
-#[cfg(unix)]
-#[test]
-fn a_failed_legacy_move_keeps_dir_for_the_next_start() {
-    use super::migrate::{Outcome, legacy_dirs};
-    use std::os::unix::fs::PermissionsExt;
-
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("data");
-    let home = temp.path().join("home");
-    fs::create_dir_all(&root).unwrap();
-    let old = temp.path().join("old/writer");
-    fs::create_dir_all(&old).unwrap();
-    // The Bot root cannot take new entries, so the rename fails.
-    let bots = home.join(".agentnave-bots");
-    fs::create_dir_all(&bots).unwrap();
-    fs::set_permissions(&bots, fs::Permissions::from_mode(0o500)).unwrap();
-    let document = json!({"version": 1, "bots": [legacy_bot("writer", &old)]});
-    fs::write(root.join("bots.json"), document.to_string()).unwrap();
-    let before = fs::read(root.join("bots.json")).unwrap();
-
-    let outcomes = legacy_dirs(&root, &home).unwrap();
-    fs::set_permissions(&bots, fs::Permissions::from_mode(0o700)).unwrap();
-    assert!(matches!(&outcomes[0], (id, Outcome::Kept(_)) if id == "writer"));
-    assert!(old.is_dir() && !bots.join("writer").exists());
-    assert_eq!(fs::read(root.join("bots.json")).unwrap(), before);
-}
-
-#[test]
 fn a_legacy_dir_on_another_bots_fixed_home_is_never_shared_or_deleted() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("data");
@@ -1216,7 +1119,7 @@ fn seed_legacy_rooms(root: &Path, home: &Path) {
     };
     fs::write(
         root.join("bots.json"),
-        json!({"version": 1, "steward_enabled": false, "bots": [
+        json!({"version": 3, "root": home.join(".agentnave-bots"), "steward_enabled": false, "bots": [
             bot("steward", json!([])),
             bot("alpha", json!([{"kind": "bot", "id": "beta"}, {"kind": "seat", "id": "review-main"}])),
             bot("beta", json!([])),
@@ -1479,7 +1382,7 @@ fn every_segment_of_an_old_room_reads_through_the_office_routes_without_writing(
     // The steward switched off, and Bot beta deleted since.
     fs::write(
         root.join("bots.json"),
-        json!({"version": 1, "steward_enabled": false, "bots": [bot("steward"), bot("alpha")]})
+        json!({"version": 3, "root": home.join(".agentnave-bots"), "steward_enabled": false, "bots": [bot("steward"), bot("alpha")]})
             .to_string(),
     )
     .unwrap();
@@ -1709,11 +1612,38 @@ fn phase2_bots_v1_v2_schema_validation_and_persona_fallback() {
     });
     assert!(super::validate(&v2_unknown.to_string()).is_err());
 
-    let v3_future = json!({
-        "version": 3,
-        "bots": [{ "id": "solo", "description": "未来版本" }]
-    });
-    assert!(super::validate(&v3_future.to_string()).is_err());
+    // v3 needs one absolute `root`, keeps the v2 Bot shape and carries no per-Bot `dir`; v1/v2
+    // never name a root and unknown versions are refused.
+    let v3 = |extra: Value| {
+        let mut doc = json!({
+            "version": 3,
+            "root": "/srv/specialists",
+            "bots": [{ "id": "solo", "description": "独立专家", "provider": "claude",
+                "account": "c1", "model": "opus" }]
+        });
+        for (key, value) in extra.as_object().unwrap() {
+            doc[key] = value.clone();
+        }
+        doc.to_string()
+    };
+    assert!(super::validate(&v3(json!({}))).is_ok());
+    for bad in [
+        json!({"root": null}),
+        json!({"root": "relative/specialists"}),
+        json!({"root": "/srv/../etc"}),
+        json!({"root": " /srv/specialists"}),
+        json!({"root": "/srv/spec\nialists"}),
+        json!({"version": 4}),
+        json!({"bots": [{ "id": "solo", "description": "x", "dir": "/old/solo" }]}),
+    ] {
+        assert!(super::validate(&v3(bad.clone())).is_err(), "{bad}");
+    }
+    let mut no_root = serde_json::from_str::<Value>(&v3(json!({}))).unwrap();
+    no_root.as_object_mut().unwrap().remove("root");
+    assert!(super::validate(&no_root.to_string()).is_err());
+    for version in [1, 2] {
+        assert!(super::validate(&v3(json!({"version": version}))).is_err());
+    }
 
     // Legacy persona fallback: reads CLAUDE.md when PERSONA.md is absent, prefers PERSONA.md once present.
     let temp = tempfile::tempdir().unwrap();
@@ -1742,10 +1672,31 @@ fn phase2_bots_v1_v2_schema_validation_and_persona_fallback() {
     assert_eq!(state["bots"][0]["persona_filename"], "CLAUDE.md");
     assert_eq!(state["bots"][0]["persona_text"], "# 旧人设\n");
 
-    // Editing a legacy employee whose clean account was deleted still succeeds, preserves legacy
-    // binding, keeps bots.json at v1 (no unnecessary format upgrade), and writes PERSONA.md.
+    // Without a verified v3-capable service a v1 file is never rewritten: old versions keep it.
     let runtime = BotRuntime::default();
     let ctx = test_ctx(&root, &home, &runtime);
+    let v1_raw = fs::read(root.join("bots.json")).unwrap();
+    let blocked = post(
+        &ctx,
+        "/app/bots/save",
+        &json!({"original_id": "legacy", "id": "legacy", "description": "旧员工"}),
+    );
+    assert_eq!(blocked.status, 409);
+    assert_eq!(fs::read(root.join("bots.json")).unwrap(), v1_raw);
+
+    // On v3, editing a legacy employee whose clean account was deleted still succeeds, preserves
+    // its legacy binding, and writes PERSONA.md.
+    seed_v3(
+        &root,
+        &home,
+        json!([{
+            "id": "legacy",
+            "description": "旧员工",
+            "provider": "claude",
+            "account": "removed-account",
+            "model": "opus"
+        }]),
+    );
     let edit_resp = request_with(
         &ctx,
         "POST",
@@ -1769,7 +1720,7 @@ fn phase2_bots_v1_v2_schema_validation_and_persona_fallback() {
     );
     let saved_doc: Value =
         serde_json::from_slice(&fs::read(root.join("bots.json")).unwrap()).unwrap();
-    assert_eq!(saved_doc["version"], 1);
+    assert_eq!(saved_doc["version"], 3);
     assert_eq!(saved_doc["bots"][0]["name"], "改名后的旧员工");
     assert_eq!(saved_doc["bots"][0]["account"], "removed-account");
     assert_eq!(
@@ -1782,7 +1733,7 @@ fn phase2_bots_v1_v2_schema_validation_and_persona_fallback() {
 }
 
 #[cfg(unix)]
-fn write_fake_v2_mcp(
+pub(super) fn write_fake_v2_mcp(
     dir: &Path,
     bots_version_mode: &str,
 ) -> (std::path::PathBuf, std::path::PathBuf) {
@@ -1816,7 +1767,9 @@ for line in sys.stdin:
         if name == "list_invocations":
             mode = open(MODE_PATH).read().strip()
             res = {{"restart_safe": True, "invocations": [], "blockers": []}}
-            if mode == "2":
+            if mode == "3":
+                res["bots_version"] = 3
+            elif mode == "2":
                 res["bots_version"] = 2
             elif mode == "str2":
                 res["bots_version"] = "2"
@@ -1832,12 +1785,12 @@ for line in sys.stdin:
 
 #[cfg(unix)]
 #[test]
-fn phase2_accountless_create_and_v1_to_v2_quiescence_window() {
+fn phase2_accountless_create_and_v1_to_v3_quiescence_window() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("data");
     let home = temp.path().join("home");
     fs::create_dir_all(root.join("connections")).unwrap();
-    let (fake_mcp, mode_file) = write_fake_v2_mcp(temp.path(), "2");
+    let (fake_mcp, mode_file) = write_fake_v2_mcp(temp.path(), "3");
     let runtime = BotRuntime::with_launcher(fake_mcp);
 
     // Seed an existing v1 bots.json with a legacy bot and NO clean accounts at all.
@@ -1868,7 +1821,7 @@ fn phase2_accountless_create_and_v1_to_v2_quiescence_window() {
     };
 
     // 0. Unstarted private service (`live_client == None`) is cold-probed:
-    // 0a. Missing/unavailable launcher on disk blocks v1->v2 upgrade with guidance.
+    // 0a. Missing/unavailable launcher on disk blocks v1->v3 upgrade with guidance.
     let missing_rt = BotRuntime::with_launcher(temp.path().join("missing-agentnave-mcp"));
     let missing_q = store::UpgradeQuiescence {
         runtime: &missing_rt,
@@ -1885,20 +1838,20 @@ fn phase2_accountless_create_and_v1_to_v2_quiescence_window() {
     );
     assert!(crate::update::guard::read_active(&root).is_none());
 
-    // 0b. Unstarted old service on disk (missing `bots_version == 2`) blocks v1->v2 upgrade and
+    // 0b. Unstarted old service on disk (missing `bots_version == 2`) blocks v1->v3 upgrade and
     // is evicted so it is not kept cached.
     fs::write(&mode_file, "missing").unwrap();
     let err = store::save_bot_with(&root, &home, &new_specialist, Some(&quiescence)).unwrap_err();
     assert_eq!(err.status, 409);
-    assert!(err.message.contains("bots_version == 2"));
+    assert!(err.message.contains("bots_version == 3"));
     assert_eq!(
         fs::read_to_string(root.join("bots.json")).unwrap(),
         v1_before
     );
     assert!(crate::update::guard::read_active(&root).is_none());
-    fs::write(&mode_file, "2").unwrap();
+    fs::write(&mode_file, "3").unwrap();
 
-    // 1. Busy live connection blocks v1->v2 upgrade; bots.json stays v1, guard is cleared, no dir created.
+    // 1. Busy live connection blocks v1->v3 upgrade; bots.json stays v1, guard is cleared, no dir created.
     let conn_path = root
         .join("connections")
         .join(format!("{}-busy.json", std::process::id()));
@@ -1927,7 +1880,7 @@ fn phase2_accountless_create_and_v1_to_v2_quiescence_window() {
     assert!(crate::update::guard::read_active(&root).is_none());
     assert!(!home.join(".agentnave-bots/video-maker").exists());
 
-    // 2. Unverified / legacy connection (no recent checked_ms) also blocks v1->v2 upgrade.
+    // 2. Unverified / legacy connection (no recent checked_ms) also blocks v1->v3 upgrade.
     fs::write(
         &conn_path,
         json!({
@@ -1945,7 +1898,7 @@ fn phase2_accountless_create_and_v1_to_v2_quiescence_window() {
     );
     assert!(crate::update::guard::read_active(&root).is_none());
 
-    // 3. Existing `service_upgraded` guard blocks v1->v2 upgrade AND is NOT cleared.
+    // 3. Existing `service_upgraded` guard blocks v1->v3 upgrade AND is NOT cleared.
     fs::remove_file(&conn_path).unwrap();
     crate::update::guard::mark_service_upgraded(&root, "9.9.9", "1.19.1").unwrap();
     let err = store::save_bot_with(&root, &home, &new_specialist, Some(&quiescence)).unwrap_err();
@@ -1958,7 +1911,7 @@ fn phase2_accountless_create_and_v1_to_v2_quiescence_window() {
     crate::update::guard::clear(&root);
 
     // 4. Idle connection WITHOUT `bots_version == 2` (transitional old service or non-integer)
-    // blocks v1->v2 upgrade, while normal update preflight still accepts it!
+    // blocks v1->v3 upgrade, while normal update preflight still accepts it!
     for bad_activity in [
         json!({
             "checked_ms": future_ms,
@@ -1977,7 +1930,14 @@ fn phase2_accountless_create_and_v1_to_v2_quiescence_window() {
             "checked_ms": future_ms,
             "verified": true,
             "restart_safe": true,
-            "bots_version": "2",
+            "bots_version": "3",
+            "blockers": []
+        }),
+        json!({
+            "checked_ms": future_ms,
+            "verified": true,
+            "restart_safe": true,
+            "bots_version": 2,
             "blockers": []
         }),
     ] {
@@ -2010,7 +1970,7 @@ fn phase2_accountless_create_and_v1_to_v2_quiescence_window() {
         assert!(crate::update::guard::read_active(&root).is_none());
     }
 
-    // 5. Verified idle connection WITH strict integer `bots_version == 2` allows atomic v1->v2 upgrade.
+    // 5. Verified idle connection WITH strict integer `bots_version == 2` allows atomic v1->v3 upgrade.
     fs::write(
         &conn_path,
         json!({
@@ -2020,7 +1980,7 @@ fn phase2_accountless_create_and_v1_to_v2_quiescence_window() {
                 "checked_ms": future_ms,
                 "verified": true,
                 "restart_safe": true,
-                "bots_version": 2,
+                "bots_version": 3,
                 "blockers": []
             }
         })
@@ -2036,21 +1996,28 @@ fn phase2_accountless_create_and_v1_to_v2_quiescence_window() {
     assert!(crate::update::guard::read_active(&root).is_none());
 
     let doc: Value = serde_json::from_slice(&fs::read(root.join("bots.json")).unwrap()).unwrap();
-    assert_eq!(doc["version"], 2);
+    assert_eq!(doc["version"], 3);
+    assert_eq!(
+        doc["root"],
+        home.join(".agentnave-bots").display().to_string()
+    );
     assert_eq!(doc["bots"].as_array().unwrap().len(), 2);
+    // The legacy binding stays exactly as it was.
+    assert_eq!(doc["bots"][0]["account"], "gone");
+    assert!(!root.join(super::roots::MIGRATION_FILE).exists());
 
-    // 6. Deleting the v2 specialist keeps bots.json at v2 (never downgrades back to v1).
+    // 6. Deleting the specialist keeps bots.json at v3 (never downgrades).
     store::delete_bot(&root, &home, "video-maker", true).unwrap();
     let doc_after: Value =
         serde_json::from_slice(&fs::read(root.join("bots.json")).unwrap()).unwrap();
-    assert_eq!(doc_after["version"], 2);
+    assert_eq!(doc_after["version"], 3);
 
-    // 7. Future version v3 is rejected on read and never overwritten on write.
-    let v3_raw = json!({ "version": 3, "bots": [] }).to_string();
-    fs::write(root.join("bots.json"), &v3_raw).unwrap();
+    // 7. A future version is rejected on read and never overwritten on write.
+    let v4_raw = json!({ "version": 4, "root": "/srv/x", "bots": [] }).to_string();
+    fs::write(root.join("bots.json"), &v4_raw).unwrap();
     let err = store::save_bot_with(&root, &home, &new_specialist, Some(&quiescence)).unwrap_err();
     assert_eq!(err.status, 409);
-    assert_eq!(fs::read_to_string(root.join("bots.json")).unwrap(), v3_raw);
+    assert_eq!(fs::read_to_string(root.join("bots.json")).unwrap(), v4_raw);
     runtime.shutdown_now();
 }
 
@@ -2061,7 +2028,7 @@ fn phase2_provider_clear_or_change_without_persona_text_preserves_legacy_persona
     let root = temp.path().join("data");
     let home = temp.path().join("home");
     seed_clean_accounts(&root, &home);
-    let (fake_mcp, _) = write_fake_v2_mcp(temp.path(), "2");
+    let (fake_mcp, _) = write_fake_v2_mcp(temp.path(), "3");
     let runtime = BotRuntime::with_launcher(fake_mcp);
     let quiescence = store::UpgradeQuiescence {
         runtime: &runtime,
@@ -2343,7 +2310,9 @@ for line in sys.stdin:
         if name == "list_invocations":
             mode = open(MODE_PATH).read().strip()
             res = {{"restart_safe": True, "invocations": [], "blockers": []}}
-            if mode == "2":
+            if mode == "3":
+                res["bots_version"] = 3
+            elif mode == "2":
                 res["bots_version"] = 2
             elif mode == "str2":
                 res["bots_version"] = "2"
@@ -2422,10 +2391,10 @@ for line in sys.stdin:
         String::from_utf8_lossy(&bound_default.body)
     );
 
-    // 4b. Legacy-bound specialist upgraded to v2 with `skills` still allows seatless import
-    // (ADR-0153 D1: `has_valid_legacy_binding` does not depend on `is_v1_compatible`).
+    // 4b. A legacy-bound specialist with `skills` still allows seatless import
+    // (ADR-0153 D1: the legacy binding alone decides).
     let bound_skills_cfg = super::store::find_bot(&root, "bound-with-skills").unwrap();
-    assert!(!bound_skills_cfg.is_v1_compatible());
+    assert!(!bound_skills_cfg.skills.is_empty());
     assert!(super::store::has_valid_legacy_binding(
         &root,
         &bound_skills_cfg
@@ -2476,20 +2445,20 @@ for line in sys.stdin:
     assert!(runtime.update_preflight_blockers().is_empty());
 
     // 5. Private service capability check for bots.json v2:
-    // missing / "2" / 1 block `bots_v2_preflight_blockers` while normal `update_preflight_blockers` passes.
-    for mode in ["missing", "str2", "1"] {
+    // missing / "2" / 1 / 2 block `bots_format_preflight_blockers` while normal `update_preflight_blockers` passes.
+    for mode in ["missing", "str2", "1", "2"] {
         fs::write(&mode_file, mode).unwrap();
         assert!(runtime.update_preflight_blockers().is_empty());
-        let blockers = runtime.bots_v2_preflight_blockers(&root, None, None);
+        let blockers = runtime.bots_format_preflight_blockers(&root, None, None);
         assert_eq!(blockers.len(), 1, "mode={mode}");
-        assert_eq!(blockers[0].kind, "tray_service_unsupported_bots_v2");
+        assert_eq!(blockers[0].kind, "tray_service_unsupported_bots_format");
     }
 
-    // Strict integer `bots_version: 2` passes!
-    fs::write(&mode_file, "2").unwrap();
+    // Strict integer `bots_version: 3` passes!
+    fs::write(&mode_file, "3").unwrap();
     assert!(
         runtime
-            .bots_v2_preflight_blockers(&root, None, None)
+            .bots_format_preflight_blockers(&root, None, None)
             .is_empty()
     );
 
@@ -2524,7 +2493,7 @@ fn phase2_ephemeral_probe_isolates_cache_and_shared_client_survives_probe_timeou
     let mode_file = temp.path().join("probe_mode.txt");
     let log_file = temp.path().join("probe_events.log");
     let release_wait_file = temp.path().join("release_wait.txt");
-    fs::write(&mode_file, "2").unwrap();
+    fs::write(&mode_file, "3").unwrap();
     let fake_mcp = temp.path().join("fake_lifecycle_mcp.py");
     let mode_json = serde_json::to_string(&mode_file.display().to_string()).unwrap();
     let log_json = serde_json::to_string(&log_file.display().to_string()).unwrap();
@@ -2572,8 +2541,8 @@ def handle(msg):
             send({{"jsonrpc": "2.0", "id": mid, "result": {{"isError": True, "content": [{{"type": "text", "text": "probe failed"}}]}}}})
             return
         res = {{"restart_safe": True, "invocations": [], "blockers": []}}
-        if mode == "2":
-            res["bots_version"] = 2
+        if mode == "3":
+            res["bots_version"] = 3
         elif mode == "1":
             res["bots_version"] = 1
         send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": res}}}})
@@ -2613,23 +2582,23 @@ log(f"eof_clean_exit:{{os.getpid()}}")
     assert!(!runtime.has_live_shared_client());
     assert!(
         runtime
-            .bots_v2_preflight_blockers(&root, None, None)
+            .bots_format_preflight_blockers(&root, None, None)
             .is_empty()
     );
     assert!(!runtime.has_live_shared_client());
     assert_eq!(runtime.active_probe_count(), 0);
 
     fs::write(&mode_file, "1").unwrap();
-    let old_blockers = runtime.bots_v2_preflight_blockers(&root, None, None);
+    let old_blockers = runtime.bots_format_preflight_blockers(&root, None, None);
     assert_eq!(old_blockers.len(), 1);
-    assert_eq!(old_blockers[0].kind, "tray_service_unsupported_bots_v2");
+    assert_eq!(old_blockers[0].kind, "tray_service_unsupported_bots_format");
     assert!(!runtime.has_live_shared_client());
     assert_eq!(runtime.active_probe_count(), 0);
 
     // Only dedicated timeout checks use a short budget (against a 5s reliable hang in fake_mcp).
     runtime.set_probe_timeout(Duration::from_millis(250));
     fs::write(&mode_file, "hang").unwrap();
-    let timeout_blockers = runtime.bots_v2_preflight_blockers(&root, None, None);
+    let timeout_blockers = runtime.bots_format_preflight_blockers(&root, None, None);
     assert_eq!(timeout_blockers.len(), 1);
     assert_eq!(timeout_blockers[0].kind, "tray_service_unverified");
     assert!(!runtime.has_live_shared_client());
@@ -2638,7 +2607,7 @@ log(f"eof_clean_exit:{{os.getpid()}}")
     // F3/D3: Hung `initialize` handshake is bounded by `probe_timeout` (not 30s) and reaps child.
     fs::write(&mode_file, "hang_init").unwrap();
     let init_started = Instant::now();
-    let init_timeout_blockers = runtime.bots_v2_preflight_blockers(&root, None, None);
+    let init_timeout_blockers = runtime.bots_format_preflight_blockers(&root, None, None);
     assert_eq!(init_timeout_blockers.len(), 1);
     assert_eq!(init_timeout_blockers[0].kind, "tray_service_unverified");
     assert!(
@@ -2651,7 +2620,7 @@ log(f"eof_clean_exit:{{os.getpid()}}")
 
     // C1: During an active `draining` guard, new profile saves and memory imports are blocked (409)
     // and never cold-spawn a shared client.
-    fs::write(&mode_file, "2").unwrap();
+    fs::write(&mode_file, "3").unwrap();
     let ctx = test_ctx(&root, &home, &runtime);
     let drain_guard = crate::update::guard::enter_format_upgrade(&root, "1.19.1").unwrap();
     let blocked_profile = request_with(
@@ -2738,7 +2707,7 @@ log(f"eof_clean_exit:{{os.getpid()}}")
     for (mode, expected_kind) in [
         ("hang", "tray_service_unverified"),
         ("error", "tray_service_unverified"),
-        ("1", "tray_service_unsupported_bots_v2"),
+        ("1", "tray_service_unsupported_bots_format"),
     ] {
         runtime.set_probe_timeout(if mode == "hang" {
             Duration::from_millis(250)
@@ -2746,7 +2715,7 @@ log(f"eof_clean_exit:{{os.getpid()}}")
             Duration::from_secs(5)
         });
         fs::write(&mode_file, mode).unwrap();
-        let blockers = runtime.bots_v2_preflight_blockers(&root, None, None);
+        let blockers = runtime.bots_format_preflight_blockers(&root, None, None);
         assert!(
             blockers.iter().any(|b| b.kind == expected_kind),
             "mode={mode}, blockers={blockers:?}"
@@ -2787,10 +2756,10 @@ log(f"eof_clean_exit:{{os.getpid()}}")
     // reclaims the old shared client WITHOUT setting `stopping`, so switching to v2 recovers!
     assert!(runtime.recycle_idle_client());
     assert!(!runtime.has_live_shared_client());
-    fs::write(&mode_file, "2").unwrap();
+    fs::write(&mode_file, "3").unwrap();
     assert!(
         runtime
-            .bots_v2_preflight_blockers(&root, None, None)
+            .bots_format_preflight_blockers(&root, None, None)
             .is_empty()
     );
     let save_after_recycle = request_with(
@@ -3048,7 +3017,7 @@ fn phase3_save_skills_omit_preserves_empty_clears_and_v1_upgrade_uses_quiescence
     let runtime = BotRuntime::default();
     let ctx = test_ctx(&root, &home, &runtime);
 
-    // Create a v1 bound bot without skills -> stays v1 and omits `skills` on disk.
+    // Create a bound bot without skills on v3: `skills` is omitted on disk.
     let created = post(
         &ctx,
         "/app/bots/save",
@@ -3063,12 +3032,17 @@ fn phase3_save_skills_omit_preserves_empty_clears_and_v1_upgrade_uses_quiescence
         }),
     );
     assert_eq!(created.status, 200);
-    let raw_v1: Value =
+    let raw_v3: Value =
         serde_json::from_str(&fs::read_to_string(root.join("bots.json")).unwrap()).unwrap();
-    assert_eq!(raw_v1["version"], 1);
-    assert!(raw_v1["bots"][0].get("skills").is_none());
+    assert_eq!(raw_v3["version"], 3);
+    assert!(raw_v3["bots"][0].get("skills").is_none());
 
-    // First non-empty skills triggers v1->v2 quiescence guard: without a capable launcher/check it blocks.
+    // On a v1 file any save needs the quiescence window first: without a capable check it blocks
+    // and leaves the file as it was.
+    let mut v1 = raw_v3.clone();
+    v1["version"] = json!(1);
+    v1.as_object_mut().unwrap().remove("root");
+    fs::write(root.join("bots.json"), v1.to_string()).unwrap();
     let blocked = super::store::save_bot_with(
         &root,
         &home,
@@ -3083,16 +3057,11 @@ fn phase3_save_skills_omit_preserves_empty_clears_and_v1_upgrade_uses_quiescence
     );
     assert!(blocked.is_err());
     assert_eq!(blocked.unwrap_err().status, 409);
-
-    // Upgrade to v2 via explicit v2 file and verify omit vs [] semantics + references isolation.
-    let mut doc: Value =
-        serde_json::from_str(&fs::read_to_string(root.join("bots.json")).unwrap()).unwrap();
-    doc["version"] = json!(2);
-    fs::write(
-        root.join("bots.json"),
-        serde_json::to_string_pretty(&doc).unwrap(),
-    )
-    .unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join("bots.json")).unwrap(),
+        v1.to_string()
+    );
+    fs::write(root.join("bots.json"), raw_v3.to_string()).unwrap();
 
     let with_skills = post(
         &ctx,
@@ -3320,4 +3289,139 @@ fn phase3_skill_picker_and_relink_routes_validate_roots_files_and_escapes() {
         super::skills::clean_root_string(r"C:\Users\tim\skills\"),
         r"C:\Users\tim\skills"
     );
+}
+
+#[test]
+fn phase4_v3_validation_and_scoped_memory_overview_and_recall() {
+    use sha2::{Digest, Sha256};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    let bots_root = home.join(".agentnave-bots");
+
+    // C2: v3 rejects `"dir": null` just like the Python service.
+    let v3_null_dir = json!({
+        "version": 3,
+        "root": bots_root,
+        "bots": [{
+            "id": "alpha",
+            "description": "a",
+            "dir": null
+        }]
+    })
+    .to_string();
+    let err = super::validate(&v3_null_dir).unwrap_err();
+    assert!(err.contains("dir is not allowed in bots.json v3"), "{err}");
+
+    // C1: v3 overview returns bots_version/methods_sha/methods/projects (no project observations),
+    // and recall returns method + legacy only, never project logs.
+    seed_v3(&root, &home, json!([{"id": "alpha", "description": "a"}]));
+    let bot_dir = bots_root.join("alpha");
+    fs::create_dir_all(bot_dir.join("logs")).unwrap();
+    let methods_body =
+        "- [2026-12-20] [m-1234abcd] [from:p-a/f-1] [evidence:pr-9] Use rust fmt before push\n";
+    fs::write(bot_dir.join("methods.md"), methods_body).unwrap();
+    fs::write(
+        bot_dir.join("logs/2026-12.md"),
+        "- [2026-12-10] [f-00000001] Legacy rust note\n",
+    )
+    .unwrap();
+    let identity = "/repo/.git";
+    let key = format!(
+        "p-{}",
+        &format!("{:x}", Sha256::digest(identity.as_bytes()))[..24]
+    );
+    fs::create_dir_all(bot_dir.join("projects").join(&key).join("logs")).unwrap();
+    fs::write(
+        bot_dir.join("projects").join(&key).join("PROJECT.json"),
+        json!({"identity": identity, "root": "/repo"}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        bot_dir.join("projects").join(&key).join("logs/2026-12.md"),
+        "- [2026-12-25] [f-99999999] [src:task] Secret project rust observation\n",
+    )
+    .unwrap();
+    // Mismatched project key is ignored.
+    let bogus_key = "p-000000000000000000000000";
+    fs::create_dir_all(bot_dir.join("projects").join(bogus_key)).unwrap();
+    fs::write(
+        bot_dir
+            .join("projects")
+            .join(bogus_key)
+            .join("PROJECT.json"),
+        json!({"identity": "/other/.git", "root": "/other"}).to_string(),
+    )
+    .unwrap();
+
+    let overview = store::read_memory_overview(&root, &home, "alpha").unwrap();
+    assert_eq!(overview["bots_version"], 3);
+    assert_eq!(
+        overview["methods_sha"],
+        format!("{:x}", Sha256::digest(methods_body.as_bytes()))
+    );
+    let methods = overview["methods"].as_array().unwrap();
+    assert_eq!(methods.len(), 1);
+    assert_eq!(methods[0]["method_id"], "m-1234abcd");
+    assert_eq!(methods[0]["sources"], json!(["p-a/f-1"]));
+    assert_eq!(methods[0]["evidence"], "pr-9");
+    let projects = overview["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 1);
+    assert_eq!(
+        projects[0],
+        json!({"key": key, "identity": identity, "root": "/repo"})
+    );
+    assert!(
+        !overview
+            .to_string()
+            .contains("Secret project rust observation")
+    );
+
+    let hits = store::recall_local(&root, &home, "alpha", "rust", 10).unwrap();
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0]["scope"], "method");
+    assert_eq!(hits[0]["date"], "2026-12-20");
+    assert!(hits[0].get("fact_id").is_none());
+    assert_eq!(hits[1]["scope"], "legacy");
+    assert_eq!(hits[1]["date"], "2026-12-10");
+    assert_eq!(hits[1]["fact_id"], "f-00000001");
+
+    // v3 read paths refuse when the specialist root overlaps the general memory root.
+    fs::write(
+        root.join("settings.json"),
+        json!({"version": 1, "memory": {"root": bots_root, "apps": {}}}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        store::read_memory_overview(&root, &home, "alpha")
+            .unwrap_err()
+            .status,
+        409
+    );
+    assert_eq!(
+        store::recall_local(&root, &home, "alpha", "rust", 10)
+            .unwrap_err()
+            .status,
+        409
+    );
+
+    // v2 recall uses `"private"` scope and overview omits v3-only fields.
+    fs::remove_file(root.join("settings.json")).unwrap();
+    fs::write(
+        root.join("bots.json"),
+        json!({
+            "version": 2,
+            "bots": [{"id": "alpha", "description": "a", "dir": bot_dir}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let v2_overview = store::read_memory_overview(&root, &home, "alpha").unwrap();
+    assert_eq!(v2_overview["bots_version"], 2);
+    assert!(v2_overview.get("methods").is_none() && v2_overview.get("projects").is_none());
+    let v2_hits = store::recall_local(&root, &home, "alpha", "rust", 10).unwrap();
+    assert_eq!(v2_hits.len(), 1);
+    assert_eq!(v2_hits[0]["scope"], "private");
+    assert_eq!(v2_hits[0]["fact_id"], "f-00000001");
 }

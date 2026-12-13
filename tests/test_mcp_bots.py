@@ -15,6 +15,8 @@ from mcp.client import Client
 from agentnave import mcp_runtime, t3
 from agentnave.adapters.base import AdapterHooks
 from agentnave.bot_memory import list_log_facts
+from agentnave.bot_projects import Observation, read_project_observations, resolve_project
+from agentnave.bots import read_bots
 from agentnave.core import SUBAGENT_INSTRUCTIONS, TASK_SEPARATOR
 from agentnave.host import Host
 from agentnave.mcp_server import mcp
@@ -109,12 +111,32 @@ def _install_bot_fake_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     return trace_file
 
 
+def _git_init(work_dir: Path) -> None:
+    subprocess.run(["git", "init", "-b", "main"], cwd=work_dir, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=work_dir, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=work_dir, check=True)
+    (work_dir / "a.txt").write_text("hello\n", encoding="utf-8")
+    subprocess.run(["git", "add", "a.txt"], cwd=work_dir, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=work_dir, check=True, capture_output=True)
+
+
+def _project_facts(bots_root: Path, bot_id: str, work_dir: Path) -> list[Observation]:
+    """Observations a v3 specialist recorded for the project work_dir belongs to."""
+    scope = resolve_project(work_dir)
+    assert scope is not None
+    document = read_bots(bots_root.parent / "data")
+    assert document is not None
+    bot = next(item for item in document.bots if item.id == bot_id)
+    return read_project_observations(bot, scope.key)
+
+
 def _setup_bots_fixture(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     *,
     clean_account: bool = True,
     with_rooms: bool = True,
+    bots_version: int = 1,
 ) -> tuple[Path, Path, Path, Path]:
     data_dir = tmp_path / "data"
     data_dir.mkdir()
@@ -156,8 +178,9 @@ def _setup_bots_fixture(
     (beta_dir / "CLAUDE.md").write_text("BETA_PERSONA: 专注运营文案。", encoding="utf-8")
     (alpha_dir / "PROFILE.md").write_text("- 输出先给结论\n", encoding="utf-8")
 
-    bots_doc = {
-        "version": 1,
+    bots_doc: dict[str, Any] = {
+        "version": bots_version,
+        **({"root": str(bots_root)} if bots_version >= 3 else {}),
         "bots": [
             {
                 "id": "alpha",
@@ -455,14 +478,9 @@ async def test_start_bot_e2e_context_memory_resume_and_isolation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     trace_file = _install_bot_fake_claude(tmp_path, monkeypatch)
-    _, bots_root, clean_dir, work_dir = _setup_bots_fixture(tmp_path, monkeypatch)
-    # Initialize git repo in work_dir so write-task auto-isolation can run.
-    subprocess.run(["git", "init", "-b", "main"], cwd=work_dir, check=True, capture_output=True)
-    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=work_dir, check=True)
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=work_dir, check=True)
-    (work_dir / "a.txt").write_text("hello\n", encoding="utf-8")
-    subprocess.run(["git", "add", "a.txt"], cwd=work_dir, check=True)
-    subprocess.run(["git", "commit", "-m", "init"], cwd=work_dir, check=True, capture_output=True)
+    _, bots_root, clean_dir, work_dir = _setup_bots_fixture(tmp_path, monkeypatch, bots_version=3)
+    # A Git repository: write-task auto-isolation can run and v3 experience has a project.
+    _git_init(work_dir)
 
     async with Client(mcp) as client:
         # 1) Dispatch alpha (even though HOST is claude and EXCLUDED_PROVIDERS has claude).
@@ -503,13 +521,17 @@ async def test_start_bot_e2e_context_memory_resume_and_isolation(
             "用户每周五看周报" not in traces[0]["head"] and "<user_memory>" not in traces[0]["head"]
         )
         assert "not a conversation with me" in traces[0]["head"]
-        assert "输出先给结论" in traces[0]["head"]
+        # v3: the legacy PROFILE.md stays out of the context; it is kept for lookup only.
+        assert "输出先给结论" not in traces[0]["head"]
         assert "recall-memory" in traces[0]["head"]
 
-        # Verify private log written at once, `[全局]` lines ignored, secret blocked.
-        alpha_facts = list_log_facts(bots_root / "alpha")
+        # The project's observation is written at once with its source; `[全局]` lines are
+        # ignored, the secret is blocked, and nothing lands in the unscoped legacy logs.
+        alpha_facts = _project_facts(bots_root, "alpha", work_dir)
         assert any("uv 管理环境" in f["text"] for f in alpha_facts)
+        assert all(f["source"].startswith("task:") for f in alpha_facts)
         assert not any("sk-supersecret" in f["text"] for f in alpha_facts)
+        assert list_log_facts(bots_root / "alpha") == []
         assert not (tmp_path / ".agentnave-memory" / "inbox.md").exists()
         assert not (bots_root / "alpha" / "pending.json").exists()
 
@@ -525,7 +547,9 @@ async def test_start_bot_e2e_context_memory_resume_and_isolation(
             },
         )
         assert not fail_res.is_error
-        assert not any("失败不应写入" in f["text"] for f in list_log_facts(bots_root / "alpha"))
+        assert not any(
+            "失败不应写入" in f["text"] for f in _project_facts(bots_root, "alpha", work_dir)
+        )
 
         # 3) Same bot resumes session_id (omitting cwd); another bot on same clean account is refused.
         resume_ok = await client.call_tool(
@@ -597,7 +621,8 @@ async def test_queued_continuation_preserves_bot_identity_and_memory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _install_bot_fake_claude(tmp_path, monkeypatch)
-    data_dir, bots_root, _, work_dir = _setup_bots_fixture(tmp_path, monkeypatch)
+    data_dir, bots_root, _, work_dir = _setup_bots_fixture(tmp_path, monkeypatch, bots_version=3)
+    _git_init(work_dir)
     (data_dir / "t3-seats.json").write_text(
         json.dumps(
             {
@@ -680,8 +705,8 @@ async def test_queued_continuation_preserves_bot_identity_and_memory(
         assert update2["status"] == "succeeded"
         assert update2["bot"] == "alpha"
 
-        # A queued continuation still settles memories into alpha's logs, and no global line.
-        assert any("uv 管理环境" in f["text"] for f in list_log_facts(bots_root / "alpha"))
+        # A queued continuation settles memories into the same project, and no global line.
+        assert any("uv 管理环境" in f["text"] for f in _project_facts(bots_root, "alpha", work_dir))
         assert not (tmp_path / ".agentnave-memory" / "inbox.md").exists()
 
         # Subsequent beta resume of the continued session_id must still be blocked.
@@ -1025,7 +1050,7 @@ async def test_bot_memory_actions_and_legacy_room_read_only_retention(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _install_bot_fake_claude(tmp_path, monkeypatch)
-    data_dir, bots_root, _, work_dir = _setup_bots_fixture(tmp_path, monkeypatch)
+    data_dir, bots_root, _, work_dir = _setup_bots_fixture(tmp_path, monkeypatch, bots_version=3)
     room_id, _round_id, tree_id, interrupted_id = _seed_legacy_room_and_delegation_data(
         data_dir, work_dir, bots_root
     )
@@ -1197,7 +1222,7 @@ async def test_run_bot_room_removed_and_legacy_room_blocked_from_meetings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     trace_file = _install_bot_fake_claude(tmp_path, monkeypatch)
-    data_dir, bots_root, _, work_dir = _setup_bots_fixture(tmp_path, monkeypatch)
+    data_dir, bots_root, _, work_dir = _setup_bots_fixture(tmp_path, monkeypatch, bots_version=3)
     room_id, round_id, _tree_id, _interrupted_id = _seed_legacy_room_and_delegation_data(
         data_dir, work_dir, bots_root
     )
@@ -1282,7 +1307,7 @@ async def test_start_bot_rejects_legacy_room_session_and_snapshots_bot_dir_mid_r
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _install_bot_fake_claude(tmp_path, monkeypatch)
-    data_dir, bots_root, _, work_dir = _setup_bots_fixture(tmp_path, monkeypatch)
+    data_dir, bots_root, _, work_dir = _setup_bots_fixture(tmp_path, monkeypatch, bots_version=3)
     _seed_legacy_room_and_delegation_data(data_dir, work_dir, bots_root)
 
     async with Client(mcp) as client:
@@ -1304,6 +1329,8 @@ async def test_start_bot_rejects_legacy_room_session_and_snapshots_bot_dir_mid_r
         # Moving the memory root while a turn is running leaves the Bot's home where it is.
         relocated = tmp_path / "relocated"
         relocated.mkdir()
+        _git_init(work_dir)
+        assert resolve_project(work_dir) is not None
         launch_facts = list_log_facts(bots_root / "alpha")
         started = await client.call_tool(
             "start_bot",
@@ -1328,7 +1355,7 @@ async def test_start_bot_rejects_legacy_room_session_and_snapshots_bot_dir_mid_r
             ).structured_content
         )
         assert _payload(waited["updates"][0])["status"] == "succeeded"
-        after_move = list_log_facts(bots_root / "alpha")
+        after_move = _project_facts(bots_root, "alpha", work_dir)
         assert launch_facts == [] and any("uv 管理环境" in f["text"] for f in after_move)
         assert list(relocated.iterdir()) == []
 

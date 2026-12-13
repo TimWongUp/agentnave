@@ -49,9 +49,14 @@ fn get_state(data_root: &Path, host_state: &Mutex<Option<Hosts>>) -> Response {
         }
     }
     let legacy_clean_permissions = super::clean::legacy_permission_warnings(data_root, &home);
+    let bots = crate::bots::store::read_bots(data_root);
     Response::json(&json!({
         "root": root,
         "configured_root": configured_root,
+        "bots_root": crate::bots::roots::current_root(data_root, &home),
+        "bots_version": bots.as_ref().map(|file| file.version).ok(),
+        "bots_error": bots.err().map(|err| err.message),
+        "bots_migration": crate::bots::roots::blocking_message(data_root),
         "apps": Value::Object(merged),
         "bosses": bosses,
         "legacy_clean_permissions": legacy_clean_permissions,
@@ -91,6 +96,8 @@ fn relocate_root(data_root: &Path, host_state: &Mutex<Option<Hosts>>, payload: &
     };
 
     let outcome = {
+        // Root changes take the Bot store lock first (see `bots::store::writing`).
+        let _roots = crate::bots::store::writing();
         let _lock = super::sync_lock();
         match super::relocate::relocate(data_root, &home, target) {
             Ok(outcome) => outcome,

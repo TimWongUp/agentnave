@@ -450,6 +450,26 @@ pub fn save(root: &Path, document: &Value) -> Result<(), String> {
     save_with_home(root, document, dirs::home_dir().as_deref())
 }
 
+/// A changed general-memory root never shares or nests with the specialist root or a Bot home
+/// (ADR-0153); an unchanged one is kept as the user chose it.
+fn check_memory_root_clear_of_specialists(
+    root: &Path,
+    document: &Value,
+    home: Option<&Path>,
+) -> Result<(), String> {
+    let Some(memory) = document.get("memory") else {
+        return Ok(());
+    };
+    let home = home.map_or_else(|| dirs::home_dir().unwrap_or_default(), Path::to_path_buf);
+    let next = memory["root"]
+        .as_str()
+        .map_or_else(|| crate::memory::default_root(&home), PathBuf::from);
+    if next == crate::memory::effective_root(root, &home) {
+        return Ok(());
+    }
+    crate::bots::roots::check_clear_of_specialists(root, &home, &next)
+}
+
 pub(crate) fn save_with_home(
     root: &Path,
     document: &Value,
@@ -457,6 +477,7 @@ pub(crate) fn save_with_home(
 ) -> Result<(), String> {
     let given = document.as_object().ok_or("设置必须为 JSON 对象")?;
     validate_for_save_with_home(document, home)?;
+    check_memory_root_clear_of_specialists(root, document, home)?;
     let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let mut merged = fs::read(root.join(FILE))
         .ok()
@@ -533,7 +554,15 @@ pub(crate) fn request_with_home(
             root,
             &payload,
             |doc| validate_for_save_with_home(doc, home),
-            |root, doc| save_with_home(root, doc, home),
+            |root, doc| {
+                // A save that may change the general memory root is a root change: it runs under
+                // the Bot store lock (see `bots::store::writing`).
+                let _roots = doc
+                    .get("memory")
+                    .is_some()
+                    .then(crate::bots::store::writing);
+                save_with_home(root, doc, home)
+            },
         )
     })
 }
