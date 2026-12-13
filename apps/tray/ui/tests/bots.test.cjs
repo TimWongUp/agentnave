@@ -656,9 +656,10 @@ test("phase 6 onboarding path: fresh install hides technical fields, routes stra
   assert.equal(page.$("dialog .bot-id-error").hidden, true);
 
   await page.click(".bot-dialog-ok");
-  // Prompt appears, duplicate status line hides, and direct client buttons target installed CLIs.
+  // Prompt appears, duplicate status line and header clean-entry button hide, and direct client buttons target installed CLIs.
   assert.equal(page.$(".bot-env-prompt").hidden, false);
   assert.equal(page.$(".bot-env-status").hidden, true);
+  assert.equal(page.$(".bot-clean-entry").hidden, true);
   assert.equal(page.$('.bot-env-prompt [data-provider="claude"]').textContent, "去配置 Claude Code");
   assert.equal(page.$('.bot-env-prompt [data-provider="codex"]').textContent, "去配置 Codex");
   await page.click('.bot-env-prompt [data-provider="codex"]');
@@ -668,10 +669,11 @@ test("phase 6 onboarding path: fresh install hides technical fields, routes stra
   assert.equal(page.$('.bot-card[data-bot="video-editor"] .bot-id-tag'), null);
   assert.doesNotMatch(page.$('.bot-card[data-bot="video-editor"] .bot-meta').textContent, /工位/);
 
-  // Skipping hides the prompt, restores the status line, and creating a 2nd specialist does not re-nag.
+  // Skipping hides the prompt, restores the status line and header entry, and creating a 2nd specialist does not re-nag.
   await page.click(".bot-env-skip");
   assert.equal(page.$(".bot-env-prompt").hidden, true);
   assert.equal(page.$(".bot-env-status").hidden, false);
+  assert.equal(page.$(".bot-clean-entry").hidden, false);
 
   await page.click(".bot-new");
   page.$("dialog [name=name]").type("文档编辑");
@@ -701,8 +703,12 @@ test("phase 6 existing environment reuse & legacy specialist preservation", asyn
     },
   });
 
-  // Existing environment explicitly states reuse and never equates registered with signed in.
+  // Existing environment explicitly states reuse, offers a daily manage link, and never equates registered with signed in.
+  const managedJumps = [];
+  page.context.AN.settings.openClientEnvironment = (provider) => managedJumps.push(provider);
   assert.match(page.$(".bot-env-status").textContent, /已登记不代表已登录，可复用于多位员工/);
+  await page.click(".bot-env-manage");
+  assert.deepEqual(managedJumps, ["claude"]);
   assert.match(page.$('.bot-card[data-bot="legacy-rev"] .bot-meta').textContent, /沿用旧绑定/);
 
   // Editing legacy specialist keeps legacy_source inside collapsed Advanced without forcing migration.
@@ -719,4 +725,34 @@ test("phase 6 existing environment reuse & legacy specialist preservation", asyn
   await page.click(".bot-dialog-ok");
   assert.equal(page.$(".bot-env-prompt").hidden, true);
   assert.equal(savedBots.length, 2);
+});
+
+test("phase 6 specialist root upgrade notice and migration block do not duplicate alerts", async () => {
+  let state = botsView({
+    bots_version: 2,
+    bots_migration: null,
+    bots: [bot("designer", "设计师", {
+      provider: null, account: null, model: null,
+      skills: [{ root: "/skills", path: "ui/SKILL.md" }],
+      skill_statuses: [{ root: "/skills", path: "ui/SKILL.md", ok: false, status: "missing_file", reason: "文件缺失" }],
+    })],
+  });
+  const page = await settings({ "/app/bots": () => state });
+
+  // Old format (< v3) shows one concise upgrade note while keeping controls usable.
+  assert.match(page.$(".bot-upgrade-note").textContent, /v2.*v3/);
+  assert.equal(page.$(".bot-migration-alert"), null);
+  assert.equal(page.$(".bot-new").disabled, false);
+  assert.equal(page.$('.bot-card[data-bot="designer"] .bot-edit').disabled, false);
+  assert.equal(page.$('.bot-card[data-bot="designer"] .bot-relink-open').disabled, false);
+
+  // Active migration replaces the upgrade note (no duplicate) and disables write controls.
+  state = { ...state, bots_migration: "专业员工根目录正在迁移，暂不可修改" };
+  await page.api.load();
+  assert.equal(page.$(".bot-upgrade-note"), null);
+  assert.match(page.$(".bot-migration-alert").textContent, /正在迁移/);
+  assert.equal(page.$(".bot-new").disabled, true);
+  assert.equal(page.$('.bot-card[data-bot="designer"] .bot-edit').disabled, true);
+  assert.equal(page.$('.bot-card[data-bot="designer"] .bot-delete').disabled, true);
+  assert.equal(page.$('.bot-card[data-bot="designer"] .bot-relink-open').disabled, true);
 });

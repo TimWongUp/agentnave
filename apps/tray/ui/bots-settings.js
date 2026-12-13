@@ -251,13 +251,17 @@
     if (hasAmbiguity) {
       parts.push(L("同源存在多个独立环境，派发前需明确指定", "Multiple clean environments share a source; specify one explicitly when dispatching"));
     }
-    view.envStatus.textContent = parts.join(" · ");
+    view.envStatus.replaceChildren(
+      h("span", {}, parts.join(" · ")),
+      button(L("管理 ›", "Manage ›"), () => openClientEnv(clean[0].provider), {}, ".bot-env-manage"),
+    );
     view.envStatus.hidden = false;
   }
 
   function renderEnvPrompt() {
     const visible = showSetupPrompt && !(data.clean_accounts || []).length;
     view.envPrompt.hidden = !visible;
+    view.cleanEntry.hidden = (data.clean_accounts || []).length > 0 || visible;
     if (!visible) {
       view.envPrompt.replaceChildren();
       return;
@@ -291,12 +295,20 @@
   function render() {
     const errors = [data.bots_error, data.rooms_error].filter(Boolean)
       .map((message) => h("div.s-alert.is-bad", {}, h("div.s-alert-body", {}, message)));
+    const migration = typeof data.bots_migration === "string" && data.bots_migration
+      ? [h("div.s-alert.is-warn.bot-migration-alert", {}, h("div.s-alert-body", {}, data.bots_migration))]
+      : [];
+    const upgradeNote = !data.bots_error && !migration.length && Number.isInteger(data.bots_version) && data.bots_version < 3
+      ? [h("div.s-alert.is-warn.bot-upgrade-note", {}, h("div.s-alert-body", {}, L(
+        `当前专业员工配置仍是旧格式（v${data.bots_version}）；保存员工或前往「通用记忆」更换目录时将由托盘自动升到 v3，之后旧版应用不能再写入员工经验。`,
+        `Specialist settings still use the old format (v${data.bots_version}). Saving a specialist or changing the folder under General memory upgrades to v3; older app versions can no longer write specialist experience afterwards.`,
+      )))]
+      : [];
     const legacyPerms = (data.legacy_clean_permissions || []).map((item) =>
       h("div.s-alert.is-warn.bot-legacy-perm", { "data-account": item.account_id },
         h("div.s-alert-body", {}, item.message)));
-    view.alerts.replaceChildren(...errors, ...legacyPerms);
-    view.cleanEntry.hidden = data.clean_accounts.length > 0;
-    view.newBot.disabled = Boolean(data.bots_error);
+    view.alerts.replaceChildren(...errors, ...migration, ...upgradeNote, ...legacyPerms);
+    view.newBot.disabled = Boolean(data.bots_error || migration.length);
     renderEnvPrompt();
     renderEnvStatus();
 
@@ -377,6 +389,12 @@
       metaParts.push(h("span.is-warn", {}, L("目录缺失", "Folder missing")));
     }
 
+    const migrationBlocked = Boolean(typeof data.bots_migration === "string" && data.bots_migration);
+    const editBtn = iconButton("edit", L("编辑", "Edit"), () => botForm(bot), ".bot-edit");
+    const deleteBtn = iconButton("trash", L("删除", "Delete"), () => deleteBot(bot), ".danger.bot-delete");
+    editBtn.disabled = migrationBlocked;
+    deleteBtn.disabled = migrationBlocked;
+
     return h("article.bot-row.bot-card", { "data-bot": bot.id },
       avatarOf(bot),
       h("div.bot-row-main", {},
@@ -385,10 +403,10 @@
         h("p.bot-desc", { title: bot.description }, bot.description),
         h("p.bot-meta", {}, ...metaParts.flatMap((node, idx) => (idx ? [h("span.bot-sep", { "aria-hidden": "true" }, "·"), node] : [node])))),
       h("div.bot-row-actions", {},
-        hasMissingSkills && button(L("重联技能", "Relink skills"), () => botForm(bot, { focusSkills: true }), {}, ".bot-relink-open"),
+        hasMissingSkills && button(L("重联技能", "Relink skills"), () => botForm(bot, { focusSkills: true }), { disabled: migrationBlocked }, ".bot-relink-open"),
         button(L("记忆", "Memory"), () => showMemory(bot.id, true), {}, ".ghost.bot-open-memory"),
-        iconButton("edit", L("编辑", "Edit"), () => botForm(bot), ".bot-edit"),
-        iconButton("trash", L("删除", "Delete"), () => deleteBot(bot), ".danger.bot-delete")));
+        editBtn,
+        deleteBtn));
   }
 
   function stewardRow(bot) {

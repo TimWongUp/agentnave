@@ -3,7 +3,10 @@
 .bot-group-head > .s-title { margin: 0 auto 0 2px; }
 .bot-group-head button { height: 28px; padding: 0 12px; font-size: 13px; }
 .bot-jobs:empty { display: none; }
-.bot-env-status { margin: 0 0 12px; font-size: 13px; line-height: 20px; }
+.bot-env-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 0 0 12px; font-size: 13px; line-height: 20px; }
+.bot-env-status[hidden] { display: none; }
+.bot-env-manage { padding: 0; border: 0; background: transparent; color: var(--task); font-size: 12.5px; line-height: inherit; cursor: pointer; }
+.bot-env-manage:hover { text-decoration: underline; }
 .bot-env-prompt { margin: 0 0 12px; }
 .bot-env-prompt-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: none; }
 
