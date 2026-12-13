@@ -11,6 +11,8 @@ fn read_doc(root: &Path) -> Value {
     serde_json::from_slice(&fs::read(root.join("bots.json")).unwrap()).unwrap()
 }
 
+/// A pre-v3 entry with its own `dir`; only the Unix-only move tests (fake service) use it.
+#[cfg(unix)]
 fn legacy(id: &str, dir: &Path) -> Value {
     json!({"id": id, "description": format!("旧 {id}"), "provider": "claude",
         "account": "a1", "model": "sonnet", "dir": dir})
@@ -316,7 +318,7 @@ fn an_interrupted_move_is_settled_on_restart_or_kept_when_unverifiable() {
     fs::create_dir_all(old_root.join("alpha")).unwrap();
     let target = temp.path().join("new-root");
     fs::create_dir_all(target.join("alpha")).unwrap();
-    fs::write(target.join("alpha/PROFILE.md"), "半截复制").unwrap();
+    fs::write(target.join("alpha").join("PROFILE.md"), "半截复制").unwrap();
     seed_v3(&root, &home, json!([{"id": "alpha", "description": "a"}]));
     let source = old_root.display().to_string();
     let target_raw = target.display().to_string();
@@ -342,14 +344,14 @@ fn an_interrupted_move_is_settled_on_restart_or_kept_when_unverifiable() {
 
     // Committed: `bots.json` already names the target, so the copy is kept.
     fs::create_dir_all(target.join("alpha")).unwrap();
-    fs::write(target.join("alpha/PROFILE.md"), "已切换").unwrap();
+    fs::write(target.join("alpha").join("PROFILE.md"), "已切换").unwrap();
     let mut doc = read_doc(&root);
     doc["root"] = json!(target_raw);
     fs::write(root.join("bots.json"), doc.to_string()).unwrap();
     roots::write_marker_for_test(&root, &source, &target_raw, &[&created], 0);
     roots::recover(&root).unwrap().unwrap();
     assert_eq!(
-        fs::read_to_string(target.join("alpha/PROFILE.md")).unwrap(),
+        fs::read_to_string(target.join("alpha").join("PROFILE.md")).unwrap(),
         "已切换"
     );
     assert!(!root.join(MIGRATION_FILE).exists());
@@ -434,7 +436,7 @@ fn general_memory_root_never_overlaps_the_specialist_root_unless_already_chosen(
         roots::current_root(&root, &home),
         home.join(".agentnave-bots")
     );
-    let err = save(json!(home.join(".agentnave-bots/x"))).unwrap_err();
+    let err = save(json!(home.join(".agentnave-bots").join("x"))).unwrap_err();
     assert!(err.contains("专业员工"), "{err}");
 }
 
