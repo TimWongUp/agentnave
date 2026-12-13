@@ -6,6 +6,7 @@
 - 由 [ADR-0147](0147-steward-bot.md) 修订：新增内置可开关的总管 bot（保留 id `steward`），团队名单自动为全部其他 bot，受控通道多一个只出提议卡的 `propose-bot`，只在托盘单聊里用、不经 `start_bot` 公布。
 - 由 [ADR-0146](0146-process-scoped-worker-channel-for-warm-reuse.md) 修订：Bot 续接与结果叫醒复用进程级通道槽位与 `WarmPool`，父 Bot 等待下级期间保留在暖池（仍释放并发槽位），一次性下级不入暖池。
 - 由 [ADR-0153](0153-specialist-identity-and-execution.md) 第一期修订：撤掉 Bot 单聊与群聊房间的发话、调教终端、团队名单与单向派活；旧房间和派活树只读保留，`start_bot`、人设记忆与历史导入不变。
+- 由 [ADR-0153](0153-specialist-identity-and-execution.md) 第二期修订：员工身份与 CLI/账号/模型解耦，创建不再要求先配干净账号；`id` 固定、显示名可改，`start_bot` 以可选 `seat` 复用唯一同源独立环境，未绑定员工新开任务须显式选工位；旧绑定、旧目录与历史保留，`bots.json` v1→v2 只在停写窗口内由托盘升级。
 - 日期：2026-12-05（2026-12-07 修订：升级双层记忆、待审跨 bot 全局记忆、本地版 Dream、导入记忆、`start_bot` 的 `access` 与发现机制，以及无 boss 直接单聊与按需唤醒群聊房）
 - 修订 [ADR-0028](0028-follow-cli-default-model.md)、[ADR-0043](0043-service-prompt-instructions.md)：派发 bot 或在 Bot 房间发言时，服务在共用派发说明之外通过独立字段附上用户为这个 bot 写的人设与双层记忆，标为 bot 材料与数据边界；bot 有团队名单时另附派活用法与名单（第 8 节）。用干净账号时服务按账号设置 CLI 配置目录变量，回执注明；Adapter 仍不增补 prompt（仅声明原生人设文件名属性）。
 - 修订 [ADR-0108](0108-multi-account-isolation.md)：新增**干净账号**，托管目录扩展到 Codex 与 Antigravity；干净账号的目录不同步 AgentNave 接入，也不同步个人配置；bot 与任何工位、会议成员都可以选用，默认不变。

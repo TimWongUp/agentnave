@@ -2,6 +2,7 @@
 
 - 状态：已接受（分期落地，各期落地时在被修订的 ADR 与架构文档头部补注）
 - 日期：2026-12-10
+- 由 [ADR-0153](0153-specialist-identity-and-execution.md) 第二期修订 §6：干净环境不再常驻写记忆块或记忆根写权限；服务仅在发起宿主明确开启记忆时只读附带 `profile.md`、`preferences.md` 并开放该员工的只读检索，旧版原生目录权限无逐项归属时原样保留并提示。
 - 预计修订：
   - [ADR-0144](0144-bots-on-clean-accounts.md)（第 1 期）：
     - Bot 家目录固定为 `~/.agentnave-bots/<id>/`，取消单只 Bot 自选目录，不放进记忆根；

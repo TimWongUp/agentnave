@@ -28,7 +28,7 @@
 
 ### 👯 Private tasks and meetings
 
-Send one employee a task and the result goes back only to the boss, or bring 2–7 employees into a meeting: by default two parallel rounds, where everyone proposes on their own, then revises after reading all the answers, and the boss sums up. Add a serial round to finish in turns. With review on, the boss decides for each answer whether it is published or kept private; other seats never see a private answer. The `start_agent` tool handles private dispatch, and one call can carry up to eight tasks; when specialist Bots are configured in `bots.json`, the server also publishes `start_bot` on demand to dispatch them on clean accounts with their persona and their own memory, and they can look up the user's shared memory. A dispatched employee cannot dispatch further.
+Send one employee a task and the result goes back only to the boss, or bring 2–7 employees into a meeting: by default two parallel rounds, where everyone proposes on their own, then revises after reading all the answers, and the boss sums up. Add a serial round to finish in turns. With review on, the boss decides for each answer whether it is published or kept private; other seats never see a private answer. The `start_agent` tool handles private dispatch, and one call can carry up to eight tasks; when specialist employees are configured in `bots.json`, the server also publishes `start_bot` on demand: an employee's identity, persona and profile are not tied to a client, account or model, and creating one only needs a name and a description. At dispatch you can pass an existing seat (`seat`); the server starts the employee in the single matching clean environment, reusing the origin account's quota and concurrency limits, while a legacy bound employee keeps its saved choice when no seat is given. Whether the employee may read general memory read-only depends on whether the host that started it has memory enabled. A dispatched employee cannot dispatch further.
 
 ### 🏢 An office you can see
 
@@ -38,7 +38,7 @@ Desks, the meeting room and every conversation at a glance, and the menu bar sho
 
 In versions after v1.19.1, you chat in your host. The tray no longer opens, resumes or hands over CLI chat terminals, and the Bot coaching terminal, the steward and its Bot proposals, sending messages in Bot direct or group rooms, team rosters and multi-level dispatch are gone. The account sign-in terminal stays.
 
-Still available: background employees through `start_bot` (with their existing persona and memory), dispatch through `start_agent`, history import on the Bot memory page, ordinary meetings and cross-host workspace handover.
+Still available: background employees through `start_bot` (with their existing persona and memory), dispatch through `start_agent`, history import on the Bot memory page, ordinary meetings and cross-host workspace handover. Existing employees, legacy bindings and old folders are kept; a new employee no longer needs a client or account configured first.
 
 **Finding old records**: open an old room (including the steward chat) in the App's office to read its messages and proposal cards; old dispatch trees remain viewable too. These records are kept as they are and read-only: nothing can be sent in them and they no longer trigger dispatch, and old rooms are not removed by the history age limit. The steward's history and assets remain, but it cannot be dispatched. Native sessions from earlier embedded terminals still belong to each CLI; use that CLI's own resume to continue them.
 
@@ -79,7 +79,7 @@ When both a desktop bundled and a standalone Codex CLI are detected, select the 
 
 Antigravity employees run over ACP with agy 1.5.1 or later. Full access is the default. Auto lets agy ask the boss for approval when needed, and both tiers relay native questions.
 
-The Claude Code, Codex and Antigravity details on the Employees page can add clean accounts: the App only makes a clean configuration folder, with no connection, rules or Skills (except that, while a Bot uses it, the App writes the memory block and write access to the memory root), which you sign in to once in the terminal it opens. A clean account spends the quota of the account you pick, and seats and meeting members can choose it, its name marked “· clean” (Antigravity is not offered on Windows, and signs in only with the Google account you normally use). The default accounts of these three CLIs can take a display name too, shown in the account lists, terminal titles and seat pickers.
+The Claude Code, Codex and Antigravity details on the Employees page can add clean accounts: the App only makes a clean configuration folder, with no connection, rules, Skills, general-memory block or write access to the memory root, which you sign in to once in the terminal it opens. A clean account spends the quota of the account you pick, and seats and meeting members can choose it, its name marked “· clean” (Antigravity is not offered on Windows, and signs in only with the Google account you normally use). The default accounts of these three CLIs can take a display name too, shown in the account lists, terminal titles and seat pickers. Any directory write access old versions added to a clean account has no per-entry ownership record: it is kept as-is with a warning and never revoked automatically.
 
 Grok Bot connects only on Linux, not through the macOS or Windows App, and its model and sessions can't be read back. See the [headless Linux host guide](docs/linux-headless.md) (in Chinese).
 
@@ -136,7 +136,7 @@ v1.19.1 is the transition release: it can still work through old rooms, and it c
 
 1. **On v1.19.0 or older**: don't use the in-App update to jump straight to the latest version. Finish in-flight work by hand, then download and install the transition release from the [v1.19.1 release page](https://github.com/TimWongUp/agentnave/releases/tag/v1.19.1).
 2. **Wrap up in v1.19.1**: answer approvals and questions, collect results, let room turns and child tasks finish (or cancel them), drain queued messages, and close chat, coaching and sign-in terminals. If you want to create a Bot from a steward proposal card, do it now.
-3. **Upgrade**: update to the later version and reconnect MCP when prompted.
+3. **Upgrade**: update to the later version and reconnect MCP when prompted. The first time you save an employee without a bound account, the App upgrades `bots.json` to v2; older versions (including v1.19.1) only accept v1 and reject v2. Finish tasks and queues in old processes before upgrading, or that save is blocked with a message.
 
 Manual installs have no automatic check, so verify step 2 yourself. Skipping the transition release, installing over the App by hand or force-quitting may interrupt in-flight tasks and lose unsaved output. Later versions only show those tasks as interrupted, along with the history already saved: they don't write anything back, restore old calls or dispatch again on their own. Dispatch again if you need to continue.
 
