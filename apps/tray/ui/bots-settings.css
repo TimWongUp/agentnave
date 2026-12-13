@@ -143,3 +143,7 @@ dialog.bot-dialog { width: min(580px, 94vw); max-height: 88vh; }
   .bot-skill-item { flex-direction: column; }
   .bot-skill-actions { align-self: flex-end; }
 }
+
+@media (max-width: 600px) {
+  .bot-env-prompt > .s-alert > .s-alert-body { flex: 0 1 auto; }
+}

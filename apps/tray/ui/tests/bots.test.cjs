@@ -1,5 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
 const { createPage, settle } = require("./helpers/dom.cjs");
 
 // Bodies come from the page's realm; copy them so deepEqual compares plain values.
@@ -767,4 +768,14 @@ test("phase 6 specialist root upgrade notice and migration block do not duplicat
   assert.equal(page.$(".bot-profile").readOnly, true);
   assert.equal(page.$(".bot-save-profile").disabled, true);
   assert.equal(page.$(".bot-import").disabled, true);
+});
+
+test("bot-env-prompt alert body resets flex-basis when .s-alert stacks vertically at <=600px", () => {
+  const css = readFileSync(`${__dirname}/../bots-settings.css`, "utf8");
+  assert.match(css, /\.bot-env-prompt\s*>\s*\.s-alert\s*\{\s*flex-wrap:\s*wrap;\s*\}/);
+  assert.match(css, /\.bot-env-prompt\s*>\s*\.s-alert\s*>\s*\.s-alert-body\s*\{\s*flex:\s*1 1 260px;\s*\}/);
+  assert.match(
+    css,
+    /@media\s*\(max-width:\s*600px\)\s*\{[^}]*\.bot-env-prompt\s*>\s*\.s-alert\s*>\s*\.s-alert-body\s*\{\s*flex:\s*0 1 auto;\s*\}/s,
+  );
 });
