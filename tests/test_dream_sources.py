@@ -1,0 +1,671 @@
+"""Unit tests for read-only general dreaming session discovery (ADR-0152 §5, ADR-0153)."""
+# pyright: reportPrivateUsage=false
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from datetime import UTC, date, datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from agentnave import dream_sources as ds
+from agentnave.db import Database
+from agentnave.store import (
+    BOT_ROOM_HOST,
+    Conversation,
+    EntryRecord,
+    RoundRecord,
+    SeatRecord,
+    SeatRunRecord,
+    SessionRecord,
+    TaskRecord,
+)
+
+TZ_PLUS8 = timezone(timedelta(hours=8))
+DAY = date(2026, 12, 14)
+
+
+def _write_jsonl(
+    path: Path, records: list[dict[str, object]], *, mtime_dt: datetime | None = None
+) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = "\n".join(json.dumps(rec, ensure_ascii=False) for rec in records) + "\n"
+    path.write_text(text, encoding="utf-8")
+    if mtime_dt is not None:
+        ts = mtime_dt.timestamp()
+        os.utime(path, (ts, ts))
+
+
+def _seed_agn_db(root: Path, home: Path) -> None:
+    db = Database(root)
+    try:
+        # 1) Private AGN task (must be excluded from Claude scan).
+        task_conv = Conversation(
+            id="conv-task-1",
+            title="Private Task",
+            kind="task",
+            host="codex",
+            cwd=str(home / "repo"),
+            tasks=[
+                TaskRecord(
+                    id="t-1",
+                    provider="claude",
+                    model="claude-sonnet-4-6",
+                    cwd=str(home / "repo"),
+                    prompt="boss briefing",
+                    session_id="claude-agn-task",
+                    status="succeeded",
+                    time="2026-12-14T02:00:00Z",
+                )
+            ],
+        )
+        db.save(None, task_conv, None)
+
+        # 2) Meeting conversation (must exclude its Codex seat session).
+        meeting = Conversation(
+            id="conv-meet-1",
+            title="Meeting",
+            kind="show",
+            host="claude",
+            cwd=str(home / "repo"),
+            seats=[SeatRecord(id="s1", provider="codex", cwd=str(home / "repo"))],
+            sessions={"s1": SessionRecord(session_id="11111111-1111-1111-1111-111111111111")},
+            rounds=[
+                RoundRecord(
+                    id="r1",
+                    number=1,
+                    order="parallel",
+                    status="finished",
+                    seats=[
+                        SeatRunRecord(
+                            seat_id="s1",
+                            status="succeeded",
+                            session_id="22222222-2222-2222-2222-222222222222",
+                        )
+                    ],
+                )
+            ],
+        )
+        db.save(None, meeting, None)
+
+        # 3) Legacy bot room with direct user message on DAY (included as bot-room;
+        #    its underlying CLI session must be excluded).
+        room_active = Conversation(
+            id="room-active",
+            title="Legacy Bot Room",
+            kind="show",
+            host=BOT_ROOM_HOST,
+            cwd=str(home / "repo"),
+            seats=[SeatRecord(id="b1", provider="claude", cwd=str(home / "repo"), bot="bot-a")],
+            sessions={"b1": SessionRecord(session_id="claude-bot-room-cli")},
+            entries=[
+                EntryRecord(
+                    round=1,
+                    kind="task",
+                    text="Remember I prefer tea over coffee",
+                    time="2026-12-14T03:00:00Z",
+                ),
+                EntryRecord(
+                    round=1,
+                    kind="answer",
+                    seat="b1",
+                    text="Noted.",
+                    time="2026-12-14T03:00:10Z",
+                ),
+            ],
+        )
+        db.save(None, room_active, None)
+
+        # 4) Legacy bot room with only non-task entry on DAY (must NOT be included).
+        room_no_user = Conversation(
+            id="room-wakeup-only",
+            title="Wakeup Room",
+            kind="show",
+            host=BOT_ROOM_HOST,
+            cwd=str(home / "repo"),
+            entries=[
+                EntryRecord(
+                    round=1,
+                    kind="forward",
+                    forward_id="m1",
+                    text="child report",
+                    time="2026-12-14T04:00:00Z",
+                )
+            ],
+        )
+        db.save(None, room_no_user, None)
+    finally:
+        db.close()
+
+
+def test_empty_root_is_read_only_and_returns_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "agn-root"
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
+    for key in (
+        "T3CODE_HOME",
+        "CLAUDE_CONFIG_DIR",
+        "CODEX_HOME",
+        "ANTIGRAVITY_APP_DATA_DIR",
+        "ANTIGRAVITY_CLI_HOME",
+        "GEMINI_HOME",
+        "CODEBUDDY_CONFIG_DIR",
+        "WORKBUDDY_CONFIG_DIR",
+        "GROK_HOME",
+        "PI_CODING_AGENT_DIR",
+        "DSH_HOME",
+        "HERMES_HOME",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    assert ds.dream_sources(root, DAY) == []
+    assert not root.exists()
+
+
+def test_agn_db_exclusions_and_legacy_bot_rooms(tmp_path: Path) -> None:
+    root = tmp_path / "agn"
+    home = tmp_path / "home"
+    root.mkdir()
+    home.mkdir()
+    _seed_agn_db(root, home)
+
+    # Create clean account in accounts.json whose directory must be skipped.
+    clean_claude = home / ".claude-clean"
+    (root / "accounts.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "accounts": [
+                    {
+                        "id": "c1",
+                        "provider": "claude",
+                        "label": "Clean",
+                        "dir": str(clean_claude),
+                        "managed": True,
+                        "kind": "clean",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    _write_jsonl(
+        clean_claude / "projects" / "p" / "clean-sess.jsonl",
+        [
+            {
+                "type": "user",
+                "sessionId": "clean-sess",
+                "timestamp": "2026-12-14T02:00:00Z",
+                "message": {"role": "user", "content": "dispatched task"},
+            }
+        ],
+    )
+
+    # Claude files: one user, one AGN task, one bot-room underlying CLI, one subagent, one tool-only.
+    proj = home / ".claude" / "projects" / "-repo"
+    _write_jsonl(
+        proj / "claude-user.jsonl",
+        [
+            {
+                "type": "user",
+                "sessionId": "claude-user",
+                "cwd": str(home / "repo"),
+                "timestamp": "2026-12-13T17:30:00Z",  # 2026-12-14 01:30 +08:00
+                "message": {"role": "user", "content": [{"type": "text", "text": "real user"}]},
+            }
+        ],
+    )
+    _write_jsonl(
+        proj / "claude-agn-task.jsonl",
+        [
+            {
+                "type": "user",
+                "sessionId": "claude-agn-task",
+                "timestamp": "2026-12-14T02:00:00Z",
+                "message": {"role": "user", "content": "boss briefing"},
+            }
+        ],
+    )
+    _write_jsonl(
+        proj / "claude-bot-room-cli.jsonl",
+        [
+            {
+                "type": "user",
+                "sessionId": "claude-bot-room-cli",
+                "timestamp": "2026-12-14T03:00:00Z",
+                "message": {"role": "user", "content": "wrapped room prompt"},
+            }
+        ],
+    )
+    _write_jsonl(
+        proj / "claude-user" / "subagents" / "agent-1.jsonl",
+        [
+            {
+                "type": "user",
+                "sessionId": "sub-1",
+                "timestamp": "2026-12-14T03:30:00Z",
+                "message": {"role": "user", "content": "subagent prompt"},
+            }
+        ],
+    )
+    _write_jsonl(
+        proj / "claude-tool-only.jsonl",
+        [
+            {
+                "type": "user",
+                "sessionId": "claude-tool-only",
+                "timestamp": "2026-12-14T04:00:00Z",
+                "message": {
+                    "role": "user",
+                    "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}],
+                },
+            },
+            {
+                "type": "user",
+                "sessionId": "claude-tool-only",
+                "isMeta": True,
+                "timestamp": "2026-12-14T04:01:00Z",
+                "message": {"role": "user", "content": "meta text"},
+            },
+            {
+                "type": "user",
+                "sessionId": "claude-tool-only",
+                "isSidechain": True,
+                "timestamp": "2026-12-14T04:02:00Z",
+                "message": {"role": "user", "content": "sidechain text"},
+            },
+        ],
+    )
+
+    # Codex meeting sessions (excluded) vs interactive user session.
+    codex_dir = home / ".codex" / "sessions" / "2026" / "12" / "14"
+    for sid in ("11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"):
+        _write_jsonl(
+            codex_dir / f"rollout-2026-12-14-{sid}.jsonl",
+            [
+                {"type": "session_meta", "payload": {"id": sid, "source": "cli"}},
+                {
+                    "type": "event_msg",
+                    "timestamp": "2026-12-14T02:30:00Z",
+                    "payload": {"type": "user_message", "message": "meeting prompt"},
+                },
+            ],
+        )
+
+    items = ds._collect_dream_sources(root, DAY, home=home, env={}, tz=TZ_PLUS8, platform="darwin")
+    by_id = {str(item["id"]): item for item in items}
+    assert set(by_id) == {"claude:claude-user", "bot-room:room-active"}
+
+    claude_item = by_id["claude:claude-user"]
+    assert claude_item["provider"] == "claude"
+    assert claude_item["provenance"] == "user"
+    assert claude_item["time"] == "2026-12-14T01:30:00+08:00"
+    assert Path(str(claude_item["path"])).is_absolute()
+    assert claude_item["cwd"] == str(home / "repo")
+
+    room_item = by_id["bot-room:room-active"]
+    assert room_item["provider"] == "bot-room"
+    assert room_item["provenance"] == "user"
+    assert room_item["conversation_id"] == "room-active"
+    assert room_item["table"] == "entries"
+
+
+def test_codex_sources_and_unreadable_zst_provenance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "agn"
+    home = tmp_path / "home"
+    root.mkdir()
+    home.mkdir()
+    day_dir = home / ".codex" / "sessions" / "2026" / "12" / "14"
+
+    # Interactive CLI -> user
+    _write_jsonl(
+        day_dir / "rollout-2026-12-14-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.jsonl",
+        [
+            {
+                "type": "session_meta",
+                "payload": {
+                    "id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                    "cwd": str(home / "p1"),
+                    "source": "cli",
+                },
+            },
+            {
+                "type": "response_item",
+                "timestamp": "2026-12-14T01:00:00Z",
+                "payload": {
+                    "type": "message",
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "input_text",
+                            "text": "<environment_context>...</environment_context>",
+                        }
+                    ],
+                },
+            },
+            {
+                "type": "response_item",
+                "timestamp": "2026-12-14T01:05:00Z",
+                "payload": {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "actual user message"}],
+                },
+            },
+        ],
+    )
+    # Headless exec -> unknown (cannot verify whether human or cron/script)
+    _write_jsonl(
+        day_dir / "rollout-2026-12-14-bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb.jsonl",
+        [
+            {
+                "type": "session_meta",
+                "payload": {"id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "source": "exec"},
+            },
+            {
+                "type": "event_msg",
+                "timestamp": "2026-12-14T02:00:00Z",
+                "payload": {"type": "user_message", "message": "script prompt"},
+            },
+        ],
+    )
+    # Subagent dict source -> excluded
+    _write_jsonl(
+        day_dir / "rollout-2026-12-14-cccccccc-cccc-cccc-cccc-cccccccccccc.jsonl",
+        [
+            {
+                "type": "session_meta",
+                "payload": {
+                    "id": "cccccccc-cccc-cccc-cccc-cccccccccccc",
+                    "source": {"subagent": {"thread_spawn": {"depth": 1}}},
+                },
+            },
+            {
+                "type": "event_msg",
+                "timestamp": "2026-12-14T02:10:00Z",
+                "payload": {"type": "user_message", "message": "subagent task"},
+            },
+        ],
+    )
+    # Injected-only -> skipped
+    _write_jsonl(
+        day_dir / "rollout-2026-12-14-dddddddd-dddd-dddd-dddd-dddddddddddd.jsonl",
+        [
+            {
+                "type": "session_meta",
+                "payload": {"id": "dddddddd-dddd-dddd-dddd-dddddddddddd", "source": "cli"},
+            },
+            {
+                "type": "response_item",
+                "timestamp": "2026-12-14T02:20:00Z",
+                "payload": {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "# AGENTS.md instructions"}],
+                },
+            },
+        ],
+    )
+    # Unreadable .jsonl.zst on DAY -> unknown
+    zst_path = day_dir / "rollout-2026-12-14-eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee.jsonl.zst"
+    zst_path.write_bytes(b"not-real-zstd")
+    ts = datetime(2026, 12, 14, 3, 0, tzinfo=UTC).timestamp()
+    os.utime(zst_path, (ts, ts))
+
+    def _no_zstd(_path: Path) -> bytes | None:
+        return None
+
+    monkeypatch.setattr(ds, "_decompress_zstd", _no_zstd)
+
+    items = ds._collect_dream_sources(root, DAY, home=home, env={}, tz=TZ_PLUS8, platform="darwin")
+    by_id = {str(item["id"]): item for item in items}
+    assert set(by_id) == {
+        "codex:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+        "codex:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+        "codex:eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+    }
+    assert by_id["codex:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"]["provenance"] == "user"
+    assert by_id["codex:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"]["provenance"] == "unknown"
+    assert by_id["codex:eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee"]["provenance"] == "unknown"
+
+
+def test_t3_and_antigravity_filtering(tmp_path: Path) -> None:
+    root = tmp_path / "agn"
+    home = tmp_path / "home"
+    root.mkdir()
+    home.mkdir()
+
+    # Seed T3 state.sqlite with user thread, delegated child thread, and creator-less thread.
+    t3_db = home / ".t3" / "userdata" / "state.sqlite"
+    t3_db.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(t3_db)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, workspace_root TEXT);
+            CREATE TABLE projection_threads (
+                thread_id TEXT PRIMARY KEY,
+                project_id TEXT,
+                parent_thread_id TEXT,
+                created_by TEXT,
+                provider_session_id TEXT
+            );
+            CREATE TABLE projection_thread_messages (
+                id TEXT PRIMARY KEY,
+                thread_id TEXT,
+                role TEXT,
+                created_by TEXT,
+                created_at TEXT
+            );
+            """
+        )
+        conn.execute("INSERT INTO projection_projects VALUES ('p1', ?)", (str(home / "proj"),))
+        conn.execute(
+            "INSERT INTO projection_threads VALUES ('t-user', 'p1', NULL, 'user', 'sess-main')"
+        )
+        conn.execute(
+            "INSERT INTO projection_threads VALUES "
+            "('thread:delegated-task:child1', 'p1', 't-user', 'agent', 'agy-delegated')"
+        )
+        conn.execute(
+            "INSERT INTO projection_threads VALUES ('t-unknown', 'p1', NULL, NULL, 'sess-unk')"
+        )
+        conn.execute(
+            "INSERT INTO projection_thread_messages VALUES "
+            "('m1', 't-user', 'user', 'user', '2026-12-14T01:00:00Z')"
+        )
+        conn.execute(
+            "INSERT INTO projection_thread_messages VALUES "
+            "('m2', 'thread:delegated-task:child1', 'user', 'agent', '2026-12-14T01:05:00Z')"
+        )
+        conn.execute(
+            "INSERT INTO projection_thread_messages VALUES "
+            "('m3', 't-unknown', 'user', NULL, '2026-12-14T01:10:00Z')"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    # Antigravity CLI user transcript + subagent + T3 delegated AGY transcript + T3 unmapped AGY transcript.
+    agy_cli = home / ".gemini" / "antigravity-cli"
+    _write_jsonl(
+        agy_cli / "brain" / "agy-user" / ".system_generated" / "logs" / "transcript_full.jsonl",
+        [
+            {
+                "type": "USER_INPUT",
+                "created_at": "2026-12-14T02:00:00Z",
+                "content": "<USER_REQUEST>hello</USER_REQUEST>",
+            }
+        ],
+    )
+    _write_jsonl(
+        agy_cli / "brain" / "agy-sub" / ".system_generated" / "logs" / "transcript_full.jsonl",
+        [
+            {
+                "type": "USER_INPUT",
+                "parent_conversation_id": "agy-user",
+                "created_at": "2026-12-14T02:05:00Z",
+                "content": "<USER_REQUEST>subagent</USER_REQUEST>",
+            }
+        ],
+    )
+    t3_agy_brain = (
+        home / ".t3" / "userdata" / "providers" / "antigravity" / "p1" / "antigravity-acp" / "brain"
+    )
+    _write_jsonl(
+        t3_agy_brain / "agy-delegated" / ".system_generated" / "logs" / "transcript_full.jsonl",
+        [
+            {
+                "type": "USER_INPUT",
+                "created_at": "2026-12-14T02:10:00Z",
+                "content": "<USER_REQUEST>delegated prompt</USER_REQUEST>",
+            }
+        ],
+    )
+    _write_jsonl(
+        t3_agy_brain / "agy-t3-unverified" / ".system_generated" / "logs" / "transcript_full.jsonl",
+        [
+            {
+                "type": "USER_INPUT",
+                "created_at": "2026-12-14T02:15:00Z",
+                "content": "<USER_REQUEST>maybe user</USER_REQUEST>",
+            }
+        ],
+    )
+
+    items = ds._collect_dream_sources(root, DAY, home=home, env={}, tz=TZ_PLUS8, platform="darwin")
+    by_id = {str(item["id"]): item for item in items}
+    assert set(by_id) == {
+        "t3:t-user",
+        "t3:t-unknown",
+        "antigravity:agy-user",
+        "antigravity:agy-t3-unverified",
+    }
+    assert by_id["t3:t-user"]["provenance"] == "user"
+    assert by_id["t3:t-user"]["cwd"] == str(home / "proj")
+    assert by_id["t3:t-unknown"]["provenance"] == "unknown"
+    assert by_id["antigravity:agy-user"]["provenance"] == "user"
+    assert by_id["antigravity:agy-t3-unverified"]["provenance"] == "unknown"
+
+
+def test_other_clients_hermes_zcode_deepseek_grok(tmp_path: Path) -> None:
+    root = tmp_path / "agn"
+    home = tmp_path / "home"
+    root.mkdir()
+    home.mkdir()
+
+    # Hermes: cli -> user, cron -> excluded, unknown source -> unknown
+    hermes_db = home / ".hermes" / "state.db"
+    hermes_db.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(hermes_db)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, cwd TEXT, parent_session_id TEXT, last_activity_at REAL);
+            CREATE TABLE messages (session_id TEXT, role TEXT, active INTEGER, timestamp REAL);
+            """
+        )
+        ts = datetime(2026, 12, 14, 4, 0, tzinfo=UTC).timestamp()
+        conn.execute("INSERT INTO sessions VALUES ('h-cli', 'cli', '/w', NULL, ?)", (ts,))
+        conn.execute("INSERT INTO sessions VALUES ('h-cron', 'cron', '/w', NULL, ?)", (ts,))
+        conn.execute("INSERT INTO sessions VALUES ('h-unk', '', '/w', NULL, ?)", (ts,))
+        for sid in ("h-cli", "h-cron", "h-unk"):
+            conn.execute("INSERT INTO messages VALUES (?, 'user', 1, ?)", (sid, ts))
+        conn.commit()
+    finally:
+        conn.close()
+
+    # ZCode: real_user -> user, synthetic -> excluded, role=user without origin -> unknown
+    zcode_db = home / ".zcode" / "cli" / "db" / "db.sqlite"
+    zcode_db.parent.mkdir(parents=True, exist_ok=True)
+    zconn = sqlite3.connect(zcode_db)
+    try:
+        zconn.executescript(
+            """
+            CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT);
+            CREATE TABLE message (session_id TEXT, time_created INTEGER, data TEXT);
+            """
+        )
+        ts_ms = int(datetime(2026, 12, 14, 5, 0, tzinfo=UTC).timestamp() * 1000)
+        for sid in ("z-user", "z-synth", "z-unk"):
+            zconn.execute("INSERT INTO session VALUES (?, '/z')", (sid,))
+        zconn.execute(
+            "INSERT INTO message VALUES ('z-user', ?, ?)",
+            (ts_ms, json.dumps({"role": "user", "semantics": {"origin": "real_user"}})),
+        )
+        zconn.execute(
+            "INSERT INTO message VALUES ('z-synth', ?, ?)",
+            (ts_ms, json.dumps({"role": "user", "semantics": {"origin": "synthetic"}})),
+        )
+        zconn.execute(
+            "INSERT INTO message VALUES ('z-unk', ?, ?)",
+            (ts_ms, json.dumps({"role": "user"})),
+        )
+        zconn.commit()
+    finally:
+        zconn.close()
+
+    # DeepSeek: user -> user, delegationDepth > 0 -> excluded
+    dsh_ts_ms = int(datetime(2026, 12, 14, 6, 0, tzinfo=UTC).timestamp() * 1000)
+    _write_jsonl(
+        home / ".dsh" / "sessions" / "--w--" / "session-u1" / "session.v2.jsonl",
+        [
+            {"type": "session", "id": "session-u1", "cwd": "/d", "delegationDepth": 0},
+            {"type": "user/message", "time": dsh_ts_ms, "data": {"source": {"kind": "user"}}},
+        ],
+    )
+    _write_jsonl(
+        home / ".dsh" / "sessions" / "--w--" / "session-sub" / "session.v2.jsonl",
+        [
+            {
+                "type": "session",
+                "id": "session-sub",
+                "parentSession": "session-u1",
+                "delegationDepth": 1,
+            },
+            {"type": "user/message", "time": dsh_ts_ms, "data": {"source": {"kind": "user"}}},
+        ],
+    )
+
+    # Grok: main -> user, subagent -> excluded
+    grok_main = home / ".grok" / "sessions" / "w" / "g-main"
+    _write_jsonl(
+        grok_main / "chat_history.jsonl",
+        [{"type": "user", "prompt_index": 0, "content": [{"type": "text", "text": "hi"}]}],
+        mtime_dt=datetime(2026, 12, 14, 7, 0, tzinfo=UTC),
+    )
+    (grok_main / "summary.json").write_text(json.dumps({"cwd": "/g"}), encoding="utf-8")
+
+    grok_sub = home / ".grok" / "sessions" / "w" / "g-sub"
+    _write_jsonl(
+        grok_sub / "chat_history.jsonl",
+        [{"type": "user", "prompt_index": 0, "content": [{"type": "text", "text": "sub"}]}],
+        mtime_dt=datetime(2026, 12, 14, 7, 0, tzinfo=UTC),
+    )
+    (grok_sub / "summary.json").write_text(
+        json.dumps({"session_kind": "subagent", "parent_session_id": "g-main"}), encoding="utf-8"
+    )
+
+    items = ds._collect_dream_sources(root, DAY, home=home, env={}, tz=TZ_PLUS8, platform="darwin")
+    by_id = {str(item["id"]): item for item in items}
+    assert set(by_id) == {
+        "hermes:h-cli",
+        "hermes:h-unk",
+        "zcode:z-user",
+        "zcode:z-unk",
+        "deepseek:session-u1",
+        "grok:g-main",
+    }
+    assert by_id["hermes:h-cli"]["provenance"] == "user"
+    assert by_id["hermes:h-unk"]["provenance"] == "unknown"
+    assert by_id["zcode:z-user"]["provenance"] == "user"
+    assert by_id["zcode:z-unk"]["provenance"] == "unknown"
+    assert by_id["deepseek:session-u1"]["provenance"] == "user"
+    assert by_id["grok:g-main"]["provenance"] == "user"

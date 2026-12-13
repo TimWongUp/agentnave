@@ -1,0 +1,9 @@
+/* Dreaming block on the general-memory page (memory-dream.js). */
+.dream-inline { display: flex; align-items: center; gap: 12px; }
+.dream-time { font: inherit; }
+.dream-seat { max-width: min(320px, 60vw); }
+.dream-last { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dream-last.is-bad { color: var(--bad); }
+.dream-item { gap: 12px; }
+.dream-item-name { display: flex; flex-direction: column; min-width: 0; }
+.dream-item-summary { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

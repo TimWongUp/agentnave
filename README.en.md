@@ -38,7 +38,7 @@ Desks, the meeting room and every conversation at a glance, and the menu bar sho
 
 In versions after v1.19.1, you chat in your host. The tray no longer opens, resumes or hands over CLI chat terminals, and the Bot coaching terminal, the steward and its Bot proposals, sending messages in Bot direct or group rooms, team rosters and multi-level dispatch are gone. The account sign-in terminal stays.
 
-Still available: background employees through `start_bot` (with their existing persona and memory), dispatch through `start_agent`, history import on the Bot memory page, ordinary meetings and cross-host workspace handover. Existing employees, legacy bindings and old folders are kept; a new employee no longer needs a client or account configured first.
+Still available: background employees through `start_bot` (with their existing persona and memory), dispatch through `start_agent`, history import on the Bot memory page, general-memory dreaming (manual or daily scheduled from the tray Memory page, off by default, optional `score` prefilter, verified on an isolated working copy for `[stated]` protection and concurrent edits before landing, with non-leaking journals under data root `dreams/`), ordinary meetings and cross-host workspace handover. Existing employees, legacy bindings and old folders are kept; a new employee no longer needs a client or account configured first.
 
 **Finding old records**: open an old room (including the steward chat) in the App's office to read its messages and proposal cards; old dispatch trees remain viewable too. These records are kept as they are and read-only: nothing can be sent in them and they no longer trigger dispatch, and old rooms are not removed by the history age limit. The steward's history and assets remain, but it cannot be dispatched. Native sessions from earlier embedded terminals still belong to each CLI; use that CLI's own resume to continue them.
 
@@ -53,6 +53,10 @@ Claude runs interactively, so its sessions can be resumed in Claude Code. Permis
 ### 🧭 Seats and review
 
 Pick models for the easy and hard tiers of general exploration and execution in the App (a medium tier can be added), turn on specialists such as interface work, writing or web research as needed, and the boss dispatches by task type and difficulty. An optional image generation seat selects a CLI and its conversation model, which calls its own image service. You can also add a [review before merging](skills/agentnave-review/SKILL.md): how much review a change gets depends on its risk, reviewers read but never edit, and their conclusions are kept as a record.
+
+### 🧠 Memory and dreaming
+
+Open dreaming under Settings → Memory. It is off by default: pick one existing seat, let it run at the set time or press Dream now, and a missed day is caught up on the next start. Each run asks the service for a plan and then works through it one item at a time: one item for general memory and one per specialist project scope with new material, each in its own context and strictly serial; if one item's result is unknown, the run stops there with no queueing or retries. General memory is edited in a temporary copy, and the service checks the user's own words before writing it back; the tray keeps the change history, and undo means reversing that line in the history. Specialist experience is written only by the local service, the model only submits proposals, and observations that cannot be verified stay in the project log. Dream journals live under the data root `dreams/`, and preview builds neither run nor write.
 
 ### 📊 Batch scoring
 

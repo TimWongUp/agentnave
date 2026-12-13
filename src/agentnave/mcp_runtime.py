@@ -335,7 +335,10 @@ class Runtime:
         self.manager = InvocationManager()
         self.conversations = Conversations(self.manager, data_root(), host=HOST)
         self.retention = Retention(data_root())
+        from agentnave.dream import DreamTracker
+
         self.scores = ScoreManager(data_root(), on_change=self.schedule_inbox)
+        self.dreams = DreamTracker()
         self.active_inbox_waits: set[str | None] = set()
         self.active_waits: Counter[str | None] = Counter()
         self.cancelling: set[str] = set()
@@ -775,6 +778,10 @@ class _Server(MCPServer[Runtime]):
             isinstance(result, CallToolResult)
             and not result.is_error
             and result.structured_content is not None
+            and not (
+                name == "bot_memory_action"
+                and arguments.get("action") in ("dream_plan", "dream_run")
+            )
         ):
             projected = without_empty_fields(result.structured_content)
             text = compact_json(projected)

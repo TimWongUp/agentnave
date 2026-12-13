@@ -225,6 +225,10 @@ fn settings_asset(resource: &str) -> Response {
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/memory-settings.js").to_vec(),
         ),
+        "memory-dream.js" => Response::ok(
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../ui/memory-dream.js").to_vec(),
+        ),
         "alerts-settings.js" => Response::ok(
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/alerts-settings.js").to_vec(),
@@ -329,6 +333,10 @@ fn settings_asset(resource: &str) -> Response {
         "bots-settings.css" => Response::ok(
             "text/css; charset=utf-8",
             include_bytes!("../../ui/bots-settings.css").to_vec(),
+        ),
+        "memory-dream.css" => Response::ok(
+            "text/css; charset=utf-8",
+            include_bytes!("../../ui/memory-dream.css").to_vec(),
         ),
         _ => Response::not_found(),
     }

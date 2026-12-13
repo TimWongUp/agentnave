@@ -217,6 +217,7 @@ async def test_list_invocations_reports_structured_blockers() -> None:
         retention=SimpleNamespace(restart_safe=lambda: True),
         wait_tasks=SimpleNamespace(restart_safe=lambda: True),
         scores=SimpleNamespace(restart_safe=lambda: False),
+        dreams=SimpleNamespace(restart_safe=lambda: False),
     )
     ctx = cast(Any, SimpleNamespace(request_context=SimpleNamespace(lifespan_context=lifespan)))
     payload = await mcp_tasks.list_invocations(ctx=ctx)
@@ -230,6 +231,7 @@ async def test_list_invocations_reports_structured_blockers() -> None:
         "unread_result",
         "pending_review",
         "score_task",
+        "dream_run",
     }
 
 
