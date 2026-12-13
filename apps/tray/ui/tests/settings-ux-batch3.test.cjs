@@ -584,3 +584,24 @@ test("settings side column names sections by what they hold and marks only the s
   const js = readFileSync(`${__dirname}/../settings.js`, "utf8");
   assert.match(js, /"#voice-settings": "voice", "#updates": "about", "#skills": "advanced"/, "old links still land");
 });
+
+test("settings layout wraps row segment controls and anchors label/title tooltips without clipping sticky layout", () => {
+  const layoutCss = readFileSync(`${__dirname}/../settings-layout.css`, "utf8");
+  const settingsCss = readFileSync(`${__dirname}/../settings.css`, "utf8");
+  assert.match(
+    layoutCss,
+    /\.s-row \.segment-control\s*\{[^}]*flex-wrap:\s*wrap;[^}]*max-width:\s*100%;/,
+    "row segment controls wrap before overflowing at mid-size widths like 800px",
+  );
+  assert.match(
+    layoutCss,
+    /:is\(\.s-label,\s*\.s-title,\s*\.seat-row-lead\):has\(>\s*\.setting-tip:not\(\.end\)\)\s*\{\s*position:\s*relative;\s*\}/,
+    "label/title/seat containers anchor non-end tooltips to their start edge",
+  );
+  assert.match(
+    layoutCss,
+    /:is\(\.s-label,\s*\.s-title,\s*\.seat-row-lead\)\s*>\s*\.setting-tip:not\(\.end\)\s*\{\s*position:\s*static;\s*\}/,
+    "non-end tooltips inside label/title/seat containers do not anchor past the right edge",
+  );
+  assert.match(settingsCss, /body\.settings-page\s*\{\s*overflow-x:\s*clip;\s*\}/, "keeps sticky bars working");
+});
