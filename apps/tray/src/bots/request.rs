@@ -1,9 +1,7 @@
-use super::client::{AnswerPromptParams, BotRuntime, SendRoomParams};
+use super::client::BotRuntime;
 use super::store::{self, DEFAULT_RECALL_LIMIT, StoreError};
-use super::{STEWARD_BOT_ID, trim};
-use crate::data::Reader;
+use super::trim;
 use crate::response::{self, Response};
-use crate::terminal::Terminals;
 use crate::tool_dirs::ToolDirs;
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -15,21 +13,18 @@ pub(crate) struct RequestContext<'a> {
     pub app_data: Option<PathBuf>,
     pub tool_dirs: Option<ToolDirs>,
     pub runtime: &'a BotRuntime,
-    pub terminals: Option<&'a Terminals>,
-    pub reader: Option<&'a Reader>,
     pub models_override: Option<Value>,
 }
 
 pub(crate) fn request(
     app: &AppHandle,
-    reader: &Reader,
+    reader: &crate::data::Reader,
     method: &str,
     path: &str,
     action: Option<&str>,
     body: &[u8],
 ) -> Response {
     let runtime = app.state::<BotRuntime>();
-    let terminals = app.state::<Terminals>();
     let home = store::default_bots_root()
         .parent()
         .map(Path::to_path_buf)
@@ -40,8 +35,6 @@ pub(crate) fn request(
         app_data: app.path().app_data_dir().ok(),
         tool_dirs: reader.tool_dirs(),
         runtime: &runtime,
-        terminals: Some(&terminals),
-        reader: Some(reader),
         models_override: None,
     };
     request_with(&ctx, method, path, action, body)
@@ -68,41 +61,11 @@ pub(crate) fn request_with(
         (_, "/app/bots/memory") => Response::error(405, "此路由只接受 GET"),
         ("GET", "/app/bots/memory/recall") => get_recall(ctx, query),
         (_, "/app/bots/memory/recall") => Response::error(405, "此路由只接受 GET"),
-        ("GET", "/app/bots/rooms/runtime") => {
-            let live_seats = match ctx.reader {
-                Some(reader) => reader.live_conversation_seats(),
-                None => Reader::new(ctx.root.to_path_buf()).live_conversation_seats(),
-            };
-            Response::json(&ctx.runtime.snapshot_rooms_with_live(&live_seats))
-        }
-        (_, "/app/bots/rooms/runtime") => Response::error(405, "此路由只接受 GET"),
-
         (_, "/app/bots/save") => {
             response::post(method, action, body, |payload| post_save_bot(ctx, &payload))
         }
         (_, "/app/bots/delete") => response::post(method, action, body, |payload| {
             post_delete_bot(ctx, &payload)
-        }),
-        (_, "/app/bots/steward/toggle") => response::post(method, action, body, |payload| {
-            post_steward_toggle(ctx, &payload)
-        }),
-        (_, "/app/bots/rooms/save") => response::post(method, action, body, |payload| {
-            post_save_room(ctx, &payload)
-        }),
-        (_, "/app/bots/rooms/delete") => response::post(method, action, body, |payload| {
-            post_delete_room(ctx, &payload)
-        }),
-        (_, "/app/bots/terminal") => {
-            response::post(method, action, body, |payload| post_terminal(ctx, &payload))
-        }
-        (_, "/app/bots/rooms/send") => response::post(method, action, body, |payload| {
-            post_rooms_send(ctx, &payload)
-        }),
-        (_, "/app/bots/rooms/cancel") => response::post(method, action, body, |payload| {
-            post_rooms_cancel(ctx, &payload)
-        }),
-        (_, "/app/bots/rooms/answer-prompt") => response::post(method, action, body, |payload| {
-            post_rooms_answer_prompt(ctx, &payload)
         }),
         (_, "/app/bots/memory/save-profile") => response::post(method, action, body, |payload| {
             post_memory_save_profile(ctx, &payload)
@@ -113,6 +76,17 @@ pub(crate) fn request_with(
         (_, "/app/bots/memory/dismiss-import") => response::post(method, action, body, |payload| {
             post_memory_dismiss_import(ctx, &payload)
         }),
+        (
+            _,
+            "/app/bots/steward/toggle"
+            | "/app/bots/terminal"
+            | "/app/bots/rooms/runtime"
+            | "/app/bots/rooms/save"
+            | "/app/bots/rooms/delete"
+            | "/app/bots/rooms/send"
+            | "/app/bots/rooms/cancel"
+            | "/app/bots/rooms/answer-prompt",
+        ) => Response::error(410, super::RETIRED),
         _ => Response::not_found(),
     }
 }
@@ -134,38 +108,6 @@ fn req_nonblank<'a>(payload: &'a Value, key: &str) -> Result<&'a str, Response> 
         .map(trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| Response::error(400, &format!("缺少有效参数 `{key}`")))
-}
-
-fn opt_nonblank<'a>(payload: &'a Value, key: &str) -> Result<Option<&'a str>, Response> {
-    match payload.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) => {
-            let trimmed = trim(s);
-            Ok((!trimmed.is_empty()).then_some(trimmed))
-        }
-        Some(_) => Err(Response::error(400, &format!("参数 `{key}` 必须为字符串"))),
-    }
-}
-
-fn opt_string_list(payload: &Value, key: &str) -> Result<Option<Vec<String>>, Response> {
-    match payload.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Array(arr)) => {
-            let mut list = Vec::with_capacity(arr.len());
-            for item in arr {
-                let s = item
-                    .as_str()
-                    .map(trim)
-                    .filter(|v| !v.is_empty())
-                    .ok_or_else(|| {
-                        Response::error(400, &format!("参数 `{key}` 只能包含非空字符串"))
-                    })?;
-                list.push(s.to_owned());
-            }
-            Ok(Some(list))
-        }
-        Some(_) => Err(Response::error(400, &format!("参数 `{key}` 必须为数组"))),
-    }
 }
 
 fn get_memory(ctx: &RequestContext<'_>, query: &str) -> Response {
@@ -207,7 +149,6 @@ fn get_recall(ctx: &RequestContext<'_>, query: &str) -> Response {
 fn post_save_bot(ctx: &RequestContext<'_>, payload: &Value) -> Response {
     match store::save_bot(ctx.root, &ctx.home, payload) {
         Ok(bot) => {
-            ctx.runtime.clear_all_idle_room_conversations();
             sync_clean_memory(ctx);
             Response::json(&json!({ "ok": true, "bot": bot }))
         }
@@ -242,169 +183,6 @@ fn sync_clean_memory(ctx: &RequestContext<'_>) {
     }
 }
 
-fn post_steward_toggle(ctx: &RequestContext<'_>, payload: &Value) -> Response {
-    let Some(enabled) = payload["enabled"].as_bool() else {
-        return Response::error(400, "enabled 必须为布尔值");
-    };
-    match store::set_steward_enabled(ctx.root, enabled) {
-        Ok(value) => Response::json(&json!({ "ok": true, "steward_enabled": value })),
-        Err(err) => store_error(err),
-    }
-}
-
-fn post_save_room(ctx: &RequestContext<'_>, payload: &Value) -> Response {
-    match store::save_room(ctx.root, &ctx.home, payload) {
-        Ok(room) => {
-            if let Some(id) = room["id"].as_str() {
-                ctx.runtime.clear_room_conversation(id);
-            }
-            if let Some(orig) = payload["original_id"].as_str() {
-                ctx.runtime.clear_room_conversation(orig);
-            }
-            Response::json(&json!({ "ok": true, "room": room }))
-        }
-        Err(err) => store_error(err),
-    }
-}
-
-fn post_delete_room(ctx: &RequestContext<'_>, payload: &Value) -> Response {
-    let id = match req_nonblank(payload, "id") {
-        Ok(id) => id,
-        Err(reply) => return reply,
-    };
-    match store::delete_room(ctx.root, id) {
-        Ok(()) => Response::json(&json!({ "ok": true })),
-        Err(err) => store_error(err),
-    }
-}
-
-fn post_terminal(ctx: &RequestContext<'_>, payload: &Value) -> Response {
-    let bot_id = match req_nonblank(payload, "bot_id") {
-        Ok(id) => id,
-        Err(reply) => return reply,
-    };
-    let Some(terminals) = ctx.terminals else {
-        return Response::error(500, "无法访问终端管理器");
-    };
-    let cols = payload["cols"].as_u64();
-    let rows = payload["rows"].as_u64();
-    let light = payload["light"].as_bool().unwrap_or(false);
-    terminals.start_bot(ctx.root, bot_id, cols, rows, light)
-}
-
-fn post_rooms_send(ctx: &RequestContext<'_>, payload: &Value) -> Response {
-    let room_id = match req_nonblank(payload, "room_id") {
-        Ok(id) => id,
-        Err(reply) => return reply,
-    };
-    let prompt = match req_nonblank(payload, "prompt") {
-        Ok(text) => text,
-        Err(reply) => return reply,
-    };
-    let room = match store::find_room(ctx.root, room_id) {
-        Ok(room) => room,
-        Err(err) => return store_error(err),
-    };
-    if room.bots.iter().any(|b| b == STEWARD_BOT_ID)
-        && !store::read_bots(ctx.root)
-            .map(|f| f.steward_enabled)
-            .unwrap_or(true)
-    {
-        return Response::error(403, "总管已关闭，请先在设置 → Bot 中开启总管");
-    }
-    let mentions = match opt_string_list(payload, "mentions") {
-        Ok(list) => list,
-        Err(reply) => return reply,
-    };
-    let all_members = payload["all_members"].as_bool().unwrap_or(false);
-    let is_winding_down = payload["is_winding_down"].as_bool().unwrap_or(false);
-    let conversation_id = match opt_nonblank(payload, "conversation_id") {
-        Ok(cid) => cid.map(str::to_owned),
-        Err(reply) => return reply,
-    };
-    match ctx.runtime.send_room_message(SendRoomParams {
-        root: ctx.root,
-        app_data: ctx.app_data.clone(),
-        tool_dirs: ctx.tool_dirs.clone(),
-        room_id,
-        prompt,
-        mentions,
-        all_members,
-        is_winding_down,
-        conversation_id,
-    }) {
-        Ok(outcome) => Response::json(&json!({
-            "ok": true,
-            "queued": outcome.queued,
-            "queue_id": outcome.queue_id,
-            "group_id": outcome.group_id,
-            "round_id": outcome.round_id,
-            "runtime": outcome.runtime,
-        })),
-        Err(err) => Response::error(500, &err),
-    }
-}
-
-fn post_rooms_cancel(ctx: &RequestContext<'_>, payload: &Value) -> Response {
-    let room_id = match req_nonblank(payload, "room_id") {
-        Ok(id) => id,
-        Err(reply) => return reply,
-    };
-    let queue_id = match opt_nonblank(payload, "queue_id") {
-        Ok(qid) => qid,
-        Err(reply) => return reply,
-    };
-    match ctx.runtime.cancel_room(
-        ctx.root,
-        ctx.app_data.as_deref(),
-        ctx.tool_dirs.as_ref(),
-        room_id,
-        queue_id,
-    ) {
-        Ok(runtime) => Response::json(&json!({ "ok": true, "runtime": runtime })),
-        Err(err) if queue_id.is_some() => Response::error(409, &err),
-        Err(err) => Response::error(500, &err),
-    }
-}
-
-fn post_rooms_answer_prompt(ctx: &RequestContext<'_>, payload: &Value) -> Response {
-    let room_id = match req_nonblank(payload, "room_id") {
-        Ok(id) => id,
-        Err(reply) => return reply,
-    };
-    let invocation_id = match req_nonblank(payload, "invocation_id") {
-        Ok(id) => id,
-        Err(reply) => return reply,
-    };
-    let prompt_id = match req_nonblank(payload, "prompt_id") {
-        Ok(id) => id,
-        Err(reply) => return reply,
-    };
-    let decision = match opt_nonblank(payload, "decision") {
-        Ok(d) => d,
-        Err(reply) => return reply,
-    };
-    let reason = match opt_nonblank(payload, "reason") {
-        Ok(r) => r,
-        Err(reply) => return reply,
-    };
-    let answers = payload.get("answers").filter(|v| !v.is_null());
-    match ctx.runtime.answer_room_prompt(AnswerPromptParams {
-        root: ctx.root,
-        app_data: ctx.app_data.as_deref(),
-        tool_dirs: ctx.tool_dirs.as_ref(),
-        room_id,
-        invocation_id,
-        prompt_id,
-        decision,
-        reason,
-        answers,
-    }) {
-        Ok(runtime) => Response::json(&json!({ "ok": true, "runtime": runtime })),
-        Err(err) => Response::error(500, &err),
-    }
-}
-
 fn call_memory_action(
     ctx: &RequestContext<'_>,
     args: Map<String, Value>,
@@ -425,6 +203,9 @@ fn post_memory_save_profile(ctx: &RequestContext<'_>, payload: &Value) -> Respon
         Ok(b) => b,
         Err(reply) => return reply,
     };
+    if bot == super::STEWARD_BOT_ID {
+        return Response::error(400, "总管已停用，只保留历史与资产，不能修改长期档案");
+    }
     if let Err(err) = store::find_bot(ctx.root, bot) {
         return store_error(err);
     }
@@ -455,6 +236,9 @@ fn post_memory_import(ctx: &RequestContext<'_>, payload: &Value) -> Response {
         Ok(b) => b,
         Err(reply) => return reply,
     };
+    if bot == super::STEWARD_BOT_ID {
+        return Response::error(400, "总管已停用，只保留历史与资产，不能导入记忆");
+    }
     if let Err(err) = store::find_bot(ctx.root, bot) {
         return store_error(err);
     }

@@ -483,7 +483,7 @@ def _reject_bot_room(conversations: Conversations, group_id: str) -> None:
     record = conversations.records.get(group_id) or conversations.load(group_id)
     if record is not None and record.state.host == BOT_ROOM_HOST:
         raise ToolError(
-            "This conversation is a Bot room managed by the AgentNave App and cannot be "
+            "This conversation is a read-only legacy Bot room and cannot be "
             "controlled via meeting tools."
         )
 

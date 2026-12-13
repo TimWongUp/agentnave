@@ -237,12 +237,6 @@ def collect_service_blockers(
             "请等待排队消息处理完成，或取消排队",
         ),
         (
-            int(not conversations.collab.delegation.restart_safe()),
-            "bot_delegation",
-            "存在尚未结算的下级派活任务",
-            "请等待下级员工完成并回传，或取消上级任务",
-        ),
-        (
             len(running_ids),
             "running_invocation",
             f"{len(running_ids)} 个后台任务仍在运行中",

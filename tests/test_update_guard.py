@@ -22,8 +22,6 @@ from agentnave import (
     relay,
     update_guard,
 )
-from agentnave.bot_delegation import BotDelegationCoordinator, DispatchRequest
-from agentnave.collab.sidecar import DelegationSpec, SidecarError, WorkerBinding
 from agentnave.mcp_dispatch import StartTask
 
 
@@ -113,13 +111,6 @@ async def test_guard_blocks_new_work_and_preserves_reply_and_cancel_queue(tmp_pa
     with pytest.raises(ToolError, match="暂停启动或续接 Bot"):
         await mcp_bots.start_bot(bot="editor", prompt="hi", cwd=str(tmp_path), ctx=ctx)
 
-    # run_bot_room is tray-private only: draining allows existing queued turns to settle,
-    # while service_upgraded still rejects it.
-    _write_guard(tmp_path, state="service_upgraded", target_version="1.20.0")
-    with pytest.raises(ToolError, match="暂停发起 Bot 房间发言"):
-        await mcp_bots.run_bot_room(room_id="r1", prompt="hi", ctx=ctx)
-    _write_guard(tmp_path, state="draining", target_version="1.20.0")
-
     with pytest.raises(ToolError, match="暂停发起或继续会议"):
         await mcp_rounds.run_round(prompt="hi", title="t", ctx=ctx)
 
@@ -171,45 +162,6 @@ async def test_guard_blocks_new_work_and_preserves_reply_and_cancel_queue(tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_guard_blocks_bot_delegation_dispatch(tmp_path: Path) -> None:
-    _write_guard(tmp_path, state="service_upgraded", target_version="1.20.0", app_version="1.19.0")
-
-    def _no_cancel(_inv_id: str) -> None:
-        return None
-
-    def _req_of(_inv_id: str) -> SimpleNamespace:
-        return SimpleNamespace(cwd=tmp_path)
-
-    fake_manager = SimpleNamespace(cancel_event_of=_no_cancel, request_of=_req_of)
-    fake_conversations = SimpleNamespace(manager=fake_manager)
-    coordinator = BotDelegationCoordinator(cast(Any, fake_conversations), tmp_path)
-    binding = WorkerBinding(
-        invocation_id="parent-1",
-        workspace_id="ws-1",
-        conversation_id="conv-1",
-        token="tok",
-        allowed_refs={},
-        dropbox_dir=tmp_path,
-        managed_parent=tmp_path,
-        delegation=DelegationSpec(
-            depth=1,
-            team=(),
-            ancestors=frozenset({"lead"}),
-            root_invocation_id="parent-1",
-            bot_id="lead",
-        ),
-    )
-    coordinator._nodes["parent-1"] = cast(Any, SimpleNamespace())  # pyright: ignore[reportPrivateUsage]
-    with pytest.raises(SidecarError) as exc_info:
-        await coordinator.dispatch(
-            binding,
-            DispatchRequest(kind="bot", target="child", prompt="work", cwd=str(tmp_path)),
-        )
-    assert exc_info.value.code == "update_in_progress"
-    assert "本机服务已升级至 v1.20.0" in exc_info.value.message
-
-
-@pytest.mark.asyncio
 async def test_list_invocations_reports_structured_blockers() -> None:
     listing_running = SimpleNamespace(
         invocation_id="inv-run",
@@ -250,7 +202,6 @@ async def test_list_invocations_reports_structured_blockers() -> None:
     collab = SimpleNamespace(
         sidecar=SimpleNamespace(has_active_asks=_has_active_asks),
         queue=SimpleNamespace(restart_safe=lambda: False),
-        delegation=SimpleNamespace(restart_safe=lambda: False),
     )
     record = SimpleNamespace(state=SimpleNamespace(pending_review=lambda: True))
     conversations = SimpleNamespace(
@@ -274,7 +225,6 @@ async def test_list_invocations_reports_structured_blockers() -> None:
         "pending_prompt",
         "pending_ask",
         "queued_turn",
-        "bot_delegation",
         "running_invocation",
         "unread_result",
         "pending_review",

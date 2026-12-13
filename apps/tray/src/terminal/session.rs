@@ -26,50 +26,6 @@ pub(crate) struct Launch {
     pub rows: u16,
 }
 
-/// The CLI's arguments, each its own argv entry (ADR-0103): Codex runs without the shared daemon,
-/// and `resume` names the chat to continue, for the CLIs that can. A new Claude or Grok chat may
-/// be given the ID it will have (`fresh`), so its session record can be found before the chat has
-/// a workspace.
-pub(super) fn cli_args(provider: &str, resume: Option<&str>, fresh: Option<&str>) -> Vec<String> {
-    let args: Vec<&str> = match (provider, resume, fresh) {
-        ("codex", Some(id), _) => vec!["resume", "--no-daemon", id],
-        ("codex", None, _) => vec!["--no-daemon"],
-        ("claude" | "grok", Some(id), _) => vec!["--resume", id],
-        ("claude" | "grok", None, Some(id)) => vec!["--session-id", id],
-        ("antigravity", Some(id), _) => vec!["--conversation", id],
-        _ => Vec::new(),
-    };
-    args.into_iter().map(str::to_owned).collect()
-}
-
-/// A random version 4 UUID in the lower-case form Claude Code names its session records by.
-pub(super) fn fresh_session_id() -> String {
-    let mut bytes = [0u8; 16];
-    if getrandom::fill(&mut bytes).is_err() {
-        // No randomness to be had: the time is unique enough for one terminal.
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_nanos());
-        bytes.copy_from_slice(&nanos.to_le_bytes());
-    }
-    bytes[6] = bytes[6] & 0x0f | 0x40;
-    bytes[8] = bytes[8] & 0x3f | 0x80;
-    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..]
-    )
-}
-
-/// Whether `cli_args` can continue a chat of this CLI.
-pub(super) fn resumes(provider: &str) -> bool {
-    matches!(provider, "codex" | "claude" | "grok" | "antigravity")
-}
-
 /// Output from `from` on: the bytes start at `start`, which is later than `from` when older
 /// output was already dropped, and `end` is where the next read continues.
 pub(crate) struct Chunk {

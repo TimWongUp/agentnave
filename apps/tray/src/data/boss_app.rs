@@ -626,65 +626,7 @@ pub(crate) fn native_session(
     key: &str,
     file: Option<&Path>,
 ) -> Option<(String, PathBuf)> {
-    native_session_as(host, key, file, None)
-}
-
-/// The same for a chat of a named Claude account, whose records are in that account's folder.
-pub(crate) fn native_session_as(
-    host: &str,
-    key: &str,
-    file: Option<&Path>,
-    claude_home: Option<&Path>,
-) -> Option<(String, PathBuf)> {
-    native_session_in(&Homes::here().with_claude(claude_home), host, key, file)
-}
-
-/// Locate a desktop record for handover without allowing it to be resumed. A chat counts as the
-/// desktop app's by the same records `BossApps::of` reads: a Claude transcript's latest
-/// `entrypoint`, else Claude Desktop's own records; an Antigravity record's folder, else, with no
-/// record saved, a chat found by key only in the desktop app's data.
-pub(crate) fn desktop_session(
-    host: &str,
-    key: &str,
-    file: Option<&Path>,
-    home: Option<&Path>,
-) -> Option<(String, PathBuf)> {
-    desktop_session_in(&Homes::here().with_claude(home), host, key, file)
-}
-
-pub(crate) fn desktop_session_in(
-    homes: &Homes,
-    host: &str,
-    key: &str,
-    file: Option<&Path>,
-) -> Option<(String, PathBuf)> {
-    if host == "antigravity" {
-        let Some(path) = file else {
-            let cli_roots = antigravity::roots(homes);
-            if antigravity::find_by_key(&cli_roots, key).is_some() {
-                return None;
-            }
-            return antigravity::find_by_key(&antigravity::desktop_roots(&cli_roots), key);
-        };
-        if !antigravity::is_desktop_record(path) {
-            return None;
-        }
-        if let Some(id) = antigravity::id_from_path(path) {
-            return (boss_key(host, &id) == key).then(|| (id, path.to_owned()));
-        }
-        let root = antigravity::root_from_record(path)?;
-        return antigravity::find_by_key(&[root], key);
-    }
-    if host != "claude" {
-        return None;
-    }
-    let (id, path) = native_session_in(homes, host, key, file)?;
-    let app = match claude_entrypoint(&path).ok()? {
-        Some(entrypoint) => claude_app(&entrypoint),
-        None if desktop_keys(homes).0.contains(key) => CLAUDE_DESKTOP,
-        None => CLAUDE_CLI,
-    };
-    (app == CLAUDE_DESKTOP).then_some((id, path))
+    native_session_in(&Homes::here().with_claude(None), host, key, file)
 }
 
 pub(crate) fn native_session_in(
@@ -729,25 +671,6 @@ pub(crate) fn native_session_in(
             .get(key)
             .and_then(|path| id_of(path))
     })
-}
-
-/// The folder a boss chat ran in, read according to the CLI's session format.
-pub(crate) fn session_cwd_of(host: &str, record: &Path, id: &str) -> Option<PathBuf> {
-    match host {
-        "grok" => {
-            let summary = if file_name(record) == "summary.json" {
-                record.to_owned()
-            } else {
-                record.parent()?.join("summary.json")
-            };
-            other::cwd_of("grok", &summary)
-        }
-        "antigravity" => {
-            let root = antigravity::root_from_record(record).or_else(antigravity::home)?;
-            antigravity::cwd_for_id(&root, id)
-        }
-        _ => session_cwd(record),
-    }
 }
 
 fn read_head(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {

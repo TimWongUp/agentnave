@@ -1,12 +1,13 @@
 "use strict";
-// Settings → Bot (ADR-0144): the bots, their rooms and the memory center. Every write goes through
+// Settings → Bot (ADR-0144): the bots, their old rooms and the memory center. Since ADR-0153 chats
+// live in the host: no steward, proposals, team rosters, rooms or tuning terminals are made here,
+// while every old Bot, room and the steward's assets stay readable. Every write goes through
 // AN.post and a refusal is shown with the server's own words (a preview build answers 403).
 {
   const { h, L } = AN;
   const S = AN.settings ||= {};
   const GENERAL = "_general";
   const STEWARD = "steward";
-  const OFFER_DRAFT_KEY = "agentnave:bot-offer-draft";
   const ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
   const RESERVED = new Set(["all", "everyone", STEWARD]);
   const EFFORTS = { claude: ["low", "medium", "high", "xhigh", "max"], codex: ["minimal", "low", "medium", "high", "xhigh"], antigravity: [] };
@@ -14,7 +15,6 @@
   const IMPORT_MAX = 100000; // characters, the service's own limit
 
   let data = null; // GET /app/bots
-  let stewardDraft = { provider: "", account: "", model: "", effort: "" };
   let target = GENERAL; // the memory center's page: GENERAL or a bot id
   let memory = null; // { target, view }
   const drafts = new Map(); // bot id -> { text, sha }: unsaved PROFILE.md edits
@@ -28,6 +28,8 @@
 
   const botOf = (id) => data?.bots.find((bot) => bot.id === id);
   const botName = (id) => botOf(id)?.name || id;
+  const isSteward = (id) => id === STEWARD;
+  const importableBots = () => (data?.bots || []).filter((bot) => !isSteward(bot.id));
   const accountOf = (id) => data?.clean_accounts.find((account) => account.id === id);
   const personaFile = (provider) => (provider === "claude" ? "CLAUDE.md" : "AGENTS.md");
   const modelsOf = (provider) => (data?.models_by_provider?.[provider] || []).map((model) => (typeof model === "string" ? { id: model } : model));
@@ -84,12 +86,9 @@
     const root = document.getElementById("bots-settings");
     const v = {
       alerts: h("div"),
-      stewardToggle: h("input.switch-input", { type: "checkbox", "aria-label": L("总管", "Steward") }),
       cleanEntry: button(L("添加干净账号", "Add clean account"), () => { location.hash = "members"; }, { hidden: true }, ".bot-clean-entry"),
       newBot: button(L("新建 Bot", "New bot"), () => botForm(), {}, ".primary.bot-new"),
-      setup: h("div.s-group.bot-setup"),
       bots: h("div.bot-cards"),
-      newRoom: button(L("新建房间", "New room"), () => roomForm(), {}, ".bot-room-new"),
       rooms: h("div.s-card.bot-rooms"),
       tabs: h("div.bot-tabs.segment-control", { role: "tablist" }),
       memoryError: h("p.s-muted.is-bad", { role: "alert", hidden: true }),
@@ -105,20 +104,8 @@
       l0: h("div.bot-l0"),
       toast: h("div.bot-toast", { role: "status", "aria-live": "polite", hidden: true }),
     };
-    v.stewardToggle.addEventListener("change", () => {
-      const enabled = v.stewardToggle.checked;
-      void write(async () => {
-        try {
-          await AN.post("/app/bots/steward/toggle", { enabled });
-          await load();
-        } catch (error) {
-          v.stewardToggle.checked = !enabled;
-          throw error;
-        }
-      });
-    });
-    v.stewardSwitch = h("label.bot-steward-switch", {}, h("span", {}, L("总管", "Steward")), v.stewardToggle);
     v.profile.addEventListener("input", () => {
+      if (isSteward(target)) return;
       const current = memory?.view;
       if (!current || memory.target !== target) return;
       const sha = drafts.get(target)?.sha ?? current.profile_sha;
@@ -145,11 +132,12 @@
         v.facts));
     v.general.hidden = v.body.hidden = true;
     root.replaceChildren(
-      h("header.s-head", {}, h("h1.s-head-title", {}, "Bot"), AN.roleTag("bot"), h("div.s-head-actions", {}, v.cleanEntry, v.stewardSwitch, v.newBot), h("p.s-head-note", {}, AN.ROLES.bot.note)),
+      h("header.s-head", {}, h("h1.s-head-title", {}, "Bot"), AN.roleTag("bot"), h("div.s-head-actions", {}, v.cleanEntry, v.newBot), h("p.s-head-note", {}, AN.ROLES.bot.note)),
       v.alerts,
-      v.setup,
       h("div.s-group", {}, v.bots),
-      h("div.s-group", {}, h("div.bot-group-head", {}, h("h2.s-title", {}, L("房间", "Rooms")), v.newRoom), v.rooms),
+      v.roomsGroup = h("div.s-group", {}, h("div.bot-group-head", {}, h("h2.s-title", {}, L("旧房间（只读）", "Old rooms (read-only)"))),
+        h("p.s-muted.bot-rooms-note", {}, L("对话已回到宿主聊天窗口；旧房间只能查看历史，不能再发言或派活。", "Chats now happen in your host's chat window; old rooms keep their history but can no longer speak or dispatch.")),
+        v.rooms),
       h("div.s-group.bot-memory", {}, h("div.bot-group-head", {}, h("h2.s-title", {}, L("记忆中心", "Memory"))), v.tabs, v.memoryError, v.general, v.body),
       v.toast);
     window.addEventListener("agentnave:accounts-changed", () => { if (data) void load(); });
@@ -169,120 +157,24 @@
     }
     if (seq !== loadSeq) return;
     data = next;
-    const stewardEnabled = data.steward_enabled !== false;
-    if (target !== GENERAL && (!botOf(target) || (!stewardEnabled && target === STEWARD))) target = GENERAL;
+    if (target !== GENERAL && !botOf(target)) target = GENERAL;
     render();
-    consumeOfferDraft();
     await loadMemory();
   }
 
-  function consumeOfferDraft() {
-    try {
-      const raw = sessionStorage.getItem(OFFER_DRAFT_KEY);
-      if (!raw) return;
-      sessionStorage.removeItem(OFFER_DRAFT_KEY);
-      const draft = JSON.parse(raw);
-      if (draft && typeof draft === "object") botForm(null, draft);
-    } catch { /* ignore invalid draft */ }
-  }
-
-  function visibleBots() {
-    const stewardEnabled = data.steward_enabled !== false;
-    return data.bots.filter((bot) => stewardEnabled || bot.id !== STEWARD);
-  }
-
-  function visibleRooms() {
-    const stewardEnabled = data.steward_enabled !== false;
-    return data.rooms.filter((room) => stewardEnabled || !room.bots.includes(STEWARD));
-  }
-
   function render() {
-    const stewardEnabled = data.steward_enabled !== false;
-    view.stewardToggle.checked = stewardEnabled;
     view.alerts.replaceChildren(...[data.bots_error, data.rooms_error].filter(Boolean)
       .map((message) => h("div.s-alert.is-bad", {}, h("div.s-alert-body", {}, message))));
     view.cleanEntry.hidden = data.clean_accounts.length > 0;
     view.newBot.disabled = !data.clean_accounts.length;
-    const shownBots = visibleBots();
-    view.newRoom.disabled = !shownBots.length;
+    // The steward, from before ADR-0153, is shown first for its history and assets.
     const steward = botOf(STEWARD);
     const others = data.bots.filter((bot) => bot.id !== STEWARD);
-    view.setup.replaceChildren(...(stewardEnabled && !steward ? [stewardSetupCard()] : []));
-    view.bots.replaceChildren(...[...(stewardEnabled && steward ? [botCard(steward)] : []), ...others.map(botCard)]);
-    view.rooms.replaceChildren(...visibleRooms().map(roomRow));
+    view.bots.replaceChildren(...[...(steward ? [botCard(steward)] : []), ...others.map(botCard)]);
+    // Every old room stays listed, a steward's or one whose members are gone included.
+    view.rooms.replaceChildren(...data.rooms.map(roomRow));
+    view.roomsGroup.hidden = !data.rooms.length;
     renderTabs();
-  }
-
-  function stewardSetupCard() {
-    const provider = select(
-      PROVIDERS.map((value) => [value, AN.cliName(value)]),
-      stewardDraft.provider || data.clean_accounts[0]?.provider || PROVIDERS[0],
-      { name: "steward_provider", "aria-label": "CLI" },
-    );
-    const account = h("select", { name: "steward_account", "aria-label": L("干净账号", "Clean account") });
-    const model = h("select", { name: "steward_model", "aria-label": L("模型", "Model") });
-    const effort = h("select", { name: "steward_effort", "aria-label": L("推理档", "Effort") });
-    const effortField = field(L("推理档", "Effort"), effort);
-    const addAccount = button(
-      L("添加并登录干净账号", "Add & sign in clean account"),
-      () => {
-        if (typeof S.openAddDialog === "function") S.openAddDialog(provider.value);
-        else location.hash = "members";
-      },
-      {},
-      ".bot-steward-add-account",
-    );
-    const submit = button(L("完成设置", "Finish setup"), () => write(async () => {
-      const body = {
-        id: STEWARD,
-        name: L("总管", "Steward"),
-        description: L("引导建 Bot、按全员名单转交任务并解答用法", "Guides bot creation, delegates to all bots, and answers questions"),
-        provider: provider.value,
-        account: account.value,
-        model: model.value,
-        setup_steward: true,
-        team: [],
-      };
-      if (effort.value && !effortField.hidden) body.effort = effort.value;
-      await AN.post("/app/bots/save", body);
-      stewardDraft = { provider: "", account: "", model: "", effort: "" };
-      await load();
-    }), {}, ".primary.bot-steward-submit");
-
-    const sync = () => {
-      const kind = provider.value;
-      stewardDraft.provider = kind;
-      const accounts = data.clean_accounts.filter((item) => item.provider === kind);
-      setOptions(account, accounts.length ? accounts.map((item) => [item.id, item.label]) : [["", L("暂无干净账号", "No clean account")]], stewardDraft.account);
-      account.disabled = !accounts.length;
-      stewardDraft.account = account.value;
-      const models = modelsOf(kind);
-      setOptions(model, models.length ? models.map((item) => [item.id, AN.modelName(item.id)]) : [["", L("暂无可用模型", "No models")]], stewardDraft.model);
-      model.disabled = !models.length;
-      stewardDraft.model = model.value;
-      const own = models.find((item) => item.id === model.value)?.efforts;
-      const levels = [...new Set((own || EFFORTS[kind] || []).filter(Boolean))];
-      setOptions(effort, [["", L("默认", "Default")], ...levels.map((level) => [level, level])], stewardDraft.effort);
-      effortField.hidden = !levels.length;
-      stewardDraft.effort = effort.value;
-      submit.disabled = !accounts.length || !account.value || !model.value;
-    };
-    provider.addEventListener("change", () => { stewardDraft.account = ""; stewardDraft.model = ""; stewardDraft.effort = ""; sync(); });
-    account.addEventListener("change", () => { stewardDraft.account = account.value; submit.disabled = !account.value || !model.value; });
-    model.addEventListener("change", () => { stewardDraft.model = model.value; stewardDraft.effort = ""; sync(); });
-    effort.addEventListener("change", () => { stewardDraft.effort = effort.value; });
-    sync();
-
-    return h("article.s-card.bot-card.bot-steward-setup", { "data-bot": STEWARD },
-      h("div.bot-card-head", {},
-        h("b.bot-name", {}, L("总管", "Steward")),
-        badge(L("待设置", "Needs setup"), "accent")),
-      h("div.bot-steward-grid", {},
-        field("CLI", provider),
-        field(L("干净账号", "Clean account"), h("div.bot-steward-account-row", {}, account, addAccount)),
-        field(L("模型", "Model"), model),
-        effortField),
-      h("div.bot-actions", {}, submit));
   }
 
   // ---------------------------------------------------------------- bots
@@ -290,13 +182,9 @@
     const isSteward = bot.id === STEWARD;
     const account = accountOf(bot.account);
     const line = String(bot.persona_text || "").split("\n").map((text) => text.replace(/^\s*#+\s*/, "").trim()).find(Boolean);
-    const otherCount = data.bots.filter((item) => item.id !== STEWARD).length;
     const meta = [AN.cliName(bot.provider), bot.effort ? `${AN.modelName(bot.model)} · ${bot.effort}` : AN.modelName(bot.model)];
     const tail = [
       account ? h("span", {}, account.label) : h("span.is-bad", {}, L("账号缺失", "Account missing")),
-      isSteward
-        ? h("span", {}, L(`全员 ${otherCount}`, `All ${otherCount}`))
-        : (bot.team?.length > 0 && h("span", {}, L(`团队 ${bot.team.length}`, `Team ${bot.team.length}`))),
       bot.dir_exists === false && h("span.is-warn", {}, L("目录缺失", "Folder missing")),
     ].filter(Boolean);
     const metaLine = h("p.bot-meta", {}, ...[...meta.map((text) => h("span", {}, text)), ...tail].flatMap((node, index) => (index ? [" · ", node] : [node])));
@@ -306,15 +194,13 @@
         h("div.bot-card-id", {},
           h("div.bot-name-row", {},
             h("b.bot-name", {}, bot.name || (isSteward ? L("总管", "Steward") : bot.id)),
-            isSteward && badge(L("内置", "Built-in"), "run")),
+            isSteward && badge(L("已停用 · 只读", "Retired · read-only"), "muted")),
           h("p.bot-persona", { title: bot.description }, line || bot.description),
           metaLine)),
-      h("div.bot-corner", {},
+      !isSteward && h("div.bot-corner", {},
         iconButton("edit", L("编辑", "Edit"), () => botForm(bot), ".bot-edit"),
-        !isSteward && iconButton("trash", L("删除", "Delete"), () => deleteBot(bot), ".danger.bot-delete")),
+        iconButton("trash", L("删除", "Delete"), () => deleteBot(bot), ".danger.bot-delete")),
       h("div.bot-actions", {},
-        button(L("对话", "Chat"), () => chat(bot.id), {}, ".bot-chat"),
-        button(L("调教终端", "Terminal"), () => terminal(bot), {}, ".ghost.bot-terminal"),
         button(L("记忆", "Memory"), () => showMemory(bot.id, true), {}, ".ghost.bot-open-memory")));
   }
 
@@ -334,27 +220,6 @@
   const slug = (text) => String(text).toLowerCase().replace(/[^a-z0-9_]+/g, "-").replace(/^[-_]+|[-_]+$/g, "").slice(0, 60);
 
   const roomPath = (id) => `/chat/?botRoom=${encodeURIComponent(id)}`;
-
-  // The bot's direct room, made on first use.
-  function chat(botId) {
-    return write(async () => {
-      let room = data.rooms.find((item) => item.kind === "direct" && item.bots[0] === botId);
-      if (!room) {
-        const id = freeId(`dm-${botId}`, new Set(data.rooms.map((item) => item.id)));
-        ({ room } = await AN.post("/app/bots/rooms/save", { id, kind: "direct", title: botName(botId).slice(0, 120), bots: [botId] }));
-        data.rooms.push(room);
-        view.rooms.replaceChildren(...visibleRooms().map(roomRow));
-      }
-      visit(roomPath(room.id));
-    });
-  }
-
-  function terminal(bot) {
-    return write(async () => {
-      const { session } = await AN.post("/app/bots/terminal", { bot_id: bot.id, cols: 100, rows: 30, light: document.documentElement.dataset.theme === "light" });
-      visit(`/chat/term-${session.id}`);
-    });
-  }
 
   // ---------------------------------------------------------------- dialogs
   function closeDialog() {
@@ -418,12 +283,11 @@
     node.value = options.some(([id]) => id === value) ? value : options[0]?.[0] ?? "";
   }
 
-  function botForm(bot, offerDraft = null) {
-    const isSteward = bot?.id === STEWARD;
-    const seed = bot || offerDraft || null;
+  function botForm(bot) {
+    const seed = bot || null;
     const taken = new Set(data.bots.map((item) => item.id).filter((id) => id !== bot?.id));
     const name = input(seed?.name, { name: "name" });
-    const id = input(seed?.id, { name: "id", disabled: isSteward });
+    const id = input(seed?.id, { name: "id" });
     const description = input(seed?.description, { name: "description", maxlength: "200" });
     const provider = select(PROVIDERS.map((value) => [value, AN.cliName(value)]), seed?.provider || data.clean_accounts[0]?.provider, { name: "provider" });
     const account = h("select", { name: "account" });
@@ -436,11 +300,10 @@
     const homeOf = (value) => (value ? `${data.bots_root}/${value}` : "");
     const dir = input(bot?.dir || homeOf(seed?.id), { name: "dir", readonly: "" });
     const persona = h("textarea", { name: "persona", spellcheck: "false" });
-    persona.value = bot?.persona_text ?? offerDraft?.persona ?? "";
+    persona.value = bot?.persona_text ?? "";
     const file = h("code");
-    const team = isSteward ? null : teamEditor(bot, () => id.value);
     // Typed once, an ID stays as typed; until then it follows the name, and the folder the ID.
-    let idTyped = Boolean(bot || offerDraft?.id);
+    let idTyped = Boolean(bot);
     const followDir = () => { if (!bot?.legacy_dir) dir.value = homeOf(id.value); };
     const followName = () => {
       if (!idTyped) id.value = name.value.trim() ? freeId(slug(name.value) || "bot", taken) : "";
@@ -460,12 +323,12 @@
       effortField.hidden = !levels.length;
     };
     const ready = () => {
-      const idValid = isSteward ? id.value === STEWARD : (ID.test(id.value) && !RESERVED.has(id.value) && !taken.has(id.value));
+      const idValid = ID.test(id.value) && !RESERVED.has(id.value) && !taken.has(id.value);
       const valid = idValid && description.value.trim() && account.value && model.value.trim();
       if (open) open.ok.disabled = !valid;
     };
     name.addEventListener("input", () => { followName(); ready(); });
-    id.addEventListener("input", () => { idTyped = true; followDir(); team?.refresh(); ready(); });
+    id.addEventListener("input", () => { idTyped = true; followDir(); ready(); });
     description.addEventListener("input", ready);
     provider.addEventListener("change", () => { model.value = ""; effort.value = ""; followProvider(); ready(); });
     account.addEventListener("change", ready);
@@ -483,17 +346,15 @@
         models,
         effortField,
         field(L("工作目录", "Folder"), dir),
-        team?.node || null,
         h("label.bot-field.is-block", {}, h("span", {}, L("人设", "Persona"), " ", file), persona),
       ].filter(Boolean),
       confirm: L("保存", "Save"),
       submit: async () => {
         const body = {
           id: id.value, description: description.value.trim(), provider: provider.value, account: account.value,
-          model: model.value.trim(), persona_text: persona.value, team: team ? team.value() : [],
+          model: model.value.trim(), persona_text: persona.value,
         };
         if (bot) body.original_id = bot.id;
-        if (offerDraft?.offer_id) body.offer_id = offerDraft.offer_id;
         if (name.value.trim()) body.name = name.value.trim();
         if (effort.value && !effortField.hidden) body.effort = effort.value;
         // Settings this form does not edit go back as they were.
@@ -503,61 +364,6 @@
       },
     });
     ready();
-  }
-
-  // Whom the bot may dispatch to (ADR-0144 §8): other bots and AgentNave's own seats, never itself.
-  function teamEditor(bot, currentId) {
-    const members = (bot?.team || []).map((member) => ({ ...member }));
-    const seats = data.available_seats || [];
-    const key = (member) => `${member.kind}:${member.id}`;
-    const name = (member) => (member.kind === "bot" ? botName(member.id) : seats.find((seat) => seat.id === member.id)?.label || member.id);
-    const list = h("div.bot-team");
-    const target = h("select.bot-team-target", { name: "team_target", "aria-label": L("成员", "Member") });
-    const note = input("", { name: "team_note", maxlength: "200", placeholder: L("一句话简介", "One-line note"), "aria-label": L("一句话简介", "One-line note") });
-    const dirty = () => { if (open) open.dirty = true; };
-    const add = button(L("添加", "Add"), () => {
-      const [kind, ...rest] = target.value.split(":");
-      if (!target.value || !rest.length) return;
-      const text = note.value.trim();
-      members.push({ kind, id: rest.join(":"), ...(text ? { description: text } : {}) });
-      note.value = "";
-      dirty();
-      refresh();
-    }, {}, ".bot-team-add");
-    function row(member) {
-      const text = input(member.description, { maxlength: "200", placeholder: L("一句话简介", "One-line note"), "aria-label": L("一句话简介", "One-line note") });
-      text.className = "bot-team-note";
-      text.addEventListener("input", () => { member.description = text.value; });
-      return h("div.bot-team-row", { "data-member": key(member) },
-        badge(member.kind === "bot" ? "Bot" : L("工位", "Seat")),
-        h("span.bot-team-name", { title: member.id }, name(member)),
-        text,
-        button("×", () => {
-          members.splice(members.indexOf(member), 1);
-          dirty();
-          refresh();
-        }, { "aria-label": L("移除", "Remove") }, ".bot-team-remove"));
-    }
-    function refresh() {
-      list.replaceChildren(...members.map(row));
-      const own = new Set([bot?.id, currentId(), STEWARD].filter(Boolean));
-      const taken = new Set(members.map(key));
-      const bots = data.bots.filter((item) => item.id !== STEWARD && !own.has(item.id) && !taken.has(`bot:${item.id}`));
-      const free = seats.filter((seat) => !taken.has(`seat:${seat.id}`));
-      const kept = target.value;
-      target.replaceChildren(
-        ...(bots.length ? [h("optgroup", { label: "Bot" }, ...bots.map((item) => h("option", { value: `bot:${item.id}` }, item.name || item.id)))] : []),
-        ...(free.length ? [h("optgroup", { label: L("AgentNave 工位", "AgentNave seats") }, ...free.map((seat) => h("option", { value: `seat:${seat.id}` }, seat.label || seat.id)))] : []));
-      const values = [...bots.map((item) => `bot:${item.id}`), ...free.map((seat) => `seat:${seat.id}`)];
-      target.value = values.includes(kept) ? kept : values[0] || "";
-      target.disabled = add.disabled = !values.length;
-    }
-    refresh();
-    return {
-      node: h("div.bot-field.is-block", {}, h("span", {}, L("团队名单", "Team")), list, h("div.bot-team-pick", {}, target, note, add)),
-      refresh,
-      value: () => members.map(({ kind, id, description }) => (description?.trim() ? { kind, id, description: description.trim() } : { kind, id })),
-    };
   }
 
   function deleteBot(bot) {
@@ -581,96 +387,12 @@
 
   // ---------------------------------------------------------------- rooms
   const kindLabel = (kind) => (kind === "direct" ? L("单聊", "Direct") : L("群聊", "Group"));
+  // A member deleted since keeps the id it had in the room.
   function roomRow(room) {
     return h("div.s-row.is-lead.bot-room-row", { "data-room": room.id },
-      h("span.s-label", {}, badge(kindLabel(room.kind)), h("b", {}, room.title), h("span.bot-room-members", {}, room.bots.map(botName).join(L("、", ", ")))),
+      h("span.s-label", {}, badge(kindLabel(room.kind)), h("b", {}, room.title), room.removed ? badge(L("房间已删除", "Room deleted")) : null, h("span.bot-room-members", {}, room.bots.map(botName).join(L("、", ", ")))),
       h("div.btn-group", {},
-        button(L("打开", "Open"), () => visit(roomPath(room.id)), {}, ".bot-room-open"),
-        iconButton("edit", L("编辑", "Edit"), () => roomForm(room), ".bot-room-edit"),
-        iconButton("trash", L("删除", "Delete"), () => deleteRoom(room), ".danger.bot-room-delete")));
-  }
-
-  function roomForm(room) {
-    const kind = select([["direct", kindLabel("direct")], ["group", kindLabel("group")]], room?.kind || "direct", { name: "kind" });
-    const title = input(room?.title, { name: "title", maxlength: "120" });
-    const members = new Set(room?.bots || []);
-    const list = h("div.bot-members", { role: "group" });
-    const lead = h("select", { name: "lead_bot" });
-    const leadField = field(L("默认响应", "Default responder"), lead);
-    const cwd = input(room?.cwd, { name: "cwd" });
-    const eligibleBots = () => (kind.value === "group" ? visibleBots().filter((bot) => bot.id !== STEWARD) : visibleBots());
-    const chosen = () => eligibleBots().map((bot) => bot.id).filter((id) => members.has(id));
-    const ready = () => {
-      const count = chosen().length;
-      if (open) open.ok.disabled = !title.value.trim() || (kind.value === "direct" ? count !== 1 : count < 1 || count > 16);
-    };
-    const followMembers = () => {
-      leadField.hidden = kind.value === "direct";
-      setOptions(lead, [["", L("无", "None")], ...chosen().map((id) => [id, botName(id)])], lead.value || room?.lead_bot || "");
-      ready();
-    };
-    const renderMembers = () => {
-      const direct = kind.value === "direct";
-      const candidates = eligibleBots();
-      const allowed = new Set(candidates.map((bot) => bot.id));
-      for (const id of [...members]) if (!allowed.has(id)) members.delete(id);
-      if (direct && members.size > 1) {
-        const first = chosen()[0];
-        members.clear();
-        members.add(first);
-      }
-      list.replaceChildren(...candidates.map((bot) => {
-        const box = h("input", { type: direct ? "radio" : "checkbox", name: "bot-room-member", value: bot.id });
-        box.checked = members.has(bot.id);
-        box.addEventListener("change", () => {
-          if (direct) members.clear();
-          if (box.checked) members.add(bot.id);
-          else members.delete(bot.id);
-          followMembers();
-        });
-        return h("label.bot-check", {}, box, h("span", {}, bot.name || bot.id));
-      }));
-      followMembers();
-    };
-    kind.addEventListener("change", renderMembers);
-    title.addEventListener("input", ready);
-    renderMembers();
-    openDialog({
-      title: room ? L("编辑房间", "Edit room") : L("新建房间", "New room"),
-      body: [
-        field(L("类型", "Type"), kind),
-        field(L("标题", "Title"), title),
-        h("div.bot-field", {}, h("span", {}, L("成员", "Members")), list),
-        leadField,
-        field(L("工作目录", "Folder"), cwd),
-      ],
-      confirm: L("保存", "Save"),
-      submit: async () => {
-        const body = {
-          id: room?.id || freeId(slug(title.value) || "room", new Set(data.rooms.map((item) => item.id))),
-          kind: kind.value, title: title.value.trim(), bots: chosen(),
-        };
-        if (room) body.original_id = room.id;
-        if (kind.value === "group" && lead.value) body.lead_bot = lead.value;
-        if (cwd.value.trim()) body.cwd = cwd.value.trim();
-        await AN.post("/app/bots/rooms/save", body);
-        await load();
-      },
-    });
-    ready();
-  }
-
-  function deleteRoom(room) {
-    openDialog({
-      title: L(`删除房间「${room.title}」？`, `Delete room “${room.title}”?`),
-      body: [],
-      confirm: L("删除", "Delete"),
-      danger: true,
-      submit: async () => {
-        await AN.post("/app/bots/rooms/delete", { id: room.id });
-        await load();
-      },
-    });
+        button(L("查看历史", "View history"), () => visit(roomPath(room.id)), {}, ".bot-room-open")));
   }
 
   // ---------------------------------------------------------------- memory center
@@ -679,7 +401,7 @@
       { role: "tab", "aria-selected": key === target ? "true" : "false", "data-target": key }, key === target ? ".segment-btn.active" : ".segment-btn");
     view.tabs.replaceChildren(
       tab(GENERAL, L("通用记忆", "General")),
-      ...visibleBots().map((bot) => tab(bot.id, bot.name || bot.id)));
+      ...data.bots.map((bot) => tab(bot.id, bot.name || bot.id)));
   }
 
   function showMemory(key, scroll = false) {
@@ -723,10 +445,14 @@
       return;
     }
     renderJobs();
+    const readOnly = isSteward(target);
     const text = drafts.get(target)?.text ?? current.profile ?? "";
     if (view.profile.value !== text) view.profile.value = text;
+    view.profile.readOnly = readOnly;
+    AN.setAttr(view.profile, "readonly", readOnly ? "" : null);
+    view.save.hidden = readOnly;
     renderUsage();
-    view.importer.disabled = !visibleBots().length;
+    view.importer.disabled = !importableBots().length;
     renderFacts();
   }
 
@@ -740,7 +466,7 @@
     view.usage.classList.toggle("over", bytes > limit);
     view.meter.style.cssText = `width:${Math.min(100, limit ? (bytes / limit) * 100 : 0)}%`;
     view.meter.classList.toggle("over", bytes > limit);
-    view.save.disabled = !draft || bytes > limit;
+    view.save.disabled = isSteward(target) || !draft || bytes > limit;
   }
 
   function renderJobs() {
@@ -769,7 +495,7 @@
 
   function saveProfile() {
     const key = target, draft = drafts.get(key);
-    if (!draft) return;
+    if (!draft || isSteward(key)) return;
     return write(async () => {
       await AN.post("/app/bots/memory/save-profile", { bot: key, profile: draft.text, expected_profile_sha: draft.sha });
       drafts.delete(key);
@@ -808,8 +534,11 @@
   }
 
   function importForm() {
+    const candidates = importableBots();
+    if (!candidates.length) return;
     const prompt = memory?.view.export_prompt || "";
-    const bot = select(visibleBots().map((item) => [item.id, item.name || item.id]), target === GENERAL ? "" : target, { name: "bot" });
+    const initial = target === GENERAL || isSteward(target) ? "" : target;
+    const bot = select(candidates.map((item) => [item.id, item.name || item.id]), initial, { name: "bot" });
     const raw = h("textarea", { name: "raw_text", maxlength: String(IMPORT_MAX), spellcheck: "false", "aria-label": L("粘贴导出的记忆", "Paste exported memory"), placeholder: L("粘贴导出的记忆", "Paste exported memory") });
     const copy = button(L("一键复制提示词", "Copy prompt"), async () => {
       try {

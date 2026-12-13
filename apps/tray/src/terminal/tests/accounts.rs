@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use super::super::account;
 
 #[cfg(unix)]
@@ -7,28 +8,6 @@ fn active(dir: &str) -> account::Active {
         label: "工作".to_owned(),
         dir: std::path::PathBuf::from(dir),
     }
-}
-
-#[test]
-fn a_chat_runs_as_its_account_and_a_removed_or_foreign_one_is_refused() {
-    let root = tempfile::tempdir().unwrap();
-    let home = tempfile::tempdir().unwrap();
-    let made = crate::accounts::create(root.path(), home.path(), "工作").unwrap();
-    let found = account::resolve_in(root.path(), "claude", Some("a1"))
-        .unwrap()
-        .unwrap();
-    assert_eq!((found.id.as_str(), found.dir), ("a1", made.dir));
-    // No account named, or an empty name, is the default account.
-    assert_eq!(account::resolve_in(root.path(), "claude", None), Ok(None));
-    assert_eq!(
-        account::resolve_in(root.path(), "claude", Some("")),
-        Ok(None)
-    );
-    assert!(account::resolve_in(root.path(), "claude", Some("a9")).is_err());
-    assert!(account::resolve_in(root.path(), "codex", Some("a1")).is_err());
-    // A clean account is no account a terminal runs as.
-    crate::accounts::create_clean(root.path(), home.path(), "claude", "干净", None).unwrap();
-    assert!(account::resolve_in(root.path(), "claude", Some("a2")).is_err());
 }
 
 #[cfg(unix)]
@@ -114,38 +93,6 @@ fn the_sign_in_names_the_folder_exactly_as_accounts_json_keeps_it() {
 
 #[cfg(unix)]
 #[test]
-fn a_named_account_starts_through_env_so_a_login_shell_cannot_overwrite_it() {
-    use portable_pty::CommandBuilder;
-    use std::path::PathBuf;
-
-    let (program, args, env) = account::launch_as(
-        &active("/accounts/work"),
-        PathBuf::from("/bin/sh"),
-        vec![
-            "-c".to_owned(),
-            "printf 'dir:%s token:%s.' \"$CLAUDE_CONFIG_DIR\" \"$CLAUDE_CODE_OAUTH_TOKEN\""
-                .to_owned(),
-        ],
-    );
-    assert_eq!(program, PathBuf::from("/usr/bin/env"));
-    let at = args.iter().position(|arg| arg == "/bin/sh").unwrap();
-    assert_eq!(args[at - 1], "CLAUDE_CONFIG_DIR=/accounts/work");
-    let mut command = CommandBuilder::new(program);
-    command.args(args);
-    command.cwd(std::env::temp_dir());
-    // What a shell startup file would have exported before the CLI runs.
-    command.env("CLAUDE_CONFIG_DIR", "/from/rc");
-    command.env("CLAUDE_CODE_OAUTH_TOKEN", "from-rc");
-    for (name, value) in env {
-        command.env(name, value);
-    }
-    let session = super::Session::start(command, 80, 24).unwrap();
-    let (text, _) = super::output_until(&session, "dir:/accounts/work token:.");
-    assert!(text.contains("dir:/accounts/work token:."), "{text:?}");
-}
-
-#[cfg(unix)]
-#[test]
 fn a_sign_in_terminal_is_no_agent_of_the_office() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -207,40 +154,6 @@ fn a_sign_in_terminal_is_no_agent_of_the_office() {
     assert_eq!(terminals.close(Some(default_id)).status, 200);
 }
 
-#[test]
-fn the_workspace_owner_account_is_read_once_the_history_has_the_column() {
-    let root = tempfile::tempdir().unwrap();
-    let db = crate::db::create(root.path());
-    db.execute(
-        "INSERT INTO workspaces (id, owner, owner_host) VALUES ('s-a', 's-a', 'claude'), \
-         ('s-b', 's-b', 'claude')",
-        [],
-    )
-    .unwrap();
-    // A history from before schema 5 names no account.
-    let column: bool = db
-        .query_row(
-            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('workspaces') WHERE name = 'owner_account')",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    if !column {
-        assert_eq!(super::super::links::owner_account(root.path(), "s-a"), None);
-        db.execute("ALTER TABLE workspaces ADD COLUMN owner_account TEXT", [])
-            .unwrap();
-    }
-    db.execute(
-        "UPDATE workspaces SET owner_account = 'a1' WHERE id = 's-a'",
-        [],
-    )
-    .unwrap();
-    let owner = |workspace| super::super::links::owner_account(root.path(), workspace);
-    assert_eq!(owner("s-a").as_deref(), Some("a1"));
-    assert_eq!(owner("s-b"), None);
-    assert_eq!(owner("s-missing"), None);
-}
-
 #[cfg(unix)]
 #[test]
 fn a_named_accounts_terminal_reports_only_its_own_default_model() {
@@ -271,123 +184,10 @@ fn a_named_accounts_terminal_reports_only_its_own_default_model() {
             started: std::time::SystemTime::now(),
             pending: 0,
             account: Some(active(dir.to_str().unwrap())),
-            bot: None,
         });
     }
-    let (_, open) = terminals.snapshot(root.path());
+    let open = terminals.snapshot(root.path());
     assert_eq!(open[0].2["art_model"], "opus");
     assert!(open[1].2["art_model"].is_null());
     session.stop();
-}
-
-#[cfg(unix)]
-#[test]
-fn bot_launch_injects_clean_account_env_while_normal_resolve_excludes_clean_accounts() {
-    let root = tempfile::tempdir().unwrap();
-    let clean_claude = root.path().join("clean-claude");
-    let clean_codex = root.path().join("clean-codex");
-    let clean_agy = root.path().join("clean-agy");
-    let bot_dir = root.path().join("bot-home");
-    for d in [&clean_claude, &clean_codex, &clean_agy, &bot_dir] {
-        std::fs::create_dir_all(d).unwrap();
-    }
-    std::fs::write(
-        root.path().join("accounts.json"),
-        serde_json::json!({
-            "version": 1,
-            "accounts": [
-                {"id": "c1", "provider": "claude", "label": "C1", "dir": clean_claude, "managed": true, "kind": "clean"},
-                {"id": "c2", "provider": "codex", "label": "C2", "dir": clean_codex, "managed": true, "kind": "clean"},
-                {"id": "c3", "provider": "antigravity", "label": "C3", "dir": clean_agy, "managed": true, "kind": "clean"}
-            ]
-        })
-        .to_string(),
-    )
-    .unwrap();
-    // Normal terminal resolution still rejects clean accounts.
-    assert!(account::resolve_in(root.path(), "claude", Some("c1")).is_err());
-
-    // Claude clean bot launch
-    let (program, args, _) = account::bot_launch(
-        "claude",
-        &clean_claude,
-        std::path::PathBuf::from("/bin/sh"),
-        vec!["-c".into(), "true".into()],
-    );
-    assert_eq!(program, std::path::PathBuf::from("/usr/bin/env"));
-    assert!(args.contains(&format!("CLAUDE_CONFIG_DIR={}", clean_claude.display())));
-
-    // Codex clean bot launch
-    let (_, args, _) = account::bot_launch(
-        "codex",
-        &clean_codex,
-        std::path::PathBuf::from("/bin/sh"),
-        vec!["-c".into(), "true".into()],
-    );
-    assert!(args.contains(&format!("CODEX_HOME={}", clean_codex.display())));
-
-    // Antigravity clean bot launch sets HOME + AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 and unsets GEMINI_HOME.
-    let (_, args, _) = account::bot_launch(
-        "antigravity",
-        &clean_agy,
-        std::path::PathBuf::from("/bin/sh"),
-        vec!["-c".into(), "true".into()],
-    );
-    assert!(args.contains(&format!("HOME={}", clean_agy.display())));
-    assert!(args.contains(&"AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1".to_owned()));
-    assert!(args.windows(2).any(|w| w == ["-u", "GEMINI_HOME"]));
-
-    // start_bot rejects unknown bot or non-clean account.
-    let terminals = super::super::Terminals::default();
-    assert_eq!(
-        terminals
-            .start_bot(root.path(), "missing", None, None, false)
-            .status,
-        404
-    );
-    std::fs::write(
-        root.path().join("bots.json"),
-        serde_json::json!({
-            "version": 1,
-            "bots": [{
-                "id": "b1",
-                "description": "Bot",
-                "provider": "claude",
-                "account": "missing-acc",
-                "model": "sonnet",
-                "dir": bot_dir
-            }]
-        })
-        .to_string(),
-    )
-    .unwrap();
-    assert_eq!(
-        terminals
-            .start_bot(root.path(), "b1", None, None, false)
-            .status,
-        409
-    );
-
-    // Restarting an exited Bot terminal re-enters `start_bot` (never falling back to `clean: false`).
-    let exited = super::Session::start(super::shell("true"), 80, 24).unwrap();
-    assert!(super::exit_of(&exited).is_some());
-    terminals.lock().open.push(super::Running {
-        id: 77,
-        provider: "codex".to_owned(),
-        cwd: bot_dir.clone(),
-        session: exited,
-        workspaces: Vec::new(),
-        native: None,
-        title_located: false,
-        title_searched: None,
-        started: std::time::SystemTime::now(),
-        pending: 0,
-        account: Some(active(clean_codex.to_str().unwrap())),
-        bot: Some((root.path().to_path_buf(), "b1".to_owned())),
-    });
-    let attach = super::super::Attach::of("cols=80&rows=24");
-    // Because b1's clean account is missing, restart must refuse with 409 via `start_bot`
-    // instead of relaunching with `clean: false`.
-    let restarted = terminals.restart(Some(77), &attach);
-    assert_eq!(restarted.status, 409);
 }

@@ -44,7 +44,7 @@ async def send_to_agent(
         Field(
             description=(
                 "For mode='steer', 'error' is the default. Use 'queue' to enqueue for the next "
-                "turn when steer is blocked (pending native prompt or awaiting delegates) or "
+                "turn when steer is blocked (pending native prompt) or "
                 "rejected by a live-steer CLI. Does not apply when restarting an unsupported CLI "
                 "or on an unknown delivery status."
             )

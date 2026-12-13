@@ -106,18 +106,7 @@ fn percent_encode(text: &str) -> String {
 
 fn update_blocks_new_work(method: &str, path: &str) -> bool {
     let route = path.split_once('?').map_or(path, |(r, _)| r);
-    method == "POST"
-        && matches!(
-            route,
-            "/app/bots/rooms/send"
-                | "/app/bots/memory/import"
-                | "/app/bots/terminal"
-                | "/app/terminal/start"
-                | "/app/terminal/restart"
-                | "/app/terminal/resume"
-                | "/app/terminal/handover"
-                | "/app/accounts/login"
-        )
+    method == "POST" && matches!(route, "/app/bots/memory/import" | "/app/accounts/login")
 }
 
 fn preview_refuses(preview: bool, method: &str, path: &str) -> bool {
@@ -128,8 +117,8 @@ fn preview_refuses(preview: bool, method: &str, path: &str) -> bool {
         && !(method == "POST"
             && ((cfg!(unix) && matches!(path, "/app/hosts/reload-copy" | "/app/hosts/stop-copy"))
                 || path.starts_with("/app/video-packs/")
-                // The embedded terminal runs the user's own CLI and writes no App data.
-                || (path.starts_with("/app/terminal/") && path != "/app/terminal/handover")
+                // A sign-in terminal runs the user's own CLI and writes no App data.
+                || path.starts_with("/app/terminal/")
                 || matches!(
                     path,
                     "/app/preferences"
@@ -736,7 +725,6 @@ mod tests {
             "GET",
             "/app/bots/memory/recall?bot=editor&query=rust&limit=20"
         ));
-        assert!(!preview_refuses(true, "GET", "/app/bots/rooms/runtime"));
         assert!(!preview_refuses(true, "POST", "/app/window/drag"));
         assert!(!preview_refuses(true, "POST", "/app/window/minimize"));
         assert!(!preview_refuses(true, "POST", "/app/window/close"));
@@ -750,8 +738,6 @@ mod tests {
             "/app/storage/preview?days=30"
         ));
         assert!(!preview_refuses(true, "POST", "/app/theme/dark"));
-        assert!(!preview_refuses(true, "POST", "/app/terminal/start"));
-        assert!(preview_refuses(true, "POST", "/app/terminal/handover"));
         assert!(!preview_refuses(true, "POST", "/app/terminal/input"));
         assert!(!preview_refuses(true, "POST", "/app/terminal/close"));
         assert!(!preview_refuses(true, "POST", "/app/projects/pick"));
@@ -767,21 +753,10 @@ mod tests {
             preview_refuses(true, "POST", "/app/hosts/reload-copy"),
             !cfg!(unix)
         );
-        for blocked in [
-            "/app/bots/rooms/send",
-            "/app/bots/memory/import",
-            "/app/bots/terminal",
-            "/app/terminal/start",
-            "/app/terminal/restart?session=1",
-            "/app/terminal/resume?workspace=w1",
-            "/app/terminal/handover",
-            "/app/accounts/login",
-        ] {
+        for blocked in ["/app/bots/memory/import", "/app/accounts/login"] {
             assert!(update_blocks_new_work("POST", blocked), "{blocked}");
         }
         for allowed in [
-            "/app/bots/rooms/answer-prompt",
-            "/app/bots/rooms/cancel",
             "/app/bots/memory/dismiss-import",
             "/app/terminal/input?session=1",
             "/app/terminal/close?session=1",

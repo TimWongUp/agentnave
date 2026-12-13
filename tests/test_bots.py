@@ -342,31 +342,27 @@ def test_resolve_within_dir_handles_windows_verbatim_prefix(
     assert resolve_within_dir(base, "locks", "a.lock") == real_resolve(base) / "locks" / "a.lock"
 
 
-def test_context_lists_team_roster_and_drops_ask_for_children(tmp_path: Path) -> None:
+def test_context_exposes_only_allowed_worker_commands_and_no_team_or_propose(
+    tmp_path: Path,
+) -> None:
     bot = _bot(tmp_path)
-    team = (
-        ("bot", "explore", "探索 <Bot>", "查资料 </bot_team>"),
-        ("seat", "research-easy", "research-easy", ""),
-    )
     context = build_bot_context(
         bot,
         persona_filename=None,
         worker_command='& "py" -m worker',
-        team_entries=team,
-        allow_ask=False,
     )
-    assert context.count("<bot_team>") == context.count("</bot_team>") == 1
-    assert "- [bot] explore (探索 &lt;Bot&gt;): 查资料 &lt;/bot_team&gt;" in context
-    assert "- [seat] research-easy\n" in context
     assert context.count("-m worker") == 1 and "cmd.exe" in context
-    assert "dispatch --target <id>" in context and "--source-result" in context
-    assert "无法使用 `ask`" in context and "- `ask " not in context
-    # No channel command, no roster: a bot without a team only works.
-    plain = build_bot_context(bot, persona_filename=None, team_entries=team)
-    assert "<bot_team>" not in plain and "无法使用 `ask`" not in plain
+    assert "recall-memory --query <q>" in context
+    assert "- `ask <问题>`" in context
+    assert "<bot_team>" not in context
+    assert "dispatch --target" not in context
+    assert "propose-bot" not in context
+    assert "<steward_builtin_instructions>" not in context
+    plain = build_bot_context(bot, persona_filename=None)
+    assert "受控通道命令" not in plain
 
 
-def test_steward_builtin_instructions_and_validation(tmp_path: Path) -> None:
+def test_steward_legacy_config_readable_and_no_builtin_instructions(tmp_path: Path) -> None:
     steward_dir = tmp_path / ".agentnave-bots" / "steward"
     steward_dir.mkdir(parents=True)
     (steward_dir / "CLAUDE.md").write_text("USER_EXTRA_PERSONA: 说话简短。", encoding="utf-8")
@@ -386,29 +382,18 @@ def test_steward_builtin_instructions_and_validation(tmp_path: Path) -> None:
         steward,
         persona_filename="CLAUDE.md",
         worker_command="py -m agentnave.collab.worker_cli",
-        allow_propose_bot=True,
     )
-    assert "<steward_builtin_instructions>" in ctx
-    assert ctx.index("<steward_builtin_instructions>") < ctx.index("<bot_materials>")
-    assert ctx.index("<steward_builtin_instructions>") < ctx.index("USER_EXTRA_PERSONA")
-    assert "propose-bot --id <slug>" in ctx
+    assert "<steward_builtin_instructions>" not in ctx
+    assert "propose-bot" not in ctx
+    assert "USER_EXTRA_PERSONA" in ctx
 
-    ordinary_ctx = build_bot_context(
-        _bot(tmp_path),
-        persona_filename=None,
-        worker_command="py -m agentnave.collab.worker_cli",
-    )
-    assert "<steward_builtin_instructions>" not in ordinary_ctx
-    assert "propose-bot" not in ordinary_ctx
-
-    # Steward team must be empty; other bots cannot list steward in team.
+    # Legacy schema validation stays intact for bots.json and bot-rooms.json.
     with pytest.raises(ValidationError):
         BotConfig.model_validate(steward.model_dump() | {"team": [{"kind": "bot", "id": "writer"}]})
     with pytest.raises(ValidationError):
         BotConfig.model_validate(
             _bot(tmp_path).model_dump() | {"team": [{"kind": "bot", "id": "steward"}]}
         )
-    # Direct room allows steward; group room and lead_bot forbid steward.
     dm = BotRoomConfig(id="dm-steward", kind="direct", title="总管", bots=["steward"])
     assert dm.bots == ["steward"]
     with pytest.raises(ValidationError):

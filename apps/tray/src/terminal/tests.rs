@@ -1,4 +1,3 @@
-use std::path::Path;
 #[cfg(unix)]
 use std::time::{Duration, Instant};
 
@@ -7,102 +6,9 @@ use portable_pty::CommandBuilder;
 
 #[cfg(unix)]
 use super::session::Session;
-use super::session::{KEPT, Output, cli_args, command, parent_session_names};
+use super::session::{KEPT, Output, parent_session_names};
 #[cfg(unix)]
 use super::{Running, Terminals};
-
-#[test]
-fn desktop_chat_is_refused_for_resume_and_handed_over_with_selected_cli() {
-    use serde_json::json;
-    let root = tempfile::tempdir().unwrap();
-    let cwd = root.path().join("project");
-    std::fs::create_dir(&cwd).unwrap();
-    let id = "01234567-89ab-4cde-8fab-0123456789ab";
-    let record = root.path().join(format!("{id}.jsonl"));
-    std::fs::write(
-        &record,
-        format!(
-            "{{\"entrypoint\":\"claude-desktop-3p\",\"cwd\":{}}}",
-            json!(cwd)
-        ),
-    )
-    .unwrap();
-    let workspace = crate::data::boss_app::boss_key("claude", id);
-    let db = crate::db::create(root.path());
-    db.execute("INSERT INTO workspaces (id, owner, owner_host, owner_file, title, note, released, pending) VALUES (?1, ?1, 'claude', ?2, 'test', 'keep', 'old', 1)", rusqlite::params![workspace, record.to_str().unwrap()]).unwrap();
-    let error = super::chat_session_in(root.path(), &workspace, "claude", None)
-        .err()
-        .unwrap();
-    assert!(error.contains("不能在这里续接"));
-    let account_dir = root.path().join("account");
-    std::fs::create_dir(&account_dir).unwrap();
-    std::fs::write(root.path().join("accounts.json"), json!({"version":1,"accounts":[{"id":"work","provider":"claude","label":"工作","dir":account_dir,"managed":false}]}).to_string()).unwrap();
-    for provider in ["claude", "codex"] {
-        let payload = json!({"workspace": workspace, "provider": provider, "account": if provider == "claude" { Some("work") } else { None }, "cols": 91, "rows": 27});
-        let reply = super::Terminals::default().handover_in(
-            root.path(),
-            &payload,
-            |_| true,
-            |start, args, env| {
-                assert_eq!(start.provider, provider);
-                assert_eq!(start.cwd, cwd);
-                assert_eq!(start.size, (91, 27));
-                assert!(start.resume.is_none());
-                assert_eq!(
-                    start.account.as_ref().map(|a| a.id.as_str()),
-                    (provider == "claude").then_some("work")
-                );
-                let prompt = format!("接手工作区 {workspace}");
-                assert_eq!(args, [prompt]);
-                assert!(env.is_empty());
-                crate::response::Response::json(&json!({"ok":true}))
-            },
-        );
-        assert_eq!(reply.status, 200);
-        let (pending, note): (bool, String) = db
-            .query_row(
-                "SELECT pending, note FROM workspaces WHERE id = ?1",
-                [&workspace],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .unwrap();
-        assert!(pending);
-        assert_eq!(note, "keep");
-    }
-
-    let refused = |payload: serde_json::Value| {
-        let reply = super::Terminals::default().handover_in(
-            root.path(),
-            &payload,
-            |_| true,
-            |_, _, _| panic!("nothing starts"),
-        );
-        let body: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
-        (
-            reply.status,
-            body["error"].as_str().unwrap_or_default().to_owned(),
-        )
-    };
-    // An account that is not a name is refused, not taken for the default account.
-    let odd = json!({"workspace": workspace, "provider": "claude", "account": 7});
-    assert_eq!(refused(odd).0, 400);
-    // Only an account that is gone is told as removed; a broken accounts file says so itself.
-    let _ = db.execute("ALTER TABLE workspaces ADD COLUMN owner_account TEXT", []);
-    db.execute(
-        "UPDATE workspaces SET owner_account = 'gone' WHERE id = ?1",
-        [&workspace],
-    )
-    .unwrap();
-    let plain = json!({"workspace": workspace, "provider": "codex"});
-    assert_eq!(
-        refused(plain.clone()),
-        (409, "这段聊天的账号已被移除".to_owned())
-    );
-    std::fs::write(root.path().join("accounts.json"), "{").unwrap();
-    let (status, error) = refused(plain);
-    assert_eq!(status, 409);
-    assert!(error.contains("accounts.json"), "{error}");
-}
 
 /// Reads until `wanted` shows up in the output or the CLI exits, within a few seconds.
 #[cfg(unix)]
@@ -287,7 +193,6 @@ fn the_output_route_marks_replays_and_the_appearance_subscription() {
         started: std::time::SystemTime::now(),
         pending: 0,
         account: None,
-        bot: None,
     });
     let header = |reply: &crate::response::Response, name: &str| {
         reply
@@ -312,120 +217,6 @@ fn the_output_route_marks_replays_and_the_appearance_subscription() {
     }
     let live = terminals.output(Some(1), Some(end.parse().unwrap()), Some("v1"));
     assert_eq!(header(&live, "X-Terminal-Replay"), None);
-}
-
-#[test]
-fn a_new_claude_chat_is_started_with_its_id_as_separate_arguments() {
-    let id = super::session::fresh_session_id();
-    assert_eq!(
-        cli_args("claude", None, Some(&id)),
-        ["--session-id", id.as_str()]
-    );
-    assert_eq!(
-        cli_args("grok", None, Some(&id)),
-        ["--session-id", id.as_str()]
-    );
-    // Continuing names the chat already; other CLIs take no fresh ID at all.
-    assert_eq!(
-        cli_args("claude", Some("old"), Some(&id)),
-        ["--resume", "old"]
-    );
-    assert_eq!(
-        cli_args("grok", Some("old"), Some(&id)),
-        ["--resume", "old"]
-    );
-    assert_eq!(
-        cli_args("antigravity", Some("old"), Some(&id)),
-        ["--conversation", "old"]
-    );
-    assert!(cli_args("antigravity", None, Some(&id)).is_empty());
-    assert_eq!(cli_args("codex", None, Some(&id)), ["--no-daemon"]);
-    assert!(cli_args("pi", None, Some(&id)).is_empty());
-    for provider in ["claude", "codex", "grok", "antigravity"] {
-        assert!(super::session::resumes(provider), "{provider}");
-    }
-    assert!(!super::session::resumes("pi"));
-    let second = super::session::fresh_session_id();
-    assert_ne!(id, second);
-    let parts: Vec<usize> = id.split('-').map(str::len).collect();
-    assert_eq!(parts, [8, 4, 4, 4, 12]);
-    assert_eq!(id.as_bytes()[14], b'4');
-    assert!(
-        id.bytes()
-            .all(|b| b == b'-' || b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    );
-}
-
-#[test]
-fn a_cli_starts_at_the_size_the_page_measured_within_sane_bounds() {
-    use super::{Attach, launch_size};
-    assert_eq!(launch_size(None, None), (100, 30));
-    assert_eq!(launch_size(Some(132), Some(41)), (132, 41));
-    assert_eq!(launch_size(Some(1), Some(1)), (20, 5));
-    assert_eq!(launch_size(Some(99_999), Some(99_999)), (500, 200));
-    let attach = Attach::of("session=3&workspace=s-a&cols=90&rows=33&light=1&confirm=1");
-    assert_eq!(
-        (attach.size, attach.light, attach.confirm),
-        ((90, 33), true, true)
-    );
-    let plain = Attach::of("workspace=s-a");
-    assert_eq!(
-        (plain.size, plain.light, plain.confirm),
-        ((100, 30), false, false)
-    );
-}
-
-/// A chat whose relay lives outside every App terminal is open elsewhere; whether its processes
-/// are stopped shows as paused. A relay under an App terminal, an ended or unrelated one is not.
-#[cfg(unix)]
-#[test]
-fn a_relay_outside_the_terminals_means_the_chat_is_open_elsewhere() {
-    let root = tempfile::tempdir().unwrap();
-    let key = format!("s-{}", "d".repeat(32));
-    let mut relay = std::process::Command::new("sleep")
-        .arg("30")
-        .spawn()
-        .unwrap();
-    let connections = root.path().join("connections");
-    std::fs::create_dir_all(&connections).unwrap();
-    let receipt = connections.join(format!("{}-x.json", relay.id()));
-    let write = |ended: Option<u64>| {
-        let value = serde_json::json!({"host": "claude", "bosses": [key], "ended_ms": ended});
-        std::fs::write(&receipt, value.to_string()).unwrap();
-    };
-    write(None);
-    let find =
-        |terminals: &[(u64, u32)], key: &str| super::elsewhere::find(root.path(), key, terminals);
-
-    let found = find(&[(7, 4_000_000)], &key).expect("open outside the terminals");
-    assert!(!found.paused);
-    // A terminal whose CLI is the relay's parent holds the chat itself.
-    assert_eq!(find(&[(7, std::process::id())], &key), None);
-    assert_eq!(
-        find(&[(7, 4_000_000)], &format!("s-{}", "e".repeat(32))),
-        None
-    );
-
-    // Ctrl+Z stops it.
-    unsafe {
-        libc::kill(relay.id() as libc::pid_t, libc::SIGSTOP);
-    }
-    let stopped = (0..50).find_map(|_| {
-        std::thread::sleep(Duration::from_millis(100));
-        find(&[(7, 4_000_000)], &key).filter(|found| found.paused)
-    });
-    assert!(stopped.is_some(), "a stopped relay must show as paused");
-
-    write(Some(1));
-    assert_eq!(find(&[(7, 4_000_000)], &key), None);
-    relay.kill().unwrap();
-    relay.wait().unwrap();
-    write(None);
-    assert_eq!(
-        find(&[(7, 4_000_000)], &key),
-        None,
-        "a dead relay is no open chat"
-    );
 }
 
 #[test]
@@ -652,7 +443,6 @@ fn terminal_remembers_confirmed_workspaces_until_closed() {
         started: std::time::SystemTime::now(),
         pending: 0,
         account: None,
-        bot: None,
     });
     let connections = root.path().join("connections");
     std::fs::create_dir_all(&connections).unwrap();
@@ -663,7 +453,7 @@ fn terminal_remembers_confirmed_workspaces_until_closed() {
         serde_json::json!({"host": "codex", "bosses": [&first]}).to_string(),
     )
     .unwrap();
-    let (_, open) = terminals.snapshot_with(root.path(), Duration::ZERO);
+    let open = terminals.snapshot_with(root.path(), Duration::ZERO);
     assert_eq!(open[0].2["workspaces"], serde_json::json!(["s-first"]));
 
     std::fs::write(
@@ -671,7 +461,7 @@ fn terminal_remembers_confirmed_workspaces_until_closed() {
         serde_json::json!({"host": "codex", "bosses": [&second, &first]}).to_string(),
     )
     .unwrap();
-    let (_, open) = terminals.snapshot_with(root.path(), Duration::ZERO);
+    let open = terminals.snapshot_with(root.path(), Duration::ZERO);
     assert_eq!(
         open[0].2["workspaces"],
         serde_json::json!(["s-second", "s-first"])
@@ -684,7 +474,7 @@ fn terminal_remembers_confirmed_workspaces_until_closed() {
     )
     .unwrap();
     assert_eq!(
-        terminals.snapshot_with(root.path(), Duration::ZERO).1[0].2["workspaces"],
+        terminals.snapshot_with(root.path(), Duration::ZERO)[0].2["workspaces"],
         serde_json::json!(["s-second", "s-first"])
     );
 
@@ -692,7 +482,7 @@ fn terminal_remembers_confirmed_workspaces_until_closed() {
     session.stop();
     assert!(exit_of(&session).is_some());
     assert_eq!(
-        terminals.snapshot_with(root.path(), Duration::ZERO).1[0].2["workspaces"],
+        terminals.snapshot_with(root.path(), Duration::ZERO)[0].2["workspaces"],
         serde_json::json!(["s-second", "s-first"])
     );
 
@@ -700,71 +490,8 @@ fn terminal_remembers_confirmed_workspaces_until_closed() {
     assert!(
         terminals
             .snapshot_with(root.path(), Duration::ZERO)
-            .1
             .is_empty()
     );
-}
-
-#[test]
-fn codex_terminal_passes_no_daemon_for_cli_args_and_other_clis_do_not() {
-    assert_eq!(cli_args("codex", None, None), ["--no-daemon"]);
-    assert!(cli_args("claude", None, None).is_empty());
-    assert!(cli_args("grok", None, None).is_empty());
-    assert!(cli_args("antigravity", None, None).is_empty());
-    assert_eq!(
-        cli_args("codex", Some("id"), None),
-        ["resume", "--no-daemon", "id"]
-    );
-    assert_eq!(cli_args("claude", Some("id"), None), ["--resume", "id"]);
-    assert_eq!(cli_args("grok", Some("id"), None), ["--resume", "id"]);
-    assert_eq!(
-        cli_args("antigravity", Some("id"), None),
-        ["--conversation", "id"]
-    );
-
-    let codex = command(
-        Path::new("/usr/local/bin/codex"),
-        &cli_args("codex", None, None),
-        Path::new("/tmp"),
-    );
-    let codex_argv: Vec<String> = codex
-        .get_argv()
-        .iter()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
-    assert!(codex_argv.iter().any(|arg| arg == "--no-daemon"));
-
-    let claude = command(
-        Path::new("/usr/local/bin/claude"),
-        &cli_args("claude", None, None),
-        Path::new("/tmp"),
-    );
-    let claude_argv: Vec<String> = claude
-        .get_argv()
-        .iter()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
-    assert_eq!(
-        claude_argv.last().map(String::as_str),
-        Some("/usr/local/bin/claude")
-    );
-    assert!(!claude_argv.iter().any(|arg| arg == "--no-daemon"));
-}
-
-#[test]
-fn only_clis_with_a_terminal_ui_are_offered() {
-    use std::path::Path;
-    assert!(!super::has_terminal_ui(
-        "deepseek",
-        Path::new("/usr/local/bin/dsh")
-    ));
-    let bundle = Path::new("/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs");
-    assert!(!super::has_terminal_ui("zcode", bundle));
-    assert!(super::has_terminal_ui(
-        "zcode",
-        Path::new("/usr/local/bin/zcode")
-    ));
-    assert!(super::has_terminal_ui("codex", bundle));
 }
 
 #[test]
@@ -827,10 +554,6 @@ fn reused_pid_with_older_started_ms_is_treated_as_exited() {
         serde_json::json!({"host": "claude", "bosses": [&key], "started_ms": 1_000}).to_string(),
     )
     .unwrap();
-    assert_eq!(
-        super::elsewhere::find(root.path(), &key, &[(7, 4_000_000)]),
-        None
-    );
     assert!(
         super::links::workspaces(root.path(), &[(7, std::process::id())]).is_empty(),
         "stale receipt with reused PID must not attach to a terminal"
@@ -846,7 +569,6 @@ fn reused_pid_with_older_started_ms_is_treated_as_exited() {
         serde_json::json!({"host": "claude", "bosses": [&key], "started_ms": now_ms}).to_string(),
     )
     .unwrap();
-    assert!(super::elsewhere::find(root.path(), &key, &[(7, 4_000_000)]).is_some());
     assert_eq!(
         super::links::workspaces(root.path(), &[(7, std::process::id())]).get(&7),
         Some(&vec!["s-reused".to_owned()])
@@ -874,7 +596,6 @@ fn unlocated_terminal_title_lookups_are_throttled_per_terminal() {
             started: std::time::SystemTime::now(),
             pending: 0,
             account: None,
-            bot: None,
         });
         state.open.push(Running {
             id: 2,
@@ -888,7 +609,6 @@ fn unlocated_terminal_title_lookups_are_throttled_per_terminal() {
             started: std::time::SystemTime::now(),
             pending: 0,
             account: None,
-            bot: None,
         });
     }
 
@@ -963,7 +683,6 @@ fn claimed_native_session_ids_are_excluded_for_other_terminals() {
             started: now - Duration::from_secs(20),
             pending: 0,
             account: None,
-            bot: None,
         });
         state.open.push(Running {
             id: 2,
@@ -977,7 +696,6 @@ fn claimed_native_session_ids_are_excluded_for_other_terminals() {
             started: now - Duration::from_secs(15),
             pending: 0,
             account: None,
-            bot: None,
         });
         state.open.push(Running {
             id: 3,
@@ -991,7 +709,6 @@ fn claimed_native_session_ids_are_excluded_for_other_terminals() {
             started: now,
             pending: 0,
             account: None,
-            bot: None,
         });
     }
 
@@ -1053,7 +770,6 @@ fn terminal_state_snapshot_throttles_connection_scans_while_elsewhere_stays_fres
         started: std::time::SystemTime::now(),
         pending: 0,
         account: None,
-        bot: None,
     });
     let connections = root.path().join("connections");
     std::fs::create_dir_all(&connections).unwrap();
@@ -1065,7 +781,7 @@ fn terminal_state_snapshot_throttles_connection_scans_while_elsewhere_stays_fres
     .unwrap();
 
     // First snapshot scans and records `s-first`.
-    let (_, open) = terminals.snapshot(root.path());
+    let open = terminals.snapshot(root.path());
     assert_eq!(open[0].2["workspaces"], serde_json::json!(["s-first"]));
 
     // An immediate update within LINKS_TTL is not re-scanned by snapshot().
@@ -1074,7 +790,7 @@ fn terminal_state_snapshot_throttles_connection_scans_while_elsewhere_stays_fres
         serde_json::json!({"host": "codex", "bosses": [&second, &first]}).to_string(),
     )
     .unwrap();
-    let (_, open) = terminals.snapshot(root.path());
+    let open = terminals.snapshot(root.path());
     assert_eq!(open[0].2["workspaces"], serde_json::json!(["s-first"]));
 
     // Elsewhere conflict detection still reads the latest connection files immediately.
@@ -1087,12 +803,11 @@ fn terminal_state_snapshot_throttles_connection_scans_while_elsewhere_stays_fres
         serde_json::json!({"host": "claude", "bosses": [&other]}).to_string(),
     )
     .unwrap();
-    assert!(super::elsewhere::find(root.path(), &other, &[(1, cli_pid)]).is_some());
     external.kill().unwrap();
     external.wait().unwrap();
 
     // Once the throttle window expires, snapshot picks up `s-second`.
-    let (_, open) = terminals.snapshot_with(root.path(), Duration::ZERO);
+    let open = terminals.snapshot_with(root.path(), Duration::ZERO);
     assert_eq!(
         open[0].2["workspaces"],
         serde_json::json!(["s-second", "s-first"])
@@ -1122,3 +837,26 @@ fn status_probe_is_answered_once_even_when_output_is_replayed() {
 }
 
 mod accounts;
+
+#[test]
+fn chat_terminal_routes_are_retired_while_sign_in_routes_stay() {
+    for route in [
+        "/app/terminal/pick",
+        "/app/terminal/clis",
+        "/app/terminal/start",
+        "/app/terminal/handover",
+        "/app/terminal/restart",
+        "/app/terminal/resume",
+    ] {
+        assert!(super::retired(route), "{route}");
+    }
+    for route in [
+        "/app/terminal/state",
+        "/app/terminal/output",
+        "/app/terminal/input",
+        "/app/terminal/resize",
+        "/app/terminal/close",
+    ] {
+        assert!(!super::retired(route), "{route}");
+    }
+}

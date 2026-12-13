@@ -28,11 +28,19 @@
 
 ### 👯 Private tasks and meetings
 
-Send one employee a task and the result goes back only to the boss, or bring 2–7 employees into a meeting: by default two parallel rounds, where everyone proposes on their own, then revises after reading all the answers, and the boss sums up. Add a serial round to finish in turns. With review on, the boss decides for each answer whether it is published or kept private; other seats never see a private answer. The `start_agent` tool handles private dispatch, and one call can carry up to eight tasks; when specialist Bots are configured in `bots.json`, the server also publishes `start_bot` on demand to dispatch them on clean accounts with their persona and their own memory, and they can look up the user's shared memory; Bots with a team roster can also dispatch one-way child tasks to listed Bots or non-T3 AgentNave seats via the controlled channel (up to 3 layers, with automatic parent wake-up once all children settle) and inspect the dispatch tree in the tray drawer.
+Send one employee a task and the result goes back only to the boss, or bring 2–7 employees into a meeting: by default two parallel rounds, where everyone proposes on their own, then revises after reading all the answers, and the boss sums up. Add a serial round to finish in turns. With review on, the boss decides for each answer whether it is published or kept private; other seats never see a private answer. The `start_agent` tool handles private dispatch, and one call can carry up to eight tasks; when specialist Bots are configured in `bots.json`, the server also publishes `start_bot` on demand to dispatch them on clean accounts with their persona and their own memory, and they can look up the user's shared memory. A dispatched employee cannot dispatch further.
 
 ### 🏢 An office you can see
 
 Desks, the meeting room and every conversation at a glance, and the menu bar shows who is working at any time. Select “Show more” on a long message to open its full text. Characters follow the model family, or upload your own set. When a host exits, the tasks it started are cancelled and its meeting seats are marked absent for that round; if the service itself is killed before it can clean up, they show as interrupted the next time you open the app. Orphaned tasks never stay running forever.
+
+### 💬 Chat stays in the host; old records are read-only
+
+In versions after v1.19.1, you chat in your host. The tray no longer opens, resumes or hands over CLI chat terminals, and the Bot coaching terminal, the steward and its Bot proposals, sending messages in Bot direct or group rooms, team rosters and multi-level dispatch are gone. The account sign-in terminal stays.
+
+Still available: background employees through `start_bot` (with their existing persona and memory), dispatch through `start_agent`, history import on the Bot memory page, ordinary meetings and cross-host workspace handover.
+
+**Finding old records**: open an old room (including the steward chat) in the App's office to read its messages and proposal cards; old dispatch trees remain viewable too. These records are kept as they are and read-only: nothing can be sent in them and they no longer trigger dispatch, and old rooms are not removed by the history age limit. The steward's history and assets remain, but it cannot be dispatched. Native sessions from earlier embedded terminals still belong to each CLI; use that CLI's own resume to continue them.
 
 ### 🎧 An office you can hear
 
@@ -56,7 +64,7 @@ Tell the boss to hand this chat over, then say take over in a new chat. If quota
 
 ### 🧹 The App handles the chores
 
-On first launch the App installs the local service, and a four-step guide over the office walks you through connecting a boss, confirming employees and choosing how they work together; models follow each CLI’s own settings for now, and Settings → About opens the guide again. Connecting a host installs the Skills, and an employee has to be confirmed before it can be dispatched. CLIs with a new version update in one click, and missing ones come with the official install command. The App and the local service update inside the App (starting with this release, before replacing the service or App, new work is paused while in-flight tasks, approvals, queues, unread results, embedded terminals, and connected hosts are checked; unsettled or unverified hosts defer the update with wrap-up steps, and a failed App install after a service upgrade keeps new work paused across restarts until retried but does not restore interrupted tasks or unsaved output; this automatic check covers only tray updates and managed processes and connections under the active data root—manual installs, instances using a different `AGENTNAVE_DATA_DIR` or unmanaged processes must be wrapped up manually; upgrading from builds before v1.19.1, skipping versions, or force-quitting may still interrupt in-flight tasks and lose unsaved output, so wrap up manually first), old workspaces and the isolated directories employees leave behind clear in one click, and history cleans up after the number of days you set.
+On first launch the App installs the local service, and a four-step guide over the office walks you through connecting a boss, confirming employees and choosing how they work together; models follow each CLI’s own settings for now, and Settings → About opens the guide again. Connecting a host installs the Skills, and an employee has to be confirmed before it can be dispatched. CLIs with a new version update in one click, and missing ones come with the official install command. The App and the local service update inside the App (starting with v1.19.1, before replacing the service or App, new work is paused while in-flight tasks, approvals, queues, unread results, embedded terminals, and connected hosts are checked; unsettled or unverified hosts defer the update with wrap-up steps, and a failed App install after a service upgrade keeps new work paused across restarts until retried but does not restore interrupted tasks or unsaved output; this automatic check covers only tray updates and managed processes and connections under the active data root—manual installs, instances using a different `AGENTNAVE_DATA_DIR` or unmanaged processes must be wrapped up manually; upgrading from builds before v1.19.1, skipping versions, or force-quitting may still interrupt in-flight tasks and lose unsaved output; see [Upgrading from an older version](#upgrading-from-an-older-version)), old workspaces and the isolated directories employees leave behind clear in one click, and history cleans up after the number of days you set.
 
 ## 👀 Who can be the boss, who can be an employee
 
@@ -111,7 +119,7 @@ The paired release is **`v1.19.1`**; install both the runtime and the Skill from
 uv tool install --python 3.12 "git+https://github.com/TimWongUp/agentnave.git@v1.19.1"
 ```
 
-This release starts providing an update preflight. The first tray upgrade from v1.19.0 or an older build still runs the old updater, so finish in-flight work by hand first. Tray updates run the preflight automatically; manual installs, manual version skips, another data root and unmanaged processes are not covered and must be wrapped up by hand. A failure does not restore interrupted tasks or unsaved output. Reconnect MCP after upgrading. Upgrading from a version before v1.19.0 still requires the [v1.19.0 upgrade notes](docs/releases/v1.19.0.md). Old Bot, steward and room entries remain available.
+v1.19.1 starts providing an update preflight. The first tray upgrade from v1.19.0 or an older build still runs the old updater, so finish in-flight work by hand first. Tray updates run the preflight automatically; manual installs, manual version skips, another data root and unmanaged processes are not covered and must be wrapped up by hand. A failure does not restore interrupted tasks or unsaved output. Reconnect MCP after upgrading. Upgrading from a version before v1.19.0 still requires the [v1.19.0 upgrade notes](docs/releases/v1.19.0.md). v1.19.1 keeps the old Bot, steward and room entries; before moving past it, see [Upgrading from an older version](#upgrading-from-an-older-version).
 
 Then follow the [installation guide](docs/installation.md) to register the MCP server, install the
 [agentnave-manager](skills/agentnave-manager/SKILL.md) (or [agentnave-meeting](skills/agentnave-meeting/SKILL.md) for the Meetings only preset) and [agentnave-handover](skills/agentnave-handover/SKILL.md) Skills and verify both. The guide is written for Agents, so you
@@ -121,6 +129,16 @@ the user through setup; config file details are in the [headless Linux host guid
 
 Task and meeting history lives in `~/.agentnave/` (or the directory set by `AGENTNAVE_DATA_DIR`). Each CLI's login,
 configuration and native sessions stay with that CLI.
+
+### Upgrading from an older version
+
+v1.19.1 is the transition release: it can still work through old rooms, and it checks for unsettled work before an update from the tray. To move to a later version, go in this order:
+
+1. **On v1.19.0 or older**: don't use the in-App update to jump straight to the latest version. Finish in-flight work by hand, then download and install the transition release from the [v1.19.1 release page](https://github.com/TimWongUp/agentnave/releases/tag/v1.19.1).
+2. **Wrap up in v1.19.1**: answer approvals and questions, collect results, let room turns and child tasks finish (or cancel them), drain queued messages, and close chat, coaching and sign-in terminals. If you want to create a Bot from a steward proposal card, do it now.
+3. **Upgrade**: update to the later version and reconnect MCP when prompted.
+
+Manual installs have no automatic check, so verify step 2 yourself. Skipping the transition release, installing over the App by hand or force-quitting may interrupt in-flight tasks and lose unsaved output. Later versions only show those tasks as interrupted, along with the history already saved: they don't write anything back, restore old calls or dispatch again on their own. Dispatch again if you need to continue.
 
 ## 🧭 Who decides what
 

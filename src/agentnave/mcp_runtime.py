@@ -446,16 +446,15 @@ async def _lifespan(_server: MCPServer[Runtime]) -> AsyncGenerator[Runtime]:
                 await runtime.conversations.close()
 
 
-# Internal tools callable by name (relay idle probe and tray-private Bot room/memory ops),
+# Internal tools callable by name (relay idle probe and tray-private Bot memory ops),
 # never listed to agent hosts.
-_TRAY_PRIVATE_TOOLS = frozenset({"run_bot_room", "bot_memory_action"})
+_TRAY_PRIVATE_TOOLS = frozenset({"bot_memory_action"})
 _HIDDEN_TOOLS = frozenset({"list_invocations", *_TRAY_PRIVATE_TOOLS})
 # Tools that save history or mutate workspace resources under the boss chat.
 _CHAT_TOOLS = frozenset(
     {
         "start_agent",
         "start_bot",
-        "run_bot_room",
         "run_round",
         "isolated_dirs",
         "send_to_agent",
