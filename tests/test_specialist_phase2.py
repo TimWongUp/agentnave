@@ -1072,3 +1072,266 @@ async def test_legacy_bound_bot_cross_provider_resume_and_queued_continuation_ti
             assert voided and "general memory" in str(voided[0].get("reason", "")).lower()
         finally:
             await convs.collab.close()
+
+
+@pytest.mark.asyncio
+async def test_tray_private_import_seat_lookup_order_compat_and_public_isolation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    work_dir = tmp_path / "repo"
+    work_dir.mkdir()
+    clean_claude = tmp_path / "clean-claude"
+    clean_codex = tmp_path / "clean-codex"
+    clean_claude.mkdir()
+    clean_codex.mkdir()
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    _install_fake_claude_and_codex(tmp_path, monkeypatch)
+
+    home = tmp_path / ".agentnave-bots" / "video"
+    home.mkdir(parents=True)
+    (home / "PERSONA.md").write_text("VIDEO_PERSONA", encoding="utf-8")
+
+    (data_dir / "accounts.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "accounts": [
+                    {
+                        "id": "claude-clean",
+                        "provider": "claude",
+                        "label": "Claude 干净",
+                        "dir": str(clean_claude),
+                        "managed": True,
+                        "kind": "clean",
+                    },
+                    {
+                        "id": "codex-clean",
+                        "provider": "codex",
+                        "label": "Codex 干净",
+                        "dir": str(clean_codex),
+                        "managed": True,
+                        "kind": "clean",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (data_dir / "bots.json").write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "bots": [{"id": "video", "name": "视频制作师", "description": "做宣传片"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    # decision-seats.json defines `custom-codex` (codex), `custom-claude` (claude), and `img-seat`.
+    (data_dir / "decision-seats.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "seats": [
+                    {
+                        "id": "custom-codex",
+                        "role": "自定义 Codex",
+                        "description": "自定义 Codex 工位",
+                        "kind": "custom",
+                        "difficulty": "hard",
+                        "access": "write",
+                        "provider": "codex",
+                        "model": "o3",
+                    },
+                    {
+                        "id": "custom-claude",
+                        "role": "自定义 Claude",
+                        "description": "自定义席位",
+                        "kind": "custom",
+                        "difficulty": "easy",
+                        "access": "read",
+                        "provider": "claude",
+                        "model": "sonnet",
+                    },
+                    {
+                        "id": "img-seat",
+                        "role": "生图",
+                        "description": "图片生成",
+                        "kind": "image",
+                        "access": "write",
+                        "provider": "claude",
+                        "model": "sonnet",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    # Legacy orchestration.json WITHOUT effective_apps (uses old preset="parallel"):
+    # defines `worker-hard` (claude) and `worker-easy` (claude).
+    (data_dir / "orchestration.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "preset": "parallel",
+                "enabled_roles": ["worker"],
+                "worker": {
+                    "easy": {"provider": "claude", "model": "sonnet"},
+                    "hard": {"provider": "claude", "model": "sonnet"},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    # Legacy review.json (no review-slots.json) provides `review-main` via compatibility layer.
+    (data_dir / "review.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "seats": {"correctness-reviewer": {"provider": "claude", "model": "sonnet"}},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(mcp_runtime, "HOST", Host())
+    monkeypatch.setattr(mcp_runtime, "EXCLUDED_PROVIDERS", frozenset[str]())
+    monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
+
+    async with Client(mcp) as client:
+        # 1) Legacy preset="parallel" without effective_apps: tray import still resolves
+        #    decision-seats (`custom-claude`), orchestration (`worker-easy`), and legacy review.json (`review-main`).
+        for seat_id, expected_provider in (
+            ("custom-claude", "claude"),
+            ("worker-easy", "claude"),
+            ("review-main", "claude"),
+        ):
+            res = await client.call_tool(
+                "bot_memory_action",
+                {
+                    "action": "start_import",
+                    "bot": "video",
+                    "seat": seat_id,
+                    "raw_text": "- [2026-12-01] 导入测试",
+                    "wait": True,
+                    "manager_session_id": f"tray-{seat_id}",
+                },
+            )
+            assert res.is_error is False, f"{seat_id}: {res.content}"
+            data = _payload(res.structured_content)
+            _assert_wait_succeeded(data)
+            assert data["provider"] == expected_provider
+
+        # 2) Legacy preset="decision" without effective_apps: tray import still resolves orchestration (`worker-easy`).
+        (data_dir / "orchestration.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "preset": "decision",
+                    "enabled_roles": ["worker"],
+                    "worker": {
+                        "easy": {"provider": "claude", "model": "sonnet"},
+                        "hard": {"provider": "claude", "model": "sonnet"},
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        res_orch = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "start_import",
+                "bot": "video",
+                "seat": "worker-easy",
+                "raw_text": "- [2026-12-01] 导入测试",
+                "wait": True,
+                "manager_session_id": "tray-orch-decision",
+            },
+        )
+        assert res_orch.is_error is False
+        _assert_wait_succeeded(_payload(res_orch.structured_content))
+
+        # 3) Custom codex seat resolves cleanly in decision-seats -> orchestration -> review-slots order.
+        res_codex = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "start_import",
+                "bot": "video",
+                "seat": "custom-codex",
+                "raw_text": "- [2026-12-01] 导入测试",
+                "wait": True,
+                "manager_session_id": "tray-codex",
+            },
+        )
+        assert res_codex.is_error is False
+        codex_data = _payload(res_codex.structured_content)
+        _assert_wait_succeeded(codex_data)
+        assert codex_data["provider"] == "codex" and codex_data["account"] == "codex-clean"
+
+        # 4) Image seat is refused for memory import.
+        res_img = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "start_import",
+                "bot": "video",
+                "seat": "img-seat",
+                "raw_text": "- [2026-12-01] 导入测试",
+                "manager_session_id": "tray-img",
+            },
+        )
+        assert res_img.is_error is True
+        assert "image seat" in str(res_img.content).lower()
+
+        # 5) If `custom-codex` loses its clean account, tray import MUST fail explicitly and
+        #    never implicitly re-select another seat or personal directory.
+        (data_dir / "accounts.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "accounts": [
+                        {
+                            "id": "claude-clean",
+                            "provider": "claude",
+                            "label": "Claude 干净",
+                            "dir": str(clean_claude),
+                            "managed": True,
+                            "kind": "clean",
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        res_no_implicit = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "start_import",
+                "bot": "video",
+                "seat": "custom-codex",
+                "raw_text": "- [2026-12-01] 导入测试",
+                "manager_session_id": "tray-no-implicit",
+            },
+        )
+        assert res_no_implicit.is_error is True
+        assert "no clean codex environment" in str(res_no_implicit.content).lower()
+
+        # 6) Public start_bot authorization is unchanged: in decision mode, orchestration fixed seat
+        #    `worker-easy` is still refused for public callers.
+        monkeypatch.delenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", raising=False)
+        monkeypatch.setattr(mcp_runtime, "HOST", Host("codex", "env", "codex"))
+        pub_refused = await client.call_tool(
+            "start_bot",
+            {
+                "bot": "video",
+                "seat": "worker-easy",
+                "prompt": "public call in decision mode",
+                "cwd": str(work_dir),
+                "manager_session_id": "boss-public",
+            },
+        )
+        assert pub_refused.is_error is True
+        assert "decision-seats.json" in str(pub_refused.content)
