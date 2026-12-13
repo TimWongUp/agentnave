@@ -123,6 +123,16 @@ pub(crate) fn output_within(
     })
 }
 
+/// UTC `YYYY-MM-DDTHH:MM:SSZ`.
+pub(crate) fn rfc3339(at: SystemTime) -> String {
+    let seconds = at
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    // The shared formatter, without its microseconds.
+    let iso = crate::time_format::iso(seconds as i64 * 1_000_000);
+    format!("{}Z", &iso[..19])
+}
+
 pub(crate) fn parse(version: &str) -> Vec<u64> {
     version
         .split_once('+')
