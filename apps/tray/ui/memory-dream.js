@@ -124,7 +124,7 @@
     const items = Array.isArray(data.last?.items) ? data.last.items : [];
     return items.map((item) => {
       const [cls, text] = STATUS[item.status] || STATUS.unknown;
-      const name = item.bot == null ? L("通用记忆", "General memory") : item.bot;
+      const name = item.bot == null ? L("通用记忆", "General memory") : (data.names?.[item.bot] || item.bot);
       return h("div.s-row.dream-item", { title: item.summary || "" },
         h("span.dream-item-name", {}, name, item.summary ? h("span.s-muted.dream-item-summary", {}, item.summary) : null),
         h(`span.badge.${cls}`, {}, text()));

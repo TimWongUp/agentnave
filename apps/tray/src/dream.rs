@@ -171,8 +171,25 @@ fn state(app: &AppHandle, root: &Path) -> Value {
         "seats": seats(root),
         "running": app.state::<BotRuntime>().dreaming(),
         "last": last,
+        "names": names(root),
         "error": schedule_error.or(runs_error),
     })
+}
+
+/// Specialist display names by id, so results read by name; an unreadable `bots.json` only
+/// falls back to ids.
+fn names(root: &Path) -> Value {
+    let Ok(file) = crate::bots::store::read_bots(root) else {
+        return json!({});
+    };
+    file.bots
+        .into_iter()
+        .filter_map(|bot| {
+            let name = bot.name.filter(|name| !name.trim().is_empty())?;
+            Some((bot.id, Value::String(name)))
+        })
+        .collect::<serde_json::Map<_, _>>()
+        .into()
 }
 
 fn save_settings(app: &AppHandle, root: &Path, payload: &Value) -> Response {
