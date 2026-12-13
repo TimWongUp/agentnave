@@ -37,7 +37,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from agentnave import decision_engine, provider_health, seat_fallbacks
 from agentnave.account_limits import AccountCapacityError
 from agentnave.bot_roots import BotAssetsBlocked
-from agentnave.bot_seats import lookup_tray_seat
+from agentnave.bot_seats import lookup_tray_seat_with_access
 from agentnave.bots import (
     STEWARD_BOT_ID,
     BotConfig,
@@ -63,7 +63,7 @@ from agentnave.general_dream import (
 )
 from agentnave.host import tray_private_client
 from agentnave.mcp_score import resolve_score_source
-from agentnave.members import MemberFileError, apply_seat, validate_provider_options
+from agentnave.members import MemberFileError, ReviewSeat, apply_seat, validate_provider_options
 from agentnave.models import InvocationRequest, InvocationResult
 from agentnave.specialist_dream import (
     append_specialist_diary,
@@ -378,6 +378,21 @@ def _land_validated_changes(memory_dir: Path, changed: Mapping[str, str]) -> Non
         write_file(target, text.encode("utf-8"))
 
 
+def _validate_dream_seat(
+    seat_name: str, *, access: Literal["read", "write"]
+) -> tuple[ReviewSeat, bool]:
+    """Validate that `seat_name` is a configured local non-image seat permitted for `access`."""
+    try:
+        seat_cfg, _is_image, randomize, seat_access = lookup_tray_seat_with_access(seat_name)
+    except (MemberFileError, ValueError) as exc:
+        raise ToolError(str(exc)) from exc
+    if access == "write" and seat_access == "read":
+        raise ToolError(
+            f"工位 {seat_name.strip()!r} 为只读工位（access='read'），不能用于需要写入工作副本的通用记忆做梦，请改选可写工位。"
+        )
+    return seat_cfg, randomize
+
+
 def _build_dream_request(
     ctx: Context[Runtime],
     *,
@@ -393,10 +408,7 @@ def _build_dream_request(
     )
 
     conversations = _conversations(ctx)
-    try:
-        seat_cfg, _is_image, randomize = lookup_tray_seat(seat_name)
-    except (MemberFileError, ValueError) as exc:
-        raise ToolError(str(exc)) from exc
+    seat_cfg, randomize = _validate_dream_seat(seat_name, access=access)
 
     excluded = task_excluded_providers()
     chosen, _fallback = seat_fallbacks.select(
@@ -624,11 +636,11 @@ async def _run_general_dream(
             )
             plan = None
             return {"status": res.status, "summary": res.summary}
-        active_plan = plan
+        result = await _settle_general_work_copy(plan, work_root, invocation)
         plan = None
-        return await _settle_general_work_copy(active_plan, work_root, invocation)
+        return result
     except asyncio.CancelledError:
-        if plan is not None and plan.ready:
+        if plan is not None and plan.ready and plan.lock is not None and not plan.lock.closed:
             await asyncio.to_thread(
                 finish_general_dream,
                 plan,
@@ -638,7 +650,7 @@ async def _run_general_dream(
             plan = None
         raise
     except BaseException:
-        if plan is not None and plan.ready:
+        if plan is not None and plan.ready and plan.lock is not None and not plan.lock.closed:
             await asyncio.to_thread(
                 finish_general_dream,
                 plan,
@@ -648,6 +660,8 @@ async def _run_general_dream(
             plan = None
         raise
     finally:
+        if plan is not None and plan.lock is not None and not plan.lock.closed:
+            plan.lock.close()
         if staging_parent is not None:
             shutil.rmtree(staging_parent, ignore_errors=True)
 
@@ -800,6 +814,9 @@ async def handle_dream_action(
             raise ToolError("员工 id 不能为空。")
         if cleaned_bot == STEWARD_BOT_ID:
             raise ToolError("总管已退役，不能执行做梦。")
+
+    # Validate seat existence and access tier upfront before skipping or touching recovery state.
+    _validate_dream_seat(cleaned_seat, access="write" if cleaned_bot is None else "read")
 
     dreams = ctx.request_context.lifespan_context.dreams
     token = dreams.begin(day_str, cleaned_bot, cleaned_scope)

@@ -1053,3 +1053,108 @@ async def test_specialist_dream_stale_snapshot_reconcile_and_timeout(
         assert len(trace_file.read_text(encoding="utf-8").splitlines()) == calls_before
         diary = (data_dir / "dreams" / f"{DAY}.md").read_text(encoding="utf-8")
         assert "recovered=1" in diary
+
+
+@pytest.mark.asyncio
+async def test_dream_run_rejects_readonly_seat_upfront_and_releases_lock_on_settle_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_dir, _mem_dir, _trace_file, _mode_file = _setup_dream_env(tmp_path, monkeypatch)
+    # Add a read-only custom seat alongside the writable dream-seat.
+    seats_path = data_dir / "decision-seats.json"
+    seats_doc = json.loads(seats_path.read_text(encoding="utf-8"))
+    seats_doc["seats"].append(
+        {
+            "id": "ro-seat",
+            "role": "Read-only Seat",
+            "kind": "custom",
+            "difficulty": "easy",
+            "access": "read",
+            "provider": "claude",
+            "model": "claude-sonnet-4-5",
+            "effort": "low",
+            "description": "Read-only seat",
+        }
+    )
+    seats_path.write_text(json.dumps(seats_doc, ensure_ascii=False), encoding="utf-8")
+    _patch_sources(monkeypatch, [])
+
+    async with Client(mcp) as client:
+        # Even with no sources, read-only seat & seat='auto' are rejected upfront for general dream.
+        ro_general = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "dream_run",
+                "day": DAY,
+                "bot": None,
+                "scope": "general",
+                "seat": "ro-seat",
+                "prefilter": False,
+                "manager_session_id": "tray-dream",
+            },
+        )
+        assert ro_general.is_error
+
+        auto_general = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "dream_run",
+                "day": DAY,
+                "bot": None,
+                "scope": "general",
+                "seat": "auto",
+                "prefilter": False,
+                "manager_session_id": "tray-dream",
+            },
+        )
+        assert auto_general.is_error
+
+        # Settlement exception must not leak the general dream day lock.
+        session_file = _make_session_file(tmp_path, "s.jsonl", '{"role":"user","text":"hi"}\n')
+        _patch_sources(
+            monkeypatch,
+            [
+                {
+                    "id": "claude:s-lock",
+                    "path": str(session_file),
+                    "provider": "claude",
+                    "provenance": "user",
+                    "time": "2026-12-14T10:00:00+08:00",
+                }
+            ],
+        )
+
+        async def _boom(*_args: object, **_kwargs: object) -> dict[str, str]:
+            raise RuntimeError("boom during settle")
+
+        orig_settle = dream_mod._settle_general_work_copy  # pyright: ignore[reportPrivateUsage]
+        monkeypatch.setattr(dream_mod, "_settle_general_work_copy", _boom)
+        err_res = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "dream_run",
+                "day": DAY,
+                "bot": None,
+                "scope": "general",
+                "seat": "dream-seat",
+                "prefilter": False,
+                "manager_session_id": "tray-dream",
+            },
+        )
+        assert err_res.is_error
+
+        monkeypatch.setattr(dream_mod, "_settle_general_work_copy", orig_settle)
+        ok_res = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "dream_run",
+                "day": DAY,
+                "bot": None,
+                "scope": "general",
+                "seat": "dream-seat",
+                "prefilter": False,
+                "manager_session_id": "tray-dream",
+            },
+        )
+        assert not ok_res.is_error
+        assert _payload(ok_res.structured_content)["status"] == "completed"

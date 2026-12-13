@@ -172,8 +172,8 @@ pub(crate) fn blocking_message(data_root: &Path) -> Option<String> {
     })
 }
 
-/// The specialist root in effect: the v3 `root`, else the default (also when `bots.json` is
-/// unreadable, so a check never widens what it protects).
+/// The specialist root in effect for display: the v3 `root`, else the default (also when
+/// `bots.json` is unreadable; checks use [`check_clear_of_specialists`], which fails closed).
 pub(crate) fn current_root(data_root: &Path, home: &Path) -> PathBuf {
     store::read_bots(data_root).map_or_else(
         |_| store::default_bots_root_in(home),
@@ -182,22 +182,31 @@ pub(crate) fn current_root(data_root: &Path, home: &Path) -> PathBuf {
 }
 
 /// Refuse a general-memory root that is, contains or sits inside the specialist root or any
-/// legacy Bot home.
+/// legacy Bot home. Fails closed while a move is open or `bots.json` cannot be read, since the
+/// specialist root is then unknown. Callers hold the store's write lock (taken before
+/// `memory::sync_lock`), so a root switch cannot run between this check and the save.
 pub(crate) fn check_clear_of_specialists(
     data_root: &Path,
     home: &Path,
     candidate: &Path,
 ) -> Result<(), String> {
-    let mut homes = vec![current_root(data_root, home)];
-    if let Ok(file) = store::read_bots(data_root) {
-        homes.extend(
-            file.bots
-                .iter()
-                .filter_map(|bot| bot.legacy_dir.as_deref())
-                .map(PathBuf::from)
-                .filter(|dir| dir.is_absolute()),
-        );
+    if let Some(message) = blocking_message(data_root) {
+        return Err(message);
     }
+    let file = store::read_bots(data_root).map_err(|err| {
+        format!(
+            "无法确认专业员工根目录，暂不能更改通用记忆根：{}",
+            err.message
+        )
+    })?;
+    let mut homes = vec![file.bots_root(home)];
+    homes.extend(
+        file.bots
+            .iter()
+            .filter_map(|bot| bot.legacy_dir.as_deref())
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute()),
+    );
     if homes.iter().any(|dir| dirs_overlap(candidate, dir)) {
         return Err("通用记忆根不能与专业员工根目录或员工目录相同或互相包含".into());
     }
@@ -208,9 +217,18 @@ fn other_live_pid(pid: u32) -> bool {
     pid != std::process::id() && crate::update::guard::pid_alive(pid) != Some(false)
 }
 
-fn remove_created(created: &[String]) {
+/// Remove what a move created: only direct children of its target root, so a damaged or
+/// hand-edited marker can never point a rollback elsewhere.
+fn remove_created(target_root: &str, created: &[String]) {
+    let target = Path::new(target_root);
+    if !target.is_absolute() {
+        return;
+    }
     for raw in created {
         let path = Path::new(raw);
+        if path.parent() != Some(target) || path.file_name().is_none() {
+            continue;
+        }
         match fs::symlink_metadata(path) {
             Ok(meta) if meta.is_dir() && store::plain_entry(&meta) => {
                 let _ = fs::remove_dir_all(path);
@@ -251,10 +269,9 @@ pub(crate) fn recover(data_root: &Path) -> Result<Option<String>, String> {
             err.message, marker.source_root
         )
     })?;
-    let committed =
-        file.version == BOTS_VERSION && file.root.as_deref() == Some(&marker.target_root);
+    let committed = committed_to(&file, &marker.target_root);
     if !committed {
-        remove_created(&marker.created);
+        remove_created(&marker.target_root, &marker.created);
     }
     fs::remove_file(&path).map_err(|err| format!("无法清除 {MIGRATION_FILE}：{err}"))?;
     Ok(Some(if committed {
@@ -265,6 +282,11 @@ pub(crate) fn recover(data_root: &Path) -> Result<Option<String>, String> {
             marker.source_root
         )
     }))
+}
+
+/// Whether `bots.json` already names `target_root` as its v3 root: the move's commit point.
+fn committed_to(file: &BotsFile, target_root: &str) -> bool {
+    file.version == BOTS_VERSION && file.root.as_deref() == Some(target_root)
 }
 
 /// The start-up entry: settles a marker an interrupted move left behind.
@@ -282,6 +304,7 @@ pub(crate) fn run(data_root: &Path) {
 /// service never finds an unmarked, half-moved state.
 pub(super) struct Switch<'a> {
     data_root: &'a Path,
+    target_root: String,
     created: Vec<String>,
     done: bool,
     _lock: AssetsLock,
@@ -299,10 +322,21 @@ impl Switch<'_> {
 }
 
 impl Drop for Switch<'_> {
+    /// Settles from what is on disk, as start-up recovery does: a save that reported an error
+    /// after `bots.json` was already replaced keeps the copy it now points at, and an unreadable
+    /// `bots.json` leaves the marker (and the copy) for the next start to verify.
     fn drop(&mut self) {
-        if !self.done {
-            remove_created(&self.created);
-            let _ = fs::remove_file(marker_path(self.data_root));
+        if self.done {
+            return;
+        }
+        match store::read_bots(self.data_root) {
+            Ok(file) => {
+                if !committed_to(&file, &self.target_root) {
+                    remove_created(&self.target_root, &self.created);
+                }
+                let _ = fs::remove_file(marker_path(self.data_root));
+            }
+            Err(error) => eprintln!("员工根目录迁移标记保留，待下次启动核验：{}", error.message),
         }
     }
 }
@@ -323,12 +357,8 @@ fn check_target(
     if !crate::settings::valid_dir_syntax(raw) || !absolute(raw) {
         return Err(bad("员工根目录必须是绝对路径，且不含 `.` 或 `..`".into()));
     }
-    if crate::settings::too_broad_dir(raw, Some(home)) {
-        return Err(bad(
-            "员工根目录范围过大：不能使用根目录、主目录、主目录的上级目录、盘符根或 UNC 根".into(),
-        ));
-    }
     let target = PathBuf::from(raw);
+    check_root_clear(data_root, home, &target, raw).map_err(bad)?;
     if !plain_dir(&target) {
         return Err(bad(
             "员工根目录必须是已存在、不经过符号链接的普通目录".into()
@@ -354,13 +384,94 @@ fn check_target(
     {
         return Err(bad("目标目录不能与员工的旧目录相同或互相包含".into()));
     }
-    if dirs_overlap(&target, data_root) {
-        return Err(bad("目标目录不能与 AgentNave 数据目录相同或互相包含".into()));
-    }
-    if dirs_overlap(&target, &crate::memory::effective_root(data_root, home)) {
-        return Err(bad("员工根目录不能与通用记忆根相同或互相包含".into()));
-    }
     Ok(target)
+}
+
+/// What every specialist root must satisfy, chosen or already in use: not too broad and clear of
+/// the data root and the general memory root (the service blocks such a root on every use).
+fn check_root_clear(data_root: &Path, home: &Path, root: &Path, raw: &str) -> Result<(), String> {
+    if crate::settings::too_broad_dir(raw, Some(home)) {
+        return Err(
+            "员工根目录范围过大：不能使用根目录、主目录、主目录的上级目录、盘符根或 UNC 根".into(),
+        );
+    }
+    if dirs_overlap(root, data_root) {
+        return Err("员工根目录不能与 AgentNave 数据目录相同或互相包含".into());
+    }
+    if dirs_overlap(root, &crate::memory::effective_root(data_root, home)) {
+        return Err("员工根目录不能与通用记忆根相同或互相包含".into());
+    }
+    Ok(())
+}
+
+/// The service's check of a v3 root before any use, reads included: clear of the general memory
+/// root, and not a link or reached through one.
+pub(super) fn check_root_in_use(
+    data_root: &Path,
+    home: &Path,
+    root: &Path,
+) -> Result<(), StoreError> {
+    if dirs_overlap(root, &crate::memory::effective_root(data_root, home)) {
+        return Err(conflict(format!(
+            "员工根目录 {} 与通用记忆根相同或互相包含；请在托盘把两者分开",
+            root.display()
+        )));
+    }
+    check_no_escaping_symlinks(root, home, root).map_err(StoreError::bad_request)
+}
+
+/// Check the specialist root a v3 file already names before a Bot write lands in it.
+pub(super) fn check_current_root(
+    data_root: &Path,
+    home: &Path,
+    file: &BotsFile,
+) -> Result<(), StoreError> {
+    let root = file.bots_root(home);
+    let raw = root.to_str().unwrap_or_default();
+    check_root_clear(data_root, home, &root, raw)
+        .map_err(|err| conflict(format!("{err}；请在托盘把员工根目录切换到合适的空目录")))
+}
+
+/// Whether `bot` lives inside `source`: either it has no explicit absolute `legacy_dir`, or its
+/// `legacy_dir` names or overlaps `source` (including `<source>/<id>`).
+fn bot_in_source(bot: &super::BotConfig, source: &Path) -> bool {
+    let Some(raw) = bot.legacy_dir.as_deref() else {
+        return true;
+    };
+    if !absolute(raw) {
+        return true;
+    }
+    let dir = Path::new(raw);
+    dirs_same(dir, &store::bot_home(source, &bot.id)) || dirs_overlap(dir, source)
+}
+
+/// Check the root being moved from. `Ok(true)`: a plain folder to copy. `Ok(false)`: absent,
+/// allowed only when no employee lives in it. A link, a non-folder, an unreadable or missing
+/// root that still holds employees stops the move, so no asset is left behind.
+fn check_source(home: &Path, file: &BotsFile, source: &Path) -> Result<bool, StoreError> {
+    let stop = |why: String| {
+        conflict(format!(
+            "当前员工根目录 {} {why}，无法确认其中的员工资产；请恢复后重试，原配置未改动",
+            source.display()
+        ))
+    };
+    match fs::symlink_metadata(source) {
+        Ok(meta) if meta.is_dir() && store::plain_entry(&meta) => {
+            check_no_escaping_symlinks(source, home, source).map_err(stop)?;
+            Ok(true)
+        }
+        Ok(_) => Err(stop("是符号链接或不是普通目录".into())),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            match file.bots.iter().find(|bot| bot_in_source(bot, source)) {
+                Some(bot) => Err(stop(format!(
+                    "不存在（可能未挂载），员工 `{}` 在其中",
+                    bot.id
+                ))),
+                None => Ok(false),
+            }
+        }
+        Err(err) => Err(stop(format!("无法读取（{err}）"))),
+    }
 }
 
 /// Check a target root without touching anything, so mistakes surface before writes pause.
@@ -387,33 +498,41 @@ pub(super) fn begin<'a>(
         return Err(conflict(error));
     }
     let source = file.bots_root(home);
+    let mut create_source = false;
     let (root, root_raw) = match target {
         Some(raw) => (check_target(data_root, home, file, raw.trim())?, raw.trim()),
         None => {
-            if source == store::default_bots_root_in(home) && !source.exists() {
-                create_private_dir(&source)
-                    .map_err(|err| StoreError::internal(format!("无法创建员工根目录：{err}")))?;
-            }
-            if !plain_dir(&source) {
-                return Err(conflict(format!(
-                    "员工根目录 {} 不存在或不是普通目录",
-                    source.display()
-                )));
-            }
-            check_no_escaping_symlinks(&source, home, &source).map_err(StoreError::bad_request)?;
             let raw = source
                 .to_str()
                 .ok_or_else(|| StoreError::bad_request("员工根目录路径含无法保存的字符"))?;
+            check_root_clear(data_root, home, &source, raw).map_err(conflict)?;
+            match fs::symlink_metadata(&source) {
+                Ok(meta) if meta.is_dir() && store::plain_entry(&meta) => {}
+                Err(ref err)
+                    if err.kind() == std::io::ErrorKind::NotFound
+                        && source == store::default_bots_root_in(home) =>
+                {
+                    create_source = true;
+                }
+                _ => {
+                    return Err(conflict(format!(
+                        "员工根目录 {} 不存在或不是普通目录",
+                        source.display()
+                    )));
+                }
+            }
+            check_no_escaping_symlinks(&source, home, &source).map_err(StoreError::bad_request)?;
             (source.clone(), raw)
         }
     };
     let root_raw = root_raw.to_owned();
     let switching = target.is_some();
+    let copy_source = switching && check_source(home, file, &source)?;
 
     // Plan first: every source and destination is checked before anything is written.
     let mut copies: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut created: Vec<String> = Vec::new();
-    if switching && plain_dir(&source) {
+    if copy_source {
         for entry in
             fs::read_dir(&source).map_err(|err| conflict(format!("无法读取员工根目录：{err}")))?
         {
@@ -432,15 +551,15 @@ pub(super) fn begin<'a>(
         }
         let in_source = store::bot_home(&source, &bot.id);
         let dest = store::bot_home(&root, &bot.id);
-        if dirs_same(dir, &in_source) {
-            continue;
-        }
         if !plain_dir(dir) {
             return Err(conflict(format!(
                 "员工 `{}` 的旧目录 {} 不存在或不是普通目录；请恢复该目录后重试，原配置未改动",
                 bot.id,
                 dir.display()
             )));
+        }
+        if (!switching || copy_source) && dirs_same(dir, &in_source) {
+            continue;
         }
         if dirs_overlap(dir, &root) {
             return Err(conflict(format!(
@@ -487,9 +606,11 @@ pub(super) fn begin<'a>(
             return Err(err);
         }
     };
+    // Until copying starts a rollback has nothing of its own to remove.
     let mut switch = Switch {
         data_root,
-        created,
+        target_root: root_raw.clone(),
+        created: Vec::new(),
         done: false,
         _lock: lock,
     };
@@ -499,23 +620,72 @@ pub(super) fn begin<'a>(
             "bots.json 在迁移准备期间被改动，本次未做任何改动；请重试",
         ));
     }
+    // The checks of the plan, again under the lock: the source may have been unmounted or swapped
+    // for a link, and something may have appeared where this move writes.
+    if switching {
+        if check_source(home, file, &source)? != copy_source {
+            return Err(conflict(
+                "当前员工根目录在迁移准备期间发生变化，本次未做任何改动；请重试",
+            ));
+        }
+        if !plain_dir(&root)
+            || fs::read_dir(&root).map_or(true, |mut entries| entries.next().is_some())
+        {
+            return Err(conflict(format!(
+                "{} 在迁移准备期间被占用或已改变，本次未做任何改动；请重试",
+                root.display()
+            )));
+        }
+    }
+    for (_, to) in &copies {
+        if to != &root && fs::symlink_metadata(to).is_ok() {
+            return Err(conflict(format!(
+                "{} 在迁移准备期间被占用，本次未做任何改动；请重试",
+                to.display()
+            )));
+        }
+    }
     // A write that finished just before the lock may have added a top-level entry: record it so
     // a rollback still removes everything this move creates.
-    if switching && plain_dir(&source) {
+    if copy_source {
         for entry in
             fs::read_dir(&source).map_err(|err| conflict(format!("无法读取员工根目录：{err}")))?
         {
             let entry = entry.map_err(|err| conflict(format!("读取员工根目录失败：{err}")))?;
-            let path = root.join(entry.file_name()).display().to_string();
-            if !switch.created.contains(&path) {
-                switch.created.push(path);
+            let dest = root.join(entry.file_name());
+            if copies.iter().any(|(_, to)| to != &root && to == &dest) {
+                return Err(conflict(format!(
+                    "{} 在迁移准备期间出现同名目录冲突，本次未做任何改动；请重试",
+                    dest.display()
+                )));
+            }
+            let path = dest.display().to_string();
+            if !created.contains(&path) {
+                created.push(path);
             }
         }
-        if switch.created != marker.created {
-            marker.created.clone_from(&switch.created);
+        if created != marker.created {
+            marker.created.clone_from(&created);
             let value = serde_json::to_value(&marker)
                 .map_err(|err| StoreError::internal(err.to_string()))?;
             write_atomic(data_root, MIGRATION_FILE, &value).map_err(StoreError::internal)?;
+        }
+    }
+    switch.created = created;
+
+    if create_source {
+        match fs::symlink_metadata(&root) {
+            Err(ref err) if err.kind() == std::io::ErrorKind::NotFound => {
+                create_private_dir(&root)
+                    .map_err(|err| StoreError::internal(format!("无法创建员工根目录：{err}")))?;
+            }
+            Ok(meta) if meta.is_dir() && store::plain_entry(&meta) => {}
+            _ => {
+                return Err(conflict(format!(
+                    "员工根目录 {} 在迁移准备期间发生变化，本次未做任何改动；请重试",
+                    root.display()
+                )));
+            }
         }
     }
 

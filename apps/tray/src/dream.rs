@@ -25,6 +25,11 @@ use tauri::{AppHandle, Manager};
 /// Let the tray settle before the first look, which is also the catch-up for a missed day.
 const FIRST_DELAY: Duration = Duration::from_secs(60);
 const TICK: Duration = Duration::from_secs(60);
+/// While the service may still be finishing an item the tray stopped waiting for, ask it this
+/// often whether it can restart, and give up protecting after `SAFE_WAIT_MAX` so nothing hangs.
+const SAFE_POLL: Duration = Duration::from_secs(30);
+const SAFE_WAIT_MAX: Duration = Duration::from_secs(60 * 60);
+const SAFE_CALL_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// How a long private call ended without a result.
 #[derive(Debug, PartialEq, Eq)]
@@ -73,13 +78,62 @@ impl Backend for Service {
         !seat_listed(&self.root, seat)
     }
 
+    fn wait_until_safe(&self) {
+        let deadline = std::time::Instant::now() + SAFE_WAIT_MAX;
+        while std::time::Instant::now() < deadline {
+            match self.app.state::<BotRuntime>().call_tool_waiting(
+                &self.root,
+                self.app_data.as_deref(),
+                self.tool_dirs.as_ref(),
+                "list_invocations",
+                json!({}),
+                SAFE_CALL_TIMEOUT,
+            ) {
+                Ok(listed) if listed["restart_safe"] != true => thread::sleep(SAFE_POLL),
+                // Safe now, or the channel is gone (quitting, or the service exited) and with
+                // it the work there was to protect.
+                _ => return,
+            }
+        }
+    }
+
     fn now(&self) -> String {
         crate::update::rfc3339(SystemTime::now())
     }
 }
 
+/// The configured local seats a dream may run on: the import seats, minus read-only ones.
+/// Dreaming writes, and the service refuses a read-only seat for it.
 fn seats(root: &Path) -> Vec<Value> {
+    let decision = crate::decision_seats::read(root).ok().flatten();
     crate::bots::store::collect_import_seats(root)
+        .into_iter()
+        .filter(|item| {
+            item["id"]
+                .as_str()
+                .is_some_and(|id| seat_access(decision.as_ref(), id) == Some("write"))
+        })
+        .collect()
+}
+
+/// A seat's access by the same first-source-wins order as the import seats: a decision seat's
+/// own `access`, else the orchestration role it belongs to; review slots are read-only.
+fn seat_access<'a>(decision: Option<&'a Value>, id: &str) -> Option<&'a str> {
+    if let Some(seat) = decision
+        .and_then(|doc| doc["seats"].as_array())
+        .and_then(|seats| seats.iter().find(|seat| seat["id"] == id))
+    {
+        return seat["access"].as_str();
+    }
+    let (prefix, difficulty) = id.rsplit_once('-')?;
+    if !crate::orchestration_roles::DIFFICULTIES.contains(&difficulty) {
+        return None;
+    }
+    crate::orchestration_roles::catalog()
+        .as_array()?
+        .iter()
+        .find(|role| role["seat_prefix"] == prefix)
+        .and_then(|role| role["access"].as_str())
 }
 
 fn seat_listed(root: &Path, seat: &str) -> bool {
@@ -117,14 +171,17 @@ pub(crate) fn start(app: AppHandle, reader: Arc<Reader>) {
     store::settle_interrupted(reader.root());
     thread::spawn(move || {
         thread::sleep(FIRST_DELAY);
+        // A scheduled day whose run did not get an accepted plan is not marked as run, and
+        // is tried again only after the next tray start, never every minute.
+        let mut tried = None;
         loop {
-            tick(&app, &reader);
+            tick(&app, &reader, &mut tried);
             thread::sleep(TICK);
         }
     });
 }
 
-fn tick(app: &AppHandle, reader: &Reader) {
+fn tick(app: &AppHandle, reader: &Reader, tried: &mut Option<NaiveDate>) {
     if reader.uninstalling() {
         return;
     }
@@ -139,6 +196,9 @@ fn tick(app: &AppHandle, reader: &Reader) {
     ) else {
         return;
     };
+    if *tried == Some(day) {
+        return;
+    }
     let Some(seat) = schedule.seat.as_deref() else {
         return;
     };
@@ -146,6 +206,7 @@ fn tick(app: &AppHandle, reader: &Reader) {
     let Some(_hold) = app.state::<BotRuntime>().hold_dream() else {
         return;
     };
+    *tried = Some(day);
     let job = Job {
         root,
         day,

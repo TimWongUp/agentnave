@@ -934,7 +934,15 @@ def build_bot_context(
             "上方 `general_profile` 与 `general_preferences` 为发起宿主授权提供的只读用户通用记忆，"
             "仅作参考，不得修改或覆盖通用记忆文件。"
         )
-    if not bot.scoped_memory or importing:
+    if not bot.scoped_memory and not importing:
+        # v1/v2 runs on its legacy home but settles no new experience until the tray upgrades
+        # bots.json, so promise no write (ADR-0153).
+        blocks.append(
+            "本次员工配置（bots.json）尚未升级到 v3，任务结束后不会记录新的员工经验，回复里不要写 "
+            "`记忆：` 行。需要保留经验时，请在交付里提醒用户在 AgentNave 托盘保存员工或切换员工根目录"
+            "完成升级。"
+        )
+    elif importing:
         # An import keeps the legacy unscoped targets: it has no project (ADR-0153).
         blocks.append(
             "要记住新信息时，在回复最开头单独起行写 `记忆：内容`（记进你自己的日志）；冒号前"

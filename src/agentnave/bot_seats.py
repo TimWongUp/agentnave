@@ -129,8 +129,10 @@ def _read_accounts_doc(root: Path) -> AccountsFile | None:
     return _read_config("accounts.json", AccountsFile, root)
 
 
-def _lookup_tray_import_seat(seat_name: str) -> tuple[ReviewSeat, bool, bool]:
-    """Resolve an explicit seat for tray_private_client() memory import.
+def lookup_tray_seat_with_access(
+    seat_name: str,
+) -> tuple[ReviewSeat, bool, bool, Literal["read", "write"]]:
+    """Resolve an explicit local seat for tray-private actions with its configured access tier.
 
     Follows the tray UI's exact source order and deduplication:
     1) decision-seats.json, 2) orchestration.json, 3) review-slots.json / legacy review.json.
@@ -141,10 +143,10 @@ def _lookup_tray_import_seat(seat_name: str) -> tuple[ReviewSeat, bool, bool]:
         raise ValueError("seat must not be blank")
     if cleaned == "auto":
         raise ValueError(
-            "seat='auto' is not supported by start_bot; pass a specific configured seat id from list_members."
+            "seat='auto' is not supported here; pass a specific configured local seat id."
         )
     if cleaned == "image-generator":
-        raise ValueError(f"Seat {cleaned!r} is an image seat and cannot run memory import.")
+        raise ValueError(f"Seat {cleaned!r} is an image seat and cannot run memory actions.")
 
     first_error: MemberFileError | None = None
 
@@ -158,9 +160,14 @@ def _lookup_tray_import_seat(seat_name: str) -> tuple[ReviewSeat, bool, bool]:
             if custom_item.id == cleaned:
                 if custom_item.kind == IMAGE_KIND:
                     raise ValueError(
-                        f"Seat {cleaned!r} is an image seat and cannot run memory import."
+                        f"Seat {cleaned!r} is an image seat and cannot run memory actions."
                     )
-                return custom_item.review_seat(), False, decision_doc.random_candidates
+                return (
+                    custom_item.review_seat(),
+                    False,
+                    decision_doc.random_candidates,
+                    custom_item.access,
+                )
 
     if cleaned in get_args(OrchestrationRole.__value__):
         try:
@@ -174,14 +181,14 @@ def _lookup_tray_import_seat(seat_name: str) -> tuple[ReviewSeat, bool, bool]:
             if definition is not None and roles.group_enabled(definition.group):
                 diff = cast(Difficulty, cleaned.rsplit("-", 1)[1])
                 if (fixed := roles.group_seats(definition.group).get(diff)) is not None:
-                    return fixed, False, False
+                    return fixed, False, False, definition.access
 
     if resolved := resolve_review_slot_name(cleaned):
         canonical, _legacy = resolved
         slot_cfg = resolve_local_slots()[canonical]
         if slot_cfg.seat is None:
             raise MemberFileError(not_configured_message(canonical))
-        return slot_cfg.seat, False, False
+        return slot_cfg.seat, False, False, "read"
 
     if first_error is not None:
         raise first_error
@@ -190,6 +197,12 @@ def _lookup_tray_import_seat(seat_name: str) -> tuple[ReviewSeat, bool, bool]:
         "(decision-seats.json, orchestration.json, or review-slots.json); "
         "configure a local AGN seat in the AgentNave App."
     )
+
+
+def _lookup_tray_import_seat(seat_name: str) -> tuple[ReviewSeat, bool, bool]:
+    """Resolve an explicit seat for tray_private_client() read-only memory import."""
+    seat_cfg, is_image, randomize, _access = lookup_tray_seat_with_access(seat_name)
+    return seat_cfg, is_image, randomize
 
 
 lookup_tray_seat = _lookup_tray_import_seat

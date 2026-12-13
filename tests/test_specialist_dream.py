@@ -819,3 +819,104 @@ def test_preview_blocks_all_dream_operations_and_diary_is_idempotent(
     diary_lines = (data_root / DREAMS_DIR / f"{DAY}.md").read_text(encoding="utf-8").splitlines()
     assert diary_lines.count(format_specialist_diary_line(done)) == 1
     assert specialist_dream._is_preview() is False  # pyright: ignore[reportPrivateUsage]
+
+
+def test_replace_collision_preserves_old_method_and_persists_applicability(
+    tmp_path: Path,
+) -> None:
+    data_root, _, bots = _make_v3_env(tmp_path, ("designer",))
+    bot = bots["designer"]
+    scope = _seed_project(
+        bot,
+        "/repos/alpha/.git",
+        "/repos/alpha",
+        [
+            ("2026-12-13", "f-11111111", "task:t-1", "Obs A"),
+            ("2026-12-13", "f-22222222", "task:t-2", "Obs B"),
+        ],
+    )
+    prep = prepare_specialist_dream(bot, scope, day=DAY, data_root=data_root)
+    assert prep is not None
+    # Rejected project-leaking applicability alongside two valid promotes with persisted applicability.
+    done = finish_specialist_dream(
+        bot,
+        prep,
+        _envelope(
+            prep,
+            [
+                {
+                    "action": "promote",
+                    "text": "Clean method text",
+                    "sources": [f"{scope}/f-11111111", f"{scope}/f-22222222"],
+                    "evidence": "test:check",
+                    "applicability": "Only inside /repos/alpha",
+                },
+                {
+                    "action": "promote",
+                    "text": "Method Alpha",
+                    "sources": [f"{scope}/f-11111111", f"{scope}/f-22222222"],
+                    "evidence": "test:a",
+                    "applicability": "UI schema exports",
+                },
+                {
+                    "action": "promote",
+                    "text": "Method Beta",
+                    "sources": [f"{scope}/f-11111111", f"{scope}/f-22222222"],
+                    "evidence": "test:b",
+                    "applicability": "CLI builds",
+                },
+            ],
+        ),
+        data_root=data_root,
+        now=NOW,
+    )
+    assert "project_leak_detected" in done.rejected_reasons
+    assert done.status == "completed"
+    methods_text = (bot.local_dir() / "methods.md").read_text(encoding="utf-8")
+    assert "Method Alpha（适用：UI schema exports）" in methods_text
+    assert "Method Beta（适用：CLI builds）" in methods_text
+
+    # Add a third observation and attempt to replace Alpha with Beta's exact text -> duplicate,
+    # and Alpha MUST NOT be silently deleted.
+    _seed_project(
+        bot,
+        "/repos/alpha/.git",
+        "/repos/alpha",
+        [
+            ("2026-12-13", "f-11111111", "task:t-1", "Obs A"),
+            ("2026-12-13", "f-22222222", "task:t-2", "Obs B"),
+            ("2026-12-14", "f-33333333", "task:t-3", "Obs C"),
+        ],
+    )
+    prep2 = prepare_specialist_dream(bot, scope, day=DAY, data_root=data_root)
+    assert prep2 is not None
+    alpha_id = prep2.snapshot.known_method_ids[0]
+    res2 = finish_specialist_dream(
+        bot,
+        prep2,
+        _envelope(
+            prep2,
+            [
+                {
+                    "action": "promote",
+                    "text": "Method Beta",
+                    "sources": [f"{scope}/f-33333333", f"{scope}/f-11111111"],
+                    "evidence": "test:dup",
+                    "applicability": "CLI builds",
+                    "replaces_method_id": alpha_id,
+                }
+            ],
+        ),
+        data_root=data_root,
+        now=NOW,
+    )
+    assert res2.duplicates == 1
+    assert res2.replaced == 0
+    methods_after = (bot.local_dir() / "methods.md").read_text(encoding="utf-8")
+    assert alpha_id in methods_after
+
+
+def test_specialist_line_diff_handles_duplicate_lines() -> None:
+    added, removed = specialist_dream._line_diff("a\na\n", "a\n")  # pyright: ignore[reportPrivateUsage]
+    assert added == []
+    assert removed == ["a"]

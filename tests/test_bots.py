@@ -142,16 +142,19 @@ def test_context_uses_adapter_persona_and_bounded_materials(tmp_path: Path) -> N
     assert "../recipe.md" in context and "reference file contents" not in context
     # General memory is edited directly, as a boss does (ADR-0152): no `[全局]` marker at all.
     assert "[全局]" not in context and "recall-memory --query" in context
-    # One memory line names the markers; writes take effect at once, with no review queue.
-    assert "回复最开头单独起行写 `记忆：内容`" in context
-    assert all(tag in context for tag in ("`[档案]`", "`[忘记]`"))
-    assert "写入立即生效" in context and "`fact_id`" in context and "待审" not in context
+    # A legacy (v1/v2) run settles no new experience, so it promises no write and points at
+    # the tray upgrade instead (ADR-0153); an import still names the legacy markers.
+    assert "不会记录新的员工经验" in context and "托盘" in context
+    assert "写入立即生效" not in context and "待审" not in context
+    imported = build_bot_context(bot, persona_filename=None, importing=True)
+    assert "回复最开头单独起行写 `记忆：内容`" in imported
+    assert all(tag in imported for tag in ("`[档案]`", "`[忘记]`", "`fact_id`"))
     assert "Dream" not in context
     # The channel command is written once, with every subcommand this run may use.
     assert context.count("py -m worker") == 1
     assert "- `ask " in context and "fetch-ref" in context and "dispatch" not in context
     quiet = build_bot_context(bot, persona_filename=None, worker_command="py -m w")
-    assert "<persona>" not in quiet and "记忆：" in quiet
+    assert "<persona>" not in quiet and "不会记录新的员工经验" in quiet
     assert "py -m w" in quiet and "milestone" in quiet
 
 
