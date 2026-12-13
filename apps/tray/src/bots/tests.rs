@@ -1359,3 +1359,237 @@ fn retired_steward_offer_team_and_room_writes_are_refused_and_change_nothing() {
     assert_eq!(fresh.status, 200);
     assert_eq!(parse_body(&fresh)["bot"]["team"], json!([]));
 }
+
+const OLD_WORKSPACE: &str = "s-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+/// One saved bot-room conversation, as an old version left it in `agentnave.db`.
+fn save_old_room(root: &Path, id: &str, room: &str, created: &str, director: Value) {
+    let seats = director["seats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|seat| {
+            let mut seat = seat.clone();
+            seat["room_id"] = json!(room);
+            seat
+        })
+        .collect::<Vec<_>>();
+    let mut director = director;
+    director["seats"] = json!(seats);
+    director["created"] = json!(created);
+    let view = json!({"version": 1, "summary": {"id": id, "title": room, "mode": director["mode"],
+        "status": "finished", "updated": created, "host": "bot-room", "manager_session": OLD_WORKSPACE},
+        "director": director});
+    crate::db::put(
+        root,
+        id,
+        &json!({"kind": view["summary"]["mode"], "title": room}),
+        &view,
+    );
+    crate::db::write(root)
+        .unwrap()
+        .unwrap()
+        .execute(
+            "UPDATE conversations SET host = 'bot-room', seats = ?2, created = ?3, manager_session = ?4 WHERE id = ?1",
+            rusqlite::params![id, json!(seats).to_string(), created, OLD_WORKSPACE],
+        )
+        .unwrap();
+}
+
+fn seat(id: &str) -> Value {
+    json!({"id": id, "label": id, "provider": "claude", "model": "sonnet", "access": "read", "bot": id,
+        "identity": {"seat": id, "label": id}})
+}
+
+#[test]
+fn every_segment_of_an_old_room_reads_through_the_office_routes_without_writing() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    seed_clean_accounts(&root, &home);
+    let bot = |id: &str| json!({"id": id, "description": id, "provider": "claude", "account": "a1", "model": "sonnet"});
+    // The steward switched off, and Bot beta deleted since.
+    fs::write(
+        root.join("bots.json"),
+        json!({"version": 1, "steward_enabled": false, "bots": [bot("steward"), bot("alpha")]})
+            .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        root.join("bot-rooms.json"),
+        json!({"version": 1, "rooms": [
+            {"id": "dm-steward", "kind": "direct", "title": "总管", "bots": ["steward"]},
+            {"id": "team-room", "kind": "group", "title": "团队群", "bots": ["alpha", "beta"], "lead_bot": "alpha"},
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    // A first segment where beta answered and alpha dispatched work of its own.
+    save_old_room(
+        &root,
+        "seg-1",
+        "team-room",
+        "2026-12-01T00:00:00Z",
+        json!({"mode": "show", "seats": [seat("alpha"), seat("beta")],
+            "messages": [
+                {"kind": "task", "speaker": "@host", "round": 1, "time": "2026-12-01T00:01:00Z", "text": "第一段的问题"},
+                {"kind": "answer", "speaker": "alpha", "round": 1, "time": "2026-12-01T00:05:00Z",
+                    "text": "领队答复", "invocation_id": "seat-run"},
+                {"kind": "answer", "speaker": "beta", "round": 1, "time": "2026-12-01T00:06:00Z", "text": "已删成员的答复"}],
+            "rounds": [{"number": 1, "seats": [{"seat_id": "alpha"}, {"seat_id": "beta"}]}],
+            "round": {"number": 1, "status": "finished", "seats": [
+                {"seat_id": "alpha", "status": "succeeded", "output": "领队答复", "invocation_id": "seat-run"},
+                {"seat_id": "beta", "status": "succeeded", "output": "已删成员的答复"}]}}),
+    );
+    let child = json!({"version": 1, "summary": {"id": "kids", "title": "派活", "mode": "task", "status": "succeeded",
+            "updated": "2026-12-01T00:04:00Z", "host": "claude", "manager_session": OLD_WORKSPACE},
+        "director": {"mode": "task", "tasks": [{"id": "kid", "provider": "claude", "model": "sonnet",
+            "status": "succeeded", "time": "2026-12-01T00:02:00Z", "elapsed_ms": 1000, "prompt": "查资料",
+            "output": "查到了", "thread": "th-kid", "bot": "alpha", "invocation_id": "inv-kid",
+            "parent_invocation_id": "seat-run", "root_invocation_id": "seat-run",
+            "dispatched_by": "alpha", "delegation_depth": 2}]}});
+    crate::db::put(
+        &root,
+        "kids",
+        &json!({"kind": "task", "title": "派活"}),
+        &child,
+    );
+    // After a reset, a second segment whose round was cut off when the old version stopped.
+    save_old_room(
+        &root,
+        "seg-2",
+        "team-room",
+        "2026-12-02T00:00:00Z",
+        json!({"mode": "show", "seats": [seat("alpha")],
+            "messages": [{"kind": "task", "speaker": "@host", "round": 1, "time": "2026-12-02T00:01:00Z", "text": "重置后的问题"}],
+            "rounds": [{"number": 1, "seats": [{"seat_id": "alpha"}]}],
+            "round": {"number": 1, "status": "running", "seats": [{"seat_id": "alpha", "status": "running", "output": ""}]}}),
+    );
+    let lock = crate::db::lock_path(&root, "seg-2");
+    fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    fs::write(&lock, b"old owner").unwrap();
+    let offer = json!({"offer_id": "offer-1", "id": "doc", "name": "文档员", "description": "写文档", "persona": "# 人设"});
+    save_old_room(
+        &root,
+        "seg-steward",
+        "dm-steward",
+        "2026-12-03T00:00:00Z",
+        json!({"mode": "show", "seats": [seat("steward")],
+            "messages": [
+                {"kind": "task", "speaker": "@host", "round": 1, "time": "2026-12-03T00:01:00Z", "text": "建个写文档的"},
+                {"kind": "bot_offer", "speaker": "steward", "round": 1, "time": "2026-12-03T00:02:00Z",
+                    "text": "提议新建", "bot_offer": offer}],
+            "round": {"number": 1, "status": "finished", "seats": [{"seat_id": "steward", "status": "succeeded", "output": "提议新建"}]}}),
+    );
+    // A room whose entry an old version deleted, its conversation left behind.
+    save_old_room(
+        &root,
+        "seg-gone",
+        "gone-room",
+        "2026-11-30T00:00:00Z",
+        json!({"mode": "show", "seats": [seat("alpha"), seat("beta")],
+            "messages": [{"kind": "task", "speaker": "@host", "round": 1, "time": "2026-11-30T00:01:00Z", "text": "被删房间的旧话"}],
+            "round": {"number": 1, "status": "finished", "seats": []}}),
+    );
+    let db_before = fs::read(crate::db::path(&root)).unwrap();
+    let rooms_before = fs::read(root.join("bot-rooms.json")).unwrap();
+
+    let runtime = BotRuntime::default();
+    let ctx = test_ctx(&root, &home, &runtime);
+    let state = parse_body(&request_with(&ctx, "GET", "/app/bots", None, b""));
+    let room = |id: &str| {
+        state["rooms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|room| room["id"] == id)
+            .unwrap_or_else(|| panic!("room {id} missing"))
+            .clone()
+    };
+    assert_eq!(
+        room("team-room")["conversations"],
+        json!(["seg-2", "seg-1"])
+    );
+    assert_eq!(room("team-room")["conversation_id"], "seg-2");
+    assert_eq!(room("team-room")["bots"], json!(["alpha", "beta"]));
+    assert_eq!(room("dm-steward")["conversations"], json!(["seg-steward"]));
+    let gone = room("gone-room");
+    assert_eq!(gone["removed"], true);
+    assert_eq!(gone["kind"], "group");
+    assert_eq!(gone["bots"], json!(["alpha", "beta"]));
+    assert_eq!(gone["conversations"], json!(["seg-gone"]));
+
+    // Each segment reads through the office's own routes, by the workspace that owns it.
+    let reader = crate::data::Reader::new(root.clone());
+    let read = |path: &str| {
+        let response = reader.respond(path);
+        assert_eq!(response.status, 200, "{path}");
+        serde_json::from_slice::<Value>(&response.body).unwrap()
+    };
+    let groups = read("/app/chats");
+    assert!(
+        groups["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|group| group["group"] == OLD_WORKSPACE && group["host"] == "bot-room")
+    );
+    let focus =
+        |conversation: &str| read(&format!("/app/chats/{OLD_WORKSPACE}/focus/{conversation}"));
+    let texts = |chat: &Value| {
+        chat["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["text"].as_str().unwrap_or_default().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let first = focus("seg-1");
+    for said in ["第一段的问题", "领队答复", "已删成员的答复"] {
+        assert!(texts(&first).iter().any(|t| t == said), "{said}");
+    }
+    let tree: Vec<_> = first["delegations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|node| node["invocation_id"].clone())
+        .collect();
+    assert_eq!(tree, [json!("seat-run"), json!("inv-kid")]);
+
+    // A round cut off by the version change reads as interrupted, never as running or answered.
+    let second = focus("seg-2");
+    // The office shows one conversation's messages from its workspace, as the room drawer does.
+    let messages: Vec<_> = second["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["conversation"] == "seg-2")
+        .collect();
+    assert!(!messages.iter().any(|m| m["kind"] == "typing"));
+    assert!(!messages.iter().any(|m| m["kind"] == "reply"));
+    assert!(
+        messages
+            .iter()
+            .any(|m| m["status"] == "interrupted" && m["text"] == "已中断")
+    );
+    assert!(texts(&second).iter().any(|t| t == "重置后的问题"));
+
+    let steward = focus("seg-steward");
+    let card = steward["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["kind"] == "bot_offer")
+        .expect("the steward's offer card");
+    assert_eq!(card["bot_offer"], offer);
+    assert!(
+        texts(&focus("seg-gone"))
+            .iter()
+            .any(|t| t == "被删房间的旧话")
+    );
+
+    // Reading changed nothing.
+    assert_eq!(fs::read(crate::db::path(&root)).unwrap(), db_before);
+    assert_eq!(fs::read(root.join("bot-rooms.json")).unwrap(), rooms_before);
+    assert_eq!(fs::read(&lock).unwrap(), b"old owner");
+}

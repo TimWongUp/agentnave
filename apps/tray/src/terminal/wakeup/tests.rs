@@ -98,7 +98,6 @@ fn terminal_never_receives_pty_wakeup_writes_and_gets_unread_badge() {
         started: SystemTime::now(),
         pending: 0,
         account: None,
-        bot: None,
     });
 
     session.record_writes();

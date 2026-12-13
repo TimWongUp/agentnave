@@ -387,7 +387,7 @@
   // A member deleted since keeps the id it had in the room.
   function roomRow(room) {
     return h("div.s-row.is-lead.bot-room-row", { "data-room": room.id },
-      h("span.s-label", {}, badge(kindLabel(room.kind)), h("b", {}, room.title), h("span.bot-room-members", {}, room.bots.map(botName).join(L("、", ", ")))),
+      h("span.s-label", {}, badge(kindLabel(room.kind)), h("b", {}, room.title), room.removed ? badge(L("房间已删除", "Room deleted")) : null, h("span.bot-room-members", {}, room.bots.map(botName).join(L("、", ", ")))),
       h("div.btn-group", {},
         button(L("查看历史", "View history"), () => visit(roomPath(room.id)), {}, ".bot-room-open")));
   }

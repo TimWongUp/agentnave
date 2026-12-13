@@ -428,9 +428,9 @@ const ChatTerminal = (() => {
   });
 
   return {
-    refresh, all: () => t.list, pending, terminalOf, follow, pendingId, decorate,
+    refresh, all: () => t.list, pending, follow, pendingId, decorate,
     menu, prepare, column, office, readMessages, consumeOpen, hasTerminal,
     displayState, bossOpensTerminal, bossActivity, running, showing, workspaceTerminalOf,
-    openBoss, focusFrame, close,
+    openBoss, close,
   };
 })();

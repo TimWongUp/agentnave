@@ -1119,6 +1119,7 @@ a.gp-chip:hover { text-decoration: underline; }
 .bot-room-bar { order: -1; flex: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 14px; border-bottom: 1px solid var(--line); }
 .chat-page .bot-member { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 3px 10px 3px 4px; border: 1px solid var(--line); border-radius: 99px; background: var(--card); font-size: 12px; }
 .bot-member .head { flex: none; width: 20px; height: 20px; border-radius: 27%; background: var(--surface) center / cover; }
+.bot-segment { margin-left: auto; align-self: center; font: inherit; font-size: 12px; }
 .bot-member-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .bot-stage-word { font-size: 11px; color: var(--muted); }
 .bot-member[data-gone] { opacity: 0.6; }

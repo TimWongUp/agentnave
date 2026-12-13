@@ -183,10 +183,9 @@ fn a_named_accounts_terminal_reports_only_its_own_default_model() {
             started: std::time::SystemTime::now(),
             pending: 0,
             account: Some(active(dir.to_str().unwrap())),
-            bot: None,
         });
     }
-    let (_, open) = terminals.snapshot(root.path());
+    let open = terminals.snapshot(root.path());
     assert_eq!(open[0].2["art_model"], "opus");
     assert!(open[1].2["art_model"].is_null());
     session.stop();

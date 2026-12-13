@@ -1,7 +1,6 @@
-//! The embedded terminal (ADR-0103): installed CLIs the user starts from the office, each in a
-//! project's folder. They are the user's own processes and end with the App; a CLI that works
-//! through AgentNave is the boss of the workspaces it dispatched from, which the office shows it
-//! beside.
+//! The embedded terminal (ADR-0103). Since ADR-0153 nothing starts, resumes or hands a chat over
+//! to a CLI here: what remains are the accounts' sign-in terminals, and the plumbing that still
+//! reads any open terminal (none is opened any more) for the office, Git/PR status and cleanup.
 //!
 //! Pages read output by long polling and send keys, size changes, stop and close as action POSTs,
 //! all over the `agentnave` scheme like every other page. Every route but the list names its
@@ -27,7 +26,6 @@ use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
 
 use crate::data::boss_app::CliTitle;
-use crate::providers::PROVIDERS;
 use crate::response::{self, Response};
 use account::{Active, Login};
 pub(crate) use session::parent_session_names;
@@ -54,8 +52,6 @@ struct State {
     open: Vec<Running>,
     /// Sign-in terminals, kept apart so nothing that lists or wakes the open ones sees them.
     logins: Vec<Login>,
-    /// The folder last picked or used, offered for the next start.
-    cwd: Option<PathBuf>,
     started: u64,
     links_checked: Option<(Instant, PathBuf)>,
 }
@@ -76,8 +72,6 @@ struct Running {
     pending: usize,
     /// The named account it runs as; None for the default account.
     account: Option<Active>,
-    /// `(data_root, bot_id)` when this terminal was opened as a Bot tuning terminal.
-    bot: Option<(PathBuf, String)>,
 }
 
 impl Running {
@@ -114,7 +108,6 @@ pub(crate) fn request(
     let id = number(query, "session");
     match (method, route) {
         ("GET", "/app/terminal/state") => Response::json(&terminals.describe()),
-        ("GET", "/app/terminal/clis") => Response::json(&installed()),
         ("GET", "/app/terminal/output") => {
             terminals.output(id, number(query, "from"), param(query, "view"))
         }
@@ -137,6 +130,7 @@ fn retired(route: &str) -> bool {
     matches!(
         route,
         "/app/terminal/pick"
+            | "/app/terminal/clis"
             | "/app/terminal/start"
             | "/app/terminal/handover"
             | "/app/terminal/restart"
@@ -208,25 +202,16 @@ impl Terminals {
             if running.session.exit().is_some() {
                 continue;
             }
-            if let Some((_, bot_id)) = &running.bot {
-                blockers.push(crate::update::Blocker {
-                    kind: "bot_terminal".to_owned(),
-                    source: format!("terminal:{}", running.id),
-                    summary: format!("Bot 调教终端（{bot_id}）仍在运行"),
-                    action: "请先在终端内收尾并关闭该调教终端".to_owned(),
-                });
-            } else {
-                blockers.push(crate::update::Blocker {
-                    kind: "chat_terminal".to_owned(),
-                    source: format!("terminal:{}", running.id),
-                    summary: format!(
-                        "内嵌聊天终端（{}，{}）仍在运行",
-                        running.provider,
-                        running.cwd.display()
-                    ),
-                    action: "请先在终端内结束当前会话并关闭该终端".to_owned(),
-                });
-            }
+            blockers.push(crate::update::Blocker {
+                kind: "chat_terminal".to_owned(),
+                source: format!("terminal:{}", running.id),
+                summary: format!(
+                    "内嵌聊天终端（{}，{}）仍在运行",
+                    running.provider,
+                    running.cwd.display()
+                ),
+                action: "请先在终端内结束当前会话并关闭该终端".to_owned(),
+            });
         }
         for login in &state.logins {
             if login.session.exit().is_some() {
@@ -438,15 +423,11 @@ impl Terminals {
 
     /// Updates confirmed workspaces from active relays under `root` (throttled across polls) and
     /// snapshots every open terminal.
-    fn snapshot(&self, root: &Path) -> (Option<PathBuf>, Vec<(u64, PathBuf, Value)>) {
+    fn snapshot(&self, root: &Path) -> Vec<(u64, PathBuf, Value)> {
         self.snapshot_with(root, LINKS_TTL)
     }
 
-    fn snapshot_with(
-        &self,
-        root: &Path,
-        ttl: Duration,
-    ) -> (Option<PathBuf>, Vec<(u64, PathBuf, Value)>) {
+    fn snapshot_with(&self, root: &Path, ttl: Duration) -> Vec<(u64, PathBuf, Value)> {
         let (fresh, pids): (bool, Vec<(u64, u32)>) = {
             let state = self.lock();
             let fresh = state
@@ -475,20 +456,19 @@ impl Terminals {
                 links::remember(&mut running.workspaces, found);
             }
         }
-        let open = state
+        state
             .open
             .iter()
             .map(|running| {
                 let value = running.describe(root);
                 (running.id, running.cwd.clone(), value)
             })
-            .collect();
-        (state.cwd.clone().or_else(dirs::home_dir), open)
+            .collect()
     }
 
     /// Every terminal with the workspaces its CLI is the boss of and the project of its folder.
     fn describe(&self) -> Value {
-        let (cwd, mut open) = self.snapshot(&crate::data_files::data_root());
+        let mut open = self.snapshot(&crate::data_files::data_root());
         let folders: BTreeMap<String, String> = open
             .iter()
             .map(|(id, cwd, _)| (id.to_string(), cwd.display().to_string()))
@@ -508,7 +488,7 @@ impl Terminals {
             }
         }
         let open: Vec<Value> = open.into_iter().map(|(_, _, value)| value).collect();
-        json!({"sessions": open, "cwd": cwd.map(|cwd| cwd.display().to_string())})
+        json!({"sessions": open})
     }
 
     fn session(&self, id: Option<u64>) -> Option<Arc<Session>> {
@@ -564,8 +544,6 @@ impl Terminals {
     }
 }
 
-impl Terminals {}
-
 /// The size a CLI starts at: what the page measured, or 100 by 30 when it did not say, kept to
 /// a screen a terminal can sensibly have.
 fn launch_size(cols: Option<u64>, rows: Option<u64>) -> (u16, u16) {
@@ -583,42 +561,6 @@ fn cells(payload: &Value) -> (u16, u16) {
             .unwrap_or(default)
     };
     (cells("cols", 80), cells("rows", 24))
-}
-
-/// The CLIs detection found on this machine, in the App's usual order.
-/// Whether the installed CLI has an interactive terminal UI to run. DeepSeek Harness ships only
-/// its ACP, headless, SDK and web profiles (and the Desktop app's own). ZCode's Desktop app bundles
-/// its CLI without the TUI package, so only a separately installed `zcode` command opens one.
-fn has_terminal_ui(provider: &str, program: &Path) -> bool {
-    match provider {
-        "deepseek" => false,
-        "zcode" => !program.ends_with("Contents/Resources/glm/zcode.cjs"),
-        _ => true,
-    }
-}
-
-fn installed() -> Value {
-    let detected = crate::detect::detected(false, crate::members::codex_source);
-    let accounts = crate::accounts::named(&crate::data_files::data_root()).unwrap_or_default();
-    let clis: Vec<Value> = PROVIDERS
-        .iter()
-        .filter(|provider| detected[**provider]["installed"] == true)
-        .filter(|provider| {
-            detected[**provider]["path"]
-                .as_str()
-                .is_some_and(|path| has_terminal_ui(provider, Path::new(path)))
-        })
-        .map(|provider| {
-            // Only a CLI with named accounts offers a choice; the default account is no entry.
-            let named: Vec<Value> = accounts
-                .iter()
-                .filter(|_| *provider == crate::accounts::PROVIDER)
-                .map(|account| json!({"id": account.id, "label": account.label}))
-                .collect();
-            json!({"provider": provider, "accounts": named})
-        })
-        .collect();
-    json!({"clis": clis})
 }
 
 /// Whether a terminal of this account still runs here: an agent, or its sign-in.

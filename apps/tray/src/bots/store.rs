@@ -6,7 +6,7 @@ use crate::accounts::Kind;
 use crate::data_files::{create_private_dir, write_atomic};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
@@ -526,7 +526,10 @@ pub(crate) fn bot_view(bot: &BotConfig, bots_root: &Path) -> Value {
     })
 }
 
-pub(crate) fn room_view(room: &BotRoomConfig, conversation_id: Option<&str>) -> Value {
+/// An old room as read-only history (ADR-0153): every conversation it ever had, newest first,
+/// so a reset or an earlier segment stays reachable.
+pub(crate) fn room_view(room: &BotRoomConfig, history: Option<&RoomHistory>) -> Value {
+    let conversations = history.map_or(&[][..], |h| h.conversations.as_slice());
     json!({
         "id": room.id,
         "kind": room.kind.as_str(),
@@ -534,43 +537,79 @@ pub(crate) fn room_view(room: &BotRoomConfig, conversation_id: Option<&str>) -> 
         "bots": room.bots,
         "lead_bot": room.lead_bot,
         "cwd": room.cwd,
-        "conversation_id": conversation_id,
+        "conversation_id": conversations.first(),
+        "conversations": conversations,
     })
 }
 
-/// The latest `conversation_id` per `room_id` from `agentnave.db`, for reading an old room's
-/// history (ADR-0153): rooms no longer start rounds, so a conversation is shown whatever the
-/// room's or its Bots' configuration has become since.
-pub(crate) fn room_conversations(root: &Path, rooms: &[BotRoomConfig]) -> HashMap<String, String> {
-    let mut map = HashMap::new();
+/// A room whose entry left `bot-rooms.json` but whose conversations remain: shown under its id
+/// with the members its newest conversation seated.
+fn removed_room_view(id: &str, history: &RoomHistory) -> Value {
+    json!({
+        "id": id,
+        "kind": if history.bots.len() > 1 { "group" } else { "direct" },
+        "title": id,
+        "bots": history.bots,
+        "lead_bot": Value::Null,
+        "cwd": Value::Null,
+        "removed": true,
+        "conversation_id": history.conversations.first(),
+        "conversations": history.conversations,
+    })
+}
+
+#[derive(Default)]
+pub(crate) struct RoomHistory {
+    /// Newest first.
+    conversations: Vec<String>,
+    /// The Bots seated in the newest conversation.
+    bots: Vec<String>,
+}
+
+/// Every bot-room conversation in `agentnave.db`, grouped by the `room_id` its seats recorded,
+/// newest first. Read whatever the room's or its Bots' configuration has become since: rooms no
+/// longer start rounds (ADR-0153).
+pub(crate) fn room_conversations(root: &Path) -> Vec<(String, RoomHistory)> {
+    let mut rooms: Vec<(String, RoomHistory)> = Vec::new();
     let Ok(Some(conn)) = crate::db::read(root) else {
-        return map;
+        return rooms;
     };
     let Ok(mut stmt) = conn.prepare(
         "SELECT id, seats FROM conversations WHERE host = 'bot-room' ORDER BY created DESC, rowid DESC",
     ) else {
-        return map;
+        return rooms;
     };
     let Ok(rows) = stmt.query_map([], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     }) else {
-        return map;
+        return rooms;
     };
-    let known: HashSet<&str> = rooms.iter().map(|room| room.id.as_str()).collect();
     for (conv_id, seats_raw) in rows.flatten() {
         let Ok(seats) = serde_json::from_str::<Vec<Value>>(&seats_raw) else {
             continue;
         };
-        let Some(room_id) = seats
-            .first()
-            .and_then(|s| s["room_id"].as_str())
-            .filter(|id| known.contains(id))
-        else {
+        let Some(room_id) = seats.first().and_then(|s| s["room_id"].as_str()) else {
             continue;
         };
-        map.entry(room_id.to_owned()).or_insert(conv_id);
+        let at = match rooms.iter().position(|(id, _)| id == room_id) {
+            Some(at) => at,
+            None => {
+                let bots = seats
+                    .iter()
+                    .filter_map(|seat| seat["bot"].as_str().or_else(|| seat["id"].as_str()))
+                    .map(str::to_owned)
+                    .collect();
+                let history = RoomHistory {
+                    conversations: Vec::new(),
+                    bots,
+                };
+                rooms.push((room_id.to_owned(), history));
+                rooms.len() - 1
+            }
+        };
+        rooms[at].1.conversations.push(conv_id);
     }
-    map
+    rooms
 }
 
 pub(crate) fn models_by_provider_from_detected(detected: &Value) -> Value {
@@ -624,10 +663,17 @@ pub(crate) fn list_state_with(root: &Path, home: &Path, models_by_provider: Valu
         .iter()
         .map(|bot| bot_view(bot, &bots_root))
         .collect();
-    let conv_map = room_conversations(root, &rooms_list);
+    let history = room_conversations(root);
+    let of = |id: &str| history.iter().find(|(room, _)| room == id).map(|(_, h)| h);
     let rooms: Vec<Value> = rooms_list
         .iter()
-        .map(|room| room_view(room, conv_map.get(&room.id).map(String::as_str)))
+        .map(|room| room_view(room, of(&room.id)))
+        .chain(
+            history
+                .iter()
+                .filter(|(id, _)| !rooms_list.iter().any(|room| &room.id == id))
+                .map(|(id, h)| removed_room_view(id, h)),
+        )
         .collect();
     let created_offers = read_created_offers(root);
     json!({

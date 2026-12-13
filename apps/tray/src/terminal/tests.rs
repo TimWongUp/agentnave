@@ -193,7 +193,6 @@ fn the_output_route_marks_replays_and_the_appearance_subscription() {
         started: std::time::SystemTime::now(),
         pending: 0,
         account: None,
-        bot: None,
     });
     let header = |reply: &crate::response::Response, name: &str| {
         reply
@@ -444,7 +443,6 @@ fn terminal_remembers_confirmed_workspaces_until_closed() {
         started: std::time::SystemTime::now(),
         pending: 0,
         account: None,
-        bot: None,
     });
     let connections = root.path().join("connections");
     std::fs::create_dir_all(&connections).unwrap();
@@ -455,7 +453,7 @@ fn terminal_remembers_confirmed_workspaces_until_closed() {
         serde_json::json!({"host": "codex", "bosses": [&first]}).to_string(),
     )
     .unwrap();
-    let (_, open) = terminals.snapshot_with(root.path(), Duration::ZERO);
+    let open = terminals.snapshot_with(root.path(), Duration::ZERO);
     assert_eq!(open[0].2["workspaces"], serde_json::json!(["s-first"]));
 
     std::fs::write(
@@ -463,7 +461,7 @@ fn terminal_remembers_confirmed_workspaces_until_closed() {
         serde_json::json!({"host": "codex", "bosses": [&second, &first]}).to_string(),
     )
     .unwrap();
-    let (_, open) = terminals.snapshot_with(root.path(), Duration::ZERO);
+    let open = terminals.snapshot_with(root.path(), Duration::ZERO);
     assert_eq!(
         open[0].2["workspaces"],
         serde_json::json!(["s-second", "s-first"])
@@ -476,7 +474,7 @@ fn terminal_remembers_confirmed_workspaces_until_closed() {
     )
     .unwrap();
     assert_eq!(
-        terminals.snapshot_with(root.path(), Duration::ZERO).1[0].2["workspaces"],
+        terminals.snapshot_with(root.path(), Duration::ZERO)[0].2["workspaces"],
         serde_json::json!(["s-second", "s-first"])
     );
 
@@ -484,7 +482,7 @@ fn terminal_remembers_confirmed_workspaces_until_closed() {
     session.stop();
     assert!(exit_of(&session).is_some());
     assert_eq!(
-        terminals.snapshot_with(root.path(), Duration::ZERO).1[0].2["workspaces"],
+        terminals.snapshot_with(root.path(), Duration::ZERO)[0].2["workspaces"],
         serde_json::json!(["s-second", "s-first"])
     );
 
@@ -492,25 +490,8 @@ fn terminal_remembers_confirmed_workspaces_until_closed() {
     assert!(
         terminals
             .snapshot_with(root.path(), Duration::ZERO)
-            .1
             .is_empty()
     );
-}
-
-#[test]
-fn only_clis_with_a_terminal_ui_are_offered() {
-    use std::path::Path;
-    assert!(!super::has_terminal_ui(
-        "deepseek",
-        Path::new("/usr/local/bin/dsh")
-    ));
-    let bundle = Path::new("/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs");
-    assert!(!super::has_terminal_ui("zcode", bundle));
-    assert!(super::has_terminal_ui(
-        "zcode",
-        Path::new("/usr/local/bin/zcode")
-    ));
-    assert!(super::has_terminal_ui("codex", bundle));
 }
 
 #[test]
@@ -615,7 +596,6 @@ fn unlocated_terminal_title_lookups_are_throttled_per_terminal() {
             started: std::time::SystemTime::now(),
             pending: 0,
             account: None,
-            bot: None,
         });
         state.open.push(Running {
             id: 2,
@@ -629,7 +609,6 @@ fn unlocated_terminal_title_lookups_are_throttled_per_terminal() {
             started: std::time::SystemTime::now(),
             pending: 0,
             account: None,
-            bot: None,
         });
     }
 
@@ -704,7 +683,6 @@ fn claimed_native_session_ids_are_excluded_for_other_terminals() {
             started: now - Duration::from_secs(20),
             pending: 0,
             account: None,
-            bot: None,
         });
         state.open.push(Running {
             id: 2,
@@ -718,7 +696,6 @@ fn claimed_native_session_ids_are_excluded_for_other_terminals() {
             started: now - Duration::from_secs(15),
             pending: 0,
             account: None,
-            bot: None,
         });
         state.open.push(Running {
             id: 3,
@@ -732,7 +709,6 @@ fn claimed_native_session_ids_are_excluded_for_other_terminals() {
             started: now,
             pending: 0,
             account: None,
-            bot: None,
         });
     }
 
@@ -794,7 +770,6 @@ fn terminal_state_snapshot_throttles_connection_scans_while_elsewhere_stays_fres
         started: std::time::SystemTime::now(),
         pending: 0,
         account: None,
-        bot: None,
     });
     let connections = root.path().join("connections");
     std::fs::create_dir_all(&connections).unwrap();
@@ -806,7 +781,7 @@ fn terminal_state_snapshot_throttles_connection_scans_while_elsewhere_stays_fres
     .unwrap();
 
     // First snapshot scans and records `s-first`.
-    let (_, open) = terminals.snapshot(root.path());
+    let open = terminals.snapshot(root.path());
     assert_eq!(open[0].2["workspaces"], serde_json::json!(["s-first"]));
 
     // An immediate update within LINKS_TTL is not re-scanned by snapshot().
@@ -815,7 +790,7 @@ fn terminal_state_snapshot_throttles_connection_scans_while_elsewhere_stays_fres
         serde_json::json!({"host": "codex", "bosses": [&second, &first]}).to_string(),
     )
     .unwrap();
-    let (_, open) = terminals.snapshot(root.path());
+    let open = terminals.snapshot(root.path());
     assert_eq!(open[0].2["workspaces"], serde_json::json!(["s-first"]));
 
     // Elsewhere conflict detection still reads the latest connection files immediately.
@@ -832,7 +807,7 @@ fn terminal_state_snapshot_throttles_connection_scans_while_elsewhere_stays_fres
     external.wait().unwrap();
 
     // Once the throttle window expires, snapshot picks up `s-second`.
-    let (_, open) = terminals.snapshot_with(root.path(), Duration::ZERO);
+    let open = terminals.snapshot_with(root.path(), Duration::ZERO);
     assert_eq!(
         open[0].2["workspaces"],
         serde_json::json!(["s-second", "s-first"])
@@ -867,6 +842,7 @@ mod accounts;
 fn chat_terminal_routes_are_retired_while_sign_in_routes_stay() {
     for route in [
         "/app/terminal/pick",
+        "/app/terminal/clis",
         "/app/terminal/start",
         "/app/terminal/handover",
         "/app/terminal/restart",
@@ -876,7 +852,6 @@ fn chat_terminal_routes_are_retired_while_sign_in_routes_stay() {
     }
     for route in [
         "/app/terminal/state",
-        "/app/terminal/clis",
         "/app/terminal/output",
         "/app/terminal/input",
         "/app/terminal/resize",

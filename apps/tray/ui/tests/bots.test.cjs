@@ -296,6 +296,39 @@ test("a room's messages come from its workspace, without skipped seats, signed b
   assert.deepEqual(shown.map((m) => [m.id, m.speaker?.role, m.bot_name]), [["ask", "user", undefined], ["answer", "member", "老王"]]);
 });
 
+test("every segment of an old room stays readable: the newest first, an earlier one picked", async () => {
+  const say = (conversation, text) => ({ id: `${conversation}:${text}`, kind: "prompt", conversation, text, speaker: { role: "manager" } });
+  const chat = (conversation, text) => ({ rooms: [{ id: conversation, seats: [] }], messages: [say(conversation, text)] });
+  const view = botsView();
+  Object.assign(view.rooms[0], { conversation_id: "c-3", conversations: ["c-3", "c-2", "c-1"] });
+  view.rooms.push({ id: "gone", kind: "direct", title: "gone", bots: ["ghost"], removed: true, conversation_id: "c-0", conversations: ["c-0"] });
+  const page = await office(view, {
+    "/app/chats/s-1": { conversations: [{ id: "c-3" }, { id: "c-2" }, { id: "c-1" }, { id: "c-0" }] },
+    "/app/chats/s-1/focus/c-3": chat("c-3", "重置后"),
+    "/app/chats/s-1/focus/c-1": chat("c-1", "最早一段"),
+    "/app/chats/s-1/focus/c-0": chat("c-0", "被删房间"),
+  });
+  page.rooms.agents([{ group: "s-1", host: "bot-room" }]);
+  await page.poll();
+  const text = () => plain(page.drawn.at(-1)).map((m) => m.text);
+  assert.deepEqual(text(), ["重置后"]);
+  const pick = page.$(".bot-segment");
+  assert.deepEqual(pick.querySelectorAll("option").map((node) => [node.getAttribute("value"), node.textContent]),
+    [["c-1", "第 1 段"], ["c-2", "第 2 段"], ["c-3", "第 3 段（最新）"]]);
+  pick.value = "c-1";
+  pick.emit("change");
+  await settle();
+  assert.deepEqual(text(), ["最早一段"]);
+  await page.poll(); // a poll keeps the segment picked
+  assert.deepEqual(text(), ["最早一段"]);
+  // A room an old version deleted is still listed and read, its title saying so.
+  await page.poll("gone");
+  assert.match(page.run("el.drTitle.textContent"), /gone · 房间已删除/);
+  assert.equal(page.$(".bot-segment"), null);
+  assert.deepEqual(text(), ["被删房间"]);
+  assert.equal(page.posts().length, 0);
+});
+
 test("the sidebar lists old rooms read-only and opens them", async () => {
   const page = await office();
   const [head, item] = page.rooms.nodes("");

@@ -1586,7 +1586,7 @@ All checks passed!
     const query = new URLSearchParams(path.split("?")[1] || "");
     const id = Number(query.get("session"));
     const route = path.split("?")[0];
-    if (["/app/terminal/pick", "/app/terminal/start", "/app/terminal/handover", "/app/terminal/resume", "/app/terminal/restart"].includes(route)) {
+    if (["/app/terminal/pick", "/app/terminal/clis", "/app/terminal/start", "/app/terminal/handover", "/app/terminal/resume", "/app/terminal/restart"].includes(route)) {
       throw Object.assign(new Error("托盘内的聊天终端已移除：新开、续接或转交聊天请回到宿主"), { status: 410 });
     }
     const at = mockTerminals.findIndex((t) => t.id === id);
@@ -1630,7 +1630,6 @@ All checks passed!
       sessions: structuredClone(mockTerminals),
       cwd: "/work/app",
     };
-    if (path === "/app/terminal/clis") return { clis: ["claude", "codex", "antigravity", "grok"].map((provider) => ({ provider, accounts: provider === "claude" ? mockAccounts.filter((a) => a.kind !== "clean").map(({ id, label }) => ({ id, label })) : [] })) };
     if (path === "/app/accounts") return mockAccountState();
     if (path === "/app/accounts/discover") {
       return { candidates: mockFoundDirs.filter((found) => !mockAccounts.some((a) => a.dir === found.dir)).map((found) => structuredClone(found)) };

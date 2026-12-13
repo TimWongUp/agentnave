@@ -15,6 +15,7 @@ const ChatBotRooms = (() => {
     drawn: "", // room and conversation whose messages are on screen
     groups: [], // every workspace of the last list, bot rooms' own included
     workspace: new Map(), // conversation id -> the workspace that holds it
+    segment: new Map(), // room id -> the earlier conversation picked to read; the newest otherwise
     items: new Map(), // room id -> sidebar row
     head: null,
     dom: null,
@@ -26,7 +27,14 @@ const ChatBotRooms = (() => {
   const botOf = (id) => r.info?.bots.find((bot) => bot.id === id);
   // A member deleted since keeps the id it had in the room.
   const botName = (id) => botOf(id)?.name || id;
-  const conversationOf = (room) => room.conversation_id || null;
+  // A room keeps every conversation it had, newest first: a reset began a new one.
+  const segmentsOf = (room) => room.conversations || (room.conversation_id ? [room.conversation_id] : []);
+  const conversationOf = (room) => {
+    const picked = r.segment.get(room.id);
+    return segmentsOf(room).includes(picked) ? picked : segmentsOf(room)[0] || null;
+  };
+  // A room an old version deleted is still read under its id.
+  const titleOf = (room) => (room.removed ? `${room.title} · ${L("房间已删除", "Room deleted")}` : room.title);
   const kindLabel = (kind) => (kind === "direct" ? L("单聊", "Direct") : L("群聊", "Group"));
   const icon = (kind) => h("span.bot-ico", { "data-kind": kind, "aria-hidden": "true" });
   const READ_ONLY = L("旧房间只能查看历史。要继续这件事，请回到宿主聊天窗口交代。",
@@ -47,7 +55,7 @@ const ChatBotRooms = (() => {
   }
 
   // ---------------------------------------------------------------- sidebar
-  const listKey = () => (r.info?.rooms || []).map((room) => [room.id, room.title, room.kind, room.bots]);
+  const listKey = () => (r.info?.rooms || []).map((room) => [room.id, room.title, room.kind, room.bots, room.removed]);
 
   function item(room) {
     let rec = r.items.get(room.id);
@@ -65,12 +73,12 @@ const ChatBotRooms = (() => {
     AN.setClass(rec.el, `gi bot-room-item${on ? " on" : ""}`);
     AN.setAttr(rec.el, "aria-current", on ? "true" : null);
     AN.setAttr(rec.el, "href", AN.href(path(room.id)));
-    AN.setAttr(rec.el, "title", `${room.title} · ${kindLabel(room.kind)} · ${L("只读", "Read-only")}`);
+    AN.setAttr(rec.el, "title", `${titleOf(room)} · ${kindLabel(room.kind)} · ${L("只读", "Read-only")}`);
     if (rec.kind !== room.kind) {
       rec.kind = room.kind;
       rec.ico.replaceChildren(icon(room.kind));
     }
-    AN.setText(rec.label, room.title);
+    AN.setText(rec.label, titleOf(room));
     rec.count.hidden = room.kind === "direct";
     AN.setText(rec.count, String(room.bots.length));
     return rec.el;
@@ -175,7 +183,7 @@ const ChatBotRooms = (() => {
       el.drIco.dataset.key = key;
       el.drIco.replaceChildren(icon(room.kind));
     }
-    AN.setText(el.drTitle, room.title);
+    AN.setText(el.drTitle, titleOf(room));
     AN.setText(el.drSub, room.kind === "direct" ? `${kindLabel(room.kind)} · ${botName(room.bots[0])}`
       : `${kindLabel(room.kind)} · ${L(`${room.bots.length} 个成员`, `${room.bots.length} members`)}`);
     AN.setAttr(el.drSub, "title", room.cwd || null);
@@ -191,7 +199,7 @@ const ChatBotRooms = (() => {
   function members(room) {
     const d = dom();
     d.bar.hidden = false;
-    const key = JSON.stringify([room.id, room.bots.map((id) => [botName(id), botOf(id)?.provider, botOf(id)?.model]), AN.art.version()]);
+    const key = JSON.stringify([room.id, room.bots.map((id) => [botName(id), botOf(id)?.provider, botOf(id)?.model]), segmentsOf(room), AN.art.version()]);
     if (d.bar.dataset.key === key) return;
     d.bar.dataset.key = key;
     d.bar.replaceChildren(...room.bots.map((id) => {
@@ -202,7 +210,23 @@ const ChatBotRooms = (() => {
         AN.art.head(AN.art.character(bot?.provider, bot?.model)),
         h("span.bot-member-name", {}, botName(id)),
         gone ? h("span.bot-stage-word", {}, L("已删除", "Deleted")) : null);
-    }));
+    }), ...[segments(room)].filter(Boolean));
+  }
+
+  // Earlier conversations, before a reset, stay readable: oldest first, the newest picked by default.
+  function segments(room) {
+    const all = segmentsOf(room);
+    if (all.length < 2) return null;
+    const n = all.length;
+    const pick = h("select.bot-segment", { "aria-label": L("对话段", "Conversation segment") },
+      ...all.map((id, i) => h("option", { value: id }, i ? L(`第 ${n - i} 段`, `Segment ${n - i}`) : L(`第 ${n} 段（最新）`, `Segment ${n} (latest)`))).reverse());
+    pick.value = conversationOf(room);
+    pick.addEventListener("change", () => {
+      r.segment.set(room.id, pick.value);
+      const open = roomOf(r.open);
+      if (open?.id === room.id) timeline(open);
+    });
+    return pick;
   }
 
   // ---------------------------------------------------------------- messages
