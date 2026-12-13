@@ -283,6 +283,7 @@ async def test_start_bot_conditional_discovery_and_t3_routing(
             "bot",
             "prompt",
             "cwd",
+            "seat",
             "title",
             "session_id",
             "access",

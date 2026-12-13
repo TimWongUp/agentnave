@@ -1,4 +1,4 @@
-use crate::process::hide_window;
+use crate::process::{ProcessTreeGuard, spawn_process_tree};
 use crate::tool_dirs::ToolDirs;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -15,6 +15,7 @@ use tauri::{AppHandle, Manager};
 const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(30);
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 const WAIT_TIMEOUT: Duration = Duration::from_secs(330);
+const PREFLIGHT_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 // Exceeds the MCP server's 2s graceful shutdown window so `relay` + inner server exit cleanly.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(4);
 const MAX_WAIT_PAGES: usize = 64;
@@ -39,10 +40,13 @@ impl Default for BotRuntime {
             inner: Arc::new(BotRuntimeInner {
                 client: Mutex::new(None),
                 spawn_lock: Mutex::new(()),
+                starting_spawns: AtomicUsize::new(0),
                 in_flight_spawns: Mutex::new(Vec::new()),
+                active_probes: Mutex::new(Vec::new()),
                 import_jobs: Mutex::new(HashMap::new()),
                 stopping: AtomicBool::new(false),
                 launcher_override: Mutex::new(None),
+                probe_timeout: Mutex::new(PREFLIGHT_PROBE_TIMEOUT),
             }),
         }
     }
@@ -51,19 +55,57 @@ impl Default for BotRuntime {
 struct BotRuntimeInner {
     client: Mutex<Option<Arc<McpClient>>>,
     spawn_lock: Mutex<()>,
+    /// Count of `get_client` cold starts from before `resolve_launcher` through `self.client`
+    /// publication, closing the window before `in_flight_spawns` is populated.
+    starting_spawns: AtomicUsize,
     in_flight_spawns: Mutex<Vec<Arc<McpClient>>>,
+    /// Ephemeral capability-probe clients owned exclusively by `bots_v2_preflight_blockers`.
+    /// Never stored in `client`, never serve business RPCs, counted in `update_preflight_blockers`
+    /// (`restart_safe`), and torn down on drop or `shutdown_now`.
+    active_probes: Mutex<Vec<Arc<McpClient>>>,
     import_jobs: Mutex<HashMap<String, ImportJob>>,
     stopping: AtomicBool,
     launcher_override: Mutex<Option<PathBuf>>,
+    probe_timeout: Mutex<Duration>,
+}
+
+struct StartingSpawnGuard<'a>(&'a AtomicUsize);
+
+impl Drop for StartingSpawnGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// RAII owner for an ephemeral capability-probe MCP client: shuts down and reaps the child
+/// process FIRST (without holding `active_probes`), and only then removes it from `active_probes`
+/// so concurrent preflight / `shutdown_now` never observe an empty probe list while a child is
+/// still exiting.
+struct EphemeralProbe<'a> {
+    inner: &'a BotRuntimeInner,
+    client: Arc<McpClient>,
+}
+
+impl Drop for EphemeralProbe<'_> {
+    fn drop(&mut self) {
+        self.client.shutdown();
+        self.inner
+            .active_probes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|c| !Arc::ptr_eq(c, &self.client));
+    }
 }
 
 type PendingReplies = Arc<Mutex<HashMap<u64, mpsc::Sender<Result<Value, String>>>>>;
 
 struct McpClient {
+    launcher: PathBuf,
     next_id: AtomicU64,
     writer: Mutex<Option<ChildStdin>>,
     pending: PendingReplies,
     child: Mutex<Option<Child>>,
+    tree: Mutex<Option<ProcessTreeGuard>>,
     alive: AtomicBool,
 }
 
@@ -75,14 +117,12 @@ impl McpClient {
             .stderr(Stdio::null())
             .current_dir(crate::temp_dir::usable());
         crate::temp_dir::strip_child_env(&mut cmd);
-        hide_window(&mut cmd);
         cmd.env("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1");
         if is_non_default_data_root(data_root) {
             cmd.env("AGENTNAVE_DATA_DIR", data_root);
         }
-        let mut child = cmd
-            .spawn()
-            .map_err(|err| format!("无法启动本地服务通道：{err}"))?;
+        let (mut child, tree) =
+            spawn_process_tree(&mut cmd).map_err(|err| format!("无法启动本地服务通道：{err}"))?;
         let stdin = child
             .stdin
             .take()
@@ -94,10 +134,12 @@ impl McpClient {
 
         let pending: PendingReplies = Arc::new(Mutex::new(HashMap::new()));
         let client = Arc::new(Self {
+            launcher: launcher.to_path_buf(),
             next_id: AtomicU64::new(1),
             writer: Mutex::new(Some(stdin)),
             pending: Arc::clone(&pending),
             child: Mutex::new(Some(child)),
+            tree: Mutex::new(Some(tree)),
             alive: AtomicBool::new(true),
         });
 
@@ -222,6 +264,10 @@ impl McpClient {
     }
 
     fn initialize(&self) -> Result<(), String> {
+        self.initialize_with_timeout(INITIALIZE_TIMEOUT)
+    }
+
+    fn initialize_with_timeout(&self, timeout: Duration) -> Result<(), String> {
         let params = json!({
             "protocolVersion": "2025-03-26",
             "capabilities": {},
@@ -230,7 +276,7 @@ impl McpClient {
                 "version": env!("CARGO_PKG_VERSION"),
             }
         });
-        let result = self.request("initialize", params, INITIALIZE_TIMEOUT)?;
+        let result = self.request("initialize", params, timeout)?;
         if result.is_null() {
             return Err("本地服务 initialize 未返回结果".to_owned());
         }
@@ -287,18 +333,24 @@ impl McpClient {
             let deadline = Instant::now() + SHUTDOWN_GRACE;
             loop {
                 match child.try_wait() {
-                    Ok(Some(_)) => return,
+                    Ok(Some(_)) => break,
                     Ok(None) if Instant::now() < deadline => {
                         thread::sleep(Duration::from_millis(50));
                     }
                     _ => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return;
+                        if let Some(mut tree) =
+                            self.tree.lock().unwrap_or_else(|p| p.into_inner()).take()
+                        {
+                            tree.terminate();
+                        }
+                        crate::process::stop(&mut child, true);
+                        break;
                     }
                 }
             }
         }
+        // Always release the Job Object handle once the child is reaped.
+        let _ = self.tree.lock().unwrap_or_else(|p| p.into_inner()).take();
     }
 }
 
@@ -401,6 +453,93 @@ impl BotRuntime {
         rt
     }
 
+    #[cfg(all(test, unix))]
+    pub(crate) fn set_launcher(&self, launcher: PathBuf) {
+        *self
+            .inner
+            .launcher_override
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(launcher);
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn set_probe_timeout(&self, timeout: Duration) {
+        *self
+            .inner
+            .probe_timeout
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = timeout;
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn has_live_shared_client(&self) -> bool {
+        self.inner
+            .client
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .is_some_and(|c| c.is_alive())
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn active_probe_count(&self) -> usize {
+        self.inner
+            .active_probes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .len()
+    }
+
+    /// Reclaim the cached shared private client ONLY when it is completely idle (no running
+    /// import jobs, no concurrent cold starts, and no in-flight RPCs). Called after an in-place
+    /// service upgrade writes `active.json` so subsequent calls connect to the newly installed
+    /// service without setting `stopping` or interrupting active work.
+    pub(crate) fn recycle_idle_client(&self) -> bool {
+        if self.inner.starting_spawns.load(Ordering::SeqCst) > 0 {
+            return false;
+        }
+        if !self
+            .inner
+            .in_flight_spawns
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty()
+        {
+            return false;
+        }
+        let has_active_job = self
+            .inner
+            .import_jobs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .any(|job| {
+                !matches!(
+                    job.status.as_str(),
+                    "done" | "completed" | "failed" | "cancelled"
+                )
+            });
+        if has_active_job {
+            return false;
+        }
+        let recycled = {
+            let mut guard = self.inner.client.lock().unwrap_or_else(|p| p.into_inner());
+            let idle = guard.as_ref().is_some_and(|client| {
+                client
+                    .pending
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .is_empty()
+            });
+            if idle { guard.take() } else { None }
+        };
+        if let Some(old) = recycled {
+            old.shutdown();
+            return true;
+        }
+        false
+    }
+
     pub(crate) fn shutdown_now(&self) {
         self.inner.shutdown_now();
     }
@@ -485,6 +624,31 @@ impl BotRuntime {
     }
 
     pub(crate) fn update_preflight_blockers(&self) -> Vec<crate::update::Blocker> {
+        self.preflight_blockers_inner(None, None)
+    }
+
+    /// Preflight the tray's private service for upgrading `bots.json` from v1 to v2 (ADR-0153).
+    ///
+    /// - When a shared private client is already running, inspects it **read-only**: timeouts,
+    ///   errors, busy state, or unsupported `bots_version` only defer the upgrade and NEVER shut
+    ///   down or evict the shared client (preserving in-flight imports and unread results).
+    /// - When no shared client is running (`live_client` is `None`), spawns a short-lived,
+    ///   isolated `EphemeralProbe` process that never enters the shared cache and is always shut
+    ///   down and reaped before returning.
+    pub(crate) fn bots_v2_preflight_blockers(
+        &self,
+        root: &Path,
+        app_data: Option<&Path>,
+        tool_dirs: Option<&ToolDirs>,
+    ) -> Vec<crate::update::Blocker> {
+        self.preflight_blockers_inner(Some((root, app_data, tool_dirs)), Some(2))
+    }
+
+    fn preflight_blockers_inner(
+        &self,
+        cold_probe: Option<(&Path, Option<&Path>, Option<&ToolDirs>)>,
+        min_bots_version: Option<u64>,
+    ) -> Vec<crate::update::Blocker> {
         let mut blockers = Vec::new();
         {
             let jobs = self
@@ -493,7 +657,10 @@ impl BotRuntime {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
             for job in jobs.values() {
-                if !matches!(job.status.as_str(), "completed" | "failed" | "cancelled") {
+                if !matches!(
+                    job.status.as_str(),
+                    "done" | "completed" | "failed" | "cancelled"
+                ) {
                     blockers.push(crate::update::Blocker {
                         kind: "bot_import".to_owned(),
                         source: format!("bot:{}", job.bot),
@@ -503,18 +670,34 @@ impl BotRuntime {
                 }
             }
         }
-        let spawning = !self
-            .inner
-            .in_flight_spawns
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .is_empty();
+        let spawning = self.inner.starting_spawns.load(Ordering::SeqCst) > 0
+            || !self
+                .inner
+                .in_flight_spawns
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_empty();
         if spawning {
             blockers.push(crate::update::Blocker {
                 kind: "tray_service_unverified".to_owned(),
                 source: "tray-private-service".to_owned(),
                 summary: "托盘本地私有服务通道正在启动，状态尚未确认".to_owned(),
-                action: "请稍候片刻确认无未结任务后再重试更新".to_owned(),
+                action: "请稍候片刻确认无未结任务后再重试".to_owned(),
+            });
+            return blockers;
+        }
+        let probing = !self
+            .inner
+            .active_probes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty();
+        if probing {
+            blockers.push(crate::update::Blocker {
+                kind: "tray_service_probing".to_owned(),
+                source: "tray-private-service".to_owned(),
+                summary: "正在探测本机 AgentNave 服务的协议能力".to_owned(),
+                action: "请等待当前探测完成后再重试".to_owned(),
             });
             return blockers;
         }
@@ -526,58 +709,186 @@ impl BotRuntime {
             .as_ref()
             .filter(|client| client.is_alive())
             .cloned();
-        let Some(client) = live_client else {
-            return blockers;
-        };
-        match client.call_tool("list_invocations", json!({}), Duration::from_secs(5)) {
-            Ok(listed) => {
-                let safe = listed["restart_safe"].as_bool().unwrap_or(false);
-                let unsettled = listed["invocations"].as_array().is_some_and(|items| {
-                    items.iter().any(|item| {
-                        item["status"].as_str() == Some("running")
-                            || item["result_read"].as_bool() != Some(true)
-                    })
-                });
-                if !safe || unsettled {
-                    let reported = listed["blockers"].as_array().cloned().unwrap_or_default();
-                    if reported.is_empty() {
-                        blockers.push(crate::update::Blocker {
-                            kind: "tray_service_busy".to_owned(),
-                            source: "tray-private-service".to_owned(),
-                            summary: "托盘私有服务通道仍有未结任务或未收结果".to_owned(),
-                            action: "请在记忆页等待导入结束、收取结果或取消后再重试更新".to_owned(),
-                        });
-                    } else if blockers.is_empty() {
-                        for item in reported {
-                            blockers.push(crate::update::Blocker {
-                                kind: item["kind"]
-                                    .as_str()
-                                    .unwrap_or("tray_service_busy")
-                                    .to_owned(),
-                                source: "tray-private-service".to_owned(),
-                                summary: item["summary"]
-                                    .as_str()
-                                    .unwrap_or("托盘私有服务仍有未结工作")
-                                    .to_owned(),
-                                action: item["action"]
-                                    .as_str()
-                                    .unwrap_or("请先完成答复、收取或取消后再重试更新")
-                                    .to_owned(),
-                            });
-                        }
-                    }
-                }
+        let probe_timeout = *self
+            .inner
+            .probe_timeout
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+
+        match live_client {
+            Some(shared_client) => {
+                // Strictly read-only inspection of the existing shared channel: never shut down
+                // or evict it on error/timeout/version mismatch.
+                inspect_client_for_preflight(
+                    &shared_client,
+                    min_bots_version,
+                    probe_timeout,
+                    &mut blockers,
+                );
             }
-            Err(_) => {
-                blockers.push(crate::update::Blocker {
-                    kind: "tray_service_unverified".to_owned(),
-                    source: "tray-private-service".to_owned(),
-                    summary: "无法核实托盘私有服务通道的当前状态".to_owned(),
-                    action: "请确认记忆导入已收尾或取消后再重试更新".to_owned(),
-                });
+            None => {
+                if let Some((root, app_data, tool_dirs)) = cold_probe {
+                    self.probe_ephemeral_on_disk(
+                        root,
+                        app_data,
+                        tool_dirs,
+                        min_bots_version,
+                        probe_timeout,
+                        &mut blockers,
+                    );
+                }
+                // Re-check for BOTH update preflight and cold probe: if a shared client started
+                // or appeared between the initial check and `live_client == None`, defer instead
+                // of assuming quiescence.
+                if blockers.is_empty() && self.shared_channel_active() {
+                    blockers.push(crate::update::Blocker {
+                        kind: "tray_service_busy".to_owned(),
+                        source: "tray-private-service".to_owned(),
+                        summary: "探测期间托盘私有服务通道已启动或有新任务进入".to_owned(),
+                        action: "请等待当前任务完成后再重试".to_owned(),
+                    });
+                }
             }
         }
         blockers
+    }
+
+    fn shared_channel_active(&self) -> bool {
+        if self.inner.starting_spawns.load(Ordering::SeqCst) > 0 {
+            return true;
+        }
+        if !self
+            .inner
+            .in_flight_spawns
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty()
+        {
+            return true;
+        }
+        if self
+            .inner
+            .client
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .is_some_and(|c| c.is_alive())
+        {
+            return true;
+        }
+        self.inner
+            .import_jobs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .any(|job| {
+                !matches!(
+                    job.status.as_str(),
+                    "done" | "completed" | "failed" | "cancelled"
+                )
+            })
+    }
+
+    /// Spawn a short-lived, private, non-shared MCP process solely to verify on-disk service
+    /// capability (`list_invocations` + `bots_version`). The process is never cached in `client`,
+    /// never accepts business calls, and is unconditionally shut down and reaped on drop.
+    fn probe_ephemeral_on_disk(
+        &self,
+        root: &Path,
+        app_data: Option<&Path>,
+        tool_dirs: Option<&ToolDirs>,
+        min_bots_version: Option<u64>,
+        probe_timeout: Duration,
+        blockers: &mut Vec<crate::update::Blocker>,
+    ) {
+        if crate::PREVIEW {
+            blockers.push(crate::update::Blocker {
+                kind: "tray_service_unverified".to_owned(),
+                source: "tray-private-service".to_owned(),
+                summary: "预览版只读：不会启动本地服务探测或升级 bots.json".to_owned(),
+                action: "请在正式版中进行该操作".to_owned(),
+            });
+            return;
+        }
+        if self.inner.stopping.load(Ordering::SeqCst) {
+            blockers.push(crate::update::Blocker {
+                kind: "tray_service_unverified".to_owned(),
+                source: "tray-private-service".to_owned(),
+                summary: "应用正在退出，已取消本机服务能力探测".to_owned(),
+                action: "请重新打开应用后再试".to_owned(),
+            });
+            return;
+        }
+        let override_path = self
+            .inner
+            .launcher_override
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let launcher = match override_path {
+            Some(path) => path,
+            None => match resolve_launcher(app_data, tool_dirs) {
+                Ok(path) => path,
+                Err(err) => {
+                    blockers.push(crate::update::Blocker {
+                        kind: "tray_service_unverified".to_owned(),
+                        source: "tray-private-service".to_owned(),
+                        summary: format!("无法启动或核实本机 AgentNave 服务的 v2 协议能力：{err}"),
+                        action: "请先在设置中安装或升级本机 AgentNave 服务后再试（无需绑定客户端或登录账号）"
+                            .to_owned(),
+                    });
+                    return;
+                }
+            },
+        };
+        let spawned = match McpClient::spawn_process(&launcher, root) {
+            Ok(client) => client,
+            Err(err) => {
+                blockers.push(crate::update::Blocker {
+                    kind: "tray_service_unverified".to_owned(),
+                    source: "tray-private-service".to_owned(),
+                    summary: format!("无法启动或核实本机 AgentNave 服务的 v2 协议能力：{err}"),
+                    action: "请先在设置中安装或升级本机 AgentNave 服务后再试（无需绑定客户端或登录账号）"
+                        .to_owned(),
+                });
+                return;
+            }
+        };
+        {
+            let mut active = self
+                .inner
+                .active_probes
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if self.inner.stopping.load(Ordering::SeqCst) {
+                drop(active);
+                spawned.shutdown();
+                blockers.push(crate::update::Blocker {
+                    kind: "tray_service_unverified".to_owned(),
+                    source: "tray-private-service".to_owned(),
+                    summary: "应用正在退出，已取消本机服务能力探测".to_owned(),
+                    action: "请重新打开应用后再试".to_owned(),
+                });
+                return;
+            }
+            active.push(Arc::clone(&spawned));
+        }
+        let probe = EphemeralProbe {
+            inner: &self.inner,
+            client: spawned,
+        };
+        if let Err(err) = probe.client.initialize_with_timeout(probe_timeout) {
+            blockers.push(crate::update::Blocker {
+                kind: "tray_service_unverified".to_owned(),
+                source: "tray-private-service".to_owned(),
+                summary: format!("无法初始化本机 AgentNave 服务探测通道：{err}"),
+                action:
+                    "请先在设置中安装或升级本机 AgentNave 服务后再试（无需绑定客户端或登录账号）"
+                        .to_owned(),
+            });
+            return;
+        }
+        inspect_client_for_preflight(&probe.client, min_bots_version, probe_timeout, blockers);
     }
 
     pub(crate) fn clear_import_job(&self, bot: &str) {
@@ -590,6 +901,45 @@ impl BotRuntime {
 }
 
 impl BotRuntimeInner {
+    fn desired_launcher(
+        &self,
+        app_data: Option<&Path>,
+        tool_dirs: Option<&ToolDirs>,
+    ) -> Result<PathBuf, String> {
+        let override_path = self
+            .launcher_override
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        match override_path {
+            Some(path) => Ok(path),
+            None => resolve_launcher(app_data, tool_dirs),
+        }
+    }
+
+    fn has_active_import_job(&self) -> bool {
+        self.import_jobs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .any(|job| {
+                !matches!(
+                    job.status.as_str(),
+                    "done" | "completed" | "failed" | "cancelled"
+                )
+            })
+    }
+
+    fn is_client_stale_and_idle(&self, client: &McpClient, wanted: Option<&Path>) -> bool {
+        wanted.is_some_and(|path| client.launcher != path)
+            && !self.has_active_import_job()
+            && client
+                .pending
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_empty()
+    }
+
     fn get_client(
         &self,
         root: &Path,
@@ -599,6 +949,7 @@ impl BotRuntimeInner {
         if crate::PREVIEW {
             return Err("预览版只读：不会启动本地服务通道".into());
         }
+        let wanted = self.desired_launcher(app_data, tool_dirs).ok();
         {
             let guard = self.client.lock().unwrap_or_else(|p| p.into_inner());
             if self.stopping.load(Ordering::SeqCst) {
@@ -606,6 +957,7 @@ impl BotRuntimeInner {
             }
             if let Some(existing) = guard.as_ref()
                 && existing.is_alive()
+                && !self.is_client_stale_and_idle(existing, wanted.as_deref())
             {
                 return Ok(Arc::clone(existing));
             }
@@ -613,31 +965,30 @@ impl BotRuntimeInner {
 
         // Serialize cold starts without blocking `shutdown_now()` (which never locks `spawn_lock`).
         let _spawn_guard = self.spawn_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let dead_client = {
+        let wanted = self.desired_launcher(app_data, tool_dirs).ok();
+        let dead_or_stale = {
             let mut guard = self.client.lock().unwrap_or_else(|p| p.into_inner());
             if self.stopping.load(Ordering::SeqCst) {
                 return Err("应用正在退出".into());
             }
             if let Some(existing) = guard.as_ref()
                 && existing.is_alive()
+                && !self.is_client_stale_and_idle(existing, wanted.as_deref())
             {
                 return Ok(Arc::clone(existing));
             }
             guard.take()
         };
-        if let Some(dead) = dead_client {
-            dead.shutdown();
+        if let Some(old) = dead_or_stale {
+            old.shutdown();
         }
 
-        let override_path = self
-            .launcher_override
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        let launcher = match override_path {
-            Some(path) => path,
-            None => resolve_launcher(app_data, tool_dirs)?,
-        };
+        // Register cold-start activity BEFORE `resolve_launcher` / `spawn_process` so preflight
+        // never observes an unregistered startup window.
+        self.starting_spawns.fetch_add(1, Ordering::SeqCst);
+        let _starting = StartingSpawnGuard(&self.starting_spawns);
+
+        let launcher = self.desired_launcher(app_data, tool_dirs)?;
         let spawned = McpClient::spawn_process(&launcher, root)?;
         {
             let mut in_flight = self
@@ -652,26 +1003,33 @@ impl BotRuntimeInner {
             in_flight.push(Arc::clone(&spawned));
         }
         let init_res = spawned.initialize();
-        {
-            let mut in_flight = self
-                .in_flight_spawns
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            in_flight.retain(|c| !Arc::ptr_eq(c, &spawned));
-        }
         if let Err(err) = init_res {
+            self.in_flight_spawns
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .retain(|c| !Arc::ptr_eq(c, &spawned));
             spawned.shutdown();
             return Err(err);
         }
 
+        // Publish `self.client` BEFORE removing from `in_flight_spawns` so preflight has zero
+        // handoff gap between `in_flight_spawns` and `self.client`.
         let mut guard = self.client.lock().unwrap_or_else(|p| p.into_inner());
         if self.stopping.load(Ordering::SeqCst) {
             drop(guard);
+            self.in_flight_spawns
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .retain(|c| !Arc::ptr_eq(c, &spawned));
             spawned.shutdown();
             return Err("应用正在退出".into());
         }
         let replaced = guard.replace(Arc::clone(&spawned));
         drop(guard);
+        self.in_flight_spawns
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|c| !Arc::ptr_eq(c, &spawned));
         if let Some(old) = replaced {
             old.shutdown();
         }
@@ -717,11 +1075,114 @@ impl BotRuntimeInner {
             .unwrap_or_else(|p| p.into_inner())
             .drain(..)
             .collect();
+        let probes: Vec<Arc<McpClient>> = self
+            .active_probes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .drain(..)
+            .collect();
         if let Some(client) = client {
             client.shutdown();
         }
         for pending in initializing {
             pending.shutdown();
+        }
+        for probe in probes {
+            probe.shutdown();
+        }
+    }
+}
+
+fn inspect_client_for_preflight(
+    client: &McpClient,
+    min_bots_version: Option<u64>,
+    timeout: Duration,
+    blockers: &mut Vec<crate::update::Blocker>,
+) {
+    let before_pending = client
+        .pending
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .len();
+    if before_pending > 0 {
+        blockers.push(crate::update::Blocker {
+            kind: "tray_service_busy".to_owned(),
+            source: "tray-private-service".to_owned(),
+            summary: format!("托盘私有服务通道仍有 {before_pending} 个在途请求正在处理"),
+            action: "请等待当前记忆保存或导入请求返回后再重试".to_owned(),
+        });
+        return;
+    }
+    let before_next_id = client.next_id.load(Ordering::SeqCst);
+    match client.call_tool("list_invocations", json!({}), timeout) {
+        Ok(listed) => {
+            let after_pending = client
+                .pending
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .len();
+            let after_next_id = client.next_id.load(Ordering::SeqCst);
+            let rpc_traffic = after_pending > 0 || after_next_id != before_next_id + 1;
+            let safe = listed["restart_safe"].as_bool().unwrap_or(false);
+            let unsettled = listed["invocations"].as_array().is_some_and(|items| {
+                items.iter().any(|item| {
+                    item["status"].as_str() == Some("running")
+                        || item["result_read"].as_bool() != Some(true)
+                })
+            });
+            if !safe || unsettled || rpc_traffic {
+                let reported = listed["blockers"].as_array().cloned().unwrap_or_default();
+                if rpc_traffic || reported.is_empty() {
+                    blockers.push(crate::update::Blocker {
+                        kind: "tray_service_busy".to_owned(),
+                        source: "tray-private-service".to_owned(),
+                        summary: if rpc_traffic {
+                            "探测期间托盘私有服务通道有新的在途请求往来".to_owned()
+                        } else {
+                            "托盘私有服务通道仍有未结任务或未收结果".to_owned()
+                        },
+                        action: "请在记忆页等待导入或保存结束、收取结果或取消后再重试".to_owned(),
+                    });
+                } else if blockers.is_empty() {
+                    for item in reported {
+                        blockers.push(crate::update::Blocker {
+                            kind: item["kind"]
+                                .as_str()
+                                .unwrap_or("tray_service_busy")
+                                .to_owned(),
+                            source: "tray-private-service".to_owned(),
+                            summary: item["summary"]
+                                .as_str()
+                                .unwrap_or("托盘私有服务仍有未结工作")
+                                .to_owned(),
+                            action: item["action"]
+                                .as_str()
+                                .unwrap_or("请先完成答复、收取或取消后再重试")
+                                .to_owned(),
+                        });
+                    }
+                }
+            } else if let Some(required) = min_bots_version
+                && listed["bots_version"].as_u64() != Some(required)
+            {
+                blockers.push(crate::update::Blocker {
+                    kind: "tray_service_unsupported_bots_v2".to_owned(),
+                    source: "tray-private-service".to_owned(),
+                    summary: format!(
+                        "托盘私有服务通道不支持 bots.json v{required}（缺少或不满足整数 bots_version == {required}）"
+                    ),
+                    action: "请先升级并重启本机服务后再试（无需绑定客户端或登录账号）".to_owned(),
+                });
+            }
+        }
+        Err(_) => {
+            blockers.push(crate::update::Blocker {
+                kind: "tray_service_unverified".to_owned(),
+                source: "tray-private-service".to_owned(),
+                summary: "无法核实托盘私有服务通道的当前状态".to_owned(),
+                action: "请确认本机 AgentNave 服务已正常安装、且记忆导入已收尾或取消后再重试"
+                    .to_owned(),
+            });
         }
     }
 }

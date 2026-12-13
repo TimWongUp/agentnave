@@ -22,7 +22,7 @@ const GUARD_VERSION: u64 = 1;
 const DRAINING_STALE_MS: u64 = 120_000;
 /// Connections older than this without a heartbeat are treated as stale (aligned with `reload.rs`).
 const CONNECTION_STALE_SECONDS: u64 = 120;
-const PREFLIGHT_WAIT: Duration = Duration::from_millis(2500);
+pub(crate) const PREFLIGHT_WAIT: Duration = Duration::from_millis(2500);
 const PREFLIGHT_POLL: Duration = Duration::from_millis(150);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 
@@ -31,6 +31,15 @@ const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 /// or `clear`.
 static GUARD_IO_LOCK: Mutex<()> = Mutex::new(());
 static STAGING_SEQ: AtomicU64 = AtomicU64::new(1);
+static LEASE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn next_lease_id() -> String {
+    format!(
+        "{}-{}",
+        std::process::id(),
+        LEASE_SEQ.fetch_add(1, Ordering::Relaxed)
+    )
+}
 
 /// Keeps `update-guard.json` fresh while a long download or service install runs so the 120s
 /// stale window never expires mid-operation; stops and joins its thread before returning.
@@ -40,11 +49,16 @@ pub(crate) struct GuardHeartbeat {
 }
 
 impl GuardHeartbeat {
-    pub(crate) fn start(root: PathBuf) -> Self {
-        Self::start_with_interval(root, HEARTBEAT_INTERVAL)
+    pub(crate) fn start_with_lease(root: PathBuf, lease_id: Option<String>) -> Self {
+        Self::start_owned(root, lease_id, HEARTBEAT_INTERVAL)
     }
 
+    #[cfg(test)]
     pub(crate) fn start_with_interval(root: PathBuf, interval: Duration) -> Self {
+        Self::start_owned(root, None, interval)
+    }
+
+    fn start_owned(root: PathBuf, lease_id: Option<String>, interval: Duration) -> Self {
         let stop = Arc::new((Mutex::new(false), Condvar::new()));
         let signal = Arc::clone(&stop);
         let handle = thread::spawn(move || {
@@ -63,7 +77,7 @@ impl GuardHeartbeat {
                 if *lock.lock().unwrap_or_else(|p| p.into_inner()) {
                     break;
                 }
-                touch_locked(&root);
+                touch_locked(&root, lease_id.as_deref());
                 drop(_io);
                 stopped = lock.lock().unwrap_or_else(|p| p.into_inner());
             }
@@ -109,6 +123,10 @@ pub(crate) struct UpdateGuard {
     pub pid: Option<u32>,
     pub started_ms: u64,
     pub updated_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_id: Option<String>,
 }
 
 impl UpdateGuard {
@@ -122,6 +140,8 @@ impl UpdateGuard {
                 "本机服务已升级至 v{}，但当前 App（v{}）尚未完成升级，已暂停发起新工作；请重试更新以完成版本匹配。已有任务仍可答复、收取或取消。",
                 self.target_version, self.app_version
             )
+        } else if self.owner.as_deref() == Some("bots_v2_upgrade") {
+            "正在将 bots.json 升级到 v2，已暂停发起新工作与更新；请稍候完成，或先完成已有任务的答复、收取或取消。".to_owned()
         } else {
             format!(
                 "正在准备更新至 v{}，已暂停发起新工作；请等待更新完成，或先完成已有任务的答复、收取或取消。",
@@ -244,6 +264,7 @@ fn write_guard_locked(root: &Path, guard: &UpdateGuard) -> Result<(), String> {
     ))
 }
 
+#[cfg(test)]
 pub(crate) fn clear(root: &Path) {
     if crate::PREVIEW {
         return;
@@ -252,14 +273,68 @@ pub(crate) fn clear(root: &Path) {
     clear_locked(root);
 }
 
+/// Remove `update-guard.json` ONLY when it is still a `draining` guard carrying `expected_lease`.
+/// Never clears another holder's guard or a persisted `service_upgraded` guard.
+pub(crate) fn clear_owned(root: &Path, expected_lease: Option<&str>) -> bool {
+    if crate::PREVIEW {
+        return false;
+    }
+    let Some(lease) = expected_lease else {
+        return false;
+    };
+    let _io = GUARD_IO_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(path) = guard_path(root) else {
+        return false;
+    };
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return false;
+    };
+    let Ok(current) = serde_json::from_str::<UpdateGuard>(&raw) else {
+        return false;
+    };
+    if current.state == "draining" && current.lease_id.as_deref() == Some(lease) {
+        clear_locked(root);
+        return true;
+    }
+    false
+}
+
 fn clear_locked(root: &Path) {
     if let Some(path) = guard_path(root) {
         let _ = fs::remove_file(path);
     }
 }
 
+/// Enter a temporary `draining` window for a config format upgrade (ADR-0153 Phase 2).
+///
+/// Mutually exclusive with any active `draining` or `service_upgraded` guard so a config
+/// migration never overwrites or clears an in-progress update guard.
+pub(crate) fn enter_format_upgrade(root: &Path, app_version: &str) -> Result<UpdateGuard, String> {
+    let _io = GUARD_IO_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(active) = read_active(root) {
+        return Err(active.blocking_message());
+    }
+    let ts = now_ms();
+    let guard = UpdateGuard {
+        version: GUARD_VERSION,
+        state: "draining".to_owned(),
+        target_version: app_version.to_owned(),
+        app_version: app_version.to_owned(),
+        pid: Some(std::process::id()),
+        started_ms: ts,
+        updated_ms: ts,
+        owner: Some("bots_v2_upgrade".to_owned()),
+        lease_id: Some(next_lease_id()),
+    };
+    write_guard_locked(root, &guard)?;
+    Ok(guard)
+}
+
 /// Enter draining (or refresh an existing `service_upgraded` guard with a fresh `started_ms` for
 /// preflight synchronization without weakening protection). Returns `(guard, was_service_upgraded)`.
+///
+/// Refuses if another active `draining` guard (such as a concurrent `bots.json` v2 upgrade or
+/// another update) already holds the window.
 pub(crate) fn enter_preflight(
     root: &Path,
     target_version: &str,
@@ -267,6 +342,11 @@ pub(crate) fn enter_preflight(
 ) -> Result<(UpdateGuard, bool), String> {
     let _io = GUARD_IO_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let existing = read_active(root);
+    if let Some(active) = existing.as_ref()
+        && !active.is_service_upgraded()
+    {
+        return Err(active.blocking_message());
+    }
     let was_upgraded = existing
         .as_ref()
         .is_some_and(UpdateGuard::is_service_upgraded);
@@ -291,6 +371,8 @@ pub(crate) fn enter_preflight(
         pid: Some(std::process::id()),
         started_ms: ts,
         updated_ms: ts,
+        owner: Some("update".to_owned()),
+        lease_id: Some(next_lease_id()),
     };
     write_guard_locked(root, &guard)?;
     Ok((guard, was_upgraded))
@@ -311,16 +393,23 @@ pub(crate) fn mark_service_upgraded(
         pid: Some(std::process::id()),
         started_ms: ts,
         updated_ms: ts,
+        owner: Some("update".to_owned()),
+        lease_id: Some(next_lease_id()),
     };
     write_guard_locked(root, &guard)?;
     Ok(guard)
 }
 
-fn touch_locked(root: &Path) {
+fn touch_locked(root: &Path, expected_lease: Option<&str>) {
     if crate::PREVIEW {
         return;
     }
     if let Some(mut guard) = read_active(root) {
+        if let Some(lease) = expected_lease
+            && guard.lease_id.as_deref() != Some(lease)
+        {
+            return;
+        }
         guard.updated_ms = now_ms().max(guard.updated_ms);
         guard.pid = Some(std::process::id());
         let _ = write_guard_locked(root, &guard);
@@ -329,9 +418,22 @@ fn touch_locked(root: &Path) {
 
 /// Advance `started_ms` and `updated_ms` so relays detect a fresh guard write and run a new
 /// post-download activity probe before service replacement.
+#[cfg(test)]
 pub(crate) fn advance_epoch(root: &Path) -> Result<u64, String> {
+    advance_epoch_owned(root, None)
+}
+
+pub(crate) fn advance_epoch_owned(
+    root: &Path,
+    expected_lease: Option<&str>,
+) -> Result<u64, String> {
     let _io = GUARD_IO_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let mut guard = read_active(root).ok_or_else(|| "更新保护状态已失效，请重试更新".to_owned())?;
+    if let Some(lease) = expected_lease
+        && guard.lease_id.as_deref() != Some(lease)
+    {
+        return Err("更新保护状态已被其他操作接管或变更，请重试更新".to_owned());
+    }
     let ts = now_ms().max(guard.started_ms.saturating_add(1));
     guard.started_ms = ts;
     guard.updated_ms = ts;
@@ -453,6 +555,27 @@ pub(crate) fn preflight_connections(
     guard_started_ms: u64,
     wait_budget: Duration,
 ) -> Vec<Blocker> {
+    preflight_connections_inner(root, guard_started_ms, wait_budget, None)
+}
+
+/// Preflight connections specifically for upgrading `bots.json` to v2 (ADR-0153 Phase 2).
+/// In addition to quiescence (`verified && restart_safe`), every live connection must report
+/// `activity.bots_version >= 2` so transitional/old services (e.g. v1.19.1) are rejected even
+/// when idle.
+pub(crate) fn preflight_connections_for_bots_v2(
+    root: &Path,
+    guard_started_ms: u64,
+    wait_budget: Duration,
+) -> Vec<Blocker> {
+    preflight_connections_inner(root, guard_started_ms, wait_budget, Some(2))
+}
+
+fn preflight_connections_inner(
+    root: &Path,
+    guard_started_ms: u64,
+    wait_budget: Duration,
+    min_bots_version: Option<u64>,
+) -> Vec<Blocker> {
     let conn_dir = root.join("connections");
     if root.is_symlink() || conn_dir.is_symlink() {
         return vec![Blocker {
@@ -492,6 +615,20 @@ pub(crate) fn preflight_connections(
         let verified = activity["verified"].as_bool().unwrap_or(false);
         let safe = activity["restart_safe"].as_bool().unwrap_or(false);
         if verified && safe {
+            if let Some(required) = min_bots_version
+                && activity["bots_version"].as_u64() != Some(required)
+            {
+                blockers.push(Blocker {
+                    kind: "unsupported_bots_v2".to_owned(),
+                    source: host.clone(),
+                    summary: format!(
+                        "宿主 {host} 当前连接的是不支持 bots.json v{required} 的旧版或未知版本服务"
+                    ),
+                    action: format!(
+                        "请先升级本机服务并在 {host} 重新连接（或关闭该宿主连接）后再试"
+                    ),
+                });
+            }
             continue;
         }
         let reported = activity["blockers"].as_array().cloned().unwrap_or_default();

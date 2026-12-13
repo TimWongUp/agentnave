@@ -141,10 +141,21 @@
     });
   }
 
+  function renderLegacyCleanWarnings() {
+    const warnings = Array.isArray(memoryData?.legacy_clean_permissions)
+      ? memoryData.legacy_clean_permissions
+      : [];
+    if (!warnings.length) return [];
+    return warnings.map((item) =>
+      h("div.s-alert.is-warn.memory-legacy-perm", { "data-account": item.account_id },
+        h("div.s-alert-body", {}, item.message || "")));
+  }
+
   function render() {
     if (!root || !memoryData) return;
     const disabled = busy || Boolean(memoryData.error);
     root.replaceChildren(
+      ...renderLegacyCleanWarnings(),
       h("div.s-group", {},
         h("div.s-card", {}, renderRootRow(disabled)),
       ),

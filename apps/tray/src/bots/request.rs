@@ -147,11 +147,14 @@ fn get_recall(ctx: &RequestContext<'_>, query: &str) -> Response {
 }
 
 fn post_save_bot(ctx: &RequestContext<'_>, payload: &Value) -> Response {
-    match store::save_bot(ctx.root, &ctx.home, payload) {
-        Ok(bot) => {
-            sync_clean_memory(ctx);
-            Response::json(&json!({ "ok": true, "bot": bot }))
-        }
+    let quiescence = store::UpgradeQuiescence {
+        runtime: ctx.runtime,
+        app_data: ctx.app_data.as_deref(),
+        tool_dirs: ctx.tool_dirs.as_ref(),
+        wait_budget: crate::update::guard::PREFLIGHT_WAIT,
+    };
+    match store::save_bot_with(ctx.root, &ctx.home, payload, Some(&quiescence)) {
+        Ok(bot) => Response::json(&json!({ "ok": true, "bot": bot })),
         Err(err) => store_error(err),
     }
 }
@@ -167,19 +170,8 @@ fn post_delete_bot(ctx: &RequestContext<'_>, payload: &Value) -> Response {
         Some(_) => return Response::error(400, "remove_dir 必须为布尔值"),
     };
     match store::delete_bot(ctx.root, &ctx.home, id, remove_dir) {
-        Ok(removed_dir) => {
-            sync_clean_memory(ctx);
-            Response::json(&json!({ "ok": true, "removed_dir": removed_dir }))
-        }
+        Ok(removed_dir) => Response::json(&json!({ "ok": true, "removed_dir": removed_dir })),
         Err(err) => store_error(err),
-    }
-}
-
-/// A Bot added, removed or moved to another account changes which clean accounts carry the
-/// memory block (ADR-0152 §6).
-fn sync_clean_memory(ctx: &RequestContext<'_>) {
-    for failure in crate::memory::clean::sync(ctx.root, &ctx.home, &[]) {
-        eprintln!("无法同步干净账号的记忆块：{failure}");
     }
 }
 
@@ -199,6 +191,9 @@ fn call_memory_action(
 }
 
 fn post_memory_save_profile(ctx: &RequestContext<'_>, payload: &Value) -> Response {
+    if let Some(msg) = crate::update::guard::blocking_message(ctx.root) {
+        return Response::error(409, &msg);
+    }
     let bot = match req_nonblank(payload, "bot") {
         Ok(b) => b,
         Err(reply) => return reply,
@@ -232,6 +227,9 @@ fn post_memory_save_profile(ctx: &RequestContext<'_>, payload: &Value) -> Respon
 }
 
 fn post_memory_import(ctx: &RequestContext<'_>, payload: &Value) -> Response {
+    if let Some(msg) = crate::update::guard::blocking_message(ctx.root) {
+        return Response::error(409, &msg);
+    }
     let bot = match req_nonblank(payload, "bot") {
         Ok(b) => b,
         Err(reply) => return reply,
@@ -239,17 +237,41 @@ fn post_memory_import(ctx: &RequestContext<'_>, payload: &Value) -> Response {
     if bot == super::STEWARD_BOT_ID {
         return Response::error(400, "总管已停用，只保留历史与资产，不能导入记忆");
     }
-    if let Err(err) = store::find_bot(ctx.root, bot) {
-        return store_error(err);
-    }
+    let bot_cfg = match store::find_bot(ctx.root, bot) {
+        Ok(cfg) => cfg,
+        Err(err) => return store_error(err),
+    };
     let raw_text = match req_nonblank(payload, "raw_text") {
         Ok(text) => text,
         Err(reply) => return reply,
     };
+    let seat = match payload.get("seat") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(raw)) => {
+            let trimmed = trim(raw);
+            if trimmed.is_empty() {
+                None
+            } else if trimmed == "auto" {
+                return Response::error(400, "导入记忆不支持 seat='auto'，请选择具体本地工位");
+            } else {
+                Some(trimmed.to_owned())
+            }
+        }
+        Some(_) => return Response::error(400, "参数 `seat` 必须为字符串"),
+    };
+    if seat.is_none() && !store::has_valid_legacy_binding(ctx.root, &bot_cfg) {
+        return Response::error(
+            400,
+            "该员工未绑定有效独立环境，请先选择执行工位后再导入记忆",
+        );
+    }
     let mut args = Map::new();
     args.insert("action".into(), json!("start_import"));
     args.insert("bot".into(), json!(bot));
     args.insert("raw_text".into(), json!(raw_text));
+    if let Some(seat_id) = seat {
+        args.insert("seat".into(), json!(seat_id));
+    }
     args.insert("wait".into(), json!(false));
     args.insert(
         "manager_session_id".into(),

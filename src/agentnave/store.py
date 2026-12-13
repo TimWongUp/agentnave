@@ -184,6 +184,7 @@ class TaskRecord(BaseModel):
     bot: str | None = None
     bot_dir: str | None = None
     bot_memory_mode: StoredBotMemoryMode | None = None
+    bot_general_memory: bool | None = None
     # Delegation tree lineage (ADR-0144 §8); None/empty on ordinary tasks.
     invocation_id: str | None = None
     parent_invocation_id: str | None = None

@@ -48,11 +48,13 @@ fn get_state(data_root: &Path, host_state: &Mutex<Option<Hosts>>) -> Response {
             merged.insert(k.clone(), v.clone());
         }
     }
+    let legacy_clean_permissions = super::clean::legacy_permission_warnings(data_root, &home);
     Response::json(&json!({
         "root": root,
         "configured_root": configured_root,
         "apps": Value::Object(merged),
         "bosses": bosses,
+        "legacy_clean_permissions": legacy_clean_permissions,
         "error": settings_state["error"],
         "memory_error": settings_state["memory_error"],
     }))

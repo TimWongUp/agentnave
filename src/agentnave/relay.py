@@ -439,13 +439,17 @@ class Relay:
             and in_flight == 0
             and not traffic_changed
         )
-        self.activity = {
+        activity: Message = {
             "verified": True,
             "restart_safe": safe,
             "in_flight": in_flight,
             "blockers": blockers,
             "checked_ms": probe_started_ms,
         }
+        raw_bots_version = listed.get("bots_version")
+        if type(raw_bots_version) is int and raw_bots_version >= 1:
+            activity["bots_version"] = raw_bots_version
+        self.activity = activity
 
     def run(self) -> int:
         threading.Thread(target=self._from_host, daemon=True).start()
