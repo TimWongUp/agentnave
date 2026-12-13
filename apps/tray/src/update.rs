@@ -582,12 +582,14 @@ fn install(app: &AppHandle, mut update: Update) {
                     return;
                 }
             };
-        let mut heartbeat = guard::GuardHeartbeat::start(data_root.clone());
+        let guard_lease = guard_state.lease_id.clone();
+        let mut heartbeat =
+            guard::GuardHeartbeat::start_with_lease(data_root.clone(), guard_lease.clone());
         let blockers = guard::run_preflight(&app, &data_root, guard_state.started_ms).await;
         if !blockers.is_empty() {
             heartbeat.stop();
             if !was_upgraded {
-                guard::clear(&data_root);
+                guard::clear_owned(&data_root, guard_lease.as_deref());
             }
             let summary = guard::blockers_summary(&blockers);
             {
@@ -613,7 +615,7 @@ fn install(app: &AppHandle, mut update: Update) {
                     (format!("下载失败，App 和本机服务都没有改动：{}", brief(&error.to_string())), Vec::new(), false)
                 })?;
             updates.lock().enter("service");
-            let recheck_epoch = guard::advance_epoch(&data_root)
+            let recheck_epoch = guard::advance_epoch_owned(&data_root, guard_lease.as_deref())
                 .map_err(|err| (err, Vec::new(), true))?;
             let late_blockers = guard::run_preflight(&app, &data_root, recheck_epoch).await;
             if !late_blockers.is_empty() {
@@ -660,7 +662,7 @@ fn install(app: &AppHandle, mut update: Update) {
             }
             Err((error, blockers, keep_pending)) => {
                 if !service_replaced {
-                    guard::clear(&data_root);
+                    guard::clear_owned(&data_root, guard_lease.as_deref());
                 }
                 updates.lock().blockers = blockers;
                 updates.set(Phase::Failed(error), keep_pending.then_some(update));
@@ -915,16 +917,19 @@ fn finish_upgrade(app: &AppHandle) {
         let data_root = app.state::<crate::Tray>().reader.root().to_path_buf();
         let replacing = current.is_some();
         let mut was_upgraded = false;
+        let mut guard_lease = None;
         let mut heartbeat = if replacing {
             let (guard_state, prev_upgraded) =
                 guard::enter_preflight(&data_root, INSTALL_VERSION, INSTALL_VERSION)?;
             was_upgraded = prev_upgraded;
-            let mut hb = guard::GuardHeartbeat::start(data_root.clone());
+            guard_lease = guard_state.lease_id.clone();
+            let mut hb =
+                guard::GuardHeartbeat::start_with_lease(data_root.clone(), guard_lease.clone());
             let blockers = guard::preflight(app, &data_root, guard_state.started_ms);
             if !blockers.is_empty() {
                 hb.stop();
                 if !was_upgraded {
-                    guard::clear(&data_root);
+                    guard::clear_owned(&data_root, guard_lease.as_deref());
                 }
                 let summary = guard::blockers_summary(&blockers);
                 blocked = blockers;
@@ -947,7 +952,7 @@ fn finish_upgrade(app: &AppHandle) {
             hb.stop();
         }
         if replacing && !was_upgraded {
-            guard::clear(&data_root);
+            guard::clear_owned(&data_root, guard_lease.as_deref());
         }
         result
     })();

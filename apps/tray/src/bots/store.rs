@@ -632,6 +632,141 @@ fn read_created_offers(root: &Path) -> HashMap<String, String> {
         .collect()
 }
 
+fn supports_clean_provider(provider: &str) -> bool {
+    matches!(provider, "claude" | "codex") || (!cfg!(windows) && provider == "antigravity")
+}
+
+fn seat_has_clean_candidate(seat: &Value) -> bool {
+    seat["provider"]
+        .as_str()
+        .is_some_and(supports_clean_provider)
+        || seat["fallbacks"].as_array().is_some_and(|items| {
+            items
+                .iter()
+                .any(|fb| fb["provider"].as_str().is_some_and(supports_clean_provider))
+        })
+}
+
+fn seat_option(id: &str, label: Option<&str>, seat: &Value) -> Value {
+    let provider = seat["provider"].as_str().unwrap_or_default();
+    let model = seat["model"].as_str().unwrap_or_default();
+    let display = label
+        .map(trim)
+        .filter(|s| !s.is_empty() && *s != id)
+        .map_or_else(|| id.to_owned(), |role| format!("{role} ({id})"));
+    json!({
+        "id": id,
+        "label": display,
+        "provider": provider,
+        "model": model,
+    })
+}
+
+/// Configured local AGN seats that can run a specialist memory import (non-image, non-auto,
+/// with at least one clean-environment-capable provider in primary or fallbacks).
+pub(crate) fn collect_import_seats(root: &Path) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut push = |id: &str, label: Option<&str>, seat: &Value| {
+        if id.is_empty() || id == "auto" || !seat_has_clean_candidate(seat) {
+            return;
+        }
+        if seen.insert(id.to_owned()) {
+            out.push(seat_option(id, label, seat));
+        }
+    };
+
+    if let Ok(raw) = fs::read_to_string(root.join("decision-seats.json"))
+        && let Ok(doc) = serde_json::from_str::<Value>(&raw)
+        && crate::decision_seats::validate(&doc).is_ok()
+        && let Some(seats) = doc["seats"].as_array()
+    {
+        for seat in seats {
+            if seat["kind"].as_str() == Some(crate::orchestration_roles::IMAGE_KIND) {
+                continue;
+            }
+            if let Some(id) = seat["id"].as_str() {
+                push(id, seat["role"].as_str(), seat);
+            }
+        }
+    }
+
+    if let Ok(raw) = fs::read_to_string(root.join("orchestration.json"))
+        && let Ok(doc) = serde_json::from_str::<Value>(&raw)
+        && crate::members::validate_orchestration(&doc).is_ok()
+        && let Some(catalog) = crate::orchestration_roles::catalog().as_array()
+    {
+        let enabled: Option<std::collections::HashSet<&str>> = doc
+            .get("enabled_roles")
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(Value::as_str).collect());
+        for role in catalog {
+            let Some(group) = role["group"].as_str() else {
+                continue;
+            };
+            let is_enabled = match &enabled {
+                Some(set) => set.contains(group),
+                None => role["legacy_enabled"].as_bool().unwrap_or(false),
+            };
+            if !is_enabled {
+                continue;
+            }
+            let Some(prefix) = role["seat_prefix"].as_str() else {
+                continue;
+            };
+            let Some(group_seats) = doc.get(group).and_then(Value::as_object) else {
+                continue;
+            };
+            let group_name = role["name_zh"].as_str().unwrap_or(group);
+            for diff in crate::orchestration_roles::DIFFICULTIES {
+                if let Some(seat) = group_seats.get(diff) {
+                    let id = format!("{prefix}-{diff}");
+                    let label = format!("{group_name} · {diff}");
+                    push(&id, Some(&label), seat);
+                }
+            }
+        }
+    }
+
+    if let Ok(raw) = fs::read_to_string(root.join(crate::review_slots::FILE))
+        && let Ok(doc) = serde_json::from_str::<Value>(&raw)
+        && crate::review_slots::validate(&doc).is_ok()
+        && let Some(local) = doc.get("local").and_then(Value::as_object)
+    {
+        for slot in crate::review_slots::slots()
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let Some(slot_id) = slot["id"].as_str() else {
+                continue;
+            };
+            if let Some(seat) = local.get(slot_id)
+                && seat.is_object()
+            {
+                push(slot_id, slot["name_zh"].as_str(), seat);
+            }
+        }
+    }
+
+    out
+}
+
+/// Whether `bot` still has a complete legacy binding pointing to an existing clean account.
+pub(crate) fn has_valid_legacy_binding(root: &Path, bot: &BotConfig) -> bool {
+    if !bot.is_v1_compatible() {
+        return false;
+    }
+    let (Some(provider), Some(account_id)) = (bot.provider, bot.account.as_deref()) else {
+        return false;
+    };
+    crate::accounts::read(root).is_ok_and(|accounts| {
+        accounts.iter().any(|acc| {
+            acc.id == account_id && acc.provider == provider.as_str() && acc.kind == Kind::Clean
+        })
+    })
+}
+
 pub(crate) fn list_state_with(root: &Path, home: &Path, models_by_provider: Value) -> Value {
     let (bots_version, bots_list, steward_enabled, bots_error) = match read_bots(root) {
         Ok(file) => (file.version, file.bots, file.steward_enabled, Value::Null),
@@ -656,6 +791,7 @@ pub(crate) fn list_state_with(root: &Path, home: &Path, models_by_provider: Valu
         })
         .collect();
     let legacy_clean_permissions = crate::memory::clean::legacy_permission_warnings(root, home);
+    let import_seats = collect_import_seats(root);
     let bots_root = default_bots_root_in(home);
     let bots: Vec<Value> = bots_list
         .iter()
@@ -683,6 +819,7 @@ pub(crate) fn list_state_with(root: &Path, home: &Path, models_by_provider: Valu
         "bots_error": bots_error,
         "rooms_error": rooms_error,
         "clean_accounts": clean_accounts,
+        "import_seats": import_seats,
         "legacy_clean_permissions": legacy_clean_permissions,
         "models_by_provider": models_by_provider,
         "bots": bots,
@@ -779,11 +916,14 @@ fn resolve_patch<T: Clone>(patch: FieldPatch<T>, existing: Option<&T>) -> Option
     }
 }
 
-struct FormatUpgradeGuard<'a>(&'a Path);
+struct FormatUpgradeGuard<'a> {
+    root: &'a Path,
+    lease_id: Option<String>,
+}
 
 impl Drop for FormatUpgradeGuard<'_> {
     fn drop(&mut self) {
-        crate::update::guard::clear(self.0);
+        crate::update::guard::clear_owned(self.root, self.lease_id.as_deref());
     }
 }
 
@@ -958,6 +1098,7 @@ pub(crate) fn save_bot_with(
             other.id
         )));
     }
+    let previous_provider = existing.and_then(|b| b.provider);
     let members = existing.map_or_else(Vec::new, |b| b.team.clone());
     let bot = BotConfig {
         id: id.clone(),
@@ -983,26 +1124,29 @@ pub(crate) fn save_bot_with(
     let needs_v2_upgrade = file.version == 1 && preview_bots.iter().any(|b| !b.is_v1_compatible());
 
     // ADR-0153 Phase 2: the first write that upgrades `bots.json` from v1 to v2 must happen
-    // inside a verified write-quiescence window reusing the update guard so no running old
-    // service or in-flight task can race or write back stale data.
+    // inside a verified write-quiescence window reusing the update guard AND verifying that
+    // every live host connection and the tray's own private service support `bots_version >= 2`.
     let _upgrade_guard = if needs_v2_upgrade {
         let guard_state =
             crate::update::guard::enter_format_upgrade(root, crate::update::INSTALL_VERSION)
                 .map_err(StoreError::conflict)?;
-        let cleanup = FormatUpgradeGuard(root);
+        let cleanup = FormatUpgradeGuard {
+            root,
+            lease_id: guard_state.lease_id.clone(),
+        };
         let mut blockers = Vec::new();
         if let Some(q) = quiescence {
-            blockers.extend(q.runtime.update_preflight_blockers());
+            blockers.extend(q.runtime.bots_v2_preflight_blockers());
         }
         let wait = quiescence.map_or(crate::update::guard::PREFLIGHT_WAIT, |q| q.wait_budget);
-        blockers.extend(crate::update::guard::preflight_connections(
+        blockers.extend(crate::update::guard::preflight_connections_for_bots_v2(
             root,
             guard_state.started_ms,
             wait,
         ));
         if !blockers.is_empty() {
             return Err(StoreError::conflict(format!(
-                "无法升级 bots.json 到 v2（需要写入静止窗口）：{}",
+                "无法升级 bots.json 到 v2（需要写入静止窗口且排除不支持 v2 的旧版服务）：{}",
                 format_upgrade_blockers(&blockers)
             )));
         }
@@ -1017,6 +1161,25 @@ pub(crate) fn save_bot_with(
     prepare_home(dir_path)?;
     if let Some(text) = persona_text {
         write_persona(dir_path, PERSONA_FILENAME, text)?;
+    } else if let Some(old_provider) = previous_provider
+        && provider != Some(old_provider)
+    {
+        // V-D4: when an existing bot's legacy `provider` is cleared or changed without submitting
+        // `persona_text`, preserve its legacy persona by materializing `PERSONA.md` before saving
+        // so the persona remains readable after the old provider reference leaves `bots.json`.
+        let persona_path =
+            resolve_within_dir(dir_path, &[PERSONA_FILENAME]).map_err(StoreError::bad_request)?;
+        if !plain_file(&persona_path) {
+            let legacy_name = old_provider.persona_filename();
+            let legacy_path =
+                resolve_within_dir(dir_path, &[legacy_name]).map_err(StoreError::bad_request)?;
+            if plain_file(&legacy_path) {
+                let legacy_text = fs::read_to_string(&legacy_path).map_err(|err| {
+                    StoreError::internal(format!("无法读取旧人设文件 {legacy_name}：{err}"))
+                })?;
+                write_persona(dir_path, PERSONA_FILENAME, &legacy_text)?;
+            }
+        }
     }
 
     match existing_pos.and_then(|_| file.bots.iter().position(|b| b.id == id)) {

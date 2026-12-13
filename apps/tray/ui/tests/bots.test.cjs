@@ -247,6 +247,40 @@ test("import copies the export prompt and sends the paste for the bot alone, wit
   assert.deepEqual(bodies(page, "/app/bots/memory/import"), [{ bot: "reviewer", raw_text: "- 旧记忆" }]);
 });
 
+test("import lets unbound specialists pick a configured seat and blocks when none exist", async () => {
+  const page = await settings({
+    "/app/bots": botsView({
+      import_seats: [{ id: "impl-codex", label: "主力实现 (impl-codex)", provider: "codex", model: "o3" }],
+      bots: [
+        bot("solo", "独立员工", { provider: null, account: null, model: null }),
+        bot("reviewer", "老王"),
+      ],
+    }),
+  });
+  await page.click('[data-target="solo"]');
+  await page.click(".bot-import");
+  assert.equal(page.$("dialog [name=seat]").value, "impl-codex");
+  page.$("dialog [name=raw_text]").type("- 独立员工记忆");
+  assert.equal(page.$(".bot-dialog-ok").disabled, false);
+  await page.click(".bot-dialog-ok");
+  assert.deepEqual(bodies(page, "/app/bots/memory/import"), [
+    { bot: "solo", raw_text: "- 独立员工记忆", seat: "impl-codex" },
+  ]);
+
+  // Without any local seat configured, importing for an unbound specialist explains and disables submit.
+  const noSeats = await settings({
+    "/app/bots": botsView({
+      import_seats: [],
+      bots: [bot("solo", "独立员工", { provider: null, account: null, model: null })],
+    }),
+  });
+  await noSeats.click('[data-target="solo"]');
+  await noSeats.click(".bot-import");
+  noSeats.$("dialog [name=raw_text]").type("- 独立员工记忆");
+  assert.equal(noSeats.$(".bot-import-seat-note").hidden, false);
+  assert.equal(noSeats.$(".bot-dialog-ok").disabled, true);
+});
+
 test("retired steward memory is read-only and excluded from import targets", async () => {
   const withSteward = botsView();
   withSteward.bots.unshift(bot("steward", "总管"));

@@ -1871,7 +1871,60 @@ fn phase2_accountless_create_and_v1_to_v2_quiescence_window() {
     assert!(crate::update::guard::read_active(&root).is_some_and(|g| g.is_service_upgraded()));
     crate::update::guard::clear(&root);
 
-    // 4. Verified idle connection allows atomic v1->v2 upgrade with zero clean accounts.
+    // 4. Idle connection WITHOUT `bots_version == 2` (transitional old service or non-integer)
+    // blocks v1->v2 upgrade, while normal update preflight still accepts it!
+    for bad_activity in [
+        json!({
+            "checked_ms": future_ms,
+            "verified": true,
+            "restart_safe": true,
+            "blockers": []
+        }),
+        json!({
+            "checked_ms": future_ms,
+            "verified": true,
+            "restart_safe": true,
+            "bots_version": 1,
+            "blockers": []
+        }),
+        json!({
+            "checked_ms": future_ms,
+            "verified": true,
+            "restart_safe": true,
+            "bots_version": "2",
+            "blockers": []
+        }),
+    ] {
+        fs::write(
+            &conn_path,
+            json!({
+                "host": "claude",
+                "ended_ms": Value::Null,
+                "activity": bad_activity
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(
+            crate::update::guard::preflight_connections(
+                &root,
+                future_ms - 1,
+                std::time::Duration::from_millis(20),
+            )
+            .is_empty(),
+            "normal update preflight must remain compatible with legacy activity"
+        );
+        let err =
+            store::save_bot_with(&root, &home, &new_specialist, Some(&quiescence)).unwrap_err();
+        assert_eq!(err.status, 409);
+        assert_eq!(
+            fs::read_to_string(root.join("bots.json")).unwrap(),
+            v1_before
+        );
+        assert!(crate::update::guard::read_active(&root).is_none());
+    }
+
+    // 5. Verified idle connection WITH strict integer `bots_version == 2` allows atomic v1->v2 upgrade.
     fs::write(
         &conn_path,
         json!({
@@ -1881,6 +1934,7 @@ fn phase2_accountless_create_and_v1_to_v2_quiescence_window() {
                 "checked_ms": future_ms,
                 "verified": true,
                 "restart_safe": true,
+                "bots_version": 2,
                 "blockers": []
             }
         })
@@ -1899,16 +1953,331 @@ fn phase2_accountless_create_and_v1_to_v2_quiescence_window() {
     assert_eq!(doc["version"], 2);
     assert_eq!(doc["bots"].as_array().unwrap().len(), 2);
 
-    // 5. Deleting the v2 specialist keeps bots.json at v2 (never downgrades back to v1).
+    // 6. Deleting the v2 specialist keeps bots.json at v2 (never downgrades back to v1).
     store::delete_bot(&root, &home, "video-maker", true).unwrap();
     let doc_after: Value =
         serde_json::from_slice(&fs::read(root.join("bots.json")).unwrap()).unwrap();
     assert_eq!(doc_after["version"], 2);
 
-    // 6. Future version v3 is rejected on read and never overwritten on write.
+    // 7. Future version v3 is rejected on read and never overwritten on write.
     let v3_raw = json!({ "version": 3, "bots": [] }).to_string();
     fs::write(root.join("bots.json"), &v3_raw).unwrap();
     let err = store::save_bot_with(&root, &home, &new_specialist, Some(&quiescence)).unwrap_err();
     assert_eq!(err.status, 409);
     assert_eq!(fs::read_to_string(root.join("bots.json")).unwrap(), v3_raw);
+}
+
+#[test]
+fn phase2_provider_clear_or_change_without_persona_text_preserves_legacy_persona() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    seed_clean_accounts(&root, &home);
+    let runtime = BotRuntime::default();
+    let quiescence = store::UpgradeQuiescence {
+        runtime: &runtime,
+        wait_budget: std::time::Duration::from_millis(40),
+    };
+
+    // Bot 1: claude with only CLAUDE.md, provider cleared to null without submitting persona_text.
+    let bot1_dir = home.join(".agentnave-bots/bot1");
+    fs::create_dir_all(&bot1_dir).unwrap();
+    fs::write(bot1_dir.join("CLAUDE.md"), "# 保留的 Claude 人设\n").unwrap();
+
+    // Bot 2: claude with only CLAUDE.md, provider changed to codex without submitting persona_text.
+    let bot2_dir = home.join(".agentnave-bots/bot2");
+    fs::create_dir_all(&bot2_dir).unwrap();
+    fs::write(bot2_dir.join("CLAUDE.md"), "# 切换 provider 前的人设\n").unwrap();
+
+    fs::write(
+        root.join("bots.json"),
+        json!({
+            "version": 1,
+            "bots": [
+                { "id": "bot1", "description": "一号", "provider": "claude", "account": "a1", "model": "sonnet" },
+                { "id": "bot2", "description": "二号", "provider": "claude", "account": "a1", "model": "sonnet" }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // Clear provider on bot1 without persona_text -> PERSONA.md materialized from CLAUDE.md.
+    let cleared = store::save_bot_with(
+        &root,
+        &home,
+        &json!({
+            "original_id": "bot1",
+            "id": "bot1",
+            "description": "一号已解绑",
+            "provider": Value::Null,
+            "account": Value::Null,
+            "model": Value::Null
+        }),
+        Some(&quiescence),
+    )
+    .unwrap();
+    assert_eq!(cleared["provider"], Value::Null);
+    assert_eq!(cleared["persona_filename"], "PERSONA.md");
+    assert_eq!(cleared["persona_text"], "# 保留的 Claude 人设\n");
+    assert_eq!(
+        fs::read_to_string(bot1_dir.join("PERSONA.md")).unwrap(),
+        "# 保留的 Claude 人设\n"
+    );
+    assert!(bot1_dir.join("CLAUDE.md").is_file());
+
+    // Change provider on bot2 from claude to codex without persona_text -> PERSONA.md materialized from CLAUDE.md.
+    let changed = store::save_bot_with(
+        &root,
+        &home,
+        &json!({
+            "original_id": "bot2",
+            "id": "bot2",
+            "description": "二号换引擎",
+            "provider": "codex",
+            "account": "a2",
+            "model": "o3"
+        }),
+        Some(&quiescence),
+    )
+    .unwrap();
+    assert_eq!(changed["provider"], "codex");
+    assert_eq!(changed["persona_filename"], "PERSONA.md");
+    assert_eq!(changed["persona_text"], "# 切换 provider 前的人设\n");
+    assert_eq!(
+        fs::read_to_string(bot2_dir.join("PERSONA.md")).unwrap(),
+        "# 切换 provider 前的人设\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn phase2_import_seat_collection_validation_and_private_service_bots_version() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    seed_clean_accounts(&root, &home);
+
+    // Seed local seats across decision-seats.json (including an image seat and a non-clean seat)
+    // and review-slots.json.
+    fs::write(
+        root.join("decision-seats.json"),
+        json!({
+            "version": 1,
+            "seats": [
+                {
+                    "id": "impl-codex",
+                    "kind": "worker",
+                    "role": "主力实现",
+                    "description": "写代码",
+                    "provider": "codex",
+                    "model": "o3",
+                    "access": "write",
+                    "difficulty": "hard"
+                },
+                {
+                    "id": "img-gen",
+                    "kind": "image",
+                    "role": "生图",
+                    "description": "画图",
+                    "provider": "claude",
+                    "model": "sonnet",
+                    "access": "write"
+                },
+                {
+                    "id": "grok-only",
+                    "kind": "custom",
+                    "role": "纯Grok",
+                    "description": "调研",
+                    "provider": "grok",
+                    "model": "grok-3",
+                    "access": "read",
+                    "difficulty": "easy"
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        root.join("review-slots.json"),
+        json!({
+            "version": 1,
+            "local": {
+                "review-main": { "provider": "claude", "model": "sonnet" }
+            },
+            "t3": {}
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let seats = store::collect_import_seats(&root);
+    let seat_ids: Vec<&str> = seats.iter().filter_map(|s| s["id"].as_str()).collect();
+    assert_eq!(seat_ids, vec!["impl-codex", "review-main"]);
+
+    // Seed bots.json v2 with one unbound specialist and one legacy-bound specialist.
+    fs::write(
+        root.join("bots.json"),
+        json!({
+            "version": 2,
+            "bots": [
+                { "id": "solo", "description": "独立员工" },
+                { "id": "bound", "description": "旧绑定员工", "provider": "claude", "account": "a1", "model": "sonnet" }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // Fake STDIO MCP launcher that logs bot_memory_action args and returns configurable bots_version.
+    let log_file = temp.path().join("mcp.log");
+    let mode_file = temp.path().join("bots_version.txt");
+    fs::write(&mode_file, "missing").unwrap();
+    let fake_mcp = temp.path().join("fake_mcp.py");
+    let log_json = serde_json::to_string(&log_file.display().to_string()).unwrap();
+    let mode_json = serde_json::to_string(&mode_file.display().to_string()).unwrap();
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, sys
+
+LOG_PATH = {log_json}
+MODE_PATH = {mode_json}
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"protocolVersion": "2024-11-05", "capabilities": {{}}}}}})
+    elif method == "tools/call":
+        name = msg["params"]["name"]
+        args = msg["params"].get("arguments") or {{}}
+        if name == "list_invocations":
+            mode = open(MODE_PATH).read().strip()
+            res = {{"restart_safe": True, "invocations": [], "blockers": []}}
+            if mode == "2":
+                res["bots_version"] = 2
+            elif mode == "str2":
+                res["bots_version"] = "2"
+            elif mode == "1":
+                res["bots_version"] = 1
+            send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": res}}}})
+        elif name == "bot_memory_action":
+            with open(LOG_PATH, "a") as f:
+                f.write(json.dumps(args, sort_keys=True) + "\n")
+            send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": {{"invocation_id": "inv-seat-1"}}}}}})
+        elif name == "wait":
+            send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": {{"all_finished": True, "updates": [{{"invocation_id": "inv-seat-1", "status": "succeeded", "output": "ok"}}]}}}}}})
+"#
+    );
+    fs::write(&fake_mcp, script).unwrap();
+    fs::set_permissions(&fake_mcp, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let runtime = BotRuntime::with_launcher(fake_mcp);
+    let ctx = test_ctx(&root, &home, &runtime);
+
+    // 1. Unbound specialist without seat -> 400 (never 500!).
+    let no_seat = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/memory/import",
+        Some("1"),
+        json!({ "bot": "solo", "raw_text": "- [2026-12-01] fact" })
+            .to_string()
+            .as_bytes(),
+    );
+    assert_eq!(no_seat.status, 400);
+
+    // 2. seat='auto' -> 400.
+    let auto_seat = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/memory/import",
+        Some("1"),
+        json!({ "bot": "solo", "raw_text": "- [2026-12-01] fact", "seat": "auto" })
+            .to_string()
+            .as_bytes(),
+    );
+    assert_eq!(auto_seat.status, 400);
+
+    // 3. Unbound specialist WITH explicit seat -> 200 and forwards `seat` to bot_memory_action.
+    let with_seat = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/memory/import",
+        Some("1"),
+        json!({ "bot": "solo", "raw_text": "- [2026-12-01] fact", "seat": "impl-codex" })
+            .to_string()
+            .as_bytes(),
+    );
+    assert_eq!(
+        with_seat.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&with_seat.body)
+    );
+
+    // 4. Legacy-bound specialist without seat -> 200 and omits `seat`.
+    let bound_default = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/memory/import",
+        Some("1"),
+        json!({ "bot": "bound", "raw_text": "- [2026-12-01] fact" })
+            .to_string()
+            .as_bytes(),
+    );
+    assert_eq!(
+        bound_default.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&bound_default.body)
+    );
+
+    let logged: Vec<Value> = fs::read_to_string(&log_file)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(logged.len(), 2);
+    assert_eq!(logged[0]["bot"], "solo");
+    assert_eq!(logged[0]["seat"], "impl-codex");
+    assert_eq!(logged[1]["bot"], "bound");
+    assert!(logged[1].get("seat").is_none());
+
+    // Wait briefly for background import wait jobs to settle before checking preflight blockers.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if runtime.update_preflight_blockers().is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(runtime.update_preflight_blockers().is_empty());
+
+    // 5. Private service capability check for bots.json v2:
+    // missing / "2" / 1 block `bots_v2_preflight_blockers` while normal `update_preflight_blockers` passes.
+    for mode in ["missing", "str2", "1"] {
+        fs::write(&mode_file, mode).unwrap();
+        assert!(runtime.update_preflight_blockers().is_empty());
+        let blockers = runtime.bots_v2_preflight_blockers();
+        assert_eq!(blockers.len(), 1, "mode={mode}");
+        assert_eq!(blockers[0].kind, "tray_service_unsupported_bots_v2");
+    }
+
+    // Strict integer `bots_version: 2` passes!
+    fs::write(&mode_file, "2").unwrap();
+    assert!(runtime.bots_v2_preflight_blockers().is_empty());
+
+    runtime.shutdown_now();
 }

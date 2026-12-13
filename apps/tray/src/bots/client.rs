@@ -485,6 +485,17 @@ impl BotRuntime {
     }
 
     pub(crate) fn update_preflight_blockers(&self) -> Vec<crate::update::Blocker> {
+        self.preflight_blockers_inner(None)
+    }
+
+    pub(crate) fn bots_v2_preflight_blockers(&self) -> Vec<crate::update::Blocker> {
+        self.preflight_blockers_inner(Some(2))
+    }
+
+    fn preflight_blockers_inner(
+        &self,
+        min_bots_version: Option<u64>,
+    ) -> Vec<crate::update::Blocker> {
         let mut blockers = Vec::new();
         {
             let jobs = self
@@ -493,7 +504,10 @@ impl BotRuntime {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
             for job in jobs.values() {
-                if !matches!(job.status.as_str(), "completed" | "failed" | "cancelled") {
+                if !matches!(
+                    job.status.as_str(),
+                    "done" | "completed" | "failed" | "cancelled"
+                ) {
                     blockers.push(crate::update::Blocker {
                         kind: "bot_import".to_owned(),
                         source: format!("bot:{}", job.bot),
@@ -514,7 +528,7 @@ impl BotRuntime {
                 kind: "tray_service_unverified".to_owned(),
                 source: "tray-private-service".to_owned(),
                 summary: "托盘本地私有服务通道正在启动，状态尚未确认".to_owned(),
-                action: "请稍候片刻确认无未结任务后再重试更新".to_owned(),
+                action: "请稍候片刻确认无未结任务后再重试".to_owned(),
             });
             return blockers;
         }
@@ -545,7 +559,7 @@ impl BotRuntime {
                             kind: "tray_service_busy".to_owned(),
                             source: "tray-private-service".to_owned(),
                             summary: "托盘私有服务通道仍有未结任务或未收结果".to_owned(),
-                            action: "请在记忆页等待导入结束、收取结果或取消后再重试更新".to_owned(),
+                            action: "请在记忆页等待导入结束、收取结果或取消后再重试".to_owned(),
                         });
                     } else if blockers.is_empty() {
                         for item in reported {
@@ -561,11 +575,22 @@ impl BotRuntime {
                                     .to_owned(),
                                 action: item["action"]
                                     .as_str()
-                                    .unwrap_or("请先完成答复、收取或取消后再重试更新")
+                                    .unwrap_or("请先完成答复、收取或取消后再重试")
                                     .to_owned(),
                             });
                         }
                     }
+                } else if let Some(required) = min_bots_version
+                    && listed["bots_version"].as_u64() != Some(required)
+                {
+                    blockers.push(crate::update::Blocker {
+                        kind: "tray_service_unsupported_bots_v2".to_owned(),
+                        source: "tray-private-service".to_owned(),
+                        summary: format!(
+                            "托盘私有服务通道不支持 bots.json v{required}（缺少或不满足整数 bots_version == {required}）"
+                        ),
+                        action: "请先升级并重启本机服务后再试".to_owned(),
+                    });
                 }
             }
             Err(_) => {
@@ -573,7 +598,7 @@ impl BotRuntime {
                     kind: "tray_service_unverified".to_owned(),
                     source: "tray-private-service".to_owned(),
                     summary: "无法核实托盘私有服务通道的当前状态".to_owned(),
-                    action: "请确认记忆导入已收尾或取消后再重试更新".to_owned(),
+                    action: "请确认记忆导入已收尾或取消后再重试".to_owned(),
                 });
             }
         }

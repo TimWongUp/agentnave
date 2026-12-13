@@ -596,12 +596,20 @@
     renderFacts();
   }
 
+  function hasValidLegacyBinding(bot) {
+    return Boolean(bot && bot.provider && bot.model && bot.account && accountOf(bot.account));
+  }
+
   function importForm() {
     const candidates = importableBots();
     if (!candidates.length) return;
     const prompt = memory?.view.export_prompt || "";
     const initial = target === GENERAL || isSteward(target) ? "" : target;
     const bot = select(candidates.map((item) => [item.id, item.name || item.id]), initial, { name: "bot" });
+    const seats = Array.isArray(data?.import_seats) ? data.import_seats : [];
+    const seat = h("select", { name: "seat" });
+    const seatField = field(L("执行工位", "Execution seat"), seat);
+    const seatNote = h("p.s-muted.is-warn.bot-import-seat-note", { hidden: true });
     const raw = h("textarea", { name: "raw_text", maxlength: String(IMPORT_MAX), spellcheck: "false", "aria-label": L("粘贴导出的记忆", "Paste exported memory"), placeholder: L("粘贴导出的记忆", "Paste exported memory") });
     const copy = button(L("一键复制提示词", "Copy prompt"), async () => {
       try {
@@ -611,7 +619,40 @@
         copy.textContent = L("复制失败", "Copy failed");
       }
     }, {}, ".bot-copy-prompt");
-    raw.addEventListener("input", () => { if (open) open.ok.disabled = !raw.value.trim(); });
+    const syncSeatOptions = () => {
+      const selected = botOf(bot.value);
+      const legacyOk = hasValidLegacyBinding(selected);
+      const seatItems = seats.map((item) => [
+        item.id,
+        item.model ? `${item.label || item.id} · ${AN.modelName(item.model)}` : (item.label || item.id),
+      ]);
+      if (legacyOk) {
+        setOptions(seat, [["", L("沿用原绑定（默认）", "Use legacy binding (default)")], ...seatItems], seat.value);
+        seatField.hidden = false;
+        seatNote.hidden = true;
+      } else if (seatItems.length) {
+        setOptions(seat, seatItems, seat.value);
+        seatField.hidden = false;
+        seatNote.hidden = true;
+      } else {
+        setOptions(seat, [], "");
+        seatField.hidden = true;
+        seatNote.textContent = L(
+          "该员工未绑定有效独立环境，且当前没有可用的本地工位；请先在工位设置中配置支持独立环境的本地工位。",
+          "This specialist has no active legacy binding and no local seat is configured; configure a local seat first.",
+        );
+        seatNote.hidden = false;
+      }
+      updateReady();
+    };
+    const updateReady = () => {
+      const selected = botOf(bot.value);
+      const canRun = hasValidLegacyBinding(selected) || Boolean(seat.value);
+      if (open) open.ok.disabled = !raw.value.trim() || !canRun;
+    };
+    bot.addEventListener("change", syncSeatOptions);
+    seat.addEventListener("change", updateReady);
+    raw.addEventListener("input", updateReady);
     openDialog({
       title: L("导入记忆", "Import memory"),
       body: [
@@ -619,14 +660,19 @@
         h("div", {}, copy),
         raw,
         field("Bot", bot),
+        seatField,
+        seatNote,
       ],
       confirm: L("开始导入", "Import"),
       submit: async () => {
-        await AN.post("/app/bots/memory/import", { bot: bot.value, raw_text: raw.value });
+        const body = { bot: bot.value, raw_text: raw.value };
+        if (seat.value) body.seat = seat.value;
+        await AN.post("/app/bots/memory/import", body);
         await showMemory(bot.value);
         say(L("导入已开始", "Import started"));
       },
-    }).ok.disabled = true;
+    });
+    syncSeatOptions();
   }
 
   window.AgentNaveBotsSettings = {

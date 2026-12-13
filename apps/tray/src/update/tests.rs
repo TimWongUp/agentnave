@@ -521,3 +521,39 @@ fn heartbeat_concurrency_never_reverts_epoch_upgraded_or_clear() {
     thread::sleep(Duration::from_millis(20));
     assert!(guard::read_active(root).is_none());
 }
+
+#[test]
+fn format_upgrade_and_update_preflight_are_mutually_exclusive_and_lease_scoped() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    // 1. Active format upgrade blocks update preflight and cannot be cleared by another lease.
+    let fmt_guard = guard::enter_format_upgrade(root, "1.19.1").unwrap();
+    assert_eq!(fmt_guard.owner.as_deref(), Some("bots_v2_upgrade"));
+    let err = guard::enter_preflight(root, "1.20.0", "1.19.1").unwrap_err();
+    assert!(err.contains("bots.json"));
+    assert!(!guard::clear_owned(root, Some("wrong-lease")));
+    assert!(guard::advance_epoch_owned(root, Some("wrong-lease")).is_err());
+    assert_eq!(
+        guard::read_active(root).unwrap().lease_id,
+        fmt_guard.lease_id
+    );
+    assert!(guard::clear_owned(root, fmt_guard.lease_id.as_deref()));
+    assert!(guard::read_active(root).is_none());
+
+    // 2. Active update preflight blocks format upgrade and cannot be cleared by another lease.
+    let (upd_guard, was_upgraded) = guard::enter_preflight(root, "1.20.0", "1.19.1").unwrap();
+    assert!(!was_upgraded);
+    assert!(guard::enter_format_upgrade(root, "1.19.1").is_err());
+    assert!(!guard::clear_owned(root, Some("other-lease")));
+    assert!(guard::read_active(root).is_some());
+    assert!(guard::clear_owned(root, upd_guard.lease_id.as_deref()));
+    assert!(guard::read_active(root).is_none());
+
+    // 3. `clear_owned` never clears a persisted `service_upgraded` guard even with its own lease.
+    let upgraded = guard::mark_service_upgraded(root, "1.20.0", "1.19.1").unwrap();
+    assert!(guard::enter_format_upgrade(root, "1.19.1").is_err());
+    assert!(!guard::clear_owned(root, upgraded.lease_id.as_deref()));
+    assert!(guard::read_active(root).is_some_and(|g| g.is_service_upgraded()));
+    guard::clear(root);
+}
