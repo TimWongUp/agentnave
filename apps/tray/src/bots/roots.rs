@@ -432,6 +432,19 @@ pub(super) fn check_current_root(
         .map_err(|err| conflict(format!("{err}；请在托盘把员工根目录切换到合适的空目录")))
 }
 
+/// Whether `bot` lives inside `source`: either it has no explicit absolute `legacy_dir`, or its
+/// `legacy_dir` names or overlaps `source` (including `<source>/<id>`).
+fn bot_in_source(bot: &super::BotConfig, source: &Path) -> bool {
+    let Some(raw) = bot.legacy_dir.as_deref() else {
+        return true;
+    };
+    if !absolute(raw) {
+        return true;
+    }
+    let dir = Path::new(raw);
+    dirs_same(dir, &store::bot_home(source, &bot.id)) || dirs_overlap(dir, source)
+}
+
 /// Check the root being moved from. `Ok(true)`: a plain folder to copy. `Ok(false)`: absent,
 /// allowed only when no employee lives in it. A link, a non-folder, an unreadable or missing
 /// root that still holds employees stops the move, so no asset is left behind.
@@ -449,11 +462,7 @@ fn check_source(home: &Path, file: &BotsFile, source: &Path) -> Result<bool, Sto
         }
         Ok(_) => Err(stop("是符号链接或不是普通目录".into())),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            match file
-                .bots
-                .iter()
-                .find(|bot| !bot.legacy_dir.as_deref().is_some_and(absolute))
-            {
+            match file.bots.iter().find(|bot| bot_in_source(bot, source)) {
                 Some(bot) => Err(stop(format!(
                     "不存在（可能未挂载），员工 `{}` 在其中",
                     bot.id
@@ -489,6 +498,7 @@ pub(super) fn begin<'a>(
         return Err(conflict(error));
     }
     let source = file.bots_root(home);
+    let mut create_source = false;
     let (root, root_raw) = match target {
         Some(raw) => (check_target(data_root, home, file, raw.trim())?, raw.trim()),
         None => {
@@ -496,20 +506,20 @@ pub(super) fn begin<'a>(
                 .to_str()
                 .ok_or_else(|| StoreError::bad_request("员工根目录路径含无法保存的字符"))?;
             check_root_clear(data_root, home, &source, raw).map_err(conflict)?;
-            if source == store::default_bots_root_in(home)
-                && matches!(
-                    fs::symlink_metadata(&source),
-                    Err(ref err) if err.kind() == std::io::ErrorKind::NotFound
-                )
-            {
-                create_private_dir(&source)
-                    .map_err(|err| StoreError::internal(format!("无法创建员工根目录：{err}")))?;
-            }
-            if !plain_dir(&source) {
-                return Err(conflict(format!(
-                    "员工根目录 {} 不存在或不是普通目录",
-                    source.display()
-                )));
+            match fs::symlink_metadata(&source) {
+                Ok(meta) if meta.is_dir() && store::plain_entry(&meta) => {}
+                Err(ref err)
+                    if err.kind() == std::io::ErrorKind::NotFound
+                        && source == store::default_bots_root_in(home) =>
+                {
+                    create_source = true;
+                }
+                _ => {
+                    return Err(conflict(format!(
+                        "员工根目录 {} 不存在或不是普通目录",
+                        source.display()
+                    )));
+                }
             }
             check_no_escaping_symlinks(&source, home, &source).map_err(StoreError::bad_request)?;
             (source.clone(), raw)
@@ -541,15 +551,15 @@ pub(super) fn begin<'a>(
         }
         let in_source = store::bot_home(&source, &bot.id);
         let dest = store::bot_home(&root, &bot.id);
-        if dirs_same(dir, &in_source) {
-            continue;
-        }
         if !plain_dir(dir) {
             return Err(conflict(format!(
                 "员工 `{}` 的旧目录 {} 不存在或不是普通目录；请恢复该目录后重试，原配置未改动",
                 bot.id,
                 dir.display()
             )));
+        }
+        if (!switching || copy_source) && dirs_same(dir, &in_source) {
+            continue;
         }
         if dirs_overlap(dir, &root) {
             return Err(conflict(format!(
@@ -662,6 +672,22 @@ pub(super) fn begin<'a>(
         }
     }
     switch.created = created;
+
+    if create_source {
+        match fs::symlink_metadata(&root) {
+            Err(ref err) if err.kind() == std::io::ErrorKind::NotFound => {
+                create_private_dir(&root)
+                    .map_err(|err| StoreError::internal(format!("无法创建员工根目录：{err}")))?;
+            }
+            Ok(meta) if meta.is_dir() && store::plain_entry(&meta) => {}
+            _ => {
+                return Err(conflict(format!(
+                    "员工根目录 {} 在迁移准备期间发生变化，本次未做任何改动；请重试",
+                    root.display()
+                )));
+            }
+        }
+    }
 
     for (from, to) in &copies {
         if to != &root {
