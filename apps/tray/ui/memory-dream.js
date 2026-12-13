@@ -12,6 +12,7 @@
   let data = null;
   let busy = false;
   let pollTimer = 0;
+  let draft = null; // Pending { provider, account } while waiting for the user to pick a concrete model.
   let timeDraft = null;
   let pendingRender = false;
   let statusBox = null;
@@ -76,28 +77,15 @@
     return providerName(p) + (label ? L(`（${label}）`, ` (${label})`) : "");
   };
 
-  // Matches dream/catalog.rs::model_problem: probe models (exact id) when present, else
-  // members.json clis[provider].models keys, narrowed by exact match against allowed_models.
-  const knownModelsOf = (p) => {
-    const listed = S.detected?.[p]?.models || [];
-    const ids = listed.length
-      ? listed.map((m) => m.id)
-      : Object.keys(S.currentDoc?.clis?.[p]?.models || {});
-    return [...new Set(ids.filter((id) => typeof id === "string" && id.trim()))];
-  };
+  // Matches dream/catalog.rs::model_problem by reusing member-models.js shared catalog helpers.
+  const knownModelsOf = (p) => (S.getAllModelIds ? S.getAllModelIds(p) : []);
   const availableModelsOf = (p) => {
-    const known = knownModelsOf(p);
+    const all = knownModelsOf(p);
     const pool = S.listedPool?.(p);
-    return Array.isArray(pool) ? known.filter((id) => pool.includes(id)) : known;
+    return Array.isArray(pool) ? pool.filter((id) => S.hasModel(p, all, id)) : all;
   };
   const effortLevelsOf = (p, model) => (p && model && S.effortLevels ? S.effortLevels(p, model) : []);
   const nativeEffortOf = (p, model) => (p && model && S.cliEffort ? S.cliEffort(p, model) : null);
-  const preferredModelOf = (p) => {
-    const models = availableModelsOf(p);
-    if (!models.length) return null;
-    const native = S.nativeDefault?.(p)?.model;
-    return (native && models.includes(native)) ? native : models[0];
-  };
 
   function legacySeatEntry(seatId) {
     if (!seatId || !Array.isArray(data?.seats)) return null;
@@ -152,12 +140,12 @@
     }
     const known = knownModelsOf(s.provider);
     const models = availableModelsOf(s.provider);
-    const modelOk = isInstalled(s.provider) && models.includes(s.model);
+    const modelOk = isInstalled(s.provider) && Boolean(S.hasModel?.(s.provider, models, s.model));
     if (isInstalled(s.provider) && !modelOk) {
       const detectErr = S.detected?.[s.provider]?.error;
       if (!known.length && detectErr) {
         issues.push(L(`无法获取「${providerName(s.provider)}」的模型列表：${detectErr}`, `Could not load models for “${providerName(s.provider)}”: ${detectErr}`));
-      } else if (known.includes(s.model)) {
+      } else if (S.hasModel?.(s.provider, known, s.model)) {
         issues.push(L(`模型「${modelText(s.model)}」不在该客户端的可用模型中，未自动替换`, `Model “${modelText(s.model)}” is not in this client’s available models; kept as saved`));
       } else {
         issues.push(L(`模型「${modelText(s.model)}」当前不可用，未自动替换`, `Model “${modelText(s.model)}” is currently unavailable; kept as saved`));
@@ -198,6 +186,7 @@
     try {
       data = await post("/app/memory/dream/settings", buildPayload(change));
       if (Object.hasOwn(change, "time")) timeDraft = null;
+      if (Object.hasOwn(change, "provider") || Object.hasOwn(change, "model")) draft = null;
       say(L("已保存", "Saved"));
     } catch (err) {
       say(err.message || L("保存失败", "Failed to save"), true);
@@ -259,7 +248,7 @@
       if (time.value) void save({ time: time.value });
     });
     time.addEventListener("blur", flushPendingRender);
-    const toggleDisabled = disabled || (!s.enabled && !target.runnable);
+    const toggleDisabled = disabled || (!s.enabled && (!target.runnable || Boolean(draft)));
     return h("div.s-row", {},
       h("span.s-label", {}, label),
       h("div.dream-inline", {}, time,
@@ -269,10 +258,14 @@
   function modelRows(disabled, target) {
     const s = schedule();
     const ready = catalogReady();
-    const currentProvider = s.seat ? null : s.provider;
-    const currentAccount = s.seat ? null : s.account;
-    const currentModel = s.seat ? null : s.model;
-    const currentEffort = s.seat ? null : s.effort;
+    const savedProvider = s.seat ? null : s.provider;
+    const savedAccount = s.seat ? null : s.account;
+    const savedModel = s.seat ? null : s.model;
+    const savedEffort = s.seat ? null : s.effort;
+    const currentProvider = draft ? draft.provider : savedProvider;
+    const currentAccount = draft ? draft.account : savedAccount;
+    const currentModel = draft ? null : savedModel;
+    const currentEffort = draft ? null : savedEffort;
     const shownCli = currentProvider ? cliValue(currentProvider, currentAccount) : "";
 
     const cliOptions = [];
@@ -300,19 +293,19 @@
         : providerName(currentProvider) + (ready && !isInstalled(currentProvider) ? L("（未安装）", " (not installed)") : "");
       cliOptions.push([shownCli, label, ready]);
     }
-    const placeholder = s.seat ? L("改用直选模型", "Choose a model")
+    const placeholder = s.seat && !draft ? L("改用直选模型", "Choose a model")
       : cliOptions.some(([, , off]) => !off) || !ready ? L("请选择客户端", "Choose client")
         : L("没有可用客户端", "No clients available");
     const cliMenu = [["", placeholder], ...cliOptions];
 
     const models = currentProvider ? availableModelsOf(currentProvider) : [];
-    const modelMatched = Boolean(currentProvider && currentModel && models.includes(currentModel));
-    const shownModel = currentModel || "";
+    const matchedModel = currentProvider && currentModel ? S.findModel?.(currentProvider, models, currentModel) : null;
+    const shownModel = matchedModel || currentModel || "";
     const modelOptions = [];
     if (!currentProvider) {
       modelOptions.push(["", "—"]);
     } else {
-      if (currentModel && !modelMatched) {
+      if (currentModel && !matchedModel) {
         const suffix = ready ? L("（不可用）", " (unavailable)") : "";
         modelOptions.push([currentModel, modelText(currentModel) + suffix, ready]);
       } else if (!currentModel) {
@@ -339,34 +332,46 @@
 
     const onPickCli = (value) => {
       if (!value) {
-        return void save({ seat: null, provider: null, account: null, model: null, effort: null, enabled: false });
+        draft = null;
+        if (s.seat || s.provider || s.account || s.model || s.effort || s.enabled) {
+          return void save({ seat: null, provider: null, account: null, model: null, effort: null, enabled: false });
+        }
+        return render();
       }
       const { provider: nextProvider, account: nextAccount } = parseCli(value);
       const nextModels = availableModelsOf(nextProvider);
       if (!nextModels.length) return;
-      const keepModel = nextProvider === currentProvider && currentModel && nextModels.includes(currentModel) ? currentModel : null;
-      const nextModel = keepModel || preferredModelOf(nextProvider);
-      if (!nextModel) return;
-      const nextLevels = effortLevelsOf(nextProvider, nextModel);
-      const nextEffort = keepModel && currentEffort && nextLevels.includes(currentEffort) ? currentEffort : null;
-      void save({ seat: null, provider: nextProvider, account: nextAccount, model: nextModel, effort: nextEffort });
+      // Returning to the saved CLI/account cancels the pending draft without writing.
+      if (!s.seat && nextProvider === savedProvider && nextAccount === savedAccount) {
+        draft = null;
+        return render();
+      }
+      // Switching account on the same CLI keeps an already-valid chosen model and supported effort.
+      if (!s.seat && nextProvider === savedProvider && savedModel && S.hasModel?.(nextProvider, nextModels, savedModel)) {
+        const nextLevels = effortLevelsOf(nextProvider, savedModel);
+        const nextEffort = savedEffort && nextLevels.includes(savedEffort) ? savedEffort : null;
+        return void save({ seat: null, provider: nextProvider, account: nextAccount, model: savedModel, effort: nextEffort });
+      }
+      // Changing CLI enters a pending draft until the user picks a concrete model.
+      draft = { provider: nextProvider, account: nextAccount };
+      render();
     };
 
     const onPickModel = (model) => {
       if (!currentProvider || !model) return;
       const nextLevels = effortLevelsOf(currentProvider, model);
-      const nextEffort = currentEffort && nextLevels.includes(currentEffort) ? currentEffort : null;
+      const nextEffort = !draft && savedEffort && nextLevels.includes(savedEffort) ? savedEffort : null;
       void save({ seat: null, provider: currentProvider, account: currentAccount, model, effort: nextEffort });
     };
 
     const onPickEffort = (effort) => {
-      if (!currentProvider || !currentModel) return;
+      if (draft || !currentProvider || !currentModel) return;
       void save({ seat: null, provider: currentProvider, account: currentAccount, model: currentModel, effort: effort || null });
     };
 
     const cliDisabled = disabled || (!cliOptions.length && !shownCli);
     const modelDisabled = disabled || !currentProvider || (!models.length && !currentModel);
-    const effortDisabled = disabled || !currentProvider || !currentModel || (!levels.length && !currentEffort);
+    const effortDisabled = disabled || Boolean(draft) || !currentProvider || !currentModel || (ready && !target.modelOk) || (!levels.length && !currentEffort);
 
     const rows = [
       h("div.s-row", {},
@@ -377,7 +382,13 @@
           selectBox("dream-effort", L("推理档", "Effort"), currentEffort || "", effortOptions, onPickEffort, effortDisabled),
         )),
     ];
-    if (target.issue) {
+    if (draft) {
+      const hint = s.seat
+        ? L(`请为「${cliDisplay(draft.provider, draft.account)}」选定具体模型后保存（保存前保持原旧工位）`, `Choose a concrete model for “${cliDisplay(draft.provider, draft.account)}” to save (legacy seat kept until saved)`)
+        : L(`请为「${cliDisplay(draft.provider, draft.account)}」选定具体模型后保存`, `Choose a concrete model for “${cliDisplay(draft.provider, draft.account)}” to save`);
+      rows.push(h("div.s-row.dream-note-row", {},
+        h("span.s-muted.dream-note", { role: "status" }, hint)));
+    } else if (target.issue) {
       rows.push(h("div.s-row.dream-note-row", {},
         h("span.dream-note.is-bad", { role: "status" }, target.issue)));
     } else if (target.note) {
@@ -406,7 +417,7 @@
   function runRow(disabled, target) {
     const last = data.last;
     const running = Boolean(data.running);
-    const btn = h("button", { type: "button", disabled: disabled || running || !target.runnable }, L("立即做梦", "Dream now"));
+    const btn = h("button", { type: "button", disabled: disabled || running || Boolean(draft) || !target.runnable }, L("立即做梦", "Dream now"));
     btn.addEventListener("click", () => void runNow());
     return h("div.s-row", {},
       h(`span.s-label.dream-last${last?.error ? ".is-bad" : ""}`, { title: last?.error || "" }, lastText(last)),

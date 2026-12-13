@@ -498,9 +498,27 @@ test("memory-dream configures direct CLI/account/model/effort without any seats 
   assert.match(harness.selects().cli.children[3].textContent, /工作号/);
   assert.match(harness.selects().cli.children[4].textContent, /独立号 · 干净/);
 
-  // Pick claude@work -> saves flat top-level fields with seat: null and effort: null (native default).
+  // Pick claude@work -> enters pending draft without saving an unchosen model.
   harness.selects().cli.value = "claude@work";
   await harness.selects().cli.listeners.change[0]();
+  assert.equal(harness.posts.length, 0);
+  assert.equal(harness.selects().cli.value, "claude@work");
+  assert.equal(harness.selects().model.value, "");
+  assert.equal(harness.selects().model.disabled, false);
+  assert.equal(harness.selects().effort.disabled, true);
+  assert.equal(harness.dreamNowBtn().disabled, true);
+  assert.equal(harness.toggles()[0].disabled, true);
+  assert.match(harness.note().textContent, /选定具体模型后保存/);
+
+  // Refresh/polling while draft is pending preserves the draft.
+  await harness.context.window.AgentNaveMemoryDream.load();
+  assert.equal(harness.selects().cli.value, "claude@work");
+  assert.equal(harness.selects().model.value, "");
+  assert.equal(harness.posts.length, 0);
+
+  // Pick concrete model -> saves once atomically with seat: null and effort: null (native default).
+  harness.selects().model.value = "claude-sonnet-4-6";
+  await harness.selects().model.listeners.change[0]();
   await harness.flush();
   assert.deepEqual(harness.posts.at(-1), {
     path: "/app/memory/dream/settings",
@@ -510,6 +528,7 @@ test("memory-dream configures direct CLI/account/model/effort without any seats 
       prefilter: false,
     },
   });
+  assert.equal(harness.note(), null);
   assert.equal(harness.dreamNowBtn().disabled, false);
   assert.equal(harness.toggles()[0].disabled, false);
 
@@ -528,9 +547,17 @@ test("memory-dream configures direct CLI/account/model/effort without any seats 
     prefilter: false,
   });
 
-  // Switch to codex -> uses native default model gpt-5.4 and effort null (native default).
+  // Switch to codex -> enters pending draft without overwriting saved claude choice until a model is picked.
+  const postsBeforeSwitch = harness.posts.length;
   harness.selects().cli.value = "codex";
   await harness.selects().cli.listeners.change[0]();
+  assert.equal(harness.posts.length, postsBeforeSwitch);
+  assert.equal(harness.selects().model.value, "");
+  assert.equal(harness.dreamNowBtn().disabled, true);
+
+  // Pick gpt-5.4 -> saves codex + gpt-5.4 with effort: null (native default).
+  harness.selects().model.value = "gpt-5.4";
+  await harness.selects().model.listeners.change[0]();
   await harness.flush();
   assert.deepEqual(harness.posts.at(-1).body, {
     version: 1, enabled: false, time: "23:30",
@@ -601,9 +628,17 @@ test("memory-dream keeps legacy seat readable without a seat picker and atomical
     prefilter: true,
   });
 
-  // Re-selecting a direct model atomically clears seat.
+  // Picking codex alone does NOT overwrite legacy seat or start runs until concrete model is chosen.
+  const postsBeforeCli = harness.posts.length;
   harness.selects().cli.value = "codex";
   await harness.selects().cli.listeners.change[0]();
+  assert.equal(harness.posts.length, postsBeforeCli);
+  assert.equal(harness.dreamNowBtn().disabled, true);
+  assert.match(harness.note().textContent, /保持原旧工位/);
+
+  // Picking concrete model atomically removes legacy seat and saves.
+  harness.selects().model.value = "gpt-5.4";
+  await harness.selects().model.listeners.change[0]();
   await harness.flush();
   assert.deepEqual(harness.posts.at(-1).body, {
     version: 1, enabled: true, time: "23:30",
@@ -686,11 +721,11 @@ test("memory-dream warns on unavailable legacy seat or direct choice without sil
   assert.equal(directHarness.dreamNowBtn().disabled, false);
 });
 
-test("memory-dream matches catalog.rs exact model/pool validation and preserves drafts/notes across polling", async () => {
-  // 1. Alias model id (codex/gpt-5.4 when probe lists gpt-5.4) is flagged unavailable so UI never lets an unsaveable alias pass.
+test("memory-dream aligns with catalog.rs alias matching, allows re-picking an expired model, and preserves drafts/notes across polling", async () => {
+  // 1. Alias model id (codex/gpt-5.4 when probe lists gpt-5.4 with alias) matches catalog.rs and member-models.js.
   const aliasHarness = createDreamHarness({
     state: {
-      schedule: { version: 1, enabled: false, time: "23:30", seat: null, provider: "codex", account: null, model: "codex/gpt-5.4", effort: null, prefilter: false },
+      schedule: { version: 1, enabled: false, time: "23:30", seat: null, provider: "codex", account: null, model: "codex/gpt-5.4", effort: "high", prefilter: false },
       seats: [],
       running: false,
       error: null,
@@ -704,11 +739,43 @@ test("memory-dream matches catalog.rs exact model/pool validation and preserves 
     },
   });
   await aliasHarness.context.window.AgentNaveMemoryDream.load();
-  assert.match(aliasHarness.note().textContent, /当前不可用/);
-  assert.equal(aliasHarness.dreamNowBtn().disabled, true);
-  assert.equal(aliasHarness.selects().model.value, "codex/gpt-5.4");
+  assert.equal(aliasHarness.note(), null);
+  assert.equal(aliasHarness.dreamNowBtn().disabled, false);
+  assert.equal(aliasHarness.selects().model.value, "gpt-5.4");
+  assert.equal(aliasHarness.selects().effort.value, "high");
 
-  // 2. Polling while running preserves unavailable item/legacy note, keeps focused select intact, and keeps unfinished time draft.
+  // 2. Expired/unlisted model is flagged, effort stays disabled, and re-picking a valid model recovers cleanly (keeping supported effort).
+  const expiredHarness = createDreamHarness({
+    state: {
+      schedule: { version: 1, enabled: false, time: "23:30", seat: null, provider: "codex", account: null, model: "gpt-old", effort: "high", prefilter: false },
+      seats: [],
+      running: false,
+      error: null,
+      names: {},
+      last: null,
+    },
+    settings: {
+      detected: {
+        codex: { installed: true, models: [{ id: "gpt-5.4", efforts: ["medium", "high"] }] },
+      },
+    },
+  });
+  await expiredHarness.context.window.AgentNaveMemoryDream.load();
+  assert.match(expiredHarness.note().textContent, /当前不可用/);
+  assert.equal(expiredHarness.dreamNowBtn().disabled, true);
+  assert.equal(expiredHarness.selects().effort.disabled, true);
+  expiredHarness.selects().model.value = "gpt-5.4";
+  await expiredHarness.selects().model.listeners.change[0]();
+  await expiredHarness.flush();
+  assert.deepEqual(expiredHarness.posts.at(-1).body, {
+    version: 1, enabled: false, time: "23:30",
+    seat: null, provider: "codex", account: null, model: "gpt-5.4", effort: "high",
+    prefilter: false,
+  });
+  assert.equal(expiredHarness.note(), null);
+  assert.equal(expiredHarness.dreamNowBtn().disabled, false);
+
+  // 3. Polling while running preserves unavailable item/legacy note, keeps focused select intact, and keeps unfinished time draft.
   const pollHarness = createDreamHarness({
     state: {
       schedule: { version: 1, enabled: true, time: "23:30", seat: "seat-a", prefilter: false },
