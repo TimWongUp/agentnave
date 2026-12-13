@@ -589,6 +589,81 @@ fn switch_root_blocks_missing_or_symlink_source_and_allows_legacy_only_source() 
         fs::read_to_string(target.join("beta/PROFILE.md")).unwrap(),
         "外部老员工"
     );
+
+    // Missing default source with no bots at all (legitimate fresh setup): allowed.
+    let empty_target = temp.path().join("empty-target");
+    fs::create_dir_all(&empty_target).unwrap();
+    fs::write(
+        root.join("bots.json"),
+        json!({"version": 2, "bots": []}).to_string(),
+    )
+    .unwrap();
+    store::switch_root(&root, &home, &empty_target.display().to_string(), Some(&q)).unwrap();
+    assert_eq!(read_doc(&root)["version"], 3);
+    assert_eq!(read_doc(&root)["root"], empty_target.display().to_string());
+}
+
+#[cfg(unix)]
+#[test]
+fn explicit_in_source_legacy_dir_is_validated_on_switch_and_inplace_upgrade() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    let default_root = home.join(".agentnave-bots");
+    let alpha_dir = default_root.join("alpha");
+    let service = Service::new(temp.path());
+    let q = service.quiescence();
+    let target = temp.path().join("target");
+    fs::create_dir_all(&target).unwrap();
+    let target_raw = target.display().to_string();
+
+    let v2_explicit = json!({"version": 2, "bots": [legacy("alpha", &alpha_dir)]});
+    fs::write(root.join("bots.json"), v2_explicit.to_string()).unwrap();
+
+    // 1. Source missing + explicit dir == <source>/<id>: both switch and in-place upgrade block
+    //    and neither creates a stray default root.
+    let err = store::switch_root(&root, &home, &target_raw, Some(&q)).unwrap_err();
+    assert_eq!(err.status, 409);
+    assert!(err.message.contains("alpha"), "{}", err.message);
+    assert_eq!(read_doc(&root), v2_explicit);
+    assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+
+    let new_bot = json!({"id": "video", "description": "视频"});
+    let err = store::save_bot_with(&root, &home, &new_bot, Some(&q)).unwrap_err();
+    assert_eq!(err.status, 409);
+    assert!(err.message.contains("alpha"), "{}", err.message);
+    assert!(!default_root.exists());
+    assert_eq!(read_doc(&root), v2_explicit);
+
+    // 2. Source exists, but <source>/<id> is missing or a regular file: both branches still block.
+    fs::create_dir_all(&default_root).unwrap();
+    let err = store::switch_root(&root, &home, &target_raw, Some(&q)).unwrap_err();
+    assert_eq!(err.status, 409);
+    assert!(err.message.contains("alpha"), "{}", err.message);
+    let err = store::save_bot_with(&root, &home, &new_bot, Some(&q)).unwrap_err();
+    assert_eq!(err.status, 409);
+    assert!(err.message.contains("alpha"), "{}", err.message);
+
+    fs::write(&alpha_dir, "not-a-dir").unwrap();
+    let err = store::switch_root(&root, &home, &target_raw, Some(&q)).unwrap_err();
+    assert_eq!(err.status, 409);
+    assert!(err.message.contains("alpha"), "{}", err.message);
+    let err = store::save_bot_with(&root, &home, &new_bot, Some(&q)).unwrap_err();
+    assert_eq!(err.status, 409);
+    assert!(err.message.contains("alpha"), "{}", err.message);
+
+    // 3. Once <source>/<id> is a real plain directory, switch succeeds and copies its assets.
+    fs::remove_file(&alpha_dir).unwrap();
+    fs::create_dir_all(&alpha_dir).unwrap();
+    fs::write(alpha_dir.join("PROFILE.md"), "真实档案").unwrap();
+    store::switch_root(&root, &home, &target_raw, Some(&q)).unwrap();
+    assert_eq!(read_doc(&root)["version"], 3);
+    assert_eq!(
+        fs::read_to_string(target.join("alpha/PROFILE.md")).unwrap(),
+        "真实档案"
+    );
 }
 
 #[cfg(unix)]
