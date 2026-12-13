@@ -529,9 +529,9 @@ fn format_upgrade_and_update_preflight_are_mutually_exclusive_and_lease_scoped()
 
     // 1. Active format upgrade blocks update preflight and cannot be cleared by another lease.
     let fmt_guard = guard::enter_format_upgrade(root, "1.19.1").unwrap();
-    assert_eq!(fmt_guard.owner.as_deref(), Some("bots_v2_upgrade"));
+    assert_eq!(fmt_guard.owner.as_deref(), Some("bots_format_upgrade"));
     let err = guard::enter_preflight(root, "1.20.0", "1.19.1").unwrap_err();
-    assert!(err.contains("bots.json"));
+    assert!(err.contains("专业员工配置"));
     assert!(!guard::clear_owned(root, Some("wrong-lease")));
     assert!(guard::advance_epoch_owned(root, Some("wrong-lease")).is_err());
     assert_eq!(

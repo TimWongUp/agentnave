@@ -38,7 +38,7 @@ Omit credentials, payment card numbers, and any other secrets.";
 
 static WRITING: Mutex<()> = Mutex::new(());
 
-pub(super) fn writing() -> MutexGuard<'static, ()> {
+pub(crate) fn writing() -> MutexGuard<'static, ()> {
     WRITING.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
@@ -93,14 +93,9 @@ pub(crate) fn default_bots_root_in(home: &Path) -> PathBuf {
     home.join(BOTS_ROOT_DIR)
 }
 
-/// A Bot's home under the Bot root, always `~/.agentnave-bots/<id>` (ADR-0152 §1).
+/// A Bot's home under the specialist root: `<root>/<id>` (ADR-0152 §1, ADR-0153).
 pub(crate) fn bot_home(bots_root: &Path, id: &str) -> PathBuf {
     bots_root.join(id)
-}
-
-/// The Bot's home for a user home directory, its legacy `dir` included.
-pub(crate) fn bot_dir(home: &Path, bot: &BotConfig) -> PathBuf {
-    bot.home(&default_bots_root_in(home))
 }
 
 pub(crate) fn plain_entry(meta: &fs::Metadata) -> bool {
@@ -218,15 +213,19 @@ pub(crate) fn dirs_same(a: &Path, b: &Path) -> bool {
     !sa.is_empty() && sa == sb
 }
 
-fn check_no_escaping_symlinks(path: &Path, home: &Path) -> Result<(), String> {
+/// Refuse a Bot home (or the specialist root itself) that is a link or is reached through one.
+pub(crate) fn check_no_escaping_symlinks(
+    path: &Path,
+    home: &Path,
+    bots_root: &Path,
+) -> Result<(), String> {
     if let Ok(meta) = fs::symlink_metadata(path)
         && (!plain_entry(&meta) || !meta.is_dir())
     {
         return Err("Bot 目录不能是符号链接或非目录".into());
     }
-    let bots_root = default_bots_root_in(home);
-    if path.starts_with(&bots_root)
-        && let Ok(meta) = fs::symlink_metadata(&bots_root)
+    if path.starts_with(bots_root)
+        && let Ok(meta) = fs::symlink_metadata(bots_root)
         && (!plain_entry(&meta) || !meta.is_dir())
     {
         return Err("Bot 根目录不能是符号链接".into());
@@ -316,6 +315,7 @@ pub(crate) fn read_bots(root: &Path) -> Result<BotsFile, StoreError> {
         Err(err) if err.kind() == ErrorKind::NotFound => {
             return Ok(BotsFile {
                 version: 1,
+                root: None,
                 steward_enabled: true,
                 bots: Vec::new(),
             });
@@ -775,9 +775,21 @@ pub(crate) fn has_valid_legacy_binding(root: &Path, bot: &BotConfig) -> bool {
 }
 
 pub(crate) fn list_state_with(root: &Path, home: &Path, models_by_provider: Value) -> Value {
-    let (bots_version, bots_list, steward_enabled, bots_error) = match read_bots(root) {
-        Ok(file) => (file.version, file.bots, file.steward_enabled, Value::Null),
-        Err(err) => (1, Vec::new(), true, json!(err.message)),
+    let (bots_version, bots_root, bots_list, steward_enabled, bots_error) = match read_bots(root) {
+        Ok(file) => (
+            file.version,
+            file.bots_root(home),
+            file.bots,
+            file.steward_enabled,
+            Value::Null,
+        ),
+        Err(err) => (
+            1,
+            default_bots_root_in(home),
+            Vec::new(),
+            true,
+            json!(err.message),
+        ),
     };
     let (rooms_list, rooms_error) = match read_rooms(root) {
         Ok(file) => (file.rooms, Value::Null),
@@ -799,7 +811,6 @@ pub(crate) fn list_state_with(root: &Path, home: &Path, models_by_provider: Valu
         .collect();
     let legacy_clean_permissions = crate::memory::clean::legacy_permission_warnings(root, home);
     let import_seats = collect_import_seats(root);
-    let bots_root = default_bots_root_in(home);
     let bots: Vec<Value> = bots_list
         .iter()
         .map(|bot| bot_view(bot, &bots_root))
@@ -821,6 +832,7 @@ pub(crate) fn list_state_with(root: &Path, home: &Path, models_by_provider: Valu
         "preview": crate::PREVIEW,
         "bots_version": bots_version,
         "bots_root": bots_root.display().to_string(),
+        "bots_migration": super::roots::blocking_message(root),
         "steward_enabled": steward_enabled,
         "created_offers": created_offers,
         "bots_error": bots_error,
@@ -1057,23 +1069,25 @@ pub(crate) fn save_bot_with(
     }
 
     let _guard = writing();
+    if let Some(message) = super::roots::blocking_message(root) {
+        return Err(StoreError::conflict(message));
+    }
     let mut file = read_bots(root)?;
-    let existing_pos = match original_id.as_deref() {
-        Some(orig) => {
-            let pos = file
+    let locate = |file: &BotsFile| -> Result<Option<usize>, StoreError> {
+        match original_id.as_deref() {
+            Some(orig) => file
                 .bots
                 .iter()
                 .position(|b| b.id == orig)
-                .ok_or_else(|| StoreError::not_found(format!("找不到 Bot `{orig}`")))?;
-            Some(pos)
-        }
-        None => {
-            if file.bots.iter().any(|b| b.id == id) {
-                return Err(StoreError::conflict(format!("Bot `{id}` 已存在")));
+                .map(Some)
+                .ok_or_else(|| StoreError::not_found(format!("找不到 Bot `{orig}`"))),
+            None if file.bots.iter().any(|b| b.id == id) => {
+                Err(StoreError::conflict(format!("Bot `{id}` 已存在")))
             }
-            None
+            None => Ok(None),
         }
     };
+    let mut existing_pos = locate(&file)?;
 
     let existing = existing_pos.map(|pos| &file.bots[pos]);
     let provider = resolve_patch(provider_patch, existing.and_then(|b| b.provider.as_ref()));
@@ -1110,7 +1124,30 @@ pub(crate) fn save_bot_with(
         }
     }
 
-    let bots_root = default_bots_root_in(home);
+    // ADR-0153: the first save on a v1/v2 file (or on no file yet) moves it to v3 inside a
+    // verified write-quiescence window reusing the update guard, after the tray's own private
+    // service and every live host connection report exactly the version this tray writes. Legacy
+    // `dir` homes are copied into the specialist root first; their folders and the legacy bindings
+    // stay as they were.
+    let mut quiescence_window = None;
+    let mut switch = None;
+    if file.version < super::roots::BOTS_VERSION {
+        quiescence_window = Some(enter_quiescence(root, quiescence)?);
+        // Re-read under quiescence to ensure no external concurrent change or future version.
+        file = read_bots(root)?;
+        existing_pos = locate(&file)?;
+        switch = Some(super::roots::begin(root, home, &mut file, None)?);
+    }
+    // Every tray-side Bot asset write holds the lock the service writes under (a move already
+    // holds it inside `switch`).
+    let _assets = if switch.is_none() {
+        Some(super::roots::AssetsLock::for_write(root)?)
+    } else {
+        None
+    };
+    let existing = existing_pos.map(|pos| &file.bots[pos]);
+
+    let bots_root = file.bots_root(home);
     let legacy_dir = existing
         .and_then(|b| b.legacy_dir.clone())
         .filter(|dir| Path::new(dir).is_absolute());
@@ -1118,7 +1155,7 @@ pub(crate) fn save_bot_with(
         .as_deref()
         .map_or_else(|| bot_home(&bots_root, &id), PathBuf::from);
     let dir_path = dir_buf.as_path();
-    check_no_escaping_symlinks(dir_path, home).map_err(StoreError::bad_request)?;
+    check_no_escaping_symlinks(dir_path, home, &bots_root).map_err(StoreError::bad_request)?;
     if let Some(other) = file.bots.iter().enumerate().find_map(|(idx, other)| {
         (existing_pos != Some(idx) && dirs_overlap(dir_path, &other.home(&bots_root)))
             .then_some(other)
@@ -1153,51 +1190,6 @@ pub(crate) fn save_bot_with(
         team: members,
     };
 
-    let mut preview_bots = file.bots.clone();
-    match existing_pos {
-        Some(pos) => preview_bots[pos] = bot.clone(),
-        None => preview_bots.push(bot.clone()),
-    }
-    let needs_v2_upgrade = file.version == 1 && preview_bots.iter().any(|b| !b.is_v1_compatible());
-
-    // ADR-0153 Phase 2: the first write that upgrades `bots.json` from v1 to v2 must happen
-    // inside a verified write-quiescence window reusing the update guard AND verifying that
-    // every live host connection and the tray's own private service support `bots_version >= 2`.
-    let _upgrade_guard = if needs_v2_upgrade {
-        let Some(q) = quiescence else {
-            return Err(StoreError::conflict(
-                "无法升级 bots.json 到 v2：缺少本机服务能力核验上下文",
-            ));
-        };
-        let guard_state =
-            crate::update::guard::enter_format_upgrade(root, crate::update::INSTALL_VERSION)
-                .map_err(StoreError::conflict)?;
-        let cleanup = FormatUpgradeGuard {
-            root,
-            lease_id: guard_state.lease_id.clone(),
-        };
-        let mut blockers = q
-            .runtime
-            .bots_v2_preflight_blockers(root, q.app_data, q.tool_dirs);
-        blockers.extend(crate::update::guard::preflight_connections_for_bots_v2(
-            root,
-            guard_state.started_ms,
-            q.wait_budget,
-        ));
-        if !blockers.is_empty() {
-            return Err(StoreError::conflict(format!(
-                "无法升级 bots.json 到 v2（需要写入静止窗口且排除不支持 v2 的旧版服务）：{}",
-                format_upgrade_blockers(&blockers)
-            )));
-        }
-        // Re-read under quiescence to ensure no external concurrent change or future version.
-        file = read_bots(root)?;
-        file.version = 2;
-        Some(cleanup)
-    } else {
-        None
-    };
-
     prepare_home(dir_path)?;
     if let Some(text) = persona_text {
         write_persona(dir_path, PERSONA_FILENAME, text)?;
@@ -1222,13 +1214,99 @@ pub(crate) fn save_bot_with(
         }
     }
 
-    match existing_pos.and_then(|_| file.bots.iter().position(|b| b.id == id)) {
+    match existing_pos {
         Some(pos) => file.bots[pos] = bot.clone(),
         None => file.bots.push(bot.clone()),
     }
     save_bots_doc(root, &file)?;
+    if let Some(switch) = switch {
+        switch.commit();
+    }
+    drop(quiescence_window);
 
     Ok(bot_view(&bot, &bots_root))
+}
+
+/// Field order stops the heartbeat before the guard is cleared.
+struct QuiescenceWindow<'a> {
+    _heartbeat: crate::update::guard::GuardHeartbeat,
+    _guard: FormatUpgradeGuard<'a>,
+}
+
+/// The verified write-quiescence window for changing the `bots.json` format or the specialist
+/// root (ADR-0153): the update guard's draining state, kept fresh, plus the tray's private
+/// service and every live host connection idle and reporting exactly the version this tray
+/// writes. Dropping the returned window lifts the guard.
+fn enter_quiescence<'a>(
+    root: &'a Path,
+    quiescence: Option<&UpgradeQuiescence<'_>>,
+) -> Result<QuiescenceWindow<'a>, StoreError> {
+    let version = super::roots::BOTS_VERSION;
+    let Some(q) = quiescence else {
+        return Err(StoreError::conflict(format!(
+            "无法升级到 bots.json v{version}：缺少本机服务能力核验上下文"
+        )));
+    };
+    let guard_state =
+        crate::update::guard::enter_format_upgrade(root, crate::update::INSTALL_VERSION)
+            .map_err(StoreError::conflict)?;
+    let cleanup = FormatUpgradeGuard {
+        root,
+        lease_id: guard_state.lease_id.clone(),
+    };
+    let heartbeat = crate::update::guard::GuardHeartbeat::start_with_lease(
+        root.to_path_buf(),
+        guard_state.lease_id.clone(),
+    );
+    let mut blockers = q
+        .runtime
+        .bots_format_preflight_blockers(root, q.app_data, q.tool_dirs);
+    blockers.extend(crate::update::guard::preflight_connections_for_bots_format(
+        root,
+        guard_state.started_ms,
+        q.wait_budget,
+    ));
+    if !blockers.is_empty() {
+        return Err(StoreError::conflict(format!(
+            "无法升级到 bots.json v{version}（需要写入静止窗口且排除旧版或不明版本的服务）：{}",
+            format_upgrade_blockers(&blockers)
+        )));
+    }
+    Ok(QuiescenceWindow {
+        _heartbeat: heartbeat,
+        _guard: cleanup,
+    })
+}
+
+/// Switch the specialist root to the empty folder `target` (ADR-0153): copy the current root and
+/// any legacy homes there inside the quiescence window, then commit by saving `bots.json` v3.
+/// The old root stays in place and is never treated as the latest copy again.
+pub(crate) fn switch_root(
+    root: &Path,
+    home: &Path,
+    target: &str,
+    quiescence: Option<&UpgradeQuiescence<'_>>,
+) -> Result<Value, StoreError> {
+    let _guard = writing();
+    if let Some(message) = super::roots::blocking_message(root) {
+        return Err(StoreError::conflict(message));
+    }
+    let file = read_bots(root)?;
+    let old_root = file.bots_root(home);
+    // Surface target mistakes before pausing anything.
+    super::roots::check_target_only(root, home, &file, target)?;
+    let window = enter_quiescence(root, quiescence)?;
+    let mut file = read_bots(root)?;
+    let switch = super::roots::begin(root, home, &mut file, Some(target))?;
+    save_bots_doc(root, &file)?;
+    switch.commit();
+    drop(window);
+    Ok(json!({
+        "ok": true,
+        "root": file.bots_root(home).display().to_string(),
+        "old_root": old_root.display().to_string(),
+        "bots_version": file.version,
+    }))
 }
 
 /// Create the Bot's home folder safely.
@@ -1266,6 +1344,10 @@ pub(crate) fn delete_bot(
         ));
     }
     let _guard = writing();
+    if let Some(message) = super::roots::blocking_message(root) {
+        return Err(StoreError::conflict(message));
+    }
+    let _assets = super::roots::AssetsLock::for_write(root)?;
     let mut file = read_bots(root)?;
     let pos = file
         .bots
@@ -1277,8 +1359,8 @@ pub(crate) fn delete_bot(
     team::forget(&mut file.bots, id);
     save_bots_doc(root, &file)?;
 
-    // A legacy `dir` lies outside `~/.agentnave-bots` and is never deleted.
-    let bots_root = default_bots_root_in(home);
+    // A legacy `dir` lies outside the specialist root and is never deleted.
+    let bots_root = file.bots_root(home);
     if remove_dir
         && removed.legacy_dir.is_none()
         && let Some(target) = deletable_bot_dir(&bots_root, &removed.id)
@@ -1302,6 +1384,21 @@ pub(crate) fn find_bot(root: &Path, bot_id: &str) -> Result<BotConfig, StoreErro
         .ok_or_else(|| StoreError::not_found(format!("找不到 Bot `{bot_id}`")))
 }
 
+/// A Bot and the specialist root its file names, read together.
+fn find_bot_and_root(
+    root: &Path,
+    home: &Path,
+    bot_id: &str,
+) -> Result<(BotConfig, PathBuf), StoreError> {
+    let file = read_bots(root)?;
+    let bots_root = file.bots_root(home);
+    file.bots
+        .into_iter()
+        .find(|b| b.id == bot_id)
+        .map(|bot| (bot, bots_root))
+        .ok_or_else(|| StoreError::not_found(format!("找不到 Bot `{bot_id}`")))
+}
+
 pub(crate) fn read_memory_overview(
     root: &Path,
     home: &Path,
@@ -1311,9 +1408,9 @@ pub(crate) fn read_memory_overview(
     if bot_id.is_empty() {
         return Err(StoreError::bad_request("缺少 bot 参数"));
     }
-    let bot = find_bot(root, bot_id)?;
-    let target_dir = bot_dir(home, &bot);
-    check_no_escaping_symlinks(&target_dir, home).map_err(StoreError::bad_request)?;
+    let (bot, bots_root) = find_bot_and_root(root, home, bot_id)?;
+    let target_dir = bot.home(&bots_root);
+    check_no_escaping_symlinks(&target_dir, home, &bots_root).map_err(StoreError::bad_request)?;
     let profile_raw = read_regular_bytes(&target_dir, &["PROFILE.md"]).unwrap_or_default();
     Ok(json!({
         "bot": bot.id,
@@ -1338,14 +1435,14 @@ pub(crate) fn recall_local(
     if bot_id.is_empty() {
         return Err(StoreError::bad_request("缺少 bot 参数"));
     }
-    let bot = find_bot(root, bot_id)?;
+    let (bot, bots_root) = find_bot_and_root(root, home, bot_id)?;
     let capped = limit.clamp(1, MAX_RECALL_LIMIT);
     let words: Vec<String> = query.split_whitespace().map(|w| w.to_lowercase()).collect();
     if words.is_empty() || limit == 0 {
         return Ok(Vec::new());
     }
-    let private = bot_dir(home, &bot);
-    check_no_escaping_symlinks(&private, home).map_err(StoreError::bad_request)?;
+    let private = bot.home(&bots_root);
+    check_no_escaping_symlinks(&private, home, &bots_root).map_err(StoreError::bad_request)?;
     let mut matches: Vec<(String, Value)> = Vec::new();
     for path in log_paths(&private).into_iter().rev() {
         let Ok(content) = fs::read_to_string(&path) else {
