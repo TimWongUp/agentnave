@@ -1,77 +1,21 @@
 "use strict";
-// Terminals in the office (ADR-0103), laid out after herdr: a project's "+" starts a new agent, an
-// installed CLI in the project's folder. Its CLI is a boss; once it dispatches, its workspace is
-// listed as usual and the conversation column can show the terminal instead of the messages.
-// Until then the agent is listed on its own, its terminal in that column.
+// Terminals in the office (ADR-0103), laid out after herdr. Since ADR-0153 the App no longer starts,
+// resumes or hands chats over to a CLI here: chats live in the host. What remains shows a terminal
+// still listed by the App and lets it be ended or closed.
 const ChatTerminal = (() => {
   const { h, L } = AN;
   const PREFIX = "term-";
-  // CLIs whose ended terminal can continue its chat (the App's cli_args).
-  const RESUMES = new Set(["claude", "codex", "grok", "antigravity"]);
   const t = {
     list: [],
     listGen: 0,
-    clis: null,
-    cwd: null,
     since: new Map(), // terminal id -> when the office first saw it, to order the list
     terminal: new Map(), // workspace -> whether its column shows the terminal
     frames: new Map(), // terminal id -> its frame, kept so the screen survives switching
     shown: null,
     openOnce: null,
   };
-  const TERM_FONT = '13px "SF Mono", Menlo, Monaco, Consolas, "Noto Sans Mono CJK SC", monospace';
-  const CELL_HEIGHT = Math.ceil(13 * 1.3);
-  const PAD_X = 24;
-  const PAD_Y = 24;
-  const RULER_W = 14;
-  let cachedCellWidth = 0;
-  function cellWidth() {
-    if (cachedCellWidth > 0) return cachedCellWidth;
-    try {
-      const ctx = typeof document !== "undefined" ? document.createElement?.("canvas")?.getContext?.("2d") : null;
-      if (ctx) {
-        ctx.font = TERM_FONT;
-        const w = ctx.measureText("W").width;
-        if (w > 0) return (cachedCellWidth = w);
-      }
-    } catch { /* canvas unavailable in non-DOM tests */ }
-    return 7.8;
-  }
-  function storedNumber(key) {
-    try { return Number(localStorage.getItem(key)) || 0; } catch { return 0; }
-  }
-  function measureSize() {
-    if (typeof window === "undefined" || typeof document === "undefined") return { cols: 100, rows: 30 };
-    const vw = window.innerWidth || document.documentElement?.clientWidth || 0;
-    const vh = window.innerHeight || document.documentElement?.clientHeight || 0;
-    let width = box?.clientWidth > 0 && el.drawer?.classList?.contains?.("has-term") ? box.clientWidth : 0;
-    if (!width && vw > 0) {
-      if (vw <= 760) width = vw;
-      else if (vw <= 920) width = Math.min(760, vw - 64);
-      else if (vw <= 1100) width = Math.min(660, vw - 64 - 360);
-      else {
-        const appW = el.app?.getBoundingClientRect?.().width || vw;
-        const sideW = state.sideCollapsed ? 0 : (el.app?.querySelector?.(".side")?.getBoundingClientRect?.().width || 248);
-        const share = storedNumber("agentnave.office.conv.term");
-        const desired = share > 0 ? Math.max(300, share * appW) : 684;
-        width = Math.min(desired, appW - sideW - 350);
-      }
-    }
-    let height = box?.clientHeight > 0 ? box.clientHeight : 0;
-    if (!height) {
-      const appH = el.app?.clientHeight || (vh > 48 ? vh - 48 : 0);
-      const headH = el.drawer?.querySelector?.(".conv-head")?.offsetHeight || 57;
-      if (appH > headH) height = appH - headH;
-    }
-    if (width <= PAD_X + RULER_W || height <= PAD_Y) return { cols: 100, rows: 30 };
-    const cols = Math.max(20, Math.min(500, Math.floor((width - PAD_X - RULER_W) / cellWidth())));
-    const rows = Math.max(5, Math.min(200, Math.floor((height - PAD_Y) / CELL_HEIGHT)));
-    return { cols, rows };
-  }
   const act = (path, body = "{}") =>
     fetch(path, { method: "POST", headers: { "X-AgentNave-Action": "1", "Content-Type": "application/json" }, body });
-  // Grok paints its own background, so it starts in the theme the App shows.
-  const light = () => document.documentElement.dataset.theme === "light";
   const folder = (p) => (p || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || p || "";
   const byId = (id) => t.list.find((x) => x.id === id);
   const pendingId = (group) => {
@@ -94,7 +38,6 @@ const ChatTerminal = (() => {
     if (gen !== t.listGen) return;
     const processes = new Map(t.list.map((x) => [x.id, x.started]));
     t.list = current.sessions;
-    t.cwd = current.cwd;
     const now = new Date().toISOString();
     for (const x of t.list) if (!t.since.has(x.id)) t.since.set(x.id, now);
     // a frame stops reading once its process has ended, so one started in the same row needs its own
@@ -176,87 +119,11 @@ const ChatTerminal = (() => {
     return group;
   }
 
-  // ---------------------------------------------------------------- new agents
-  async function clis() {
-    if (!t.clis) t.clis = (await AN.load("/app/terminal/clis")).clis;
-    return t.clis;
-  }
-  // Pick a CLI to start in `cwd`, or in a folder picked first when there is none.
-  async function newAgent(e, cwd, workspace = null) {
-    const position = { clientX: e.clientX, clientY: e.clientY, preventDefault() {}, stopPropagation() {} };
-    e.preventDefault();
-    e.stopPropagation();
-    const found = (await clis().catch(() => [])).filter(({ provider }) => !workspace || ["claude", "codex"].includes(provider));
-    if (!found.length) {
-      Actions.openMenu(position, [{ label: L("没有检测到已安装的 CLI", "No installed CLI found"), run() {} }]);
-      return;
-    }
-    // A CLI with named accounts offers each as its own entry after the default one.
-    Actions.openMenu(
-      position,
-      found.flatMap(({ provider, accounts }) => [
-        { label: h("span.ctx-cli", {}, AN.hostTile(provider), AN.cliName(provider)), run: () => workspace ? handover(workspace, provider) : start(provider, cwd) },
-        ...(accounts || []).map((account) => ({
-          label: h("span.ctx-cli", {}, AN.hostTile(provider), L(`${AN.cliName(provider)}（${account.label}）`, `${AN.cliName(provider)} (${account.label})`)),
-          run: () => workspace ? handover(workspace, provider, account.id) : start(provider, cwd, account.id),
-        })),
-      ]),
-    );
-  }
   // A failed request says why, as the office's other actions do.
   async function reply(response) {
     const result = await response.json().catch(() => ({}));
     if (!response.ok) Actions.say(result.error || L("操作失败", "Failed"), true);
     return response.ok ? result : null;
-  }
-  async function start(provider, cwd, account) {
-    try {
-      if (!cwd) {
-        const picked = await reply(await act("/app/terminal/pick"));
-        cwd = picked?.cwd;
-        if (!cwd) return;
-      }
-      const { cols, rows } = measureSize();
-      const result = await reply(await act("/app/terminal/start", JSON.stringify({ provider, account, cwd, cols, rows, light: light() })));
-      if (!result) return;
-      t.openOnce = PREFIX + result.session.id;
-      await refresh();
-      go(`/chat/${PREFIX}${result.session.id}`);
-    } catch (error) {
-      Actions.say(String(error?.message || error), true);
-    }
-  }
-  async function handover(workspace, provider, account) {
-    try {
-      const { cols, rows } = measureSize();
-      const result = await reply(await act("/app/terminal/handover", JSON.stringify({ workspace, provider, account, cols, rows, light: light() })));
-      if (!result) return;
-      t.openOnce = PREFIX + result.session.id;
-      await refresh();
-      go(`/chat/${PREFIX}${result.session.id}`);
-    } catch (error) {
-      Actions.say(String(error?.message || error), true);
-    }
-  }
-
-  // The "+" on a project's header in the list; "other" has no folder, so one is picked. A
-  // project's key is its whole path; the path it shows may be shortened.
-  function headAction(rec) {
-    if (!rec.add) {
-      rec.add = h("span.gl-grp-add", { role: "button", tabindex: "0" }, "+");
-      const run = (e) => newAgent(e, rec.section?.other ? null : rec.section?.key);
-      rec.add.addEventListener("click", run);
-      rec.add.addEventListener("keydown", (e) => {
-        const tag = String(e.target?.tagName || "").toUpperCase();
-        if (e.target?.isContentEditable || tag === "TEXTAREA" || tag === "INPUT" || tag === "SELECT") return;
-        if (e.key === "Enter" || e.key === " ") run(e);
-      });
-      rec.el.append(rec.add);
-    }
-    const label = L("在这个项目里新开 agent", "New agent in this project");
-    rec.add.hidden = !!rec.section?.pinned;
-    rec.add.title = label;
-    rec.add.setAttribute("aria-label", label);
   }
 
   // ---------------------------------------------------------------- the list
@@ -279,7 +146,6 @@ const ChatTerminal = (() => {
     ]);
     return true;
   }
-  const canResume = (x) => Boolean(x?.workspaces?.length && RESUMES.has(x.provider));
   function hasRunningMembers(x) {
     const ws = x?.workspaces?.at(-1);
     if (!ws) return false;
@@ -294,7 +160,6 @@ const ChatTerminal = (() => {
     if (x && x.exit != null) return true;
 
     const running = x ? hasRunningMembers(x) : false;
-    const resumable = x && canResume(x);
 
     const reasons = [];
     if (x) {
@@ -303,10 +168,10 @@ const ChatTerminal = (() => {
           "这个新 agent 还没有派过活，结束终端后不能在 App 里续接这段对话。",
           "This new agent has not dispatched any work yet; ending the terminal means it cannot be resumed from the App.",
         )));
-      } else if (!resumable) {
+      } else {
         reasons.push(h("p.act-note", {}, L(
-          `App 暂不支持在终端里续接 ${AN.cliName(x.provider)} 的对话，结束后无法从这里接回。`,
-          `The App cannot resume ${AN.cliName(x.provider)} conversations yet; once ended, it cannot be resumed here.`,
+          "App 不再在内嵌终端里新开或续接聊天，结束后请在宿主里继续这段对话。",
+          "The App no longer starts or resumes chats in its terminal; once ended, carry on in your host.",
         )));
       }
       if (running) {
@@ -329,38 +194,6 @@ const ChatTerminal = (() => {
     });
     return answer?.value === "stop";
   }
-  async function confirmElsewhere(elsewhere) {
-    const appName = elsewhere.app || L("另一个程序", "another app");
-    const statusWord = elsewhere.paused ? L("已暂停", "paused") : L("运行中", "running");
-    const answer = await Actions.ask({
-      title: L("这段聊天正在别处打开", "This chat is open elsewhere"),
-      body: [
-        h("p.act-note", {}, L(`这段聊天当前正在 ${appName} 中打开（${statusWord}）。`, `This chat is currently open in ${appName} (${statusWord}).`)),
-        h("p.act-note.warn", {}, L("如果原处恢复或继续运行，两边同时操作会发生冲突。", "If the original session resumes or continues, both sides will conflict.")),
-      ],
-      buttons: [
-        { label: L("取消", "Cancel") },
-        { label: L("仍然续接", "Continue anyway"), primary: true, value: "confirm" },
-      ],
-    });
-    return answer?.value === "confirm";
-  }
-  async function postAttach(basePath) {
-    const { cols, rows } = measureSize();
-    const url = `${basePath}&light=${Number(light())}&cols=${cols}&rows=${rows}`;
-    let response = await act(url, "");
-    if (response.status === 409) {
-      const data = await response.json().catch(() => ({}));
-      if (data.elsewhere) {
-        if (!(await confirmElsewhere(data.elsewhere))) return null;
-        response = await act(`${url}&confirm=1`, "");
-      } else {
-        Actions.say(data.error || L("操作失败", "Failed"), true);
-        return null;
-      }
-    }
-    return await reply(response);
-  }
   async function close(id) {
     const closing = byId(id);
     if (closing && !(await confirmStop(closing))) return;
@@ -368,26 +201,6 @@ const ChatTerminal = (() => {
     const shownPending = pendingId(state.selected) === id;
     await refresh();
     if (shownPending) return go("/chat/", true);
-    refreshOffice();
-  }
-  // Continues the chat an ended terminal was the boss of, or starts its CLI afresh, in its place.
-  async function restart(id) {
-    const result = await postAttach(`/app/terminal/restart?session=${id}`);
-    if (!result) return;
-    await refresh();
-    if (state.loaded) t.terminal.set(state.loaded, true);
-    if (pendingId(state.selected) === id) {
-      t.openOnce = PREFIX + result.session.id;
-      return go(`/chat/${PREFIX}${result.session.id}`);
-    }
-    refreshOffice();
-  }
-  // Continues a workspace's chat in a new terminal, in the folder it ran in.
-  async function resume(group) {
-    const result = await postAttach(`/app/terminal/resume?workspace=${encodeURIComponent(group)}`);
-    if (!result) return;
-    t.terminal.set(group, true);
-    await refresh();
     refreshOffice();
   }
   function refreshOffice() {
@@ -423,11 +236,9 @@ const ChatTerminal = (() => {
   };
   toMessages.addEventListener("click", switchTo(false));
   toTerminal.addEventListener("click", switchTo(true));
-  stopButton.addEventListener("click", (event) => {
+  stopButton.addEventListener("click", () => {
     const x = byId(t.owned);
-    if (t.handover) void newAgent(event, null, t.handover);
-    else if (x) void (x.exit == null ? close(x.id) : restart(x.id));
-    else if (t.resumable) void resume(t.resumable);
+    if (x) void close(x.id);
   });
 
   function frame(id) {
@@ -469,7 +280,7 @@ const ChatTerminal = (() => {
   // whenever the drawer is about something else than the boss.
   function describeControls(x, action) {
     const name = "boss";
-    const bossHost = x?.provider || (t.resumable || t.handover ? state?.chat?.host : null);
+    const bossHost = x?.provider || null;
     const cliText = x ? cliLabel(x) : (bossHost ? AN.cliName(bossHost) : "");
     const who = cliText ? L(`${name}（${cliText}）`, `${name} (${cliText})`) : name;
     const label = action ? L(`${action[0]} ${who}的终端`, `${action[1]} ${who} terminal`) : stopButton.textContent;
@@ -497,16 +308,15 @@ const ChatTerminal = (() => {
     if (el.app?.dataset) el.app.dataset.hasTerm = hasWidth ? "1" : "0";
     el.drawer.classList.toggle("term-mode", !!term);
     modes.hidden = !x;
-    // One place for the terminal's action: end it while it runs, start/resume it once it ended.
+    // One place for the terminal's action: end it while it runs, close it once it ended. Chats
+    // are no longer started, resumed or handed over here (ADR-0153).
     const ended = x?.exit != null;
     t.owned = x?.id ?? null;
-    stopButton.hidden = Boolean(!x && !t.resumable && !t.handover);
+    stopButton.hidden = !x;
     stopButton.disabled = false;
-    stopButton.classList.toggle("start", !x || ended);
-    const resuming = !x || (ended && x.workspaces.length && RESUMES.has(x.provider));
-    const btnLabel = t.handover ? L("转交到终端", "Hand over to terminal") : resuming ? L("续接", "Resume") : ended ? L("启动", "Start") : L("结束终端", "End terminal");
-    setText(stopButton, btnLabel);
-    const action = t.handover ? null : resuming ? ["续接", "Resume"] : ended ? ["启动", "Start"] : ["结束", "End"];
+    stopButton.classList.remove("start");
+    setText(stopButton, ended ? L("关闭终端", "Close terminal") : L("结束终端", "End terminal"));
+    const action = ended ? ["关闭", "Close"] : ["结束", "End"];
     describeControls(x, action);
     setAttr(toMessages, "aria-pressed", term ? "false" : "true");
     setAttr(toTerminal, "aria-pressed", term ? "true" : "false");
@@ -550,8 +360,6 @@ const ChatTerminal = (() => {
   // were asked for.
   function column(group, host, app) {
     const view = stateFor(group);
-    t.handover = (!view.x || view.x.exit != null) && ["claude-desktop", "antigravity-desktop"].includes(app) ? group : null;
-    t.resumable = !view.x && !t.handover && RESUMES.has(host) ? group : null;
     show(view.x, view.on, group, view);
   }
   function consumeOpen(group) {
@@ -620,8 +428,8 @@ const ChatTerminal = (() => {
   });
 
   return {
-    refresh, all: () => t.list, pending, terminalOf, follow, pendingId, headAction, decorate,
-    menu, prepare, column, office, readMessages, newAgent, clis, start, consumeOpen, hasTerminal,
+    refresh, all: () => t.list, pending, terminalOf, follow, pendingId, decorate,
+    menu, prepare, column, office, readMessages, consumeOpen, hasTerminal,
     displayState, bossOpensTerminal, bossActivity, running, showing, workspaceTerminalOf,
     openBoss, focusFrame, close,
   };
