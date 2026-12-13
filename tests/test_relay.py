@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from fake_cli import CLAUDE_OVER_PRINT
@@ -316,7 +316,7 @@ def test_relay_observes_delivered_interfaces_across_updates_and_reconnects(
         assert not dead.exists() and alive.exists()
         alive.unlink()
         assert initial["runtime_tools_hash"] == initial["host_tools_hash"]
-        assert set(initial) == {
+        expected_keys: set[str] = {
             "version",
             "host",
             "host_app",
@@ -324,7 +324,31 @@ def test_relay_observes_delivered_interfaces_across_updates_and_reconnects(
             "runtime_version",
             "runtime_tools_hash",
             "host_tools_hash",
-        } | ({"dispatched"} if dispatched else set())
+        }
+        if dispatched:
+            expected_keys.add("dispatched")
+
+        def _assert_activity_shape(record: dict[str, Any]) -> None:
+            if "activity" not in record:
+                return
+            raw_activity = record["activity"]
+            assert isinstance(raw_activity, dict)
+            activity = cast(dict[str, Any], raw_activity)
+            assert set(activity) == {
+                "verified",
+                "restart_safe",
+                "in_flight",
+                "blockers",
+                "checked_ms",
+            }
+            assert isinstance(activity["verified"], bool)
+            assert isinstance(activity["restart_safe"], bool)
+            assert isinstance(activity["in_flight"], int) and activity["in_flight"] >= 0
+            assert isinstance(activity["blockers"], list)
+            assert isinstance(activity["checked_ms"], int) and activity["checked_ms"] > 0
+
+        assert set(initial) - {"activity"} == expected_keys
+        _assert_activity_shape(initial)
         assert initial["host_app"] == "codex@work"
         if dispatched:
             assert initial["dispatched"] is True
@@ -337,7 +361,11 @@ def test_relay_observes_delivered_interfaces_across_updates_and_reconnects(
         assert path.stat().st_mtime_ns > 0
         path.unlink()
         host.relay._publish_connection()  # pyright: ignore[reportPrivateUsage]
-        assert json.loads(path.read_bytes()) == initial
+        rewritten = json.loads(path.read_bytes())
+        _assert_activity_shape(rewritten)
+        assert {k: v for k, v in rewritten.items() if k != "activity"} == {
+            k: v for k, v in initial.items() if k != "activity"
+        }
 
         first = host.pid()
         host.install("1.1")
