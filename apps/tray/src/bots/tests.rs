@@ -1,9 +1,10 @@
 use super::client::BotRuntime;
 use super::request::{RequestContext, request_with};
 use super::store::{self, IMPORT_EXPORT_PROMPT};
+use super::validate;
 use serde_json::{Value, json};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::time::{Duration, Instant};
 
@@ -58,6 +59,7 @@ fn test_ctx<'a>(root: &'a Path, home: &Path, runtime: &'a BotRuntime) -> Request
             "codex": [{"id": "o3", "label": "o3"}],
             "antigravity": []
         })),
+        picker: None,
     }
 }
 
@@ -2804,4 +2806,479 @@ log(f"eof_clean_exit:{{os.getpid()}}")
     );
 
     runtime.shutdown_now();
+}
+
+struct FakeSkillPicker {
+    root_result: Result<Option<PathBuf>, String>,
+    files_result: Result<Vec<PathBuf>, String>,
+}
+
+impl super::request::SkillPicker for FakeSkillPicker {
+    fn pick_root(&self) -> Result<Option<PathBuf>, String> {
+        self.root_result.clone()
+    }
+
+    fn pick_files(
+        &self,
+        _initial_dir: Option<&Path>,
+        _multiple: bool,
+    ) -> Result<Vec<PathBuf>, String> {
+        self.files_result.clone()
+    }
+}
+
+#[test]
+fn phase3_skills_schema_validation_v1_rejection_and_structural_rules() {
+    // v1 must reject skills (both non-empty and empty).
+    let v1_nonempty = json!({
+        "version": 1,
+        "bots": [{
+            "id": "editor",
+            "description": "剪辑",
+            "provider": "claude",
+            "account": "c1",
+            "model": "sonnet",
+            "skills": [{ "root": "/lib/a", "path": "video/edit/SKILL.md" }]
+        }]
+    });
+    assert!(validate(&v1_nonempty.to_string()).is_err());
+
+    let v1_empty = json!({
+        "version": 1,
+        "bots": [{
+            "id": "editor",
+            "description": "剪辑",
+            "provider": "claude",
+            "account": "c1",
+            "model": "sonnet",
+            "skills": []
+        }]
+    });
+    assert!(validate(&v1_empty.to_string()).is_err());
+
+    // v2 accepts skills from multiple libraries, including cross-OS / nonexistent roots.
+    let v2_ok = json!({
+        "version": 2,
+        "bots": [{
+            "id": "editor",
+            "description": "剪辑",
+            "skills": [
+                { "root": "/Users/tim/lib-a", "path": "video/edit/SKILL.md" },
+                { "root": "C:\\Users\\tim\\lib-b", "path": "SKILL.md" }
+            ]
+        }]
+    });
+    assert!(validate(&v2_ok.to_string()).is_ok());
+
+    // Reject directory traversal, absolute/relative confusion, backslashes, non-SKILL.md, unknown fields, duplicates.
+    let bad_cases = [
+        json!([{ "root": "relative/lib", "path": "video/SKILL.md" }]),
+        json!([{ "root": "/lib/../escape", "path": "video/SKILL.md" }]),
+        json!([{ "root": "/lib/a", "path": "/abs/SKILL.md" }]),
+        json!([{ "root": "/lib/a", "path": "C:/win/SKILL.md" }]),
+        json!([{ "root": "/lib/a", "path": "C:drive/SKILL.md" }]),
+        json!([{ "root": "/lib/a", "path": "video\\edit\\SKILL.md" }]),
+        json!([{ "root": "/lib/a", "path": "../escape/SKILL.md" }]),
+        json!([{ "root": "/lib/a", "path": "video/../edit/SKILL.md" }]),
+        json!([{ "root": "/lib/a", "path": "./SKILL.md" }]),
+        json!([{ "root": "/lib/a", "path": "video//SKILL.md" }]),
+        json!([{ "root": "/lib/a", "path": "video/edit/README.md" }]),
+        json!([{ "root": "/lib/a", "path": "video/edit/skill.md" }]),
+        json!([{ "root": "/lib/a", "path": "video/edit/SKILL.md", "extra": true }]),
+        json!([
+            { "root": "/lib/a", "path": "video/SKILL.md" },
+            { "root": "/lib/a/", "path": "video/SKILL.md" }
+        ]),
+    ];
+    for skills in bad_cases {
+        let doc = json!({
+            "version": 2,
+            "bots": [{ "id": "editor", "description": "剪辑", "skills": skills }]
+        });
+        assert!(
+            validate(&doc.to_string()).is_err(),
+            "expected invalid skills to be rejected: {skills}"
+        );
+    }
+}
+
+#[test]
+fn phase3_skills_runtime_inspection_symlinks_and_cross_device_preservation() {
+    let temp = tempfile::tempdir().unwrap();
+    let lib_a = temp.path().join("lib-a");
+    let lib_b = temp.path().join("lib-b");
+    let outside = temp.path().join("outside");
+    fs::create_dir_all(lib_a.join("video/edit")).unwrap();
+    fs::create_dir_all(&lib_b).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+
+    let valid_skill = lib_a.join("video/edit/SKILL.md");
+    fs::write(&valid_skill, "# Edit skill\n").unwrap();
+    let dir_named_skill = lib_a.join("dir-skill/SKILL.md");
+    fs::create_dir_all(&dir_named_skill).unwrap();
+    let outside_skill = outside.join("SKILL.md");
+    fs::write(&outside_skill, "# Outside secret\n").unwrap();
+
+    // Valid regular readable file.
+    let ok = super::skills::inspect_skill(&super::BotSkillRef {
+        root: lib_a.display().to_string(),
+        path: "video/edit/SKILL.md".into(),
+    });
+    assert!(ok.ok);
+    assert_eq!(ok.status, "ok");
+    assert_eq!(
+        ok.resolved_path,
+        Some(
+            fs::canonicalize(&valid_skill)
+                .unwrap()
+                .display()
+                .to_string()
+        )
+    );
+
+    // Missing file inside existing root.
+    let missing_file = super::skills::inspect_skill(&super::BotSkillRef {
+        root: lib_a.display().to_string(),
+        path: "missing/SKILL.md".into(),
+    });
+    assert!(!missing_file.ok);
+    assert_eq!(missing_file.status, "missing_file");
+
+    // Missing root (including cross-OS Windows path on Unix).
+    let missing_root = super::skills::inspect_skill(&super::BotSkillRef {
+        root: temp.path().join("no-such-lib").display().to_string(),
+        path: "video/SKILL.md".into(),
+    });
+    assert!(!missing_root.ok);
+    assert_eq!(missing_root.status, "missing_root");
+
+    #[cfg(unix)]
+    {
+        let foreign = super::skills::inspect_skill(&super::BotSkillRef {
+            root: "C:\\Users\\tim\\skills".into(),
+            path: "video/SKILL.md".into(),
+        });
+        assert!(!foreign.ok);
+        assert_eq!(foreign.status, "missing_root");
+
+        // Escaping symlink (file and directory) must be rejected.
+        let escape_dir = lib_a.join("escape-dir");
+        std::os::unix::fs::symlink(&outside, &escape_dir).unwrap();
+        let escaped_dir = super::skills::inspect_skill(&super::BotSkillRef {
+            root: lib_a.display().to_string(),
+            path: "escape-dir/SKILL.md".into(),
+        });
+        assert!(!escaped_dir.ok);
+        assert_eq!(escaped_dir.status, "escaped");
+
+        let escape_file_dir = lib_a.join("escape-file");
+        fs::create_dir_all(&escape_file_dir).unwrap();
+        std::os::unix::fs::symlink(&outside_skill, escape_file_dir.join("SKILL.md")).unwrap();
+        let escaped_file = super::skills::inspect_skill(&super::BotSkillRef {
+            root: lib_a.display().to_string(),
+            path: "escape-file/SKILL.md".into(),
+        });
+        assert!(!escaped_file.ok);
+        assert_eq!(escaped_file.status, "escaped");
+    }
+
+    // Directory named SKILL.md is not a regular file.
+    let not_file = super::skills::inspect_skill(&super::BotSkillRef {
+        root: lib_a.display().to_string(),
+        path: "dir-skill/SKILL.md".into(),
+    });
+    assert!(!not_file.ok);
+    assert_eq!(not_file.status, "invalid");
+}
+
+#[test]
+fn phase3_save_skills_omit_preserves_empty_clears_and_v1_upgrade_uses_quiescence() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    let lib_a = temp.path().join("skills-a");
+    let lib_b = temp.path().join("skills-b");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(lib_a.join("video")).unwrap();
+    fs::create_dir_all(lib_b.join("audio")).unwrap();
+    fs::write(lib_a.join("video/SKILL.md"), "# Video\n").unwrap();
+    fs::write(lib_b.join("audio/SKILL.md"), "# Audio\n").unwrap();
+    seed_clean_accounts(&root, &home);
+
+    let runtime = BotRuntime::default();
+    let ctx = test_ctx(&root, &home, &runtime);
+
+    // Create a v1 bound bot without skills -> stays v1 and omits `skills` on disk.
+    let created = post(
+        &ctx,
+        "/app/bots/save",
+        &json!({
+            "id": "editor",
+            "name": "剪辑师",
+            "description": "负责视频剪辑",
+            "provider": "claude",
+            "account": "a1",
+            "model": "sonnet",
+            "references": ["/notes/guide.md"]
+        }),
+    );
+    assert_eq!(created.status, 200);
+    let raw_v1: Value =
+        serde_json::from_str(&fs::read_to_string(root.join("bots.json")).unwrap()).unwrap();
+    assert_eq!(raw_v1["version"], 1);
+    assert!(raw_v1["bots"][0].get("skills").is_none());
+
+    // First non-empty skills triggers v1->v2 quiescence guard: without a capable launcher/check it blocks.
+    let blocked = super::store::save_bot_with(
+        &root,
+        &home,
+        &json!({
+            "original_id": "editor",
+            "id": "editor",
+            "name": "剪辑师",
+            "description": "负责视频剪辑",
+            "skills": [{ "root": lib_a.display().to_string(), "path": "video/SKILL.md" }]
+        }),
+        None,
+    );
+    assert!(blocked.is_err());
+    assert_eq!(blocked.unwrap_err().status, 409);
+
+    // Upgrade to v2 via explicit v2 file and verify omit vs [] semantics + references isolation.
+    let mut doc: Value =
+        serde_json::from_str(&fs::read_to_string(root.join("bots.json")).unwrap()).unwrap();
+    doc["version"] = json!(2);
+    fs::write(
+        root.join("bots.json"),
+        serde_json::to_string_pretty(&doc).unwrap(),
+    )
+    .unwrap();
+
+    let with_skills = post(
+        &ctx,
+        "/app/bots/save",
+        &json!({
+            "original_id": "editor",
+            "id": "editor",
+            "name": "剪辑师",
+            "description": "负责视频剪辑",
+            "references": ["/notes/guide.md"],
+            "skills": [
+                { "root": lib_a.display().to_string(), "path": "video/SKILL.md" },
+                { "root": lib_b.display().to_string(), "path": "audio/SKILL.md" },
+                { "root": temp.path().join("missing-lib").display().to_string(), "path": "gone/SKILL.md" }
+            ]
+        }),
+    );
+    assert_eq!(with_skills.status, 200);
+    let saved_bot = &parse_body(&with_skills)["bot"];
+    assert_eq!(saved_bot["skills"].as_array().unwrap().len(), 3);
+    assert_eq!(saved_bot["skill_statuses"][0]["ok"], true);
+    assert_eq!(saved_bot["skill_statuses"][1]["ok"], true);
+    assert_eq!(saved_bot["skill_statuses"][2]["ok"], false);
+    assert_eq!(saved_bot["skill_statuses"][2]["status"], "missing_root");
+    assert_eq!(saved_bot["references"], json!(["/notes/guide.md"]));
+
+    // Omitting `skills` on edit preserves all 3 skills (including the missing one) and existing binding.
+    let omitted = post(
+        &ctx,
+        "/app/bots/save",
+        &json!({
+            "original_id": "editor",
+            "id": "editor",
+            "name": "资深剪辑师",
+            "description": "负责视频剪辑与节奏",
+            "references": ["/notes/guide.md"]
+        }),
+    );
+    assert_eq!(omitted.status, 200);
+    let omitted_bot = &parse_body(&omitted)["bot"];
+    assert_eq!(omitted_bot["skills"].as_array().unwrap().len(), 3);
+    assert_eq!(omitted_bot["provider"], "claude");
+    assert_eq!(omitted_bot["account"], "a1");
+    assert_eq!(omitted_bot["model"], "sonnet");
+
+    // Passing `skills: []` explicitly clears skills and omits `"skills"` when written to disk.
+    let cleared = post(
+        &ctx,
+        "/app/bots/save",
+        &json!({
+            "original_id": "editor",
+            "id": "editor",
+            "name": "资深剪辑师",
+            "description": "负责视频剪辑与节奏",
+            "references": ["/notes/guide.md"],
+            "skills": []
+        }),
+    );
+    assert_eq!(cleared.status, 200);
+    assert_eq!(parse_body(&cleared)["bot"]["skills"], json!([]));
+    let raw_after: Value =
+        serde_json::from_str(&fs::read_to_string(root.join("bots.json")).unwrap()).unwrap();
+    assert!(raw_after["bots"][0].get("skills").is_none());
+    assert_eq!(
+        raw_after["bots"][0]["references"],
+        json!(["/notes/guide.md"])
+    );
+}
+
+#[test]
+fn phase3_skill_picker_and_relink_routes_validate_roots_files_and_escapes() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    let lib = temp.path().join("my-skills");
+    let outside = temp.path().join("outside");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(lib.join("video/edit")).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    let edit_skill = lib.join("video/edit/SKILL.md");
+    let readme = lib.join("video/edit/README.md");
+    let outside_skill = outside.join("SKILL.md");
+    fs::write(&edit_skill, "# Edit\n").unwrap();
+    fs::write(&readme, "# Readme\n").unwrap();
+    fs::write(&outside_skill, "# Outside\n").unwrap();
+
+    let runtime = BotRuntime::default();
+
+    // 1. pick-root returns cleaned directory path, or null on cancel.
+    let root_picker = FakeSkillPicker {
+        root_result: Ok(Some(lib.clone())),
+        files_result: Ok(vec![]),
+    };
+    let mut ctx = test_ctx(&root, &home, &runtime);
+    ctx.picker = Some(&root_picker);
+    let picked_root = post(&ctx, "/app/bots/skills/pick-root", &json!({}));
+    assert_eq!(picked_root.status, 200);
+    assert_eq!(parse_body(&picked_root)["root"], lib.display().to_string());
+
+    let cancel_picker = FakeSkillPicker {
+        root_result: Ok(None),
+        files_result: Ok(vec![]),
+    };
+    ctx.picker = Some(&cancel_picker);
+    let cancelled = post(&ctx, "/app/bots/skills/pick-root", &json!({}));
+    assert_eq!(cancelled.status, 200);
+    assert!(parse_body(&cancelled)["root"].is_null());
+
+    // 2. pick-file accepts valid SKILL.md inside root and reports rejected non-SKILL.md / outside files.
+    let mixed_picker = FakeSkillPicker {
+        root_result: Ok(None),
+        files_result: Ok(vec![
+            edit_skill.clone(),
+            readme.clone(),
+            outside_skill.clone(),
+        ]),
+    };
+    ctx.picker = Some(&mixed_picker);
+    let picked = post(
+        &ctx,
+        "/app/bots/skills/pick-file",
+        &json!({ "root": lib.display().to_string(), "multiple": true }),
+    );
+    assert_eq!(picked.status, 200);
+    let picked_body = parse_body(&picked);
+    assert_eq!(picked_body["skills"].as_array().unwrap().len(), 1);
+    assert_eq!(picked_body["skills"][0]["root"], lib.display().to_string());
+    assert_eq!(picked_body["skills"][0]["path"], "video/edit/SKILL.md");
+    assert_eq!(picked_body["skills"][0]["ok"], true);
+    assert_eq!(picked_body["rejected"].as_array().unwrap().len(), 2);
+
+    // Picking only invalid files returns 400.
+    let bad_picker = FakeSkillPicker {
+        root_result: Ok(None),
+        files_result: Ok(vec![outside_skill.clone()]),
+    };
+    ctx.picker = Some(&bad_picker);
+    let rejected_all = post(
+        &ctx,
+        "/app/bots/skills/pick-file",
+        &json!({ "root": lib.display().to_string() }),
+    );
+    assert_eq!(rejected_all.status, 400);
+
+    // 3. relink mode=root verifies existing relative path under newly picked root.
+    ctx.picker = Some(&root_picker);
+    let relink_ok = post(
+        &ctx,
+        "/app/bots/skills/relink",
+        &json!({ "mode": "root", "path": "video/edit/SKILL.md" }),
+    );
+    assert_eq!(relink_ok.status, 200);
+    assert_eq!(parse_body(&relink_ok)["skill"]["ok"], true);
+    assert_eq!(
+        parse_body(&relink_ok)["skill"]["root"],
+        lib.display().to_string()
+    );
+
+    let relink_missing = post(
+        &ctx,
+        "/app/bots/skills/relink",
+        &json!({ "mode": "root", "path": "nonexistent/SKILL.md" }),
+    );
+    assert_eq!(relink_missing.status, 200);
+    assert_eq!(parse_body(&relink_missing)["skill"]["ok"], false);
+    assert_eq!(
+        parse_body(&relink_missing)["skill"]["status"],
+        "missing_file"
+    );
+
+    // 4. relink mode=file picks a replacement SKILL.md inside the existing root.
+    let file_picker = FakeSkillPicker {
+        root_result: Ok(None),
+        files_result: Ok(vec![edit_skill]),
+    };
+    ctx.picker = Some(&file_picker);
+    let relink_file = post(
+        &ctx,
+        "/app/bots/skills/relink",
+        &json!({ "mode": "file", "root": lib.display().to_string() }),
+    );
+    assert_eq!(relink_file.status, 200);
+    assert_eq!(parse_body(&relink_file)["skill"]["ok"], true);
+    assert_eq!(
+        parse_body(&relink_file)["skill"]["path"],
+        "video/edit/SKILL.md"
+    );
+
+    // 5. Cancelling pick-root / pick-file / relink never writes bots.json.
+    ctx.picker = Some(&cancel_picker);
+    assert_eq!(
+        post(
+            &ctx,
+            "/app/bots/skills/pick-file",
+            &json!({ "root": lib.display().to_string() })
+        )
+        .status,
+        200
+    );
+    let relink_cancel = post(
+        &ctx,
+        "/app/bots/skills/relink",
+        &json!({ "mode": "root", "path": "video/edit/SKILL.md" }),
+    );
+    assert_eq!(relink_cancel.status, 200);
+    assert_eq!(parse_body(&relink_cancel)["cancelled"], true);
+    assert!(!root.join("bots.json").exists());
+
+    // 6. Windows verbatim prefix stripping & root normalization preserve clean paths.
+    assert_eq!(
+        super::picker::strip_verbatim_prefix(r"\\?\C:\Users\tim\skills"),
+        r"C:\Users\tim\skills"
+    );
+    assert_eq!(
+        super::picker::strip_verbatim_prefix(r"\\?\UNC\nas\share\skills"),
+        r"\\nas\share\skills"
+    );
+    assert_eq!(
+        super::picker::strip_verbatim_prefix("/Users/tim/skills"),
+        "/Users/tim/skills"
+    );
+    assert_eq!(super::skills::clean_root_string(r"C:\"), r"C:\");
+    assert_eq!(
+        super::skills::clean_root_string(r"C:\Users\tim\skills\"),
+        r"C:\Users\tim\skills"
+    );
 }

@@ -1,9 +1,8 @@
 "use strict";
-// Settings → Bot (ADR-0144 / ADR-0153 Phase 2): specialist identities decoupled from CLI/account/model,
-// their read-only old rooms and memory center. Chats live in the host: no steward, proposals, team
-// rosters, rooms or tuning terminals are made here, while every old Bot, room and the steward's
-// assets stay readable. Every write goes through AN.post and a refusal is shown with the server's
-// own words (a preview build answers 403).
+// Settings → Specialists (ADR-0144 / ADR-0153 Phases 2–3): specialist identities decoupled from
+// CLI/account/model, explicit per-specialist SKILL.md references, memory center, and subordinate
+// read-only archive for retired steward & old rooms. Every write goes through AN.post and any
+// refusal (including 403 in preview builds) is shown with the server's own words.
 {
   const { h, L } = AN;
   const S = AN.settings ||= {};
@@ -15,15 +14,15 @@
   const IMPORT_MAX = 100000; // characters, the service's own limit
 
   let data = null; // GET /app/bots
-  let target = GENERAL; // the memory center's page: GENERAL or a bot id
+  let target = GENERAL; // memory center tab: GENERAL or a specialist id
   let memory = null; // { target, view }
-  const drafts = new Map(); // bot id -> { text, sha }: unsaved PROFILE.md edits
+  const drafts = new Map(); // specialist id -> { text, sha }: unsaved PROFILE.md edits
   let recall = { query: "", matches: null };
   let recallTimer = 0;
   let jobPollTimer = 0;
   let loadSeq = 0, memorySeq = 0;
-  let open = null; // the open dialog: { dialog, dirty }
-  let view = null; // the page's persistent nodes
+  let open = null; // open dialog: { dialog, dirty, ok }
+  let view = null; // persistent DOM nodes
   let busy = false;
   let showSetupPrompt = false; // skippable prompt shown after creating a specialist with no clean env
 
@@ -39,11 +38,11 @@
     return node;
   };
   const badge = (text, tone = "muted") => h(`span.badge.badge-${tone}`, {}, text);
-  // A small icon-only button (its glyph is drawn by CSS from data-icon): its label is the aria-label and the tooltip.
-  const iconButton = (icon, label, run, cls = "") => button("", run, { "aria-label": label, title: label, "data-icon": icon }, `.icon-btn${cls}`);
+  const iconButton = (icon, label, run, cls = "") =>
+    button("", run, { "aria-label": label, title: label, "data-icon": icon }, `.icon-btn${cls}`);
   const initialOf = (text) => [...String(text || "?").trim()][0]?.toUpperCase() || "?";
   const tint = (key) => `var(--m${[...String(key)].reduce((sum, ch) => sum + ch.charCodeAt(0), 0) % 8})`;
-  // Legacy bound bots keep their model family's portrait; independent specialists use a tinted initial.
+
   function avatarOf(bot) {
     const box = h("span.bot-avatar", { "aria-hidden": "true" });
     if (bot.provider && bot.model && AN.art?.head && AN.art?.character) {
@@ -65,7 +64,6 @@
     if (text && !bad) say.timer = setTimeout(() => { view.toast.hidden = true; }, 4000);
   }
 
-  // One write at a time: a second click on any button while one is under way does nothing.
   async function write(run) {
     if (busy) return false;
     busy = true;
@@ -81,6 +79,44 @@
     }
   }
 
+  // Normalize skill entries paired with their runtime status from GET /app/bots.
+  function skillEntriesOf(bot) {
+    const raw = Array.isArray(bot?.skills) ? bot.skills : [];
+    const statuses = Array.isArray(bot?.skill_statuses) ? bot.skill_statuses : [];
+    return raw.map((item, idx) => {
+      const st = statuses[idx];
+      if (st && st.root === item.root && st.path === item.path) {
+        return {
+          root: item.root,
+          path: item.path,
+          ok: Boolean(st.ok),
+          status: st.status || (st.ok ? "ok" : "invalid"),
+          resolved_path: st.resolved_path || null,
+          reason: st.reason || null,
+        };
+      }
+      return { root: item.root, path: item.path, ok: true, status: "ok", resolved_path: null, reason: null };
+    });
+  }
+
+  function skillShortName(relPath) {
+    const clean = String(relPath || "").replace(/\/SKILL\.md$/, "");
+    return clean || "SKILL.md";
+  }
+
+  function skillStatusBadge(item) {
+    if (item.ok) return h("span.bot-skill-badge.is-ok", {}, L("可用", "Ready"));
+    const map = {
+      missing_root: [L("库目录缺失", "Library missing"), "is-warn"],
+      missing_file: [L("文件缺失", "File missing"), "is-warn"],
+      escaped: [L("链接越界", "Link escaped"), "is-bad"],
+      unreadable: [L("不可读", "Unreadable"), "is-bad"],
+      invalid: [L("无效", "Invalid"), "is-bad"],
+    };
+    const [label, cls] = map[item.status] || [L("缺失", "Missing"), "is-warn"];
+    return h(`span.bot-skill-badge.${cls}`, {}, label);
+  }
+
   // ---------------------------------------------------------------- the page
   function build() {
     const root = document.getElementById("bots-settings");
@@ -88,9 +124,11 @@
       alerts: h("div"),
       envPrompt: h("div.bot-env-prompt", { hidden: true }),
       envStatus: h("div.s-muted.bot-env-status", { hidden: true }),
-      cleanEntry: button(L("添加独立环境", "Add clean environment"), () => { location.hash = "members"; }, { hidden: true }, ".bot-clean-entry"),
-      newBot: button(L("新建 Bot", "New bot"), () => botForm(), {}, ".primary.bot-new"),
-      bots: h("div.bot-cards"),
+      cleanEntry: button(L("客户端与环境", "Clients & environments"), () => { location.hash = "members"; }, { hidden: true }, ".bot-clean-entry"),
+      newBot: button(L("新建员工", "New specialist"), () => botForm(), {}, ".primary.bot-new"),
+      bots: h("div.s-card.bot-list"),
+      archiveSummary: h("summary.s-title.is-fold.bot-archive-summary"),
+      archiveSteward: h("div.s-card.bot-archive-steward"),
       rooms: h("div.s-card.bot-rooms"),
       tabs: h("div.bot-tabs.segment-control", { role: "tablist" }),
       memoryError: h("p.s-muted.is-bad", { role: "alert", hidden: true }),
@@ -133,16 +171,21 @@
         h("div.bot-card-bar", {}, v.recall),
         v.facts));
     v.general.hidden = v.body.hidden = true;
+    v.archiveGroup = h("details.s-group.bot-archive", {},
+      v.archiveSummary,
+      h("div.bot-archive-body", {}, v.archiveSteward, v.rooms));
     root.replaceChildren(
-      h("header.s-head", {}, h("h1.s-head-title", {}, "Bot"), AN.roleTag("bot"), h("div.s-head-actions", {}, v.cleanEntry, v.newBot), h("p.s-head-note", {}, AN.ROLES.bot.note)),
+      h("header.s-head", {},
+        h("h1.s-head-title", {}, L("专业员工", "Specialists")),
+        h("div.s-head-actions", {}, v.cleanEntry, v.newBot)),
       v.alerts,
       v.envPrompt,
       v.envStatus,
       h("div.s-group", {}, v.bots),
-      v.roomsGroup = h("div.s-group", {}, h("div.bot-group-head", {}, h("h2.s-title", {}, L("旧房间（只读）", "Old rooms (read-only)"))),
-        h("p.s-muted.bot-rooms-note", {}, L("对话已回到宿主聊天窗口；旧房间只能查看历史，不能再发言或派活。", "Chats now happen in your host's chat window; old rooms keep their history but can no longer speak or dispatch.")),
-        v.rooms),
-      h("div.s-group.bot-memory", {}, h("div.bot-group-head", {}, h("h2.s-title", {}, L("记忆中心", "Memory"))), v.tabs, v.memoryError, v.general, v.body),
+      h("div.s-group.bot-memory", {},
+        h("div.bot-group-head", {}, h("h2.s-title", {}, L("记忆与档案", "Memory"))),
+        v.tabs, v.memoryError, v.general, v.body),
+      v.archiveGroup,
       v.toast);
     window.addEventListener("agentnave:accounts-changed", () => { if (data) void load(); });
     return v;
@@ -156,7 +199,8 @@
       next = await AN.load("/app/bots");
     } catch (error) {
       if (seq !== loadSeq) return;
-      view.alerts.replaceChildren(h("div.s-alert.is-bad", {}, h("div.s-alert-body", {}, L(`无法读取 Bot：${error.message}`, `Could not load bots: ${error.message}`))));
+      view.alerts.replaceChildren(h("div.s-alert.is-bad", {},
+        h("div.s-alert-body", {}, L(`无法读取专业员工：${error.message}`, `Could not load specialists: ${error.message}`))));
       return;
     }
     if (seq !== loadSeq) return;
@@ -171,8 +215,8 @@
     const clean = data.clean_accounts || [];
     if (!clean.length) {
       view.envStatus.textContent = L(
-        "独立环境：尚未配置（可先创建员工，执行前再去客户端设置添加并登录）",
-        "Clean environments: none configured yet (you can create specialists first and configure clients before running).",
+        "运行环境：尚未配置（可先建档，执行前再去「客户端与环境」添加并登录）",
+        "Runtime environments: none configured yet (you can create specialists first and set up clients before running).",
       );
       view.envStatus.hidden = false;
       return;
@@ -189,7 +233,7 @@
       .join(L("、", ", "));
     const hasAmbiguity = [...bySource.values()].some((count) => count > 1);
     const parts = [
-      L(`独立环境：已登记 ${summary}（已登记不代表已登录）`, `Clean environments: ${summary} registered (registered does not mean signed in)`),
+      L(`运行环境：已登记 ${summary}（已登记不代表已登录）`, `Runtime environments: ${summary} registered (registered does not mean signed in)`),
     ];
     if (hasAmbiguity) {
       parts.push(L("同源存在多个独立环境，派发前需明确指定", "Multiple clean environments share a source; specify one explicitly when dispatching"));
@@ -209,11 +253,11 @@
       h("div.s-alert.is-info", {},
         h("div.s-alert-body", {},
           L(
-            "已保存员工。当前还没有已配置的独立运行环境（已登记不代表已登录），可前往客户端设置添加并登录，或先跳过稍后再配。",
-            "Specialist saved. No clean runtime environment is configured yet (registered does not mean signed in). Configure one in client settings or skip for now.",
+            "已保存员工。当前还没有已配置的独立运行环境（已登记不代表已登录），可前往「客户端与环境」添加并登录，或先跳过稍后再配。",
+            "Specialist saved. No clean runtime environment is configured yet (registered does not mean signed in). Configure one in Clients & environments or skip for now.",
           )),
         h("div.bot-env-prompt-actions", {},
-          button(L("前往配置", "Configure clients"), () => { location.hash = "members"; }, {}, ".primary.bot-env-go"),
+          button(L("前往客户端与环境", "Clients & environments"), () => { location.hash = "members"; }, {}, ".primary.bot-env-go"),
           button(L("跳过", "Skip"), () => { showSetupPrompt = false; renderEnvPrompt(); }, {}, ".ghost.bot-env-skip"))));
   }
 
@@ -228,59 +272,111 @@
     view.newBot.disabled = Boolean(data.bots_error);
     renderEnvPrompt();
     renderEnvStatus();
-    // The steward, from before ADR-0153, is shown first for its history and assets.
+
     const steward = botOf(STEWARD);
     const others = data.bots.filter((bot) => bot.id !== STEWARD);
-    view.bots.replaceChildren(...[...(steward ? [botCard(steward)] : []), ...others.map(botCard)]);
-    // Every old room stays listed, a steward's or one whose members are gone included.
-    view.rooms.replaceChildren(...data.rooms.map(roomRow));
-    view.roomsGroup.hidden = !data.rooms.length;
+    if (others.length) {
+      view.bots.replaceChildren(...others.map(specialistRow));
+    } else {
+      view.bots.replaceChildren(
+        h("div.bot-empty", {},
+          h("span.s-muted", {}, L("还没有专业员工", "No specialists yet")),
+          !data.bots_error && button(L("新建员工", "New specialist"), () => botForm(), {}, ".primary.bot-empty-new")));
+    }
+
+    // Subordinate read-only archive: retired steward + old rooms stay accessible without competing
+    // with the primary specialist workflow.
+    const hasArchive = Boolean(steward) || data.rooms.length > 0;
+    view.archiveGroup.hidden = !hasArchive;
+    if (hasArchive) {
+      const archiveParts = [];
+      if (steward) archiveParts.push(L("总管", "Steward"));
+      if (data.rooms.length) archiveParts.push(L(`${data.rooms.length} 个旧房间`, `${data.rooms.length} old rooms`));
+      view.archiveSummary.replaceChildren(
+        L("历史归档（只读）", "History archive (read-only)"),
+        h("span.s-title-aside", {}, archiveParts.join(" · ")));
+      view.archiveSteward.replaceChildren(...(steward ? [stewardRow(steward)] : []));
+      view.rooms.replaceChildren(...data.rooms.map(roomRow));
+    } else {
+      view.archiveSteward.replaceChildren();
+      view.rooms.replaceChildren();
+    }
     renderTabs();
   }
 
-  // ---------------------------------------------------------------- bots
-  function botCard(bot) {
-    const steward = bot.id === STEWARD;
+  // ---------------------------------------------------------------- specialist rows
+  function skillSummaryNode(bot) {
+    const entries = skillEntriesOf(bot);
+    if (!entries.length) {
+      return h("span.bot-skill-summary.is-empty", {}, L("未关联技能", "No skills"));
+    }
+    const missing = entries.filter((item) => !item.ok);
+    if (missing.length) {
+      const tip = missing.map((item) => `${item.path}: ${item.reason || L("缺失", "missing")}`).join("\n");
+      return h("span.bot-skill-summary.is-warn", { title: tip },
+        L(`技能：${missing.length}/${entries.length} 项缺失`, `Skills: ${missing.length}/${entries.length} missing`));
+    }
+    const names = entries.slice(0, 3).map((item) => skillShortName(item.path));
+    const tail = entries.length > 3 ? ` +${entries.length - 3}` : "";
+    return h("span.bot-skill-summary.is-ok", { title: entries.map((item) => `${item.root}/${item.path}`).join("\n") },
+      L(`${entries.length} 项技能`, `${entries.length} skills`), " · ", `${names.join(", ")}${tail}`);
+  }
+
+  function specialistRow(bot) {
     const account = accountOf(bot.account);
-    const line = String(bot.persona_text || "").split("\n").map((text) => text.replace(/^\s*#+\s*/, "").trim()).find(Boolean);
+    const entries = skillEntriesOf(bot);
+    const hasMissingSkills = entries.some((item) => !item.ok);
     const hasLegacy = Boolean(bot.provider || bot.model || bot.account);
-    const parts = [];
+    const metaParts = [skillSummaryNode(bot)];
     if (hasLegacy) {
-      if (bot.provider) parts.push(h("span", {}, AN.cliName(bot.provider)));
-      if (bot.model) {
-        parts.push(h("span", {}, bot.effort ? `${AN.modelName(bot.model)} · ${bot.effort}` : AN.modelName(bot.model)));
-      }
+      const legacyBits = [];
+      if (bot.provider) legacyBits.push(AN.cliName(bot.provider));
+      if (bot.model) legacyBits.push(bot.effort ? `${AN.modelName(bot.model)} · ${bot.effort}` : AN.modelName(bot.model));
       if (bot.account) {
-        parts.push(account
-          ? h("span", {}, account.label)
-          : h("span.is-warn", {}, L("原环境已移除 · 档案保留", "Legacy environment removed · profile kept")));
+        legacyBits.push(account ? account.label : null);
+      }
+      if (legacyBits.filter(Boolean).length) {
+        metaParts.push(h("span", {}, legacyBits.filter(Boolean).join(" · ")));
+      }
+      if (bot.account && !account) {
+        metaParts.push(h("span.is-warn", {}, L("原环境已移除 · 档案保留", "Legacy environment removed · profile kept")));
       }
     } else {
-      parts.push(h("span", {}, L("独立身份 · 执行时选工位", "Independent identity · pick seat at run time")));
+      metaParts.push(h("span", {}, L("独立身份 · 执行时选工位", "Independent · pick seat at run time")));
     }
     if (bot.dir_exists === false) {
-      parts.push(h("span.is-warn", {}, L("目录缺失", "Folder missing")));
+      metaParts.push(h("span.is-warn", {}, L("目录缺失", "Folder missing")));
     }
-    const metaLine = h("p.bot-meta", {}, ...parts.flatMap((node, index) => (index ? [" · ", node] : [node])));
-    return h("article.s-card.bot-card", { "data-bot": bot.id },
-      h("div.bot-card-head", {},
-        avatarOf(bot),
-        h("div.bot-card-id", {},
-          h("div.bot-name-row", {},
-            h("b.bot-name", {}, bot.name || (steward ? L("总管", "Steward") : bot.id)),
-            steward && badge(L("已停用 · 只读", "Retired · read-only"), "muted")),
-          h("p.bot-persona", { title: bot.description }, line || bot.description),
-          metaLine)),
-      !steward && h("div.bot-corner", {},
+
+    return h("article.bot-row.bot-card", { "data-bot": bot.id },
+      avatarOf(bot),
+      h("div.bot-row-main", {},
+        h("div.bot-name-row", {},
+          h("b.bot-name", {}, bot.name || bot.id),
+          h("code.bot-id-tag", {}, bot.id)),
+        h("p.bot-desc", { title: bot.description }, bot.description),
+        h("p.bot-meta", {}, ...metaParts.flatMap((node, idx) => (idx ? [h("span.bot-sep", { "aria-hidden": "true" }, "·"), node] : [node])))),
+      h("div.bot-row-actions", {},
+        hasMissingSkills && button(L("重联技能", "Relink skills"), () => botForm(bot, { focusSkills: true }), {}, ".bot-relink-open"),
+        button(L("记忆", "Memory"), () => showMemory(bot.id, true), {}, ".ghost.bot-open-memory"),
         iconButton("edit", L("编辑", "Edit"), () => botForm(bot), ".bot-edit"),
-        iconButton("trash", L("删除", "Delete"), () => deleteBot(bot), ".danger.bot-delete")),
-      h("div.bot-actions", {},
-        button(L("记忆", "Memory"), () => showMemory(bot.id, true), {}, ".ghost.bot-open-memory")));
+        iconButton("trash", L("删除", "Delete"), () => deleteBot(bot), ".danger.bot-delete")));
+  }
+
+  function stewardRow(bot) {
+    return h("article.bot-row.bot-card.is-readonly", { "data-bot": bot.id },
+      avatarOf(bot),
+      h("div.bot-row-main", {},
+        h("div.bot-name-row", {},
+          h("b.bot-name", {}, bot.name || L("总管", "Steward")),
+          badge(L("已停用 · 只读", "Retired · read-only"), "muted")),
+        h("p.bot-desc", { title: bot.description }, bot.description)),
+      h("div.bot-row-actions", {},
+        button(L("查看记忆", "View memory"), () => showMemory(bot.id, true), {}, ".ghost.bot-open-memory")));
   }
 
   function visit(path) {
     const go = () => { if (!window.AgentNaveSettingsFrame?.navigate(path)) location.href = AN.href(path); };
-    // The embedded page stays alive behind the office, so only a real page load can lose edits.
     if (!window.AgentNaveSettingsFrame && S.confirmLeave?.(go)) return;
     go();
   }
@@ -292,7 +388,6 @@
     return id;
   };
   const slug = (text) => String(text).toLowerCase().replace(/[^a-z0-9_]+/g, "-").replace(/^[-_]+|[-_]+$/g, "").slice(0, 60);
-
   const roomPath = (id) => `/chat/?botRoom=${encodeURIComponent(id)}`;
 
   // ---------------------------------------------------------------- dialogs
@@ -304,7 +399,6 @@
     dialog.remove();
   }
 
-  // A dialog with a title, a body and its buttons; `submit` throwing keeps it open with the reason.
   function openDialog({ title, body, confirm, danger = false, submit }) {
     closeDialog();
     const error = h("p.upd-p.upd-error", { role: "alert", hidden: true });
@@ -332,7 +426,15 @@
       h("div.upd-row", {}, cancel, ok));
     dialog.addEventListener("cancel", (event) => { event.preventDefault(); if (!busy) closeDialog(); });
     document.body.append(dialog);
-    open = { dialog, dirty: false, ok };
+    open = {
+      dialog,
+      dirty: false,
+      ok,
+      setError(msg) {
+        error.textContent = msg || "";
+        error.hidden = !msg;
+      },
+    };
     dialog.addEventListener("input", () => { if (open) open.dirty = true; });
     dialog.addEventListener("change", () => { if (open) open.dirty = true; });
     dialog.showModal?.();
@@ -371,23 +473,169 @@
     );
   }
 
-  function botForm(bot) {
+  function botForm(bot, options = {}) {
     const seed = bot || null;
     const taken = new Set(data.bots.map((item) => item.id).filter((id) => id !== bot?.id));
-    const name = input(seed?.name, { name: "name" });
-    // Identity ID is immutable once created (ADR-0153 Phase 2); display name stays editable.
+    const name = input(seed?.name, { name: "name", placeholder: L("例如：视频剪辑师", "e.g. Video Editor") });
     const id = input(seed?.id, bot ? { name: "id", readonly: "" } : { name: "id" });
-    const description = input(seed?.description, { name: "description", maxlength: "200" });
+    const description = input(seed?.description, { name: "description", maxlength: "200", placeholder: L("一句话说明负责什么工作", "One line describing this specialist's responsibility") });
     const homeOf = (value) => (value ? `${data.bots_root}/${value}` : "");
     const dir = input(bot?.dir || homeOf(seed?.id), { name: "dir", readonly: "" });
     const persona = h("textarea", { name: "persona", spellcheck: "false" });
     persona.value = bot?.persona_text ?? "";
     const file = h("code", {}, PERSONA_FILE);
-    // Typed once, an ID stays as typed; until then it follows the name, and the folder the ID.
+
+    // Skills draft state: untouched edit omits `skills` on save; any add/remove/relink marks touched
+    // so `[]` explicitly clears on save.
+    let draftSkills = skillEntriesOf(bot);
+    let skillsTouched = false;
+    let pickingSkill = false;
+
+    const skillsList = h("div.bot-skill-list");
+    const addSameBtn = button(L("同库添加", "Add from library"), () => addSkillsFromLastRoot(), { hidden: true }, ".ghost.bot-skill-add-same");
+    const addSkillBtn = button(L("添加技能", "Add skill"), () => addSkills(), {}, ".bot-skill-add");
+
+    const skillKey = (item) => `${item.root}\0${item.path}`;
+    const lastValidRoot = () => {
+      for (let i = draftSkills.length - 1; i >= 0; i -= 1) {
+        if (draftSkills[i].ok && draftSkills[i].root) return draftSkills[i].root;
+      }
+      return null;
+    };
+
+    function markSkillsChanged() {
+      skillsTouched = true;
+      if (open) open.dirty = true;
+      renderSkillsEditor();
+    }
+
+    async function pickFilesInRoot(rootPath) {
+      const res = await AN.post("/app/bots/skills/pick-file", { root: rootPath, multiple: true });
+      const picked = Array.isArray(res?.skills) ? res.skills : [];
+      const rejected = Array.isArray(res?.rejected) ? res.rejected : [];
+      if (rejected.length) open?.setError(rejected.join("；"));
+      if (!picked.length) return;
+      const existing = new Set(draftSkills.map(skillKey));
+      let added = 0;
+      for (const item of picked) {
+        const entry = {
+          root: item.root,
+          path: item.path,
+          ok: Boolean(item.ok),
+          status: item.status || "ok",
+          resolved_path: item.resolved_path || null,
+          reason: item.reason || null,
+        };
+        const key = skillKey(entry);
+        if (!existing.has(key)) {
+          existing.add(key);
+          draftSkills.push(entry);
+          added += 1;
+        }
+      }
+      if (added > 0) markSkillsChanged();
+    }
+
+    async function addSkills() {
+      if (pickingSkill || busy) return;
+      pickingSkill = true;
+      open?.setError("");
+      try {
+        const pickedRoot = await AN.post("/app/bots/skills/pick-root", {});
+        if (!pickedRoot?.root) return;
+        await pickFilesInRoot(pickedRoot.root);
+      } catch (error) {
+        open?.setError(error.message);
+      } finally {
+        pickingSkill = false;
+      }
+    }
+
+    async function addSkillsFromLastRoot() {
+      const rootPath = lastValidRoot();
+      if (!rootPath || pickingSkill || busy) return;
+      pickingSkill = true;
+      open?.setError("");
+      try {
+        await pickFilesInRoot(rootPath);
+      } catch (error) {
+        open?.setError(error.message);
+      } finally {
+        pickingSkill = false;
+      }
+    }
+
+    async function relinkSkill(index) {
+      const item = draftSkills[index];
+      if (!item || pickingSkill || busy) return;
+      pickingSkill = true;
+      open?.setError("");
+      try {
+        const mode = item.status === "missing_root" ? "root" : "file";
+        const body = mode === "root" ? { mode, path: item.path } : { mode, root: item.root };
+        const res = await AN.post("/app/bots/skills/relink", body);
+        if (res?.cancelled || !res?.skill) return;
+        const next = res.skill;
+        if (!next.ok) {
+          open?.setError(next.reason || L("所选位置未找到有效的 SKILL.md", "No valid SKILL.md found at the selected location"));
+          return;
+        }
+        const duplicate = draftSkills.some((other, i) => i !== index && other.root === next.root && other.path === next.path);
+        if (duplicate) {
+          open?.setError(L("该技能已在列表中", "This skill is already in the list"));
+          return;
+        }
+        draftSkills[index] = {
+          root: next.root,
+          path: next.path,
+          ok: true,
+          status: "ok",
+          resolved_path: next.resolved_path || null,
+          reason: null,
+        };
+        markSkillsChanged();
+      } catch (error) {
+        open?.setError(error.message);
+      } finally {
+        pickingSkill = false;
+      }
+    }
+
+    function removeSkill(index) {
+      draftSkills.splice(index, 1);
+      open?.setError("");
+      markSkillsChanged();
+    }
+
+    function renderSkillsEditor() {
+      addSameBtn.hidden = !lastValidRoot();
+      if (!draftSkills.length) {
+        skillsList.replaceChildren(h("p.s-muted.bot-skill-empty", {}, L("未关联技能", "No skills linked")));
+        return;
+      }
+      skillsList.replaceChildren(...draftSkills.map((item, idx) =>
+        h("div.bot-skill-item", { "data-skill-index": String(idx), "data-skill-status": item.status },
+          h("div.bot-skill-info", {},
+            h("div.bot-skill-head", {},
+              h("code.bot-skill-path", {}, item.path),
+              skillStatusBadge(item)),
+            h("code.bot-skill-root", { title: item.root }, item.root),
+            !item.ok && item.reason && h("p.bot-skill-reason", {}, item.reason)),
+          h("div.bot-skill-actions", {},
+            !item.ok && button(L("重联", "Relink"), () => relinkSkill(idx), {}, ".bot-skill-relink"),
+            button(L("移除", "Remove"), () => removeSkill(idx), {}, ".danger.bot-skill-remove")))));
+    }
+
+    const skillsSection = h("div.bot-skills-section", {},
+      h("div.bot-skills-bar", {},
+        h("span.bot-skills-label", {}, L("技能", "Skills")),
+        h("div.bot-skills-btns", {}, addSameBtn, addSkillBtn)),
+      skillsList);
+
     let idTyped = Boolean(bot);
     const followDir = () => { if (!bot?.legacy_dir) dir.value = homeOf(id.value); };
     const followName = () => {
-      if (!idTyped) id.value = name.value.trim() ? freeId(slug(name.value) || "bot", taken) : "";
+      if (!idTyped) id.value = name.value.trim() ? freeId(slug(name.value) || "specialist", taken) : "";
       followDir();
     };
     const ready = () => {
@@ -398,14 +646,18 @@
     name.addEventListener("input", () => { followName(); ready(); });
     if (!bot) id.addEventListener("input", () => { idTyped = true; followDir(); ready(); });
     description.addEventListener("input", ready);
+
+    renderSkillsEditor();
+
     openDialog({
-      title: bot ? L("编辑 Bot", "Edit bot") : L("新建 Bot", "New bot"),
+      title: bot ? L("编辑员工", "Edit specialist") : L("新建员工", "New specialist"),
       body: [
         field(L("名称", "Name"), name),
         field("ID", id),
-        field(L("简介", "Description"), description),
+        field(L("职责", "Responsibility"), description),
         legacySummary(bot),
         field(L("工作目录", "Folder"), dir),
+        skillsSection,
         h("label.bot-field.is-block", {}, h("span", {}, L("人设", "Persona"), " ", file), persona),
       ].filter(Boolean),
       confirm: L("保存", "Save"),
@@ -417,9 +669,15 @@
         };
         if (bot) body.original_id = bot.id;
         if (name.value.trim()) body.name = name.value.trim();
-        // Settings this form does not edit go back as they were; legacy provider/account/model/effort
-        // are omitted so the server preserves them on edit without re-validating removed accounts.
-        for (const key of ["profile_limit_bytes", "log_window_bytes", "references"]) if (bot?.[key] != null) body[key] = bot[key];
+        // Omit `skills` when untouched so the server preserves existing skills; send `[]` only when
+        // explicitly cleared.
+        if (skillsTouched) {
+          body.skills = draftSkills.map(({ root, path }) => ({ root, path }));
+        }
+        // Preserve hidden legacy fields without mixing with `skills`.
+        for (const key of ["profile_limit_bytes", "log_window_bytes", "references"]) {
+          if (bot?.[key] != null) body[key] = bot[key];
+        }
         await AN.post("/app/bots/save", body);
         const createdWithoutEnv = !bot && !(data.clean_accounts || []).length;
         if (createdWithoutEnv) showSetupPrompt = true;
@@ -427,13 +685,20 @@
       },
     });
     ready();
+    if (options.focusSkills) {
+      skillsSection.scrollIntoView?.({ block: "nearest" });
+      skillsSection.querySelector(".bot-skill-relink, .bot-skill-add")?.focus?.();
+    }
   }
 
   function deleteBot(bot) {
     const removeDir = h("input", { type: "checkbox", name: "remove_dir" });
     openDialog({
       title: L(`删除「${bot.name || bot.id}」？`, `Delete “${bot.name || bot.id}”?`),
-      body: [h("label.bot-check", {}, removeDir, h("span", {}, L("同时删除本地目录", "Also delete its folder"))), h("code.bot-path", {}, bot.dir)],
+      body: [
+        h("label.bot-check", {}, removeDir, h("span", {}, L("同时删除本地目录", "Also delete its folder"))),
+        h("code.bot-path", {}, bot.dir),
+      ],
       confirm: L("删除", "Delete"),
       danger: true,
       submit: async () => {
@@ -442,18 +707,21 @@
         drafts.delete(bot.id);
         await load();
         if (wantRemoveDir && res?.removed_dir === false) {
-          say(L("已删除 Bot 配置，本地目录已保留", "Bot deleted; folder kept"));
+          say(L("已删除员工配置，本地目录已保留", "Specialist deleted; folder kept"));
         }
       },
     });
   }
 
-  // ---------------------------------------------------------------- rooms
+  // ---------------------------------------------------------------- old rooms (read-only)
   const kindLabel = (kind) => (kind === "direct" ? L("单聊", "Direct") : L("群聊", "Group"));
-  // A member deleted since keeps the id it had in the room.
   function roomRow(room) {
     return h("div.s-row.is-lead.bot-room-row", { "data-room": room.id },
-      h("span.s-label", {}, badge(kindLabel(room.kind)), h("b", {}, room.title), room.removed ? badge(L("房间已删除", "Room deleted")) : null, h("span.bot-room-members", {}, room.bots.map(botName).join(L("、", ", ")))),
+      h("span.s-label", {},
+        badge(kindLabel(room.kind)),
+        h("b", {}, room.title),
+        room.removed ? badge(L("房间已删除", "Room deleted")) : null,
+        h("span.bot-room-members", {}, room.bots.map(botName).join(L("、", ", ")))),
       h("div.btn-group", {},
         button(L("查看历史", "View history"), () => visit(roomPath(room.id)), {}, ".bot-room-open")));
   }
@@ -461,10 +729,14 @@
   // ---------------------------------------------------------------- memory center
   function renderTabs() {
     const tab = (key, label) => button(label, () => showMemory(key),
-      { role: "tab", "aria-selected": key === target ? "true" : "false", "data-target": key }, key === target ? ".segment-btn.active" : ".segment-btn");
+      { role: "tab", "aria-selected": key === target ? "true" : "false", "data-target": key },
+      key === target ? ".segment-btn.active" : ".segment-btn");
+    const active = data.bots.filter((bot) => !isSteward(bot.id));
+    const steward = botOf(STEWARD);
     view.tabs.replaceChildren(
       tab(GENERAL, L("通用记忆", "General")),
-      ...data.bots.map((bot) => tab(bot.id, bot.name || bot.id)));
+      ...active.map((bot) => tab(bot.id, bot.name || bot.id)),
+      ...(steward ? [tab(steward.id, steward.name || L("总管", "Steward"))] : []));
   }
 
   function showMemory(key, scroll = false) {
@@ -610,7 +882,13 @@
     const seat = h("select", { name: "seat" });
     const seatField = field(L("执行工位", "Execution seat"), seat);
     const seatNote = h("p.s-muted.is-warn.bot-import-seat-note", { hidden: true });
-    const raw = h("textarea", { name: "raw_text", maxlength: String(IMPORT_MAX), spellcheck: "false", "aria-label": L("粘贴导出的记忆", "Paste exported memory"), placeholder: L("粘贴导出的记忆", "Paste exported memory") });
+    const raw = h("textarea", {
+      name: "raw_text",
+      maxlength: String(IMPORT_MAX),
+      spellcheck: "false",
+      "aria-label": L("粘贴导出的记忆", "Paste exported memory"),
+      placeholder: L("粘贴导出的记忆", "Paste exported memory"),
+    });
     const copy = button(L("一键复制提示词", "Copy prompt"), async () => {
       try {
         await navigator.clipboard.writeText(prompt);
@@ -659,7 +937,7 @@
         h("pre.bot-export", {}, prompt),
         h("div", {}, copy),
         raw,
-        field("Bot", bot),
+        field(L("目标员工", "Specialist"), bot),
         seatField,
         seatNote,
       ],
