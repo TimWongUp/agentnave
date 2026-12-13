@@ -2453,3 +2453,230 @@ for line in sys.stdin:
 
     runtime.shutdown_now();
 }
+
+#[cfg(unix)]
+#[test]
+fn phase2_ephemeral_probe_isolates_cache_and_shared_client_survives_probe_timeout_and_errors() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    seed_clean_accounts(&root, &home);
+    fs::write(
+        root.join("bots.json"),
+        json!({
+            "version": 1,
+            "bots": [{
+                "id": "bound",
+                "description": "旧绑定员工",
+                "provider": "claude",
+                "account": "a1",
+                "model": "sonnet"
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let mode_file = temp.path().join("probe_mode.txt");
+    let log_file = temp.path().join("probe_events.log");
+    let release_wait_file = temp.path().join("release_wait.txt");
+    fs::write(&mode_file, "2").unwrap();
+    let fake_mcp = temp.path().join("fake_lifecycle_mcp.py");
+    let mode_json = serde_json::to_string(&mode_file.display().to_string()).unwrap();
+    let log_json = serde_json::to_string(&log_file.display().to_string()).unwrap();
+    let release_json = serde_json::to_string(&release_wait_file.display().to_string()).unwrap();
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, os, sys, threading, time
+
+MODE_PATH = {mode_json}
+LOG_PATH = {log_json}
+RELEASE_PATH = {release_json}
+LOCK = threading.Lock()
+
+def log(entry):
+    with LOCK:
+        with open(LOG_PATH, "a") as f:
+            f.write(entry + "\n")
+
+def send(obj):
+    with LOCK:
+        sys.stdout.write(json.dumps(obj) + "\n")
+        sys.stdout.flush()
+
+def handle(msg):
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        log(f"init:{{os.getpid()}}")
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"protocolVersion": "2024-11-05", "capabilities": {{}}}}}})
+        return
+    if method != "tools/call":
+        return
+    name = msg["params"]["name"]
+    args = msg["params"].get("arguments") or {{}}
+    if name == "list_invocations":
+        mode = open(MODE_PATH).read().strip()
+        if mode == "hang":
+            time.sleep(2.0)
+            return
+        if mode == "error":
+            send({{"jsonrpc": "2.0", "id": mid, "result": {{"isError": True, "content": [{{"type": "text", "text": "probe failed"}}]}}}})
+            return
+        res = {{"restart_safe": True, "invocations": [], "blockers": []}}
+        if mode == "2":
+            res["bots_version"] = 2
+        elif mode == "1":
+            res["bots_version"] = 1
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": res}}}})
+        return
+    if name == "bot_memory_action":
+        action = args.get("action")
+        log(f"call:{{os.getpid()}}:{{action}}")
+        if action == "start_import":
+            send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": {{"invocation_id": "inv-keep-1"}}}}}})
+        else:
+            send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": {{"profile_sha": "sha-same-pid"}}}}}})
+        return
+    if name == "wait":
+        deadline = time.time() + 5.0
+        while not os.path.exists(RELEASE_PATH) and time.time() < deadline:
+            time.sleep(0.02)
+        log(f"wait_done:{{os.getpid()}}")
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": {{"all_finished": True, "updates": [{{"invocation_id": "inv-keep-1", "status": "succeeded", "output": "collected"}}]}}}}}})
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    threading.Thread(target=handle, args=(msg,), daemon=True).start()
+log(f"eof_clean_exit:{{os.getpid()}}")
+"#
+    );
+    fs::write(&fake_mcp, script).unwrap();
+    fs::set_permissions(&fake_mcp, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let runtime = BotRuntime::with_launcher(fake_mcp);
+    runtime.set_probe_timeout(Duration::from_millis(120));
+
+    // Part A: Cold probe (live_client == None) runs in an ephemeral isolated process, NEVER
+    // enters the shared cache, and shuts down cleanly on success, unsupported version, and timeout.
+    assert!(!runtime.has_live_shared_client());
+    assert!(
+        runtime
+            .bots_v2_preflight_blockers(&root, None, None)
+            .is_empty()
+    );
+    assert!(!runtime.has_live_shared_client());
+    assert_eq!(runtime.active_probe_count(), 0);
+
+    fs::write(&mode_file, "1").unwrap();
+    let old_blockers = runtime.bots_v2_preflight_blockers(&root, None, None);
+    assert_eq!(old_blockers.len(), 1);
+    assert_eq!(old_blockers[0].kind, "tray_service_unsupported_bots_v2");
+    assert!(!runtime.has_live_shared_client());
+    assert_eq!(runtime.active_probe_count(), 0);
+
+    fs::write(&mode_file, "hang").unwrap();
+    let timeout_blockers = runtime.bots_v2_preflight_blockers(&root, None, None);
+    assert_eq!(timeout_blockers.len(), 1);
+    assert_eq!(timeout_blockers[0].kind, "tray_service_unverified");
+    assert!(!runtime.has_live_shared_client());
+    assert_eq!(runtime.active_probe_count(), 0);
+
+    let cold_log = fs::read_to_string(&log_file).unwrap();
+    assert!(
+        cold_log
+            .lines()
+            .filter(|l| l.starts_with("eof_clean_exit:"))
+            .count()
+            >= 2,
+        "ephemeral probe processes must shut down cleanly: {cold_log}"
+    );
+
+    // Part B: Start a real shared channel with an in-flight import job.
+    fs::write(&mode_file, "2").unwrap();
+    let ctx = test_ctx(&root, &home, &runtime);
+    let imp = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/memory/import",
+        Some("1"),
+        json!({ "bot": "bound", "raw_text": "- [2026-12-01] in-flight" })
+            .to_string()
+            .as_bytes(),
+    );
+    assert_eq!(imp.status, 200);
+    assert!(runtime.has_live_shared_client());
+    let shared_pid = fs::read_to_string(&log_file)
+        .unwrap()
+        .lines()
+        .find_map(|l| {
+            l.strip_prefix("call:")
+                .and_then(|rest| rest.strip_suffix(":start_import"))
+                .map(str::to_owned)
+        })
+        .expect("shared channel pid");
+
+    // Probe timeout, probe error, and unsupported bots_version MUST NOT evict or kill the shared client!
+    for (mode, expected_kind) in [
+        ("hang", "tray_service_unverified"),
+        ("error", "tray_service_unverified"),
+        ("1", "tray_service_unsupported_bots_v2"),
+    ] {
+        fs::write(&mode_file, mode).unwrap();
+        let blockers = runtime.bots_v2_preflight_blockers(&root, None, None);
+        assert!(
+            blockers.iter().any(|b| b.kind == expected_kind),
+            "mode={mode}, blockers={blockers:?}"
+        );
+        assert!(
+            runtime.has_live_shared_client(),
+            "shared client must stay alive after mode={mode}"
+        );
+    }
+
+    // Release the in-flight wait and confirm the original shared channel finishes collecting the
+    // import result and handles a subsequent RPC on the exact same PID (never restarted).
+    fs::write(&release_wait_file, "go").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if runtime
+            .import_job("bound")
+            .is_some_and(|j| j.status == "done")
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(runtime.import_job("bound").unwrap().status, "done");
+
+    let save_prof = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/memory/save-profile",
+        Some("1"),
+        json!({
+            "bot": "bound",
+            "profile": "kept",
+            "expected_profile_sha": "sha-0"
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    assert_eq!(save_prof.status, 200);
+    let final_log = fs::read_to_string(&log_file).unwrap();
+    assert!(
+        final_log.contains(&format!("wait_done:{shared_pid}")),
+        "in-flight import must complete on original shared pid {shared_pid}: {final_log}"
+    );
+    assert!(
+        final_log.contains(&format!("call:{shared_pid}:save_profile")),
+        "subsequent RPC must reuse original shared pid {shared_pid}: {final_log}"
+    );
+
+    runtime.shutdown_now();
+}
