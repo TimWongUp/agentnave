@@ -54,7 +54,7 @@ label.s-label { cursor: pointer; }
 .s-control { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .s-row > .s-control { width: 100%; }
 .s-control > :is(select, .member-efforts) { flex: 1 1 0; min-width: 0; }
-.s-row .segment-control { max-width: 100%; }
+.s-row .segment-control { flex-wrap: wrap; max-width: 100%; }
 .s-row .s-control > .member-efforts, .s-row > .member-list { max-width: var(--control-max); }
 .s-value { font-size: 13px; color: var(--ink); overflow-wrap: anywhere; }
 .s-value.is-mono { font: 13px ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
@@ -137,6 +137,9 @@ label.s-label { cursor: pointer; }
 .setting-tip::after { content: attr(aria-label); position: absolute; left: 0; top: calc(100% + 8px); z-index: 30; width: max-content; max-width: min(340px, 72vw); padding: 8px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--soft); font-size: 12px; font-weight: 400; line-height: 1.55; white-space: normal; box-shadow: 0 8px 24px #0004; pointer-events: none; opacity: 0; visibility: hidden; transform: translate3d(0, calc(-1 * var(--shift-sm)), 0); transition: opacity var(--dur-out) var(--ease-out), transform var(--dur-out) var(--ease-in), visibility 0s var(--dur-out); }
 .setting-tip:hover::after, .setting-tip:focus-visible::after { opacity: 1; visibility: visible; transform: translate3d(0, 0, 0); transition: opacity var(--dur-in) var(--ease-out), transform var(--dur-in) var(--ease-out), visibility 0s; }
 .setting-tip.end::after { left: auto; right: 0; }
+/* Anchor non-end hints to their label/heading start so narrow or split-pane rows don't push the bubble past the right edge. */
+:is(.s-label, .s-title, .seat-row-lead):has(> .setting-tip:not(.end)) { position: relative; }
+:is(.s-label, .s-title, .seat-row-lead) > .setting-tip:not(.end) { position: static; }
 .s-title > .setting-tip { font-weight: 650; }
 
 /* ---- the strip above a group of rows: status on the left, buttons on the right ---- */
@@ -239,7 +242,6 @@ label.s-label { cursor: pointer; }
   .s-seat > .t3-seat-action { grid-column: auto; }
 }
 @media (max-width: 600px) {
-  .s-row .segment-control { flex-wrap: wrap; }
   .s-row { grid-template-columns: minmax(0, 1fr); align-items: start; gap: 6px; padding: 12px 14px; }
   .s-row > :not(.s-label), .s-row.is-lead > :not(.s-label) { grid-column: 1; }
   .s-row.is-lead { grid-template-columns: minmax(0, 1fr); }
