@@ -23,19 +23,11 @@ struct TargetEntry {
     cleanup_only: bool,
 }
 
-fn normalized_match_path(path: PathBuf) -> PathBuf {
-    #[cfg(any(target_os = "macos", windows))]
-    if let (Some(parent), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) {
-        return parent.join(name.to_lowercase());
-    }
-    path
-}
-
 fn canonical_file_path(path: &Path) -> Option<PathBuf> {
     let mut current = path.to_path_buf();
     for _ in 0..16 {
         if let Ok(real) = fs::canonicalize(&current) {
-            return Some(normalized_match_path(real));
+            return Some(real);
         }
         if current.is_symlink() {
             let target = fs::read_link(&current).ok()?;
@@ -47,7 +39,7 @@ fn canonical_file_path(path: &Path) -> Option<PathBuf> {
             continue;
         }
         let parent = current.parent()?.canonicalize().ok()?;
-        return Some(normalized_match_path(parent.join(current.file_name()?)));
+        return Some(parent.join(current.file_name()?));
     }
     None
 }

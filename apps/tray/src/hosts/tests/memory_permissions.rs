@@ -360,16 +360,11 @@ fn linked_cleanup_only_target_never_gains_permissions_and_multihop_dangling_link
         "#!/bin/sh\nexit 0\n",
     );
 
-    // 1. Multi-hop dangling symlink (with case difference on macOS) before ~/.claude/settings.json exists.
+    // 1. Multi-hop dangling symlink before ~/.claude/settings.json exists.
     fs::create_dir_all(home.join(".claude")).unwrap();
     let real_settings = home.join(".claude/settings.json");
-    let target_name = if cfg!(target_os = "macos") {
-        home.join(".claude/Settings.json")
-    } else {
-        real_settings.clone()
-    };
     let hop = home.join("hop-settings.json");
-    std::os::unix::fs::symlink(&target_name, &hop).unwrap();
+    std::os::unix::fs::symlink(&real_settings, &hop).unwrap();
     let account = crate::accounts::create(&data, &home, "个人").unwrap();
     let linked_settings = account.dir.join("settings.json");
     std::os::unix::fs::symlink(&hop, &linked_settings).unwrap();
@@ -398,6 +393,9 @@ fn linked_cleanup_only_target_never_gains_permissions_and_multihop_dangling_link
         created["permissions"]["additionalDirectories"],
         json!([mem_root.display().to_string()])
     );
+    let through_link: Value =
+        serde_json::from_str(&fs::read_to_string(&linked_settings).unwrap()).unwrap();
+    assert_eq!(through_link, created);
 
     // 2. Cleanup-only also_targets must never absorb an active symlink's enabled=true.
     let unbound_dir = home.join(".claude_unbound");
