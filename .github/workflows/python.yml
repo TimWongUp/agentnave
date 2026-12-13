@@ -95,8 +95,20 @@ jobs:
               if tuple(map(int, version.split("."))) <= tuple(map(int, previous.split("."))):
                   raise SystemExit("A release version must increase")
               notes = Path(f"docs/releases/v{version}.md")
-              if not notes.is_file() or not notes.read_text().strip():
+              if not notes.is_file():
                   raise SystemExit(f"Missing release notes: {notes}")
+              text = notes.read_text(encoding="utf-8")
+              if not text.strip():
+                  raise SystemExit(f"Missing release notes: {notes}")
+              if not re.match(r"# .+\n", text):
+                  raise SystemExit(f"Release notes must start with a Markdown title: {notes}")
+              body = re.sub(r"\A# .*\n", "", text)
+              # Keep the visible-text rule aligned with the latest.json note extraction.
+              if not re.search(r"^## 升级\s*$", body, flags=re.M):
+                  raise SystemExit(f"Release notes need a standalone '## 升级' heading: {notes}")
+              visible = re.split(r"^## 升级\s*$", body, flags=re.M)[0].strip()
+              if not visible:
+                  raise SystemExit(f"Release notes need visible content before '## 升级': {notes}")
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               output.write(f"changed={str(changed).lower()}\ntag=v{version}\n")
           print(f"{previous} -> {version}; release required: {changed}")
