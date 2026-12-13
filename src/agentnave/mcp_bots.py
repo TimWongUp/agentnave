@@ -41,6 +41,7 @@ from agentnave.bots import (
 from agentnave.collab.service import worker_cli_command
 from agentnave.collab.sidecar import ENV_PYTHON
 from agentnave.conversations import Conversations, TaskStart
+from agentnave.host import tray_private_client
 from agentnave.mcp_gather import point_at_wait, wait_for_handles
 from agentnave.mcp_payloads import TaskStartPayload
 from agentnave.mcp_runtime import (
@@ -136,6 +137,7 @@ def _resolve_execution_target(
     seat: str | None,
     session_id: str | None,
     manager_session_id: str | None,
+    tray_import: bool = False,
 ) -> SpecialistTarget:
     try:
         if (
@@ -156,6 +158,7 @@ def _resolve_execution_target(
             excluded=task_excluded_providers(),
             root=conversations.root,
             in_use=conversations.running_seat_models(seat) if seat is not None else (),
+            tray_import=tray_import,
         )
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
@@ -681,6 +684,7 @@ async def bot_memory_action(
         seat=seat,
         session_id=None,
         manager_session_id=manager_session_id,
+        tray_import=tray_private_client(),
     )
     try:
         task_prompt = build_import_prompt(raw_text, target_label=config.name or config.id)

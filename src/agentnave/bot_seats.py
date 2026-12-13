@@ -80,6 +80,69 @@ def _read_accounts_doc(root: Path) -> AccountsFile | None:
     return _read_config("accounts.json", AccountsFile, root)
 
 
+def _lookup_tray_import_seat(seat_name: str) -> tuple[ReviewSeat, bool, bool]:
+    """Resolve an explicit seat for tray_private_client() memory import.
+
+    Follows the tray UI's exact source order and deduplication:
+    1) decision-seats.json, 2) orchestration.json, 3) review-slots.json / legacy review.json.
+    Never falls through on a same-ID hit to implicitly re-select a different source.
+    """
+    cleaned = seat_name.strip()
+    if not cleaned:
+        raise ValueError("seat must not be blank")
+    if cleaned == "auto":
+        raise ValueError(
+            "seat='auto' is not supported by start_bot; pass a specific configured seat id from list_members."
+        )
+    if cleaned == "image-generator":
+        raise ValueError(f"Seat {cleaned!r} is an image seat and cannot run memory import.")
+
+    first_error: MemberFileError | None = None
+
+    try:
+        decision_doc = read_decision_seats()
+    except MemberFileError as exc:
+        first_error = exc
+        decision_doc = None
+    if decision_doc is not None:
+        for custom_item in decision_doc.seats:
+            if custom_item.id == cleaned:
+                if custom_item.kind == IMAGE_KIND:
+                    raise ValueError(
+                        f"Seat {cleaned!r} is an image seat and cannot run memory import."
+                    )
+                return custom_item.review_seat(), False, decision_doc.random_candidates
+
+    if cleaned in get_args(OrchestrationRole.__value__):
+        try:
+            roles = _read_app_file("orchestration.json", OrchestrationFile, MemberFileError)
+        except MemberFileError as exc:
+            if first_error is None:
+                first_error = exc
+            roles = None
+        if roles is not None:
+            definition = seat_role(cleaned)
+            if definition is not None and roles.group_enabled(definition.group):
+                diff = cast(Difficulty, cleaned.rsplit("-", 1)[1])
+                if (fixed := roles.group_seats(definition.group).get(diff)) is not None:
+                    return fixed, False, False
+
+    if resolved := resolve_review_slot_name(cleaned):
+        canonical, _legacy = resolved
+        slot_cfg = resolve_local_slots()[canonical]
+        if slot_cfg.seat is None:
+            raise MemberFileError(not_configured_message(canonical))
+        return slot_cfg.seat, False, False
+
+    if first_error is not None:
+        raise first_error
+    raise MemberFileError(
+        f"Seat {cleaned!r} is not configured in local AgentNave seat settings "
+        "(decision-seats.json, orchestration.json, or review-slots.json); "
+        "configure a local AGN seat in the AgentNave App."
+    )
+
+
 def _lookup_seat_for_bot(seat_name: str, host: Host) -> tuple[ReviewSeat, bool, bool]:
     """Resolve an existing local AGN seat for start_bot.
 
@@ -388,9 +451,14 @@ def resolve_bot_seat_target(
     root: Path,
     in_use: Collection[tuple[str, str | None, str]] = (),
     randrange: Callable[[int], int] | None = None,
+    tray_import: bool = False,
 ) -> SpecialistTarget:
     """Resolve an explicit seat into a concrete specialist execution target on a clean account."""
-    seat_cfg, is_image, randomize = _lookup_seat_for_bot(seat_name, host)
+    seat_cfg, is_image, randomize = (
+        _lookup_tray_import_seat(seat_name)
+        if tray_import
+        else _lookup_seat_for_bot(seat_name, host)
+    )
     picked, receipt, skipped = _evaluate_specialist_choices(
         seat_cfg,
         host,
@@ -401,7 +469,7 @@ def resolve_bot_seat_target(
         in_use=in_use,
         randrange=randrange,
     )
-    if picked is None:
+    if picked is None and not tray_import:
         group_fb = specialist_fallback_seat(seat_name, host)
         if group_fb is not None:
             fallback_name, fallback_seat = group_fb
@@ -446,11 +514,18 @@ def resolve_bot_execution_target(
     root: Path,
     in_use: Collection[tuple[str, str | None, str]] = (),
     randrange: Callable[[int], int] | None = None,
+    tray_import: bool = False,
 ) -> SpecialistTarget:
     """Resolve how a specialist executes: explicit seat if given, else preserved legacy binding."""
     if seat is not None:
         return resolve_bot_seat_target(
-            seat, host, excluded, root=root, in_use=in_use, randrange=randrange
+            seat,
+            host,
+            excluded,
+            root=root,
+            in_use=in_use,
+            randrange=randrange,
+            tray_import=tray_import,
         )
     binding = bot.legacy_binding()
     if binding is None:
