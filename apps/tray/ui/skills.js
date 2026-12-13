@@ -1,7 +1,7 @@
 "use strict";
 {
 "use strict";
-// Settings -> 评审门控. Optional Skills from GET /app/skills, switched per host with POST
+// Settings -> 评审规则. Optional Skills from GET /app/skills, switched per host with POST
 // /app/hosts/skill when 保存设置 is pressed; until then a picked switch only sits in S.want.
 // The review gate's seats are drawn by advanced.js (renderReviewSeats) into the card built here.
 const { h, $, load, post, L } = AN;
@@ -137,7 +137,7 @@ async function refresh() {
     render();
     AN.settings.renderAdvancedBar();
   } catch (e) {
-    $("skill-list").replaceChildren(h("p.s-muted", {}, L(`读取评审门控失败：${e.message || "未知错误"}`, `Failed to load review gate: ${e.message || "Unknown error"}`)));
+    $("skill-list").replaceChildren(h("p.s-muted", {}, L(`读取评审规则失败：${e.message || "未知错误"}`, `Failed to load review rules: ${e.message || "Unknown error"}`)));
   }
 }
 

@@ -1,6 +1,6 @@
 "use strict";
 {
-  // Settings -> 评审门控 and 编排与工位: Skills, orchestration and review seats. Viewing and picking
+  // Settings -> 评审规则 and 编排与工位: Skills, orchestration and review seats. Viewing and picking
   // only change the drafts here; nothing is written until 保存设置. Sections save independently, so
   // one that fails stays unsaved for another try while the others land.
 

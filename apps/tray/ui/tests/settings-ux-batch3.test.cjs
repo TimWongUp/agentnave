@@ -574,7 +574,7 @@ test("settings side column names sections by what they hold and marks only the s
   const css = readFileSync(`${__dirname}/../settings.css`, "utf8");
   const nav = [...html.matchAll(/<a draggable="false" id="nav-([a-z]+)" href="#\1"[^>]*>([^<]+)</g)].map((m) => [m[1], m[2]]);
   assert.deepEqual(nav.slice(0, 4), [["hosts", "主助手"], ["bots", "专业员工"], ["members", "客户端与环境"], ["memory", "通用记忆"]]);
-  assert.deepEqual(nav.map(([id]) => id).slice(4, 7), ["orchestration", "advanced", "scorer"], "the two sections sharing a save bar sit together");
+  assert.deepEqual(nav.slice(4, 7), [["orchestration", "编排与工位"], ["advanced", "评审规则"], ["scorer", "打分器"]], "the two sections sharing a save bar sit together");
   for (const [id] of nav) {
     assert.match(html, new RegExp(`<section id="pane-${id}"`), `${id} keeps its pane`);
     assert.match(css, new RegExp(`#nav-${id} \\{ --nav-icon: url\\(`), `${id} has a glyph`);

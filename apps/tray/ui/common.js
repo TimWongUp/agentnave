@@ -1104,7 +1104,7 @@
   const ROLES = {
     boss: { required: true, get note() { return L("你平时聊天的 AI 应用（boss），由它决定把活派给谁。", "The AI app you chat in (the boss). It decides who gets the work."); } },
     employee: { required: true, get note() { return L("本机执行任务的 CLI，各用自己的账号、登录和额度；独立运行环境也在这里添加和登录。", "CLIs on this computer that run the work, each with its own account, sign-in and quota. Isolated environments are added and signed in here too."); } },
-    bot: { required: false, get note() { return L("带人设和长期记忆的专属助手，由 boss 点名派活；对话在宿主里进行，旧房间只能回看。", "Assistants with a persona and long-term memory, called on by the boss. Chats happen in your host; old rooms are history only."); } },
+    bot: { required: false, get note() { return L("可被点名、跨项目积累经验的长期成员，换模型或账号后仍是同一位。", "Long-term members you can call on by name. They build experience across projects and stay the same member when the model or account changes."); } },
   };
   const roleTag = (key) => h(`span.role-tag.${ROLES[key].required ? "is-required" : "is-optional"}`, {},
     ROLES[key].required ? L("必选", "Required") : L("可选", "Optional"));
