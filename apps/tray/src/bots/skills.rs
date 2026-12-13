@@ -244,7 +244,9 @@ pub(crate) fn inspect_skill(skill: &BotSkillRef) -> SkillStatus {
         path: skill.path.clone(),
         ok: true,
         status: "ok",
-        resolved_path: Some(canon_target.display().to_string()),
+        resolved_path: Some(super::picker::strip_verbatim_prefix(
+            &canon_target.display().to_string(),
+        )),
         reason: None,
     }
 }
@@ -317,7 +319,7 @@ pub(crate) fn validate_picked_root(picked: &Path) -> Result<String, String> {
     let raw = picked
         .to_str()
         .ok_or_else(|| "技能库目录路径包含无效 UTF-8 字符".to_owned())?;
-    let cleaned = clean_root_string(raw);
+    let cleaned = clean_root_string(&super::picker::strip_verbatim_prefix(raw));
     validate_skill_root(&cleaned)?;
     let meta = fs::metadata(Path::new(&cleaned))
         .map_err(|_| "所选技能库目录不存在或无法访问".to_owned())?;

@@ -3242,4 +3242,43 @@ fn phase3_skill_picker_and_relink_routes_validate_roots_files_and_escapes() {
         parse_body(&relink_file)["skill"]["path"],
         "video/edit/SKILL.md"
     );
+
+    // 5. Cancelling pick-root / pick-file / relink never writes bots.json.
+    ctx.picker = Some(&cancel_picker);
+    assert_eq!(
+        post(
+            &ctx,
+            "/app/bots/skills/pick-file",
+            &json!({ "root": lib.display().to_string() })
+        )
+        .status,
+        200
+    );
+    let relink_cancel = post(
+        &ctx,
+        "/app/bots/skills/relink",
+        &json!({ "mode": "root", "path": "video/edit/SKILL.md" }),
+    );
+    assert_eq!(relink_cancel.status, 200);
+    assert_eq!(parse_body(&relink_cancel)["cancelled"], true);
+    assert!(!root.join("bots.json").exists());
+
+    // 6. Windows verbatim prefix stripping & root normalization preserve clean paths.
+    assert_eq!(
+        super::picker::strip_verbatim_prefix(r"\\?\C:\Users\tim\skills"),
+        r"C:\Users\tim\skills"
+    );
+    assert_eq!(
+        super::picker::strip_verbatim_prefix(r"\\?\UNC\nas\share\skills"),
+        r"\\nas\share\skills"
+    );
+    assert_eq!(
+        super::picker::strip_verbatim_prefix("/Users/tim/skills"),
+        "/Users/tim/skills"
+    );
+    assert_eq!(super::skills::clean_root_string(r"C:\"), r"C:\");
+    assert_eq!(
+        super::skills::clean_root_string(r"C:\Users\tim\skills\"),
+        r"C:\Users\tim\skills"
+    );
 }

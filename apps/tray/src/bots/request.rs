@@ -23,7 +23,7 @@ struct AppSkillPicker<'a> {
 
 impl SkillPicker for AppSkillPicker<'_> {
     fn pick_root(&self) -> Result<Option<PathBuf>, String> {
-        crate::video_packs::picker::choose(self.app, false)
+        super::picker::choose_skill_root(self.app)
     }
 
     fn pick_files(
@@ -31,7 +31,7 @@ impl SkillPicker for AppSkillPicker<'_> {
         initial_dir: Option<&Path>,
         multiple: bool,
     ) -> Result<Vec<PathBuf>, String> {
-        crate::video_packs::picker::choose_files(self.app, initial_dir, multiple)
+        super::picker::choose_skill_files(self.app, initial_dir, multiple)
     }
 }
 

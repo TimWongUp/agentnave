@@ -3,6 +3,7 @@
 
 mod client;
 pub(crate) mod migrate;
+pub(crate) mod picker;
 mod request;
 pub(crate) mod skills;
 pub(crate) mod store;
