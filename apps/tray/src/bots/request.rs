@@ -95,6 +95,9 @@ pub(crate) fn request_with(
         (_, "/app/bots/save") => {
             response::post(method, action, body, |payload| post_save_bot(ctx, &payload))
         }
+        (_, "/app/bots/root") => response::post(method, action, body, |payload| {
+            post_switch_root(ctx, &payload)
+        }),
         (_, "/app/bots/delete") => response::post(method, action, body, |payload| {
             post_delete_bot(ctx, &payload)
         }),
@@ -199,6 +202,23 @@ fn post_save_bot(ctx: &RequestContext<'_>, payload: &Value) -> Response {
     }
 }
 
+fn post_switch_root(ctx: &RequestContext<'_>, payload: &Value) -> Response {
+    let target = match req_nonblank(payload, "target") {
+        Ok(target) => target,
+        Err(reply) => return reply,
+    };
+    let quiescence = store::UpgradeQuiescence {
+        runtime: ctx.runtime,
+        app_data: ctx.app_data.as_deref(),
+        tool_dirs: ctx.tool_dirs.as_ref(),
+        wait_budget: crate::update::guard::PREFLIGHT_WAIT,
+    };
+    match store::switch_root(ctx.root, &ctx.home, target, Some(&quiescence)) {
+        Ok(done) => Response::json(&done),
+        Err(err) => store_error(err),
+    }
+}
+
 fn post_delete_bot(ctx: &RequestContext<'_>, payload: &Value) -> Response {
     let id = match req_nonblank(payload, "id") {
         Ok(id) => id,
@@ -231,7 +251,9 @@ fn call_memory_action(
 }
 
 fn post_memory_save_profile(ctx: &RequestContext<'_>, payload: &Value) -> Response {
-    if let Some(msg) = crate::update::guard::blocking_message(ctx.root) {
+    if let Some(msg) = crate::update::guard::blocking_message(ctx.root)
+        .or_else(|| super::roots::blocking_message(ctx.root))
+    {
         return Response::error(409, &msg);
     }
     let bot = match req_nonblank(payload, "bot") {
@@ -267,7 +289,9 @@ fn post_memory_save_profile(ctx: &RequestContext<'_>, payload: &Value) -> Respon
 }
 
 fn post_memory_import(ctx: &RequestContext<'_>, payload: &Value) -> Response {
-    if let Some(msg) = crate::update::guard::blocking_message(ctx.root) {
+    if let Some(msg) = crate::update::guard::blocking_message(ctx.root)
+        .or_else(|| super::roots::blocking_message(ctx.root))
+    {
         return Response::error(409, &msg);
     }
     let bot = match req_nonblank(payload, "bot") {
