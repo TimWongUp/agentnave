@@ -515,6 +515,7 @@
     }
     S.renderReviewSeats();
     if (S.orchestration) S.renderOrchestration();
+    window.AgentNaveMemoryDream?.render?.();
   }
 
   let memberSaving = false;

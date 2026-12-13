@@ -1,15 +1,20 @@
 "use strict";
-// Dreaming on the general-memory page: the daily schedule, the seat it runs on, the optional
-// score prefilter, a manual run and the last run's results. The service does the work; this
-// block only saves the choice, starts a run and shows what came back.
+// Dreaming on the general-memory page: the daily schedule, the direct CLI/account/model/effort
+// choice (or legacy seat display), the optional score prefilter, a manual run and the last run's
+// results. The service does the work; this block reuses the loaded settings catalog, saves the
+// choice, starts a run and shows what came back.
 {
   const { h, $, L, load, post } = AN;
+  const S = AN.settings ||= {};
   const root = $("memory-dream");
   const POLL_MS = 3000;
 
   let data = null;
   let busy = false;
   let pollTimer = 0;
+  let timeDraft = null;
+  let pendingRender = false;
+  let statusBox = null;
 
   const STATUS = {
     completed: ["badge-accent", () => L("已完成", "Done")],
@@ -29,19 +34,176 @@
     notice.classList.toggle("error", bad);
   }
 
-  const schedule = () => data?.schedule || { version: 1, enabled: false, time: "23:30", seat: null, prefilter: false };
+  const cleanStr = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
+
+  function schedule() {
+    const raw = data?.schedule || {};
+    return {
+      version: 1,
+      enabled: Boolean(raw.enabled),
+      time: typeof raw.time === "string" && raw.time ? raw.time : "23:30",
+      seat: cleanStr(raw.seat),
+      provider: cleanStr(raw.provider),
+      account: cleanStr(raw.account),
+      model: cleanStr(raw.model),
+      effort: cleanStr(raw.effort),
+      prefilter: Boolean(raw.prefilter),
+    };
+  }
+
+  const providers = () => S.PROVIDERS || [];
+  const providerName = (p) => S.PROVIDER_NAMES?.[p] || p;
+  const modelText = (id) => (AN.modelName ? AN.modelName(id) : id);
+  const catalogReady = () => Boolean(S.detected && Object.keys(S.detected).length > 0);
+  const isInstalled = (p) => S.detected?.[p]?.installed === true;
+
+  const registeredAccounts = () => [...(S.accounts || []), ...(S.clean || [])];
+  const accountsOf = (p) => [null, ...registeredAccounts().filter((a) => a.provider === p).map((a) => a.id)];
+  const accountEntry = (p, id) => (id ? registeredAccounts().find((a) => a.id === id && a.provider === p) || null : null);
+  const accountLabel = (p, id) => {
+    if (!id) return S.defaultLabels?.[p] || "";
+    const entry = accountEntry(p, id);
+    if (!entry) return null;
+    return entry.kind === "clean" ? L(`${entry.label} · 干净`, `${entry.label} · clean`) : entry.label;
+  };
+  const cliValue = (p, account) => (account ? `${p}@${account}` : p);
+  const parseCli = (value) => {
+    const i = value.indexOf("@");
+    return i < 0 ? { provider: value, account: null } : { provider: value.slice(0, i), account: value.slice(i + 1) || null };
+  };
+  const cliDisplay = (p, account) => {
+    const label = accountLabel(p, account);
+    return providerName(p) + (label ? L(`（${label}）`, ` (${label})`) : "");
+  };
+
+  // Matches dream/catalog.rs::model_problem: probe models (exact id) when present, else
+  // members.json clis[provider].models keys, narrowed by exact match against allowed_models.
+  const knownModelsOf = (p) => {
+    const listed = S.detected?.[p]?.models || [];
+    const ids = listed.length
+      ? listed.map((m) => m.id)
+      : Object.keys(S.currentDoc?.clis?.[p]?.models || {});
+    return [...new Set(ids.filter((id) => typeof id === "string" && id.trim()))];
+  };
+  const availableModelsOf = (p) => {
+    const known = knownModelsOf(p);
+    const pool = S.listedPool?.(p);
+    return Array.isArray(pool) ? known.filter((id) => pool.includes(id)) : known;
+  };
+  const effortLevelsOf = (p, model) => (p && model && S.effortLevels ? S.effortLevels(p, model) : []);
+  const nativeEffortOf = (p, model) => (p && model && S.cliEffort ? S.cliEffort(p, model) : null);
+  const preferredModelOf = (p) => {
+    const models = availableModelsOf(p);
+    if (!models.length) return null;
+    const native = S.nativeDefault?.(p)?.model;
+    return (native && models.includes(native)) ? native : models[0];
+  };
+
+  function legacySeatEntry(seatId) {
+    if (!seatId || !Array.isArray(data?.seats)) return null;
+    return data.seats.find((item) => item.id === seatId) || null;
+  }
+
+  function inspectTarget(s) {
+    const hasDirectFields = Boolean(s.provider || s.account || s.model || s.effort);
+    if (s.seat && hasDirectFields) {
+      return {
+        kind: "invalid",
+        runnable: false,
+        issue: L("当前同时包含旧工位与模型直选，请重新选择模型", "Both a legacy seat and a direct model are set; choose a model again"),
+      };
+    }
+    if (s.seat) {
+      const entry = legacySeatEntry(s.seat);
+      if (!entry) {
+        return {
+          kind: "legacy",
+          runnable: false,
+          legacy: null,
+          issue: L(`旧工位「${s.seat}」已不可用，不会自动替换；请改选上方模型`, `Legacy seat “${s.seat}” is unavailable and will not be replaced; choose a model above`),
+        };
+      }
+      const desc = entry.model ? `${entry.label || entry.id} · ${modelText(entry.model)}` : (entry.label || entry.id);
+      return {
+        kind: "legacy",
+        runnable: true,
+        legacy: entry,
+        note: L(`当前沿用旧工位：${desc}（改选上方模型后会移除旧工位）`, `Using legacy seat: ${desc} (choosing a model above removes the legacy seat)`),
+      };
+    }
+    if (!hasDirectFields) return { kind: "empty", runnable: false };
+    if (!s.provider || !s.model) {
+      return {
+        kind: "invalid",
+        runnable: false,
+        issue: L("模型配置不完整，请重新选择客户端与具体模型", "Model selection is incomplete; choose a client and concrete model"),
+      };
+    }
+    if (!catalogReady()) return { kind: "direct", runnable: true };
+
+    const issues = [];
+    if (!isInstalled(s.provider)) {
+      issues.push(L(`客户端「${providerName(s.provider)}」未安装或不可用，未自动替换`, `Client “${providerName(s.provider)}” is not installed or unavailable; kept as saved`));
+    }
+    if (s.account && S.accountsError) {
+      issues.push(L(`无法确认所选账号：${S.accountsError}`, `Could not verify selected account: ${S.accountsError}`));
+    } else if (s.account && !accountEntry(s.provider, s.account)) {
+      issues.push(L(`账号「${s.account}」已移除或不属于该客户端，未自动替换`, `Account “${s.account}” was removed or does not match this client; kept as saved`));
+    }
+    const known = knownModelsOf(s.provider);
+    const models = availableModelsOf(s.provider);
+    const modelOk = isInstalled(s.provider) && models.includes(s.model);
+    if (isInstalled(s.provider) && !modelOk) {
+      const detectErr = S.detected?.[s.provider]?.error;
+      if (!known.length && detectErr) {
+        issues.push(L(`无法获取「${providerName(s.provider)}」的模型列表：${detectErr}`, `Could not load models for “${providerName(s.provider)}”: ${detectErr}`));
+      } else if (known.includes(s.model)) {
+        issues.push(L(`模型「${modelText(s.model)}」不在该客户端的可用模型中，未自动替换`, `Model “${modelText(s.model)}” is not in this client’s available models; kept as saved`));
+      } else {
+        issues.push(L(`模型「${modelText(s.model)}」当前不可用，未自动替换`, `Model “${modelText(s.model)}” is currently unavailable; kept as saved`));
+      }
+    }
+    const levels = effortLevelsOf(s.provider, s.model);
+    if (s.effort && isInstalled(s.provider) && modelOk && !levels.includes(s.effort)) {
+      issues.push(L(`推理档「${s.effort}」不被当前模型支持，未自动替换`, `Effort “${s.effort}” is not supported by this model; kept as saved`));
+    }
+    return {
+      kind: "direct",
+      runnable: issues.length === 0,
+      modelOk,
+      issue: issues[0] || null,
+    };
+  }
+
+  function buildPayload(change) {
+    const next = { ...schedule(), ...change };
+    const hasDirect = Boolean(next.provider || next.account || next.model || next.effort);
+    return {
+      version: 1,
+      enabled: Boolean(next.enabled),
+      time: next.time,
+      seat: hasDirect ? null : next.seat,
+      provider: hasDirect ? next.provider : null,
+      account: hasDirect ? next.account : null,
+      model: hasDirect ? next.model : null,
+      effort: hasDirect ? next.effort : null,
+      prefilter: Boolean(next.prefilter),
+    };
+  }
 
   async function save(change) {
     if (busy || !data) return;
     busy = true;
     render();
     try {
-      data = await post("/app/memory/dream/settings", { ...schedule(), ...change });
+      data = await post("/app/memory/dream/settings", buildPayload(change));
+      if (Object.hasOwn(change, "time")) timeDraft = null;
       say(L("已保存", "Saved"));
     } catch (err) {
       say(err.message || L("保存失败", "Failed to save"), true);
     } finally {
       busy = false;
+      pendingRender = false;
       render();
     }
   }
@@ -56,6 +218,7 @@
       say(err.message || L("无法开始做梦", "Could not start dreaming"), true);
     } finally {
       busy = false;
+      pendingRender = false;
       render();
       watch();
     }
@@ -68,30 +231,160 @@
     return input;
   }
 
-  function scheduleRow(disabled) {
+  function flushPendingRender() {
+    if (!pendingRender || busy) return;
+    pendingRender = false;
+    render();
+  }
+
+  function selectBox(cls, label, value, options, onChange, disabled) {
+    const select = h(`select.${cls}`, { disabled, "aria-label": label },
+      ...options.map(([val, text, off]) => h("option", { value: val, selected: val === value, disabled: Boolean(off) }, text)));
+    select.value = value;
+    select.addEventListener("change", () => onChange(select.value));
+    select.addEventListener("blur", flushPendingRender);
+    return select;
+  }
+
+  function scheduleRow(disabled, target) {
     const s = schedule();
     const label = L("每天定时", "Daily");
-    const time = h("input.dream-time", { type: "time", value: s.time, disabled, "aria-label": L("时间", "Time") });
-    time.addEventListener("change", () => time.value && void save({ time: time.value }));
+    const shownTime = timeDraft ?? s.time;
+    const time = h("input.dream-time", { type: "time", value: shownTime, disabled, "aria-label": L("时间", "Time") });
+    time.value = shownTime;
+    time.addEventListener("input", () => {
+      timeDraft = time.value === schedule().time ? null : time.value;
+    });
+    time.addEventListener("change", () => {
+      if (time.value) void save({ time: time.value });
+    });
+    time.addEventListener("blur", flushPendingRender);
+    const toggleDisabled = disabled || (!s.enabled && !target.runnable);
     return h("div.s-row", {},
       h("span.s-label", {}, label),
       h("div.dream-inline", {}, time,
-        toggle(Boolean(s.enabled), label, (on) => void save({ enabled: on }), disabled || !s.seat)));
+        toggle(Boolean(s.enabled), label, (on) => void save({ enabled: on }), toggleDisabled)));
   }
 
-  function seatRow(disabled) {
-    const seats = Array.isArray(data?.seats) ? data.seats : [];
-    const current = schedule().seat;
-    const select = h("select.dream-seat", { disabled: disabled || !seats.length, "aria-label": L("工位", "Seat") },
-      h("option", { value: "" }, seats.length ? L("请选择", "Choose") : L("没有可用工位", "No seats available")),
-      ...seats.map((seat) => h("option", { value: seat.id },
-        seat.model ? `${seat.label || seat.id} · ${AN.modelName ? AN.modelName(seat.model) : seat.model}` : (seat.label || seat.id))));
-    select.value = seats.some((seat) => seat.id === current) ? current : "";
-    select.addEventListener("change", () => {
-      const seat = select.value || null;
-      void save(seat ? { seat } : { seat: null, enabled: false });
-    });
-    return h("div.s-row", {}, h("span.s-label", {}, L("工位", "Seat")), select);
+  function modelRows(disabled, target) {
+    const s = schedule();
+    const ready = catalogReady();
+    const currentProvider = s.seat ? null : s.provider;
+    const currentAccount = s.seat ? null : s.account;
+    const currentModel = s.seat ? null : s.model;
+    const currentEffort = s.seat ? null : s.effort;
+    const shownCli = currentProvider ? cliValue(currentProvider, currentAccount) : "";
+
+    const cliOptions = [];
+    const seenCli = new Set();
+    for (const p of providers()) {
+      const installed = isInstalled(p);
+      const models = availableModelsOf(p);
+      if (!installed && p !== currentProvider) continue;
+      for (const account of accountsOf(p)) {
+        const val = cliValue(p, account);
+        const isCurrent = val === shownCli;
+        if (!ready && !isCurrent) continue;
+        const suffix = !ready ? ""
+          : !installed ? L("（未安装）", " (not installed)")
+            : !models.length ? L("（没有可选模型）", " (no models available)") : "";
+        cliOptions.push([val, cliDisplay(p, account) + suffix, Boolean(suffix) && !isCurrent]);
+        seenCli.add(val);
+      }
+    }
+    if (currentProvider && !seenCli.has(shownCli)) {
+      const label = currentAccount
+        ? (ready
+          ? L(`${providerName(currentProvider)}（已移除的账号：${currentAccount}）`, `${providerName(currentProvider)} (removed account: ${currentAccount})`)
+          : L(`${providerName(currentProvider)}（${currentAccount}）`, `${providerName(currentProvider)} (${currentAccount})`))
+        : providerName(currentProvider) + (ready && !isInstalled(currentProvider) ? L("（未安装）", " (not installed)") : "");
+      cliOptions.push([shownCli, label, ready]);
+    }
+    const placeholder = s.seat ? L("改用直选模型", "Choose a model")
+      : cliOptions.some(([, , off]) => !off) || !ready ? L("请选择客户端", "Choose client")
+        : L("没有可用客户端", "No clients available");
+    const cliMenu = [["", placeholder], ...cliOptions];
+
+    const models = currentProvider ? availableModelsOf(currentProvider) : [];
+    const modelMatched = Boolean(currentProvider && currentModel && models.includes(currentModel));
+    const shownModel = currentModel || "";
+    const modelOptions = [];
+    if (!currentProvider) {
+      modelOptions.push(["", "—"]);
+    } else {
+      if (currentModel && !modelMatched) {
+        const suffix = ready ? L("（不可用）", " (unavailable)") : "";
+        modelOptions.push([currentModel, modelText(currentModel) + suffix, ready]);
+      } else if (!currentModel) {
+        modelOptions.push(["", L("请选择模型", "Choose model")]);
+      }
+      for (const id of models) modelOptions.push([id, modelText(id), false]);
+    }
+
+    const levels = currentProvider && currentModel ? effortLevelsOf(currentProvider, currentModel) : [];
+    const nativeEff = currentProvider && currentModel ? nativeEffortOf(currentProvider, currentModel) : null;
+    const defaultEffLabel = nativeEff
+      ? L(`原生默认（${nativeEff}）`, `Native default (${nativeEff})`)
+      : L("原生默认", "Native default");
+    const effortMissing = Boolean(currentEffort && !levels.includes(currentEffort));
+    const effortOptions = !currentProvider || !currentModel
+      ? [["", "—"]]
+      : levels.length || currentEffort
+        ? [
+          ["", defaultEffLabel],
+          ...(effortMissing ? [[currentEffort, ready ? L(`${currentEffort}（不支持）`, `${currentEffort} (unsupported)`) : currentEffort, ready]] : []),
+          ...levels.map((l) => [l, l, false]),
+        ]
+        : [["", "—"]];
+
+    const onPickCli = (value) => {
+      if (!value) {
+        return void save({ seat: null, provider: null, account: null, model: null, effort: null, enabled: false });
+      }
+      const { provider: nextProvider, account: nextAccount } = parseCli(value);
+      const nextModels = availableModelsOf(nextProvider);
+      if (!nextModels.length) return;
+      const keepModel = nextProvider === currentProvider && currentModel && nextModels.includes(currentModel) ? currentModel : null;
+      const nextModel = keepModel || preferredModelOf(nextProvider);
+      if (!nextModel) return;
+      const nextLevels = effortLevelsOf(nextProvider, nextModel);
+      const nextEffort = keepModel && currentEffort && nextLevels.includes(currentEffort) ? currentEffort : null;
+      void save({ seat: null, provider: nextProvider, account: nextAccount, model: nextModel, effort: nextEffort });
+    };
+
+    const onPickModel = (model) => {
+      if (!currentProvider || !model) return;
+      const nextLevels = effortLevelsOf(currentProvider, model);
+      const nextEffort = currentEffort && nextLevels.includes(currentEffort) ? currentEffort : null;
+      void save({ seat: null, provider: currentProvider, account: currentAccount, model, effort: nextEffort });
+    };
+
+    const onPickEffort = (effort) => {
+      if (!currentProvider || !currentModel) return;
+      void save({ seat: null, provider: currentProvider, account: currentAccount, model: currentModel, effort: effort || null });
+    };
+
+    const cliDisabled = disabled || (!cliOptions.length && !shownCli);
+    const modelDisabled = disabled || !currentProvider || (!models.length && !currentModel);
+    const effortDisabled = disabled || !currentProvider || !currentModel || (!levels.length && !currentEffort);
+
+    const rows = [
+      h("div.s-row", {},
+        h("span.s-label", {}, L("模型", "Model")),
+        h("div.dream-model-picks", {},
+          selectBox("dream-cli", L("客户端与账号", "Client and account"), shownCli, cliMenu, onPickCli, cliDisabled),
+          selectBox("dream-model", L("模型", "Model"), shownModel, modelOptions, onPickModel, modelDisabled),
+          selectBox("dream-effort", L("推理档", "Effort"), currentEffort || "", effortOptions, onPickEffort, effortDisabled),
+        )),
+    ];
+    if (target.issue) {
+      rows.push(h("div.s-row.dream-note-row", {},
+        h("span.dream-note.is-bad", { role: "status" }, target.issue)));
+    } else if (target.note) {
+      rows.push(h("div.s-row.dream-note-row", {},
+        h("span.s-muted.dream-note", {}, target.note)));
+    }
+    return rows;
   }
 
   function prefilterRow(disabled) {
@@ -110,10 +403,10 @@
     return when;
   }
 
-  function runRow(disabled) {
+  function runRow(disabled, target) {
     const last = data.last;
     const running = Boolean(data.running);
-    const btn = h("button", { type: "button", disabled: disabled || running || !schedule().seat }, L("立即做梦", "Dream now"));
+    const btn = h("button", { type: "button", disabled: disabled || running || !target.runnable }, L("立即做梦", "Dream now"));
     btn.addEventListener("click", () => void runNow());
     return h("div.s-row", {},
       h(`span.s-label.dream-last${last?.error ? ".is-bad" : ""}`, { title: last?.error || "" }, lastText(last)),
@@ -131,13 +424,31 @@
     });
   }
 
+  function isEditingControl() {
+    const active = document.activeElement;
+    if (!active || !root?.contains?.(active)) return false;
+    return active.tagName === "SELECT" || (active.tagName === "INPUT" && active.className?.includes("dream-time"));
+  }
+
+  function renderRunSection(disabled, target) {
+    if (!statusBox) return;
+    statusBox.replaceChildren(runRow(disabled, target), ...itemRows());
+  }
+
   function render() {
     if (!root || !data) return;
     const disabled = busy || Boolean(data.error);
+    const target = inspectTarget(schedule());
     if (data.error) say(data.error, true);
+    statusBox = h("div.s-wrap.dream-run-section");
+    renderRunSection(disabled, target);
     root.replaceChildren(
       h("h2.s-title", {}, L("做梦", "Dreaming")),
-      h("div.s-card", {}, scheduleRow(disabled), seatRow(disabled), prefilterRow(disabled), runRow(disabled), ...itemRows()),
+      h("div.s-card", {},
+        scheduleRow(disabled, target),
+        ...modelRows(disabled, target),
+        prefilterRow(disabled),
+        statusBox),
     );
   }
 
@@ -146,14 +457,21 @@
   // Only while a run is going: one GET every few seconds until it ends.
   function watch() {
     clearTimeout(pollTimer);
-    if (data?.running && visible()) pollTimer = setTimeout(() => void refresh(), POLL_MS);
+    if (data?.running && visible()) pollTimer = setTimeout(() => void refresh(true), POLL_MS);
   }
 
-  async function refresh() {
+  async function refresh(fromPoll = false) {
     if (!root || busy) return;
     try {
       data = await load("/app/memory/dream");
-      render();
+      if (fromPoll && isEditingControl() && statusBox) {
+        const disabled = busy || Boolean(data.error);
+        renderRunSection(disabled, inspectTarget(schedule()));
+        pendingRender = true;
+      } else {
+        pendingRender = false;
+        render();
+      }
     } catch (err) {
       say(err.message || L("无法读取做梦设置", "Failed to load dreaming settings"), true);
     }
@@ -163,6 +481,8 @@
   document.addEventListener("visibilitychange", () => visible() && refresh());
   addEventListener("focus", () => visible() && refresh());
   addEventListener("hashchange", () => visible() && refresh());
-  window.AgentNaveMemoryDream = { load: refresh };
+  addEventListener("agentnave:accounts-changed", () => render());
+  addEventListener("agentnave:model-names", () => render());
+  window.AgentNaveMemoryDream = { load: refresh, render };
   if (!$("pane-memory")?.hidden) void refresh();
 }
