@@ -55,6 +55,7 @@ from agentnave.members import (
     ProviderName,
     SettingsFileError,
     orchestration_decision,
+    orchestration_enabled,
 )
 from agentnave.models import ACCOUNT_ID, InvocationRequest, ProviderOption
 from agentnave.orchestration_roles import AUTO_SEAT, ReviewSlot
@@ -172,12 +173,13 @@ async def start_agent(
     ctx: Context[Runtime],
 ) -> Annotated[CallToolResult, dict[str, Any]]:
     """Start or resume 1–8 private CLI subagents (`prompt` + abs `cwd`; top-level `cwd` defaults).
-    Set `access` (`read`/`write`). Pick a `seat` (or `seat="auto"` in decision mode; briefs go to
-    an external model, omit secrets).
-    Single task: pass `session_id` to resume (inherits `cwd`, re-pass `access`), or `isolation: {}`
-    on a new task for a git worktree (a second concurrent writer auto-isolates).
-    `wait=true` waits until all end or one needs input (<=270s). See `agentnave-manager` for
-    advanced fields.
+    Set `access` (`read`/`write`). Pick a `seat` (or `seat="auto"` in decision mode to jointly
+    evaluate normal seats and configured specialists; briefs go to an external model, omit
+    secrets), or pass `bot` (stable id or unique display name) to fix a specialist.
+    Single task: pass `session_id` to resume a non-specialist thread (inherits `cwd`, re-pass
+    `access`), or `isolation: {}` on a new task for a git worktree (a second concurrent writer
+    auto-isolates). `wait=true` waits until all end or one needs input (<=270s). See
+    `agentnave-manager` for advanced fields.
     """
     from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
 
@@ -207,6 +209,12 @@ async def start_agent(
 def _bot_task_conflict(task: StartTask) -> str | None:
     if task.bot is None:
         return None
+    if not orchestration_enabled(runtime.HOST):
+        return (
+            "start_agent cannot dispatch specialists when orchestration is off or meetings-only "
+            "for this host; use start_bot for direct specialist invocation, or enable orchestration "
+            "in the AgentNave App"
+        )
     if task.session_id is not None:
         return (
             "bot cannot be combined with session_id in start_agent; "
@@ -243,6 +251,7 @@ async def _launch_specialist_from_dispatch(
 ) -> TaskStartPayload:
     conversations = _conversations(ctx)
     config = _resolve_specialist(bot_identifier, conversations.root)
+    effective_access: Literal["read", "write"] = task.access or "read"
     if (
         recommendation is not None
         and recommendation.provider is not None
@@ -255,6 +264,7 @@ async def _launch_specialist_from_dispatch(
             seat=recommendation.seat or None,
             session_id=None,
             manager_session_id=dispatch.manager_session_id,
+            access=effective_access,
             provider=recommendation.provider,
             account=recommendation.account,
             model=recommendation.model,
@@ -267,6 +277,7 @@ async def _launch_specialist_from_dispatch(
             seat=seat,
             session_id=None,
             manager_session_id=dispatch.manager_session_id,
+            access=effective_access,
         )
     include_general = general_memory_authorized(conversations.host, conversations.root)
     return await _launch_bot_task(

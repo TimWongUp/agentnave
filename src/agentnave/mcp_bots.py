@@ -112,8 +112,8 @@ def _resolve_specialist(identifier: str, root: Path) -> BotConfig:
 
 def _bot_provider_options(target: SpecialistTarget) -> tuple[dict[str, ProviderOption], list[str]]:
     options: dict[str, ProviderOption] = {"model": target.model}
-    if target.effort is not None:
-        options["effort"] = target.effort
+    if target.effort is not None and target.effort.strip():
+        options["effort"] = target.effort.strip()
     applied: list[str] = [CLEAN_ACCOUNT_APPLIED]
     try:
         apply_permission(read_permissions(), target.provider, {}, options, applied)
@@ -141,7 +141,7 @@ def _resolve_resumed_target(
         provider=clean.provider,
         account=clean.id,
         model=model,
-        effort=resumed.effort,
+        effort=(resumed.effort or "").strip() or None,
         seat=resumed.seat,
         seat_fallback=None,
     )
@@ -154,6 +154,7 @@ def _resolve_execution_target(
     seat: str | None,
     session_id: str | None,
     manager_session_id: str | None,
+    access: Literal["read", "write"] | None = None,
     tray_import: bool = False,
     provider: ProviderName | None = None,
     account: str | None = None,
@@ -178,6 +179,7 @@ def _resolve_execution_target(
                 host=conversations.host,
                 excluded=task_excluded_providers(),
                 root=conversations.root,
+                access=access,
             )
         if (
             seat is None
@@ -196,6 +198,7 @@ def _resolve_execution_target(
             host=conversations.host,
             excluded=task_excluded_providers(),
             root=conversations.root,
+            access=access,
             in_use=conversations.running_seat_models(seat) if seat is not None else (),
             tray_import=tray_import,
         )
@@ -590,7 +593,16 @@ async def _launch_bot_task(
 
 
 async def start_bot(
-    bot: Annotated[str, Field(min_length=1, description="Configured bot id from bots.json.")],
+    bot: Annotated[
+        str,
+        Field(
+            min_length=1,
+            description=(
+                "Configured specialist stable id or unique display name from bots.json "
+                "(duplicate display names require the stable id)."
+            ),
+        ),
+    ],
     prompt: Annotated[
         str, Field(min_length=1, description="Self-contained task brief for this bot.")
     ],
@@ -657,12 +669,14 @@ async def start_bot(
     *,
     ctx: Context[Runtime],
 ) -> Annotated[CallToolResult, dict[str, Any]]:
-    """Start or resume a configured specialist/Bot in a clean environment with its persona and own
-    memory. Pass the bot id, a self-contained prompt, and an absolute cwd (omit cwd only when
-    resuming this bot's session_id). Pass seat to run on an existing configured seat's matching
-    clean environment (required when the specialist has no legacy binding). Set access='write' for
-    file edits so concurrent writes auto-isolate. Receive results, cancel, or answer native prompts
-    with wait, cancel, and answer_prompt."""
+    """Start or resume a configured specialist/Bot in a clean environment with its persona, skills,
+    and own memory. Pass the specialist's stable id or unique display name, a self-contained
+    prompt, and an absolute cwd (omit cwd only when resuming this specialist's session_id). Pass
+    seat to run on an existing local AGN seat's matching clean environment (required when the
+    specialist has no legacy binding); optional provider/account/model/effort re-verify a
+    recommend_seat choice verbatim without re-rolling. Set access='write' for file edits (read-only
+    seats reject access='write'; concurrent writes auto-isolate). Receive results, cancel, or
+    answer native prompts with wait, cancel, and answer_prompt."""
     from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
 
     conversations = _conversations(ctx)
@@ -677,6 +691,7 @@ async def start_bot(
         seat=seat,
         session_id=session_id,
         manager_session_id=manager_session_id,
+        access=access,
         provider=provider,
         account=account,
         model=model,

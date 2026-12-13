@@ -1014,3 +1014,281 @@ def test_explicit_no_specialist_match_option_when_no_normal_seats(
     assert exc_info.value.code == "no_candidates"
     assert NO_SPECIALIST_MATCH_KEY in seen_options
     assert "bot:video" in seen_options
+
+
+# ---------------------------------------------------------------------------
+# 5. Effort argv regression, hard dispatch bans vs off/meetings, access guards,
+#    and tool description alignment
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_effort_omitted_when_unset_and_passed_when_configured_in_argv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Seats without effort must never pass `--effort ""` to the CLI (start_bot, start_agent, resume)."""
+    trace_file = _install_fake_claude(tmp_path, monkeypatch)
+    _data_dir, work_dir = _setup_data_env(
+        tmp_path,
+        monkeypatch,
+        host=Host(name="codex", source="env"),
+        bots=[{"id": "video", "name": "视频制作师", "description": "做宣传片"}],
+        seats=[
+            {
+                "id": "w-no-effort",
+                "kind": "worker",
+                "role": "通用实现",
+                "description": "不填 effort",
+                "access": "write",
+                "difficulty": "easy",
+                "provider": "claude",
+                "model": "sonnet",
+            },
+            {
+                "id": "w-high-effort",
+                "kind": "worker",
+                "role": "通用实现",
+                "description": "显式 high effort",
+                "access": "write",
+                "difficulty": "hard",
+                "provider": "claude",
+                "model": "sonnet",
+                "effort": "high",
+            },
+        ],
+    )
+
+    async with Client(mcp) as client:
+        # 1) start_bot(bot, seat="w-no-effort") -> no --effort flag in argv.
+        r1 = await client.call_tool(
+            "start_bot",
+            {
+                "bot": "video",
+                "seat": "w-no-effort",
+                "prompt": "首次剪辑",
+                "cwd": str(work_dir),
+                "access": "write",
+                "wait": True,
+                "manager_session_id": "boss-effort-1",
+            },
+        )
+        assert not r1.is_error
+        s1 = _payload(r1.structured_content)
+        sess_id = cast(list[dict[str, Any]], s1["wait"]["updates"])[0]["session_id"]
+
+        # 2) Resume that session -> still no --effort flag in argv.
+        r2 = await client.call_tool(
+            "start_bot",
+            {
+                "bot": "video",
+                "prompt": "续接剪辑",
+                "session_id": sess_id,
+                "access": "write",
+                "wait": True,
+                "manager_session_id": "boss-effort-1",
+            },
+        )
+        assert not r2.is_error
+
+        # 3) start_agent(bot + seat="w-no-effort") -> no --effort flag in argv.
+        r3 = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [
+                    {
+                        "prompt": "点名写脚本",
+                        "access": "write",
+                        "bot": "video",
+                        "seat": "w-no-effort",
+                    }
+                ],
+                "cwd": str(work_dir),
+                "wait": True,
+                "manager_session_id": "boss-effort-2",
+            },
+        )
+        assert not r3.is_error
+
+        # 4) Seat with explicit effort="high" -> --effort high IS passed.
+        r4 = await client.call_tool(
+            "start_bot",
+            {
+                "bot": "video",
+                "seat": "w-high-effort",
+                "prompt": "精修剪辑",
+                "cwd": str(work_dir),
+                "access": "write",
+                "wait": True,
+                "manager_session_id": "boss-effort-3",
+            },
+        )
+        assert not r4.is_error
+
+    traces = _read_traces(trace_file)
+    assert len(traces) == 4
+    for idx in (0, 1, 2):
+        assert "--effort" not in traces[idx]["argv"], (
+            f"trace {idx} leaked --effort: {traces[idx]['argv']}"
+        )
+    argv_high = traces[3]["argv"]
+    assert "--effort" in argv_high
+    assert argv_high[argv_high.index("--effort") + 1] == "high"
+
+
+@pytest.mark.asyncio
+async def test_hard_dispatch_ban_vs_meetings_off_and_read_seat_write_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trace_file = _install_fake_claude(tmp_path, monkeypatch)
+    data_dir, work_dir = _setup_data_env(
+        tmp_path,
+        monkeypatch,
+        host=Host(name="codex", source="env"),
+        bots=[
+            {"id": "video", "name": "视频制作师", "description": "做宣传片"},
+            {
+                "id": "legacy",
+                "name": "旧版专员",
+                "description": "保留旧绑定",
+                "provider": "claude",
+                "account": "claude-clean",
+                "model": "sonnet",
+            },
+        ],
+        seats=[
+            {
+                "id": "r-only",
+                "kind": "explorer",
+                "role": "只读侦察",
+                "description": "只读分析",
+                "access": "read",
+                "difficulty": "easy",
+                "provider": "claude",
+                "model": "sonnet",
+            },
+            {
+                "id": "w-seat",
+                "kind": "worker",
+                "role": "可写实现",
+                "description": "写代码",
+                "access": "write",
+                "difficulty": "easy",
+                "provider": "claude",
+                "model": "sonnet",
+            },
+        ],
+        orchestration_preset="meetings",
+    )
+
+    async with Client(mcp) as client:
+        # 1) In meetings mode: start_agent(bot=...) is refused, recommend_seat is not_enabled,
+        #    while direct start_bot remains allowed (per architecture.md & ADR-0153).
+        sa_refused = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [{"prompt": "做视频", "access": "write", "bot": "legacy"}],
+                "cwd": str(work_dir),
+                "manager_session_id": "boss-m-1",
+            },
+        )
+        assert sa_refused.is_error
+        assert "start_bot" in str(sa_refused.content)
+
+        rec_refused = await client.call_tool(
+            "recommend_seat", {"task": "做视频", "access": "write"}
+        )
+        assert rec_refused.is_error
+        assert "not_enabled" in str(rec_refused.content)
+
+        # 2) Read-only seat rejects access="write" on start_bot (cannot upgrade read seat to write).
+        upgrade_refused = await client.call_tool(
+            "start_bot",
+            {
+                "bot": "video",
+                "seat": "r-only",
+                "prompt": "尝试升级写权限",
+                "cwd": str(work_dir),
+                "access": "write",
+                "manager_session_id": "boss-m-1",
+            },
+        )
+        assert upgrade_refused.is_error
+        assert "read-only" in str(upgrade_refused.content)
+
+        # Direct start_bot on a writable seat in meetings mode succeeds (and accepts unique name).
+        direct_ok = await client.call_tool(
+            "start_bot",
+            {
+                "bot": "视频制作师",
+                "seat": "w-seat",
+                "prompt": "直接点名剪辑",
+                "cwd": str(work_dir),
+                "access": "write",
+                "wait": True,
+                "manager_session_id": "boss-m-1",
+            },
+        )
+        assert not direct_ok.is_error
+        assert len(_read_traces(trace_file)) == 1
+
+        # 3) Hard dispatch ban in members.json (modes.task = {}) blocks BOTH explicit seat
+        #    AND legacy-bound start_bot!
+        (data_dir / "members.json").write_text(
+            json.dumps({"version": 1, "clis": {}, "modes": {"task": {}}}), encoding="utf-8"
+        )
+        banned_seat = await client.call_tool(
+            "start_bot",
+            {
+                "bot": "video",
+                "seat": "w-seat",
+                "prompt": "被禁派发",
+                "cwd": str(work_dir),
+                "access": "write",
+                "manager_session_id": "boss-m-2",
+            },
+        )
+        assert banned_seat.is_error
+        assert "disabled" in str(banned_seat.content)
+
+        banned_legacy = await client.call_tool(
+            "start_bot",
+            {
+                "bot": "legacy",
+                "prompt": "旧绑定也不能绕过硬禁止",
+                "cwd": str(work_dir),
+                "access": "read",
+                "manager_session_id": "boss-m-2",
+            },
+        )
+        assert banned_legacy.is_error
+        assert "disabled" in str(banned_legacy.content)
+        assert len(_read_traces(trace_file)) == 1
+
+
+@pytest.mark.asyncio
+async def test_tool_descriptions_reflect_specialist_fields(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("T3CODE_THREAD_ID", "thread:main-desc")
+    monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "t3-code")
+    data_dir, _work_dir = _setup_data_env(
+        tmp_path,
+        monkeypatch,
+        host=Host(name="claude", source="env"),
+        bots=[{"id": "video", "name": "视频制作师", "description": "做宣传片"}],
+        seats=[],
+        orchestration_preset="decision",
+    )
+    (data_dir / "t3-seats.json").write_text(_sample_t3_doc().model_dump_json(), encoding="utf-8")
+
+    async with Client(mcp) as client:
+        listed = {t.name: t for t in (await client.list_tools()).tools}
+        rec_desc = listed["recommend_seat"].description or ""
+        assert "start_bot" in rec_desc
+        assert "delegate_task" in rec_desc
+        assert "remote" in rec_desc
+
+        sb_tool = listed["start_bot"]
+        assert "unique display name" in (sb_tool.description or "")
+        bot_prop_desc = str(_payload(sb_tool.input_schema["properties"])["bot"]["description"])
+        assert "unique display name" in bot_prop_desc

@@ -66,6 +66,40 @@ from agentnave.t3 import current_t3_mode
 type CleanProvider = Literal["claude", "codex", "antigravity"]
 
 
+def _normalize_effort(effort: str | None) -> str | None:
+    """Normalize blank effort strings (such as ReviewSeat's '' default) to None."""
+    cleaned = (effort or "").strip()
+    return cleaned or None
+
+
+def _check_seat_access(
+    seat_name: str,
+    seat_access: Literal["read", "write"],
+    is_image: bool,
+    requested_access: Literal["read", "write"] | None,
+    *,
+    staged: bool = False,
+) -> None:
+    """Ensure a specialist never upgrades a read-only seat to write or misuses an image seat."""
+    if requested_access is None:
+        return
+    if is_image and (requested_access == "read" or staged):
+        raise ValueError(
+            f"Image generation seat {seat_name!r} requires access='write' and cannot run with "
+            "access='read' or staged investigation."
+        )
+    if staged and seat_access != "write":
+        raise ValueError(
+            f"Seat {seat_name!r} has access='read', not a writable seat required for staged "
+            "read->write investigation; choose a non-image writable seat instead."
+        )
+    if requested_access == "write" and seat_access == "read":
+        raise ValueError(
+            f"Seat {seat_name!r} is read-only (access='read') and cannot run a specialist with "
+            "access='write'; choose a writable seat or pass access='read'."
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class SpecialistTarget:
     provider: CleanProvider
@@ -158,11 +192,13 @@ def _lookup_tray_import_seat(seat_name: str) -> tuple[ReviewSeat, bool, bool]:
     )
 
 
-def _lookup_seat_for_bot(seat_name: str, host: Host) -> tuple[ReviewSeat, bool, bool]:
+def _lookup_seat_for_bot(
+    seat_name: str, host: Host
+) -> tuple[ReviewSeat, bool, bool, Literal["read", "write"]]:
     """Resolve an existing local AGN seat for start_bot.
 
-    Returns (seat_config, is_image_seat, randomize_candidates). Never matches T3 remote/instance
-    seats and never accepts seat='auto' (Phase 2 explicit seat selection only).
+    Returns (seat_config, is_image_seat, randomize_candidates, seat_access). Never matches T3
+    remote/instance seats and never accepts seat='auto'.
     """
     cleaned = seat_name.strip()
     if not cleaned:
@@ -175,13 +211,18 @@ def _lookup_seat_for_bot(seat_name: str, host: Host) -> tuple[ReviewSeat, bool, 
         custom = decision_seats_for(host) or {}
         if cleaned in custom:
             found = custom[cleaned]
-            return found.review_seat(), found.kind == IMAGE_KIND, random_candidates_enabled(host)
+            return (
+                found.review_seat(),
+                found.kind == IMAGE_KIND,
+                random_candidates_enabled(host),
+                found.access,
+            )
         if resolved := resolve_review_slot_name(cleaned):
             canonical, _legacy = resolved
             slot_cfg = resolve_local_slots()[canonical]
             if slot_cfg.seat is None:
                 raise MemberFileError(not_configured_message(canonical))
-            return slot_cfg.seat, False, False
+            return slot_cfg.seat, False, False, "read"
         raise MemberFileError(
             f"Seat {cleaned!r} is not configured in decision-seats.json or review-slots.json; "
             "choose a seat from list_members."
@@ -189,7 +230,13 @@ def _lookup_seat_for_bot(seat_name: str, host: Host) -> tuple[ReviewSeat, bool, 
     if orchestration_enabled(host):
         found_seat = role_seat(cleaned, host, required=True)
         assert found_seat is not None
-        return found_seat, cleaned == "image-generator", False
+        if cleaned == "image-generator":
+            return found_seat, True, False, "write"
+        definition = seat_role(cleaned)
+        seat_access: Literal["read", "write"] = (
+            definition.access if definition is not None else "read"
+        )
+        return found_seat, False, False, seat_access
 
     # T3 main, meetings-only, or orchestration-off hosts can still invoke specialists on local AGN seats.
     if resolved := resolve_review_slot_name(cleaned):
@@ -197,7 +244,7 @@ def _lookup_seat_for_bot(seat_name: str, host: Host) -> tuple[ReviewSeat, bool, 
         slot_cfg = resolve_local_slots()[canonical]
         if slot_cfg.seat is None:
             raise MemberFileError(not_configured_message(canonical))
-        return slot_cfg.seat, False, False
+        return slot_cfg.seat, False, False, "read"
     decision_doc = read_decision_seats()
     if decision_doc is not None:
         for custom_item in decision_doc.seats:
@@ -206,19 +253,20 @@ def _lookup_seat_for_bot(seat_name: str, host: Host) -> tuple[ReviewSeat, bool, 
                     custom_item.review_seat(),
                     custom_item.kind == IMAGE_KIND,
                     decision_doc.random_candidates,
+                    custom_item.access,
                 )
     if cleaned in get_args(OrchestrationRole.__value__):
         roles = _read_app_file("orchestration.json", OrchestrationFile, MemberFileError)
         if roles is not None:
             if cleaned == "image-generator":
                 if (img := roles.image_seat(host)) is not None:
-                    return img, True, False
+                    return img, True, False, "write"
             else:
                 definition = seat_role(cleaned)
                 if definition is not None and roles.group_enabled(definition.group):
                     diff = cast(Difficulty, cleaned.rsplit("-", 1)[1])
                     if (fixed := roles.group_seats(definition.group).get(diff)) is not None:
-                        return fixed, False, False
+                        return fixed, False, False, definition.access
     raise MemberFileError(
         f"Seat {cleaned!r} is not configured in local AgentNave seat settings "
         "(orchestration.json, decision-seats.json, or review-slots.json); "
@@ -464,16 +512,18 @@ def resolve_bot_seat_target(
     excluded: frozenset[str],
     *,
     root: Path,
+    access: Literal["read", "write"] | None = None,
+    staged: bool = False,
     in_use: Collection[tuple[str, str | None, str]] = (),
     randrange: Callable[[int], int] | None = None,
     tray_import: bool = False,
 ) -> SpecialistTarget:
     """Resolve an explicit seat into a concrete specialist execution target on a clean account."""
-    seat_cfg, is_image, randomize = (
-        _lookup_tray_import_seat(seat_name)
-        if tray_import
-        else _lookup_seat_for_bot(seat_name, host)
-    )
+    if tray_import:
+        seat_cfg, is_image, randomize = _lookup_tray_import_seat(seat_name)
+    else:
+        seat_cfg, is_image, randomize, seat_access = _lookup_seat_for_bot(seat_name, host)
+        _check_seat_access(seat_name.strip(), seat_access, is_image, access, staged=staged)
     picked, receipt, skipped = _evaluate_specialist_choices(
         seat_cfg,
         host,
@@ -515,7 +565,7 @@ def resolve_bot_seat_target(
         provider=clean_acc.provider,
         account=clean_acc.id,
         model=choice.model,
-        effort=choice.effort,
+        effort=_normalize_effort(choice.effort),
         seat=seat_name.strip(),
         seat_fallback=receipt,
     )
@@ -766,7 +816,7 @@ def list_specialist_local_seats(
                 provider=clean_acc.provider,
                 account=clean_acc.id,
                 model=choice.model,
-                effort=choice.effort,
+                effort=_normalize_effort(choice.effort),
                 seat=seat_id,
                 seat_fallback=receipt,
             )
@@ -854,7 +904,7 @@ def evaluate_legacy_binding(
             provider=clean_acc.provider,
             account=clean_acc.id,
             model=model,
-            effort=effort,
+            effort=_normalize_effort(effort),
             seat=None,
             seat_fallback=None,
         ),
@@ -873,6 +923,7 @@ def verify_bot_pinned_target(
     host: Host,
     excluded: frozenset[str],
     root: Path,
+    access: Literal["read", "write"] | None = None,
 ) -> SpecialistTarget:
     """Re-verify a recommended specialist execution target without re-rolling (ADR-0153).
 
@@ -889,7 +940,7 @@ def verify_bot_pinned_target(
     if provider == "antigravity" and sys.platform == "win32":
         raise ValueError("Antigravity clean accounts are unsupported on Windows")
 
-    norm_effort = (effort or "").strip() or None
+    norm_effort = _normalize_effort(effort)
     if seat is None:
         binding = bot.legacy_binding()
         if binding is None:
@@ -902,7 +953,7 @@ def verify_bot_pinned_target(
             b_provider != provider
             or b_account != account
             or b_model != model
-            or ((b_effort or "").strip() or None) != norm_effort
+            or _normalize_effort(b_effort) != norm_effort
         ):
             raise ValueError(
                 f"Pinned candidate ({provider}/{model}, account={account}, effort={norm_effort}) "
@@ -915,7 +966,8 @@ def verify_bot_pinned_target(
             raise ValueError(reason or f"Legacy binding for specialist {bot.id!r} is unavailable.")
         return target
 
-    seat_cfg, is_image, _randomize = _lookup_seat_for_bot(seat, host)
+    seat_cfg, is_image, _randomize, seat_access = _lookup_seat_for_bot(seat, host)
+    _check_seat_access(seat.strip(), seat_access, is_image, access)
     accounts_doc = _read_accounts_doc(root)
     is_t3_main = current_t3_mode(host) == "main"
 
@@ -997,6 +1049,7 @@ def resolve_bot_execution_target(
     host: Host,
     excluded: frozenset[str],
     root: Path,
+    access: Literal["read", "write"] | None = None,
     in_use: Collection[tuple[str, str | None, str]] = (),
     randrange: Callable[[int], int] | None = None,
     tray_import: bool = False,
@@ -1008,6 +1061,7 @@ def resolve_bot_execution_target(
             host,
             excluded,
             root=root,
+            access=access,
             in_use=in_use,
             randrange=randrange,
             tray_import=tray_import,
@@ -1026,11 +1080,28 @@ def resolve_bot_execution_target(
         )
     provider, account, model, effort = binding
     verify_clean_account(provider, account, root=root, bot_id=bot.id)
+    if not tray_import:
+        # Honor hard dispatch bans (members.json modes.task / host excluded providers) even on
+        # legacy bindings; do not conflate orchestration=off/meetings with a hard ban.
+        document = read_members()
+        is_t3_main = current_t3_mode(host) == "main"
+
+        def installed(name: str) -> bool:
+            return get_adapter(name).is_installed()
+
+        mode = _member_modes(
+            document, excluded, installed, cli_only=is_t3_main or orchestration_enabled(host)
+        )["task"]
+        effective_excluded = excluded - {host.provider} if host.provider is not None else excluded
+        if provider in effective_excluded:
+            raise ValueError(f"CLI {provider!r} is excluded by this host")
+        if mode.restricted and all(m.provider != provider for m in mode.members):
+            raise ValueError(f"CLI {provider!r} is disabled for task dispatch in the App")
     return SpecialistTarget(
         provider=provider,
         account=account,
         model=model,
-        effort=effort,
+        effort=_normalize_effort(effort),
         seat=None,
         seat_fallback=None,
     )

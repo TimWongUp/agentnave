@@ -558,7 +558,9 @@ def _project_start_bot(schema: dict[str, Any], bots: list[BotConfig]) -> None:
         else f"{item.id}: {item.description}"
         for item in bots
     )
-    bot_prop["description"] = f"Bot id to invoke. Configured bots: {catalog}."
+    bot_prop["description"] = (
+        f"Specialist stable id (or unique display name) to invoke. Configured bots: {catalog}."
+    )
 
 
 def _restrict_wait_windows(schema: dict[str, Any]) -> None:

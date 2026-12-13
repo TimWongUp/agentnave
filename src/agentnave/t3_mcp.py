@@ -50,9 +50,12 @@ from agentnave.t3_seats import (
 T3_HIDDEN_DISPATCH_TOOLS = frozenset({"start_agent"})
 
 _RECOMMEND_DESC = (
-    "Omit tasks to list this machine's T3 seats and review slots. Pass 1–8 tasks to resolve "
-    "delegate_task targets without starting them. {selection} Set may_implement on a read "
-    "task to reserve a writable seat for a read-only first turn."
+    "Omit tasks to list this machine's T3 seats, review slots, and configured local specialists. "
+    "Pass 1–8 tasks to resolve either T3 delegate_task targets or local AGN specialist start_bot "
+    "arguments (mutually exclusive per item) without starting them. {selection} Pass bot (stable "
+    "id or unique display name) to fix a local specialist; set remote=true for remote tasks "
+    "(excludes local specialists); set may_implement on a read task to reserve a writable seat "
+    "for a read-only first turn."
 )
 
 _LIST_MEMBERS_DESC = (
@@ -63,9 +66,10 @@ _LIST_MEMBERS_DESC = (
 
 def _recommend_description(mode: T3OrchestrationMode) -> str:
     selection = (
-        "Omit seat for decision-model selection, or pass a seat or review slot."
+        "Omit seat/bot for joint decision-model selection across T3 seats and local specialists, "
+        "or pass an explicit seat, review slot, or bot."
         if mode == "decision"
-        else "Give a seat or review slot from the catalog for each task."
+        else "Give a seat, review slot, or bot from the catalog for each task."
     )
     return _RECOMMEND_DESC.format(selection=selection)
 
@@ -94,7 +98,8 @@ class T3MemberListPayload(BaseModel):
 async def t3_recommend_seat(
     tasks: Annotated[list[T3RecommendTask] | None, Field(max_length=MAX_T3_TASKS)] = None,
 ) -> T3RecommendSeatPayload:
-    """List the T3 Code seat catalog or choose T3 seats and ordered delegate_task targets; never starts anything."""
+    """List T3 Code seats and local specialists, or resolve per-item delegate_task targets or
+    start_bot arguments without starting anything."""
     from agentnave import mcp_runtime as runtime
 
     with shared_reads():  # one request: each App or T3 file is read once

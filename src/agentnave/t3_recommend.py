@@ -919,7 +919,14 @@ def _resolve_explicit_specialist(
                 "omit bot for review slots or pass a local AGN task seat."
             )
         try:
-            target = resolve_bot_seat_target(seat_name, host_obj, excluded, root=root)
+            target = resolve_bot_seat_target(
+                seat_name,
+                host_obj,
+                excluded,
+                root=root,
+                access=item.access,
+                staged=staged,
+            )
         except MemberFileError as exc:
             if seat_name in t3_seat_names:
                 raise ToolError(
@@ -929,9 +936,12 @@ def _resolve_explicit_specialist(
                 ) from exc
             raise ToolError(str(exc)) from exc
         except ValueError as exc:
+            msg = str(exc)
+            if "read-only" in msg or "Image generation seat" in msg or "staged" in msg:
+                raise ToolError(msg) from exc
             return (
                 _Unavailable(
-                    reason=str(exc),
+                    reason=msg,
                     seat_id=seat_name,
                     bot_id=bot.id,
                     bot_name=bot.name,
