@@ -314,6 +314,55 @@ def _configured_memory_root(data_dir: Path) -> Path | None:
     return Path(root)
 
 
+def _read_private_json(path: Path, name: str) -> str | None:
+    """A regular, non-link file's text; None when absent. Anything else refuses local files."""
+    try:
+        info = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError:
+        raise ScorePathError(f"Unable to verify {name}; refusing local file access.") from None
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        raise ScorePathError(f"Invalid {name}; refusing local file access.")
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        raise ScorePathError(f"Unreadable {name}; refusing local file access.") from None
+
+
+def _configured_bot_dirs(data_dir: Path) -> list[Path]:
+    """Specialist homes beyond the default root (ADR-0153): the bots.json v3 `root`, every
+    v1/v2 legacy `dir`, and, while a root switch is in progress, both roots its marker names.
+    A bots.json or marker that cannot be read as written (unknown version included) refuses
+    local files rather than dropping a home from the deny list."""
+    from agentnave.bot_roots import BOTS_MIGRATION_FILENAME
+    from agentnave.bots import BotsFile, is_native_absolute
+
+    found: list[Path] = []
+    if (text := _read_private_json(data_dir / "bots.json", "bots.json")) is not None:
+        try:
+            document = BotsFile.model_validate_json(text)
+        except ValueError:
+            raise ScorePathError("Invalid bots.json; refusing local file access.") from None
+        # A root this OS cannot use (another device's drive path) holds nothing reachable here;
+        # the service refuses it as well.
+        if document.root is not None and is_native_absolute(document.root):
+            found.append(Path(document.root))
+        found.extend(path for bot in document.bots if (path := bot.legacy_dir()) is not None)
+    marker = data_dir / BOTS_MIGRATION_FILENAME
+    if (text := _read_private_json(marker, BOTS_MIGRATION_FILENAME)) is not None:
+        try:
+            raw: object = json.loads(text)
+        except (ValueError, RecursionError):
+            raw = None
+        fields = cast(dict[str, object], raw) if isinstance(raw, dict) else {}
+        roots = [fields.get("source_root"), fields.get("target_root")]
+        if not all(isinstance(item, str) and os.path.isabs(item) for item in roots):
+            raise ScorePathError(f"Invalid {BOTS_MIGRATION_FILENAME}; refusing local file access.")
+        found.extend(Path(cast(str, item)) for item in roots)
+    return found
+
+
 def _broad_workspace_identities(home_dir: Path, *, stat_fn: StatFn = os.stat) -> set[FileIdentity]:
     """Identities of filesystem roots, macOS data volume root, home_dir, and all its ancestors."""
     broad: set[FileIdentity] = set()
@@ -330,8 +379,8 @@ def _broad_workspace_identities(home_dir: Path, *, stat_fn: StatFn = os.stat) ->
 def _denied_identities(
     data_dir: Path, home_dir: Path, *, stat_fn: StatFn = os.stat
 ) -> set[FileIdentity]:
-    """Identities of data_dir, default ~/.agentnave, credential dirs, the memory root, and
-    registered accounts."""
+    """Identities of data_dir, default ~/.agentnave, credential dirs, the memory root, the
+    specialist root and legacy homes, and registered accounts."""
     denied: set[FileIdentity] = set()
     # Active data_dir: fail closed if unreadable (e.g. PermissionError), skip if not created yet.
     if data_id := _identity_of(
@@ -351,6 +400,13 @@ def _denied_identities(
         )
     ):
         denied.add(ident)
+    for bot_dir in _configured_bot_dirs(data_dir):
+        if ident := _identity_of(
+            bot_dir,
+            stat_fn=stat_fn,
+            fail_on_os_error="Unable to verify a specialist directory; refusing local file access.",
+        ):
+            denied.add(ident)
     for account_dir in _registered_account_dirs(data_dir, home_dir):
         if ident := _identity_of(
             account_dir,

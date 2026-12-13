@@ -116,12 +116,16 @@ def test_v3_root_is_the_single_home_source_and_reported_version(env: dict[str, P
     again = read_bots(env["data"])
     assert again is not None and again.bots[0].local_dir() == env["root"] / "video"
     # v1/v2 keep their legacy homes and are not upgraded by reading.
+    legacy_dir = env["tmp"] / "old" / "video"
     _write_bots(
         env["data"],
-        {"version": 2, "bots": [{"id": "video", "description": "d", "dir": "/old/video"}]},
+        {
+            "version": 2,
+            "bots": [{"id": "video", "description": "d", "dir": str(legacy_dir)}],
+        },
     )
     legacy = read_bots(env["data"])
-    assert legacy is not None and legacy.bots[0].local_dir() == Path("/old/video")
+    assert legacy is not None and legacy.bots[0].local_dir() == legacy_dir
     assert json.loads((env["data"] / "bots.json").read_text("utf-8"))["version"] == 2
 
 
