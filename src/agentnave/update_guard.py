@@ -204,89 +204,72 @@ def collect_service_blockers(
     restart_safe: bool,
 ) -> list[dict[str, Any]]:
     """Summarize unsettled in-process work with actionable guidance for update preflight."""
-    blockers: list[dict[str, Any]] = []
     running_ids = [item["invocation_id"] for item in items if item.get("status") == "running"]
     pending_prompts = sum(len(manager.pending_prompts(inv_id)) for inv_id in running_ids)
-    if pending_prompts:
-        blockers.append(
-            _blocker(
-                "pending_prompt",
-                pending_prompts,
-                f"{pending_prompts} 条待处理的权限或提问审批",
-                "请先答复待处理的审批或提问，或取消对应任务",
-            )
-        )
     pending_asks = sum(
         1 for inv_id in running_ids if conversations.collab.sidecar.has_active_asks(inv_id)
     )
-    if pending_asks:
-        blockers.append(
-            _blocker(
-                "pending_ask",
-                pending_asks,
-                f"{pending_asks} 个任务正在等待回复员工提问",
-                "请先答复员工提问，或取消对应任务",
-            )
-        )
-    if not conversations.collab.queue.restart_safe():
-        blockers.append(
-            _blocker(
-                "queued_turn", 1, "存在排队等待执行的后续消息", "请等待排队消息处理完成，或取消排队"
-            )
-        )
-    if not conversations.collab.delegation.restart_safe():
-        blockers.append(
-            _blocker(
-                "bot_delegation",
-                1,
-                "存在尚未结算的下级派活任务",
-                "请等待下级员工完成并回传，或取消上级任务",
-            )
-        )
-    if running_ids:
-        blockers.append(
-            _blocker(
-                "running_invocation",
-                len(running_ids),
-                f"{len(running_ids)} 个后台任务仍在运行中",
-                "请等待运行中的任务结束，或显式取消",
-            )
-        )
     unread = sum(
         1
         for item in items
         if item.get("status") != "running" and not item.get("result_read", False)
     )
-    if unread:
-        blockers.append(
-            _blocker(
-                "unread_result",
-                unread,
-                f"{unread} 条已完成结果尚未收取",
-                "请先收取已完成任务的结果（wait）",
-            )
-        )
     pending_reviews = sum(
         1 for record in conversations.records.values() if record.state.pending_review()
     )
-    if pending_reviews:
-        blockers.append(
-            _blocker(
-                "pending_review",
-                pending_reviews,
-                f"{pending_reviews} 个会议有待评审回答",
-                "请先决定公开或私存待评审回答",
-            )
-        )
-    if not scores.restart_safe():
-        blockers.append(
-            _blocker(
-                "score_task",
-                1,
-                "存在运行中的打分任务或待清理的远端媒体文件",
-                "请等待打分任务结束或取消后再试",
-            )
-        )
+    candidates = [
+        (
+            pending_prompts,
+            "pending_prompt",
+            f"{pending_prompts} 条待处理的权限或提问审批",
+            "请先答复待处理的审批或提问，或取消对应任务",
+        ),
+        (
+            pending_asks,
+            "pending_ask",
+            f"{pending_asks} 个任务正在等待回复员工提问",
+            "请先答复员工提问，或取消对应任务",
+        ),
+        (
+            int(not conversations.collab.queue.restart_safe()),
+            "queued_turn",
+            "存在排队等待执行的后续消息",
+            "请等待排队消息处理完成，或取消排队",
+        ),
+        (
+            int(not conversations.collab.delegation.restart_safe()),
+            "bot_delegation",
+            "存在尚未结算的下级派活任务",
+            "请等待下级员工完成并回传，或取消上级任务",
+        ),
+        (
+            len(running_ids),
+            "running_invocation",
+            f"{len(running_ids)} 个后台任务仍在运行中",
+            "请等待运行中的任务结束，或显式取消",
+        ),
+        (
+            unread,
+            "unread_result",
+            f"{unread} 条已完成结果尚未收取",
+            "请先收取已完成任务的结果（wait）",
+        ),
+        (
+            pending_reviews,
+            "pending_review",
+            f"{pending_reviews} 个会议有待评审回答",
+            "请先决定公开或私存待评审回答",
+        ),
+        (
+            int(not scores.restart_safe()),
+            "score_task",
+            "存在运行中的打分任务或待清理的远端媒体文件",
+            "请等待打分任务结束或取消后再试",
+        ),
+    ]
+    blockers = [
+        _blocker(kind, cnt, summary, action) for cnt, kind, summary, action in candidates if cnt
+    ]
     if not restart_safe and not blockers:
         blockers.append(
             _blocker(
