@@ -12,6 +12,23 @@
   } = S;
 
   let selectedMember = null; // "cli:<provider>"
+  let pendingCleanFocus = null; // provider whose isolated-environment section should be focused after render
+
+  function openClientEnvironment(provider = null) {
+    const cleanProviders = S.cleanProviders || [];
+    const target = (provider && cleanProviders.includes(provider))
+      ? provider
+      : cleanProviders.find((id) => S.detected?.[id]?.installed) || cleanProviders[0] || null;
+    if (target) {
+      selectedMember = `cli:${target}`;
+      pendingCleanFocus = target;
+    }
+    if (S.currentTab !== "members" && typeof S.setTab === "function") {
+      S.setTab("members");
+    }
+    if (location.hash !== "#members") location.hash = "members";
+    renderCards();
+  }
 
   function slotRows(provider, scene, split) {
     const current = slot(scene || "task", provider);
@@ -473,7 +490,15 @@
 
     container.replaceChildren(cards);
     S.updateControls();
-    if (focusKey) {
+    if (pendingCleanFocus) {
+      const target = pendingCleanFocus;
+      pendingCleanFocus = null;
+      if (selectedItem?.provider === target) {
+        const cleanRow = container.querySelector?.('[data-kind="clean"]');
+        cleanRow?.scrollIntoView?.({ block: "nearest" });
+        cleanRow?.querySelector?.(".accounts-add-btn, .account-item-toggle")?.focus?.({ preventScroll: true });
+      }
+    } else if (focusKey) {
       const controls = [...container.querySelectorAll("[data-focus-key]")];
       const replacement = controls.find((control) => control.dataset.focusKey === focusKey)
         || (focusKey.endsWith("-disable") ? controls.find((control) => control.dataset.focusKey === `${focusKey.split("/")[0]}/both/model`) : null);
@@ -710,7 +735,7 @@
 
   Object.assign(S, {
     slotRows, poolSummary, poolRows, poolConflicts, renderConcurrency, deepSeekRouteRows, renderCards, saveMembers,
-    renderErrorBanner, refreshDetection, probeWhenStale, loadMembers, refreshClaudeFlags
+    renderErrorBanner, refreshDetection, probeWhenStale, loadMembers, refreshClaudeFlags, openClientEnvironment
   });
   S.share({
     selectedMember: [() => selectedMember, (v) => { selectedMember = v; }],

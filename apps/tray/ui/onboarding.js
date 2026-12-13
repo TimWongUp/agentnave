@@ -12,6 +12,7 @@
     members: "/settings/members",
     orchestration: "/app/orchestration",
     prefs: "/app/preferences",
+    bots: "/app/bots",
   };
   const POLL_MS = 5000;
   const STARTUP_TRIES = 12; // The App answers within a minute of starting, or not in this window.
@@ -366,6 +367,17 @@
   }
 
   // ---- step 4: done -------------------------------------------------------------------
+  function specialistSummaryLink() {
+    if (data.bots && !data.bots.bots_error && Array.isArray(data.bots.bots)) {
+      const count = data.bots.bots.filter((bot) => bot.id !== "steward").length;
+      if (count > 0) {
+        return settingsLink("#bots", L(`已建 ${count} 位 · 管理 ›`, `${count} created · Manage ›`));
+      }
+      return settingsLink("#bots", L("新建专业员工 ›", "Create specialist ›"));
+    }
+    return settingsLink("#bots", L("去设置 ›", "Open Settings ›"));
+  }
+
   function doneStep(steps) {
     const title = L("好了", "All set");
     const line = (label, value, tag) => h("div.ob-sum", {}, h("dt", {}, label, tag), h("dd", {}, value));
@@ -376,7 +388,7 @@
           line("boss", L(`已接入 ${steps[0].connected} 个`, `${steps[0].connected} connected`)),
           line(L("员工", "Employees"), L(`已确认 ${steps[1].count} 个`, `${steps[1].count} confirmed`)),
           line(L("协作方式", "Collaboration"), steps[2].current === "off" ? L("未开启", "Off") : modeName(steps[2].current)),
-          line(L("专业员工", "Specialists"), settingsLink("#bots", L("去设置 ›", "Open Settings ›")), AN.roleTag("bot"))) : loading(),
+          line(L("专业员工", "Specialists"), specialistSummaryLink(), AN.roleTag("bot"))) : loading(),
         h("p.ob-note", {}, L("角色形象、语音也在设置里随时开。", "Characters and voice are also in Settings any time.")),
       ],
       primary: { label: L("去办公室", "Go to the office"), run: () => end("done") },

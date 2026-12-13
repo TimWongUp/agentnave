@@ -1,5 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
 const { createPage, settle } = require("./helpers/dom.cjs");
 
 // Bodies come from the page's realm; copy them so deepEqual compares plain values.
@@ -609,4 +610,172 @@ test("a failed import is shown on the bot's page and dismissed by its bot, and d
   page.$("dialog.bot-dialog input[name=remove_dir]").check();
   await page.click("dialog.bot-dialog .bot-dialog-ok");
   assert.match(page.$(".bot-toast").textContent, /已保留/);
+});
+
+test("phase 6 onboarding path: fresh install hides technical fields, routes straight to installed client, and stops re-nagging after skip", async () => {
+  let savedBots = [];
+  const jumped = [];
+  const page = await settings({
+    "/app/bots": () => botsView({ bots_version: 1, clean_accounts: [], bots: savedBots }),
+    "/app/bots/save": (body) => {
+      savedBots = [...savedBots, {
+        id: body.id, name: body.name || body.id, description: body.description,
+        provider: null, account: null, model: null, effort: null,
+        dir: `/home/.agentnave-bots/${body.id}`, persona_filename: "PERSONA.md",
+        persona_text: body.persona_text || "", dir_exists: true,
+      }];
+      return { ok: true };
+    },
+  });
+  // Fresh install (no bots.json -> bots_version: 1, bots: []) must not warn about old format.
+  assert.equal(page.$(".bot-upgrade-note"), null);
+
+  // Wire installed clean-capable clients and direct jump hook (as in full Settings page).
+  page.context.AN.settings.cleanProviders = ["claude", "codex"];
+  page.context.AN.settings.detected = { claude: { installed: true }, codex: { installed: true } };
+  page.context.AN.settings.openClientEnvironment = (provider) => jumped.push(provider);
+
+  // Empty state has no duplicate primary button next to the header button.
+  assert.equal(page.$(".bot-empty-new"), null);
+
+  // Create first specialist using only a Chinese name & responsibility; ID/dir stay folded in Advanced.
+  await page.click(".bot-new");
+  const advanced = page.$("dialog details.bot-form-advanced");
+  assert.ok(advanced);
+  assert.equal(advanced.hasAttribute("open"), false);
+  assert.ok(advanced.querySelector("[name=id]"));
+  assert.ok(advanced.querySelector("[name=dir]"));
+
+  // Typing only responsibility without a name surfaces a visible required-name hint.
+  page.$("dialog [name=description]").type("剪辑演示视频");
+  assert.equal(page.$(".bot-dialog-ok").disabled, true);
+  assert.equal(page.$("dialog .bot-name-error").hidden, false);
+
+  page.$("dialog [name=name]").type("视频剪辑师");
+  assert.equal(page.$("dialog [name=id]").value, "specialist");
+  assert.equal(page.$(".bot-dialog-ok").disabled, false);
+  assert.equal(page.$("dialog .bot-name-error").hidden, true);
+
+  // Expert can still customize ID inside Advanced and sees inline validation on reserved IDs.
+  page.$("dialog [name=id]").type("steward");
+  assert.equal(page.$(".bot-dialog-ok").disabled, true);
+  assert.equal(page.$("dialog .bot-id-error").hidden, false);
+  page.$("dialog [name=id]").type("video-editor");
+  assert.equal(page.$(".bot-dialog-ok").disabled, false);
+  assert.equal(page.$("dialog .bot-id-error").hidden, true);
+
+  await page.click(".bot-dialog-ok");
+  // Prompt appears, duplicate status line and header clean-entry button hide, and direct client buttons target installed CLIs.
+  assert.equal(page.$(".bot-env-prompt").hidden, false);
+  assert.equal(page.$(".bot-env-status").hidden, true);
+  assert.equal(page.$(".bot-clean-entry").hidden, true);
+  assert.equal(page.$('.bot-env-prompt [data-provider="claude"]').textContent, "去配置 Claude Code");
+  assert.equal(page.$('.bot-env-prompt [data-provider="codex"]').textContent, "去配置 Codex");
+  await page.click('.bot-env-prompt [data-provider="codex"]');
+  assert.deepEqual(jumped, ["codex"]);
+
+  // Specialist card hides raw ID tag and internal seat wording.
+  assert.equal(page.$('.bot-card[data-bot="video-editor"] .bot-id-tag'), null);
+  assert.doesNotMatch(page.$('.bot-card[data-bot="video-editor"] .bot-meta').textContent, /工位/);
+
+  // Skipping hides the prompt, restores the status line and header entry, and creating a 2nd specialist does not re-nag.
+  await page.click(".bot-env-skip");
+  assert.equal(page.$(".bot-env-prompt").hidden, true);
+  assert.equal(page.$(".bot-env-status").hidden, false);
+  assert.equal(page.$(".bot-clean-entry").hidden, false);
+
+  await page.click(".bot-new");
+  page.$("dialog [name=name]").type("文档编辑");
+  page.$("dialog [name=description]").type("润色文档");
+  await page.click(".bot-dialog-ok");
+  assert.equal(page.$(".bot-env-prompt").hidden, true);
+  assert.equal(savedBots.length, 2);
+});
+
+test("phase 6 existing environment reuse & legacy specialist preservation", async () => {
+  let savedBots = [bot("legacy-rev", "老王")];
+  const page = await settings({
+    "/app/bots": () => botsView({
+      clean_accounts: [{ id: "c1", provider: "claude", label: "干净 Claude", dir: "/a/c1", shares: null }],
+      bots: savedBots,
+    }),
+    "/app/bots/save": (body) => {
+      if (!body.original_id) {
+        savedBots = [...savedBots, {
+          id: body.id, name: body.name || body.id, description: body.description,
+          provider: null, account: null, model: null, effort: null,
+          dir: `/home/.agentnave-bots/${body.id}`, persona_filename: "PERSONA.md",
+          persona_text: body.persona_text || "", dir_exists: true,
+        }];
+      }
+      return { ok: true };
+    },
+  });
+
+  // Existing environment explicitly states reuse, offers a daily manage link, and never equates registered with signed in.
+  const managedJumps = [];
+  page.context.AN.settings.openClientEnvironment = (provider) => managedJumps.push(provider);
+  assert.match(page.$(".bot-env-status").textContent, /已登记不代表已登录，可复用于多位员工/);
+  await page.click(".bot-env-manage");
+  assert.deepEqual(managedJumps, ["claude"]);
+  assert.match(page.$('.bot-card[data-bot="legacy-rev"] .bot-meta').textContent, /沿用旧绑定/);
+
+  // Editing legacy specialist keeps legacy_source inside collapsed Advanced without forcing migration.
+  await page.click('.bot-card[data-bot="legacy-rev"] .bot-edit');
+  const advanced = page.$("dialog details.bot-form-advanced");
+  assert.equal(advanced.hasAttribute("open"), false);
+  assert.ok(advanced.querySelector("[name=legacy_source]"));
+  await page.click(".bot-dialog-ok");
+
+  // Creating a new specialist with existing clean env shows no setup prompt.
+  await page.click(".bot-new");
+  page.$("dialog [name=name]").type("测试助手");
+  page.$("dialog [name=description]").type("写回归测试");
+  await page.click(".bot-dialog-ok");
+  assert.equal(page.$(".bot-env-prompt").hidden, true);
+  assert.equal(savedBots.length, 2);
+});
+
+test("phase 6 specialist root upgrade notice and migration block do not duplicate alerts", async () => {
+  let state = botsView({
+    bots_version: 2,
+    bots_migration: null,
+    bots: [bot("designer", "设计师", {
+      provider: null, account: null, model: null,
+      skills: [{ root: "/skills", path: "ui/SKILL.md" }],
+      skill_statuses: [{ root: "/skills", path: "ui/SKILL.md", ok: false, status: "missing_file", reason: "文件缺失" }],
+    })],
+  });
+  const page = await settings({ "/app/bots": () => state });
+
+  // Old format (< v3) shows one concise upgrade note while keeping controls usable.
+  assert.match(page.$(".bot-upgrade-note").textContent, /v2.*v3/);
+  assert.equal(page.$(".bot-migration-alert"), null);
+  assert.equal(page.$(".bot-new").disabled, false);
+  assert.equal(page.$('.bot-card[data-bot="designer"] .bot-edit').disabled, false);
+  assert.equal(page.$('.bot-card[data-bot="designer"] .bot-relink-open').disabled, false);
+
+  // Active migration replaces the upgrade note (no duplicate) and disables all write controls including memory profile/import.
+  state = { ...state, bots_migration: "专业员工根目录正在迁移，暂不可修改" };
+  await page.api.load();
+  await page.click('[data-target="designer"]');
+  assert.equal(page.$(".bot-upgrade-note"), null);
+  assert.match(page.$(".bot-migration-alert").textContent, /正在迁移/);
+  assert.equal(page.$(".bot-new").disabled, true);
+  assert.equal(page.$('.bot-card[data-bot="designer"] .bot-edit').disabled, true);
+  assert.equal(page.$('.bot-card[data-bot="designer"] .bot-delete').disabled, true);
+  assert.equal(page.$('.bot-card[data-bot="designer"] .bot-relink-open').disabled, true);
+  assert.equal(page.$(".bot-profile").readOnly, true);
+  assert.equal(page.$(".bot-save-profile").disabled, true);
+  assert.equal(page.$(".bot-import").disabled, true);
+});
+
+test("bot-env-prompt alert body resets flex-basis when .s-alert stacks vertically at <=600px", () => {
+  const css = readFileSync(`${__dirname}/../bots-settings.css`, "utf8");
+  assert.match(css, /\.bot-env-prompt\s*>\s*\.s-alert\s*\{\s*flex-wrap:\s*wrap;\s*\}/);
+  assert.match(css, /\.bot-env-prompt\s*>\s*\.s-alert\s*>\s*\.s-alert-body\s*\{\s*flex:\s*1 1 260px;\s*\}/);
+  assert.match(
+    css,
+    /@media\s*\(max-width:\s*600px\)\s*\{[^}]*\.bot-env-prompt\s*>\s*\.s-alert\s*>\s*\.s-alert-body\s*\{\s*flex:\s*0 1 auto;\s*\}/s,
+  );
 });

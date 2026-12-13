@@ -10,7 +10,6 @@
   const STEWARD = "steward";
   const ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
   const RESERVED = new Set(["all", "everyone", STEWARD]);
-  const PERSONA_FILE = "PERSONA.md";
   const IMPORT_MAX = 100000; // characters, the service's own limit
 
   let data = null; // GET /app/bots
@@ -25,12 +24,20 @@
   let view = null; // persistent DOM nodes
   let busy = false;
   let showSetupPrompt = false; // skippable prompt shown after creating a specialist with no clean env
+  let setupPromptDismissed = false; // once skipped in this session, creating another specialist does not re-nag
 
   const botOf = (id) => data?.bots.find((bot) => bot.id === id);
   const botName = (id) => botOf(id)?.name || id;
   const isSteward = (id) => id === STEWARD;
+  const isMigrationBlocked = () => Boolean(typeof data?.bots_migration === "string" && data.bots_migration);
   const importableBots = () => (data?.bots || []).filter((bot) => !isSteward(bot.id));
   const accountOf = (id) => (id ? data?.clean_accounts.find((account) => account.id === id) : null);
+  const installedCleanProviders = () =>
+    (S.cleanProviders || []).filter((provider) => S.detected?.[provider]?.installed);
+  const openClientEnv = (provider = null) => {
+    if (typeof S.openClientEnvironment === "function") S.openClientEnvironment(provider);
+    else location.hash = "members";
+  };
 
   const button = (label, run, attrs = {}, cls = "") => {
     const node = h(`button${cls}`, { type: "button", ...attrs }, label);
@@ -124,7 +131,7 @@
       alerts: h("div"),
       envPrompt: h("div.bot-env-prompt", { hidden: true }),
       envStatus: h("div.s-muted.bot-env-status", { hidden: true }),
-      cleanEntry: button(L("客户端与环境", "Clients & environments"), () => { location.hash = "members"; }, { hidden: true }, ".bot-clean-entry"),
+      cleanEntry: button(L("客户端与环境", "Clients & environments"), () => openClientEnv(null), { hidden: true }, ".bot-clean-entry"),
       newBot: button(L("新建员工", "New specialist"), () => botForm(), {}, ".primary.bot-new"),
       bots: h("div.s-card.bot-list"),
       archiveSummary: h("summary.s-title.is-fold.bot-archive-summary"),
@@ -145,7 +152,7 @@
       toast: h("div.bot-toast", { role: "status", "aria-live": "polite", hidden: true }),
     };
     v.profile.addEventListener("input", () => {
-      if (isSteward(target)) return;
+      if (isSteward(target) || isMigrationBlocked()) return;
       const current = memory?.view;
       if (!current || memory.target !== target) return;
       const sha = drafts.get(target)?.sha ?? current.profile_sha;
@@ -205,7 +212,10 @@
     }
     if (seq !== loadSeq) return;
     data = next;
-    if (data.clean_accounts.length > 0) showSetupPrompt = false;
+    if (data.clean_accounts.length > 0) {
+      showSetupPrompt = false;
+      setupPromptDismissed = false;
+    }
     if (target !== GENERAL && !botOf(target)) target = GENERAL;
     render();
     await loadMemory();
@@ -213,6 +223,10 @@
 
   function renderEnvStatus() {
     const clean = data.clean_accounts || [];
+    if (showSetupPrompt && !clean.length) {
+      view.envStatus.hidden = true;
+      return;
+    }
     if (!clean.length) {
       view.envStatus.textContent = L(
         "运行环境：尚未配置（可先建档，执行前再去「客户端与环境」添加并登录）",
@@ -233,43 +247,70 @@
       .join(L("、", ", "));
     const hasAmbiguity = [...bySource.values()].some((count) => count > 1);
     const parts = [
-      L(`运行环境：已登记 ${summary}（已登记不代表已登录）`, `Runtime environments: ${summary} registered (registered does not mean signed in)`),
+      L(`运行环境：已登记 ${summary}（已登记不代表已登录，可复用于多位员工）`, `Runtime environments: ${summary} registered (registered does not mean signed in; reusable across specialists)`),
     ];
     if (hasAmbiguity) {
       parts.push(L("同源存在多个独立环境，派发前需明确指定", "Multiple clean environments share a source; specify one explicitly when dispatching"));
     }
-    view.envStatus.textContent = parts.join(" · ");
+    view.envStatus.replaceChildren(
+      h("span", {}, parts.join(" · ")),
+      button(L("管理 ›", "Manage ›"), () => openClientEnv(clean[0].provider), {}, ".bot-env-manage"),
+    );
     view.envStatus.hidden = false;
   }
 
   function renderEnvPrompt() {
     const visible = showSetupPrompt && !(data.clean_accounts || []).length;
     view.envPrompt.hidden = !visible;
+    view.cleanEntry.hidden = (data.clean_accounts || []).length > 0 || visible;
     if (!visible) {
       view.envPrompt.replaceChildren();
       return;
     }
+    const clients = installedCleanProviders();
+    const clientButtons = clients.length
+      ? clients.map((provider, idx) => button(
+        L(`去配置 ${AN.cliName(provider)}`, `Set up ${AN.cliName(provider)}`),
+        () => openClientEnv(provider),
+        { "data-provider": provider },
+        idx === 0 ? ".primary.bot-env-go" : ".bot-env-go-client",
+      ))
+      : [button(L("前往客户端与环境", "Clients & environments"), () => openClientEnv(null), {}, ".primary.bot-env-go")];
     view.envPrompt.replaceChildren(
       h("div.s-alert.is-info", {},
         h("div.s-alert-body", {},
           L(
-            "已保存员工。当前还没有已配置的独立运行环境（已登记不代表已登录），可前往「客户端与环境」添加并登录，或先跳过稍后再配。",
-            "Specialist saved. No clean runtime environment is configured yet (registered does not mean signed in). Configure one in Clients & environments or skip for now.",
+            "已保存员工。当前还没有已配置的独立运行环境（已登记不代表已登录），可直接前往相应客户端添加并登录，或先跳过稍后再配。",
+            "Specialist saved. No isolated environment is configured yet (registered does not mean signed in). Configure a client now or skip for later.",
           )),
         h("div.bot-env-prompt-actions", {},
-          button(L("前往客户端与环境", "Clients & environments"), () => { location.hash = "members"; }, {}, ".primary.bot-env-go"),
-          button(L("跳过", "Skip"), () => { showSetupPrompt = false; renderEnvPrompt(); }, {}, ".ghost.bot-env-skip"))));
+          ...clientButtons,
+          button(L("跳过", "Skip"), () => {
+            showSetupPrompt = false;
+            setupPromptDismissed = true;
+            renderEnvPrompt();
+            renderEnvStatus();
+          }, {}, ".ghost.bot-env-skip"))));
   }
 
   function render() {
     const errors = [data.bots_error, data.rooms_error].filter(Boolean)
       .map((message) => h("div.s-alert.is-bad", {}, h("div.s-alert-body", {}, message)));
+    const migration = isMigrationBlocked()
+      ? [h("div.s-alert.is-warn.bot-migration-alert", {}, h("div.s-alert-body", {}, data.bots_migration))]
+      : [];
+    const hasExistingBots = Array.isArray(data.bots) && data.bots.length > 0;
+    const upgradeNote = !data.bots_error && !migration.length && hasExistingBots && Number.isInteger(data.bots_version) && data.bots_version < 3
+      ? [h("div.s-alert.is-warn.bot-upgrade-note", {}, h("div.s-alert-body", {}, L(
+        `当前专业员工配置仍是旧格式（v${data.bots_version}）；保存员工或前往「通用记忆」更换目录时将由托盘自动升到 v3，之后旧版应用不能再写入员工经验。`,
+        `Specialist settings still use the old format (v${data.bots_version}). Saving a specialist or changing the folder under General memory upgrades to v3; older app versions can no longer write specialist experience afterwards.`,
+      )))]
+      : [];
     const legacyPerms = (data.legacy_clean_permissions || []).map((item) =>
       h("div.s-alert.is-warn.bot-legacy-perm", { "data-account": item.account_id },
         h("div.s-alert-body", {}, item.message)));
-    view.alerts.replaceChildren(...errors, ...legacyPerms);
-    view.cleanEntry.hidden = data.clean_accounts.length > 0;
-    view.newBot.disabled = Boolean(data.bots_error);
+    view.alerts.replaceChildren(...errors, ...migration, ...upgradeNote, ...legacyPerms);
+    view.newBot.disabled = Boolean(data.bots_error || migration.length);
     renderEnvPrompt();
     renderEnvStatus();
 
@@ -280,8 +321,10 @@
     } else {
       view.bots.replaceChildren(
         h("div.bot-empty", {},
-          h("span.s-muted", {}, L("还没有专业员工", "No specialists yet")),
-          !data.bots_error && button(L("新建员工", "New specialist"), () => botForm(), {}, ".primary.bot-empty-new")));
+          h("span.s-muted", {}, L(
+            "还没有专业员工。点右上角「新建员工」即可建档，无需先配客户端或模型。",
+            "No specialists yet. Click “New specialist” above to create one—no client or model setup required.",
+          ))));
     }
 
     // Subordinate read-only archive: retired steward + old rooms stay accessible without competing
@@ -336,31 +379,36 @@
         legacyBits.push(account ? account.label : null);
       }
       if (legacyBits.filter(Boolean).length) {
-        metaParts.push(h("span", {}, legacyBits.filter(Boolean).join(" · ")));
+        metaParts.push(h("span", {}, L(`沿用旧绑定：${legacyBits.filter(Boolean).join(" · ")}`, `Legacy binding: ${legacyBits.filter(Boolean).join(" · ")}`)));
       }
       if (bot.account && !account) {
         metaParts.push(h("span.is-warn", {}, L("原环境已移除 · 档案保留", "Legacy environment removed · profile kept")));
       }
     } else {
-      metaParts.push(h("span", {}, L("独立身份 · 执行时选工位", "Independent · pick seat at run time")));
+      metaParts.push(h("span", {}, L("独立身份", "Independent")));
     }
     if (bot.dir_exists === false) {
       metaParts.push(h("span.is-warn", {}, L("目录缺失", "Folder missing")));
     }
 
+    const migrationBlocked = isMigrationBlocked();
+    const editBtn = iconButton("edit", L("编辑", "Edit"), () => botForm(bot), ".bot-edit");
+    const deleteBtn = iconButton("trash", L("删除", "Delete"), () => deleteBot(bot), ".danger.bot-delete");
+    editBtn.disabled = migrationBlocked;
+    deleteBtn.disabled = migrationBlocked;
+
     return h("article.bot-row.bot-card", { "data-bot": bot.id },
       avatarOf(bot),
       h("div.bot-row-main", {},
         h("div.bot-name-row", {},
-          h("b.bot-name", {}, bot.name || bot.id),
-          h("code.bot-id-tag", {}, bot.id)),
+          h("b.bot-name", {}, bot.name || bot.id)),
         h("p.bot-desc", { title: bot.description }, bot.description),
         h("p.bot-meta", {}, ...metaParts.flatMap((node, idx) => (idx ? [h("span.bot-sep", { "aria-hidden": "true" }, "·"), node] : [node])))),
       h("div.bot-row-actions", {},
-        hasMissingSkills && button(L("重联技能", "Relink skills"), () => botForm(bot, { focusSkills: true }), {}, ".bot-relink-open"),
+        hasMissingSkills && button(L("重联技能", "Relink skills"), () => botForm(bot, { focusSkills: true }), { disabled: migrationBlocked }, ".bot-relink-open"),
         button(L("记忆", "Memory"), () => showMemory(bot.id, true), {}, ".ghost.bot-open-memory"),
-        iconButton("edit", L("编辑", "Edit"), () => botForm(bot), ".bot-edit"),
-        iconButton("trash", L("删除", "Delete"), () => deleteBot(bot), ".danger.bot-delete")));
+        editBtn,
+        deleteBtn));
   }
 
   function stewardRow(bot) {
@@ -476,14 +524,20 @@
   function botForm(bot, options = {}) {
     const seed = bot || null;
     const taken = new Set(data.bots.map((item) => item.id).filter((id) => id !== bot?.id));
-    const name = input(seed?.name, { name: "name", placeholder: L("例如：视频剪辑师", "e.g. Video Editor") });
+    const name = input(seed?.name, bot
+      ? { name: "name", placeholder: L("例如：视频剪辑师", "e.g. Video Editor") }
+      : { name: "name", required: "", placeholder: L("必填，例如：视频剪辑师", "Required, e.g. Video Editor") });
+    const nameError = h("p.bot-name-error", { role: "alert", hidden: true });
     const id = input(seed?.id, bot ? { name: "id", readonly: "" } : { name: "id" });
     const description = input(seed?.description, { name: "description", maxlength: "200", placeholder: L("一句话说明负责什么工作", "One line describing this specialist's responsibility") });
     const homeOf = (value) => (value ? `${data.bots_root}/${value}` : "");
     const dir = input(bot?.dir || homeOf(seed?.id), { name: "dir", readonly: "" });
-    const persona = h("textarea", { name: "persona", spellcheck: "false" });
+    const persona = h("textarea", {
+      name: "persona",
+      spellcheck: "false",
+      placeholder: L("可选：补充工作方式、输出风格或注意事项", "Optional: working style, output format, or preferences"),
+    });
     persona.value = bot?.persona_text ?? "";
-    const file = h("code", {}, PERSONA_FILE);
 
     // Skills draft state: untouched edit omits `skills` on save; any add/remove/relink marks touched
     // so `[]` explicitly clears on save.
@@ -633,33 +687,68 @@
       skillsList);
 
     let idTyped = Boolean(bot);
+    const idError = h("p.bot-id-error", { role: "alert", hidden: true });
+    const advancedAside = h("span.bot-advanced-aside");
+    const syncAdvancedAside = () => {
+      const bits = [];
+      if (id.value) bits.push(id.value);
+      if (bot && (bot.provider || bot.account || bot.model)) bits.push(L("含旧绑定", "Legacy binding"));
+      advancedAside.textContent = bits.join(" · ");
+    };
     const followDir = () => { if (!bot?.legacy_dir) dir.value = homeOf(id.value); };
     const followName = () => {
       if (!idTyped) id.value = name.value.trim() ? freeId(slug(name.value) || "specialist", taken) : "";
       followDir();
+      syncAdvancedAside();
+    };
+    const idValidationMessage = () => {
+      if (bot) return "";
+      const val = id.value;
+      if (!val) return "";
+      if (RESERVED.has(val)) return L("该标识为系统保留名称，请换一个", "This ID is reserved; choose another");
+      if (taken.has(val)) return L("该标识已被其他员工使用", "This ID is already used by another specialist");
+      if (!ID.test(val)) return L("标识仅支持小写字母、数字、- 和 _，且需以字母或数字开头", "Use lowercase letters, digits, - or _, starting with a letter or digit");
+      return "";
     };
     const ready = () => {
-      const idValid = Boolean(bot) || (ID.test(id.value) && !RESERVED.has(id.value) && !taken.has(id.value));
+      const idErr = idValidationMessage();
+      const idValid = Boolean(bot) || (Boolean(id.value) && !idErr);
+      const showIdErr = !bot && idTyped && Boolean(idErr);
+      idError.textContent = showIdErr ? idErr : "";
+      idError.hidden = !showIdErr;
+      const missingName = !bot && !name.value.trim() && !id.value && Boolean(description.value.trim());
+      nameError.textContent = missingName ? L("请先填写员工名称", "Enter a specialist name first") : "";
+      nameError.hidden = !missingName;
       const valid = idValid && Boolean(description.value.trim());
       if (open) open.ok.disabled = !valid;
     };
     name.addEventListener("input", () => { followName(); ready(); });
-    if (!bot) id.addEventListener("input", () => { idTyped = true; followDir(); ready(); });
+    if (!bot) id.addEventListener("input", () => { idTyped = true; followDir(); syncAdvancedAside(); ready(); });
     description.addEventListener("input", ready);
 
     renderSkillsEditor();
+    syncAdvancedAside();
+
+    const advancedSection = h("details.bot-form-advanced", {},
+      h("summary.bot-form-advanced-summary", {},
+        L("高级信息", "Advanced"),
+        advancedAside),
+      h("div.bot-form-advanced-body", {},
+        field(L("标识（ID）", "ID"), id),
+        idError,
+        legacySummary(bot),
+        field(L("工作目录", "Folder"), dir)));
 
     openDialog({
       title: bot ? L("编辑员工", "Edit specialist") : L("新建员工", "New specialist"),
       body: [
         field(L("名称", "Name"), name),
-        field("ID", id),
+        nameError,
         field(L("职责", "Responsibility"), description),
-        legacySummary(bot),
-        field(L("工作目录", "Folder"), dir),
         skillsSection,
-        h("label.bot-field.is-block", {}, h("span", {}, L("人设", "Persona"), " ", file), persona),
-      ].filter(Boolean),
+        h("label.bot-field.is-block", {}, h("span", {}, L("人设", "Persona")), persona),
+        advancedSection,
+      ],
       confirm: L("保存", "Save"),
       submit: async () => {
         const body = {
@@ -679,7 +768,7 @@
           if (bot?.[key] != null) body[key] = bot[key];
         }
         await AN.post("/app/bots/save", body);
-        const createdWithoutEnv = !bot && !(data.clean_accounts || []).length;
+        const createdWithoutEnv = !bot && !(data.clean_accounts || []).length && !setupPromptDismissed;
         if (createdWithoutEnv) showSetupPrompt = true;
         await load();
       },
@@ -780,14 +869,14 @@
       return;
     }
     renderJobs();
-    const readOnly = isSteward(target);
+    const readOnly = isSteward(target) || isMigrationBlocked();
     const text = drafts.get(target)?.text ?? current.profile ?? "";
     if (view.profile.value !== text) view.profile.value = text;
     view.profile.readOnly = readOnly;
     AN.setAttr(view.profile, "readonly", readOnly ? "" : null);
-    view.save.hidden = readOnly;
+    view.save.hidden = isSteward(target);
     renderUsage();
-    view.importer.disabled = !importableBots().length;
+    view.importer.disabled = !importableBots().length || isMigrationBlocked();
     renderFacts();
   }
 
@@ -801,7 +890,7 @@
     view.usage.classList.toggle("over", bytes > limit);
     view.meter.style.cssText = `width:${Math.min(100, limit ? (bytes / limit) * 100 : 0)}%`;
     view.meter.classList.toggle("over", bytes > limit);
-    view.save.disabled = isSteward(target) || !draft || bytes > limit;
+    view.save.disabled = isSteward(target) || isMigrationBlocked() || !draft || bytes > limit;
   }
 
   function renderJobs() {
@@ -830,7 +919,7 @@
 
   function saveProfile() {
     const key = target, draft = drafts.get(key);
-    if (!draft || isSteward(key)) return;
+    if (!draft || isSteward(key) || isMigrationBlocked()) return;
     return write(async () => {
       await AN.post("/app/bots/memory/save-profile", { bot: key, profile: draft.text, expected_profile_sha: draft.sha });
       drafts.delete(key);
@@ -874,7 +963,7 @@
 
   function importForm() {
     const candidates = importableBots();
-    if (!candidates.length) return;
+    if (!candidates.length || isMigrationBlocked()) return;
     const prompt = memory?.view.export_prompt || "";
     const initial = target === GENERAL || isSteward(target) ? "" : target;
     const bot = select(candidates.map((item) => [item.id, item.name || item.id]), initial, { name: "bot" });
