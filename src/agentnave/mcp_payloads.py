@@ -29,9 +29,9 @@ class BotSummary(BaseModel):
     id: str
     name: str | None = None
     description: str
-    provider: ProviderName
-    account: str
-    model: str
+    provider: ProviderName | None = None
+    account: str | None = None
+    model: str | None = None
     effort: str | None = None
 
     @classmethod

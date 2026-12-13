@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "bots": [
+    {
+      "id": "video-maker",
+      "name": "视频制作师",
+      "description": "v1 仍要求 provider、account 和 model 必填"
+    }
+  ]
+}

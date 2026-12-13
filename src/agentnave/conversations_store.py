@@ -1114,10 +1114,12 @@ class ConversationStore(Groups):
                 if notes:
                     run.transport_warnings.extend(notes)
 
-    def bot_memory_dirs(self, bot: BotConfig) -> tuple[Path, Path]:
-        """A Bot run's recall scope: its home and the general memory, which every Bot reads
-        (ADR-0152)."""
-        return bot.local_dir(), memory_root(self.root)
+    def bot_memory_dirs(
+        self, bot: BotConfig, *, include_general: bool = False
+    ) -> tuple[Path, Path | None]:
+        """A specialist run's recall scope: its private home plus optional host-authorized
+        read-only general memory (ADR-0153)."""
+        return bot.local_dir(), (memory_root(self.root) if include_general else None)
 
     def _holds_answers(self, round_: Round) -> bool:
         return self.records[round_.group.id].state.review

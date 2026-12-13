@@ -1,0 +1,42 @@
+{
+  "version": 2,
+  "steward_enabled": true,
+  "bots": [
+    {
+      "id": "video-maker",
+      "name": "视频制作师",
+      "description": "负责版本宣传片脚本与剪辑"
+    },
+    {
+      "id": "qa-lead",
+      "name": "测试专家",
+      "description": "负责回归方案与边界核验",
+      "provider": null,
+      "account": null,
+      "model": null,
+      "effort": null
+    },
+    {
+      "id": "legacy-editor",
+      "name": "旧编辑",
+      "description": "保留旧版执行绑定、团队与旧目录",
+      "provider": "claude",
+      "account": "claude-clean",
+      "model": "sonnet",
+      "effort": "high",
+      "dir": "/tmp/legacy-editor-home",
+      "team": [
+        {
+          "kind": "seat",
+          "id": "code-hard",
+          "description": "旧团队成员保留"
+        }
+      ]
+    },
+    {
+      "id": "steward",
+      "name": "总管",
+      "description": "只读保留的旧总管"
+    }
+  ]
+}

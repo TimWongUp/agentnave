@@ -627,6 +627,24 @@ class CollabHub:
                     record, task, session_id, queued.message
                 )
                 worker_env: dict[str, str] | None = None
+                next_general_memory = task.bot_general_memory
+                if task.bot is not None:
+                    from agentnave.bots import general_memory_authorized
+
+                    authorized = general_memory_authorized(
+                        self._conversations.host, self._conversations.root
+                    )
+                    had_general = task.bot_general_memory is True or (
+                        spec is not None
+                        and spec.bot_memory is not None
+                        and spec.bot_memory[1] is not None
+                    )
+                    if had_general and not authorized:
+                        raise ValueError(
+                            "General memory authorization was revoked for this host; "
+                            "cannot continue a bot session that previously received general memory"
+                        )
+                    next_general_memory = authorized
                 if spec is not None:
                     reserved_id = str(uuid.uuid4())
                     ws_id = record.state.manager_session or queued.workspace_id
@@ -635,13 +653,22 @@ class CollabHub:
                     )
                     if iso_root is not None and not iso_root.is_dir():
                         iso_root = None
+                    next_bot_memory = spec.bot_memory
+                    if task.bot is not None and next_bot_memory is not None:
+                        private_dir, _old_general = next_bot_memory
+                        from agentnave.bots import memory_root
+
+                        next_bot_memory = (
+                            private_dir,
+                            memory_root(self._conversations.root) if next_general_memory else None,
+                        )
                     worker_env = await self.register_worker_channel(
                         invocation_id=reserved_id,
                         workspace_id=ws_id,
                         conversation_id=record.state.id,
                         allowed_refs=spec.allowed_refs,
                         isolated_root=iso_root,
-                        bot_memory=spec.bot_memory,
+                        bot_memory=next_bot_memory,
                         allow_ask=spec.allow_ask,
                         resume_session=(next_request.provider, session_id),
                     )
@@ -659,6 +686,7 @@ class CollabHub:
                     bot=task.bot,
                     bot_dir=task.bot_dir,
                     bot_memory_mode=task.bot_memory_mode,
+                    bot_general_memory=next_general_memory,
                 )
                 if reserved_id is not None:
                     self.sidecar.bind_conversation(
