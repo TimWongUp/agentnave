@@ -931,6 +931,7 @@ class Conversations(ConversationStore):
         bot: str | None = None,
         bot_dir: str | None = None,
         bot_memory_mode: StoredBotMemoryMode | None = None,
+        bot_general_memory: bool | None = None,
         lineage: TaskLineage | None = None,
         on_turn_complete: TurnCompleteCallback | None = None,
         on_cancel: Callable[[str], None] | None = None,
@@ -1044,6 +1045,7 @@ class Conversations(ConversationStore):
                 bot=bot,
                 bot_dir=bot_dir,
                 bot_memory_mode=bot_memory_mode,
+                bot_general_memory=bot_general_memory,
                 explicit_model=explicit_model,
             )
             if lineage is not None:
@@ -1148,6 +1150,7 @@ class Conversations(ConversationStore):
         bot: str | None = None,
         bot_dir: str | None = None,
         bot_memory_mode: StoredBotMemoryMode | None = None,
+        bot_general_memory: bool | None = None,
         explicit_model: bool = False,
     ) -> TaskRecord:
         return TaskRecord(
@@ -1172,6 +1175,7 @@ class Conversations(ConversationStore):
             bot=bot,
             bot_dir=bot_dir,
             bot_memory_mode=bot_memory_mode,
+            bot_general_memory=bot_general_memory,
             access=declared,
             isolation_id=info.id if info is not None else None,
             isolation_path=info.path if info is not None else None,

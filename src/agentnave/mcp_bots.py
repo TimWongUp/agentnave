@@ -24,15 +24,19 @@ from agentnave.bot_memory import (
     recall_memories,
     save_profile,
 )
+from agentnave.bot_seats import SpecialistTarget, resolve_bot_execution_target
 from agentnave.bots import (
     DEFAULT_PROFILE_LIMIT_BYTES,
     STEWARD_BOT_ID,
     BotConfig,
     build_bot_context,
     ensure_safe_memory_root,
+    general_memory_authorized,
+    memory_root,
     read_bots,
     resolve_within_dir,
-    verify_bot_account,
+    same_local_path,
+    verify_clean_account,
 )
 from agentnave.collab.service import worker_cli_command
 from agentnave.collab.sidecar import ENV_PYTHON
@@ -47,6 +51,7 @@ from agentnave.mcp_runtime import (
     _manager,
     _short_title,
     invocation_request_error,
+    task_excluded_providers,
 )
 from agentnave.mcp_tasks import (
     AUTO_ISOLATION_APPLIED,
@@ -84,23 +89,74 @@ def _resolve_registered_bot(bot_id: str, root: Path) -> BotConfig:
     if bot is None:
         known = ", ".join(item.id for item in document.bots)
         raise ToolError(f"Unknown bot {bot_id!r}. Configured bots: {known}.")
-    try:
-        verify_bot_account(bot, root)
-    except ValueError as exc:
-        raise ToolError(str(exc)) from exc
     return bot
 
 
-def _bot_provider_options(bot: BotConfig) -> tuple[dict[str, ProviderOption], list[str]]:
-    options: dict[str, ProviderOption] = {"model": bot.model}
-    if bot.effort is not None:
-        options["effort"] = bot.effort
+def _bot_provider_options(target: SpecialistTarget) -> tuple[dict[str, ProviderOption], list[str]]:
+    options: dict[str, ProviderOption] = {"model": target.model}
+    if target.effort is not None:
+        options["effort"] = target.effort
     applied: list[str] = [CLEAN_ACCOUNT_APPLIED]
     try:
-        apply_permission(read_permissions(), bot.provider, {}, options, applied)
+        apply_permission(read_permissions(), target.provider, {}, options, applied)
     except PermissionFileError as exc:
         raise ToolError(str(exc)) from exc
     return options, applied
+
+
+def _resolve_resumed_target(
+    conversations: Conversations,
+    bot: BotConfig,
+    session_id: str,
+    manager_session_id: str | None,
+) -> SpecialistTarget | None:
+    resumed = conversations.resume_task(session_id, None, manager_session_id)
+    if resumed is None or resumed.bot != bot.id or resumed.account is None:
+        return None
+    clean = verify_clean_account(
+        resumed.provider, resumed.account, root=conversations.root, bot_id=bot.id
+    )
+    return SpecialistTarget(
+        provider=clean.provider,
+        account=clean.id,
+        model=resumed.model,
+        effort=resumed.effort,
+        seat=resumed.seat,
+        seat_fallback=None,
+    )
+
+
+def _resolve_execution_target(
+    conversations: Conversations,
+    bot: BotConfig,
+    *,
+    seat: str | None,
+    session_id: str | None,
+    manager_session_id: str | None,
+) -> SpecialistTarget:
+    try:
+        if (
+            seat is None
+            and session_id is not None
+            and bot.legacy_binding() is None
+            and (
+                resumed_target := _resolve_resumed_target(
+                    conversations, bot, session_id, manager_session_id
+                )
+            )
+            is not None
+        ):
+            return resumed_target
+        return resolve_bot_execution_target(
+            bot,
+            seat=seat,
+            host=conversations.host,
+            excluded=task_excluded_providers(),
+            root=conversations.root,
+            in_use=conversations.running_seat_models(seat) if seat is not None else (),
+        )
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
 
 
 def _session_belongs_to_show(records: list[Record], session_id: str, provider: str) -> bool:
@@ -126,28 +182,80 @@ def _session_belongs_to_show(records: list[Record], session_id: str, provider: s
 def _resolve_bot_resume(
     conversations: Conversations,
     bot: BotConfig,
+    target: SpecialistTarget,
     session_id: str | None,
     cwd: str | None,
     manager_session_id: str | None,
+    *,
+    include_general: bool,
 ) -> tuple[str, TaskRecord | None]:
     resumed: TaskRecord | None = None
     if session_id is not None:
-        resumed = conversations.resume_task(session_id, bot.provider, manager_session_id)
         recorded = conversations.session_records(session_id)
-        if _session_belongs_to_show(recorded, session_id, bot.provider):
+        if _session_belongs_to_show(recorded, session_id, target.provider):
             raise ValueError(
                 f"session_id {session_id!r} belongs to a meeting or bot room and cannot be resumed "
                 f"via start_bot; omit session_id to start a separate thread for bot {bot.id!r}"
             )
-        if resumed is not None:
-            if resumed.bot != bot.id:
-                owner = f"bot {resumed.bot!r}" if resumed.bot else "a non-bot task"
-                raise ValueError(
-                    f"session_id belongs to {owner}, not bot {bot.id!r}; omit session_id to start "
-                    "a separate thread for this bot"
+        resumed = conversations.resume_task(session_id, target.provider, manager_session_id)
+        if resumed is None:
+            prior_tasks = [
+                task
+                for record in recorded
+                if record.state.kind == "task"
+                for task in record.state.tasks
+                if task.session_id == session_id
+            ]
+            if prior_tasks:
+                other = next(
+                    (task.provider for task in prior_tasks if task.provider != target.provider),
+                    None,
                 )
-            cwd = cwd or resumed.cwd
-        check_session_account(recorded, session_id, bot.provider, bot.account)
+                if other is not None:
+                    raise ValueError(
+                        f"session_id {session_id!r} belongs to provider {other!r}, not "
+                        f"{target.provider!r}; omit session_id to start a new thread for bot "
+                        f"{bot.id!r}"
+                    )
+                raise ValueError(
+                    f"session_id {session_id!r} belongs to another workspace and cannot be "
+                    f"resumed here; omit session_id to start a new thread for bot {bot.id!r}"
+                )
+            raise ValueError(
+                f"session_id {session_id!r} has no verifiable ownership for bot {bot.id!r} on "
+                f"{target.provider!r}; omit session_id to start a new thread for this bot"
+            )
+        if resumed.bot != bot.id:
+            owner = f"bot {resumed.bot!r}" if resumed.bot else "a non-bot task"
+            raise ValueError(
+                f"session_id belongs to {owner}, not bot {bot.id!r}; omit session_id to start "
+                "a separate thread for this bot"
+            )
+        check_session_account(recorded, session_id, target.provider, target.account)
+        if (
+            cwd is not None
+            and not same_local_path(cwd, resumed.cwd)
+            and (resumed.isolation_path is None or not same_local_path(cwd, resumed.isolation_path))
+        ):
+            raise ValueError(
+                f"session_id {session_id!r} belongs to cwd {resumed.cwd!r}, not {cwd!r}; "
+                f"omit session_id to start a new thread for bot {bot.id!r}"
+            )
+        if not include_general:
+            same_session_tasks = [
+                task
+                for record in recorded
+                if record.state.kind == "task"
+                for task in record.state.tasks
+                if task.session_id == session_id and task.provider == target.provider
+            ]
+            if any(task.bot_general_memory is not False for task in same_session_tasks):
+                raise ValueError(
+                    f"session_id {session_id!r} may contain general memory that is no longer "
+                    f"authorized for this host; omit session_id to start a new thread for bot "
+                    f"{bot.id!r}"
+                )
+        cwd = cwd or resumed.cwd
     if cwd is None:
         raise ValueError("cwd is required for a new bot task; pass an absolute existing directory")
     return cwd, resumed
@@ -171,6 +279,7 @@ async def _needs_auto_isolation(
 async def _acquire_and_start_bot_task(
     conversations: Conversations,
     bot: BotConfig,
+    target: SpecialistTarget,
     *,
     prompt: str,
     cwd: str,
@@ -182,6 +291,7 @@ async def _acquire_and_start_bot_task(
     isolation_auto: bool,
     manager_model: str | None,
     manager_session_id: str | None,
+    include_general: bool,
     bot_memory_mode: BotMemoryMode = "auto",
     keep_warm: bool = True,
     boss_bot: bool = False,
@@ -194,7 +304,7 @@ async def _acquire_and_start_bot_task(
     hold = None
     if not Path(cwd).is_dir() and resumed is not None:
         validate_invocation_inputs(
-            bot.provider, prompt, Path(cwd), session_id, require_cwd_dir=False
+            target.provider, prompt, Path(cwd), session_id, require_cwd_dir=False
         )
         resumed_acquired = await conversations.acquire_resumed_isolation(
             Path(cwd), resumed, manager_session_id
@@ -202,13 +312,13 @@ async def _acquire_and_start_bot_task(
     reserved_id: str | None = None
     try:
         base_request = InvocationRequest(
-            provider=bot.provider,
+            provider=target.provider,
             prompt=prompt,
             cwd=Path(cwd),
             session_id=session_id,
             provider_options=options,
             read_only=access == "read",
-            account=bot.account,
+            account=target.account,
         )
         validate_provider_options(base_request)
         if resumed_acquired is not None:
@@ -242,18 +352,22 @@ async def _acquire_and_start_bot_task(
             or conversations.new_manager_session(manager_session_id)
             or ""
         )
-        memory_dirs = conversations.bot_memory_dirs(bot)
+        memory_dirs = conversations.bot_memory_dirs(bot, include_general=include_general)
         worker_env = await conversations.collab.register_worker_channel(
             invocation_id=reserved_id,
             workspace_id=ws_id,
             conversation_id="",
             isolated_root=isolated_root,
             bot_memory=memory_dirs,
-            resume_session=(bot.provider, session_id) if session_id else None,
+            resume_session=(target.provider, session_id) if session_id else None,
+        )
+        legacy_persona = (
+            get_adapter(bot.provider).persona_filename if bot.provider is not None else None
         )
         bot_context = build_bot_context(
             bot,
-            persona_filename=get_adapter(bot.provider).persona_filename,
+            persona_filename=legacy_persona,
+            general_memory_root=(memory_root(conversations.root) if include_general else None),
             worker_command=worker_cli_command(worker_env.get(ENV_PYTHON)),
         )
         request = replace(base_request, bot_context=bot_context)
@@ -265,7 +379,7 @@ async def _acquire_and_start_bot_task(
             manager_model=manager_model,
             manager_session_id=manager_session_id,
             role=bot.name or bot.id,
-            seat=None,
+            seat=target.seat,
             access=access,
             isolation_requested=isolation_auto,
             hold=hold,
@@ -275,6 +389,7 @@ async def _acquire_and_start_bot_task(
             bot=bot.id,
             bot_dir=str(bot.local_dir()),
             bot_memory_mode=bot_memory_mode,
+            bot_general_memory=include_general,
             keep_warm=keep_warm,
         )
         actual_ws = conversations.records[started.conversation_id].state.manager_session
@@ -297,6 +412,7 @@ async def _acquire_and_start_bot_task(
 async def _launch_bot_task(
     ctx: Context[Runtime],
     bot: BotConfig,
+    target: SpecialistTarget,
     *,
     prompt: str,
     cwd: str | None,
@@ -305,22 +421,29 @@ async def _launch_bot_task(
     access: Literal["read", "write"],
     manager_session_id: str | None,
     manager_model: str | None,
+    include_general: bool,
     bot_memory_mode: BotMemoryMode = "auto",
     keep_warm: bool = True,
     boss_bot: bool = False,
 ) -> TaskStartPayload:
     conversations = _conversations(ctx)
     manager = _manager(ctx)
-    options, applied = _bot_provider_options(bot)
+    options, applied = _bot_provider_options(target)
     if access == "read":
         applied.append(READ_ONLY_APPLIED)
     try:
         resolved_cwd, resumed = _resolve_bot_resume(
-            conversations, bot, session_id, cwd, manager_session_id
+            conversations,
+            bot,
+            target,
+            session_id,
+            cwd,
+            manager_session_id,
+            include_general=include_general,
         )
         provider_health.check(
             conversations.root,
-            [(bot.provider, bot.account, bot.model)],
+            [(target.provider, target.account, target.model)],
             resume=session_id is not None,
         )
         async with writer_start(ctx, manager_session_id, access):
@@ -330,6 +453,7 @@ async def _launch_bot_task(
             request, started = await _acquire_and_start_bot_task(
                 conversations,
                 bot,
+                target,
                 prompt=prompt,
                 cwd=resolved_cwd,
                 title=title,
@@ -340,6 +464,7 @@ async def _launch_bot_task(
                 isolation_auto=isolation_auto,
                 manager_model=manager_model,
                 manager_session_id=manager_session_id,
+                include_general=include_general,
                 bot_memory_mode=bot_memory_mode,
                 keep_warm=keep_warm,
                 boss_bot=boss_bot,
@@ -349,7 +474,7 @@ async def _launch_bot_task(
     except AccountCapacityError as exc:
         raise ToolError(str(exc)) from exc
     except ValueError as exc:
-        raise invocation_request_error(bot.provider, exc) from exc
+        raise invocation_request_error(target.provider, exc) from exc
     except OSError as exc:
         raise ToolError(
             f"Unable to prepare or save the bot task: {exc}. Check permissions and free disk "
@@ -360,6 +485,10 @@ async def _launch_bot_task(
     payload = await task_start_payload(ctx, manager, request, started, access, applied)
     payload["bot"] = bot.id
     payload["account_kind"] = "clean"
+    if target.seat is not None:
+        payload["seat"] = target.seat
+    if target.seat_fallback is not None:
+        payload["seat_fallback"] = target.seat_fallback
     return payload
 
 
@@ -370,6 +499,18 @@ async def start_bot(
     ],
     cwd: Annotated[
         str | None, Field(min_length=1, description="Absolute working directory.")
+    ] = None,
+    seat: Annotated[
+        str | None,
+        Field(
+            min_length=1,
+            max_length=128,
+            description=(
+                "Optional configured seat id from list_members to run this specialist on its "
+                "matching clean environment. Omit to keep a legacy bound bot's saved choice; "
+                "required for unbound v2 specialists on a new thread."
+            ),
+        ),
     ] = None,
     title: Annotated[str | None, AfterValidator(_short_title)] = None,
     session_id: Annotated[
@@ -386,10 +527,12 @@ async def start_bot(
     *,
     ctx: Context[Runtime],
 ) -> Annotated[CallToolResult, dict[str, Any]]:
-    """Start or resume a configured Bot on its clean account with its persona and own memory.
-    Pass the bot id, a self-contained prompt, and an absolute cwd (omit cwd only when resuming
-    this bot's session_id). Set access='write' for file edits so concurrent writes auto-isolate.
-    Receive results, cancel, or answer native prompts with wait, cancel, and answer_prompt."""
+    """Start or resume a configured specialist/Bot in a clean environment with its persona and own
+    memory. Pass the bot id, a self-contained prompt, and an absolute cwd (omit cwd only when
+    resuming this bot's session_id). Pass seat to run on an existing configured seat's matching
+    clean environment (required when the specialist has no legacy binding). Set access='write' for
+    file edits so concurrent writes auto-isolate. Receive results, cancel, or answer native prompts
+    with wait, cancel, and answer_prompt."""
     from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
 
     conversations = _conversations(ctx)
@@ -402,9 +545,18 @@ async def start_bot(
             "Steward bot is retired and retained read-only; it cannot be started via start_bot."
         )
     config = _resolve_registered_bot(bot, conversations.root)
+    target = _resolve_execution_target(
+        conversations,
+        config,
+        seat=seat,
+        session_id=session_id,
+        manager_session_id=manager_session_id,
+    )
+    include_general = general_memory_authorized(conversations.host, conversations.root)
     payload = await _launch_bot_task(
         ctx,
         config,
+        target,
         prompt=prompt,
         cwd=cwd,
         title=title,
@@ -412,6 +564,7 @@ async def start_bot(
         access=access,
         manager_session_id=manager_session_id,
         manager_model=manager_model,
+        include_general=include_general,
         boss_bot=True,
     )
     if handle := payload.get("invocation_id"):
@@ -452,6 +605,7 @@ def _memory_overview(config: BotConfig) -> dict[str, Any]:
 async def bot_memory_action(
     action: Literal["overview", "recall", "save_profile", "start_import"],
     bot: str | None = None,
+    seat: Annotated[str | None, Field(min_length=1, max_length=128)] = None,
     query: str | None = None,
     limit: Annotated[int, Field(ge=1, le=100)] = 20,
     raw_text: str | None = None,
@@ -472,10 +626,15 @@ async def bot_memory_action(
         if not query or not query.strip():
             raise ToolError("recall requires a non-empty query.")
         try:
-            private, general = conversations.bot_memory_dirs(config)
+            private, general = conversations.bot_memory_dirs(config, include_general=True)
             # Resolved like the worker channel's recall, so a root reached through a system
             # link such as /tmp still matches the files found under it.
-            matches = recall_memories(private.resolve(), general.resolve(), query, limit=limit)
+            matches = recall_memories(
+                private.resolve(),
+                general.resolve() if general is not None else None,
+                query,
+                limit=limit,
+            )
         except (OSError, ValueError) as exc:
             raise ToolError(str(exc)) from exc
         return {"matches": matches}
@@ -514,6 +673,13 @@ async def bot_memory_action(
         raise ToolError(f"Bot directory does not exist: {bot_dir}")
     if raw_text is None or not raw_text.strip():
         raise ToolError("start_import requires non-empty raw_text.")
+    target = _resolve_execution_target(
+        conversations,
+        config,
+        seat=seat,
+        session_id=None,
+        manager_session_id=manager_session_id,
+    )
     try:
         task_prompt = build_import_prompt(raw_text, target_label=config.name or config.id)
     except ValueError as exc:
@@ -521,6 +687,7 @@ async def bot_memory_action(
     payload = await _launch_bot_task(
         ctx,
         config,
+        target,
         prompt=task_prompt,
         cwd=str(bot_dir),
         title=f"导入记忆 · {config.name or config.id}",
@@ -528,6 +695,7 @@ async def bot_memory_action(
         access="read",
         manager_session_id=manager_session_id,
         manager_model=None,
+        include_general=False,
         bot_memory_mode="import",
         keep_warm=False,
     )

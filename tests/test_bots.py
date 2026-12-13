@@ -124,6 +124,7 @@ def test_context_uses_adapter_persona_and_bounded_materials(tmp_path: Path) -> N
         == "AGENTS.md"
     )
     assert get_adapter("pi").persona_filename is None
+    assert bot.provider is not None
     context = build_bot_context(
         bot,
         persona_filename=get_adapter(bot.provider).persona_filename,
@@ -427,4 +428,8 @@ def test_memory_root_falls_back_to_the_default_on_broken_settings(tmp_path: Path
     assert memory_root() == default
     bot = _bot(tmp_path)
     store = cast(ConversationStore, SimpleNamespace(root=data))
-    assert ConversationStore.bot_memory_dirs(store, bot) == (bot.local_dir(), chosen)
+    assert ConversationStore.bot_memory_dirs(store, bot) == (bot.local_dir(), None)
+    assert ConversationStore.bot_memory_dirs(store, bot, include_general=True) == (
+        bot.local_dir(),
+        chosen,
+    )

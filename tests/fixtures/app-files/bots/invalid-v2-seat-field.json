@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "bots": [
+    {
+      "id": "video-maker",
+      "description": "不允许在 bots.json 持久化 seat 字段",
+      "seat": "code-hard"
+    }
+  ]
+}
