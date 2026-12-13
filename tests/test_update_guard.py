@@ -291,6 +291,7 @@ def test_relay_probe_activity_publishes_verified_state(tmp_path: Path) -> None:
     r.connection_path = tmp_path / "connections" / f"{os.getpid()}-test.json"
     r.guard_path = tmp_path / update_guard.GUARD_FILENAME
     r.connection_written = None
+    r._traffic_seq = 0  # pyright: ignore[reportPrivateUsage]
     r.activity = None
     r.lock = relay.threading.Lock()
     r.connection_lock = relay.threading.Lock()
@@ -322,3 +323,47 @@ def test_relay_probe_activity_publishes_verified_state(tmp_path: Path) -> None:
     assert saved["activity"]["restart_safe"] is True
     assert saved["activity"]["in_flight"] == 0
     assert saved["activity"]["checked_ms"] > 0
+
+    # Probe records timestamp before asking and detects mid-probe traffic changes.
+    def fake_ask_with_traffic(_child: Any, _method: str, _params: dict[str, Any]) -> dict[str, Any]:
+        time.sleep(0.02)
+        r._traffic_seq += 1  # pyright: ignore[reportPrivateUsage]
+        return {
+            "result": {
+                "structuredContent": {
+                    "restart_safe": True,
+                    "invocations": [],
+                }
+            }
+        }
+
+    r._ask = fake_ask_with_traffic  # type: ignore[method-assign]
+    r._probe_activity()  # pyright: ignore[reportPrivateUsage]
+    after_ms = time.time_ns() // 1_000_000
+    assert r.activity is not None
+    assert r.activity["checked_ms"] < after_ms
+    assert r.activity["restart_safe"] is False
+    probe_blockers = cast(list[dict[str, Any]], r.activity["blockers"])
+    assert any(b["kind"] == "in_flight_request" for b in probe_blockers)
+
+
+def test_guard_allow_draining_and_symlink_rejection(tmp_path: Path) -> None:
+    _write_guard(tmp_path, state="draining", target_version="1.20.0")
+    update_guard.ensure_new_work_allowed(tmp_path, action="发起 Bot 房间发言", allow_draining=True)
+
+    _write_guard(tmp_path, state="service_upgraded", target_version="1.20.0")
+    with pytest.raises(update_guard.UpdateGuardError, match="本机服务已升级"):
+        update_guard.ensure_new_work_allowed(
+            tmp_path, action="发起 Bot 房间发言", allow_draining=True
+        )
+
+    # Symlink update-guard.json is refused with clear guidance instead of silently bypassed.
+    (tmp_path / update_guard.GUARD_FILENAME).unlink()
+    outside = tmp_path / "outside.json"
+    outside.write_text("{}", encoding="utf-8")
+    try:
+        (tmp_path / update_guard.GUARD_FILENAME).symlink_to(outside)
+    except OSError:
+        return
+    with pytest.raises(update_guard.UpdateGuardError, match="符号链接"):
+        update_guard.ensure_new_work_allowed(tmp_path, action="启动子代理")

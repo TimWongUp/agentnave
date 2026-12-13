@@ -334,6 +334,7 @@ class Relay:
         self.host_tools_hash: str | None = None
         self.guard_path = self.connection_path.parent.parent / "update-guard.json"
         self._guard_mtime_ns: int | None = None
+        self._traffic_seq = 0
         self.activity: Message | None = None
         self.child = _Child(self.command, self._from_child, env=self.env)
 
@@ -350,18 +351,19 @@ class Relay:
         """Probe the active child's restart_safe and blockers for tray update preflight."""
         if not self.host:
             return
-        now_ms = time.time_ns() // 1_000_000
+        probe_started_ms = time.time_ns() // 1_000_000
         with self.lock:
             if self.closing.is_set() or self.stopped.is_set():
                 return
             handshake_done = self._legacy() or self.envelope is not None
-            in_flight = len(self.host_pending) + len(self.child_pending)
+            before_in_flight = len(self.host_pending) + len(self.child_pending)
+            before_seq = self._traffic_seq
             child = self.child
         if not handshake_done:
             self.activity = {
                 "verified": False,
                 "restart_safe": False,
-                "in_flight": in_flight,
+                "in_flight": before_in_flight,
                 "blockers": [
                     {
                         "kind": "unverified",
@@ -370,7 +372,7 @@ class Relay:
                         "action": "请稍候或确认该宿主无未结任务后再试",
                     }
                 ],
-                "checked_ms": now_ms,
+                "checked_ms": probe_started_ms,
             }
             return
         reply = self._ask(child, "tools/call", {"name": "list_invocations", "arguments": {}})
@@ -383,7 +385,9 @@ class Relay:
         if listed is not None and "invocations" not in listed:
             listed = _object(listed.get("result"))
         with self.lock:
-            in_flight = len(self.host_pending) + len(self.child_pending)
+            after_in_flight = len(self.host_pending) + len(self.child_pending)
+            traffic_changed = self._traffic_seq != before_seq
+        in_flight = max(before_in_flight, after_in_flight)
         if listed is None or not isinstance(listed.get("restart_safe"), bool):
             self.activity = {
                 "verified": False,
@@ -397,7 +401,7 @@ class Relay:
                         "action": "请确认该宿主无未结任务后重连或关闭该宿主，再重试更新",
                     }
                 ],
-                "checked_ms": time.time_ns() // 1_000_000,
+                "checked_ms": probe_started_ms,
             }
             return
         invocations = listed.get("invocations")
@@ -416,22 +420,31 @@ class Relay:
             if isinstance(raw_blockers, list)
             else []
         )
-        if in_flight > 0:
+        if in_flight > 0 or traffic_changed:
             blockers.append(
                 {
                     "kind": "in_flight_request",
-                    "count": in_flight,
-                    "summary": f"{in_flight} 个宿主请求正在处理中",
+                    "count": max(in_flight, 1),
+                    "summary": (
+                        f"{in_flight} 个宿主请求正在处理中"
+                        if in_flight > 0
+                        else "探测期间有新的宿主请求往来"
+                    ),
                     "action": "请等待当前请求返回后再重试更新",
                 }
             )
-        safe = bool(listed.get("restart_safe")) and not unsettled and in_flight == 0
+        safe = (
+            bool(listed.get("restart_safe"))
+            and not unsettled
+            and in_flight == 0
+            and not traffic_changed
+        )
         self.activity = {
             "verified": True,
             "restart_safe": safe,
             "in_flight": in_flight,
             "blockers": blockers,
-            "checked_ms": time.time_ns() // 1_000_000,
+            "checked_ms": probe_started_ms,
         }
 
     def run(self) -> int:
@@ -656,6 +669,7 @@ class Relay:
                     self.listens[_key(message["id"])] = message
                 else:
                     self.host_pending.add(_key(message["id"]))
+                    self._traffic_seq += 1
                 self.host_methods[_key(message["id"])] = str(method)
             elif "id" in message:
                 self.child_pending.discard(_key(message["id"]))
@@ -712,6 +726,7 @@ class Relay:
             for message in messages:
                 if "id" in message and "method" in message:
                     self.child_pending.add(_key(message["id"]))
+                    self._traffic_seq += 1
                 elif "id" in message:
                     ident = _key(message["id"])
                     completed.append(ident)

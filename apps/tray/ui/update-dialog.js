@@ -276,7 +276,7 @@
       return show(L(`有新版本 v${update.version}`, `New version v${update.version}`), [
         h("p.upd-sub", {}, L(`当前 v${status.version}`, `Current v${status.version}`)),
         h("div.upd-notes", {}, ...notes),
-        h("p.upd-note", {}, L("更新时先升级本机服务，再安装 App 并自动重启；服务升级失败就不装 App。", "Upgrades the local service first, then installs the app and restarts. If the service upgrade fails, the app will not be installed.")),
+        h("p.upd-note", {}, L("更新前仅核验当前数据根内受管任务、审批、队列与终端（其他数据根或外部未受管进程需自行确认收尾）；先升级本机服务，再安装 App 并自动重启。", "Preflight checks managed tasks, approvals, queues, and terminals under the current data root only (wrap up other data roots or unmanaged processes manually); upgrades the local service first, then installs the app and restarts.")),
       ], [[L("稍后", "Later"), close], [L("立即更新", "Update now"), () => apply(update.version, false), true]]);
     }
     if (service?.state === "failed")

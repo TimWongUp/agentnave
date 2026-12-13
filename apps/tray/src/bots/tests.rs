@@ -1899,3 +1899,27 @@ fn a_legacy_dir_on_another_bots_fixed_home_is_never_shared_or_deleted() {
     assert_eq!(parse_body(&resp)["removed_dir"], false);
     assert!(a_home.join("PROFILE.md").is_file());
 }
+
+#[test]
+fn drain_preserves_queued_message_when_start_round_is_rejected() {
+    let temp = tempfile::tempdir().unwrap();
+    // Point to a non-existent launcher so start_round fails cleanly without spawning a real CLI.
+    let runtime = BotRuntime::with_launcher(temp.path().join("missing-launcher"));
+    let mut room = super::client::RoomRuntime::new("r1");
+    room.queued_messages.push(super::client::QueuedMessage {
+        queue_id: "q-1".into(),
+        prompt: "keep me".into(),
+        mentions: None,
+        all_members: false,
+        is_winding_down: false,
+        created_at: "2026-12-13T00:00:00Z".into(),
+    });
+    runtime.insert_room_for_test("r1", room);
+
+    assert!(runtime.drain_once_for_test(temp.path(), "r1").is_none());
+    let snap = runtime.snapshot_rooms_with_live(&std::collections::HashMap::new());
+    let queued = snap["rooms"]["r1"]["queued_messages"].as_array().unwrap();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0]["id"], "q-1");
+    assert_eq!(queued[0]["text"], "keep me");
+}

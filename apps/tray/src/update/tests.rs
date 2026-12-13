@@ -452,3 +452,46 @@ fn preflight_connections_handles_first_install_stale_idle_busy_and_unverified() 
     assert_eq!(legacy[0].kind, "unverified_host");
     assert_eq!(legacy[0].source, "pi");
 }
+
+#[test]
+fn service_classification_epoch_advance_and_symlink_preflight() {
+    assert_eq!(
+        classify_service_state(None, "1.20.0", "1.19.0"),
+        Some(ServiceUpgradeOutcome::NotInstalled)
+    );
+    assert_eq!(
+        classify_service_state(Some("1.20.0"), "1.20.0", "1.19.0"),
+        Some(ServiceUpgradeOutcome::AlreadyAhead("1.20.0".into()))
+    );
+    assert_eq!(
+        classify_service_state(Some("1.19.0"), "1.19.0", "1.19.0"),
+        Some(ServiceUpgradeOutcome::AlreadyMatched)
+    );
+    assert_eq!(
+        classify_service_state(Some("1.19.0"), "1.20.0", "1.19.0"),
+        None
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (g1, _) = guard::enter_preflight(root, "1.20.0", "1.19.0").unwrap();
+    let epoch2 = guard::advance_epoch(root).unwrap();
+    assert!(epoch2 > g1.started_ms);
+    assert_eq!(
+        guard::preflight_error_blocker("boom").kind,
+        "preflight_error"
+    );
+
+    #[cfg(unix)]
+    {
+        let real_root = dir.path().join("real");
+        let link_root = dir.path().join("link");
+        fs::create_dir_all(&real_root).unwrap();
+        std::os::unix::fs::symlink(&real_root, &link_root).unwrap();
+        let err = guard::enter_preflight(&link_root, "1.20.0", "1.19.0").unwrap_err();
+        assert!(err.contains("符号链接"), "{err}");
+        let blockers = guard::preflight_connections(&link_root, epoch2, Duration::from_millis(10));
+        assert_eq!(blockers.len(), 1);
+        assert_eq!(blockers[0].kind, "invalid_data_root");
+    }
+}

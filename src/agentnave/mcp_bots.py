@@ -699,6 +699,7 @@ async def run_bot_room(
     is_winding_down: bool = False,
     conversation_id: str | None = None,
     wait: bool = False,
+    from_queue: bool = False,
     manager_session_id: ManagerSessionId = None,
     *,
     ctx: Context[Runtime],
@@ -708,7 +709,11 @@ async def run_bot_room(
 
     conversations = _conversations(ctx)
     try:
-        ensure_new_work_allowed(conversations.root, action="发起 Bot 房间发言")
+        ensure_new_work_allowed(
+            conversations.root,
+            action="发起 Bot 房间发言",
+            allow_draining=from_queue,
+        )
     except UpdateGuardError as exc:
         raise ToolError(str(exc)) from exc
     room, bots_by_id = _resolve_room_and_bots(room_id, conversations.root)

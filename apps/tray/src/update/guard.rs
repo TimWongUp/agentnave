@@ -6,6 +6,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -22,6 +23,45 @@ const DRAINING_STALE_MS: u64 = 120_000;
 const CONNECTION_STALE_SECONDS: u64 = 120;
 const PREFLIGHT_WAIT: Duration = Duration::from_millis(2500);
 const PREFLIGHT_POLL: Duration = Duration::from_millis(150);
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Keeps `update-guard.json` fresh while a long download or service install runs so the 120s
+/// stale window never expires mid-operation; stops immediately when dropped.
+pub(crate) struct GuardHeartbeat {
+    stop: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl GuardHeartbeat {
+    pub(crate) fn start(root: PathBuf) -> Self {
+        let stop = Arc::new((Mutex::new(false), Condvar::new()));
+        let signal = Arc::clone(&stop);
+        thread::spawn(move || {
+            let (lock, cvar) = &*signal;
+            let mut stopped = lock.lock().unwrap_or_else(|p| p.into_inner());
+            while !*stopped {
+                let (guard, _) = cvar
+                    .wait_timeout(stopped, HEARTBEAT_INTERVAL)
+                    .unwrap_or_else(|p| p.into_inner());
+                stopped = guard;
+                if *stopped {
+                    break;
+                }
+                drop(stopped);
+                touch(&root);
+                stopped = lock.lock().unwrap_or_else(|p| p.into_inner());
+            }
+        });
+        Self { stop }
+    }
+}
+
+impl Drop for GuardHeartbeat {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.stop;
+        *lock.lock().unwrap_or_else(|p| p.into_inner()) = true;
+        cvar.notify_all();
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Blocker {
@@ -137,12 +177,16 @@ pub(crate) fn blocking_message(root: &Path) -> Option<String> {
     read_active(root).map(|guard| guard.blocking_message())
 }
 
+fn symlink_error() -> String {
+    "数据目录或更新保护文件为符号链接，已拒绝越界读写；请将 AGENTNAVE_DATA_DIR 指向真实目录（非符号链接）后再更新".into()
+}
+
 fn write_guard(root: &Path, guard: &UpdateGuard) -> Result<(), String> {
     if crate::PREVIEW {
         return Err("预览版只读：不会写入更新保护状态".into());
     }
     let Some(path) = guard_path(root) else {
-        return Err("数据目录路径无效".into());
+        return Err(symlink_error());
     };
     fs::create_dir_all(root).map_err(|e| format!("无法创建数据目录：{e}"))?;
     let staging = root.join(format!(".{GUARD_FILENAME}.{}.tmp", std::process::id()));
@@ -241,6 +285,18 @@ pub(crate) fn touch(root: &Path) {
         guard.pid = Some(std::process::id());
         let _ = write_guard(root, &guard);
     }
+}
+
+/// Advance `started_ms` and `updated_ms` so relays detect a fresh guard write and run a new
+/// post-download activity probe before service replacement.
+pub(crate) fn advance_epoch(root: &Path) -> Result<u64, String> {
+    let mut guard = read_active(root).ok_or_else(|| "更新保护状态已失效，请重试更新".to_owned())?;
+    let ts = now_ms().max(guard.started_ms.saturating_add(1));
+    guard.started_ms = ts;
+    guard.updated_ms = ts;
+    guard.pid = Some(std::process::id());
+    write_guard(root, &guard)?;
+    Ok(ts)
 }
 
 /// Reconcile a persisted guard when the tray starts.
@@ -355,6 +411,15 @@ pub(crate) fn preflight_connections(
     guard_started_ms: u64,
     wait_budget: Duration,
 ) -> Vec<Blocker> {
+    let conn_dir = root.join("connections");
+    if root.is_symlink() || conn_dir.is_symlink() {
+        return vec![Blocker {
+            kind: "invalid_data_root".to_owned(),
+            source: "data-root".to_owned(),
+            summary: "数据目录或其 connections 目录为符号链接，已拒绝越界读取".to_owned(),
+            action: "请将 AGENTNAVE_DATA_DIR 指向真实目录（非符号链接）后再重试更新".to_owned(),
+        }];
+    }
     let deadline = Instant::now() + wait_budget;
     let mut live = read_live_connections(root, SystemTime::now());
     while !live.is_empty()
@@ -419,6 +484,15 @@ pub(crate) fn preflight_connections(
     blockers
 }
 
+pub(crate) fn preflight_error_blocker(error: &str) -> Blocker {
+    Blocker {
+        kind: "preflight_error".to_owned(),
+        source: "tray-preflight".to_owned(),
+        summary: format!("更新前状态核验异常：{error}"),
+        action: "请确认所有任务、房间与终端已收尾后重试更新".to_owned(),
+    }
+}
+
 pub(crate) fn preflight(app: &AppHandle, root: &Path, guard_started_ms: u64) -> Vec<Blocker> {
     let mut blockers = Vec::new();
     if let Some(bots) = app.try_state::<crate::bots::BotRuntime>() {
@@ -433,6 +507,21 @@ pub(crate) fn preflight(app: &AppHandle, root: &Path, guard_started_ms: u64) -> 
         PREFLIGHT_WAIT,
     ));
     blockers
+}
+
+pub(crate) async fn run_preflight(
+    app: &AppHandle,
+    root: &Path,
+    guard_started_ms: u64,
+) -> Vec<Blocker> {
+    let app = app.clone();
+    let root = root.to_path_buf();
+    match tauri::async_runtime::spawn_blocking(move || preflight(&app, &root, guard_started_ms))
+        .await
+    {
+        Ok(blockers) => blockers,
+        Err(error) => vec![preflight_error_blocker(&error.to_string())],
+    }
 }
 
 pub(crate) fn blockers_summary(blockers: &[Blocker]) -> String {

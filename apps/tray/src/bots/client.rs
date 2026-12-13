@@ -497,6 +497,11 @@ impl BotRuntime {
     }
 
     #[cfg(test)]
+    pub(crate) fn drain_once_for_test(&self, root: &Path, room_id: &str) -> Option<String> {
+        self.inner.drain_until_running(root, None, None, room_id)
+    }
+
+    #[cfg(test)]
     pub(crate) fn insert_room_for_test(&self, room_id: &str, room: RoomRuntime) {
         self.inner
             .rooms
@@ -872,6 +877,7 @@ impl BotRuntime {
             all_members,
             is_winding_down,
             conversation_id.as_deref(),
+            false,
         );
         match started {
             Ok((group_id, round_id, runtime)) => {
@@ -1192,6 +1198,7 @@ impl BotRuntimeInner {
         all_members: bool,
         is_winding_down: bool,
         conversation_id: Option<&str>,
+        from_queue: bool,
     ) -> Result<(Option<String>, Option<String>, RoomRuntime), String> {
         let effective_cid = {
             let rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
@@ -1217,6 +1224,9 @@ impl BotRuntimeInner {
                 args.insert("conversation_id".into(), json!(cid));
             }
             args.insert("wait".into(), json!(false));
+            if from_queue {
+                args.insert("from_queue".into(), json!(true));
+            }
             args.insert(
                 "manager_session_id".into(),
                 json!(format!("tray-bot-room:{room_id}")),
@@ -1395,19 +1405,31 @@ impl BotRuntimeInner {
     ) -> Option<String> {
         while !self.stopping.load(Ordering::SeqCst) {
             let (msg, cid) = self.take_next_queued(room_id)?;
-            if let Ok((_, Some(rid), runtime)) = self.start_round(
+            match self.start_round(
                 root,
                 app_data,
                 tool_dirs,
                 room_id,
                 &msg.prompt,
-                msg.mentions,
+                msg.mentions.clone(),
                 msg.all_members,
                 msg.is_winding_down,
                 cid.as_deref(),
-            ) && runtime.running
-            {
-                return Some(rid);
+                true,
+            ) {
+                Ok((_, Some(rid), runtime)) if runtime.running => return Some(rid),
+                Ok(_) => {}
+                Err(_) => {
+                    // Put the queued message back at the head so a rejection (e.g. update guard
+                    // or transient error) never drops queued work; stop spinning until retried.
+                    let mut rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
+                    if let Some(room) = rooms.get_mut(room_id)
+                        && !room.cancel_pending
+                    {
+                        room.queued_messages.insert(0, msg);
+                    }
+                    return None;
+                }
             }
         }
         None

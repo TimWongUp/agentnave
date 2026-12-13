@@ -5,6 +5,163 @@ mod launcher;
 pub(crate) use history::{has_tool_history, tool_change};
 
 #[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ServiceUpgradeOutcome {
+    NotInstalled,
+    AlreadyMatched,
+    AlreadyAhead(String),
+    Upgraded(String),
+}
+
+impl ServiceUpgradeOutcome {
+    pub(crate) fn ahead_version(&self) -> Option<&str> {
+        match self {
+            Self::AlreadyAhead(v) | Self::Upgraded(v) => Some(v.as_str()),
+            Self::NotInstalled | Self::AlreadyMatched => None,
+        }
+    }
+}
+
+pub(crate) fn classify_service_state(
+    installed: Option<&str>,
+    target: &str,
+    app_version: &str,
+) -> Option<ServiceUpgradeOutcome> {
+    let Some(installed) = installed else {
+        return Some(ServiceUpgradeOutcome::NotInstalled);
+    };
+    if parse(installed) >= parse(target) {
+        if parse(installed) > parse(app_version) {
+            return Some(ServiceUpgradeOutcome::AlreadyAhead(installed.to_owned()));
+        }
+        return Some(ServiceUpgradeOutcome::AlreadyMatched);
+    }
+    None
+}
+
+/// Bring a uv-installed service up to `version` before the app that needs it is installed.
+pub(crate) fn upgrade_service_to(
+    app: &AppHandle,
+    version: &str,
+    archive: Option<&[u8]>,
+) -> Result<ServiceUpgradeOutcome, String> {
+    let dirs = service_dirs(app).ok_or("宿主目录检测尚未完成，请稍后重试")?;
+    let current = app
+        .path()
+        .app_data_dir()
+        .ok()
+        .and_then(|data| active_version(&data))
+        .or_else(|| installed_version(&dirs.tools.join("agentnave")));
+    if let Some(outcome) = classify_service_state(current.as_deref(), version, INSTALL_VERSION) {
+        return Ok(outcome);
+    }
+    let uv = find_uv().ok_or("未找到 uv，请先安装 uv 或在终端运行升级命令")?;
+    let target = version_dirs(app, &dirs, version).ok_or("无法定位应用数据目录")?;
+    install_service_version(&uv, &target, version, archive)?;
+    cleanup::register(&target.tools.join("agentnave"));
+    write_active(app, version, &target)?;
+    app.state::<crate::Tray>().reader.refresh_hosts();
+    Ok(ServiceUpgradeOutcome::Upgraded(version.to_owned()))
+}
+
+pub fn service_command() -> String {
+    format!("uv tool install --force --python 3.12 \"git+{REPOSITORY}@v{VERSION}\"")
+}
+
+pub(crate) fn run(uv: &Path, args: &[&str], dirs: &ToolDirs) -> Result<(), String> {
+    let mut command = Command::new(uv);
+    command.current_dir(crate::temp_dir::usable());
+    crate::temp_dir::strip_child_env(&mut command);
+    command
+        .args(args)
+        .envs(&dirs.network)
+        .env("HOME", &dirs.home)
+        .env("UV_TOOL_DIR", &dirs.tools)
+        .env("UV_TOOL_BIN_DIR", &dirs.bin)
+        .stdin(std::process::Stdio::null());
+    // Apps started from the Finder get a bare PATH; uv needs git to fetch the release.
+    #[cfg(not(windows))]
+    if let Some(dir) = uv.parent() {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let mut dirs = vec![
+            dir.to_path_buf(),
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/usr/local/bin"),
+        ];
+        dirs.extend(std::env::split_paths(&path));
+        if let Ok(joined) = std::env::join_paths(dirs) {
+            command.env("PATH", joined);
+        }
+    }
+    crate::process::hide_window(&mut command);
+    let output = output_within(command, SERVICE_TIMEOUT)?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let reason = stderr
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("uv 返回失败");
+    Err(reason.chars().take(200).collect())
+}
+
+/// `Command::output` bounded by `limit`, stopping the process tree before returning.
+pub(crate) fn output_within(
+    command: Command,
+    limit: Duration,
+) -> Result<std::process::Output, String> {
+    crate::process::output(command, limit).map_err(|error| match error {
+        crate::process::OutputError::Timeout => format!(
+            "超过 {} 分钟没有完成，请检查网络后重试",
+            limit.as_secs() / 60
+        ),
+        crate::process::OutputError::Reader => "uv 进程读取失败".to_owned(),
+        crate::process::OutputError::Io(error) => error.to_string(),
+    })
+}
+
+pub(crate) fn parse(version: &str) -> Vec<u64> {
+    version
+        .split_once('+')
+        .map_or(version, |(base, _)| base)
+        .split('.')
+        .map(|part| part.parse().unwrap_or(0))
+        .collect()
+}
+
+/// Put the service upgrade command on the clipboard.
+pub fn copy_service_command(app: &AppHandle) {
+    let Some(command) = service_for_app(app)["command"].as_str().map(str::to_owned) else {
+        return;
+    };
+    #[cfg(target_os = "macos")]
+    let program = "pbcopy";
+    #[cfg(windows)]
+    let program = "clip";
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        let mut cmd = std::process::Command::new(program);
+        cmd.current_dir(crate::temp_dir::usable())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        crate::temp_dir::apply_to_command(&mut cmd);
+        crate::process::hide_window(&mut cmd);
+        if let Ok(mut child) = cmd.spawn() {
+            use std::io::Write;
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(command.as_bytes());
+            }
+            let _ = child.wait();
+        }
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = command;
+}
+
 pub(crate) fn install_service(uv: &Path, dirs: &ToolDirs) -> Result<(), String> {
     install_service_version(uv, dirs, INSTALL_VERSION, None)
 }

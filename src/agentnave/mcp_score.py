@@ -178,6 +178,12 @@ async def _execute_score(
     manager_session_id: str | None,
     ctx: Context[Runtime],
 ) -> ScoreTaskPayload:
+    from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
+
+    try:
+        ensure_new_work_allowed(_conversations(ctx).root, action="发起批量打分")
+    except UpdateGuardError as exc:
+        raise ToolError(str(exc)) from exc
     try:
         normalized = normalize_items(items)
         questions, validated_rules, resolved_rank_by = validate_checks_and_rules(
@@ -353,12 +359,6 @@ async def score(
     larger or file batches return a score_id immediately. Collect finished stats, top_n, and
     the JSONL results_path with wait(ids=[score_id]), or stop early with cancel(id=score_id).
     """
-    from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
-
-    try:
-        ensure_new_work_allowed(_conversations(ctx).root, action="发起批量打分")
-    except UpdateGuardError as exc:
-        raise ToolError(str(exc)) from exc
     return await _execute_score(
         title, items, checks, rules, top_n, rank_by, source, cwd, manager_session_id, ctx
     )

@@ -52,21 +52,43 @@ def _pid_alive(pid: int) -> bool | None:
     if os.name == "nt":
         try:
             import ctypes
+            import ctypes.wintypes
 
-            kernel32 = ctypes.windll.kernel32
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            open_process = kernel32.OpenProcess
+            open_process.argtypes = [
+                ctypes.wintypes.DWORD,
+                ctypes.wintypes.BOOL,
+                ctypes.wintypes.DWORD,
+            ]
+            open_process.restype = ctypes.wintypes.HANDLE
+            get_exit_code = kernel32.GetExitCodeProcess
+            get_exit_code.argtypes = [
+                ctypes.wintypes.HANDLE,
+                ctypes.POINTER(ctypes.wintypes.DWORD),
+            ]
+            get_exit_code.restype = ctypes.wintypes.BOOL
+            close_handle = kernel32.CloseHandle
+            close_handle.argtypes = [ctypes.wintypes.HANDLE]
+            close_handle.restype = ctypes.wintypes.BOOL
+
             process_query_limited_information = 0x1000
             still_active = 259
-            handle = kernel32.OpenProcess(process_query_limited_information, False, pid)
+            handle = open_process(process_query_limited_information, False, pid)
             if not handle:
                 err = ctypes.get_last_error()
-                return False if err == 87 else None
+                if err == 87:  # ERROR_INVALID_PARAMETER
+                    return False
+                if err == 5:  # ERROR_ACCESS_DENIED: process exists
+                    return True
+                return None
             try:
-                code = ctypes.c_ulong()
-                if kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                code = ctypes.wintypes.DWORD()
+                if get_exit_code(handle, ctypes.byref(code)):
                     return code.value == still_active
                 return None
             finally:
-                kernel32.CloseHandle(handle)
+                close_handle(handle)
         except OSError:
             return None
     try:
@@ -145,11 +167,32 @@ def read_active_guard(
     )
 
 
-def ensure_new_work_allowed(data_root: Path, *, action: str) -> None:
+def ensure_new_work_allowed(
+    data_root: Path,
+    *,
+    action: str,
+    allow_draining: bool = False,
+) -> None:
     """Block starting new work while an update guard is active."""
+    path = data_root / GUARD_FILENAME
+    try:
+        if not data_root.is_symlink() and path.is_symlink():
+            raise UpdateGuardError(
+                "更新保护文件 update-guard.json 为符号链接，已拒绝越界读取；"
+                "请检查数据目录并移除该符号链接后重试。"
+            )
+    except OSError:
+        pass
     guard = read_active_guard(data_root)
-    if guard is not None:
-        raise UpdateGuardError(guard.message(action))
+    if guard is None:
+        return
+    if allow_draining and guard.state == "draining":
+        return
+    raise UpdateGuardError(guard.message(action))
+
+
+def _blocker(kind: str, count: int, summary: str, action: str) -> dict[str, Any]:
+    return {"kind": kind, "count": count, "summary": summary, "action": action}
 
 
 def collect_service_blockers(
@@ -166,56 +209,49 @@ def collect_service_blockers(
     pending_prompts = sum(len(manager.pending_prompts(inv_id)) for inv_id in running_ids)
     if pending_prompts:
         blockers.append(
-            {
-                "kind": "pending_prompt",
-                "count": pending_prompts,
-                "summary": f"{pending_prompts} 条待处理的权限或提问审批",
-                "action": "请先答复待处理的审批或提问，或取消对应任务",
-            }
+            _blocker(
+                "pending_prompt",
+                pending_prompts,
+                f"{pending_prompts} 条待处理的权限或提问审批",
+                "请先答复待处理的审批或提问，或取消对应任务",
+            )
         )
-
-    sidecar = conversations.collab.sidecar
-    pending_asks = sum(1 for inv_id in running_ids if sidecar.has_active_asks(inv_id))
+    pending_asks = sum(
+        1 for inv_id in running_ids if conversations.collab.sidecar.has_active_asks(inv_id)
+    )
     if pending_asks:
         blockers.append(
-            {
-                "kind": "pending_ask",
-                "count": pending_asks,
-                "summary": f"{pending_asks} 个任务正在等待回复员工提问",
-                "action": "请先答复员工提问，或取消对应任务",
-            }
+            _blocker(
+                "pending_ask",
+                pending_asks,
+                f"{pending_asks} 个任务正在等待回复员工提问",
+                "请先答复员工提问，或取消对应任务",
+            )
         )
-
     if not conversations.collab.queue.restart_safe():
         blockers.append(
-            {
-                "kind": "queued_turn",
-                "count": 1,
-                "summary": "存在排队等待执行的后续消息",
-                "action": "请等待排队消息处理完成，或取消排队",
-            }
+            _blocker(
+                "queued_turn", 1, "存在排队等待执行的后续消息", "请等待排队消息处理完成，或取消排队"
+            )
         )
-
     if not conversations.collab.delegation.restart_safe():
         blockers.append(
-            {
-                "kind": "bot_delegation",
-                "count": 1,
-                "summary": "存在尚未结算的下级派活任务",
-                "action": "请等待下级员工完成并回传，或取消上级任务",
-            }
+            _blocker(
+                "bot_delegation",
+                1,
+                "存在尚未结算的下级派活任务",
+                "请等待下级员工完成并回传，或取消上级任务",
+            )
         )
-
     if running_ids:
         blockers.append(
-            {
-                "kind": "running_invocation",
-                "count": len(running_ids),
-                "summary": f"{len(running_ids)} 个后台任务仍在运行中",
-                "action": "请等待运行中的任务结束，或显式取消",
-            }
+            _blocker(
+                "running_invocation",
+                len(running_ids),
+                f"{len(running_ids)} 个后台任务仍在运行中",
+                "请等待运行中的任务结束，或显式取消",
+            )
         )
-
     unread = sum(
         1
         for item in items
@@ -223,44 +259,41 @@ def collect_service_blockers(
     )
     if unread:
         blockers.append(
-            {
-                "kind": "unread_result",
-                "count": unread,
-                "summary": f"{unread} 条已完成结果尚未收取",
-                "action": "请先收取已完成任务的结果（wait）",
-            }
+            _blocker(
+                "unread_result",
+                unread,
+                f"{unread} 条已完成结果尚未收取",
+                "请先收取已完成任务的结果（wait）",
+            )
         )
-
     pending_reviews = sum(
         1 for record in conversations.records.values() if record.state.pending_review()
     )
     if pending_reviews:
         blockers.append(
-            {
-                "kind": "pending_review",
-                "count": pending_reviews,
-                "summary": f"{pending_reviews} 个会议有待评审回答",
-                "action": "请先决定公开或私存待评审回答",
-            }
+            _blocker(
+                "pending_review",
+                pending_reviews,
+                f"{pending_reviews} 个会议有待评审回答",
+                "请先决定公开或私存待评审回答",
+            )
         )
-
     if not scores.restart_safe():
         blockers.append(
-            {
-                "kind": "score_task",
-                "count": 1,
-                "summary": "存在运行中的打分任务或待清理的远端媒体文件",
-                "action": "请等待打分任务结束或取消后再试",
-            }
+            _blocker(
+                "score_task",
+                1,
+                "存在运行中的打分任务或待清理的远端媒体文件",
+                "请等待打分任务结束或取消后再试",
+            )
         )
-
     if not restart_safe and not blockers:
         blockers.append(
-            {
-                "kind": "other_busy",
-                "count": 1,
-                "summary": "服务仍有未落盘回写、会话锁或等待任务未结束",
-                "action": "请等待当前操作结束或收取结果后再试",
-            }
+            _blocker(
+                "other_busy",
+                1,
+                "服务仍有未落盘回写、会话锁或等待任务未结束",
+                "请等待当前操作结束或收取结果后再试",
+            )
         )
     return blockers

@@ -526,7 +526,7 @@ impl ProtocolRequest {
             }
             _ if !PREVIEW
                 && update_blocks_new_work(method, path)
-                && let Some(msg) = update::new_work_blocked(reader.root()) =>
+                && let Some(msg) = update::new_work_blocked(app, reader.root()) =>
             {
                 response::Response::error(409, &msg)
             }
