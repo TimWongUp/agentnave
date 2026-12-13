@@ -745,7 +745,6 @@ class ConversationStore(Groups):
         await self.manager.answer_prompt(invocation_id, prompt_id, decision, reason, answers)
 
     def _forget_invocation(self, invocation_id: str) -> None:
-        self.collab.delegation.forget(invocation_id)
         self.collab.forget_boss_bot_invocation(invocation_id)
         self.task_invocations.pop(invocation_id, None)
         self.delivered_tasks.discard(invocation_id)

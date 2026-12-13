@@ -51,7 +51,6 @@ from agentnave.collab.worker_cli import call_channel
 from agentnave.conversations import Conversations
 from agentnave.core import (
     InvocationManager,
-    SteerAwaitingDelegatesError,
     SteerBlockedByPromptError,
     SteerRejectedError,
     SteerUnsupportedError,
@@ -785,27 +784,6 @@ def test_next_bot_turn_has_empty_steer_history(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_steer_while_awaiting_delegates_can_be_queued_but_children_are_refused(
-    live_steer_task: tuple[Conversations, str, str],
-) -> None:
-    conversations, invocation_id, _ = live_steer_task
-    manager = conversations.manager
-    manager.set_awaiting_delegates(invocation_id, True)
-    with pytest.raises(SteerAwaitingDelegatesError, match="awaiting delegated children"):
-        await manager.steer(invocation_id, "redirect")
-    saved = await _send_steer(conversations, invocation_id, "queued turn")
-    assert saved["delivery_status"] == "queued"
-    assert "awaiting delegated children" in str(saved["fallback_reason"])
-    conversations.collab.delegation.delegated_invocations.add(invocation_id)
-    with pytest.raises(ValueError, match="delegated child"):
-        await _send_steer(conversations, invocation_id, "direct child message")
-    manager.set_awaiting_delegates(invocation_id, False)
-    await manager.cancel(invocation_id)
-    await conversations.wait_settled(invocation_id)
-    assert conversations.collab.queue.pending_count(invocation_id) == 0
-
-
-@pytest.mark.asyncio
 async def test_steer_supported_and_blocked_by_pending_prompt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1217,29 +1195,13 @@ async def test_steer_unsupported_respects_prompt_and_awaiting_delegates_precondi
         conv.collab.queue.take_voided(inv1)
         rec.prompts.prompts["p" * 32].status = "closed"
 
-        manager.set_awaiting_delegates(inv1, True)
-        with pytest.raises(SteerAwaitingDelegatesError):
-            await conv.collab.send_to_agent(
-                invocation_id=inv1,
-                mode="steer",
-                manager_session_id="boss-pre",
-                message="blocked by delegates",
-                fallback="error",
-            )
-        assert inv1 in manager.active_ids()
-        queued_del = await conv.collab.send_to_agent(
-            invocation_id=inv1,
-            mode="steer",
-            manager_session_id="boss-pre",
-            message="queued during delegates",
-            fallback="queue",
-        )
-        assert queued_del["delivery_status"] == "queued"
-        assert "awaiting delegated children" in str(queued_del["fallback_reason"])
-        assert inv1 in manager.active_ids()
-
         # Normal cancel still voids non-steer_restart queue items.
-        manager.set_awaiting_delegates(inv1, False)
+        await conv.collab.send_to_agent(
+            invocation_id=inv1,
+            mode="queue",
+            manager_session_id="boss-pre",
+            message="queued before cancel",
+        )
         await manager.cancel(inv1)
         await conv.wait_settled(inv1)
         voided = conv.collab.queue.take_voided(inv1)

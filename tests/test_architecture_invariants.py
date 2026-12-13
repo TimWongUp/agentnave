@@ -487,6 +487,7 @@ def test_skills_and_rules_do_not_reference_removed_mcp_tools() -> None:
         "review_round",
         "start_agents",
         "agentnave-studio-mcp",
+        "run_bot_room",
     )
     targets = [*sorted((ROOT / "skills").rglob("*.md")), SRC / "orchestration_rules.json"]
     hits: list[str] = []

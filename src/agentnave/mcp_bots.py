@@ -1,11 +1,10 @@
-"""MCP entrypoints for Bots, on-demand Bot rooms, and Bot memory operations (ADR-0144)."""
+"""MCP entrypoints for Bots and Bot memory operations (ADR-0144, ADR-0153)."""
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
 import uuid
-from collections.abc import Iterable
 from dataclasses import replace
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -15,9 +14,9 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import CallToolResult
 from pydantic import AfterValidator, Field
 
-from agentnave import accounts, provider_health
+from agentnave import provider_health
 from agentnave.account_limits import AccountCapacityError
-from agentnave.bot_delegation import Hooks
+from agentnave.adapters import get_adapter
 from agentnave.bot_memory import (
     IMPORT_EXPORT_PROMPT,
     build_import_prompt,
@@ -29,18 +28,17 @@ from agentnave.bots import (
     DEFAULT_PROFILE_LIMIT_BYTES,
     STEWARD_BOT_ID,
     BotConfig,
-    BotRoomConfig,
+    build_bot_context,
     ensure_safe_memory_root,
-    read_bot_rooms,
     read_bots,
     resolve_within_dir,
-    same_local_path,
     verify_bot_account,
 )
+from agentnave.collab.service import worker_cli_command
+from agentnave.collab.sidecar import ENV_PYTHON
 from agentnave.conversations import Conversations, TaskStart
-from agentnave.group import GroupSeat
 from agentnave.mcp_gather import point_at_wait, wait_for_handles
-from agentnave.mcp_payloads import GroupSeatPayload, ShowRunPayload, TaskStartPayload
+from agentnave.mcp_payloads import TaskStartPayload
 from agentnave.mcp_runtime import (
     ManagerModel,
     ManagerSessionId,
@@ -49,12 +47,10 @@ from agentnave.mcp_runtime import (
     _manager,
     _short_title,
     invocation_request_error,
-    round_payload,
 )
 from agentnave.mcp_tasks import (
     AUTO_ISOLATION_APPLIED,
     task_start_payload,
-    waited_dispatch,
     writer_start,
 )
 from agentnave.members import (
@@ -65,7 +61,7 @@ from agentnave.members import (
     validate_provider_options,
 )
 from agentnave.models import InvocationRequest, validate_invocation_inputs
-from agentnave.store import BOT_ROOM_HOST, BotMemoryMode, Record, TaskLineage, TaskRecord
+from agentnave.store import BotMemoryMode, Record, TaskRecord
 from agentnave.task_isolation import check_resumed_cwd_not_redirected, shares_work_tree
 from agentnave.task_start import READ_ONLY_APPLIED, check_session_account
 
@@ -75,18 +71,6 @@ CLEAN_ACCOUNT_APPLIED = "clean account"
 def _title_from_prompt(prompt: str) -> str:
     first = next((line.strip() for line in prompt.splitlines() if line.strip()), "")
     return first[:30]
-
-
-def _require_steward_enabled(bot_id: str, root: Path) -> None:
-    """A turned-off Steward keeps its data but never runs (ADR-0147)."""
-    if bot_id != STEWARD_BOT_ID:
-        return
-    try:
-        document = read_bots(root)
-    except ValueError as exc:
-        raise ToolError(str(exc)) from exc
-    if document is not None and not document.steward_enabled:
-        raise ToolError("Steward is disabled in bots.json. Enable Steward in Settings -> Bot.")
 
 
 def _resolve_registered_bot(bot_id: str, root: Path) -> BotConfig:
@@ -258,9 +242,6 @@ async def _acquire_and_start_bot_task(
             or conversations.new_manager_session(manager_session_id)
             or ""
         )
-        delegation = conversations.collab.delegation
-        # A memory import only does its own work; it never dispatches.
-        spec = delegation.root_spec(bot, reserved_id) if bot_memory_mode == "auto" else None
         memory_dirs = conversations.bot_memory_dirs(bot)
         worker_env = await conversations.collab.register_worker_channel(
             invocation_id=reserved_id,
@@ -268,28 +249,15 @@ async def _acquire_and_start_bot_task(
             conversation_id="",
             isolated_root=isolated_root,
             bot_memory=memory_dirs,
-            delegation=spec,
             resume_session=(bot.provider, session_id) if session_id else None,
         )
-        bot_context = delegation.bot_context(bot, spec, worker_env)
+        bot_context = build_bot_context(
+            bot,
+            persona_filename=get_adapter(bot.provider).persona_filename,
+            worker_command=worker_cli_command(worker_env.get(ENV_PYTHON)),
+        )
         request = replace(base_request, bot_context=bot_context)
         hold = replace(hold, request=replace(hold.request, bot_context=bot_context))
-        on_turn_complete = on_cancel = None
-        lineage = None
-        if spec is not None:
-            on_turn_complete, on_cancel = delegation.track(
-                reserved_id,
-                spec,
-                workspace_id=ws_id,
-                conversation_id="",
-                bot_memory=memory_dirs,
-                isolated_root=isolated_root,
-                allow_ask=True,
-                task_backed=True,
-            )
-            lineage = TaskLineage(
-                invocation_id=reserved_id, root_invocation_id=reserved_id, delegation_depth=1
-            )
         started = conversations.start_task(
             request,
             title if title is not None else _title_from_prompt(prompt),
@@ -307,21 +275,16 @@ async def _acquire_and_start_bot_task(
             bot=bot.id,
             bot_dir=str(bot.local_dir()),
             bot_memory_mode=bot_memory_mode,
-            lineage=lineage,
-            on_turn_complete=on_turn_complete,
-            on_cancel=on_cancel,
             keep_warm=keep_warm,
         )
         actual_ws = conversations.records[started.conversation_id].state.manager_session
         conversations.collab.sidecar.bind_conversation(
             started.invocation_id, started.conversation_id, workspace_id=actual_ws
         )
-        delegation.bind_conversation(started.invocation_id, started.conversation_id)
         if boss_bot:
             conversations.collab.register_boss_bot_invocation(started.invocation_id)
     except BaseException:
         if reserved_id is not None:
-            conversations.collab.delegation.untrack(reserved_id)
             conversations.collab.revoke_worker_channel(reserved_id)
         if hold is not None:
             await conversations.give_back_isolation(hold)
@@ -436,7 +399,7 @@ async def start_bot(
         raise ToolError(str(exc)) from exc
     if bot == STEWARD_BOT_ID:
         raise ToolError(
-            "Steward bot is only available in the AgentNave App direct chat, not via start_bot."
+            "Steward bot is retired and retained read-only; it cannot be started via start_bot."
         )
     config = _resolve_registered_bot(bot, conversations.root)
     payload = await _launch_bot_task(
@@ -459,320 +422,6 @@ async def start_bot(
         else:
             point_at_wait(ctx, payload, manager_session_id)
     return CallToolResult(content=[], structured_content=dict(payload))
-
-
-def _resolve_room_and_bots(room_id: str, root: Path) -> tuple[BotRoomConfig, dict[str, BotConfig]]:
-    try:
-        rooms_doc = read_bot_rooms(root)
-    except ValueError as exc:
-        raise ToolError(str(exc)) from exc
-    if rooms_doc is None or not rooms_doc.rooms:
-        raise ToolError("No bot rooms are configured in bot-rooms.json.")
-    room = next((item for item in rooms_doc.rooms if item.id == room_id), None)
-    if room is None:
-        raise ToolError(f"Unknown bot room {room_id!r}.")
-    for bot_id in room.bots:
-        _require_steward_enabled(bot_id, root)
-    bots_by_id = {bot_id: _resolve_registered_bot(bot_id, root) for bot_id in room.bots}
-    return room, bots_by_id
-
-
-def _select_room_targets(
-    room: BotRoomConfig, mentions: list[str] | None, all_members: bool
-) -> tuple[list[str], bool]:
-    if room.kind == "direct":
-        return list(room.bots), False
-    normalized = [item.strip() for item in (mentions or ()) if item.strip()]
-    if all_members or any(item.lower() in {"all", "everyone"} for item in normalized):
-        return list(room.bots), True
-    if normalized:
-        unknown = [item for item in normalized if item not in room.bots]
-        if unknown:
-            raise ToolError(
-                f"Mentioned bot(s) not in room {room.id!r}: {', '.join(unknown)}. "
-                f"Members: {', '.join(room.bots)}."
-            )
-        return list(dict.fromkeys(normalized)), False
-    if room.lead_bot:
-        return [room.lead_bot], False
-    raise ToolError(
-        f"Room {room.id!r} has no lead_bot; specify mentions (@bot) or set all_members=true."
-    )
-
-
-def _room_seat_cwd(room: BotRoomConfig, bot: BotConfig) -> Path:
-    """Resolve one room seat's cwd: shared room.cwd when configured, else the bot's own home dir
-    so bots in a multi-bot room never inherit another bot's native CLAUDE.md/AGENTS.md."""
-    cwd = Path(room.cwd) if room.cwd else bot.local_dir()
-    if not cwd.is_dir():
-        raise ToolError(f"Bot room working directory does not exist: {cwd}")
-    return cwd
-
-
-def _verify_existing_bot_room(
-    conversations: Conversations,
-    group_id: str,
-    room: BotRoomConfig,
-    bots_by_id: dict[str, BotConfig],
-    target_ids: list[str],
-    *,
-    manager_session_id: str | None = None,
-) -> None:
-    record = conversations.records.get(group_id) or conversations.load(group_id)
-    if record is None:
-        raise ToolError(f"Unknown bot room conversation_id: {group_id}")
-    state = record.state
-    if state.kind != "show" or state.host != BOT_ROOM_HOST:
-        raise ToolError(f"conversation_id {group_id!r} is not a bot room.")
-    conversations.check_group_owner(group_id, manager_session_id)
-    if any(seat.room_id != room.id for seat in state.seats):
-        raise ToolError(f"conversation_id {group_id!r} does not belong to bot room {room.id!r}.")
-    if conversations.has_running_round(group_id):
-        raise ToolError("this group already has a running round; wait for or cancel it")
-    seat_ids = {seat.id for seat in state.seats}
-    if seat_ids != set(room.bots) or not set(target_ids).issubset(seat_ids):
-        raise ToolError(
-            f"Bot room {room.id!r} configuration changed: members do not match "
-            f"conversation_id {group_id!r}; start a new conversation."
-        )
-    # Before per-seat home dirs, a room without its own cwd ran every seat in the first bot's
-    # dir (state.cwd); such seats move to their own dir instead of failing the resume.
-    legacy_shared_cwd = (
-        room.cwd is None
-        and state.cwd is not None
-        and any(same_local_path(state.cwd, bot.local_dir()) for bot in bots_by_id.values())
-    )
-    migrated_cwds: dict[str, Path] = {}
-    for seat in state.seats:
-        bot = bots_by_id[seat.id]
-        expected_cwd = _room_seat_cwd(room, bot)
-        expected_options, _ = _bot_provider_options(bot)
-        changed = (
-            seat.provider != bot.provider
-            or seat.account != bot.account
-            or dict(seat.provider_options) != expected_options
-            or not same_local_path(seat.bot_dir or "", bot.local_dir())
-        )
-        if not changed and not same_local_path(seat.cwd, expected_cwd):
-            if legacy_shared_cwd and same_local_path(seat.cwd, state.cwd or ""):
-                migrated_cwds[seat.id] = expected_cwd
-            else:
-                changed = True
-        if changed:
-            raise ToolError(
-                f"Bot room {room.id!r} configuration changed since conversation {group_id!r} "
-                "was opened; start a new conversation."
-            )
-    if migrated_cwds:
-        conversations.migrate_bot_room_seat_cwds(
-            group_id, migrated_cwds, manager_session_id=manager_session_id
-        )
-
-
-async def _prepare_room_seat_channels(
-    conversations: Conversations,
-    group_id: str,
-    room: BotRoomConfig,
-    target_ids: list[str],
-    bots_by_id: dict[str, BotConfig],
-    manager_session_id: str | None,
-) -> tuple[dict[str, str], dict[str, str], dict[str, tuple[str, dict[str, str]]], dict[str, Hooks]]:
-    record = conversations.records.get(group_id)
-    ws_id = (
-        (record.state.manager_session if record is not None else None)
-        or conversations.workspace_id(manager_session_id)
-        or ""
-    )
-    bot_contexts: dict[str, str] = {}
-    bot_dirs: dict[str, str] = {}
-    seat_channels: dict[str, tuple[str, dict[str, str]]] = {}
-    seat_hooks: dict[str, Hooks] = {}
-    registered_ids: list[str] = []
-    delegation = conversations.collab.delegation
-    try:
-        for bot_id in target_ids:
-            bot = bots_by_id[bot_id]
-            local_dir = bot.local_dir()
-            memory_dirs = conversations.bot_memory_dirs(bot)
-            reserved_id = str(uuid.uuid4())
-            spec = delegation.root_spec(bot, reserved_id)
-            allow_propose_bot = bot_id == STEWARD_BOT_ID and room.kind == "direct"
-            seat_session = record.state.sessions.get(bot_id) if record is not None else None
-            seat_session_id = (seat_session.session_id or "").strip() if seat_session else ""
-            worker_env = await conversations.collab.register_worker_channel(
-                invocation_id=reserved_id,
-                workspace_id=ws_id,
-                conversation_id=group_id,
-                isolated_root=None,
-                bot_memory=memory_dirs,
-                delegation=spec,
-                allow_propose_bot=allow_propose_bot,
-                resume_session=(bot.provider, seat_session_id) if seat_session_id else None,
-            )
-            registered_ids.append(reserved_id)
-            bot_contexts[bot_id] = delegation.bot_context(
-                bot, spec, worker_env, allow_propose_bot=allow_propose_bot
-            )
-            bot_dirs[bot_id] = str(local_dir)
-            seat_channels[bot_id] = (reserved_id, worker_env)
-            if spec is not None:
-                seat_hooks[bot_id] = delegation.track(
-                    reserved_id,
-                    spec,
-                    workspace_id=ws_id,
-                    conversation_id=group_id,
-                    bot_memory=memory_dirs,
-                    isolated_root=None,
-                    allow_ask=True,
-                    task_backed=False,
-                    allow_propose_bot=allow_propose_bot,
-                )
-    except BaseException:
-        _release_room_channels(conversations, registered_ids)
-        raise
-    return bot_contexts, bot_dirs, seat_channels, seat_hooks
-
-
-def _release_room_channels(conversations: Conversations, reserved_ids: Iterable[str]) -> None:
-    for reserved_id in reserved_ids:
-        conversations.collab.delegation.untrack(reserved_id)
-        conversations.collab.revoke_worker_channel(reserved_id)
-
-
-def _open_bot_room_show(
-    conversations: Conversations,
-    room: BotRoomConfig,
-    bots_by_id: dict[str, BotConfig],
-    manager_session_id: str | None,
-) -> tuple[str, list[GroupSeatPayload]]:
-    room_cwd = _room_seat_cwd(room, bots_by_id[room.bots[0]])
-    seats: list[GroupSeat] = []
-    opened: list[GroupSeatPayload] = []
-    for bot_id in room.bots:
-        bot = bots_by_id[bot_id]
-        seat_cwd = _room_seat_cwd(room, bot)
-        options, applied = _bot_provider_options(bot)
-        seats.append(
-            GroupSeat(
-                id=bot.id,
-                provider=bot.provider,
-                provider_options=options,
-                cwd=seat_cwd,
-                role=bot.name or bot.id,
-                account=bot.account,
-                account_label=accounts.label_of(bot.account),
-                bot_id=bot.id,
-                bot_dir=str(bot.local_dir()),
-                room_id=room.id,
-            )
-        )
-        seat_payload: GroupSeatPayload = {
-            "id": bot.id,
-            "bot": bot.id,
-            "provider": bot.provider,
-            "account": bot.account,
-            "cwd": str(seat_cwd),
-            "model": bot.model,
-            "role": bot.name or bot.id,
-            "defaults_applied": applied,
-        }
-        if bot.effort is not None:
-            seat_payload["effort"] = bot.effort
-        opened.append(seat_payload)
-    record = conversations.open_show(
-        room.title,
-        room_cwd,
-        seats,
-        review=False,
-        isolated=False,
-        manager_session_id=manager_session_id,
-        host=BOT_ROOM_HOST,
-    )
-    return record.state.id, opened
-
-
-async def run_bot_room(
-    room_id: Annotated[str, Field(min_length=1)],
-    prompt: Annotated[str, Field(min_length=1)],
-    mentions: list[str] | None = None,
-    all_members: bool = False,
-    is_winding_down: bool = False,
-    conversation_id: str | None = None,
-    wait: bool = False,
-    manager_session_id: ManagerSessionId = None,
-    *,
-    ctx: Context[Runtime],
-) -> ShowRunPayload:
-    """Internal hidden tool for direct and on-demand group Bot rooms (ADR-0144)."""
-    from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
-
-    conversations = _conversations(ctx)
-    try:
-        # Tray private channel only: new user sends are blocked by /app/bots/rooms/send during
-        # draining, so allowing draining here lets already-queued room turns settle without adding
-        # a new MCP parameter that older servers would reject under extra="forbid".
-        ensure_new_work_allowed(
-            conversations.root,
-            action="发起 Bot 房间发言",
-            allow_draining=True,
-        )
-    except UpdateGuardError as exc:
-        raise ToolError(str(exc)) from exc
-    room, bots_by_id = _resolve_room_and_bots(room_id, conversations.root)
-    target_ids, allow_pass = _select_room_targets(room, mentions, all_members)
-    opened: list[GroupSeatPayload] | None = None
-    group_id = conversation_id
-    if group_id is not None:
-        try:
-            _verify_existing_bot_room(
-                conversations,
-                group_id,
-                room,
-                bots_by_id,
-                target_ids,
-                manager_session_id=manager_session_id,
-            )
-        except (ValueError, OSError) as exc:
-            raise ToolError(str(exc)) from exc
-    else:
-        group_id, opened = _open_bot_room_show(conversations, room, bots_by_id, manager_session_id)
-    bot_contexts, bot_dirs, seat_channels, seat_hooks = await _prepare_room_seat_channels(
-        conversations, group_id, room, target_ids, bots_by_id, manager_session_id
-    )
-    reserved_ids = [reserved_id for reserved_id, _env in seat_channels.values()]
-    try:
-        round_ = conversations.run(
-            group_id,
-            target_ids,
-            "parallel",
-            prompt,
-            {},
-            manager_session_id=manager_session_id,
-            allow_pass=allow_pass,
-            is_winding_down=is_winding_down,
-            speaker_label="user",
-            bot_contexts=bot_contexts,
-            bot_dirs=bot_dirs,
-            seat_channels=seat_channels,
-            seat_hooks=seat_hooks,
-        )
-    except KeyError as exc:
-        _release_room_channels(conversations, reserved_ids)
-        raise ToolError(f"Unknown bot room conversation_id: {group_id}") from exc
-    except (ValueError, OSError) as exc:
-        _release_room_channels(conversations, reserved_ids)
-        raise ToolError(str(exc)) from exc
-    except BaseException:
-        _release_room_channels(conversations, reserved_ids)
-        raise
-    payload: ShowRunPayload = {
-        "group_id": group_id,
-        "round": round_payload(round_, _manager(ctx), "started", include_output=False),
-    }
-    if opened is not None:
-        payload["members"] = opened
-    ctx.request_context.lifespan_context.refresh_inbox()
-    return await waited_dispatch(payload, round_.id, wait, manager_session_id, ctx)
 
 
 def _memory_bot(bot_id: str | None, root: Path) -> BotConfig:
@@ -852,7 +501,10 @@ async def bot_memory_action(
         ensure_new_work_allowed(root, action="发起 Bot 记忆导入")
     except UpdateGuardError as exc:
         raise ToolError(str(exc)) from exc
-    _require_steward_enabled(config.id, root)
+    if config.id == STEWARD_BOT_ID:
+        raise ToolError(
+            "Steward bot is retired and retained read-only; memory import cannot run for steward."
+        )
     bot_dir = config.local_dir()
     if not bot_dir.is_dir():
         raise ToolError(f"Bot directory does not exist: {bot_dir}")
