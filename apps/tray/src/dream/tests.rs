@@ -551,6 +551,34 @@ fn a_direct_pick_must_be_in_the_loaded_catalog() {
     let mut pool = members.clone();
     pool["clis"]["claude"]["allowed_models"] = json!(["opus"]);
     assert!(model_problem("claude", "haiku", None, &detected, Some(&pool)).is_some());
+    // Without a listing, a model only an older scene list names is offered too.
+    let mut scenes = members.clone();
+    scenes["modes"]["discussion"] = json!({"codex": {"models": ["old"]}});
+    scenes["clis"]["codex"]
+        .as_object_mut()
+        .unwrap()
+        .remove("allowed_models");
+    assert_eq!(
+        model_problem("codex", "old", None, &detected, Some(&scenes)),
+        None
+    );
+    // A Codex model saved under its other name matches the listing, the pool and its levels.
+    let gateway = json!({"codex": {"installed": true, "efforts": ["low"], "models": [
+        {"id": "codex/gpt-9", "aliases": ["gpt-9"], "efforts": ["high"]},
+    ]}});
+    let aliased = json!({"version": 1, "modes": {}, "clis": {"codex": {
+        "models": {"gpt-9": {"efforts": ["xhigh"]}}, "allowed_models": ["gpt-9"]}}});
+    for name in ["gpt-9", "codex/gpt-9"] {
+        for level in [None, Some("high"), Some("xhigh")] {
+            assert_eq!(
+                model_problem("codex", name, level, &gateway, Some(&aliased)),
+                None,
+                "{name} {level:?}"
+            );
+        }
+        assert!(model_problem("codex", name, Some("low"), &gateway, Some(&aliased)).is_some());
+    }
+    assert!(model_problem("codex", "codex/gpt-8", None, &gateway, Some(&aliased)).is_some());
 }
 
 #[test]
