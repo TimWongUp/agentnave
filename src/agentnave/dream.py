@@ -1,0 +1,684 @@
+"""Dream execution channel and general-memory closed loop (ADR-0152 §5, ADR-0153).
+
+Called exclusively by the tray App over the private STDIO channel via the hidden
+`bot_memory_action` tool (`action="dream_plan"` / `action="dream_run"`).
+
+Design invariants:
+- No scheduler, retry loop, or background queue: the tray runs planned items serially and this
+  module executes one item once and waits synchronously for settlement.
+- Active in-process runs are tracked in `DreamTracker` (wired on `Runtime.dreams`) so
+  `list_invocations()["restart_safe"]` and update blockers stay accurate while a run is in flight.
+- Preview builds (`AGENTNAVE_PREVIEW`) refuse both planning and running and write nothing.
+- General dreaming edits an isolated temporary working copy; `[stated]` protection, page-shape
+  rules, and concurrent user-edit checks all run before anything lands on the real memory root.
+- `run_dream_seat` is the shared synchronous seat execution channel reused by general dreaming and
+  future specialist dreaming without expanding ordinary `start_agent` dispatch.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import importlib.resources
+import json
+import os
+import shutil
+import stat
+import tempfile
+import uuid
+from collections.abc import Mapping, Sequence
+from datetime import date
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal, cast
+
+from mcp.server.mcpserver import Context
+from mcp.server.mcpserver.exceptions import ToolError
+
+from agentnave import decision_engine, provider_health, seat_fallbacks
+from agentnave.account_limits import AccountCapacityError
+from agentnave.bot_seats import lookup_tray_seat
+from agentnave.bots import STEWARD_BOT_ID, memory_root, resolve_within_dir
+from agentnave.decision_model import Answers, DecisionError, DecisionRequest
+from agentnave.dream_sources import dream_sources
+from agentnave.general_dream import (
+    GENERAL_SCOPE,
+    MAX_PAGE_BYTES,
+    PREFILTER_CHECK,
+    DreamPlan,
+    Scorer,
+    stated_conflicts,
+)
+from agentnave.general_dream import (
+    finish as finish_general_dream,
+)
+from agentnave.general_dream import (
+    prepare as prepare_general_dream,
+)
+from agentnave.host import tray_private_client
+from agentnave.mcp_score import resolve_score_source
+from agentnave.members import MemberFileError, apply_seat, validate_provider_options
+from agentnave.models import InvocationRequest, InvocationResult
+from agentnave.store import write_file
+from agentnave.task_start import apply_task_defaults
+from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
+
+if TYPE_CHECKING:
+    from agentnave.mcp_runtime import Runtime
+
+_MAX_ID_CHARS = 128
+_MAX_LOCATOR_CHARS = 2048
+_MAX_EXCERPT_BYTES = 16_384
+_MAX_EXCERPT_CHARS = 4_000
+_DB_SUFFIXES = frozenset({".db", ".sqlite", ".sqlite3"})
+_CORE_SOURCE_KEYS = frozenset({"id", "path", "provider", "provenance", "time"})
+
+
+class DreamTracker:
+    """In-memory tracker for active dream runs; gates `restart_safe()` and prevents overlap."""
+
+    def __init__(self) -> None:
+        self._active: dict[tuple[str, str | None, str], str] = {}
+
+    def begin(self, day: str, bot: str | None, scope: str) -> str | None:
+        key = (day, bot, scope)
+        if key in self._active:
+            return None
+        token = uuid.uuid4().hex[:12]
+        self._active[key] = token
+        return token
+
+    def end(self, day: str, bot: str | None, scope: str, token: str) -> None:
+        key = (day, bot, scope)
+        if self._active.get(key) == token:
+            del self._active[key]
+
+    def active_count(self) -> int:
+        return len(self._active)
+
+    def restart_safe(self) -> bool:
+        return not self._active
+
+
+def _refuse_preview() -> None:
+    if os.environ.get("AGENTNAVE_PREVIEW"):
+        raise ToolError("预览版禁止执行做梦或写入正式数据。")
+
+
+def _require_tray_private() -> None:
+    if not tray_private_client():
+        raise ToolError("dream_plan / dream_run 仅限托盘私有通道调用。")
+
+
+def _parse_day(day: str | None) -> tuple[str, date]:
+    if not isinstance(day, str) or len(day) != 10 or day[4] != "-" or day[7] != "-":
+        raise ToolError("day 必须是本地日期 YYYY-MM-DD。")
+    try:
+        parsed = date.fromisoformat(day)
+    except ValueError as exc:
+        raise ToolError("day 必须是有效的本地日期 YYYY-MM-DD。") from exc
+    return day, parsed
+
+
+def load_dream_skill() -> str:
+    """Load the packaged `agentnave-dream` SKILL.md (installed wheel or source checkout)."""
+    try:
+        packaged = importlib.resources.files("agentnave").joinpath(
+            "skills", "agentnave-dream", "SKILL.md"
+        )
+        if packaged.is_file():
+            return packaged.read_text(encoding="utf-8")
+    except (FileNotFoundError, ModuleNotFoundError, OSError):
+        pass
+    repo_skill = Path(__file__).resolve().parents[2] / "skills" / "agentnave-dream" / "SKILL.md"
+    if repo_skill.is_file():
+        return repo_skill.read_text(encoding="utf-8")
+    raise ToolError("未找到内置的 agentnave-dream Skill 文件。")
+
+
+def _source_revision(raw_path: str, raw_time: str, locator: str | None, has_table: bool) -> str:
+    """Short revision fingerprint so new turns on the same day produce a distinct source id."""
+    parts = [raw_time]
+    suffix = Path(raw_path).suffix.lower()
+    if has_table or suffix in _DB_SUFFIXES:
+        if locator:
+            parts.append(locator)
+    else:
+        try:
+            info = os.stat(raw_path)
+            if stat.S_ISREG(info.st_mode):
+                parts.append(str(info.st_size))
+        except OSError:
+            pass
+    return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()[:8]
+
+
+def _revisioned_source_id(base_id: str, revision: str) -> str:
+    suffix = f"@{revision}"
+    max_base = _MAX_ID_CHARS - len(suffix)
+    if len(base_id) > max_base:
+        digest = hashlib.sha256(base_id.encode("utf-8")).hexdigest()[:12]
+        base_id = f"{base_id[: max_base - 13]}-{digest}"
+    return f"{base_id}{suffix}"
+
+
+def adapt_general_sources(raw_sources: Sequence[Mapping[str, object]]) -> list[dict[str, object]]:
+    """Adapt `dream_sources()` output into `general_dream.prepare()` inputs with turn-aware ids."""
+    adapted: list[dict[str, object]] = []
+    seen: set[str] = set()
+    for raw in raw_sources:
+        base_id = str(raw.get("id") or "").strip()
+        path = str(raw.get("path") or "").strip()
+        provider = str(raw.get("provider") or "").strip()
+        provenance = raw.get("provenance")
+        moment = str(raw.get("time") or "").strip()
+        extras = {
+            k: v for k, v in raw.items() if k not in _CORE_SOURCE_KEYS and v is not None and v != ""
+        }
+        locator: str | None = None
+        if extras:
+            encoded = json.dumps(extras, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            locator = encoded[:_MAX_LOCATOR_CHARS]
+        revision = _source_revision(path, moment, locator, "table" in extras)
+        source_id = _revisioned_source_id(base_id, revision)
+        if source_id in seen:
+            continue
+        seen.add(source_id)
+        item: dict[str, object] = {
+            "id": source_id,
+            "path": path,
+            "provider": provider,
+            "provenance": provenance,
+            "time": moment,
+        }
+        if locator is not None:
+            item["locator"] = locator
+        adapted.append(item)
+    return adapted
+
+
+def _extract_excerpts(sources: Sequence[Mapping[str, object]]) -> dict[str, str]:
+    """Read bounded UTF-8 tails for prefiltering; unreadable or DB sources are omitted (kept)."""
+    excerpts: dict[str, str] = {}
+    for source in sources:
+        source_id = str(source.get("id") or "")
+        raw_path = str(source.get("path") or "")
+        if not source_id or not raw_path:
+            continue
+        path = Path(raw_path)
+        if path.suffix.lower() in _DB_SUFFIXES:
+            continue
+        try:
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size == 0:
+                continue
+            with path.open("rb") as handle:
+                if info.st_size > _MAX_EXCERPT_BYTES:
+                    handle.seek(info.st_size - _MAX_EXCERPT_BYTES)
+                chunk = handle.read(_MAX_EXCERPT_BYTES)
+            text = chunk.decode("utf-8", errors="ignore").strip()
+            if text:
+                excerpts[source_id] = text[-_MAX_EXCERPT_CHARS:]
+        except OSError:
+            continue
+    return excerpts
+
+
+def _build_prefilter_scorer() -> Scorer:
+    """Build a synchronous controlled scorer backed by the existing `score` decision source."""
+    config = resolve_score_source(None)
+    try:
+        client = decision_engine.client_for_config(config)
+    except DecisionError as exc:
+        raise ToolError(f"{exc.code}: {exc.message}") from None
+    questions = {"worth": PREFILTER_CHECK.to_question()}
+
+    def _score_one(excerpt: str) -> Answers:
+        try:
+            return client.evaluate(DecisionRequest(excerpt, questions))
+        except DecisionError:
+            # Doubt or transport failure keeps the source rather than dropping it silently.
+            return {}
+
+    return _score_one
+
+
+def _populate_work_copy(work_root: Path, baseline: Mapping[str, str]) -> None:
+    """Copy validated baseline pages into an isolated temporary working directory."""
+    for rel_path, content in baseline.items():
+        target = resolve_within_dir(work_root, rel_path)
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_file(target, content.encode("utf-8"))
+
+
+def _read_plain_md(path: Path) -> str | None:
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_PAGE_BYTES:
+        return None
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _scan_staged_pages(work_root: Path) -> tuple[dict[str, str], list[tuple[str, str]]]:
+    """Read staged markdown pages strictly: top-level `.md` and 1-level `<stem>/*.md` only."""
+    staged: dict[str, str] = {}
+    violations: list[tuple[str, str]] = []
+    for entry in sorted(work_root.iterdir()):
+        if entry.name.startswith("."):
+            continue
+        if entry.is_symlink() or entry.is_junction():
+            violations.append((entry.name, "禁止符号链接"))
+            continue
+        if entry.is_file():
+            if not entry.name.endswith(".md"):
+                violations.append((entry.name, "非法非 Markdown 文件"))
+                continue
+            text = _read_plain_md(entry)
+            if text is None:
+                violations.append((entry.name, "页面不可读或超限"))
+                continue
+            staged[entry.name] = text
+        elif entry.is_dir():
+            for child in sorted(entry.iterdir()):
+                rel = f"{entry.name}/{child.name}"
+                if child.name.startswith("."):
+                    continue
+                if child.is_symlink() or child.is_junction():
+                    violations.append((rel, "禁止符号链接"))
+                    continue
+                if child.is_dir():
+                    violations.append((rel, "禁止超过一层的子目录"))
+                    continue
+                if not child.name.endswith(".md"):
+                    violations.append((rel, "非法非 Markdown 文件"))
+                    continue
+                text = _read_plain_md(child)
+                if text is None:
+                    violations.append((rel, "页面不可读或超限"))
+                    continue
+                staged[rel] = text
+    return staged, violations
+
+
+def _validate_staged_changes(
+    plan: DreamPlan, staged: Mapping[str, str]
+) -> tuple[dict[str, str], list[tuple[str, str]]]:
+    """Verify page-shape, `[stated]` protection, and concurrent edits before touching disk."""
+    conflicts: list[tuple[str, str]] = []
+    splittable_stems = {
+        page.path[: -len(".md")] for page in plan.pages if page.splittable and "/" not in page.path
+    }
+    for rel_path in sorted(set(plan.baseline) - set(staged)):
+        conflicts.append((rel_path, "禁止删除已有页"))
+    for rel_path in sorted(set(staged) - set(plan.baseline)):
+        if "/" not in rel_path:
+            conflicts.append((rel_path, "禁止新建顶层页"))
+        else:
+            stem = rel_path.split("/", 1)[0]
+            if stem not in splittable_stems:
+                conflicts.append((rel_path, "仅超限顶层按需页允许拆出子页"))
+
+    for rel_path, before in plan.baseline.items():
+        after = staged.get(rel_path)
+        if after is None or after == before:
+            continue
+        combined_after = after
+        if "/" not in rel_path and rel_path.endswith(".md"):
+            stem = rel_path[: -len(".md")]
+            if stem in splittable_stems:
+                sub_texts = [text for path, text in staged.items() if path.startswith(f"{stem}/")]
+                if sub_texts:
+                    combined_after = "\n".join([after, *sub_texts])
+        if stated_conflicts(before, combined_after):
+            conflicts.append((rel_path, "[stated] 行不见了"))
+
+    changed: dict[str, str] = {
+        rel_path: text for rel_path, text in staged.items() if plan.baseline.get(rel_path) != text
+    }
+    if conflicts:
+        return {}, conflicts
+
+    for rel_path in sorted(changed):
+        target = resolve_within_dir(plan.memory_root, rel_path)
+        if target.is_symlink() or target.parent.is_symlink():
+            conflicts.append((rel_path, "目标路径含符号链接"))
+            continue
+        if rel_path in plan.baseline:
+            current = _read_plain_md(target)
+            if current != plan.baseline[rel_path]:
+                conflicts.append((rel_path, "并发修改"))
+        elif target.exists():
+            conflicts.append((rel_path, "并发修改"))
+    return (changed, []) if not conflicts else ({}, conflicts)
+
+
+def _land_validated_changes(memory_dir: Path, changed: Mapping[str, str]) -> None:
+    for rel_path, text in sorted(changed.items()):
+        target = resolve_within_dir(memory_dir, rel_path)
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_file(target, text.encode("utf-8"))
+
+
+async def run_dream_seat(
+    ctx: Context[Runtime],
+    *,
+    seat_name: str,
+    prompt: str,
+    cwd: Path,
+    access: Literal["read", "write"],
+    title: str,
+    manager_session_id: str | None,
+) -> InvocationResult:
+    """Run one configured local seat once and wait synchronously until settled.
+
+    Shared execution channel for general dreaming and future specialist dreaming. Uses the
+    user's existing local seat configuration and permission tier without expanding `start_agent`.
+    """
+    from agentnave.mcp_runtime import (
+        _conversations,
+        _manager,
+        invocation_request_error,
+        task_excluded_providers,
+    )
+
+    conversations = _conversations(ctx)
+    manager = _manager(ctx)
+    try:
+        seat_cfg, _is_image, randomize = lookup_tray_seat(seat_name)
+    except (MemberFileError, ValueError) as exc:
+        raise ToolError(str(exc)) from exc
+
+    excluded = task_excluded_providers()
+    chosen, _fallback = seat_fallbacks.select(
+        seat_cfg,
+        conversations.host,
+        excluded,
+        randomize=randomize,
+    )
+    options, seat_applied = apply_seat(chosen, chosen.provider, {})
+    options, _applied = apply_task_defaults(
+        chosen.provider,
+        seat_name,
+        options,
+        seat_applied,
+        excluded,
+        conversations.host,
+        selected=chosen,
+        account=chosen.account,
+    )
+    try:
+        provider_health.check(
+            conversations.root,
+            [(chosen.provider, chosen.account, chosen.model)],
+            resume=False,
+        )
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+
+    request = InvocationRequest(
+        provider=chosen.provider,
+        prompt=prompt,
+        cwd=cwd,
+        session_id=None,
+        provider_options=options,
+        read_only=access == "read",
+        account=chosen.account,
+    )
+    try:
+        validate_provider_options(request)
+        hold = await conversations.acquire_task_isolation(
+            request,
+            manager_session_id,
+            isolation_requested=False,
+            isolation_ref=None,
+            resumed_task=None,
+            manager_workspace=None,
+        )
+    except AccountCapacityError as exc:
+        raise ToolError(str(exc)) from exc
+    except ValueError as exc:
+        raise invocation_request_error(chosen.provider, exc) from exc
+
+    try:
+        started = conversations.start_task(
+            request,
+            title,
+            None,
+            manager_model=None,
+            manager_session_id=manager_session_id,
+            role="dream",
+            seat=seat_name.strip(),
+            access=access,
+            isolation_requested=False,
+            isolation_ref=None,
+            hold=hold,
+            keep_warm=False,
+        )
+    except BaseException:
+        await conversations.give_back_isolation(hold)
+        raise
+
+    invocation_id = started.invocation_id
+    try:
+        result = await manager.wait(invocation_id)
+    except asyncio.CancelledError:
+        await manager.cancel(invocation_id, mark_read=True)
+        raise
+    manager.mark_result_read(invocation_id)
+    if result is None:
+        raise RuntimeError(f"Dream invocation {invocation_id} ended without a result.")
+    return result
+
+
+async def _settle_general_work_copy(
+    plan: DreamPlan, work_root: Path, invocation: InvocationResult
+) -> dict[str, str]:
+    day = plan.day
+    if invocation.status != "succeeded":
+        detail = (
+            invocation.error.message
+            if invocation.error is not None and invocation.error.message
+            else f"工位运行未完成（status={invocation.status}）"
+        )
+        res = await asyncio.to_thread(
+            finish_general_dream,
+            plan,
+            outcome="failed",
+            summary=f"通用记忆 {day}：{detail}",
+        )
+        return {"status": res.status, "summary": res.summary}
+
+    staged, scan_violations = await asyncio.to_thread(_scan_staged_pages, work_root)
+    if scan_violations:
+        paths = "、".join(f"{path}（{reason}）" for path, reason in scan_violations[:5])
+        res = await asyncio.to_thread(
+            finish_general_dream,
+            plan,
+            outcome="conflict",
+            summary=f"通用记忆 {day}：校验未通过，未落盘：{paths}",
+            conflict_notes=scan_violations,
+        )
+        return {"status": res.status, "summary": res.summary}
+
+    changed, conflicts = await asyncio.to_thread(_validate_staged_changes, plan, staged)
+    if conflicts:
+        paths = "、".join(f"{path}（{reason}）" for path, reason in conflicts[:5])
+        res = await asyncio.to_thread(
+            finish_general_dream,
+            plan,
+            outcome="conflict",
+            summary=f"通用记忆 {day}：发现冲突，未落盘、未算完成：{paths}",
+            conflict_notes=conflicts,
+        )
+        return {"status": res.status, "summary": res.summary}
+
+    if changed:
+        await asyncio.to_thread(_land_validated_changes, plan.memory_root, changed)
+    res = await asyncio.to_thread(finish_general_dream, plan, outcome="completed")
+    return {"status": res.status, "summary": res.summary}
+
+
+async def _run_general_dream(
+    ctx: Context[Runtime],
+    *,
+    day: str,
+    day_date: date,
+    seat: str,
+    prefilter: bool,
+    manager_session_id: str | None,
+) -> dict[str, str]:
+    from agentnave.mcp_runtime import _conversations
+
+    conversations = _conversations(ctx)
+    data_dir = conversations.root
+    mem_dir = memory_root(data_dir)
+    skill_text = load_dream_skill()
+
+    raw_sources = await asyncio.to_thread(dream_sources, data_dir, day_date)
+    sources = adapt_general_sources(raw_sources)
+    excerpts = (
+        await asyncio.to_thread(_extract_excerpts, sources) if (prefilter and sources) else {}
+    )
+    scorer = _build_prefilter_scorer() if (prefilter and sources) else None
+
+    staging_parent: Path | None = None
+    plan: DreamPlan | None = None
+    try:
+        staging_parent = Path(tempfile.mkdtemp(prefix="agentnave-dream-"))
+        work_root = staging_parent / "memory"
+        work_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:
+            plan = await asyncio.to_thread(
+                prepare_general_dream,
+                data_root=data_dir,
+                day=day,
+                memory_root=mem_dir,
+                sources=sources,
+                prefilter=prefilter,
+                scorer=scorer,
+                excerpts=excerpts,
+                skill=skill_text,
+                work_root=work_root,
+            )
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
+
+        if plan.state == "no_new_sources":
+            res = await asyncio.to_thread(finish_general_dream, plan)
+            plan = None
+            return {"status": res.status, "summary": res.summary}
+        if plan.state == "in_flight":
+            summary = plan.summary
+            plan = None
+            return {"status": "conflict", "summary": summary}
+
+        await asyncio.to_thread(_populate_work_copy, work_root, plan.baseline)
+        invocation = await run_dream_seat(
+            ctx,
+            seat_name=seat,
+            prompt=plan.prompt,
+            cwd=work_root,
+            access="write",
+            title=f"通用记忆整理 · {day}",
+            manager_session_id=manager_session_id,
+        )
+        active_plan = plan
+        plan = None
+        return await _settle_general_work_copy(active_plan, work_root, invocation)
+    except asyncio.CancelledError:
+        if plan is not None and plan.ready:
+            await asyncio.to_thread(
+                finish_general_dream,
+                plan,
+                outcome="failed",
+                summary=f"通用记忆 {day}：做梦被中断，未落盘，重跑会重新处理。",
+            )
+            plan = None
+        raise
+    except BaseException:
+        if plan is not None and plan.ready:
+            await asyncio.to_thread(
+                finish_general_dream,
+                plan,
+                outcome="failed",
+                summary=f"通用记忆 {day}：执行异常，未落盘，重跑会重新处理。",
+            )
+            plan = None
+        raise
+    finally:
+        if staging_parent is not None:
+            shutil.rmtree(staging_parent, ignore_errors=True)
+
+
+async def handle_dream_action(
+    ctx: Context[Runtime],
+    *,
+    action: Literal["dream_plan", "dream_run"],
+    day: str | None,
+    bot: str | None,
+    scope: str | None,
+    seat: str | None,
+    prefilter: bool,
+    manager_session_id: str | None,
+) -> dict[str, Any]:
+    """Dispatch tray-private `dream_plan` and `dream_run` actions."""
+    from agentnave.mcp_runtime import _conversations
+
+    _require_tray_private()
+    _refuse_preview()
+    day_str, day_date = _parse_day(day)
+
+    if action == "dream_plan":
+        return {"items": [{"bot": None, "scope": GENERAL_SCOPE}]}
+
+    conversations = _conversations(ctx)
+    try:
+        ensure_new_work_allowed(conversations.root, action="执行记忆整理")
+    except UpdateGuardError as exc:
+        raise ToolError(str(exc)) from exc
+
+    if not isinstance(scope, str) or not scope.strip():
+        raise ToolError("dream_run requires a non-empty scope.")
+    cleaned_scope = scope.strip()
+    if not isinstance(seat, str) or not seat.strip():
+        raise ToolError("dream_run requires a configured local seat id.")
+    cleaned_seat = seat.strip()
+
+    if bot is None:
+        if cleaned_scope != GENERAL_SCOPE:
+            raise ToolError(f"通用做梦的 scope 必须是 {GENERAL_SCOPE!r}。")
+    else:
+        cleaned_bot = bot.strip()
+        if not cleaned_bot:
+            raise ToolError("员工 id 不能为空。")
+        if cleaned_bot == STEWARD_BOT_ID:
+            raise ToolError("总管已退役，不能执行做梦。")
+        raise ToolError(
+            f"员工做梦整理模块尚未合流，暂不支持员工 {cleaned_bot!r} 的范围 {cleaned_scope!r}。"
+        )
+
+    dreams = ctx.request_context.lifespan_context.dreams
+    token = dreams.begin(day_str, bot, cleaned_scope)
+    if token is None:
+        return {
+            "status": "conflict",
+            "summary": f"通用记忆 {day_str} 已经有梦境在运行，这次按冲突处理，不再启动。",
+        }
+    try:
+        return cast(
+            dict[str, Any],
+            await _run_general_dream(
+                ctx,
+                day=day_str,
+                day_date=day_date,
+                seat=cleaned_seat,
+                prefilter=prefilter,
+                manager_session_id=manager_session_id,
+            ),
+        )
+    finally:
+        dreams.end(day_str, bot, cleaned_scope, token)

@@ -836,7 +836,9 @@ def _memory_overview(config: BotConfig) -> dict[str, Any]:
 
 
 async def bot_memory_action(
-    action: Literal["overview", "recall", "save_profile", "start_import"],
+    action: Literal[
+        "overview", "recall", "save_profile", "start_import", "dream_plan", "dream_run"
+    ],
     bot: str | None = None,
     seat: Annotated[str | None, Field(min_length=1, max_length=128)] = None,
     query: str | None = None,
@@ -845,11 +847,27 @@ async def bot_memory_action(
     new_profile: str | None = None,
     expected_profile_sha: str | None = None,
     wait: bool = False,
+    day: Annotated[str | None, Field(min_length=1, max_length=32)] = None,
+    scope: Annotated[str | None, Field(min_length=1, max_length=256)] = None,
+    prefilter: bool = False,
     manager_session_id: ManagerSessionId = None,
     *,
     ctx: Context[Runtime],
 ) -> dict[str, Any]:
-    """Internal hidden tool for Bot memory: inspect, recall, save the profile, and import."""
+    """Internal hidden tool for Bot memory and tray-private dreaming operations."""
+    if action in ("dream_plan", "dream_run"):
+        from agentnave.dream import handle_dream_action
+
+        return await handle_dream_action(
+            ctx,
+            action=action,
+            day=day,
+            bot=bot,
+            scope=scope,
+            seat=seat,
+            prefilter=prefilter,
+            manager_session_id=manager_session_id,
+        )
     conversations = _conversations(ctx)
     root = conversations.root
     config = _memory_bot(bot, root)

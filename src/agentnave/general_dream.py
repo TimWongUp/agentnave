@@ -107,6 +107,7 @@ _PREFILTER_CHECK = ScoreCheckInput(
     ),
     label="值得记住",
 )
+PREFILTER_CHECK = _PREFILTER_CHECK
 _PREFILTER_RULE = ScoreRuleInput(min_probability=0.5)
 
 
@@ -630,6 +631,7 @@ def _ready_plan(
     day: str,
     digest: str,
     root: Path,
+    prompt_root: Path,
     data_root: Path,
     journal: Path,
     sources: Sequence[Source],
@@ -656,7 +658,7 @@ def _ready_plan(
         digest=digest,
         state="ready",
         summary=summary + "。",
-        prompt=_prompt(day, root, sources, pages, skill),
+        prompt=_prompt(day, prompt_root, sources, pages, skill),
         sources=tuple(sources),
         excluded=tuple(excluded),
         pages=pages,
@@ -679,6 +681,7 @@ def prepare(
     scorer: Scorer | None = None,
     excerpts: Mapping[str, str] | None = None,
     skill: str | None = None,
+    work_root: Path | None = None,
 ) -> DreamPlan:
     """Validate one day/scope dream input and build its one-shot prompt.
 
@@ -749,6 +752,7 @@ def prepare(
             day=day,
             digest=digest,
             root=root,
+            prompt_root=work_root.absolute() if work_root is not None else root,
             data_root=data_root,
             journal=journal,
             sources=kept,
@@ -782,6 +786,12 @@ def _stated_conflicts(removed: Sequence[str], after: str) -> list[str]:
     return gone
 
 
+def stated_conflicts(before: str, after: str) -> list[str]:
+    """Return bodies of `[stated]` lines removed from `before` and no longer present in `after`."""
+    _, removed = _line_diff(before, after)
+    return _stated_conflicts(removed, after)
+
+
 def _journal_block(
     day: str,
     digest: str,
@@ -812,7 +822,7 @@ def _journal_block(
     if splits:
         lines.append("- 拆分：" + "；".join(splits))
     lines += [f"- 提醒：{alert}" for alert in alerts]
-    lines += [f"- 冲突：[stated] 行不见了：{path}" for path, _ in conflicts]
+    lines += [f"- 冲突：{label}：{path}" for path, label in conflicts]
     lines.append(_DIGEST_MARK.format(digest))
     return "\n".join(lines) + "\n"
 
@@ -862,8 +872,9 @@ def _record(plan: DreamPlan, status: RunStatus, journaled: bool, when: datetime)
 def finish(
     plan: DreamPlan,
     *,
-    outcome: Literal["completed", "failed"] = "completed",
+    outcome: Literal["completed", "failed", "conflict"] = "completed",
     summary: str | None = None,
+    conflict_notes: Sequence[tuple[str, str]] = (),
     now: datetime | None = None,
 ) -> DreamResult:
     """Settle one dream run, always releasing the plan's lock.
@@ -885,6 +896,29 @@ def finish(
                 summary=summary
                 or f"通用记忆 {plan.day}：这次做梦失败，没记成日记，也没记成已完成；重跑会重新处理。",
                 journal_path=None,
+            )
+        if outcome == "conflict":
+            journaled = _append_journal(
+                plan.journal_path,
+                _journal_block(
+                    plan.day,
+                    plan.digest,
+                    plan.sources,
+                    {},
+                    (),
+                    (),
+                    conflict_notes,
+                    "conflict",
+                    when,
+                ),
+                plan.digest,
+            )
+            _record(plan, "conflict", journaled, when)
+            return DreamResult(
+                status="conflict",
+                summary=summary or f"通用记忆 {plan.day}：校验发现冲突，未落盘，未算完成。",
+                journal_path=plan.journal_path,
+                stated_conflicts=tuple(f"{path}: {label}" for path, label in conflict_notes),
             )
         return _complete(plan, summary, when)
     finally:
@@ -916,10 +950,19 @@ def _complete(plan: DreamPlan, summary: str | None, when: datetime) -> DreamResu
         if page.splittable
     )
     status: RunStatus = "conflict" if conflicts else "completed"
+    journal_conflicts = [(path, "[stated] 行不见了") for path, _ in conflicts]
     journaled = _append_journal(
         plan.journal_path,
         _journal_block(
-            plan.day, plan.digest, plan.sources, changes, splits, alerts, conflicts, status, when
+            plan.day,
+            plan.digest,
+            plan.sources,
+            changes,
+            splits,
+            alerts,
+            journal_conflicts,
+            status,
+            when,
         ),
         plan.digest,
     )
