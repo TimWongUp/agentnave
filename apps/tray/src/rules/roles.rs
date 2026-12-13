@@ -43,8 +43,10 @@ const LEGACY_DISPATCH_DECISION_LINE1: &str = "- 用 AgentNave 派发，`seat` �
 const LEGACY_DISPATCH_SPLIT_LINE1: &str = "- 用 AgentNave 派发，用户点名 CLI 时也一样，不在终端直接运行。按任务类型和难度选下列工位；同难度专项优先，没有或不可用时用同难度的通用工位，再不行就自己完成或报告；不跨难度、不静默换模型。";
 const LEGACY_DISPATCH_DECISION_CURRENT: &str = "- 用 AgentNave 派发，`seat` 用 `auto` 并传 `access`；用户点名 CLI 也走 AgentNave，不在终端直接运行。明显选错或选不出时改选并说明，再不行自己做或报告；不静默换模型，没有生图工位不拿别的顶替。";
 const LEGACY_DISPATCH_DECISION_PREV_ERROR: &str = "- 决策模型选位，单项 `seat` 用 `auto` 时必传 `access`（`read` 或 `write`），否则报 `seat='auto' needs access`。用户点名 CLI 也经 AgentNave 派发。明显选错或选不出时改选并说明，再不行自己做或报告；不静默换模型，没有生图工位不拿别的顶替。";
+const LEGACY_DISPATCH_DECISION_PRE_SPECIALIST: &str = "- 决策模型选位，单项 `seat` 用 `auto` 时传 `access`（`read` 或 `write`）。用户点名 CLI 也经 AgentNave 派发。明显选错或选不出时改选并说明，再不行自己做或报告；不静默换模型，没有生图工位不拿别的顶替。";
 const LEGACY_DISPATCH_SPLIT_CURRENT: &str = "- 用 AgentNave 派发，用户点名 CLI 也一样，不在终端直接运行。按任务类型和难度选下列工位；同难度专项优先，没有或不可用时用同难度通用工位，再不行自己做或报告；不跨难度、不静默换模型。";
 const LEGACY_DISPATCH_SPLIT_PREV_MANUAL_FALLBACK: &str = "- 按任务类型和难度选下列工位，经 AgentNave 派发，用户点名 CLI 也一样。同难度专项优先，没有或不可用时用同难度通用工位，再不行自己做或报告；不跨难度、不静默换模型。";
+const LEGACY_DISPATCH_SPLIT_PRE_SPECIALIST: &str = "- 按任务类型和难度选下列工位，经 AgentNave 派发，用户点名 CLI 也一样。同难度专项优先（不可用时由服务按同难度通用工位兜底），全部不可用时自己做或报告；不跨难度、不静默换模型。";
 const LEGACY_T3_LOCAL_DECISION: &str = "- 派到本机的任务（含只读调查和评审）先调 AgentNave `recommend_seat` 由决策模型选工位，再按回执用 `delegate_task`；工位是用户指定的设置，同 CLI 也这样派，不用 `start_agent`、`start_agents`。";
 const LEGACY_T3_LOCAL_BOSS: &str = "- 派到本机的任务（含只读调查和评审）先调 AgentNave `recommend_seat`：不带任务先取 T3 工位，按任务类型和难度选一个填进 `seat`，再按回执用 `delegate_task`；工位是用户指定的设置，同 CLI 也这样派，不用 `start_agent`、`start_agents`。";
 const LEGACY_T3_LOAD: &str =
@@ -57,6 +59,12 @@ const LEGACY_DISPATCH_MODEL_LINE_PREV: &str = "- App 保存的工位模型和推
 const LEGACY_T3_HEAD: &str = "### 在 T3 Code 里这样派，不用上面的派法和工位";
 /// The T3 entry line before ADR-0138 stopped restricting `orchestrator_capabilities`.
 const LEGACY_T3_ENTRY_PREV: &str = "- 派本机任务用 `recommend_seat` 代替 `orchestrator_capabilities`，回执里的 target 直接填进 `delegate_task`；只有派到其他机器才调 `orchestrator_capabilities`。";
+/// The T3 entry line before ADR-0153 Phase 3 added mixed target/start_bot/blocked dispatch.
+const LEGACY_T3_ENTRY_TARGET_ONLY: &str = "- 本机未点名派发以 `recommend_seat` 回执 `target` 为准，原样填进 `delegate_task`；用户点名或派往远端时按目标机模型列表选择。";
+const LEGACY_T3_PICK_DECISION_PRE_SPECIALIST: &str = "- 本机由决策模型选工位，同 CLI 也按该工位派发。评审用对应槽位。";
+const LEGACY_T3_PICK_BOSS_PRE_SPECIALIST: &str = "- 本机不带任务先取 T3 工位，按类型和难度填 `seat`，评审用对应槽位。同 CLI 也按该工位派发。";
+const LEGACY_T3_TAIL_MODEL_PRE_SPECIALIST: &str = "- 用户点名 CLI、T3 账号或模型时按 T3 列表直派，本机遇额度上限经 `recommend_seat` 换备选，无备选或禁止替换就停。其他原因不可用时不换。远程依次选点名、收藏、合用的模型，填 `providerInstanceId` 和 `model`。报告实际候选或阻塞。";
+const LEGACY_T3_TAIL_MEETING_PRE_SPECIALIST: &str = "- 开会仍用 AgentNave。不主动调 `t3_worktree_handoff`。";
 const LEGACY_T3_PICK_DECISION: &str = "- 任何派出的任务（含只读调查和评审）先调 AgentNave `recommend_seat` 由决策模型选工位，再按回执用 `delegate_task`；工位是用户指定的设置，同 CLI 也这样派，不用 `start_agent`、`start_agents`。先查后改的调查在 `access=\"read\"` 时标 `may_implement=true`（或指定非生图可写工位），确认后对同一子线程用 `t3_thread_send(mode=\"queue\")` 续接。评审把角色名填进 `seat`，只把允许同时执行的独立任务一次交出。";
 const LEGACY_T3_PICK_BOSS: &str = "- 任何派出的任务（含只读调查和评审）先调 AgentNave `recommend_seat`：不带任务先取 T3 工位，按任务类型和难度选一个填进 `seat`，再按回执用 `delegate_task`；工位是用户指定的设置，同 CLI 也这样派，不用 `start_agent`、`start_agents`。先查后改的调查在 `access=\"read\"` 时标 `may_implement=true`（或指定非生图可写工位），确认后对同一子线程用 `t3_thread_send(mode=\"queue\")` 续接。评审把角色名填进 `seat`，只把允许同时执行的独立任务一次交出。";
 /// The T3 seat-picking lines before they were limited to this machine (ADR-0138).
@@ -288,12 +296,16 @@ fn migrate_current_generation(mut text: String) -> String {
         (LEGACY_DISPATCH_SPLIT_LINE1, dispatch),
         (LEGACY_DISPATCH_DECISION_CURRENT, decision),
         (LEGACY_DISPATCH_DECISION_PREV_ERROR, decision),
+        (LEGACY_DISPATCH_DECISION_PRE_SPECIALIST, decision),
         (LEGACY_DISPATCH_SPLIT_CURRENT, dispatch),
         (LEGACY_DISPATCH_SPLIT_PREV_MANUAL_FALLBACK, dispatch),
+        (LEGACY_DISPATCH_SPLIT_PRE_SPECIALIST, dispatch),
     ];
     for (old, new) in pairs {
         text = text.replace(old, new);
     }
+    let t3_pick_decision_line = super::catalog::section("t3_pick_decision").trim_start();
+    let t3_pick_boss_line = super::catalog::section("t3_pick_boss").trim_start();
     let tail_pairs = [
         (LEGACY_DISPATCH_MODEL_LINE, model_line),
         (LEGACY_DISPATCH_MODEL_LINE_PREV, model_line),
@@ -304,13 +316,17 @@ fn migrate_current_generation(mut text: String) -> String {
         (LEGACY_T3_PICK_BOSS_PREV, t3_boss.as_str()),
         (LEGACY_T3_LOCAL_DECISION, t3_decision.as_str()),
         (LEGACY_T3_LOCAL_BOSS, t3_boss.as_str()),
+        (LEGACY_T3_PICK_DECISION_PRE_SPECIALIST, t3_pick_decision_line),
+        (LEGACY_T3_PICK_BOSS_PRE_SPECIALIST, t3_pick_boss_line),
         (LEGACY_T3_LOAD.trim_start(), t3_load),
         (LEGACY_T3_LOCAL_MODEL, t3_model),
         (LEGACY_T3_LOCAL_MEETING, t3_meeting),
         (LEGACY_T3_TAIL_MODEL, t3_model),
         (LEGACY_T3_TAIL_MODEL_PREV, t3_model),
         (LEGACY_T3_TAIL_MODEL_NO_FALLBACK, t3_model),
+        (LEGACY_T3_TAIL_MODEL_PRE_SPECIALIST, t3_model),
         (LEGACY_T3_TAIL_MEETING, t3_meeting),
+        (LEGACY_T3_TAIL_MEETING_PRE_SPECIALIST, t3_meeting),
     ];
     for (old, new) in tail_pairs {
         text = text.replace(old, new);
@@ -416,11 +432,12 @@ pub(super) fn migrate_legacy(text: &str) -> String {
         .filter_map(|line| {
             let body = line.trim_end_matches(['\r', '\n']);
             let ending = &line[body.len()..];
-            let (body, rewritten) = if body == LEGACY_T3_ENTRY_PREV {
-                (t3_entry, Some(format!("{t3_entry}{ending}")))
-            } else {
-                (body, None)
-            };
+            let (body, rewritten) =
+                if body == LEGACY_T3_ENTRY_PREV || body == LEGACY_T3_ENTRY_TARGET_ONLY {
+                    (t3_entry, Some(format!("{t3_entry}{ending}")))
+                } else {
+                    (body, None)
+                };
             if let Some(index) = entry_lines.iter().position(|entry| *entry == body)
                 && std::mem::replace(&mut seen[index], true)
             {

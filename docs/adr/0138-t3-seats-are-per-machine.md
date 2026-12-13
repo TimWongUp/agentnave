@@ -7,6 +7,7 @@
 - 沿用：工位的账号、模型和推理档是用户指定的设置（ADR-0121）；规则块只放授权与边界、方法放工具描述与回执（[ADR-0068](0068-rules-hold-authorization-skill-holds-method.md)、ADR-0137）。
 - 2026-12-04 修订：本地与远程的入口选择统一写入 T3 全局规则。
 - 2026-12-13 修订：第 3 条不再禁止或强制宿主调用 `orchestrator_capabilities`，该工具的调用时机由宿主自行管理；规则块仅规定本机未点名选位以 `recommend_seat` 回执 `target` 为准，用户点名与远端按目标机模型列表。
+- 由 [ADR-0153](0153-specialist-identity-and-execution.md) 第三期修订：本机 `recommend_seat` 混批逐项互斥输出 `target`/`start_bot`/阻塞（仅选位不启动），远端（`remote=true`）不外带本机专业员工与记忆并拒绝点名本机员工；第 3 条规则块同步更新（仍保持在 4.2 KB 上限内）。
 
 ## 背景
 

@@ -17,9 +17,9 @@ description: AgentNave 高阶编排手册：开会、多写并行、流水线/�
 
 ## 工具与参考
 
-私聊用 `start_agent(tasks=[{"prompt": "...", "seat": "..."}], cwd=...)`，同一个 `tasks` 数组可放多项。每项结果只回给 boss。点名参数、续接或挂载资料时见[派发参数](references/dispatch.md)。会议室用 `run_round`（答案在席位间共享），两者都用 `wait` 收结果。其余工具：`answer_prompt` 代答弹框，`cancel` 取消，`decide_answers` 审核会议答案，`list`、`read_conversation` 读历史，`list_members` 查工位和组员，`clear_provider_cooldown` 解除冷却，`handover` 转交和接手。
+私聊用 `start_agent(tasks=[{"prompt": "...", "seat": "..."}], cwd=...)`，同一个 `tasks` 数组可放多项（也可传 `bot` 固定专业员工身份）。每项结果只回给 boss。点名专业员工直接用 `start_bot`（配置了员工才公布）。点名参数、续接、专业员工或挂载资料时见[派发参数](references/dispatch.md)。会议室用 `run_round`（答案在席位间共享），两者都用 `wait` 收结果。其余工具：`answer_prompt` 代答弹框，`cancel` 取消，`decide_answers` 审核会议答案，`list`、`read_conversation` 读历史，`list_members` 查工位、组员与专业员工，`clear_provider_cooldown` 解除冷却，`handover` 转交和接手。
 
-开启 T3 编排时，按全局规则选位，按 `recommend_seat` 回执派发。先查后改、隔离目录和收尾见[多任务编排](references/workflows.md#t3-code-工作区与收尾)，评审见 `agentnave-review`。生图只用目录里 `kind=image` 的工位，简报给出产物绝对路径。
+开启 T3 编排时，按全局规则选位：`recommend_seat` 只选位不启动，本机混批逐项互斥——普通项带 `target` 原样传 `delegate_task`，专业员工项带 `start_bot` 原样调 `start_bot` 并用 `wait` 收件，阻塞项无执行目标即停并报告；远端（`remote=true`）不外带本机专业员工与记忆。先查后改、隔离目录和收尾见[多任务编排](references/workflows.md#t3-code-工作区与收尾)，评审见 `agentnave-review`。生图只用目录里 `kind=image` 的工位，简报给出产物绝对路径。
 
 下面的情况按需再读对应参考，同一上下文只读一次：
 
