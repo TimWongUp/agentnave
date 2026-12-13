@@ -1570,6 +1570,45 @@ fn legacy_generated_sentences_migrate_verbatim_to_current_wording() {
         format!("{current_entry}\r\n前缀 {old_entry}\r\n{old_entry} 后缀")
     );
     assert_eq!(roles::migrate_legacy(&migrated_affixes), migrated_affixes);
+
+    // Pre-ADR-0153 Phase 3 lines migrate cleanly to the current mixed target/start_bot/blocked wording.
+    let pre_phase3 = [
+        "- 决策模型选位，单项 `seat` 用 `auto` 时传 `access`（`read` 或 `write`）。用户点名 CLI 也经 AgentNave 派发。明显选错或选不出时改选并说明，再不行自己做或报告；不静默换模型，没有生图工位不拿别的顶替。",
+        "- 按任务类型和难度选下列工位，经 AgentNave 派发，用户点名 CLI 也一样。同难度专项优先（不可用时由服务按同难度通用工位兜底），全部不可用时自己做或报告；不跨难度、不静默换模型。",
+        "- 本机未点名派发以 `recommend_seat` 回执 `target` 为准，原样填进 `delegate_task`；用户点名或派往远端时按目标机模型列表选择。",
+        "- 本机由决策模型选工位，同 CLI 也按该工位派发。评审用对应槽位。",
+        "- 本机不带任务先取 T3 工位，按类型和难度填 `seat`，评审用对应槽位。同 CLI 也按该工位派发。",
+        "- 用户点名 CLI、T3 账号或模型时按 T3 列表直派，本机遇额度上限经 `recommend_seat` 换备选，无备选或禁止替换就停。其他原因不可用时不换。远程依次选点名、收藏、合用的模型，填 `providerInstanceId` 和 `model`。报告实际候选或阻塞。",
+        "- 开会仍用 AgentNave。不主动调 `t3_worktree_handoff`。",
+    ]
+    .join("\n");
+    let migrated_phase3 = roles::migrate_legacy(&pre_phase3);
+    assert_eq!(
+        migrated_phase3,
+        [
+            catalog::section("dispatch_decision")
+                .lines()
+                .find(|line| line.contains("`seat` 用 `auto`"))
+                .unwrap(),
+            catalog::section("dispatch_split")
+                .lines()
+                .find(|line| line.contains("同难度专项优先"))
+                .unwrap(),
+            catalog::section("t3_entry").trim_start(),
+            catalog::section("t3_pick_decision").trim_start(),
+            catalog::section("t3_pick_boss").trim_start(),
+            catalog::section("t3_tail")
+                .lines()
+                .find(|line| line.starts_with("- 用户点名 CLI"))
+                .unwrap(),
+            catalog::section("t3_tail")
+                .lines()
+                .find(|line| line.starts_with("- 开会仍用 AgentNave"))
+                .unwrap(),
+        ]
+        .join("\n")
+    );
+    assert_eq!(roles::migrate_legacy(&migrated_phase3), migrated_phase3);
 }
 
 #[test]
