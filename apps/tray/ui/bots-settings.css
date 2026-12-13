@@ -5,7 +5,7 @@
 .bot-jobs:empty { display: none; }
 .bot-env-status { margin: 0 0 12px; font-size: 13px; line-height: 20px; }
 .bot-env-prompt { margin: 0 0 12px; }
-.bot-env-prompt-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.bot-env-prompt-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: none; }
 
 /* Specialist list: one inset grouped card with hairline-separated rows (macOS System Settings / GitHub Desktop). */
 .bot-list { overflow: hidden; }
@@ -117,9 +117,18 @@ dialog.bot-dialog { width: min(580px, 94vw); max-height: 88vh; }
 .bot-skill-badge.is-warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 15%, transparent); }
 .bot-skill-badge.is-bad { color: var(--bad); background: color-mix(in srgb, var(--bad) 14%, transparent); }
 
+/* Folded technical & legacy details in specialist form */
+.bot-form-advanced { border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+.bot-form-advanced-summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; font-size: 12.5px; font-weight: 500; color: var(--muted); cursor: pointer; user-select: none; }
+.bot-form-advanced-summary:hover { color: var(--ink); }
+.bot-advanced-aside { font: 11.5px var(--mono); color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bot-form-advanced-body { display: flex; flex-direction: column; gap: 10px; padding: 0 12px 12px; border-top: 1px solid var(--line); padding-top: 10px; }
+.bot-id-error { margin: -4px 0 0; font-size: 12px; color: var(--bad); }
+
 /* Keyboard focus visibility */
 .bot-row button:focus-visible,
 .bot-skills-section button:focus-visible,
+.bot-form-advanced-summary:focus-visible,
 .bot-archive-summary:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 2px; }
 
 @media (max-width: 640px) {

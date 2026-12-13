@@ -3442,3 +3442,43 @@ test("model pool shows, counts, preserves, and allows unticking CLI-unlisted mod
   );
   assert.match(enApp.run('poolConflicts("codex")[0].children[0]'), /Not listed by CLI.*gone-model/i);
 });
+
+test("phase 6 client environment helpers: direct jump selects clean-capable CLI, reuse hint warns on same-source duplicates", async () => {
+  const app = accountCardsEditor(async () => ({ ok: true, json: async () => ({ logged_in: false }) }));
+  app.run(`
+    globalThis.location = { hash: "#bots" };
+    detected.claude = { installed: true };
+    detected.codex = { installed: true };
+    AN.settings.cleanProviders = ["claude", "codex"];
+    AN.settings.accounts = [{ id: "a1", provider: "claude", label: "工作", dir: "/m/a1", managed: true }];
+    AN.settings.clean = [
+      { id: "c1", provider: "claude", label: "干净 A", dir: "/m/claude/c1", managed: true, kind: "clean", shares: null },
+      { id: "c2", provider: "claude", label: "干净 B", dir: "/m/claude/c2", managed: true, kind: "clean", shares: null },
+    ];
+    renderCards();
+    AN.settings.openClientEnvironment("codex");
+  `);
+  await new Promise(setImmediate);
+  assert.equal(app.run("selectedMember"), "cli:codex");
+  assert.equal(app.run("location.hash"), "members");
+
+  // Switching back to Claude shows same-source ambiguity warning and origin-account reuse hint in add dialog.
+  app.run(`
+    AN.settings.openClientEnvironment("claude");
+    findKey($("cli-cards").children, "claude/accounts/c1/toggle").listeners.click();
+  `);
+  await new Promise(setImmediate);
+  const cleanRow = app.run('collectByClass($("cli-cards").children, "claude-accounts-row")[1]');
+  assert.match(JSON.stringify(cleanRow), /同源存在多个独立环境/);
+  assert.match(JSON.stringify(cleanRow), /共用额度/);
+
+  app.run('findKey($("cli-cards").children, "claude/accounts/add-clean").listeners.click()');
+  await new Promise(setImmediate);
+  assert.match(JSON.stringify(app.run("__dialogs[0]")), /环境/);
+  assert.match(JSON.stringify(app.run("__dialogs[0]")), /已有独立运行环境（干净 A、干净 B）/);
+  // Switching shares to named account a1 (which has no clean env yet) clears the reuse warning.
+  const shares = app.run('findKey(__dialogs[0].children, "claude/accounts/shares")');
+  shares.listeners.change({ target: { value: "a1" } });
+  const reuse = app.run('collectByClass(__dialogs[0].children, "account-reuse-note")[0]');
+  assert.equal(reuse.hidden, true);
+});

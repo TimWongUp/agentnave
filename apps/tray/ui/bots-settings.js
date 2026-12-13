@@ -10,7 +10,6 @@
   const STEWARD = "steward";
   const ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
   const RESERVED = new Set(["all", "everyone", STEWARD]);
-  const PERSONA_FILE = "PERSONA.md";
   const IMPORT_MAX = 100000; // characters, the service's own limit
 
   let data = null; // GET /app/bots
@@ -25,12 +24,19 @@
   let view = null; // persistent DOM nodes
   let busy = false;
   let showSetupPrompt = false; // skippable prompt shown after creating a specialist with no clean env
+  let setupPromptDismissed = false; // once skipped in this session, creating another specialist does not re-nag
 
   const botOf = (id) => data?.bots.find((bot) => bot.id === id);
   const botName = (id) => botOf(id)?.name || id;
   const isSteward = (id) => id === STEWARD;
   const importableBots = () => (data?.bots || []).filter((bot) => !isSteward(bot.id));
   const accountOf = (id) => (id ? data?.clean_accounts.find((account) => account.id === id) : null);
+  const installedCleanProviders = () =>
+    (S.cleanProviders || []).filter((provider) => S.detected?.[provider]?.installed);
+  const openClientEnv = (provider = null) => {
+    if (typeof S.openClientEnvironment === "function") S.openClientEnvironment(provider);
+    else location.hash = "members";
+  };
 
   const button = (label, run, attrs = {}, cls = "") => {
     const node = h(`button${cls}`, { type: "button", ...attrs }, label);
@@ -124,7 +130,7 @@
       alerts: h("div"),
       envPrompt: h("div.bot-env-prompt", { hidden: true }),
       envStatus: h("div.s-muted.bot-env-status", { hidden: true }),
-      cleanEntry: button(L("客户端与环境", "Clients & environments"), () => { location.hash = "members"; }, { hidden: true }, ".bot-clean-entry"),
+      cleanEntry: button(L("客户端与环境", "Clients & environments"), () => openClientEnv(null), { hidden: true }, ".bot-clean-entry"),
       newBot: button(L("新建员工", "New specialist"), () => botForm(), {}, ".primary.bot-new"),
       bots: h("div.s-card.bot-list"),
       archiveSummary: h("summary.s-title.is-fold.bot-archive-summary"),
@@ -205,7 +211,10 @@
     }
     if (seq !== loadSeq) return;
     data = next;
-    if (data.clean_accounts.length > 0) showSetupPrompt = false;
+    if (data.clean_accounts.length > 0) {
+      showSetupPrompt = false;
+      setupPromptDismissed = false;
+    }
     if (target !== GENERAL && !botOf(target)) target = GENERAL;
     render();
     await loadMemory();
@@ -213,6 +222,10 @@
 
   function renderEnvStatus() {
     const clean = data.clean_accounts || [];
+    if (showSetupPrompt && !clean.length) {
+      view.envStatus.hidden = true;
+      return;
+    }
     if (!clean.length) {
       view.envStatus.textContent = L(
         "运行环境：尚未配置（可先建档，执行前再去「客户端与环境」添加并登录）",
@@ -233,7 +246,7 @@
       .join(L("、", ", "));
     const hasAmbiguity = [...bySource.values()].some((count) => count > 1);
     const parts = [
-      L(`运行环境：已登记 ${summary}（已登记不代表已登录）`, `Runtime environments: ${summary} registered (registered does not mean signed in)`),
+      L(`运行环境：已登记 ${summary}（已登记不代表已登录，可复用于多位员工）`, `Runtime environments: ${summary} registered (registered does not mean signed in; reusable across specialists)`),
     ];
     if (hasAmbiguity) {
       parts.push(L("同源存在多个独立环境，派发前需明确指定", "Multiple clean environments share a source; specify one explicitly when dispatching"));
@@ -249,16 +262,30 @@
       view.envPrompt.replaceChildren();
       return;
     }
+    const clients = installedCleanProviders();
+    const clientButtons = clients.length
+      ? clients.map((provider, idx) => button(
+        L(`去配置 ${AN.cliName(provider)}`, `Set up ${AN.cliName(provider)}`),
+        () => openClientEnv(provider),
+        { "data-provider": provider },
+        idx === 0 ? ".primary.bot-env-go" : ".bot-env-go-client",
+      ))
+      : [button(L("前往客户端与环境", "Clients & environments"), () => openClientEnv(null), {}, ".primary.bot-env-go")];
     view.envPrompt.replaceChildren(
       h("div.s-alert.is-info", {},
         h("div.s-alert-body", {},
           L(
-            "已保存员工。当前还没有已配置的独立运行环境（已登记不代表已登录），可前往「客户端与环境」添加并登录，或先跳过稍后再配。",
-            "Specialist saved. No clean runtime environment is configured yet (registered does not mean signed in). Configure one in Clients & environments or skip for now.",
+            "已保存员工。当前还没有已配置的独立运行环境（已登记不代表已登录），可直接前往相应客户端添加并登录，或先跳过稍后再配。",
+            "Specialist saved. No isolated environment is configured yet (registered does not mean signed in). Configure a client now or skip for later.",
           )),
         h("div.bot-env-prompt-actions", {},
-          button(L("前往客户端与环境", "Clients & environments"), () => { location.hash = "members"; }, {}, ".primary.bot-env-go"),
-          button(L("跳过", "Skip"), () => { showSetupPrompt = false; renderEnvPrompt(); }, {}, ".ghost.bot-env-skip"))));
+          ...clientButtons,
+          button(L("跳过", "Skip"), () => {
+            showSetupPrompt = false;
+            setupPromptDismissed = true;
+            renderEnvPrompt();
+            renderEnvStatus();
+          }, {}, ".ghost.bot-env-skip"))));
   }
 
   function render() {
@@ -280,8 +307,10 @@
     } else {
       view.bots.replaceChildren(
         h("div.bot-empty", {},
-          h("span.s-muted", {}, L("还没有专业员工", "No specialists yet")),
-          !data.bots_error && button(L("新建员工", "New specialist"), () => botForm(), {}, ".primary.bot-empty-new")));
+          h("span.s-muted", {}, L(
+            "还没有专业员工。点右上角「新建员工」即可建档，无需先配客户端或模型。",
+            "No specialists yet. Click “New specialist” above to create one—no client or model setup required.",
+          ))));
     }
 
     // Subordinate read-only archive: retired steward + old rooms stay accessible without competing
@@ -336,13 +365,13 @@
         legacyBits.push(account ? account.label : null);
       }
       if (legacyBits.filter(Boolean).length) {
-        metaParts.push(h("span", {}, legacyBits.filter(Boolean).join(" · ")));
+        metaParts.push(h("span", {}, L(`沿用旧绑定：${legacyBits.filter(Boolean).join(" · ")}`, `Legacy binding: ${legacyBits.filter(Boolean).join(" · ")}`)));
       }
       if (bot.account && !account) {
         metaParts.push(h("span.is-warn", {}, L("原环境已移除 · 档案保留", "Legacy environment removed · profile kept")));
       }
     } else {
-      metaParts.push(h("span", {}, L("独立身份 · 执行时选工位", "Independent · pick seat at run time")));
+      metaParts.push(h("span", {}, L("独立身份", "Independent")));
     }
     if (bot.dir_exists === false) {
       metaParts.push(h("span.is-warn", {}, L("目录缺失", "Folder missing")));
@@ -352,8 +381,7 @@
       avatarOf(bot),
       h("div.bot-row-main", {},
         h("div.bot-name-row", {},
-          h("b.bot-name", {}, bot.name || bot.id),
-          h("code.bot-id-tag", {}, bot.id)),
+          h("b.bot-name", {}, bot.name || bot.id)),
         h("p.bot-desc", { title: bot.description }, bot.description),
         h("p.bot-meta", {}, ...metaParts.flatMap((node, idx) => (idx ? [h("span.bot-sep", { "aria-hidden": "true" }, "·"), node] : [node])))),
       h("div.bot-row-actions", {},
@@ -481,9 +509,12 @@
     const description = input(seed?.description, { name: "description", maxlength: "200", placeholder: L("一句话说明负责什么工作", "One line describing this specialist's responsibility") });
     const homeOf = (value) => (value ? `${data.bots_root}/${value}` : "");
     const dir = input(bot?.dir || homeOf(seed?.id), { name: "dir", readonly: "" });
-    const persona = h("textarea", { name: "persona", spellcheck: "false" });
+    const persona = h("textarea", {
+      name: "persona",
+      spellcheck: "false",
+      placeholder: L("可选：补充工作方式、输出风格或注意事项", "Optional: working style, output format, or preferences"),
+    });
     persona.value = bot?.persona_text ?? "";
-    const file = h("code", {}, PERSONA_FILE);
 
     // Skills draft state: untouched edit omits `skills` on save; any add/remove/relink marks touched
     // so `[]` explicitly clears on save.
@@ -633,33 +664,64 @@
       skillsList);
 
     let idTyped = Boolean(bot);
+    const idError = h("p.bot-id-error", { role: "alert", hidden: true });
+    const advancedAside = h("span.bot-advanced-aside");
+    const syncAdvancedAside = () => {
+      const bits = [];
+      if (id.value) bits.push(id.value);
+      if (bot && (bot.provider || bot.account || bot.model)) bits.push(L("含旧绑定", "Legacy binding"));
+      advancedAside.textContent = bits.join(" · ");
+    };
     const followDir = () => { if (!bot?.legacy_dir) dir.value = homeOf(id.value); };
     const followName = () => {
       if (!idTyped) id.value = name.value.trim() ? freeId(slug(name.value) || "specialist", taken) : "";
       followDir();
+      syncAdvancedAside();
+    };
+    const idValidationMessage = () => {
+      if (bot) return "";
+      const val = id.value;
+      if (!val) return "";
+      if (RESERVED.has(val)) return L("该标识为系统保留名称，请换一个", "This ID is reserved; choose another");
+      if (taken.has(val)) return L("该标识已被其他员工使用", "This ID is already used by another specialist");
+      if (!ID.test(val)) return L("标识仅支持小写字母、数字、- 和 _，且需以字母或数字开头", "Use lowercase letters, digits, - or _, starting with a letter or digit");
+      return "";
     };
     const ready = () => {
-      const idValid = Boolean(bot) || (ID.test(id.value) && !RESERVED.has(id.value) && !taken.has(id.value));
+      const idErr = idValidationMessage();
+      const idValid = Boolean(bot) || (Boolean(id.value) && !idErr);
+      const showIdErr = !bot && idTyped && Boolean(idErr);
+      idError.textContent = showIdErr ? idErr : "";
+      idError.hidden = !showIdErr;
       const valid = idValid && Boolean(description.value.trim());
       if (open) open.ok.disabled = !valid;
     };
     name.addEventListener("input", () => { followName(); ready(); });
-    if (!bot) id.addEventListener("input", () => { idTyped = true; followDir(); ready(); });
+    if (!bot) id.addEventListener("input", () => { idTyped = true; followDir(); syncAdvancedAside(); ready(); });
     description.addEventListener("input", ready);
 
     renderSkillsEditor();
+    syncAdvancedAside();
+
+    const advancedSection = h("details.bot-form-advanced", {},
+      h("summary.bot-form-advanced-summary", {},
+        L("高级信息", "Advanced"),
+        advancedAside),
+      h("div.bot-form-advanced-body", {},
+        field(L("标识（ID）", "ID"), id),
+        idError,
+        legacySummary(bot),
+        field(L("工作目录", "Folder"), dir)));
 
     openDialog({
       title: bot ? L("编辑员工", "Edit specialist") : L("新建员工", "New specialist"),
       body: [
         field(L("名称", "Name"), name),
-        field("ID", id),
         field(L("职责", "Responsibility"), description),
-        legacySummary(bot),
-        field(L("工作目录", "Folder"), dir),
         skillsSection,
-        h("label.bot-field.is-block", {}, h("span", {}, L("人设", "Persona"), " ", file), persona),
-      ].filter(Boolean),
+        h("label.bot-field.is-block", {}, h("span", {}, L("人设", "Persona")), persona),
+        advancedSection,
+      ],
       confirm: L("保存", "Save"),
       submit: async () => {
         const body = {
@@ -679,7 +741,7 @@
           if (bot?.[key] != null) body[key] = bot[key];
         }
         await AN.post("/app/bots/save", body);
-        const createdWithoutEnv = !bot && !(data.clean_accounts || []).length;
+        const createdWithoutEnv = !bot && !(data.clean_accounts || []).length && !setupPromptDismissed;
         if (createdWithoutEnv) showSetupPrompt = true;
         await load();
       },
