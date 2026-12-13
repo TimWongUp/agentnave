@@ -74,10 +74,10 @@ function h(spec, props = {}, ...kids) {
 test("memory-settings renders root path, picker relocate flow, and grouped boss toggles without subtitles", async () => {
   const settingsHtml = readFileSync(`${__dirname}/../settings.html`, "utf8");
   assert.match(settingsHtml, /<script src="\.\/memory-settings\.js" defer><\/script>/);
-  assert.match(settingsHtml, /id="nav-memory"[^>]*href="#memory"[^>]*data-en="Memory">记忆</);
+  assert.match(settingsHtml, /id="nav-memory"[^>]*href="#memory"[^>]*data-en="General memory">通用记忆</);
   assert.match(
     settingsHtml,
-    /<section id="pane-memory"[^>]*>\s*<header class="s-head"><h1 class="s-head-title"[^>]*>记忆<\/h1><\/header>\s*<div id="memory-settings"><\/div>\s*<\/section>/,
+    /<section id="pane-memory"[^>]*>\s*<header class="s-head"><h1 class="s-head-title"[^>]*>通用记忆<\/h1><\/header>\s*<div id="memory-settings"><\/div>\s*<\/section>/,
     "no redundant subtitle in pane-memory",
   );
 

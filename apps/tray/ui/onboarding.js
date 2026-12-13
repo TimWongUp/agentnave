@@ -376,7 +376,7 @@
           line("boss", L(`已接入 ${steps[0].connected} 个`, `${steps[0].connected} connected`)),
           line(L("员工", "Employees"), L(`已确认 ${steps[1].count} 个`, `${steps[1].count} confirmed`)),
           line(L("协作方式", "Collaboration"), steps[2].current === "off" ? L("未开启", "Off") : modeName(steps[2].current)),
-          line("Bot", settingsLink("#bots", L("设置 → Bot ›", "Settings → Bot ›")), AN.roleTag("bot"))) : loading(),
+          line(L("专业员工", "Specialists"), settingsLink("#bots", L("去设置 ›", "Open Settings ›")), AN.roleTag("bot"))) : loading(),
         h("p.ob-note", {}, L("角色形象、语音也在设置里随时开。", "Characters and voice are also in Settings any time.")),
       ],
       primary: { label: L("去办公室", "Go to the office"), run: () => end("done") },
