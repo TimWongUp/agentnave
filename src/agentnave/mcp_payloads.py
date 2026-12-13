@@ -263,6 +263,7 @@ class UpdateBlockerPayload(TypedDict):
 class InvocationListPayload(TypedDict):
     invocations: list[InvocationListItem]
     restart_safe: bool
+    bots_version: int
     blockers: NotRequired[list[UpdateBlockerPayload]]
 
 

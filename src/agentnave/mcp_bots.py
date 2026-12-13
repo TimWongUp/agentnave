@@ -113,13 +113,16 @@ def _resolve_resumed_target(
     resumed = conversations.resume_task(session_id, None, manager_session_id)
     if resumed is None or resumed.bot != bot.id or resumed.account is None:
         return None
+    model = resumed.model or (bot.model if bot.provider == resumed.provider and bot.model else "")
+    if not model:
+        return None
     clean = verify_clean_account(
         resumed.provider, resumed.account, root=conversations.root, bot_id=bot.id
     )
     return SpecialistTarget(
         provider=clean.provider,
         account=clean.id,
-        model=resumed.model,
+        model=model,
         effort=resumed.effort,
         seat=resumed.seat,
         seat_fallback=None,
@@ -138,7 +141,6 @@ def _resolve_execution_target(
         if (
             seat is None
             and session_id is not None
-            and bot.legacy_binding() is None
             and (
                 resumed_target := _resolve_resumed_target(
                     conversations, bot, session_id, manager_session_id

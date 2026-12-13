@@ -634,7 +634,7 @@ class CollabHub:
                     authorized = general_memory_authorized(
                         self._conversations.host, self._conversations.root
                     )
-                    had_general = task.bot_general_memory is True or (
+                    had_general = task.bot_general_memory is not False or (
                         spec is not None
                         and spec.bot_memory is not None
                         and spec.bot_memory[1] is not None
