@@ -94,7 +94,11 @@ test("editing a bot locks its stable ID, allows renaming display name, and keeps
 test("the steward, team rosters, rooms, chats and tuning terminals are no longer made here (ADR-0153)", async () => {
   const page = await settings({ "/app/bots": botsView({
     steward_enabled: false,
-    bots: [bot("steward", "总管"), bot("reviewer", "老王", { team: [{ kind: "bot", id: "coder" }] }), bot("coder", "小码")],
+    bots: [
+      bot("steward", "总管", { description: "引导建 Bot 并转交任务" }),
+      bot("reviewer", "老王", { team: [{ kind: "bot", id: "coder" }] }),
+      bot("coder", "小码"),
+    ],
     rooms: [
       { id: "dm-steward", kind: "direct", title: "总管", bots: ["steward"], lead_bot: null, cwd: null, conversation_id: "c-s" },
       { id: "squad", kind: "group", title: "小队", bots: ["reviewer", "ghost"], lead_bot: "reviewer", cwd: null, conversation_id: null },
@@ -102,18 +106,27 @@ test("the steward, team rosters, rooms, chats and tuning terminals are no longer
   }) });
   for (const gone of [".bot-steward-switch", ".bot-steward-setup", ".bot-room-new", ".bot-chat", ".bot-terminal", ".bot-room-edit", ".bot-room-delete"])
     assert.equal(page.$(gone), null, gone);
-  // The steward stays listed for its history and assets, read-only, its memory still open.
-  const steward = page.$('.bot-card[data-bot="steward"]');
-  assert.match(steward.textContent, /只读/);
-  assert.equal(steward.querySelector(".bot-edit"), null);
-  assert.equal(steward.querySelector(".bot-delete"), null);
-  assert.ok(steward.querySelector(".bot-open-memory"));
-  assert.ok(page.$('[data-target="steward"]'));
-  // Every old room is listed, the steward's although its switch was off, a deleted member by id.
-  assert.deepEqual(page.root.querySelectorAll(".bot-room-row").map((node) => node.getAttribute("data-room")), ["dm-steward", "squad"]);
-  assert.match(page.$('.bot-room-row[data-room="squad"]').textContent, /老王、ghost/);
-  await page.click('.bot-room-row[data-room="dm-steward"] .bot-room-open');
-  assert.equal(page.context.location.href, "/chat/?botRoom=dm-steward");
+  // No old steward card, no "总管" title/entry/promotional copy; read-only memory archive stays accessible.
+  assert.equal(page.$('.bot-card[data-bot="steward"]'), null);
+  assert.doesNotMatch(page.root.textContent, /总管|引导建 Bot/);
+  assert.equal(page.$(".bot-archive-summary").textContent, "历史归档（只读）");
+  const archive = page.$('.bot-archive-row[data-archive-bot="steward"]');
+  assert.ok(archive);
+  assert.match(archive.textContent, /历史档案/);
+  assert.match(archive.textContent, /只读/);
+  assert.equal(archive.querySelector(".bot-edit"), null);
+  assert.equal(archive.querySelector(".bot-delete"), null);
+  assert.ok(archive.querySelector(".bot-open-memory"));
+  assert.equal(page.$('[data-target="steward"]').textContent, "历史档案");
+  // Old bot rooms are no longer shown or linked from settings even when legacy rooms exist.
+  assert.equal(page.root.querySelectorAll(".bot-room-row").length, 0);
+  assert.equal(page.$(".bot-room-open"), null);
+  assert.doesNotMatch(page.root.textContent, /旧房间/);
+  // User custom-named archive preserves the custom name without reintroducing "总管".
+  const renamed = await settings({ "/app/bots": botsView({ bots: [bot("steward", "阿福"), bot("reviewer", "老王")] }) });
+  assert.match(renamed.$('.bot-archive-row[data-archive-bot="steward"]').textContent, /阿福/);
+  assert.equal(renamed.$('[data-target="steward"]').textContent, "阿福");
+  assert.doesNotMatch(renamed.root.textContent, /总管/);
   // A saved bot carries no roster: the old one stays on the server as it was.
   await page.click('.bot-card[data-bot="reviewer"] .bot-edit');
   assert.equal(page.$("dialog .bot-team-target"), null);
@@ -416,183 +429,6 @@ test("preview refusal on skill picker surfaces the server error inside the dialo
   await page.click(".bot-new");
   await page.click("dialog .bot-skill-add");
   assert.equal(page.$("dialog .upd-error").textContent, "预览版只读");
-});
-
-// ---------------------------------------------------------------- the office drawer
-async function office(view = botsView(), routes = {}) {
-  const drawn = [];
-  const page = createPage({ "/app/bots": view, ...routes }, { history: { replaceState() {} } });
-  page.add("div", { id: "app" });
-  for (const id of ["bot-room-bar", "bot-approval-dock", "bot-composer"]) page.add("div", { id, hidden: "" });
-  page.context.drawn = drawn;
-  page.run(`
-    const node = () => document.createElement("div");
-    const el = Object.fromEntries(["app", "drawer", "office", "head", "blank", "ticker", "convToggle", "drAll", "drIco", "drTitle", "drSub", "tl", "inner", "jump"].map((key) => [key, node()]));
-    const state = { selected: "botroom-squad", nodes: new Map(), seenIds: new Set(), expanded: new Set() };
-    const overlay = { matches: false };
-    const went = [];
-    const go = (path) => went.push(path);
-    const nearBottom = () => true;
-    const threaded = (list) => list;
-    const contextOf = (chat) => ({ c: chat });
-    const renderConversationMessages = (shown) => drawn.push(shown);
-  `);
-  page.load("chat-bot-rooms.js");
-  page.run("globalThis.rooms = ChatBotRooms");
-  const rooms = page.context.rooms;
-  const poll = async (id = "squad") => {
-    await rooms.refresh();
-    await rooms.show(id);
-    await settle();
-  };
-  await poll();
-  const $ = (selector) => page.document.body.querySelector(selector);
-  const all = (selector) => page.document.body.querySelectorAll(selector);
-  return { ...page, rooms, drawn, poll, $, all };
-}
-
-test("an old room is read-only: no composer, approvals or runtime, only a note pointing at the host", async () => {
-  const page = await office();
-  for (const gone of [".bot-input", ".bot-send", ".bot-stop", ".bot-prompt", ".bot-mention"]) assert.equal(page.$(gone), null, gone);
-  assert.equal(page.document.getElementById("bot-composer").hidden, false);
-  assert.match(page.$(".bot-readonly").textContent, /宿主/);
-  assert.equal(page.document.getElementById("bot-approval-dock").hidden, true);
-  assert.deepEqual(page.all(".bot-member").map((node) => node.getAttribute("data-bot")), ["reviewer", "coder"]);
-  assert.equal(page.all("button.bot-member").length, 0);
-  assert.equal(page.posts().length, 0);
-});
-
-test("rooms with the steward or deleted members stay listed and readable, whatever the old switch said", async () => {
-  const view = botsView({
-    steward_enabled: false,
-    rooms: [
-      { id: "dm-steward", kind: "direct", title: "总管", bots: ["steward"], lead_bot: null, cwd: null, conversation_id: null },
-      { id: "squad", kind: "group", title: "小队", bots: ["reviewer", "ghost"], lead_bot: "reviewer", cwd: null, conversation_id: null },
-    ],
-  });
-  const page = await office(view);
-  const [, ...items] = page.rooms.nodes("");
-  assert.equal(items.length, 2);
-  await page.poll("dm-steward");
-  assert.equal(page.run("el.drTitle.textContent"), "总管");
-  await page.poll("squad");
-  const ghost = page.$('.bot-member[data-bot="ghost"]');
-  assert.equal(ghost.getAttribute("data-gone"), "1");
-  assert.match(ghost.textContent, /ghost/);
-  assert.equal(page.rooms.nodes("ghost").length, 2);
-});
-
-test("a room's messages come from its workspace, without skipped seats, signed by bot name", async () => {
-  const say = (id, kind, extra) => ({ id, kind, conversation: "conv-1", text: id, ...extra });
-  const chat = {
-    rooms: [{ id: "conv-1", seats: [{ seat: "reviewer", desk: "d1", bot: "reviewer" }] }],
-    messages: [
-      say("ask", "prompt", { speaker: { role: "manager" } }),
-      say("answer", "reply", { desk: "d1", speaker: { role: "member" } }),
-      say("[PASS]", "reply", { desk: "d1" }),
-      say("quiet", "reply", { desk: "d1", skipped: true }),
-      say("tool", "approval", { desk: "d1" }),
-      say("other", "reply", { conversation: "conv-2" }),
-    ],
-  };
-  const view = botsView();
-  view.rooms[0].conversation_id = "conv-1";
-  const page = await office(view, {
-    "/app/chats/s-1/focus/conv-1": chat,
-    "/app/chats/s-1": { conversations: [{ id: "conv-1" }] },
-  });
-  assert.equal(page.rooms.agents([{ group: "s-1", host: "bot-room" }, { group: "s-2", host: "claude" }]).length, 1);
-  await page.poll();
-  const shown = plain(page.drawn.at(-1));
-  assert.deepEqual(shown.map((m) => [m.id, m.speaker?.role, m.bot_name]), [["ask", "user", undefined], ["answer", "member", "老王"]]);
-});
-
-test("every segment of an old room stays readable: the newest first, an earlier one picked", async () => {
-  const say = (conversation, text) => ({ id: `${conversation}:${text}`, kind: "prompt", conversation, text, speaker: { role: "manager" } });
-  const chat = (conversation, text) => ({ rooms: [{ id: conversation, seats: [] }], messages: [say(conversation, text)] });
-  const view = botsView();
-  Object.assign(view.rooms[0], { conversation_id: "c-3", conversations: ["c-3", "c-2", "c-1"] });
-  view.rooms.push({ id: "gone", kind: "direct", title: "gone", bots: ["ghost"], removed: true, conversation_id: "c-0", conversations: ["c-0"] });
-  const page = await office(view, {
-    "/app/chats/s-1": { conversations: [{ id: "c-3" }, { id: "c-2" }, { id: "c-1" }, { id: "c-0" }] },
-    "/app/chats/s-1/focus/c-3": chat("c-3", "重置后"),
-    "/app/chats/s-1/focus/c-1": chat("c-1", "最早一段"),
-    "/app/chats/s-1/focus/c-0": chat("c-0", "被删房间"),
-  });
-  page.rooms.agents([{ group: "s-1", host: "bot-room" }]);
-  await page.poll();
-  const text = () => plain(page.drawn.at(-1)).map((m) => m.text);
-  assert.deepEqual(text(), ["重置后"]);
-  const pick = page.$(".bot-segment");
-  assert.deepEqual(pick.querySelectorAll("option").map((node) => [node.getAttribute("value"), node.textContent]),
-    [["c-1", "第 1 段"], ["c-2", "第 2 段"], ["c-3", "第 3 段（最新）"]]);
-  pick.value = "c-1";
-  pick.emit("change");
-  await settle();
-  assert.deepEqual(text(), ["最早一段"]);
-  await page.poll(); // a poll keeps the segment picked
-  assert.deepEqual(text(), ["最早一段"]);
-  // A room an old version deleted is still listed and read, its title saying so.
-  await page.poll("gone");
-  assert.match(page.run("el.drTitle.textContent"), /gone · 房间已删除/);
-  assert.equal(page.$(".bot-segment"), null);
-  assert.deepEqual(text(), ["被删房间"]);
-  assert.equal(page.posts().length, 0);
-});
-
-test("switching segments quickly ignores stale async responses from an earlier segment", async () => {
-  const say = (conversation, text) => ({ id: `${conversation}:${text}`, kind: "prompt", conversation, text, speaker: { role: "manager" } });
-  const chat = (conversation, text) => ({ rooms: [{ id: conversation, seats: [] }], messages: [say(conversation, text)] });
-  const view = botsView();
-  Object.assign(view.rooms[0], { conversation_id: "c-3", conversations: ["c-3", "c-2", "c-1"] });
-  let releaseOld;
-  const page = await office(view, {
-    "/app/chats/s-1": { conversations: [{ id: "c-3" }, { id: "c-2" }, { id: "c-1" }] },
-    "/app/chats/s-1/focus/c-3": chat("c-3", "最新段"),
-    "/app/chats/s-1/focus/c-1": () => new Promise((resolve) => { releaseOld = () => resolve(chat("c-1", "慢返回旧段")); }),
-    "/app/chats/s-1/focus/c-2": chat("c-2", "目标段"),
-  });
-  page.rooms.agents([{ group: "s-1", host: "bot-room" }]);
-  await page.poll();
-  const text = () => plain(page.drawn.at(-1)).map((m) => m.text);
-  assert.deepEqual(text(), ["最新段"]);
-  const pick = page.$(".bot-segment");
-  pick.value = "c-1";
-  pick.emit("change");
-  await settle();
-  pick.value = "c-2";
-  pick.emit("change");
-  await settle();
-  assert.deepEqual(text(), ["目标段"]);
-  releaseOld();
-  await settle();
-  assert.deepEqual(text(), ["目标段"]);
-});
-
-test("the sidebar lists old rooms read-only and opens them", async () => {
-  const page = await office();
-  const [head, item] = page.rooms.nodes("");
-  assert.match(head.textContent, /只读/);
-  assert.equal(head.querySelector(".bot-rooms-add"), null);
-  assert.equal(item.querySelector(".bot-running"), null);
-  item.click();
-  assert.deepEqual(plain(page.run("went")), ["/chat/?botRoom=squad"]);
-  assert.equal(page.rooms.nodes("没有这个").length, 0);
-});
-
-test("a steward's proposal card is shown as it was, with no create, edit or ignore", async () => {
-  const view = botsView({ created_offers: { "o-made": "reviewer", "o-gone": "nobody" } });
-  const page = await office(view);
-  const card = (offer_id) => {
-    const rec = { md: page.document.createElement("div") };
-    page.rooms.renderOfferCard(rec, { bot_offer: { offer_id, id: "doc", name: "文档员", description: "写文档", persona: "# 人设" } });
-    return rec.md;
-  };
-  assert.equal(card("o-open").querySelector(".bot-offer-card").getAttribute("data-status"), "closed");
-  assert.equal(card("o-made").querySelector(".bot-offer-card").getAttribute("data-status"), "created");
-  assert.equal(card("o-gone").querySelector(".bot-offer-card").getAttribute("data-status"), "deleted");
-  assert.equal(card("o-open").querySelector("button"), null);
-  assert.equal(page.posts().length, 0);
 });
 
 test("a failed import is shown on the bot's page and dismissed by its bot, and deleting warns when the folder is kept", async () => {

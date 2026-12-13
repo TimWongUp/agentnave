@@ -1255,7 +1255,11 @@ fn retired_steward_offer_team_and_room_writes_are_refused_and_change_nothing() {
         ),
         ("/app/bots/terminal", json!({"bot_id": "alpha"})),
     ] {
-        assert_eq!(post(&ctx, route, &body).status, 410, "{route}");
+        let resp = post(&ctx, route, &body);
+        assert_eq!(resp.status, 410, "{route}");
+        let msg = parse_body(&resp)["error"].as_str().unwrap_or("").to_owned();
+        assert!(msg.contains("历史记录仍保留在本地"), "{route}: {msg}");
+        assert!(!msg.contains("旧房间只能查看历史"), "{route}: {msg}");
     }
     let base =
         json!({"description": "x", "provider": "claude", "account": "a1", "model": "sonnet"});
