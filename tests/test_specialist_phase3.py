@@ -168,9 +168,10 @@ def _setup_data_env(
     (data_dir / "accounts.json").write_text(
         json.dumps({"version": 1, "accounts": acc_list}), encoding="utf-8"
     )
-    (data_dir / "bots.json").write_text(
-        json.dumps({"version": 2, "bots": bots}, ensure_ascii=False), encoding="utf-8"
-    )
+    from agentnave import bots as bots_module
+
+    bots_doc = {"version": 3, "root": str(bots_module.default_bots_root()), "bots": bots}
+    (data_dir / "bots.json").write_text(json.dumps(bots_doc, ensure_ascii=False), encoding="utf-8")
     (data_dir / "orchestration.json").write_text(
         json.dumps({"version": 1, "preset": orchestration_preset}), encoding="utf-8"
     )

@@ -3,6 +3,7 @@
 - 状态：已接受（分期落地，各期落地时在被修订的 ADR 与架构文档头部补注）
 - 日期：2026-12-10
 - 由 [ADR-0153](0153-specialist-identity-and-execution.md) 第二期修订 §6：干净环境不再常驻写记忆块或记忆根写权限；服务仅在发起宿主明确开启记忆时只读附带 `profile.md`、`preferences.md` 并开放该员工的只读检索，旧版原生目录权限无逐项归属时原样保留并提示。
+- 由 [ADR-0153](0153-specialist-identity-and-execution.md) 第四期修订 §1：专业员工目录不再固定死在 `~/.agentnave-bots/<id>`，改由 `bots.json` v3 顶层必填 `root` 指定（默认仍为 `~/.agentnave-bots`），与通用记忆根禁止重合或嵌套；升级或切根须在托盘停写窗口内先归并遗留单员工 `dir` 并校验，借助 `bots-migration.json` 阻止并发写入后原子提交 `bots.json`，原目录保留不自动删除。员工经验按项目隔离（`methods.md` 与 `projects/<key>/`），做梦整理仍待第五期实施。
 - 预计修订：
   - [ADR-0144](0144-bots-on-clean-accounts.md)（第 1 期）：
     - Bot 家目录固定为 `~/.agentnave-bots/<id>/`，取消单只 Bot 自选目录，不放进记忆根；

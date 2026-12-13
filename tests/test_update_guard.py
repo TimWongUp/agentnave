@@ -22,6 +22,7 @@ from agentnave import (
     relay,
     update_guard,
 )
+from agentnave.bot_memory import BotMemoryScope
 from agentnave.mcp_dispatch import StartTask
 
 
@@ -392,9 +393,9 @@ async def test_guard_blocks_save_profile_while_allowing_memory_reads(
     )
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(data_dir))
 
-    def _bot_memory_dirs(cfg: Any, include_general: bool = True) -> tuple[Path, None]:
+    def _bot_memory_dirs(cfg: Any, include_general: bool = True) -> BotMemoryScope:
         _ = include_general
-        return cfg.local_dir(), None
+        return BotMemoryScope(cfg.local_dir(), None)
 
     conversations = SimpleNamespace(
         root=data_dir,

@@ -1,0 +1,9 @@
+{
+  "version": 3,
+  "bots": [
+    {
+      "id": "video-maker",
+      "description": "负责版本宣传片脚本与剪辑"
+    }
+  ]
+}

@@ -53,7 +53,7 @@ fn collect_tree(root: &Path) -> Result<(Vec<String>, Vec<String>), String> {
                 format!("{prefix}/{name}")
             };
             if !plain_entry(&kind) {
-                return Err(format!("记忆根包含符号链接 {rel}，无法安全迁移"));
+                return Err(format!("目录包含符号链接 {rel}，无法安全迁移"));
             }
             if kind.is_dir() {
                 dirs.push(rel.clone());
@@ -61,7 +61,7 @@ fn collect_tree(root: &Path) -> Result<(Vec<String>, Vec<String>), String> {
             } else if kind.is_file() {
                 files.push(rel);
             } else {
-                return Err(format!("记忆根包含不支持的文件类型：{rel}"));
+                return Err(format!("目录包含不支持的文件类型：{rel}"));
             }
         }
     }
@@ -75,7 +75,7 @@ fn rel_to_path(root: &Path, rel: &str) -> PathBuf {
         .fold(root.to_path_buf(), |p, part| p.join(part))
 }
 
-fn cleanup_copied(target: &Path) {
+pub(crate) fn cleanup_copied(target: &Path) {
     if let Ok(entries) = fs::read_dir(target) {
         for entry in entries.flatten() {
             let path = entry.path();
@@ -86,6 +86,45 @@ fn cleanup_copied(target: &Path) {
             }
         }
     }
+}
+
+/// Copy every plain folder and file under `source` into the existing folder `target`, then check
+/// that the copy holds exactly the same tree and bytes (SHA-256). Links and special files are
+/// refused before anything is copied. Returns the number of files; on error the caller cleans up.
+pub(crate) fn copy_verified(source: &Path, target: &Path) -> Result<usize, String> {
+    let (dirs, files) = collect_tree(source)?;
+    for rel_dir in &dirs {
+        fs::create_dir_all(rel_to_path(target, rel_dir))
+            .map_err(|error| format!("无法创建目录 {rel_dir}：{error}"))?;
+    }
+    let mut digests = BTreeMap::new();
+    for rel_file in &files {
+        let src = rel_to_path(source, rel_file);
+        let dst = rel_to_path(target, rel_file);
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("无法创建父目录 {rel_file}：{error}"))?;
+        }
+        let src_digest = sha256_and_len(&src)?;
+        fs::copy(&src, &dst).map_err(|error| format!("复制 {rel_file} 失败：{error}"))?;
+        digests.insert(rel_file.clone(), src_digest);
+    }
+    let (actual_dirs, actual_files) = collect_tree(target)?;
+    let expected_dir_set: BTreeSet<&String> = dirs.iter().collect();
+    let actual_dir_set: BTreeSet<&String> = actual_dirs.iter().collect();
+    if expected_dir_set != actual_dir_set {
+        return Err("迁移核对失败：目录结构不一致".into());
+    }
+    if actual_files != files {
+        return Err("迁移核对失败：文件列表不一致".into());
+    }
+    for rel_file in &files {
+        let actual = sha256_and_len(&rel_to_path(target, rel_file))?;
+        if digests.get(rel_file) != Some(&actual) {
+            return Err(format!("迁移核对失败：{rel_file} 内容校验不一致"));
+        }
+    }
+    Ok(files.len())
 }
 
 fn paths_overlap(old_root: &Path, new_root: &Path) -> bool {
@@ -135,6 +174,7 @@ pub(crate) fn relocate(
     if paths_overlap(&old_root, target) {
         return Err("目标目录不能与当前记忆根相同或互相包含".into());
     }
+    crate::bots::roots::check_clear_of_specialists(data_root, home, target)?;
 
     let mut copied_files = 0usize;
     if let Ok(old_meta) = fs::symlink_metadata(&old_root) {
@@ -144,63 +184,13 @@ pub(crate) fn relocate(
                 old_root.display()
             ));
         }
-        let (dirs, files) = collect_tree(&old_root)?;
-        let copy_result: Result<BTreeMap<String, (u64, [u8; 32])>, String> = (|| {
-            for rel_dir in &dirs {
-                fs::create_dir_all(rel_to_path(target, rel_dir))
-                    .map_err(|error| format!("无法创建目录 {rel_dir}：{error}"))?;
-            }
-            let mut digests = BTreeMap::new();
-            for rel_file in &files {
-                let src = rel_to_path(&old_root, rel_file);
-                let dst = rel_to_path(target, rel_file);
-                if let Some(parent) = dst.parent() {
-                    fs::create_dir_all(parent)
-                        .map_err(|error| format!("无法创建父目录 {rel_file}：{error}"))?;
-                }
-                let src_digest = sha256_and_len(&src)?;
-                fs::copy(&src, &dst).map_err(|error| format!("复制 {rel_file} 失败：{error}"))?;
-                digests.insert(rel_file.clone(), src_digest);
-            }
-            Ok(digests)
-        })();
-
-        let expected_digests = match copy_result {
-            Ok(digests) => digests,
+        match copy_verified(&old_root, target) {
+            Ok(count) => copied_files = count,
             Err(error) => {
                 cleanup_copied(target);
                 return Err(error);
             }
-        };
-
-        let verify_result: Result<(), String> = (|| {
-            let (actual_dirs, actual_files) = collect_tree(target)?;
-            let expected_dir_set: BTreeSet<&String> = dirs.iter().collect();
-            let actual_dir_set: BTreeSet<&String> = actual_dirs.iter().collect();
-            if expected_dir_set != actual_dir_set {
-                return Err("迁移核对失败：目录结构不一致".into());
-            }
-            if actual_files != files {
-                return Err("迁移核对失败：文件列表不一致".into());
-            }
-            for rel_file in &files {
-                let dst = rel_to_path(target, rel_file);
-                let actual = sha256_and_len(&dst)?;
-                let expected = expected_digests
-                    .get(rel_file)
-                    .ok_or_else(|| format!("迁移核对失败：缺少 {rel_file}"))?;
-                if &actual != expected {
-                    return Err(format!("迁移核对失败：{rel_file} 内容校验不一致"));
-                }
-            }
-            Ok(())
-        })();
-
-        if let Err(error) = verify_result {
-            cleanup_copied(target);
-            return Err(error);
         }
-        copied_files = files.len();
     }
 
     let current_apps = super::saved_apps(data_root);

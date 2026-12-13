@@ -1,0 +1,32 @@
+{
+  "version": 3,
+  "steward_enabled": true,
+  "root": "/Users/tim/.agentnave-bots",
+  "bots": [
+    {
+      "id": "video-maker",
+      "name": "视频制作师",
+      "description": "负责版本宣传片脚本与剪辑"
+    },
+    {
+      "id": "legacy-editor",
+      "name": "旧编辑",
+      "description": "保留旧版执行绑定与技能引用",
+      "provider": "claude",
+      "account": "claude-clean",
+      "model": "sonnet",
+      "effort": "high",
+      "skills": [
+        {
+          "root": "C:\\Users\\tim\\win-skills",
+          "path": "edit/SKILL.md"
+        }
+      ]
+    },
+    {
+      "id": "steward",
+      "name": "总管",
+      "description": "只读保留的旧总管"
+    }
+  ]
+}

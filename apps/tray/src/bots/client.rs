@@ -61,7 +61,7 @@ struct BotRuntimeInner {
     /// publication, closing the window before `in_flight_spawns` is populated.
     starting_spawns: AtomicUsize,
     in_flight_spawns: Mutex<Vec<Arc<McpClient>>>,
-    /// Ephemeral capability-probe clients owned exclusively by `bots_v2_preflight_blockers`.
+    /// Ephemeral capability-probe clients owned exclusively by `bots_format_preflight_blockers`.
     /// Never stored in `client`, never serve business RPCs, counted in `update_preflight_blockers`
     /// (`restart_safe`), and torn down on drop or `shutdown_now`.
     active_probes: Mutex<Vec<Arc<McpClient>>>,
@@ -670,7 +670,8 @@ impl BotRuntime {
         self.preflight_blockers_inner(None, None)
     }
 
-    /// Preflight the tray's private service for upgrading `bots.json` from v1 to v2 (ADR-0153).
+    /// Preflight the tray's private service before writing `bots.json` in the current format or
+    /// switching the specialist root (ADR-0153).
     ///
     /// - When a shared private client is already running, inspects it **read-only**: timeouts,
     ///   errors, busy state, or unsupported `bots_version` only defer the upgrade and NEVER shut
@@ -678,13 +679,16 @@ impl BotRuntime {
     /// - When no shared client is running (`live_client` is `None`), spawns a short-lived,
     ///   isolated `EphemeralProbe` process that never enters the shared cache and is always shut
     ///   down and reaped before returning.
-    pub(crate) fn bots_v2_preflight_blockers(
+    pub(crate) fn bots_format_preflight_blockers(
         &self,
         root: &Path,
         app_data: Option<&Path>,
         tool_dirs: Option<&ToolDirs>,
     ) -> Vec<crate::update::Blocker> {
-        self.preflight_blockers_inner(Some((root, app_data, tool_dirs)), Some(2))
+        self.preflight_blockers_inner(
+            Some((root, app_data, tool_dirs)),
+            Some(u64::from(super::roots::BOTS_VERSION)),
+        )
     }
 
     fn preflight_blockers_inner(
@@ -886,7 +890,7 @@ impl BotRuntime {
                     blockers.push(crate::update::Blocker {
                         kind: "tray_service_unverified".to_owned(),
                         source: "tray-private-service".to_owned(),
-                        summary: format!("无法启动或核实本机 AgentNave 服务的 v2 协议能力：{err}"),
+                        summary: format!("无法启动或核实本机 AgentNave 服务的员工配置版本：{err}"),
                         action: "请先在设置中安装或升级本机 AgentNave 服务后再试（无需绑定客户端或登录账号）"
                             .to_owned(),
                     });
@@ -900,7 +904,7 @@ impl BotRuntime {
                 blockers.push(crate::update::Blocker {
                     kind: "tray_service_unverified".to_owned(),
                     source: "tray-private-service".to_owned(),
-                    summary: format!("无法启动或核实本机 AgentNave 服务的 v2 协议能力：{err}"),
+                    summary: format!("无法启动或核实本机 AgentNave 服务的员工配置版本：{err}"),
                     action: "请先在设置中安装或升级本机 AgentNave 服务后再试（无需绑定客户端或登录账号）"
                         .to_owned(),
                 });
@@ -1243,7 +1247,7 @@ fn inspect_client_for_preflight(
                 && listed["bots_version"].as_u64() != Some(required)
             {
                 blockers.push(crate::update::Blocker {
-                    kind: "tray_service_unsupported_bots_v2".to_owned(),
+                    kind: "tray_service_unsupported_bots_format".to_owned(),
                     source: "tray-private-service".to_owned(),
                     summary: format!(
                         "托盘私有服务通道不支持 bots.json v{required}（缺少或不满足整数 bots_version == {required}）"

@@ -380,7 +380,7 @@ fn setup(app: &mut tauri::App, reader: Arc<Reader>) -> Result<(), Box<dyn std::e
     let mut memory_watcher = memory::Watcher::new(reader.root(), &home);
     if !PREVIEW {
         memory::ensure_initialized(reader.root(), &home);
-        bots::migrate::run(reader.root(), &home);
+        bots::roots::run(reader.root());
         memory_watcher.startup_sync();
         for failure in memory::clean::sync(reader.root(), &home, &[]) {
             eprintln!("无法同步干净账号的记忆块：{failure}");
@@ -674,6 +674,7 @@ mod tests {
             ("DELETE", "/settings/members"),
             ("POST", "/app/bots/save"),
             ("POST", "/app/bots/delete"),
+            ("POST", "/app/bots/root"),
             ("POST", "/app/bots/rooms/save"),
             ("POST", "/app/bots/rooms/delete"),
             ("POST", "/app/bots/terminal"),

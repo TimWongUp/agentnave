@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, cast
@@ -415,6 +416,25 @@ async def test_phase2_mcp_e2e_seats_shared_env_memory_auth_and_import(
     work_dir.mkdir()
     other_dir = tmp_path / "other-repo"
     other_dir.mkdir()
+    # Two Git repositories: v3 experience belongs to the project it was learned in.
+    for repo in (work_dir, other_dir):
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "user.name=T",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "init",
+            ],
+            cwd=repo,
+            check=True,
+        )
     clean_claude = tmp_path / "clean-claude"
     clean_codex = tmp_path / "clean-codex"
     clean_claude.mkdir()
@@ -474,7 +494,8 @@ async def test_phase2_mcp_e2e_seats_shared_env_memory_auth_and_import(
     (data_dir / "bots.json").write_text(
         json.dumps(
             {
-                "version": 2,
+                "version": 3,
+                "root": str(tmp_path / ".agentnave-bots"),
                 "bots": [
                     {"id": "video", "name": "视频制作师", "description": "做宣传片"},
                     {"id": "qa", "name": "测试专家", "description": "做回归"},
@@ -753,10 +774,10 @@ async def test_phase2_mcp_e2e_seats_shared_env_memory_auth_and_import(
         assert blocked.is_error is True
         assert "no clean claude environment" in str(blocked.content).lower()
 
-        # 9) Capability evidence: list_invocations exposes integer bots_version == 2.
+        # 9) Capability evidence: list_invocations exposes integer bots_version == 3.
         inv_res = await client.call_tool("list_invocations", {})
         inv_data = _payload(inv_res.structured_content)
-        assert inv_data["bots_version"] == 2
+        assert inv_data["bots_version"] == 3
         assert type(inv_data["bots_version"]) is int
 
 
@@ -1125,7 +1146,8 @@ async def test_tray_private_import_seat_lookup_order_compat_and_public_isolation
     (data_dir / "bots.json").write_text(
         json.dumps(
             {
-                "version": 2,
+                "version": 3,
+                "root": str(tmp_path / ".agentnave-bots"),
                 "bots": [{"id": "video", "name": "视频制作师", "description": "做宣传片"}],
             }
         ),

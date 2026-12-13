@@ -24,6 +24,8 @@ from agentnave.bot_memory import (
     recall_memories,
     save_profile,
 )
+from agentnave.bot_projects import list_projects, read_methods, resolve_project
+from agentnave.bot_roots import UPGRADE_HINT, BotAssetsBlocked, check_bot_start, verify_bot_home
 from agentnave.bot_seats import (
     SpecialistTarget,
     resolve_bot_execution_target,
@@ -80,7 +82,7 @@ from agentnave.members import (
     validate_provider_options,
 )
 from agentnave.models import ACCOUNT_ID, InvocationRequest, validate_invocation_inputs
-from agentnave.store import BotMemoryMode, Record, TaskRecord
+from agentnave.store import BotMemoryMode, BotProjectRecord, Record, TaskRecord
 from agentnave.task_isolation import check_resumed_cwd_not_redirected, shares_work_tree
 from agentnave.task_start import READ_ONLY_APPLIED, check_session_account
 from agentnave.transport.references import ForwardMode, ForwardSpecs
@@ -318,6 +320,45 @@ def _resolve_bot_resume(
     return cwd, resumed
 
 
+async def _bot_project_scope(
+    bot: BotConfig,
+    cwd: str,
+    resumed: TaskRecord | None,
+    bot_memory_mode: BotMemoryMode,
+    data_root: Path | None = None,
+) -> BotProjectRecord | None:
+    """Gate the start (no root switch in progress, a safe v3 root) and return the verifiable
+    project a v3 specialist run is bound to, from the Git common directory of cwd (every
+    worktree of one repository shares it); None outside a repository, for an import, and for
+    legacy v1/v2 entries. A resumed session keeps its layout and project (ADR-0153)."""
+    if data_root is not None:
+        try:
+            check_bot_start(bot, data_root, action="启动或续接专业员工")
+        except BotAssetsBlocked as exc:
+            raise ToolError(str(exc)) from exc
+    project: BotProjectRecord | None = None
+    if bot.scoped_memory and bot_memory_mode != "import":
+        if resumed is not None and not Path(cwd).is_dir():
+            # A resumed isolated directory that is rebuilt later keeps its recorded project.
+            project = resumed.bot_project
+        elif (scope := await asyncio.to_thread(resolve_project, cwd)) is not None:
+            project = BotProjectRecord(key=scope.key, identity=scope.identity, root=scope.root)
+    if resumed is not None:
+        layout = 3 if bot.scoped_memory else None
+        if resumed.bot_memory_layout != layout:
+            raise ValueError(
+                f"session_id belongs to a run of bot {bot.id!r} started under another bots.json "
+                "memory layout; omit session_id to start a new thread for this specialist"
+            )
+        before = resumed.bot_project.key if resumed.bot_project is not None else None
+        if before != (project.key if project is not None else None):
+            raise ValueError(
+                f"session_id belongs to another project of bot {bot.id!r}; omit session_id to "
+                "start a new thread in this project"
+            )
+    return project
+
+
 async def _needs_auto_isolation(
     conversations: Conversations,
     cwd: str,
@@ -367,6 +408,7 @@ async def _acquire_and_start_bot_task(
         conversations.new_manager_session(manager_session_id) if session_id is None else None
     )
     check_resumed_cwd_not_redirected(Path(cwd), resumed)
+    bot_project = await _bot_project_scope(bot, cwd, resumed, bot_memory_mode, conversations.root)
     resumed_acquired = None
     hold = None
     if not Path(cwd).is_dir() and resumed is not None:
@@ -421,7 +463,11 @@ async def _acquire_and_start_bot_task(
             or conversations.new_manager_session(manager_session_id)
             or ""
         )
-        memory_dirs = conversations.bot_memory_dirs(bot, include_general=include_general)
+        memory_dirs = conversations.bot_memory_dirs(
+            bot,
+            include_general=include_general,
+            project=bot_project.key if bot_project is not None else None,
+        )
         allowed_refs = (
             build_allowed_refs(authorized_refs or (), forward or ())
             if (authorized_refs or forward)
@@ -445,6 +491,8 @@ async def _acquire_and_start_bot_task(
             general_memory_root=(memory_root(conversations.root) if include_general else None),
             worker_command=worker_cli_command(worker_env.get(ENV_PYTHON)),
             resolved_skills=resolved_skills,
+            project=bot_project.key if bot_project is not None else None,
+            importing=bot_memory_mode == "import",
         )
         request = replace(base_request, bot_context=bot_context)
         hold = replace(hold, request=replace(hold.request, bot_context=bot_context))
@@ -470,6 +518,8 @@ async def _acquire_and_start_bot_task(
             bot_dir=str(bot.local_dir()),
             bot_memory_mode=bot_memory_mode,
             bot_general_memory=include_general,
+            bot_memory_layout=3 if bot.scoped_memory else None,
+            bot_project=bot_project,
             keep_warm=keep_warm,
         )
         actual_ws = conversations.records[started.conversation_id].state.manager_session
@@ -816,9 +866,10 @@ def _memory_bot(bot_id: str | None, root: Path) -> BotConfig:
     return _resolve_registered_bot(bot_id, root)
 
 
-def _memory_overview(config: BotConfig) -> dict[str, Any]:
+def _memory_overview(config: BotConfig, data_root: Path) -> dict[str, Any]:
     target_dir = config.local_dir()
     try:
+        verify_bot_home(config, data_root)
         ensure_safe_memory_root(target_dir)
         profile_path = resolve_within_dir(target_dir, "PROFILE.md")
         profile_raw = profile_path.read_bytes() if profile_path.is_file() else b""
@@ -830,6 +881,16 @@ def _memory_overview(config: BotConfig) -> dict[str, Any]:
             "profile_limit_bytes": config.profile_limit_bytes or DEFAULT_PROFILE_LIMIT_BYTES,
             "facts": list_log_facts(target_dir),
             "export_prompt": IMPORT_EXPORT_PROMPT,
+            "bots_version": config.bots_version,
+            **(
+                {
+                    "methods_sha": methods[0],
+                    "methods": methods[1],
+                    "projects": list_projects(config),
+                }
+                if config.scoped_memory and (methods := read_methods(config))
+                else {}
+            ),
         }
     except (OSError, ValueError) as exc:
         raise ToolError(str(exc)) from exc
@@ -872,19 +933,21 @@ async def bot_memory_action(
     root = conversations.root
     config = _memory_bot(bot, root)
     if action == "overview":
-        return _memory_overview(config)
+        return _memory_overview(config, root)
     if action == "recall":
         if not query or not query.strip():
             raise ToolError("recall requires a non-empty query.")
         try:
-            private, general = conversations.bot_memory_dirs(config, include_general=True)
             # Resolved like the worker channel's recall, so a root reached through a system
             # link such as /tmp still matches the files found under it.
+            scope = conversations.bot_memory_dirs(config, include_general=True)
+            verify_bot_home(config, root)
             matches = recall_memories(
-                private.resolve(),
-                general.resolve() if general is not None else None,
+                scope.private.resolve(),
+                scope.general.resolve() if scope.general is not None else None,
                 query,
                 limit=limit,
+                scoped=scope.scoped,
             )
         except (OSError, ValueError) as exc:
             raise ToolError(str(exc)) from exc
@@ -924,6 +987,10 @@ async def bot_memory_action(
     if config.id == STEWARD_BOT_ID:
         raise ToolError(
             "Steward bot is retired and retained read-only; memory import cannot run for steward."
+        )
+    if not config.scoped_memory:
+        raise ToolError(
+            f"bots.json 仍为 v{config.bots_version}，导入的员工经验无法写入。{UPGRADE_HINT}"
         )
     bot_dir = config.local_dir()
     if not bot_dir.is_dir():

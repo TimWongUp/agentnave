@@ -1119,6 +1119,10 @@ All checks passed!
         return { ok: true, invocation_id: "mock-import" };
       }
       if (path === "/app/bots/memory/dismiss-import") return { ok: true };
+      if (path === "/app/bots/root") {
+        mockBotsRoot = body.target;
+        return { ok: true, root: mockBotsRoot, bots_version: 3 };
+      }
       throw Object.assign(new Error("404"), { status: 404 });
     })();
     keepBots();
@@ -1440,9 +1444,14 @@ All checks passed!
   });
   let mockRetentionDays = null;
   let mockMemory = { root: null, apps: { claude: true, grok: true, codex: true } };
+  let mockBotsRoot = "/Users/preview/.agentnave-bots";
   const memoryView = () => ({
     root: mockMemory.root || "/Users/preview/.agentnave-memory",
     configured_root: mockMemory.root,
+    bots_root: mockBotsRoot,
+    bots_version: 3,
+    bots_error: null,
+    bots_migration: null,
     apps: structuredClone(mockMemory.apps),
     bosses: [
       { keys: ["claude", "grok"], labels: ["Claude", "Grok"], ids: ["claude", "grok"], mark: "claude", enabled: mockMemory.apps.claude !== false },
