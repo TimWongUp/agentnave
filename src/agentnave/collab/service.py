@@ -628,9 +628,18 @@ class CollabHub:
                 )
                 worker_env: dict[str, str] | None = None
                 next_general_memory = task.bot_general_memory
+                bot_config = None
+                resolved_skills = ()
                 if task.bot is not None:
-                    from agentnave.bots import general_memory_authorized
+                    from agentnave.bots import (
+                        find_bot,
+                        general_memory_authorized,
+                        verify_bot_skills,
+                    )
 
+                    bot_config = find_bot(task.bot, root=self._conversations.root)
+                    if task.bot_memory_mode != "import":
+                        resolved_skills = tuple(verify_bot_skills(bot_config))
                     authorized = general_memory_authorized(
                         self._conversations.host, self._conversations.root
                     )
@@ -672,6 +681,30 @@ class CollabHub:
                         allow_ask=spec.allow_ask,
                         resume_session=(next_request.provider, session_id),
                     )
+                if bot_config is not None:
+                    from agentnave.adapters import get_adapter
+                    from agentnave.bots import build_bot_context, memory_root
+                    from agentnave.collab.sidecar import ENV_PYTHON
+
+                    legacy_persona = (
+                        get_adapter(bot_config.provider).persona_filename
+                        if bot_config.provider is not None
+                        else None
+                    )
+                    fresh_context = build_bot_context(
+                        bot_config,
+                        persona_filename=legacy_persona,
+                        general_memory_root=(
+                            memory_root(self._conversations.root) if next_general_memory else None
+                        ),
+                        worker_command=(
+                            worker_cli_command(worker_env.get(ENV_PYTHON))
+                            if worker_env is not None
+                            else None
+                        ),
+                        resolved_skills=resolved_skills,
+                    )
+                    next_request = replace(next_request, bot_context=fresh_context)
                 started = self._conversations.start_task(
                     next_request,
                     None,

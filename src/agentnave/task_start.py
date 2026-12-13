@@ -517,6 +517,12 @@ def resolve_start(
             manager_session_id,
         )
         if task is not None:
+            if task.bot is not None:
+                raise ValueError(
+                    f"session_id {session_id!r} belongs to specialist {task.bot!r} and cannot be "
+                    f"resumed via start_agent; use start_bot(bot={task.bot!r}, session_id={session_id!r}) "
+                    "or omit session_id to start a separate normal thread"
+                )
             arguments.resumed_task = task
             arguments.inherit(task)
         elif arguments.provider is None or arguments.cwd is None:

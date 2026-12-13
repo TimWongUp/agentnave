@@ -4,7 +4,7 @@ environment matching (ADR-0153 Phase 2)."""
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, cast, get_args
@@ -38,10 +38,12 @@ from agentnave.members import (
 )
 from agentnave.orchestration_roles import (
     IMAGE_KIND,
+    CustomSeatDifficulty,
     Difficulty,
     OrchestrationFile,
     OrchestrationRole,
     ReviewSeat,
+    role_catalog,
     seat_role,
 )
 from agentnave.review_slots import (
@@ -72,6 +74,19 @@ class SpecialistTarget:
     effort: str | None = None
     seat: str | None = None
     seat_fallback: SeatFallback | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SpecialistSeatOption:
+    seat_id: str
+    role: str
+    description: str
+    kind: str
+    access: Literal["read", "write"]
+    difficulty: CustomSeatDifficulty | None
+    target: SpecialistTarget | None
+    skipped: tuple[SkippedChoice, ...] = ()
+    reason: str | None = None
 
 
 def _read_accounts_doc(root: Path) -> AccountsFile | None:
@@ -503,6 +518,475 @@ def resolve_bot_seat_target(
         effort=choice.effort,
         seat=seat_name.strip(),
         seat_fallback=receipt,
+    )
+
+
+def _check_specialist_choice_runtime(
+    choice: ReviewSeat,
+    clean_acc: Account,
+    *,
+    document: object | None,
+    mode: object,
+    excluded: frozenset[str],
+    host: Host,
+    installed: Callable[[str], bool],
+    active_health: Mapping[provider_health.Key, provider_health.Health],
+    root: Path,
+    full: Mapping[tuple[str, str | None], int],
+) -> str | None:
+    """Runtime availability check for a single (choice, clean_acc) pair."""
+    from agentnave.members import MemberFile, ModeStatus
+
+    member_doc = cast(MemberFile | None, document)
+    task_mode = cast(ModeStatus, mode)
+    try:
+        check_cli_model(
+            member_doc.clis.get(choice.provider) if member_doc else None,
+            choice.provider,
+            choice.model,
+        )
+    except ValueError as exc:
+        return str(exc)
+    effective_excluded = excluded - {host.provider} if host.provider is not None else excluded
+    member = next(
+        (
+            m
+            for m in task_mode.members
+            if m.provider == choice.provider and m.model in (choice.model, "*")
+        ),
+        None,
+    )
+    if choice.provider in effective_excluded:
+        return "CLI is excluded by this host"
+    if task_mode.restricted and all(m.provider != choice.provider for m in task_mode.members):
+        return "CLI is disabled in the App"
+    if not installed(choice.provider):
+        return "CLI is not installed"
+    if member is not None and member.error is not None:
+        return member.error
+    if hit := provider_health.matching(active_health, choice.provider, choice.model, clean_acc.id):
+        return provider_health.reason(choice.provider, hit[1], hit[0], account=clean_acc.id)
+    if block := quota_snapshot.blocking(root, choice.provider, clean_acc.id, choice.model):
+        return block.reason
+    if (limit := full.get((choice.provider, clean_acc.id))) is not None:
+        return full_reason(choice.provider, clean_acc.id, limit)
+    return None
+
+
+def _collect_local_specialist_seat_defs(
+    host: Host,
+    *,
+    access: Literal["read", "write"],
+    staged: bool,
+) -> list[
+    tuple[
+        str,
+        str,
+        str,
+        str,
+        Literal["read", "write"],
+        CustomSeatDifficulty | None,
+        ReviewSeat,
+        bool,
+        bool,
+    ]
+]:
+    """Collect configured local AGN task seats matching (access, staged).
+
+    Returns tuples of (seat_id, role, description, kind, seat_access, difficulty, review_seat,
+    is_image, randomize). In T3 main thread (even when orchestration.json is 'off'), falls back
+    to decision-seats.json or orchestration.json without requiring normal auto-dispatch.
+    """
+    wanted: Literal["read", "write"] = "write" if staged else access
+    entries: list[
+        tuple[
+            str,
+            str,
+            str,
+            str,
+            Literal["read", "write"],
+            CustomSeatDifficulty | None,
+            ReviewSeat,
+            bool,
+            bool,
+        ]
+    ] = []
+
+    def _add_custom_seats(seats: Collection[object], *, randomize: bool) -> None:
+        from agentnave.orchestration_roles import CustomSeat
+
+        for raw in seats:
+            seat = cast(CustomSeat, raw)
+            if seat.access != wanted:
+                continue
+            if staged and seat.kind == IMAGE_KIND:
+                continue
+            entries.append(
+                (
+                    seat.id,
+                    seat.role,
+                    seat.description,
+                    seat.kind,
+                    seat.access,
+                    seat.difficulty,
+                    seat.review_seat(),
+                    seat.kind == IMAGE_KIND,
+                    randomize,
+                )
+            )
+
+    def _add_orchestration_seats(roles: OrchestrationFile) -> None:
+        for role_def in role_catalog():
+            if not roles.group_enabled(role_def.group):
+                continue
+            if role_def.access != wanted:
+                continue
+            group_seats = roles.group_seats(role_def.group)
+            for diff, seat in group_seats.items():
+                seat_id = f"{role_def.seat_prefix}-{diff}"
+                entries.append(
+                    (
+                        seat_id,
+                        role_def.name_zh,
+                        role_def.scope_zh,
+                        role_def.group,
+                        role_def.access,
+                        diff,
+                        seat,
+                        False,
+                        False,
+                    )
+                )
+        if wanted == "write" and not staged:
+            img = roles.image_seat(host)
+            if img is not None:
+                entries.append(
+                    (
+                        "image-generator",
+                        "Image generator",
+                        "Image generation",
+                        IMAGE_KIND,
+                        "write",
+                        None,
+                        img,
+                        True,
+                        False,
+                    )
+                )
+
+    if orchestration_decision(host):
+        custom = decision_seats_for(host) or {}
+        _add_custom_seats(custom.values(), randomize=random_candidates_enabled(host))
+        return entries
+
+    if orchestration_enabled(host):
+        roles = _read_app_file("orchestration.json", OrchestrationFile, MemberFileError)
+        if roles is not None:
+            _add_orchestration_seats(roles)
+        return entries
+
+    # T3 main, meetings-only, or orchestration-off hosts: read configured local AGN seats
+    # directly without requiring normal auto-dispatch to be turned on (ADR-0153).
+    decision_doc = read_decision_seats()
+    if decision_doc is not None and decision_doc.seats:
+        _add_custom_seats(decision_doc.seats, randomize=decision_doc.random_candidates)
+        return entries
+    roles = _read_app_file("orchestration.json", OrchestrationFile, MemberFileError)
+    if roles is not None:
+        _add_orchestration_seats(roles)
+    return entries
+
+
+def list_specialist_local_seats(
+    host: Host,
+    excluded: frozenset[str],
+    *,
+    access: Literal["read", "write"],
+    staged: bool = False,
+    root: Path | None = None,
+    in_use_by_seat: Mapping[str, Collection[tuple[str, str | None, str]]] | None = None,
+    randrange: Callable[[int], int] | None = None,
+) -> tuple[list[SpecialistSeatOption], list[SpecialistSeatOption]]:
+    """Evaluate configured local AGN task seats for specialist execution.
+
+    Returns (usable_options, unavailable_options) in configured order.
+    """
+    effective_root = data_root() if root is None else root
+    defs = _collect_local_specialist_seat_defs(host, access=access, staged=staged)
+    usable: list[SpecialistSeatOption] = []
+    unavailable: list[SpecialistSeatOption] = []
+    for (
+        seat_id,
+        role,
+        description,
+        kind,
+        seat_access,
+        difficulty,
+        seat_cfg,
+        is_image,
+        randomize,
+    ) in defs:
+        in_use = (in_use_by_seat or {}).get(seat_id, ())
+        picked, receipt, skipped = _evaluate_specialist_choices(
+            seat_cfg,
+            host,
+            excluded,
+            root=effective_root,
+            is_image=is_image,
+            randomize=randomize,
+            in_use=in_use,
+            randrange=randrange,
+        )
+        if picked is None:
+            group_fb = specialist_fallback_seat(seat_id, host)
+            if group_fb is not None:
+                fallback_name, fallback_seat = group_fb
+                fb_picked, _fb_receipt, fb_skipped = _evaluate_specialist_choices(
+                    fallback_seat,
+                    host,
+                    excluded,
+                    root=effective_root,
+                    is_image=False,
+                    randomize=False,
+                    in_use=in_use,
+                    randrange=randrange,
+                )
+                skipped = [*skipped, *fb_skipped]
+                if fb_picked is not None:
+                    picked = fb_picked
+                    receipt = SeatFallback(
+                        position=len(skipped),
+                        fallback_seat=fallback_name,
+                        skipped=skipped,
+                        note=SPECIALIST_FALLBACK_NOTE,
+                    )
+        if picked is not None:
+            choice, clean_acc = picked
+            target = SpecialistTarget(
+                provider=clean_acc.provider,
+                account=clean_acc.id,
+                model=choice.model,
+                effort=choice.effort,
+                seat=seat_id,
+                seat_fallback=receipt,
+            )
+            usable.append(
+                SpecialistSeatOption(
+                    seat_id=seat_id,
+                    role=role,
+                    description=description,
+                    kind=kind,
+                    access=seat_access,
+                    difficulty=difficulty,
+                    target=target,
+                    skipped=tuple(skipped),
+                )
+            )
+        else:
+            unavailable.append(
+                SpecialistSeatOption(
+                    seat_id=seat_id,
+                    role=role,
+                    description=description,
+                    kind=kind,
+                    access=seat_access,
+                    difficulty=difficulty,
+                    target=None,
+                    skipped=tuple(skipped),
+                    reason=_format_unavailable_seat(seat_id, skipped),
+                )
+            )
+    return usable, unavailable
+
+
+def evaluate_legacy_binding(
+    bot: BotConfig,
+    host: Host,
+    excluded: frozenset[str],
+    *,
+    root: Path | None = None,
+) -> tuple[SpecialistTarget | None, str | None]:
+    """Check whether a specialist's legacy provider/account/model binding is currently usable.
+
+    Returns (SpecialistTarget, None) when usable, (None, None) when the bot has no complete
+    legacy binding, or (None, reason) when the legacy binding exists but is currently blocked.
+    """
+    binding = bot.legacy_binding()
+    if binding is None:
+        return None, None
+    provider, account, model, effort = binding
+    effective_root = data_root() if root is None else root
+    try:
+        clean_acc = verify_clean_account(provider, account, root=effective_root, bot_id=bot.id)
+    except ValueError as exc:
+        return None, str(exc)
+    document = read_members()
+    is_t3_main = current_t3_mode(host) == "main"
+
+    def installed(name: str) -> bool:
+        return get_adapter(name).is_installed()
+
+    cli_only = is_t3_main or orchestration_enabled(host)
+    mode = _member_modes(document, excluded, installed, cli_only=cli_only)["task"]
+    active_health = provider_health.active(effective_root)
+    full = full_accounts([(provider, clean_acc.id)])
+    choice = ReviewSeat(provider=provider, model=model, effort=effort or "", account=clean_acc.id)
+    reason = _check_specialist_choice_runtime(
+        choice,
+        clean_acc,
+        document=document,
+        mode=mode,
+        excluded=excluded,
+        host=host,
+        installed=installed,
+        active_health=active_health,
+        root=effective_root,
+        full=full,
+    )
+    if reason is not None:
+        return (
+            None,
+            f"Legacy binding {provider}/{model} (account={clean_acc.id}) for specialist {bot.id!r} "
+            f"is unavailable: {reason}",
+        )
+    return (
+        SpecialistTarget(
+            provider=clean_acc.provider,
+            account=clean_acc.id,
+            model=model,
+            effort=effort,
+            seat=None,
+            seat_fallback=None,
+        ),
+        None,
+    )
+
+
+def verify_bot_pinned_target(
+    bot: BotConfig,
+    *,
+    seat: str | None,
+    provider: str | None,
+    account: str | None,
+    model: str | None,
+    effort: str | None,
+    host: Host,
+    excluded: frozenset[str],
+    root: Path,
+) -> SpecialistTarget:
+    """Re-verify a recommended specialist execution target without re-rolling (ADR-0153).
+
+    Checks current seat/legacy config, unique clean env mapping, host same-CLI rules,
+    model pool, CLI installation, health cooldown, quota snapshot, and concurrency limits.
+    """
+    if provider is None or account is None or model is None:
+        raise ValueError(
+            "When pinning a recommended specialist candidate, provider, account, and model "
+            "must all be provided together."
+        )
+    if provider not in ACCOUNT_PROVIDERS:
+        raise ValueError(f"{provider} does not support clean environments for specialists")
+    if provider == "antigravity" and sys.platform == "win32":
+        raise ValueError("Antigravity clean accounts are unsupported on Windows")
+
+    norm_effort = (effort or "").strip() or None
+    if seat is None:
+        binding = bot.legacy_binding()
+        if binding is None:
+            raise ValueError(
+                f"Specialist {bot.id!r} has no legacy binding; pass seat along with the "
+                "recommended candidate."
+            )
+        b_provider, b_account, b_model, b_effort = binding
+        if (
+            b_provider != provider
+            or b_account != account
+            or b_model != model
+            or ((b_effort or "").strip() or None) != norm_effort
+        ):
+            raise ValueError(
+                f"Pinned candidate ({provider}/{model}, account={account}, effort={norm_effort}) "
+                f"does not match specialist {bot.id!r}'s current legacy binding "
+                f"({b_provider}/{b_model}, account={b_account}, effort={b_effort}); "
+                "re-run recommend_seat."
+            )
+        target, reason = evaluate_legacy_binding(bot, host, excluded, root=root)
+        if target is None:
+            raise ValueError(reason or f"Legacy binding for specialist {bot.id!r} is unavailable.")
+        return target
+
+    seat_cfg, is_image, _randomize = _lookup_seat_for_bot(seat, host)
+    accounts_doc = _read_accounts_doc(root)
+    is_t3_main = current_t3_mode(host) == "main"
+
+    candidate_seats: list[ReviewSeat] = [c.alone() for c in [seat_cfg, *seat_cfg.fallbacks]]
+    group_fb = specialist_fallback_seat(seat, host)
+    if group_fb is not None:
+        _, fb_seat = group_fb
+        candidate_seats.extend(c.alone() for c in [fb_seat, *fb_seat.fallbacks])
+
+    matched_choice: ReviewSeat | None = None
+    matched_clean: Account | None = None
+    mismatch_reasons: list[str] = []
+    for choice in candidate_seats:
+        choice_effort = (choice.effort or "").strip() or None
+        if choice.provider != provider or choice.model != model or choice_effort != norm_effort:
+            continue
+        clean_acc, clean_reason, _same_host = _match_clean_environment(
+            choice, accounts_doc, host, is_image=is_image, is_t3_main=is_t3_main
+        )
+        if clean_reason is not None or clean_acc is None:
+            mismatch_reasons.append(clean_reason or "no matching clean environment")
+            continue
+        if clean_acc.id != account:
+            mismatch_reasons.append(f"seat maps to clean account {clean_acc.id!r}, not {account!r}")
+            continue
+        matched_choice = choice
+        matched_clean = clean_acc
+        break
+
+    if matched_choice is None or matched_clean is None:
+        detail = f" ({'; '.join(mismatch_reasons)})" if mismatch_reasons else ""
+        raise ValueError(
+            f"Recommended candidate {provider}/{model} (account={account}, effort={norm_effort}) "
+            f"is no longer valid for seat {seat!r}{detail}; re-run recommend_seat to get a fresh "
+            "selection."
+        )
+
+    document = read_members()
+
+    def installed(name: str) -> bool:
+        return get_adapter(name).is_installed()
+
+    cli_only = is_t3_main or orchestration_enabled(host)
+    mode = _member_modes(document, excluded, installed, cli_only=cli_only)["task"]
+    active_health = provider_health.active(root)
+    full = full_accounts([(matched_clean.provider, matched_clean.id)])
+    reason = _check_specialist_choice_runtime(
+        matched_choice,
+        matched_clean,
+        document=document,
+        mode=mode,
+        excluded=excluded,
+        host=host,
+        installed=installed,
+        active_health=active_health,
+        root=root,
+        full=full,
+    )
+    if reason is not None:
+        raise ValueError(
+            f"Recommended candidate {matched_clean.provider}/{matched_choice.model} "
+            f"(account={matched_clean.id}) on seat {seat!r} is currently unavailable: {reason}. "
+            "Re-run recommend_seat instead of retrying a stale candidate."
+        )
+    return SpecialistTarget(
+        provider=matched_clean.provider,
+        account=matched_clean.id,
+        model=matched_choice.model,
+        effort=(matched_choice.effort or "").strip() or None,
+        seat=seat.strip(),
+        seat_fallback=None,
     )
 
 

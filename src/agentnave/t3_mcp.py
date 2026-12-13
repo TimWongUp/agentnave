@@ -107,9 +107,17 @@ async def t3_recommend_seat(
             raise ToolError("not_enabled: T3 orchestration is not active for this connection.")
         if not tasks:
             return catalog_t3_seats(doc, mode=mode)
-        payload = await recommend_t3_seats(tasks, doc, mode=mode, host=runtime.HOST.name)
+        payload = await recommend_t3_seats(
+            tasks,
+            doc,
+            mode=mode,
+            host=runtime.HOST.name,
+            host_obj=runtime.HOST,
+            excluded=runtime.task_excluded_providers(),
+        )
         if runtime.HOST.name == "antigravity" and any(
-            item["status"] == "selected" for item in payload.get("results", ())
+            item["status"] == "selected" and "candidates" in item
+            for item in payload.get("results", ())
         ):
             payload["next"] += antigravity_delegate_next()
         return payload
