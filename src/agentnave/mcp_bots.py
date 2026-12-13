@@ -427,7 +427,13 @@ async def start_bot(
     Pass the bot id, a self-contained prompt, and an absolute cwd (omit cwd only when resuming
     this bot's session_id). Set access='write' for file edits so concurrent writes auto-isolate.
     Receive results, cancel, or answer native prompts with wait, cancel, and answer_prompt."""
+    from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
+
     conversations = _conversations(ctx)
+    try:
+        ensure_new_work_allowed(conversations.root, action="启动或续接 Bot")
+    except UpdateGuardError as exc:
+        raise ToolError(str(exc)) from exc
     if bot == STEWARD_BOT_ID:
         raise ToolError(
             "Steward bot is only available in the AgentNave App direct chat, not via start_bot."
@@ -698,7 +704,20 @@ async def run_bot_room(
     ctx: Context[Runtime],
 ) -> ShowRunPayload:
     """Internal hidden tool for direct and on-demand group Bot rooms (ADR-0144)."""
+    from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
+
     conversations = _conversations(ctx)
+    try:
+        # Tray private channel only: new user sends are blocked by /app/bots/rooms/send during
+        # draining, so allowing draining here lets already-queued room turns settle without adding
+        # a new MCP parameter that older servers would reject under extra="forbid".
+        ensure_new_work_allowed(
+            conversations.root,
+            action="发起 Bot 房间发言",
+            allow_draining=True,
+        )
+    except UpdateGuardError as exc:
+        raise ToolError(str(exc)) from exc
     room, bots_by_id = _resolve_room_and_bots(room_id, conversations.root)
     target_ids, allow_pass = _select_room_targets(room, mentions, all_members)
     opened: list[GroupSeatPayload] | None = None
@@ -827,6 +846,12 @@ async def bot_memory_action(
         return {"profile_sha": sha}
     if action != "start_import":
         raise ToolError(f"Unsupported action: {action}")
+    from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
+
+    try:
+        ensure_new_work_allowed(root, action="发起 Bot 记忆导入")
+    except UpdateGuardError as exc:
+        raise ToolError(str(exc)) from exc
     _require_steward_enabled(config.id, root)
     bot_dir = config.local_dir()
     if not bot_dir.is_dir():

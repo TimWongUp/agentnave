@@ -240,6 +240,47 @@ impl Terminals {
         Response::json(&json!({"ok": true}))
     }
 
+    pub(crate) fn update_preflight_blockers(&self) -> Vec<crate::update::Blocker> {
+        let state = self.lock();
+        let mut blockers = Vec::new();
+        for running in &state.open {
+            if running.session.exit().is_some() {
+                continue;
+            }
+            if let Some((_, bot_id)) = &running.bot {
+                blockers.push(crate::update::Blocker {
+                    kind: "bot_terminal".to_owned(),
+                    source: format!("terminal:{}", running.id),
+                    summary: format!("Bot 调教终端（{bot_id}）仍在运行"),
+                    action: "请先在终端内收尾并关闭该调教终端".to_owned(),
+                });
+            } else {
+                blockers.push(crate::update::Blocker {
+                    kind: "chat_terminal".to_owned(),
+                    source: format!("terminal:{}", running.id),
+                    summary: format!(
+                        "内嵌聊天终端（{}，{}）仍在运行",
+                        running.provider,
+                        running.cwd.display()
+                    ),
+                    action: "请先在终端内结束当前会话并关闭该终端".to_owned(),
+                });
+            }
+        }
+        for login in &state.logins {
+            if login.session.exit().is_some() {
+                continue;
+            }
+            blockers.push(crate::update::Blocker {
+                kind: "login_terminal".to_owned(),
+                source: format!("login:{}", login.id),
+                summary: format!("账号登录终端（{}）仍在运行", login.account),
+                action: "请先完成登录或关闭登录终端后再重试更新".to_owned(),
+            });
+        }
+        blockers
+    }
+
     pub(crate) fn cwds(&self) -> Vec<String> {
         self.lock()
             .open

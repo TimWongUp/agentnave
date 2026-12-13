@@ -3,8 +3,11 @@
 //! revised): the new app is downloaded, the service is upgraded to its version, and only then is
 //! the app installed and restarted; a failed service upgrade leaves the app as it was.
 
+mod guard;
 mod service;
+pub(crate) use guard::{Blocker, is_service_upgraded};
 pub(crate) use service::*;
+pub use service::{copy_service_command, service_command};
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -97,6 +100,12 @@ struct State {
     download: (u64, Option<u64>),
     /// The version the last restart updated to, and when this app started.
     updated: Option<(String, Instant)>,
+    /// Unsettled work blocking the last app update attempt.
+    blockers: Vec<Blocker>,
+    /// Unsettled work blocking the last service-only upgrade attempt.
+    upgrade_blockers: Vec<Blocker>,
+    /// In-memory fallback if persisting `service_upgraded` fails after replacing the service.
+    service_upgraded_fallback: Option<String>,
 }
 
 impl State {
@@ -217,12 +226,14 @@ impl Updates {
             state.phase = Phase::Installing(update.version.clone());
             state.enter("download");
             state.download = (0, None);
+            state.blockers.clear();
             drop(state);
             self.label(&Phase::Installing(update.version.clone()));
             return Claim::Install(Box::new(update));
         }
         if upgrade && outdated {
             state.upgrade = Upgrade::Running;
+            state.upgrade_blockers.clear();
             state.started = Some(Instant::now());
             return Claim::Upgrade;
         }
@@ -239,6 +250,7 @@ impl Updates {
             return false;
         }
         state.upgrade = Upgrade::Running;
+        state.upgrade_blockers.clear();
         state.started = Some(Instant::now());
         true
     }
@@ -482,15 +494,19 @@ pub fn apply(app: &AppHandle, service_only: bool) -> Value {
 
 /// At start: note the version an update installed and align the service with the App.
 pub fn resume(app: &AppHandle) {
+    let data_root = app.state::<crate::Tray>().reader.root().to_path_buf();
+    let active_svc = app
+        .path()
+        .app_data_dir()
+        .ok()
+        .and_then(|data| active_version(&data));
+    guard::reconcile_on_startup(&data_root, INSTALL_VERSION, active_svc.as_deref());
     let Some(dir) = marker_dir(app) else {
         return;
     };
     if let Some(version) = take_updated(&dir) {
         app.state::<Updates>().lock().updated = Some((version, Instant::now()));
     }
-    // The service is a separate artifact the hosts start, so it follows the App on every start
-    // instead of waiting for a click. A versioned install makes that safe: the running service
-    // keeps its own directory, and hosts move over when they next start.
     if service_for_app(app).is_object() {
         upgrade_service(app);
     }
@@ -537,6 +553,17 @@ fn brief(text: &str) -> String {
 /// Download the new app, upgrade the service to its version, then install and restart. A failed
 /// download or service upgrade changes nothing; the service upgrade is skipped when it is not
 /// uv-installed or already new enough. A failure keeps the update, so a retry needs no new check.
+pub(crate) fn new_work_blocked(app: &AppHandle, root: &Path) -> Option<String> {
+    if let Some(msg) = guard::blocking_message(root) {
+        return Some(msg);
+    }
+    let updates = app.try_state::<Updates>()?;
+    let fallback = updates.lock().service_upgraded_fallback.clone()?;
+    Some(format!(
+        "本机服务已升级至 v{fallback}，但更新保护状态未能落盘且 App（v{INSTALL_VERSION}）尚未完成升级，已暂停发起新工作；请修复数据目录权限并重试更新。"
+    ))
+}
+
 fn install(app: &AppHandle, mut update: Update) {
     if crate::DOGFOOD.is_some() {
         return;
@@ -545,8 +572,34 @@ fn install(app: &AppHandle, mut update: Update) {
     update.timeout = Some(DOWNLOAD_TIMEOUT);
     tauri::async_runtime::spawn(async move {
         let updates = app.state::<Updates>();
+        let data_root = app.state::<crate::Tray>().reader.root().to_path_buf();
         let version = update.version.clone();
-        let outcome = async {
+        let (guard_state, was_upgraded) =
+            match guard::enter_preflight(&data_root, &version, INSTALL_VERSION) {
+                Ok(entry) => entry,
+                Err(error) => {
+                    updates.set(Phase::Failed(error), Some(update));
+                    return;
+                }
+            };
+        let mut heartbeat = guard::GuardHeartbeat::start(data_root.clone());
+        let blockers = guard::run_preflight(&app, &data_root, guard_state.started_ms).await;
+        if !blockers.is_empty() {
+            heartbeat.stop();
+            if !was_upgraded {
+                guard::clear(&data_root);
+            }
+            let summary = guard::blockers_summary(&blockers);
+            {
+                let mut state = updates.lock();
+                state.blockers = blockers;
+                state.step = None;
+            }
+            updates.set(Phase::Failed(summary), Some(update));
+            return;
+        }
+        let mut service_replaced = was_upgraded;
+        let outcome: Result<(), (String, Vec<Blocker>, bool)> = async {
             let bytes = update
                 .download(
                     |chunk, total| {
@@ -557,30 +610,45 @@ fn install(app: &AppHandle, mut update: Update) {
                 )
                 .await
                 .map_err(|error| {
-                    format!(
-                        "下载失败，App 和本机服务都没有改动：{}",
-                        brief(&error.to_string())
-                    )
+                    (format!("下载失败，App 和本机服务都没有改动：{}", brief(&error.to_string())), Vec::new(), false)
                 })?;
             updates.lock().enter("service");
-            let service = app.clone();
-            let target = version.clone();
-            let archive = bytes.clone();
-            tauri::async_runtime::spawn_blocking(move || {
+            let recheck_epoch = guard::advance_epoch(&data_root)
+                .map_err(|err| (err, Vec::new(), true))?;
+            let late_blockers = guard::run_preflight(&app, &data_root, recheck_epoch).await;
+            if !late_blockers.is_empty() {
+                return Err((guard::blockers_summary(&late_blockers), late_blockers, true));
+            }
+            let (service, target, archive) = (app.clone(), version.clone(), bytes.clone());
+            let svc_outcome = tauri::async_runtime::spawn_blocking(move || {
                 upgrade_service_to(&service, &target, Some(&archive))
             })
             .await
-            .map_err(|error| error.to_string())?
-            .map_err(|error| format!("本机服务升级失败，App 未更新：{error}"))?;
+            .map_err(|error| (error.to_string(), Vec::new(), false))?
+            .map_err(|error| (format!("本机服务升级失败，App 未更新：{error}"), Vec::new(), false))?;
+            if let Some(ahead_ver) = svc_outcome.ahead_version() {
+                service_replaced = true;
+                if let Err(err) = guard::mark_service_upgraded(&data_root, ahead_ver, INSTALL_VERSION) {
+                    updates.lock().service_upgraded_fallback = Some(ahead_ver.to_owned());
+                    return Err((
+                        format!("本机服务已升级至 v{ahead_ver}，但无法保存更新保护状态（{err}）；已停止安装 App，请修复数据目录写入权限后重试更新。"),
+                        Vec::new(),
+                        true,
+                    ));
+                }
+            }
             updates.lock().enter("app");
+            let app_err_note = if service_replaced {
+                "安装 App 失败（本机服务已升级到新版，已暂停新工作），可直接重试："
+            } else {
+                "安装 App 失败，可直接重试："
+            };
             update.install(bytes).map_err(|error| {
-                format!(
-                    "安装 App 失败（本机服务已升级到新版），可直接重试：{}",
-                    brief(&error.to_string())
-                )
+                (format!("{app_err_note}{}", brief(&error.to_string())), Vec::new(), true)
             })
         }
         .await;
+        heartbeat.stop();
         match outcome {
             Ok(()) => {
                 if let Some(dir) = marker_dir(&app) {
@@ -590,9 +658,13 @@ fn install(app: &AppHandle, mut update: Update) {
                 thread::sleep(RESTART_NOTE);
                 relaunch(&app);
             }
-            // Drop the cached update: its download URL was rewritten for the source that just
-            // failed, so retrying would hit the same one instead of re-checking.
-            Err(error) => updates.set(Phase::Failed(error), None),
+            Err((error, blockers, keep_pending)) => {
+                if !service_replaced {
+                    guard::clear(&data_root);
+                }
+                updates.lock().blockers = blockers;
+                updates.set(Phase::Failed(error), keep_pending.then_some(update));
+            }
         }
     });
 }
@@ -651,35 +723,6 @@ fn relaunch(app: &AppHandle) {
     app.restart();
 }
 
-/// Bring a uv-installed service up to `version` before the app that needs it is installed.
-fn upgrade_service_to(
-    app: &AppHandle,
-    version: &str,
-    archive: Option<&[u8]>,
-) -> Result<(), String> {
-    let dirs = service_dirs(app).ok_or("宿主目录检测尚未完成，请稍后重试")?;
-    let current = app
-        .path()
-        .app_data_dir()
-        .ok()
-        .and_then(|data| active_version(&data))
-        .or_else(|| installed_version(&dirs.tools.join("agentnave")));
-    let Some(installed) = current else {
-        return Ok(());
-    };
-    if parse(&installed) >= parse(version) {
-        return Ok(());
-    }
-    let uv = find_uv().ok_or("未找到 uv，请先安装 uv 或在终端运行升级命令")?;
-    // The same versioned layout as a manual upgrade, or hosts would keep the old active version.
-    let target = version_dirs(app, &dirs, version).ok_or("无法定位应用数据目录")?;
-    install_service_version(&uv, &target, version, archive)?;
-    cleanup::register(&target.tools.join("agentnave"));
-    write_active(app, version, &target)?;
-    app.state::<crate::Tray>().reader.refresh_hosts();
-    Ok(())
-}
-
 /// Each release's notes from the update manifest, newer than `current` up to `target`, newest
 /// first. The manifest carries `[{"version", "notes"}]` as JSON text; an older one only links to
 /// its release page, which is kept as `link`.
@@ -715,7 +758,18 @@ fn release_notes(body: Option<&str>, current: &str, target: &str) -> Value {
 /// service, and when the last check succeeded.
 pub fn status(app: &AppHandle) -> Value {
     let updates = app.try_state::<Updates>();
-    let (phase, upgrade, notes, step, download, started, retry, updated) = updates
+    let (
+        phase,
+        upgrade,
+        notes,
+        step,
+        download,
+        started,
+        retry,
+        updated,
+        blockers,
+        upgrade_blockers,
+    ) = updates
         .as_ref()
         .map(|updates| {
             let state = updates.lock();
@@ -732,6 +786,8 @@ pub fn status(app: &AppHandle) -> Value {
                     .as_ref()
                     .filter(|(_, at)| at.elapsed() < UPGRADED_NOTE)
                     .map(|(version, _)| version.clone()),
+                state.blockers.clone(),
+                state.upgrade_blockers.clone(),
             )
         })
         .unwrap_or_default();
@@ -756,13 +812,36 @@ pub fn status(app: &AppHandle) -> Value {
         }
         // A version and a step say the install failed there and can be retried as it is.
         Phase::Failed(error) => {
-            json!({"state": "failed", "version": retry, "error": error, "step": step})
+            let mut obj =
+                json!({"state": "failed", "version": retry, "error": error, "step": step});
+            if !blockers.is_empty() {
+                obj["blockers"] = json!(blockers);
+            }
+            obj
         }
     };
+    let guard_status = app
+        .try_state::<crate::Tray>()
+        .and_then(|tray| guard::read_active(tray.reader.root()))
+        .map(|g| g.to_status_value())
+        .or_else(|| {
+            app.try_state::<Updates>()
+                .and_then(|u| u.lock().service_upgraded_fallback.clone())
+                .map(|target| {
+                    json!({
+                        "state": "service_upgraded",
+                        "target_version": target,
+                        "app_version": INSTALL_VERSION,
+                        "message": format!("本机服务已升级至 v{target}，但更新保护状态未能落盘，已暂停新工作，请修复数据目录权限并重试更新。"),
+                    })
+                })
+        })
+        .unwrap_or(Value::Null);
     with_build_status(
         json!({
             "update": update,
-            "service": service_state(service_for_app(app), upgrade),
+            "service": service_state(service_for_app(app), upgrade, &upgrade_blockers),
+            "guard": guard_status,
             "last_checked": checked.map(rfc3339),
             // False when the last check, silent ones included, got no answer from any source.
             "check_answered": checked.is_none() || checked == answered,
@@ -784,30 +863,25 @@ fn with_build_status(mut status: Value, dogfood: Option<&str>) -> Value {
 }
 
 /// The outdated note combined with what a one-click upgrade is doing or did.
-fn service_state(mut service: Value, upgrade: Upgrade) -> Value {
+fn service_state(mut service: Value, upgrade: Upgrade, blockers: &[Blocker]) -> Value {
     match upgrade {
         Upgrade::Installing => service = json!({"state": "installing", "error": null}),
         Upgrade::Running => {
             let version = service.get("version").cloned().unwrap_or(Value::Null);
             service = json!({"state": "upgrading", "version": version, "error": null});
         }
-        Upgrade::Failed(error) => service = json!({"state": "failed", "error": error}),
+        Upgrade::Failed(error) => {
+            service = json!({"state": "failed", "error": error});
+            if !blockers.is_empty() {
+                service["blockers"] = json!(blockers);
+            }
+        }
         Upgrade::Done(at) if service.is_null() && at.elapsed() < UPGRADED_NOTE => {
             service = json!({"state": "done", "version": INSTALL_VERSION, "error": null});
         }
         _ => {}
     }
     service
-}
-
-/// UTC `YYYY-MM-DDTHH:MM:SSZ`.
-pub(crate) fn rfc3339(at: SystemTime) -> String {
-    let seconds = at
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs());
-    // The shared formatter, without its microseconds.
-    let iso = crate::time_format::iso(seconds as i64 * 1_000_000);
-    format!("{}Z", &iso[..19])
 }
 
 /// Install this release's service with uv.
@@ -826,29 +900,61 @@ pub fn upgrade_service(app: &AppHandle) {
 }
 
 fn finish_upgrade(app: &AppHandle) {
-    let outcome = (|| {
-        // The decision was made outside the claim; make it again now that this path owns the
-        // install, so a concurrent upgrade to the same or a newer version is left alone.
+    let mut blocked = Vec::new();
+    let outcome = (|| -> Result<(), String> {
+        let dirs = service_dirs(app).ok_or("宿主目录检测尚未完成，请刷新检测后重试")?;
         let current = app
             .path()
             .app_data_dir()
             .ok()
-            .and_then(|data| active_version(&data));
+            .and_then(|data| active_version(&data))
+            .or_else(|| installed_version(&dirs.tools.join("agentnave")));
         if !should_install(current.as_deref(), INSTALL_VERSION) {
             return Ok(());
         }
-        let dirs = service_dirs(app).ok_or("宿主目录检测尚未完成，请刷新检测后重试")?;
-        let uv = find_uv().ok_or("未找到 uv，请先安装 uv 后重试")?;
-        // Install beside the running service instead of over it; the active manifest then moves
-        // the hosts over, which takes effect when each host next starts its server.
-        let target = version_dirs(app, &dirs, INSTALL_VERSION).ok_or("无法定位应用数据目录")?;
-        install_service_version(&uv, &target, INSTALL_VERSION, None)?;
-        cleanup::register(&target.tools.join("agentnave"));
-        write_active(app, INSTALL_VERSION, &target)?;
-        app.state::<crate::Tray>().reader.refresh_hosts();
-        Ok(())
+        let data_root = app.state::<crate::Tray>().reader.root().to_path_buf();
+        let replacing = current.is_some();
+        let mut was_upgraded = false;
+        let mut heartbeat = if replacing {
+            let (guard_state, prev_upgraded) =
+                guard::enter_preflight(&data_root, INSTALL_VERSION, INSTALL_VERSION)?;
+            was_upgraded = prev_upgraded;
+            let mut hb = guard::GuardHeartbeat::start(data_root.clone());
+            let blockers = guard::preflight(app, &data_root, guard_state.started_ms);
+            if !blockers.is_empty() {
+                hb.stop();
+                if !was_upgraded {
+                    guard::clear(&data_root);
+                }
+                let summary = guard::blockers_summary(&blockers);
+                blocked = blockers;
+                return Err(summary);
+            }
+            Some(hb)
+        } else {
+            None
+        };
+        let result = (|| -> Result<(), String> {
+            let uv = find_uv().ok_or("未找到 uv，请先安装 uv 后重试")?;
+            let target = version_dirs(app, &dirs, INSTALL_VERSION).ok_or("无法定位应用数据目录")?;
+            install_service_version(&uv, &target, INSTALL_VERSION, None)?;
+            cleanup::register(&target.tools.join("agentnave"));
+            write_active(app, INSTALL_VERSION, &target)?;
+            app.state::<crate::Tray>().reader.refresh_hosts();
+            Ok(())
+        })();
+        if let Some(hb) = heartbeat.as_mut() {
+            hb.stop();
+        }
+        if replacing && !was_upgraded {
+            guard::clear(&data_root);
+        }
+        result
     })();
-    app.state::<Updates>().lock().upgrade = match outcome {
+    let updates = app.state::<Updates>();
+    let mut state = updates.lock();
+    state.upgrade_blockers = blocked;
+    state.upgrade = match outcome {
         Ok(()) => Upgrade::Done(Instant::now()),
         Err(error) => Upgrade::Failed(error),
     };
@@ -861,10 +967,6 @@ fn updater_proxy(app: &AppHandle) -> Option<tauri::Url> {
 #[cfg(test)]
 fn proxy_url(env: &std::collections::BTreeMap<String, String>) -> Option<tauri::Url> {
     crate::proxy::env_proxy_url(env)
-}
-
-pub fn service_command() -> String {
-    format!("uv tool install --force --python 3.12 \"git+{REPOSITORY}@v{VERSION}\"")
 }
 
 /// Claim before spawning, so POST returns immediately and progress is visible on the next GET.
@@ -888,97 +990,6 @@ pub fn install_service_now(app: &AppHandle) -> Value {
     let app = app.clone();
     thread::spawn(move || finish_upgrade(&app));
     json!({"ok": true, "message": "正在安装本机服务"})
-}
-
-fn run(uv: &Path, args: &[&str], dirs: &ToolDirs) -> Result<(), String> {
-    let mut command = Command::new(uv);
-    command.current_dir(crate::temp_dir::usable());
-    crate::temp_dir::strip_child_env(&mut command);
-    command
-        .args(args)
-        .envs(&dirs.network)
-        .env("HOME", &dirs.home)
-        .env("UV_TOOL_DIR", &dirs.tools)
-        .env("UV_TOOL_BIN_DIR", &dirs.bin)
-        .stdin(std::process::Stdio::null());
-    // Apps started from the Finder get a bare PATH; uv needs git to fetch the release.
-    #[cfg(not(windows))]
-    if let Some(dir) = uv.parent() {
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let mut dirs = vec![
-            dir.to_path_buf(),
-            PathBuf::from("/opt/homebrew/bin"),
-            PathBuf::from("/usr/local/bin"),
-        ];
-        dirs.extend(std::env::split_paths(&path));
-        if let Ok(joined) = std::env::join_paths(dirs) {
-            command.env("PATH", joined);
-        }
-    }
-    crate::process::hide_window(&mut command);
-    let output = output_within(command, SERVICE_TIMEOUT)?;
-    if output.status.success() {
-        return Ok(());
-    }
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let reason = stderr
-        .lines()
-        .rev()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("uv 返回失败");
-    Err(reason.chars().take(200).collect())
-}
-
-/// `Command::output` bounded by `limit`, stopping the process tree before returning.
-fn output_within(command: Command, limit: Duration) -> Result<std::process::Output, String> {
-    crate::process::output(command, limit).map_err(|error| match error {
-        crate::process::OutputError::Timeout => format!(
-            "超过 {} 分钟没有完成，请检查网络后重试",
-            limit.as_secs() / 60
-        ),
-        crate::process::OutputError::Reader => "uv 进程读取失败".to_owned(),
-        crate::process::OutputError::Io(error) => error.to_string(),
-    })
-}
-
-pub(crate) fn parse(version: &str) -> Vec<u64> {
-    version
-        .split_once('+')
-        .map_or(version, |(base, _)| base)
-        .split('.')
-        .map(|part| part.parse().unwrap_or(0))
-        .collect()
-}
-
-/// Put the service upgrade command on the clipboard.
-pub fn copy_service_command(app: &AppHandle) {
-    let Some(command) = service_for_app(app)["command"].as_str().map(str::to_owned) else {
-        return;
-    };
-    #[cfg(target_os = "macos")]
-    let program = "pbcopy";
-    #[cfg(windows)]
-    let program = "clip";
-    #[cfg(any(target_os = "macos", windows))]
-    {
-        let mut cmd = std::process::Command::new(program);
-        cmd.current_dir(crate::temp_dir::usable())
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        crate::temp_dir::apply_to_command(&mut cmd);
-        crate::process::hide_window(&mut cmd);
-        if let Ok(mut child) = cmd.spawn() {
-            use std::io::Write;
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(command.as_bytes());
-            }
-            let _ = child.wait();
-        }
-    }
-    #[cfg(not(any(target_os = "macos", windows)))]
-    let _ = command;
 }
 
 #[cfg(test)]

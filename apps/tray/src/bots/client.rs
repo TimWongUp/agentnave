@@ -58,6 +58,8 @@ pub(crate) struct RoomRuntime {
     committed_seats: HashSet<String>,
     #[serde(skip)]
     cancel_pending: bool,
+    #[serde(skip)]
+    cancel_epoch: u64,
 }
 
 impl RoomRuntime {
@@ -74,6 +76,7 @@ impl RoomRuntime {
             committed_seats: HashSet::new(),
             starting: false,
             cancel_pending: false,
+            cancel_epoch: 0,
         }
     }
 }
@@ -486,7 +489,7 @@ pub fn shutdown(app: &AppHandle) {
 }
 
 impl BotRuntime {
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub(crate) fn with_launcher(launcher: PathBuf) -> Self {
         let rt = Self::default();
         *rt.inner
@@ -494,6 +497,11 @@ impl BotRuntime {
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = Some(launcher);
         rt
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drain_once_for_test(&self, root: &Path, room_id: &str) -> Option<String> {
+        self.inner.drain_until_running(root, None, None, room_id)
     }
 
     #[cfg(test)]
@@ -586,6 +594,140 @@ impl BotRuntime {
             .unwrap_or_else(|p| p.into_inner())
             .get(bot)
             .cloned()
+    }
+
+    pub(crate) fn update_preflight_blockers(&self) -> Vec<crate::update::Blocker> {
+        let mut blockers = Vec::new();
+        {
+            let rooms = self.inner.rooms.lock().unwrap_or_else(|p| p.into_inner());
+            for room in rooms.values() {
+                if !room.pending_prompts.is_empty() {
+                    blockers.push(crate::update::Blocker {
+                        kind: "room_prompt".to_owned(),
+                        source: format!("room:{}", room.room_id),
+                        summary: format!(
+                            "Bot 房间 {} 有 {} 条待答审批或提问",
+                            room.room_id,
+                            room.pending_prompts.len()
+                        ),
+                        action: "请在房间中先答复审批或提问，或点击取消".to_owned(),
+                    });
+                }
+                if !room.queued_messages.is_empty() {
+                    blockers.push(crate::update::Blocker {
+                        kind: "room_queue".to_owned(),
+                        source: format!("room:{}", room.room_id),
+                        summary: format!(
+                            "Bot 房间 {} 有 {} 条排队消息",
+                            room.room_id,
+                            room.queued_messages.len()
+                        ),
+                        action: "请等待排队消息处理完成，或点击取消队列".to_owned(),
+                    });
+                }
+                if room.running || room.starting || room.active_round_id.is_some() {
+                    blockers.push(crate::update::Blocker {
+                        kind: "room_running".to_owned(),
+                        source: format!("room:{}", room.room_id),
+                        summary: format!("Bot 房间 {} 正在运行中", room.room_id),
+                        action: "请等待本轮回答完成，或点击取消".to_owned(),
+                    });
+                }
+            }
+        }
+        {
+            let jobs = self
+                .inner
+                .import_jobs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            for job in jobs.values() {
+                if !matches!(job.status.as_str(), "completed" | "failed" | "cancelled") {
+                    blockers.push(crate::update::Blocker {
+                        kind: "bot_import".to_owned(),
+                        source: format!("bot:{}", job.bot),
+                        summary: format!("Bot {} 正在导入记忆", job.bot),
+                        action: "请等待记忆导入完成，或取消导入任务".to_owned(),
+                    });
+                }
+            }
+        }
+        let spawning = !self
+            .inner
+            .in_flight_spawns
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty();
+        if spawning {
+            blockers.push(crate::update::Blocker {
+                kind: "tray_service_unverified".to_owned(),
+                source: "tray-private-service".to_owned(),
+                summary: "托盘本地私有服务通道正在启动，状态尚未确认".to_owned(),
+                action: "请稍候片刻确认无未结任务后再重试更新".to_owned(),
+            });
+            return blockers;
+        }
+        let live_client = self
+            .inner
+            .client
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .filter(|client| client.is_alive())
+            .cloned();
+        let Some(client) = live_client else {
+            return blockers;
+        };
+        match client.call_tool("list_invocations", json!({}), Duration::from_secs(5)) {
+            Ok(listed) => {
+                let safe = listed["restart_safe"].as_bool().unwrap_or(false);
+                let unsettled = listed["invocations"].as_array().is_some_and(|items| {
+                    items.iter().any(|item| {
+                        item["status"].as_str() == Some("running")
+                            || item["result_read"].as_bool() != Some(true)
+                    })
+                });
+                if !safe || unsettled {
+                    let reported = listed["blockers"].as_array().cloned().unwrap_or_default();
+                    if reported.is_empty() {
+                        blockers.push(crate::update::Blocker {
+                            kind: "tray_service_busy".to_owned(),
+                            source: "tray-private-service".to_owned(),
+                            summary: "托盘私有服务通道仍有未结任务或未收结果".to_owned(),
+                            action: "请在房间或记忆页等待结束、收取结果或取消后再重试更新"
+                                .to_owned(),
+                        });
+                    } else if blockers.is_empty() {
+                        for item in reported {
+                            blockers.push(crate::update::Blocker {
+                                kind: item["kind"]
+                                    .as_str()
+                                    .unwrap_or("tray_service_busy")
+                                    .to_owned(),
+                                source: "tray-private-service".to_owned(),
+                                summary: item["summary"]
+                                    .as_str()
+                                    .unwrap_or("托盘私有服务仍有未结工作")
+                                    .to_owned(),
+                                action: item["action"]
+                                    .as_str()
+                                    .unwrap_or("请先完成答复、收取或取消后再重试更新")
+                                    .to_owned(),
+                            });
+                        }
+                    }
+                }
+            }
+            Err(_) => {
+                blockers.push(crate::update::Blocker {
+                    kind: "tray_service_unverified".to_owned(),
+                    source: "tray-private-service".to_owned(),
+                    summary: "无法核实托盘私有服务通道的当前状态".to_owned(),
+                    action: "请确认房间与导入任务已收尾或取消后再重试更新".to_owned(),
+                });
+            }
+        }
+        blockers
     }
 
     pub(crate) fn clear_import_job(&self, bot: &str) {
@@ -810,6 +952,7 @@ impl BotRuntime {
                 .entry(room_id.to_owned())
                 .or_insert_with(|| RoomRuntime::new(room_id));
             room.queued_messages.clear();
+            room.cancel_epoch = room.cancel_epoch.wrapping_add(1);
             let starting = room.starting;
             if starting && room.active_round_id.is_none() {
                 room.cancel_pending = true;
@@ -1241,15 +1384,30 @@ impl BotRuntimeInner {
         Ok((group_id, round_id, snapshot))
     }
 
-    fn take_next_queued(&self, room_id: &str) -> Option<(QueuedMessage, Option<String>)> {
+    fn take_next_queued(
+        &self,
+        root: &Path,
+        room_id: &str,
+    ) -> Option<(QueuedMessage, Option<String>, u64)> {
         let mut rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
         let room = rooms.get_mut(room_id)?;
         if room.active_round_id.is_some() || room.starting || room.queued_messages.is_empty() {
             return None;
         }
+        if crate::update::is_service_upgraded(root) {
+            room.last_error = Some(
+                "本机服务已升级但 App 尚未完成更新，已暂停继续发送排队消息；请完成更新或取消队列"
+                    .to_owned(),
+            );
+            return None;
+        }
         room.starting = true;
         room.cancel_pending = false;
-        Some((room.queued_messages.remove(0), room.conversation_id.clone()))
+        Some((
+            room.queued_messages.remove(0),
+            room.conversation_id.clone(),
+            room.cancel_epoch,
+        ))
     }
 
     fn drain_until_running(
@@ -1260,20 +1418,50 @@ impl BotRuntimeInner {
         room_id: &str,
     ) -> Option<String> {
         while !self.stopping.load(Ordering::SeqCst) {
-            let (msg, cid) = self.take_next_queued(room_id)?;
-            if let Ok((_, Some(rid), runtime)) = self.start_round(
+            let (msg, cid, epoch) = self.take_next_queued(root, room_id)?;
+            match self.start_round(
                 root,
                 app_data,
                 tool_dirs,
                 room_id,
                 &msg.prompt,
-                msg.mentions,
+                msg.mentions.clone(),
                 msg.all_members,
                 msg.is_winding_down,
                 cid.as_deref(),
-            ) && runtime.running
-            {
-                return Some(rid);
+            ) {
+                Ok((_, Some(rid), runtime)) if runtime.running => return Some(rid),
+                Ok(_) => {}
+                Err(err) => {
+                    let cancelled = {
+                        let rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
+                        rooms
+                            .get(room_id)
+                            .is_some_and(|room| room.cancel_epoch != epoch)
+                    };
+                    if cancelled {
+                        return None;
+                    }
+                    if err.contains("本机服务已升级") {
+                        let mut rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
+                        if let Some(room) = rooms.get_mut(room_id)
+                            && room.cancel_epoch == epoch
+                        {
+                            room.queued_messages.insert(0, msg);
+                        }
+                        return None;
+                    }
+                    // Timeout or disconnect has unknown server outcome: never re-enqueue to avoid
+                    // duplicate execution, and stop draining for now while keeping later queued items.
+                    if err.contains("超时")
+                        || err.contains("连接已断开")
+                        || err.contains("输入通道已关闭")
+                    {
+                        return None;
+                    }
+                    // Permanent error is visible on `room.last_error`; do not re-enqueue so later
+                    // valid queued messages and updates are never wedged.
+                }
             }
         }
         None

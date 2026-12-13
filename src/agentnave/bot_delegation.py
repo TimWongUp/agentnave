@@ -343,6 +343,12 @@ class BotDelegationCoordinator:
         manager = self._conversations.manager
         if spec is None or node is None or spec.depth >= MAX_DELEGATION_DEPTH:
             raise SidecarError(403, "dispatch_not_authorized", "This run cannot dispatch")
+        from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
+
+        try:
+            ensure_new_work_allowed(self._root, action="发起下级派活")
+        except UpdateGuardError as exc:
+            raise SidecarError(409, "update_in_progress", str(exc)) from exc
         parent_id = binding.invocation_id
         cancel_event = manager.cancel_event_of(parent_id)
         parent_request = manager.request_of(parent_id)

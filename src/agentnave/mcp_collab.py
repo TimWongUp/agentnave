@@ -58,6 +58,13 @@ async def send_to_agent(
         manager_session_id = host_session_id(runtime.HOST)
     if not manager_session_id or not manager_session_id.strip():
         raise ToolError("send_to_agent requires manager_session_id.")
+    if mode in ("queue", "steer"):
+        from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
+
+        try:
+            ensure_new_work_allowed(_conversations(ctx).root, action="发送新的排队或引导消息")
+        except UpdateGuardError as exc:
+            raise ToolError(str(exc)) from exc
     try:
         result = await _conversations(ctx).collab.send_to_agent(
             invocation_id=invocation_id,

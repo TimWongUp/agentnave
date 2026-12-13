@@ -115,26 +115,29 @@ fn command_timeout_reaps_descendants_holding_output_pipes() {
 #[test]
 fn service_state_follows_the_upgrade() {
     let outdated = json!({"state": "outdated", "version": "0.1.0", "error": null, "command": "uv"});
-    assert_eq!(service_state(outdated.clone(), Upgrade::Idle), outdated);
     assert_eq!(
-        service_state(outdated.clone(), Upgrade::Running),
+        service_state(outdated.clone(), Upgrade::Idle, &[]),
+        outdated
+    );
+    assert_eq!(
+        service_state(outdated.clone(), Upgrade::Running, &[]),
         json!({"state": "upgrading", "version": "0.1.0", "error": null})
     );
-    let failed = service_state(outdated, Upgrade::Failed("uv 返回失败".into()));
+    let failed = service_state(outdated, Upgrade::Failed("uv 返回失败".into()), &[]);
     assert_eq!(
         (failed["state"].as_str(), failed["error"].as_str()),
         (Some("failed"), Some("uv 返回失败"))
     );
     assert_eq!(
-        service_state(Value::Null, Upgrade::Done(Instant::now()))["state"],
+        service_state(Value::Null, Upgrade::Done(Instant::now()), &[])["state"],
         "done"
     );
     assert_eq!(
-        service_state(Value::Null, Upgrade::Failed("x".into())),
+        service_state(Value::Null, Upgrade::Failed("x".into()), &[]),
         json!({"state":"failed", "error":"x"})
     );
     assert_eq!(
-        service_state(Value::Null, Upgrade::Installing)["state"],
+        service_state(Value::Null, Upgrade::Installing, &[])["state"],
         "installing"
     );
 }
@@ -313,4 +316,208 @@ fn github_is_tried_before_the_mirrors() {
         endpoints.iter().skip(1).all(|(prefix, _)| prefix.is_some()),
         "{urls:?}"
     );
+}
+
+#[test]
+fn guard_draining_blocks_and_stale_does_not_lock_permanently() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    assert!(guard::read_active(root).is_none());
+
+    let (active, was_upgraded) = guard::enter_preflight(root, "1.20.0", "1.19.0").unwrap();
+    assert!(!was_upgraded);
+    assert_eq!(active.state, "draining");
+    assert!(guard::blocking_message(root).is_some());
+
+    // Stale draining timestamp is ignored so crashes cannot lock permanently.
+    assert!(guard::read_active_at(root, active.updated_ms + 130_000).is_none());
+
+    // Dead PID in draining is also ignored.
+    let mut dead = active.clone();
+    dead.pid = Some(999_999_999);
+    fs::write(
+        root.join(guard::GUARD_FILENAME),
+        serde_json::to_vec(&dead).unwrap(),
+    )
+    .unwrap();
+    assert!(guard::read_active(root).is_none());
+
+    guard::clear(root);
+    assert!(guard::read_active(root).is_none());
+}
+
+#[test]
+fn guard_service_upgraded_persists_across_restart_until_matched_or_reverted() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let upgraded = guard::mark_service_upgraded(root, "1.20.0", "1.19.0").unwrap();
+    assert!(upgraded.is_service_upgraded());
+
+    // Restart with old App while service is still ahead: keep protection active.
+    let kept = guard::reconcile_on_startup(root, "1.19.0", Some("1.20.0"));
+    assert!(kept.as_ref().is_some_and(|g| g.is_service_upgraded()));
+    assert!(guard::blocking_message(root).is_some());
+
+    // Retrying preflight while already service_upgraded must not downgrade state to draining.
+    let (rechecked, was_upgraded) = guard::enter_preflight(root, "1.20.0", "1.19.0").unwrap();
+    assert!(was_upgraded);
+    assert!(rechecked.is_service_upgraded());
+
+    // Restart after App catches up: guard clears automatically.
+    assert!(guard::reconcile_on_startup(root, "1.20.0", Some("1.20.0")).is_none());
+    assert!(guard::read_active(root).is_none());
+
+    // If service was manually rolled back so it is no longer ahead, startup clears guard too.
+    guard::mark_service_upgraded(root, "1.20.0", "1.19.0").unwrap();
+    assert!(guard::reconcile_on_startup(root, "1.19.0", Some("1.19.0")).is_none());
+    assert!(guard::read_active(root).is_none());
+}
+
+#[test]
+fn preflight_connections_handles_first_install_stale_idle_busy_and_unverified() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let now = guard::now_ms();
+
+    // First install / no connections directory: immediately clean.
+    assert!(guard::preflight_connections(root, now, Duration::from_millis(50)).is_empty());
+
+    let conns = root.join("connections");
+    fs::create_dir_all(&conns).unwrap();
+    let pid = std::process::id();
+
+    // Ended connection and dead-PID stale connection are ignored.
+    fs::write(
+        conns.join(format!("{pid}-ended.json")),
+        json!({"version": 1, "host": "claude", "ended_ms": now}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        conns.join("999999999-dead.json"),
+        json!({"version": 1, "host": "codex"}).to_string(),
+    )
+    .unwrap();
+    assert!(guard::preflight_connections(root, now, Duration::from_millis(50)).is_empty());
+
+    // Verified idle connection checked after guard started -> clean.
+    fs::write(
+        conns.join(format!("{pid}-idle.json")),
+        json!({
+            "version": 1,
+            "host": "codex",
+            "activity": {
+                "verified": true,
+                "restart_safe": true,
+                "in_flight": 0,
+                "blockers": [],
+                "checked_ms": now + 10
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert!(guard::preflight_connections(root, now, Duration::from_millis(50)).is_empty());
+
+    // Busy connection with unread results -> returns structured blocker.
+    fs::write(
+        conns.join(format!("{pid}-busy.json")),
+        json!({
+            "version": 1,
+            "host": "claude",
+            "activity": {
+                "verified": true,
+                "restart_safe": false,
+                "in_flight": 0,
+                "blockers": [{"kind": "unread_result", "count": 1, "summary": "1 条未收结果", "action": "请先收取结果"}],
+                "checked_ms": now + 10
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let busy = guard::preflight_connections(root, now, Duration::from_millis(50));
+    assert_eq!(busy.len(), 1);
+    assert_eq!(busy[0].kind, "unread_result");
+    assert_eq!(busy[0].source, "claude");
+
+    // Legacy / unupgraded host connection without activity -> unverified_host blocker.
+    fs::remove_file(conns.join(format!("{pid}-busy.json"))).unwrap();
+    fs::write(
+        conns.join(format!("{pid}-legacy.json")),
+        json!({"version": 1, "host": "pi"}).to_string(),
+    )
+    .unwrap();
+    let legacy = guard::preflight_connections(root, now, Duration::from_millis(50));
+    assert_eq!(legacy.len(), 1);
+    assert_eq!(legacy[0].kind, "unverified_host");
+    assert_eq!(legacy[0].source, "pi");
+}
+
+#[test]
+fn service_classification_epoch_advance_and_symlink_preflight() {
+    assert_eq!(
+        classify_service_state(None, "1.20.0", "1.19.0"),
+        Some(ServiceUpgradeOutcome::NotInstalled)
+    );
+    assert_eq!(
+        classify_service_state(Some("1.20.0"), "1.20.0", "1.19.0"),
+        Some(ServiceUpgradeOutcome::AlreadyAhead("1.20.0".into()))
+    );
+    assert_eq!(
+        classify_service_state(Some("1.19.0"), "1.19.0", "1.19.0"),
+        Some(ServiceUpgradeOutcome::AlreadyMatched)
+    );
+    assert_eq!(
+        classify_service_state(Some("1.19.0"), "1.20.0", "1.19.0"),
+        None
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (g1, _) = guard::enter_preflight(root, "1.20.0", "1.19.0").unwrap();
+    let epoch2 = guard::advance_epoch(root).unwrap();
+    assert!(epoch2 > g1.started_ms);
+    assert_eq!(
+        guard::preflight_error_blocker("boom").kind,
+        "preflight_error"
+    );
+
+    #[cfg(unix)]
+    {
+        let real_root = dir.path().join("real");
+        let link_root = dir.path().join("link");
+        fs::create_dir_all(&real_root).unwrap();
+        std::os::unix::fs::symlink(&real_root, &link_root).unwrap();
+        let err = guard::enter_preflight(&link_root, "1.20.0", "1.19.0").unwrap_err();
+        assert!(err.contains("符号链接"), "{err}");
+        let blockers = guard::preflight_connections(&link_root, epoch2, Duration::from_millis(10));
+        assert_eq!(blockers.len(), 1);
+        assert_eq!(blockers[0].kind, "invalid_data_root");
+    }
+}
+
+#[test]
+fn heartbeat_concurrency_never_reverts_epoch_upgraded_or_clear() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (g1, _) = guard::enter_preflight(root, "1.20.0", "1.19.0").unwrap();
+    let mut hb =
+        guard::GuardHeartbeat::start_with_interval(root.to_path_buf(), Duration::from_millis(5));
+    thread::sleep(Duration::from_millis(20));
+
+    let epoch2 = guard::advance_epoch(root).unwrap();
+    assert!(epoch2 > g1.started_ms);
+    thread::sleep(Duration::from_millis(20));
+    let after_epoch = guard::read_active(root).unwrap();
+    assert!(after_epoch.started_ms >= epoch2);
+
+    guard::mark_service_upgraded(root, "1.20.0", "1.19.0").unwrap();
+    thread::sleep(Duration::from_millis(20));
+    let after_upgrade = guard::read_active(root).unwrap();
+    assert!(after_upgrade.is_service_upgraded());
+
+    hb.stop();
+    guard::clear(root);
+    thread::sleep(Duration::from_millis(20));
+    assert!(guard::read_active(root).is_none());
 }
