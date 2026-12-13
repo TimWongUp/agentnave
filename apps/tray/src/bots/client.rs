@@ -100,6 +100,7 @@ impl Drop for EphemeralProbe<'_> {
 type PendingReplies = Arc<Mutex<HashMap<u64, mpsc::Sender<Result<Value, String>>>>>;
 
 struct McpClient {
+    launcher: PathBuf,
     next_id: AtomicU64,
     writer: Mutex<Option<ChildStdin>>,
     pending: PendingReplies,
@@ -133,6 +134,7 @@ impl McpClient {
 
         let pending: PendingReplies = Arc::new(Mutex::new(HashMap::new()));
         let client = Arc::new(Self {
+            launcher: launcher.to_path_buf(),
             next_id: AtomicU64::new(1),
             writer: Mutex::new(Some(stdin)),
             pending: Arc::clone(&pending),
@@ -452,6 +454,15 @@ impl BotRuntime {
     }
 
     #[cfg(all(test, unix))]
+    pub(crate) fn set_launcher(&self, launcher: PathBuf) {
+        *self
+            .inner
+            .launcher_override
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(launcher);
+    }
+
+    #[cfg(all(test, unix))]
     pub(crate) fn set_probe_timeout(&self, timeout: Duration) {
         *self
             .inner
@@ -725,16 +736,17 @@ impl BotRuntime {
                         probe_timeout,
                         &mut blockers,
                     );
-                    // Re-check after cold probe: if a shared client started or appeared
-                    // concurrently during the probe, defer instead of assuming quiescence.
-                    if blockers.is_empty() && self.shared_channel_active() {
-                        blockers.push(crate::update::Blocker {
-                            kind: "tray_service_busy".to_owned(),
-                            source: "tray-private-service".to_owned(),
-                            summary: "探测期间托盘私有服务通道已启动或有新任务进入".to_owned(),
-                            action: "请等待当前任务完成后再重试".to_owned(),
-                        });
-                    }
+                }
+                // Re-check for BOTH update preflight and cold probe: if a shared client started
+                // or appeared between the initial check and `live_client == None`, defer instead
+                // of assuming quiescence.
+                if blockers.is_empty() && self.shared_channel_active() {
+                    blockers.push(crate::update::Blocker {
+                        kind: "tray_service_busy".to_owned(),
+                        source: "tray-private-service".to_owned(),
+                        summary: "探测期间托盘私有服务通道已启动或有新任务进入".to_owned(),
+                        action: "请等待当前任务完成后再重试".to_owned(),
+                    });
                 }
             }
         }
@@ -889,6 +901,45 @@ impl BotRuntime {
 }
 
 impl BotRuntimeInner {
+    fn desired_launcher(
+        &self,
+        app_data: Option<&Path>,
+        tool_dirs: Option<&ToolDirs>,
+    ) -> Result<PathBuf, String> {
+        let override_path = self
+            .launcher_override
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        match override_path {
+            Some(path) => Ok(path),
+            None => resolve_launcher(app_data, tool_dirs),
+        }
+    }
+
+    fn has_active_import_job(&self) -> bool {
+        self.import_jobs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .any(|job| {
+                !matches!(
+                    job.status.as_str(),
+                    "done" | "completed" | "failed" | "cancelled"
+                )
+            })
+    }
+
+    fn is_client_stale_and_idle(&self, client: &McpClient, wanted: Option<&Path>) -> bool {
+        wanted.is_some_and(|path| client.launcher != path)
+            && !self.has_active_import_job()
+            && client
+                .pending
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_empty()
+    }
+
     fn get_client(
         &self,
         root: &Path,
@@ -898,6 +949,7 @@ impl BotRuntimeInner {
         if crate::PREVIEW {
             return Err("预览版只读：不会启动本地服务通道".into());
         }
+        let wanted = self.desired_launcher(app_data, tool_dirs).ok();
         {
             let guard = self.client.lock().unwrap_or_else(|p| p.into_inner());
             if self.stopping.load(Ordering::SeqCst) {
@@ -905,6 +957,7 @@ impl BotRuntimeInner {
             }
             if let Some(existing) = guard.as_ref()
                 && existing.is_alive()
+                && !self.is_client_stale_and_idle(existing, wanted.as_deref())
             {
                 return Ok(Arc::clone(existing));
             }
@@ -912,20 +965,22 @@ impl BotRuntimeInner {
 
         // Serialize cold starts without blocking `shutdown_now()` (which never locks `spawn_lock`).
         let _spawn_guard = self.spawn_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let dead_client = {
+        let wanted = self.desired_launcher(app_data, tool_dirs).ok();
+        let dead_or_stale = {
             let mut guard = self.client.lock().unwrap_or_else(|p| p.into_inner());
             if self.stopping.load(Ordering::SeqCst) {
                 return Err("应用正在退出".into());
             }
             if let Some(existing) = guard.as_ref()
                 && existing.is_alive()
+                && !self.is_client_stale_and_idle(existing, wanted.as_deref())
             {
                 return Ok(Arc::clone(existing));
             }
             guard.take()
         };
-        if let Some(dead) = dead_client {
-            dead.shutdown();
+        if let Some(old) = dead_or_stale {
+            old.shutdown();
         }
 
         // Register cold-start activity BEFORE `resolve_launcher` / `spawn_process` so preflight
@@ -933,15 +988,7 @@ impl BotRuntimeInner {
         self.starting_spawns.fetch_add(1, Ordering::SeqCst);
         let _starting = StartingSpawnGuard(&self.starting_spawns);
 
-        let override_path = self
-            .launcher_override
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        let launcher = match override_path {
-            Some(path) => path,
-            None => resolve_launcher(app_data, tool_dirs)?,
-        };
+        let launcher = self.desired_launcher(app_data, tool_dirs)?;
         let spawned = McpClient::spawn_process(&launcher, root)?;
         {
             let mut in_flight = self

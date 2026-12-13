@@ -106,7 +106,11 @@ fn percent_encode(text: &str) -> String {
 
 fn update_blocks_new_work(method: &str, path: &str) -> bool {
     let route = path.split_once('?').map_or(path, |(r, _)| r);
-    method == "POST" && matches!(route, "/app/bots/memory/import" | "/app/accounts/login")
+    method == "POST"
+        && matches!(
+            route,
+            "/app/bots/memory/import" | "/app/bots/memory/save-profile" | "/app/accounts/login"
+        )
 }
 
 fn preview_refuses(preview: bool, method: &str, path: &str) -> bool {

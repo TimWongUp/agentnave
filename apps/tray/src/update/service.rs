@@ -60,6 +60,7 @@ pub(crate) fn upgrade_service_to(
     install_service_version(&uv, &target, version, archive)?;
     cleanup::register(&target.tools.join("agentnave"));
     write_active(app, version, &target)?;
+    app.state::<crate::bots::BotRuntime>().recycle_idle_client();
     app.state::<crate::Tray>().reader.refresh_hosts();
     Ok(ServiceUpgradeOutcome::Upgraded(version.to_owned()))
 }

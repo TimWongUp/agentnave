@@ -2758,5 +2758,41 @@ log(f"eof_clean_exit:{{os.getpid()}}")
     assert_eq!(save_after_recycle.status, 200);
     assert!(runtime.has_live_shared_client());
 
+    // D1(2): Even without calling `recycle_idle_client()`, when the active launcher path switches
+    // externally while the shared client is idle, the next RPC transparently reconnects to the
+    // new launcher (different PID).
+    let fake_mcp_v2 = temp.path().join("fake_lifecycle_mcp_v2.py");
+    fs::copy(temp.path().join("fake_lifecycle_mcp.py"), &fake_mcp_v2).unwrap();
+    fs::set_permissions(&fake_mcp_v2, fs::Permissions::from_mode(0o755)).unwrap();
+    let inits_before = fs::read_to_string(&log_file)
+        .unwrap()
+        .lines()
+        .filter(|l| l.starts_with("init:"))
+        .count();
+    runtime.set_launcher(fake_mcp_v2);
+    let save_after_switch = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/memory/save-profile",
+        Some("1"),
+        json!({
+            "bot": "bound",
+            "profile": "after-external-switch",
+            "expected_profile_sha": "sha-same-pid"
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    assert_eq!(save_after_switch.status, 200);
+    let inits_after = fs::read_to_string(&log_file)
+        .unwrap()
+        .lines()
+        .filter(|l| l.starts_with("init:"))
+        .count();
+    assert!(
+        inits_after > inits_before,
+        "idle shared client must switch to the new active launcher path"
+    );
+
     runtime.shutdown_now();
 }
