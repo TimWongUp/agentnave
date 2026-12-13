@@ -2081,3 +2081,469 @@ async def test_batch_auto_matched_specialist_falls_back_on_same_seat_without_rer
             },
         )
         assert not waited.is_error, waited.content
+
+
+def _setup_d2_two_account_specialist_env(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    seat_access: str = "write",
+    include_legacy_bot: bool = False,
+) -> tuple[Path, Path, Path]:
+    """Configure a specialist with a two-candidate seat (clean-1/sonnet -> clean-2/haiku)."""
+    trace_file = _install_fake_claude(tmp_path, monkeypatch)
+    orig_1 = tmp_path / "orig-1"
+    orig_2 = tmp_path / "orig-2"
+    clean_1 = tmp_path / "clean-1"
+    clean_2 = tmp_path / "clean-2"
+    for p in (orig_1, orig_2, clean_1, clean_2):
+        p.mkdir(parents=True, exist_ok=True)
+
+    bots: list[dict[str, Any]] = [
+        {"id": "video", "name": "视频专家", "description": "剪辑视频"},
+    ]
+    if include_legacy_bot:
+        bots.append(
+            {
+                "id": "legacy-video",
+                "name": "旧视频专家",
+                "description": "旧绑定视频处理",
+                "provider": "claude",
+                "account": "clean-1",
+                "model": "sonnet",
+            }
+        )
+
+    data_dir, work_dir = _setup_data_env(
+        tmp_path,
+        monkeypatch,
+        host=Host(name="codex", source="env"),
+        bots=bots,
+        seats=[
+            {
+                "id": "w-seat",
+                "kind": "worker" if seat_access == "write" else "explorer",
+                "role": "执行" if seat_access == "write" else "只读排查",
+                "description": "通用任务",
+                "access": seat_access,
+                "difficulty": "easy",
+                "provider": "claude",
+                "account": "orig-1",
+                "model": "sonnet",
+                "fallbacks": [
+                    {"provider": "claude", "account": "orig-2", "model": "haiku"},
+                ],
+            },
+            {
+                "id": "other-seat",
+                "kind": "custom",
+                "role": "备选工位",
+                "description": "另一工位",
+                "access": seat_access,
+                "difficulty": "hard",
+                "provider": "claude",
+                "account": "orig-2",
+                "model": "opus",
+            },
+        ],
+        orchestration_preset="decision",
+        accounts=[
+            {
+                "id": "orig-1",
+                "provider": "claude",
+                "label": "Orig 1",
+                "dir": str(orig_1),
+                "managed": True,
+                "shares": None,
+            },
+            {
+                "id": "orig-2",
+                "provider": "claude",
+                "label": "Orig 2",
+                "dir": str(orig_2),
+                "managed": True,
+                "shares": None,
+            },
+            {
+                "id": "clean-1",
+                "provider": "claude",
+                "label": "Clean 1",
+                "dir": str(clean_1),
+                "managed": True,
+                "kind": "clean",
+                "shares": "orig-1",
+            },
+            {
+                "id": "clean-2",
+                "provider": "claude",
+                "label": "Clean 2",
+                "dir": str(clean_2),
+                "managed": True,
+                "kind": "clean",
+                "shares": "orig-2",
+            },
+        ],
+    )
+    (data_dir / "settings.json").write_text(
+        json.dumps({"version": 1, "max_running": 8, "account_concurrency": {"claude": 1}}),
+        encoding="utf-8",
+    )
+    return data_dir, work_dir, trace_file
+
+
+@pytest.mark.asyncio
+async def test_single_task_auto_specialist_falls_back_when_candidate_fills_or_cools_during_decision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D-2 gap 1: single-task auto-hit and pointed auto-seat fall back on same seat without
+    re-running decision or misreporting recommend_seat."""
+    from agentnave import account_limits, provider_health
+
+    data_dir, work_dir, trace_file = _setup_d2_two_account_specialist_env(
+        tmp_path, monkeypatch, seat_access="read"
+    )
+    held_claims: list[account_limits.AccountSlotClaim] = []
+    stage = {"mode": "fill_primary"}
+
+    def choose_video(_key: str, q: Choice) -> ChoiceAnswer:
+        pick = (
+            "bot:video@w-seat"
+            if "bot:video@w-seat" in q.options
+            else ("w-seat" if "w-seat" in q.options else next(iter(q.options)))
+        )
+        if stage["mode"] == "fill_primary":
+            held_claims.append(account_limits.acquire_slot("claude", "clean-1"))
+        elif stage["mode"] == "cool_primary":
+            provider_health.record(data_dir, "claude", "quota", "sonnet", account="clean-1")
+        elif stage["mode"] == "fill_all":
+            held_claims.append(account_limits.acquire_slot("claude", "clean-1"))
+            held_claims.append(account_limits.acquire_slot("claude", "clean-2"))
+        return ChoiceAnswer(choice=pick)
+
+    fake_client = _FakeDecisionClient(choose_video)
+    _patch_decision_client(monkeypatch, fake_client)
+
+    try:
+        async with Client(mcp) as client:
+            # 1) Single-task auto-hit (seat="auto", bot omitted): primary fills during decision.
+            res1 = await client.call_tool(
+                "start_agent",
+                {
+                    "tasks": [{"prompt": "剪辑视频 1", "seat": "auto", "access": "read"}],
+                    "cwd": str(work_dir),
+                    "manager_session_id": "boss-d2-single-1",
+                },
+            )
+            assert not res1.is_error, res1.content
+            p1 = _payload(res1.structured_content)
+            assert p1["bot"] == "video"
+            assert p1["seat"] == "w-seat"
+            assert p1["account"] == "clean-2"
+            assert p1["model"] == "haiku"
+            assert p1.get("seat_fallback") is not None
+            rec1 = _payload(p1["recommendation"])
+            assert rec1["account"] == "clean-2"
+            assert rec1["model"] == "haiku"
+            assert len(fake_client.requests) == 1
+            await client.call_tool(
+                "wait",
+                {
+                    "ids": [p1["invocation_id"]],
+                    "wait_seconds": 270,
+                    "manager_session_id": "boss-d2-single-1",
+                },
+            )
+            while held_claims:
+                held_claims.pop().release()
+
+            # 2) Single-task pointed bot + seat="auto": primary enters cooldown during decision.
+            stage["mode"] = "cool_primary"
+            res2 = await client.call_tool(
+                "start_agent",
+                {
+                    "tasks": [
+                        {"bot": "video", "prompt": "剪辑视频 2", "seat": "auto", "access": "read"}
+                    ],
+                    "cwd": str(work_dir),
+                    "manager_session_id": "boss-d2-single-2",
+                },
+            )
+            assert not res2.is_error, res2.content
+            p2 = _payload(res2.structured_content)
+            assert p2["bot"] == "video"
+            assert p2["seat"] == "w-seat"
+            assert p2["account"] == "clean-2"
+            assert p2["model"] == "haiku"
+            assert p2.get("seat_fallback") is not None
+            rec2 = _payload(p2["recommendation"])
+            assert rec2["account"] == "clean-2"
+            assert rec2["model"] == "haiku"
+            assert len(fake_client.requests) == 2
+            await client.call_tool(
+                "wait",
+                {
+                    "ids": [p2["invocation_id"]],
+                    "wait_seconds": 270,
+                    "manager_session_id": "boss-d2-single-2",
+                },
+            )
+
+            # 3) Exhausted: both candidates unavailable during decision -> clean error, no recommend_seat hint.
+            provider_health.clear(data_dir, "claude")
+            stage["mode"] = "fill_all"
+            res3 = await client.call_tool(
+                "start_agent",
+                {
+                    "tasks": [{"prompt": "剪辑视频 3", "seat": "auto", "access": "read"}],
+                    "cwd": str(work_dir),
+                    "manager_session_id": "boss-d2-single-3",
+                },
+            )
+            assert res3.is_error
+            assert "w-seat" in str(res3.content)
+            assert "recommend_seat" not in str(res3.content)
+            assert len(fake_client.requests) == 3
+
+        traces = _read_traces(trace_file)
+        assert len(traces) == 2
+        assert all(Path(t["config_dir"]).name == "clean-2" for t in traces)
+    finally:
+        while held_claims:
+            held_claims.pop().release()
+
+
+@pytest.mark.asyncio
+async def test_specialist_capacity_race_between_verify_and_acquire_slot_reselects_without_leak(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D-2 gap 2: concurrent AccountCapacityError after verify_bot_pinned_target reselects on
+    same seat via with_reselection for both single and batch, with zero leaked channels/leases
+    and exact launch count."""
+    from agentnave import account_limits
+    from agentnave import conversations as conversations_mod
+
+    _data_dir, work_dir, trace_file = _setup_d2_two_account_specialist_env(
+        tmp_path, monkeypatch, seat_access="write"
+    )
+    # Initialize git repo so isolation={} exercises acquire_task_isolation -> check_account too.
+    subprocess.run(["git", "init", "-q"], cwd=work_dir, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=work_dir, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=work_dir, check=True)
+    (work_dir / "README.md").write_text("init\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=work_dir, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=work_dir, check=True)
+
+    def choose_video(_key: str, q: Choice) -> ChoiceAnswer:
+        pick = next(opt for opt in q.options if opt == "bot:video@w-seat")
+        race_armed["armed"] = True
+        return ChoiceAnswer(choice=pick)
+
+    fake_client = _FakeDecisionClient(choose_video)
+    _patch_decision_client(monkeypatch, fake_client)
+
+    real_full_accounts = account_limits.full_accounts
+    real_acquire_slot = conversations_mod.acquire_slot
+    real_check_account = conversations_mod.check_account
+    stolen: list[account_limits.AccountSlotClaim] = []
+    capacity_events: list[tuple[str, str, str | None]] = []
+    race_armed = {"armed": False}
+
+    def raced_full_accounts(candidates: Any) -> dict[tuple[str, str | None], int]:
+        found = real_full_accounts(candidates)
+        if race_armed["armed"] and not stolen and ("claude", "clean-1") in list(candidates):
+            # Steal clean-1's only slot right after verify_bot_pinned_target's snapshot.
+            stolen.append(account_limits.acquire_slot("claude", "clean-1"))
+            race_armed["armed"] = False
+        return found
+
+    def traced_acquire_slot(provider: str, account: str | None) -> account_limits.AccountSlotClaim:
+        try:
+            claim = real_acquire_slot(provider, account)
+        except account_limits.AccountCapacityError:
+            capacity_events.append(("acquire_slot", provider, account))
+            raise
+        capacity_events.append(("acquired", provider, account))
+        return claim
+
+    def traced_check_account(provider: str, account: str | None) -> None:
+        try:
+            real_check_account(provider, account)
+        except account_limits.AccountCapacityError:
+            capacity_events.append(("check_account", provider, account))
+            raise
+
+    monkeypatch.setattr(account_limits, "full_accounts", raced_full_accounts)
+    monkeypatch.setattr(conversations_mod, "acquire_slot", traced_acquire_slot)
+    monkeypatch.setattr(conversations_mod, "check_account", traced_check_account)
+
+    try:
+        async with Client(mcp) as client:
+            # 1) Single task without isolation: races into start_task -> acquire_slot.
+            res1 = await client.call_tool(
+                "start_agent",
+                {
+                    "tasks": [{"prompt": "剪辑竞态 1", "seat": "auto", "access": "write"}],
+                    "cwd": str(work_dir),
+                    "manager_session_id": "boss-d2-race-1",
+                },
+            )
+            assert not res1.is_error, res1.content
+            p1 = _payload(res1.structured_content)
+            assert p1["seat"] == "w-seat"
+            assert p1["account"] == "clean-2"
+            assert p1["model"] == "haiku"
+            assert p1.get("seat_fallback") is not None
+            assert ("acquire_slot", "claude", "clean-1") in capacity_events
+            assert ("acquired", "claude", "clean-2") in capacity_events
+            assert len(fake_client.requests) == 1
+            await client.call_tool(
+                "wait",
+                {
+                    "ids": [p1["invocation_id"]],
+                    "wait_seconds": 270,
+                    "manager_session_id": "boss-d2-race-1",
+                },
+            )
+            while stolen:
+                stolen.pop().release()
+
+            # 2) Batch item with isolation={}: races into acquire_task_isolation -> check_account.
+            res2 = await client.call_tool(
+                "start_agent",
+                {
+                    "tasks": [
+                        {
+                            "prompt": "剪辑隔离竞态 2",
+                            "access": "write",
+                            "isolation": {},
+                        },
+                        {
+                            "prompt": "剪辑隔离竞态 3",
+                            "access": "write",
+                        },
+                    ],
+                    "cwd": str(work_dir),
+                    "manager_session_id": "boss-d2-race-2",
+                },
+            )
+            assert not res2.is_error, res2.content
+            batch_items = cast(list[dict[str, Any]], _payload(res2.structured_content)["results"])
+            assert batch_items[0]["account"] == "clean-2"
+            assert batch_items[0]["model"] == "haiku"
+            assert batch_items[0].get("isolation") is not None
+            assert batch_items[0].get("seat_fallback") is not None
+            # Second item cannot use clean-1 (still stolen) or clean-2 (if still running) or succeeds once clean-2 frees;
+            # either way decision model was called only once for the batch (2 total calls).
+            assert ("check_account", "claude", "clean-1") in capacity_events
+            assert len(fake_client.requests) == 2
+            ids_to_wait = [
+                item["invocation_id"] for item in batch_items if item.get("invocation_id")
+            ]
+            if ids_to_wait:
+                await client.call_tool(
+                    "wait",
+                    {
+                        "ids": ids_to_wait,
+                        "wait_seconds": 270,
+                        "manager_session_id": "boss-d2-race-2",
+                    },
+                )
+
+        traces = _read_traces(trace_file)
+        assert len(traces) == 1 + len(ids_to_wait)
+        assert all(Path(t["config_dir"]).name == "clean-2" for t in traces)
+    finally:
+        while stolen:
+            stolen.pop().release()
+
+
+@pytest.mark.asyncio
+async def test_pinned_start_bot_and_legacy_binding_never_fallback_on_capacity_race(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D-2 negative invariants: pinned start_bot, legacy binding, and read-only seat access
+    never silently fall back or escalate."""
+    from agentnave import account_limits
+
+    _data_dir, work_dir, trace_file = _setup_d2_two_account_specialist_env(
+        tmp_path, monkeypatch, seat_access="read", include_legacy_bot=True
+    )
+    real_full_accounts = account_limits.full_accounts
+    stolen: list[account_limits.AccountSlotClaim] = []
+    race_armed = {"armed": True}
+
+    def raced_full_accounts(candidates: Any) -> dict[tuple[str, str | None], int]:
+        found = real_full_accounts(candidates)
+        if race_armed["armed"] and not stolen and ("claude", "clean-1") in list(candidates):
+            stolen.append(account_limits.acquire_slot("claude", "clean-1"))
+            race_armed["armed"] = False
+        return found
+
+    monkeypatch.setattr(account_limits, "full_accounts", raced_full_accounts)
+
+    try:
+        async with Client(mcp) as client:
+            # 1) Direct start_bot with pinned recommendation fails on capacity race, never falls back to clean-2.
+            pinned_res = await client.call_tool(
+                "start_bot",
+                {
+                    "bot": "video",
+                    "seat": "w-seat",
+                    "provider": "claude",
+                    "account": "clean-1",
+                    "model": "sonnet",
+                    "prompt": "固定推荐不可切换",
+                    "cwd": str(work_dir),
+                    "access": "read",
+                    "manager_session_id": "boss-d2-neg-1",
+                },
+            )
+            assert pinned_res.is_error
+            assert "concurrency limit" in str(pinned_res.content) or "allows 1" in str(
+                pinned_res.content
+            )
+            while stolen:
+                stolen.pop().release()
+
+            # 2) Legacy-bound bot without seat fails on capacity race, never switches.
+            race_armed["armed"] = True
+            legacy_res = await client.call_tool(
+                "start_bot",
+                {
+                    "bot": "legacy-video",
+                    "prompt": "旧绑定不可切换",
+                    "cwd": str(work_dir),
+                    "access": "read",
+                    "manager_session_id": "boss-d2-neg-2",
+                },
+            )
+            assert legacy_res.is_error
+            assert "concurrency limit" in str(legacy_res.content) or "allows 1" in str(
+                legacy_res.content
+            )
+            while stolen:
+                stolen.pop().release()
+
+            # 3) Read-only seat rejects write access even when fallback exists.
+            ro_res = await client.call_tool(
+                "start_agent",
+                {
+                    "tasks": [
+                        {
+                            "bot": "video",
+                            "seat": "w-seat",
+                            "prompt": "不可越权写入",
+                            "access": "write",
+                        }
+                    ],
+                    "cwd": str(work_dir),
+                    "manager_session_id": "boss-d2-neg-3",
+                },
+            )
+            assert ro_res.is_error
+            assert "read-only" in str(ro_res.content).lower()
+
+        assert _read_traces(trace_file) == []
+    finally:
+        while stolen:
+            stolen.pop().release()

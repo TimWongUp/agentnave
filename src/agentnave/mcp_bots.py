@@ -27,6 +27,7 @@ from agentnave.bot_memory import (
 from agentnave.bot_seats import (
     SpecialistTarget,
     resolve_bot_execution_target,
+    specialist_selectable_choices,
     verify_bot_pinned_target,
     verify_bot_seat_access,
 )
@@ -53,6 +54,7 @@ from agentnave.host import tray_private_client
 from agentnave.mcp_gather import point_at_wait, wait_for_handles
 from agentnave.mcp_isolated import IsolationInput
 from agentnave.mcp_payloads import TaskStartPayload
+from agentnave.mcp_reselect import with_reselection
 from agentnave.mcp_runtime import (
     ManagerModel,
     ManagerSessionId,
@@ -509,6 +511,7 @@ async def _launch_bot_task(
     forward_mode: ForwardMode = "auto",
     board_keys: list[str] | None = None,
     authorized_refs: list[str] | None = None,
+    propagate_capacity_error: bool = False,
 ) -> TaskStartPayload:
     conversations = _conversations(ctx)
     manager = _manager(ctx)
@@ -580,6 +583,8 @@ async def _launch_bot_task(
     except ToolError:
         raise
     except AccountCapacityError as exc:
+        if propagate_capacity_error:
+            raise
         raise ToolError(str(exc)) from exc
     except ValueError as exc:
         raise invocation_request_error(target.provider, exc) from exc
@@ -598,6 +603,87 @@ async def _launch_bot_task(
     if target.seat_fallback is not None:
         payload["seat_fallback"] = target.seat_fallback
     return payload
+
+
+async def _launch_bot_with_reselection(
+    ctx: Context[Runtime],
+    bot: BotConfig,
+    *,
+    seat: str | None,
+    prompt: str,
+    cwd: str | None,
+    title: str | None,
+    session_id: str | None,
+    access: Literal["read", "write"],
+    manager_session_id: str | None,
+    manager_model: str | None,
+    include_general: bool,
+    provider: ProviderName | None = None,
+    account: str | None = None,
+    model: str | None = None,
+    effort: str | None = None,
+    allow_seat_fallback: bool = False,
+    tray_import: bool = False,
+    bot_memory_mode: BotMemoryMode = "auto",
+    keep_warm: bool = True,
+    boss_bot: bool = False,
+    isolation: IsolationInput | None = None,
+    earlier_writers: list[Path] | None = None,
+    forward: ForwardSpecs | None = None,
+    forward_mode: ForwardMode = "auto",
+    board_keys: list[str] | None = None,
+    authorized_refs: list[str] | None = None,
+) -> TaskStartPayload:
+    """Resolve and launch a specialist, reselecting on the same seat only if a slot races full."""
+    conversations = _conversations(ctx)
+    pinned = any(item is not None for item in (provider, account, model, effort))
+    can_fallback = (
+        (allow_seat_fallback and bool(seat))
+        if pinned
+        else (session_id is None and bool(seat) and not tray_import)
+    )
+    choices = specialist_selectable_choices(seat, conversations.host, allow_fallback=can_fallback)
+
+    async def _launch_once() -> TaskStartPayload:
+        target = _resolve_execution_target(
+            conversations,
+            bot,
+            seat=seat,
+            session_id=session_id,
+            manager_session_id=manager_session_id,
+            access=access,
+            tray_import=tray_import,
+            provider=provider,
+            account=account,
+            model=model,
+            effort=effort,
+            allow_seat_fallback=allow_seat_fallback and bool(seat),
+        )
+        return await _launch_bot_task(
+            ctx,
+            bot,
+            target,
+            prompt=prompt,
+            cwd=cwd,
+            title=title,
+            session_id=session_id,
+            access=access,
+            manager_session_id=manager_session_id,
+            manager_model=manager_model,
+            include_general=include_general,
+            bot_memory_mode=bot_memory_mode,
+            keep_warm=keep_warm,
+            boss_bot=boss_bot,
+            isolation=isolation,
+            earlier_writers=earlier_writers,
+            forward=forward,
+            forward_mode=forward_mode,
+            board_keys=board_keys,
+            authorized_refs=authorized_refs,
+            propagate_capacity_error=True,
+        )
+
+    return await with_reselection(_launch_once, choices)
 
 
 async def start_bot(
@@ -695,23 +781,11 @@ async def start_bot(
     if (refusal := meetings_only_refusal("start_bot")) is not None:
         raise ToolError(refusal)
     config = _resolve_specialist(bot, conversations.root)
-    target = _resolve_execution_target(
-        conversations,
-        config,
-        seat=seat,
-        session_id=session_id,
-        manager_session_id=manager_session_id,
-        access=access,
-        provider=provider,
-        account=account,
-        model=model,
-        effort=effort,
-    )
     include_general = general_memory_authorized(conversations.host, conversations.root)
-    payload = await _launch_bot_task(
+    payload = await _launch_bot_with_reselection(
         ctx,
         config,
-        target,
+        seat=seat,
         prompt=prompt,
         cwd=cwd,
         title=title,
@@ -720,6 +794,10 @@ async def start_bot(
         manager_session_id=manager_session_id,
         manager_model=manager_model,
         include_general=include_general,
+        provider=provider,
+        account=account,
+        model=model,
+        effort=effort,
         boss_bot=True,
     )
     if handle := payload.get("invocation_id"):

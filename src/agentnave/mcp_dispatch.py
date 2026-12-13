@@ -22,8 +22,7 @@ from agentnave import mcp_runtime as runtime
 from agentnave.bots import general_memory_authorized, resolve_bot_identifier
 from agentnave.conversations_store import normalize_role
 from agentnave.mcp_bots import (
-    _launch_bot_task,  # pyright: ignore[reportPrivateUsage]
-    _resolve_execution_target,  # pyright: ignore[reportPrivateUsage]
+    _launch_bot_with_reselection,  # pyright: ignore[reportPrivateUsage]
     _resolve_specialist,  # pyright: ignore[reportPrivateUsage]
 )
 from agentnave.mcp_gather import point_at_wait, wait_for_handles
@@ -248,47 +247,31 @@ async def _launch_specialist_from_dispatch(
     conversations = _conversations(ctx)
     config = _resolve_specialist(bot_identifier, conversations.root)
     effective_access: Literal["read", "write"] = task.access or "read"
-    if (
+    pinned = (
         recommendation is not None
         and recommendation.provider is not None
         and recommendation.account is not None
         and recommendation.model is not None
-    ):
-        target = _resolve_execution_target(
-            conversations,
-            config,
-            seat=recommendation.seat or None,
-            session_id=None,
-            manager_session_id=dispatch.manager_session_id,
-            access=effective_access,
-            provider=recommendation.provider,
-            account=recommendation.account,
-            model=recommendation.model,
-            effort=recommendation.effort,
-            allow_seat_fallback=allow_seat_fallback and bool(recommendation.seat),
-        )
-    else:
-        target = _resolve_execution_target(
-            conversations,
-            config,
-            seat=seat,
-            session_id=None,
-            manager_session_id=dispatch.manager_session_id,
-            access=effective_access,
-        )
+    )
+    target_seat = (recommendation.seat or None) if pinned and recommendation is not None else seat
     include_general = general_memory_authorized(conversations.host, conversations.root)
-    return await _launch_bot_task(
+    return await _launch_bot_with_reselection(
         ctx,
         config,
-        target,
+        seat=target_seat,
         prompt=task.prompt,
         cwd=task.cwd or dispatch.cwd,
         title=dispatch.title if dispatch.title is not None else _title_from_prompt(task.prompt),
         session_id=None,
-        access=task.access or "read",
+        access=effective_access,
         manager_session_id=dispatch.manager_session_id,
         manager_model=dispatch.manager_model,
         include_general=include_general,
+        provider=recommendation.provider if pinned and recommendation is not None else None,
+        account=recommendation.account if pinned and recommendation is not None else None,
+        model=recommendation.model if pinned and recommendation is not None else None,
+        effort=recommendation.effort if pinned and recommendation is not None else None,
+        allow_seat_fallback=allow_seat_fallback and bool(target_seat),
         boss_bot=True,
         isolation=task.isolation,
         earlier_writers=dispatch.earlier_writers,
@@ -349,6 +332,7 @@ async def _start_one(
             bot_identifier=config.id,
             seat=requested,
             recommendation=recommendation,
+            allow_seat_fallback=recommendation is not None and bool(recommendation.seat),
         )
         if recommendation is not None:
             payload["recommendation"] = recommendation_payload(recommendation, payload)
@@ -374,6 +358,7 @@ async def _start_one(
                 bot_identifier=recommendation.bot,
                 seat=recommendation.seat or None,
                 recommendation=recommendation,
+                allow_seat_fallback=bool(recommendation.seat),
             )
             payload["recommendation"] = recommendation_payload(recommendation, payload)
             return payload
