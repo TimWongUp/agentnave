@@ -17,8 +17,8 @@
   const MAX_CANDIDATES = 4;
   const ROLE_MAX = 40;
   // The CLIs T3 orchestration can be on for: supported by both and recognised inside T3 Code
-  // (mirrors T3_BOSSES in rules.rs). A saved grok or pi from before is dropped on load.
-  const T3_BOSSES = ["claude", "codex", "antigravity", "codebuddy"];
+  // (mirrors T3_BOSSES in rules.rs). A saved grok from before is dropped on load.
+  const T3_BOSSES = ["claude", "codex", "antigravity", "codebuddy", "pi"];
 
   let saved = null; // { document | null, error | null, t3: { detected, instances } }
   let baseline = null; // Normalized editor state of saved.document; blank while nothing was ever saved.

@@ -284,3 +284,65 @@ fn memory_permissions_only_remove_entries_agentnave_added() {
         json!(["~/.agentnave-memory/"])
     );
 }
+
+#[test]
+#[cfg(unix)]
+fn linked_claude_account_settings_shares_real_file_while_external_symlink_stays_blocked() {
+    let (_temp, mut hosts) = fixture();
+    let home = hosts.context.home.clone();
+    let data = hosts.context.data.clone();
+    let mem_root = home.join(".agentnave-memory");
+    save(&mem_root.join("profile.md"), "- [stated] test\n");
+    executable_file(
+        &hosts.context.search[0].join("claude"),
+        "#!/bin/sh\nexit 0\n",
+    );
+
+    let real_settings = home.join(".claude/settings.json");
+    save(&real_settings, r#"{"model":"opus"}"#);
+    let account = crate::accounts::create(&data, &home, "个人").unwrap();
+    let linked_settings = account.dir.join("settings.json");
+    std::os::unix::fs::symlink(&real_settings, &linked_settings).unwrap();
+    hosts.refresh();
+
+    // Connect only the linked account so its enabled switch must merge onto ~/.claude/settings.json.
+    let personal_id = hosts
+        .registry()
+        .into_iter()
+        .find(|h| h.root.path == account.dir)
+        .unwrap()
+        .id;
+    hosts
+        .action("connect", &json!({"id": personal_id}))
+        .unwrap();
+
+    let saved_apps = json!({ "claude": false, personal_id: true });
+    assert!(
+        hosts
+            .sync_memory_permissions(&[], &[], &saved_apps)
+            .is_empty()
+    );
+    assert!(linked_settings.is_symlink());
+    let updated: Value =
+        serde_json::from_str(&fs::read_to_string(&real_settings).unwrap()).unwrap();
+    assert_eq!(
+        updated["permissions"]["additionalDirectories"],
+        json!([mem_root.display().to_string()])
+    );
+
+    // A symlink to an external file outside registered accounts is still rejected with symlink_path.
+    let external = home.join("external-settings.json");
+    save(&external, r#"{"keep":true}"#);
+    fs::remove_file(&linked_settings).unwrap();
+    std::os::unix::fs::symlink(&external, &linked_settings).unwrap();
+    let failures = hosts.sync_memory_permissions(&[], &[], &saved_apps);
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(
+        failures[0]["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("symlink_path:"),
+        "{failures:?}"
+    );
+    assert_eq!(fs::read_to_string(&external).unwrap(), r#"{"keep":true}"#);
+}

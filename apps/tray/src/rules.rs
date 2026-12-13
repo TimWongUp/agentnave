@@ -24,12 +24,12 @@ const CUSTOM_LIMIT: usize = 8000;
 
 /// The CLIs T3 orchestration can be switched on for (ADR-0121): the ones both T3 Code and
 /// AgentNave support that AgentNave recognises inside T3 (`detect_t3_mode`) — claudeAgent, codex,
-/// antigravity and acpRegistry's CodeBuddy. Mirrored by `T3_BOSS_IDS` in
+/// antigravity, acpRegistry's CodeBuddy and pi. Mirrored by `T3_BOSS_IDS` in
 /// `src/agentnave/t3_seats.py`.
-pub const T3_BOSSES: [&str; 4] = ["claude", "codex", "antigravity", "codebuddy"];
+pub const T3_BOSSES: [&str; 5] = ["claude", "codex", "antigravity", "codebuddy", "pi"];
 /// Once listed, now only meeting seats and T3 child agents inside T3: still accepted in a saved
 /// choice, and ignored.
-pub const LEGACY_T3_BOSSES: [&str; 2] = ["grok", "pi"];
+pub const LEGACY_T3_BOSSES: [&str; 1] = ["grok"];
 
 /// Each preset's rules text, for the settings page and the custom editor's starting text.
 pub fn presets(document: &Value) -> Value {
