@@ -5,7 +5,7 @@
 
 mod guard;
 mod service;
-pub(crate) use guard::{Blocker, is_service_upgraded};
+pub(crate) use guard::Blocker;
 pub(crate) use service::*;
 pub use service::{copy_service_command, service_command};
 

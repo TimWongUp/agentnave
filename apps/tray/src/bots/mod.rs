@@ -18,6 +18,10 @@ pub use client::{BotRuntime, shutdown};
 pub(crate) use request::request;
 
 pub(crate) const STEWARD_BOT_ID: &str = "steward";
+/// The answer to a page or caller still reaching for the tray's Bot rooms, steward or tuning
+/// terminal (ADR-0153): chats live in the host; old rooms are history only.
+pub(crate) const RETIRED: &str =
+    "托盘内的 Bot 房间、总管与调教终端已移除：请回到宿主聊天窗口交代工作，旧房间只能查看历史";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

@@ -206,10 +206,6 @@ pub(crate) fn blocking_message(root: &Path) -> Option<String> {
     read_active(root).map(|guard| guard.blocking_message())
 }
 
-pub(crate) fn is_service_upgraded(root: &Path) -> bool {
-    read_active(root).is_some_and(|guard| guard.is_service_upgraded())
-}
-
 fn symlink_error() -> String {
     "数据目录或更新保护文件为符号链接，已拒绝越界读写；请将 AGENTNAVE_DATA_DIR 指向真实目录（非符号链接）后再更新".into()
 }

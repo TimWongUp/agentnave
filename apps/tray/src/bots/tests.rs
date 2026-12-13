@@ -1,4 +1,4 @@
-use super::client::{BotRuntime, RoomRuntime, apply_round_update};
+use super::client::BotRuntime;
 use super::request::{RequestContext, request_with};
 use super::store::{self, IMPORT_EXPORT_PROMPT};
 use serde_json::{Value, json};
@@ -53,8 +53,6 @@ fn test_ctx<'a>(root: &'a Path, home: &Path, runtime: &'a BotRuntime) -> Request
         app_data: None,
         tool_dirs: None,
         runtime,
-        terminals: None,
-        reader: None,
         models_override: Some(json!({
             "claude": [{"id": "sonnet", "label": "Sonnet"}],
             "codex": [{"id": "o3", "label": "o3"}],
@@ -321,200 +319,6 @@ fn symlink_bot_dir_is_rejected_and_never_deleted() {
 }
 
 #[test]
-fn bot_rooms_crud_cascades_on_bot_delete_and_backfills_conversation_id() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("data");
-    let home = temp.path().join("home");
-    seed_clean_accounts(&root, &home);
-    let runtime = BotRuntime::default();
-    let ctx = test_ctx(&root, &home, &runtime);
-
-    for (id, provider, account, model) in [
-        ("alpha", "claude", "a1", "sonnet"),
-        ("beta", "codex", "a2", "o3"),
-    ] {
-        let resp = request_with(
-            &ctx,
-            "POST",
-            "/app/bots/save",
-            Some("1"),
-            json!({
-                "id": id,
-                "description": format!("Bot {id}"),
-                "provider": provider,
-                "account": account,
-                "model": model
-            })
-            .to_string()
-            .as_bytes(),
-        );
-        assert_eq!(resp.status, 200);
-    }
-
-    // Unknown bot in room must be rejected.
-    let bad_room = request_with(
-        &ctx,
-        "POST",
-        "/app/bots/rooms/save",
-        Some("1"),
-        json!({
-            "id": "r-bad",
-            "kind": "direct",
-            "title": "Bad",
-            "bots": ["ghost"]
-        })
-        .to_string()
-        .as_bytes(),
-    );
-    assert_eq!(bad_room.status, 400);
-
-    // Save direct room and group room.
-    let resp = request_with(
-        &ctx,
-        "POST",
-        "/app/bots/rooms/save",
-        Some("1"),
-        json!({
-            "id": "dm-alpha",
-            "kind": "direct",
-            "title": "单聊 Alpha",
-            "bots": ["alpha"]
-        })
-        .to_string()
-        .as_bytes(),
-    );
-    assert_eq!(resp.status, 200);
-
-    let resp = request_with(
-        &ctx,
-        "POST",
-        "/app/bots/rooms/save",
-        Some("1"),
-        json!({
-            "id": "team-room",
-            "kind": "group",
-            "title": "团队群",
-            "bots": ["alpha", "beta"],
-            "lead_bot": "alpha",
-            "cwd": home,
-            "access": "write"
-        })
-        .to_string()
-        .as_bytes(),
-    );
-    assert_eq!(resp.status, 200);
-
-    // Seed agentnave.db with bot-room conversations and verify latest matching conversation_id backfill.
-    let db = crate::db::create(&root);
-    let alpha_dir = home.join(".agentnave-bots").join("alpha");
-    let beta_dir = home.join(".agentnave-bots").join("beta");
-    let seats_old = json!([
-        {
-            "id": "alpha",
-            "room_id": "team-room",
-            "provider": "claude",
-            "account": "a1",
-            "provider_options": {"model": "sonnet"},
-            "cwd": home,
-            "access": "write",
-            "bot_dir": alpha_dir
-        }
-    ])
-    .to_string();
-    let seats_new = json!([
-        {
-            "id": "alpha",
-            "room_id": "team-room",
-            "provider": "claude",
-            "account": "a1",
-            "provider_options": {"model": "sonnet"},
-            "cwd": home,
-            "access": "write",
-            "bot_dir": alpha_dir
-        },
-        {
-            "id": "beta",
-            "room_id": "team-room",
-            "provider": "codex",
-            "account": "a2",
-            "provider_options": {"model": "o3"},
-            "cwd": home,
-            "access": "write",
-            "bot_dir": beta_dir
-        }
-    ])
-    .to_string();
-    db.execute(
-        "INSERT INTO conversations (id, kind, title, created, host, host_source, review, isolated, seats, sessions, rev) \
-         VALUES ('conv-old', 'show', '团队群', '2026-12-01T00:00:00Z', 'bot-room', 'unknown', 0, 0, ?1, '{}', 1)",
-        [&seats_old],
-    )
-    .unwrap();
-    db.execute(
-        "INSERT INTO conversations (id, kind, title, created, host, host_source, review, isolated, seats, sessions, rev) \
-         VALUES ('conv-new', 'show', '团队群', '2026-12-02T00:00:00Z', 'bot-room', 'unknown', 0, 0, ?1, '{}', 1)",
-        [&seats_new],
-    )
-    .unwrap();
-
-    let state = parse_body(&request_with(&ctx, "GET", "/app/bots", None, b""));
-    assert_eq!(state["rooms"].as_array().unwrap().len(), 2);
-    let team = state["rooms"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["id"] == "team-room")
-        .unwrap();
-    assert_eq!(team["conversation_id"], "conv-new");
-    // Rooms have no read/write setting since ADR-0152: an `access` field is ignored, never saved.
-    assert!(team.get("access").is_none());
-    let rooms_file: Value =
-        serde_json::from_slice(&fs::read(root.join("bot-rooms.json")).unwrap()).unwrap();
-    assert!(
-        rooms_file["rooms"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|room| room.get("access").is_none())
-    );
-    let dm = state["rooms"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["id"] == "dm-alpha")
-        .unwrap();
-    assert!(dm["conversation_id"].is_null());
-
-    // Delete `alpha`: `dm-alpha` is removed, `team-room` keeps `beta` and clears `lead_bot`.
-    let del = request_with(
-        &ctx,
-        "POST",
-        "/app/bots/delete",
-        Some("1"),
-        json!({ "id": "alpha" }).to_string().as_bytes(),
-    );
-    assert_eq!(del.status, 200);
-    let state = parse_body(&request_with(&ctx, "GET", "/app/bots", None, b""));
-    let rooms = state["rooms"].as_array().unwrap();
-    assert_eq!(rooms.len(), 1);
-    assert_eq!(rooms[0]["id"], "team-room");
-    assert_eq!(rooms[0]["bots"], json!(["beta"]));
-    assert!(rooms[0]["lead_bot"].is_null());
-
-    // Delete `beta`: `team-room` becomes empty and is removed.
-    let del_beta = request_with(
-        &ctx,
-        "POST",
-        "/app/bots/delete",
-        Some("1"),
-        json!({ "id": "beta" }).to_string().as_bytes(),
-    );
-    assert_eq!(del_beta.status, 200);
-    let state = parse_body(&request_with(&ctx, "GET", "/app/bots", None, b""));
-    assert_eq!(state["rooms"], json!([]));
-}
-
-#[test]
 fn memory_overview_and_recall_read_the_bots_own_memory() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("data");
@@ -612,91 +416,9 @@ fn memory_overview_and_recall_read_the_bots_own_memory() {
     assert_eq!(rust.len(), 1);
 }
 
-#[test]
-fn commitment_lock_never_regresses_working_back_to_reading() {
-    let mut room = RoomRuntime::new("team");
-
-    // Step 1: running with no output/progress/prompts -> reading
-    apply_round_update(
-        &mut room,
-        &json!({
-            "round_id": "r1",
-            "status": "running",
-            "seats": [
-                { "seat_id": "alpha", "status": "running", "invocation_id": "inv-1" },
-                { "seat_id": "beta", "status": "pending" }
-            ]
-        }),
-    );
-    assert_eq!(room.seat_stages.get("alpha").unwrap(), "reading");
-    assert_eq!(room.seat_stages.get("beta").unwrap(), "reading");
-    assert!(room.pending_prompts.is_empty());
-
-    // Step 2: alpha emits pending prompt -> committed to working, pending_prompts captured
-    apply_round_update(
-        &mut room,
-        &json!({
-            "round_id": "r1",
-            "status": "running",
-            "seats": [
-                {
-                    "seat_id": "alpha",
-                    "status": "running",
-                    "invocation_id": "inv-1",
-                    "prompts": [{
-                        "prompt_id": "p1",
-                        "kind": "permission",
-                        "tool_name": "Bash",
-                        "tool_input": "git status",
-                        "status": "pending"
-                    }]
-                },
-                { "seat_id": "beta", "status": "running" }
-            ]
-        }),
-    );
-    assert_eq!(room.seat_stages.get("alpha").unwrap(), "working");
-    assert_eq!(room.seat_stages.get("beta").unwrap(), "reading");
-    assert_eq!(room.pending_prompts.len(), 1);
-    assert_eq!(room.pending_prompts[0].invocation_id, "inv-1");
-    assert_eq!(room.pending_prompts[0].prompt_id, "p1");
-    assert_eq!(room.pending_prompts[0].seat_id, "alpha");
-
-    // Step 3: prompt answered, next poll returns running without output or prompts -> alpha MUST stay working!
-    apply_round_update(
-        &mut room,
-        &json!({
-            "round_id": "r1",
-            "status": "running",
-            "seats": [
-                { "seat_id": "alpha", "status": "running", "invocation_id": "inv-1" },
-                { "seat_id": "beta", "status": "succeeded", "skipped": true }
-            ]
-        }),
-    );
-    assert_eq!(room.seat_stages.get("alpha").unwrap(), "working");
-    assert_eq!(room.seat_stages.get("beta").unwrap(), "skipped");
-    assert!(room.pending_prompts.is_empty());
-
-    // Step 4: round ends
-    apply_round_update(
-        &mut room,
-        &json!({
-            "round_id": "r1",
-            "status": "finished",
-            "seats": [
-                { "seat_id": "alpha", "status": "succeeded", "output": "done" },
-                { "seat_id": "beta", "status": "succeeded", "skipped": true }
-            ]
-        }),
-    );
-    assert_eq!(room.seat_stages.get("alpha").unwrap(), "done");
-    assert_eq!(room.seat_stages.get("beta").unwrap(), "skipped");
-}
-
 #[cfg(unix)]
 #[test]
-fn private_stdio_mcp_client_supports_concurrent_calls_queueing_prompts_and_clean_shutdown() {
+fn private_stdio_mcp_client_serves_memory_actions_refuses_rooms_and_shuts_down_cleanly() {
     use std::os::unix::fs::PermissionsExt;
 
     let temp = tempfile::tempdir().unwrap();
@@ -906,106 +628,26 @@ log("eof_clean_exit")
         .to_string()
         .as_bytes(),
     );
-    request_with(
-        &ctx,
-        "POST",
-        "/app/bots/rooms/save",
-        Some("1"),
-        json!({
-            "id": "dm",
-            "kind": "direct",
-            "title": "DM",
-            "bots": ["alpha"]
-        })
-        .to_string()
-        .as_bytes(),
-    );
-
-    // 1. Send first message -> starts round-1 immediately.
-    let send1 = parse_body(&request_with(
-        &ctx,
-        "POST",
-        "/app/bots/rooms/send",
-        Some("1"),
-        json!({ "room_id": "dm", "prompt": "hello 1" })
-            .to_string()
-            .as_bytes(),
-    ));
-    assert_eq!(send1["ok"], true);
-    assert_eq!(send1["queued"], false);
-    assert_eq!(send1["round_id"], "round-1");
-    assert_eq!(send1["group_id"], "conv-1");
-    assert_eq!(send1["runtime"]["seat_stages"]["alpha"], "reading");
-
-    // 2. Send two more messages while round-1 is active -> queued.
-    let send2 = parse_body(&request_with(
-        &ctx,
-        "POST",
-        "/app/bots/rooms/send",
-        Some("1"),
-        json!({ "room_id": "dm", "prompt": "drop me" })
-            .to_string()
-            .as_bytes(),
-    ));
-    assert_eq!(send2["queued"], true);
-    let q2 = send2["queue_id"].as_str().unwrap().to_owned();
-
-    let send3 = parse_body(&request_with(
-        &ctx,
-        "POST",
-        "/app/bots/rooms/send",
-        Some("1"),
-        json!({ "room_id": "dm", "prompt": "keep me" })
-            .to_string()
-            .as_bytes(),
-    ));
-    assert_eq!(send3["queued"], true);
-
-    // 3. Delete only `q2` from queue.
-    let del_q2 = parse_body(&request_with(
-        &ctx,
-        "POST",
-        "/app/bots/rooms/cancel",
-        Some("1"),
-        json!({ "room_id": "dm", "queue_id": q2 })
-            .to_string()
-            .as_bytes(),
-    ));
-    assert_eq!(del_q2["ok"], true);
-    assert_eq!(
-        del_q2["runtime"]["queued_messages"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    assert_eq!(del_q2["runtime"]["queued_messages"][0]["text"], "keep me");
-    assert!(del_q2["runtime"]["queued_messages"][0]["id"].is_string());
-
-    // 4. Wait until background wait loop observes pending prompt `p1` and working stage.
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        let rt = parse_body(&request_with(
-            &ctx,
-            "GET",
-            "/app/bots/rooms/runtime",
-            None,
-            b"",
-        ));
-        let prompts = rt["rooms"]["dm"]["pending_prompts"].as_array().unwrap();
-        if !prompts.is_empty() {
-            assert_eq!(prompts[0]["prompt_id"], "p1");
-            assert_eq!(rt["rooms"]["dm"]["seat_stages"]["alpha"], "working");
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for pending_prompts"
-        );
-        std::thread::sleep(Duration::from_millis(20));
+    // The room routes are gone: none reaches the private service (ADR-0153).
+    for (route, body) in [
+        (
+            "/app/bots/rooms/send",
+            json!({ "room_id": "dm", "prompt": "hello" }),
+        ),
+        ("/app/bots/rooms/cancel", json!({ "room_id": "dm" })),
+        (
+            "/app/bots/rooms/answer-prompt",
+            json!({ "room_id": "dm", "invocation_id": "inv-1", "prompt_id": "p1" }),
+        ),
+        ("/app/bots/terminal", json!({ "bot_id": "alpha" })),
+    ] {
+        let resp = request_with(&ctx, "POST", route, Some("1"), body.to_string().as_bytes());
+        assert_eq!(resp.status, 410, "{route}");
     }
+    let runtime_gone = request_with(&ctx, "GET", "/app/bots/rooms/runtime", None, b"");
+    assert_eq!(runtime_gone.status, 410);
 
-    // 5. Concurrent `bot_memory_action` works even while background `wait` is blocked!
+    // `bot_memory_action` still goes through the private service.
     // A manual save goes through `save_profile` with the sha the page read, never a Dream apply.
     let save_prof = parse_body(&request_with(
         &ctx,
@@ -1110,60 +752,6 @@ log("eof_clean_exit")
     );
     assert_eq!(err.unwrap_err(), "simulated error");
 
-    // 7. Answer pending prompt -> round-1 finishes -> queued "keep me" auto-starts round-2!
-    let ans = parse_body(&request_with(
-        &ctx,
-        "POST",
-        "/app/bots/rooms/answer-prompt",
-        Some("1"),
-        json!({
-            "room_id": "dm",
-            "invocation_id": "inv-1",
-            "prompt_id": "p1",
-            "decision": "allow"
-        })
-        .to_string()
-        .as_bytes(),
-    ));
-    assert_eq!(ans["ok"], true);
-    assert!(
-        ans["runtime"]["pending_prompts"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        let rt = parse_body(&request_with(
-            &ctx,
-            "GET",
-            "/app/bots/rooms/runtime",
-            None,
-            b"",
-        ));
-        if rt["rooms"]["dm"]["active_round_id"] == "round-2" {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for round-2 auto-continuation"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
-
-    // 8. Cancel active round-2.
-    let cancel = parse_body(&request_with(
-        &ctx,
-        "POST",
-        "/app/bots/rooms/cancel",
-        Some("1"),
-        json!({ "room_id": "dm" }).to_string().as_bytes(),
-    ));
-    assert_eq!(cancel["ok"], true);
-    assert_eq!(cancel["runtime"]["running"], false);
-    assert_eq!(cancel["runtime"]["seat_stages"]["alpha"], "failed");
-
     // 9. Shutdown closes stdin cleanly and fake server records eof_clean_exit.
     runtime.shutdown_now();
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -1172,9 +760,9 @@ log("eof_clean_exit")
         if log_text.contains("eof_clean_exit") {
             assert!(log_text.contains(&format!("env:1:{}", root.display())));
             assert!(log_text.contains("initialized"));
-            assert!(log_text.contains("run_bot_room:round-1:hello 1"));
-            assert!(log_text.contains("run_bot_room:round-2:keep me"));
-            assert!(log_text.contains("cancel:round-2"));
+            assert!(!log_text.contains("run_bot_room"));
+            assert!(!log_text.contains("answer_prompt"));
+            assert!(!log_text.contains("cancel:"));
             break;
         }
         assert!(
@@ -1236,7 +824,7 @@ fn resolve_launcher_prefers_active_launcher_then_uv_tools() {
 }
 
 #[test]
-fn store_derives_homes_rejects_corrupt_rooms_on_delete_and_multibyte_log_lines() {
+fn store_derives_homes_and_reads_multibyte_log_lines() {
     // 1. Multi-byte UTF-8 across byte offset 10 must never panic `parse_fact_line`.
     assert!(store::parse_fact_line("- [中文日期测试长度超过十字节] [f-12345678] text").is_none());
     assert!(store::parse_fact_line("- [2026-12-01] [f-12345678] 正常记录").is_some());
@@ -1269,23 +857,7 @@ fn store_derives_homes_rejects_corrupt_rooms_on_delete_and_multibyte_log_lines()
     assert_eq!(r1.status, 200);
     assert!(parent_dir.is_dir());
 
-    // 4. Corrupt bot-rooms.json blocks delete_bot before mutating bots.json.
-    fs::write(root.join("bot-rooms.json"), "{corrupt").unwrap();
-    let bad_del = request_with(
-        &ctx,
-        "POST",
-        "/app/bots/delete",
-        Some("1"),
-        json!({ "id": "parent", "remove_dir": true })
-            .to_string()
-            .as_bytes(),
-    );
-    assert_eq!(bad_del.status, 409);
-    assert!(store::find_bot(&root, "parent").is_ok());
-    assert!(parent_dir.is_dir());
-
     // 5. The overview needs a Bot; there is no shared scope any more.
-    fs::remove_file(root.join("bot-rooms.json")).unwrap();
     let no_bot = request_with(&ctx, "GET", "/app/bots/memory", None, b"");
     assert_eq!(no_bot.status, 400);
     let own = parse_body(&request_with(
@@ -1371,7 +943,7 @@ fn store_derives_homes_rejects_corrupt_rooms_on_delete_and_multibyte_log_lines()
 }
 
 #[test]
-fn merge_wait_overflow_reassembles_fragmented_prompts_and_live_promotes_stage() {
+fn merge_wait_overflow_reassembles_fragmented_prompts() {
     let mut first = json!({
         "rounds": [{
             "round_id": "r-1",
@@ -1408,325 +980,10 @@ fn merge_wait_overflow_reassembles_fragmented_prompts_and_live_promotes_stage() 
         .unwrap();
     assert_eq!(prompts.len(), 1);
     assert_eq!(prompts[0]["prompt_id"], "p-long");
-
-    // Live tail promotes running seat stage from reading -> working ONLY when round_id matches.
-    let mut room = super::client::RoomRuntime::new("dm");
-    room.conversation_id = Some("conv-live".to_owned());
-    room.active_round_id = Some("round-2".to_owned());
-    room.running = true;
-    room.seat_stages
-        .insert("alpha".to_owned(), "reading".to_owned());
-    let runtime = BotRuntime::default();
-    runtime.insert_room_for_test("dm", room);
-    let mut live_seats = std::collections::HashMap::new();
-    let mut conv_map = std::collections::HashMap::new();
-    conv_map.insert(
-        "alpha".to_owned(),
-        json!({ "output": "上轮残留...", "doing": "message" }),
-    );
-    live_seats.insert(
-        "conv-live".to_owned(),
-        (Some("round-1".to_owned()), conv_map.clone()),
-    );
-    let stale_snap = runtime.snapshot_rooms_with_live(&live_seats);
-    assert_eq!(stale_snap["rooms"]["dm"]["seat_stages"]["alpha"], "reading");
-
-    live_seats.insert("conv-live".to_owned(), (None, conv_map.clone()));
-    let missing_round_snap = runtime.snapshot_rooms_with_live(&live_seats);
-    assert_eq!(
-        missing_round_snap["rooms"]["dm"]["seat_stages"]["alpha"],
-        "reading"
-    );
-
-    live_seats.insert(
-        "conv-live".to_owned(),
-        (Some("round-2".to_owned()), conv_map),
-    );
-    let snap = runtime.snapshot_rooms_with_live(&live_seats);
-    assert_eq!(snap["rooms"]["dm"]["seat_stages"]["alpha"], "working");
 }
 
 fn post(ctx: &RequestContext<'_>, path: &str, body: &Value) -> crate::response::Response {
     request_with(ctx, "POST", path, Some("1"), body.to_string().as_bytes())
-}
-
-fn team_bot(id: &str, team: Value) -> Value {
-    json!({
-        "id": id,
-        "description": "团队成员",
-        "provider": "claude",
-        "account": "a1",
-        "model": "sonnet",
-        "team": team,
-    })
-}
-
-#[test]
-fn team_lists_only_agentnave_seats_and_follows_renames_and_deletes() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("data");
-    let home = temp.path().join("home");
-    seed_clean_accounts(&root, &home);
-    fs::write(
-        root.join("decision-seats.json"),
-        json!({"version": 1, "seats": [{"id": "s-1a2b3c", "kind": "custom", "role": "写代码",
-            "description": "写代码", "provider": "codex", "model": "gpt-6.1-sol",
-            "access": "write", "difficulty": "hard"}]})
-        .to_string(),
-    )
-    .unwrap();
-    fs::write(
-        root.join("review-slots.json"),
-        json!({"version": 1, "local": {"review-main": {"provider": "claude", "model": "opus"}}, "t3": {}})
-            .to_string(),
-    )
-    .unwrap();
-    fs::write(
-        root.join("orchestration.json"),
-        json!({"version": 1, "preset": "off", "enabled_roles": ["explorer"],
-            "explorer": {"easy": {"provider": "claude", "model": "sonnet"}},
-            "worker": {"hard": {"provider": "codex", "model": "gpt-6.1-sol"}},
-            "image_generation": {"provider": "codex", "model": "gpt-image"}})
-        .to_string(),
-    )
-    .unwrap();
-    // T3 seats are never a bot's to dispatch to, however the file reads.
-    fs::write(
-        root.join("t3-seats.json"),
-        json!({"version": 1, "seats": [{"id": "t3-only"}]}).to_string(),
-    )
-    .unwrap();
-    let runtime = BotRuntime::default();
-    let ctx = test_ctx(&root, &home, &runtime);
-
-    let state = parse_body(&request_with(&ctx, "GET", "/app/bots", None, b""));
-    let seats: Vec<_> = state["available_seats"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|seat| {
-            (
-                seat["id"].as_str().unwrap(),
-                seat["source"].as_str().unwrap(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        seats,
-        [
-            ("s-1a2b3c", "decision"),
-            ("review-main", "review"),
-            ("explorer-easy", "orchestration"),
-            ("image-generator", "orchestration"),
-        ]
-    );
-    assert_eq!(state["available_seats"][0]["label"], "写代码 · hard");
-    assert_eq!(state["available_seats"][2]["access"], "read");
-
-    for id in ["lead", "helper"] {
-        let resp = post(&ctx, "/app/bots/save", &team_bot(id, Value::Null));
-        assert_eq!(resp.status, 200, "{}", String::from_utf8_lossy(&resp.body));
-    }
-    let team = json!([
-        {"kind": "bot", "id": "helper", "description": " 找资料 "},
-        {"kind": "seat", "id": "review-main", "description": ""},
-    ]);
-    let mut lead = team_bot("lead", team);
-    lead["original_id"] = json!("lead");
-    let resp = post(&ctx, "/app/bots/save", &lead);
-    assert_eq!(resp.status, 200, "{}", String::from_utf8_lossy(&resp.body));
-    assert_eq!(
-        parse_body(&resp)["bot"]["team"],
-        json!([{"kind": "bot", "id": "helper", "description": "找资料"},
-            {"kind": "seat", "id": "review-main"}])
-    );
-
-    for bad in [
-        json!([{"kind": "bot", "id": "lead"}]),
-        json!([{"kind": "bot", "id": "ghost"}]),
-        json!([{"kind": "seat", "id": "t3-only"}]),
-        json!([{"kind": "seat", "id": "worker-hard"}]),
-        json!([{"kind": "seat", "id": "auto"}]),
-        json!([{"kind": "robot", "id": "helper"}]),
-        json!([{"kind": "bot", "id": "helper"}, {"kind": "bot", "id": "helper"}]),
-        json!([{"kind": "bot", "id": "helper", "description": "长".repeat(201)}]),
-    ] {
-        let mut payload = team_bot("lead", bad.clone());
-        payload["original_id"] = json!("lead");
-        let resp = post(&ctx, "/app/bots/save", &payload);
-        assert_eq!(resp.status, 400, "{bad}");
-    }
-    // Renaming to a new id still refuses the bot's own old id.
-    let mut payload = team_bot("chief", json!([{"kind": "bot", "id": "lead"}]));
-    payload["original_id"] = json!("lead");
-    assert_eq!(post(&ctx, "/app/bots/save", &payload).status, 400);
-    let saved = store::read_bots(&root).unwrap();
-    assert_eq!(
-        saved.bots[0].team.len(),
-        2,
-        "a refused save changes nothing"
-    );
-
-    let mut rename = team_bot("scout", Value::Null);
-    rename["original_id"] = json!("helper");
-    assert_eq!(post(&ctx, "/app/bots/save", &rename).status, 200);
-    let saved = store::read_bots(&root).unwrap();
-    let lead = saved.bots.iter().find(|bot| bot.id == "lead").unwrap();
-    assert_eq!(lead.team[0].id, "scout");
-    assert_eq!(lead.team[0].description.as_deref(), Some("找资料"));
-
-    let resp = post(&ctx, "/app/bots/delete", &json!({"id": "scout"}));
-    assert_eq!(resp.status, 200);
-    let saved = store::read_bots(&root).unwrap();
-    let ids: Vec<_> = saved.bots[0]
-        .team
-        .iter()
-        .map(|member| member.id.as_str())
-        .collect();
-    assert_eq!(ids, ["review-main"]);
-
-    // An emptied team is saved as none.
-    let mut cleared = team_bot("lead", json!([]));
-    cleared["original_id"] = json!("lead");
-    assert_eq!(post(&ctx, "/app/bots/save", &cleared).status, 200);
-    assert!(store::read_bots(&root).unwrap().bots[0].team.is_empty());
-}
-
-#[test]
-fn review_seats_come_from_legacy_review_json_without_t3_seats() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path();
-    fs::write(
-        root.join("review.json"),
-        json!({"version": 1, "seats": {"correctness-reviewer-easy": {"provider": "codex", "model": "o3"}}})
-            .to_string(),
-    )
-    .unwrap();
-    fs::write(
-        root.join("t3-seats.json"),
-        json!({"version": 1, "review": {"correctness-reviewer": [{"provider": "codex", "model": "o3"}]}})
-            .to_string(),
-    )
-    .unwrap();
-    let ids: Vec<_> = super::team::available_seats(root)
-        .into_iter()
-        .map(|seat| seat["id"].as_str().unwrap().to_owned())
-        .collect();
-    assert_eq!(ids, ["review-quick"]);
-}
-
-#[test]
-fn steward_setup_toggle_rooms_delete_protection_and_offer_once() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("data");
-    let home = temp.path().join("home");
-    seed_clean_accounts(&root, &home);
-    let runtime = BotRuntime::default();
-    let ctx = test_ctx(&root, &home, &runtime);
-
-    // Ordinary creation cannot reserve id "steward".
-    let ordinary_steward = json!({
-        "id": "steward",
-        "name": "总管",
-        "description": "普通新建撞保留字",
-        "provider": "claude",
-        "account": "a1",
-        "model": "sonnet"
-    });
-    assert_eq!(post(&ctx, "/app/bots/save", &ordinary_steward).status, 400);
-
-    // Steward setup succeeds, creates ~/.agentnave-bots/steward, and rejects manual team.
-    let mut setup = ordinary_steward.clone();
-    setup["setup_steward"] = json!(true);
-    setup["team"] = json!([{"kind": "seat", "id": "research-easy"}]);
-    assert_eq!(post(&ctx, "/app/bots/save", &setup).status, 400);
-
-    setup["team"] = json!([]);
-    assert_eq!(post(&ctx, "/app/bots/save", &setup).status, 200);
-    assert!(home.join(".agentnave-bots").join("steward").is_dir());
-
-    // No ordinary bot may list the steward in its team; nothing is written for it.
-    let mut teamed = ordinary_steward.clone();
-    teamed["id"] = json!("teamed");
-    teamed["team"] = json!([{"kind": "bot", "id": "steward"}]);
-    assert_eq!(post(&ctx, "/app/bots/save", &teamed).status, 400);
-    assert!(!home.join(".agentnave-bots").join("teamed").exists());
-
-    // Steward cannot be deleted.
-    assert_eq!(
-        post(&ctx, "/app/bots/delete", &json!({"id": "steward"})).status,
-        400
-    );
-
-    // Direct room for steward is allowed; group room or lead_bot with steward is rejected.
-    assert_eq!(
-        post(
-            &ctx,
-            "/app/bots/rooms/save",
-            &json!({"id": "dm-steward", "kind": "direct", "title": "总管", "bots": ["steward"]})
-        )
-        .status,
-        200
-    );
-    assert_eq!(
-        post(
-            &ctx,
-            "/app/bots/rooms/save",
-            &json!({"id": "grp-bad", "kind": "group", "title": "群", "bots": ["steward"]})
-        )
-        .status,
-        400
-    );
-    assert_eq!(
-        post(
-            &ctx,
-            "/app/bots/rooms/save",
-            &json!({"id": "dm-lead-bad", "kind": "direct", "title": "总管", "bots": ["steward"], "lead_bot": "steward"})
-        )
-        .status,
-        400
-    );
-
-    // Toggle steward off -> reflected in GET /app/bots and blocks sending to dm-steward.
-    let toggle_off = post(&ctx, "/app/bots/steward/toggle", &json!({"enabled": false}));
-    assert_eq!(toggle_off.status, 200);
-    let state = parse_body(&request_with(&ctx, "GET", "/app/bots", None, b""));
-    assert_eq!(state["steward_enabled"], false);
-    assert_eq!(
-        post(
-            &ctx,
-            "/app/bots/rooms/send",
-            &json!({"room_id": "dm-steward", "prompt": "hi"})
-        )
-        .status,
-        403
-    );
-
-    // Creating a bot from an offer_id works once and rejects duplicate creation with 409.
-    let from_offer = json!({
-        "id": "reviewer",
-        "name": "评审员",
-        "description": "专注代码评审",
-        "provider": "claude",
-        "account": "a1",
-        "model": "sonnet",
-        "persona_text": "严格审查边界。",
-        "offer_id": "offer-123"
-    });
-    assert_eq!(post(&ctx, "/app/bots/save", &from_offer).status, 200);
-    let state_after = parse_body(&request_with(&ctx, "GET", "/app/bots", None, b""));
-    assert_eq!(state_after["created_offers"]["offer-123"], "reviewer");
-
-    let dup_offer = json!({
-        "id": "reviewer-2",
-        "name": "评审员2",
-        "description": "重复使用同一提议",
-        "provider": "claude",
-        "account": "a1",
-        "model": "sonnet",
-        "offer_id": "offer-123"
-    });
-    assert_eq!(post(&ctx, "/app/bots/save", &dup_offer).status, 409);
 }
 
 fn legacy_bot(id: &str, dir: &Path) -> Value {
@@ -1900,65 +1157,205 @@ fn a_legacy_dir_on_another_bots_fixed_home_is_never_shared_or_deleted() {
     assert!(a_home.join("PROFILE.md").is_file());
 }
 
-#[test]
-fn drain_keeps_queue_under_service_upgraded_and_drops_permanent_failure() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path();
-    let runtime = BotRuntime::with_launcher(root.join("missing-launcher"));
-    let make_msg = |id: &str, text: &str| super::client::QueuedMessage {
-        queue_id: id.into(),
-        prompt: text.into(),
-        mentions: None,
-        all_members: false,
-        is_winding_down: false,
-        created_at: "2026-12-13T00:00:00Z".into(),
+/// A pre-ADR-0153 data root: an enabled steward with a team-carrying Bot, its proposal record,
+/// a steward room, a group room and a direct room whose member is later deleted.
+fn seed_legacy_rooms(root: &Path, home: &Path) {
+    let bot = |id: &str, team: Value| {
+        json!({"id": id, "description": format!("Bot {id}"), "provider": "claude",
+            "account": "a1", "model": "sonnet", "team": team})
     };
-
-    // 1. Under service_upgraded, queued message stays intact and visible without dropping.
     fs::write(
-        root.join("update-guard.json"),
-        json!({
-            "version": 1,
-            "state": "service_upgraded",
-            "target_version": "1.20.0",
-            "app_version": "1.19.0",
-            "pid": std::process::id(),
-            "started_ms": 1,
-            "updated_ms": 1
-        })
+        root.join("bots.json"),
+        json!({"version": 1, "steward_enabled": false, "bots": [
+            bot("steward", json!([])),
+            bot("alpha", json!([{"kind": "bot", "id": "beta"}, {"kind": "seat", "id": "review-main"}])),
+            bot("beta", json!([])),
+        ]})
         .to_string(),
     )
     .unwrap();
-    let mut room = super::client::RoomRuntime::new("r1");
-    room.queued_messages.push(make_msg("q-1", "keep me"));
-    runtime.insert_room_for_test("r1", room);
+    fs::write(
+        root.join("bot-rooms.json"),
+        json!({"version": 1, "rooms": [
+            {"id": "dm-steward", "kind": "direct", "title": "总管", "bots": ["steward"]},
+            {"id": "team-room", "kind": "group", "title": "团队群", "bots": ["alpha", "beta"],
+                "lead_bot": "alpha", "cwd": home},
+            {"id": "dm-beta", "kind": "direct", "title": "单聊 Beta", "bots": ["beta"]},
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        root.join("steward-offers.json"),
+        json!({"offer-1": "alpha"}).to_string(),
+    )
+    .unwrap();
+    let db = crate::db::create(root);
+    for (id, created, room, seat) in [
+        ("conv-old", "2026-12-01T00:00:00Z", "team-room", "alpha"),
+        ("conv-new", "2026-12-02T00:00:00Z", "team-room", "alpha"),
+        (
+            "conv-steward",
+            "2026-12-03T00:00:00Z",
+            "dm-steward",
+            "steward",
+        ),
+        ("conv-beta", "2026-12-04T00:00:00Z", "dm-beta", "beta"),
+    ] {
+        // Seats recorded with an account and model that no longer match today's config.
+        let seats = json!([{"id": seat, "room_id": room, "provider": "codex", "account": "gone",
+            "provider_options": {"model": "retired-model"}}])
+        .to_string();
+        db.execute(
+            "INSERT INTO conversations (id, kind, title, created, host, host_source, review, isolated, seats, sessions, rev) \
+             VALUES (?1, 'show', 'room', ?2, 'bot-room', 'unknown', 0, 0, ?3, '{}', 1)",
+            [id, created, &seats],
+        )
+        .unwrap();
+    }
+}
 
-    assert!(runtime.drain_once_for_test(root, "r1").is_none());
-    let snap = runtime.snapshot_rooms_with_live(&std::collections::HashMap::new());
-    let queued = snap["rooms"]["r1"]["queued_messages"].as_array().unwrap();
-    assert_eq!(queued.len(), 1);
-    assert_eq!(queued[0]["id"], "q-1");
-    assert!(snap["rooms"]["r1"]["last_error"].as_str().is_some());
+fn room_conversation(state: &Value, id: &str) -> Value {
+    state["rooms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|room| room["id"] == id)
+        .unwrap_or_else(|| panic!("room {id} missing"))["conversation_id"]
+        .clone()
+}
 
-    // Cancelling clears queue cleanly without reviving it.
-    let cancelled = runtime.cancel_room(root, None, None, "r1", None).unwrap();
-    assert!(cancelled.queued_messages.is_empty());
+#[test]
+fn old_rooms_stay_readable_and_unchanged_after_their_bots_change_or_go() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    seed_clean_accounts(&root, &home);
+    seed_legacy_rooms(&root, &home);
+    let runtime = BotRuntime::default();
+    let ctx = test_ctx(&root, &home, &runtime);
+    let rooms_before = fs::read(root.join("bot-rooms.json")).unwrap();
 
-    // 2. Without service_upgraded, a permanent start failure is surfaced on last_error and
-    // not re-enqueued so it cannot wedge later valid messages or updates.
-    fs::remove_file(root.join("update-guard.json")).unwrap();
-    let mut room2 = super::client::RoomRuntime::new("r2");
-    room2
-        .queued_messages
-        .push(make_msg("q-2", "permanent fail"));
-    runtime.insert_room_for_test("r2", room2);
-    assert!(runtime.drain_once_for_test(root, "r2").is_none());
-    let snap2 = runtime.snapshot_rooms_with_live(&std::collections::HashMap::new());
-    assert!(
-        snap2["rooms"]["r2"]["queued_messages"]
-            .as_array()
-            .unwrap()
-            .is_empty()
+    // Every old room lists, the steward's too although its switch was off, each with its latest
+    // conversation whatever the seats recorded then.
+    let state = parse_body(&request_with(&ctx, "GET", "/app/bots", None, b""));
+    assert_eq!(state["rooms"].as_array().unwrap().len(), 3);
+    assert_eq!(room_conversation(&state, "team-room"), "conv-new");
+    assert_eq!(room_conversation(&state, "dm-steward"), "conv-steward");
+    assert_eq!(room_conversation(&state, "dm-beta"), "conv-beta");
+    assert_eq!(state["created_offers"]["offer-1"], "alpha");
+    assert!(state.get("available_seats").is_none());
+
+    // Editing a Bot keeps its old roster and leaves the rooms as they were.
+    let edit = post(
+        &ctx,
+        "/app/bots/save",
+        &json!({"id": "alpha", "original_id": "alpha", "description": "改过简介",
+            "provider": "codex", "account": "a2", "model": "o3"}),
     );
-    assert!(snap2["rooms"]["r2"]["last_error"].as_str().is_some());
+    assert_eq!(edit.status, 200, "{}", String::from_utf8_lossy(&edit.body));
+    let alpha = store::find_bot(&root, "alpha").unwrap();
+    assert_eq!(alpha.team.len(), 2);
+
+    // Deleting a member keeps every room, and its old room still reads.
+    assert_eq!(
+        post(&ctx, "/app/bots/delete", &json!({"id": "beta"})).status,
+        200
+    );
+    assert_eq!(fs::read(root.join("bot-rooms.json")).unwrap(), rooms_before);
+    let state = parse_body(&request_with(&ctx, "GET", "/app/bots", None, b""));
+    assert_eq!(state["rooms"].as_array().unwrap().len(), 3);
+    assert_eq!(room_conversation(&state, "dm-beta"), "conv-beta");
+    assert_eq!(room_conversation(&state, "team-room"), "conv-new");
+}
+
+#[test]
+fn retired_steward_offer_team_and_room_writes_are_refused_and_change_nothing() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    seed_clean_accounts(&root, &home);
+    seed_legacy_rooms(&root, &home);
+    let runtime = BotRuntime::default();
+    let ctx = test_ctx(&root, &home, &runtime);
+    let files = ["bots.json", "bot-rooms.json", "steward-offers.json"];
+    let before: Vec<_> = files
+        .iter()
+        .map(|f| fs::read(root.join(f)).unwrap())
+        .collect();
+
+    for (route, body) in [
+        ("/app/bots/steward/toggle", json!({"enabled": true})),
+        (
+            "/app/bots/rooms/save",
+            json!({"id": "new", "kind": "direct", "title": "新", "bots": ["alpha"]}),
+        ),
+        ("/app/bots/rooms/delete", json!({"id": "team-room"})),
+        (
+            "/app/bots/rooms/send",
+            json!({"room_id": "team-room", "prompt": "hi"}),
+        ),
+        ("/app/bots/rooms/cancel", json!({"room_id": "team-room"})),
+        (
+            "/app/bots/rooms/answer-prompt",
+            json!({"room_id": "team-room"}),
+        ),
+        ("/app/bots/terminal", json!({"bot_id": "alpha"})),
+    ] {
+        assert_eq!(post(&ctx, route, &body).status, 410, "{route}");
+    }
+    let base =
+        json!({"description": "x", "provider": "claude", "account": "a1", "model": "sonnet"});
+    let with = |extra: Value| {
+        let mut payload = base.clone();
+        payload
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        payload
+    };
+    for (payload, status) in [
+        (with(json!({"id": "steward", "setup_steward": true})), 410),
+        (with(json!({"id": "steward"})), 400),
+        (
+            with(json!({"id": "steward", "original_id": "steward"})),
+            400,
+        ),
+        (with(json!({"id": "fresh", "offer_id": "offer-2"})), 410),
+        (
+            with(json!({"id": "fresh", "team": [{"kind": "bot", "id": "alpha"}]})),
+            410,
+        ),
+        (
+            with(
+                json!({"id": "alpha", "original_id": "alpha", "team": [{"kind": "bot", "id": "beta"}]}),
+            ),
+            410,
+        ),
+    ] {
+        assert_eq!(
+            post(&ctx, "/app/bots/save", &payload).status,
+            status,
+            "{payload}"
+        );
+    }
+    assert_eq!(
+        post(&ctx, "/app/bots/delete", &json!({"id": "steward"})).status,
+        400
+    );
+    let after: Vec<_> = files
+        .iter()
+        .map(|f| fs::read(root.join(f)).unwrap())
+        .collect();
+    assert_eq!(before, after);
+    assert!(!home.join(".agentnave-bots").join("fresh").exists());
+
+    // An ordinary Bot is still created, with no roster.
+    let fresh = post(
+        &ctx,
+        "/app/bots/save",
+        &with(json!({"id": "fresh", "team": []})),
+    );
+    assert_eq!(fresh.status, 200);
+    assert_eq!(parse_body(&fresh)["bot"]["team"], json!([]));
 }
