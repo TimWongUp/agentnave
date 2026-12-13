@@ -65,6 +65,8 @@ async def send_to_agent(
             ensure_new_work_allowed(_conversations(ctx).root, action="发送新的排队或引导消息")
         except UpdateGuardError as exc:
             raise ToolError(str(exc)) from exc
+    if (refusal := runtime.meetings_only_refusal("send_to_agent", mode=mode)) is not None:
+        raise ToolError(refusal)
     try:
         result = await _conversations(ctx).collab.send_to_agent(
             invocation_id=invocation_id,

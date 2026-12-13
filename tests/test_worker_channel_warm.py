@@ -47,6 +47,10 @@ def _meetings_mode(_host: Host) -> Literal["meetings"]:
     return "meetings"
 
 
+def _off_mode(_host: Host) -> Literal["off"]:
+    return "off"
+
+
 def _payload(value: object) -> dict[str, Any]:
     return cast(dict[str, Any], value)
 
@@ -283,7 +287,8 @@ async def test_queued_turn_reuses_the_kept_process(
     runtimes: list[mcp_runtime.Runtime],
 ) -> None:
     _data, work = _setup(tmp_path, monkeypatch, fake_agy, {"solo": []})
-    monkeypatch.setattr(mcp_runtime, "orchestration_mode", _meetings_mode)
+    # start_bot stays available when ordinary auto-dispatch is off (ADR-0153).
+    monkeypatch.setattr(mcp_runtime, "orchestration_mode", _off_mode)
     async with Client(mcp) as client:
         rt = runtimes[-1]
         first_id = await _start(client, "solo", {"actions": _ACTIONS, "sleep": 1.0}, work)
@@ -307,6 +312,46 @@ async def test_queued_turn_reuses_the_kept_process(
             2,
             first["dropbox"],
         )
+
+
+@_POSIX_AGY_CLEAN
+@pytest.mark.asyncio
+async def test_meetings_only_refuses_new_work_but_settles_a_running_bot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_agy: str,
+    runtimes: list[mcp_runtime.Runtime],
+) -> None:
+    _data, work = _setup(tmp_path, monkeypatch, fake_agy, {"solo": []})
+    monkeypatch.setattr(mcp_runtime, "orchestration_mode", _off_mode)
+    async with Client(mcp) as client:
+        rt = runtimes[-1]
+        first_id = await _start(client, "solo", {"actions": _ACTIONS, "sleep": 1.0}, work)
+        monkeypatch.setattr(mcp_runtime, "orchestration_mode", _meetings_mode)
+        listed = {tool.name for tool in (await client.list_tools(cache_mode="refresh")).tools}
+        assert "start_bot" not in listed and "send_to_agent" in listed
+        refused_start = await client.call_tool(
+            "start_bot",
+            {"bot": "solo", "prompt": "again", "cwd": str(work), "manager_session_id": BOSS},
+        )
+        assert refused_start.is_error and "meetings-only" in str(refused_start.content)
+        for mode in ("queue", "steer"):
+            refused = await client.call_tool(
+                "send_to_agent",
+                {
+                    "invocation_id": first_id,
+                    "mode": mode,
+                    "message": "next",
+                    "manager_session_id": BOSS,
+                },
+            )
+            assert refused.is_error and "meetings-only" in str(refused.content)
+        cancelled = await client.call_tool(
+            "send_to_agent",
+            {"invocation_id": first_id, "mode": "cancel_queue", "manager_session_id": BOSS},
+        )
+        assert not cancelled.is_error, cancelled.content
+        _assert_channel_ok(_turn(await _finished(rt, first_id)))
 
 
 def _no_refs(*_: object) -> dict[str, object]:

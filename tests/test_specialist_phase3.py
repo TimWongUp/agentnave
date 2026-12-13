@@ -1181,11 +1181,11 @@ async def test_hard_dispatch_ban_vs_meetings_off_and_read_seat_write_guard(
     )
 
     async with Client(mcp) as client:
-        # 1) In meetings-only mode: start_bot and send_to_agent are hidden and refused,
-        #    start_agent(bot=...) and recommend_seat are refused, while history reading works!
-        listed_meetings = {t.name for t in (await client.list_tools()).tools}
+        # 1) In meetings-only mode: start_bot is hidden and refused, start_agent(bot=...) and
+        #    recommend_seat are refused; send_to_agent stays bot-only for settling running tasks.
+        listed_meetings = {t.name: t for t in (await client.list_tools()).tools}
         assert "start_bot" not in listed_meetings
-        assert "send_to_agent" not in listed_meetings
+        assert "only reply and cancel_queue" in (listed_meetings["send_to_agent"].description or "")
         assert "run_round" in listed_meetings
         assert "list" in listed_meetings
 
