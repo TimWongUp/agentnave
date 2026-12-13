@@ -253,9 +253,17 @@ class InvocationListItem(TypedDict):
     error: NotRequired[InvocationErrorPayload]
 
 
+class UpdateBlockerPayload(TypedDict):
+    kind: str
+    count: int
+    summary: str
+    action: str
+
+
 class InvocationListPayload(TypedDict):
     invocations: list[InvocationListItem]
     restart_safe: bool
+    blockers: NotRequired[list[UpdateBlockerPayload]]
 
 
 class GroupSeatPayload(TypedDict):

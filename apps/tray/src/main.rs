@@ -104,6 +104,22 @@ fn percent_encode(text: &str) -> String {
         .collect()
 }
 
+fn update_blocks_new_work(method: &str, path: &str) -> bool {
+    let route = path.split_once('?').map_or(path, |(r, _)| r);
+    method == "POST"
+        && matches!(
+            route,
+            "/app/bots/rooms/send"
+                | "/app/bots/memory/import"
+                | "/app/bots/terminal"
+                | "/app/terminal/start"
+                | "/app/terminal/restart"
+                | "/app/terminal/resume"
+                | "/app/terminal/handover"
+                | "/app/accounts/login"
+        )
+}
+
 fn preview_refuses(preview: bool, method: &str, path: &str) -> bool {
     preview
         && method != "GET"
@@ -508,6 +524,12 @@ impl ProtocolRequest {
             _ if reader.uninstalling() && method != "GET" && !path.starts_with("/app/window/") => {
                 response::Response::error(409, "卸载已开始，请完成卸载或重新打开 App")
             }
+            _ if !PREVIEW
+                && update_blocks_new_work(method, path)
+                && let Some(msg) = update::new_work_blocked(reader.root()) =>
+            {
+                response::Response::error(409, &msg)
+            }
             _ if path == "/app/bots" || path.starts_with("/app/bots/") => {
                 bots::request(app, reader, method, path, action, self.request.body())
             }
@@ -745,6 +767,28 @@ mod tests {
             preview_refuses(true, "POST", "/app/hosts/reload-copy"),
             !cfg!(unix)
         );
+        for blocked in [
+            "/app/bots/rooms/send",
+            "/app/bots/memory/import",
+            "/app/bots/terminal",
+            "/app/terminal/start",
+            "/app/terminal/restart?session=1",
+            "/app/terminal/resume?workspace=w1",
+            "/app/terminal/handover",
+            "/app/accounts/login",
+        ] {
+            assert!(update_blocks_new_work("POST", blocked), "{blocked}");
+        }
+        for allowed in [
+            "/app/bots/rooms/answer-prompt",
+            "/app/bots/rooms/cancel",
+            "/app/bots/memory/dismiss-import",
+            "/app/terminal/input?session=1",
+            "/app/terminal/close?session=1",
+            "/app/update/apply",
+        ] {
+            assert!(!update_blocks_new_work("POST", allowed), "{allowed}");
+        }
         assert_eq!(
             preview_refuses(true, "POST", "/app/hosts/stop-copy"),
             !cfg!(unix)

@@ -45,6 +45,7 @@ from agentnave.mcp_payloads import (
     ScoreTaskPayload,
     ShowRunPayload,
     TaskStartPayload,
+    UpdateBlockerPayload,
     WaitPayload,
 )
 from agentnave.mcp_recommend import (
@@ -1583,10 +1584,21 @@ def _invocation_items(manager: InvocationManager) -> list[InvocationListItem]:
 
 async def list_invocations(*, ctx: Context[Runtime]) -> InvocationListPayload:
     """Unlisted: the relay asks this before swapping servers; agents use list."""
+    from agentnave.update_guard import collect_service_blockers
+
     conversations = _conversations(ctx)
     manager = _manager(ctx)
+    items = _invocation_items(manager)
+    safe = (
+        manager.restart_safe()
+        and conversations.restart_safe()
+        and conversations.isolated.restart_safe()
+        and ctx.request_context.lifespan_context.retention.restart_safe()
+        and ctx.request_context.lifespan_context.wait_tasks.restart_safe()
+        and ctx.request_context.lifespan_context.scores.restart_safe()
+    )
     return {
-        "invocations": _invocation_items(manager),
+        "invocations": items,
         "restart_safe": (
             manager.restart_safe()
             and conversations.restart_safe()
@@ -1594,6 +1606,16 @@ async def list_invocations(*, ctx: Context[Runtime]) -> InvocationListPayload:
             and ctx.request_context.lifespan_context.retention.restart_safe()
             and ctx.request_context.lifespan_context.wait_tasks.restart_safe()
             and ctx.request_context.lifespan_context.scores.restart_safe()
+        ),
+        "blockers": cast(
+            list[UpdateBlockerPayload],
+            collect_service_blockers(
+                items=cast(list[dict[str, Any]], items),
+                manager=manager,
+                conversations=conversations,
+                scores=ctx.request_context.lifespan_context.scores,
+                restart_safe=safe,
+            ),
         ),
     }
 

@@ -588,6 +588,140 @@ impl BotRuntime {
             .cloned()
     }
 
+    pub(crate) fn update_preflight_blockers(&self) -> Vec<crate::update::Blocker> {
+        let mut blockers = Vec::new();
+        {
+            let rooms = self.inner.rooms.lock().unwrap_or_else(|p| p.into_inner());
+            for room in rooms.values() {
+                if !room.pending_prompts.is_empty() {
+                    blockers.push(crate::update::Blocker {
+                        kind: "room_prompt".to_owned(),
+                        source: format!("room:{}", room.room_id),
+                        summary: format!(
+                            "Bot 房间 {} 有 {} 条待答审批或提问",
+                            room.room_id,
+                            room.pending_prompts.len()
+                        ),
+                        action: "请在房间中先答复审批或提问，或点击取消".to_owned(),
+                    });
+                }
+                if !room.queued_messages.is_empty() {
+                    blockers.push(crate::update::Blocker {
+                        kind: "room_queue".to_owned(),
+                        source: format!("room:{}", room.room_id),
+                        summary: format!(
+                            "Bot 房间 {} 有 {} 条排队消息",
+                            room.room_id,
+                            room.queued_messages.len()
+                        ),
+                        action: "请等待排队消息处理完成，或点击取消队列".to_owned(),
+                    });
+                }
+                if room.running || room.starting || room.active_round_id.is_some() {
+                    blockers.push(crate::update::Blocker {
+                        kind: "room_running".to_owned(),
+                        source: format!("room:{}", room.room_id),
+                        summary: format!("Bot 房间 {} 正在运行中", room.room_id),
+                        action: "请等待本轮回答完成，或点击取消".to_owned(),
+                    });
+                }
+            }
+        }
+        {
+            let jobs = self
+                .inner
+                .import_jobs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            for job in jobs.values() {
+                if !matches!(job.status.as_str(), "completed" | "failed" | "cancelled") {
+                    blockers.push(crate::update::Blocker {
+                        kind: "bot_import".to_owned(),
+                        source: format!("bot:{}", job.bot),
+                        summary: format!("Bot {} 正在导入记忆", job.bot),
+                        action: "请等待记忆导入完成，或取消导入任务".to_owned(),
+                    });
+                }
+            }
+        }
+        let spawning = !self
+            .inner
+            .in_flight_spawns
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty();
+        if spawning {
+            blockers.push(crate::update::Blocker {
+                kind: "tray_service_unverified".to_owned(),
+                source: "tray-private-service".to_owned(),
+                summary: "托盘本地私有服务通道正在启动，状态尚未确认".to_owned(),
+                action: "请稍候片刻确认无未结任务后再重试更新".to_owned(),
+            });
+            return blockers;
+        }
+        let live_client = self
+            .inner
+            .client
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .filter(|client| client.is_alive())
+            .cloned();
+        let Some(client) = live_client else {
+            return blockers;
+        };
+        match client.call_tool("list_invocations", json!({}), Duration::from_secs(5)) {
+            Ok(listed) => {
+                let safe = listed["restart_safe"].as_bool().unwrap_or(false);
+                let unsettled = listed["invocations"].as_array().is_some_and(|items| {
+                    items.iter().any(|item| {
+                        item["status"].as_str() == Some("running")
+                            || item["result_read"].as_bool() != Some(true)
+                    })
+                });
+                if !safe || unsettled {
+                    let reported = listed["blockers"].as_array().cloned().unwrap_or_default();
+                    if reported.is_empty() {
+                        blockers.push(crate::update::Blocker {
+                            kind: "tray_service_busy".to_owned(),
+                            source: "tray-private-service".to_owned(),
+                            summary: "托盘私有服务通道仍有未结任务或未收结果".to_owned(),
+                            action: "请在房间或记忆页等待结束、收取结果或取消后再重试更新"
+                                .to_owned(),
+                        });
+                    } else if blockers.is_empty() {
+                        for item in reported {
+                            blockers.push(crate::update::Blocker {
+                                kind: item["kind"]
+                                    .as_str()
+                                    .unwrap_or("tray_service_busy")
+                                    .to_owned(),
+                                source: "tray-private-service".to_owned(),
+                                summary: item["summary"]
+                                    .as_str()
+                                    .unwrap_or("托盘私有服务仍有未结工作")
+                                    .to_owned(),
+                                action: item["action"]
+                                    .as_str()
+                                    .unwrap_or("请先完成答复、收取或取消后再重试更新")
+                                    .to_owned(),
+                            });
+                        }
+                    }
+                }
+            }
+            Err(_) => {
+                blockers.push(crate::update::Blocker {
+                    kind: "tray_service_unverified".to_owned(),
+                    source: "tray-private-service".to_owned(),
+                    summary: "无法核实托盘私有服务通道的当前状态".to_owned(),
+                    action: "请确认房间与导入任务已收尾或取消后再重试更新".to_owned(),
+                });
+            }
+        }
+        blockers
+    }
+
     pub(crate) fn clear_import_job(&self, bot: &str) {
         self.inner
             .import_jobs

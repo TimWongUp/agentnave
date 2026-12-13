@@ -332,7 +332,107 @@ class Relay:
         self.runtime_version: str | None = None
         self.runtime_tools_hash: str | None = None
         self.host_tools_hash: str | None = None
+        self.guard_path = self.connection_path.parent.parent / "update-guard.json"
+        self._guard_mtime_ns: int | None = None
+        self.activity: Message | None = None
         self.child = _Child(self.command, self._from_child, env=self.env)
+
+    def _guard_stamp(self) -> int | None:
+        try:
+            st = self.guard_path.lstat()
+        except OSError:
+            return None
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        return st.st_mtime_ns
+
+    def _probe_activity(self) -> None:
+        """Probe the active child's restart_safe and blockers for tray update preflight."""
+        if not self.host:
+            return
+        now_ms = time.time_ns() // 1_000_000
+        with self.lock:
+            if self.closing.is_set() or self.stopped.is_set():
+                return
+            handshake_done = self._legacy() or self.envelope is not None
+            in_flight = len(self.host_pending) + len(self.child_pending)
+            child = self.child
+        if not handshake_done:
+            self.activity = {
+                "verified": False,
+                "restart_safe": False,
+                "in_flight": in_flight,
+                "blockers": [
+                    {
+                        "kind": "unverified",
+                        "count": 1,
+                        "summary": "宿主连接尚未完成初始化握手",
+                        "action": "请稍候或确认该宿主无未结任务后再试",
+                    }
+                ],
+                "checked_ms": now_ms,
+            }
+            return
+        reply = self._ask(child, "tools/call", {"name": "list_invocations", "arguments": {}})
+        result = _object(reply.get("result")) if reply else None
+        listed = (
+            _object(result.get("structuredContent"))
+            if result and not result.get("isError")
+            else None
+        )
+        if listed is not None and "invocations" not in listed:
+            listed = _object(listed.get("result"))
+        with self.lock:
+            in_flight = len(self.host_pending) + len(self.child_pending)
+        if listed is None or not isinstance(listed.get("restart_safe"), bool):
+            self.activity = {
+                "verified": False,
+                "restart_safe": False,
+                "in_flight": in_flight,
+                "blockers": [
+                    {
+                        "kind": "unverified",
+                        "count": 1,
+                        "summary": "无法确认服务进程当前状态",
+                        "action": "请确认该宿主无未结任务后重连或关闭该宿主，再重试更新",
+                    }
+                ],
+                "checked_ms": time.time_ns() // 1_000_000,
+            }
+            return
+        invocations = listed.get("invocations")
+        items = (
+            [_object(item) for item in cast(list[Any], invocations)]
+            if isinstance(invocations, list)
+            else []
+        )
+        unsettled = any(
+            item is None or item.get("status") == "running" or not item.get("result_read")
+            for item in items
+        )
+        raw_blockers = listed.get("blockers")
+        blockers: list[Message] = (
+            [b for b in (_object(x) for x in cast(list[Any], raw_blockers)) if b is not None]
+            if isinstance(raw_blockers, list)
+            else []
+        )
+        if in_flight > 0:
+            blockers.append(
+                {
+                    "kind": "in_flight_request",
+                    "count": in_flight,
+                    "summary": f"{in_flight} 个宿主请求正在处理中",
+                    "action": "请等待当前请求返回后再重试更新",
+                }
+            )
+        safe = bool(listed.get("restart_safe")) and not unsettled and in_flight == 0
+        self.activity = {
+            "verified": True,
+            "restart_safe": safe,
+            "in_flight": in_flight,
+            "blockers": blockers,
+            "checked_ms": time.time_ns() // 1_000_000,
+        }
 
     def run(self) -> int:
         threading.Thread(target=self._from_host, daemon=True).start()
@@ -342,8 +442,24 @@ class Relay:
         retry_at = 0.0
         since = 0.0
         reported = False
-        while not self.stopped.wait(self.interval):
-            self._publish_connection()
+        step = min(self.interval, 0.5)
+        next_tick = time.monotonic() + self.interval
+        while not self.stopped.wait(step):
+            now = time.monotonic()
+            guard_stamp = self._guard_stamp()
+            guard_changed = guard_stamp is not None and guard_stamp != self._guard_mtime_ns
+            if guard_changed:
+                self._guard_mtime_ns = guard_stamp
+                self._probe_activity()
+                self._publish_connection()
+            elif guard_stamp is None:
+                self._guard_mtime_ns = None
+            if now < next_tick:
+                continue
+            next_tick = now + self.interval
+            if not guard_changed:
+                self._probe_activity()
+                self._publish_connection()
             seen = fingerprint(self.site)
             if seen is None or seen == installed:
                 candidate = None
@@ -458,6 +574,8 @@ class Relay:
                 payload["dispatched"] = True
             if self.bosses:
                 payload["bosses"] = self.bosses
+            if self.activity is not None:
+                payload["activity"] = self.activity
         path = self.connection_path
         body = json.dumps(payload).encode()
         try:

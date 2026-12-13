@@ -161,6 +161,12 @@ async def start_agent(
     `wait=true` waits until all end or one needs input (<=270s). See `agentnave-manager` for
     advanced fields.
     """
+    from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
+
+    try:
+        ensure_new_work_allowed(_conversations(ctx).root, action="启动或续接子代理")
+    except UpdateGuardError as exc:
+        raise ToolError(str(exc)) from exc
     dispatch = Dispatch(cwd, title, manager_model, manager_session_id)
     payload: TaskStartPayload | BatchStartPayload
     if len(tasks) == 1:

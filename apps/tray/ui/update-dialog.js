@@ -120,7 +120,7 @@
     }
     show(title, [
       stepList(update, status.elapsed),
-      h("p.upd-note", {}, L("正在运行的任务不受影响。", "Running tasks are not affected.")),
+      h("p.upd-note", {}, L("更新期间已暂停新工作，已有任务仍可答复、收取或取消。", "New work is paused during update; existing tasks can still be answered, collected, or cancelled.")),
     ], []);
   }
   function serviceProgress(status) {
@@ -128,7 +128,7 @@
       h("p.upd-p", {}, status.elapsed >= 3
         ? L(`约需一分钟，${took(status.elapsed)}。`, `About a minute, ${took(status.elapsed)}.`)
         : L("约需一分钟。", "About a minute.")),
-      h("p.upd-note", {}, L("正在运行的任务不受影响。", "Running tasks are not affected.")),
+      h("p.upd-note", {}, L("升级前会检查未结工作，升级期间已暂停新工作。", "Unsettled work is checked first and new work is paused during upgrade.")),
     ], []);
   }
 
@@ -140,11 +140,24 @@
     return text;
   }
 
+  function blockerList(blockers) {
+    if (!Array.isArray(blockers) || !blockers.length) return [];
+    return [h("ul.upd-list", {}, ...blockers.map((item) => h("li", {}, `${item.summary || ""} — ${item.action || ""}`)))];
+  }
+
   function failure(update) {
-    show(L("更新没有完成", "Update incomplete"), [
-      stepList(update, 0, true),
+    const blocked = Array.isArray(update.blockers) && update.blockers.length > 0;
+    const body = [
+      ...(update.step ? [stepList(update, 0, true)] : []),
       h("p.upd-p.upd-error", {}, friendlyError(update.error, L("更新失败，请稍后重试。", "Update failed. Please try again later."))),
-    ], [[L("关闭", "Close"), close], [L("重试", "Retry"), () => apply(update.version, false), true]]);
+      ...blockerList(update.blockers),
+    ];
+    const retryAction = update.version ? () => apply(update.version, false) : () => run(true);
+    show(
+      blocked ? L("更新已暂缓", "Update deferred") : L("更新没有完成", "Update incomplete"),
+      body,
+      [[L("关闭", "Close"), close], [L("重试", "Retry"), retryAction, true]],
+    );
   }
 
   // Report what a started update does until it ends; on a real App update the restart ends it.
@@ -158,11 +171,20 @@
         const service = status.service;
         if (!serviceOnly && update?.state === "failed") {
           running = false;
-          if (update.step) return failure(update);
+          if (update.step || update.blockers?.length) return failure(update);
           throw new Error(friendlyError(update.error, L("更新失败，请稍后重试。", "Update failed. Please try again later.")));
         }
         if (serviceOnly) {
-          if (service?.state === "failed") throw new Error(friendlyError(service.error, L("升级本机服务失败，请稍后重试。", "Failed to upgrade local service. Please try again later.")));
+          if (service?.state === "failed") {
+            running = false;
+            if (service.blockers?.length) {
+              return show(L("服务升级已暂缓", "Service upgrade deferred"), [
+                h("p.upd-p.upd-error", {}, friendlyError(service.error, L("存在未结工作，已暂缓升级。", "Unsettled work found; upgrade deferred."))),
+                ...blockerList(service.blockers),
+              ], [[L("关闭", "Close"), close], [L("重试升级", "Retry upgrade"), () => apply(status.version, true), true]]);
+            }
+            throw new Error(friendlyError(service.error, L("升级本机服务失败，请稍后重试。", "Failed to upgrade local service. Please try again later.")));
+          }
           if (!["upgrading", "installing"].includes(service?.state)) break;
           serviceProgress(status);
         } else if (update?.state === "installing") {
@@ -213,7 +235,12 @@
       const update = status?.update;
       if (update?.state === "installing") return follow(status, false);
       if (["upgrading", "installing"].includes(status?.service?.state)) return follow(status, true);
-      if (update?.state === "failed" && update.step) return failure(update);
+      if (update?.state === "failed" && (update.step || update.blockers?.length)) return failure(update);
+      if (status?.guard?.state === "service_upgraded") {
+        return show(L("等待完成 App 更新", "Finish App update"), [
+          h("p.upd-p.upd-error", {}, status.guard.message || L(`本机服务已升级至 v${status.guard.target_version}，但 App 尚未完成更新，已暂停新工作。`, `Local service is upgraded to v${status.guard.target_version}, but the App update is incomplete. New work is paused.`)),
+        ], [[L("稍后", "Later"), close], [L("重试更新", "Retry update"), () => run(true), true]]);
+      }
     }
     // A found update, or a service upgrade that needs no network, stays if this check fails, so
     // only those may fail silently.
@@ -253,10 +280,13 @@
       ], [[L("稍后", "Later"), close], [L("立即更新", "Update now"), () => apply(update.version, false), true]]);
     }
     if (service?.state === "failed")
-      return show(L("升级本机服务失败", "Service upgrade failed"), [h("p.upd-p.upd-error", {}, service.error || L("升级本机服务失败", "Failed to upgrade local service"))],
-        [[L("关闭", "Close"), close], [L("重试升级", "Retry upgrade"), () => apply(status.version, true), true]]);
+      return show(
+        service.blockers?.length ? L("服务升级已暂缓", "Service upgrade deferred") : L("升级本机服务失败", "Service upgrade failed"),
+        [h("p.upd-p.upd-error", {}, service.error || L("升级本机服务失败", "Failed to upgrade local service")), ...blockerList(service.blockers)],
+        [[L("关闭", "Close"), close], [L("重试升级", "Retry upgrade"), () => apply(status.version, true), true]],
+      );
     if (service?.state === "outdated")
-      return show(L("升级本机服务", "Upgrade local service"), [h("p.upd-p", {}, L(`本机服务 v${service.version} 比 App v${status.version} 旧。升级约需一分钟，正在运行的任务不受影响。`, `Local service v${service.version} is older than app v${status.version}. Upgrading takes about a minute; running tasks are not affected.`))],
+      return show(L("升级本机服务", "Upgrade local service"), [h("p.upd-p", {}, L(`本机服务 v${service.version} 比 App v${status.version} 旧。升级前会检查未结工作，请先完成答复、收取、取消或关闭终端。`, `Local service v${service.version} is older than app v${status.version}. Unsettled work is checked before upgrading.`))],
         [[L("稍后", "Later"), close], [L("升级", "Upgrade"), () => apply(status.version, true), true]]);
     show(L("已是最新版本", "Up to date"), [h("p.upd-p", {}, L(`App 与本机服务都是 v${status.version}。`, `Both app and local service are on v${status.version}.`))], [[L("好", "OK"), close, true]]);
   }

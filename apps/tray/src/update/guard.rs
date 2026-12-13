@@ -1,0 +1,452 @@
+//! Cross-process update guard and preflight check (ADR-0153 Phase 1).
+//!
+//! Writes `<data_root>/update-guard.json` atomically while preparing or applying an update so
+//! service processes and the tray block starting new work while keeping reply/wait/cancel paths
+//! open. Preview builds never write or delete this file.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+use tauri::{AppHandle, Manager};
+
+pub(crate) const GUARD_FILENAME: &str = "update-guard.json";
+const GUARD_VERSION: u64 = 1;
+/// Must match `DRAINING_STALE_MS` in `src/agentnave/update_guard.py`.
+const DRAINING_STALE_MS: u64 = 120_000;
+/// Connections older than this without a heartbeat are treated as stale (aligned with `reload.rs`).
+const CONNECTION_STALE_SECONDS: u64 = 120;
+const PREFLIGHT_WAIT: Duration = Duration::from_millis(2500);
+const PREFLIGHT_POLL: Duration = Duration::from_millis(150);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Blocker {
+    pub kind: String,
+    pub source: String,
+    pub summary: String,
+    pub action: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct UpdateGuard {
+    pub version: u64,
+    pub state: String, // "draining" | "service_upgraded"
+    pub target_version: String,
+    pub app_version: String,
+    pub pid: Option<u32>,
+    pub started_ms: u64,
+    pub updated_ms: u64,
+}
+
+impl UpdateGuard {
+    pub(crate) fn is_service_upgraded(&self) -> bool {
+        self.state == "service_upgraded"
+    }
+
+    pub(crate) fn blocking_message(&self) -> String {
+        if self.is_service_upgraded() {
+            format!(
+                "本机服务已升级至 v{}，但当前 App（v{}）尚未完成升级，已暂停发起新工作；请重试更新以完成版本匹配。已有任务仍可答复、收取或取消。",
+                self.target_version, self.app_version
+            )
+        } else {
+            format!(
+                "正在准备更新至 v{}，已暂停发起新工作；请等待更新完成，或先完成已有任务的答复、收取或取消。",
+                self.target_version
+            )
+        }
+    }
+
+    pub(crate) fn to_status_value(&self) -> Value {
+        json!({
+            "state": self.state,
+            "target_version": self.target_version,
+            "app_version": self.app_version,
+            "message": self.blocking_message(),
+        })
+    }
+}
+
+pub(crate) fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+fn pid_alive(pid: u32) -> Option<bool> {
+    if pid == 0 {
+        return Some(false);
+    }
+    if !sysinfo::IS_SUPPORTED_SYSTEM {
+        return None;
+    }
+    let mut sys = System::new();
+    let target = Pid::from_u32(pid);
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[target]),
+        true,
+        ProcessRefreshKind::nothing(),
+    );
+    Some(sys.process(target).is_some())
+}
+
+fn guard_path(root: &Path) -> Option<PathBuf> {
+    if root.is_symlink() {
+        return None;
+    }
+    let path = root.join(GUARD_FILENAME);
+    if path.is_symlink() {
+        return None;
+    }
+    Some(path)
+}
+
+pub(crate) fn read_active(root: &Path) -> Option<UpdateGuard> {
+    read_active_at(root, now_ms())
+}
+
+pub(crate) fn read_active_at(root: &Path, now: u64) -> Option<UpdateGuard> {
+    let path = guard_path(root)?;
+    let raw = fs::read_to_string(&path).ok()?;
+    let guard: UpdateGuard = serde_json::from_str(&raw).ok()?;
+    if guard.version != GUARD_VERSION
+        || !matches!(guard.state.as_str(), "draining" | "service_upgraded")
+        || guard.target_version.trim().is_empty()
+        || guard.app_version.trim().is_empty()
+    {
+        return None;
+    }
+    if guard.state == "draining" {
+        if now.saturating_sub(guard.updated_ms) > DRAINING_STALE_MS {
+            return None;
+        }
+        if let Some(pid) = guard.pid
+            && pid_alive(pid) == Some(false)
+        {
+            return None;
+        }
+    }
+    Some(guard)
+}
+
+pub(crate) fn blocking_message(root: &Path) -> Option<String> {
+    read_active(root).map(|guard| guard.blocking_message())
+}
+
+fn write_guard(root: &Path, guard: &UpdateGuard) -> Result<(), String> {
+    if crate::PREVIEW {
+        return Err("预览版只读：不会写入更新保护状态".into());
+    }
+    let Some(path) = guard_path(root) else {
+        return Err("数据目录路径无效".into());
+    };
+    fs::create_dir_all(root).map_err(|e| format!("无法创建数据目录：{e}"))?;
+    let staging = root.join(format!(".{GUARD_FILENAME}.{}.tmp", std::process::id()));
+    let body = serde_json::to_vec(guard).map_err(|e| e.to_string())?;
+    fs::write(&staging, body).map_err(|e| format!("无法写入更新保护状态：{e}"))?;
+    let mut last = None;
+    for attempt in 0..3 {
+        match fs::rename(&staging, &path) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                last = Some(err);
+                if attempt < 2 {
+                    thread::sleep(Duration::from_millis(60));
+                }
+            }
+        }
+    }
+    let _ = fs::remove_file(&staging);
+    Err(last.map_or_else(
+        || "无法保存更新保护状态".into(),
+        |err| format!("无法保存更新保护状态：{err}"),
+    ))
+}
+
+pub(crate) fn clear(root: &Path) {
+    if crate::PREVIEW {
+        return;
+    }
+    if let Some(path) = guard_path(root) {
+        let _ = fs::remove_file(path);
+    }
+}
+
+/// Enter draining (or refresh an existing `service_upgraded` guard with a fresh `started_ms` for
+/// preflight synchronization without weakening protection). Returns `(guard, was_service_upgraded)`.
+pub(crate) fn enter_preflight(
+    root: &Path,
+    target_version: &str,
+    app_version: &str,
+) -> Result<(UpdateGuard, bool), String> {
+    let existing = read_active(root);
+    let was_upgraded = existing
+        .as_ref()
+        .is_some_and(UpdateGuard::is_service_upgraded);
+    let ts = now_ms();
+    let guard = UpdateGuard {
+        version: GUARD_VERSION,
+        state: if was_upgraded {
+            "service_upgraded".to_owned()
+        } else {
+            "draining".to_owned()
+        },
+        target_version: if was_upgraded {
+            existing
+                .as_ref()
+                .map(|g| g.target_version.clone())
+                .filter(|v| super::parse(v) >= super::parse(target_version))
+                .unwrap_or_else(|| target_version.to_owned())
+        } else {
+            target_version.to_owned()
+        },
+        app_version: app_version.to_owned(),
+        pid: Some(std::process::id()),
+        started_ms: ts,
+        updated_ms: ts,
+    };
+    write_guard(root, &guard)?;
+    Ok((guard, was_upgraded))
+}
+
+pub(crate) fn mark_service_upgraded(
+    root: &Path,
+    target_version: &str,
+    app_version: &str,
+) -> Result<UpdateGuard, String> {
+    let ts = now_ms();
+    let guard = UpdateGuard {
+        version: GUARD_VERSION,
+        state: "service_upgraded".to_owned(),
+        target_version: target_version.to_owned(),
+        app_version: app_version.to_owned(),
+        pid: Some(std::process::id()),
+        started_ms: ts,
+        updated_ms: ts,
+    };
+    write_guard(root, &guard)?;
+    Ok(guard)
+}
+
+pub(crate) fn touch(root: &Path) {
+    if crate::PREVIEW {
+        return;
+    }
+    if let Some(mut guard) = read_active(root) {
+        guard.updated_ms = now_ms();
+        guard.pid = Some(std::process::id());
+        let _ = write_guard(root, &guard);
+    }
+}
+
+/// Reconcile a persisted guard when the tray starts.
+///
+/// - Stale `draining` guards are always cleaned up so crashes never lock the app permanently.
+/// - `service_upgraded` guards are cleared once the tray version catches up to `target_version`,
+///   or if the active service is no longer newer than the running tray (e.g. manual rollback).
+/// - Otherwise `service_upgraded` stays active across restarts until the App upgrade succeeds.
+pub(crate) fn reconcile_on_startup(
+    root: &Path,
+    app_version: &str,
+    active_service_version: Option<&str>,
+) -> Option<UpdateGuard> {
+    if crate::PREVIEW {
+        return read_active(root);
+    }
+    let path = guard_path(root)?;
+    if !path.is_file() {
+        return None;
+    }
+    let Some(mut guard) = read_active(root) else {
+        clear(root);
+        return None;
+    };
+    if guard.state == "draining" {
+        clear(root);
+        return None;
+    }
+    // `service_upgraded`: clear if the app caught up or if the service is no longer ahead.
+    let app_matched = super::parse(app_version) >= super::parse(&guard.target_version);
+    let service_still_ahead =
+        active_service_version.is_some_and(|svc| super::parse(svc) > super::parse(app_version));
+    if app_matched || !service_still_ahead {
+        clear(root);
+        return None;
+    }
+    guard.app_version = app_version.to_owned();
+    guard.pid = Some(std::process::id());
+    guard.updated_ms = now_ms();
+    let _ = write_guard(root, &guard);
+    Some(guard)
+}
+
+fn receipt_pid(path: &Path) -> Option<u32> {
+    path.file_name()?.to_str()?.split_once('-')?.0.parse().ok()
+}
+
+fn read_live_connections(root: &Path, now: SystemTime) -> Vec<(PathBuf, Value)> {
+    let dir = root.join("connections");
+    if root.is_symlink() || dir.is_symlink() || !dir.is_dir() {
+        return Vec::new();
+    }
+    let mut live = Vec::new();
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.file_type().is_file() {
+            continue;
+        }
+        let age = meta
+            .modified()
+            .ok()
+            .and_then(|m| now.duration_since(m).ok())
+            .map_or(0, |d| d.as_secs());
+        if age > CONNECTION_STALE_SECONDS {
+            continue;
+        }
+        if let Some(pid) = receipt_pid(&path)
+            && pid_alive(pid) == Some(false)
+        {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        if !value["ended_ms"].is_null() {
+            continue;
+        }
+        live.push((path, value));
+    }
+    live
+}
+
+fn connection_checked_after(value: &Value, guard_started_ms: u64) -> bool {
+    value["activity"]["checked_ms"]
+        .as_u64()
+        .is_some_and(|checked| checked >= guard_started_ms)
+}
+
+fn host_label(value: &Value) -> String {
+    value["host_app"]
+        .as_str()
+        .or_else(|| value["host"].as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("未知宿主")
+        .to_owned()
+}
+
+pub(crate) fn preflight_connections(
+    root: &Path,
+    guard_started_ms: u64,
+    wait_budget: Duration,
+) -> Vec<Blocker> {
+    let deadline = Instant::now() + wait_budget;
+    let mut live = read_live_connections(root, SystemTime::now());
+    while !live.is_empty()
+        && live
+            .iter()
+            .any(|(_, v)| !connection_checked_after(v, guard_started_ms))
+        && Instant::now() < deadline
+    {
+        thread::sleep(PREFLIGHT_POLL);
+        live = read_live_connections(root, SystemTime::now());
+    }
+
+    let mut blockers = Vec::new();
+    for (_, value) in live {
+        let host = host_label(&value);
+        if !connection_checked_after(&value, guard_started_ms) {
+            blockers.push(Blocker {
+                kind: "unverified_host".to_owned(),
+                source: host.clone(),
+                summary: format!("检测到未升级或状态不明的宿主连接（{host}）"),
+                action: format!(
+                    "请先在 {host} 中确认没有进行中的任务或未收结果，然后重连或关闭该宿主，再重试更新"
+                ),
+            });
+            continue;
+        }
+        let activity = &value["activity"];
+        let verified = activity["verified"].as_bool().unwrap_or(false);
+        let safe = activity["restart_safe"].as_bool().unwrap_or(false);
+        if verified && safe {
+            continue;
+        }
+        let reported = activity["blockers"].as_array().cloned().unwrap_or_default();
+        if reported.is_empty() {
+            blockers.push(Blocker {
+                kind: if verified {
+                    "host_busy".to_owned()
+                } else {
+                    "unverified_host".to_owned()
+                },
+                source: host.clone(),
+                summary: format!("宿主 {host} 仍有未结工作或状态未确认"),
+                action: format!("请先在 {host} 完成答复、收取或取消后再重试更新"),
+            });
+            continue;
+        }
+        for item in reported {
+            blockers.push(Blocker {
+                kind: item["kind"].as_str().unwrap_or("host_busy").to_owned(),
+                source: host.clone(),
+                summary: format!(
+                    "{host}：{}",
+                    item["summary"].as_str().unwrap_or("存在未结工作")
+                ),
+                action: item["action"]
+                    .as_str()
+                    .unwrap_or("请先完成答复、收取或取消后再重试更新")
+                    .to_owned(),
+            });
+        }
+    }
+    blockers
+}
+
+pub(crate) fn preflight(app: &AppHandle, root: &Path, guard_started_ms: u64) -> Vec<Blocker> {
+    let mut blockers = Vec::new();
+    if let Some(bots) = app.try_state::<crate::bots::BotRuntime>() {
+        blockers.extend(bots.update_preflight_blockers());
+    }
+    if let Some(terminals) = app.try_state::<crate::terminal::Terminals>() {
+        blockers.extend(terminals.update_preflight_blockers());
+    }
+    blockers.extend(preflight_connections(
+        root,
+        guard_started_ms,
+        PREFLIGHT_WAIT,
+    ));
+    blockers
+}
+
+pub(crate) fn blockers_summary(blockers: &[Blocker]) -> String {
+    if blockers.is_empty() {
+        return String::new();
+    }
+    let first = &blockers[0];
+    if blockers.len() == 1 {
+        format!("更新已暂缓：{}。{}", first.summary, first.action)
+    } else {
+        format!(
+            "更新已暂缓：有 {} 项未结工作（如：{}）。请先完成答复、收取、取消或关闭终端后重试。",
+            blockers.len(),
+            first.summary
+        )
+    }
+}
