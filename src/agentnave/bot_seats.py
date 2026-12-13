@@ -321,6 +321,7 @@ def _evaluate_specialist_choices(
     randomize: bool,
     in_use: Collection[tuple[str, str | None, str]] = (),
     randrange: Callable[[int], int] | None = None,
+    tray_import: bool = False,
 ) -> tuple[tuple[ReviewSeat, Account] | None, SeatFallback | None, list[SkippedChoice]]:
     document = read_members()
     accounts_doc = _read_accounts_doc(root)
@@ -329,7 +330,8 @@ def _evaluate_specialist_choices(
     def installed(name: str) -> bool:
         return get_adapter(name).is_installed()
 
-    mode = _member_modes(document, excluded, installed, cli_only=True)["task"]
+    cli_only = tray_import or is_t3_main or orchestration_enabled(host)
+    mode = _member_modes(document, excluded, installed, cli_only=cli_only)["task"]
     active_health = provider_health.active(root)
     choices = [c.alone() for c in [seat, *seat.fallbacks]]
 
@@ -466,6 +468,7 @@ def resolve_bot_seat_target(
         randomize=randomize,
         in_use=in_use,
         randrange=randrange,
+        tray_import=tray_import,
     )
     if picked is None and not tray_import:
         group_fb = specialist_fallback_seat(seat_name, host)

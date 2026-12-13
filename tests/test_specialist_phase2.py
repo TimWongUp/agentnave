@@ -1416,7 +1416,7 @@ def test_local_seat_cli_only_validation_consistent_for_tray_import_and_non_orche
             {
                 "version": 1,
                 "preset": "decision",
-                "effective_apps": {"claude": "decision", "t3": "off"},
+                "effective_apps": {"claude": "decision", "codex": "off", "pi": "off"},
             }
         ),
         encoding="utf-8",
@@ -1452,37 +1452,103 @@ def test_local_seat_cli_only_validation_consistent_for_tray_import_and_non_orche
         encoding="utf-8",
     )
 
+    from agentnave.t3 import reset_t3_mode_cache
+
     bot = BotConfig(id="video", name="视频制作师", description="做宣传片")
-    # 1) Tray private import (`Host()` without app_id) resolves discussion-confirmed CLI.
-    tray_target = resolve_bot_execution_target(
-        bot,
-        seat="seat-codex",
-        host=Host(),
-        excluded=frozenset(),
-        root=data_dir,
-        tray_import=True,
-    )
-    assert tray_target.provider == "codex" and tray_target.account == "codex-clean"
+    orchestrated_host = Host("claude", "env", "claude")
+    plain_off_host = Host("pi", "env", "pi")
+    t3_host = Host("codex", "env", "codex")
 
-    # 2) Non-orchestrated / T3 host (`effective_apps["t3"] == "off"`) also resolves local seat.
-    t3_host = Host("claude", "env", "t3")
-    t3_target = resolve_bot_execution_target(
-        bot,
-        seat="seat-codex",
-        host=t3_host,
-        excluded=frozenset(),
-        root=data_dir,
-    )
-    assert t3_target.provider == "codex" and t3_target.account == "codex-clean"
+    monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
+    monkeypatch.delenv("TERM_PROGRAM", raising=False)
+    reset_t3_mode_cache()
+    try:
+        # 1) Tray private import (`Host()` without app_id) resolves discussion-confirmed CLI.
+        tray_target = resolve_bot_execution_target(
+            bot,
+            seat="seat-codex",
+            host=Host(),
+            excluded=frozenset(),
+            root=data_dir,
+            tray_import=True,
+        )
+        assert tray_target.provider == "codex" and tray_target.account == "codex-clean"
 
-    # 3) A CLI disabled in the App (neither task nor discussion) remains refused on both paths.
-    for host, is_tray in ((Host(), True), (t3_host, False)):
+        # 2) Orchestrated host (`effective_apps["claude"] == "decision"`) resolves local seat.
+        orch_target = resolve_bot_execution_target(
+            bot,
+            seat="seat-codex",
+            host=orchestrated_host,
+            excluded=frozenset(),
+            root=data_dir,
+        )
+        assert orch_target.provider == "codex" and orch_target.account == "codex-clean"
+
+        # 3) Negative regression: ordinary non-orchestrated hosts MUST keep legacy task-mode
+        #    restrictions (refusing a CLI only enabled in `modes.discussion`).
+        for non_orch_host in (plain_off_host, Host()):
+            with pytest.raises(ValueError, match="CLI is disabled in the App"):
+                resolve_bot_execution_target(
+                    bot,
+                    seat="seat-codex",
+                    host=non_orch_host,
+                    excluded=frozenset(),
+                    root=data_dir,
+                )
+
+        # 4) Real T3 main-thread detection (`T3CODE_THREAD_ID` without delegated prefix) resolves
+        #    local seat even when `effective_apps["codex"] == "off"`.
+        monkeypatch.setenv("T3CODE_THREAD_ID", "thread:main-1")
+        reset_t3_mode_cache()
+        t3_target = resolve_bot_execution_target(
+            bot,
+            seat="seat-codex",
+            host=t3_host,
+            excluded=frozenset(),
+            root=data_dir,
+        )
+        assert t3_target.provider == "codex" and t3_target.account == "codex-clean"
+
+        # 5) A CLI disabled in the App (neither task nor discussion) remains refused everywhere.
+        for host, is_tray in (
+            (Host(), True),
+            (orchestrated_host, False),
+            (t3_host, False),
+            (plain_off_host, False),
+        ):
+            with pytest.raises(ValueError, match="CLI is disabled in the App"):
+                resolve_bot_execution_target(
+                    bot,
+                    seat="seat-disabled",
+                    host=host,
+                    excluded=frozenset(),
+                    root=data_dir,
+                    tray_import=is_tray,
+                )
+
+        # 6) Legacy mode without `orchestration.json`: ordinary non-T3 host refuses discussion-only
+        #    CLI, while tray private import still succeeds.
+        monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
+        reset_t3_mode_cache()
+        (data_dir / "orchestration.json").unlink()
         with pytest.raises(ValueError, match="CLI is disabled in the App"):
             resolve_bot_execution_target(
                 bot,
-                seat="seat-disabled",
-                host=host,
+                seat="seat-codex",
+                host=orchestrated_host,
                 excluded=frozenset(),
                 root=data_dir,
-                tray_import=is_tray,
             )
+        legacy_tray_target = resolve_bot_execution_target(
+            bot,
+            seat="seat-codex",
+            host=Host(),
+            excluded=frozenset(),
+            root=data_dir,
+            tray_import=True,
+        )
+        assert (
+            legacy_tray_target.provider == "codex" and legacy_tray_target.account == "codex-clean"
+        )
+    finally:
+        reset_t3_mode_cache()
