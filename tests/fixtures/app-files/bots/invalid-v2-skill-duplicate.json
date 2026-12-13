@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "bots": [
+    {
+      "id": "editor",
+      "description": "技能引用去尾斜杠后重复",
+      "skills": [
+        {
+          "root": "/Users/tim/skills-lib",
+          "path": "video/edit/SKILL.md"
+        },
+        {
+          "root": "/Users/tim/skills-lib/",
+          "path": "video/edit/SKILL.md"
+        }
+      ]
+    }
+  ]
+}
