@@ -1390,7 +1390,8 @@ def test_local_seat_cli_only_validation_consistent_for_tray_import_and_non_orche
         ),
         encoding="utf-8",
     )
-    # codex is confirmed only in `discussion` (not `task`); antigravity is disabled in both.
+    # codex is confirmed only in `discussion` (not `task`); claude (cross-platform clean CLI) is
+    # disabled in both `task` and `discussion` so the disabled-CLI check runs identically on Windows.
     (data_dir / "members.json").write_text(
         json.dumps(
             {
@@ -1398,12 +1399,10 @@ def test_local_seat_cli_only_validation_consistent_for_tray_import_and_non_orche
                 "clis": {
                     "claude": {"models": {"sonnet": {}}},
                     "codex": {"models": {"o3": {}}},
-                    "antigravity": {"models": {"gemini-2.5-pro": {}}},
                 },
                 "modes": {
-                    "task": {"claude": {"models": ["sonnet"]}},
+                    "task": {},
                     "discussion": {
-                        "claude": {"models": ["sonnet"]},
                         "codex": {"models": ["o3"]},
                     },
                 },
@@ -1416,7 +1415,7 @@ def test_local_seat_cli_only_validation_consistent_for_tray_import_and_non_orche
             {
                 "version": 1,
                 "preset": "decision",
-                "effective_apps": {"claude": "decision", "codex": "off", "pi": "off"},
+                "effective_apps": {"pi": "decision", "codex": "off", "grok": "off"},
             }
         ),
         encoding="utf-8",
@@ -1443,8 +1442,8 @@ def test_local_seat_cli_only_validation_consistent_for_tray_import_and_non_orche
                         "kind": "custom",
                         "difficulty": "easy",
                         "access": "read",
-                        "provider": "antigravity",
-                        "model": "gemini-2.5-pro",
+                        "provider": "claude",
+                        "model": "sonnet",
                     },
                 ],
             }
@@ -1455,8 +1454,8 @@ def test_local_seat_cli_only_validation_consistent_for_tray_import_and_non_orche
     from agentnave.t3 import reset_t3_mode_cache
 
     bot = BotConfig(id="video", name="视频制作师", description="做宣传片")
-    orchestrated_host = Host("claude", "env", "claude")
-    plain_off_host = Host("pi", "env", "pi")
+    orchestrated_host = Host("pi", "env", "pi")
+    plain_off_host = Host("grok", "env", "grok")
     t3_host = Host("codex", "env", "codex")
 
     monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)

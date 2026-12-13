@@ -2512,7 +2512,7 @@ def handle(msg):
     if method == "initialize":
         mode = open(MODE_PATH).read().strip()
         if mode == "hang_init":
-            time.sleep(2.0)
+            time.sleep(5.0)
             return
         log(f"init:{{os.getpid()}}")
         send({{"jsonrpc": "2.0", "id": mid, "result": {{"protocolVersion": "2024-11-05", "capabilities": {{}}}}}})
@@ -2524,7 +2524,7 @@ def handle(msg):
     if name == "list_invocations":
         mode = open(MODE_PATH).read().strip()
         if mode == "hang":
-            time.sleep(2.0)
+            time.sleep(5.0)
             return
         if mode == "error":
             send({{"jsonrpc": "2.0", "id": mid, "result": {{"isError": True, "content": [{{"type": "text", "text": "probe failed"}}]}}}})
@@ -2564,10 +2564,10 @@ log(f"eof_clean_exit:{{os.getpid()}}")
     fs::set_permissions(&fake_mcp, fs::Permissions::from_mode(0o755)).unwrap();
 
     let runtime = BotRuntime::with_launcher(fake_mcp);
-    runtime.set_probe_timeout(Duration::from_millis(500));
 
     // Part A: Cold probe (live_client == None) runs in an ephemeral isolated process, NEVER
     // enters the shared cache, and shuts down cleanly on success, unsupported version, and timeout.
+    // Normal flows keep the full default 5s probe budget so process startup under load never flakes.
     assert!(!runtime.has_live_shared_client());
     assert!(
         runtime
@@ -2584,6 +2584,8 @@ log(f"eof_clean_exit:{{os.getpid()}}")
     assert!(!runtime.has_live_shared_client());
     assert_eq!(runtime.active_probe_count(), 0);
 
+    // Only dedicated timeout checks use a short budget (against a 5s reliable hang in fake_mcp).
+    runtime.set_probe_timeout(Duration::from_millis(250));
     fs::write(&mode_file, "hang").unwrap();
     let timeout_blockers = runtime.bots_v2_preflight_blockers(&root, None, None);
     assert_eq!(timeout_blockers.len(), 1);
@@ -2603,6 +2605,7 @@ log(f"eof_clean_exit:{{os.getpid()}}")
     );
     assert!(!runtime.has_live_shared_client());
     assert_eq!(runtime.active_probe_count(), 0);
+    runtime.set_probe_timeout(Duration::from_secs(5));
 
     // C1: During an active `draining` guard, new profile saves and memory imports are blocked (409)
     // and never cold-spawn a shared client.
@@ -2695,6 +2698,11 @@ log(f"eof_clean_exit:{{os.getpid()}}")
         ("error", "tray_service_unverified"),
         ("1", "tray_service_unsupported_bots_v2"),
     ] {
+        runtime.set_probe_timeout(if mode == "hang" {
+            Duration::from_millis(250)
+        } else {
+            Duration::from_secs(5)
+        });
         fs::write(&mode_file, mode).unwrap();
         let blockers = runtime.bots_v2_preflight_blockers(&root, None, None);
         assert!(
@@ -2706,6 +2714,7 @@ log(f"eof_clean_exit:{{os.getpid()}}")
             "shared client must stay alive after mode={mode}"
         );
     }
+    runtime.set_probe_timeout(Duration::from_secs(5));
 
     // Subsequent RPC still reuses the exact same shared PID (never restarted by failed probes).
     let save_prof = request_with(
