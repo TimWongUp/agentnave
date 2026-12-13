@@ -13,6 +13,7 @@ const SCHEDULE_FILE: &str = "dream-schedule.json";
 const RUNS_FILE: &str = "dream-runs.json";
 const DEFAULT_TIME: (u32, u32) = (23, 30);
 const SEAT_MAX: usize = 128;
+const NAME_MAX: usize = 128;
 
 static RUNS_LOCK: Mutex<()> = Mutex::new(());
 
@@ -20,11 +21,54 @@ fn runs_lock() -> MutexGuard<'static, ()> {
     RUNS_LOCK.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// What a dream runs on: the user's own pick of a local CLI, account, text model and level, or
+/// the seat an older schedule named, kept as it was until the user picks again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Target {
+    Seat(String),
+    Direct {
+        provider: String,
+        /// None is the CLI's default account.
+        account: Option<String>,
+        model: String,
+        /// None follows the CLI's own default.
+        effort: Option<String>,
+    },
+}
+
+impl Target {
+    pub(crate) fn seat(&self) -> Option<&str> {
+        match self {
+            Self::Seat(seat) => Some(seat),
+            Self::Direct { .. } => None,
+        }
+    }
+
+    /// The flat fields a request, the saved file and a run record carry: `seat`, or
+    /// `provider`/`account`/`model`/`effort`, never both.
+    pub(crate) fn write_into(&self, doc: &mut Value) {
+        match self {
+            Self::Seat(seat) => doc["seat"] = json!(seat),
+            Self::Direct {
+                provider,
+                account,
+                model,
+                effort,
+            } => {
+                doc["provider"] = json!(provider);
+                doc["account"] = json!(account);
+                doc["model"] = json!(model);
+                doc["effort"] = json!(effort);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Schedule {
     pub enabled: bool,
     pub time: NaiveTime,
-    pub seat: Option<String>,
+    pub target: Option<Target>,
     pub prefilter: bool,
     /// When the current schedule took effect; slots before it are never caught up.
     pub since: Option<NaiveDateTime>,
@@ -35,7 +79,7 @@ impl Default for Schedule {
         Self {
             enabled: false,
             time: NaiveTime::from_hms_opt(DEFAULT_TIME.0, DEFAULT_TIME.1, 0).unwrap_or_default(),
-            seat: None,
+            target: None,
             prefilter: false,
             since: None,
         }
@@ -75,7 +119,64 @@ fn parse_seat(value: &Value) -> Result<Option<String>, String> {
     }
 }
 
-/// The page's document: `{version: 1, enabled, time: "HH:MM", seat, prefilter}`.
+/// An optional plain name: absent or null is none; otherwise a trimmed, non-empty string.
+fn parse_name(doc: &serde_json::Map<String, Value>, key: &str) -> Result<Option<String>, String> {
+    match doc.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(name))
+            if !name.is_empty()
+                && name.len() <= NAME_MAX
+                && name.trim() == name
+                && !name.chars().any(char::is_control) =>
+        {
+            Ok(Some(name.clone()))
+        }
+        Some(_) => Err(format!("{key} 必须是非空字符串或 null")),
+    }
+}
+
+/// The page's pick: a legacy `seat`, or `provider` + `model` with an optional `account` and
+/// `effort`; mixing them, or half a pick, is refused.
+fn parse_target(doc: &serde_json::Map<String, Value>) -> Result<Option<Target>, String> {
+    let seat = parse_seat(doc.get("seat").unwrap_or(&Value::Null))?;
+    let provider = parse_name(doc, "provider")?;
+    let account = parse_name(doc, "account")?;
+    let model = parse_name(doc, "model")?;
+    let effort = parse_name(doc, "effort")?;
+    let direct = provider.is_some() || account.is_some() || model.is_some() || effort.is_some();
+    if let Some(seat) = seat {
+        if direct {
+            return Err("直选客户端与模型时不能同时带工位 seat".into());
+        }
+        return Ok(Some(Target::Seat(seat)));
+    }
+    if !direct {
+        return Ok(None);
+    }
+    let (Some(provider), Some(model)) = (provider, model) else {
+        return Err("做梦要同时选好客户端 provider 和模型 model".into());
+    };
+    if !crate::providers::PROVIDERS.contains(&provider.as_str()) {
+        return Err(format!("不支持的客户端：{provider}"));
+    }
+    if let Some(account) = account.as_deref() {
+        if !crate::accounts::valid_id(account) {
+            return Err("account 必须是已登记账号的 id 或 null".into());
+        }
+        if !crate::accounts::takes_account(&provider) {
+            return Err(format!("{provider} 不支持指定账号"));
+        }
+    }
+    Ok(Some(Target::Direct {
+        provider,
+        account,
+        model,
+        effort,
+    }))
+}
+
+/// The page's document: `{version: 1, enabled, time: "HH:MM", prefilter}` with the pick as
+/// `provider`/`account`/`model`/`effort`, or the legacy `seat`.
 pub(crate) fn validate(payload: &Value) -> Result<Schedule, String> {
     let Some(doc) = payload.as_object() else {
         return Err("做梦设置必须是 JSON 对象".into());
@@ -83,7 +184,15 @@ pub(crate) fn validate(payload: &Value) -> Result<Schedule, String> {
     if let Some(key) = doc.keys().find(|k| {
         !matches!(
             k.as_str(),
-            "version" | "enabled" | "time" | "seat" | "prefilter"
+            "version"
+                | "enabled"
+                | "time"
+                | "seat"
+                | "prefilter"
+                | "provider"
+                | "account"
+                | "model"
+                | "effort"
         )
     }) {
         return Err(format!("未知字段 {key}"));
@@ -101,15 +210,15 @@ pub(crate) fn validate(payload: &Value) -> Result<Schedule, String> {
         .and_then(Value::as_str)
         .and_then(parse_time)
         .ok_or("time 必须是 HH:MM")?;
-    let seat = parse_seat(doc.get("seat").unwrap_or(&Value::Null))?;
+    let target = parse_target(doc)?;
     let enabled = flag("enabled")?;
-    if enabled && seat.is_none() {
-        return Err("打开定时做梦前先选一个工位".into());
+    if enabled && target.is_none() {
+        return Err("打开定时做梦前先选好客户端和模型".into());
     }
     Ok(Schedule {
         enabled,
         time,
-        seat,
+        target,
         prefilter: flag("prefilter")?,
         since: None,
     })
@@ -131,14 +240,23 @@ pub(crate) fn read_schedule(root: &Path) -> Result<Schedule, String> {
     Ok(schedule)
 }
 
+/// The saved and shown document. The pick's four fields are always there (null when unset);
+/// `seat` only while a legacy schedule still names one, so picking anew drops it.
 pub(crate) fn schedule_json(schedule: &Schedule) -> Value {
-    json!({
+    let mut doc = json!({
         "version": 1,
         "enabled": schedule.enabled,
         "time": schedule.time.format("%H:%M").to_string(),
-        "seat": schedule.seat,
         "prefilter": schedule.prefilter,
-    })
+        "provider": null,
+        "account": null,
+        "model": null,
+        "effort": null,
+    });
+    if let Some(target) = &schedule.target {
+        target.write_into(&mut doc);
+    }
+    doc
 }
 
 /// Save the page's choice. Turning the schedule on or moving its time starts a new `since`,
