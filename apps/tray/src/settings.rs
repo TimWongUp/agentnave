@@ -554,7 +554,15 @@ pub(crate) fn request_with_home(
             root,
             &payload,
             |doc| validate_for_save_with_home(doc, home),
-            |root, doc| save_with_home(root, doc, home),
+            |root, doc| {
+                // A save that may change the general memory root is a root change: it runs under
+                // the Bot store lock (see `bots::store::writing`).
+                let _roots = doc
+                    .get("memory")
+                    .is_some()
+                    .then(crate::bots::store::writing);
+                save_with_home(root, doc, home)
+            },
         )
     })
 }

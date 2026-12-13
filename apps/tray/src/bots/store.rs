@@ -38,6 +38,9 @@ Omit credentials, payment card numbers, and any other secrets.";
 
 static WRITING: Mutex<()> = Mutex::new(());
 
+/// The store's write lock. It also serializes every change of the specialist or the general
+/// memory root, and is always taken before `memory::sync_lock` and the settings write lock, so
+/// two root changes can never both pass their overlap checks.
 pub(crate) fn writing() -> MutexGuard<'static, ()> {
     WRITING.lock().unwrap_or_else(|poison| poison.into_inner())
 }
@@ -475,6 +478,90 @@ fn read_log_facts(target_dir: &Path) -> Vec<Value> {
         }
     }
     facts
+}
+
+/// bots.json v3 layout inside a home, as the service reads it (`bot_projects.py`).
+const METHODS_FILE: &str = "methods.md";
+const PROJECTS_DIR: &str = "projects";
+const PROJECT_FILE: &str = "PROJECT.json";
+
+fn hex_run(text: &str, len: usize) -> bool {
+    text.len() == len
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn valid_date(date: &str) -> bool {
+    let b = date.as_bytes();
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && [&b[0..4], &b[5..7], &b[8..10]]
+            .iter()
+            .all(|part| part.iter().all(u8::is_ascii_digit))
+}
+
+/// `- [YYYY-MM-DD] [m-xxxxxxxx] [from:<sources>] [evidence:<ref>] text`.
+fn parse_method_line(line: &str) -> Option<Value> {
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    let rest = line.strip_prefix("- [")?;
+    let (date, rest) = rest.split_at_checked(10)?;
+    let rest = rest.strip_prefix("] [m-")?;
+    let (id, rest) = rest.split_at_checked(8)?;
+    let rest = rest.strip_prefix("] [from:")?;
+    let (sources, rest) = rest.split_once("] [evidence:")?;
+    let (evidence, text) = rest.split_once("] ")?;
+    let token = |s: &str| !s.is_empty() && !s.contains(|c: char| c == ']' || c.is_whitespace());
+    if !valid_date(date) || !hex_run(id, 8) || !token(sources) || !token(evidence) {
+        return None;
+    }
+    if text.is_empty() || text.contains('\n') {
+        return None;
+    }
+    Some(json!({
+        "date": date,
+        "method_id": format!("m-{id}"),
+        "sources": sources.split(',').collect::<Vec<_>>(),
+        "evidence": evidence,
+        "text": text,
+    }))
+}
+
+/// The verified cross-project methods of a v3 home and the fingerprint a write must quote.
+fn read_methods(target_dir: &Path) -> (String, Vec<Value>) {
+    let raw = read_regular_bytes(target_dir, &[METHODS_FILE]).unwrap_or_default();
+    let methods = String::from_utf8_lossy(&raw)
+        .split('\n')
+        .filter_map(parse_method_line)
+        .collect();
+    (sha256_hex(&raw), methods)
+}
+
+/// The projects a v3 home has experience in: identity metadata only, never their observations.
+fn list_projects(target_dir: &Path) -> Vec<Value> {
+    let Ok(base) = resolve_within_dir(target_dir, &[PROJECTS_DIR]) else {
+        return Vec::new();
+    };
+    let Ok(entries) = fs::read_dir(&base) else {
+        return Vec::new();
+    };
+    let mut keys: Vec<String> = entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name.strip_prefix("p-").is_some_and(|hex| hex_run(hex, 24)))
+        .collect();
+    keys.sort();
+    keys.into_iter()
+        .filter_map(|key| {
+            let raw = read_regular_bytes(target_dir, &[PROJECTS_DIR, &key, PROJECT_FILE])?;
+            let meta: serde_json::Map<String, Value> = serde_json::from_slice(&raw).ok()?;
+            let field = |name: &str| meta.get(name).and_then(Value::as_str).unwrap_or_default();
+            let identity = field("identity");
+            (sha256_hex(identity.as_bytes())[..24] == key[2..])
+                .then(|| json!({ "key": key, "identity": identity, "root": field("root") }))
+        })
+        .collect()
 }
 
 fn read_bot_persona(dir: &Path, provider: Option<Provider>) -> (&'static str, String) {
@@ -1141,6 +1228,8 @@ pub(crate) fn save_bot_with(
     // Every tray-side Bot asset write holds the lock the service writes under (a move already
     // holds it inside `switch`).
     let _assets = if switch.is_none() {
+        // A v3 root already in use must still be one the service accepts.
+        super::roots::check_current_root(root, home, &file)?;
         Some(super::roots::AssetsLock::for_write(root)?)
     } else {
         None
@@ -1384,19 +1473,27 @@ pub(crate) fn find_bot(root: &Path, bot_id: &str) -> Result<BotConfig, StoreErro
         .ok_or_else(|| StoreError::not_found(format!("找不到 Bot `{bot_id}`")))
 }
 
-/// A Bot and the specialist root its file names, read together.
-fn find_bot_and_root(
+/// A Bot's home and the `bots.json` version it is read under, after the checks the service makes
+/// before any use: a v3 root clear of the general memory root, and no link on the way.
+fn find_bot_home(
     root: &Path,
     home: &Path,
     bot_id: &str,
-) -> Result<(BotConfig, PathBuf), StoreError> {
+) -> Result<(BotConfig, PathBuf, u8), StoreError> {
     let file = read_bots(root)?;
     let bots_root = file.bots_root(home);
-    file.bots
+    let version = file.version;
+    let bot = file
+        .bots
         .into_iter()
         .find(|b| b.id == bot_id)
-        .map(|bot| (bot, bots_root))
-        .ok_or_else(|| StoreError::not_found(format!("找不到 Bot `{bot_id}`")))
+        .ok_or_else(|| StoreError::not_found(format!("找不到 Bot `{bot_id}`")))?;
+    if version == super::roots::BOTS_VERSION {
+        super::roots::check_root_in_use(root, home, &bots_root)?;
+    }
+    let target_dir = bot.home(&bots_root);
+    check_no_escaping_symlinks(&target_dir, home, &bots_root).map_err(StoreError::bad_request)?;
+    Ok((bot, target_dir, version))
 }
 
 pub(crate) fn read_memory_overview(
@@ -1408,11 +1505,9 @@ pub(crate) fn read_memory_overview(
     if bot_id.is_empty() {
         return Err(StoreError::bad_request("缺少 bot 参数"));
     }
-    let (bot, bots_root) = find_bot_and_root(root, home, bot_id)?;
-    let target_dir = bot.home(&bots_root);
-    check_no_escaping_symlinks(&target_dir, home, &bots_root).map_err(StoreError::bad_request)?;
+    let (bot, target_dir, version) = find_bot_home(root, home, bot_id)?;
     let profile_raw = read_regular_bytes(&target_dir, &["PROFILE.md"]).unwrap_or_default();
-    Ok(json!({
+    let mut overview = json!({
         "bot": bot.id,
         "dir": target_dir.display().to_string(),
         "profile": String::from_utf8_lossy(&profile_raw),
@@ -1421,7 +1516,17 @@ pub(crate) fn read_memory_overview(
         "profile_limit_bytes": bot.profile_limit_bytes.unwrap_or(DEFAULT_PROFILE_LIMIT_BYTES),
         "facts": read_log_facts(&target_dir),
         "export_prompt": IMPORT_EXPORT_PROMPT,
-    }))
+        "bots_version": version,
+    });
+    // v3 adds the verified methods and which projects have experience; no project's
+    // observations are shown or merged here.
+    if version == super::roots::BOTS_VERSION {
+        let (methods_sha, methods) = read_methods(&target_dir);
+        overview["methods_sha"] = json!(methods_sha);
+        overview["methods"] = json!(methods);
+        overview["projects"] = json!(list_projects(&target_dir));
+    }
+    Ok(overview)
 }
 
 pub(crate) fn recall_local(
@@ -1435,31 +1540,44 @@ pub(crate) fn recall_local(
     if bot_id.is_empty() {
         return Err(StoreError::bad_request("缺少 bot 参数"));
     }
-    let (bot, bots_root) = find_bot_and_root(root, home, bot_id)?;
+    let (_, private, version) = find_bot_home(root, home, bot_id)?;
     let capped = limit.clamp(1, MAX_RECALL_LIMIT);
     let words: Vec<String> = query.split_whitespace().map(|w| w.to_lowercase()).collect();
     if words.is_empty() || limit == 0 {
         return Ok(Vec::new());
     }
-    let private = bot.home(&bots_root);
-    check_no_escaping_symlinks(&private, home, &bots_root).map_err(StoreError::bad_request)?;
+    let hit = |text: &str| {
+        let folded = text.to_lowercase();
+        words.iter().all(|word| folded.contains(word))
+    };
+    // As the service recalls without a task project: v3 searches verified methods and legacy
+    // unscoped facts, each labelled, and never any project's observations.
+    let scoped = version == super::roots::BOTS_VERSION;
     let mut matches: Vec<(String, Value)> = Vec::new();
-    for path in log_paths(&private).into_iter().rev() {
-        let Ok(content) = fs::read_to_string(&path) else {
-            continue;
-        };
-        for line in content.lines().rev() {
-            let Some((date, fact_id, text)) = parse_fact_line(line) else {
-                continue;
-            };
-            if words.iter().all(|word| text.to_lowercase().contains(word)) {
+    if scoped {
+        for method in read_methods(&private).1 {
+            let text = method["text"].as_str().unwrap_or_default();
+            if hit(text) {
+                let date = method["date"].as_str().unwrap_or_default().to_owned();
                 matches.push((
                     date.clone(),
-                    json!({ "date": date, "fact_id": fact_id, "text": text }),
+                    json!({ "scope": "method", "date": date, "text": text }),
                 ));
             }
         }
     }
+    let scope = if scoped { "legacy" } else { "private" };
+    for fact in read_log_facts(&private) {
+        let text = fact["text"].as_str().unwrap_or_default();
+        if hit(text) {
+            let date = fact["date"].as_str().unwrap_or_default().to_owned();
+            matches.push((
+                date.clone(),
+                json!({ "scope": scope, "date": date, "fact_id": fact["fact_id"], "text": text }),
+            ));
+        }
+    }
+    // Newest first; equal dates keep source order, as the service's stable sort does.
     matches.sort_by(|a, b| b.0.cmp(&a.0));
     Ok(matches
         .into_iter()

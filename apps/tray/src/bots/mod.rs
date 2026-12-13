@@ -271,8 +271,14 @@ pub fn validate(raw: &str) -> Result<(), String> {
             }
             _ => return Err("bots.json v3 needs an absolute root".into()),
         }
-        if let Some(bot) = document.bots.iter().find(|bot| bot.legacy_dir.is_some()) {
-            return Err(format!("{}: dir is not allowed in bots.json v3", bot.id));
+        // Key presence, as the service checks it: `"dir": null` is refused too.
+        if let Some(item) = raw_value
+            .get("bots")
+            .and_then(Value::as_array)
+            .and_then(|items| items.iter().find(|item| item.get("dir").is_some()))
+        {
+            let id = item.get("id").and_then(Value::as_str).unwrap_or("?");
+            return Err(format!("{id}: dir is not allowed in bots.json v3"));
         }
     } else if raw_value.get("root").is_some() {
         return Err("root is only allowed in bots.json v3".into());

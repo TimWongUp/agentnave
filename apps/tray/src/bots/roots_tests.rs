@@ -527,3 +527,166 @@ fn the_move_shares_the_services_assets_lock_and_never_runs_unconfirmed() {
     // The lock file stays in place for both sides.
     assert!(root.join("locks/bots/assets.lock").is_file());
 }
+
+#[cfg(unix)]
+#[test]
+fn switch_root_blocks_missing_or_symlink_source_and_allows_legacy_only_source() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    let service = Service::new(temp.path());
+    let q = service.quiescence();
+    let target = temp.path().join("target");
+    fs::create_dir_all(&target).unwrap();
+    let target_raw = target.display().to_string();
+
+    // Missing source with a non-legacy bot: must block, never commit an empty v3.
+    let unmounted = temp.path().join("unmounted-drive/bots");
+    let v3_missing = json!({
+        "version": 3,
+        "root": unmounted,
+        "bots": [{"id": "alpha", "description": "a"}]
+    });
+    fs::write(root.join("bots.json"), v3_missing.to_string()).unwrap();
+    let err = store::switch_root(&root, &home, &target_raw, Some(&q)).unwrap_err();
+    assert_eq!(err.status, 409);
+    assert!(err.message.contains("alpha"), "{}", err.message);
+    assert_eq!(read_doc(&root), v3_missing);
+    assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+
+    // Symlink source: must block.
+    let real_src = temp.path().join("real-src");
+    fs::create_dir_all(real_src.join("alpha")).unwrap();
+    let linked_src = temp.path().join("linked-src");
+    std::os::unix::fs::symlink(&real_src, &linked_src).unwrap();
+    let v3_link = json!({
+        "version": 3,
+        "root": linked_src,
+        "bots": [{"id": "alpha", "description": "a"}]
+    });
+    fs::write(root.join("bots.json"), v3_link.to_string()).unwrap();
+    let err = store::switch_root(&root, &home, &target_raw, Some(&q)).unwrap_err();
+    assert_eq!(err.status, 409);
+    assert!(err.message.contains("符号链接"), "{}", err.message);
+    assert_eq!(read_doc(&root), v3_link);
+    assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+
+    // Missing default source when ALL bots live in external legacy_dir: allowed and migrated.
+    let legacy_beta = temp.path().join("old/beta");
+    fs::create_dir_all(&legacy_beta).unwrap();
+    fs::write(legacy_beta.join("PROFILE.md"), "外部老员工").unwrap();
+    fs::write(
+        root.join("bots.json"),
+        json!({"version": 2, "bots": [legacy("beta", &legacy_beta)]}).to_string(),
+    )
+    .unwrap();
+    store::switch_root(&root, &home, &target_raw, Some(&q)).unwrap();
+    assert_eq!(read_doc(&root)["version"], 3);
+    assert_eq!(read_doc(&root)["root"], target_raw);
+    assert_eq!(
+        fs::read_to_string(target.join("beta/PROFILE.md")).unwrap(),
+        "外部老员工"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn inplace_upgrade_and_v3_save_reject_overlapping_roots() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    let default_bots = home.join(".agentnave-bots");
+    // General memory root overlaps the default specialist root.
+    fs::write(
+        root.join("settings.json"),
+        json!({"version": 1, "memory": {"root": default_bots, "apps": {}}}).to_string(),
+    )
+    .unwrap();
+    let v2 = json!({"version": 2, "bots": []});
+    fs::write(root.join("bots.json"), v2.to_string()).unwrap();
+    let service = Service::new(temp.path());
+    let new_bot = json!({"id": "video", "description": "视频"});
+
+    // In-place v2 -> v3 upgrade blocks before creating ~/.agentnave-bots.
+    let err =
+        store::save_bot_with(&root, &home, &new_bot, Some(&service.quiescence())).unwrap_err();
+    assert_eq!(err.status, 409);
+    assert!(err.message.contains("通用记忆根"), "{}", err.message);
+    assert!(!default_bots.exists());
+    assert_eq!(read_doc(&root), v2);
+
+    // Existing v3 save also blocks when root overlaps memory.root or data_root.
+    fs::create_dir_all(&default_bots).unwrap();
+    seed_v3(&root, &home, json!([]));
+    let err = store::save_bot_with(&root, &home, &new_bot, None).unwrap_err();
+    assert_eq!(err.status, 409);
+    assert!(err.message.contains("通用记忆根"), "{}", err.message);
+    assert!(!default_bots.join("video").exists());
+
+    fs::remove_file(root.join("settings.json")).unwrap();
+    fs::write(
+        root.join("bots.json"),
+        json!({"version": 3, "root": root.join("nested"), "bots": []}).to_string(),
+    )
+    .unwrap();
+    let err = store::save_bot_with(&root, &home, &new_bot, None).unwrap_err();
+    assert_eq!(err.status, 409);
+    assert!(err.message.contains("数据目录"), "{}", err.message);
+}
+
+#[test]
+fn memory_root_change_fails_closed_and_recovery_never_deletes_outside_target() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    let next_mem = temp.path().join("new-memory");
+
+    // B3: corrupt bots.json blocks general memory root change.
+    fs::write(root.join("bots.json"), "{broken").unwrap();
+    let err = crate::settings::save_with_home(
+        &root,
+        &json!({"version": 1, "memory": {"root": next_mem, "apps": {}}}),
+        Some(&home),
+    )
+    .unwrap_err();
+    assert!(err.contains("专业员工根目录"), "{err}");
+
+    // B3: active bots-migration.json blocks general memory root change.
+    seed_v3(&root, &home, json!([]));
+    let target = temp.path().join("target");
+    fs::create_dir_all(target.join("alpha")).unwrap();
+    let innocent = temp.path().join("innocent-sibling");
+    fs::create_dir_all(&innocent).unwrap();
+    fs::write(innocent.join("keep.txt"), "precious").unwrap();
+    roots::write_marker_for_test(
+        &root,
+        &home.join(".agentnave-bots").display().to_string(),
+        &target.display().to_string(),
+        &[
+            &target.join("alpha").display().to_string(),
+            &innocent.display().to_string(),
+        ],
+        0,
+    );
+    let err = crate::settings::save_with_home(
+        &root,
+        &json!({"version": 1, "memory": {"root": next_mem, "apps": {}}}),
+        Some(&home),
+    )
+    .unwrap_err();
+    assert!(err.contains("迁移"), "{err}");
+
+    // Recovery deletes only direct children of target_root, never an outside path in the marker.
+    roots::recover(&root).unwrap().unwrap();
+    assert!(!target.join("alpha").exists());
+    assert_eq!(
+        fs::read_to_string(innocent.join("keep.txt")).unwrap(),
+        "precious"
+    );
+}
