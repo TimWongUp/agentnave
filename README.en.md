@@ -56,7 +56,7 @@ Tell the boss to hand this chat over, then say take over in a new chat. If quota
 
 ### 🧹 The App handles the chores
 
-On first launch the App installs the local service, and a four-step guide over the office walks you through connecting a boss, confirming employees and choosing how they work together; models follow each CLI’s own settings for now, and Settings → About opens the guide again. Connecting a host installs the Skills, and an employee has to be confirmed before it can be dispatched. CLIs with a new version update in one click, and missing ones come with the official install command. The App and the local service update inside the App (before replacing the service or App, new work is paused while in-flight tasks, approvals, queues, unread results, embedded terminals, and connected hosts are checked; unsettled or unverified hosts defer the update with wrap-up steps, and a failed App install after a service upgrade keeps protection active across restarts until retried; this guard covers only managed processes and connections under the active data root—instances using a different `AGENTNAVE_DATA_DIR` or unmanaged processes are not scanned and must be wrapped up manually; upgrading from builds prior to this transition release, skipping versions, or force-quitting may still interrupt in-flight tasks and lose unsaved output, so wrap up manually first), old workspaces and the isolated directories employees leave behind clear in one click, and history cleans up after the number of days you set.
+On first launch the App installs the local service, and a four-step guide over the office walks you through connecting a boss, confirming employees and choosing how they work together; models follow each CLI’s own settings for now, and Settings → About opens the guide again. Connecting a host installs the Skills, and an employee has to be confirmed before it can be dispatched. CLIs with a new version update in one click, and missing ones come with the official install command. The App and the local service update inside the App (starting with this release, before replacing the service or App, new work is paused while in-flight tasks, approvals, queues, unread results, embedded terminals, and connected hosts are checked; unsettled or unverified hosts defer the update with wrap-up steps, and a failed App install after a service upgrade keeps new work paused across restarts until retried but does not restore interrupted tasks or unsaved output; this automatic check covers only tray updates and managed processes and connections under the active data root—manual installs, instances using a different `AGENTNAVE_DATA_DIR` or unmanaged processes must be wrapped up manually; upgrading from builds before v1.19.1, skipping versions, or force-quitting may still interrupt in-flight tasks and lose unsaved output, so wrap up manually first), old workspaces and the isolated directories employees leave behind clear in one click, and history cleans up after the number of days you set.
 
 ## 👀 Who can be the boss, who can be an employee
 
@@ -105,11 +105,13 @@ To build and switch to a merged commit locally, use the [macOS install and rollb
 
 ### Option 2: manual install (Linux, or without the App)
 
-The paired release is **`v1.19.0`**; install both the runtime and the Skill from that tag:
+The paired release is **`v1.19.1`**; install both the runtime and the Skill from that tag:
 
 ```bash
-uv tool install --python 3.12 "git+https://github.com/TimWongUp/agentnave.git@v1.19.0"
+uv tool install --python 3.12 "git+https://github.com/TimWongUp/agentnave.git@v1.19.1"
 ```
+
+This release starts providing an update preflight. The first tray upgrade from v1.19.0 or an older build still runs the old updater, so finish in-flight work by hand first. Tray updates run the preflight automatically; manual installs, manual version skips, another data root and unmanaged processes are not covered and must be wrapped up by hand. A failure does not restore interrupted tasks or unsaved output. Reconnect MCP after upgrading. Upgrading from a version before v1.19.0 still requires the [v1.19.0 upgrade notes](docs/releases/v1.19.0.md). Old Bot, steward and room entries remain available.
 
 Then follow the [installation guide](docs/installation.md) to register the MCP server, install the
 [agentnave-manager](skills/agentnave-manager/SKILL.md) (or [agentnave-meeting](skills/agentnave-meeting/SKILL.md) for the Meetings only preset) and [agentnave-handover](skills/agentnave-handover/SKILL.md) Skills and verify both. The guide is written for Agents, so you
