@@ -1,7 +1,7 @@
 "use strict";
 // Settings → Specialists (ADR-0144 / ADR-0153 Phases 2–3): specialist identities decoupled from
 // CLI/account/model, explicit per-specialist SKILL.md references, memory center, and subordinate
-// read-only archive for retired steward & old rooms. Every write goes through AN.post and any
+// read-only archive for retired steward. Every write goes through AN.post and any
 // refusal (including 403 in preview builds) is shown with the server's own words.
 {
   const { h, L } = AN;
@@ -27,7 +27,6 @@
   let setupPromptDismissed = false; // once skipped in this session, creating another specialist does not re-nag
 
   const botOf = (id) => data?.bots.find((bot) => bot.id === id);
-  const botName = (id) => botOf(id)?.name || id;
   const isSteward = (id) => id === STEWARD;
   const isMigrationBlocked = () => Boolean(typeof data?.bots_migration === "string" && data.bots_migration);
   const importableBots = () => (data?.bots || []).filter((bot) => !isSteward(bot.id));
@@ -136,7 +135,6 @@
       bots: h("div.s-card.bot-list"),
       archiveSummary: h("summary.s-title.is-fold.bot-archive-summary"),
       archiveSteward: h("div.s-card.bot-archive-steward"),
-      rooms: h("div.s-card.bot-rooms"),
       tabs: h("div.bot-tabs.segment-control", { role: "tablist" }),
       memoryError: h("p.s-muted.is-bad", { role: "alert", hidden: true }),
       jobs: h("div.s-card.bot-jobs"),
@@ -180,7 +178,7 @@
     v.general.hidden = v.body.hidden = true;
     v.archiveGroup = h("details.s-group.bot-archive", {},
       v.archiveSummary,
-      h("div.bot-archive-body", {}, v.archiveSteward, v.rooms));
+      h("div.bot-archive-body", {}, v.archiveSteward));
     root.replaceChildren(
       h("header.s-head", {},
         h("h1.s-head-title", {}, L("专业员工", "Specialists")),
@@ -294,7 +292,7 @@
   }
 
   function render() {
-    const errors = [data.bots_error, data.rooms_error].filter(Boolean)
+    const errors = [data.bots_error].filter(Boolean)
       .map((message) => h("div.s-alert.is-bad", {}, h("div.s-alert-body", {}, message)));
     const migration = isMigrationBlocked()
       ? [h("div.s-alert.is-warn.bot-migration-alert", {}, h("div.s-alert-body", {}, data.bots_migration))]
@@ -327,22 +325,17 @@
           ))));
     }
 
-    // Subordinate read-only archive: retired steward + old rooms stay accessible without competing
+    // Subordinate read-only archive: retired steward stays accessible without competing
     // with the primary specialist workflow.
-    const hasArchive = Boolean(steward) || data.rooms.length > 0;
+    const hasArchive = Boolean(steward);
     view.archiveGroup.hidden = !hasArchive;
     if (hasArchive) {
-      const archiveParts = [];
-      if (steward) archiveParts.push(L("总管", "Steward"));
-      if (data.rooms.length) archiveParts.push(L(`${data.rooms.length} 个旧房间`, `${data.rooms.length} old rooms`));
       view.archiveSummary.replaceChildren(
         L("历史归档（只读）", "History archive (read-only)"),
-        h("span.s-title-aside", {}, archiveParts.join(" · ")));
-      view.archiveSteward.replaceChildren(...(steward ? [stewardRow(steward)] : []));
-      view.rooms.replaceChildren(...data.rooms.map(roomRow));
+        h("span.s-title-aside", {}, L("总管", "Steward")));
+      view.archiveSteward.replaceChildren(stewardRow(steward));
     } else {
       view.archiveSteward.replaceChildren();
-      view.rooms.replaceChildren();
     }
     renderTabs();
   }
@@ -423,12 +416,6 @@
         button(L("查看记忆", "View memory"), () => showMemory(bot.id, true), {}, ".ghost.bot-open-memory")));
   }
 
-  function visit(path) {
-    const go = () => { if (!window.AgentNaveSettingsFrame?.navigate(path)) location.href = AN.href(path); };
-    if (!window.AgentNaveSettingsFrame && S.confirmLeave?.(go)) return;
-    go();
-  }
-
   const freeId = (wanted, taken) => {
     const base = wanted.slice(0, 60);
     let id = base;
@@ -436,7 +423,6 @@
     return id;
   };
   const slug = (text) => String(text).toLowerCase().replace(/[^a-z0-9_]+/g, "-").replace(/^[-_]+|[-_]+$/g, "").slice(0, 60);
-  const roomPath = (id) => `/chat/?botRoom=${encodeURIComponent(id)}`;
 
   // ---------------------------------------------------------------- dialogs
   function closeDialog() {
@@ -800,19 +786,6 @@
         }
       },
     });
-  }
-
-  // ---------------------------------------------------------------- old rooms (read-only)
-  const kindLabel = (kind) => (kind === "direct" ? L("单聊", "Direct") : L("群聊", "Group"));
-  function roomRow(room) {
-    return h("div.s-row.is-lead.bot-room-row", { "data-room": room.id },
-      h("span.s-label", {},
-        badge(kindLabel(room.kind)),
-        h("b", {}, room.title),
-        room.removed ? badge(L("房间已删除", "Room deleted")) : null,
-        h("span.bot-room-members", {}, room.bots.map(botName).join(L("、", ", ")))),
-      h("div.btn-group", {},
-        button(L("查看历史", "View history"), () => visit(roomPath(room.id)), {}, ".bot-room-open")));
   }
 
   // ---------------------------------------------------------------- memory center
