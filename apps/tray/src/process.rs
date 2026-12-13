@@ -148,12 +148,13 @@ fn spawn_windows_job_tree(command: &mut Command) -> io::Result<(Child, ProcessTr
         SetInformationJobObject,
     };
     use ::windows::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
+    use ::windows::core::PCWSTR;
     use std::ffi::c_void;
     use std::os::windows::io::AsRawHandle;
     use std::os::windows::process::CommandExt;
 
     // SAFETY: Creating an unnamed Job Object and setting KILL_ON_JOB_CLOSE is a standard Win32 call.
-    let job = unsafe { CreateJobObjectW(None, None) }
+    let job = unsafe { CreateJobObjectW(None, PCWSTR::null()) }
         .map_err(|err| io::Error::other(format!("CreateJobObjectW failed: {err}")))?;
     let job = WinJobHandle(job);
 
