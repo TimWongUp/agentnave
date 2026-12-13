@@ -664,36 +664,41 @@ fn seat_option(id: &str, label: Option<&str>, seat: &Value) -> Value {
 
 /// Configured local AGN seats that can run a specialist memory import (non-image, non-auto,
 /// with at least one clean-environment-capable provider in primary or fallbacks).
+///
+/// Lookup order matches `tray_private_client()` strictly:
+/// `decision-seats.json` -> `orchestration.json` -> `review-slots.json` (with legacy `review.json`
+/// fallback), using each file's existing compatible reader & normalizer (legacy `parallel`,
+/// retired providers, etc.). First source wins on identical IDs — never falls through to a later
+/// source when an earlier source claims the same ID with an ineligible seat.
 pub(crate) fn collect_import_seats(root: &Path) -> Vec<Value> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    let mut push = |id: &str, label: Option<&str>, seat: &Value| {
-        if id.is_empty() || id == "auto" || !seat_has_clean_candidate(seat) {
+    let mut consider = |id: &str, label: Option<&str>, seat: &Value, is_image: bool| {
+        if id.is_empty() || id == "auto" {
             return;
         }
-        if seen.insert(id.to_owned()) {
+        // First source owns the ID even if ineligible (image / non-clean provider) so UI never
+        // implicitly shadows an earlier source's seat with a later source.
+        if !seen.insert(id.to_owned()) {
+            return;
+        }
+        if !is_image && seat_has_clean_candidate(seat) {
             out.push(seat_option(id, label, seat));
         }
     };
 
-    if let Ok(raw) = fs::read_to_string(root.join("decision-seats.json"))
-        && let Ok(doc) = serde_json::from_str::<Value>(&raw)
-        && crate::decision_seats::validate(&doc).is_ok()
+    if let Ok(Some(doc)) = crate::decision_seats::read(root)
         && let Some(seats) = doc["seats"].as_array()
     {
         for seat in seats {
-            if seat["kind"].as_str() == Some(crate::orchestration_roles::IMAGE_KIND) {
-                continue;
-            }
+            let is_image = seat["kind"].as_str() == Some(crate::orchestration_roles::IMAGE_KIND);
             if let Some(id) = seat["id"].as_str() {
-                push(id, seat["role"].as_str(), seat);
+                consider(id, seat["role"].as_str(), seat, is_image);
             }
         }
     }
 
-    if let Ok(raw) = fs::read_to_string(root.join("orchestration.json"))
-        && let Ok(doc) = serde_json::from_str::<Value>(&raw)
-        && crate::members::validate_orchestration(&doc).is_ok()
+    if let Ok(doc) = crate::members::read_orchestration(root)
         && let Some(catalog) = crate::orchestration_roles::catalog().as_array()
     {
         let enabled: Option<std::collections::HashSet<&str>> = doc
@@ -722,15 +727,13 @@ pub(crate) fn collect_import_seats(root: &Path) -> Vec<Value> {
                 if let Some(seat) = group_seats.get(diff) {
                     let id = format!("{prefix}-{diff}");
                     let label = format!("{group_name} · {diff}");
-                    push(&id, Some(&label), seat);
+                    consider(&id, Some(&label), seat, false);
                 }
             }
         }
     }
 
-    if let Ok(raw) = fs::read_to_string(root.join(crate::review_slots::FILE))
-        && let Ok(doc) = serde_json::from_str::<Value>(&raw)
-        && crate::review_slots::validate(&doc).is_ok()
+    if let Ok(doc) = crate::review_slots::resolve(root)
         && let Some(local) = doc.get("local").and_then(Value::as_object)
     {
         for slot in crate::review_slots::slots()
@@ -744,7 +747,7 @@ pub(crate) fn collect_import_seats(root: &Path) -> Vec<Value> {
             if let Some(seat) = local.get(slot_id)
                 && seat.is_object()
             {
-                push(slot_id, slot["name_zh"].as_str(), seat);
+                consider(slot_id, slot["name_zh"].as_str(), seat, false);
             }
         }
     }
@@ -864,6 +867,8 @@ fn opt_u32(value: &Value, key: &str) -> Result<Option<u32>, StoreError> {
 
 pub(crate) struct UpgradeQuiescence<'a> {
     pub runtime: &'a super::client::BotRuntime,
+    pub app_data: Option<&'a Path>,
+    pub tool_dirs: Option<&'a crate::tool_dirs::ToolDirs>,
     pub wait_budget: Duration,
 }
 
@@ -1127,6 +1132,11 @@ pub(crate) fn save_bot_with(
     // inside a verified write-quiescence window reusing the update guard AND verifying that
     // every live host connection and the tray's own private service support `bots_version >= 2`.
     let _upgrade_guard = if needs_v2_upgrade {
+        let Some(q) = quiescence else {
+            return Err(StoreError::conflict(
+                "无法升级 bots.json 到 v2：缺少本机服务能力核验上下文",
+            ));
+        };
         let guard_state =
             crate::update::guard::enter_format_upgrade(root, crate::update::INSTALL_VERSION)
                 .map_err(StoreError::conflict)?;
@@ -1134,15 +1144,13 @@ pub(crate) fn save_bot_with(
             root,
             lease_id: guard_state.lease_id.clone(),
         };
-        let mut blockers = Vec::new();
-        if let Some(q) = quiescence {
-            blockers.extend(q.runtime.bots_v2_preflight_blockers());
-        }
-        let wait = quiescence.map_or(crate::update::guard::PREFLIGHT_WAIT, |q| q.wait_budget);
+        let mut blockers = q
+            .runtime
+            .bots_v2_preflight_blockers(root, q.app_data, q.tool_dirs);
         blockers.extend(crate::update::guard::preflight_connections_for_bots_v2(
             root,
             guard_state.started_ms,
-            wait,
+            q.wait_budget,
         ));
         if !blockers.is_empty() {
             return Err(StoreError::conflict(format!(

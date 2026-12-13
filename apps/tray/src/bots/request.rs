@@ -149,6 +149,8 @@ fn get_recall(ctx: &RequestContext<'_>, query: &str) -> Response {
 fn post_save_bot(ctx: &RequestContext<'_>, payload: &Value) -> Response {
     let quiescence = store::UpgradeQuiescence {
         runtime: ctx.runtime,
+        app_data: ctx.app_data.as_deref(),
+        tool_dirs: ctx.tool_dirs.as_ref(),
         wait_budget: crate::update::guard::PREFLIGHT_WAIT,
     };
     match store::save_bot_with(ctx.root, &ctx.home, payload, Some(&quiescence)) {

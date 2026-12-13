@@ -485,15 +485,26 @@ impl BotRuntime {
     }
 
     pub(crate) fn update_preflight_blockers(&self) -> Vec<crate::update::Blocker> {
-        self.preflight_blockers_inner(None)
+        self.preflight_blockers_inner(None, None)
     }
 
-    pub(crate) fn bots_v2_preflight_blockers(&self) -> Vec<crate::update::Blocker> {
-        self.preflight_blockers_inner(Some(2))
+    /// Preflight the tray's private service for upgrading `bots.json` from v1 to v2 (ADR-0153).
+    ///
+    /// When no private service process is currently running (`live_client` is `None`), cold-probes
+    /// the installed local service via `resolve_launcher` / `get_client` so an unstarted old or
+    /// missing service on disk can never silently pass as v2-capable.
+    pub(crate) fn bots_v2_preflight_blockers(
+        &self,
+        root: &Path,
+        app_data: Option<&Path>,
+        tool_dirs: Option<&ToolDirs>,
+    ) -> Vec<crate::update::Blocker> {
+        self.preflight_blockers_inner(Some((root, app_data, tool_dirs)), Some(2))
     }
 
     fn preflight_blockers_inner(
         &self,
+        cold_probe: Option<(&Path, Option<&Path>, Option<&ToolDirs>)>,
         min_bots_version: Option<u64>,
     ) -> Vec<crate::update::Blocker> {
         let mut blockers = Vec::new();
@@ -540,8 +551,28 @@ impl BotRuntime {
             .as_ref()
             .filter(|client| client.is_alive())
             .cloned();
-        let Some(client) = live_client else {
-            return blockers;
+        let client = match live_client {
+            Some(client) => client,
+            None => match cold_probe {
+                Some((root, app_data, tool_dirs)) => {
+                    match self.inner.get_client(root, app_data, tool_dirs) {
+                        Ok(client) => client,
+                        Err(err) => {
+                            blockers.push(crate::update::Blocker {
+                                kind: "tray_service_unverified".to_owned(),
+                                source: "tray-private-service".to_owned(),
+                                summary: format!(
+                                    "无法启动或核实本机 AgentNave 服务的 v2 协议能力：{err}"
+                                ),
+                                action: "请先在设置中安装或升级本机 AgentNave 服务后再试（无需绑定客户端或登录账号）"
+                                    .to_owned(),
+                            });
+                            return blockers;
+                        }
+                    }
+                }
+                None => return blockers,
+            },
         };
         match client.call_tool("list_invocations", json!({}), Duration::from_secs(5)) {
             Ok(listed) => {
@@ -583,26 +614,51 @@ impl BotRuntime {
                 } else if let Some(required) = min_bots_version
                     && listed["bots_version"].as_u64() != Some(required)
                 {
+                    // Drop the incompatible cached private client so a subsequent upgrade does not
+                    // keep talking to an old service process.
+                    self.evict_client(&client);
                     blockers.push(crate::update::Blocker {
                         kind: "tray_service_unsupported_bots_v2".to_owned(),
                         source: "tray-private-service".to_owned(),
                         summary: format!(
                             "托盘私有服务通道不支持 bots.json v{required}（缺少或不满足整数 bots_version == {required}）"
                         ),
-                        action: "请先升级并重启本机服务后再试".to_owned(),
+                        action: "请先升级并重启本机服务后再试（无需绑定客户端或登录账号）"
+                            .to_owned(),
                     });
                 }
             }
             Err(_) => {
+                if cold_probe.is_some() {
+                    self.evict_client(&client);
+                }
                 blockers.push(crate::update::Blocker {
                     kind: "tray_service_unverified".to_owned(),
                     source: "tray-private-service".to_owned(),
                     summary: "无法核实托盘私有服务通道的当前状态".to_owned(),
-                    action: "请确认记忆导入已收尾或取消后再重试".to_owned(),
+                    action: "请确认本机 AgentNave 服务已正常安装、且记忆导入已收尾或取消后再重试"
+                        .to_owned(),
                 });
             }
         }
         blockers
+    }
+
+    fn evict_client(&self, target: &Arc<McpClient>) {
+        let removed = {
+            let mut guard = self.inner.client.lock().unwrap_or_else(|p| p.into_inner());
+            if guard
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, target))
+            {
+                guard.take()
+            } else {
+                None
+            }
+        };
+        if let Some(old) = removed {
+            old.shutdown();
+        }
     }
 
     pub(crate) fn clear_import_job(&self, bot: &str) {

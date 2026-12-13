@@ -1779,13 +1779,64 @@ fn phase2_bots_v1_v2_schema_validation_and_persona_fallback() {
     assert_eq!(state_after["bots"][0]["persona_text"], "# 新人设\n");
 }
 
+#[cfg(unix)]
+fn write_fake_v2_mcp(
+    dir: &Path,
+    bots_version_mode: &str,
+) -> (std::path::PathBuf, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mode_file = dir.join("fake_bots_version.txt");
+    fs::write(&mode_file, bots_version_mode).unwrap();
+    let fake_mcp = dir.join("fake_v2_mcp.py");
+    let mode_json = serde_json::to_string(&mode_file.display().to_string()).unwrap();
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, sys
+
+MODE_PATH = {mode_json}
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"protocolVersion": "2024-11-05", "capabilities": {{}}}}}})
+    elif method == "tools/call":
+        name = msg["params"]["name"]
+        if name == "list_invocations":
+            mode = open(MODE_PATH).read().strip()
+            res = {{"restart_safe": True, "invocations": [], "blockers": []}}
+            if mode == "2":
+                res["bots_version"] = 2
+            elif mode == "str2":
+                res["bots_version"] = "2"
+            elif mode == "1":
+                res["bots_version"] = 1
+            send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": res}}}})
+"#
+    );
+    fs::write(&fake_mcp, script).unwrap();
+    fs::set_permissions(&fake_mcp, fs::Permissions::from_mode(0o755)).unwrap();
+    (fake_mcp, mode_file)
+}
+
+#[cfg(unix)]
 #[test]
 fn phase2_accountless_create_and_v1_to_v2_quiescence_window() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("data");
     let home = temp.path().join("home");
     fs::create_dir_all(root.join("connections")).unwrap();
-    let runtime = BotRuntime::default();
+    let (fake_mcp, mode_file) = write_fake_v2_mcp(temp.path(), "2");
+    let runtime = BotRuntime::with_launcher(fake_mcp);
 
     // Seed an existing v1 bots.json with a legacy bot and NO clean accounts at all.
     let v1_before = json!({
@@ -1809,8 +1860,41 @@ fn phase2_accountless_create_and_v1_to_v2_quiescence_window() {
     });
     let quiescence = store::UpgradeQuiescence {
         runtime: &runtime,
+        app_data: None,
+        tool_dirs: None,
         wait_budget: std::time::Duration::from_millis(40),
     };
+
+    // 0. Unstarted private service (`live_client == None`) is cold-probed:
+    // 0a. Missing/unavailable launcher on disk blocks v1->v2 upgrade with guidance.
+    let missing_rt = BotRuntime::with_launcher(temp.path().join("missing-agentnave-mcp"));
+    let missing_q = store::UpgradeQuiescence {
+        runtime: &missing_rt,
+        app_data: None,
+        tool_dirs: None,
+        wait_budget: std::time::Duration::from_millis(40),
+    };
+    let err = store::save_bot_with(&root, &home, &new_specialist, Some(&missing_q)).unwrap_err();
+    assert_eq!(err.status, 409);
+    assert!(err.message.contains("安装或升级本机 AgentNave 服务"));
+    assert_eq!(
+        fs::read_to_string(root.join("bots.json")).unwrap(),
+        v1_before
+    );
+    assert!(crate::update::guard::read_active(&root).is_none());
+
+    // 0b. Unstarted old service on disk (missing `bots_version == 2`) blocks v1->v2 upgrade and
+    // is evicted so it is not kept cached.
+    fs::write(&mode_file, "missing").unwrap();
+    let err = store::save_bot_with(&root, &home, &new_specialist, Some(&quiescence)).unwrap_err();
+    assert_eq!(err.status, 409);
+    assert!(err.message.contains("bots_version == 2"));
+    assert_eq!(
+        fs::read_to_string(root.join("bots.json")).unwrap(),
+        v1_before
+    );
+    assert!(crate::update::guard::read_active(&root).is_none());
+    fs::write(&mode_file, "2").unwrap();
 
     // 1. Busy live connection blocks v1->v2 upgrade; bots.json stays v1, guard is cleared, no dir created.
     let conn_path = root
@@ -1965,17 +2049,22 @@ fn phase2_accountless_create_and_v1_to_v2_quiescence_window() {
     let err = store::save_bot_with(&root, &home, &new_specialist, Some(&quiescence)).unwrap_err();
     assert_eq!(err.status, 409);
     assert_eq!(fs::read_to_string(root.join("bots.json")).unwrap(), v3_raw);
+    runtime.shutdown_now();
 }
 
+#[cfg(unix)]
 #[test]
 fn phase2_provider_clear_or_change_without_persona_text_preserves_legacy_persona() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("data");
     let home = temp.path().join("home");
     seed_clean_accounts(&root, &home);
-    let runtime = BotRuntime::default();
+    let (fake_mcp, _) = write_fake_v2_mcp(temp.path(), "2");
+    let runtime = BotRuntime::with_launcher(fake_mcp);
     let quiescence = store::UpgradeQuiescence {
         runtime: &runtime,
+        app_data: None,
+        tool_dirs: None,
         wait_budget: std::time::Duration::from_millis(40),
     };
 
@@ -2048,6 +2137,85 @@ fn phase2_provider_clear_or_change_without_persona_text_preserves_legacy_persona
         fs::read_to_string(bot2_dir.join("PERSONA.md")).unwrap(),
         "# 切换 provider 前的人设\n"
     );
+    runtime.shutdown_now();
+}
+
+#[test]
+fn phase2_import_seats_compat_order_and_first_source_wins_dedup() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    fs::create_dir_all(&root).unwrap();
+
+    // 1. decision-seats has a non-clean provider (`grok`) seat AND `impl-main` with a retired
+    //    primary provider (`devin`) whose fallback is `codex`.
+    fs::write(
+        root.join("decision-seats.json"),
+        json!({
+            "version": 1,
+            "seats": [
+                {
+                    "id": "grok-research",
+                    "kind": "explorer",
+                    "role": "Grok占位",
+                    "description": "非独立环境工位",
+                    "provider": "grok",
+                    "model": "grok-3",
+                    "access": "read",
+                    "difficulty": "hard"
+                },
+                {
+                    "id": "impl-main",
+                    "kind": "worker",
+                    "role": "退场后备",
+                    "description": "主选退场后回落到codex",
+                    "provider": "devin",
+                    "model": "old-model",
+                    "fallbacks": [{ "provider": "codex", "model": "o3" }],
+                    "access": "write",
+                    "difficulty": "easy"
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // 2. Legacy orchestration.json: `preset: "parallel"`, missing `effective_apps`, defines
+    //    `worker.easy` (claude) and `explorer.hard` (grok, non-clean).
+    fs::write(
+        root.join("orchestration.json"),
+        json!({
+            "version": 1,
+            "preset": "parallel",
+            "explorer": {
+                "hard": { "provider": "grok", "model": "grok-3" }
+            },
+            "worker": {
+                "easy": { "provider": "claude", "model": "sonnet" }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // 3. Legacy review.json (no review-slots.json): derives `review-main` (codex).
+    fs::write(
+        root.join("review.json"),
+        json!({
+            "version": 1,
+            "seats": {
+                "correctness-reviewer": { "provider": "codex", "model": "o3" }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    assert!(crate::decision_seats::read(&root).unwrap().is_some());
+    let seats = store::collect_import_seats(&root);
+    let ids: Vec<&str> = seats.iter().filter_map(|s| s["id"].as_str()).collect();
+    assert_eq!(ids, vec!["impl-main", "worker-easy", "review-main"]);
+    assert_eq!(seats[0]["provider"], "codex");
 }
 
 #[cfg(unix)]
@@ -2270,14 +2438,18 @@ for line in sys.stdin:
     for mode in ["missing", "str2", "1"] {
         fs::write(&mode_file, mode).unwrap();
         assert!(runtime.update_preflight_blockers().is_empty());
-        let blockers = runtime.bots_v2_preflight_blockers();
+        let blockers = runtime.bots_v2_preflight_blockers(&root, None, None);
         assert_eq!(blockers.len(), 1, "mode={mode}");
         assert_eq!(blockers[0].kind, "tray_service_unsupported_bots_v2");
     }
 
     // Strict integer `bots_version: 2` passes!
     fs::write(&mode_file, "2").unwrap();
-    assert!(runtime.bots_v2_preflight_blockers().is_empty());
+    assert!(
+        runtime
+            .bots_v2_preflight_blockers(&root, None, None)
+            .is_empty()
+    );
 
     runtime.shutdown_now();
 }
