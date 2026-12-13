@@ -3061,3 +3061,23 @@ test("GROUP.waiting localizes derived waiting status with review tone without ch
   assert.equal(zh.urgent("review"), true);
   assert.equal(zh.urgent("running"), true);
 });
+
+test("a desk tells finished, result unknown and failed apart", () => {
+  const source = readFileSync(`${__dirname}/../chat-office.js`, "utf8");
+  const start = source.indexOf("function deskMood");
+  const end = source.indexOf("function setSay", start);
+  const context = vm.createContext({
+    L: (zh) => zh,
+    activities: (d) => d.activities || [],
+    AN: { dozing: (d) => Boolean(d.dozing) },
+  });
+  vm.runInContext(`${source.slice(start, end)}\nthis.deskMood = deskMood;`, context);
+  const ctx = { fullRooms: new Set(), rooms: new Map() };
+  const word = (d) => context.deskMood(d, ctx).word;
+  assert.equal(word({ status: "idle" }), "已完成");
+  assert.equal(word({ status: "idle", dozing: true }), "已完成 · 休息中");
+  assert.equal(word({ status: "unknown" }), "结果未知");
+  assert.equal(context.deskMood({ status: "unknown" }, ctx).mood, "idle");
+  assert.equal(word({ status: "failed" }), "上次失败");
+  assert.equal(word({ status: "idle", activities: [{ kind: "private", status: "running" }] }), "私聊处理中");
+});

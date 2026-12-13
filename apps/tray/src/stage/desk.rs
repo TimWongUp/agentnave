@@ -15,6 +15,8 @@ pub(super) struct Desk {
     pub(super) model: String,
     pub(super) effort: Option<String>,
     pub(super) role: Option<String>,
+    // The specialist's stable id when the latest call was a specialist's; its name is `role`.
+    pub(super) bot: Option<String>,
     pub(super) labelled: Option<i64>,
     // The service's name for this desk now; null on a view it has not rebuilt yet.
     pub(super) identity: Value,
@@ -136,6 +138,8 @@ impl Desk {
         } else {
             match &self.latest {
                 Some((_, status)) if status == "pending" => "pending",
+                // Ended without a result the service saw (a restart cut it off): not a failure.
+                Some((_, status)) if status == "interrupted" => "unknown",
                 Some((_, status)) if urgency(status) == 1 => "failed",
                 _ => "idle",
             }
@@ -144,7 +148,7 @@ impl Desk {
 
     /// A failure nobody needs to act on stops standing out once the office has moved on from it.
     pub(super) fn failure_settled(&self, now: i64) -> bool {
-        self.status() == "failed"
+        matches!(self.status(), "failed" | "unknown")
             && self
                 .last
                 .is_some_and(|last| now - last > FAILURE_SETTLES_AFTER)
@@ -169,6 +173,7 @@ impl Desk {
             "model": self.model,
             "effort": self.effort,
             "role": self.role,
+            "bot": self.bot,
             "access": self.access.as_ref().map(|(_, access)| access),
             "identity": self.identity,
             "art_model": self.art_model(),

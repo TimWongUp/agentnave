@@ -23,8 +23,8 @@ window.SeatPicks = (() => {
   const tone = record => (Logic.live(record, now()) ? "running" : Logic.ended(record, now()) ? "ended"
     : record.outcome === "picked" ? (record.rerouted ? "rerouted" : "picked") : record.outcome);
   const OUTCOME = () => ({
-    running: L("打分中", "Scoring"), ended: L("没有结果", "No result"), picked: L("已选中", "Picked"),
-    rerouted: L("改道", "Rerouted"), unavailable: L("没有可用工位", "No seat available"), failed: L("出错", "Failed"),
+    running: L("打分中", "Scoring"), ended: L("没有结果", "No result"), picked: L("已推荐", "Recommended"),
+    rerouted: L("改道推荐", "Rerouted"), unavailable: L("没有可用工位", "No seat available"), failed: L("出错", "Failed"),
   });
   const reduced = () => Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
   const canFly = () => !reduced() && !document.hidden && typeof window.requestAnimationFrame === "function";
@@ -105,7 +105,7 @@ window.SeatPicks = (() => {
       h("b", {}, Logic.who(candidate, cli)),
       ...(full && model ? [h("code", {}, model)] : []),
       ...(status === "skipped" ? [h("span.sp-why", {}, full ? blocked : back)] : []),
-      ...(status === "first" && record?.outcome === "picked" ? [h("span.sp-tag", {}, L("先派", "First"))] : []));
+      ...(status === "first" && record?.outcome === "picked" ? [h("span.sp-tag", {}, L("首选", "First choice"))] : []));
   }
   // One row per kind of seat: its tiers as pills, then the picked seat's candidates in full or, for
   // the others, each blocked candidate once with when it is back.

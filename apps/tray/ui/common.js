@@ -143,6 +143,7 @@
     running: [L("进行中", "Running"), "run"], review: [L("待审核", "Review"), "review"], succeeded: [L("已回复", "Replied"), "done"],
     failed: [L("失败", "Failed"), "bad"], blocked: [L("受阻", "Blocked"), "bad"], cancelled: [L("已取消", "Cancelled"), "idle"],
     interrupted: [L("已中断", "Interrupted"), "bad"], pending: [L("等待中", "Pending"), "idle"],
+    unknown: [L("结果未知", "Result unknown"), "idle"],
   };
   const GROUP = { running: [L("运行中", "Running"), "run"], review: [L("待审核", "Review"), "review"], waiting: [L("等待确认", "Needs attention"), "review"], failed: [L("有失败", "Failed"), "bad"], idle: [L("空闲", "Idle"), "idle"] };
   localizedTables.push(MEMBER, GROUP);
@@ -160,6 +161,7 @@
     }
     if (d.status === "pending") return { word: L("等待中", "Pending"), tone: "idle", working: false };
     if (d.status === "failed") return { word: L("上次失败", "Last failed"), tone: "bad", working: false };
+    if (d.status === "unknown") return { word: L("结果未知", "Result unknown"), tone: "idle", working: false };
     return { word: L("空闲", "Idle"), tone: "idle", working: false };
   }
 
