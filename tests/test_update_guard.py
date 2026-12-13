@@ -354,3 +354,102 @@ def test_guard_allow_draining_and_symlink_rejection(tmp_path: Path) -> None:
         return
     with pytest.raises(update_guard.UpdateGuardError, match="符号链接"):
         update_guard.ensure_new_work_allowed(link_root, action="启动子代理")
+
+
+@pytest.mark.asyncio
+async def test_guard_blocks_save_profile_while_allowing_memory_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """C1 regression: save_profile honors update-guard.json while overview/recall stay readable."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    bot_dir = tmp_path / "bots" / "editor"
+    bot_dir.mkdir(parents=True)
+    profile_path = bot_dir / "PROFILE.md"
+    profile_path.write_text("# Profile\n- initial note\n", encoding="utf-8")
+    (bot_dir / "logs").mkdir()
+    (bot_dir / "logs" / "2026-12.md").write_text(
+        "- [2026-12-01] [f-1234abcd] initial fact\n", encoding="utf-8"
+    )
+
+    (data_dir / "bots.json").write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "bots": [
+                    {
+                        "id": "editor",
+                        "name": "编辑",
+                        "description": "文档编辑",
+                        "dir": str(bot_dir),
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(data_dir))
+
+    def _bot_memory_dirs(cfg: Any, include_general: bool = True) -> tuple[Path, None]:
+        _ = include_general
+        return cfg.local_dir(), None
+
+    conversations = SimpleNamespace(
+        root=data_dir,
+        collab=_FakeCollab(),
+        bot_memory_dirs=_bot_memory_dirs,
+    )
+    ctx: Any = SimpleNamespace(
+        request_context=SimpleNamespace(
+            lifespan_context=SimpleNamespace(
+                conversations=conversations, refresh_inbox=lambda: None
+            )
+        )
+    )
+
+    overview = await mcp_bots.bot_memory_action("overview", bot="editor", ctx=ctx)
+    profile_sha = str(overview["profile_sha"])
+
+    # Active draining guard blocks save_profile without modifying PROFILE.md.
+    _write_guard(data_dir, state="draining", target_version="1.20.0")
+    with pytest.raises(ToolError, match="暂停保存 Bot 档案"):
+        await mcp_bots.bot_memory_action(
+            "save_profile",
+            bot="editor",
+            new_profile="# Profile\n- blocked edit\n",
+            expected_profile_sha=profile_sha,
+            ctx=ctx,
+        )
+    assert profile_path.read_text(encoding="utf-8") == "# Profile\n- initial note\n"
+
+    # Active service_upgraded guard also blocks save_profile.
+    _write_guard(data_dir, state="service_upgraded", target_version="1.20.0")
+    with pytest.raises(ToolError, match="本机服务已升级"):
+        await mcp_bots.bot_memory_action(
+            "save_profile",
+            bot="editor",
+            new_profile="# Profile\n- blocked edit 2\n",
+            expected_profile_sha=profile_sha,
+            ctx=ctx,
+        )
+    assert profile_path.read_text(encoding="utf-8") == "# Profile\n- initial note\n"
+
+    # Read-only memory actions remain allowed during active update guard.
+    overview_during = await mcp_bots.bot_memory_action("overview", bot="editor", ctx=ctx)
+    assert overview_during["profile_sha"] == profile_sha
+    recall_during = await mcp_bots.bot_memory_action(
+        "recall", bot="editor", query="initial", ctx=ctx
+    )
+    assert recall_during["matches"]
+
+    # Clearing the guard restores save_profile.
+    (data_dir / update_guard.GUARD_FILENAME).unlink()
+    saved = await mcp_bots.bot_memory_action(
+        "save_profile",
+        bot="editor",
+        new_profile="# Profile\n- saved after guard\n",
+        expected_profile_sha=profile_sha,
+        ctx=ctx,
+    )
+    assert saved["profile_sha"] != profile_sha
+    assert profile_path.read_text(encoding="utf-8") == "# Profile\n- saved after guard\n"

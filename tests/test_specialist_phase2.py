@@ -1335,3 +1335,154 @@ async def test_tray_private_import_seat_lookup_order_compat_and_public_isolation
         )
         assert pub_refused.is_error is True
         assert "decision-seats.json" in str(pub_refused.content)
+
+
+def test_local_seat_cli_only_validation_consistent_for_tray_import_and_non_orchestrated_hosts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S1 regression: discussion-confirmed CLI works for tray_import and non-orchestrated/T3 hosts
+    when orchestration.json has effective_apps, while App-disabled CLIs stay refused."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    clean_claude = tmp_path / "clean-claude"
+    clean_codex = tmp_path / "clean-codex"
+    clean_ag = tmp_path / "clean-ag"
+    clean_claude.mkdir()
+    clean_codex.mkdir()
+    clean_ag.mkdir()
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    _install_fake_claude_and_codex(tmp_path, monkeypatch)
+
+    (data_dir / "accounts.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "accounts": [
+                    {
+                        "id": "claude-clean",
+                        "provider": "claude",
+                        "label": "Claude 干净",
+                        "dir": str(clean_claude),
+                        "managed": True,
+                        "kind": "clean",
+                    },
+                    {
+                        "id": "codex-clean",
+                        "provider": "codex",
+                        "label": "Codex 干净",
+                        "dir": str(clean_codex),
+                        "managed": True,
+                        "kind": "clean",
+                    },
+                    {
+                        "id": "ag-clean",
+                        "provider": "antigravity",
+                        "label": "AG 干净",
+                        "dir": str(clean_ag),
+                        "managed": True,
+                        "kind": "clean",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    # codex is confirmed only in `discussion` (not `task`); antigravity is disabled in both.
+    (data_dir / "members.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "clis": {
+                    "claude": {"models": {"sonnet": {}}},
+                    "codex": {"models": {"o3": {}}},
+                    "antigravity": {"models": {"gemini-2.5-pro": {}}},
+                },
+                "modes": {
+                    "task": {"claude": {"models": ["sonnet"]}},
+                    "discussion": {
+                        "claude": {"models": ["sonnet"]},
+                        "codex": {"models": ["o3"]},
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (data_dir / "orchestration.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "preset": "decision",
+                "effective_apps": {"claude": "decision", "t3": "off"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (data_dir / "decision-seats.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "seats": [
+                    {
+                        "id": "seat-codex",
+                        "role": "Codex 工位",
+                        "description": "讨论确认的 CLI",
+                        "kind": "custom",
+                        "difficulty": "hard",
+                        "access": "write",
+                        "provider": "codex",
+                        "model": "o3",
+                    },
+                    {
+                        "id": "seat-disabled",
+                        "role": "禁用 CLI 工位",
+                        "description": "App 禁用的 CLI",
+                        "kind": "custom",
+                        "difficulty": "easy",
+                        "access": "read",
+                        "provider": "antigravity",
+                        "model": "gemini-2.5-pro",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    bot = BotConfig(id="video", name="视频制作师", description="做宣传片")
+    # 1) Tray private import (`Host()` without app_id) resolves discussion-confirmed CLI.
+    tray_target = resolve_bot_execution_target(
+        bot,
+        seat="seat-codex",
+        host=Host(),
+        excluded=frozenset(),
+        root=data_dir,
+        tray_import=True,
+    )
+    assert tray_target.provider == "codex" and tray_target.account == "codex-clean"
+
+    # 2) Non-orchestrated / T3 host (`effective_apps["t3"] == "off"`) also resolves local seat.
+    t3_host = Host("claude", "env", "t3")
+    t3_target = resolve_bot_execution_target(
+        bot,
+        seat="seat-codex",
+        host=t3_host,
+        excluded=frozenset(),
+        root=data_dir,
+    )
+    assert t3_target.provider == "codex" and t3_target.account == "codex-clean"
+
+    # 3) A CLI disabled in the App (neither task nor discussion) remains refused on both paths.
+    for host, is_tray in ((Host(), True), (t3_host, False)):
+        with pytest.raises(ValueError, match="CLI is disabled in the App"):
+            resolve_bot_execution_target(
+                bot,
+                seat="seat-disabled",
+                host=host,
+                excluded=frozenset(),
+                root=data_dir,
+                tray_import=is_tray,
+            )

@@ -329,9 +329,7 @@ def _evaluate_specialist_choices(
     def installed(name: str) -> bool:
         return get_adapter(name).is_installed()
 
-    mode = _member_modes(document, excluded, installed, cli_only=orchestration_enabled(host))[
-        "task"
-    ]
+    mode = _member_modes(document, excluded, installed, cli_only=True)["task"]
     active_health = provider_health.active(root)
     choices = [c.alone() for c in [seat, *seat.fallbacks]]
 
