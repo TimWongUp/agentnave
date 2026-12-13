@@ -609,7 +609,34 @@ def _configured_bots() -> list[BotConfig]:
 
 
 def bot_scoped_messaging() -> bool:
-    return t3_state_for_host(HOST)[0] is not None
+    return t3_state_for_host(HOST)[0] is not None or orchestration_mode(HOST) == "meetings"
+
+
+def meetings_only_refusal(tool: str, *, mode: str | None = None) -> str | None:
+    """Refuse new specialist work in meetings-only mode (ADR-0153); settling stays allowed.
+
+    New work is start_bot, a start_agent bot task, and send_to_agent queue/steer. Reply and
+    cancel_queue still settle running tasks. T3 orchestration keeps its own routing.
+    """
+    if t3_state_for_host(HOST)[0] is not None or orchestration_mode(HOST) != "meetings":
+        return None
+    if tool == "start_bot":
+        return (
+            "Refused: start_bot is disabled in meetings-only mode (ADR-0153). "
+            "Use run_round for meetings, list/read_conversation for history, or switch "
+            "orchestration mode in the AgentNave App to dispatch specialists."
+        )
+    if tool == "start_agent":
+        return (
+            "start_agent cannot dispatch specialists in meetings-only mode (ADR-0153); "
+            "switch orchestration mode in the AgentNave App to dispatch specialists"
+        )
+    if tool == "send_to_agent" and mode in ("queue", "steer"):
+        return (
+            f"Refused: send_to_agent mode={mode!r} is disabled in meetings-only mode (ADR-0153); "
+            "use reply or cancel_queue to settle already-running tasks."
+        )
+    return None
 
 
 class _Server(MCPServer[Runtime]):
@@ -621,7 +648,7 @@ class _Server(MCPServer[Runtime]):
         medium = medium_role_groups(HOST)
         mode = orchestration_mode(HOST)
         meetings_only = t3_doc is None and mode == "meetings"
-        bot_only = t3_doc is not None
+        bot_only = t3_doc is not None or meetings_only
         dispatch_entry = (
             "recommend_seat"
             if t3_preset is not None
@@ -634,7 +661,7 @@ class _Server(MCPServer[Runtime]):
             name = tool.name
             if name in _HIDDEN_TOOLS:
                 continue
-            if meetings_only and name in ("start_bot", "send_to_agent"):
+            if meetings_only and name == "start_bot":
                 continue
             if not configured_bots and (
                 name == "start_bot" or (name == "send_to_agent" and bot_only)
@@ -691,7 +718,13 @@ class _Server(MCPServer[Runtime]):
             if name == "send_to_agent" and bot_only:
                 update["description"] = (
                     "Send only to a running Bot in your workspace started via start_bot "
-                    "or its queued continuation. " + (tool.description or "")
+                    "or its queued continuation. "
+                    + (
+                        "Meetings-only mode accepts only reply and cancel_queue. "
+                        if meetings_only
+                        else ""
+                    )
+                    + (tool.description or "")
                 )
             if HOST.name == "claude" and name == dispatch_entry:
                 update["meta"] = {**(tool.meta or {}), "anthropic/alwaysLoad": True}
@@ -718,20 +751,16 @@ class _Server(MCPServer[Runtime]):
                 raise ToolError(str(t3_error))
         if t3_doc is not None and name in T3_HIDDEN_DISPATCH_TOOLS:
             raise ToolError(t3_dispatch_refusal(name, arguments))
-        if t3_doc is None and orchestration_mode(HOST) == "meetings":
-            if name == "start_bot":
-                raise ToolError(
-                    "Refused: start_bot is disabled in meetings-only mode (ADR-0153). "
-                    "Use run_round for meetings, list/read_conversation for history, or switch "
-                    "orchestration mode in the AgentNave App to dispatch specialists."
-                )
-            if name == "send_to_agent":
-                raise ToolError(
-                    "Refused: send_to_agent is disabled in meetings-only mode; only meetings, "
-                    "history reading, and settling already-running tasks are permitted."
-                )
-        if name == "send_to_agent" and t3_doc is not None and not _configured_bots():
-            raise ToolError(t3_dispatch_refusal(name, arguments))
+        if (
+            name == "send_to_agent"
+            and (t3_doc is not None or orchestration_mode(HOST) == "meetings")
+            and not _configured_bots()
+        ):
+            if t3_doc is not None:
+                raise ToolError(t3_dispatch_refusal(name, arguments))
+            raise ToolError(
+                "Refused: send_to_agent is disabled in meetings mode without configured Bots."
+            )
         if t3_doc is not None and name in ("recommend_seat", "list_members"):
             t3_tool = T3_RECOMMEND_SEAT_TOOL if name == "recommend_seat" else T3_LIST_MEMBERS_TOOL
             ctx = (

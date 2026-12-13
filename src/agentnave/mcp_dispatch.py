@@ -56,7 +56,6 @@ from agentnave.members import (
     SettingsFileError,
     orchestration_decision,
     orchestration_enabled,
-    orchestration_mode,
 )
 from agentnave.models import ACCOUNT_ID, InvocationRequest, ProviderOption
 from agentnave.orchestration_roles import AUTO_SEAT, ReviewSlot
@@ -166,10 +165,13 @@ async def start_agent(
     *,
     ctx: Context[Runtime],
 ) -> Annotated[CallToolResult, dict[str, Any]]:
-    """Start or resume 1–8 CLI subagents (`prompt` + abs `cwd`, `access` read/write). Pick `seat`
-    (or `seat="auto"` in decision mode for seats/specialists; omit secrets) or `bot` (id/unique
-    name). Single task: `session_id` resumes non-bot thread; `isolation: {}` uses a git worktree
-    (concurrent writers auto-isolate). `wait=true` waits <=270s. See `agentnave-manager`.
+    """Start or resume 1–8 private CLI subagents (`prompt` + abs `cwd`; top-level `cwd` defaults).
+    Set `access` (`read`/`write`). Pick a `seat` (`seat="auto"` in decision mode may pick a
+    specialist; briefs go to an external model, omit secrets) or `bot` (specialist id/name).
+    Single task: `session_id` resumes a non-bot thread (inherits `cwd`, re-pass `access`), or
+    `isolation: {}` on a new task for a git worktree (a second concurrent writer auto-isolates).
+    `wait=true` waits until all end or one needs input (<=270s). See `agentnave-manager` for
+    advanced fields.
     """
     from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
 
@@ -199,12 +201,9 @@ async def start_agent(
 def _bot_task_conflict(task: StartTask) -> str | None:
     if task.bot is None:
         return None
+    if (refusal := runtime.meetings_only_refusal("start_agent")) is not None:
+        return refusal
     if not orchestration_enabled(runtime.HOST):
-        if orchestration_mode(runtime.HOST) == "meetings":
-            return (
-                "start_agent cannot dispatch specialists in meetings-only mode (ADR-0153); "
-                "switch orchestration mode in the AgentNave App to dispatch specialists"
-            )
         return (
             "start_agent cannot dispatch specialists when orchestration is off for this host; "
             "use start_bot for direct specialist invocation, or enable orchestration in the "
