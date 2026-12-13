@@ -1,0 +1,15 @@
+{
+  "version": 2,
+  "bots": [
+    {
+      "id": "editor",
+      "description": "技能路径必须指向 SKILL.md",
+      "skills": [
+        {
+          "root": "/Users/tim/skills-lib",
+          "path": "video/edit/README.md"
+        }
+      ]
+    }
+  ]
+}

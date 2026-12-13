@@ -59,8 +59,11 @@ class MemberListPayload(MemberList):
 class SeatCandidatePayload(TypedDict):
     seat: str
     role: str
+    bot: NotRequired[str]
+    bot_name: NotRequired[str]
     provider: NotRequired[ProviderName]
     account: NotRequired[str]
+    account_kind: NotRequired[Literal["clean"]]
     difficulty: NotRequired[CustomSeatDifficulty]
     probability: NotRequired[float]
     native: NotRequired[bool]
@@ -69,13 +72,16 @@ class SeatCandidatePayload(TypedDict):
 class SeatRecommendationPayload(TypedDict):
     seat: str
     role: str
+    bot: NotRequired[str]
+    bot_name: NotRequired[str]
     provider: NotRequired[ProviderName]
     account: NotRequired[str]
+    account_kind: NotRequired[Literal["clean"]]
     difficulty: NotRequired[CustomSeatDifficulty]
     confidence: NotRequired[float]
     native: NotRequired[bool]  # the host's own CLI: dispatch with its built-in subagent
-    model: NotRequired[str]  # a native seat's saved model, for that subagent
-    effort: NotRequired[str]  # a native seat's saved effort, when set
+    model: NotRequired[str]  # a native seat's or specialist's saved model
+    effort: NotRequired[str]  # a native seat's or specialist's saved effort, when set
     decision_model_called: bool
     candidates: list[SeatCandidatePayload]  # the choice first, at most three
     note: NotRequired[str]

@@ -622,6 +622,69 @@ fn historical_terminal_mode_tasks_project_as_ordinary_desks() {
 }
 
 #[test]
+fn a_specialist_desk_names_the_specialist_and_an_interrupted_call_reads_as_unknown() {
+    use serde_json::{Value, json};
+
+    let task = |id: &str, thread: &str, status: &str, extra: Value| {
+        let mut task = json!({"id": id, "provider": "claude", "model": "opus", "thread": thread,
+            "status": status, "time": "2026-12-07T01:00:00Z"});
+        task.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        task
+    };
+    let snapshots = vec![origin_snapshot(
+        "c1",
+        "task",
+        json!({"mode": "task", "tasks": [
+            task("t1", "th-video", "succeeded", json!({"bot": "video", "role": "视频制作师",
+                "reported_model": "claude-opus-5-5"})),
+            task("t2", "th-plain", "interrupted", json!({"role": "通用执行"})),
+        ]}),
+    )];
+    let places = super::Places {
+        dirs: &[],
+        origins: &Default::default(),
+        projects: &Default::default(),
+        links: &[],
+        manual_projects: &[],
+        sidebar: &Default::default(),
+        titles: &Default::default(),
+        renamed: &Default::default(),
+    };
+    let res = super::respond(
+        "/app/chats/s-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        snapshots,
+        true,
+        8,
+        &Default::default(),
+        &Default::default(),
+        &places,
+    );
+    let body: Value = serde_json::from_slice(&res.body).unwrap();
+    // A call that ended days ago has settled out of the drawn desks into the folded list.
+    let desk = |key: &str| {
+        body["desks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(body["optimized"]["desks"].as_array().unwrap())
+            .find(|d| d["key"] == key)
+            .unwrap()
+            .clone()
+    };
+    let video = desk("thread:th-video");
+    assert_eq!(video["bot"], "video");
+    assert_eq!(video["role"], "视频制作师");
+    assert_eq!(video["provider"], "claude");
+    assert_eq!(video["art_model"], "claude-opus-5-5");
+    assert_eq!(video["status"], "idle");
+    let plain = desk("thread:th-plain");
+    assert_eq!(plain["bot"], Value::Null);
+    assert_eq!(plain["status"], "unknown");
+}
+
+#[test]
 fn bot_room_host_label_is_localized() {
     assert_eq!(super::label(Some("bot-room")), "Bot 房间");
 }

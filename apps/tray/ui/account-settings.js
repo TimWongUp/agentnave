@@ -642,7 +642,7 @@
       "aria-labelledby": "account-add-title",
     },
     el("h2", { id: "account-add-title", className: "upd-title" },
-      cleanProvider ? L("添加干净账号", "Add clean account") : L("添加账号", "Add account")),
+      cleanProvider ? L("添加独立运行环境", "Add isolated environment") : L("添加账号", "Add account")),
     steps,
     stepBody,
     errorEl,
@@ -711,7 +711,7 @@
       disabled: busy || Boolean(S.accountsError),
       dataset: { focusKey: `${cleanProvider || PROVIDER}/accounts/${cleanProvider ? "add-clean" : "add"}` },
       onClick: () => openAddDialog(cleanProvider),
-    }, cleanProvider ? L("添加干净账号", "Add clean account") : L("添加账号", "Add account"));
+    }, cleanProvider ? L("添加独立运行环境", "Add isolated environment") : L("添加账号", "Add account"));
   }
 
   function renderAccountItem(account) {
@@ -866,7 +866,7 @@
       el("span", { className: "s-label" }, L("默认账号", "Default account")),
       el("div", { className: "accounts-group" }, labelRow(defaultAccount(provider))));
     return [defaultRow, el("div", { className: "s-row claude-accounts-row", dataset: { kind: "clean" } },
-      el("span", { className: "s-label" }, L("干净账号", "Clean accounts")),
+      el("span", { className: "s-label" }, L("独立运行环境", "Isolated environments")),
       el("div", { className: "accounts-group" },
         cleans.length ? el("div", { className: "accounts-list" }, ...cleans.map(renderAccountItem)) : null,
         el("div", { className: "accounts-group-actions" }, renderAddAccountButton(provider))))];

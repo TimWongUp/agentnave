@@ -3,7 +3,9 @@
 
 mod client;
 pub(crate) mod migrate;
+pub(crate) mod picker;
 mod request;
+pub(crate) mod skills;
 pub(crate) mod store;
 mod team;
 #[cfg(test)]
@@ -16,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 pub use client::{BotRuntime, shutdown};
 pub(crate) use request::request;
+pub use skills::BotSkillRef;
 
 pub(crate) const STEWARD_BOT_ID: &str = "steward";
 pub(crate) const PERSONA_FILENAME: &str = "PERSONA.md";
@@ -121,6 +124,8 @@ pub struct BotConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub references: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<BotSkillRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub team: Vec<BotTeamMember>,
 }
 
@@ -135,12 +140,18 @@ impl BotConfig {
             .map_or_else(|| store::bot_home(bots_root, &self.id), Path::to_path_buf)
     }
 
-    /// Whether this entry satisfies the strict v1 schema (provider, account, and model all set
-    /// and non-blank).
-    pub(crate) fn is_v1_compatible(&self) -> bool {
+    /// Whether this entry still carries a complete legacy binding (provider, account, and model
+    /// all set and non-blank), regardless of v2-only fields such as `skills`.
+    pub(crate) fn has_complete_legacy_binding(&self) -> bool {
         self.provider.is_some()
             && self.account.as_deref().is_some_and(|s| !trim(s).is_empty())
             && self.model.as_deref().is_some_and(|s| !trim(s).is_empty())
+    }
+
+    /// Whether this entry satisfies the strict v1 schema (provider, account, and model all set
+    /// and non-blank, and no v2-only `skills` references).
+    pub(crate) fn is_v1_compatible(&self) -> bool {
+        self.has_complete_legacy_binding() && self.skills.is_empty()
     }
 }
 
@@ -238,9 +249,21 @@ fn parse<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, String> {
 }
 
 pub fn validate(raw: &str) -> Result<(), String> {
-    let document: BotsFile = parse(raw)?;
+    let raw_value: serde_json::Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+    let document: BotsFile =
+        serde_json::from_value(raw_value.clone()).map_err(|e| e.to_string())?;
     if !matches!(document.version, 1 | 2) {
         return Err("bots.json needs version 1 or 2".into());
+    }
+    if document.version == 1
+        && let Some(bots_arr) = raw_value.get("bots").and_then(Value::as_array)
+    {
+        for item in bots_arr {
+            if item.get("skills").is_some() {
+                let id = item.get("id").and_then(Value::as_str).unwrap_or("?");
+                return Err(format!("{id}: skills are only allowed in bots.json v2"));
+            }
+        }
     }
     let mut ids = HashSet::new();
     for bot in &document.bots {
@@ -280,6 +303,7 @@ pub fn validate(raw: &str) -> Result<(), String> {
         if bot.references.len() > 32 || bot.references.iter().any(|s| trim(s).is_empty()) {
             return Err(format!("{}: expected up to 32 nonblank references", bot.id));
         }
+        skills::validate_skills(&bot.id, &bot.skills)?;
         if bot.team.len() > 32 {
             return Err(format!("{}: expected up to 32 team members", bot.id));
         }

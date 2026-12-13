@@ -29,10 +29,16 @@ from agentnave.transport.references import ForwardSpecs, parse_reference
 
 def _candidate_payload(candidate: Candidate) -> SeatCandidatePayload:
     payload: SeatCandidatePayload = {"seat": candidate.seat, "role": candidate.role}
+    if candidate.bot is not None:
+        payload["bot"] = candidate.bot
+    if candidate.bot_name is not None:
+        payload["bot_name"] = candidate.bot_name
     if candidate.provider is not None:
         payload["provider"] = candidate.provider
     if candidate.account is not None:
         payload["account"] = candidate.account
+    if candidate.account_kind is not None:
+        payload["account_kind"] = candidate.account_kind
     if candidate.difficulty is not None:
         payload["difficulty"] = candidate.difficulty
     if candidate.probability is not None:
@@ -58,13 +64,23 @@ async def recommend_seat(
         Literal["read", "write"],
         Field(description="Access the task needs; only seats with this access are candidates."),
     ],
+    bot: Annotated[
+        str | None,
+        Field(
+            min_length=1,
+            max_length=128,
+            description=(
+                "Optional specialist id or unique display name to fix the specialist identity and "
+                "only choose among eligible local seats (or legacy binding)."
+            ),
+        ),
+    ] = None,
     manager_session_id: ManagerSessionId = None,
 ) -> SeatRecommendationPayload:
-    """Recommend an available decision-model seat for the task. Returns the selected seat and
-    alternatives. Use the seat in a start_agent task. Actual model and native-subagent choice
-    are reported at dispatch.
+    """Recommend an available decision-model seat or specialist for the task without starting
+    anything. Returns the selected seat/specialist and alternatives.
     """
-    found = await recommend_or_raise(task, access)
+    found = await recommend_or_raise(task, access, bot=bot)
     return recommendation_payload(found)
 
 
@@ -73,6 +89,7 @@ async def recommend_or_raise(
     access: Literal["read", "write"],
     *,
     isolated: bool = False,
+    bot: str | None = None,
 ) -> Recommendation:
     """The recommendation for the running host; failures become coded tool errors."""
     try:
@@ -82,6 +99,7 @@ async def recommend_or_raise(
             runtime.HOST,
             runtime.task_excluded_providers(),
             isolated=isolated,
+            bot=bot,
         )
     except RecommendationError as exc:
         raise ToolError(f"{exc.code}: {exc.message}") from None
@@ -91,7 +109,11 @@ def recommendation_payload(
     found: Recommendation, started: TaskStartPayload | None = None
 ) -> SeatRecommendationPayload:
     candidates = [_candidate_payload(candidate) for candidate in found.candidates]
-    native = found.native if started is None else started.get("reason") == "native_seat"
+    native = (
+        False
+        if found.bot is not None
+        else (found.native if started is None else started.get("reason") == "native_seat")
+    )
     if started is not None and candidates and candidates[0]["seat"] == found.seat:
         if native:
             candidates[0]["native"] = True
@@ -103,6 +125,12 @@ def recommendation_payload(
         "decision_model_called": found.decision_model_called,
         "candidates": candidates,
     }
+    if found.bot is not None:
+        payload["bot"] = found.bot
+    if found.bot_name is not None:
+        payload["bot_name"] = found.bot_name
+    if found.account_kind is not None:
+        payload["account_kind"] = found.account_kind
     provider = found.provider
     account = found.account
     if started is not None:
@@ -124,8 +152,9 @@ def recommendation_payload(
         payload["difficulty"] = found.difficulty
     if found.confidence is not None:
         payload["confidence"] = found.confidence
-    if native:
-        payload["native"] = True
+    if native or found.bot is not None:
+        if native:
+            payload["native"] = True
         model = found.model if started is None else started.get("model")
         effort = found.effort if started is None else started.get("effort")
         if model:
@@ -203,10 +232,14 @@ def check_auto_seat(
 
 
 async def choose_auto_seat(
-    prompt: str, access: Literal["read", "write"], isolated: bool
+    prompt: str,
+    access: Literal["read", "write"],
+    isolated: bool,
+    *,
+    bot: str | None = None,
 ) -> Recommendation:
-    """The seat the decision model picks for a seat="auto" task whose fields start_agent has
-    already checked, so a refused call costs no decision. A native seat is returned as is;
-    start_agent answers with a not_started receipt for it.
+    """The seat or specialist the decision model picks for a seat="auto" task whose fields
+    start_agent has already checked, so a refused call costs no decision. A native seat is returned
+    as is; start_agent answers with a not_started receipt for it.
     isolated: the call asks for a new isolated directory."""
-    return await recommend_or_raise(prompt, access, isolated=isolated)
+    return await recommend_or_raise(prompt, access, isolated=isolated, bot=bot)

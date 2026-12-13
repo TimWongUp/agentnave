@@ -95,16 +95,19 @@ window.SeatPickLogic = (() => {
     .sort((a, b) => (RANK[a.candidate.status] ?? 3) - (RANK[b.candidate.status] ?? 3) || a.index - b.index)
     .map(item => item.candidate);
 
-  // The one line under the stage, like magpie's caption: where the pick went, and around what.
+  // The one line under the stage, like magpie's caption: what the pick recommended, and around
+  // what. A record is only the recommendation (ADR-0153): whether and how it ran is the office's.
   function caption(record, L, cli) {
     if (record.outcome === "failed") return L("决策模型没有答上来，这次没有选出工位。", "The decision model did not answer; no seat was picked.");
     if (record.outcome === "unavailable") return L("所有工位的候选都用不了，这次没有选出工位。", "No seat had a usable candidate.");
-    const first = pickedCandidate(record);
-    const skipped = (pickedSeat(record)?.candidates || []).filter(candidate => candidate.status === "skipped").map(candidate => who(candidate, cli));
-    const to = first ? who(first, cli) : record.picked;
+    const seat = pickedSeat(record), first = pickedCandidate(record);
+    const skipped = (seat?.candidates || []).filter(candidate => candidate.status === "skipped").map(candidate => who(candidate, cli));
+    const target = first ? who(first, cli) : record.picked;
+    // A specialist is named with where it would run.
+    const to = seat?.kind === "specialist" && seat.name ? `${seat.name} · ${target}` : target;
     return skipped.length
-      ? L(`跳过 ${skipped.join("、")}，交给 ${to}。`, `Went around ${skipped.join(", ")} to ${to}.`)
-      : L(`交给 ${to}。`, `Went to ${to}.`);
+      ? L(`跳过 ${skipped.join("、")}，推荐 ${to}。`, `Went around ${skipped.join(", ")}; recommended ${to}.`)
+      : L(`推荐 ${to}。`, `Recommended ${to}.`);
   }
 
   // A running line with no result this long after it was written has ended without one (ADR-0150 §5).

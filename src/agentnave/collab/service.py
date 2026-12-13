@@ -300,14 +300,14 @@ class CollabHub:
 
     def _require_task_owner(
         self, invocation_id: str, manager_session_id: str
-    ) -> tuple[Record, str, str]:
+    ) -> tuple[Record, TaskRecord | None, str, str]:
         session = self._conversations.require_workspace(manager_session_id)
         if session is None:
             raise ValueError("manager_session_id is required")
         located = self._conversations.task_invocations.get(invocation_id)
         if located is None:
             raise KeyError(f"Unknown or non-task invocation_id {invocation_id}")
-        conv_id, _task_id = located
+        conv_id, task_id = located
         record = self._conversations.records.get(conv_id)
         if record is None:
             raise KeyError(f"Conversation {conv_id} for invocation {invocation_id} is unavailable")
@@ -315,8 +315,9 @@ class CollabHub:
             raise ValueError(
                 self._conversations.not_yours_error("Task", record.state.manager_session)
             )
+        task = next((item for item in record.state.tasks if item.id == task_id), None)
         boss_key = self._conversations.boss_key_of(manager_session_id) or session
-        return record, session, boss_key
+        return record, task, session, boss_key
 
     def _reply_ask(
         self,
@@ -360,7 +361,9 @@ class CollabHub:
         fallback: Literal["error", "queue"] = "error",
         boss_bot_only: bool = False,
     ) -> dict[str, object]:
-        record, workspace_id, boss_key = self._require_task_owner(invocation_id, manager_session_id)
+        record, task, workspace_id, boss_key = self._require_task_owner(
+            invocation_id, manager_session_id
+        )
         restarting = invocation_id in self._restarting_steers
         if boss_bot_only:
             if not self.is_boss_bot_invocation(invocation_id):
@@ -369,6 +372,8 @@ class CollabHub:
                 )
             if not restarting:
                 self._require_running(invocation_id)
+        elif task is not None and task.bot_memory_mode == "import":
+            raise ValueError("send_to_agent does not accept private memory import invocations")
         if mode == "cancel_queue":
             voided = self.queue.cancel_all(invocation_id, "cancelled_by_boss")
             return {
@@ -628,9 +633,18 @@ class CollabHub:
                 )
                 worker_env: dict[str, str] | None = None
                 next_general_memory = task.bot_general_memory
+                bot_config = None
+                resolved_skills = ()
                 if task.bot is not None:
-                    from agentnave.bots import general_memory_authorized
+                    from agentnave.bots import (
+                        find_bot,
+                        general_memory_authorized,
+                        verify_bot_skills,
+                    )
 
+                    bot_config = find_bot(task.bot, root=self._conversations.root)
+                    if task.bot_memory_mode != "import":
+                        resolved_skills = tuple(verify_bot_skills(bot_config))
                     authorized = general_memory_authorized(
                         self._conversations.host, self._conversations.root
                     )
@@ -672,6 +686,30 @@ class CollabHub:
                         allow_ask=spec.allow_ask,
                         resume_session=(next_request.provider, session_id),
                     )
+                if bot_config is not None:
+                    from agentnave.adapters import get_adapter
+                    from agentnave.bots import build_bot_context, memory_root
+                    from agentnave.collab.sidecar import ENV_PYTHON
+
+                    legacy_persona = (
+                        get_adapter(bot_config.provider).persona_filename
+                        if bot_config.provider is not None
+                        else None
+                    )
+                    fresh_context = build_bot_context(
+                        bot_config,
+                        persona_filename=legacy_persona,
+                        general_memory_root=(
+                            memory_root(self._conversations.root) if next_general_memory else None
+                        ),
+                        worker_command=(
+                            worker_cli_command(worker_env.get(ENV_PYTHON))
+                            if worker_env is not None
+                            else None
+                        ),
+                        resolved_skills=resolved_skills,
+                    )
+                    next_request = replace(next_request, bot_context=fresh_context)
                 started = self._conversations.start_task(
                     next_request,
                     None,

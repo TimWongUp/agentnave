@@ -143,6 +143,7 @@
     running: [L("进行中", "Running"), "run"], review: [L("待审核", "Review"), "review"], succeeded: [L("已回复", "Replied"), "done"],
     failed: [L("失败", "Failed"), "bad"], blocked: [L("受阻", "Blocked"), "bad"], cancelled: [L("已取消", "Cancelled"), "idle"],
     interrupted: [L("已中断", "Interrupted"), "bad"], pending: [L("等待中", "Pending"), "idle"],
+    unknown: [L("结果未知", "Result unknown"), "idle"],
   };
   const GROUP = { running: [L("运行中", "Running"), "run"], review: [L("待审核", "Review"), "review"], waiting: [L("等待确认", "Needs attention"), "review"], failed: [L("有失败", "Failed"), "bad"], idle: [L("空闲", "Idle"), "idle"] };
   localizedTables.push(MEMBER, GROUP);
@@ -160,6 +161,7 @@
     }
     if (d.status === "pending") return { word: L("等待中", "Pending"), tone: "idle", working: false };
     if (d.status === "failed") return { word: L("上次失败", "Last failed"), tone: "bad", working: false };
+    if (d.status === "unknown") return { word: L("结果未知", "Result unknown"), tone: "idle", working: false };
     return { word: L("空闲", "Idle"), tone: "idle", working: false };
   }
 
@@ -1102,9 +1104,9 @@
   // The three kinds of member, in one place: the first-run guide and the Settings pages both read it.
   // Notes are read when drawn, so a language switch without a reload reaches them.
   const ROLES = {
-    boss: { required: true, get note() { return L("你平时聊天的 AI 应用，由它决定把活派给谁。", "The AI app you chat in. It decides who gets the work."); } },
-    employee: { required: true, get note() { return L("本机装好的 CLI，被 boss 派活，各用自己的登录和额度。", "CLIs on this computer that the boss hands work to, each with its own sign-in and quota."); } },
-    bot: { required: false, get note() { return L("带人设和长期记忆的专属助手，由 boss 点名派活；对话在宿主里进行，旧房间只能回看。", "Assistants with a persona and long-term memory, called on by the boss. Chats happen in your host; old rooms are history only."); } },
+    boss: { required: true, get note() { return L("你平时聊天的 AI 应用（boss），由它决定把活派给谁。", "The AI app you chat in (the boss). It decides who gets the work."); } },
+    employee: { required: true, get note() { return L("本机执行任务的 CLI，各用自己的账号、登录和额度；独立运行环境也在这里添加和登录。", "CLIs on this computer that run the work, each with its own account, sign-in and quota. Isolated environments are added and signed in here too."); } },
+    bot: { required: false, get note() { return L("可被点名、跨项目积累经验的长期成员，换模型或账号后仍是同一位。", "Long-term members you can call on by name. They build experience across projects and stay the same member when the model or account changes."); } },
   };
   const roleTag = (key) => h(`span.role-tag.${ROLES[key].required ? "is-required" : "is-optional"}`, {},
     ROLES[key].required ? L("必选", "Required") : L("可选", "Optional"));

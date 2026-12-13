@@ -1,6 +1,6 @@
 use super::{
-    BotConfig, BotRoomConfig, BotRoomsFile, BotsFile, PERSONA_FILENAME, Provider, STEWARD_BOT_ID,
-    short, slug, team, trim, validate, validate_rooms,
+    BotConfig, BotRoomConfig, BotRoomsFile, BotSkillRef, BotsFile, PERSONA_FILENAME, Provider,
+    STEWARD_BOT_ID, short, skills, slug, team, trim, validate, validate_rooms,
 };
 use crate::accounts::Kind;
 use crate::data_files::{create_private_dir, write_atomic};
@@ -502,6 +502,8 @@ pub(crate) fn bot_view(bot: &BotConfig, bots_root: &Path) -> Value {
     let dir = home.as_path();
     let dir_exists = plain_dir(dir);
     let (persona_filename, persona_text) = read_bot_persona(dir, bot.provider);
+    let skill_statuses: Vec<skills::SkillStatus> =
+        bot.skills.iter().map(skills::inspect_skill).collect();
     json!({
         "id": bot.id,
         "name": bot.name,
@@ -515,6 +517,8 @@ pub(crate) fn bot_view(bot: &BotConfig, bots_root: &Path) -> Value {
         "profile_limit_bytes": bot.profile_limit_bytes,
         "log_window_bytes": bot.log_window_bytes,
         "references": bot.references,
+        "skills": bot.skills,
+        "skill_statuses": skill_statuses,
         "team": bot.team,
         "persona_filename": persona_filename,
         "persona_text": persona_text,
@@ -757,7 +761,7 @@ pub(crate) fn collect_import_seats(root: &Path) -> Vec<Value> {
 
 /// Whether `bot` still has a complete legacy binding pointing to an existing clean account.
 pub(crate) fn has_valid_legacy_binding(root: &Path, bot: &BotConfig) -> bool {
-    if !bot.is_v1_compatible() {
+    if !bot.has_complete_legacy_binding() {
         return false;
     }
     let (Some(provider), Some(account_id)) = (bot.provider, bot.account.as_deref()) else {
@@ -913,6 +917,27 @@ fn opt_string_patch(value: &Value, key: &str) -> Result<FieldPatch<String>, Stor
     }
 }
 
+fn opt_skills_patch(
+    value: &Value,
+    bot_id: &str,
+) -> Result<FieldPatch<Vec<BotSkillRef>>, StoreError> {
+    match value.get("skills") {
+        None => Ok(FieldPatch::Omit),
+        Some(Value::Array(items)) => {
+            let mut list = Vec::with_capacity(items.len());
+            for item in items {
+                let parsed: BotSkillRef = serde_json::from_value(item.clone()).map_err(|_| {
+                    StoreError::bad_request("skills 每项必须仅包含字符串字段 root 和 path")
+                })?;
+                list.push(parsed);
+            }
+            skills::validate_skills(bot_id, &list).map_err(StoreError::bad_request)?;
+            Ok(FieldPatch::Set(list))
+        }
+        Some(_) => Err(StoreError::bad_request("skills 必须为数组")),
+    }
+}
+
 fn resolve_patch<T: Clone>(patch: FieldPatch<T>, existing: Option<&T>) -> Option<T> {
     match patch {
         FieldPatch::Omit => existing.cloned(),
@@ -1017,6 +1042,7 @@ pub(crate) fn save_bot_with(
         }
         Some(_) => return Err(StoreError::bad_request("references 必须为数组")),
     };
+    let skills_patch = opt_skills_patch(payload, &id)?;
     let persona_text = match payload.get("persona_text") {
         None | Some(Value::Null) => None,
         Some(Value::String(text)) => Some(text.as_str()),
@@ -1105,6 +1131,11 @@ pub(crate) fn save_bot_with(
     }
     let previous_provider = existing.and_then(|b| b.provider);
     let members = existing.map_or_else(Vec::new, |b| b.team.clone());
+    let bot_skills = match skills_patch {
+        FieldPatch::Omit => existing.map_or_else(Vec::new, |b| b.skills.clone()),
+        FieldPatch::Clear => Vec::new(),
+        FieldPatch::Set(list) => list,
+    };
     let bot = BotConfig {
         id: id.clone(),
         name,
@@ -1118,6 +1149,7 @@ pub(crate) fn save_bot_with(
         profile_limit_bytes,
         log_window_bytes,
         references,
+        skills: bot_skills,
         team: members,
     };
 

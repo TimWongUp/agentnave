@@ -9,6 +9,7 @@ import asyncio
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -45,6 +46,10 @@ _POSIX_AGY_CLEAN = pytest.mark.skipif(
 
 def _meetings_mode(_host: Host) -> Literal["meetings"]:
     return "meetings"
+
+
+def _off_mode(_host: Host) -> Literal["off"]:
+    return "off"
 
 
 def _payload(value: object) -> dict[str, Any]:
@@ -283,7 +288,8 @@ async def test_queued_turn_reuses_the_kept_process(
     runtimes: list[mcp_runtime.Runtime],
 ) -> None:
     _data, work = _setup(tmp_path, monkeypatch, fake_agy, {"solo": []})
-    monkeypatch.setattr(mcp_runtime, "orchestration_mode", _meetings_mode)
+    # start_bot stays available when ordinary auto-dispatch is off (ADR-0153).
+    monkeypatch.setattr(mcp_runtime, "orchestration_mode", _off_mode)
     async with Client(mcp) as client:
         rt = runtimes[-1]
         first_id = await _start(client, "solo", {"actions": _ACTIONS, "sleep": 1.0}, work)
@@ -307,6 +313,97 @@ async def test_queued_turn_reuses_the_kept_process(
             2,
             first["dropbox"],
         )
+
+
+@_POSIX_AGY_CLEAN
+@pytest.mark.asyncio
+async def test_meetings_only_refuses_new_work_but_settles_a_running_bot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_agy: str,
+    runtimes: list[mcp_runtime.Runtime],
+) -> None:
+    _data, work = _setup(tmp_path, monkeypatch, fake_agy, {"solo": []})
+    monkeypatch.setattr(mcp_runtime, "orchestration_mode", _off_mode)
+    async with Client(mcp) as client:
+        rt = runtimes[-1]
+        first_id = await _start(client, "solo", {"actions": _ACTIONS, "sleep": 1.0}, work)
+        monkeypatch.setattr(mcp_runtime, "orchestration_mode", _meetings_mode)
+        listed = {tool.name for tool in (await client.list_tools(cache_mode="refresh")).tools}
+        assert "start_bot" not in listed and "send_to_agent" in listed
+        refused_start = await client.call_tool(
+            "start_bot",
+            {"bot": "solo", "prompt": "again", "cwd": str(work), "manager_session_id": BOSS},
+        )
+        assert refused_start.is_error and "meetings-only" in str(refused_start.content)
+        for mode in ("queue", "steer"):
+            refused = await client.call_tool(
+                "send_to_agent",
+                {
+                    "invocation_id": first_id,
+                    "mode": mode,
+                    "message": "next",
+                    "manager_session_id": BOSS,
+                },
+            )
+            assert refused.is_error and "meetings-only" in str(refused.content)
+        cancelled = await client.call_tool(
+            "send_to_agent",
+            {"invocation_id": first_id, "mode": "cancel_queue", "manager_session_id": BOSS},
+        )
+        assert not cancelled.is_error, cancelled.content
+
+        # Emptying bots.json mid-flight must not block settling the running task (D1 / S-1),
+        # while wrong manager_session_id is still refused and update-guard still precedes mode checks.
+        (_data / "bots.json").write_text('{"version": 2, "bots": []}', encoding="utf-8")
+        listed_empty = {tool.name for tool in (await client.list_tools(cache_mode="refresh")).tools}
+        assert "start_bot" not in listed_empty and "send_to_agent" in listed_empty
+        wrong_owner = await client.call_tool(
+            "send_to_agent",
+            {
+                "invocation_id": first_id,
+                "mode": "cancel_queue",
+                "manager_session_id": "other-boss-session",
+            },
+        )
+        assert wrong_owner.is_error
+        still_settles = await client.call_tool(
+            "send_to_agent",
+            {"invocation_id": first_id, "mode": "cancel_queue", "manager_session_id": BOSS},
+        )
+        assert not still_settles.is_error, still_settles.content
+
+        # Update guard takes precedence over meetings-only / no-bots refusal for queue/steer (S-1).
+        guard_path = _data / "update-guard.json"
+        now_ms = int(time.time() * 1000)
+        guard_path.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "state": "draining",
+                    "target_version": "1.20.0",
+                    "app_version": "1.19.1",
+                    "pid": os.getpid(),
+                    "started_ms": now_ms,
+                    "updated_ms": now_ms,
+                }
+            ),
+            encoding="utf-8",
+        )
+        try:
+            guarded = await client.call_tool(
+                "send_to_agent",
+                {
+                    "invocation_id": first_id,
+                    "mode": "queue",
+                    "message": "blocked by guard",
+                    "manager_session_id": BOSS,
+                },
+            )
+            assert guarded.is_error and "更新" in str(guarded.content)
+        finally:
+            guard_path.unlink(missing_ok=True)
+        _assert_channel_ok(_turn(await _finished(rt, first_id)))
 
 
 def _no_refs(*_: object) -> dict[str, object]:
@@ -754,9 +851,7 @@ async def test_memory_import_and_non_channel_keep_warm_false_skip_warm_pool(
                 "manager_session_id": BOSS,
             },
         )
-        assert refused.is_error and "only accepts invocations from start_bot" in str(
-            refused.content
-        )
+        assert refused.is_error and "private memory import" in str(refused.content)
         assert (await _finished(rt, str(imp["invocation_id"]))).status is InvocationStatus.SUCCEEDED
         assert len(manager._pool) == 0
 
@@ -780,7 +875,17 @@ async def test_memory_import_and_non_channel_keep_warm_false_skip_warm_pool(
             access="read",
             keep_warm=False,
         )
-        refused = await client.call_tool(
+        refused_queue = await client.call_tool(
+            "send_to_agent",
+            {
+                "invocation_id": started.invocation_id,
+                "mode": "queue",
+                "message": "next",
+                "manager_session_id": BOSS,
+            },
+        )
+        assert refused_queue.is_error and "meetings-only" in str(refused_queue.content)
+        settled_plain = await client.call_tool(
             "send_to_agent",
             {
                 "invocation_id": started.invocation_id,
@@ -788,9 +893,7 @@ async def test_memory_import_and_non_channel_keep_warm_false_skip_warm_pool(
                 "manager_session_id": BOSS,
             },
         )
-        assert refused.is_error and "only accepts invocations from start_bot" in str(
-            refused.content
-        )
+        assert not settled_plain.is_error, settled_plain.content
         plain_result = await _finished(rt, started.invocation_id)
         assert plain_result.status is InvocationStatus.SUCCEEDED
         assert len(manager._pool) == 0

@@ -52,7 +52,7 @@ async function settings(routes = {}) {
 test("bots are listed, and a new one is saved with the ID that follows its name without requiring CLI/account/model", async () => {
   const page = await settings();
   assert.equal(page.root.querySelectorAll(".bot-card").length, 2); // no steward setup card any more
-  assert.equal(page.root.querySelector(".bot-persona").textContent, "严格评审");
+  assert.equal(page.root.querySelector(".bot-desc").textContent, "简介");
   await page.click(".bot-new");
   assert.equal(page.$("dialog [name=provider]"), null);
   assert.equal(page.$("dialog [name=account]"), null);
@@ -326,6 +326,94 @@ test("a refused write shows the server's own words", async () => {
   assert.equal(page.$(".bot-toast").textContent, "预览版只读");
   await page.click('.bot-card[data-bot="coder"] .bot-delete');
   await page.click(".bot-dialog-ok");
+  assert.equal(page.$("dialog .upd-error").textContent, "预览版只读");
+});
+
+test("skills can be added from multiple libraries, relinked when missing, omitted when untouched, and cleared with []", async () => {
+  let rootPickCount = 0;
+  let filePickCount = 0;
+  const page = await settings({
+    "/app/bots": botsView({
+      bots: [
+        bot("editor", "视频制作师", {
+          provider: null, account: null, model: null, description: "产品宣传视频与剪辑",
+          skills: [
+            { root: "/old-mac/skills", path: "video/edit/SKILL.md" },
+            { root: "/local/skills", path: "audio/mix/SKILL.md" },
+          ],
+          skill_statuses: [
+            { root: "/old-mac/skills", path: "video/edit/SKILL.md", ok: false, status: "missing_root", resolved_path: null, reason: "技能库目录不存在" },
+            { root: "/local/skills", path: "audio/mix/SKILL.md", ok: true, status: "ok", resolved_path: "/local/skills/audio/mix/SKILL.md", reason: null },
+          ],
+        }),
+      ],
+    }),
+    "/app/bots/skills/pick-root": () => ({ root: ++rootPickCount === 1 ? "/lib-two" : "/lib-three" }),
+    "/app/bots/skills/pick-file": (body) => ({
+      skills: [{
+        root: body.root,
+        path: ++filePickCount === 1 ? "design/cover/SKILL.md" : "design/motion/SKILL.md",
+        ok: true,
+        status: "ok",
+        resolved_path: `${body.root}/design/SKILL.md`,
+        reason: null,
+      }],
+      rejected: [],
+    }),
+    "/app/bots/skills/relink": (body) => ({
+      cancelled: false,
+      skill: {
+        root: body.mode === "root" ? "/relinked/skills" : body.root,
+        path: body.mode === "root" ? body.path : "audio/relinked/SKILL.md",
+        ok: true,
+        status: "ok",
+        resolved_path: "/relinked/skills/video/edit/SKILL.md",
+        reason: null,
+      },
+    }),
+  });
+
+  // Row shows clear name, responsibility, missing skill summary, and direct relink button.
+  const row = page.$('.bot-card[data-bot="editor"]');
+  assert.match(row.querySelector(".bot-name").textContent, /视频制作师/);
+  assert.match(row.querySelector(".bot-desc").textContent, /产品宣传视频与剪辑/);
+  assert.match(row.querySelector(".bot-skill-summary").textContent, /1\/2 项缺失/);
+  assert.ok(row.querySelector(".bot-relink-open"));
+
+  // Editing without touching skills omits `skills` from POST /app/bots/save.
+  await page.click('.bot-card[data-bot="editor"] .bot-edit');
+  assert.equal(page.document.body.querySelectorAll("dialog .bot-skill-item").length, 2);
+  page.$("dialog [name=name]").type("资深视频制作师");
+  await page.click(".bot-dialog-ok");
+  assert.equal("skills" in bodies(page, "/app/bots/save")[0], false);
+
+  // Relink missing skill + add from another library + add another from same library -> submits updated skills array.
+  await page.click('.bot-card[data-bot="editor"] .bot-relink-open');
+  await page.click('dialog .bot-skill-item[data-skill-index="0"] .bot-skill-relink');
+  assert.deepEqual(bodies(page, "/app/bots/skills/relink")[0], { mode: "root", path: "video/edit/SKILL.md" });
+  await page.click("dialog .bot-skill-add");
+  await page.click("dialog .bot-skill-add-same");
+  await page.click(".bot-dialog-ok");
+  assert.deepEqual(bodies(page, "/app/bots/save")[1].skills, [
+    { root: "/relinked/skills", path: "video/edit/SKILL.md" },
+    { root: "/local/skills", path: "audio/mix/SKILL.md" },
+    { root: "/lib-two", path: "design/cover/SKILL.md" },
+    { root: "/lib-two", path: "design/motion/SKILL.md" },
+  ]);
+
+  // Removing all skills sends explicit `skills: []` to clear.
+  await page.click('.bot-card[data-bot="editor"] .bot-edit');
+  await page.click('dialog .bot-skill-item[data-skill-index="0"] .bot-skill-remove');
+  await page.click('dialog .bot-skill-item[data-skill-index="0"] .bot-skill-remove');
+  await page.click(".bot-dialog-ok");
+  assert.deepEqual(bodies(page, "/app/bots/save")[2].skills, []);
+});
+
+test("preview refusal on skill picker surfaces the server error inside the dialog", async () => {
+  const refuse = () => { throw { status: 403, error: "预览版只读" }; };
+  const page = await settings({ "/app/bots/skills/pick-root": refuse });
+  await page.click(".bot-new");
+  await page.click("dialog .bot-skill-add");
   assert.equal(page.$("dialog .upd-error").textContent, "预览版只读");
 });
 

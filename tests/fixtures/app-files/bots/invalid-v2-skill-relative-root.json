@@ -1,0 +1,15 @@
+{
+  "version": 2,
+  "bots": [
+    {
+      "id": "editor",
+      "description": "技能库根目录必须为绝对路径",
+      "skills": [
+        {
+          "root": "relative/skills-lib",
+          "path": "video/SKILL.md"
+        }
+      ]
+    }
+  ]
+}

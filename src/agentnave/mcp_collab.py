@@ -65,6 +65,18 @@ async def send_to_agent(
             ensure_new_work_allowed(_conversations(ctx).root, action="发送新的排队或引导消息")
         except UpdateGuardError as exc:
             raise ToolError(str(exc)) from exc
+    if (refusal := runtime.meetings_only_refusal("send_to_agent", mode=mode)) is not None:
+        raise ToolError(refusal)
+    t3_bot_only = runtime.bot_scoped_messaging()
+    if t3_bot_only and mode in ("queue", "steer") and not runtime.configured_bots():
+        from agentnave.t3_mcp import t3_dispatch_refusal
+
+        raise ToolError(
+            t3_dispatch_refusal(
+                "send_to_agent",
+                {"invocation_id": invocation_id, "mode": mode},
+            )
+        )
     try:
         result = await _conversations(ctx).collab.send_to_agent(
             invocation_id=invocation_id,
@@ -73,7 +85,7 @@ async def send_to_agent(
             message=message,
             ask_id=ask_id,
             fallback=fallback,
-            boss_bot_only=runtime.bot_scoped_messaging(),
+            boss_bot_only=t3_bot_only,
         )
     except (KeyError, ValueError, OSError) as exc:
         raise ToolError(f"send_to_agent failed: {exc}") from exc
