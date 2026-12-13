@@ -94,7 +94,11 @@ test("editing a bot locks its stable ID, allows renaming display name, and keeps
 test("the steward, team rosters, rooms, chats and tuning terminals are no longer made here (ADR-0153)", async () => {
   const page = await settings({ "/app/bots": botsView({
     steward_enabled: false,
-    bots: [bot("steward", "总管"), bot("reviewer", "老王", { team: [{ kind: "bot", id: "coder" }] }), bot("coder", "小码")],
+    bots: [
+      bot("steward", "总管", { description: "引导建 Bot 并转交任务" }),
+      bot("reviewer", "老王", { team: [{ kind: "bot", id: "coder" }] }),
+      bot("coder", "小码"),
+    ],
     rooms: [
       { id: "dm-steward", kind: "direct", title: "总管", bots: ["steward"], lead_bot: null, cwd: null, conversation_id: "c-s" },
       { id: "squad", kind: "group", title: "小队", bots: ["reviewer", "ghost"], lead_bot: "reviewer", cwd: null, conversation_id: null },
@@ -102,17 +106,27 @@ test("the steward, team rosters, rooms, chats and tuning terminals are no longer
   }) });
   for (const gone of [".bot-steward-switch", ".bot-steward-setup", ".bot-room-new", ".bot-chat", ".bot-terminal", ".bot-room-edit", ".bot-room-delete"])
     assert.equal(page.$(gone), null, gone);
-  // The steward stays listed for its history and assets, read-only, its memory still open.
-  const steward = page.$('.bot-card[data-bot="steward"]');
-  assert.match(steward.textContent, /只读/);
-  assert.equal(steward.querySelector(".bot-edit"), null);
-  assert.equal(steward.querySelector(".bot-delete"), null);
-  assert.ok(steward.querySelector(".bot-open-memory"));
-  assert.ok(page.$('[data-target="steward"]'));
+  // No old steward card, no "总管" title/entry/promotional copy; read-only memory archive stays accessible.
+  assert.equal(page.$('.bot-card[data-bot="steward"]'), null);
+  assert.doesNotMatch(page.root.textContent, /总管|引导建 Bot/);
+  assert.equal(page.$(".bot-archive-summary").textContent, "历史归档（只读）");
+  const archive = page.$('.bot-archive-row[data-archive-bot="steward"]');
+  assert.ok(archive);
+  assert.match(archive.textContent, /历史档案/);
+  assert.match(archive.textContent, /只读/);
+  assert.equal(archive.querySelector(".bot-edit"), null);
+  assert.equal(archive.querySelector(".bot-delete"), null);
+  assert.ok(archive.querySelector(".bot-open-memory"));
+  assert.equal(page.$('[data-target="steward"]').textContent, "历史档案");
   // Old bot rooms are no longer shown or linked from settings even when legacy rooms exist.
   assert.equal(page.root.querySelectorAll(".bot-room-row").length, 0);
   assert.equal(page.$(".bot-room-open"), null);
   assert.doesNotMatch(page.root.textContent, /旧房间/);
+  // User custom-named archive preserves the custom name without reintroducing "总管".
+  const renamed = await settings({ "/app/bots": botsView({ bots: [bot("steward", "阿福"), bot("reviewer", "老王")] }) });
+  assert.match(renamed.$('.bot-archive-row[data-archive-bot="steward"]').textContent, /阿福/);
+  assert.equal(renamed.$('[data-target="steward"]').textContent, "阿福");
+  assert.doesNotMatch(renamed.root.textContent, /总管/);
   // A saved bot carries no roster: the old one stays on the server as it was.
   await page.click('.bot-card[data-bot="reviewer"] .bot-edit');
   assert.equal(page.$("dialog .bot-team-target"), null);

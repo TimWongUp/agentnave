@@ -1,7 +1,7 @@
 "use strict";
 // Settings → Specialists (ADR-0144 / ADR-0153 Phases 2–3): specialist identities decoupled from
 // CLI/account/model, explicit per-specialist SKILL.md references, memory center, and subordinate
-// read-only archive for retired steward. Every write goes through AN.post and any
+// read-only archive for legacy assets. Every write goes through AN.post and any
 // refusal (including 403 in preview builds) is shown with the server's own words.
 {
   const { h, L } = AN;
@@ -134,7 +134,7 @@
       newBot: button(L("新建员工", "New specialist"), () => botForm(), {}, ".primary.bot-new"),
       bots: h("div.s-card.bot-list"),
       archiveSummary: h("summary.s-title.is-fold.bot-archive-summary"),
-      archiveSteward: h("div.s-card.bot-archive-steward"),
+      archiveList: h("div.s-card.bot-archive-list"),
       tabs: h("div.bot-tabs.segment-control", { role: "tablist" }),
       memoryError: h("p.s-muted.is-bad", { role: "alert", hidden: true }),
       jobs: h("div.s-card.bot-jobs"),
@@ -178,7 +178,7 @@
     v.general.hidden = v.body.hidden = true;
     v.archiveGroup = h("details.s-group.bot-archive", {},
       v.archiveSummary,
-      h("div.bot-archive-body", {}, v.archiveSteward));
+      h("div.bot-archive-body", {}, v.archiveList));
     root.replaceChildren(
       h("header.s-head", {},
         h("h1.s-head-title", {}, L("专业员工", "Specialists")),
@@ -325,17 +325,15 @@
           ))));
     }
 
-    // Subordinate read-only archive: retired steward stays accessible without competing
-    // with the primary specialist workflow.
+    // Subordinate read-only archive: legacy profile/memory stays readable without showing old
+    // steward cards or promotional copy.
     const hasArchive = Boolean(steward);
     view.archiveGroup.hidden = !hasArchive;
     if (hasArchive) {
-      view.archiveSummary.replaceChildren(
-        L("历史归档（只读）", "History archive (read-only)"),
-        h("span.s-title-aside", {}, L("总管", "Steward")));
-      view.archiveSteward.replaceChildren(stewardRow(steward));
+      view.archiveSummary.replaceChildren(L("历史归档（只读）", "History archive (read-only)"));
+      view.archiveList.replaceChildren(archiveRow(steward));
     } else {
-      view.archiveSteward.replaceChildren();
+      view.archiveList.replaceChildren();
     }
     renderTabs();
   }
@@ -404,15 +402,18 @@
         deleteBtn));
   }
 
-  function stewardRow(bot) {
-    return h("article.bot-row.bot-card.is-readonly", { "data-bot": bot.id },
-      avatarOf(bot),
-      h("div.bot-row-main", {},
-        h("div.bot-name-row", {},
-          h("b.bot-name", {}, bot.name || L("总管", "Steward")),
-          badge(L("已停用 · 只读", "Retired · read-only"), "muted")),
-        h("p.bot-desc", { title: bot.description }, bot.description)),
-      h("div.bot-row-actions", {},
+  const archiveLabel = (bot) => {
+    const custom = String(bot?.name || "").trim();
+    if (custom && custom !== "总管" && custom.toLowerCase() !== "steward") return custom;
+    return L("历史档案", "Legacy archive");
+  };
+
+  function archiveRow(bot) {
+    return h("div.s-row.is-lead.bot-archive-row", { "data-archive-bot": bot.id },
+      h("span.s-label", {},
+        h("b", {}, archiveLabel(bot)),
+        badge(L("只读", "Read-only"), "muted")),
+      h("div.btn-group", {},
         button(L("查看记忆", "View memory"), () => showMemory(bot.id, true), {}, ".ghost.bot-open-memory")));
   }
 
@@ -798,7 +799,7 @@
     view.tabs.replaceChildren(
       tab(GENERAL, L("通用记忆", "General")),
       ...active.map((bot) => tab(bot.id, bot.name || bot.id)),
-      ...(steward ? [tab(steward.id, steward.name || L("总管", "Steward"))] : []));
+      ...(steward ? [tab(steward.id, archiveLabel(steward))] : []));
   }
 
   function showMemory(key, scroll = false) {

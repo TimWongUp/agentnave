@@ -1045,7 +1045,7 @@ All checks passed!
     const memory = () => memoryOf(body.bot);
     // The rooms, steward and tuning terminal are gone since ADR-0153, as in the App.
     const RETIRED = ["/app/bots/steward/toggle", "/app/bots/terminal", "/app/bots/rooms/runtime", "/app/bots/rooms/save", "/app/bots/rooms/delete", "/app/bots/rooms/send", "/app/bots/rooms/cancel", "/app/bots/rooms/answer-prompt"];
-    if (RETIRED.includes(path)) throw Object.assign(new Error("托盘内的 Bot 房间、总管与调教终端已移除：请回到宿主聊天窗口交代工作，旧房间只能查看历史"), { status: 410 });
+    if (RETIRED.includes(path)) throw Object.assign(new Error("托盘内的 Bot 房间、总管与调教终端已移除：请回到宿主聊天窗口交代工作，历史记录仍保留在本地"), { status: 410 });
     const result = (() => {
       if (path === "/app/bots/save") {
         const { original_id, ...fields } = body;
@@ -1613,8 +1613,17 @@ All checks passed!
     }
     if (path === "/app/memory") return memoryView();
     if (path === "/app/memory/dream") return {
-      schedule: { version: 1, enabled: true, time: "23:30", seat: "review-1", prefilter: false },
-      seats: [{ id: "review-1", label: "评审 (review-1)", provider: "claude", model: "claude-sonnet-5-5" }],
+      schedule: {
+        version: 1,
+        enabled: false,
+        time: "23:30",
+        provider: "claude",
+        account: null,
+        model: "claude-3-7-sonnet",
+        effort: "medium",
+        prefilter: false,
+      },
+      seats: [],
       running: false,
       error: null,
       last: { day: "2026-12-13", trigger: "auto", state: "finished", error: null, items: [
