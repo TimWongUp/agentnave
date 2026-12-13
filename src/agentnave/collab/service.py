@@ -301,12 +301,12 @@ class CollabHub:
     ) -> dict[str, object]:
         ref = parse_reference(raw_ref)
         conv_id = ref.conversation_id
-        owners = self._conversations.db.conversation_workspaces()
-        if conv_id not in owners:
+        exists, owner = self._conversations.db.conversation_workspace(conv_id)
+        if not exists:
             raise ValueError(f"Unknown or inaccessible message reference {ref.message_id}")
         linked = self._conversations.db.linked_sources(binding.workspace_id, None)
         allowed_workspaces = {binding.workspace_id, *linked}
-        if owners[conv_id] not in allowed_workspaces:
+        if owner not in allowed_workspaces:
             raise ValueError(f"Reference {ref.message_id} is outside this workspace")
         source = next(self._conversations.db.public_sources(conv_id, ref.message_id), None)
         if source is None:

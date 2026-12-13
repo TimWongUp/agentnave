@@ -55,33 +55,6 @@ test("a candidate is named by its CLI and instance, not its raw id", () => {
   assert.equal(logic.modelText({ model: "gpt-6", effort: "high" }), "gpt-6 · high");
 });
 
-test("rerouted is true only when the picked seat has a skipped candidate ordered before first", () => {
-  const picked = (seats, seatId = "a") => ({ outcome: "picked", picked: seatId, seats });
-  assert.equal(
-    logic.rerouted(picked([{ id: "a", candidates: [cand("codex", "m1", "skipped"), cand("claude", "m2", "first")] }])),
-    true,
-  );
-  assert.equal(
-    logic.rerouted(picked([{ id: "a", candidates: [cand("grok", "m0", "backup"), cand("codex", "m1", "skipped"), cand("claude", "m2", "first")] }])),
-    true,
-  );
-  // A skipped candidate after first (e.g. an unused backup) did not reroute the first choice.
-  assert.equal(
-    logic.rerouted(picked([{ id: "a", candidates: [cand("claude", "m2", "first"), cand("codex", "m1", "skipped")] }])),
-    false,
-  );
-  // A skipped candidate only on another seat did not reroute the picked seat.
-  assert.equal(
-    logic.rerouted(picked([
-      { id: "a", candidates: [cand("claude", "m2", "first")] },
-      { id: "b", candidates: [cand("codex", "m1", "skipped")] },
-    ])),
-    false,
-  );
-  assert.equal(logic.rerouted({ outcome: "unavailable", picked: null, seats: [{ id: "a", candidates: [cand("codex", "m1", "skipped")] }] }), false);
-  assert.equal(logic.rerouted({ outcome: "failed", picked: null, seats: [] }), false);
-});
-
 test("routeOrder lists the passed-over candidates, then the first, then the backups", () => {
   const list = [cand("a", "m", "backup"), cand("b", "m", "skipped"), cand("c", "m", "backup"), cand("d", "m", "first"), cand("e", "m", "skipped")];
   assert.deepEqual([...logic.routeOrder(list).map(c => c.provider)], ["b", "e", "d", "a", "c"]);

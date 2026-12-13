@@ -50,43 +50,48 @@ def reading_scope(conversations: Conversations, session: str | None) -> set[str]
 
 def _allowed(
     conversations: Conversations, args: HistoryQuery
-) -> tuple[dict[str, str | None], set[str], list[str]]:
-    owners = conversations.db.conversation_workspaces()
+) -> tuple[dict[str, tuple[bool, str | None]], set[str], list[str]]:
     scope = reading_scope(conversations, args.manager_session_id)
     own = conversations.reading_workspace(args.manager_session_id)
     if args.scope == "workspace" and own is None:
         raise ValueError("Workspace history requires a known manager_session_id")
     if args.conversation_id is None:
-        return owners, scope, sorted(key for key, owner in owners.items() if owner in scope)
+        if args.refs is not None:
+            return {}, scope, []
+        return {}, scope, conversations.db.conversations_in_workspaces(scope)
     key = args.conversation_id
-    if key not in owners:
+    exists, owner = conversations.db.conversation_workspace(key)
+    if not exists:
         raise ValueError("Unknown or inaccessible conversation_id")
-    if owners[key] not in scope:
-        if args.scope == "conversation" and own is None and owners[key] is None:
-            return owners, scope, [key]
-        if own is None and owners[key] is not None:
+    if owner not in scope:
+        if args.scope == "conversation" and own is None and owner is None:
+            return {key: (True, None)}, scope, [key]
+        if own is None and owner is not None:
             raise ValueError("This conversation belongs to a workspace; pass manager_session_id")
         raise ValueError("Unknown or inaccessible conversation_id")
-    return owners, scope, [key]
+    return {key: (True, owner)}, scope, [key]
 
 
 def _references(
     conversations: Conversations,
     args: HistoryQuery,
-    owners: dict[str, str | None],
+    owners: dict[str, tuple[bool, str | None]],
     scope: set[str],
 ) -> list[dict[str, object]]:
     results: list[dict[str, object]] = []
+    seen = dict(owners)
     for value in args.refs or []:
         ref = parse_reference(value)
         key = ref.conversation_id
         if args.conversation_id is not None and key != args.conversation_id:
             raise ValueError("Reference is outside the requested conversation")
-        if key not in owners or (
-            owners[key] not in scope
-            and not (owners[key] is None and key == args.conversation_id and not scope)
+        if key not in seen:
+            seen[key] = conversations.db.conversation_workspace(key)
+        exists, owner = seen[key]
+        if not exists or (
+            owner not in scope and not (owner is None and key == args.conversation_id and not scope)
         ):
-            if not scope and key in owners and owners[key] is not None:
+            if not scope and exists and owner is not None:
                 raise ValueError(
                     "This conversation belongs to a workspace; pass manager_session_id"
                 )

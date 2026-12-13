@@ -152,6 +152,7 @@ def test_role_catalog_covers_wire_seats_and_top_level_bindings() -> None:
     assert "不带任务先取 T3 工位" in rules["sections"]["t3_pick_boss"]
     entry = rules["sections"]["t3_entry"]
     assert "`recommend_seat`" in entry and "`delegate_task`" in entry
+    assert "orchestrator_capabilities" not in entry
     for steps in [*rules["t3_order"].values(), only["dispatch"]]:
         assert steps[1] == "t3_entry"
     assert "`read` 或 `write`" in rules["sections"]["dispatch_decision"]

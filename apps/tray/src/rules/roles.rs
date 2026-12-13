@@ -55,6 +55,8 @@ const LEGACY_T3_LOCAL_MEETING: &str =
 const LEGACY_DISPATCH_MODEL_LINE: &str = "- App 里保存的工位模型和推理档视同用户明确选择，宿主自带子代理也须遵从；Claude 宿主只提供系列别名时，选择工位即授权使用同系列别名。满足不了就按工位不可用处理，替代须用户授权。";
 const LEGACY_DISPATCH_MODEL_LINE_PREV: &str = "- App 保存的工位模型和推理档视同用户明确选择，宿主自带子代理也须遵从；Claude 宿主只给系列别名时，选该工位即授权用同系列别名；满足不了按工位不可用处理，替代须用户授权。";
 const LEGACY_T3_HEAD: &str = "### 在 T3 Code 里这样派，不用上面的派法和工位";
+/// The T3 entry line before ADR-0138 stopped restricting `orchestrator_capabilities`.
+const LEGACY_T3_ENTRY_PREV: &str = "- 派本机任务用 `recommend_seat` 代替 `orchestrator_capabilities`，回执里的 target 直接填进 `delegate_task`；只有派到其他机器才调 `orchestrator_capabilities`。";
 const LEGACY_T3_PICK_DECISION: &str = "- 任何派出的任务（含只读调查和评审）先调 AgentNave `recommend_seat` 由决策模型选工位，再按回执用 `delegate_task`；工位是用户指定的设置，同 CLI 也这样派，不用 `start_agent`、`start_agents`。先查后改的调查在 `access=\"read\"` 时标 `may_implement=true`（或指定非生图可写工位），确认后对同一子线程用 `t3_thread_send(mode=\"queue\")` 续接。评审把角色名填进 `seat`，只把允许同时执行的独立任务一次交出。";
 const LEGACY_T3_PICK_BOSS: &str = "- 任何派出的任务（含只读调查和评审）先调 AgentNave `recommend_seat`：不带任务先取 T3 工位，按任务类型和难度选一个填进 `seat`，再按回执用 `delegate_task`；工位是用户指定的设置，同 CLI 也这样派，不用 `start_agent`、`start_agents`。先查后改的调查在 `access=\"read\"` 时标 `may_implement=true`（或指定非生图可写工位），确认后对同一子线程用 `t3_thread_send(mode=\"queue\")` 续接。评审把角色名填进 `seat`，只把允许同时执行的独立任务一次交出。";
 /// The T3 seat-picking lines before they were limited to this machine (ADR-0138).
@@ -407,18 +409,25 @@ pub(super) fn migrate_legacy(text: &str) -> String {
             .expect("boss review clause")
             .as_str(),
     );
-    let entry_lines = [
-        section_line("shared", "- 派活前"),
-        super::catalog::section("t3_entry").trim_start(),
-    ];
+    let t3_entry = super::catalog::section("t3_entry").trim_start();
+    let entry_lines = [section_line("shared", "- 派活前"), t3_entry];
     let mut seen = [false; 2];
     text.split_inclusive('\n')
         .filter_map(|line| {
             let body = line.trim_end_matches(['\r', '\n']);
+            let ending = &line[body.len()..];
+            let (body, rewritten) = if body == LEGACY_T3_ENTRY_PREV {
+                (t3_entry, Some(format!("{t3_entry}{ending}")))
+            } else {
+                (body, None)
+            };
             if let Some(index) = entry_lines.iter().position(|entry| *entry == body)
                 && std::mem::replace(&mut seen[index], true)
             {
                 return None;
+            }
+            if let Some(rewritten) = rewritten {
+                return Some(rewritten);
             }
             Some(
                 LEGACY_SWITCH_LINES
@@ -428,7 +437,7 @@ pub(super) fn migrate_legacy(text: &str) -> String {
                         || line.to_owned(),
                         |(_, section)| {
                             let current = super::catalog::section(section).trim_start();
-                            format!("{current}{}", &line[body.len()..])
+                            format!("{current}{ending}")
                         },
                     ),
             )

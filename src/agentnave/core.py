@@ -1049,16 +1049,6 @@ class InvocationManager:
             home = None
         return home or account or ""
 
-    @classmethod
-    def _bot_context_cache_key(
-        cls, adapter: ProviderAdapter, account: str | None, session_id: str | None
-    ) -> tuple[str, str, str] | None:
-        """Native session ids are only unique within one account's home, so the key names it."""
-        session = (session_id or "").strip()
-        if not session:
-            return None
-        return adapter.name, cls._bot_context_account_scope(adapter, account), session
-
     def _remember_bot_context(
         self,
         request: InvocationRequest,

@@ -338,17 +338,19 @@ test("the panel's quota strip shows each CLI's tightest pooled share left and re
 
 // ---------------------------------------------------------------- decision-model strip
 test("the panel's decision strip shows only in decision mode, the newest two things the decision model did, a new one sliding in below", async () => {
-  const { h, document, elements } = dom();
-  const answers = [];
-  const timers = [];
-  const window = {};
+  const { h: rawH, document, elements } = dom();
+  const answers = [], timers = [], stored = [];
+  let hCalls = 0, tileCalls = 0, avatarCalls = 0;
+  const h = (...args) => { hCalls++; return rawH(...args); };
+  const Avatars = { create: (_k, _s, _m, cls) => { avatarCalls++; return rawH(`span.${cls}`); } };
+  const window = { Avatars };
   let again = null;
   const AN = {
     h, L: (zh) => zh, href: (path) => path, cliName: (p) => ({ claude: "Claude Code" })[p] || p,
-    hostTile: (p) => h(`span.avatar.${p}`), isHidden: () => false, onVisibility: (fn) => { again = fn; },
+    hostTile: (p) => { tileCalls++; return h(`span.avatar.${p}`); }, isHidden: () => false, onVisibility: (fn) => { again = fn; },
     load: (path) => new Promise((resolve) => answers.push({ path, resolve })),
   };
-  const context = vm.createContext({ AN, window, document, Date, localStorage: { setItem() {} }, setTimeout: (fn, ms) => timers.push({ fn, ms }), clearTimeout() {} });
+  const context = vm.createContext({ AN, Avatars, window, document, Date, localStorage: { setItem: (k, v) => stored.push([k, v]) }, setTimeout: (fn, ms) => timers.push({ fn, ms }), clearTimeout() {} });
   vm.runInContext(source("seat-picks-logic.js"), context);
   context.SeatPickLogic = window.SeatPickLogic;
   vm.runInContext(source("panel-decision.js"), context);
@@ -404,6 +406,27 @@ test("the panel's decision strip shows only in decision mode, the newest two thi
   assert.deepEqual(lines().map(line => line.match(/m-[cd]|gemini-x/)?.[0]), ["gemini-x", "m-c", "m-d"]);
   timers.filter(timer => timer.ms === 450).forEach(timer => timer.fn());
   assert.deepEqual(lines().map(line => line.match(/m-[cd]/)?.[0]), ["m-c", "m-d"]);
+  // 100+100 full load: only the chosen two build icons/nodes, preserving click routing, tie order and invalid-time fallback.
+  const keys = () => reel.children.map(el => el.getAttribute("data-key"));
+  const manyPicks = Array.from({ length: 100 }, (_, i) => ({ ...picked, id: `p${i}`, at: now - (100 - i) * 1000 }));
+  const manyTasks = Array.from({ length: 100 }, (_, i) => ({ ...task, score_id: `s${i}`, created_at: new Date(now - (100 - i) * 1000 + 500).toISOString() }));
+  again();
+  hCalls = tileCalls = avatarCalls = 0;
+  await answer({ records: manyPicks, decision_mode: true }, { tasks: manyTasks });
+  assert.deepEqual(keys(), ["pick:p99", "score:s99"]);
+  assert.equal(tileCalls, 1);
+  assert.equal(avatarCalls, 1);
+  assert.ok(hCalls <= 20, `expected bounded DOM construction for 2 items, got ${hCalls}`);
+  reel.children[0].listeners.click();
+  reel.children[1].listeners.click();
+  assert.deepEqual(stored, [["agentnave.score.page", "picks"], ["agentnave.score.page", "score"]]);
+  const sameIso = new Date(now - 5000).toISOString();
+  again();
+  await answer({ records: [{ ...picked, id: "p-tie", at: now - 5000 }], decision_mode: true }, { tasks: [{ ...task, score_id: "s-tie-1", created_at: sameIso }, { ...task, score_id: "s-tie-2", created_at: sameIso }] });
+  assert.deepEqual(keys(), ["score:s-tie-1", "pick:p-tie"]);
+  again();
+  await answer({ records: [{ ...picked, id: "p-neg", at: -100 }], decision_mode: true }, { tasks: [{ ...task, score_id: "s-bad-1", created_at: "not-a-date" }, { ...task, score_id: "s-bad-2", created_at: "" }] });
+  assert.deepEqual(keys(), ["score:s-bad-2", "score:s-bad-1"]);
 });
 
 test("a pooled window's next reset is one that gives something back, and only with several accounts in it", () => {

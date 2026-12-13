@@ -152,11 +152,15 @@ def forwarded_decision_brief(
         scope = reading_scope(conversations, session)
         if not scope:
             raise ValueError("forwarding needs a known manager session")
-        owners = conversations.db.conversation_workspaces()
         heads: list[dict[str, str]] = []
+        seen: dict[str, str | None] = {}
         for item in forward:
             ref = parse_reference(item if isinstance(item, str) else item.message_id)
-            if owners.get(ref.conversation_id) not in scope:
+            if ref.conversation_id not in seen:
+                _, seen[ref.conversation_id] = conversations.db.conversation_workspace(
+                    ref.conversation_id
+                )
+            if seen[ref.conversation_id] not in scope:
                 raise ValueError(f"forward id {ref.message_id} is not in this manager workspace")
             found = conversations.db.forward_head(ref.conversation_id, ref.message_id)
             if found is None:
@@ -206,11 +210,3 @@ async def choose_auto_seat(
     start_agent answers with a not_started receipt for it.
     isolated: the call asks for a new isolated directory."""
     return await recommend_or_raise(prompt, access, isolated=isolated)
-
-
-def native_seat_message(found: Recommendation) -> str:
-    """Why a chosen seat on the host's own CLI starts nothing, and how to run it instead."""
-    return (
-        f"the chosen seat {found.seat} ({found.role}) is the host's own CLI, so nothing was "
-        "started. " + runtime.native_seat_guidance(runtime.HOST, found.model, found.effort)
-    )

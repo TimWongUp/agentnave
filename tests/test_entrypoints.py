@@ -1365,7 +1365,7 @@ async def test_dispatch_wait_keeps_short_window_in_long_wait_session(
 
     async with Client(mcp) as client:
         with monkeypatch.context() as patch:
-            patch.setattr("agentnave.mcp_dispatch.until_gathered", elapsed)
+            patch.setattr("agentnave.mcp_gather.until_gathered", elapsed)
             patch.setattr(mcp_runtime, "HOST", Host("claude", "env"))
             patch.setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
             started = _payload(

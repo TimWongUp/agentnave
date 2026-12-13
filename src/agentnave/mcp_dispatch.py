@@ -6,7 +6,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
 
-import anyio
 from mcp.server.mcpserver.context import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import CallToolResult
@@ -21,7 +20,7 @@ from pydantic import (
 
 from agentnave import mcp_runtime as runtime
 from agentnave.conversations_store import normalize_role
-from agentnave.mcp_gather import deliver_gathered, gather_wait, until_gathered
+from agentnave.mcp_gather import point_at_wait, wait_for_handles
 from agentnave.mcp_isolated import IsolationInput
 from agentnave.mcp_payloads import BatchStartPayload, NotStartedPayload, TaskStartPayload
 from agentnave.mcp_recommend import (
@@ -38,7 +37,6 @@ from agentnave.mcp_runtime import (
     _manager,
     _short_title,
     _title_from_prompt,
-    _unreceived,
 )
 from agentnave.mcp_tasks import (
     TaskLaunch,
@@ -46,7 +44,6 @@ from agentnave.mcp_tasks import (
     _known_round,
     launch_task,
 )
-from agentnave.mcp_wait_tasks import WaitArguments, start_wait_task, wait_task_request
 from agentnave.members import (
     OrchestrationRole,
     ProviderName,
@@ -175,43 +172,12 @@ async def start_agent(
     handles = [item["invocation_id"] for item in started if "invocation_id" in item]
     if handles:
         if wait and len(handles) == len(started):
-            await _wait_for_all(ctx, payload, handles, manager_session_id)
+            await wait_for_handles(
+                ctx, payload, handles, manager_session_id, tool_name="start_agent"
+            )
         else:
-            _point_at_wait(ctx, payload, manager_session_id)
+            point_at_wait(ctx, payload, manager_session_id)
     return CallToolResult(content=[], structured_content=dict(payload))
-
-
-async def _wait_for_all(
-    ctx: Context[Runtime],
-    payload: TaskStartPayload | BatchStartPayload,
-    handles: list[str],
-    manager_session_id: str | None,
-) -> None:
-    """Gather now, or hand the gathering to a background task where the host accepts one
-    (ADR-0131); the receipt then arrives with the results."""
-    request = wait_task_request("start_agent")
-    if request is not None:
-        arguments = WaitArguments(handles, True, None, manager_session_id, None, gather=True)
-        request.task = start_wait_task(ctx, arguments, receipt=dict(payload))
-        return
-    await until_gathered(handles, manager_session_id, ctx, runtime.WAIT_SECONDS)
-    with anyio.CancelScope(shield=True):  # receiving consumes: finish it once begun
-        waited = await gather_wait(handles, manager_session_id, ctx)
-        await deliver_gathered(payload, waited, handles, manager_session_id, ctx)
-
-
-def _point_at_wait(
-    ctx: Context[Runtime],
-    payload: TaskStartPayload | BatchStartPayload,
-    manager_session_id: str | None,
-) -> None:
-    conversations = _conversations(ctx)
-    ctx.request_context.lifespan_context.refresh_inbox()
-    if unreceived := _unreceived(conversations, manager_session_id):
-        payload["unreceived"] = unreceived
-    payload["next"] = runtime.wait_guidance(
-        ctx=ctx, boss_key=conversations.boss_key_of(manager_session_id)
-    )
 
 
 async def _start_one(

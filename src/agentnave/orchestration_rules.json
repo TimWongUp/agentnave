@@ -45,7 +45,7 @@
     "t3_tail": "\n- 选位工具没列出时先加载或稍等，仍不可用就报告，不跳过选位或自行完成。\n- 用户点名 CLI、T3 账号或模型时按 T3 列表直派，本机遇额度上限经 `recommend_seat` 换备选，无备选或禁止替换就停。其他原因不可用时不换。远程依次选点名、收藏、合用的模型，填 `providerInstanceId` 和 `model`。报告实际候选或阻塞。\n- 开会仍用 AgentNave。不主动调 `t3_worktree_handoff`。",
     "t3_only_scope": "\n- 以上只对 T3 Code 里的 {names} 适用；其他读到这里的 CLI，以及不在 T3 Code 里时，只按用户当次明确的要求派发，不主动通过 AgentNave 派发。",
     "t3_only_head": "\n\n### 在 T3 Code 里这样派\n",
-    "t3_entry": "\n- 派本机任务用 `recommend_seat` 代替 `orchestrator_capabilities`，回执里的 target 直接填进 `delegate_task`；只有派到其他机器才调 `orchestrator_capabilities`。"
+    "t3_entry": "\n- 本机未点名派发以 `recommend_seat` 回执 `target` 为准，原样填进 `delegate_task`；用户点名或派往远端时按目标机模型列表选择。"
   },
   "switches": {
     "lead_only": {
