@@ -1584,6 +1584,7 @@ def _invocation_items(manager: InvocationManager) -> list[InvocationListItem]:
 
 async def list_invocations(*, ctx: Context[Runtime]) -> InvocationListPayload:
     """Unlisted: the relay asks this before swapping servers; agents use list."""
+    from agentnave.bots import BOTS_SCHEMA_VERSION
     from agentnave.update_guard import collect_service_blockers
 
     conversations = _conversations(ctx)
@@ -1607,6 +1608,7 @@ async def list_invocations(*, ctx: Context[Runtime]) -> InvocationListPayload:
             and ctx.request_context.lifespan_context.wait_tasks.restart_safe()
             and ctx.request_context.lifespan_context.scores.restart_safe()
         ),
+        "bots_version": BOTS_SCHEMA_VERSION,
         "blockers": cast(
             list[UpdateBlockerPayload],
             collect_service_blockers(

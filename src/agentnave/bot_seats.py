@@ -193,7 +193,19 @@ def _match_clean_environment(
         else:
             source_account = found.id
 
-    same_host = (not is_t3_main) and accounts.is_host_account(host, choice.provider, source_account)
+    if explicit_clean is not None:
+        # An explicit clean account with shares=None spends the CLI's default account,
+        # not a named account the host happens to run as.
+        same_host = (
+            (not is_t3_main)
+            and host.provider is not None
+            and choice.provider == host.provider
+            and source_account == accounts.host_account(host)
+        )
+    else:
+        same_host = (not is_t3_main) and accounts.is_host_account(
+            host, choice.provider, source_account
+        )
     if same_host:
         if is_image:
             return None, IMAGE_HOST_CLI_REASON, True
@@ -274,7 +286,7 @@ def _evaluate_specialist_choices(
 
     skipped: list[SkippedChoice] = []
     usable: list[tuple[int, ReviewSeat, Account]] = []
-    for idx, choice, clean_acc, clean_reason, same_host in matched:
+    for idx, choice, clean_acc, clean_reason, _same_host in matched:
         if clean_reason is not None or clean_acc is None:
             skipped.append(_format_skip(choice, clean_reason or "No clean environment available"))
             continue
@@ -289,11 +301,11 @@ def _evaluate_specialist_choices(
             reason = str(exc)
         if reason is None:
             # Specialist runs always launch in a clean environment (never native subagent).
-            # Non-skipped host CLI candidates are allowed to launch in their clean environment.
+            # Candidates that passed _match_clean_environment are either T3-main exempt,
+            # non-skipped same-host clean launches, or distinct origin accounts; other
+            # excluded providers still apply.
             effective_excluded = (
-                excluded - {host.provider}
-                if same_host and host.provider is not None
-                else accounts.without_host_cli(excluded, host, choice.provider, clean_acc.shares)
+                excluded - {host.provider} if host.provider is not None else excluded
             )
             member = next(
                 (

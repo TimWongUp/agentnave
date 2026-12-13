@@ -263,6 +263,7 @@ def test_relay_probe_activity_publishes_verified_state(tmp_path: Path) -> None:
             "result": {
                 "structuredContent": {
                     "restart_safe": True,
+                    "bots_version": 2,
                     "invocations": [],
                 }
             }
@@ -277,6 +278,27 @@ def test_relay_probe_activity_publishes_verified_state(tmp_path: Path) -> None:
     assert saved["activity"]["restart_safe"] is True
     assert saved["activity"]["in_flight"] == 0
     assert saved["activity"]["checked_ms"] > 0
+    assert saved["activity"]["bots_version"] == 2
+    assert type(saved["activity"]["bots_version"]) is int
+
+    # Non-integer or missing bots_version is never fabricated or coerced into activity.
+    for bad_version in (None, True, "2", 2.0, 0):
+
+        def fake_ask_bad(
+            _child: Any,
+            _method: str,
+            _params: dict[str, Any],
+            value: object = bad_version,
+        ) -> dict[str, Any]:
+            body: dict[str, Any] = {"restart_safe": True, "invocations": []}
+            if value is not None:
+                body["bots_version"] = value
+            return {"result": {"structuredContent": body}}
+
+        r._ask = fake_ask_bad  # type: ignore[method-assign]
+        r._probe_activity()  # pyright: ignore[reportPrivateUsage]
+        assert r.activity is not None
+        assert "bots_version" not in r.activity
 
     # Probe records timestamp before asking and detects mid-probe traffic changes.
     def fake_ask_with_traffic(_child: Any, _method: str, _params: dict[str, Any]) -> dict[str, Any]:

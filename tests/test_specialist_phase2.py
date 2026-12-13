@@ -12,6 +12,7 @@ import pytest
 from mcp.client import Client
 
 from agentnave import mcp_runtime
+from agentnave.adapters import codex as codex_adapter
 from agentnave.adapters.base import AdapterHooks
 from agentnave.bot_memory import list_log_facts
 from agentnave.bot_seats import resolve_bot_execution_target
@@ -31,6 +32,13 @@ def _payload(value: object) -> dict[str, Any]:
     return cast(dict[str, Any], value)
 
 
+def _assert_wait_succeeded(data: dict[str, Any]) -> None:
+    wait_block = _payload(data.get("wait") or {})
+    updates = cast(list[dict[str, Any]], wait_block.get("updates") or [])
+    assert updates, f"expected wait updates, got: {data}"
+    assert updates[0]["status"] == "succeeded", f"invocation did not succeed: {updates[0]}"
+
+
 def _install_fake_claude_and_codex(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Install fake claude and codex executables that record config dirs, prompts, and recall."""
     trace_file = tmp_path / "phase2_traces.jsonl"
@@ -39,7 +47,7 @@ def _install_fake_claude_and_codex(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     claude.write_text(
         "#!/usr/bin/env python3\n"
         "import json, os, subprocess, sys\n"
-        "prompt = sys.stdin.buffer.read().decode()\n"
+        "prompt = sys.stdin.buffer.read().decode('utf-8')\n"
         f"assert prompt.startswith({SUBAGENT_INSTRUCTIONS!r})\n"
         f"head, task = prompt.split({TASK_SEPARATOR!r}, 1)\n"
         "recall_out = None\n"
@@ -69,8 +77,9 @@ def _install_fake_claude_and_codex(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         "else:\n"
         "    reply = f'CLAUDE_OK:{recall_out or task.strip()}'\n"
         "sess = 'sess-claude-' + ('video-gen' if 'GEN_TURN' in task else 'video' if 'VIDEO_PERSONA' in head else 'qa')\n"
-        "print(json.dumps({'type': 'result', 'result': reply, 'session_id': sess, "
-        "'num_turns': 1, 'is_error': False}))\n",
+        "sys.stdout.buffer.write((json.dumps({'type': 'result', 'result': reply, 'session_id': sess, "
+        "'num_turns': 1, 'is_error': False}, ensure_ascii=False) + '\\n').encode('utf-8'))\n"
+        "sys.stdout.buffer.flush()\n",
         encoding="utf-8",
     )
     claude.chmod(0o755)
@@ -84,12 +93,12 @@ def _install_fake_claude_and_codex(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         "#!/usr/bin/env python3\n"
         "import json, os, sys\n"
         "def out(value):\n"
-        "    sys.stdout.write(json.dumps(value) + '\\n')\n"
-        "    sys.stdout.flush()\n"
+        "    sys.stdout.buffer.write((json.dumps(value, ensure_ascii=False) + '\\n').encode('utf-8'))\n"
+        "    sys.stdout.buffer.flush()\n"
         "thread = 'sess-codex-1'\n"
         "turns = 0\n"
-        "for line in sys.stdin:\n"
-        "    msg = json.loads(line)\n"
+        "for raw_line in sys.stdin.buffer:\n"
+        "    msg = json.loads(raw_line.decode('utf-8'))\n"
         "    method = msg.get('method')\n"
         "    if method == 'initialize':\n"
         "        out({'id': msg['id'], 'result': {}})\n"
@@ -130,6 +139,8 @@ def _install_fake_claude_and_codex(tmp_path: Path, monkeypatch: pytest.MonkeyPat
             f'@"{sys.executable}" "%~dp0codex.py" %*\n', encoding="utf-8"
         )
 
+    monkeypatch.setattr(codex_adapter, "_DESKTOP_CODEX_PATHS", ())
+    monkeypatch.setattr(codex_adapter, "_WINDOWS_DESKTOP_CODEX_PATHS", ())
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
 
     def _installed(_self: object) -> bool:
@@ -599,6 +610,7 @@ async def test_phase2_mcp_e2e_seats_shared_env_memory_auth_and_import(
         assert "60fps" not in traces[-1]["head"]
 
         # 5) Switch `video` to seat-codex (different CLI/model) -> preserves persona & 60fps fact!
+        before_codex = len(traces)
         v2 = await client.call_tool(
             "start_bot",
             {
@@ -612,12 +624,15 @@ async def test_phase2_mcp_e2e_seats_shared_env_memory_auth_and_import(
         )
         assert v2.is_error is False
         v2_data = _payload(v2.structured_content)
+        _assert_wait_succeeded(v2_data)
         assert (v2_data["provider"], v2_data["account"], v2_data["seat"]) == (
             "codex",
             "codex-clean",
             "seat-codex",
         )
         traces = _read_traces(trace_file)
+        assert len(traces) == before_codex + 1
+        assert traces[-1]["provider"] == "codex"
         assert traces[-1]["config_dir"] == str(clean_codex)
         assert "VIDEO_PERSONA" in traces[-1]["head"]
         assert "60fps" in traces[-1]["head"]
@@ -737,3 +752,323 @@ async def test_phase2_mcp_e2e_seats_shared_env_memory_auth_and_import(
         )
         assert blocked.is_error is True
         assert "no clean claude environment" in str(blocked.content).lower()
+
+        # 9) Capability evidence: list_invocations exposes integer bots_version == 2.
+        inv_res = await client.call_tool("list_invocations", {})
+        inv_data = _payload(inv_res.structured_content)
+        assert inv_data["bots_version"] == 2
+        assert type(inv_data["bots_version"]) is int
+
+
+def test_t3_main_exemption_and_named_host_explicit_clean_shares_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.t3 import reset_t3_mode_cache
+
+    data = tmp_path / "data"
+    data.mkdir()
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(data))
+
+    def _installed(_self: object) -> bool:
+        return True
+
+    monkeypatch.setattr(AdapterHooks, "is_installed", _installed)
+
+    named_a1 = tmp_path / "claude-a1"
+    clean_default = tmp_path / "claude-clean-default"
+    clean_a1 = tmp_path / "claude-clean-a1"
+    for d in (named_a1, clean_default, clean_a1):
+        d.mkdir()
+
+    (data / "accounts.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "accounts": [
+                    {
+                        "id": "a1",
+                        "provider": "claude",
+                        "label": "Claude A1",
+                        "dir": str(named_a1),
+                        "managed": True,
+                    },
+                    {
+                        "id": "clean-default",
+                        "provider": "claude",
+                        "label": "Claude Default Clean",
+                        "dir": str(clean_default),
+                        "managed": True,
+                        "kind": "clean",
+                    },
+                    {
+                        "id": "clean-a1",
+                        "provider": "claude",
+                        "label": "Claude A1 Clean",
+                        "dir": str(clean_a1),
+                        "managed": True,
+                        "kind": "clean",
+                        "shares": "a1",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (data / "orchestration.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "preset": "decision",
+                "apps": {"claude@a1": "decision", "claude": "decision"},
+                "host_cli": {"claude@a1": "skip", "claude": "skip"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (data / "decision-seats.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "seats": [
+                    {
+                        "id": "seat-clean-default",
+                        "role": "默认源干净工位",
+                        "description": "显式指向 shares=None 的干净环境",
+                        "kind": "custom",
+                        "difficulty": "hard",
+                        "access": "write",
+                        "provider": "claude",
+                        "account": "clean-default",
+                        "model": "sonnet",
+                    },
+                    {
+                        "id": "seat-clean-a1",
+                        "role": "A1源干净工位",
+                        "description": "显式指向 shares=a1 的干净环境",
+                        "kind": "custom",
+                        "difficulty": "hard",
+                        "access": "write",
+                        "provider": "claude",
+                        "account": "clean-a1",
+                        "model": "sonnet",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    bot = BotConfig(id="video", description="视频制作")
+
+    # C3: Named host claude@a1 with host_cli=skip:
+    # - clean-default (shares=None) has default origin != a1 -> NOT skipped, NOT excluded.
+    # - clean-a1 (shares='a1') has origin == a1 -> skipped!
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(named_a1))
+    monkeypatch.delenv("AGENTNAVE_T3_MODE", raising=False)
+    reset_t3_mode_cache()
+    named_host = Host("claude", "env", "claude@a1")
+    picked_default = resolve_bot_execution_target(
+        bot,
+        seat="seat-clean-default",
+        host=named_host,
+        excluded=frozenset({"claude"}),
+        root=data,
+    )
+    assert (picked_default.provider, picked_default.account) == ("claude", "clean-default")
+    with pytest.raises(ValueError, match="CLI is the host's own CLI"):
+        resolve_bot_execution_target(
+            bot,
+            seat="seat-clean-a1",
+            host=named_host,
+            excluded=frozenset({"claude"}),
+            root=data,
+        )
+
+    # D2/C2: T3 main thread exempts same-CLI skip AND excluded_providers for host.provider.
+    def _t3_main(_host: Host) -> str:
+        return "main"
+
+    monkeypatch.setattr("agentnave.bot_seats.current_t3_mode", _t3_main)
+    picked_t3 = resolve_bot_execution_target(
+        bot,
+        seat="seat-clean-a1",
+        host=named_host,
+        excluded=frozenset({"claude"}),
+        root=data,
+    )
+    assert (picked_t3.provider, picked_t3.account) == ("claude", "clean-a1")
+
+
+@pytest.mark.asyncio
+async def test_legacy_bound_bot_cross_provider_resume_and_queued_continuation_tightening(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.models import InvocationResult, InvocationStatus
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    work_dir = tmp_path / "repo"
+    work_dir.mkdir()
+    clean_claude = tmp_path / "clean-claude"
+    clean_codex = tmp_path / "clean-codex"
+    clean_claude.mkdir()
+    clean_codex.mkdir()
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    trace_file = _install_fake_claude_and_codex(tmp_path, monkeypatch)
+
+    home = tmp_path / ".agentnave-bots" / "legacy"
+    home.mkdir(parents=True)
+    (home / "PERSONA.md").write_text("LEGACY_PERSONA", encoding="utf-8")
+
+    (data_dir / "accounts.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "accounts": [
+                    {
+                        "id": "claude-clean",
+                        "provider": "claude",
+                        "label": "Claude 干净",
+                        "dir": str(clean_claude),
+                        "managed": True,
+                        "kind": "clean",
+                    },
+                    {
+                        "id": "codex-clean",
+                        "provider": "codex",
+                        "label": "Codex 干净",
+                        "dir": str(clean_codex),
+                        "managed": True,
+                        "kind": "clean",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (data_dir / "bots.json").write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "bots": [
+                    {
+                        "id": "legacy",
+                        "name": "旧员工",
+                        "description": "保留旧绑定",
+                        "provider": "claude",
+                        "account": "claude-clean",
+                        "model": "sonnet",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (data_dir / "orchestration.json").write_text(
+        json.dumps({"version": 1, "preset": "decision", "apps": {"codex": "decision"}}),
+        encoding="utf-8",
+    )
+    (data_dir / "decision-seats.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "seats": [
+                    {
+                        "id": "seat-codex",
+                        "role": "Codex 工位",
+                        "description": "Codex 工位",
+                        "kind": "custom",
+                        "difficulty": "hard",
+                        "access": "write",
+                        "provider": "codex",
+                        "model": "o3",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (data_dir / "settings.json").write_text(
+        json.dumps({"version": 1, "memory": {"apps": {"codex": False}}}), encoding="utf-8"
+    )
+    monkeypatch.setattr(mcp_runtime, "HOST", Host("codex", "env", "codex"))
+    monkeypatch.setattr(mcp_runtime, "EXCLUDED_PROVIDERS", frozenset[str]())
+
+    async with Client(mcp) as client:
+        # D3: Legacy claude-bound bot starts on seat-codex, then resumes WITHOUT seat.
+        first = await client.call_tool(
+            "start_bot",
+            {
+                "bot": "legacy",
+                "seat": "seat-codex",
+                "prompt": "turn 1 on codex",
+                "cwd": str(work_dir),
+                "wait": True,
+                "manager_session_id": "boss-d3",
+            },
+        )
+        assert first.is_error is False
+        first_data = _payload(first.structured_content)
+        _assert_wait_succeeded(first_data)
+        assert first_data["provider"] == "codex"
+        inv_id = str(first_data["invocation_id"])
+        conv_id = str(first_data["conversation_id"])
+
+        resumed = await client.call_tool(
+            "start_bot",
+            {
+                "bot": "legacy",
+                "session_id": "sess-codex-1",
+                "prompt": "turn 2 without seat",
+                "wait": True,
+                "manager_session_id": "boss-d3",
+            },
+        )
+        assert resumed.is_error is False
+        resumed_data = _payload(resumed.structured_content)
+        _assert_wait_succeeded(resumed_data)
+        assert (resumed_data["provider"], resumed_data["account"]) == ("codex", "codex-clean")
+        traces = _read_traces(trace_file)
+        assert len(traces) == 2
+        assert traces[-1]["provider"] == "codex"
+        assert traces[-1]["config_dir"] == str(clean_codex)
+
+        # S1: A legacy task with bot_general_memory=None must conservatively refuse queued
+        # continuation when the current host does not authorize general memory.
+        from agentnave.conversations import Conversations
+        from agentnave.core import InvocationManager
+
+        convs = Conversations(InvocationManager(), data_dir, host=Host("codex", "env", "codex"))
+        try:
+            record = convs.load(conv_id)
+            assert record is not None
+            task = record.state.tasks[0]
+            task.bot_general_memory = None
+            convs.task_invocations[inv_id] = (conv_id, task.id)
+            convs.collab.queue.enqueue(
+                invocation_id=inv_id,
+                workspace_id=record.state.manager_session or "",
+                manager_session_id="boss-d3",
+                message="queued turn after legacy session",
+                authorized_by="boss",
+                source="queue",
+            )
+            await convs.collab.on_task_settled(
+                record,
+                task,
+                inv_id,
+                InvocationResult(
+                    provider="codex",
+                    status=InvocationStatus.SUCCEEDED,
+                    output="done",
+                    session_id="sess-codex-1",
+                    duration_ms=1,
+                ),
+            )
+            assert inv_id not in convs.collab.continuations
+            voided = convs.collab.queue.take_voided(inv_id)
+            assert voided and "general memory" in str(voided[0].get("reason", "")).lower()
+        finally:
+            await convs.collab.close()
