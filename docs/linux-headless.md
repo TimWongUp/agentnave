@@ -19,7 +19,7 @@ uv tool install --force --python 3.12 "git+https://github.com/TimWongUp/agentnav
 which agentnave-mcp      # 一般是 ~/.local/bin/agentnave-mcp
 ```
 
-本版开始提供托盘更新前检查；无 App 的 Linux 安装没有自动预检，升级前请先结束在途任务，升级后按 §2.2 重连 MCP。v1.19.1 是过渡版本，仍保留旧 Bot、总管和房间入口；之后的版本撤掉房间发话、总管和下级派活，`bots.json` 的旧字段 `team`、`lead_bot`、`steward_enabled` 只为兼容读取，`start_bot` 照常可用，升级前请先在本版收完下级派活的结果；从 v1.19.0 之前的版本升级，仍应先读 v1.19.0 的升级说明。
+本版开始提供托盘更新前检查；无 App 的 Linux 安装没有自动预检，升级前请先结束在途任务，升级后按 §2.2 重连 MCP。v1.19.1 是过渡版本，仍保留旧 Bot、总管和房间入口；之后的版本撤掉房间发话、总管和下级派活，`bots.json` 的旧字段 `team`、`steward_enabled`（以及 `bot-rooms.json` 的 `lead_bot`）只为兼容读取，`start_bot` 照常可用，升级前请先在本版收完下级派活的结果；从 v1.19.0 之前的版本升级，仍应先读 v1.19.0 的升级说明。
 
 自带的 skill 随包安装在 `~/.local/share/uv/tools/agentnave/lib/python3.12/site-packages/agentnave/skills/`（`pyproject.toml` 的 force-include 段）。
 

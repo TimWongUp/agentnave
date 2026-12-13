@@ -195,6 +195,42 @@ test("import copies the export prompt and sends the paste for the bot alone, wit
   assert.deepEqual(bodies(page, "/app/bots/memory/import"), [{ bot: "reviewer", raw_text: "- 旧记忆" }]);
 });
 
+test("retired steward memory is read-only and excluded from import targets", async () => {
+  const withSteward = botsView();
+  withSteward.bots.unshift(bot("steward", "总管"));
+  const stewardMemory = {
+    bot: "steward", profile: "只读旧档案", profile_sha: "sha-s", profile_bytes: 15, profile_limit_bytes: 4096,
+    facts: [], export_prompt: "导出五类记忆", import_job: null,
+  };
+  const page = await settings({
+    "/app/bots": withSteward,
+    "/app/bots/memory?bot=steward": stewardMemory,
+  });
+  await page.click('[data-target="steward"]');
+  assert.equal(page.$(".bot-profile").readOnly, true);
+  assert.equal(page.$(".bot-profile").getAttribute("readonly"), "");
+  assert.equal(page.$(".bot-save-profile").hidden, true);
+  assert.equal(page.$(".bot-save-profile").disabled, true);
+  page.$(".bot-profile").type("试图改写");
+  assert.equal(page.api.hasDrafts(), false);
+  await page.click(".bot-save-profile");
+  assert.deepEqual(bodies(page, "/app/bots/memory/save-profile"), []);
+  // Import remains available for ordinary bots, never offering steward.
+  assert.equal(page.$(".bot-import").disabled, false);
+  await page.click(".bot-import");
+  assert.deepEqual(page.$("dialog [name=bot]").querySelectorAll("option").map((n) => n.getAttribute("value")), ["reviewer", "coder"]);
+  assert.equal(page.$("dialog [name=bot]").value, "reviewer");
+
+  // When only steward remains, import is disabled.
+  const stewardOnly = { ...withSteward, bots: [withSteward.bots[0]] };
+  const solo = await settings({
+    "/app/bots": stewardOnly,
+    "/app/bots/memory?bot=steward": stewardMemory,
+  });
+  await solo.click('[data-target="steward"]');
+  assert.equal(solo.$(".bot-import").disabled, true);
+});
+
 test("a refused write shows the server's own words", async () => {
   const refuse = () => { throw { status: 403, error: "预览版只读" }; };
   const page = await settings({ "/app/bots/memory/save-profile": refuse, "/app/bots/delete": refuse });
@@ -327,6 +363,35 @@ test("every segment of an old room stays readable: the newest first, an earlier 
   assert.equal(page.$(".bot-segment"), null);
   assert.deepEqual(text(), ["被删房间"]);
   assert.equal(page.posts().length, 0);
+});
+
+test("switching segments quickly ignores stale async responses from an earlier segment", async () => {
+  const say = (conversation, text) => ({ id: `${conversation}:${text}`, kind: "prompt", conversation, text, speaker: { role: "manager" } });
+  const chat = (conversation, text) => ({ rooms: [{ id: conversation, seats: [] }], messages: [say(conversation, text)] });
+  const view = botsView();
+  Object.assign(view.rooms[0], { conversation_id: "c-3", conversations: ["c-3", "c-2", "c-1"] });
+  let releaseOld;
+  const page = await office(view, {
+    "/app/chats/s-1": { conversations: [{ id: "c-3" }, { id: "c-2" }, { id: "c-1" }] },
+    "/app/chats/s-1/focus/c-3": chat("c-3", "最新段"),
+    "/app/chats/s-1/focus/c-1": () => new Promise((resolve) => { releaseOld = () => resolve(chat("c-1", "慢返回旧段")); }),
+    "/app/chats/s-1/focus/c-2": chat("c-2", "目标段"),
+  });
+  page.rooms.agents([{ group: "s-1", host: "bot-room" }]);
+  await page.poll();
+  const text = () => plain(page.drawn.at(-1)).map((m) => m.text);
+  assert.deepEqual(text(), ["最新段"]);
+  const pick = page.$(".bot-segment");
+  pick.value = "c-1";
+  pick.emit("change");
+  await settle();
+  pick.value = "c-2";
+  pick.emit("change");
+  await settle();
+  assert.deepEqual(text(), ["目标段"]);
+  releaseOld();
+  await settle();
+  assert.deepEqual(text(), ["目标段"]);
 });
 
 test("the sidebar lists old rooms read-only and opens them", async () => {

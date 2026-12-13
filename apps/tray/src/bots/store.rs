@@ -357,20 +357,6 @@ pub(super) fn save_bots_doc(root: &Path, doc: &BotsFile) -> Result<(), StoreErro
     write_atomic(root, BOTS_FILE, &value).map_err(StoreError::internal)
 }
 
-fn validate_rooms_doc(doc: &BotRoomsFile) -> Result<Value, StoreError> {
-    let value = serde_json::to_value(doc)
-        .map_err(|err| StoreError::internal(format!("序列化 {ROOMS_FILE} 失败：{err}")))?;
-    let raw = serde_json::to_string_pretty(&value)
-        .map_err(|err| StoreError::internal(format!("序列化 {ROOMS_FILE} 失败：{err}")))?;
-    validate_rooms(&raw).map_err(StoreError::bad_request)?;
-    Ok(value)
-}
-
-fn save_rooms_doc(root: &Path, doc: &BotRoomsFile) -> Result<(), StoreError> {
-    let value = validate_rooms_doc(doc)?;
-    write_atomic(root, ROOMS_FILE, &value).map_err(StoreError::internal)
-}
-
 fn write_persona(dir: &Path, filename: &str, text: &str) -> Result<(), StoreError> {
     if !plain_dir(dir) {
         return Err(StoreError::bad_request("Bot 目录不存在或为符号链接"));
@@ -872,37 +858,13 @@ pub(crate) fn save_bot(root: &Path, home: &Path, payload: &Value) -> Result<Valu
         renamed_home(&bots_root, home, original_id.as_deref(), &id)?
     };
     let members = existing_pos.map_or_else(Vec::new, |pos| file.bots[pos].team.clone());
-    // Validate updated `bot-rooms.json` before modifying `bots.json` when renaming a Bot.
-    let mut renamed_rooms: Option<BotRoomsFile> = None;
-    if let Some(orig) = original_id.as_deref()
-        && orig != id
-    {
-        let mut rooms_doc = read_rooms(root)?;
-        let mut changed = false;
-        for room in &mut rooms_doc.rooms {
-            for member in &mut room.bots {
-                if member == orig {
-                    *member = id.clone();
-                    changed = true;
-                }
-            }
-            if room.lead_bot.as_deref() == Some(orig) {
-                room.lead_bot = Some(id.clone());
-                changed = true;
-            }
-        }
-        if changed {
-            validate_rooms_doc(&rooms_doc)?;
-            renamed_rooms = Some(rooms_doc);
-        }
-    }
-
+    // Old rooms stay read-only as they were (ADR-0153): renaming a Bot never reads or rewrites
+    // `bot-rooms.json`.
     prepare_home(previous_home.as_deref(), dir_path)?;
     if let Some(text) = persona_text {
         write_persona(dir_path, provider.persona_filename(), text)?;
     }
 
-    let previous_bots = file.clone();
     let bot = BotConfig {
         id: id.clone(),
         name,
@@ -931,18 +893,6 @@ pub(crate) fn save_bot(root: &Path, home: &Path, payload: &Value) -> Result<Valu
     if let Err(err) = save_bots_doc(root, &file) {
         if let Some(old) = &previous_home {
             let _ = fs::rename(dir_path, old);
-        }
-        return Err(err);
-    }
-
-    if let Some(rooms_doc) = renamed_rooms
-        && let Err(err) = save_rooms_doc(root, &rooms_doc)
-    {
-        if let Err(rb) = save_bots_doc(root, &previous_bots) {
-            return Err(StoreError::internal(format!(
-                "{}（且回滚 {BOTS_FILE} 失败：{}）",
-                err.message, rb.message
-            )));
         }
         return Err(err);
     }

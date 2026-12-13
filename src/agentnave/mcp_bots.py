@@ -480,6 +480,10 @@ async def bot_memory_action(
             raise ToolError(str(exc)) from exc
         return {"matches": matches}
     if action == "save_profile":
+        if config.id == STEWARD_BOT_ID:
+            raise ToolError(
+                "Steward bot is retired and retained read-only; PROFILE.md cannot be modified for steward."
+            )
         if new_profile is None or expected_profile_sha is None:
             raise ToolError("save_profile requires new_profile and expected_profile_sha.")
         try:

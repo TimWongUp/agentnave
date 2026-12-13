@@ -1110,10 +1110,14 @@ All checks passed!
         return { ok: true, removed_dir: Boolean(body.remove_dir) };
       }
       if (path === "/app/bots/memory/save-profile") {
+        if (body.bot === "steward") throw Object.assign(new Error("总管已停用，只保留历史与资产，不能修改长期档案"), { status: 400 });
         memory().profile = body.profile;
         return { ok: true, profile_sha: `sha-${body.profile.length}` };
       }
-      if (path === "/app/bots/memory/import") return { ok: true, invocation_id: "mock-import" };
+      if (path === "/app/bots/memory/import") {
+        if (body.bot === "steward") throw Object.assign(new Error("总管已停用，只保留历史与资产，不能导入记忆"), { status: 400 });
+        return { ok: true, invocation_id: "mock-import" };
+      }
       if (path === "/app/bots/memory/dismiss-import") return { ok: true };
       throw Object.assign(new Error("404"), { status: 404 });
     })();

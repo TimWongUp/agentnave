@@ -203,6 +203,9 @@ fn post_memory_save_profile(ctx: &RequestContext<'_>, payload: &Value) -> Respon
         Ok(b) => b,
         Err(reply) => return reply,
     };
+    if bot == super::STEWARD_BOT_ID {
+        return Response::error(400, "总管已停用，只保留历史与资产，不能修改长期档案");
+    }
     if let Err(err) = store::find_bot(ctx.root, bot) {
         return store_error(err);
     }
@@ -233,6 +236,9 @@ fn post_memory_import(ctx: &RequestContext<'_>, payload: &Value) -> Response {
         Ok(b) => b,
         Err(reply) => return reply,
     };
+    if bot == super::STEWARD_BOT_ID {
+        return Response::error(400, "总管已停用，只保留历史与资产，不能导入记忆");
+    }
     if let Err(err) = store::find_bot(ctx.root, bot) {
         return store_error(err);
     }

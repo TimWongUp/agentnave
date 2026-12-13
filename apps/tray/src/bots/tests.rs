@@ -906,22 +906,19 @@ fn store_derives_homes_and_reads_multibyte_log_lines() {
         .to_string(),
     )
     .unwrap();
-    fs::write(
-        root.join("bot-rooms.json"),
-        json!({
-            "version": 1,
-            "rooms": [{
-                "id": "dup-room",
-                "kind": "group",
-                "title": "Dup",
-                "bots": ["old-bot", "target-bot"],
-                "access": "read"
-            }]
-        })
-        .to_string(),
-    )
-    .unwrap();
-    let bad_rename = request_with(
+    let rooms_before = json!({
+        "version": 1,
+        "rooms": [{
+            "id": "dup-room",
+            "kind": "group",
+            "title": "Dup",
+            "bots": ["old-bot", "target-bot"],
+            "access": "read"
+        }]
+    })
+    .to_string();
+    fs::write(root.join("bot-rooms.json"), &rooms_before).unwrap();
+    let rename_with_old_room = request_with(
         &ctx,
         "POST",
         "/app/bots/save",
@@ -937,9 +934,38 @@ fn store_derives_homes_and_reads_multibyte_log_lines() {
         .to_string()
         .as_bytes(),
     );
-    assert_eq!(bad_rename.status, 400);
-    assert!(store::find_bot(&root, "old-bot").is_ok());
-    assert!(store::find_bot(&root, "target-bot").is_err());
+    assert_eq!(rename_with_old_room.status, 200);
+    assert!(store::find_bot(&root, "old-bot").is_err());
+    assert!(store::find_bot(&root, "target-bot").is_ok());
+    assert_eq!(
+        fs::read_to_string(root.join("bot-rooms.json")).unwrap(),
+        rooms_before
+    );
+
+    // Even a broken legacy `bot-rooms.json` never blocks renaming a Bot and stays untouched.
+    fs::write(root.join("bot-rooms.json"), "{broken").unwrap();
+    let rename_with_broken_room = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/save",
+        Some("1"),
+        json!({
+            "original_id": "target-bot",
+            "id": "fresh-bot",
+            "description": "renamed again",
+            "provider": "claude",
+            "account": "a1",
+            "model": "sonnet"
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    assert_eq!(rename_with_broken_room.status, 200);
+    assert!(store::find_bot(&root, "fresh-bot").is_ok());
+    assert_eq!(
+        fs::read_to_string(root.join("bot-rooms.json")).unwrap(),
+        "{broken"
+    );
 }
 
 #[test]
@@ -1341,6 +1367,24 @@ fn retired_steward_offer_team_and_room_writes_are_refused_and_change_nothing() {
     }
     assert_eq!(
         post(&ctx, "/app/bots/delete", &json!({"id": "steward"})).status,
+        400
+    );
+    assert_eq!(
+        post(
+            &ctx,
+            "/app/bots/memory/save-profile",
+            &json!({"bot": "steward", "profile": "blocked", "expected_profile_sha": "sha-0"})
+        )
+        .status,
+        400
+    );
+    assert_eq!(
+        post(
+            &ctx,
+            "/app/bots/memory/import",
+            &json!({"bot": "steward", "raw_text": "- blocked"})
+        )
+        .status,
         400
     );
     let after: Vec<_> = files

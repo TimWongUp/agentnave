@@ -1393,9 +1393,22 @@ async def test_steward_retired_and_legacy_team_bot_runs_without_delegation(
         )
         assert import_res.is_error and "retired" in str(import_res.content).lower()
 
-        # Legacy overview read on steward remains available for retained assets.
+        # Legacy overview read on steward remains available, while saving PROFILE.md is refused.
         ov = await client.call_tool("bot_memory_action", {"action": "overview", "bot": "steward"})
         assert not ov.is_error, ov.content
+        ov_data = ov.structured_content
+        assert ov_data is not None
+        save_res = await client.call_tool(
+            "bot_memory_action",
+            {
+                "action": "save_profile",
+                "bot": "steward",
+                "new_profile": "should not write",
+                "expected_profile_sha": str(ov_data["profile_sha"]),
+            },
+        )
+        assert save_res.is_error and "retired" in str(save_res.content).lower()
+        assert not (steward_dir / "PROFILE.md").exists()
 
         # Alpha with legacy `team` still runs under its clean account binding, without delegation.
         ok = await client.call_tool(

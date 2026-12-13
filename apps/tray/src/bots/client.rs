@@ -391,7 +391,7 @@ pub fn shutdown(app: &AppHandle) {
 }
 
 impl BotRuntime {
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn with_launcher(launcher: PathBuf) -> Self {
         let rt = Self::default();
         *rt.inner

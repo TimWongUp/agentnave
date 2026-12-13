@@ -261,21 +261,22 @@ const ChatBotRooms = (() => {
 
   async function timeline(room) {
     const conversation = conversationOf(room);
+    const still = () => r.open === room.id && conversationOf(roomOf(r.open) || room) === conversation;
     let ctx = { c: { host: HOST, messages: [] }, desks: new Map(), rooms: new Map(), seatDesk: new Map(), sources: new Set() };
     let shown = [];
     if (conversation) {
       try {
         const workspace = await workspaceOf(conversation);
-        if (!workspace) return;
+        if (!still() || !workspace) return;
         const chat = await AN.load(`/app/chats/${encodeURIComponent(workspace)}/focus/${encodeURIComponent(conversation)}`);
-        if (r.open !== room.id) return;
+        if (!still()) return;
         ctx = contextOf(chat);
         shown = threaded(spoken(chat, conversation));
       } catch {
         return; // keep what is shown; the next poll tries again
       }
     }
-    if (r.open !== room.id) return;
+    if (!still()) return;
     const key = `${room.id}|${conversation || ""}`;
     const reset = r.drawn !== key;
     if (reset) {

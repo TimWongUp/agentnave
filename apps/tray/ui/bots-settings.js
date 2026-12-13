@@ -28,6 +28,8 @@
 
   const botOf = (id) => data?.bots.find((bot) => bot.id === id);
   const botName = (id) => botOf(id)?.name || id;
+  const isSteward = (id) => id === STEWARD;
+  const importableBots = () => (data?.bots || []).filter((bot) => !isSteward(bot.id));
   const accountOf = (id) => data?.clean_accounts.find((account) => account.id === id);
   const personaFile = (provider) => (provider === "claude" ? "CLAUDE.md" : "AGENTS.md");
   const modelsOf = (provider) => (data?.models_by_provider?.[provider] || []).map((model) => (typeof model === "string" ? { id: model } : model));
@@ -103,6 +105,7 @@
       toast: h("div.bot-toast", { role: "status", "aria-live": "polite", hidden: true }),
     };
     v.profile.addEventListener("input", () => {
+      if (isSteward(target)) return;
       const current = memory?.view;
       if (!current || memory.target !== target) return;
       const sha = drafts.get(target)?.sha ?? current.profile_sha;
@@ -442,10 +445,14 @@
       return;
     }
     renderJobs();
+    const readOnly = isSteward(target);
     const text = drafts.get(target)?.text ?? current.profile ?? "";
     if (view.profile.value !== text) view.profile.value = text;
+    view.profile.readOnly = readOnly;
+    AN.setAttr(view.profile, "readonly", readOnly ? "" : null);
+    view.save.hidden = readOnly;
     renderUsage();
-    view.importer.disabled = !data.bots.length;
+    view.importer.disabled = !importableBots().length;
     renderFacts();
   }
 
@@ -459,7 +466,7 @@
     view.usage.classList.toggle("over", bytes > limit);
     view.meter.style.cssText = `width:${Math.min(100, limit ? (bytes / limit) * 100 : 0)}%`;
     view.meter.classList.toggle("over", bytes > limit);
-    view.save.disabled = !draft || bytes > limit;
+    view.save.disabled = isSteward(target) || !draft || bytes > limit;
   }
 
   function renderJobs() {
@@ -488,7 +495,7 @@
 
   function saveProfile() {
     const key = target, draft = drafts.get(key);
-    if (!draft) return;
+    if (!draft || isSteward(key)) return;
     return write(async () => {
       await AN.post("/app/bots/memory/save-profile", { bot: key, profile: draft.text, expected_profile_sha: draft.sha });
       drafts.delete(key);
@@ -527,8 +534,11 @@
   }
 
   function importForm() {
+    const candidates = importableBots();
+    if (!candidates.length) return;
     const prompt = memory?.view.export_prompt || "";
-    const bot = select(data.bots.map((item) => [item.id, item.name || item.id]), target === GENERAL ? "" : target, { name: "bot" });
+    const initial = target === GENERAL || isSteward(target) ? "" : target;
+    const bot = select(candidates.map((item) => [item.id, item.name || item.id]), initial, { name: "bot" });
     const raw = h("textarea", { name: "raw_text", maxlength: String(IMPORT_MAX), spellcheck: "false", "aria-label": L("粘贴导出的记忆", "Paste exported memory"), placeholder: L("粘贴导出的记忆", "Paste exported memory") });
     const copy = button(L("一键复制提示词", "Copy prompt"), async () => {
       try {
