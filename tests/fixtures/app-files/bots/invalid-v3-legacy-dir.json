@@ -1,0 +1,11 @@
+{
+  "version": 3,
+  "root": "/Users/tim/.agentnave-bots",
+  "bots": [
+    {
+      "id": "editor",
+      "description": "v3 不再保留单员工旧目录",
+      "dir": "/Users/tim/old-bots/editor"
+    }
+  ]
+}

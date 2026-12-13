@@ -140,8 +140,8 @@ impl UpdateGuard {
                 "本机服务已升级至 v{}，但当前 App（v{}）尚未完成升级，已暂停发起新工作；请重试更新以完成版本匹配。已有任务仍可答复、收取或取消。",
                 self.target_version, self.app_version
             )
-        } else if self.owner.as_deref() == Some("bots_v2_upgrade") {
-            "正在将 bots.json 升级到 v2，已暂停发起新工作与更新；请稍候完成，或先完成已有任务的答复、收取或取消。".to_owned()
+        } else if self.owner.as_deref() == Some("bots_format_upgrade") {
+            "正在升级专业员工配置或切换员工根目录，已暂停发起新工作与更新；请稍候完成，或先完成已有任务的答复、收取或取消。".to_owned()
         } else {
             format!(
                 "正在准备更新至 v{}，已暂停发起新工作；请等待更新完成，或先完成已有任务的答复、收取或取消。",
@@ -166,7 +166,7 @@ pub(crate) fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-fn pid_alive(pid: u32) -> Option<bool> {
+pub(crate) fn pid_alive(pid: u32) -> Option<bool> {
     if pid == 0 {
         return Some(false);
     }
@@ -323,7 +323,7 @@ pub(crate) fn enter_format_upgrade(root: &Path, app_version: &str) -> Result<Upd
         pid: Some(std::process::id()),
         started_ms: ts,
         updated_ms: ts,
-        owner: Some("bots_v2_upgrade".to_owned()),
+        owner: Some("bots_format_upgrade".to_owned()),
         lease_id: Some(next_lease_id()),
     };
     write_guard_locked(root, &guard)?;
@@ -558,16 +558,21 @@ pub(crate) fn preflight_connections(
     preflight_connections_inner(root, guard_started_ms, wait_budget, None)
 }
 
-/// Preflight connections specifically for upgrading `bots.json` to v2 (ADR-0153 Phase 2).
-/// In addition to quiescence (`verified && restart_safe`), every live connection must report
-/// `activity.bots_version >= 2` so transitional/old services (e.g. v1.19.1) are rejected even
-/// when idle.
-pub(crate) fn preflight_connections_for_bots_v2(
+/// Preflight connections before upgrading `bots.json` or switching the specialist root
+/// (ADR-0153). In addition to quiescence (`verified && restart_safe`), every live connection must
+/// report the exact integer `activity.bots_version` this tray writes, so old or unknown services
+/// are rejected even when idle.
+pub(crate) fn preflight_connections_for_bots_format(
     root: &Path,
     guard_started_ms: u64,
     wait_budget: Duration,
 ) -> Vec<Blocker> {
-    preflight_connections_inner(root, guard_started_ms, wait_budget, Some(2))
+    preflight_connections_inner(
+        root,
+        guard_started_ms,
+        wait_budget,
+        Some(u64::from(crate::bots::roots::BOTS_VERSION)),
+    )
 }
 
 fn preflight_connections_inner(
@@ -619,7 +624,7 @@ fn preflight_connections_inner(
                 && activity["bots_version"].as_u64() != Some(required)
             {
                 blockers.push(Blocker {
-                    kind: "unsupported_bots_v2".to_owned(),
+                    kind: "unsupported_bots_format".to_owned(),
                     source: host.clone(),
                     summary: format!(
                         "宿主 {host} 当前连接的是不支持 bots.json v{required} 的旧版或未知版本服务"
@@ -674,6 +679,15 @@ pub(crate) fn preflight_error_blocker(error: &str) -> Blocker {
 
 pub(crate) fn preflight(app: &AppHandle, root: &Path, guard_started_ms: u64) -> Vec<Blocker> {
     let mut blockers = Vec::new();
+    // An unfinished specialist-root move keeps blocking until the tray has verified it.
+    if let Some(message) = crate::bots::roots::blocking_message(root) {
+        blockers.push(Blocker {
+            kind: "bots_migration".to_owned(),
+            source: "tray".to_owned(),
+            summary: message,
+            action: "请重启托盘完成核验后再更新".to_owned(),
+        });
+    }
     if let Some(bots) = app.try_state::<crate::bots::BotRuntime>() {
         blockers.extend(bots.update_preflight_blockers());
     }

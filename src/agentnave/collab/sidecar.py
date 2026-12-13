@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple, cast
 
-from agentnave.bot_memory import DEFAULT_RECALL_LIMIT, recall_memories
+from agentnave.bot_memory import DEFAULT_RECALL_LIMIT, BotMemoryScope, recall_memories
 from agentnave.collab.dropbox import (
     SAFE_DROP_ID,
     claim_dropbox_requests,
@@ -59,7 +59,8 @@ type AllowedRefMap = Mapping[str, tuple[AllowedRef, ...]]
 type FetchRefCallback = Callable[[WorkerBinding, str, AllowedRef], dict[str, object]]
 type AskNotifyCallback = Callable[[str, MailRecord], None]
 # A Bot's home and, when it reads the user's shared memory, the memory root (ADR-0152).
-type BotMemoryDirs = tuple[Path, Path | None]
+# Under bots.json v3 a BotMemoryScope also carries the bound project (ADR-0153).
+type BotMemoryDirs = BotMemoryScope | _BoundBotMemory | tuple[Path, Path | None]
 
 
 class _BoundBotMemory(NamedTuple):
@@ -67,6 +68,8 @@ class _BoundBotMemory(NamedTuple):
 
     private: Path
     general: Path | None
+    scoped: bool = False
+    project: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,7 +178,7 @@ def build_allowed_refs(
 class ChannelSpec:
     allowed_refs: dict[str, tuple[AllowedRef, ...]]
     isolated_root: Path | None
-    bot_memory: BotMemoryDirs | None = None
+    bot_memory: _BoundBotMemory | None = None
     allow_ask: bool = True
 
 
@@ -189,7 +192,7 @@ class WorkerBinding:
     dropbox_dir: Path
     managed_parent: Path
     isolated_root: Path | None = None
-    bot_memory: BotMemoryDirs | None = None
+    bot_memory: _BoundBotMemory | None = None
     allow_ask: bool = True
     note_count: int = 0
     ask_count: int = 0
@@ -429,11 +432,19 @@ class WorkerSidecar:
         if isinstance(bot_memory, _BoundBotMemory):
             memory_dirs = bot_memory
         elif bot_memory is not None:
-            private, general = bot_memory
+            scope = (
+                bot_memory
+                if isinstance(bot_memory, BotMemoryScope)
+                else BotMemoryScope(*bot_memory)
+            )
+            private, general = scope.private, scope.general
             if not private.is_absolute() or (general is not None and not general.is_absolute()):
                 raise ValueError("Worker bot memory directories must be absolute")
             memory_dirs = _BoundBotMemory(
-                private.resolve(), general.resolve() if general is not None else None
+                private.resolve(),
+                general.resolve() if general is not None else None,
+                scope.scoped,
+                scope.project,
             )
         endpoint = await self.ensure_started()
         while (prior_close := self._pending_ask_closes.get(invocation_id)) is not None:
@@ -846,7 +857,7 @@ class WorkerSidecar:
         limit = payload.get("limit", DEFAULT_RECALL_LIMIT)
         if type(limit) is not int or limit < 1:
             raise SidecarError(400, "invalid_argument", "limit must be a positive integer")
-        private, general = binding.bot_memory
+        private, general, scoped, project = binding.bot_memory
 
         def recall() -> object:
             try:
@@ -859,7 +870,9 @@ class WorkerSidecar:
                 raise SidecarError(
                     403, "memory_not_authorized", "A bound bot memory directory changed"
                 )
-            return recall_memories(private, general, query, limit=limit)
+            return recall_memories(
+                private, general, query, limit=limit, scoped=scoped, project=project
+            )
 
         items = await asyncio.to_thread(recall)
         if not binding.active:

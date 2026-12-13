@@ -202,6 +202,7 @@ def collect_service_blockers(
     conversations: Any,
     scores: Any,
     restart_safe: bool,
+    dreams: Any = None,
 ) -> list[dict[str, Any]]:
     """Summarize unsettled in-process work with actionable guidance for update preflight."""
     running_ids = [item["invocation_id"] for item in items if item.get("status") == "running"]
@@ -259,6 +260,12 @@ def collect_service_blockers(
             "score_task",
             "存在运行中的打分任务或待清理的远端媒体文件",
             "请等待打分任务结束或取消后再试",
+        ),
+        (
+            int(dreams is not None and not dreams.restart_safe()),
+            "dream_run",
+            "存在运行中的记忆整理（做梦）任务",
+            "请等待当前记忆整理完成后再试",
         ),
     ]
     blockers = [

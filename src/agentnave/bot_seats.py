@@ -192,6 +192,9 @@ def _lookup_tray_import_seat(seat_name: str) -> tuple[ReviewSeat, bool, bool]:
     )
 
 
+lookup_tray_seat = _lookup_tray_import_seat
+
+
 def _lookup_seat_for_bot(
     seat_name: str, host: Host
 ) -> tuple[ReviewSeat, bool, bool, Literal["read", "write"]]:

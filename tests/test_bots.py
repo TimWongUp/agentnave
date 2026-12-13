@@ -45,7 +45,7 @@ def test_bot_file_readers_and_lookup(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert read_bot_rooms_safe(tmp_path) == (None, None)
     bot = _bot(tmp_path)
     (tmp_path / "bots.json").write_text(json.dumps({"bots": [bot.model_dump()]}), encoding="utf-8")
-    assert find_bot("writer", tmp_path) == bot
+    assert find_bot("writer", tmp_path).model_dump() == bot.model_dump()
     assert read_bots() is None
     with pytest.raises(ValueError, match="not registered"):
         find_bot("missing", tmp_path)
@@ -428,8 +428,8 @@ def test_memory_root_falls_back_to_the_default_on_broken_settings(tmp_path: Path
     assert memory_root() == default
     bot = _bot(tmp_path)
     store = cast(ConversationStore, SimpleNamespace(root=data))
-    assert ConversationStore.bot_memory_dirs(store, bot) == (bot.local_dir(), None)
-    assert ConversationStore.bot_memory_dirs(store, bot, include_general=True) == (
+    assert ConversationStore.bot_memory_dirs(store, bot)[:2] == (bot.local_dir(), None)
+    assert ConversationStore.bot_memory_dirs(store, bot, include_general=True)[:2] == (
         bot.local_dir(),
         chosen,
     )

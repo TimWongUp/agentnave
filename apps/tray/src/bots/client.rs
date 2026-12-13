@@ -1,3 +1,4 @@
+use crate::dream::CallFailure;
 use crate::process::{ProcessTreeGuard, spawn_process_tree};
 use crate::tool_dirs::ToolDirs;
 use serde::Serialize;
@@ -44,6 +45,7 @@ impl Default for BotRuntime {
                 in_flight_spawns: Mutex::new(Vec::new()),
                 active_probes: Mutex::new(Vec::new()),
                 import_jobs: Mutex::new(HashMap::new()),
+                dreaming: Arc::new(AtomicBool::new(false)),
                 stopping: AtomicBool::new(false),
                 launcher_override: Mutex::new(None),
                 probe_timeout: Mutex::new(PREFLIGHT_PROBE_TIMEOUT),
@@ -59,11 +61,14 @@ struct BotRuntimeInner {
     /// publication, closing the window before `in_flight_spawns` is populated.
     starting_spawns: AtomicUsize,
     in_flight_spawns: Mutex<Vec<Arc<McpClient>>>,
-    /// Ephemeral capability-probe clients owned exclusively by `bots_v2_preflight_blockers`.
+    /// Ephemeral capability-probe clients owned exclusively by `bots_format_preflight_blockers`.
     /// Never stored in `client`, never serve business RPCs, counted in `update_preflight_blockers`
     /// (`restart_safe`), and torn down on drop or `shutdown_now`.
     active_probes: Mutex<Vec<Arc<McpClient>>>,
     import_jobs: Mutex<HashMap<String, ImportJob>>,
+    /// A tray dream run (`crate::dream`) holds this across and between its RPCs; it blocks
+    /// updates and client recycling like an import job (ADR-0153 phase 5).
+    dreaming: Arc<AtomicBool>,
     stopping: AtomicBool,
     launcher_override: Mutex<Option<PathBuf>>,
     probe_timeout: Mutex<Duration>,
@@ -94,6 +99,15 @@ impl Drop for EphemeralProbe<'_> {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .retain(|c| !Arc::ptr_eq(c, &self.client));
+    }
+}
+
+/// The single tray dream slot; dropping it frees the slot.
+pub(crate) struct DreamHold(Arc<AtomicBool>);
+
+impl Drop for DreamHold {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
     }
 }
 
@@ -495,7 +509,9 @@ impl BotRuntime {
     /// service upgrade writes `active.json` so subsequent calls connect to the newly installed
     /// service without setting `stopping` or interrupting active work.
     pub(crate) fn recycle_idle_client(&self) -> bool {
-        if self.inner.starting_spawns.load(Ordering::SeqCst) > 0 {
+        if self.inner.starting_spawns.load(Ordering::SeqCst) > 0
+            || self.inner.dreaming.load(Ordering::SeqCst)
+        {
             return false;
         }
         if !self
@@ -554,6 +570,33 @@ impl BotRuntime {
     ) -> Result<Value, String> {
         self.inner
             .call_tool(root, app_data, tool_dirs, name, arguments, CALL_TIMEOUT)
+    }
+
+    /// Take the single tray dream slot, or `None` while another dream run holds it.
+    pub(crate) fn hold_dream(&self) -> Option<DreamHold> {
+        self.inner
+            .dreaming
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+            .then(|| DreamHold(Arc::clone(&self.inner.dreaming)))
+    }
+
+    pub(crate) fn dreaming(&self) -> bool {
+        self.inner.dreaming.load(Ordering::SeqCst)
+    }
+
+    /// A private call with its own timeout that tells a rejection from an unknown outcome.
+    pub(crate) fn call_tool_waiting(
+        &self,
+        root: &Path,
+        app_data: Option<&Path>,
+        tool_dirs: Option<&ToolDirs>,
+        name: &str,
+        arguments: Value,
+        timeout: Duration,
+    ) -> Result<Value, CallFailure> {
+        self.inner
+            .call_tool_classified(root, app_data, tool_dirs, name, arguments, timeout)
     }
 
     pub(crate) fn spawn_import_wait(
@@ -627,7 +670,8 @@ impl BotRuntime {
         self.preflight_blockers_inner(None, None)
     }
 
-    /// Preflight the tray's private service for upgrading `bots.json` from v1 to v2 (ADR-0153).
+    /// Preflight the tray's private service before writing `bots.json` in the current format or
+    /// switching the specialist root (ADR-0153).
     ///
     /// - When a shared private client is already running, inspects it **read-only**: timeouts,
     ///   errors, busy state, or unsupported `bots_version` only defer the upgrade and NEVER shut
@@ -635,13 +679,16 @@ impl BotRuntime {
     /// - When no shared client is running (`live_client` is `None`), spawns a short-lived,
     ///   isolated `EphemeralProbe` process that never enters the shared cache and is always shut
     ///   down and reaped before returning.
-    pub(crate) fn bots_v2_preflight_blockers(
+    pub(crate) fn bots_format_preflight_blockers(
         &self,
         root: &Path,
         app_data: Option<&Path>,
         tool_dirs: Option<&ToolDirs>,
     ) -> Vec<crate::update::Blocker> {
-        self.preflight_blockers_inner(Some((root, app_data, tool_dirs)), Some(2))
+        self.preflight_blockers_inner(
+            Some((root, app_data, tool_dirs)),
+            Some(u64::from(super::roots::BOTS_VERSION)),
+        )
     }
 
     fn preflight_blockers_inner(
@@ -656,6 +703,14 @@ impl BotRuntime {
                 .import_jobs
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
+            if self.inner.dreaming.load(Ordering::SeqCst) {
+                blockers.push(crate::update::Blocker {
+                    kind: "memory_dream".to_owned(),
+                    source: "tray-dream".to_owned(),
+                    summary: "记忆页的做梦正在运行".to_owned(),
+                    action: "请等待做梦结束后再重试".to_owned(),
+                });
+            }
             for job in jobs.values() {
                 if !matches!(
                     job.status.as_str(),
@@ -754,7 +809,9 @@ impl BotRuntime {
     }
 
     fn shared_channel_active(&self) -> bool {
-        if self.inner.starting_spawns.load(Ordering::SeqCst) > 0 {
+        if self.inner.starting_spawns.load(Ordering::SeqCst) > 0
+            || self.inner.dreaming.load(Ordering::SeqCst)
+        {
             return true;
         }
         if !self
@@ -833,7 +890,7 @@ impl BotRuntime {
                     blockers.push(crate::update::Blocker {
                         kind: "tray_service_unverified".to_owned(),
                         source: "tray-private-service".to_owned(),
-                        summary: format!("无法启动或核实本机 AgentNave 服务的 v2 协议能力：{err}"),
+                        summary: format!("无法启动或核实本机 AgentNave 服务的员工配置版本：{err}"),
                         action: "请先在设置中安装或升级本机 AgentNave 服务后再试（无需绑定客户端或登录账号）"
                             .to_owned(),
                     });
@@ -847,7 +904,7 @@ impl BotRuntime {
                 blockers.push(crate::update::Blocker {
                     kind: "tray_service_unverified".to_owned(),
                     source: "tray-private-service".to_owned(),
-                    summary: format!("无法启动或核实本机 AgentNave 服务的 v2 协议能力：{err}"),
+                    summary: format!("无法启动或核实本机 AgentNave 服务的员工配置版本：{err}"),
                     action: "请先在设置中安装或升级本机 AgentNave 服务后再试（无需绑定客户端或登录账号）"
                         .to_owned(),
                 });
@@ -933,6 +990,7 @@ impl BotRuntimeInner {
     fn is_client_stale_and_idle(&self, client: &McpClient, wanted: Option<&Path>) -> bool {
         wanted.is_some_and(|path| client.launcher != path)
             && !self.has_active_import_job()
+            && !self.dreaming.load(Ordering::SeqCst)
             && client
                 .pending
                 .lock()
@@ -1045,9 +1103,26 @@ impl BotRuntimeInner {
         arguments: Value,
         timeout: Duration,
     ) -> Result<Value, String> {
-        let client = self.get_client(root, app_data, tool_dirs)?;
+        self.call_tool_classified(root, app_data, tool_dirs, name, arguments, timeout)
+            .map_err(|(CallFailure::Rejected(err) | CallFailure::Unknown(err))| err)
+    }
+
+    fn call_tool_classified(
+        &self,
+        root: &Path,
+        app_data: Option<&Path>,
+        tool_dirs: Option<&ToolDirs>,
+        name: &str,
+        arguments: Value,
+        timeout: Duration,
+    ) -> Result<Value, CallFailure> {
+        let client = self
+            .get_client(root, app_data, tool_dirs)
+            .map_err(CallFailure::Rejected)?;
+        let started = Instant::now();
         let result = client.call_tool(name, arguments, timeout);
-        if result.is_err() && !client.is_alive() {
+        let alive = client.is_alive();
+        if result.is_err() && !alive {
             let removed = {
                 let mut guard = self.client.lock().unwrap_or_else(|p| p.into_inner());
                 if guard
@@ -1063,7 +1138,13 @@ impl BotRuntimeInner {
                 dead.shutdown();
             }
         }
-        result
+        result.map_err(|err| {
+            if !alive || started.elapsed() >= timeout {
+                CallFailure::Unknown(err)
+            } else {
+                CallFailure::Rejected(err)
+            }
+        })
     }
 
     fn shutdown_now(&self) {
@@ -1166,7 +1247,7 @@ fn inspect_client_for_preflight(
                 && listed["bots_version"].as_u64() != Some(required)
             {
                 blockers.push(crate::update::Blocker {
-                    kind: "tray_service_unsupported_bots_v2".to_owned(),
+                    kind: "tray_service_unsupported_bots_format".to_owned(),
                     source: "tray-private-service".to_owned(),
                     summary: format!(
                         "托盘私有服务通道不支持 bots.json v{required}（缺少或不满足整数 bots_version == {required}）"

@@ -1,0 +1,561 @@
+//! The specialist root and the guarded move into `bots.json` v3 (ADR-0153).
+//!
+//! v3 names one chosen root in `bots.json` and carries no per-Bot `dir`. Reaching v3, or
+//! switching to another root, copies Bot homes into the target inside the update guard's
+//! write-quiescence window while `bots-migration.json` sits in the data root: as long as that
+//! file exists the service refuses Bot asset writes and new starts. The switch itself is the
+//! atomic `bots.json` write; source folders are never removed. A move cut short leaves the marker
+//! behind and the tray settles it on the next start: a committed `bots.json` keeps the copy, any
+//! other state drops only what the move itself created and keeps the old root.
+
+use super::store::{
+    self, StoreError, check_no_escaping_symlinks, dirs_overlap, dirs_same, plain_dir,
+};
+use super::{BotsFile, absolute};
+use crate::data_files::{create_private_dir, write_atomic};
+use crate::memory::relocate::copy_verified;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// The `bots.json` version this tray writes; the service and every connected host must report
+/// exactly this integer `bots_version` before the tray upgrades or switches roots.
+pub(crate) const BOTS_VERSION: u8 = 3;
+pub(crate) const MIGRATION_FILE: &str = "bots-migration.json";
+const MARKER_VERSION: u8 = 1;
+/// How long the tray waits for the service's last in-flight asset write (its own lock wait is
+/// the same 5 s) before giving up without changing anything.
+const ASSETS_LOCK_WAIT: Duration = if cfg!(test) {
+    Duration::from_millis(300)
+} else {
+    Duration::from_secs(5)
+};
+const ASSETS_LOCK_POLL: Duration = Duration::from_millis(50);
+
+/// The specialist-assets lock shared with the service (`bot_memory.bot_assets_fence`):
+/// `<data_root>/locks/bots/assets.lock`, never removed. Both sides take an exclusive,
+/// non-blocking OS lock — `flock(LOCK_EX|LOCK_NB)` on Unix; on Windows the service locks byte 0
+/// with `msvcrt.locking` and std's `LockFileEx` here covers the whole file, so the two always
+/// conflict — and re-check on Unix that the locked handle still names the path. The service
+/// checks `bots-migration.json` only after taking it, so once the tray has written the marker and
+/// then holds this lock, the last in-flight service write has finished and no new one starts.
+/// Lock order is one-way: the tray takes the store mutex, then this lock; the service takes this
+/// lock, then a Bot directory lock, and never waits on the tray, so there is no cycle.
+pub(crate) struct AssetsLock {
+    _file: fs::File,
+}
+
+fn assets_lock_path(data_root: &Path) -> PathBuf {
+    data_root.join("locks").join("bots").join("assets.lock")
+}
+
+fn open_assets_lock(path: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Not a reparse point; share read and write, as the service opens it with "a+b".
+        options.custom_flags(0x0020_0000).share_mode(3);
+    }
+    options.open(path)
+}
+
+/// One attempt: `Ok(None)` when another holder has it.
+fn try_assets_lock(path: &Path) -> Result<Option<fs::File>, String> {
+    for _ in 0..5 {
+        let mut file =
+            open_assets_lock(path).map_err(|err| format!("无法打开员工资产锁：{err}"))?;
+        let opened = file
+            .metadata()
+            .map_err(|err| format!("无法检查员工资产锁：{err}"))?;
+        if !opened.is_file() || !store::plain_entry(&opened) {
+            return Err("员工资产锁不是普通文件".into());
+        }
+        // The service's Windows lock needs a byte to lock; seed it as the service does.
+        if opened.len() == 0 {
+            use std::io::Write;
+            let _ = file.write_all(b"0").and_then(|()| file.flush());
+        }
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => return Ok(None),
+            Err(fs::TryLockError::Error(err)) => {
+                return Err(format!("无法获取员工资产锁：{err}"));
+            }
+        }
+        let Ok(current) = fs::symlink_metadata(path) else {
+            continue;
+        };
+        if !current.is_file() || !store::plain_entry(&current) {
+            return Err("员工资产锁不是普通文件".into());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if (opened.dev(), opened.ino()) != (current.dev(), current.ino()) {
+                continue;
+            }
+        }
+        return Ok(Some(file));
+    }
+    Ok(None)
+}
+
+impl AssetsLock {
+    /// Wait up to `wait` for the shared lock; a lock still busy after that is an unconfirmed
+    /// quiet state and the caller stops without writing.
+    pub(crate) fn acquire(data_root: &Path, wait: Duration) -> Result<Self, StoreError> {
+        let path = assets_lock_path(data_root);
+        let dir = path.parent().unwrap_or(data_root);
+        for part in [data_root.join("locks"), dir.to_path_buf()] {
+            if fs::symlink_metadata(&part).is_ok_and(|meta| !store::plain_entry(&meta)) {
+                return Err(conflict("锁目录不能是符号链接"));
+            }
+        }
+        create_private_dir(dir)
+            .map_err(|err| StoreError::internal(format!("无法创建锁目录：{err}")))?;
+        let deadline = Instant::now() + wait;
+        loop {
+            match try_assets_lock(&path) {
+                Ok(Some(file)) => return Ok(Self { _file: file }),
+                Ok(None) if Instant::now() < deadline => thread::sleep(ASSETS_LOCK_POLL),
+                Ok(None) => {
+                    return Err(conflict(
+                        "员工资产仍有在途写入，未能确认静止，本次未做任何改动；请稍后重试",
+                    ));
+                }
+                Err(error) => return Err(conflict(error)),
+            }
+        }
+    }
+
+    /// The lock for a tray-side Bot asset write outside a move.
+    pub(crate) fn for_write(data_root: &Path) -> Result<Self, StoreError> {
+        Self::acquire(data_root, ASSETS_LOCK_WAIT)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Marker {
+    version: u8,
+    from_version: u8,
+    source_root: String,
+    target_root: String,
+    /// Every top-level path this move creates; the only paths a rollback may remove.
+    created: Vec<String>,
+    pid: u32,
+    started_ms: u64,
+}
+
+fn marker_path(data_root: &Path) -> PathBuf {
+    data_root.join(MIGRATION_FILE)
+}
+
+/// Whether a move marker (or anything in its place) exists.
+pub(crate) fn marker_present(data_root: &Path) -> bool {
+    fs::symlink_metadata(marker_path(data_root)).is_ok()
+}
+
+/// Why Bot writes and new Bot work stay paused, while a move marker exists.
+pub(crate) fn blocking_message(data_root: &Path) -> Option<String> {
+    marker_present(data_root).then(|| {
+        "专业员工根目录正在迁移或上次迁移未核验完成，已暂停员工资产写入与新的员工任务；托盘核验后自动恢复".to_owned()
+    })
+}
+
+/// The specialist root in effect: the v3 `root`, else the default (also when `bots.json` is
+/// unreadable, so a check never widens what it protects).
+pub(crate) fn current_root(data_root: &Path, home: &Path) -> PathBuf {
+    store::read_bots(data_root).map_or_else(
+        |_| store::default_bots_root_in(home),
+        |file| file.bots_root(home),
+    )
+}
+
+/// Refuse a general-memory root that is, contains or sits inside the specialist root or any
+/// legacy Bot home.
+pub(crate) fn check_clear_of_specialists(
+    data_root: &Path,
+    home: &Path,
+    candidate: &Path,
+) -> Result<(), String> {
+    let mut homes = vec![current_root(data_root, home)];
+    if let Ok(file) = store::read_bots(data_root) {
+        homes.extend(
+            file.bots
+                .iter()
+                .filter_map(|bot| bot.legacy_dir.as_deref())
+                .map(PathBuf::from)
+                .filter(|dir| dir.is_absolute()),
+        );
+    }
+    if homes.iter().any(|dir| dirs_overlap(candidate, dir)) {
+        return Err("通用记忆根不能与专业员工根目录或员工目录相同或互相包含".into());
+    }
+    Ok(())
+}
+
+fn other_live_pid(pid: u32) -> bool {
+    pid != std::process::id() && crate::update::guard::pid_alive(pid) != Some(false)
+}
+
+fn remove_created(created: &[String]) {
+    for raw in created {
+        let path = Path::new(raw);
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_dir() && store::plain_entry(&meta) => {
+                let _ = fs::remove_dir_all(path);
+            }
+            Ok(meta) if meta.is_file() && store::plain_entry(&meta) => {
+                let _ = fs::remove_file(path);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Settle a move marker left by an earlier run. `Ok(None)`: nothing to do. `Ok(Some(note))`:
+/// settled and removed. `Err`: kept, because the state could not be verified.
+/// Callers hold the store's write lock (or run before anything else touches Bots).
+pub(crate) fn recover(data_root: &Path) -> Result<Option<String>, String> {
+    let path = marker_path(data_root);
+    let Ok(meta) = fs::symlink_metadata(&path) else {
+        return Ok(None);
+    };
+    if !meta.is_file() || !store::plain_entry(&meta) {
+        return Err(format!(
+            "{MIGRATION_FILE} 不是普通文件，无法核验，请人工检查"
+        ));
+    }
+    let marker: Marker = fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .filter(|marker: &Marker| marker.version == MARKER_VERSION)
+        .ok_or_else(|| format!("{MIGRATION_FILE} 格式不明，无法核验，请人工检查"))?;
+    if other_live_pid(marker.pid) {
+        return Err("另一进程仍在迁移专业员工根目录".into());
+    }
+    let _lock = AssetsLock::acquire(data_root, ASSETS_LOCK_WAIT).map_err(|err| err.message)?;
+    let file = store::read_bots(data_root).map_err(|err| {
+        format!(
+            "无法核验未完成的员工根目录迁移：{}；原目录 {} 保留",
+            err.message, marker.source_root
+        )
+    })?;
+    let committed =
+        file.version == BOTS_VERSION && file.root.as_deref() == Some(&marker.target_root);
+    if !committed {
+        remove_created(&marker.created);
+    }
+    fs::remove_file(&path).map_err(|err| format!("无法清除 {MIGRATION_FILE}：{err}"))?;
+    Ok(Some(if committed {
+        format!("员工根目录已切换到 {}", marker.target_root)
+    } else {
+        format!(
+            "上次员工根目录迁移未完成，已撤回复制内容，继续使用原目录 {}",
+            marker.source_root
+        )
+    }))
+}
+
+/// The start-up entry: settles a marker an interrupted move left behind.
+pub(crate) fn run(data_root: &Path) {
+    let _guard = store::writing();
+    match recover(data_root) {
+        Ok(Some(note)) => eprintln!("{note}"),
+        Ok(None) => {}
+        Err(error) => eprintln!("员工根目录迁移标记保留：{error}"),
+    }
+}
+
+/// An open move: rolls back unless committed after the new `bots.json` is on disk.
+/// `_lock` is released only after `commit` or `Drop::drop` has removed the marker, so the
+/// service never finds an unmarked, half-moved state.
+pub(super) struct Switch<'a> {
+    data_root: &'a Path,
+    created: Vec<String>,
+    done: bool,
+    _lock: AssetsLock,
+}
+
+impl Switch<'_> {
+    /// Call after `bots.json` v3 is saved: keeps the copy and lifts the marker.
+    pub(super) fn commit(mut self) {
+        self.done = true;
+        if let Err(error) = fs::remove_file(marker_path(self.data_root)) {
+            // The marker stays and blocks until the next start verifies the committed file.
+            eprintln!("无法清除 {MIGRATION_FILE}：{error}");
+        }
+    }
+}
+
+impl Drop for Switch<'_> {
+    fn drop(&mut self) {
+        if !self.done {
+            remove_created(&self.created);
+            let _ = fs::remove_file(marker_path(self.data_root));
+        }
+    }
+}
+
+fn conflict(message: impl Into<String>) -> StoreError {
+    StoreError::conflict(message)
+}
+
+/// Check a chosen target root: an absolute, existing, empty plain folder reached through no link,
+/// not too broad, and clear of the data root, the general memory root and every current home.
+fn check_target(
+    data_root: &Path,
+    home: &Path,
+    file: &BotsFile,
+    raw: &str,
+) -> Result<PathBuf, StoreError> {
+    let bad = |message: String| StoreError::bad_request(message);
+    if !crate::settings::valid_dir_syntax(raw) || !absolute(raw) {
+        return Err(bad("员工根目录必须是绝对路径，且不含 `.` 或 `..`".into()));
+    }
+    if crate::settings::too_broad_dir(raw, Some(home)) {
+        return Err(bad(
+            "员工根目录范围过大：不能使用根目录、主目录、主目录的上级目录、盘符根或 UNC 根".into(),
+        ));
+    }
+    let target = PathBuf::from(raw);
+    if !plain_dir(&target) {
+        return Err(bad(
+            "员工根目录必须是已存在、不经过符号链接的普通目录".into()
+        ));
+    }
+    check_no_escaping_symlinks(&target, home, &target).map_err(bad)?;
+    if fs::read_dir(&target)
+        .map_err(|err| bad(format!("无法读取目标目录：{err}")))?
+        .next()
+        .is_some()
+    {
+        return Err(bad("目标目录非空，请选择空目录".into()));
+    }
+    let source = file.bots_root(home);
+    if dirs_overlap(&target, &source) {
+        return Err(bad("目标目录不能与当前员工根目录相同或互相包含".into()));
+    }
+    if file
+        .bots
+        .iter()
+        .filter_map(|bot| bot.legacy_dir.as_deref())
+        .any(|dir| Path::new(dir).is_absolute() && dirs_overlap(&target, Path::new(dir)))
+    {
+        return Err(bad("目标目录不能与员工的旧目录相同或互相包含".into()));
+    }
+    if dirs_overlap(&target, data_root) {
+        return Err(bad("目标目录不能与 AgentNave 数据目录相同或互相包含".into()));
+    }
+    if dirs_overlap(&target, &crate::memory::effective_root(data_root, home)) {
+        return Err(bad("员工根目录不能与通用记忆根相同或互相包含".into()));
+    }
+    Ok(target)
+}
+
+/// Check a target root without touching anything, so mistakes surface before writes pause.
+pub(super) fn check_target_only(
+    data_root: &Path,
+    home: &Path,
+    file: &BotsFile,
+    raw: &str,
+) -> Result<(), StoreError> {
+    check_target(data_root, home, file, raw.trim()).map(|_| ())
+}
+
+/// Bring `file` to v3 on `target` (the current root when `None`): copy each legacy `dir` into
+/// `<root>/<id>` and, when switching, the whole current root first. On success `file` is v3 and
+/// the returned [`Switch`] must be committed after it is saved. Callers hold the store's write lock
+/// inside a verified write-quiescence window.
+pub(super) fn begin<'a>(
+    data_root: &'a Path,
+    home: &Path,
+    file: &mut BotsFile,
+    target: Option<&str>,
+) -> Result<Switch<'a>, StoreError> {
+    if let Err(error) = recover(data_root) {
+        return Err(conflict(error));
+    }
+    let source = file.bots_root(home);
+    let (root, root_raw) = match target {
+        Some(raw) => (check_target(data_root, home, file, raw.trim())?, raw.trim()),
+        None => {
+            if source == store::default_bots_root_in(home) && !source.exists() {
+                create_private_dir(&source)
+                    .map_err(|err| StoreError::internal(format!("无法创建员工根目录：{err}")))?;
+            }
+            if !plain_dir(&source) {
+                return Err(conflict(format!(
+                    "员工根目录 {} 不存在或不是普通目录",
+                    source.display()
+                )));
+            }
+            check_no_escaping_symlinks(&source, home, &source).map_err(StoreError::bad_request)?;
+            let raw = source
+                .to_str()
+                .ok_or_else(|| StoreError::bad_request("员工根目录路径含无法保存的字符"))?;
+            (source.clone(), raw)
+        }
+    };
+    let root_raw = root_raw.to_owned();
+    let switching = target.is_some();
+
+    // Plan first: every source and destination is checked before anything is written.
+    let mut copies: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut created: Vec<String> = Vec::new();
+    if switching && plain_dir(&source) {
+        for entry in
+            fs::read_dir(&source).map_err(|err| conflict(format!("无法读取员工根目录：{err}")))?
+        {
+            let entry = entry.map_err(|err| conflict(format!("读取员工根目录失败：{err}")))?;
+            created.push(root.join(entry.file_name()).display().to_string());
+        }
+        copies.push((source.clone(), root.clone()));
+    }
+    for bot in &file.bots {
+        let Some(dir) = bot.legacy_dir.as_deref().map(Path::new) else {
+            continue;
+        };
+        // A relative `dir` was never used: the Bot already lives at `<root>/<id>`.
+        if !dir.is_absolute() {
+            continue;
+        }
+        let in_source = store::bot_home(&source, &bot.id);
+        let dest = store::bot_home(&root, &bot.id);
+        if dirs_same(dir, &in_source) {
+            continue;
+        }
+        if !plain_dir(dir) {
+            return Err(conflict(format!(
+                "员工 `{}` 的旧目录 {} 不存在或不是普通目录；请恢复该目录后重试，原配置未改动",
+                bot.id,
+                dir.display()
+            )));
+        }
+        if dirs_overlap(dir, &root) {
+            return Err(conflict(format!(
+                "员工 `{}` 的旧目录 {} 与员工根目录重叠，无法归并",
+                bot.id,
+                dir.display()
+            )));
+        }
+        let occupied = if switching {
+            fs::symlink_metadata(&in_source).is_ok()
+        } else {
+            fs::symlink_metadata(&dest).is_ok()
+        };
+        if occupied {
+            return Err(conflict(format!(
+                "员工 `{}` 的旧目录 {} 与员工根目录中已有的 `{}` 冲突；请先处理冲突，原配置未改动",
+                bot.id,
+                dir.display(),
+                bot.id
+            )));
+        }
+        created.push(dest.display().to_string());
+        copies.push((dir.to_path_buf(), dest));
+    }
+
+    let mut marker = Marker {
+        version: MARKER_VERSION,
+        from_version: file.version,
+        source_root: source.display().to_string(),
+        target_root: root_raw.clone(),
+        created: created.clone(),
+        pid: std::process::id(),
+        started_ms: crate::update::guard::now_ms(),
+    };
+    let value =
+        serde_json::to_value(&marker).map_err(|err| StoreError::internal(err.to_string()))?;
+    // Marker first, then the shared lock: a service write either finished before we got the
+    // lock or takes it afterwards and finds the marker.
+    write_atomic(data_root, MIGRATION_FILE, &value).map_err(StoreError::internal)?;
+    let lock = match AssetsLock::acquire(data_root, ASSETS_LOCK_WAIT) {
+        Ok(lock) => lock,
+        Err(err) => {
+            let _ = fs::remove_file(marker_path(data_root));
+            return Err(err);
+        }
+    };
+    let mut switch = Switch {
+        data_root,
+        created,
+        done: false,
+        _lock: lock,
+    };
+    // Under the lock the file must still be the one this move was planned from.
+    if store::read_bots(data_root).ok().as_ref() != Some(&*file) {
+        return Err(conflict(
+            "bots.json 在迁移准备期间被改动，本次未做任何改动；请重试",
+        ));
+    }
+    // A write that finished just before the lock may have added a top-level entry: record it so
+    // a rollback still removes everything this move creates.
+    if switching && plain_dir(&source) {
+        for entry in
+            fs::read_dir(&source).map_err(|err| conflict(format!("无法读取员工根目录：{err}")))?
+        {
+            let entry = entry.map_err(|err| conflict(format!("读取员工根目录失败：{err}")))?;
+            let path = root.join(entry.file_name()).display().to_string();
+            if !switch.created.contains(&path) {
+                switch.created.push(path);
+            }
+        }
+        if switch.created != marker.created {
+            marker.created.clone_from(&switch.created);
+            let value = serde_json::to_value(&marker)
+                .map_err(|err| StoreError::internal(err.to_string()))?;
+            write_atomic(data_root, MIGRATION_FILE, &value).map_err(StoreError::internal)?;
+        }
+    }
+
+    for (from, to) in &copies {
+        if to != &root {
+            create_private_dir(to)
+                .map_err(|err| StoreError::internal(format!("无法创建 {}：{err}", to.display())))?;
+        }
+        copy_verified(from, to).map_err(|err| conflict(format!("{err}；原目录与原配置保留")))?;
+    }
+
+    file.version = BOTS_VERSION;
+    file.root = Some(root_raw);
+    for bot in &mut file.bots {
+        bot.legacy_dir = None;
+    }
+    Ok(switch)
+}
+
+#[cfg(test)]
+pub(crate) fn write_marker_for_test(
+    data_root: &Path,
+    source: &str,
+    target: &str,
+    created: &[&str],
+    pid: u32,
+) {
+    let marker = Marker {
+        version: MARKER_VERSION,
+        from_version: 2,
+        source_root: source.to_owned(),
+        target_root: target.to_owned(),
+        created: created.iter().map(|s| (*s).to_owned()).collect(),
+        pid,
+        started_ms: 0,
+    };
+    write_atomic(
+        data_root,
+        MIGRATION_FILE,
+        &serde_json::to_value(marker).unwrap(),
+    )
+    .unwrap();
+}

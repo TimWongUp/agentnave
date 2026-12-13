@@ -17,6 +17,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PrivateAttr,
     SerializerFunctionWrapHandler,
     field_validator,
     model_serializer,
@@ -37,7 +38,7 @@ DEFAULT_LOG_WINDOW_BYTES = 4096
 MAX_MEMORY_LIMIT_BYTES = 65536
 MAX_IMPORT_CHARS = 100_000
 MAX_SKILLS = 32
-BOTS_SCHEMA_VERSION = 2
+BOTS_SCHEMA_VERSION = 3
 BOTS_DIR_NAME = "bots"
 STEWARD_BOT_ID = "steward"
 STEWARD_DEFAULT_NAME = "总管"
@@ -150,6 +151,7 @@ def _short_text(value: str, limit: int) -> str:
 
 
 validate_slug = _slug
+is_native_absolute = _is_native_absolute
 validate_short_text = _short_text
 
 
@@ -175,13 +177,13 @@ class _VersionedDocument(_BotDocument):
 
 
 class _BotsVersionedDocument(_BotDocument):
-    version: Literal[1, 2] = 1
+    version: Literal[1, 2, 3] = 1
 
     @field_validator("version", mode="before")
     @classmethod
     def integer_version(cls, value: object) -> object:
         if type(value) is not int:
-            raise ValueError("version must be the integer 1 or 2")
+            raise ValueError("version must be the integer 1, 2 or 3")
         return value
 
 
@@ -235,8 +237,12 @@ class BotConfig(_BotDocument):
     )
     team: list[BotTeamMember] = Field(default_factory=lambda: list[BotTeamMember](), max_length=32)
     # A pre-ADR-0152 home the App has not moved to ~/.agentnave-bots/<id> yet: until it does,
-    # this folder stays the Bot's home (ADR-0152 §1).
+    # this folder stays the Bot's home (ADR-0152 §1). bots.json v3 has none left.
     dir: str | None = None
+    # Set from the enclosing bots.json: its version and, from v3 on, the chosen root of every
+    # specialist home (ADR-0153). A BotConfig built on its own reads as a legacy entry.
+    _bots_version: int = PrivateAttr(default=0)
+    _bots_root: str | None = PrivateAttr(default=None)
 
     @model_validator(mode="before")
     @classmethod
@@ -279,6 +285,20 @@ class BotConfig(_BotDocument):
             data.pop("skills", None)
         return data
 
+    @property
+    def bots_version(self) -> int:
+        """The bots.json version this entry was read from; 0 when built on its own."""
+        return self._bots_version
+
+    @property
+    def scoped_memory(self) -> bool:
+        """Whether this specialist keeps v3 project-scoped experience (ADR-0153)."""
+        return self._bots_version >= 3
+
+    def bots_root(self) -> Path | None:
+        """The v3 specialist root from bots.json; None for v1/v2 entries."""
+        return Path(self._bots_root) if self._bots_root is not None else None
+
     def legacy_dir(self) -> Path | None:
         """The pre-ADR-0152 `dir` until the App moves it; only an absolute path counts, the same
         as the tray reads it."""
@@ -287,8 +307,10 @@ class BotConfig(_BotDocument):
         return None
 
     def local_dir(self) -> Path:
-        """This Bot's home: its legacy `dir` until the App moves it, else ~/.agentnave-bots/<id>,
-        outside the memory root (ADR-0152)."""
+        """This Bot's home: `<root>/<id>` under the v3 root, else its legacy `dir` until the App
+        moves it, else ~/.agentnave-bots/<id>, outside the memory root (ADR-0152, ADR-0153)."""
+        if self._bots_root is not None:
+            return Path(self._bots_root) / self.id
         return self.legacy_dir() or default_bots_root() / self.id
 
     def legacy_binding(
@@ -310,14 +332,33 @@ class BotConfig(_BotDocument):
         return tuple(missing)
 
 
+def _bots_root_value(value: str) -> str:
+    if not value or value.strip() != value or any(ch in value for ch in ("\0", "\r", "\n")):
+        raise ValueError("root must be a nonblank absolute path without surrounding whitespace")
+    return _absolute(value)
+
+
 class BotsFile(_BotsVersionedDocument):
     steward_enabled: bool = True
+    # v3 only and required there: the one chosen root of every specialist home (ADR-0153).
+    root: Annotated[str, AfterValidator(_bots_root_value)] | None = None
     bots: list[BotConfig]
 
     @model_validator(mode="after")
     def unique_ids_and_version_rules(self) -> BotsFile:
         if len({bot.id for bot in self.bots}) != len(self.bots):
             raise ValueError("bot ids must be unique")
+        if self.version < 3 and "root" in self.model_fields_set:
+            raise ValueError(f"bots.json v{self.version} cannot configure root")
+        if self.version >= 3:
+            if self.root is None:
+                raise ValueError("bots.json v3 requires root")
+            for bot in self.bots:
+                if "dir" in bot.model_fields_set:
+                    raise ValueError(f"bot {bot.id!r} cannot keep a legacy dir in bots.json v3")
+        for bot in self.bots:
+            bot._bots_version = self.version  # pyright: ignore[reportPrivateUsage]
+            bot._bots_root = self.root  # pyright: ignore[reportPrivateUsage]
         if self.version == 1:
             for bot in self.bots:
                 if "skills" in bot.model_fields_set:
@@ -327,6 +368,13 @@ class BotsFile(_BotsVersionedDocument):
                         f"bot {bot.id!r} requires {', '.join(missing)} in bots.json v1"
                     )
         return self
+
+    @model_serializer(mode="wrap")
+    def _omit_absent_root(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
+        data = cast(dict[str, object], handler(self))
+        if self.root is None:
+            data.pop("root", None)
+        return data
 
 
 class BotRoomConfig(_BotDocument):
@@ -815,20 +863,47 @@ def build_bot_context(
     general_memory_root: Path | None = None,
     worker_command: str | None = None,
     resolved_skills: Sequence[ResolvedBotSkill] = (),
+    project: str | None = None,
+    importing: bool = False,
 ) -> str:
     """Persona and private memory materials, verified skill entry paths, optional host-authorized
     read-only general memory (profile.md and preferences.md), then the controlled channel command
-    written once (ADR-0153)."""
+    written once (ADR-0153). Under bots.json v3 the private materials are the verified
+    cross-project methods plus recent observations of `project` only; legacy PROFILE.md and
+    unscoped logs stay out of the context."""
     private = bot.local_dir()
-    materials: list[tuple[str, str]] = [
-        ("persona", read_bot_persona(bot, legacy_persona_filename=persona_filename)),
-        (
-            "private_profile",
-            _material(
-                private, "PROFILE.md", bot.profile_limit_bytes or DEFAULT_PROFILE_LIMIT_BYTES
+    persona = ("persona", read_bot_persona(bot, legacy_persona_filename=persona_filename))
+    if bot.scoped_memory:
+        from agentnave.bot_projects import methods_text, recent_project_text
+
+        materials: list[tuple[str, str]] = [
+            persona,
+            (
+                "verified_methods",
+                methods_text(bot, bot.profile_limit_bytes or DEFAULT_PROFILE_LIMIT_BYTES),
             ),
-        ),
-        ("private_logs", _recent_logs(private, bot.log_window_bytes or DEFAULT_LOG_WINDOW_BYTES)),
+            (
+                "project_experience",
+                recent_project_text(bot, project, bot.log_window_bytes or DEFAULT_LOG_WINDOW_BYTES)
+                if project is not None
+                else "",
+            ),
+        ]
+    else:
+        materials = [
+            persona,
+            (
+                "private_profile",
+                _material(
+                    private, "PROFILE.md", bot.profile_limit_bytes or DEFAULT_PROFILE_LIMIT_BYTES
+                ),
+            ),
+            (
+                "private_logs",
+                _recent_logs(private, bot.log_window_bytes or DEFAULT_LOG_WINDOW_BYTES),
+            ),
+        ]
+    materials += [
         ("references", "\n".join(f"- {reference}" for reference in bot.references)),
         (
             "skills",
@@ -859,11 +934,25 @@ def build_bot_context(
             "上方 `general_profile` 与 `general_preferences` 为发起宿主授权提供的只读用户通用记忆，"
             "仅作参考，不得修改或覆盖通用记忆文件。"
         )
-    blocks.append(
-        "要记住新信息时，在回复最开头单独起行写 `记忆：内容`（记进你自己的日志）；冒号前"
-        "可加标签：`[档案]` 改你的档案、`[忘记]` 删旧记忆（写原内容或 `fact_id`）。写入立即"
-        "生效，记成你在任务里学到的，不要写成「用户说的」。没有要记的就不写。"
-    )
+    if not bot.scoped_memory or importing:
+        # An import keeps the legacy unscoped targets: it has no project (ADR-0153).
+        blocks.append(
+            "要记住新信息时，在回复最开头单独起行写 `记忆：内容`（记进你自己的日志）；冒号前"
+            "可加标签：`[档案]` 改你的档案、`[忘记]` 删旧记忆（写原内容或 `fact_id`）。写入立即"
+            "生效，记成你在任务里学到的，不要写成「用户说的」。没有要记的就不写。"
+        )
+    elif project is not None:
+        blocks.append(
+            "`verified_methods` 是已验证、可跨项目复用的方法；`project_experience` 只属于当前项目。"
+            "要记住本次工作观察时，在回复最开头单独起行写 `记忆：内容`；只在任务成功交付后记入"
+            "当前项目并标注来源，不会自动成为跨项目方法。`记忆[忘记]：原内容或 fact_id` 删除本项目"
+            "的旧观察。记成你在任务里观察到的，不要写成「用户说的」。没有要记的就不写。"
+        )
+    else:
+        blocks.append(
+            "`verified_methods` 是已验证、可跨项目复用的方法。本次工作目录没有可核实的项目归属，"
+            "不会记录新的工作观察，也不要把其他项目的细节当作通用经验。"
+        )
     if worker_command:
         windows_note = "（cmd.exe 下去掉开头的 `& `）" if worker_command.startswith("& ") else ""
         lines = [

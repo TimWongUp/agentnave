@@ -49,9 +49,14 @@ fn get_state(data_root: &Path, host_state: &Mutex<Option<Hosts>>) -> Response {
         }
     }
     let legacy_clean_permissions = super::clean::legacy_permission_warnings(data_root, &home);
+    let bots = crate::bots::store::read_bots(data_root);
     Response::json(&json!({
         "root": root,
         "configured_root": configured_root,
+        "bots_root": crate::bots::roots::current_root(data_root, &home),
+        "bots_version": bots.as_ref().map(|file| file.version).ok(),
+        "bots_error": bots.err().map(|err| err.message),
+        "bots_migration": crate::bots::roots::blocking_message(data_root),
         "apps": Value::Object(merged),
         "bosses": bosses,
         "legacy_clean_permissions": legacy_clean_permissions,

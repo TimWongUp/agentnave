@@ -1597,6 +1597,7 @@ async def list_invocations(*, ctx: Context[Runtime]) -> InvocationListPayload:
         and ctx.request_context.lifespan_context.retention.restart_safe()
         and ctx.request_context.lifespan_context.wait_tasks.restart_safe()
         and ctx.request_context.lifespan_context.scores.restart_safe()
+        and ctx.request_context.lifespan_context.dreams.restart_safe()
     )
     return {
         "invocations": items,
@@ -1607,6 +1608,7 @@ async def list_invocations(*, ctx: Context[Runtime]) -> InvocationListPayload:
             and ctx.request_context.lifespan_context.retention.restart_safe()
             and ctx.request_context.lifespan_context.wait_tasks.restart_safe()
             and ctx.request_context.lifespan_context.scores.restart_safe()
+            and ctx.request_context.lifespan_context.dreams.restart_safe()
         ),
         "bots_version": BOTS_SCHEMA_VERSION,
         "blockers": cast(
@@ -1616,6 +1618,7 @@ async def list_invocations(*, ctx: Context[Runtime]) -> InvocationListPayload:
                 manager=manager,
                 conversations=conversations,
                 scores=ctx.request_context.lifespan_context.scores,
+                dreams=ctx.request_context.lifespan_context.dreams,
                 restart_safe=safe,
             ),
         ),

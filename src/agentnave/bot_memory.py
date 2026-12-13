@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from html import escape
 from pathlib import Path, PurePosixPath
-from typing import Literal, NotRequired, TypedDict
+from typing import Literal, NamedTuple, NotRequired, TypedDict
 from uuid import uuid4
 
 from agentnave.bots import (
@@ -36,6 +36,7 @@ from agentnave.store import write_file
 from agentnave.transport.sections import MemoryProposal
 
 DEFAULT_RECALL_LIMIT = 20
+ASSETS_LOCK_KEY = "assets"
 
 _SCOPE_KEY = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _FACT = re.compile(r"- \[(\d{4}-\d{2}-\d{2})\] \[(f-[0-9a-f]{8})\] (.+)")
@@ -47,6 +48,16 @@ _EXPLICIT_SECRET = re.compile(
     re.I,
 )
 _CARD = re.compile(r"(?<!\d)(?:[0-9][ -]?){12,18}[0-9](?!\d)")
+
+
+class BotMemoryScope(NamedTuple):
+    """What a specialist run may recall: its home, optional general memory, and under bots.json
+    v3 (scoped) the one project it was bound to (ADR-0153)."""
+
+    private: Path
+    general: Path | None
+    scoped: bool = False
+    project: str | None = None
 
 
 @dataclass
@@ -61,7 +72,9 @@ class MemoryApplyResult:
 
 
 class RecalledMemory(TypedDict):
-    scope: Literal["private", "general"]
+    # private: a legacy home's own facts; method/project/legacy: a v3 home's verified methods,
+    # this task's project, and unscoped legacy facts kept for lookup (ADR-0153).
+    scope: Literal["private", "general", "method", "project", "legacy"]
     date: str
     text: str
     fact_id: NotRequired[str]
@@ -150,6 +163,60 @@ def bot_memory_lock(
     # Keep the lock file in place so concurrent writers always lock the same inode.
     with handle:
         yield
+
+
+def _current_home(bot: BotConfig, data_root: Path) -> None:
+    """A v3 write must still match the committed bots.json: same version and root, so a root
+    switch committed by the tray is never written through the old path."""
+    from agentnave.bot_roots import UPGRADE_HINT, BotAssetsBlocked, verify_bot_home
+    from agentnave.bots import read_bots
+
+    try:
+        document = read_bots(data_root)
+    except ValueError as exc:
+        raise BotAssetsBlocked(str(exc)) from exc
+    current = next(
+        (item for item in (document.bots if document else ()) if item.id == bot.id), None
+    )
+    if current is None:
+        raise BotAssetsBlocked(f"Specialist {bot.id!r} is no longer registered in bots.json")
+    if current.bots_version < 3:
+        raise BotAssetsBlocked(f"bots.json 已回到 v{current.bots_version}；{UPGRADE_HINT}")
+    if current.bots_root() != bot.bots_root():
+        raise BotAssetsBlocked(
+            f"员工根目录已切换为 {current.bots_root()}；本次写入已放弃，请重新开始任务。"
+        )
+    verify_bot_home(current, data_root)
+
+
+@contextmanager
+def bot_assets_fence(data_root: Path, bot: BotConfig | None = None) -> Generator[None]:
+    """Hold the shared specialist-assets lock while writing. The tray takes the same lock file
+    (`<data_root>/locks/bots/assets.lock`) after creating bots-migration.json, so a write either
+    finished before the marker or sees it here; v3 writes also re-check the committed root."""
+    from agentnave.bot_roots import ensure_no_bots_migration
+
+    with bot_memory_lock(ASSETS_LOCK_KEY, data_root):
+        ensure_no_bots_migration(data_root, action="写入员工资产")
+        if bot is not None and bot.scoped_memory:
+            _current_home(bot, data_root)
+        yield
+
+
+def record_bot_change(
+    data_root: Path,
+    bot_id: str,
+    *,
+    by: str,
+    file: str,
+    old: str,
+    new: str,
+    now: datetime | None = None,
+) -> None:
+    added, removed = _line_diff(old, new)
+    record_change(
+        data_root, f"bot-{bot_id}", by=by, file=file, added=added, removed=removed, now=now
+    )
 
 
 def profile_fingerprint(target_dir: Path) -> str:
@@ -368,7 +435,10 @@ def apply_memory_proposals(
         if text := _one_line(cleaned):
             local.append((proposal, text))
     if local:
-        with bot_dir_lock(private, root_data, create=bot.legacy_dir() is None):
+        with (
+            bot_assets_fence(root_data, bot),
+            bot_dir_lock(private, root_data, create=bot.legacy_dir() is None),
+        ):
             edits = _Edits()
             for proposal, text in local:
                 outcome = _edit_private(edits, private, proposal, text, limit, when)
@@ -401,7 +471,10 @@ def save_profile(
     data = _check_profile_size(cleaned, bot.profile_limit_bytes or DEFAULT_PROFILE_LIMIT_BYTES)
     root_data = data_root if data_root is not None else app_data_root()
     private = bot.local_dir()
-    with bot_dir_lock(private, root_data, create=bot.legacy_dir() is None):
+    with (
+        bot_assets_fence(root_data, bot),
+        bot_dir_lock(private, root_data, create=bot.legacy_dir() is None),
+    ):
         if profile_fingerprint(private) != expected_profile_sha:
             raise ValueError("PROFILE.md changed since it was read; reload it and save again.")
         edits = _Edits()
@@ -511,16 +584,42 @@ def _recall_general(root: Path, words: list[str]) -> Iterator[RecalledMemory]:
                 }
 
 
+def _recall_scoped(
+    bot_dir: Path, project: str | None, words: list[str]
+) -> Iterator[RecalledMemory]:
+    from agentnave.bot_projects import recall_scoped
+
+    try:
+        base = bot_dir.absolute()
+        ensure_safe_memory_root(base)
+    except (OSError, ValueError):
+        return
+    for scope, date, item_id, text in recall_scoped(base, project, words):
+        item: RecalledMemory = {"scope": scope, "date": date, "text": text}
+        if item_id.startswith("f-"):
+            item["fact_id"] = item_id
+        yield item
+
+
 def recall_memories(
-    bot_dir: Path, general_root: Path | None, query: str, *, limit: int = DEFAULT_RECALL_LIMIT
+    bot_dir: Path,
+    general_root: Path | None,
+    query: str,
+    *,
+    limit: int = DEFAULT_RECALL_LIMIT,
+    scoped: bool = False,
+    project: str | None = None,
 ) -> list[RecalledMemory]:
     """This Bot's private log facts and, with general_root, general memory lines (each with
-    the file it came from), newest first."""
+    the file it came from), newest first. scoped (bots.json v3) searches verified methods, the
+    given project's observations only, and legacy unscoped facts, each labelled (ADR-0153)."""
     words = query.casefold().split()
     if not words or limit < 1:
         return []
     found: list[RecalledMemory] = []
-    sources = [_recall_private(bot_dir, words)]
+    sources = [
+        _recall_scoped(bot_dir, project, words) if scoped else _recall_private(bot_dir, words)
+    ]
     if general_root is not None:
         sources.append(_recall_general(general_root, words))
     for source in sources:

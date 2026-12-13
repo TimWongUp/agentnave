@@ -1119,6 +1119,10 @@ All checks passed!
         return { ok: true, invocation_id: "mock-import" };
       }
       if (path === "/app/bots/memory/dismiss-import") return { ok: true };
+      if (path === "/app/bots/root") {
+        mockBotsRoot = body.target;
+        return { ok: true, root: mockBotsRoot, bots_version: 3 };
+      }
       throw Object.assign(new Error("404"), { status: 404 });
     })();
     keepBots();
@@ -1440,9 +1444,14 @@ All checks passed!
   });
   let mockRetentionDays = null;
   let mockMemory = { root: null, apps: { claude: true, grok: true, codex: true } };
+  let mockBotsRoot = "/Users/preview/.agentnave-bots";
   const memoryView = () => ({
     root: mockMemory.root || "/Users/preview/.agentnave-memory",
     configured_root: mockMemory.root,
+    bots_root: mockBotsRoot,
+    bots_version: 3,
+    bots_error: null,
+    bots_migration: null,
     apps: structuredClone(mockMemory.apps),
     bosses: [
       { keys: ["claude", "grok"], labels: ["Claude", "Grok"], ids: ["claude", "grok"], mark: "claude", enabled: mockMemory.apps.claude !== false },
@@ -1653,6 +1662,16 @@ All checks passed!
       return { provider, models: (mockDecisionModels[provider] || []).map((id) => ({ id, name: id })) };
     }
     if (path === "/app/memory") return memoryView();
+    if (path === "/app/memory/dream") return {
+      schedule: { version: 1, enabled: true, time: "23:30", seat: "review-1", prefilter: false },
+      seats: [{ id: "review-1", label: "评审 (review-1)", provider: "claude", model: "claude-sonnet-5-5" }],
+      running: false,
+      error: null,
+      last: { day: "2026-12-13", trigger: "auto", state: "finished", error: null, items: [
+        { bot: null, scope: "general", status: "completed", summary: "改了 3 行，见梦境日记" },
+        { bot: "video", scope: "p-1", status: "skipped", summary: "没有新的可核实材料" },
+      ] },
+    };
     if (path === "/app/memory/l0") return { root: mockMemory.root || "/Users/preview/.agentnave-memory", text: "# 身份\n- [stated] Tim，无机检测工程师\n\n# 偏好\n- [stated] 默认使用中文回复\n- [stated] 回复先给结论" };
     if (path === "/app/settings") return { settings: { version: 1, max_running: 8, history_retention_days: mockRetentionDays, account_concurrency: {}, scorer: { default_source: null, allowed_dirs: [] }, memory: structuredClone(mockMemory) } };
     if (path === "/app/preferences") return preferencesView();

@@ -268,3 +268,78 @@ test("memory-settings renders conservative warnings for unowned legacy clean-acc
   assert.equal(warns.length, 1);
   assert.match(warns[0].children[0].textContent, /未自动撤销/);
 });
+
+test("memory-settings keeps general memory and specialist roots apart and switches specialists via the tray", async () => {
+  const root = h("div"), notice = h("div"), pane = h("section");
+  const posts = [];
+  let state = {
+    root: "/Users/me/.agentnave-memory",
+    configured_root: null,
+    bots_root: "/Users/me/.agentnave-bots",
+    bots_version: 2,
+    bots_error: null,
+    bots_migration: null,
+    apps: {},
+    bosses: [],
+    error: null,
+    memory_error: null,
+  };
+  let switchErr = null;
+  const context = vm.createContext({
+    AN: {
+      h,
+      $: (id) => (id === "memory-settings" ? root : id === "notice" ? notice : id === "pane-memory" ? pane : null),
+      L: (zh) => zh,
+      load: async () => structuredClone(state),
+      post: async (path, body) => {
+        posts.push({ path, body });
+        if (path === "/app/memory/pick") return { path: "/Volumes/disk/specialists" };
+        if (path === "/app/bots/root") {
+          if (switchErr) throw new Error(switchErr);
+          state = { ...state, bots_root: body.target, bots_version: 3 };
+          return { ok: true, root: body.target };
+        }
+        return {};
+      },
+    },
+    document: { hidden: false, addEventListener() {} },
+    addEventListener() {},
+    window: {},
+  });
+  vm.runInContext(readFileSync(`${__dirname}/../memory-settings.js`, "utf8"), context);
+  await context.window.AgentNaveMemorySettings.load();
+
+  const label = (id) => root.findAll((n) => n.attrs.id === id)[0].textContent;
+  const code = (id) => root.findAll((n) => n.tagName === "CODE" && n.attrs.id === id)[0].textContent;
+  const button = (id) => root.findAll((n) => n.tagName === "BUTTON" && n.attrs.id === id)[0];
+  const notes = () => root.findAll((n) => n.className.includes("specialist-root-note"));
+  assert.equal(label("memory-root-label"), "通用记忆");
+  assert.equal(label("specialist-root-label"), "专业员工");
+  assert.equal(code("memory-root-path"), "/Users/me/.agentnave-memory");
+  assert.equal(code("specialist-root-path"), "/Users/me/.agentnave-bots");
+  // An old-format file says the tray completes the upgrade.
+  assert.equal(notes().length, 1);
+  assert.match(notes()[0].children[0].textContent, /托盘完成升级/);
+
+  await button("specialist-relocate").listeners.click[0]();
+  await new Promise(setImmediate);
+  assert.deepEqual(posts.map((p) => p.path), ["/app/memory/pick", "/app/bots/root"]);
+  assert.deepEqual(JSON.parse(JSON.stringify(posts[1].body)), { target: "/Volumes/disk/specialists" });
+  assert.equal(code("specialist-root-path"), "/Volumes/disk/specialists");
+  assert.equal(code("memory-root-path"), "/Users/me/.agentnave-memory");
+  assert.equal(notes().length, 0);
+
+  // A refused switch keeps the shown root and reports why.
+  switchErr = "员工根目录不能与通用记忆根相同或互相包含";
+  await button("specialist-relocate").listeners.click[0]();
+  await new Promise(setImmediate);
+  assert.equal(notice.textContent, switchErr);
+  assert.equal(code("specialist-root-path"), "/Volumes/disk/specialists");
+
+  // An unfinished move disables the switch and shows the tray's verdict.
+  state = { ...state, bots_migration: "专业员工根目录正在迁移或上次迁移未核验完成" };
+  await context.window.AgentNaveMemorySettings.load();
+  assert.equal(button("specialist-relocate").disabled, true);
+  assert.equal(button("memory-relocate").disabled, false);
+  assert.match(notes()[0].children[0].textContent, /未核验完成/);
+});

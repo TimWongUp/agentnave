@@ -22,6 +22,7 @@ from agentnave import (
     relay,
     update_guard,
 )
+from agentnave.bot_memory import BotMemoryScope
 from agentnave.mcp_dispatch import StartTask
 
 
@@ -216,6 +217,7 @@ async def test_list_invocations_reports_structured_blockers() -> None:
         retention=SimpleNamespace(restart_safe=lambda: True),
         wait_tasks=SimpleNamespace(restart_safe=lambda: True),
         scores=SimpleNamespace(restart_safe=lambda: False),
+        dreams=SimpleNamespace(restart_safe=lambda: False),
     )
     ctx = cast(Any, SimpleNamespace(request_context=SimpleNamespace(lifespan_context=lifespan)))
     payload = await mcp_tasks.list_invocations(ctx=ctx)
@@ -229,6 +231,7 @@ async def test_list_invocations_reports_structured_blockers() -> None:
         "unread_result",
         "pending_review",
         "score_task",
+        "dream_run",
     }
 
 
@@ -390,9 +393,9 @@ async def test_guard_blocks_save_profile_while_allowing_memory_reads(
     )
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(data_dir))
 
-    def _bot_memory_dirs(cfg: Any, include_general: bool = True) -> tuple[Path, None]:
+    def _bot_memory_dirs(cfg: Any, include_general: bool = True) -> BotMemoryScope:
         _ = include_general
-        return cfg.local_dir(), None
+        return BotMemoryScope(cfg.local_dir(), None)
 
     conversations = SimpleNamespace(
         root=data_dir,
