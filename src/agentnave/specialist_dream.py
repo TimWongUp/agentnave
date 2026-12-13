@@ -17,6 +17,7 @@ Invariants:
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import importlib
 import json
@@ -217,6 +218,7 @@ class _PromoteOp:
     text: str
     sources: tuple[tuple[str, str], ...]
     evidence: str
+    applicability: str
     replaces_method_id: str | None
 
 
@@ -574,11 +576,13 @@ def _history_has_entry(
 
 def _line_diff(old: str, new: str) -> tuple[list[str], list[str]]:
     old_lines, new_lines = old.splitlines(), new.splitlines()
-    old_set, new_set = set(old_lines), set(new_lines)
-    return (
-        [line for line in new_lines if line not in old_set],
-        [line for line in old_lines if line not in new_set],
-    )
+    added: list[str] = []
+    removed: list[str] = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old_lines, new_lines).get_opcodes():
+        if tag != "equal":
+            removed.extend(old_lines[i1:i2])
+            added.extend(new_lines[j1:j2])
+    return added, removed
 
 
 def _mark_consumed(
@@ -812,6 +816,14 @@ def _validate_promote(
     applicability = item.get("applicability")
     if not isinstance(applicability, str) or not _one_line(applicability):
         return "missing_applicability"
+    cleaned_app, app_blocked = sanitize_memory_text(applicability)
+    if app_blocked:
+        return "secret_detected"
+    app_line = _one_line(cleaned_app)
+    if not app_line:
+        return "missing_applicability"
+    if _contains_project_leak(app_line, ctx.projects):
+        return "project_leak_detected"
     raw_text = item.get("text")
     if not isinstance(raw_text, str):
         return "empty_method_text"
@@ -837,7 +849,9 @@ def _validate_promote(
             return "conflicting_method_edit"
         ctx.touched_methods.add(replaces_raw)
         replaces_id = replaces_raw
-    out.append(_PromoteOp(line, tuple((s, f) for s, f, _ in sources), evidence, replaces_id))
+    out.append(
+        _PromoteOp(line, tuple((s, f) for s, f, _ in sources), evidence, app_line, replaces_id)
+    )
     return None
 
 
@@ -913,49 +927,60 @@ def _validate_proposals(
     return promotes, retracts, kept_in_log, rejected
 
 
+def _format_method_text(text: str, applicability: str) -> str:
+    if applicability.casefold() in text.casefold():
+        return text
+    return f"{text}（适用：{applicability}）"
+
+
 def _apply_method_ops(
     old_text: str, promotes: Sequence[_PromoteOp], retracts: Sequence[_RetractOp], when: datetime
 ) -> tuple[str, int, int, int, int]:
     retract_ids = {op.method_id for op in retracts}
-    remove_ids = retract_ids | {
-        op.replaces_method_id for op in promotes if op.replaces_method_id is not None
-    }
-    kept_rows: list[str] = []
+    surviving_rows: list[tuple[str | None, str]] = []
     retracted_count = 0
-    replaced_ids: set[str] = set()
     for row in old_text.splitlines(keepends=True):
         match = _METHOD_LINE.fullmatch(row.rstrip("\r\n"))
-        if match and match[2] in remove_ids:
-            if match[2] in retract_ids:
-                retracted_count += 1
-            else:
-                replaced_ids.add(match[2])
+        if match and match[2] in retract_ids:
+            retracted_count += 1
             continue
-        kept_rows.append(row)
+        surviving_rows.append((match[2] if match else None, row))
 
-    new_text = "".join(kept_rows)
-    existing_norm = {
-        _one_line(m[5]).casefold()
-        for row in new_text.splitlines()
-        if (m := _METHOD_LINE.fullmatch(row.rstrip("\r")))
-    }
+    existing_by_id: dict[str, str] = {}
+    for mid, row in surviving_rows:
+        if mid is not None and (m := _METHOD_LINE.fullmatch(row.rstrip("\r\n"))):
+            existing_by_id[mid] = _one_line(m[5]).casefold()
+
+    replaced_ids: set[str] = set()
+    added_lines: list[str] = []
+    added_norms: set[str] = set()
     promoted_count = replaced_count = duplicates_count = 0
     for op in promotes:
-        norm = op.text.casefold()
-        if norm in existing_norm:
+        full_text = _format_method_text(op.text, op.applicability)
+        norm = full_text.casefold()
+        other_existing = {
+            val for mid, val in existing_by_id.items() if mid != op.replaces_method_id
+        }
+        if norm in other_existing or norm in added_norms:
             duplicates_count += 1
             continue
-        existing_norm.add(norm)
-        refs = ",".join(f"{s}/{f}" for s, f in op.sources)
-        line = (
-            f"- [{when.date().isoformat()}] [m-{uuid4().hex[:8]}] "
-            f"[from:{refs}] [evidence:{op.evidence}] {op.text}\n"
-        )
-        new_text += ("\n" if new_text and not new_text.endswith("\n") else "") + line
-        if op.replaces_method_id in replaced_ids:
+        added_norms.add(norm)
+        if op.replaces_method_id is not None and op.replaces_method_id in existing_by_id:
+            replaced_ids.add(op.replaces_method_id)
+            del existing_by_id[op.replaces_method_id]
             replaced_count += 1
         else:
             promoted_count += 1
+        refs = ",".join(f"{s}/{f}" for s, f in op.sources)
+        added_lines.append(
+            f"- [{when.date().isoformat()}] [m-{uuid4().hex[:8]}] "
+            f"[from:{refs}] [evidence:{op.evidence}] {full_text}\n"
+        )
+
+    kept_rows = [row for mid, row in surviving_rows if mid not in replaced_ids]
+    new_text = "".join(kept_rows)
+    for line in added_lines:
+        new_text += ("\n" if new_text and not new_text.endswith("\n") else "") + line
     return new_text, promoted_count, retracted_count, replaced_count, duplicates_count
 
 

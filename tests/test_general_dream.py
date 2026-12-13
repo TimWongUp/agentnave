@@ -336,3 +336,41 @@ def test_pages_skip_links_and_hidden_directories(data: Path, memory: Path) -> No
     pages = page_sizes(memory)
     assert "escape.md" not in {page.path for page in pages}
     assert not any(page.path.startswith(".trash") for page in pages)
+
+
+def test_undated_stated_and_downgrade_to_observed_are_conflicts(data: Path, memory: Path) -> None:
+    (memory / "preferences.md").write_text(
+        "---\ndescription: 偏好\n---\n"
+        "- [stated] 无日期原话偏好\n"
+        "- [stated] Tim 喜欢短回复 [2026-11-28]\n",
+        encoding="utf-8",
+    )
+    plan = _plan(data, memory, [_source()])
+    assert "- [observed] 内容（来源：<id>） [YYYY-MM-DD]" in plan.prompt
+    # Downgrade dated [stated] to [observed] and delete undated [stated].
+    (memory / "preferences.md").write_text(
+        "---\ndescription: 偏好\n---\n- [observed] Tim 喜欢短回复 [2026-12-14]\n",
+        encoding="utf-8",
+    )
+    res = finish(plan, now=WHEN)
+    assert res.status == "conflict"
+    assert "preferences.md: 无日期原话偏好" in res.stated_conflicts
+    assert "preferences.md: Tim 喜欢短回复" in res.stated_conflicts
+
+
+def test_oversized_split_moving_stated_to_subpage_completes(data: Path, memory: Path) -> None:
+    big = "- [observed] 事项\n" * 700
+    (memory / "life.md").write_text(
+        f"---\ndescription: 生活\n---\n- [stated] 重要生活习惯 [2026-11-28]\n{big}",
+        encoding="utf-8",
+    )
+    plan = _plan(data, memory, [_source()])
+    (memory / "life" / "习惯.md").write_text(
+        "- [stated] 重要生活习惯 [2026-11-28]\n", encoding="utf-8"
+    )
+    (memory / "life.md").write_text(
+        "---\ndescription: 生活\n---\n- 子页见 life/习惯.md\n", encoding="utf-8"
+    )
+    res = finish(plan, now=WHEN)
+    assert res.status == "completed"
+    assert res.stated_conflicts == ()

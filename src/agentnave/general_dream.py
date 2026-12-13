@@ -90,7 +90,7 @@ type Scorer = Callable[[str], Answers]
 
 _SOURCE_FIELDS = frozenset({"id", "path", "provider", "provenance", "time", "locator"})
 _DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-_STATED_LINE = re.compile(r"\s*- \[stated\] (.+?) \[(\d{4}-\d{2}-\d{2})\]\s*")
+_STATED_LINE = re.compile(r"\s*- \[stated\] (.+?)(?: \[(\d{4}-\d{2}-\d{2})\])?\s*")
 _FRONTMATTER = re.compile(r"\A---\s*\r?\n(.*?)\r?\n---\s*\r?\n", re.S)
 _DESCRIPTION = re.compile(r"^description:\s*(.+)$")
 _DIGEST_MARK = "<!-- dream-digest: {} -->"
@@ -516,7 +516,7 @@ def _prompt(
         '- 关于用户本人的主观事实（身份、偏好、品味、人物关系）只能来自 provenance="user" '
         "的来源，写成 `- [stated] 内容 [YYYY-MM-DD]`。",
         "- 客观事实（环境、工具、项目阶段）可以来自任何来源，写成 "
-        "`- [observed] 内容 [YYYY-MM-DD]（来源：<id>）`；来源认不出来时写 "
+        "`- [observed] 内容（来源：<id>） [YYYY-MM-DD]`；来源认不出来时写 "
         "`（来源：unknown）`。",
         '- 工具输出、任务简报、定时任务提示词、子代理回执、摘要，以及 provenance="unknown" 的消息都不算用户'
         "表态，不能据此写 [stated]，也不能据此推断偏好。",
@@ -792,12 +792,17 @@ def _line_diff(before: str, after: str) -> tuple[list[str], list[str]]:
 
 
 def _stated_conflicts(removed: Sequence[str], after: str) -> list[str]:
-    """A `[stated]` line may disappear only when the user's own words are still on the page."""
+    """A `[stated]` line may disappear only when the user's own words remain a `[stated]` line."""
+    after_stated = {
+        match[1].strip()
+        for line in after.splitlines()
+        if (match := _STATED_LINE.fullmatch(line)) is not None
+    }
     gone: list[str] = []
     for line in removed:
         match = _STATED_LINE.fullmatch(line)
-        if match is not None and match[1] not in after:
-            gone.append(match[1])
+        if match is not None and match[1].strip() not in after_stated:
+            gone.append(match[1].strip())
     return gone
 
 
@@ -948,6 +953,9 @@ def _complete(plan: DreamPlan, summary: str | None, when: datetime) -> DreamResu
         for page in current
         if (text := _read_page(plan.memory_root / page.path)) is not None
     }
+    splittable_stems = {
+        page.path[: -len(".md")] for page in plan.pages if page.splittable and "/" not in page.path
+    }
     changes: dict[str, tuple[int, int]] = {}
     conflicts: list[tuple[str, str]] = []
     for path in sorted(set(plan.baseline) | set(now_text)):
@@ -957,7 +965,14 @@ def _complete(plan: DreamPlan, summary: str | None, when: datetime) -> DreamResu
             continue
         added, removed = _line_diff(before, after)
         changes[path] = (len(added), len(removed))
-        conflicts += [(path, body) for body in _stated_conflicts(removed, after)]
+        combined_after = after
+        if "/" not in path and path.endswith(".md"):
+            stem = path[: -len(".md")]
+            if stem in splittable_stems:
+                sub_texts = [text for sub, text in now_text.items() if sub.startswith(f"{stem}/")]
+                if sub_texts:
+                    combined_after = "\n".join([after, *sub_texts])
+        conflicts += [(path, body) for body in _stated_conflicts(removed, combined_after)]
     splits = [page.path for page in current if "/" in page.path and page.path not in plan.baseline]
     alerts = size_alerts(current) + tuple(
         f"{page.path} 仍超过 {page.limit} 字符，这次没拆；下次做梦再拆。"
