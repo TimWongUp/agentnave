@@ -442,7 +442,7 @@ fn memory_overview_and_recall_read_the_bots_own_memory() {
     let matches = recall["matches"].as_array().unwrap();
     assert_eq!(matches.len(), 1);
     assert_eq!(matches[0]["fact_id"], "f-00000005");
-    assert!(matches[0].get("scope").is_none());
+    assert_eq!(matches[0]["scope"], "legacy");
     let rust = store::recall_local(&root, &home, "memo", "RUST", 10).unwrap();
     assert_eq!(rust.len(), 1);
 }
@@ -3289,4 +3289,139 @@ fn phase3_skill_picker_and_relink_routes_validate_roots_files_and_escapes() {
         super::skills::clean_root_string(r"C:\Users\tim\skills\"),
         r"C:\Users\tim\skills"
     );
+}
+
+#[test]
+fn phase4_v3_validation_and_scoped_memory_overview_and_recall() {
+    use sha2::{Digest, Sha256};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    let bots_root = home.join(".agentnave-bots");
+
+    // C2: v3 rejects `"dir": null` just like the Python service.
+    let v3_null_dir = json!({
+        "version": 3,
+        "root": bots_root,
+        "bots": [{
+            "id": "alpha",
+            "description": "a",
+            "dir": null
+        }]
+    })
+    .to_string();
+    let err = super::validate(&v3_null_dir).unwrap_err();
+    assert!(err.contains("dir is not allowed in bots.json v3"), "{err}");
+
+    // C1: v3 overview returns bots_version/methods_sha/methods/projects (no project observations),
+    // and recall returns method + legacy only, never project logs.
+    seed_v3(&root, &home, json!([{"id": "alpha", "description": "a"}]));
+    let bot_dir = bots_root.join("alpha");
+    fs::create_dir_all(bot_dir.join("logs")).unwrap();
+    let methods_body =
+        "- [2026-12-20] [m-1234abcd] [from:p-a/f-1] [evidence:pr-9] Use rust fmt before push\n";
+    fs::write(bot_dir.join("methods.md"), methods_body).unwrap();
+    fs::write(
+        bot_dir.join("logs/2026-12.md"),
+        "- [2026-12-10] [f-00000001] Legacy rust note\n",
+    )
+    .unwrap();
+    let identity = "/repo/.git";
+    let key = format!(
+        "p-{}",
+        &format!("{:x}", Sha256::digest(identity.as_bytes()))[..24]
+    );
+    fs::create_dir_all(bot_dir.join("projects").join(&key).join("logs")).unwrap();
+    fs::write(
+        bot_dir.join("projects").join(&key).join("PROJECT.json"),
+        json!({"identity": identity, "root": "/repo"}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        bot_dir.join("projects").join(&key).join("logs/2026-12.md"),
+        "- [2026-12-25] [f-99999999] [src:task] Secret project rust observation\n",
+    )
+    .unwrap();
+    // Mismatched project key is ignored.
+    let bogus_key = "p-000000000000000000000000";
+    fs::create_dir_all(bot_dir.join("projects").join(bogus_key)).unwrap();
+    fs::write(
+        bot_dir
+            .join("projects")
+            .join(bogus_key)
+            .join("PROJECT.json"),
+        json!({"identity": "/other/.git", "root": "/other"}).to_string(),
+    )
+    .unwrap();
+
+    let overview = store::read_memory_overview(&root, &home, "alpha").unwrap();
+    assert_eq!(overview["bots_version"], 3);
+    assert_eq!(
+        overview["methods_sha"],
+        format!("{:x}", Sha256::digest(methods_body.as_bytes()))
+    );
+    let methods = overview["methods"].as_array().unwrap();
+    assert_eq!(methods.len(), 1);
+    assert_eq!(methods[0]["method_id"], "m-1234abcd");
+    assert_eq!(methods[0]["sources"], json!(["p-a/f-1"]));
+    assert_eq!(methods[0]["evidence"], "pr-9");
+    let projects = overview["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 1);
+    assert_eq!(
+        projects[0],
+        json!({"key": key, "identity": identity, "root": "/repo"})
+    );
+    assert!(
+        !overview
+            .to_string()
+            .contains("Secret project rust observation")
+    );
+
+    let hits = store::recall_local(&root, &home, "alpha", "rust", 10).unwrap();
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0]["scope"], "method");
+    assert_eq!(hits[0]["date"], "2026-12-20");
+    assert!(hits[0].get("fact_id").is_none());
+    assert_eq!(hits[1]["scope"], "legacy");
+    assert_eq!(hits[1]["date"], "2026-12-10");
+    assert_eq!(hits[1]["fact_id"], "f-00000001");
+
+    // v3 read paths refuse when the specialist root overlaps the general memory root.
+    fs::write(
+        root.join("settings.json"),
+        json!({"version": 1, "memory": {"root": bots_root, "apps": {}}}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        store::read_memory_overview(&root, &home, "alpha")
+            .unwrap_err()
+            .status,
+        409
+    );
+    assert_eq!(
+        store::recall_local(&root, &home, "alpha", "rust", 10)
+            .unwrap_err()
+            .status,
+        409
+    );
+
+    // v2 recall uses `"private"` scope and overview omits v3-only fields.
+    fs::remove_file(root.join("settings.json")).unwrap();
+    fs::write(
+        root.join("bots.json"),
+        json!({
+            "version": 2,
+            "bots": [{"id": "alpha", "description": "a", "dir": bot_dir}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let v2_overview = store::read_memory_overview(&root, &home, "alpha").unwrap();
+    assert_eq!(v2_overview["bots_version"], 2);
+    assert!(v2_overview.get("methods").is_none() && v2_overview.get("projects").is_none());
+    let v2_hits = store::recall_local(&root, &home, "alpha", "rust", 10).unwrap();
+    assert_eq!(v2_hits.len(), 1);
+    assert_eq!(v2_hits[0]["scope"], "private");
+    assert_eq!(v2_hits[0]["fact_id"], "f-00000001");
 }
