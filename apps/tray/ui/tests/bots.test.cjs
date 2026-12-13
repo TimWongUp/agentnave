@@ -615,7 +615,7 @@ test("phase 6 onboarding path: fresh install hides technical fields, routes stra
   let savedBots = [];
   const jumped = [];
   const page = await settings({
-    "/app/bots": () => botsView({ clean_accounts: [], bots: savedBots }),
+    "/app/bots": () => botsView({ bots_version: 1, clean_accounts: [], bots: savedBots }),
     "/app/bots/save": (body) => {
       savedBots = [...savedBots, {
         id: body.id, name: body.name || body.id, description: body.description,
@@ -626,6 +626,9 @@ test("phase 6 onboarding path: fresh install hides technical fields, routes stra
       return { ok: true };
     },
   });
+  // Fresh install (no bots.json -> bots_version: 1, bots: []) must not warn about old format.
+  assert.equal(page.$(".bot-upgrade-note"), null);
+
   // Wire installed clean-capable clients and direct jump hook (as in full Settings page).
   page.context.AN.settings.cleanProviders = ["claude", "codex"];
   page.context.AN.settings.detected = { claude: { installed: true }, codex: { installed: true } };
@@ -642,10 +645,15 @@ test("phase 6 onboarding path: fresh install hides technical fields, routes stra
   assert.ok(advanced.querySelector("[name=id]"));
   assert.ok(advanced.querySelector("[name=dir]"));
 
-  page.$("dialog [name=name]").type("视频剪辑师");
+  // Typing only responsibility without a name surfaces a visible required-name hint.
   page.$("dialog [name=description]").type("剪辑演示视频");
+  assert.equal(page.$(".bot-dialog-ok").disabled, true);
+  assert.equal(page.$("dialog .bot-name-error").hidden, false);
+
+  page.$("dialog [name=name]").type("视频剪辑师");
   assert.equal(page.$("dialog [name=id]").value, "specialist");
   assert.equal(page.$(".bot-dialog-ok").disabled, false);
+  assert.equal(page.$("dialog .bot-name-error").hidden, true);
 
   // Expert can still customize ID inside Advanced and sees inline validation on reserved IDs.
   page.$("dialog [name=id]").type("steward");
@@ -746,13 +754,17 @@ test("phase 6 specialist root upgrade notice and migration block do not duplicat
   assert.equal(page.$('.bot-card[data-bot="designer"] .bot-edit').disabled, false);
   assert.equal(page.$('.bot-card[data-bot="designer"] .bot-relink-open').disabled, false);
 
-  // Active migration replaces the upgrade note (no duplicate) and disables write controls.
+  // Active migration replaces the upgrade note (no duplicate) and disables all write controls including memory profile/import.
   state = { ...state, bots_migration: "专业员工根目录正在迁移，暂不可修改" };
   await page.api.load();
+  await page.click('[data-target="designer"]');
   assert.equal(page.$(".bot-upgrade-note"), null);
   assert.match(page.$(".bot-migration-alert").textContent, /正在迁移/);
   assert.equal(page.$(".bot-new").disabled, true);
   assert.equal(page.$('.bot-card[data-bot="designer"] .bot-edit').disabled, true);
   assert.equal(page.$('.bot-card[data-bot="designer"] .bot-delete').disabled, true);
   assert.equal(page.$('.bot-card[data-bot="designer"] .bot-relink-open').disabled, true);
+  assert.equal(page.$(".bot-profile").readOnly, true);
+  assert.equal(page.$(".bot-save-profile").disabled, true);
+  assert.equal(page.$(".bot-import").disabled, true);
 });

@@ -29,6 +29,7 @@
   const botOf = (id) => data?.bots.find((bot) => bot.id === id);
   const botName = (id) => botOf(id)?.name || id;
   const isSteward = (id) => id === STEWARD;
+  const isMigrationBlocked = () => Boolean(typeof data?.bots_migration === "string" && data.bots_migration);
   const importableBots = () => (data?.bots || []).filter((bot) => !isSteward(bot.id));
   const accountOf = (id) => (id ? data?.clean_accounts.find((account) => account.id === id) : null);
   const installedCleanProviders = () =>
@@ -151,7 +152,7 @@
       toast: h("div.bot-toast", { role: "status", "aria-live": "polite", hidden: true }),
     };
     v.profile.addEventListener("input", () => {
-      if (isSteward(target)) return;
+      if (isSteward(target) || isMigrationBlocked()) return;
       const current = memory?.view;
       if (!current || memory.target !== target) return;
       const sha = drafts.get(target)?.sha ?? current.profile_sha;
@@ -295,10 +296,11 @@
   function render() {
     const errors = [data.bots_error, data.rooms_error].filter(Boolean)
       .map((message) => h("div.s-alert.is-bad", {}, h("div.s-alert-body", {}, message)));
-    const migration = typeof data.bots_migration === "string" && data.bots_migration
+    const migration = isMigrationBlocked()
       ? [h("div.s-alert.is-warn.bot-migration-alert", {}, h("div.s-alert-body", {}, data.bots_migration))]
       : [];
-    const upgradeNote = !data.bots_error && !migration.length && Number.isInteger(data.bots_version) && data.bots_version < 3
+    const hasExistingBots = Array.isArray(data.bots) && data.bots.length > 0;
+    const upgradeNote = !data.bots_error && !migration.length && hasExistingBots && Number.isInteger(data.bots_version) && data.bots_version < 3
       ? [h("div.s-alert.is-warn.bot-upgrade-note", {}, h("div.s-alert-body", {}, L(
         `当前专业员工配置仍是旧格式（v${data.bots_version}）；保存员工或前往「通用记忆」更换目录时将由托盘自动升到 v3，之后旧版应用不能再写入员工经验。`,
         `Specialist settings still use the old format (v${data.bots_version}). Saving a specialist or changing the folder under General memory upgrades to v3; older app versions can no longer write specialist experience afterwards.`,
@@ -389,7 +391,7 @@
       metaParts.push(h("span.is-warn", {}, L("目录缺失", "Folder missing")));
     }
 
-    const migrationBlocked = Boolean(typeof data.bots_migration === "string" && data.bots_migration);
+    const migrationBlocked = isMigrationBlocked();
     const editBtn = iconButton("edit", L("编辑", "Edit"), () => botForm(bot), ".bot-edit");
     const deleteBtn = iconButton("trash", L("删除", "Delete"), () => deleteBot(bot), ".danger.bot-delete");
     editBtn.disabled = migrationBlocked;
@@ -522,7 +524,10 @@
   function botForm(bot, options = {}) {
     const seed = bot || null;
     const taken = new Set(data.bots.map((item) => item.id).filter((id) => id !== bot?.id));
-    const name = input(seed?.name, { name: "name", placeholder: L("例如：视频剪辑师", "e.g. Video Editor") });
+    const name = input(seed?.name, bot
+      ? { name: "name", placeholder: L("例如：视频剪辑师", "e.g. Video Editor") }
+      : { name: "name", required: "", placeholder: L("必填，例如：视频剪辑师", "Required, e.g. Video Editor") });
+    const nameError = h("p.bot-name-error", { role: "alert", hidden: true });
     const id = input(seed?.id, bot ? { name: "id", readonly: "" } : { name: "id" });
     const description = input(seed?.description, { name: "description", maxlength: "200", placeholder: L("一句话说明负责什么工作", "One line describing this specialist's responsibility") });
     const homeOf = (value) => (value ? `${data.bots_root}/${value}` : "");
@@ -711,6 +716,9 @@
       const showIdErr = !bot && idTyped && Boolean(idErr);
       idError.textContent = showIdErr ? idErr : "";
       idError.hidden = !showIdErr;
+      const missingName = !bot && !name.value.trim() && !id.value && Boolean(description.value.trim());
+      nameError.textContent = missingName ? L("请先填写员工名称", "Enter a specialist name first") : "";
+      nameError.hidden = !missingName;
       const valid = idValid && Boolean(description.value.trim());
       if (open) open.ok.disabled = !valid;
     };
@@ -735,6 +743,7 @@
       title: bot ? L("编辑员工", "Edit specialist") : L("新建员工", "New specialist"),
       body: [
         field(L("名称", "Name"), name),
+        nameError,
         field(L("职责", "Responsibility"), description),
         skillsSection,
         h("label.bot-field.is-block", {}, h("span", {}, L("人设", "Persona")), persona),
@@ -860,14 +869,14 @@
       return;
     }
     renderJobs();
-    const readOnly = isSteward(target);
+    const readOnly = isSteward(target) || isMigrationBlocked();
     const text = drafts.get(target)?.text ?? current.profile ?? "";
     if (view.profile.value !== text) view.profile.value = text;
     view.profile.readOnly = readOnly;
     AN.setAttr(view.profile, "readonly", readOnly ? "" : null);
-    view.save.hidden = readOnly;
+    view.save.hidden = isSteward(target);
     renderUsage();
-    view.importer.disabled = !importableBots().length;
+    view.importer.disabled = !importableBots().length || isMigrationBlocked();
     renderFacts();
   }
 
@@ -881,7 +890,7 @@
     view.usage.classList.toggle("over", bytes > limit);
     view.meter.style.cssText = `width:${Math.min(100, limit ? (bytes / limit) * 100 : 0)}%`;
     view.meter.classList.toggle("over", bytes > limit);
-    view.save.disabled = isSteward(target) || !draft || bytes > limit;
+    view.save.disabled = isSteward(target) || isMigrationBlocked() || !draft || bytes > limit;
   }
 
   function renderJobs() {
@@ -910,7 +919,7 @@
 
   function saveProfile() {
     const key = target, draft = drafts.get(key);
-    if (!draft || isSteward(key)) return;
+    if (!draft || isSteward(key) || isMigrationBlocked()) return;
     return write(async () => {
       await AN.post("/app/bots/memory/save-profile", { bot: key, profile: draft.text, expected_profile_sha: draft.sha });
       drafts.delete(key);
@@ -954,7 +963,7 @@
 
   function importForm() {
     const candidates = importableBots();
-    if (!candidates.length) return;
+    if (!candidates.length || isMigrationBlocked()) return;
     const prompt = memory?.view.export_prompt || "";
     const initial = target === GENERAL || isSteward(target) ? "" : target;
     const bot = select(candidates.map((item) => [item.id, item.name || item.id]), initial, { name: "bot" });

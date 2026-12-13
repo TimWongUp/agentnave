@@ -3447,6 +3447,10 @@ test("phase 6 client environment helpers: direct jump selects clean-capable CLI,
   const app = accountCardsEditor(async () => ({ ok: true, json: async () => ({ logged_in: false }) }));
   app.run(`
     globalThis.location = { hash: "#bots" };
+    globalThis.__order = [];
+    let mockTab = "bots";
+    Object.defineProperty(AN.settings, "currentTab", { get: () => mockTab, configurable: true });
+    AN.settings.setTab = (tab) => { globalThis.__order.push("setTab:" + tab); mockTab = tab; };
     detected.claude = { installed: true };
     detected.codex = { installed: true };
     AN.settings.cleanProviders = ["claude", "codex"];
@@ -3455,12 +3459,28 @@ test("phase 6 client environment helpers: direct jump selects clean-capable CLI,
       { id: "c1", provider: "claude", label: "干净 A", dir: "/m/claude/c1", managed: true, kind: "clean", shares: null },
       { id: "c2", provider: "claude", label: "干净 B", dir: "/m/claude/c2", managed: true, kind: "clean", shares: null },
     ];
+    const origReplace = $("cli-cards").replaceChildren.bind($("cli-cards"));
+    $("cli-cards").replaceChildren = (...args) => { globalThis.__order.push("render:" + AN.settings.currentTab); return origReplace(...args); };
     renderCards();
+    globalThis.__order = [];
     AN.settings.openClientEnvironment("codex");
   `);
   await new Promise(setImmediate);
   assert.equal(app.run("selectedMember"), "cli:codex");
   assert.equal(app.run("location.hash"), "members");
+  assert.deepEqual(Array.from(app.run("__order")).slice(0, 2), ["setTab:members", "render:members"]);
+
+  // If the target clean-capable CLI is not installed (falls into missing), pendingCleanFocus clears without leaking.
+  app.run(`
+    let focusedLater = 0;
+    detected.codex = { installed: false };
+    AN.settings.openClientEnvironment("codex");
+    detected.codex = { installed: true };
+    $("cli-cards").querySelector = () => ({ scrollIntoView() { focusedLater += 1; }, querySelector() { return { focus() { focusedLater += 1; } }; } });
+    renderCards();
+    globalThis.__focusedLater = focusedLater;
+  `);
+  assert.equal(app.run("__focusedLater"), 0);
 
   // Switching back to Claude shows same-source ambiguity warning and origin-account reuse hint in add dialog.
   app.run(`

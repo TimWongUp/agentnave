@@ -23,6 +23,9 @@
       selectedMember = `cli:${target}`;
       pendingCleanFocus = target;
     }
+    if (S.currentTab !== "members" && typeof S.setTab === "function") {
+      S.setTab("members");
+    }
     if (location.hash !== "#members") location.hash = "members";
     renderCards();
   }
@@ -487,11 +490,14 @@
 
     container.replaceChildren(cards);
     S.updateControls();
-    if (pendingCleanFocus && selectedItem?.provider === pendingCleanFocus) {
+    if (pendingCleanFocus) {
+      const target = pendingCleanFocus;
       pendingCleanFocus = null;
-      const cleanRow = container.querySelector?.('[data-kind="clean"]');
-      cleanRow?.scrollIntoView?.({ block: "nearest" });
-      cleanRow?.querySelector?.(".accounts-add-btn, .account-item-toggle")?.focus?.({ preventScroll: true });
+      if (selectedItem?.provider === target) {
+        const cleanRow = container.querySelector?.('[data-kind="clean"]');
+        cleanRow?.scrollIntoView?.({ block: "nearest" });
+        cleanRow?.querySelector?.(".accounts-add-btn, .account-item-toggle")?.focus?.({ preventScroll: true });
+      }
     } else if (focusKey) {
       const controls = [...container.querySelectorAll("[data-focus-key]")];
       const replacement = controls.find((control) => control.dataset.focusKey === focusKey)
