@@ -685,26 +685,22 @@ transaction or automatic host configuration update.
 
 ### Upgrading to v1.19.1
 
-v1.19.1 is the one transition release before the old Bot entries are removed. It changes only
-version metadata and upgrade notes; business behavior, workflows and architecture are unchanged,
-and old Bot, steward and room entries remain available for viewing history, replying, collecting
-results and cancelling.
+v1.19.1 starts providing an update preflight in the tray: before replacing the service or App it
+pauses new work and checks in-flight tasks, approvals, queues, unread results, embedded terminals
+and live host connections under the current data root; unsettled work defers the update with
+wrap-up steps. Old Bot, steward and room entries remain available.
 
-Finish or cancel in-flight work in the old build first: answer pending approvals and questions,
-collect unread results, drain queued messages and close embedded terminals. The App's update
-preflight then pauses new work and checks those items plus live host connections under the current
-data root; it defers the update and lists what to wrap up when anything is unsettled. Builds before
-v1.19.1 have no preflight (the first upgrade to this version still runs the old updater), and a
-cross-version install, a skipped version or a force quit can still interrupt tasks and lose
-unsaved output. The preflight covers only managed processes and connections under the current data
-root; another `AGENTNAVE_DATA_DIR`, unmanaged processes and manual cross-version installs are not
-scanned, so wrap them up by hand. If the App install fails after the service replacement,
-protection stays active across restarts and the update can be retried until both sides match.
-
-After upgrading, reconnect the host's AgentNave MCP when the App prompts; reconnecting ends tasks
-running on that connection, so finish them first. Restart the host if the connection still uses the
-old service. A manual installation reinstalls the runtime and Skills from `@v1.19.1` and reconnects
-MCP; the Skill content is unchanged from v1.19.0.
+The first tray upgrade from v1.19.0 or an older build still runs the old updater, which has no
+preflight: finish or cancel in-flight work, answer approvals and questions, collect unread
+results, drain queues and close embedded terminals first. The preflight covers only tray updates
+and managed processes and connections under the current data root; manual installs, another
+`AGENTNAVE_DATA_DIR`, unmanaged processes, a skipped version and a force quit are not covered and
+can still interrupt tasks or lose unsaved output. A failed App install after the service
+replacement leaves the tray paused with a retry prompt, but does not restore interrupted tasks or
+unsaved output. Reconnect the host's AgentNave MCP after upgrading (reconnecting ends tasks running
+on that connection); a manual installation reinstalls the runtime and Skills from `@v1.19.1` and
+then reconnects MCP. Upgrading from a version before v1.19.0 still requires the
+[v1.19.0 upgrade notes](releases/v1.19.0.md), including their database and configuration steps.
 
 ### Upgrading to v1.19.0
 
