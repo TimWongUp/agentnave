@@ -5,7 +5,7 @@
 
 mod guard;
 mod service;
-pub(crate) use guard::Blocker;
+pub(crate) use guard::{Blocker, is_service_upgraded};
 pub(crate) use service::*;
 pub use service::{copy_service_command, service_command};
 
@@ -582,9 +582,10 @@ fn install(app: &AppHandle, mut update: Update) {
                     return;
                 }
             };
-        let _heartbeat = guard::GuardHeartbeat::start(data_root.clone());
+        let mut heartbeat = guard::GuardHeartbeat::start(data_root.clone());
         let blockers = guard::run_preflight(&app, &data_root, guard_state.started_ms).await;
         if !blockers.is_empty() {
+            heartbeat.stop();
             if !was_upgraded {
                 guard::clear(&data_root);
             }
@@ -647,6 +648,7 @@ fn install(app: &AppHandle, mut update: Update) {
             })
         }
         .await;
+        heartbeat.stop();
         match outcome {
             Ok(()) => {
                 if let Some(dir) = marker_dir(&app) {
@@ -923,13 +925,14 @@ fn finish_upgrade(app: &AppHandle) {
         let data_root = app.state::<crate::Tray>().reader.root().to_path_buf();
         let replacing = current.is_some();
         let mut was_upgraded = false;
-        let _heartbeat = if replacing {
+        let mut heartbeat = if replacing {
             let (guard_state, prev_upgraded) =
                 guard::enter_preflight(&data_root, INSTALL_VERSION, INSTALL_VERSION)?;
             was_upgraded = prev_upgraded;
-            let hb = guard::GuardHeartbeat::start(data_root.clone());
+            let mut hb = guard::GuardHeartbeat::start(data_root.clone());
             let blockers = guard::preflight(app, &data_root, guard_state.started_ms);
             if !blockers.is_empty() {
+                hb.stop();
                 if !was_upgraded {
                     guard::clear(&data_root);
                 }
@@ -950,6 +953,9 @@ fn finish_upgrade(app: &AppHandle) {
             app.state::<crate::Tray>().reader.refresh_hosts();
             Ok(())
         })();
+        if let Some(hb) = heartbeat.as_mut() {
+            hb.stop();
+        }
         if replacing && !was_upgraded {
             guard::clear(&data_root);
         }

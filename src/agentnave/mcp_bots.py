@@ -699,7 +699,6 @@ async def run_bot_room(
     is_winding_down: bool = False,
     conversation_id: str | None = None,
     wait: bool = False,
-    from_queue: bool = False,
     manager_session_id: ManagerSessionId = None,
     *,
     ctx: Context[Runtime],
@@ -709,10 +708,13 @@ async def run_bot_room(
 
     conversations = _conversations(ctx)
     try:
+        # Tray private channel only: new user sends are blocked by /app/bots/rooms/send during
+        # draining, so allowing draining here lets already-queued room turns settle without adding
+        # a new MCP parameter that older servers would reject under extra="forbid".
         ensure_new_work_allowed(
             conversations.root,
             action="发起 Bot 房间发言",
-            allow_draining=from_queue,
+            allow_draining=True,
         )
     except UpdateGuardError as exc:
         raise ToolError(str(exc)) from exc

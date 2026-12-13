@@ -495,3 +495,29 @@ fn service_classification_epoch_advance_and_symlink_preflight() {
         assert_eq!(blockers[0].kind, "invalid_data_root");
     }
 }
+
+#[test]
+fn heartbeat_concurrency_never_reverts_epoch_upgraded_or_clear() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (g1, _) = guard::enter_preflight(root, "1.20.0", "1.19.0").unwrap();
+    let mut hb =
+        guard::GuardHeartbeat::start_with_interval(root.to_path_buf(), Duration::from_millis(5));
+    thread::sleep(Duration::from_millis(20));
+
+    let epoch2 = guard::advance_epoch(root).unwrap();
+    assert!(epoch2 > g1.started_ms);
+    thread::sleep(Duration::from_millis(20));
+    let after_epoch = guard::read_active(root).unwrap();
+    assert!(after_epoch.started_ms >= epoch2);
+
+    guard::mark_service_upgraded(root, "1.20.0", "1.19.0").unwrap();
+    thread::sleep(Duration::from_millis(20));
+    let after_upgrade = guard::read_active(root).unwrap();
+    assert!(after_upgrade.is_service_upgraded());
+
+    hb.stop();
+    guard::clear(root);
+    thread::sleep(Duration::from_millis(20));
+    assert!(guard::read_active(root).is_none());
+}

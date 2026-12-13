@@ -58,6 +58,8 @@ pub(crate) struct RoomRuntime {
     committed_seats: HashSet<String>,
     #[serde(skip)]
     cancel_pending: bool,
+    #[serde(skip)]
+    cancel_epoch: u64,
 }
 
 impl RoomRuntime {
@@ -74,6 +76,7 @@ impl RoomRuntime {
             committed_seats: HashSet::new(),
             starting: false,
             cancel_pending: false,
+            cancel_epoch: 0,
         }
     }
 }
@@ -486,7 +489,7 @@ pub fn shutdown(app: &AppHandle) {
 }
 
 impl BotRuntime {
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub(crate) fn with_launcher(launcher: PathBuf) -> Self {
         let rt = Self::default();
         *rt.inner
@@ -877,7 +880,6 @@ impl BotRuntime {
             all_members,
             is_winding_down,
             conversation_id.as_deref(),
-            false,
         );
         match started {
             Ok((group_id, round_id, runtime)) => {
@@ -950,6 +952,7 @@ impl BotRuntime {
                 .entry(room_id.to_owned())
                 .or_insert_with(|| RoomRuntime::new(room_id));
             room.queued_messages.clear();
+            room.cancel_epoch = room.cancel_epoch.wrapping_add(1);
             let starting = room.starting;
             if starting && room.active_round_id.is_none() {
                 room.cancel_pending = true;
@@ -1198,7 +1201,6 @@ impl BotRuntimeInner {
         all_members: bool,
         is_winding_down: bool,
         conversation_id: Option<&str>,
-        from_queue: bool,
     ) -> Result<(Option<String>, Option<String>, RoomRuntime), String> {
         let effective_cid = {
             let rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
@@ -1224,9 +1226,6 @@ impl BotRuntimeInner {
                 args.insert("conversation_id".into(), json!(cid));
             }
             args.insert("wait".into(), json!(false));
-            if from_queue {
-                args.insert("from_queue".into(), json!(true));
-            }
             args.insert(
                 "manager_session_id".into(),
                 json!(format!("tray-bot-room:{room_id}")),
@@ -1385,15 +1384,30 @@ impl BotRuntimeInner {
         Ok((group_id, round_id, snapshot))
     }
 
-    fn take_next_queued(&self, room_id: &str) -> Option<(QueuedMessage, Option<String>)> {
+    fn take_next_queued(
+        &self,
+        root: &Path,
+        room_id: &str,
+    ) -> Option<(QueuedMessage, Option<String>, u64)> {
         let mut rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
         let room = rooms.get_mut(room_id)?;
         if room.active_round_id.is_some() || room.starting || room.queued_messages.is_empty() {
             return None;
         }
+        if crate::update::is_service_upgraded(root) {
+            room.last_error = Some(
+                "本机服务已升级但 App 尚未完成更新，已暂停继续发送排队消息；请完成更新或取消队列"
+                    .to_owned(),
+            );
+            return None;
+        }
         room.starting = true;
         room.cancel_pending = false;
-        Some((room.queued_messages.remove(0), room.conversation_id.clone()))
+        Some((
+            room.queued_messages.remove(0),
+            room.conversation_id.clone(),
+            room.cancel_epoch,
+        ))
     }
 
     fn drain_until_running(
@@ -1404,7 +1418,7 @@ impl BotRuntimeInner {
         room_id: &str,
     ) -> Option<String> {
         while !self.stopping.load(Ordering::SeqCst) {
-            let (msg, cid) = self.take_next_queued(room_id)?;
+            let (msg, cid, epoch) = self.take_next_queued(root, room_id)?;
             match self.start_round(
                 root,
                 app_data,
@@ -1415,20 +1429,38 @@ impl BotRuntimeInner {
                 msg.all_members,
                 msg.is_winding_down,
                 cid.as_deref(),
-                true,
             ) {
                 Ok((_, Some(rid), runtime)) if runtime.running => return Some(rid),
                 Ok(_) => {}
-                Err(_) => {
-                    // Put the queued message back at the head so a rejection (e.g. update guard
-                    // or transient error) never drops queued work; stop spinning until retried.
-                    let mut rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
-                    if let Some(room) = rooms.get_mut(room_id)
-                        && !room.cancel_pending
-                    {
-                        room.queued_messages.insert(0, msg);
+                Err(err) => {
+                    let cancelled = {
+                        let rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
+                        rooms
+                            .get(room_id)
+                            .is_some_and(|room| room.cancel_epoch != epoch)
+                    };
+                    if cancelled {
+                        return None;
                     }
-                    return None;
+                    if err.contains("本机服务已升级") {
+                        let mut rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
+                        if let Some(room) = rooms.get_mut(room_id)
+                            && room.cancel_epoch == epoch
+                        {
+                            room.queued_messages.insert(0, msg);
+                        }
+                        return None;
+                    }
+                    // Timeout or disconnect has unknown server outcome: never re-enqueue to avoid
+                    // duplicate execution, and stop draining for now while keeping later queued items.
+                    if err.contains("超时")
+                        || err.contains("连接已断开")
+                        || err.contains("输入通道已关闭")
+                    {
+                        return None;
+                    }
+                    // Permanent error is visible on `room.last_error`; do not re-enqueue so later
+                    // valid queued messages and updates are never wedged.
                 }
             }
         }

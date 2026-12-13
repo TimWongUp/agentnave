@@ -162,6 +162,7 @@ pub fn copy_service_command(app: &AppHandle) {
     let _ = command;
 }
 
+#[allow(dead_code)]
 pub(crate) fn install_service(uv: &Path, dirs: &ToolDirs) -> Result<(), String> {
     install_service_version(uv, dirs, INSTALL_VERSION, None)
 }

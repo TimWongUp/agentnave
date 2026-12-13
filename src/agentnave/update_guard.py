@@ -176,10 +176,10 @@ def ensure_new_work_allowed(
     """Block starting new work while an update guard is active."""
     path = data_root / GUARD_FILENAME
     try:
-        if not data_root.is_symlink() and path.is_symlink():
+        if data_root.is_symlink() or path.is_symlink():
             raise UpdateGuardError(
-                "更新保护文件 update-guard.json 为符号链接，已拒绝越界读取；"
-                "请检查数据目录并移除该符号链接后重试。"
+                "数据目录或更新保护文件 update-guard.json 为符号链接，已拒绝越界读取；"
+                "请将 AGENTNAVE_DATA_DIR 指向真实目录（非符号链接）并检查数据目录后重试。"
             )
     except OSError:
         pass

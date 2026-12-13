@@ -113,8 +113,12 @@ async def test_guard_blocks_new_work_and_preserves_reply_and_cancel_queue(tmp_pa
     with pytest.raises(ToolError, match="暂停启动或续接 Bot"):
         await mcp_bots.start_bot(bot="editor", prompt="hi", cwd=str(tmp_path), ctx=ctx)
 
+    # run_bot_room is tray-private only: draining allows existing queued turns to settle,
+    # while service_upgraded still rejects it.
+    _write_guard(tmp_path, state="service_upgraded", target_version="1.20.0")
     with pytest.raises(ToolError, match="暂停发起 Bot 房间发言"):
         await mcp_bots.run_bot_room(room_id="r1", prompt="hi", ctx=ctx)
+    _write_guard(tmp_path, state="draining", target_version="1.20.0")
 
     with pytest.raises(ToolError, match="暂停发起或继续会议"):
         await mcp_rounds.run_round(prompt="hi", title="t", ctx=ctx)
@@ -367,3 +371,14 @@ def test_guard_allow_draining_and_symlink_rejection(tmp_path: Path) -> None:
         return
     with pytest.raises(update_guard.UpdateGuardError, match="符号链接"):
         update_guard.ensure_new_work_allowed(tmp_path, action="启动子代理")
+
+    # Symlink data_root itself is also refused consistently with the tray.
+    real_root = tmp_path / "real_root"
+    real_root.mkdir()
+    link_root = tmp_path / "link_root"
+    try:
+        link_root.symlink_to(real_root, target_is_directory=True)
+    except OSError:
+        return
+    with pytest.raises(update_guard.UpdateGuardError, match="符号链接"):
+        update_guard.ensure_new_work_allowed(link_root, action="启动子代理")

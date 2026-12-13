@@ -6,6 +6,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -25,41 +26,69 @@ const PREFLIGHT_WAIT: Duration = Duration::from_millis(2500);
 const PREFLIGHT_POLL: Duration = Duration::from_millis(150);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 
+/// Serializes all read-modify-write and clear operations on `update-guard.json` within this
+/// process so heartbeat touches can never overwrite `advance_epoch`, `mark_service_upgraded`,
+/// or `clear`.
+static GUARD_IO_LOCK: Mutex<()> = Mutex::new(());
+static STAGING_SEQ: AtomicU64 = AtomicU64::new(1);
+
 /// Keeps `update-guard.json` fresh while a long download or service install runs so the 120s
-/// stale window never expires mid-operation; stops immediately when dropped.
+/// stale window never expires mid-operation; stops and joins its thread before returning.
 pub(crate) struct GuardHeartbeat {
     stop: Arc<(Mutex<bool>, Condvar)>,
+    handle: Option<thread::JoinHandle<()>>,
 }
 
 impl GuardHeartbeat {
     pub(crate) fn start(root: PathBuf) -> Self {
+        Self::start_with_interval(root, HEARTBEAT_INTERVAL)
+    }
+
+    pub(crate) fn start_with_interval(root: PathBuf, interval: Duration) -> Self {
         let stop = Arc::new((Mutex::new(false), Condvar::new()));
         let signal = Arc::clone(&stop);
-        thread::spawn(move || {
+        let handle = thread::spawn(move || {
             let (lock, cvar) = &*signal;
             let mut stopped = lock.lock().unwrap_or_else(|p| p.into_inner());
             while !*stopped {
                 let (guard, _) = cvar
-                    .wait_timeout(stopped, HEARTBEAT_INTERVAL)
+                    .wait_timeout(stopped, interval)
                     .unwrap_or_else(|p| p.into_inner());
                 stopped = guard;
                 if *stopped {
                     break;
                 }
                 drop(stopped);
-                touch(&root);
+                let _io = GUARD_IO_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+                if *lock.lock().unwrap_or_else(|p| p.into_inner()) {
+                    break;
+                }
+                touch_locked(&root);
+                drop(_io);
                 stopped = lock.lock().unwrap_or_else(|p| p.into_inner());
             }
         });
-        Self { stop }
+        Self {
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    pub(crate) fn stop(&mut self) {
+        {
+            let (lock, cvar) = &*self.stop;
+            *lock.lock().unwrap_or_else(|p| p.into_inner()) = true;
+            cvar.notify_all();
+        }
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
     }
 }
 
 impl Drop for GuardHeartbeat {
     fn drop(&mut self) {
-        let (lock, cvar) = &*self.stop;
-        *lock.lock().unwrap_or_else(|p| p.into_inner()) = true;
-        cvar.notify_all();
+        self.stop();
     }
 }
 
@@ -177,11 +206,15 @@ pub(crate) fn blocking_message(root: &Path) -> Option<String> {
     read_active(root).map(|guard| guard.blocking_message())
 }
 
+pub(crate) fn is_service_upgraded(root: &Path) -> bool {
+    read_active(root).is_some_and(|guard| guard.is_service_upgraded())
+}
+
 fn symlink_error() -> String {
     "数据目录或更新保护文件为符号链接，已拒绝越界读写；请将 AGENTNAVE_DATA_DIR 指向真实目录（非符号链接）后再更新".into()
 }
 
-fn write_guard(root: &Path, guard: &UpdateGuard) -> Result<(), String> {
+fn write_guard_locked(root: &Path, guard: &UpdateGuard) -> Result<(), String> {
     if crate::PREVIEW {
         return Err("预览版只读：不会写入更新保护状态".into());
     }
@@ -189,7 +222,11 @@ fn write_guard(root: &Path, guard: &UpdateGuard) -> Result<(), String> {
         return Err(symlink_error());
     };
     fs::create_dir_all(root).map_err(|e| format!("无法创建数据目录：{e}"))?;
-    let staging = root.join(format!(".{GUARD_FILENAME}.{}.tmp", std::process::id()));
+    let seq = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
+    let staging = root.join(format!(
+        ".{GUARD_FILENAME}.{}.{seq}.tmp",
+        std::process::id()
+    ));
     let body = serde_json::to_vec(guard).map_err(|e| e.to_string())?;
     fs::write(&staging, body).map_err(|e| format!("无法写入更新保护状态：{e}"))?;
     let mut last = None;
@@ -215,6 +252,11 @@ pub(crate) fn clear(root: &Path) {
     if crate::PREVIEW {
         return;
     }
+    let _io = GUARD_IO_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    clear_locked(root);
+}
+
+fn clear_locked(root: &Path) {
     if let Some(path) = guard_path(root) {
         let _ = fs::remove_file(path);
     }
@@ -227,6 +269,7 @@ pub(crate) fn enter_preflight(
     target_version: &str,
     app_version: &str,
 ) -> Result<(UpdateGuard, bool), String> {
+    let _io = GUARD_IO_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let existing = read_active(root);
     let was_upgraded = existing
         .as_ref()
@@ -253,7 +296,7 @@ pub(crate) fn enter_preflight(
         started_ms: ts,
         updated_ms: ts,
     };
-    write_guard(root, &guard)?;
+    write_guard_locked(root, &guard)?;
     Ok((guard, was_upgraded))
 }
 
@@ -262,6 +305,7 @@ pub(crate) fn mark_service_upgraded(
     target_version: &str,
     app_version: &str,
 ) -> Result<UpdateGuard, String> {
+    let _io = GUARD_IO_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let ts = now_ms();
     let guard = UpdateGuard {
         version: GUARD_VERSION,
@@ -272,30 +316,31 @@ pub(crate) fn mark_service_upgraded(
         started_ms: ts,
         updated_ms: ts,
     };
-    write_guard(root, &guard)?;
+    write_guard_locked(root, &guard)?;
     Ok(guard)
 }
 
-pub(crate) fn touch(root: &Path) {
+fn touch_locked(root: &Path) {
     if crate::PREVIEW {
         return;
     }
     if let Some(mut guard) = read_active(root) {
-        guard.updated_ms = now_ms();
+        guard.updated_ms = now_ms().max(guard.updated_ms);
         guard.pid = Some(std::process::id());
-        let _ = write_guard(root, &guard);
+        let _ = write_guard_locked(root, &guard);
     }
 }
 
 /// Advance `started_ms` and `updated_ms` so relays detect a fresh guard write and run a new
 /// post-download activity probe before service replacement.
 pub(crate) fn advance_epoch(root: &Path) -> Result<u64, String> {
+    let _io = GUARD_IO_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let mut guard = read_active(root).ok_or_else(|| "更新保护状态已失效，请重试更新".to_owned())?;
     let ts = now_ms().max(guard.started_ms.saturating_add(1));
     guard.started_ms = ts;
     guard.updated_ms = ts;
     guard.pid = Some(std::process::id());
-    write_guard(root, &guard)?;
+    write_guard_locked(root, &guard)?;
     Ok(ts)
 }
 
@@ -313,16 +358,17 @@ pub(crate) fn reconcile_on_startup(
     if crate::PREVIEW {
         return read_active(root);
     }
+    let _io = GUARD_IO_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let path = guard_path(root)?;
     if !path.is_file() {
         return None;
     }
     let Some(mut guard) = read_active(root) else {
-        clear(root);
+        clear_locked(root);
         return None;
     };
     if guard.state == "draining" {
-        clear(root);
+        clear_locked(root);
         return None;
     }
     // `service_upgraded`: clear if the app caught up or if the service is no longer ahead.
@@ -330,13 +376,13 @@ pub(crate) fn reconcile_on_startup(
     let service_still_ahead =
         active_service_version.is_some_and(|svc| super::parse(svc) > super::parse(app_version));
     if app_matched || !service_still_ahead {
-        clear(root);
+        clear_locked(root);
         return None;
     }
     guard.app_version = app_version.to_owned();
     guard.pid = Some(std::process::id());
     guard.updated_ms = now_ms();
-    let _ = write_guard(root, &guard);
+    let _ = write_guard_locked(root, &guard);
     Some(guard)
 }
 

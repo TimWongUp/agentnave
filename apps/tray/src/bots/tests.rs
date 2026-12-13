@@ -1901,25 +1901,64 @@ fn a_legacy_dir_on_another_bots_fixed_home_is_never_shared_or_deleted() {
 }
 
 #[test]
-fn drain_preserves_queued_message_when_start_round_is_rejected() {
+fn drain_keeps_queue_under_service_upgraded_and_drops_permanent_failure() {
     let temp = tempfile::tempdir().unwrap();
-    // Point to a non-existent launcher so start_round fails cleanly without spawning a real CLI.
-    let runtime = BotRuntime::with_launcher(temp.path().join("missing-launcher"));
-    let mut room = super::client::RoomRuntime::new("r1");
-    room.queued_messages.push(super::client::QueuedMessage {
-        queue_id: "q-1".into(),
-        prompt: "keep me".into(),
+    let root = temp.path();
+    let runtime = BotRuntime::with_launcher(root.join("missing-launcher"));
+    let make_msg = |id: &str, text: &str| super::client::QueuedMessage {
+        queue_id: id.into(),
+        prompt: text.into(),
         mentions: None,
         all_members: false,
         is_winding_down: false,
         created_at: "2026-12-13T00:00:00Z".into(),
-    });
+    };
+
+    // 1. Under service_upgraded, queued message stays intact and visible without dropping.
+    fs::write(
+        root.join("update-guard.json"),
+        json!({
+            "version": 1,
+            "state": "service_upgraded",
+            "target_version": "1.20.0",
+            "app_version": "1.19.0",
+            "pid": std::process::id(),
+            "started_ms": 1,
+            "updated_ms": 1
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut room = super::client::RoomRuntime::new("r1");
+    room.queued_messages.push(make_msg("q-1", "keep me"));
     runtime.insert_room_for_test("r1", room);
 
-    assert!(runtime.drain_once_for_test(temp.path(), "r1").is_none());
+    assert!(runtime.drain_once_for_test(root, "r1").is_none());
     let snap = runtime.snapshot_rooms_with_live(&std::collections::HashMap::new());
     let queued = snap["rooms"]["r1"]["queued_messages"].as_array().unwrap();
     assert_eq!(queued.len(), 1);
     assert_eq!(queued[0]["id"], "q-1");
-    assert_eq!(queued[0]["text"], "keep me");
+    assert!(snap["rooms"]["r1"]["last_error"].as_str().is_some());
+
+    // Cancelling clears queue cleanly without reviving it.
+    let cancelled = runtime.cancel_room(root, None, None, "r1", None).unwrap();
+    assert!(cancelled.queued_messages.is_empty());
+
+    // 2. Without service_upgraded, a permanent start failure is surfaced on last_error and
+    // not re-enqueued so it cannot wedge later valid messages or updates.
+    fs::remove_file(root.join("update-guard.json")).unwrap();
+    let mut room2 = super::client::RoomRuntime::new("r2");
+    room2
+        .queued_messages
+        .push(make_msg("q-2", "permanent fail"));
+    runtime.insert_room_for_test("r2", room2);
+    assert!(runtime.drain_once_for_test(root, "r2").is_none());
+    let snap2 = runtime.snapshot_rooms_with_live(&std::collections::HashMap::new());
+    assert!(
+        snap2["rooms"]["r2"]["queued_messages"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(snap2["rooms"]["r2"]["last_error"].as_str().is_some());
 }
