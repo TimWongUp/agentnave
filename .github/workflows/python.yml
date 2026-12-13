@@ -48,7 +48,8 @@ jobs:
               ["git", "ls-files", "skills/agentnave-review"], text=True).split())
           required += sorted(review)
           required += ["skills/agentnave-handover/SKILL.md",
-                       "skills/agentnave-handover/references/sessions.md"]
+                       "skills/agentnave-handover/references/sessions.md",
+                       "skills/agentnave-dream/SKILL.md"]
           archive = subprocess.check_output(["git", "archive", "--format=tar", "HEAD", "--", *required])
           with tarfile.open(fileobj=io.BytesIO(archive)) as source:
               for name in required:
