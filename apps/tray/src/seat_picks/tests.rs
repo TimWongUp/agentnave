@@ -381,6 +381,41 @@ fn a_result_line_replaces_its_running_line_and_running_picks_are_not_counted() {
 }
 
 #[test]
+fn a_t3_specialist_pick_keeps_who_and_where_and_says_nothing_of_a_start() {
+    let root = tempfile::tempdir().unwrap();
+    // As t3_recommend writes it: the T3 seats with nothing first, the specialist row first.
+    let mut line: Value = serde_json::from_str(&pick(
+        "spec",
+        10,
+        "picked",
+        Some("bot:video@agn-writer"),
+        json!([
+            seat("t3-worker", vec![candidate("codex", "backup")]),
+            {"id": "bot:video@agn-writer", "name": "video (视频制作师)", "kind": "specialist",
+             "probability": 0.8, "candidates": [candidate("claude", "first")]},
+        ]),
+    ))
+    .unwrap();
+    line["mode"] = json!("t3");
+    write(root.path(), "2026-12-10.jsonl", &[line.to_string()]);
+    let listed = list(root.path());
+    let record = &listed["records"][0];
+    assert_eq!(record["mode"], "t3");
+    assert_eq!(record["outcome"], "picked");
+    assert_eq!(record["picked"], "bot:video@agn-writer");
+    let specialist = &record["seats"][1];
+    assert_eq!(specialist["kind"], "specialist");
+    assert_eq!(specialist["name"], "video (视频制作师)");
+    assert_eq!(specialist["candidates"][0]["provider"], "claude");
+    assert_eq!(specialist["candidates"][0]["model"], "claude-m");
+    // A pick record carries no execution state: starts and results are the office's.
+    let keys: Vec<_> = record.as_object().unwrap().keys().cloned().collect();
+    for key in ["status", "invocation_id", "started", "result"] {
+        assert!(!keys.iter().any(|k| k == key), "{key}");
+    }
+}
+
+#[test]
 fn an_unchanged_folder_answers_from_the_last_read_and_an_append_is_seen() {
     let root = tempfile::tempdir().unwrap();
     let seats = json!([seat("a", vec![candidate("claude", "backup")])]);

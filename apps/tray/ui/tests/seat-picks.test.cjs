@@ -60,6 +60,23 @@ test("routeOrder lists the passed-over candidates, then the first, then the back
   assert.deepEqual([...logic.routeOrder(list).map(c => c.provider)], ["b", "e", "d", "a", "c"]);
 });
 
+test("a T3 pick reads as a recommendation that names the specialist and where it would run", () => {
+  const cli = id => ({ claude: "Claude Code", codex: "Codex" })[id] || id;
+  const record = {
+    mode: "t3", outcome: "picked", picked: "bot:video@worker-easy",
+    seats: [
+      { id: "t3-worker", name: "通用执行", kind: "worker", probability: 0.2, candidates: [cand("codex", "gpt-6", "backup")] },
+      { id: "bot:video@worker-easy", name: "video (视频制作师)", kind: "specialist", probability: 0.8, candidates: [cand("claude", "opus", "first")] },
+    ],
+  };
+  assert.equal(logic.caption(record, zh, cli), "推荐 video (视频制作师) · Claude Code。");
+  assert.equal(logic.caption(record, en, cli), "Recommended video (视频制作师) · Claude Code.");
+  assert.equal(logic.pickedLabel(record, zh), "video (视频制作师) · 简单");
+  // An ordinary T3 seat is recommended too, never "handed to".
+  const plain = { ...record, picked: "t3-worker", seats: [{ ...record.seats[0], candidates: [cand("codex", "gpt-6", "first")] }] };
+  assert.equal(logic.caption(plain, zh, cli), "推荐 Codex。");
+});
+
 test("a running line is live for two minutes, then it ended without a result", () => {
   const at = 1_000_000;
   assert.equal(logic.live({ outcome: "running", at }, at + logic.STALE_MS - 1), true);
@@ -205,7 +222,7 @@ test("the 打分 | 选位 switch remembers the last choice and the stage follows
   assert.equal(items[0].querySelector(".sp-picked").textContent, "通用执行 · 简单");
   assert.equal(items[0].querySelector(".sp-picked").getAttribute("title"), "worker-easy");
   assert.match(p.document.querySelector(".sp-hub").textContent, /^gemini-decision-1AgentNave选位$/);
-  assert.equal(p.document.querySelector(".sp-cap span").textContent, "跳过 Codex，交给 Claude Code。");
+  assert.equal(p.document.querySelector(".sp-cap span").textContent, "跳过 Codex，推荐 Claude Code。");
   // One row per kind of seat, its tiers as pills; the picked kind is marked, its first candidate tagged.
   const seatNodes = p.document.querySelectorAll(".sp-seat");
   assert.deepEqual(seatNodes.map(s => s.dataset.seat), ["疑难排查", "通用执行"]);
@@ -214,7 +231,7 @@ test("the 打分 | 选位 switch remembers the last choice and the stage follows
   // A kind not picked lists its blocked candidate once, short.
   assert.equal(seatNodes[0].querySelector(".sp-why").textContent, "cooldown");
   assert.match(p.document.querySelector('.sp-seat[data-picked="1"] .sp-cand[data-status="skipped"] .sp-why').textContent, /^每周额度用尽 · .*恢复/);
-  assert.equal(p.document.querySelector('.sp-cand[data-status="first"] .sp-tag').textContent, "先派");
+  assert.equal(p.document.querySelector('.sp-cand[data-status="first"] .sp-tag').textContent, "首选");
   assert.equal(p.document.querySelector(".sp-boss b").textContent, "Claude Code");
 
   // Replays: the lone seat with no decision model, then the failed call.
