@@ -10,9 +10,10 @@ use std::time::Duration;
 
 /// Listing the day's items only reads the service's records.
 pub(crate) const PLAN_TIMEOUT: Duration = Duration::from_secs(120);
-/// One item is one model task the service runs and settles before answering; this matches the
-/// longest single task the tray otherwise waits on (two hours), not a retry budget.
-pub(crate) const ITEM_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
+/// One item is one model task the service runs and settles before answering. The service gives
+/// the model itself up to two hours and then still lands or discards its work, so the tray
+/// waits longer than that; this is not a retry budget.
+pub(crate) const ITEM_TIMEOUT: Duration = Duration::from_secs(150 * 60);
 const MANAGER_SESSION: &str = "tray-dream";
 const STATUSES: [&str; 4] = ["completed", "skipped", "failed", "conflict"];
 
@@ -37,8 +38,11 @@ pub(crate) trait Backend {
     fn call(&self, arguments: Value, timeout: Duration) -> Result<Value, CallFailure>;
     /// Why new work may not start now (an update is draining), checked before every call.
     fn blocked(&self) -> Option<String>;
-    /// The chosen seat is no longer a configured local seat.
+    /// The chosen seat is no longer a configured writable local seat.
     fn seat_missing(&self, seat: &str) -> bool;
+    /// After an unknown outcome the service may still be working: keep the dream slot (and so
+    /// the restart protection) until the service reports it can restart, or the channel ends.
+    fn wait_until_safe(&self);
     fn now(&self) -> String;
 }
 
@@ -48,7 +52,8 @@ pub(crate) struct Job<'a> {
     pub seat: &'a str,
     pub prefilter: bool,
     pub trigger: Trigger,
-    /// The scheduled day this run uses up, so the scheduler never runs it twice.
+    /// The scheduled day this run uses up once the service accepts the plan, so the scheduler
+    /// never runs it twice.
     pub consume: Option<NaiveDate>,
 }
 
@@ -129,15 +134,7 @@ pub(crate) fn run(job: &Job, backend: &dyn Backend) -> Value {
         }
         last
     };
-    // The scheduled day is used up when the run starts: an interrupted run shows as unknown
-    // and is not run again on its own.
-    if let Err(error) = store::write_last(
-        job.root,
-        &record(job, &started, "running", None, &items),
-        job.consume,
-    ) {
-        eprintln!("无法记下做梦开始：{error}");
-    }
+    save(job, &record(job, &started, "running", None, &items));
     if backend.seat_missing(job.seat) {
         return finish(
             "finished",
@@ -173,6 +170,15 @@ pub(crate) fn run(job: &Job, backend: &dyn Backend) -> Value {
         .iter()
         .map(|(bot, scope)| json!({"bot": bot, "scope": scope, "status": "pending", "summary": ""}))
         .collect();
+    // The scheduled day is used up only once the service accepted the plan: an interrupted run
+    // from here on shows as unknown and is not run again on its own.
+    if let Err(error) = store::write_last(
+        job.root,
+        &record(job, &started, "running", None, &items),
+        job.consume,
+    ) {
+        eprintln!("无法记下做梦开始：{error}");
+    }
 
     let mut stop: Option<String> = None;
     for (index, (bot, scope)) in planned.iter().enumerate() {
@@ -205,5 +211,9 @@ pub(crate) fn run(job: &Job, backend: &dyn Backend) -> Value {
             stop = Some("上一项结果未知，本次不再继续".into());
         }
     }
-    finish("finished", None, &items)
+    let last = finish("finished", None, &items);
+    if items.iter().any(|item| item["status"] == "unknown") {
+        backend.wait_until_safe();
+    }
+    last
 }

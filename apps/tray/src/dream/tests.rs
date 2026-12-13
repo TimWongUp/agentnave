@@ -94,6 +94,7 @@ struct Fake {
     calls: RefCell<Vec<Value>>,
     blocked: Option<String>,
     seat_missing: bool,
+    waited: RefCell<usize>,
 }
 
 impl Fake {
@@ -103,6 +104,7 @@ impl Fake {
             calls: RefCell::new(Vec::new()),
             blocked: None,
             seat_missing: false,
+            waited: RefCell::new(0),
         }
     }
 }
@@ -120,6 +122,9 @@ impl Backend for Fake {
     }
     fn seat_missing(&self, _seat: &str) -> bool {
         self.seat_missing
+    }
+    fn wait_until_safe(&self) {
+        *self.waited.borrow_mut() += 1;
     }
     fn now(&self) -> String {
         "2026-12-14T23:30:00Z".into()
@@ -188,9 +193,17 @@ fn an_unknown_outcome_is_never_counted_as_done_and_stops_the_rest() {
         Ok(json!({"items": [{"bot": null, "scope": "general"}, {"bot": "video", "scope": "p-1"}]})),
         Err(CallFailure::Unknown("本地服务调用超时（7200 秒）".into())),
     ]);
-    let record = run::run(&job(temp.path(), None), &fake);
+    let record = run::run(&job(temp.path(), Some(day("2026-12-14"))), &fake);
     assert_eq!(statuses(&record), ["unknown", "not_run"]);
     assert_eq!(fake.calls.borrow().len(), 2);
+    // The service may still be finishing: the run keeps its slot until the service is safe.
+    assert_eq!(*fake.waited.borrow(), 1);
+    // The plan was accepted, so the scheduled day is used up and not run again on its own.
+    assert_eq!(
+        store::auto_day(&store::read_runs(temp.path()).unwrap()),
+        Some(day("2026-12-14"))
+    );
+    std::fs::remove_file(temp.path().join("dream-runs.json")).unwrap();
     // A status outside the protocol is unknown too.
     let fake = Fake::new(vec![
         Ok(json!({"items": [{"bot": null, "scope": "general"}]})),
@@ -207,8 +220,12 @@ fn an_unknown_outcome_is_never_counted_as_done_and_stops_the_rest() {
 }
 
 #[test]
-fn a_bad_plan_a_draining_update_or_a_missing_seat_runs_nothing() {
+fn a_bad_plan_a_draining_update_or_a_missing_seat_runs_nothing_and_keeps_the_day_due() {
     let temp = tempfile::tempdir().unwrap();
+    let today = Some(day("2026-12-14"));
+    let fake = Fake::new(vec![Err(CallFailure::Rejected("计划被拒".into()))]);
+    let record = run::run(&job(temp.path(), today), &fake);
+    assert!(record["error"].as_str().unwrap().contains("计划被拒"));
     for plan in [
         json!({"items": [{"bot": "steward", "scope": "p"}]}),
         json!({"items": [{"bot": null, "scope": "p"}]}),
@@ -217,7 +234,7 @@ fn a_bad_plan_a_draining_update_or_a_missing_seat_runs_nothing() {
         json!({}),
     ] {
         let fake = Fake::new(vec![Ok(plan.clone())]);
-        let record = run::run(&job(temp.path(), None), &fake);
+        let record = run::run(&job(temp.path(), today), &fake);
         assert!(
             record["error"].as_str().unwrap().contains("格式不对"),
             "{plan}"
@@ -227,7 +244,7 @@ fn a_bad_plan_a_draining_update_or_a_missing_seat_runs_nothing() {
     let mut fake = Fake::new(vec![]);
     fake.blocked = Some("更新进行中".into());
     assert_eq!(
-        run::run(&job(temp.path(), None), &fake)["error"],
+        run::run(&job(temp.path(), today), &fake)["error"],
         "更新进行中"
     );
     let mut fake = Fake::new(vec![]);
@@ -235,11 +252,41 @@ fn a_bad_plan_a_draining_update_or_a_missing_seat_runs_nothing() {
     let record = run::run(&job(temp.path(), Some(day("2026-12-14"))), &fake);
     assert!(record["error"].as_str().unwrap().contains("工位"));
     assert!(fake.calls.borrow().is_empty());
-    // The failed day is still used up: the scheduler does not keep trying it.
+    // Without an accepted plan the day stays due; the scheduler tries it again only after
+    // the next tray start, not every minute.
     assert_eq!(
         store::auto_day(&store::read_runs(temp.path()).unwrap()),
-        Some(day("2026-12-14"))
+        None
     );
+    assert_eq!(*fake.waited.borrow(), 0);
+}
+
+#[test]
+fn only_writable_seats_can_dream() {
+    let decision = json!({"seats": [
+        {"id": "writer", "access": "write"},
+        {"id": "reader", "access": "read"},
+        // A decision seat owns its id even when it looks like a role seat.
+        {"id": "explorer-easy", "access": "write"},
+    ]});
+    assert_eq!(super::seat_access(Some(&decision), "writer"), Some("write"));
+    assert_eq!(super::seat_access(Some(&decision), "reader"), Some("read"));
+    assert_eq!(
+        super::seat_access(Some(&decision), "explorer-easy"),
+        Some("write")
+    );
+    let catalog = crate::orchestration_roles::catalog().as_array().unwrap();
+    for access in ["read", "write"] {
+        let role = catalog
+            .iter()
+            .find(|role| role["access"] == access && role["seat_prefix"].is_string())
+            .unwrap();
+        let id = format!("{}-hard", role["seat_prefix"].as_str().unwrap());
+        assert_eq!(super::seat_access(None, &id), Some(access), "{id}");
+    }
+    // Review slots and anything unknown are read-only for dreaming.
+    assert_eq!(super::seat_access(None, "review-1"), None);
+    assert_eq!(super::seat_access(None, "explorer-extreme"), None);
 }
 
 #[test]

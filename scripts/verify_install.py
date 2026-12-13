@@ -94,6 +94,7 @@ async def main(launcher: str, *legacy_launchers: str) -> None:
     assert (skills / "agentnave-meeting/SKILL.md").is_file(), "missing bundled agentnave-meeting"
     assert (skills / "agentnave-review/SKILL.md").is_file(), "missing bundled agentnave-review"
     assert (skills / "agentnave-handover/SKILL.md").is_file(), "missing bundled agentnave-handover"
+    assert (skills / "agentnave-dream/SKILL.md").is_file(), "missing bundled agentnave-dream"
     with tempfile.TemporaryDirectory() as directory:
         home = Path(directory)
         await _check(launcher, home)

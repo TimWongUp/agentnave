@@ -204,6 +204,9 @@ fn extracts_embedded_wheel_from_gzip_archive_and_parses_proxy() {
         format!("agentnave-{INSTALL_VERSION}.dist-info/METADATA"),
         format!("Version: {INSTALL_VERSION}\n"),
         format!("__version__ = \"{INSTALL_VERSION}\""),
+        // The service reads this Skill at run time, so the embedded wheel must carry it like
+        // the published one does.
+        "agentnave/skills/agentnave-dream/SKILL.md".to_owned(),
     ] {
         assert!(
             wheel
