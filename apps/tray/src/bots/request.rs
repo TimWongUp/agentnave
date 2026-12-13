@@ -191,6 +191,9 @@ fn call_memory_action(
 }
 
 fn post_memory_save_profile(ctx: &RequestContext<'_>, payload: &Value) -> Response {
+    if let Some(msg) = crate::update::guard::blocking_message(ctx.root) {
+        return Response::error(409, &msg);
+    }
     let bot = match req_nonblank(payload, "bot") {
         Ok(b) => b,
         Err(reply) => return reply,
@@ -224,6 +227,9 @@ fn post_memory_save_profile(ctx: &RequestContext<'_>, payload: &Value) -> Respon
 }
 
 fn post_memory_import(ctx: &RequestContext<'_>, payload: &Value) -> Response {
+    if let Some(msg) = crate::update::guard::blocking_message(ctx.root) {
+        return Response::error(409, &msg);
+    }
     let bot = match req_nonblank(payload, "bot") {
         Ok(b) => b,
         Err(reply) => return reply,

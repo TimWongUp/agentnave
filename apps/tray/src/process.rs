@@ -55,6 +55,8 @@ pub(crate) fn stop(child: &mut Child, direct: bool) {
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(windows)]
+const CREATE_SUSPENDED: u32 = 0x0000_0004;
 
 /// Suppress console window creation for headless child processes on Windows.
 pub(crate) fn hide_window(command: &mut Command) {
@@ -65,6 +67,169 @@ pub(crate) fn hide_window(command: &mut Command) {
     }
     #[cfg(not(windows))]
     let _ = command;
+}
+
+/// Owns a platform process-tree handle (a kill-on-close Job Object on Windows; no-op on Unix
+/// where process-group `kill(-pgid, SIGKILL)` is used).
+pub(crate) struct ProcessTreeGuard {
+    #[cfg(windows)]
+    job: Option<WinJobHandle>,
+}
+
+#[cfg(windows)]
+struct WinJobHandle(::windows::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+// SAFETY: Win32 Job Object handles are kernel handles safe to transfer or share across threads
+// when serialized by `Mutex` and closed once on drop.
+unsafe impl Send for WinJobHandle {}
+#[cfg(windows)]
+unsafe impl Sync for WinJobHandle {}
+
+#[cfg(windows)]
+impl Drop for WinJobHandle {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            // SAFETY: `self.0` is an owned Job Object handle created by `CreateJobObjectW`.
+            unsafe {
+                let _ = ::windows::Win32::Foundation::CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+impl ProcessTreeGuard {
+    /// Forcefully terminate the entire process tree and release the handle.
+    pub(crate) fn terminate(&mut self) {
+        #[cfg(windows)]
+        if let Some(job) = self.job.take() {
+            // SAFETY: `job.0` is an owned Job Object handle; terminating it stops every process
+            // in the tree (including shims, relay, and inner server), and dropping `job` closes it.
+            unsafe {
+                let _ = ::windows::Win32::System::JobObjects::TerminateJobObject(job.0, 1);
+            }
+        }
+    }
+}
+
+/// Spawn a headless child process in its own managed process tree:
+/// - Unix: places the child in a new process group (`process_group(0)`) so `stop()` kills the
+///   entire group on timeout.
+/// - Windows: spawns the child **suspended** (`CREATE_NO_WINDOW | CREATE_SUSPENDED`), assigns it
+///   to a `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Object, and only then resumes its primary
+///   thread (per AGENTS.md Windows supervisor constraint).
+pub(crate) fn spawn_process_tree(command: &mut Command) -> io::Result<(Child, ProcessTreeGuard)> {
+    #[cfg(unix)]
+    {
+        std::os::unix::process::CommandExt::process_group(command, 0);
+        let child = command.spawn()?;
+        Ok((child, ProcessTreeGuard {}))
+    }
+    #[cfg(windows)]
+    {
+        spawn_windows_job_tree(command)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let child = command.spawn()?;
+        Ok((child, ProcessTreeGuard {}))
+    }
+}
+
+#[cfg(windows)]
+fn spawn_windows_job_tree(command: &mut Command) -> io::Result<(Child, ProcessTreeGuard)> {
+    use ::windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use ::windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    };
+    use ::windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+    use ::windows::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::process::CommandExt;
+
+    // SAFETY: Creating an unnamed Job Object and setting KILL_ON_JOB_CLOSE is a standard Win32 call.
+    let job = unsafe { CreateJobObjectW(None, None) }
+        .map_err(|err| io::Error::other(format!("CreateJobObjectW failed: {err}")))?;
+    let job = WinJobHandle(job);
+
+    let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // SAFETY: `info` is properly initialized and its exact byte size is passed.
+    unsafe {
+        SetInformationJobObject(
+            job.0,
+            JobObjectExtendedLimitInformation,
+            (&raw const info).cast::<c_void>(),
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+    }
+    .map_err(|err| io::Error::other(format!("SetInformationJobObject failed: {err}")))?;
+
+    command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+    let mut child = command.spawn()?;
+    let pid = child.id();
+
+    // SAFETY: `job.0` and `child.as_raw_handle()` are valid handles for the lifetime of this call.
+    if let Err(err) = unsafe { AssignProcessToJobObject(job.0, HANDLE(child.as_raw_handle())) } {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(io::Error::other(format!(
+            "AssignProcessToJobObject failed: {err}"
+        )));
+    }
+
+    // Resume the suspended process's primary thread(s) now that it is inside the kill-on-close Job.
+    let resume_res = (|| -> io::Result<()> {
+        // SAFETY: Snapshot handle is closed before returning.
+        let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) }
+            .map_err(|err| io::Error::other(format!("CreateToolhelp32Snapshot failed: {err}")))?;
+        let mut entry = THREADENTRY32 {
+            dwSize: std::mem::size_of::<THREADENTRY32>() as u32,
+            ..Default::default()
+        };
+        let mut resumed = 0usize;
+        // SAFETY: `snap` is valid and `entry.dwSize` is initialized.
+        let mut ok = unsafe { Thread32First(snap, &mut entry) }.is_ok();
+        while ok {
+            if entry.th32OwnerProcessID == pid {
+                // SAFETY: Opening and resuming the suspended child's own thread, then closing handle.
+                if let Ok(thread_handle) =
+                    unsafe { OpenThread(THREAD_SUSPEND_RESUME, false, entry.th32ThreadID) }
+                {
+                    let prev = unsafe { ResumeThread(thread_handle) };
+                    unsafe {
+                        let _ = CloseHandle(thread_handle);
+                    }
+                    if prev != u32::MAX {
+                        resumed += 1;
+                    }
+                }
+            }
+            entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+            ok = unsafe { Thread32Next(snap, &mut entry) }.is_ok();
+        }
+        unsafe {
+            let _ = CloseHandle(snap);
+        }
+        if resumed == 0 {
+            return Err(io::Error::other("ResumeThread found no resumable thread"));
+        }
+        Ok(())
+    })();
+
+    if let Err(err) = resume_res {
+        let mut guard = ProcessTreeGuard { job: Some(job) };
+        guard.terminate();
+        let _ = child.wait();
+        return Err(err);
+    }
+
+    Ok((child, ProcessTreeGuard { job: Some(job) }))
 }
 
 fn kill_tree(id: u32) {

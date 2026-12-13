@@ -2510,6 +2510,10 @@ def handle(msg):
     mid = msg.get("id")
     method = msg.get("method")
     if method == "initialize":
+        mode = open(MODE_PATH).read().strip()
+        if mode == "hang_init":
+            time.sleep(2.0)
+            return
         log(f"init:{{os.getpid()}}")
         send({{"jsonrpc": "2.0", "id": mid, "result": {{"protocolVersion": "2024-11-05", "capabilities": {{}}}}}})
         return
@@ -2560,7 +2564,7 @@ log(f"eof_clean_exit:{{os.getpid()}}")
     fs::set_permissions(&fake_mcp, fs::Permissions::from_mode(0o755)).unwrap();
 
     let runtime = BotRuntime::with_launcher(fake_mcp);
-    runtime.set_probe_timeout(Duration::from_millis(120));
+    runtime.set_probe_timeout(Duration::from_millis(500));
 
     // Part A: Cold probe (live_client == None) runs in an ephemeral isolated process, NEVER
     // enters the shared cache, and shuts down cleanly on success, unsupported version, and timeout.
@@ -2587,6 +2591,50 @@ log(f"eof_clean_exit:{{os.getpid()}}")
     assert!(!runtime.has_live_shared_client());
     assert_eq!(runtime.active_probe_count(), 0);
 
+    // F3/D3: Hung `initialize` handshake is bounded by `probe_timeout` (not 30s) and reaps child.
+    fs::write(&mode_file, "hang_init").unwrap();
+    let init_started = Instant::now();
+    let init_timeout_blockers = runtime.bots_v2_preflight_blockers(&root, None, None);
+    assert_eq!(init_timeout_blockers.len(), 1);
+    assert_eq!(init_timeout_blockers[0].kind, "tray_service_unverified");
+    assert!(
+        init_started.elapsed() < Duration::from_secs(5),
+        "cold probe initialize must respect probe_timeout, not 30s"
+    );
+    assert!(!runtime.has_live_shared_client());
+    assert_eq!(runtime.active_probe_count(), 0);
+
+    // C1: During an active `draining` guard, new profile saves and memory imports are blocked (409)
+    // and never cold-spawn a shared client.
+    fs::write(&mode_file, "2").unwrap();
+    let ctx = test_ctx(&root, &home, &runtime);
+    let drain_guard = crate::update::guard::enter_format_upgrade(&root, "1.19.1").unwrap();
+    let blocked_profile = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/memory/save-profile",
+        Some("1"),
+        json!({ "bot": "bound", "profile": "blocked", "expected_profile_sha": "sha-0" })
+            .to_string()
+            .as_bytes(),
+    );
+    assert_eq!(blocked_profile.status, 409);
+    let blocked_import = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/memory/import",
+        Some("1"),
+        json!({ "bot": "bound", "raw_text": "- blocked" })
+            .to_string()
+            .as_bytes(),
+    );
+    assert_eq!(blocked_import.status, 409);
+    assert!(!runtime.has_live_shared_client());
+    assert!(crate::update::guard::clear_owned(
+        &root,
+        drain_guard.lease_id.as_deref()
+    ));
+
     let cold_log = fs::read_to_string(&log_file).unwrap();
     assert!(
         cold_log
@@ -2598,8 +2646,6 @@ log(f"eof_clean_exit:{{os.getpid()}}")
     );
 
     // Part B: Start a real shared channel with an in-flight import job.
-    fs::write(&mode_file, "2").unwrap();
-    let ctx = test_ctx(&root, &home, &runtime);
     let imp = request_with(
         &ctx,
         "POST",
@@ -2621,7 +2667,29 @@ log(f"eof_clean_exit:{{os.getpid()}}")
         })
         .expect("shared channel pid");
 
-    // Probe timeout, probe error, and unsupported bots_version MUST NOT evict or kill the shared client!
+    // D1/D2: While an import/RPC is in-flight, preflight detects it (`bot_import` / `tray_service_busy`)
+    // AND `recycle_idle_client()` refuses to kill the active shared client.
+    assert!(!runtime.update_preflight_blockers().is_empty());
+    assert!(!runtime.recycle_idle_client());
+    assert!(runtime.has_live_shared_client());
+
+    // Release the in-flight wait and confirm the original shared channel finishes collecting the
+    // import result on the exact same PID.
+    fs::write(&release_wait_file, "go").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if runtime
+            .import_job("bound")
+            .is_some_and(|j| j.status == "done")
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(runtime.import_job("bound").unwrap().status, "done");
+
+    // Now that the shared channel is idle, probe timeout, probe error, and unsupported bots_version
+    // MUST NOT evict or kill the shared client!
     for (mode, expected_kind) in [
         ("hang", "tray_service_unverified"),
         ("error", "tray_service_unverified"),
@@ -2639,21 +2707,7 @@ log(f"eof_clean_exit:{{os.getpid()}}")
         );
     }
 
-    // Release the in-flight wait and confirm the original shared channel finishes collecting the
-    // import result and handles a subsequent RPC on the exact same PID (never restarted).
-    fs::write(&release_wait_file, "go").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while Instant::now() < deadline {
-        if runtime
-            .import_job("bound")
-            .is_some_and(|j| j.status == "done")
-        {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert_eq!(runtime.import_job("bound").unwrap().status, "done");
-
+    // Subsequent RPC still reuses the exact same shared PID (never restarted by failed probes).
     let save_prof = request_with(
         &ctx,
         "POST",
@@ -2677,6 +2731,32 @@ log(f"eof_clean_exit:{{os.getpid()}}")
         final_log.contains(&format!("call:{shared_pid}:save_profile")),
         "subsequent RPC must reuse original shared pid {shared_pid}: {final_log}"
     );
+
+    // D1: After an in-place service upgrade finishes while idle, `recycle_idle_client()` cleanly
+    // reclaims the old shared client WITHOUT setting `stopping`, so switching to v2 recovers!
+    assert!(runtime.recycle_idle_client());
+    assert!(!runtime.has_live_shared_client());
+    fs::write(&mode_file, "2").unwrap();
+    assert!(
+        runtime
+            .bots_v2_preflight_blockers(&root, None, None)
+            .is_empty()
+    );
+    let save_after_recycle = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/memory/save-profile",
+        Some("1"),
+        json!({
+            "bot": "bound",
+            "profile": "after-upgrade",
+            "expected_profile_sha": "sha-same-pid"
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    assert_eq!(save_after_recycle.status, 200);
+    assert!(runtime.has_live_shared_client());
 
     runtime.shutdown_now();
 }

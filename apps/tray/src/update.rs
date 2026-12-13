@@ -945,6 +945,7 @@ fn finish_upgrade(app: &AppHandle) {
             install_service_version(&uv, &target, INSTALL_VERSION, None)?;
             cleanup::register(&target.tools.join("agentnave"));
             write_active(app, INSTALL_VERSION, &target)?;
+            app.state::<crate::bots::BotRuntime>().recycle_idle_client();
             app.state::<crate::Tray>().reader.refresh_hosts();
             Ok(())
         })();
