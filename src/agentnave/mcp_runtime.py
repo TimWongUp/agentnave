@@ -599,7 +599,7 @@ def _validation_error(exc: ValidationError) -> str:
     return " ".join(messages)
 
 
-def _configured_bots() -> list[BotConfig]:
+def configured_bots() -> list[BotConfig]:
     document, _error = read_bots_safe()
     return [
         item
@@ -609,7 +609,7 @@ def _configured_bots() -> list[BotConfig]:
 
 
 def bot_scoped_messaging() -> bool:
-    return t3_state_for_host(HOST)[0] is not None or orchestration_mode(HOST) == "meetings"
+    return t3_state_for_host(HOST)[0] is not None
 
 
 def meetings_only_refusal(tool: str, *, mode: str | None = None) -> str | None:
@@ -642,13 +642,13 @@ def meetings_only_refusal(tool: str, *, mode: str | None = None) -> str | None:
 class _Server(MCPServer[Runtime]):
     async def list_tools(self) -> list[Any]:
         t3_doc, t3_preset, t3_error = t3_state_for_host(HOST)
-        configured_bots = _configured_bots()
+        bots = configured_bots()
         image_enabled = role_seat("image-generator", HOST) is not None
         groups = visible_role_groups(HOST)
         medium = medium_role_groups(HOST)
         mode = orchestration_mode(HOST)
         meetings_only = t3_doc is None and mode == "meetings"
-        bot_only = t3_doc is not None or meetings_only
+        t3_bot_only = t3_doc is not None
         dispatch_entry = (
             "recommend_seat"
             if t3_preset is not None
@@ -663,9 +663,7 @@ class _Server(MCPServer[Runtime]):
                 continue
             if meetings_only and name == "start_bot":
                 continue
-            if not configured_bots and (
-                name == "start_bot" or (name == "send_to_agent" and bot_only)
-            ):
+            if not bots and (name == "start_bot" or (name == "send_to_agent" and t3_bot_only)):
                 continue
             if t3_doc is not None and t3_preset is not None:
                 if name in T3_HIDDEN_DISPATCH_TOOLS:
@@ -684,7 +682,7 @@ class _Server(MCPServer[Runtime]):
                     schema, decision=mode == "decision", fixed_seats=bool(groups or image_enabled)
                 )
             elif name == "start_bot":
-                _project_start_bot(schema, configured_bots)
+                _project_start_bot(schema, bots)
             if name == "wait":
                 if not long_wait_enabled():
                     _restrict_wait_windows(schema)
@@ -715,16 +713,15 @@ class _Server(MCPServer[Runtime]):
                 "input_schema": compacted,
                 "output_schema": None,
             }
-            if name == "send_to_agent" and bot_only:
+            if name == "send_to_agent" and t3_bot_only:
                 update["description"] = (
                     "Send only to a running Bot in your workspace started via start_bot "
-                    "or its queued continuation. "
-                    + (
-                        "Meetings-only mode accepts only reply and cancel_queue. "
-                        if meetings_only
-                        else ""
-                    )
-                    + (tool.description or "")
+                    "or its queued continuation. " + (tool.description or "")
+                )
+            elif name == "send_to_agent" and meetings_only:
+                update["description"] = (
+                    "Meetings-only mode accepts only reply and cancel_queue to settle "
+                    "already-running tasks. " + (tool.description or "")
                 )
             if HOST.name == "claude" and name == dispatch_entry:
                 update["meta"] = {**(tool.meta or {}), "anthropic/alwaysLoad": True}
@@ -751,16 +748,6 @@ class _Server(MCPServer[Runtime]):
                 raise ToolError(str(t3_error))
         if t3_doc is not None and name in T3_HIDDEN_DISPATCH_TOOLS:
             raise ToolError(t3_dispatch_refusal(name, arguments))
-        if (
-            name == "send_to_agent"
-            and (t3_doc is not None or orchestration_mode(HOST) == "meetings")
-            and not _configured_bots()
-        ):
-            if t3_doc is not None:
-                raise ToolError(t3_dispatch_refusal(name, arguments))
-            raise ToolError(
-                "Refused: send_to_agent is disabled in meetings mode without configured Bots."
-            )
         if t3_doc is not None and name in ("recommend_seat", "list_members"):
             t3_tool = T3_RECOMMEND_SEAT_TOOL if name == "recommend_seat" else T3_LIST_MEMBERS_TOOL
             ctx = (

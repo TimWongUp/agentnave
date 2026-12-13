@@ -1686,3 +1686,398 @@ async def test_legacy_direct_execution_enforces_same_host_skip_and_keeps_exempti
             excluded=frozenset(),
             root=data_dir,
         )
+
+
+# ---------------------------------------------------------------------------
+# 8. First-round review regressions: D2 resume seat-access recheck,
+#    S1/S-2 local seat discovery dedup, D-1 auto-match field conflicts,
+#    and D-2 batch same-seat fallback without re-rolling.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_resume_rechecks_original_seat_access_when_seat_omitted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D2: resuming a specialist without passing seat must re-check original seat access."""
+    trace_file = _install_fake_claude(tmp_path, monkeypatch)
+    _data_dir, work_dir = _setup_data_env(
+        tmp_path,
+        monkeypatch,
+        host=Host(name="codex", source="env"),
+        bots=[{"id": "reader", "name": "只读专家", "description": "排查代码"}],
+        seats=[
+            {
+                "id": "r-seat",
+                "kind": "explorer",
+                "role": "只读排查",
+                "description": "只读分析",
+                "access": "read",
+                "difficulty": "easy",
+                "provider": "claude",
+                "model": "sonnet",
+            }
+        ],
+        orchestration_preset="decision",
+    )
+
+    async with Client(mcp) as client:
+        first = await client.call_tool(
+            "start_bot",
+            {
+                "bot": "reader",
+                "seat": "r-seat",
+                "prompt": "首轮只读分析",
+                "cwd": str(work_dir),
+                "access": "read",
+                "wait": True,
+                "manager_session_id": "boss-d2",
+            },
+        )
+        assert not first.is_error, first.content
+        first_payload = _payload(first.structured_content)
+        wait_block = _payload(first_payload["wait"])
+        updates = cast(list[dict[str, Any]], wait_block["updates"])
+        session_id = str(updates[0]["session_id"])
+        assert session_id
+
+        # Negative: omitting seat while escalating access="write" must be refused.
+        escalated = await client.call_tool(
+            "start_bot",
+            {
+                "bot": "reader",
+                "session_id": session_id,
+                "prompt": "尝试提权写入",
+                "access": "write",
+                "wait": True,
+                "manager_session_id": "boss-d2",
+            },
+        )
+        assert escalated.is_error
+        assert "read-only" in str(escalated.content)
+        assert len(_read_traces(trace_file)) == 1
+
+        # Positive: omitting seat with access="read" still resumes cleanly.
+        resumed_ok = await client.call_tool(
+            "start_bot",
+            {
+                "bot": "reader",
+                "session_id": session_id,
+                "prompt": "继续只读分析",
+                "access": "read",
+                "wait": True,
+                "manager_session_id": "boss-d2",
+            },
+        )
+        assert not resumed_ok.is_error, resumed_ok.content
+        assert len(_read_traces(trace_file)) == 2
+
+
+@pytest.mark.asyncio
+async def test_local_seat_discovery_deduplicates_decision_and_orchestration_in_lookup_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S1/S-2: off/T3 local seat discovery falls through decision-seats -> orchestration with dedup."""
+    from agentnave.bot_seats import list_specialist_local_seats
+
+    _install_fake_claude(tmp_path, monkeypatch)
+    host = Host(name="codex", source="env")
+    data_dir, work_dir = _setup_data_env(
+        tmp_path,
+        monkeypatch,
+        host=host,
+        bots=[{"id": "coder", "name": "实现专家", "description": "写代码"}],
+        seats=[
+            {
+                "id": "r-only",
+                "kind": "explorer",
+                "role": "只读席位",
+                "description": "只读",
+                "access": "read",
+                "difficulty": "easy",
+                "provider": "claude",
+                "model": "sonnet",
+            }
+        ],
+        orchestration_preset="off",
+    )
+    (data_dir / "orchestration.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "preset": "off",
+                "worker": {
+                    "easy": {"provider": "claude", "model": "sonnet"},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # 1) decision-seats only has read seat -> write discovery still finds orchestration worker-easy.
+    usable, _unusable = list_specialist_local_seats(
+        host, frozenset(), access="write", root=data_dir
+    )
+    assert [opt.seat_id for opt in usable] == ["worker-easy"]
+
+    # Matches actual start_bot execution on worker-easy.
+    async with Client(mcp) as client:
+        ok = await client.call_tool(
+            "start_bot",
+            {
+                "bot": "coder",
+                "seat": "worker-easy",
+                "prompt": "修改代码",
+                "cwd": str(work_dir),
+                "access": "write",
+                "wait": True,
+                "manager_session_id": "boss-s1",
+            },
+        )
+        assert not ok.is_error, ok.content
+
+    # 2) When decision-seats also has a custom write seat, discovery preserves decision -> orchestration order.
+    (data_dir / "decision-seats.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "seats": [
+                    {
+                        "id": "custom-w",
+                        "kind": "worker",
+                        "role": "自定义可写",
+                        "description": "自定义可写席位",
+                        "access": "write",
+                        "difficulty": "easy",
+                        "provider": "claude",
+                        "model": "sonnet",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    usable_merged, _unusable_merged = list_specialist_local_seats(
+        host, frozenset(), access="write", root=data_dir
+    )
+    assert [opt.seat_id for opt in usable_merged] == ["custom-w", "worker-easy"]
+
+
+@pytest.mark.asyncio
+async def test_auto_matched_specialist_rejects_unhonorable_explicit_fields(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D-1: auto-matched specialist must reject provider_options/account/conversation_id."""
+    trace_file = _install_fake_claude(tmp_path, monkeypatch)
+    _setup_data_env(
+        tmp_path,
+        monkeypatch,
+        host=Host(name="codex", source="env"),
+        bots=[{"id": "video", "name": "视频专家", "description": "剪辑视频"}],
+        seats=[
+            {
+                "id": "w-seat",
+                "kind": "worker",
+                "role": "可写实现",
+                "description": "写代码",
+                "access": "write",
+                "difficulty": "easy",
+                "provider": "claude",
+                "model": "sonnet",
+            }
+        ],
+        orchestration_preset="decision",
+    )
+    work_dir = tmp_path / "work"
+
+    def choose_video(_key: str, q: Choice) -> ChoiceAnswer:
+        pick = next(opt for opt in q.options if opt.startswith("bot:video@"))
+        return ChoiceAnswer(choice=pick)
+
+    fake_client = _FakeDecisionClient(choose_video)
+    _patch_decision_client(monkeypatch, fake_client)
+
+    async with Client(mcp) as client:
+        for extra_field, extra_value in (
+            ("provider_options", {"model": "opus"}),
+            ("account", "claude-clean"),
+            ("conversation_id", "conv-123"),
+        ):
+            res = await client.call_tool(
+                "start_agent",
+                {
+                    "tasks": [
+                        {
+                            "prompt": "剪辑视频",
+                            "seat": "auto",
+                            "access": "write",
+                            extra_field: extra_value,
+                        }
+                    ],
+                    "cwd": str(work_dir),
+                    "manager_session_id": "boss-d1-single",
+                },
+            )
+            assert res.is_error, f"Expected error for {extra_field}"
+            assert extra_field in str(res.content)
+            assert "auto-matched specialist" in str(res.content)
+
+        # Batch auto-matched item with provider_options or account fails cleanly per-item.
+        batch_res = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [
+                    {
+                        "prompt": "剪辑视频 A",
+                        "access": "write",
+                        "provider_options": {"model": "opus"},
+                    },
+                    {
+                        "prompt": "剪辑视频 B",
+                        "access": "write",
+                        "account": "claude-clean",
+                    },
+                ],
+                "cwd": str(work_dir),
+                "manager_session_id": "boss-d1-batch",
+            },
+        )
+        assert not batch_res.is_error, batch_res.content
+        results = cast(list[dict[str, Any]], _payload(batch_res.structured_content)["results"])
+        assert results[0]["status"] == "not_started"
+        assert "provider_options" in str(results[0]["error"]["message"])
+        assert results[1]["status"] == "not_started"
+        assert "account" in str(results[1]["error"]["message"])
+        assert _read_traces(trace_file) == []
+
+
+@pytest.mark.asyncio
+async def test_batch_auto_matched_specialist_falls_back_on_same_seat_without_reroll(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D-2: batch auto-matched items on same seat fall back when concurrency fills; pinned start_bot still fails."""
+    _install_fake_claude(tmp_path, monkeypatch)
+
+    orig_1 = tmp_path / "orig-1"
+    orig_2 = tmp_path / "orig-2"
+    clean_1 = tmp_path / "clean-1"
+    clean_2 = tmp_path / "clean-2"
+    for p in (orig_1, orig_2, clean_1, clean_2):
+        p.mkdir(parents=True, exist_ok=True)
+
+    data_dir, work_dir = _setup_data_env(
+        tmp_path,
+        monkeypatch,
+        host=Host(name="codex", source="env"),
+        bots=[{"id": "video", "name": "视频专家", "description": "剪辑视频"}],
+        seats=[
+            {
+                "id": "w-seat",
+                "kind": "explorer",
+                "role": "只读排查",
+                "description": "排查分析",
+                "access": "read",
+                "difficulty": "easy",
+                "provider": "claude",
+                "account": "orig-1",
+                "model": "sonnet",
+                "fallbacks": [
+                    {"provider": "claude", "account": "orig-2", "model": "sonnet"},
+                ],
+            }
+        ],
+        orchestration_preset="decision",
+        accounts=[
+            {
+                "id": "orig-1",
+                "provider": "claude",
+                "label": "Orig 1",
+                "dir": str(orig_1),
+                "managed": True,
+                "shares": None,
+            },
+            {
+                "id": "orig-2",
+                "provider": "claude",
+                "label": "Orig 2",
+                "dir": str(orig_2),
+                "managed": True,
+                "shares": None,
+            },
+            {
+                "id": "clean-1",
+                "provider": "claude",
+                "label": "Clean 1",
+                "dir": str(clean_1),
+                "managed": True,
+                "kind": "clean",
+                "shares": "orig-1",
+            },
+            {
+                "id": "clean-2",
+                "provider": "claude",
+                "label": "Clean 2",
+                "dir": str(clean_2),
+                "managed": True,
+                "kind": "clean",
+                "shares": "orig-2",
+            },
+        ],
+    )
+    (data_dir / "settings.json").write_text(
+        json.dumps({"version": 1, "max_running": 8, "account_concurrency": {"claude": 1}}),
+        encoding="utf-8",
+    )
+
+    def choose_video(_key: str, q: Choice) -> ChoiceAnswer:
+        pick = next(opt for opt in q.options if opt.startswith("bot:video@"))
+        return ChoiceAnswer(choice=pick)
+
+    fake_client = _FakeDecisionClient(choose_video)
+    _patch_decision_client(monkeypatch, fake_client)
+
+    async with Client(mcp) as client:
+        batch = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [
+                    {"prompt": "剪辑片段 1 SLEEP:0.6", "access": "read"},
+                    {"prompt": "剪辑片段 2 SLEEP:0.6", "access": "read"},
+                ],
+                "cwd": str(work_dir),
+                "manager_session_id": "boss-d2-batch",
+            },
+        )
+        assert not batch.is_error, batch.content
+        results = cast(list[dict[str, Any]], _payload(batch.structured_content)["results"])
+        assert results[0].get("invocation_id") and results[0]["account"] == "clean-1"
+        assert results[1].get("invocation_id") and results[1]["account"] == "clean-2"
+        assert results[1].get("seat_fallback") is not None
+
+        # Negative: direct start_bot with pinned primary candidate still fails when clean-1 is full.
+        pinned_fail = await client.call_tool(
+            "start_bot",
+            {
+                "bot": "video",
+                "seat": "w-seat",
+                "provider": "claude",
+                "account": "clean-1",
+                "model": "sonnet",
+                "prompt": "固定主候选不可静默切换",
+                "cwd": str(work_dir),
+                "access": "read",
+                "manager_session_id": "boss-d2-pinned",
+            },
+        )
+        assert pinned_fail.is_error
+        assert "currently unavailable" in str(pinned_fail.content)
+
+        waited = await client.call_tool(
+            "wait",
+            {
+                "ids": [results[0]["invocation_id"], results[1]["invocation_id"]],
+                "wait_seconds": 270,
+                "manager_session_id": "boss-d2-batch",
+            },
+        )
+        assert not waited.is_error, waited.content

@@ -698,7 +698,10 @@ def _collect_local_specialist_seat_defs(
 
     is_t3_main = current_t3_mode(host) == "main"
 
-    def _add_orchestration_seats(roles: OrchestrationFile) -> None:
+    def _add_orchestration_seats(
+        roles: OrchestrationFile, *, skip_ids: Collection[str] = ()
+    ) -> None:
+        skipped_set = set(skip_ids)
         for role_def in role_catalog():
             if not roles.group_enabled(role_def.group):
                 continue
@@ -707,6 +710,8 @@ def _collect_local_specialist_seat_defs(
             group_seats = roles.group_seats(role_def.group)
             for diff, seat in group_seats.items():
                 seat_id = f"{role_def.seat_prefix}-{diff}"
+                if seat_id in skipped_set:
+                    continue
                 entries.append(
                     (
                         seat_id,
@@ -720,7 +725,7 @@ def _collect_local_specialist_seat_defs(
                         False,
                     )
                 )
-        if wanted == "write" and not staged:
+        if wanted == "write" and not staged and "image-generator" not in skipped_set:
             img = roles.image_generation if is_t3_main else roles.image_seat(host)
             if img is not None:
                 entries.append(
@@ -754,14 +759,16 @@ def _collect_local_specialist_seat_defs(
         return entries
 
     # T3 main, meetings-only, or orchestration-off hosts: read configured local AGN seats
-    # directly without requiring normal auto-dispatch to be turned on (ADR-0153).
+    # directly in the same decision-seats -> orchestration lookup order, deduplicating by seat id
+    # so discovery matches _lookup_seat_for_bot (ADR-0153).
+    seen_ids: set[str] = set()
     decision_doc = read_decision_seats()
     if decision_doc is not None and decision_doc.seats:
+        seen_ids.update(seat.id for seat in decision_doc.seats)
         _add_custom_seats(decision_doc.seats, randomize=decision_doc.random_candidates)
-        return entries
     roles = _read_app_file("orchestration.json", OrchestrationFile, MemberFileError)
     if roles is not None:
-        _add_orchestration_seats(roles)
+        _add_orchestration_seats(roles, skip_ids=seen_ids)
     return entries
 
 
@@ -940,6 +947,17 @@ def evaluate_legacy_binding(
     )
 
 
+def verify_bot_seat_access(
+    seat_name: str,
+    *,
+    host: Host,
+    access: Literal["read", "write"] | None = None,
+) -> None:
+    """Re-verify that an existing seat still permits the requested access (e.g., on resume)."""
+    _seat_cfg, is_image, _randomize, seat_access = _lookup_seat_for_bot(seat_name, host)
+    _check_seat_access(seat_name.strip(), seat_access, is_image, access)
+
+
 def verify_bot_pinned_target(
     bot: BotConfig,
     *,
@@ -952,6 +970,7 @@ def verify_bot_pinned_target(
     excluded: frozenset[str],
     root: Path,
     access: Literal["read", "write"] | None = None,
+    allow_seat_fallback: bool = False,
 ) -> SpecialistTarget:
     """Re-verify a recommended specialist execution target without re-rolling (ADR-0153).
 
@@ -1055,6 +1074,44 @@ def verify_bot_pinned_target(
         full=full,
     )
     if reason is not None:
+        if allow_seat_fallback:
+            picked, receipt, skipped = _evaluate_specialist_choices(
+                seat_cfg,
+                host,
+                excluded,
+                root=root,
+                is_image=is_image,
+                randomize=False,
+            )
+            if picked is None and group_fb is not None:
+                fallback_name, fallback_seat = group_fb
+                fb_picked, _fb_receipt, fb_skipped = _evaluate_specialist_choices(
+                    fallback_seat,
+                    host,
+                    excluded,
+                    root=root,
+                    is_image=False,
+                    randomize=False,
+                )
+                skipped = [*skipped, *fb_skipped]
+                if fb_picked is not None:
+                    picked = fb_picked
+                    receipt = SeatFallback(
+                        position=len(skipped),
+                        fallback_seat=fallback_name,
+                        skipped=skipped,
+                        note=SPECIALIST_FALLBACK_NOTE,
+                    )
+            if picked is not None:
+                fb_choice, fb_clean = picked
+                return SpecialistTarget(
+                    provider=fb_clean.provider,
+                    account=fb_clean.id,
+                    model=fb_choice.model,
+                    effort=_normalize_effort(fb_choice.effort),
+                    seat=seat.strip(),
+                    seat_fallback=receipt,
+                )
         raise ValueError(
             f"Recommended candidate {matched_clean.provider}/{matched_choice.model} "
             f"(account={matched_clean.id}) on seat {seat!r} is currently unavailable: {reason}. "

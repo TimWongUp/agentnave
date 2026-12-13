@@ -28,6 +28,7 @@ from agentnave.bot_seats import (
     SpecialistTarget,
     resolve_bot_execution_target,
     verify_bot_pinned_target,
+    verify_bot_seat_access,
 )
 from agentnave.bots import (
     DEFAULT_PROFILE_LIMIT_BYTES,
@@ -128,10 +129,14 @@ def _resolve_resumed_target(
     bot: BotConfig,
     session_id: str,
     manager_session_id: str | None,
+    *,
+    access: Literal["read", "write"] | None = None,
 ) -> SpecialistTarget | None:
     resumed = conversations.resume_task(session_id, None, manager_session_id)
     if resumed is None or resumed.bot != bot.id or resumed.account is None:
         return None
+    if resumed.seat is not None and resumed.seat.strip():
+        verify_bot_seat_access(resumed.seat, host=conversations.host, access=access)
     model = resumed.model or (bot.model if bot.provider == resumed.provider and bot.model else "")
     if not model:
         return None
@@ -161,6 +166,7 @@ def _resolve_execution_target(
     account: str | None = None,
     model: str | None = None,
     effort: str | None = None,
+    allow_seat_fallback: bool = False,
 ) -> SpecialistTarget:
     pinned = any(item is not None for item in (provider, account, model, effort))
     try:
@@ -181,13 +187,14 @@ def _resolve_execution_target(
                 excluded=task_excluded_providers(),
                 root=conversations.root,
                 access=access,
+                allow_seat_fallback=allow_seat_fallback,
             )
         if (
             seat is None
             and session_id is not None
             and (
                 resumed_target := _resolve_resumed_target(
-                    conversations, bot, session_id, manager_session_id
+                    conversations, bot, session_id, manager_session_id, access=access
                 )
             )
             is not None

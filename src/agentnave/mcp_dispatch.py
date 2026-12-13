@@ -165,13 +165,11 @@ async def start_agent(
     *,
     ctx: Context[Runtime],
 ) -> Annotated[CallToolResult, dict[str, Any]]:
-    """Start or resume 1–8 private CLI subagents (`prompt` + abs `cwd`; top-level `cwd` defaults).
-    Set `access` (`read`/`write`). Pick a `seat` (`seat="auto"` in decision mode may pick a
-    specialist; briefs go to an external model, omit secrets) or `bot` (specialist id/name).
-    Single task: `session_id` resumes a non-bot thread (inherits `cwd`, re-pass `access`), or
-    `isolation: {}` on a new task for a git worktree (a second concurrent writer auto-isolates).
-    `wait=true` waits until all end or one needs input (<=270s). See `agentnave-manager` for
-    advanced fields.
+    """Start/resume 1-8 CLI subagents (`prompt` + abs `cwd`; top-level `cwd` defaults).
+    Set `access` (`read`/`write`) and `seat` (`seat="auto"` may pick a specialist; briefs go
+    to an external model, omit secrets) or `bot`. Single task: `session_id` resumes non-bot;
+    `isolation: {}` creates a worktree (concurrent writes auto-isolate). `wait=true` waits
+    (<=270s). Advanced fields: `agentnave-manager`.
     """
     from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
 
@@ -198,9 +196,10 @@ async def start_agent(
     return CallToolResult(content=[], structured_content=dict(payload))
 
 
-def _bot_task_conflict(task: StartTask) -> str | None:
-    if task.bot is None:
+def _bot_task_conflict(task: StartTask, *, matched_bot: str | None = None) -> str | None:
+    if task.bot is None and matched_bot is None:
         return None
+    subject = f"auto-matched specialist {matched_bot!r}" if task.bot is None else "bot"
     if (refusal := runtime.meetings_only_refusal("start_agent")) is not None:
         return refusal
     if not orchestration_enabled(runtime.HOST):
@@ -211,26 +210,26 @@ def _bot_task_conflict(task: StartTask) -> str | None:
         )
     if task.session_id is not None:
         return (
-            "bot cannot be combined with session_id in start_agent; "
+            f"{subject} cannot be combined with session_id in start_agent; "
             "use start_bot(bot=..., session_id=...) to resume a specialist thread"
         )
     if task.conversation_id is not None:
-        return "bot cannot be combined with conversation_id in start_agent; use start_bot"
+        return f"{subject} cannot be combined with conversation_id in start_agent; use start_bot"
     if task.provider is not None:
         return (
-            "bot cannot be combined with provider; a specialist runs in a clean environment "
+            f"{subject} cannot be combined with provider; a specialist runs in a clean environment "
             "selected by its seat or legacy binding"
         )
     if task.account is not None:
-        return "bot cannot be combined with account; a specialist runs in its own clean environment"
+        return f"{subject} cannot be combined with account; a specialist runs in its own clean environment"
     if task.provider_options is not None:
         return (
-            "bot cannot be combined with provider_options; pass seat to choose the specialist's "
-            "execution configuration"
+            f"{subject} cannot be combined with provider_options; pass seat to choose the "
+            "specialist's execution configuration"
         )
     seat = cast(str | None, task.seat)
     if seat is not None and (is_review_slot(seat.strip()) or is_legacy_review_role(seat.strip())):
-        return f"bot cannot be combined with review slot {seat!r}"
+        return f"{subject} cannot be combined with review slot {seat!r}"
     return None
 
 
@@ -242,7 +241,10 @@ async def _launch_specialist_from_dispatch(
     bot_identifier: str,
     seat: str | None,
     recommendation: Recommendation | None,
+    allow_seat_fallback: bool = False,
 ) -> TaskStartPayload:
+    if conflict := _bot_task_conflict(task, matched_bot=bot_identifier):
+        raise ToolError(conflict)
     conversations = _conversations(ctx)
     config = _resolve_specialist(bot_identifier, conversations.root)
     effective_access: Literal["read", "write"] = task.access or "read"
@@ -263,6 +265,7 @@ async def _launch_specialist_from_dispatch(
             account=recommendation.account,
             model=recommendation.model,
             effort=recommendation.effort,
+            allow_seat_fallback=allow_seat_fallback and bool(recommendation.seat),
         )
     else:
         target = _resolve_execution_target(
@@ -536,6 +539,7 @@ async def _started(
                 bot_identifier=bot_id,
                 seat=seat,
                 recommendation=chosen,
+                allow_seat_fallback=chosen is not None and bool(chosen.seat),
             )
         except (ToolError, ValueError, OSError) as exc:
             return _not_started("start_failed", str(exc), chosen)
