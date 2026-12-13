@@ -940,14 +940,14 @@ async def bot_memory_action(
         try:
             # Resolved like the worker channel's recall, so a root reached through a system
             # link such as /tmp still matches the files found under it.
-            scope = conversations.bot_memory_dirs(config, include_general=True)
+            mem_scope = conversations.bot_memory_dirs(config, include_general=True)
             verify_bot_home(config, root)
             matches = recall_memories(
-                scope.private.resolve(),
-                scope.general.resolve() if scope.general is not None else None,
+                mem_scope.private.resolve(),
+                mem_scope.general.resolve() if mem_scope.general is not None else None,
                 query,
                 limit=limit,
-                scoped=scope.scoped,
+                scoped=mem_scope.scoped,
             )
         except (OSError, ValueError) as exc:
             raise ToolError(str(exc)) from exc
