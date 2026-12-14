@@ -59,7 +59,9 @@ async def gather_wait(
     updates: list[InvocationPayload] = []
     pending = list(handles)
     while pending:
-        found = await _receive(pending, True, None, manager_session_id, ctx, window=0.0)
+        found = await _receive(
+            pending, True, None, manager_session_id, ctx, window=0.0, gather=True
+        )
         if found["reason"] != "ready":
             if not updates:
                 return found  # nothing arrived: the running snapshots, as a wait returns them

@@ -384,6 +384,60 @@ async def test_wait_keeps_row_details_on_rows_shown_when_identities_alone_overfl
         assert 0 < len(shown) < len(finished) and "cursor" in payload
         assert all(row.get("attachment_path") for row in shown[:-1])
 
+        # Optional background_reply never adds a cursor page or steals page-1 slots in spill_required.
+        tight = [
+            {
+                "invocation_id": f"{number:032d}",
+                "status": "running",
+                "reason": "execution_blocked",
+                "error": {"code": "background_tasks_pending", "message": "x" * 110},
+                **({"background_reply": "答" * 1400} if number == 0 else {}),
+            }
+            for number in range(20)
+        ]
+        payload = cast(
+            WaitPayload,
+            {
+                "reason": "ready",
+                "pending_ids": [],
+                "all_finished": False,
+                "updates": tight,
+                "rounds": [],
+            },
+        )
+        budget_wait(payload, DEFAULT_WAIT_DELIVERY, None, ctx)
+        assert len(compact_json(without_empty_fields(payload)).encode("utf-8")) <= 8000
+        assert len(payload["updates"]) == 20 and "cursor" not in payload
+        assert "background_reply" not in payload["updates"][0]
+
+        def crowded(with_preview: bool) -> WaitPayload:
+            rows = [
+                {
+                    "invocation_id": f"{number:032d}",
+                    "status": "running",
+                    "reason": "execution_blocked",
+                    "error": {"code": "progress_stalled", "message": "stalled"},
+                    **({"background_reply": "答" * 1400} if with_preview and number == 0 else {}),
+                }
+                for number in range(95)
+            ]
+            item = cast(
+                WaitPayload,
+                {
+                    "reason": "ready",
+                    "pending_ids": [],
+                    "all_finished": False,
+                    "updates": rows,
+                    "rounds": [],
+                },
+            )
+            budget_wait(item, DEFAULT_WAIT_DELIVERY, None, ctx)
+            return item
+
+        with_preview, baseline = crowded(True), crowded(False)
+        assert len(with_preview["updates"]) == len(baseline["updates"])
+        assert "background_reply" not in with_preview["updates"][0]
+
 
 @pytest.mark.asyncio
 async def test_wait_prioritizes_questions_and_pages_oversized_prompt_details(
@@ -1081,6 +1135,32 @@ async def test_gather_wait_window_ends_without_consuming_normal_ends(
         now = _data(await client.call_tool("wait", {"gather": True, "wait_seconds": 0}))
         assert [u["status"] for u in now["updates"]] == ["succeeded"]
         second.touch()
+        await client.call_tool("wait", {"ids": [handles[1]]})
+
+        # start_agent(wait=true) elapsing mid-batch also keeps already-ended tasks queued.
+        batch_a, batch_b = tmp_path / "batch_a", tmp_path / "batch_b"
+        batch_a.touch()
+        dispatched = _data(
+            await client.call_tool(
+                "start_agent",
+                {
+                    "tasks": [
+                        {"provider": "claude", "prompt": f"WAIT:{batch_a}"},
+                        {"provider": "claude", "prompt": f"WAIT:{batch_b}"},
+                    ],
+                    "cwd": str(tmp_path),
+                    "wait": True,
+                },
+            )
+        )
+        started = [item["invocation_id"] for item in dispatched["results"]]
+        waited = dispatched["wait"]
+        assert waited["reason"] == "wait_elapsed"
+        assert [u["invocation_id"] for u in waited["updates"]] == [started[1]]
+        assert waited["pending_ids"] == started
+        batch_b.touch()
+        gathered = _data(await client.call_tool("wait", {"ids": started, "gather": True}))
+        assert [u["status"] for u in gathered["updates"]] == ["succeeded", "succeeded"]
 
 
 @pytest.mark.asyncio

@@ -461,6 +461,8 @@ def budget_wait(
         return
     receipt = _Receipt(payload, outer)
     fields = _take_fields(rows)
+    previews = [field for field in fields if field[2] == _PREVIEW]
+    required = [field for field in fields if field[2] != _PREVIEW]
     _trim_score_tops(payload, outer)
     # Reserve each kept row's attachment reference too, so shown rows are not left bare.
     references: list[_Field] = [
@@ -469,11 +471,9 @@ def budget_wait(
         if body.path is not None
         for key, value in body.attachment.items()
     ]
-    receipt.spill_required([*fields, *references])
-    previews = [field for field in fields if field[2] == _PREVIEW]
-    for row, locator, key, value in fields:
-        if key != _PREVIEW:
-            receipt.deliver(row, locator, key, value)
+    receipt.spill_required([*required, *references])
+    for row, locator, key, value in required:
+        receipt.deliver(row, locator, key, value)
     _place_bodies(receipt, bodies, conversations, delivery)
     for row, _, key, value in previews:
         if receipt.shown(row):
