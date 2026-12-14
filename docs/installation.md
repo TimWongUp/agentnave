@@ -15,7 +15,7 @@ model options, waiting, cancellation, and session continuation. Neither installs
 sets the calling Agent's planning, review, or retry workflow. Hosts without Skill support can
 use MCP alone, but must supply their own calling guidance.
 
-**Paired release:** `v1.19.1` contains the runtime source, `agentnave-manager` Skill and all nine
+**Paired release:** `v1.20.0` contains the runtime source, `agentnave-manager` Skill and all nine
 CLI reference files. Install both components from this tag.
 
 ## Local macOS builds
@@ -91,7 +91,7 @@ not inspect process ancestry to disable tools; host identification remains best-
 
 Current AgentNave source supports Windows, macOS, and Linux. Install `uv` and Git. Set
 `AGENTNAVE_RELEASE` to a chosen published tag that supports the target platform, and use the same
-value for the Skill in step 4. The paired release for this version is `v1.19.1`, which supports
+value for the Skill in step 4. The paired release for this version is `v1.20.0`, which supports
 Windows, macOS, and Linux.
 
 Inspect the current installation before running an install command:
@@ -698,13 +698,13 @@ Use this paired procedure for repair and rollback too. Host registrations retain
 launcher path. Recheck configuration and restart after changes. There is no cross-host
 transaction or automatic host configuration update.
 
-### Upgrading past v1.19.1
+### Upgrading to v1.20.0
 
-Versions after v1.19.1 remove chat from the tray: new, resumed and handed-over CLI chat
+v1.20.0 removes chat from the tray: new, resumed and handed-over CLI chat
 terminals, the Bot coaching terminal, the steward and its proposals, sending in Bot rooms, team
 rosters and multi-level dispatch. Account sign-in terminals, `start_bot`, `start_agent`, memory
-import, ordinary meetings and workspace handover stay. Old rooms, the steward's history and
-assets, proposal cards and dispatch trees are kept as read-only records, and old Bot
+import, ordinary meetings and workspace handover stay. Old room history and the steward's assets
+stay on disk and are not deleted, but the office no longer shows old Bot or steward rooms. Old Bot
 configuration files still load.
 
 Install v1.19.1 first and wrap up there, following the next section: answer approvals and
@@ -714,6 +714,19 @@ using the in-App update, which would offer the latest version. Manual installs h
 preflight, so check these by hand. Skipping v1.19.1, replacing files by hand or force-quitting
 may interrupt tasks and lose unsaved output; later versions show only the interruption and the
 saved history, and never write back, restore or re-dispatch those calls.
+
+After wrapping up, update in the App or replace it and reconnect every host. A manual
+installation reinstalls the runtime from `@v1.20.0`, replaces the full `agentnave-manager` and
+`agentnave-review` Skill directories and reconnects MCP. `agentnave.db` stays at schema v6 and
+`mail.db` at v1.
+
+Saving a specialist or relocating the specialist root in the tray upgrades `bots.json` to v3 once
+the local service and all connected hosts run the new version. Until then, specialists still run
+but record no new experience; an installation without the App has no tray to perform the upgrade.
+v1.19.1 and older cannot read a v3 file, and the original specialist folders kept after the
+upgrade are not up-to-date copies to restore on rollback.
+
+See the [v1.20.0 release notes](releases/v1.20.0.md) for the behavior changes.
 
 ### Upgrading to v1.19.1
 
