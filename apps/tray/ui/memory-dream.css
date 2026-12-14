@@ -5,7 +5,9 @@
 .dream-note-row { padding-top: 0; border-top: 0; }
 .dream-note { font-size: 12px; line-height: 1.5; }
 .dream-note.is-bad { color: var(--bad); }
-.dream-last { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.s-row:has(> .dream-last) { grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
+.s-row:has(> .dream-last) > .dream-records-btn { grid-column: 2; justify-self: end; white-space: nowrap; }
+.dream-last { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .dream-records-panel { padding-top: 4px; gap: 8px; }
 .dream-record-entry { display: flex; flex-direction: column; gap: 2px; font-size: 12px; line-height: 1.5; }
 .dream-record-meta { color: var(--muted); }
@@ -13,4 +15,6 @@
 .dream-advanced-row { padding-top: 8px; }
 @media (max-width: 720px) {
   .dream-model-picks { grid-template-columns: minmax(0, 1fr); }
+  .s-row:has(> .dream-last) { grid-template-columns: minmax(0, 1fr); }
+  .s-row:has(> .dream-last) > .dream-records-btn { grid-column: 1; justify-self: start; }
 }
