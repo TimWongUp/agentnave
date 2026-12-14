@@ -23,6 +23,8 @@
 
   const SPECIALIST_COMPLETED_RE = /^completed: promoted=(\d+) replaced=(\d+) retracted=(\d+) duplicates=(\d+) kept_in_log=(\d+) rejected=(\d+) \(scope=p-[0-9a-f]{24}\)$/;
   const SPECIALIST_RECOVERED_RE = /^completed: recovered_partial_commit \(scope=p-[0-9a-f]{24}\)$/;
+  const GENERAL_SUMMARY_RE = /^通用记忆\s+\d{4}-\d{2}-\d{2}：\d+\s*个来源，(.+?)(?:；提醒：.*)?[。.]?$/;
+  const DIFF_COUNTS_RE = /\+(\d+)\/-(\d+)/g;
   const SCOPE_SUFFIX_RE = /\s*\(scope=p-[0-9a-f]{24}\)/g;
   const ABS_PATH_RE = /(?:\/[A-Za-z0-9._-]+){2,}|[A-Za-z]:\\[^\s]+/g;
 
@@ -417,9 +419,32 @@
     return data?.names?.[item.bot] || L("专业员工", "Specialist");
   }
 
+  function formatGeneralDetail(raw) {
+    const m = raw.match(GENERAL_SUMMARY_RE);
+    if (!m) return null;
+    let added = 0;
+    let removed = 0;
+    let matched = false;
+    for (const hit of m[1].matchAll(DIFF_COUNTS_RE)) {
+      added += Number(hit[1]);
+      removed += Number(hit[2]);
+      matched = true;
+    }
+    if (!matched) return null;
+    if (added > 0 && removed > 0) return L(`新增 ${added} 条、删除 ${removed} 条`, `${added} added, ${removed} removed`);
+    if (added > 0) return L(`新增 ${added} 条`, `${added} added`);
+    if (removed > 0) return L(`删除 ${removed} 条`, `${removed} removed`);
+    return L("无改动", "no changes");
+  }
+
   function formatItemDetail(item) {
     const raw = typeof item.summary === "string" ? item.summary.trim() : "";
-    if (item.bot != null) {
+    if (item.bot == null) {
+      const formatted = formatGeneralDetail(raw);
+      if (formatted) return formatted;
+      const clean = sanitizeText(raw).replace(/^通用记忆(?:\s+\d{4}-\d{2}-\d{2})?[：:]\s*/, "");
+      if (clean) return clean;
+    } else {
       const m = raw.match(SPECIALIST_COMPLETED_RE);
       if (m) {
         const [, promoted, replaced, retracted] = m.map(Number);
@@ -432,9 +457,9 @@
       if (SPECIALIST_RECOVERED_RE.test(raw)) {
         return L("已恢复写入", "recovered commit");
       }
+      const clean = sanitizeText(raw);
+      if (clean) return clean;
     }
-    const clean = sanitizeText(raw);
-    if (clean) return clean;
     if (item.status === "failed") return L("整理失败", "failed");
     if (item.status === "conflict") return L("有冲突", "conflict");
     if (item.status === "unknown") return L("结果未知", "unknown");

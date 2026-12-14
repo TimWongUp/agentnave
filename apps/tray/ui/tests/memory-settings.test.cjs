@@ -1062,3 +1062,38 @@ test("memory-dream formats changed specialist summary in zh/en while showing raw
   assert.ok(en.byClass("dream-note").some((n) => n.textContent.includes("failed: invalid_model_json")));
   assert.ok(en.byClass("dream-note").every((n) => !n.textContent.includes(`scope=${scope}`)));
 });
+
+test("memory-dream formats general memory summary concisely without repeating title/date and preserves deletions or unknown text", async () => {
+  const makeGeneral = (summary) => ({
+    schedule: { version: 1, enabled: false, seat: null, provider: "codex", account: null, model: "gpt-5.4", effort: null },
+    seats: [],
+    running: false,
+    error: null,
+    names: {},
+    last: { day: "2026-12-14", trigger: "manual", state: "finished", error: null, items: [{ bot: null, scope: "general", status: "completed", summary }] },
+    last_effective: { day: "2026-12-14", trigger: "manual", state: "finished", error: null, items: [{ bot: null, scope: "general", status: "completed", summary }] },
+  });
+  const textOf = (node) => [node.textContent || "", ...(node.children || []).map(textOf)].join(" ").trim();
+
+  // 1. Standard addition: concise, never repeats "通用记忆" or date in main row or expanded record.
+  const h1 = createDreamHarness({ state: makeGeneral("通用记忆 2026-12-14：1 个来源，environment.md +1/-0。"), lang: "zh" });
+  await h1.context.window.AgentNaveMemoryDream.load();
+  assert.equal(h1.byClass("dream-last")[0].textContent, "2026-12-14 · 通用记忆：新增 1 条");
+  h1.byClass("dream-records-btn")[0].listeners.click[0]();
+  assert.match(textOf(h1.byClass("dream-record-entry")[0]), /通用记忆：新增 1 条/);
+  assert.doesNotMatch(textOf(h1.byClass("dream-record-entry")[0]), /通用记忆：通用记忆/);
+
+  // 2. Multiple pages with additions & deletions: sums lines (not pages) and preserves deletions in zh & en.
+  const h2zh = createDreamHarness({ state: makeGeneral("通用记忆 2026-12-14：2 个来源，work.md +2/-1；environment.md +1/-1。"), lang: "zh" });
+  await h2zh.context.window.AgentNaveMemoryDream.load();
+  assert.equal(h2zh.byClass("dream-last")[0].textContent, "2026-12-14 · 通用记忆：新增 3 条、删除 2 条");
+
+  const h2en = createDreamHarness({ state: makeGeneral("通用记忆 2026-12-14：2 个来源，work.md +2/-1；environment.md +1/-1。"), lang: "en" });
+  await h2en.context.window.AgentNaveMemoryDream.load();
+  assert.equal(h2en.byClass("dream-last")[0].textContent, "2026-12-14 · General memory: 3 added, 2 removed");
+
+  // 3. Unrecognized raw text displays safely without duplicating "通用记忆".
+  const h3 = createDreamHarness({ state: makeGeneral("通用记忆：自定义摘要说明"), lang: "zh" });
+  await h3.context.window.AgentNaveMemoryDream.load();
+  assert.equal(h3.byClass("dream-last")[0].textContent, "2026-12-14 · 通用记忆：自定义摘要说明");
+});
