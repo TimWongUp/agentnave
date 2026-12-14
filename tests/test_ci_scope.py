@@ -77,7 +77,8 @@ def test_rename_is_delete_plus_add_and_copy_adds() -> None:
             (
                 ALL,
                 "tests",
-                "tests/test_claude_tui.py tests/test_windows_claude_terminal.py",
+                "tests/test_claude_tui.py tests/test_windows_agy_terminal.py"
+                " tests/test_windows_claude_terminal.py",
                 "none",
             ),
         ),
@@ -118,9 +119,35 @@ def test_release_and_undecidable_diffs_run_everything() -> None:
         assert ci_scope.decide(changes, event, release=False)["platform_tests"] == "tests"
 
 
-def test_platform_code_without_its_own_tests_still_gets_platform_type_checks() -> None:
-    assert plan(("M", "src/agentnave/t3_env.py"))["platform_lint"] == "true"
-    assert plan(("M", "src/agentnave/members.py"))["platform_lint"] == "false"
+def test_every_platform_branch_outside_full_paths_is_mapped() -> None:
+    root = ci_scope.ROOT
+    branching = {
+        path.relative_to(root).as_posix()
+        for top in ("src/agentnave", "scripts")
+        for path in (root / top).rglob("*.py")
+        if ci_scope.PLATFORM_MARK.search(path.read_text(encoding="utf-8"))
+    }
+    unmapped = {
+        path
+        for path in branching
+        if path not in ci_scope.FULL_PATHS
+        and not any(key.endswith("/") and path.startswith(key) for key in ci_scope.PLATFORM_CODE)
+        and path not in ci_scope.PLATFORM_CODE
+    }
+    assert not unmapped
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        [("D", "tests/test_locks.py")],
+        [("D", "tests/test_locks.py"), ("A", "tests/test_file_locks.py")],
+        [("D", "scripts/dispatch_fixture.py")],
+        [("D", "tests/test_members.py")],
+    ],
+)
+def test_removing_a_mapped_file_runs_everything(changes: list[tuple[str, str]]) -> None:
+    assert plan(*changes)["reason"].startswith("full:")
 
 
 def test_content_security_policy_change_runs_the_node_tests_that_read_it() -> None:

@@ -5,10 +5,11 @@ merge base, a push diffs `before..head`; a rename counts as deleting the old pat
 new one. Everything runs when the diff cannot be worked out, for a release, and for CI itself,
 packaging, files both the service and the tray read, Python module deletions and unknown paths.
 
+- Any `.py`: ruff, and pyright as Linux, Windows and macOS, on Linux.
 - Service `.py` (`src/agentnave/`): the whole Python suite on Linux; platform-specific code in
-  `PLATFORM_CODE` adds its tests on macOS and Windows and a Windows and macOS type check.
-- A changed `tests/test_*.py` runs only itself (also on macOS and Windows, with the platform type
-  check, when it branches per platform); a script in `SCRIPT_TESTS` runs only its tests; other test helpers and scripts run the
+  `PLATFORM_CODE` adds its tests on macOS and Windows.
+- A changed `tests/test_*.py` runs only itself (also on macOS and Windows when it branches per
+  platform); a script in `SCRIPT_TESTS` runs only its tests; other test helpers and scripts run the
   whole suite on Linux.
 - Tray UI: the Node UI tests, the tray's Rust checks on macOS and the Python contract tests.
 - Other tray files: Rust on macOS and Windows plus the Python contract tests.
@@ -60,9 +61,9 @@ DOC_FILES = {
 # Python tests that read tray files (Rust constants, UI mirrors, art).
 CONTRACT_TESTS = ("tests/test_architecture_invariants.py", "tests/test_members.py")
 # Code that branches per platform (`sys.platform`, `os.name`, `fcntl`, `msvcrt`, ...) and the
-# existing tests that exercise those branches. A changed key (a file or a directory prefix) runs
-# its tests on macOS and Windows and type-checks Linux as those platforms; an empty tuple has no
-# such test, so only the type check runs.
+# existing tests that exercise those branches: a changed key (a file or a directory prefix) runs
+# its tests on macOS and Windows. An empty tuple has no such test. Every Python change is also
+# type-checked as Windows and macOS.
 PLATFORM_CODE: dict[str, tuple[str, ...]] = {
     "src/agentnave/accounts.py": ("tests/test_members.py",),
     "src/agentnave/adapters/claude.py": (
@@ -83,9 +84,11 @@ PLATFORM_CODE: dict[str, tuple[str, ...]] = {
         "tests/test_specialist_phase3.py",
     ),
     "src/agentnave/bots.py": ("tests/test_bots.py",),
+    # agy_tui runs on claude_tui's Windows terminal.
     "src/agentnave/claude_tui/": (
         "tests/test_claude_tui.py",
         "tests/test_windows_claude_terminal.py",
+        "tests/test_windows_agy_terminal.py",
     ),
     "src/agentnave/collab/": ("tests/test_collab.py", "tests/test_worker_channel_warm.py"),
     "src/agentnave/dream_sources.py": ("tests/test_dream_sources.py",),
@@ -143,6 +146,14 @@ SCRIPT_TESTS = {
     "scripts/sync_skills.py": ("tests/test_skill_sync.py",),
     "scripts/real_suite.py": ("tests/test_contracts.py",),
 }
+# Removing or renaming any of these files must update this script, so it runs everything.
+MAPPED = {
+    *PLATFORM_CODE,
+    *(test for tests in PLATFORM_CODE.values() for test in tests),
+    *SCRIPT_TESTS,
+    *(test for tests in SCRIPT_TESTS.values() for test in tests),
+    *CONTRACT_TESTS,
+}
 TEST_FILE = re.compile(r"tests/test_[a-z0-9_]+\.py")
 # Tray files the Node UI tests read (the content security policy).
 NODE_READS = {"apps/tray/src/data.rs"}
@@ -156,7 +167,6 @@ class Plan:
     linux_all: bool = False  # the whole Python suite on Linux
     linux_tests: set[str] = field(default_factory=set[str])
     platform_tests: set[str] = field(default_factory=set[str])
-    platform: bool = False  # platform-specific code changed
     lint: bool = False
     package: bool = False  # service code: build and install it on Linux
     tray: str = "none"  # none | macos | all
@@ -166,7 +176,7 @@ class Plan:
 
 def git(*args: str) -> str:
     return subprocess.run(
-        ["git", *args], cwd=ROOT, check=True, capture_output=True, text=True
+        ["git", *args], cwd=ROOT, check=True, capture_output=True, encoding="utf-8"
     ).stdout
 
 
@@ -213,9 +223,10 @@ def classify(status: str, path: str, plan: Plan) -> None:
     plan.installer |= path.startswith(("src/agentnave/", "apps/tray/"))
     for key, tests in PLATFORM_CODE.items():
         if path == key or (key.endswith("/") and path.startswith(key)):
-            plan.platform = True
             plan.platform_tests.update(tests)
-    if any(path == rule or (rule.endswith("/") and path.startswith(rule)) for rule in FULL_PATHS):
+    if status == "D" and path in MAPPED:
+        plan.full = "a file this script maps was removed or renamed"
+    elif any(path == rule or (rule.endswith("/") and path.startswith(rule)) for rule in FULL_PATHS):
         plan.full = "shared, packaging or CI path"
     elif path.startswith("src/agentnave/"):
         if status not in "AM" or not path.endswith(".py"):
@@ -231,7 +242,6 @@ def classify(status: str, path: str, plan: Plan) -> None:
         elif status != "D":
             plan.linux_tests.add(path)
             if PLATFORM_MARK.search((ROOT / path).read_text(encoding="utf-8")):
-                plan.platform = True
                 plan.platform_tests.add(path)
     elif path.startswith(("scripts/", "tests/")) and path.endswith(".py"):
         if status not in "AM":
@@ -261,25 +271,24 @@ def decide(changes: list[tuple[str, str]] | str, event: str, release: bool) -> d
         for status, path in changes:
             classify(status, path, plan)
     if plan.full:
-        return result(
-            ALL_OS, "tests", "tests", True, True, "all", "all", True, f"full: {plan.full}"
-        )
+        return result(ALL_OS, "tests", "tests", True, "all", "all", True, f"full: {plan.full}")
     count = f"{len(changes)} changed paths"
     if event == "push":
         # The pull request ran the tests; main keeps the install checks and the installer build.
         tray = "build" if plan.installer else "none"
-        return result(ALL_OS, "", "", False, False, "all", tray, False, f"main builds: {count}")
+        return result(ALL_OS, "", "", False, "all", tray, False, f"main builds: {count}")
     # Changed file names reach the plan only as test paths that match TEST_FILE and exist.
     tests = sorted(plan.linux_tests)
     if plan.linux_all or not all(TEST_FILE.fullmatch(t) and (ROOT / t).is_file() for t in tests):
         tests = ["tests"]
+    if not all((ROOT / test).is_file() for test in plan.platform_tests):
+        return result(ALL_OS, "tests", "tests", True, "all", "all", True, "full: missing test")
     platforms = " ".join(sorted(plan.platform_tests))
     return result(
         ALL_OS if platforms else LINUX,
         " ".join(tests),
         platforms,
         plan.lint,
-        plan.platform,
         "linux" if plan.package else "none",
         plan.tray,
         plan.node,
@@ -292,21 +301,19 @@ def result(
     linux_tests: str,
     platform_tests: str,
     lint: bool,
-    platform_lint: bool,
     package: str,
     tray: str,
     node: bool,
     reason: str,
 ) -> dict[str, str]:
-    """Outputs: test arguments per runner (empty skips pytest), whether ruff and pyright run on
-    Linux and whether pyright also checks Windows and macOS there, where the package is built and its install checked (none|linux|all), tray Rust checks
+    """Outputs: test arguments per runner (empty skips pytest), whether ruff and pyright (as
+    Linux, Windows and macOS) run on Linux, where the package is built and its install checked (none|linux|all), tray Rust checks
     (none|macos|all, or build: only the Windows installer) and the Node UI tests."""
     return {
         "python_os": json.dumps(python_os),
         "linux_tests": linux_tests,
         "platform_tests": platform_tests,
         "lint": str(lint).lower(),
-        "platform_lint": str(platform_lint).lower(),
         "package": package,
         "tray": tray,
         "node": str(node).lower(),
