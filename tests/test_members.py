@@ -152,12 +152,20 @@ def test_role_catalog_covers_wire_seats_and_top_level_bindings() -> None:
     assert "不带任务先取 T3 工位" in rules["sections"]["t3_pick_boss"]
     entry = rules["sections"]["t3_entry"]
     assert "`recommend_seat`" in entry and "`delegate_task`" in entry
+    assert "`start_bot`" in entry and "只选不启" in entry and "远端不带本机员工与记忆" in entry
+    assert "orchestrator_capabilities" not in entry
     for steps in [*rules["t3_order"].values(), only["dispatch"]]:
         assert steps[1] == "t3_entry"
     assert "`read` 或 `write`" in rules["sections"]["dispatch_decision"]
-    assert "seat='auto' needs access" in rules["sections"]["dispatch_decision"]
+    assert "失败或阻塞不回落" in rules["sections"]["dispatch_decision"]
+    assert "`start_bot`" in rules["sections"]["dispatch_decision"]
+    assert "`start_bot`" in rules["sections"]["dispatch_split"]
+    assert "阻塞不回落" in rules["sections"]["dispatch_split"]
+    assert "seat='auto' needs access" not in rules["sections"]["dispatch_decision"]
+    assert "Codex" in rules["sections"]["codex_entry_insert"]
     assert "不跳过选位或自行完成" in rules["sections"]["t3_tail"]
     assert "其他原因不可用时不换" in rules["sections"]["t3_tail"]
+    assert "点名员工不增权" in rules["sections"]["t3_tail"]
     assert "t3_worktree_handoff" in rules["sections"]["t3_tail"]
     assert (
         "本机遇额度上限经 `recommend_seat` 换备选，无备选或禁止替换就停"
@@ -377,20 +385,41 @@ def test_app_file_samples_agree_with_the_tray(
 ) -> None:
     """The tray checks the same samples (apps/tray/src/members/tests.rs), so a file the App
     saves is one the server reads, and one the App refuses the server refuses too."""
-    from agentnave.members import read_history_retention_days
+    from agentnave.members import (
+        DEFAULT_MAX_RUNNING,
+        read_history_retention_days,
+        read_memory_settings,
+        read_scorer_settings,
+    )
 
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    section_readers = {"scorer": read_scorer_settings, "memory": read_memory_settings}
 
     def check() -> object:
         if sample.parent.name == "settings":
             (tmp_path / "settings.json").write_bytes(sample.read_bytes())
             caplog.clear()
+            section = next(
+                (name for name in section_readers if sample.stem.startswith(f"invalid-{name}-")),
+                None,
+            )
+            if section is not None:
+                # A broken section fails only its own reader, never the rest of the file.
+                assert read_max_running() == DEFAULT_MAX_RUNNING
+                assert read_account_concurrencies()
+                assert read_history_retention_days(tmp_path) is None
+                assert "History cleanup is disabled" not in caplog.text
+                other = "memory" if section == "scorer" else "scorer"
+                section_readers[other]()
+                return section_readers[section]()
             days = read_history_retention_days(tmp_path)
             if "History cleanup is disabled" in caplog.text:
                 raise SettingsFileError("invalid history_retention_days")
             return (
                 read_max_running(),
                 read_account_concurrencies(),
+                read_scorer_settings(),
+                read_memory_settings(),
                 days,
             )
         return APP_MODELS[sample.parent.name].model_validate_json(sample.read_bytes())
@@ -400,6 +429,50 @@ def test_app_file_samples_agree_with_the_tray(
     else:
         with pytest.raises((ValidationError, SettingsFileError)):
             check()
+
+
+@pytest.mark.parametrize(
+    "bad_scorer",
+    [
+        {"default_source": "ollama"},
+        {"allowed_dirs": ["relative/path"]},
+        {"allowed_dirs": [f"/tmp/d{i}" for i in range(21)]},
+        [],
+    ],
+)
+def test_invalid_scorer_does_not_break_dispatch_or_retention_settings(
+    bad_scorer: object,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from agentnave.members import (
+        read_account_concurrency,
+        read_history_retention_days,
+        read_scorer_settings,
+    )
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    (tmp_path / "settings.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "max_running": 4,
+                "account_concurrency": {"claude": 2},
+                "history_retention_days": 30,
+                "scorer": bad_scorer,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    caplog.clear()
+    assert read_max_running() == 4
+    assert read_account_concurrency("claude") == 2
+    assert read_history_retention_days(tmp_path) == 30
+    assert "History cleanup is disabled" not in caplog.text
+    with pytest.raises(SettingsFileError):
+        read_scorer_settings()
 
 
 def test_named_accounts_are_chosen_cooled_and_hosted_apart(
@@ -2608,7 +2681,7 @@ def test_decision_seats_multi_provider_defaults_and_validation() -> None:
 
     # TypeSafe and OpenRouter provide defaults and allow visible ASCII model IDs up to 200 chars.
     ts = DecisionSeatsFile.model_validate({"version": 1, "decision_provider": "typesafe"})
-    assert ts.decision_model == "jev-latest"
+    assert ts.decision_model == "jev-1.14.0"
     or_doc = DecisionSeatsFile.model_validate({"version": 1, "decision_provider": "openrouter"})
     assert or_doc.decision_model == "liquid/d1.2-ultra"
     custom_id = "m" * 200
@@ -3433,3 +3506,136 @@ def test_codex_saved_spellings_meet_across_settings_files() -> None:
     )
     with pytest.raises(ValueError, match="not allowed in CLI codex"):
         parsed.apply("task", "codex", {"model": "trae-cn/deepseek-v4"}, frozenset())
+
+
+def test_quota_snapshot_groups_antigravity_by_family_and_spares_unknown_targets(
+    tmp_path: Path,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from agentnave import quota_snapshot
+
+    now = datetime(2026, 12, 10, tzinfo=UTC)
+    later = int((now + timedelta(hours=5)).timestamp() * 1000)
+
+    def full(name: str | None, minutes: int = 300) -> dict[str, object]:
+        windows = [{"minutes": minutes, "model": None, "used_percent": 100, "resets_at": later}]
+        return {"name": name, "windows": windows}
+
+    checked = int(now.timestamp() * 1000)
+    (tmp_path / "quota.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "accounts": [
+                    {
+                        "provider": "antigravity",
+                        "account": None,
+                        "checked_at": checked,
+                        "groups": [full("Gemini Models"), full("Other Models")],
+                    },
+                    {
+                        "provider": "codex",
+                        "account": None,
+                        "checked_at": checked,
+                        "groups": [full(None)],
+                    },
+                ],
+            }
+        )
+    )
+
+    def blocked(provider: str, model: str | None) -> quota_snapshot.QuotaBlock | None:
+        return quota_snapshot.blocking(tmp_path, provider, None, model, now=now)
+
+    gemini = blocked("antigravity", "gemini-3.1-pro")
+    assert gemini is not None and gemini.reason == (
+        "quota exhausted (5-hour) until 2026-12-10T05:00:00Z"
+    )
+    # The other family's group is not full; a family it cannot tell, or no model, is spared.
+    assert blocked("antigravity", "claude-opus-4-6") is None
+    assert blocked("antigravity", "hydrogen") is None
+    assert blocked("antigravity", None) is None
+    # Codex's account windows stop its official models, not one on a third-party route.
+    assert blocked("codex", "gpt-5.5") is not None
+    assert blocked("codex", "trae-cn/some-model") is None
+    # A version it does not know is no snapshot.
+    (tmp_path / "quota.json").write_text(json.dumps({"version": 2, "accounts": []}))
+    assert blocked("codex", "gpt-5.5") is None
+
+
+def test_seat_pick_record_turns_a_non_finite_probability_into_null(tmp_path: Path) -> None:
+    from agentnave import seat_picks
+
+    seat: seat_picks.PickSeat = {
+        "id": "a",
+        "name": "A",
+        "kind": "worker",
+        "probability": float("nan"),
+        "candidates": [],
+    }
+    seat_picks.append(
+        host=None,
+        mode="agn",
+        access="read",
+        task="t",
+        decider=None,
+        outcome="picked",
+        seats=[seat],
+        picked="a",
+        root=tmp_path,
+    )
+    [path] = (tmp_path / "seat-picks").iterdir()
+    assert json.loads(path.read_text(encoding="utf-8"))["seats"][0]["probability"] is None
+
+
+@pytest.mark.asyncio
+async def test_one_seat_selection_reads_each_app_file_once_and_keeps_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from collections import Counter
+    from datetime import UTC, datetime, timedelta
+
+    from agentnave import provider_health, read_snapshot
+    from agentnave.seat_recommendation import recommend
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(AdapterHooks, "is_installed", _installed_cli)
+    (tmp_path / "orchestration.json").write_text(json.dumps({"version": 1, "preset": "decision"}))
+    _write_decision_seats(
+        tmp_path,
+        [
+            _custom_seat("write-a", "grok", "write"),
+            _custom_seat("write-b", "pi", "write"),
+            _custom_seat("write-c", "grok", "write", effort="high"),
+            _custom_seat("read-only", "grok", "read"),
+            _custom_seat("read-cooling", "pi", "read"),
+        ],
+    )
+    provider_health.record(
+        tmp_path, "pi", "quota", "shared", datetime.now(UTC) + timedelta(hours=1)
+    )
+    reads: Counter[str] = Counter()
+    original = Path.read_text
+
+    def counted(path: Path, *args: Any, **kwargs: Any) -> str:
+        if path.parent == tmp_path:
+            reads[path.name] += 1
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", counted)
+    host = Host("codex", "env", "codex")
+    listed = list_members(frozenset(), host)
+    assert len(listed.orchestration.custom_seats) == 5
+    assert reads and max(reads.values()) == 1, reads
+    assert read_snapshot._CURRENT.get() is None  # pyright: ignore[reportPrivateUsage]
+
+    reads.clear()
+    found = await recommend("read the logs", "read", host, frozenset())
+    assert found.seat == "read-only" and not found.decision_model_called
+    assert reads and max(reads.values()) == 1, reads
+    # Nothing outlives the request: the next one reads the files again and sees the change.
+    reads.clear()
+    _write_decision_seats(tmp_path, [_custom_seat("read-new", "grok", "read")])
+    assert (await recommend("read the logs", "read", host, frozenset())).seat == "read-new"
+    assert reads["decision-seats.json"] == 1

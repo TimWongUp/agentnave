@@ -18,8 +18,7 @@
         "editor"
       ],
       "lead_bot": "editor",
-      "cwd": "C:/workspace",
-      "access": "write"
+      "cwd": "C:/workspace"
     },
     {
       "id": "empty-optionals",

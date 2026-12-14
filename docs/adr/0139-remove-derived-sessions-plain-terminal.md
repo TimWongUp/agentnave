@@ -2,6 +2,7 @@
 
 - 状态：部分修订
 - 由 [ADR-0144](0144-bots-on-clean-accounts.md) 修订：（1）内嵌终端可以在 bot 的家目录里、用 bot 的干净账号打开 CLI，供用户调教 bot；（2）托盘仅为 Bot 单聊与按需唤醒群聊房设受限发话框与交互审批卡例外，走私有 STDIO 直连本机 `agentnave-mcp`，普通 boss 对话仍交给宿主，预览版仍严格只读拦截。
+- 由 [ADR-0153](0153-specialist-identity-and-execution.md) 第一期修订：撤掉聊天终端与 Bot 调教终端，以及 Bot 房间的发话框例外；账号登录终端保留。
 - 日期：2026-11-30
 - 取代：
   - [ADR-0109](0109-in-app-derived-sessions.md)（派生会话是开在 App 终端里的子代理）。
@@ -20,6 +21,7 @@
   - [ADR-0122](0122-merge-split-and-parallel-presets.md)、[ADR-0133](0133-dispatch-by-context-and-deliverable-granularity.md)：规则块的适用范围不再含派生终端会话，派发说明不再有派生例外。
   - [ADR-0115](0115-tray-git-status-and-basic-ops.md)、[ADR-0116](0116-progress-stall-reminder.md)、[ADR-0121](0121-t3-code-orchestration.md)：其中提到派生会话的条款（派生行的 PR 角标与租约保留、派生不在服务监督内、派生按普通连接处理）随之失效。
 - 沿用：[ADR-0103](0103-tray-embedded-terminal.md) 其余条款、[ADR-0108](0108-multi-account-isolation.md)、[ADR-0121](0121-t3-code-orchestration.md)、[ADR-0131](0131-wait-as-mcp-task.md)、[ADR-0132](0132-single-end-terminal-action.md) 对 boss 终端的条款。
+- 由 [ADR-0149](0149-generic-decision-scorer.md) 补充：托盘新增只读「打分」页，读数据根 `scores/`，不走私有 STDIO 通道；「对话界面交给宿主」不变。
 
 ## 背景
 

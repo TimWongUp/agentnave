@@ -140,6 +140,8 @@ function brief(d) {
   if (acts.some((a) => a.status === "review")) return { mood: "meeting", word: L("会议里已作答", "Replied in meeting") };
   if (acts.some((a) => a.kind === "meeting")) return { mood: "meeting", word: L("在会议室", "In meeting") };
   if (d.status === "failed") return { mood: "failed", word: L("上次失败", "Last failed") };
+  // Cut off before the service saw how it ended: neither finished nor failed.
+  if (d.status === "unknown") return { mood: "idle", word: L("结果未知", "Result unknown") };
   if (d.status === "pending") return { mood: "idle", word: L("等待中", "Pending") };
   if (lingering(d)) return { mood: "idle", word: L("已完成", "Finished") };
   return dozing(d) ? { mood: "sleep", word: L("休息中", "Resting") } : { mood: "idle", word: L("摸鱼", "Slacking off") };

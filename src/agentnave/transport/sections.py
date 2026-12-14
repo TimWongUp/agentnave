@@ -17,12 +17,6 @@ _DELIVERY_HEADINGS = {"交付头", "summary", "结论", "delivery summary"}
 _MEMORY_LINE = re.compile(r"(?:记忆|memory)\s*((?:\[[^\[\]]*\]\s*)*)[:：]\s*(.*)", re.I)
 _MEMORY_TAG = re.compile(r"\[([^\[\]]*)\]\s*")
 _BULLET = re.compile(r"\s*[-*]\s+(.*)")
-_MEMORY_SCOPES: dict[str, Literal["private", "shared"]] = {
-    "私域": "private",
-    "private": "private",
-    "全局": "shared",
-    "shared": "shared",
-}
 _MEMORY_TIERS: dict[str, Literal["profile", "log"]] = {
     "档案": "profile",
     "profile": "profile",
@@ -69,23 +63,18 @@ class MessageIndex:
 
 @dataclass(frozen=True)
 class MemoryProposal:
-    scope: Literal["private", "shared"]
     tier: Literal["profile", "log"]
     action: Literal["write", "forget"]
     text: str
 
 
 def _memory_proposal(body: str, tags: list[str]) -> MemoryProposal | None:
-    scope: Literal["private", "shared"] = "private"
     tier: Literal["profile", "log"] = "log"
     action: Literal["write", "forget"] = "write"
     seen: set[str] = set()
     for label in tags:
         tag = label.strip().casefold()
-        if tag in _MEMORY_SCOPES and "scope" not in seen:
-            scope = _MEMORY_SCOPES[tag]
-            seen.add("scope")
-        elif tag in _MEMORY_TIERS and "tier" not in seen:
+        if tag in _MEMORY_TIERS and "tier" not in seen:
             tier = _MEMORY_TIERS[tag]
             seen.add("tier")
         elif tag in _MEMORY_ACTIONS and "action" not in seen:
@@ -93,7 +82,7 @@ def _memory_proposal(body: str, tags: list[str]) -> MemoryProposal | None:
             seen.add("action")
         else:
             return None
-    return MemoryProposal(scope, tier, action, body.strip()) if body.strip() else None
+    return MemoryProposal(tier, action, body.strip()) if body.strip() else None
 
 
 def _heading_title(heading: re.Match[str]) -> str:

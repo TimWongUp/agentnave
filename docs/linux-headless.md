@@ -1,7 +1,7 @@
-# 无头 Linux 宿主接入指引（v1.18.0，bot 作 boss）
+# 无头 Linux 宿主接入指引（v1.19.1，bot 作 boss）
 
 > 草稿。适用对象：跑在无图形界面 Linux 上的 bot（例如 Grok Bot），只能通过 **MCP stdio 连接器** 和 **shell** 接入 AgentNave，没有托盘 App。
-> 托盘 App 平时替你写的配置文件，本文教你手写；每个字段都注明出处（适用于 1.18.0）。
+> 托盘 App 平时替你写的配置文件，本文教你手写；每个字段都注明出处（适用于 1.19.1）。
 
 ## 0. 心智模型
 
@@ -15,9 +15,11 @@
 ### 1.1 AgentNave
 
 ```bash
-uv tool install --force --python 3.12 "git+https://github.com/TimWongUp/agentnave.git@v1.18.0"
+uv tool install --force --python 3.12 "git+https://github.com/TimWongUp/agentnave.git@v1.19.1"
 which agentnave-mcp      # 一般是 ~/.local/bin/agentnave-mcp
 ```
+
+本版开始提供托盘更新前检查；无 App 的 Linux 安装没有自动预检，升级前请先结束在途任务，升级后按 §2.2 重连 MCP。v1.19.1 是过渡版本，仍保留旧 Bot、总管和房间入口；之后的版本撤掉房间发话、总管和下级派活，`bots.json` 的旧字段 `team`、`steward_enabled`（以及 `bot-rooms.json` 的 `lead_bot`）只为兼容读取，`start_bot` 照常可用，升级前请先在本版收完下级派活的结果；从 v1.19.0 之前的版本升级，仍应先读 v1.19.0 的升级说明。
 
 自带的 skill 随包安装在 `~/.local/share/uv/tools/agentnave/lib/python3.12/site-packages/agentnave/skills/`（`pyproject.toml` 的 force-include 段）。
 
@@ -144,7 +146,7 @@ cp -a "${AGENTNAVE_DATA_DIR:-$HOME/.agentnave}" "$HOME/agentnave-backup-$(date +
 - 工位（`ReviewSeat`）必须有 `provider`、非空的 `model`，`effort` 可选。工位不能写“默认模型”，要填 CLI 实际的模型 ID。
 - 工位可写 `fallbacks`，最多 3 项，每项含 `provider`、`model` 和可选 `effort`；新线程启动前主选不可用时按顺位尝试，显式指定 CLI 或模型、续接及启动后失败不切换。配额硬阻断按 CLI 声明的额度组冷却，无法对应时按模型或 CLI 冷却。
 - `decision` 档使用数据根的 `decision-seats.json` 和 `decision-keys.json`，派发用 `seat="auto"` 并传 `access`；prompt 会发送给所选决策来源。工位目录及调用方式见 [`references/decision.md`](../skills/agentnave-manager/references/decision.md)，无 App 时需自行配置；文件结构与校验见 `src/agentnave/orchestration_roles.py` 的 `DecisionSeatsFile`、`src/agentnave/decision_sources.py` 与 [ADR-0123](adr/0123-multi-decision-model-providers.md)、[ADR-0149](adr/0149-generic-decision-scorer.md)：
-  - `decision-seats.json`（`version: 1`）：新增可选字段 `decision_provider`（`gemini`｜`openai`｜`typesafe`｜`openrouter`｜`custom`｜`perplexity`，缺省 `gemini`；已移除的 `ollama` 仍可读取、工位照常可用，但所有决策调用以 `config_error` 拒绝并提示重新选择来源；其他值判为坏文件）与 `decision_base_url`（仅 `custom` 允许且必填；只允许 `https://` 或本机回环地址 `localhost`/`127.0.0.1`/`::1` 上的 `http://`，禁止 userinfo、query 与 fragment，长度不超过 512）。`decision_model` 按来源校验：`gemini` 缺省且仅允许 `gemini-decision-1`，`openai` 缺省且仅允许 `gpt-6-luna`，`typesafe` 缺省 `jev-latest`，`openrouter` 缺省 `liquid/d1.2-ultra`，`perplexity` 缺省 `pplx-decider-v1.3`，`custom` 必填 1–200 位可见 ASCII 模型名。
+  - `decision-seats.json`（`version: 1`）：新增可选字段 `decision_provider`（`gemini`｜`openai`｜`typesafe`｜`openrouter`｜`custom`｜`perplexity`，缺省 `gemini`；已移除的 `ollama` 仍可读取、工位照常可用，但所有决策调用以 `config_error` 拒绝并提示重新选择来源；其他值判为坏文件）与 `decision_base_url`（仅 `custom` 允许且必填；只允许 `https://` 或本机回环地址 `localhost`/`127.0.0.1`/`::1` 上的 `http://`，禁止 userinfo、query 与 fragment，长度不超过 512）。`decision_model` 按来源校验：`gemini` 缺省且仅允许 `gemini-decision-1`，`openai` 缺省且仅允许 `gpt-6-luna`，`typesafe` 缺省 `jev-1.14.0`（固定版本；已保存的 `jev-latest` 照常读取），`openrouter` 缺省 `liquid/d1.2-ultra`，`perplexity` 缺省 `pplx-decider-v1.3`，`custom` 必填 1–200 位可见 ASCII 模型名。
   - `decision-keys.json`（`{"version": 1, "keys": {"<provider>": "<key>"}}`）：`gemini`、`openai`、`typesafe`、`openrouter`、`perplexity` 必填对应密钥；`custom` 密钥可选（读取 `keys.custom`，缺失时无认证请求，文件损坏仍报 `config_error`）。
 - **无头宿主不要写 `apps` 和 `effective_apps`**：`enabled()` 用 `host.app_id or host.name` 作 key。bot 两者都为空，`apps` 里找不到就回落到 `preset`；但只要文件里有 `effective_apps`，没有 `app_id` 的连接就一律视为关闭（ADR-0041）。
 - 角色键：通用组 `explorer`、`worker`；专项组 `worker_frontend`（界面制作）、`worker_writing`（写作）、`explorer_web`（网页调研）、`explorer_social`（社交平台调研）、`worker_documents`（办公文件制作）。每个角色管什么写在 `src/agentnave/orchestration_roles.json` 的 `scope_zh`，`list_members.orchestration.scopes` 会列出开启角色的范围。`worker_code`、`worker_data` 已删除，写了会被 App 拒绝。
@@ -309,10 +311,10 @@ Grok Bot 的 box 是一台 Linux 机器，同一用户的所有 bot 共用它，
 - `start_agent` 会返回 `Boss model unknown` 警告，原因见 §8.4。不想看到它，就同时传 `manager_model`；它不影响执行，也不要因为它重复调用。
 
 ### 6.5 安装 skill
-Grok Bot 的全局 skill 仓库在 `/home/box/agent-data/workflows/<name>/SKILL.md`，所有 bot 共用。从 v1.18.0 标签安装：
+Grok Bot 的全局 skill 仓库在 `/home/box/agent-data/workflows/<name>/SKILL.md`，所有 bot 共用。从 v1.19.1 标签安装：
 
 ```bash
-TAG=v1.18.0; DEST="$HOME/agent-data/workflows"; TMP=$(mktemp -d)
+TAG=v1.19.1; DEST="$HOME/agent-data/workflows"; TMP=$(mktemp -d)
 git clone -q --depth 1 --branch $TAG https://github.com/TimWongUp/agentnave.git "$TMP/an"
 MAIN=agentnave-manager            # 只开会档改成 agentnave-meeting
 for s in "$MAIN" agentnave-review; do
@@ -324,7 +326,7 @@ OTHER=agentnave-meeting; [ "$MAIN" = agentnave-meeting ] && OTHER=agentnave-mana
 rm -rf "$TMP"
 ```
 
-（已经有本地仓库的话，也可以用 `git -C <repo> archive v1.18.0 skills/ | tar -x -C "$TMP"` 导出，或者直接从 §4 的 uv 安装目录复制。）
+（已经有本地仓库的话，也可以用 `git -C <repo> archive v1.19.1 skills/ | tar -x -C "$TMP"` 导出，或者直接从 §4 的 uv 安装目录复制。）
 
 ### 6.6 编排
 只用默认的分工协作时，不需要另写宿主规则：按 §3.2 写好 `orchestration.json`（`preset` 设为 `split`，且不写 `apps` 和 `effective_apps`），再装上 `agentnave-manager`（§6.5），bot 在看不到规则块时会按 `agentnave-manager` 的 [`references/headless.md`](../skills/agentnave-manager/references/headless.md) 执行，从 `list_members.orchestration` 选工位传 `seat`。要用决策模型、只开会、并行写入由 boss 判断、主动开会、`lead_only` 或开会默认席位时，在用户确认后按 `orchestration_rules.json` 的 `order` 拼出规则文字放进 bot 的指令入口（§3.2）。

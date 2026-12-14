@@ -51,7 +51,6 @@ from agentnave.collab.worker_cli import call_channel
 from agentnave.conversations import Conversations
 from agentnave.core import (
     InvocationManager,
-    SteerAwaitingDelegatesError,
     SteerBlockedByPromptError,
     SteerRejectedError,
     SteerUnsupportedError,
@@ -344,14 +343,14 @@ async def test_sidecar_http_dropbox_and_worker_cli_primitives(
 @pytest.mark.parametrize("file_drop", [False, True], ids=["http", "file-drop"])
 async def test_worker_recall_memory_is_bound_to_its_token(tmp_path: Path, file_drop: bool) -> None:
     (tmp_path / "private" / "logs").mkdir(parents=True)
-    (tmp_path / "shared" / "logs").mkdir(parents=True)
-    for folder, date, fact_id in (
-        ("private", "2026-10-01", "f-00000001"),
-        ("shared", "2026-10-02", "f-00000002"),
-    ):
-        (tmp_path / folder / "logs" / "2026-10.md").write_text(
-            f"- [{date}] [{fact_id}] Bot 记忆 {folder}\n", encoding="utf-8"
-        )
+    (tmp_path / "private" / "logs" / "2026-10.md").write_text(
+        "- [2026-10-01] [f-00000001] Bot 记忆 private\n", encoding="utf-8"
+    )
+    # The general memory root: lines carry no ID and come back with the file they are in.
+    (tmp_path / "shared").mkdir()
+    (tmp_path / "shared" / "preferences.md").write_text(
+        "- [stated] Bot 记忆 shared [2026-10-02]\n", encoding="utf-8"
+    )
 
     def fetch_ref(_binding: WorkerBinding, _ref: str, _allowed: AllowedRef) -> dict[str, object]:
         pytest.fail("recall-memory must not fetch workspace references")
@@ -396,10 +395,10 @@ async def test_worker_recall_memory_is_bound_to_its_token(tmp_path: Path, file_d
             "content_source": "peer_data",
             "items": [
                 {
-                    "scope": "shared",
+                    "scope": "general",
                     "date": "2026-10-02",
-                    "fact_id": "f-00000002",
                     "text": "Bot 记忆 shared",
+                    "file": "preferences.md",
                 }
             ],
         }
@@ -414,7 +413,8 @@ async def test_worker_recall_memory_is_bound_to_its_token(tmp_path: Path, file_d
         sidecar.revoke("bot-inv", retain_spec=True)
         assert sidecar.restart_safe()
         spec = sidecar.take_channel_spec("bot-inv")
-        assert spec is not None and spec.bot_memory == (
+        assert spec is not None and spec.bot_memory is not None
+        assert spec.bot_memory[:2] == (
             (tmp_path / "private").resolve(),
             (tmp_path / "shared").resolve(),
         )
@@ -782,27 +782,6 @@ def test_next_bot_turn_has_empty_steer_history(tmp_path: Path) -> None:
     previous.steers.append({"steer_id": "older"})
     continued = Conversations._next_turn_record(previous, "resumed", "session")  # pyright: ignore[reportPrivateUsage]
     assert continued.steers == [] and previous.steers == [{"steer_id": "older"}]
-
-
-@pytest.mark.asyncio
-async def test_steer_while_awaiting_delegates_can_be_queued_but_children_are_refused(
-    live_steer_task: tuple[Conversations, str, str],
-) -> None:
-    conversations, invocation_id, _ = live_steer_task
-    manager = conversations.manager
-    manager.set_awaiting_delegates(invocation_id, True)
-    with pytest.raises(SteerAwaitingDelegatesError, match="awaiting delegated children"):
-        await manager.steer(invocation_id, "redirect")
-    saved = await _send_steer(conversations, invocation_id, "queued turn")
-    assert saved["delivery_status"] == "queued"
-    assert "awaiting delegated children" in str(saved["fallback_reason"])
-    conversations.collab.delegation.delegated_invocations.add(invocation_id)
-    with pytest.raises(ValueError, match="delegated child"):
-        await _send_steer(conversations, invocation_id, "direct child message")
-    manager.set_awaiting_delegates(invocation_id, False)
-    await manager.cancel(invocation_id)
-    await conversations.wait_settled(invocation_id)
-    assert conversations.collab.queue.pending_count(invocation_id) == 0
 
 
 @pytest.mark.asyncio
@@ -1217,29 +1196,13 @@ async def test_steer_unsupported_respects_prompt_and_awaiting_delegates_precondi
         conv.collab.queue.take_voided(inv1)
         rec.prompts.prompts["p" * 32].status = "closed"
 
-        manager.set_awaiting_delegates(inv1, True)
-        with pytest.raises(SteerAwaitingDelegatesError):
-            await conv.collab.send_to_agent(
-                invocation_id=inv1,
-                mode="steer",
-                manager_session_id="boss-pre",
-                message="blocked by delegates",
-                fallback="error",
-            )
-        assert inv1 in manager.active_ids()
-        queued_del = await conv.collab.send_to_agent(
-            invocation_id=inv1,
-            mode="steer",
-            manager_session_id="boss-pre",
-            message="queued during delegates",
-            fallback="queue",
-        )
-        assert queued_del["delivery_status"] == "queued"
-        assert "awaiting delegated children" in str(queued_del["fallback_reason"])
-        assert inv1 in manager.active_ids()
-
         # Normal cancel still voids non-steer_restart queue items.
-        manager.set_awaiting_delegates(inv1, False)
+        await conv.collab.send_to_agent(
+            invocation_id=inv1,
+            mode="queue",
+            manager_session_id="boss-pre",
+            message="queued before cancel",
+        )
         await manager.cancel(inv1)
         await conv.wait_settled(inv1)
         voided = conv.collab.queue.take_voided(inv1)
@@ -1911,6 +1874,56 @@ async def test_real_e2e_fetch_ref_against_real_conversations_db(
         text = str(item["text"])  # type: ignore[index]
         assert "line1-aaaa" in text
         assert "line4-dddd" in text
+
+        # Missing conversation vs out-of-workspace (and None owner) errors stay distinct on the worker path.
+        from agentnave.collab.sidecar import SidecarError
+        from agentnave.store import Conversation, TaskRecord
+
+        for cid, owner in (("conv-foreign", "ws-foreign"), ("conv-orphan", None)):
+            conv.db.save(
+                None,
+                Conversation(
+                    id=cid,
+                    kind="task",
+                    title=cid,
+                    created="2026-01-01T00:00:00Z",
+                    manager_session=owner,
+                    tasks=[
+                        TaskRecord(
+                            id=f"t-{cid}",
+                            provider="claude",
+                            model="sonnet",
+                            cwd="/tmp",
+                            time="2026-01-01T00:00:00Z",
+                            prompt="p",
+                            output="x",
+                            status="succeeded",
+                        )
+                    ],
+                ),
+                None,
+            )
+        foreign_ref, orphan_ref = "conv-foreign:t:t-conv-foreign", "conv-orphan:t:t-conv-orphan"
+        missing_env = await conv.collab.register_worker_channel(
+            invocation_id="inv-reader-err",
+            workspace_id=ws_id,
+            conversation_id=started.conversation_id,
+            allowed_refs=build_allowed_refs(
+                authorized_refs=("conv-missing:t:1", foreign_ref, orphan_ref),
+                forwards=(),
+            ),
+        )
+        for bad_ref, pattern in (
+            ("conv-missing:t:1", "Unknown or inaccessible message reference"),
+            (foreign_ref, "outside this workspace"),
+            (orphan_ref, "outside this workspace"),
+        ):
+            with pytest.raises(SidecarError, match=pattern):
+                await conv.collab.sidecar.dispatch_action(
+                    "inv-reader-err",
+                    missing_env[ENV_AUTH],
+                    {"action": "fetch-ref", "ref": bad_ref},
+                )
     finally:
         await manager.shutdown()
         await conv.close()

@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "scorer": {
+    "allowed_dirs": "/tmp/media"
+  }
+}

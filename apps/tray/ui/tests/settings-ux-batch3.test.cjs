@@ -418,3 +418,190 @@ test("assigning S.documentError resets S.documentLoadFailed so corrupt file erro
   assert.match(src, /documentError:\s*\[\(\)\s*=>\s*documentError,\s*\(v\)\s*=>\s*\{\s*documentError\s*=\s*v;\s*documentLoadFailed\s*=\s*false;\s*\}\]/);
   assert.match(src, /documentError\s*=\s*data\.error\s*\|\|\s*null;\s*\n\s*documentLoadFailed\s*=\s*false;/);
 });
+
+test("scorer-settings renders default source (only configured keys) and allowed dirs with native picker", async () => {
+  const settingsHtml = readFileSync(`${__dirname}/../settings.html`, "utf8");
+  const navOrder = [settingsHtml.indexOf('id="nav-orchestration"'), settingsHtml.indexOf('id="nav-advanced"'), settingsHtml.indexOf('id="nav-scorer"')];
+  assert.ok(navOrder[0] > 0 && navOrder[0] < navOrder[1] && navOrder[1] < navOrder[2], "The two sections sharing a save bar sit together, Scorer after them");
+  assert.match(settingsHtml, /<section id="pane-scorer"[^>]*>\s*<header class="s-head"><h1 class="s-head-title"[^>]*>打分器<\/h1><\/header>\s*<div id="scorer-settings"><\/div>/, "no redundant subtitle");
+
+  const root = h("div"), notice = h("div"), pane = h("section");
+  const posts = [];
+  let scorer = { default_source: null, allowed_dirs: ["/tmp/media"] };
+  let keys = { gemini: true, openai: false, typesafe: true, openrouter: false, custom: false, perplexity: false };
+  let pickResult = { path: "/tmp/clips" };
+  let saveError = null;
+  const providers = [
+    { id: "gemini", name_zh: "Google Gemini", name_en: "Google Gemini" },
+    { id: "openai", name_zh: "OpenAI", name_en: "OpenAI" },
+    { id: "typesafe", name_zh: "TypeSafe AI", name_en: "TypeSafe AI" },
+    { id: "openrouter", name_zh: "OpenRouter", name_en: "OpenRouter" },
+    { id: "custom", name_zh: "自定义端点", name_en: "Custom endpoint" },
+    { id: "perplexity", name_zh: "Perplexity", name_en: "Perplexity" },
+  ];
+  const context = vm.createContext({
+    AN: {
+      h,
+      $: (id) => (id === "scorer-settings" ? root : id === "notice" ? notice : id === "pane-scorer" ? pane : null),
+      L: (zh) => zh,
+      load: async (path) => {
+        if (path === "/app/settings") return { settings: { version: 1, scorer: { ...scorer, allowed_dirs: [...scorer.allowed_dirs] } }, error: null };
+        if (path === "/app/decision-seats") return { providers, keys: { ...keys } };
+        return {};
+      },
+      post: async (path, body) => {
+        posts.push({ path, body });
+        if (saveError) throw new Error(saveError);
+        if (path === "/app/settings/scorer/pick") return pickResult;
+        if (path === "/app/settings" && body.scorer) scorer = body.scorer;
+        return { saved: true };
+      },
+    },
+    document: { hidden: false, addEventListener() {} },
+    addEventListener() {},
+    window: {},
+  });
+  vm.runInContext(readFileSync(`${__dirname}/../scorer-settings.js`, "utf8"), context);
+  await context.window.AgentNaveScorerSettings.load();
+
+  // No free-text input in Scorer settings.
+  assert.equal(root.findAll((n) => n.tagName === "INPUT").length, 0);
+
+  // Dropdown lists "跟随决策模型" + configured-key sources only; every control has a label.
+  const select = root.findAll((n) => n.tagName === "SELECT")[0];
+  assert.equal(select.attrs["aria-label"], "默认来源");
+  assert.deepEqual(select.children.map((opt) => opt.attrs.value), ["", "gemini", "typesafe"]);
+  assert.deepEqual(select.children.map((opt) => opt.textContent), ["跟随决策模型", "Google Gemini", "TypeSafe AI"]);
+
+  const lastPost = () => JSON.parse(JSON.stringify(posts.at(-1)));
+
+  // Changing default source saves immediately via POST /app/settings.
+  select.value = "typesafe";
+  await select.listeners.change[0]();
+  await new Promise(setImmediate);
+  assert.deepEqual(lastPost(), { path: "/app/settings", body: { version: 1, scorer: { default_source: "typesafe", allowed_dirs: ["/tmp/media"] } } });
+  assert.equal(notice.textContent, "已保存");
+
+  // Adding a directory invokes native picker then saves.
+  const addBtn = root.findAll((n) => n.tagName === "BUTTON" && n.attrs.id === "scorer-add-dir")[0];
+  assert.equal(addBtn.attrs["aria-label"], "添加目录");
+  await addBtn.listeners.click[0]();
+  await new Promise(setImmediate);
+  assert.equal(posts.at(-2).path, "/app/settings/scorer/pick");
+  assert.deepEqual(lastPost(), { path: "/app/settings", body: { version: 1, scorer: { default_source: "typesafe", allowed_dirs: ["/tmp/media", "/tmp/clips"] } } });
+  assert.deepEqual(root.findAll((n) => n.tagName === "CODE").map((c) => c.textContent), ["/tmp/media", "/tmp/clips"]);
+
+  // Cancelled picker writes nothing.
+  const postCountBeforeCancel = posts.length;
+  pickResult = { path: null };
+  await root.findAll((n) => n.tagName === "BUTTON" && n.attrs.id === "scorer-add-dir")[0].listeners.click[0]();
+  await new Promise(setImmediate);
+  assert.equal(posts.length, postCountBeforeCancel + 1);
+  assert.equal(posts.at(-1).path, "/app/settings/scorer/pick");
+
+  // Removing a directory saves updated list.
+  const removeBtns = root.findAll((n) => n.tagName === "BUTTON" && n.className.includes("scorer-dir-remove"));
+  assert.equal(removeBtns[0].attrs["aria-label"], "移除 /tmp/media");
+  await removeBtns[0].listeners.click[0]();
+  await new Promise(setImmediate);
+  assert.deepEqual(lastPost(), { path: "/app/settings", body: { version: 1, scorer: { default_source: "typesafe", allowed_dirs: ["/tmp/clips"] } } });
+
+  // Without keys only "跟随决策模型" is offered, but the saved source keeps showing as selected;
+  // a rejected write keeps the saved list and reports the error.
+  keys = { gemini: false, openai: false, typesafe: false, openrouter: false, custom: false, perplexity: false };
+  await context.window.AgentNaveScorerSettings.load();
+  const previewSelect = root.findAll((n) => n.tagName === "SELECT")[0];
+  assert.deepEqual(previewSelect.children.map((opt) => opt.attrs.value), ["", "typesafe"]);
+  assert.deepEqual(previewSelect.children.map((opt) => opt.textContent), ["跟随决策模型", "TypeSafe AI"]);
+  assert.equal(previewSelect.value, "typesafe");
+
+  saveError = "预览版只读：请在正式版里保存改动";
+  await root.findAll((n) => n.tagName === "BUTTON" && n.attrs.id === "scorer-add-dir")[0].listeners.click[0]();
+  await new Promise(setImmediate);
+  assert.equal(notice.textContent, "预览版只读：请在正式版里保存改动");
+  assert.deepEqual(root.findAll((n) => n.tagName === "CODE").map((c) => c.textContent), ["/tmp/clips"]);
+});
+
+test("scorer-settings shows scorer_error when only scorer is broken and remains fixable", async () => {
+  const root = h("div"), notice = h("div"), pane = h("section");
+  const posts = [];
+  const context = vm.createContext({
+    AN: {
+      h,
+      $: (id) => (id === "scorer-settings" ? root : id === "notice" ? notice : id === "pane-scorer" ? pane : null),
+      L: (zh) => zh,
+      load: async (path) => {
+        if (path === "/app/settings") return {
+          settings: { version: 1, max_running: 6, scorer: { default_source: null, allowed_dirs: [] } },
+          error: null,
+          scorer_error: "settings.json 格式错误：scorer.default_source 必须为 null 或在用的决策来源名",
+        };
+        if (path === "/app/decision-seats") return {
+          providers: [{ id: "gemini", name_zh: "Google Gemini", name_en: "Google Gemini" }],
+          keys: { gemini: true },
+        };
+        return {};
+      },
+      post: async (path, body) => {
+        posts.push({ path, body });
+        return { saved: true };
+      },
+    },
+    document: { hidden: false, addEventListener() {} },
+    addEventListener() {},
+    window: {},
+  });
+  vm.runInContext(readFileSync(`${__dirname}/../scorer-settings.js`, "utf8"), context);
+  await context.window.AgentNaveScorerSettings.load();
+  assert.match(notice.textContent, /scorer\.default_source/);
+  assert.equal(notice.className.split(/\s+/).includes("error"), true);
+
+  const select = root.findAll((n) => n.tagName === "SELECT")[0];
+  assert.equal(Boolean(select.attrs.disabled), false);
+  select.value = "gemini";
+  await select.listeners.change[0]();
+  await new Promise(setImmediate);
+  assert.deepEqual(JSON.parse(JSON.stringify(posts[0])), {
+    path: "/app/settings",
+    body: { version: 1, scorer: { default_source: "gemini", allowed_dirs: [] } },
+  });
+  assert.equal(notice.textContent, "已保存");
+  assert.equal(notice.className.split(/\s+/).includes("error"), false);
+});
+
+test("settings side column names sections by what they hold and marks only the save-bar sections", () => {
+  const html = readFileSync(`${__dirname}/../settings.html`, "utf8");
+  const css = readFileSync(`${__dirname}/../settings.css`, "utf8");
+  const nav = [...html.matchAll(/<a draggable="false" id="nav-([a-z]+)" href="#\1"[^>]*>([^<]+)</g)].map((m) => [m[1], m[2]]);
+  assert.deepEqual(nav.slice(0, 4), [["hosts", "主助手"], ["bots", "专业员工"], ["members", "客户端与环境"], ["memory", "通用记忆"]]);
+  assert.deepEqual(nav.slice(4, 7), [["orchestration", "编排与工位"], ["advanced", "评审规则"], ["scorer", "打分器"]], "the two sections sharing a save bar sit together");
+  for (const [id] of nav) {
+    assert.match(html, new RegExp(`<section id="pane-${id}"`), `${id} keeps its pane`);
+    assert.match(css, new RegExp(`#nav-${id} \\{ --nav-icon: url\\(`), `${id} has a glyph`);
+  }
+  const marked = [...html.matchAll(/<section id="pane-([a-z]+)"[^>]*>\s*<header class="s-head">(?:(?!<\/header>).)*s-save-mode/gs)].map((m) => m[1]);
+  assert.deepEqual(marked, ["orchestration", "advanced"]);
+  const js = readFileSync(`${__dirname}/../settings.js`, "utf8");
+  assert.match(js, /"#voice-settings": "voice", "#updates": "about", "#skills": "advanced"/, "old links still land");
+});
+
+test("settings layout wraps row segment controls and anchors label/title tooltips without clipping sticky layout", () => {
+  const layoutCss = readFileSync(`${__dirname}/../settings-layout.css`, "utf8");
+  const settingsCss = readFileSync(`${__dirname}/../settings.css`, "utf8");
+  assert.match(
+    layoutCss,
+    /\.s-row \.segment-control\s*\{[^}]*flex-wrap:\s*wrap;[^}]*max-width:\s*100%;/,
+    "row segment controls wrap before overflowing at mid-size widths like 800px",
+  );
+  assert.match(
+    layoutCss,
+    /:is\(\.s-label,\s*\.s-title,\s*\.seat-row-lead\):has\(>\s*\.setting-tip:not\(\.end\)\)\s*\{\s*position:\s*relative;\s*\}/,
+    "label/title/seat containers anchor non-end tooltips to their start edge",
+  );
+  assert.match(
+    layoutCss,
+    /:is\(\.s-label,\s*\.s-title,\s*\.seat-row-lead\)\s*>\s*\.setting-tip:not\(\.end\)\s*\{\s*position:\s*static;\s*\}/,
+    "non-end tooltips inside label/title/seat containers do not anchor past the right edge",
+  );
+  assert.match(settingsCss, /body\.settings-page\s*\{\s*overflow-x:\s*clip;\s*\}/, "keeps sticky bars working");
+});

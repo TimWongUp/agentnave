@@ -9,7 +9,7 @@ import os
 import sys
 import time
 from collections import defaultdict
-from collections.abc import Generator
+from collections.abc import Generator, Iterable
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -21,8 +21,8 @@ if TYPE_CHECKING:
     from agentnave.conversations import Conversations
 
 from agentnave import accounts, views
-from agentnave.bot_memory import MemoryApplyMode, apply_memory_proposals_to_dir
-from agentnave.bots import read_bots_safe
+from agentnave.bot_memory import BotMemoryScope, apply_memory_proposals
+from agentnave.bots import BotConfig, memory_root, read_bots_safe
 from agentnave.core import InvocationManager
 from agentnave.db import ClaimStatus, Database, Workspace
 from agentnave.follow_up import FollowUpLedger
@@ -39,12 +39,14 @@ from agentnave.host import (
 )
 from agentnave.isolated import ChangeSummary, IsolatedDirs
 from agentnave.isolated.prompts import TaskIsolationInfo
+from agentnave.locks import lock_file
 from agentnave.member_names import meeting_members, seat_identity, task_identity
 from agentnave.models import InvocationResult
 from agentnave.naming import MemberIdentity, MemberName
 from agentnave.native_sessions import boss_key, session_file, session_model
 from agentnave.private_naming import naming_peers, naming_scope, private_states
 from agentnave.store import (
+    BotProjectRecord,
     Conversation,
     EntryRecord,
     Record,
@@ -69,47 +71,68 @@ def settle_bot_memory(
     output: str,
     data_root: Path,
     *,
-    bot_dir: str | None = None,
-    mode: Literal["auto", "shared_pending_only", "private_pending_only", "disabled"] | None = None,
+    by: str,
+    layout: int | None = None,
+    project: BotProjectRecord | None = None,
 ) -> list[str]:
-    """Extract and apply delivery-header memory proposals for a succeeded bot turn."""
-    if mode == "disabled":
-        return []
+    """Write the memory lines a succeeded bot turn put in its delivery header (ADR-0152). The
+    Bot's home comes from bots.json, never from where its run started. Under bots.json v3 a task
+    writes only into the project it was bound to, with its source; an import keeps the unscoped
+    legacy targets; v1/v2 files get no new experience until the tray upgrades them (ADR-0153)."""
+    from agentnave.bot_projects import ProjectScope, apply_project_observations
+    from agentnave.bot_roots import UPGRADE_HINT, BotAssetsBlocked
+
     proposals = extract_memory_proposals(output)
     if not proposals:
         return []
-    target_dir: Path | None = Path(bot_dir) if bot_dir else None
-    if target_dir is None:
-        document, read_error = read_bots_safe(data_root)
-        if read_error is not None:
-            return [f"Bot memory update skipped ({bot_id}): {read_error}"]
-        bot = next(
-            (item for item in (document.bots if document else ()) if item.id == bot_id), None
-        )
-        if bot is None:
-            return [
-                f"Bot memory update skipped: bot {bot_id!r} is no longer registered in bots.json."
-            ]
-        target_dir = bot.local_dir()
-    apply_mode: MemoryApplyMode = mode if mode is not None else "auto"
+    document, read_error = read_bots_safe(data_root)
+    if read_error is not None:
+        return [f"Bot memory update skipped ({bot_id}): {read_error}"]
+    bot = next((item for item in (document.bots if document else ()) if item.id == bot_id), None)
+    if bot is None:
+        return [f"Bot memory update skipped: bot {bot_id!r} is no longer registered in bots.json."]
+    if not bot.scoped_memory:
+        return [
+            f"员工 {bot_id!r} 的经验未写入：bots.json 仍为 v{bot.bots_version}，"
+            f"不能写入按项目区分的新经验。{UPGRADE_HINT}"
+        ]
+    importing = by.startswith("import:")
+    if layout != 3:
+        return [
+            f"员工 {bot_id!r} 的经验未写入：该任务启动于 bots.json 升级前，"
+            "无法核实项目归属，请重新开始任务。"
+        ]
+    if not importing and project is None:
+        return [f"员工 {bot_id!r} 的经验未写入：任务目录没有可核实的项目归属，不猜测归属。"]
     try:
-        applied = apply_memory_proposals_to_dir(
-            bot_id, target_dir, proposals, data_root=data_root, mode=apply_mode
-        )
+        if importing:
+            applied = apply_memory_proposals(bot, proposals, by=by, data_root=data_root)
+        else:
+            assert project is not None
+            applied = apply_project_observations(
+                bot,
+                ProjectScope(project.key, project.identity, project.root),
+                proposals,
+                source=by,
+                data_root=data_root,
+            )
+    except BotAssetsBlocked as exc:
+        return [f"员工 {bot_id!r} 的经验未写入：{exc}"]
     except (OSError, TimeoutError, ValueError) as exc:
         return [f"Bot memory update failed ({bot_id}): {exc}"]
     notes: list[str] = []
-    if applied.pending:
+    if applied.conflicts:
         notes.append(
-            f"Bot {bot_id!r} queued {applied.pending} memory proposal(s) for review in the AgentNave App."
+            f"Bot {bot_id!r} gave up a memory write: {', '.join(applied.conflicts)} changed after "
+            "it was read. Nothing was queued or retried."
         )
     if applied.skipped_secrets:
         notes.append(
             f"Bot {bot_id!r} skipped {applied.skipped_secrets} memory entry/entries containing sensitive credentials."
         )
-    if applied.dream_recommended:
+    if applied.over_limit:
         notes.append(
-            f"Bot {bot_id!r} memory logs reached the consolidation threshold; run Dream consolidation in the AgentNave App."
+            f"Bot {bot_id!r} skipped {applied.over_limit} profile entry/entries that would exceed its PROFILE.md limit."
         )
     return notes
 
@@ -246,6 +269,15 @@ def _project(record: Record) -> bytes:
         if workspace not in peer_ids:
             peer_ids[workspace] = set(private_states(record).states)
     return _json(views.snapshot(record.state, naming_peers(record)))
+
+
+def records_session(state: Conversation, session_id: str) -> bool:
+    """Whether a task, a meeting seat's current session or a saved round seat ran it."""
+    return (
+        any(task.session_id == session_id for task in state.tasks)
+        or any(saved.session_id == session_id for saved in state.sessions.values())
+        or any(seat.session_id == session_id for round_ in state.rounds for seat in round_.seats)
+    )
 
 
 def _json(data: object) -> bytes:
@@ -409,13 +441,88 @@ class ConversationStore(Groups):
             )
         return False
 
-    def record(self, conversation_id: str) -> Record:
-        if conversation_id not in self.records:
-            self.scan()
+    @naming_scope()
+    def load(self, conversation_id: str) -> Record | None:
+        """Load or refresh one saved conversation, as scan() does for each; None once it is
+        gone or unreadable. Another server's newer save is read again."""
+        record = self.records.get(conversation_id)
         try:
-            return self.records[conversation_id]
-        except KeyError:
-            raise KeyError(f"unknown conversation_id: {conversation_id}") from None
+            if record is None:
+                record = Record.read(self.db, self.locks, conversation_id)
+                self.records[conversation_id] = record
+                record.refresh()
+                return record
+            rev = self.db.revision(conversation_id)
+            if rev is None:
+                raise FileNotFoundError(conversation_id)
+            if record.needs_refresh(rev):
+                record.refresh()
+            return record
+        except FileNotFoundError:
+            if record is None or record.lock is None:
+                self._forget(conversation_id)  # deleted by another server or the App
+                return None
+            return record
+        except (OSError, ValueError) as exc:
+            if isinstance(exc, OSError) and record is not None:
+                return record  # Keep the last readable state through transient I/O failures.
+            self._forget(conversation_id)
+            return None
+
+    def load_many(self, conversation_ids: Iterable[str]) -> list[Record]:
+        return [record for key in conversation_ids if (record := self.load(key)) is not None]
+
+    def session_records(self, session_id: str) -> list[Record]:
+        """Every saved conversation that records this native session, fresh from the database,
+        plus ones of this process that do: the history ownership and account checks need."""
+        found = self.db.session_conversations(session_id)
+        found.update(
+            key for key, record in self.records.items() if records_session(record.state, session_id)
+        )
+        return [
+            record
+            for record in self.load_many(sorted(found))
+            if records_session(record.state, session_id)
+        ]
+
+    def workspace_records(self, workspace_id: str) -> list[Record]:
+        """One workspace's saved conversations, oldest first, without loading the others."""
+        ids = self.db.workspace_conversations(workspace_id)
+        ids += sorted(
+            key
+            for key, record in self.records.items()
+            if record.state.manager_session == workspace_id and key not in ids
+        )
+        return sorted(
+            (
+                record
+                for record in self.load_many(ids)
+                if record.state.manager_session == workspace_id
+            ),
+            key=lambda record: (record.state.created, record.state.id),
+        )
+
+    def probe_writable(self, conversation_ids: Iterable[str]) -> dict[str, bool]:
+        """Whether this process could write each conversation now, by its lock alone."""
+        found: dict[str, bool] = {}
+        for key in conversation_ids:
+            record = self.records.get(key)
+            try:
+                if record is not None:
+                    found[key] = record.probe()
+                    continue
+                self.locks.mkdir(parents=True, mode=0o700, exist_ok=True)
+                Record._unlock(lock_file(self.locks / f"{key}.lock", "busy"))  # pyright: ignore[reportPrivateUsage]
+                found[key] = True
+            except (ValueError, OSError):
+                found[key] = False
+        return found
+
+    def record(self, conversation_id: str) -> Record:
+        record = self.records.get(conversation_id) or self.load(conversation_id)
+        if record is None:
+            raise KeyError(f"unknown conversation_id: {conversation_id}")
+        return record
 
     def writable(self, conversation_id: str) -> Record:
         record = self.record(conversation_id)
@@ -676,7 +783,6 @@ class ConversationStore(Groups):
         await self.manager.answer_prompt(invocation_id, prompt_id, decision, reason, answers)
 
     def _forget_invocation(self, invocation_id: str) -> None:
-        self.collab.delegation.forget(invocation_id)
         self.collab.forget_boss_bot_invocation(invocation_id)
         self.task_invocations.pop(invocation_id, None)
         self.delivered_tasks.discard(invocation_id)
@@ -814,17 +920,6 @@ class ConversationStore(Groups):
 
     # Handover (ADR-0033)
 
-    def _workspace_records(self, workspace_id: str) -> list[Record]:
-        self.scan()
-        return sorted(
-            (
-                record
-                for record in self.records.values()
-                if record.state.manager_session == workspace_id
-            ),
-            key=lambda record: (record.state.created, record.state.id),
-        )
-
     def release(
         self,
         session_id: str | None,
@@ -842,7 +937,7 @@ class ConversationStore(Groups):
             raise ValueError("handover needs manager_session_id for this boss chat")
         if cwd is not None and not Path(cwd).is_absolute():
             raise ValueError("handover cwd must be an absolute directory")
-        records = self._workspace_records(workspace)
+        records = self.workspace_records(workspace)
         row = self.db.workspace(workspace)
         title = title.strip() if title else None
         if records:
@@ -867,7 +962,7 @@ class ConversationStore(Groups):
 
         A row with neither conversations nor a title of its own lost its last conversation.
         """
-        found = [(item, self._workspace_records(item.id)) for item in self.db.waiting()]
+        found = [(item, self.workspace_records(item.id)) for item in self.db.waiting()]
         return [(item, records) for item, records in found if records or item.title]
 
     def claim(
@@ -877,7 +972,7 @@ class ConversationStore(Groups):
         boss = self._boss(session_id)
         if boss is None:
             raise ValueError("handover needs manager_session_id for this boss chat")
-        records = self._workspace_records(workspace_id)
+        records = self.workspace_records(workspace_id)
         row = self.db.workspace(workspace_id)
         if not records and (row is None or not row.title):
             raise ValueError(f"workspace {workspace_id} has no saved conversations")
@@ -1049,10 +1144,25 @@ class ConversationStore(Groups):
             seat = round_.group.seats.get(run.seat_id)
             if seat is not None and seat.bot_id:
                 notes = settle_bot_memory(
-                    seat.bot_id, run.result.output, self.root, bot_dir=seat.bot_dir
+                    seat.bot_id,
+                    run.result.output,
+                    self.root,
+                    by=f"room:{seat.room_id or round_.group.id}",
                 )
                 if notes:
                     run.transport_warnings.extend(notes)
+
+    def bot_memory_dirs(
+        self, bot: BotConfig, *, include_general: bool = False, project: str | None = None
+    ) -> BotMemoryScope:
+        """A specialist run's recall scope: its private home (v3: methods, the bound project and
+        legacy facts) plus optional host-authorized read-only general memory (ADR-0153)."""
+        return BotMemoryScope(
+            bot.local_dir(),
+            memory_root(self.root) if include_general else None,
+            scoped=bot.scoped_memory,
+            project=project if bot.scoped_memory else None,
+        )
 
     def _holds_answers(self, round_: Round) -> bool:
         return self.records[round_.group.id].state.review

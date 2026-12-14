@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -10,8 +11,9 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Generator
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from fake_cli import CLAUDE_OVER_PRINT
@@ -62,7 +64,7 @@ for line in sys.stdin:
         result = {"tools":[{"name":"probe", "inputSchema":schema}] if schema is not None else []}
     elif message["params"]["name"] == "list_invocations":
         busy = [{"status": "succeeded", "result_read": False}] if os.path.exists(sys.argv[1]) else []
-        result = {"structuredContent": {"invocations": busy, "restart_safe": True}}
+        result = {"structuredContent": {"invocations": busy, "restart_safe": True, "bots_version": 3}}
     else:
         session = os.environ.get("AGENTNAVE_MANAGER_SESSION")
         result = {"structuredContent": {"pid": os.getpid(), "session": session, "listens": len(listens)}}
@@ -129,6 +131,31 @@ class Host:
     def send(self, message: dict[str, Any]) -> None:
         self.writer.write(json.dumps(message).encode() + b"\n")
         self.writer.flush()
+
+    @contextlib.contextmanager
+    def activity_parked(self) -> Generator[None]:
+        """Hold the relay's periodic activity probe so the connection file's content stays put.
+
+        Every tick re-probes activity (a fresh ``checked_ms``) and then republishes, which
+        replaces the file. Parking the loop thread at its next probe means its previous
+        republish has finished and no other one starts until the block exits.
+        """
+        relay = self.relay
+        probe = relay._probe_activity  # pyright: ignore[reportPrivateUsage]
+        parked, release = threading.Event(), threading.Event()
+
+        def gated() -> None:
+            parked.set()
+            assert release.wait(30), "activity probe was never released"
+            probe()
+
+        relay._probe_activity = gated  # pyright: ignore[reportPrivateUsage]
+        try:
+            assert parked.wait(10), "relay loop never reached its activity probe"
+            yield
+        finally:
+            del relay._probe_activity  # pyright: ignore[reportPrivateUsage]
+            release.set()
 
     def whoami(self) -> dict[str, Any]:
         return self.call("tools/call", {"name": "whoami"})["structuredContent"]
@@ -316,7 +343,7 @@ def test_relay_observes_delivered_interfaces_across_updates_and_reconnects(
         assert not dead.exists() and alive.exists()
         alive.unlink()
         assert initial["runtime_tools_hash"] == initial["host_tools_hash"]
-        assert set(initial) == {
+        expected_keys: set[str] = {
             "version",
             "host",
             "host_app",
@@ -324,20 +351,58 @@ def test_relay_observes_delivered_interfaces_across_updates_and_reconnects(
             "runtime_version",
             "runtime_tools_hash",
             "host_tools_hash",
-        } | ({"dispatched"} if dispatched else set())
+        }
+        if dispatched:
+            expected_keys.add("dispatched")
+
+        def _assert_activity_shape(record: dict[str, Any]) -> None:
+            if "activity" not in record:
+                return
+            raw_activity = record["activity"]
+            assert isinstance(raw_activity, dict)
+            activity = cast(dict[str, Any], raw_activity)
+            assert set(activity) == {
+                "verified",
+                "restart_safe",
+                "in_flight",
+                "blockers",
+                "checked_ms",
+                "bots_version",
+            }
+            assert isinstance(activity["verified"], bool)
+            assert isinstance(activity["restart_safe"], bool)
+            assert isinstance(activity["in_flight"], int) and activity["in_flight"] >= 0
+            assert isinstance(activity["blockers"], list)
+            assert isinstance(activity["checked_ms"], int) and activity["checked_ms"] > 0
+            assert type(activity["bots_version"]) is int and activity["bots_version"] == 3
+
+        assert set(initial) - {"activity"} == expected_keys
+        _assert_activity_shape(initial)
         assert initial["host_app"] == "codex@work"
         if dispatched:
             assert initial["dispatched"] is True
         # Unchanged observations only refresh the modification time; removal rewrites it.
+        # The periodic probe changes activity on its own schedule, so park it meanwhile.
         path = host.relay.connection_path
-        written = path.stat()
-        os.utime(path, ns=(0, 0))
-        host.relay._publish_connection()  # pyright: ignore[reportPrivateUsage]
-        assert path.stat().st_ino == written.st_ino
-        assert path.stat().st_mtime_ns > 0
-        path.unlink()
-        host.relay._publish_connection()  # pyright: ignore[reportPrivateUsage]
-        assert json.loads(path.read_bytes()) == initial
+        with host.activity_parked():
+            # The last probe before parking may not be published yet: publish the latest state
+            # first so the baseline below is what an unchanged publish must leave alone.
+            host.relay._publish_connection()  # pyright: ignore[reportPrivateUsage]
+            written = path.stat()
+            before = path.read_bytes()
+            os.utime(path, ns=(0, 0))
+            host.relay._publish_connection()  # pyright: ignore[reportPrivateUsage]
+            assert path.stat().st_ino == written.st_ino
+            assert path.stat().st_mtime_ns > 0
+            assert path.read_bytes() == before
+            path.unlink()
+            host.relay._publish_connection()  # pyright: ignore[reportPrivateUsage]
+            rewritten = json.loads(path.read_bytes())
+            assert rewritten == json.loads(before)
+        _assert_activity_shape(rewritten)
+        assert {k: v for k, v in rewritten.items() if k != "activity"} == {
+            k: v for k, v in initial.items() if k != "activity"
+        }
 
         first = host.pid()
         host.install("1.1")

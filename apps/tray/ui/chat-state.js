@@ -498,7 +498,6 @@ function headNode(section, folded = false) {
   setAttr(rec.dot, "title", dotTitle);
   setText(rec.count, String(section.items.length));
   rec.section = section;
-  ChatTerminal.headAction(rec);
   if (typeof ChatSidebar !== "undefined") ChatSidebar.attachDrag?.(rec);
   return rec.el;
 }

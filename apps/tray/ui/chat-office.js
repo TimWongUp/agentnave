@@ -33,16 +33,20 @@ function deskMood(d, ctx) {
   }
   if (d.status === "failed")
     return { mood: "failed", say: L("上次失败", "Failed"), word: L("上次失败", "Last failed"), away: null };
+  // Cut off before the service saw how it ended (a restart): neither finished nor failed.
+  if (d.status === "unknown")
+    return { mood: "idle", say: L("结果未知", "Result unknown"), word: L("结果未知", "Result unknown"), away: null };
   if (d.status === "pending")
     return { mood: "idle", say: "", word: L("等待中", "Pending"), away: null };
+  // Idle means the latest call finished; the figure rests, the word says how it ended.
   return AN.dozing(d)
     ? {
         mood: "sleep",
         say: "zz",
-        word: L("休息中", "Resting"),
+        word: L("已完成 · 休息中", "Finished · Resting"),
         away: null,
       }
-    : { mood: "idle", say: "", word: L("摸鱼", "Slacking off"), away: null };
+    : { mood: "idle", say: "", word: L("已完成", "Finished"), away: null };
 }
 // A seat that has answered stays at the table until its round ends, so it is never drawn twice.
 function seatedIn(d, ctx) {
@@ -473,6 +477,7 @@ function createDesk(d) {
     cliText: h("span"),
     role: h("div.role"),
     effort: h("span.tag.tag-effort", { hidden: true, title: L("努力程度", "Effort level") }),
+    specialist: h("span.tag.tag-specialist", { hidden: true }, L("专业员工", "Specialist")),
     access: h("span.tag.tag-access", {
       hidden: true,
       title: L("boss 声明的访问等级，只是约定，不改变 CLI 的实际权限", "Access level declared by boss; advisory only, does not change actual CLI permissions"),
@@ -495,7 +500,7 @@ function createDesk(d) {
     "button.desk",
     { type: "button" },
     // effort, access and status sit in the top-left corner; the role is the label's last line
-    h("span.desk-tags", {}, rec.effort, rec.access),
+    h("span.desk-tags", {}, rec.specialist, rec.effort, rec.access),
     rec.say,
     rec.scene,
     h("div.label", {}, rec.nm, h("div.cli", {}, rec.cliText), rec.role),
@@ -533,6 +538,9 @@ function updateDesk(rec, d, ctx) {
   setText(rec.cliText, cliOf(d));
   setText(rec.role, d.role || "");
   setAttr(rec.role, "title", d.role || null);
+  // A specialist's call: its name is the role line, its stable id the tag's tooltip.
+  rec.specialist.hidden = !d.bot;
+  setAttr(rec.specialist, "title", d.bot || null);
   setText(
     rec.access,
     d.access === "read" ? L("只读", "Read-only") : d.access === "write" ? L("可写", "Writable") : "",

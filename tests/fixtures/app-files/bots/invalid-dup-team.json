@@ -7,10 +7,15 @@
       "provider": "claude",
       "account": "clean-claude",
       "model": "sonnet",
-      "dir": "/tmp/bots/video-bot",
       "team": [
-        { "kind": "seat", "id": "research-easy" },
-        { "kind": "seat", "id": "research-easy" }
+        {
+          "kind": "seat",
+          "id": "research-easy"
+        },
+        {
+          "kind": "seat",
+          "id": "research-easy"
+        }
       ]
     }
   ]

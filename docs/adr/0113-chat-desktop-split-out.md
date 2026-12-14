@@ -8,6 +8,7 @@
 - 恢复：[ADR-0103](0103-tray-embedded-terminal.md)「真终端加皮肤，不做结构化对话界面」与 [ADR-0109](0109-in-app-derived-sessions.md) 的展示与驱动方式（派生会话开在 App 终端里）；[ADR-0080](0080-tray-video-loopback-http.md) 的托盘监听边界不再扩展。
 - 保留：ADR-0111 对 [ADR-0056](0056-claude-interactive-runtime.md)、[ADR-0072](0072-antigravity-interactive-runtime.md) 依据的事实更正。
 - 沿用：[ADR-0028](0028-follow-cli-default-model.md)、[ADR-0032](0032-cli-permission-tiers.md)（不替 CLI 设参数、不增补 prompt）。
+- 由 [ADR-0149](0149-generic-decision-scorer.md) 补充：托盘新增只读「打分」页，读数据根 `scores/` 展示打分任务。它是数据视图，不是对话视图，不发起任务，「托盘不做自绘对话视图」一条不变。
 
 ## 背景
 

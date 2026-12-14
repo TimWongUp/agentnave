@@ -1,6 +1,6 @@
 ---
 name: agentnave-manager
-description: 通过 AgentNave 开会、评审、转交、多个可写任务并行、做流水线类多任务编排（流水线、择优、反证、各自答、轮流聊、分歧收敛），或派发／等待回执报错、返回 not_started 时使用。普通私聊派发、续接、收结果与验收直接按 MCP 工具描述和回执 next 执行，不必先读本 Skill；咨询或仅提到模型名称不授权执行。
+description: AgentNave 高阶编排手册：开会、多写并行、流水线/择优/反证，或派发/等待报错及 not_started 时使用。普通私聊直接按工具描述与回执执行，不必先读；仅咨询或提模型名不触发。
 ---
 
 # 通过 AgentNave 调用 CLI
@@ -17,9 +17,9 @@ description: 通过 AgentNave 开会、评审、转交、多个可写任务并�
 
 ## 工具与参考
 
-私聊用 `start_agent(tasks=[{"prompt": "...", "seat": "..."}], cwd=...)`，同一个 `tasks` 数组可放多项。每项结果只回给 boss。点名参数、续接或挂载资料时见[派发参数](references/dispatch.md)。会议室用 `run_round`（答案在席位间共享），两者都用 `wait` 收结果。其余工具：`answer_prompt` 代答弹框，`cancel` 取消，`decide_answers` 审核会议答案，`list`、`read_conversation` 读历史，`list_members` 查工位和组员，`clear_provider_cooldown` 解除冷却，`handover` 转交和接手。
+私聊用 `start_agent(tasks=[{"prompt": "...", "seat": "..."}], cwd=...)`，同一个 `tasks` 数组可放多项（也可传 `bot` 固定专业员工身份）。每项结果只回给 boss。点名专业员工直接用 `start_bot`（配置了员工才公布）。点名参数、续接、专业员工或挂载资料时见[派发参数](references/dispatch.md)。会议室用 `run_round`（答案在席位间共享），两者都用 `wait` 收结果。其余工具：`answer_prompt` 代答弹框，`cancel` 取消，`decide_answers` 审核会议答案，`list`、`read_conversation` 读历史，`list_members` 查工位、组员与专业员工，`clear_provider_cooldown` 解除冷却，`handover` 转交和接手。
 
-开启 T3 编排时，按全局规则选位，按 `recommend_seat` 回执派发。先查后改、隔离目录和收尾见[多任务编排](references/workflows.md#t3-code-工作区与收尾)，评审见 `agentnave-review`。生图只用目录里 `kind=image` 的工位，简报给出产物绝对路径。
+开启 T3 编排时，按全局规则选位：`recommend_seat` 只选位不启动，本机混批逐项互斥——普通项带 `target` 原样传 `delegate_task`，专业员工项带 `start_bot` 原样调 `start_bot` 并用 `wait` 收件，阻塞项无执行目标即停并报告；远端（`remote=true`）不外带本机专业员工与记忆。先查后改、隔离目录和收尾见[多任务编排](references/workflows.md#t3-code-工作区与收尾)，评审见 `agentnave-review`。生图只用目录里 `kind=image` 的工位，简报给出产物绝对路径。
 
 下面的情况按需再读对应参考，同一上下文只读一次：
 
@@ -38,21 +38,21 @@ description: 通过 AgentNave 开会、评审、转交、多个可写任务并�
 - 按 MCP 说明取 `manager_session_id`。宿主确实无原生 ID 时，为这轮聊天生成一个 UUID。只有逐聊天注入才用 `AGENTNAVE_HOST_SESSION_ID`，共享 MCP 配置里不写固定聊天 ID。
 - 工作区沿用首场会议或首项私聊的标题。私聊可省略 `title`，服务取简报首行并截到 48 列。
 - `manager_model` 通常不传。回执 `warnings` 报告读不到 boss 模型时，先核对 `manager_session_id`；确认无误且可信宿主上下文写明了模型才传，不从 CLI 默认配置或组员模型猜测。已启动的任务按回执 `next` 收结果，不重复派发。
-- 属于其他工作区的 `session_id`（含私聊任务与会议席位）、`conversation_id` 和 `group_id` 都会被拒绝，即使显式传了 `provider` 和 `cwd` 也一样；改为在本工作区新开员工或新会议，需要交接来源工作区的结果时先认领再用 `forward` 或 `read_conversation` 带入。
+- 属于其他工作区的 `session_id`、`conversation_id` 和 `group_id` 都会被拒绝；需要交接来源工作区的结果时先认领再用 `forward` 或 `read_conversation` 带入。
 <!-- /shared:boss-session -->
 
 ## 工位、续接与转发
 
 每条原生线程就是一个工位：新开的私聊任务是新工位，用 `session_id` 续接仍是原工位；会议的每个席位也是一个工位。`role` 是显示给用户看的职责，不影响身份，写这位员工这次具体做什么，如「接手方视角」。
 
-用 `seat` 选评审槽位（`review-main`、`review-quick`、`review-verify`）或 `list_members` 公布的工位时，可省略 `provider`，由服务按 App 工位选 CLI 并套用工位的模型和档位；显式传的 `model`、`effort` 优先。工位缺失、未启用或文件损坏时报错；用户在 App 按 boss 选择同类 CLI 的处理方式；收到 `status="not_started"`、`reason="native_seat"` 的回执时，回执带该工位的 `provider`、`model`、有值时 `effort` 和一句指引，按其中的模型和档位交给宿主自带子代理，没有 invocation，也无需 `wait`。继承与推断的参数来源都列在回执 `defaults_applied` 中，派发后核对。回执带 `seat_fallback` 时，其 `note` 标明属用户配置的顺位回退或随机抽中，不算静默替换，不需改派。
+用 `seat` 选评审槽位（`review-main`、`review-quick`、`review-verify`）或 `list_members` 公布的工位时，可省略 `provider`，由服务按 App 工位选 CLI 并套用工位的模型和档位；显式传的 `model`、`effort` 优先。收到 `status="not_started"`、`reason="native_seat"` 的回执时，直接按回执的 `native_dispatch`（工具与参数）和 `message` 交给宿主自带子代理，无需 `wait`。继承与推断的参数来源列在回执 `defaults_applied` 中；回执带 `seat_fallback`（含备选顺位、同档随机或已启用专项的同难度通用兜底）时属用户配置，无需改派。
 
-- **续接**：接着同一线程干活时传上次结果返回的 `session_id`（不是 `invocation_id`，上下文里找不到时用 `read_conversation` 读回），不能换 `provider`。省略的 `provider`、`cwd`、`role`、`seat` 继承本工作区历史中该原生会话最近一次任务；工位仍按当前配置供模型（「决策模型」档开启同档候选随机选且续接同一自定义任务工位时，若上次模型仍在该工位候选中则沿用该候选），无工位供模型时继承上次的 `model` 和 `effort`，要换模型就显式传；有工位的线程换模型后，之后每次续接都要重传，否则回到工位当前模型。只换 `role` 不传 `seat` 时不再沿用旧工位。找不到本工作区已知历史或跨 `provider` 重名时补传 `provider` 和 `cwd`。
+- **续接**：接着同一线程干活时传上次结果返回的 `session_id`（不是 `invocation_id`），不能换 `provider`。省略的 `provider`、`cwd`、`role`、`seat` 继承本工作区历史中该原生会话最近一次任务；工位线程上次若显式覆盖过 `model`，同工位续接省略 `model` 时自动沿用上次显式模型与档位，否则按当前工位供模型（随机选位沿用原候选），无工位时继承上次模型和档位。只换 `role` 不传 `seat` 时不再沿用旧工位。找不到已知历史或跨 `provider` 重名时补传 `provider` 和 `cwd`。
 - **何时开新线程**：任务已换阶段、旧细节不再需要时，写简报开新线程或新会议，暂停较久后尤其如此（缓存过期后续接要整段重建）；仍需原始证据时继续续接。拆出的后续步骤需要上一步细节时续接；要换 CLI、专业或难度档，或上下文已很长时新开，用 `forward` 带上上一步的结果；`forward` 带不了提交，提交的 SHA 写进简报（T3 里写结果摘要和 SHA）。
 - **访问等级**：`access` 是声明，在 App 显示，不改变 CLI 权限；真正的只读靠 Provider 原生权限。工位自带默认读写等级，显式传时以本次为准；续接不继承上次声明。回执 `warnings` 提示同一 `cwd` 已有其他运行中的 CLI 时：并行写入用 `isolation` 建隔离目录，只读就补声明 `read`。
 - **同时运行上限**：私聊任务与会议席位合计受 App 设置限制（默认 8），超出时调用被拒绝；等部分任务结束后再派，或减少并联席位。
 - **转发**：私聊默认不带任何工作区上下文。要带上别人的结果时，用 `forward` 按顺序引用本工作区（或已认领的直接交接来源工作区）里已成功任务与已提交条目的 `message_id`。私聊接收方按顺序看到 `Forwarded [#1]`…`[#n]` 并将其当数据（会议室为无序号条目）；`prompt` 只写针对 `#1`、`#2` 的任务、裁决或取舍，正文留在转发块里。只需要部分内容时转发章节或行区间，见[多任务编排](references/workflows.md)。
-- **同类宿主**：收到 `reason="native_seat"` 时直接按回执 `message` 给出的调用方式、模型和档位交给宿主自带子代理（档位有值才传，空值不补）。App 保存的工位模型和档位视同明确选择，但不因此获得派发授权、不启用隐藏工位；宿主在已授权范围内满足不了时按工位不可用走兜底，不自动回退，其他替代须用户明确授权。
+- **同类宿主**：收到 `reason="native_seat"` 时直接按回执 `native_dispatch` 与 `message` 交给宿主自带子代理（无法映射到宿主自带子代理的候选已由服务提前跳过）；App 保存的工位模型和档位视同明确选择，替代须用户授权。
 
 ## 选择调用方式
 
@@ -144,6 +144,6 @@ description: 通过 AgentNave 开会、评审、转交、多个可写任务并�
 
 ## 受控协作、轮间队列与工作区事实板
 
-- **轮间队列与实时引导**：运行中的私聊任务可用 `send_to_agent(mode="queue")` 排队后续指令（前序成功且有可续接 `session_id` 时自动续接，失败/取消/无 `session_id` 时自动作废并在 `wait` 回执回报）；`mode="steer"` 对支持实时插话的 CLI 直接投递当前轮，对不支持实时插话的 CLI 自动停掉当前轮并用同一 `session_id` 带该消息重开一轮（两者在有待答原生弹框或正等下级结果时均不停轮/不投递，与实时插话被拒一样可通过 `fallback="queue"` 改入队；若已有停轮重发在进行中，再发会追加为普通排队项）；`mode="cancel_queue"` 清空队列。
+- **轮间队列与实时引导**：运行中的私聊任务可用 `send_to_agent(mode="queue")` 排队后续指令（前序成功且有可续接 `session_id` 时自动续接，失败/取消/无 `session_id` 时自动作废并在 `wait` 回执回报）；`mode="steer"` 对支持实时插话的 CLI 直接投递当前轮，对不支持实时插话的 CLI 自动停掉当前轮并用同一 `session_id` 带该消息重开一轮（两者在有待答原生弹框时均不停轮/不投递，与实时插话被拒一样可通过 `fallback="queue"` 改入队；若已有停轮重发在进行中，再发会追加为普通排队项）；`mode="cancel_queue"` 清空队列。
 - **受控信箱回复**：子代理经受控纯数据通道发出的非权限澄清问题以 `worker_ask_pending` 唤醒 `wait`，仅通过 `send_to_agent(mode="reply", ask_id=..., message=...)` 回复，与 `answer_prompt` 物理隔离、绝不可互代。`start_agent` 每项可按需传 `enable_worker_channel=true` 与 `authorized_refs` 白名单。
 - **工作区事实板**：用 `workspace_board` 维护 `proposed`／`confirmed`／`invalidated` 分层事实（每条须带 `evidence_ref`，同 key 冲突并列保留待 boss 裁决）；派发时可传 `board_keys`（具体 key 或 `["*"]`）将已确认事实作为数据边界挂载，交接 `claim` 回执自动附带源工作区事实概览。

@@ -1,9 +1,10 @@
-use super::client::{BotRuntime, RoomRuntime, apply_round_update};
+use super::client::BotRuntime;
 use super::request::{RequestContext, request_with};
 use super::store::{self, IMPORT_EXPORT_PROMPT};
+use super::validate;
 use serde_json::{Value, json};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::time::{Duration, Instant};
 
@@ -44,6 +45,14 @@ fn seed_clean_accounts(root: &Path, home: &Path) {
     });
     fs::create_dir_all(root).unwrap();
     fs::write(root.join("accounts.json"), doc.to_string()).unwrap();
+    seed_v3(root, home, json!([]));
+}
+
+/// A `bots.json` already on v3 at the default specialist root, so a save needs no format move.
+pub(super) fn seed_v3(root: &Path, home: &Path, bots: Value) {
+    fs::create_dir_all(root).unwrap();
+    let doc = json!({"version": 3, "root": home.join(".agentnave-bots"), "bots": bots});
+    fs::write(root.join("bots.json"), doc.to_string()).unwrap();
 }
 
 fn test_ctx<'a>(root: &'a Path, home: &Path, runtime: &'a BotRuntime) -> RequestContext<'a> {
@@ -53,13 +62,12 @@ fn test_ctx<'a>(root: &'a Path, home: &Path, runtime: &'a BotRuntime) -> Request
         app_data: None,
         tool_dirs: None,
         runtime,
-        terminals: None,
-        reader: None,
         models_override: Some(json!({
             "claude": [{"id": "sonnet", "label": "Sonnet"}],
             "codex": [{"id": "o3", "label": "o3"}],
             "antigravity": []
         })),
+        picker: None,
     }
 }
 
@@ -114,29 +122,6 @@ fn bot_crud_validates_clean_accounts_writes_persona_and_safely_deletes_dirs() {
     );
     assert_eq!(resp.status, 400);
 
-    // Reject traversal and reserved `_shared` directory.
-    for bad_dir in [
-        home.join(".agentnave-bots/../escape").display().to_string(),
-        home.join(".agentnave-bots/_shared").display().to_string(),
-    ] {
-        let payload = json!({
-            "id": "writer",
-            "description": "写作助手",
-            "provider": "claude",
-            "account": "a1",
-            "model": "sonnet",
-            "dir": bad_dir
-        });
-        let resp = request_with(
-            &ctx,
-            "POST",
-            "/app/bots/save",
-            Some("1"),
-            payload.to_string().as_bytes(),
-        );
-        assert_eq!(resp.status, 400, "bad_dir={bad_dir}");
-    }
-
     // Create default-dir claude bot with persona text.
     let create_writer = json!({
         "id": "writer",
@@ -162,9 +147,9 @@ fn bot_crud_validates_clean_accounts_writes_persona_and_safely_deletes_dirs() {
     let default_dir = home.join(".agentnave-bots").join("writer");
     assert!(default_dir.is_dir());
     assert_eq!(created["bot"]["dir"], default_dir.display().to_string());
-    assert_eq!(created["bot"]["persona_filename"], "CLAUDE.md");
+    assert_eq!(created["bot"]["persona_filename"], "PERSONA.md");
     assert_eq!(
-        fs::read_to_string(default_dir.join("CLAUDE.md")).unwrap(),
+        fs::read_to_string(default_dir.join("PERSONA.md")).unwrap(),
         "# 你是 Writer\n保持简洁。\n"
     );
     #[cfg(unix)]
@@ -173,46 +158,6 @@ fn bot_crud_validates_clean_accounts_writes_persona_and_safely_deletes_dirs() {
         let mode = fs::metadata(&default_dir).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700);
     }
-
-    // Create custom-dir codex bot (`AGENTS.md`).
-    let custom_dir = temp.path().join("custom-reviewer");
-    let create_reviewer = json!({
-        "id": "reviewer",
-        "description": "代码评审",
-        "provider": "codex",
-        "account": "a2",
-        "model": "o3",
-        "dir": custom_dir,
-        "persona_text": "Review carefully"
-    });
-    let resp = request_with(
-        &ctx,
-        "POST",
-        "/app/bots/save",
-        Some("1"),
-        create_reviewer.to_string().as_bytes(),
-    );
-    assert_eq!(resp.status, 200);
-    assert_eq!(
-        fs::read_to_string(custom_dir.join("AGENTS.md")).unwrap(),
-        "Review carefully"
-    );
-
-    // Delete `reviewer` with `remove_dir: true` — custom dir outside default_bots_root MUST stay!
-    let resp = request_with(
-        &ctx,
-        "POST",
-        "/app/bots/delete",
-        Some("1"),
-        json!({ "id": "reviewer", "remove_dir": true })
-            .to_string()
-            .as_bytes(),
-    );
-    assert_eq!(resp.status, 200);
-    let del_custom = parse_body(&resp);
-    assert_eq!(del_custom["ok"], true);
-    assert_eq!(del_custom["removed_dir"], false);
-    assert!(custom_dir.is_dir());
 
     // Delete `writer` with `remove_dir` omitted -> preserves directory by default.
     let resp = request_with(
@@ -248,6 +193,97 @@ fn bot_crud_validates_clean_accounts_writes_persona_and_safely_deletes_dirs() {
     assert_eq!(resp.status, 200);
     assert_eq!(parse_body(&resp)["removed_dir"], true);
     assert!(!default_dir.exists());
+
+    // A memory root in settings never moves Bot homes; a payload `dir` is ignored.
+    let memory = temp.path().join("memory");
+    fs::write(
+        root.join("settings.json"),
+        json!({"version": 1, "memory": {"root": memory}}).to_string(),
+    )
+    .unwrap();
+    let create_reviewer = json!({
+        "id": "reviewer",
+        "description": "代码评审",
+        "provider": "codex",
+        "account": "a2",
+        "model": "o3",
+        "dir": temp.path().join("custom-reviewer"),
+        "memory": false,
+        "persona_text": "Review carefully"
+    });
+    let resp = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/save",
+        Some("1"),
+        create_reviewer.to_string().as_bytes(),
+    );
+    assert_eq!(resp.status, 200, "{}", String::from_utf8_lossy(&resp.body));
+    // ADR-0152 dropped the per-Bot memory switch: a `memory` field is ignored and never saved.
+    assert!(parse_body(&resp)["bot"].get("memory").is_none());
+    let reviewer_dir = home.join(".agentnave-bots").join("reviewer");
+    assert!(!memory.join("bots").exists());
+    assert_eq!(
+        fs::read_to_string(reviewer_dir.join("PERSONA.md")).unwrap(),
+        "Review carefully"
+    );
+    assert!(!temp.path().join("custom-reviewer").exists());
+    let saved: Value = serde_json::from_slice(&fs::read(root.join("bots.json")).unwrap()).unwrap();
+    assert!(saved["bots"][0].get("dir").is_none());
+    assert!(saved["bots"][0].get("memory").is_none());
+
+    // Identity ID is immutable (ADR-0153 Phase 2); only display name changes.
+    let change_id = json!({
+        "original_id": "reviewer",
+        "id": "critic",
+        "description": "代码评审",
+        "provider": "codex",
+        "account": "a2",
+        "model": "o3"
+    });
+    let resp = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/save",
+        Some("1"),
+        change_id.to_string().as_bytes(),
+    );
+    assert_eq!(resp.status, 400);
+    assert!(reviewer_dir.join("PERSONA.md").is_file());
+
+    let rename_display = json!({
+        "original_id": "reviewer",
+        "id": "reviewer",
+        "name": "首席评审官",
+        "description": "代码评审"
+    });
+    let resp = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/save",
+        Some("1"),
+        rename_display.to_string().as_bytes(),
+    );
+    assert_eq!(resp.status, 200, "{}", String::from_utf8_lossy(&resp.body));
+    let renamed = parse_body(&resp);
+    assert_eq!(renamed["bot"]["id"], "reviewer");
+    assert_eq!(renamed["bot"]["name"], "首席评审官");
+    assert_eq!(renamed["bot"]["provider"], "codex");
+    assert_eq!(renamed["bot"]["account"], "a2");
+    assert_eq!(renamed["bot"]["model"], "o3");
+    assert!(reviewer_dir.join("PERSONA.md").is_file());
+
+    let resp = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/delete",
+        Some("1"),
+        json!({ "id": "reviewer", "remove_dir": true })
+            .to_string()
+            .as_bytes(),
+    );
+    assert_eq!(parse_body(&resp)["removed_dir"], true);
+    assert!(!reviewer_dir.exists());
 }
 
 #[cfg(unix)]
@@ -287,7 +323,7 @@ fn symlink_bot_dir_is_rejected_and_never_deleted() {
     );
     assert_eq!(resp.status, 400);
 
-    // Even if bots.json were hand-edited to point at a symlink under default_bots_root, delete refuses to remove it.
+    // Even if bots.json were hand-edited to list a Bot whose home is a symlink, delete refuses to remove it.
     let bots_json = json!({
         "version": 1,
         "bots": [{
@@ -295,8 +331,7 @@ fn symlink_bot_dir_is_rejected_and_never_deleted() {
             "description": "hand edited",
             "provider": "claude",
             "account": "a1",
-            "model": "sonnet",
-            "dir": link_dir
+            "model": "sonnet"
         }]
     });
     fs::write(root.join("bots.json"), bots_json.to_string()).unwrap();
@@ -315,234 +350,7 @@ fn symlink_bot_dir_is_rejected_and_never_deleted() {
 }
 
 #[test]
-fn bot_rooms_crud_cascades_on_bot_delete_and_backfills_conversation_id() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("data");
-    let home = temp.path().join("home");
-    seed_clean_accounts(&root, &home);
-    let runtime = BotRuntime::default();
-    let ctx = test_ctx(&root, &home, &runtime);
-
-    for (id, provider, account, model) in [
-        ("alpha", "claude", "a1", "sonnet"),
-        ("beta", "codex", "a2", "o3"),
-    ] {
-        let resp = request_with(
-            &ctx,
-            "POST",
-            "/app/bots/save",
-            Some("1"),
-            json!({
-                "id": id,
-                "description": format!("Bot {id}"),
-                "provider": provider,
-                "account": account,
-                "model": model
-            })
-            .to_string()
-            .as_bytes(),
-        );
-        assert_eq!(resp.status, 200);
-    }
-
-    // Unknown bot in room must be rejected.
-    let bad_room = request_with(
-        &ctx,
-        "POST",
-        "/app/bots/rooms/save",
-        Some("1"),
-        json!({
-            "id": "r-bad",
-            "kind": "direct",
-            "title": "Bad",
-            "bots": ["ghost"]
-        })
-        .to_string()
-        .as_bytes(),
-    );
-    assert_eq!(bad_room.status, 400);
-
-    // Save direct room and group room.
-    let resp = request_with(
-        &ctx,
-        "POST",
-        "/app/bots/rooms/save",
-        Some("1"),
-        json!({
-            "id": "dm-alpha",
-            "kind": "direct",
-            "title": "单聊 Alpha",
-            "bots": ["alpha"]
-        })
-        .to_string()
-        .as_bytes(),
-    );
-    assert_eq!(resp.status, 200);
-
-    let resp = request_with(
-        &ctx,
-        "POST",
-        "/app/bots/rooms/save",
-        Some("1"),
-        json!({
-            "id": "team-room",
-            "kind": "group",
-            "title": "团队群",
-            "bots": ["alpha", "beta"],
-            "lead_bot": "alpha",
-            "cwd": home,
-            "access": "write"
-        })
-        .to_string()
-        .as_bytes(),
-    );
-    assert_eq!(resp.status, 200);
-
-    // Seed agentnave.db with bot-room conversations and verify latest matching conversation_id backfill.
-    let db = crate::db::create(&root);
-    let alpha_dir = home.join(".agentnave-bots").join("alpha");
-    let beta_dir = home.join(".agentnave-bots").join("beta");
-    let seats_old = json!([
-        {
-            "id": "alpha",
-            "room_id": "team-room",
-            "provider": "claude",
-            "account": "a1",
-            "provider_options": {"model": "sonnet"},
-            "cwd": home,
-            "access": "write",
-            "bot_dir": alpha_dir
-        }
-    ])
-    .to_string();
-    let seats_new = json!([
-        {
-            "id": "alpha",
-            "room_id": "team-room",
-            "provider": "claude",
-            "account": "a1",
-            "provider_options": {"model": "sonnet"},
-            "cwd": home,
-            "access": "write",
-            "bot_dir": alpha_dir
-        },
-        {
-            "id": "beta",
-            "room_id": "team-room",
-            "provider": "codex",
-            "account": "a2",
-            "provider_options": {"model": "o3"},
-            "cwd": home,
-            "access": "write",
-            "bot_dir": beta_dir
-        }
-    ])
-    .to_string();
-    db.execute(
-        "INSERT INTO conversations (id, kind, title, created, host, host_source, review, isolated, seats, sessions, rev) \
-         VALUES ('conv-old', 'show', '团队群', '2026-12-01T00:00:00Z', 'bot-room', 'unknown', 0, 0, ?1, '{}', 1)",
-        [&seats_old],
-    )
-    .unwrap();
-    db.execute(
-        "INSERT INTO conversations (id, kind, title, created, host, host_source, review, isolated, seats, sessions, rev) \
-         VALUES ('conv-new', 'show', '团队群', '2026-12-02T00:00:00Z', 'bot-room', 'unknown', 0, 0, ?1, '{}', 1)",
-        [&seats_new],
-    )
-    .unwrap();
-
-    let state = parse_body(&request_with(&ctx, "GET", "/app/bots", None, b""));
-    assert_eq!(state["rooms"].as_array().unwrap().len(), 2);
-    let team = state["rooms"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["id"] == "team-room")
-        .unwrap();
-    assert_eq!(team["conversation_id"], "conv-new");
-
-    // Switching `team-room` from write -> read invalidates the stale write conversation backfill.
-    let switched = request_with(
-        &ctx,
-        "POST",
-        "/app/bots/rooms/save",
-        Some("1"),
-        json!({
-            "original_id": "team-room",
-            "id": "team-room",
-            "kind": "group",
-            "title": "团队群",
-            "bots": ["alpha", "beta"],
-            "lead_bot": "alpha",
-            "cwd": home,
-            "access": "read"
-        })
-        .to_string()
-        .as_bytes(),
-    );
-    assert_eq!(switched.status, 200);
-    assert!(parse_body(&switched)["room"]["conversation_id"].is_null());
-
-    // Restore write so subsequent assertions see the room intact before deletion checks.
-    let restored = request_with(
-        &ctx,
-        "POST",
-        "/app/bots/rooms/save",
-        Some("1"),
-        json!({
-            "original_id": "team-room",
-            "id": "team-room",
-            "kind": "group",
-            "title": "团队群",
-            "bots": ["alpha", "beta"],
-            "lead_bot": "alpha",
-            "cwd": home,
-            "access": "write"
-        })
-        .to_string()
-        .as_bytes(),
-    );
-    assert_eq!(restored.status, 200);
-    assert_eq!(parse_body(&restored)["room"]["conversation_id"], "conv-new");
-    let dm = state["rooms"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["id"] == "dm-alpha")
-        .unwrap();
-    assert!(dm["conversation_id"].is_null());
-
-    // Delete `alpha`: `dm-alpha` is removed, `team-room` keeps `beta` and clears `lead_bot`.
-    let del = request_with(
-        &ctx,
-        "POST",
-        "/app/bots/delete",
-        Some("1"),
-        json!({ "id": "alpha" }).to_string().as_bytes(),
-    );
-    assert_eq!(del.status, 200);
-    let state = parse_body(&request_with(&ctx, "GET", "/app/bots", None, b""));
-    let rooms = state["rooms"].as_array().unwrap();
-    assert_eq!(rooms.len(), 1);
-    assert_eq!(rooms[0]["id"], "team-room");
-    assert_eq!(rooms[0]["bots"], json!(["beta"]));
-    assert!(rooms[0]["lead_bot"].is_null());
-
-    // Delete `beta`: `team-room` becomes empty and is removed.
-    let del_beta = request_with(
-        &ctx,
-        "POST",
-        "/app/bots/delete",
-        Some("1"),
-        json!({ "id": "beta" }).to_string().as_bytes(),
-    );
-    assert_eq!(del_beta.status, 200);
-    let state = parse_body(&request_with(&ctx, "GET", "/app/bots", None, b""));
-    assert_eq!(state["rooms"], json!([]));
-}
-
-#[test]
-fn memory_overview_and_recall_work_across_private_and_shared_layers() {
+fn memory_overview_and_recall_read_the_bots_own_memory() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("data");
     let home = temp.path().join("home");
@@ -572,7 +380,7 @@ fn memory_overview_and_recall_work_across_private_and_shared_layers() {
     let empty_mem = parse_body(&request_with(
         &ctx,
         "GET",
-        "/app/bots/memory?scope=private&bot=memo",
+        "/app/bots/memory?bot=memo",
         None,
         b"",
     ));
@@ -582,48 +390,15 @@ fn memory_overview_and_recall_work_across_private_and_shared_layers() {
     );
     assert_eq!(empty_mem["profile_bytes"], 0);
     assert_eq!(empty_mem["profile_limit_bytes"], 2048);
-    assert_eq!(empty_mem["dream_needed"], false);
+    assert!(empty_mem.get("pending").is_none() && empty_mem.get("dream_needed").is_none());
     assert_eq!(empty_mem["export_prompt"], IMPORT_EXPORT_PROMPT);
 
-    let bot_dir = home.join(".agentnave-bots/memo");
-    let shared_dir = home.join(".agentnave-bots/_shared");
+    let bot_dir = home.join(".agentnave-bots").join("memo");
+    // A leftover shared folder from before ADR-0152 is never read.
+    let old_shared = home.join(".agentnave-bots").join("_shared");
     fs::create_dir_all(bot_dir.join("logs")).unwrap();
-    fs::create_dir_all(shared_dir.join("logs")).unwrap();
+    fs::create_dir_all(old_shared.join("logs")).unwrap();
     fs::write(bot_dir.join("PROFILE.md"), "核心档案\n").unwrap();
-    fs::write(
-        bot_dir.join("pending.json"),
-        json!([
-            {
-                "id": "p-1",
-                "source_bot": "memo",
-                "scope": "private",
-                "tier": "profile",
-                "action": "write",
-                "text": "待审条目",
-                "created_at": "2026-12-01T00:00:00Z",
-                "status": "pending"
-            },
-            {
-                "id": "p-2",
-                "source_bot": "memo",
-                "scope": "private",
-                "tier": "profile",
-                "action": "write",
-                "text": "已审条目",
-                "created_at": "2026-12-01T00:00:00Z",
-                "status": "approved"
-            }
-        ])
-        .to_string(),
-    )
-    .unwrap();
-    fs::write(
-        bot_dir.join("updates.json"),
-        json!([{"created_at": "2026-12-02T00:00:00Z", "summary": "首轮整理"}]).to_string(),
-    )
-    .unwrap();
-
-    // Write 30 log entries -> dream_needed becomes true.
     let mut lines = String::new();
     for i in 0..30 {
         let day = format!("{:02}", (i % 28) + 1);
@@ -636,7 +411,7 @@ fn memory_overview_and_recall_work_across_private_and_shared_layers() {
     }
     fs::write(bot_dir.join("logs/2026-12.md"), lines).unwrap();
     fs::write(
-        shared_dir.join("logs/2026-12.md"),
+        old_shared.join("logs/2026-12.md"),
         "- [2026-12-29] [f-abcdef01] Shared RUST architecture rule\n",
     )
     .unwrap();
@@ -644,7 +419,7 @@ fn memory_overview_and_recall_work_across_private_and_shared_layers() {
     let mem = parse_body(&request_with(
         &ctx,
         "GET",
-        "/app/bots/memory?scope=private&bot=memo",
+        "/app/bots/memory?bot=memo",
         None,
         b"",
     ));
@@ -655,131 +430,26 @@ fn memory_overview_and_recall_work_across_private_and_shared_layers() {
         "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     );
     assert_eq!(mem["facts"].as_array().unwrap().len(), 30);
-    assert_eq!(mem["pending"].as_array().unwrap().len(), 1);
-    assert_eq!(mem["pending"][0]["id"], "p-1");
-    assert_eq!(mem["updates"].as_array().unwrap().len(), 1);
-    assert_eq!(mem["dream_needed"], true);
 
-    // Byte threshold also triggers dream_needed even with < 30 entries.
-    fs::write(
-        shared_dir.join("logs/2026-11.md"),
-        format!("- [2026-11-01] [f-11111111] {}\n", "x".repeat(12_288)),
-    )
-    .unwrap();
-    let shared_mem = parse_body(&request_with(
-        &ctx,
-        "GET",
-        "/app/bots/memory?scope=shared",
-        None,
-        b"",
-    ));
-    assert_eq!(shared_mem["dream_needed"], true);
-
-    // Recall: case-insensitive multi-word AND matching across private and shared, sorted desc by date.
+    // Recall: case-insensitive multi-word AND matching over this Bot's own log only.
     let recall = parse_body(&request_with(
         &ctx,
         "GET",
-        "/app/bots/memory/recall?bot=memo&query=rust%20architecture&limit=5",
+        "/app/bots/memory/recall?bot=memo&query=rust%20backend&limit=5",
         None,
         b"",
     ));
     let matches = recall["matches"].as_array().unwrap();
     assert_eq!(matches.len(), 1);
-    assert_eq!(matches[0]["scope"], "shared");
-    assert_eq!(matches[0]["fact_id"], "f-abcdef01");
-
-    let recall_both = store::recall_local(&root, &home, "memo", "RUST", 10).unwrap();
-    assert_eq!(recall_both.len(), 2);
-    assert_eq!(recall_both[0]["date"], "2026-12-29");
-    assert_eq!(recall_both[0]["scope"], "shared");
-    assert_eq!(recall_both[1]["scope"], "private");
-}
-
-#[test]
-fn commitment_lock_never_regresses_working_back_to_reading() {
-    let mut room = RoomRuntime::new("team");
-
-    // Step 1: running with no output/progress/prompts -> reading
-    apply_round_update(
-        &mut room,
-        &json!({
-            "round_id": "r1",
-            "status": "running",
-            "seats": [
-                { "seat_id": "alpha", "status": "running", "invocation_id": "inv-1" },
-                { "seat_id": "beta", "status": "pending" }
-            ]
-        }),
-    );
-    assert_eq!(room.seat_stages.get("alpha").unwrap(), "reading");
-    assert_eq!(room.seat_stages.get("beta").unwrap(), "reading");
-    assert!(room.pending_prompts.is_empty());
-
-    // Step 2: alpha emits pending prompt -> committed to working, pending_prompts captured
-    apply_round_update(
-        &mut room,
-        &json!({
-            "round_id": "r1",
-            "status": "running",
-            "seats": [
-                {
-                    "seat_id": "alpha",
-                    "status": "running",
-                    "invocation_id": "inv-1",
-                    "prompts": [{
-                        "prompt_id": "p1",
-                        "kind": "permission",
-                        "tool_name": "Bash",
-                        "tool_input": "git status",
-                        "status": "pending"
-                    }]
-                },
-                { "seat_id": "beta", "status": "running" }
-            ]
-        }),
-    );
-    assert_eq!(room.seat_stages.get("alpha").unwrap(), "working");
-    assert_eq!(room.seat_stages.get("beta").unwrap(), "reading");
-    assert_eq!(room.pending_prompts.len(), 1);
-    assert_eq!(room.pending_prompts[0].invocation_id, "inv-1");
-    assert_eq!(room.pending_prompts[0].prompt_id, "p1");
-    assert_eq!(room.pending_prompts[0].seat_id, "alpha");
-
-    // Step 3: prompt answered, next poll returns running without output or prompts -> alpha MUST stay working!
-    apply_round_update(
-        &mut room,
-        &json!({
-            "round_id": "r1",
-            "status": "running",
-            "seats": [
-                { "seat_id": "alpha", "status": "running", "invocation_id": "inv-1" },
-                { "seat_id": "beta", "status": "succeeded", "skipped": true }
-            ]
-        }),
-    );
-    assert_eq!(room.seat_stages.get("alpha").unwrap(), "working");
-    assert_eq!(room.seat_stages.get("beta").unwrap(), "skipped");
-    assert!(room.pending_prompts.is_empty());
-
-    // Step 4: round ends
-    apply_round_update(
-        &mut room,
-        &json!({
-            "round_id": "r1",
-            "status": "finished",
-            "seats": [
-                { "seat_id": "alpha", "status": "succeeded", "output": "done" },
-                { "seat_id": "beta", "status": "succeeded", "skipped": true }
-            ]
-        }),
-    );
-    assert_eq!(room.seat_stages.get("alpha").unwrap(), "done");
-    assert_eq!(room.seat_stages.get("beta").unwrap(), "skipped");
+    assert_eq!(matches[0]["fact_id"], "f-00000005");
+    assert_eq!(matches[0]["scope"], "legacy");
+    let rust = store::recall_local(&root, &home, "memo", "RUST", 10).unwrap();
+    assert_eq!(rust.len(), 1);
 }
 
 #[cfg(unix)]
 #[test]
-fn private_stdio_mcp_client_supports_concurrent_calls_queueing_prompts_and_clean_shutdown() {
+fn private_stdio_mcp_client_serves_memory_actions_refuses_rooms_and_shuts_down_cleanly() {
     use std::os::unix::fs::PermissionsExt;
 
     let temp = tempfile::tempdir().unwrap();
@@ -789,8 +459,14 @@ fn private_stdio_mcp_client_supports_concurrent_calls_queueing_prompts_and_clean
 
     let state_log = temp.path().join("server.log");
     let log_path_json = serde_json::to_string(&state_log.display().to_string()).unwrap();
-    let bot_dir_json =
-        serde_json::to_string(&home.join(".agentnave-bots/alpha").display().to_string()).unwrap();
+    let bot_dir_json = serde_json::to_string(
+        &home
+            .join(".agentnave-bots")
+            .join("alpha")
+            .display()
+            .to_string(),
+    )
+    .unwrap();
     let fake_mcp = temp.path().join("fake-agentnave-mcp");
     let script = format!(
         r#"#!/usr/bin/env python3
@@ -939,25 +615,18 @@ def handle(msg):
         if args.get("action") == "fail_test":
             send({{"jsonrpc": "2.0", "id": mid, "result": {{"isError": True, "content": [{{"type": "text", "text": "simulated error"}}]}}}})
             return
-        if args.get("action") == "apply_dream":
-            prof = args.get("new_profile")
-            if prof is not None:
-                bdir = os.path.join({bot_dir_json})
-                os.makedirs(bdir, exist_ok=True)
-                with open(os.path.join(bdir, "PROFILE.md"), "w") as pf:
-                    pf.write(prof)
-            send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": {{"already_applied": False, "profile_updated": prof is not None, "forgotten": args.get("fact_ids") or [], "backup": "/tmp/backup-1"}}}}}})
-            return
-        if args.get("action") == "promote_to_shared":
-            send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": {{"result": {{"created": args.get("fact_ids") or []}}}}}}}})
+        log("memory:" + json.dumps(args, sort_keys=True))
+        if args.get("action") == "save_profile":
+            bdir = os.path.join({bot_dir_json})
+            os.makedirs(bdir, exist_ok=True)
+            with open(os.path.join(bdir, "PROFILE.md"), "w") as pf:
+                pf.write(args["new_profile"])
+            send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": {{"profile_sha": "sha-saved"}}}}}})
             return
         if args.get("action") == "start_import":
             send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": {{"invocation_id": "inv-imp-1"}}}}}})
             return
-        if args.get("action") == "start_dream":
-            send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": {{"invocation_id": "inv-drm-1", "dream_id": "dream-1", "base_profile_sha": "abc123", "backup": "/tmp/backup-2", "target_dir": {bot_dir_json}}}}}}})
-            return
-        send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": {{"item": {{"id": args.get("item_id"), "status": "approved"}}}}}}}})
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": {{}}}}}})
 
 for line in sys.stdin:
     line = line.strip()
@@ -990,271 +659,119 @@ log("eof_clean_exit")
         .to_string()
         .as_bytes(),
     );
-    request_with(
-        &ctx,
-        "POST",
-        "/app/bots/rooms/save",
-        Some("1"),
-        json!({
-            "id": "dm",
-            "kind": "direct",
-            "title": "DM",
-            "bots": ["alpha"]
-        })
-        .to_string()
-        .as_bytes(),
-    );
-
-    // 1. Send first message -> starts round-1 immediately.
-    let send1 = parse_body(&request_with(
-        &ctx,
-        "POST",
-        "/app/bots/rooms/send",
-        Some("1"),
-        json!({ "room_id": "dm", "prompt": "hello 1" })
-            .to_string()
-            .as_bytes(),
-    ));
-    assert_eq!(send1["ok"], true);
-    assert_eq!(send1["queued"], false);
-    assert_eq!(send1["round_id"], "round-1");
-    assert_eq!(send1["group_id"], "conv-1");
-    assert_eq!(send1["runtime"]["seat_stages"]["alpha"], "reading");
-
-    // 2. Send two more messages while round-1 is active -> queued.
-    let send2 = parse_body(&request_with(
-        &ctx,
-        "POST",
-        "/app/bots/rooms/send",
-        Some("1"),
-        json!({ "room_id": "dm", "prompt": "drop me" })
-            .to_string()
-            .as_bytes(),
-    ));
-    assert_eq!(send2["queued"], true);
-    let q2 = send2["queue_id"].as_str().unwrap().to_owned();
-
-    let send3 = parse_body(&request_with(
-        &ctx,
-        "POST",
-        "/app/bots/rooms/send",
-        Some("1"),
-        json!({ "room_id": "dm", "prompt": "keep me" })
-            .to_string()
-            .as_bytes(),
-    ));
-    assert_eq!(send3["queued"], true);
-
-    // 3. Delete only `q2` from queue.
-    let del_q2 = parse_body(&request_with(
-        &ctx,
-        "POST",
-        "/app/bots/rooms/cancel",
-        Some("1"),
-        json!({ "room_id": "dm", "queue_id": q2 })
-            .to_string()
-            .as_bytes(),
-    ));
-    assert_eq!(del_q2["ok"], true);
-    assert_eq!(
-        del_q2["runtime"]["queued_messages"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    assert_eq!(del_q2["runtime"]["queued_messages"][0]["text"], "keep me");
-    assert!(del_q2["runtime"]["queued_messages"][0]["id"].is_string());
-
-    // 4. Wait until background wait loop observes pending prompt `p1` and working stage.
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        let rt = parse_body(&request_with(
-            &ctx,
-            "GET",
-            "/app/bots/rooms/runtime",
-            None,
-            b"",
-        ));
-        let prompts = rt["rooms"]["dm"]["pending_prompts"].as_array().unwrap();
-        if !prompts.is_empty() {
-            assert_eq!(prompts[0]["prompt_id"], "p1");
-            assert_eq!(rt["rooms"]["dm"]["seat_stages"]["alpha"], "working");
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for pending_prompts"
-        );
-        std::thread::sleep(Duration::from_millis(20));
+    // The room routes are gone: none reaches the private service (ADR-0153).
+    for (route, body) in [
+        (
+            "/app/bots/rooms/send",
+            json!({ "room_id": "dm", "prompt": "hello" }),
+        ),
+        ("/app/bots/rooms/cancel", json!({ "room_id": "dm" })),
+        (
+            "/app/bots/rooms/answer-prompt",
+            json!({ "room_id": "dm", "invocation_id": "inv-1", "prompt_id": "p1" }),
+        ),
+        ("/app/bots/terminal", json!({ "bot_id": "alpha" })),
+    ] {
+        let resp = request_with(&ctx, "POST", route, Some("1"), body.to_string().as_bytes());
+        assert_eq!(resp.status, 410, "{route}");
     }
+    let runtime_gone = request_with(&ctx, "GET", "/app/bots/rooms/runtime", None, b"");
+    assert_eq!(runtime_gone.status, 410);
 
-    // 5. Concurrent `bot_memory_action` works even while background `wait` is blocked!
-    let resolve_resp = parse_body(&request_with(
-        &ctx,
-        "POST",
-        "/app/bots/memory/resolve",
-        Some("1"),
-        json!({
-            "scope": "private",
-            "bot": "alpha",
-            "item_id": "p-item-1",
-            "decision": "approve"
-        })
-        .to_string()
-        .as_bytes(),
-    ));
-    assert_eq!(resolve_resp["ok"], true);
-    assert_eq!(resolve_resp["item"]["status"], "approved");
-
-    // 5b. Memory POST endpoints match exact JSON contracts.
+    // `bot_memory_action` still goes through the private service.
+    // A manual save goes through `save_profile` with the sha the page read, never a Dream apply.
     let save_prof = parse_body(&request_with(
         &ctx,
         "POST",
         "/app/bots/memory/save-profile",
         Some("1"),
-        json!({ "scope": "private", "bot": "alpha", "profile": "新档案\n" })
+        json!({ "bot": "alpha", "profile": "新档案\n", "expected_profile_sha": "sha-read" })
             .to_string()
             .as_bytes(),
     ));
-    assert_eq!(save_prof["ok"], true);
-    assert_eq!(save_prof["backup"], "/tmp/backup-1");
-    assert_ne!(
-        save_prof["profile_sha"],
-        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    assert_eq!(save_prof, json!({ "ok": true, "profile_sha": "sha-saved" }));
+    assert_eq!(
+        fs::read_to_string(
+            home.join(".agentnave-bots")
+                .join("alpha")
+                .join("PROFILE.md")
+        )
+        .unwrap(),
+        "新档案\n"
     );
-
-    let promote = parse_body(&request_with(
+    let missing_sha = request_with(
         &ctx,
         "POST",
-        "/app/bots/memory/promote",
+        "/app/bots/memory/save-profile",
         Some("1"),
-        json!({ "bot": "alpha", "fact_ids": ["f-00000001"] })
+        json!({ "bot": "alpha", "profile": "x" })
             .to_string()
             .as_bytes(),
-    ));
-    assert_eq!(
-        promote,
-        json!({ "ok": true, "result": { "created": ["f-00000001"] } })
     );
+    assert_eq!(missing_sha.status, 400);
 
+    // An import writes only this Bot's private memory: the request carries no scope.
     let import = parse_body(&request_with(
         &ctx,
         "POST",
         "/app/bots/memory/import",
         Some("1"),
-        json!({ "bot": "alpha", "scope": "private", "raw_text": "- [2026-12-01] likes rust" })
+        json!({ "bot": "alpha", "scope": "shared", "raw_text": "- [2026-12-01] likes rust" })
             .to_string()
             .as_bytes(),
     ));
     assert_eq!(import, json!({ "ok": true, "invocation_id": "inv-imp-1" }));
-
-    let dream = parse_body(&request_with(
+    let calls = fs::read_to_string(&state_log).unwrap();
+    let import_call = calls
+        .lines()
+        .find(|line| line.contains("start_import"))
+        .and_then(|line| line.strip_prefix("memory:"))
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .unwrap();
+    assert!(import_call.get("scope").is_none());
+    assert_eq!(import_call["bot"], "alpha");
+    assert_eq!(import_call["wait"], false);
+    let overview = parse_body(&request_with(
         &ctx,
-        "POST",
-        "/app/bots/memory/dream",
-        Some("1"),
-        json!({ "bot": "alpha", "scope": "private" })
-            .to_string()
-            .as_bytes(),
+        "GET",
+        "/app/bots/memory?bot=alpha",
+        None,
+        b"",
     ));
-    assert_eq!(
-        dream,
-        json!({
-            "ok": true,
-            "invocation_id": "inv-drm-1",
-            "dream_id": "dream-1",
-            "base_profile_sha": "abc123",
-            "backup": "/tmp/backup-2",
-            "target_dir": home.join(".agentnave-bots").join("alpha").display().to_string()
-        })
-    );
-
-    let alpha_dir = home.join(".agentnave-bots").join("alpha");
-    // Missing expected_dir / expected_profile_sha or blank new_profile must be rejected.
-    let missing_guard = request_with(
-        &ctx,
-        "POST",
-        "/app/bots/memory/apply-dream",
-        Some("1"),
-        json!({
-            "bot": "alpha",
-            "scope": "private",
-            "fact_ids": ["f-00000002"],
-            "dream_id": "dream-1"
-        })
-        .to_string()
-        .as_bytes(),
-    );
-    assert_eq!(missing_guard.status, 400);
-
-    let blank_profile = request_with(
-        &ctx,
-        "POST",
-        "/app/bots/memory/apply-dream",
-        Some("1"),
-        json!({
-            "bot": "alpha",
-            "scope": "private",
-            "new_profile": "   ",
-            "fact_ids": ["f-00000002"],
-            "expected_dir": alpha_dir,
-            "expected_profile_sha": "abc123",
-            "dream_id": "dream-1"
-        })
-        .to_string()
-        .as_bytes(),
-    );
-    assert_eq!(blank_profile.status, 400);
-
-    // Trailing space in expected_dir must be preserved verbatim (never trimmed to match `alpha`).
-    #[cfg(unix)]
-    {
-        let trailing_space = request_with(
+    assert_eq!(overview["import_job"]["bot"], "alpha");
+    assert!(overview["import_job"].get("scope").is_none());
+    for gone in [
+        "resolve",
+        "promote",
+        "dream",
+        "apply-dream",
+        "dismiss-dream",
+    ] {
+        let resp = request_with(
             &ctx,
             "POST",
-            "/app/bots/memory/apply-dream",
+            &format!("/app/bots/memory/{gone}"),
             Some("1"),
-            json!({
-                "bot": "alpha",
-                "scope": "private",
-                "fact_ids": ["f-00000002"],
-                "expected_dir": format!("{} ", alpha_dir.display()),
-                "expected_profile_sha": "abc123",
-                "dream_id": "dream-1"
-            })
-            .to_string()
-            .as_bytes(),
+            b"{}",
         );
-        assert_eq!(trailing_space.status, 409);
+        assert_eq!(resp.status, 404, "{gone}");
     }
-
-    let apply = parse_body(&request_with(
+    let dismissed = parse_body(&request_with(
         &ctx,
         "POST",
-        "/app/bots/memory/apply-dream",
+        "/app/bots/memory/dismiss-import",
         Some("1"),
-        json!({
-            "bot": "alpha",
-            "scope": "private",
-            "fact_ids": ["f-00000002"],
-            "expected_dir": alpha_dir,
-            "expected_profile_sha": "abc123",
-            "dream_id": "dream-1"
-        })
-        .to_string()
-        .as_bytes(),
+        json!({ "bot": "alpha" }).to_string().as_bytes(),
     ));
-    assert_eq!(
-        apply,
-        json!({
-            "ok": true,
-            "already_applied": false,
-            "profile_updated": false,
-            "forgotten": ["f-00000002"],
-            "backup": "/tmp/backup-1"
-        })
-    );
+    assert_eq!(dismissed, json!({ "ok": true }));
+    let overview = parse_body(&request_with(
+        &ctx,
+        "GET",
+        "/app/bots/memory?bot=alpha",
+        None,
+        b"",
+    ));
+    assert!(overview["import_job"].is_null());
 
     // 6. Error propagation test.
     let err = runtime.call_tool(
@@ -1266,60 +783,6 @@ log("eof_clean_exit")
     );
     assert_eq!(err.unwrap_err(), "simulated error");
 
-    // 7. Answer pending prompt -> round-1 finishes -> queued "keep me" auto-starts round-2!
-    let ans = parse_body(&request_with(
-        &ctx,
-        "POST",
-        "/app/bots/rooms/answer-prompt",
-        Some("1"),
-        json!({
-            "room_id": "dm",
-            "invocation_id": "inv-1",
-            "prompt_id": "p1",
-            "decision": "allow"
-        })
-        .to_string()
-        .as_bytes(),
-    ));
-    assert_eq!(ans["ok"], true);
-    assert!(
-        ans["runtime"]["pending_prompts"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        let rt = parse_body(&request_with(
-            &ctx,
-            "GET",
-            "/app/bots/rooms/runtime",
-            None,
-            b"",
-        ));
-        if rt["rooms"]["dm"]["active_round_id"] == "round-2" {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for round-2 auto-continuation"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
-
-    // 8. Cancel active round-2.
-    let cancel = parse_body(&request_with(
-        &ctx,
-        "POST",
-        "/app/bots/rooms/cancel",
-        Some("1"),
-        json!({ "room_id": "dm" }).to_string().as_bytes(),
-    ));
-    assert_eq!(cancel["ok"], true);
-    assert_eq!(cancel["runtime"]["running"], false);
-    assert_eq!(cancel["runtime"]["seat_stages"]["alpha"], "failed");
-
     // 9. Shutdown closes stdin cleanly and fake server records eof_clean_exit.
     runtime.shutdown_now();
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -1328,9 +791,9 @@ log("eof_clean_exit")
         if log_text.contains("eof_clean_exit") {
             assert!(log_text.contains(&format!("env:1:{}", root.display())));
             assert!(log_text.contains("initialized"));
-            assert!(log_text.contains("run_bot_room:round-1:hello 1"));
-            assert!(log_text.contains("run_bot_room:round-2:keep me"));
-            assert!(log_text.contains("cancel:round-2"));
+            assert!(!log_text.contains("run_bot_room"));
+            assert!(!log_text.contains("answer_prompt"));
+            assert!(!log_text.contains("cancel:"));
             break;
         }
         assert!(
@@ -1392,31 +855,7 @@ fn resolve_launcher_prefers_active_launcher_then_uv_tools() {
 }
 
 #[test]
-fn parse_dream_output_requires_structured_json_and_rejects_plain_text() {
-    let fenced = super::client::parse_dream_output(
-        "整理完成：\n```json\n{\"new_profile\": \"- 精简档案\", \"forget_fact_ids\": [\"f-12345678\"], \"summary_text\": \"合并 3 条日志\"}\n```",
-    )
-    .unwrap();
-    assert_eq!(fenced.new_profile.as_deref(), Some("- 精简档案"));
-    assert_eq!(fenced.forget_fact_ids, vec!["f-12345678"]);
-    assert_eq!(fenced.summary_text.as_deref(), Some("合并 3 条日志"));
-
-    // Plain markdown or non-structured prose must never be treated as a PROFILE.md overwrite.
-    assert!(super::client::parse_dream_output("- 纯文本新档案\n").is_none());
-    assert!(super::client::parse_dream_output("{\"summary_text\": \"only summary\"}").is_none());
-    assert!(super::client::parse_dream_output("   ").is_none());
-
-    // Blank new_profile alongside forget_fact_ids normalizes to None so PROFILE.md is never wiped.
-    let forget_only = super::client::parse_dream_output(
-        "{\"new_profile\": \"\", \"forget_fact_ids\": [\"f-12345678\"]}",
-    )
-    .unwrap();
-    assert!(forget_only.new_profile.is_none());
-    assert_eq!(forget_only.forget_fact_ids, vec!["f-12345678"]);
-}
-
-#[test]
-fn store_rejects_overlapping_dirs_corrupt_rooms_on_delete_and_multibyte_log_lines() {
+fn store_derives_homes_and_reads_multibyte_log_lines() {
     // 1. Multi-byte UTF-8 across byte offset 10 must never panic `parse_fact_line`.
     assert!(store::parse_fact_line("- [中文日期测试长度超过十字节] [f-12345678] text").is_none());
     assert!(store::parse_fact_line("- [2026-12-01] [f-12345678] 正常记录").is_some());
@@ -1428,30 +867,7 @@ fn store_rejects_overlapping_dirs_corrupt_rooms_on_delete_and_multibyte_log_line
     let runtime = BotRuntime::default();
     let ctx = test_ctx(&root, &home, &runtime);
 
-    // 2. Reject filesystem root `/` and current-platform non-absolute paths (e.g. Windows drive on Unix).
-    #[cfg(unix)]
-    {
-        for bad_path in ["/", r"C:\bots\winpath"] {
-            let bad_bot = json!({
-                "id": "badpath",
-                "description": "bad",
-                "provider": "claude",
-                "account": "a1",
-                "model": "sonnet",
-                "dir": bad_path,
-            });
-            let resp = request_with(
-                &ctx,
-                "POST",
-                "/app/bots/save",
-                Some("1"),
-                bad_bot.to_string().as_bytes(),
-            );
-            assert_eq!(resp.status, 400, "bad_path={bad_path}");
-        }
-    }
-
-    // 3. Create parent bot, then verify nested child dir & case-alias dir are rejected.
+    // 2. A payload `dir` (from older pages) is ignored: every new home is `~/.agentnave-bots/<id>`.
     let parent_dir = home.join(".agentnave-bots").join("parent");
     let r1 = request_with(
         &ctx,
@@ -1464,219 +880,78 @@ fn store_rejects_overlapping_dirs_corrupt_rooms_on_delete_and_multibyte_log_line
             "provider": "claude",
             "account": "a1",
             "model": "sonnet",
-            "dir": parent_dir,
+            "dir": "/",
         })
         .to_string()
         .as_bytes(),
     );
     assert_eq!(r1.status, 200);
-
-    let nested = request_with(
-        &ctx,
-        "POST",
-        "/app/bots/save",
-        Some("1"),
-        json!({
-            "id": "child",
-            "description": "child",
-            "provider": "claude",
-            "account": "a1",
-            "model": "sonnet",
-            "dir": parent_dir.join("nested"),
-        })
-        .to_string()
-        .as_bytes(),
-    );
-    assert_eq!(nested.status, 400);
-
-    #[cfg(any(target_os = "macos", windows))]
-    {
-        let alias = request_with(
-            &ctx,
-            "POST",
-            "/app/bots/save",
-            Some("1"),
-            json!({
-                "id": "parent-alias",
-                "description": "alias",
-                "provider": "claude",
-                "account": "a1",
-                "model": "sonnet",
-                "dir": home.join(".agentnave-bots").join("PARENT"),
-            })
-            .to_string()
-            .as_bytes(),
-        );
-        assert_eq!(alias.status, 400);
-    }
-
-    // 4. Corrupt bot-rooms.json blocks delete_bot before mutating bots.json.
-    fs::write(root.join("bot-rooms.json"), "{corrupt").unwrap();
-    let bad_del = request_with(
-        &ctx,
-        "POST",
-        "/app/bots/delete",
-        Some("1"),
-        json!({ "id": "parent", "remove_dir": true })
-            .to_string()
-            .as_bytes(),
-    );
-    assert_eq!(bad_del.status, 409);
-    assert!(store::find_bot(&root, "parent").is_ok());
     assert!(parent_dir.is_dir());
 
-    // 5. Custom-dir bot uses the single canonical `_shared` directory.
-    fs::remove_file(root.join("bot-rooms.json")).unwrap();
-    let custom_dir = temp.path().join("elsewhere").join("custom");
-    let r2 = request_with(
-        &ctx,
-        "POST",
-        "/app/bots/save",
-        Some("1"),
-        json!({
-            "id": "custom",
-            "description": "custom dir",
-            "provider": "claude",
-            "account": "a1",
-            "model": "sonnet",
-            "dir": custom_dir,
-        })
-        .to_string()
-        .as_bytes(),
-    );
-    assert_eq!(r2.status, 200);
-    let shared_for_none = parse_body(&request_with(
+    // 5. The overview needs a Bot; there is no shared scope any more.
+    let no_bot = request_with(&ctx, "GET", "/app/bots/memory", None, b"");
+    assert_eq!(no_bot.status, 400);
+    let own = parse_body(&request_with(
         &ctx,
         "GET",
-        "/app/bots/memory?scope=shared",
+        "/app/bots/memory?bot=parent",
         None,
         b"",
     ));
-    let shared_for_custom = parse_body(&request_with(
-        &ctx,
-        "GET",
-        "/app/bots/memory?scope=shared&bot=custom",
-        None,
-        b"",
-    ));
-    assert_eq!(shared_for_none["dir"], shared_for_custom["dir"]);
+    assert_eq!(own["dir"], parent_dir.display().to_string());
 
-    // 6. POSIX literal backslash in a custom parent directory must never alias a default bot dir.
+    // 6. A Bot root behind a symlink is rejected by read_memory_overview & recall_local.
     #[cfg(unix)]
     {
-        let victim_dir = home.join(".agentnave-bots").join("victim");
-        fs::create_dir_all(&victim_dir).unwrap();
-        let weird_parent = home.join(r".agentnave-bots\");
-        let weird_dir = weird_parent.join("victim");
-        fs::create_dir_all(&weird_dir).unwrap();
-        assert!(!store::dirs_same(&weird_dir, &victim_dir));
-        let r3 = request_with(
-            &ctx,
-            "POST",
-            "/app/bots/save",
-            Some("1"),
-            json!({
-                "id": "weird",
-                "description": "backslash parent",
-                "provider": "claude",
-                "account": "a1",
-                "model": "sonnet",
-                "dir": weird_dir,
-            })
-            .to_string()
-            .as_bytes(),
-        );
-        assert_eq!(r3.status, 200);
-        let del = parse_body(&request_with(
-            &ctx,
-            "POST",
-            "/app/bots/delete",
-            Some("1"),
-            json!({ "id": "weird", "remove_dir": true })
-                .to_string()
-                .as_bytes(),
-        ));
-        assert_eq!(del["removed_dir"], false);
-        assert!(
-            victim_dir.is_dir(),
-            "unrelated default dir must never be deleted"
-        );
-        assert!(weird_dir.is_dir());
-
-        // Symlinked ancestor directory is rejected by read_memory_overview & recall_local.
-        let outside = temp.path().join("outside-parent");
-        fs::create_dir_all(outside.join("secret-bot")).unwrap();
-        fs::write(outside.join("secret-bot").join("PROFILE.md"), "secret").unwrap();
-        let linked_root = home.join("linked-anc");
-        std::os::unix::fs::symlink(&outside, &linked_root).unwrap();
-        let linked_bot_dir = linked_root.join("secret-bot");
-        fs::write(
-            root.join("bots.json"),
-            json!({
-                "version": 1,
-                "bots": [{
-                    "id": "linkedbot",
-                    "description": "linked",
-                    "provider": "claude",
-                    "account": "a1",
-                    "model": "sonnet",
-                    "dir": linked_bot_dir
-                }]
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let mem_resp = request_with(
-            &ctx,
-            "GET",
-            "/app/bots/memory?scope=private&bot=linkedbot",
-            None,
-            b"",
-        );
+        let bots_root = home.join(".agentnave-bots");
+        let outside = temp.path().join("outside-bots");
+        fs::rename(&bots_root, &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &bots_root).unwrap();
+        let mem_resp = request_with(&ctx, "GET", "/app/bots/memory?bot=parent", None, b"");
         assert_eq!(mem_resp.status, 400);
         let rec_resp = request_with(
             &ctx,
             "GET",
-            "/app/bots/memory/recall?bot=linkedbot&query=secret",
+            "/app/bots/memory/recall?bot=parent&query=secret",
             None,
             b"",
         );
         assert_eq!(rec_resp.status, 400);
+        fs::remove_file(&bots_root).unwrap();
+        fs::rename(&outside, &bots_root).unwrap();
     }
 
-    // 7. Rename that would produce duplicate room members fails BEFORE mutating bots.json.
+    // 7. Editing an existing bot's display name never touches `bot-rooms.json`, even if broken;
+    // changing its stable ID is rejected.
     fs::write(
         root.join("bots.json"),
         json!({
-            "version": 1,
+            "version": 3,
+            "root": home.join(".agentnave-bots"),
             "bots": [{
                 "id": "old-bot",
                 "description": "old",
                 "provider": "claude",
                 "account": "a1",
-                "model": "sonnet",
-                "dir": home.join(".agentnave-bots").join("old-bot")
+                "model": "sonnet"
             }]
         })
         .to_string(),
     )
     .unwrap();
-    fs::write(
-        root.join("bot-rooms.json"),
-        json!({
-            "version": 1,
-            "rooms": [{
-                "id": "dup-room",
-                "kind": "group",
-                "title": "Dup",
-                "bots": ["old-bot", "target-bot"],
-                "access": "read"
-            }]
-        })
-        .to_string(),
-    )
-    .unwrap();
-    let bad_rename = request_with(
+    let rooms_before = json!({
+        "version": 1,
+        "rooms": [{
+            "id": "dup-room",
+            "kind": "group",
+            "title": "Dup",
+            "bots": ["old-bot", "target-bot"],
+            "access": "read"
+        }]
+    })
+    .to_string();
+    fs::write(root.join("bot-rooms.json"), &rooms_before).unwrap();
+    let reject_id_change = request_with(
         &ctx,
         "POST",
         "/app/bots/save",
@@ -1687,19 +962,47 @@ fn store_rejects_overlapping_dirs_corrupt_rooms_on_delete_and_multibyte_log_line
             "description": "renamed",
             "provider": "claude",
             "account": "a1",
-            "model": "sonnet",
-            "dir": home.join(".agentnave-bots").join("old-bot")
+            "model": "sonnet"
         })
         .to_string()
         .as_bytes(),
     );
-    assert_eq!(bad_rename.status, 400);
+    assert_eq!(reject_id_change.status, 400);
     assert!(store::find_bot(&root, "old-bot").is_ok());
-    assert!(store::find_bot(&root, "target-bot").is_err());
+    assert_eq!(
+        fs::read_to_string(root.join("bot-rooms.json")).unwrap(),
+        rooms_before
+    );
+
+    // Even a broken legacy `bot-rooms.json` never blocks updating a Bot's display name.
+    fs::write(root.join("bot-rooms.json"), "{broken").unwrap();
+    let rename_display = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/save",
+        Some("1"),
+        json!({
+            "original_id": "old-bot",
+            "id": "old-bot",
+            "name": "新名字",
+            "description": "renamed display"
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    assert_eq!(rename_display.status, 200);
+    assert_eq!(
+        store::find_bot(&root, "old-bot").unwrap().name.as_deref(),
+        Some("新名字")
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("bot-rooms.json")).unwrap(),
+        "{broken"
+    );
 }
 
 #[test]
-fn merge_wait_overflow_reassembles_fragmented_prompts_and_live_promotes_stage() {
+fn merge_wait_overflow_reassembles_fragmented_prompts() {
     let mut first = json!({
         "rounds": [{
             "round_id": "r-1",
@@ -1736,323 +1039,2389 @@ fn merge_wait_overflow_reassembles_fragmented_prompts_and_live_promotes_stage() 
         .unwrap();
     assert_eq!(prompts.len(), 1);
     assert_eq!(prompts[0]["prompt_id"], "p-long");
-
-    // Live tail promotes running seat stage from reading -> working ONLY when round_id matches.
-    let mut room = super::client::RoomRuntime::new("dm");
-    room.conversation_id = Some("conv-live".to_owned());
-    room.active_round_id = Some("round-2".to_owned());
-    room.running = true;
-    room.seat_stages
-        .insert("alpha".to_owned(), "reading".to_owned());
-    let runtime = BotRuntime::default();
-    runtime.insert_room_for_test("dm", room);
-    let mut live_seats = std::collections::HashMap::new();
-    let mut conv_map = std::collections::HashMap::new();
-    conv_map.insert(
-        "alpha".to_owned(),
-        json!({ "output": "上轮残留...", "doing": "message" }),
-    );
-    live_seats.insert(
-        "conv-live".to_owned(),
-        (Some("round-1".to_owned()), conv_map.clone()),
-    );
-    let stale_snap = runtime.snapshot_rooms_with_live(&live_seats);
-    assert_eq!(stale_snap["rooms"]["dm"]["seat_stages"]["alpha"], "reading");
-
-    live_seats.insert("conv-live".to_owned(), (None, conv_map.clone()));
-    let missing_round_snap = runtime.snapshot_rooms_with_live(&live_seats);
-    assert_eq!(
-        missing_round_snap["rooms"]["dm"]["seat_stages"]["alpha"],
-        "reading"
-    );
-
-    live_seats.insert(
-        "conv-live".to_owned(),
-        (Some("round-2".to_owned()), conv_map),
-    );
-    let snap = runtime.snapshot_rooms_with_live(&live_seats);
-    assert_eq!(snap["rooms"]["dm"]["seat_stages"]["alpha"], "working");
 }
 
 fn post(ctx: &RequestContext<'_>, path: &str, body: &Value) -> crate::response::Response {
     request_with(ctx, "POST", path, Some("1"), body.to_string().as_bytes())
 }
 
-fn team_bot(id: &str, team: Value) -> Value {
+fn legacy_bot(id: &str, dir: &Path) -> Value {
     json!({
         "id": id,
-        "description": "团队成员",
+        "description": "迁移前的 Bot",
         "provider": "claude",
         "account": "a1",
         "model": "sonnet",
-        "team": team,
+        "dir": dir,
     })
 }
 
 #[test]
-fn team_lists_only_agentnave_seats_and_follows_renames_and_deletes() {
+fn a_legacy_dir_on_another_bots_fixed_home_is_never_shared_or_deleted() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("data");
     let home = temp.path().join("home");
     seed_clean_accounts(&root, &home);
+    // A pre-ADR-0152 rename left Bot `a` in `b`'s old folder, and its move is blocked.
+    let a_home = home.join(".agentnave-bots").join("b");
+    fs::create_dir_all(&a_home).unwrap();
+    fs::write(a_home.join("PROFILE.md"), "a 的档案").unwrap();
+    fs::create_dir_all(home.join(".agentnave-bots").join("a")).unwrap();
+    let mut relative = legacy_bot("rel", Path::new("rel/x"));
+    relative["account"] = json!("a1");
+    let document = json!({"version": 1, "bots": [legacy_bot("a", &a_home), relative]});
+    fs::write(root.join("bots.json"), document.to_string()).unwrap();
+    let runtime = BotRuntime::default();
+    let ctx = test_ctx(&root, &home, &runtime);
+
+    // Only an absolute `dir` is a home, as the service reads it.
+    let state = super::store::list_state_with(&root, &home, json!({}));
+    assert_eq!(
+        state["bots"][1]["dir"],
+        home.join(".agentnave-bots")
+            .join("rel")
+            .display()
+            .to_string()
+    );
+
+    let new_b = json!({
+        "id": "b", "description": "新 Bot", "provider": "claude", "account": "a1", "model": "sonnet"
+    });
+    assert_eq!(post(&ctx, "/app/bots/save", &new_b).status, 409);
+    assert_eq!(
+        fs::read_to_string(a_home.join("PROFILE.md")).unwrap(),
+        "a 的档案"
+    );
+
+    // Even a hand-written `b` there never takes `a`'s folder away on delete.
+    let mut doc: Value =
+        serde_json::from_slice(&fs::read(root.join("bots.json")).unwrap()).unwrap();
+    let mut plain_b = legacy_bot("b", &a_home);
+    plain_b.as_object_mut().unwrap().remove("dir");
+    doc["bots"].as_array_mut().unwrap().push(plain_b);
+    fs::write(root.join("bots.json"), doc.to_string()).unwrap();
+    let resp = post(
+        &ctx,
+        "/app/bots/delete",
+        &json!({"id": "b", "remove_dir": true}),
+    );
+    assert_eq!(resp.status, 200);
+    assert_eq!(parse_body(&resp)["removed_dir"], false);
+    assert!(a_home.join("PROFILE.md").is_file());
+}
+
+/// A pre-ADR-0153 data root: an enabled steward with a team-carrying Bot, its proposal record,
+/// a steward room, a group room and a direct room whose member is later deleted.
+fn seed_legacy_rooms(root: &Path, home: &Path) {
+    let bot = |id: &str, team: Value| {
+        json!({"id": id, "description": format!("Bot {id}"), "provider": "claude",
+            "account": "a1", "model": "sonnet", "team": team})
+    };
+    fs::write(
+        root.join("bots.json"),
+        json!({"version": 3, "root": home.join(".agentnave-bots"), "steward_enabled": false, "bots": [
+            bot("steward", json!([])),
+            bot("alpha", json!([{"kind": "bot", "id": "beta"}, {"kind": "seat", "id": "review-main"}])),
+            bot("beta", json!([])),
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        root.join("bot-rooms.json"),
+        json!({"version": 1, "rooms": [
+            {"id": "dm-steward", "kind": "direct", "title": "总管", "bots": ["steward"]},
+            {"id": "team-room", "kind": "group", "title": "团队群", "bots": ["alpha", "beta"],
+                "lead_bot": "alpha", "cwd": home},
+            {"id": "dm-beta", "kind": "direct", "title": "单聊 Beta", "bots": ["beta"]},
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        root.join("steward-offers.json"),
+        json!({"offer-1": "alpha"}).to_string(),
+    )
+    .unwrap();
+    let db = crate::db::create(root);
+    for (id, created, room, seat) in [
+        ("conv-old", "2026-12-01T00:00:00Z", "team-room", "alpha"),
+        ("conv-new", "2026-12-02T00:00:00Z", "team-room", "alpha"),
+        (
+            "conv-steward",
+            "2026-12-03T00:00:00Z",
+            "dm-steward",
+            "steward",
+        ),
+        ("conv-beta", "2026-12-04T00:00:00Z", "dm-beta", "beta"),
+    ] {
+        // Seats recorded with an account and model that no longer match today's config.
+        let seats = json!([{"id": seat, "room_id": room, "provider": "codex", "account": "gone",
+            "provider_options": {"model": "retired-model"}}])
+        .to_string();
+        db.execute(
+            "INSERT INTO conversations (id, kind, title, created, host, host_source, review, isolated, seats, sessions, rev) \
+             VALUES (?1, 'show', 'room', ?2, 'bot-room', 'unknown', 0, 0, ?3, '{}', 1)",
+            [id, created, &seats],
+        )
+        .unwrap();
+    }
+}
+
+fn room_conversation(state: &Value, id: &str) -> Value {
+    state["rooms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|room| room["id"] == id)
+        .unwrap_or_else(|| panic!("room {id} missing"))["conversation_id"]
+        .clone()
+}
+
+#[test]
+fn old_rooms_stay_readable_and_unchanged_after_their_bots_change_or_go() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    seed_clean_accounts(&root, &home);
+    seed_legacy_rooms(&root, &home);
+    let runtime = BotRuntime::default();
+    let ctx = test_ctx(&root, &home, &runtime);
+    let rooms_before = fs::read(root.join("bot-rooms.json")).unwrap();
+
+    // Every old room lists, the steward's too although its switch was off, each with its latest
+    // conversation whatever the seats recorded then.
+    let state = parse_body(&request_with(&ctx, "GET", "/app/bots", None, b""));
+    assert_eq!(state["rooms"].as_array().unwrap().len(), 3);
+    assert_eq!(room_conversation(&state, "team-room"), "conv-new");
+    assert_eq!(room_conversation(&state, "dm-steward"), "conv-steward");
+    assert_eq!(room_conversation(&state, "dm-beta"), "conv-beta");
+    assert_eq!(state["created_offers"]["offer-1"], "alpha");
+    assert!(state.get("available_seats").is_none());
+
+    // Editing a Bot keeps its old roster and leaves the rooms as they were.
+    let edit = post(
+        &ctx,
+        "/app/bots/save",
+        &json!({"id": "alpha", "original_id": "alpha", "description": "改过简介",
+            "provider": "codex", "account": "a2", "model": "o3"}),
+    );
+    assert_eq!(edit.status, 200, "{}", String::from_utf8_lossy(&edit.body));
+    let alpha = store::find_bot(&root, "alpha").unwrap();
+    assert_eq!(alpha.team.len(), 2);
+
+    // Deleting a member keeps every room, and its old room still reads.
+    assert_eq!(
+        post(&ctx, "/app/bots/delete", &json!({"id": "beta"})).status,
+        200
+    );
+    assert_eq!(fs::read(root.join("bot-rooms.json")).unwrap(), rooms_before);
+    let state = parse_body(&request_with(&ctx, "GET", "/app/bots", None, b""));
+    assert_eq!(state["rooms"].as_array().unwrap().len(), 3);
+    assert_eq!(room_conversation(&state, "dm-beta"), "conv-beta");
+    assert_eq!(room_conversation(&state, "team-room"), "conv-new");
+}
+
+#[test]
+fn retired_steward_offer_team_and_room_writes_are_refused_and_change_nothing() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    seed_clean_accounts(&root, &home);
+    seed_legacy_rooms(&root, &home);
+    let runtime = BotRuntime::default();
+    let ctx = test_ctx(&root, &home, &runtime);
+    let files = ["bots.json", "bot-rooms.json", "steward-offers.json"];
+    let before: Vec<_> = files
+        .iter()
+        .map(|f| fs::read(root.join(f)).unwrap())
+        .collect();
+
+    for (route, body) in [
+        ("/app/bots/steward/toggle", json!({"enabled": true})),
+        (
+            "/app/bots/rooms/save",
+            json!({"id": "new", "kind": "direct", "title": "新", "bots": ["alpha"]}),
+        ),
+        ("/app/bots/rooms/delete", json!({"id": "team-room"})),
+        (
+            "/app/bots/rooms/send",
+            json!({"room_id": "team-room", "prompt": "hi"}),
+        ),
+        ("/app/bots/rooms/cancel", json!({"room_id": "team-room"})),
+        (
+            "/app/bots/rooms/answer-prompt",
+            json!({"room_id": "team-room"}),
+        ),
+        ("/app/bots/terminal", json!({"bot_id": "alpha"})),
+    ] {
+        assert_eq!(post(&ctx, route, &body).status, 410, "{route}");
+    }
+    let base =
+        json!({"description": "x", "provider": "claude", "account": "a1", "model": "sonnet"});
+    let with = |extra: Value| {
+        let mut payload = base.clone();
+        payload
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        payload
+    };
+    for (payload, status) in [
+        (with(json!({"id": "steward", "setup_steward": true})), 410),
+        (with(json!({"id": "steward"})), 400),
+        (
+            with(json!({"id": "steward", "original_id": "steward"})),
+            400,
+        ),
+        (with(json!({"id": "fresh", "offer_id": "offer-2"})), 410),
+        (
+            with(json!({"id": "fresh", "team": [{"kind": "bot", "id": "alpha"}]})),
+            410,
+        ),
+        (
+            with(
+                json!({"id": "alpha", "original_id": "alpha", "team": [{"kind": "bot", "id": "beta"}]}),
+            ),
+            410,
+        ),
+    ] {
+        assert_eq!(
+            post(&ctx, "/app/bots/save", &payload).status,
+            status,
+            "{payload}"
+        );
+    }
+    assert_eq!(
+        post(&ctx, "/app/bots/delete", &json!({"id": "steward"})).status,
+        400
+    );
+    assert_eq!(
+        post(
+            &ctx,
+            "/app/bots/memory/save-profile",
+            &json!({"bot": "steward", "profile": "blocked", "expected_profile_sha": "sha-0"})
+        )
+        .status,
+        400
+    );
+    assert_eq!(
+        post(
+            &ctx,
+            "/app/bots/memory/import",
+            &json!({"bot": "steward", "raw_text": "- blocked"})
+        )
+        .status,
+        400
+    );
+    let after: Vec<_> = files
+        .iter()
+        .map(|f| fs::read(root.join(f)).unwrap())
+        .collect();
+    assert_eq!(before, after);
+    assert!(!home.join(".agentnave-bots").join("fresh").exists());
+
+    // An ordinary Bot is still created, with no roster.
+    let fresh = post(
+        &ctx,
+        "/app/bots/save",
+        &with(json!({"id": "fresh", "team": []})),
+    );
+    assert_eq!(fresh.status, 200);
+    assert_eq!(parse_body(&fresh)["bot"]["team"], json!([]));
+}
+
+const OLD_WORKSPACE: &str = "s-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+/// One saved bot-room conversation, as an old version left it in `agentnave.db`.
+fn save_old_room(root: &Path, id: &str, room: &str, created: &str, director: Value) {
+    let seats = director["seats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|seat| {
+            let mut seat = seat.clone();
+            seat["room_id"] = json!(room);
+            seat
+        })
+        .collect::<Vec<_>>();
+    let mut director = director;
+    director["seats"] = json!(seats);
+    director["created"] = json!(created);
+    let view = json!({"version": 1, "summary": {"id": id, "title": room, "mode": director["mode"],
+        "status": "finished", "updated": created, "host": "bot-room", "manager_session": OLD_WORKSPACE},
+        "director": director});
+    crate::db::put(
+        root,
+        id,
+        &json!({"kind": view["summary"]["mode"], "title": room}),
+        &view,
+    );
+    crate::db::write(root)
+        .unwrap()
+        .unwrap()
+        .execute(
+            "UPDATE conversations SET host = 'bot-room', seats = ?2, created = ?3, manager_session = ?4 WHERE id = ?1",
+            rusqlite::params![id, json!(seats).to_string(), created, OLD_WORKSPACE],
+        )
+        .unwrap();
+}
+
+fn seat(id: &str) -> Value {
+    json!({"id": id, "label": id, "provider": "claude", "model": "sonnet", "access": "read", "bot": id,
+        "identity": {"seat": id, "label": id}})
+}
+
+#[test]
+fn every_segment_of_an_old_room_reads_through_the_office_routes_without_writing() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    seed_clean_accounts(&root, &home);
+    let bot = |id: &str| json!({"id": id, "description": id, "provider": "claude", "account": "a1", "model": "sonnet"});
+    // The steward switched off, and Bot beta deleted since.
+    fs::write(
+        root.join("bots.json"),
+        json!({"version": 3, "root": home.join(".agentnave-bots"), "steward_enabled": false, "bots": [bot("steward"), bot("alpha")]})
+            .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        root.join("bot-rooms.json"),
+        json!({"version": 1, "rooms": [
+            {"id": "dm-steward", "kind": "direct", "title": "总管", "bots": ["steward"]},
+            {"id": "team-room", "kind": "group", "title": "团队群", "bots": ["alpha", "beta"], "lead_bot": "alpha"},
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    // A first segment where beta answered and alpha dispatched work of its own.
+    save_old_room(
+        &root,
+        "seg-1",
+        "team-room",
+        "2026-12-01T00:00:00Z",
+        json!({"mode": "show", "seats": [seat("alpha"), seat("beta")],
+            "messages": [
+                {"kind": "task", "speaker": "@host", "round": 1, "time": "2026-12-01T00:01:00Z", "text": "第一段的问题"},
+                {"kind": "answer", "speaker": "alpha", "round": 1, "time": "2026-12-01T00:05:00Z",
+                    "text": "领队答复", "invocation_id": "seat-run"},
+                {"kind": "answer", "speaker": "beta", "round": 1, "time": "2026-12-01T00:06:00Z", "text": "已删成员的答复"}],
+            "rounds": [{"number": 1, "seats": [{"seat_id": "alpha"}, {"seat_id": "beta"}]}],
+            "round": {"number": 1, "status": "finished", "seats": [
+                {"seat_id": "alpha", "status": "succeeded", "output": "领队答复", "invocation_id": "seat-run"},
+                {"seat_id": "beta", "status": "succeeded", "output": "已删成员的答复"}]}}),
+    );
+    let child = json!({"version": 1, "summary": {"id": "kids", "title": "派活", "mode": "task", "status": "succeeded",
+            "updated": "2026-12-01T00:04:00Z", "host": "claude", "manager_session": OLD_WORKSPACE},
+        "director": {"mode": "task", "tasks": [{"id": "kid", "provider": "claude", "model": "sonnet",
+            "status": "succeeded", "time": "2026-12-01T00:02:00Z", "elapsed_ms": 1000, "prompt": "查资料",
+            "output": "查到了", "thread": "th-kid", "bot": "alpha", "invocation_id": "inv-kid",
+            "parent_invocation_id": "seat-run", "root_invocation_id": "seat-run",
+            "dispatched_by": "alpha", "delegation_depth": 2}]}});
+    crate::db::put(
+        &root,
+        "kids",
+        &json!({"kind": "task", "title": "派活"}),
+        &child,
+    );
+    // After a reset, a second segment whose round was cut off when the old version stopped.
+    save_old_room(
+        &root,
+        "seg-2",
+        "team-room",
+        "2026-12-02T00:00:00Z",
+        json!({"mode": "show", "seats": [seat("alpha")],
+            "messages": [{"kind": "task", "speaker": "@host", "round": 1, "time": "2026-12-02T00:01:00Z", "text": "重置后的问题"}],
+            "rounds": [{"number": 1, "seats": [{"seat_id": "alpha"}]}],
+            "round": {"number": 1, "status": "running", "seats": [{"seat_id": "alpha", "status": "running", "output": ""}]}}),
+    );
+    let lock = crate::db::lock_path(&root, "seg-2");
+    fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    fs::write(&lock, b"old owner").unwrap();
+    let offer = json!({"offer_id": "offer-1", "id": "doc", "name": "文档员", "description": "写文档", "persona": "# 人设"});
+    save_old_room(
+        &root,
+        "seg-steward",
+        "dm-steward",
+        "2026-12-03T00:00:00Z",
+        json!({"mode": "show", "seats": [seat("steward")],
+            "messages": [
+                {"kind": "task", "speaker": "@host", "round": 1, "time": "2026-12-03T00:01:00Z", "text": "建个写文档的"},
+                {"kind": "bot_offer", "speaker": "steward", "round": 1, "time": "2026-12-03T00:02:00Z",
+                    "text": "提议新建", "bot_offer": offer}],
+            "round": {"number": 1, "status": "finished", "seats": [{"seat_id": "steward", "status": "succeeded", "output": "提议新建"}]}}),
+    );
+    // A room whose entry an old version deleted, its conversation left behind.
+    save_old_room(
+        &root,
+        "seg-gone",
+        "gone-room",
+        "2026-11-30T00:00:00Z",
+        json!({"mode": "show", "seats": [seat("alpha"), seat("beta")],
+            "messages": [{"kind": "task", "speaker": "@host", "round": 1, "time": "2026-11-30T00:01:00Z", "text": "被删房间的旧话"}],
+            "round": {"number": 1, "status": "finished", "seats": []}}),
+    );
+    let db_before = fs::read(crate::db::path(&root)).unwrap();
+    let rooms_before = fs::read(root.join("bot-rooms.json")).unwrap();
+
+    let runtime = BotRuntime::default();
+    let ctx = test_ctx(&root, &home, &runtime);
+    let state = parse_body(&request_with(&ctx, "GET", "/app/bots", None, b""));
+    let room = |id: &str| {
+        state["rooms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|room| room["id"] == id)
+            .unwrap_or_else(|| panic!("room {id} missing"))
+            .clone()
+    };
+    assert_eq!(
+        room("team-room")["conversations"],
+        json!(["seg-2", "seg-1"])
+    );
+    assert_eq!(room("team-room")["conversation_id"], "seg-2");
+    assert_eq!(room("team-room")["bots"], json!(["alpha", "beta"]));
+    assert_eq!(room("dm-steward")["conversations"], json!(["seg-steward"]));
+    let gone = room("gone-room");
+    assert_eq!(gone["removed"], true);
+    assert_eq!(gone["kind"], "group");
+    assert_eq!(gone["bots"], json!(["alpha", "beta"]));
+    assert_eq!(gone["conversations"], json!(["seg-gone"]));
+
+    // Each segment reads through the office's own routes, by the workspace that owns it.
+    let reader = crate::data::Reader::new(root.clone());
+    let read = |path: &str| {
+        let response = reader.respond(path);
+        assert_eq!(response.status, 200, "{path}");
+        serde_json::from_slice::<Value>(&response.body).unwrap()
+    };
+    let groups = read("/app/chats");
+    assert!(
+        groups["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|group| group["group"] == OLD_WORKSPACE && group["host"] == "bot-room")
+    );
+    let focus =
+        |conversation: &str| read(&format!("/app/chats/{OLD_WORKSPACE}/focus/{conversation}"));
+    let texts = |chat: &Value| {
+        chat["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["text"].as_str().unwrap_or_default().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let first = focus("seg-1");
+    for said in ["第一段的问题", "领队答复", "已删成员的答复"] {
+        assert!(texts(&first).iter().any(|t| t == said), "{said}");
+    }
+    let tree: Vec<_> = first["delegations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|node| node["invocation_id"].clone())
+        .collect();
+    assert_eq!(tree, [json!("seat-run"), json!("inv-kid")]);
+
+    // A round cut off by the version change reads as interrupted, never as running or answered.
+    let second = focus("seg-2");
+    // The office shows one conversation's messages from its workspace, as the room drawer does.
+    let messages: Vec<_> = second["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["conversation"] == "seg-2")
+        .collect();
+    assert!(!messages.iter().any(|m| m["kind"] == "typing"));
+    assert!(!messages.iter().any(|m| m["kind"] == "reply"));
+    assert!(
+        messages
+            .iter()
+            .any(|m| m["status"] == "interrupted" && m["text"] == "已中断")
+    );
+    assert!(texts(&second).iter().any(|t| t == "重置后的问题"));
+
+    let steward = focus("seg-steward");
+    let card = steward["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["kind"] == "bot_offer")
+        .expect("the steward's offer card");
+    assert_eq!(card["bot_offer"], offer);
+    assert!(
+        texts(&focus("seg-gone"))
+            .iter()
+            .any(|t| t == "被删房间的旧话")
+    );
+
+    // Reading changed nothing.
+    assert_eq!(fs::read(crate::db::path(&root)).unwrap(), db_before);
+    assert_eq!(fs::read(root.join("bot-rooms.json")).unwrap(), rooms_before);
+    assert_eq!(fs::read(&lock).unwrap(), b"old owner");
+}
+
+#[test]
+fn phase2_bots_v1_v2_schema_validation_and_persona_fallback() {
+    // v1 remains strict: missing provider/account/model is rejected.
+    let v1_missing = json!({
+        "version": 1,
+        "bots": [{ "id": "solo", "description": "独立专家" }]
+    });
+    assert!(super::validate(&v1_missing.to_string()).is_err());
+
+    // v2 accepts absent or null provider/account/model/effort, preserves legacy values, rejects
+    // blank strings and unknown fields, and rejects unsupported versions like v3.
+    let v2_valid = json!({
+        "version": 2,
+        "bots": [
+            { "id": "solo", "name": "视频师", "description": "独立专家" },
+            {
+                "id": "nulls",
+                "description": "空字段",
+                "provider": null,
+                "account": null,
+                "model": null,
+                "effort": null
+            },
+            {
+                "id": "legacy",
+                "description": "旧员工",
+                "provider": "claude",
+                "account": "c1",
+                "model": "opus",
+                "effort": "high"
+            }
+        ]
+    });
+    assert!(super::validate(&v2_valid.to_string()).is_ok());
+
+    let v2_blank_model = json!({
+        "version": 2,
+        "bots": [{ "id": "solo", "description": "独立专家", "model": "   " }]
+    });
+    assert!(super::validate(&v2_blank_model.to_string()).is_err());
+
+    let v2_unknown = json!({
+        "version": 2,
+        "bots": [{ "id": "solo", "description": "独立专家", "seat": "impl" }]
+    });
+    assert!(super::validate(&v2_unknown.to_string()).is_err());
+
+    // v3 needs one absolute `root`, keeps the v2 Bot shape and carries no per-Bot `dir`; v1/v2
+    // never name a root and unknown versions are refused.
+    let v3 = |extra: Value| {
+        let mut doc = json!({
+            "version": 3,
+            "root": "/srv/specialists",
+            "bots": [{ "id": "solo", "description": "独立专家", "provider": "claude",
+                "account": "c1", "model": "opus" }]
+        });
+        for (key, value) in extra.as_object().unwrap() {
+            doc[key] = value.clone();
+        }
+        doc.to_string()
+    };
+    assert!(super::validate(&v3(json!({}))).is_ok());
+    for bad in [
+        json!({"root": null}),
+        json!({"root": "relative/specialists"}),
+        json!({"root": "/srv/../etc"}),
+        json!({"root": " /srv/specialists"}),
+        json!({"root": "/srv/spec\nialists"}),
+        json!({"version": 4}),
+        json!({"bots": [{ "id": "solo", "description": "x", "dir": "/old/solo" }]}),
+    ] {
+        assert!(super::validate(&v3(bad.clone())).is_err(), "{bad}");
+    }
+    let mut no_root = serde_json::from_str::<Value>(&v3(json!({}))).unwrap();
+    no_root.as_object_mut().unwrap().remove("root");
+    assert!(super::validate(&no_root.to_string()).is_err());
+    for version in [1, 2] {
+        assert!(super::validate(&v3(json!({"version": version}))).is_err());
+    }
+
+    // Legacy persona fallback: reads CLAUDE.md when PERSONA.md is absent, prefers PERSONA.md once present.
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    fs::create_dir_all(&root).unwrap();
+    let bot_dir = home.join(".agentnave-bots").join("legacy");
+    fs::create_dir_all(&bot_dir).unwrap();
+    fs::write(bot_dir.join("CLAUDE.md"), "# 旧人设\n").unwrap();
+    fs::write(
+        root.join("bots.json"),
+        json!({
+            "version": 1,
+            "bots": [{
+                "id": "legacy",
+                "description": "旧员工",
+                "provider": "claude",
+                "account": "removed-account",
+                "model": "opus"
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let state = store::list_state_with(&root, &home, json!({}));
+    assert_eq!(state["bots"][0]["persona_filename"], "CLAUDE.md");
+    assert_eq!(state["bots"][0]["persona_text"], "# 旧人设\n");
+
+    // Without a verified v3-capable service a v1 file is never rewritten: old versions keep it.
+    let runtime = BotRuntime::default();
+    let ctx = test_ctx(&root, &home, &runtime);
+    let v1_raw = fs::read(root.join("bots.json")).unwrap();
+    let blocked = post(
+        &ctx,
+        "/app/bots/save",
+        &json!({"original_id": "legacy", "id": "legacy", "description": "旧员工"}),
+    );
+    assert_eq!(blocked.status, 409);
+    assert_eq!(fs::read(root.join("bots.json")).unwrap(), v1_raw);
+
+    // On v3, editing a legacy employee whose clean account was deleted still succeeds, preserves
+    // its legacy binding, and writes PERSONA.md.
+    seed_v3(
+        &root,
+        &home,
+        json!([{
+            "id": "legacy",
+            "description": "旧员工",
+            "provider": "claude",
+            "account": "removed-account",
+            "model": "opus"
+        }]),
+    );
+    let edit_resp = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/save",
+        Some("1"),
+        json!({
+            "original_id": "legacy",
+            "id": "legacy",
+            "name": "改名后的旧员工",
+            "description": "旧员工新简介",
+            "persona_text": "# 新人设\n"
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    assert_eq!(
+        edit_resp.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&edit_resp.body)
+    );
+    let saved_doc: Value =
+        serde_json::from_slice(&fs::read(root.join("bots.json")).unwrap()).unwrap();
+    assert_eq!(saved_doc["version"], 3);
+    assert_eq!(saved_doc["bots"][0]["name"], "改名后的旧员工");
+    assert_eq!(saved_doc["bots"][0]["account"], "removed-account");
+    assert_eq!(
+        fs::read_to_string(bot_dir.join("PERSONA.md")).unwrap(),
+        "# 新人设\n"
+    );
+    let state_after = store::list_state_with(&root, &home, json!({}));
+    assert_eq!(state_after["bots"][0]["persona_filename"], "PERSONA.md");
+    assert_eq!(state_after["bots"][0]["persona_text"], "# 新人设\n");
+}
+
+#[cfg(unix)]
+pub(super) fn write_fake_v2_mcp(
+    dir: &Path,
+    bots_version_mode: &str,
+) -> (std::path::PathBuf, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mode_file = dir.join("fake_bots_version.txt");
+    fs::write(&mode_file, bots_version_mode).unwrap();
+    let fake_mcp = dir.join("fake_v2_mcp.py");
+    let mode_json = serde_json::to_string(&mode_file.display().to_string()).unwrap();
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, sys
+
+MODE_PATH = {mode_json}
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"protocolVersion": "2024-11-05", "capabilities": {{}}}}}})
+    elif method == "tools/call":
+        name = msg["params"]["name"]
+        if name == "list_invocations":
+            mode = open(MODE_PATH).read().strip()
+            res = {{"restart_safe": True, "invocations": [], "blockers": []}}
+            if mode == "3":
+                res["bots_version"] = 3
+            elif mode == "2":
+                res["bots_version"] = 2
+            elif mode == "str2":
+                res["bots_version"] = "2"
+            elif mode == "1":
+                res["bots_version"] = 1
+            send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": res}}}})
+"#
+    );
+    fs::write(&fake_mcp, script).unwrap();
+    fs::set_permissions(&fake_mcp, fs::Permissions::from_mode(0o755)).unwrap();
+    (fake_mcp, mode_file)
+}
+
+#[cfg(unix)]
+#[test]
+fn phase2_accountless_create_and_v1_to_v3_quiescence_window() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    fs::create_dir_all(root.join("connections")).unwrap();
+    let (fake_mcp, mode_file) = write_fake_v2_mcp(temp.path(), "3");
+    let runtime = BotRuntime::with_launcher(fake_mcp);
+
+    // Seed an existing v1 bots.json with a legacy bot and NO clean accounts at all.
+    let v1_before = json!({
+        "version": 1,
+        "bots": [{
+            "id": "legacy",
+            "description": "旧员工",
+            "provider": "claude",
+            "account": "gone",
+            "model": "opus"
+        }]
+    })
+    .to_string();
+    fs::write(root.join("bots.json"), &v1_before).unwrap();
+
+    let new_specialist = json!({
+        "id": "video-maker",
+        "name": "视频制作师",
+        "description": "负责产品演示与剪辑",
+        "persona_text": "# 视频制作师\n先看脚本再录屏。\n"
+    });
+    let quiescence = store::UpgradeQuiescence {
+        runtime: &runtime,
+        app_data: None,
+        tool_dirs: None,
+        wait_budget: std::time::Duration::from_millis(40),
+    };
+
+    // 0. Unstarted private service (`live_client == None`) is cold-probed:
+    // 0a. Missing/unavailable launcher on disk blocks v1->v3 upgrade with guidance.
+    let missing_rt = BotRuntime::with_launcher(temp.path().join("missing-agentnave-mcp"));
+    let missing_q = store::UpgradeQuiescence {
+        runtime: &missing_rt,
+        app_data: None,
+        tool_dirs: None,
+        wait_budget: std::time::Duration::from_millis(40),
+    };
+    let err = store::save_bot_with(&root, &home, &new_specialist, Some(&missing_q)).unwrap_err();
+    assert_eq!(err.status, 409);
+    assert!(err.message.contains("安装或升级本机 AgentNave 服务"));
+    assert_eq!(
+        fs::read_to_string(root.join("bots.json")).unwrap(),
+        v1_before
+    );
+    assert!(crate::update::guard::read_active(&root).is_none());
+
+    // 0b. Unstarted old service on disk (missing `bots_version == 2`) blocks v1->v3 upgrade and
+    // is evicted so it is not kept cached.
+    fs::write(&mode_file, "missing").unwrap();
+    let err = store::save_bot_with(&root, &home, &new_specialist, Some(&quiescence)).unwrap_err();
+    assert_eq!(err.status, 409);
+    assert!(err.message.contains("bots_version == 3"));
+    assert_eq!(
+        fs::read_to_string(root.join("bots.json")).unwrap(),
+        v1_before
+    );
+    assert!(crate::update::guard::read_active(&root).is_none());
+    fs::write(&mode_file, "3").unwrap();
+
+    // 1. Busy live connection blocks v1->v3 upgrade; bots.json stays v1, guard is cleared, no dir created.
+    let conn_path = root
+        .join("connections")
+        .join(format!("{}-busy.json", std::process::id()));
+    let future_ms = crate::update::guard::now_ms() + 60_000;
+    fs::write(
+        &conn_path,
+        json!({
+            "host": "claude",
+            "ended_ms": Value::Null,
+            "activity": {
+                "checked_ms": future_ms,
+                "verified": true,
+                "restart_safe": false,
+                "blockers": [{ "kind": "running_task", "summary": "有任务执行中", "action": "等任务结束" }]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let err = store::save_bot_with(&root, &home, &new_specialist, Some(&quiescence)).unwrap_err();
+    assert_eq!(err.status, 409);
+    assert_eq!(
+        fs::read_to_string(root.join("bots.json")).unwrap(),
+        v1_before
+    );
+    assert!(crate::update::guard::read_active(&root).is_none());
+    assert!(!home.join(".agentnave-bots/video-maker").exists());
+
+    // 2. Unverified / legacy connection (no recent checked_ms) also blocks v1->v3 upgrade.
+    fs::write(
+        &conn_path,
+        json!({
+            "host": "codex",
+            "ended_ms": Value::Null
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let err = store::save_bot_with(&root, &home, &new_specialist, Some(&quiescence)).unwrap_err();
+    assert_eq!(err.status, 409);
+    assert_eq!(
+        fs::read_to_string(root.join("bots.json")).unwrap(),
+        v1_before
+    );
+    assert!(crate::update::guard::read_active(&root).is_none());
+
+    // 3. Existing `service_upgraded` guard blocks v1->v3 upgrade AND is NOT cleared.
+    fs::remove_file(&conn_path).unwrap();
+    crate::update::guard::mark_service_upgraded(&root, "9.9.9", "1.19.1").unwrap();
+    let err = store::save_bot_with(&root, &home, &new_specialist, Some(&quiescence)).unwrap_err();
+    assert_eq!(err.status, 409);
+    assert_eq!(
+        fs::read_to_string(root.join("bots.json")).unwrap(),
+        v1_before
+    );
+    assert!(crate::update::guard::read_active(&root).is_some_and(|g| g.is_service_upgraded()));
+    crate::update::guard::clear(&root);
+
+    // 4. Idle connection WITHOUT `bots_version == 2` (transitional old service or non-integer)
+    // blocks v1->v3 upgrade, while normal update preflight still accepts it!
+    for bad_activity in [
+        json!({
+            "checked_ms": future_ms,
+            "verified": true,
+            "restart_safe": true,
+            "blockers": []
+        }),
+        json!({
+            "checked_ms": future_ms,
+            "verified": true,
+            "restart_safe": true,
+            "bots_version": 1,
+            "blockers": []
+        }),
+        json!({
+            "checked_ms": future_ms,
+            "verified": true,
+            "restart_safe": true,
+            "bots_version": "3",
+            "blockers": []
+        }),
+        json!({
+            "checked_ms": future_ms,
+            "verified": true,
+            "restart_safe": true,
+            "bots_version": 2,
+            "blockers": []
+        }),
+    ] {
+        fs::write(
+            &conn_path,
+            json!({
+                "host": "claude",
+                "ended_ms": Value::Null,
+                "activity": bad_activity
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(
+            crate::update::guard::preflight_connections(
+                &root,
+                future_ms - 1,
+                std::time::Duration::from_millis(20),
+            )
+            .is_empty(),
+            "normal update preflight must remain compatible with legacy activity"
+        );
+        let err =
+            store::save_bot_with(&root, &home, &new_specialist, Some(&quiescence)).unwrap_err();
+        assert_eq!(err.status, 409);
+        assert_eq!(
+            fs::read_to_string(root.join("bots.json")).unwrap(),
+            v1_before
+        );
+        assert!(crate::update::guard::read_active(&root).is_none());
+    }
+
+    // 5. Verified idle connection WITH strict integer `bots_version == 2` allows atomic v1->v3 upgrade.
+    fs::write(
+        &conn_path,
+        json!({
+            "host": "claude",
+            "ended_ms": Value::Null,
+            "activity": {
+                "checked_ms": future_ms,
+                "verified": true,
+                "restart_safe": true,
+                "bots_version": 3,
+                "blockers": []
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let saved = store::save_bot_with(&root, &home, &new_specialist, Some(&quiescence)).unwrap();
+    assert_eq!(saved["id"], "video-maker");
+    assert_eq!(saved["provider"], Value::Null);
+    assert_eq!(saved["account"], Value::Null);
+    assert_eq!(saved["model"], Value::Null);
+    assert_eq!(saved["persona_filename"], "PERSONA.md");
+    assert!(crate::update::guard::read_active(&root).is_none());
+
+    let doc: Value = serde_json::from_slice(&fs::read(root.join("bots.json")).unwrap()).unwrap();
+    assert_eq!(doc["version"], 3);
+    assert_eq!(
+        doc["root"],
+        home.join(".agentnave-bots").display().to_string()
+    );
+    assert_eq!(doc["bots"].as_array().unwrap().len(), 2);
+    // The legacy binding stays exactly as it was.
+    assert_eq!(doc["bots"][0]["account"], "gone");
+    assert!(!root.join(super::roots::MIGRATION_FILE).exists());
+
+    // 6. Deleting the specialist keeps bots.json at v3 (never downgrades).
+    store::delete_bot(&root, &home, "video-maker", true).unwrap();
+    let doc_after: Value =
+        serde_json::from_slice(&fs::read(root.join("bots.json")).unwrap()).unwrap();
+    assert_eq!(doc_after["version"], 3);
+
+    // 7. A future version is rejected on read and never overwritten on write.
+    let v4_raw = json!({ "version": 4, "root": "/srv/x", "bots": [] }).to_string();
+    fs::write(root.join("bots.json"), &v4_raw).unwrap();
+    let err = store::save_bot_with(&root, &home, &new_specialist, Some(&quiescence)).unwrap_err();
+    assert_eq!(err.status, 409);
+    assert_eq!(fs::read_to_string(root.join("bots.json")).unwrap(), v4_raw);
+    runtime.shutdown_now();
+}
+
+#[cfg(unix)]
+#[test]
+fn phase2_provider_clear_or_change_without_persona_text_preserves_legacy_persona() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    seed_clean_accounts(&root, &home);
+    let (fake_mcp, _) = write_fake_v2_mcp(temp.path(), "3");
+    let runtime = BotRuntime::with_launcher(fake_mcp);
+    let quiescence = store::UpgradeQuiescence {
+        runtime: &runtime,
+        app_data: None,
+        tool_dirs: None,
+        wait_budget: std::time::Duration::from_millis(40),
+    };
+
+    // Bot 1: claude with only CLAUDE.md, provider cleared to null without submitting persona_text.
+    let bot1_dir = home.join(".agentnave-bots/bot1");
+    fs::create_dir_all(&bot1_dir).unwrap();
+    fs::write(bot1_dir.join("CLAUDE.md"), "# 保留的 Claude 人设\n").unwrap();
+
+    // Bot 2: claude with only CLAUDE.md, provider changed to codex without submitting persona_text.
+    let bot2_dir = home.join(".agentnave-bots/bot2");
+    fs::create_dir_all(&bot2_dir).unwrap();
+    fs::write(bot2_dir.join("CLAUDE.md"), "# 切换 provider 前的人设\n").unwrap();
+
+    fs::write(
+        root.join("bots.json"),
+        json!({
+            "version": 1,
+            "bots": [
+                { "id": "bot1", "description": "一号", "provider": "claude", "account": "a1", "model": "sonnet" },
+                { "id": "bot2", "description": "二号", "provider": "claude", "account": "a1", "model": "sonnet" }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // Clear provider on bot1 without persona_text -> PERSONA.md materialized from CLAUDE.md.
+    let cleared = store::save_bot_with(
+        &root,
+        &home,
+        &json!({
+            "original_id": "bot1",
+            "id": "bot1",
+            "description": "一号已解绑",
+            "provider": Value::Null,
+            "account": Value::Null,
+            "model": Value::Null
+        }),
+        Some(&quiescence),
+    )
+    .unwrap();
+    assert_eq!(cleared["provider"], Value::Null);
+    assert_eq!(cleared["persona_filename"], "PERSONA.md");
+    assert_eq!(cleared["persona_text"], "# 保留的 Claude 人设\n");
+    assert_eq!(
+        fs::read_to_string(bot1_dir.join("PERSONA.md")).unwrap(),
+        "# 保留的 Claude 人设\n"
+    );
+    assert!(bot1_dir.join("CLAUDE.md").is_file());
+
+    // Change provider on bot2 from claude to codex without persona_text -> PERSONA.md materialized from CLAUDE.md.
+    let changed = store::save_bot_with(
+        &root,
+        &home,
+        &json!({
+            "original_id": "bot2",
+            "id": "bot2",
+            "description": "二号换引擎",
+            "provider": "codex",
+            "account": "a2",
+            "model": "o3"
+        }),
+        Some(&quiescence),
+    )
+    .unwrap();
+    assert_eq!(changed["provider"], "codex");
+    assert_eq!(changed["persona_filename"], "PERSONA.md");
+    assert_eq!(changed["persona_text"], "# 切换 provider 前的人设\n");
+    assert_eq!(
+        fs::read_to_string(bot2_dir.join("PERSONA.md")).unwrap(),
+        "# 切换 provider 前的人设\n"
+    );
+    runtime.shutdown_now();
+}
+
+#[test]
+fn phase2_import_seats_compat_order_and_first_source_wins_dedup() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    fs::create_dir_all(&root).unwrap();
+
+    // 1. decision-seats has a non-clean provider (`grok`) seat AND `impl-main` with a retired
+    //    primary provider (`devin`) whose fallback is `codex`.
     fs::write(
         root.join("decision-seats.json"),
-        json!({"version": 1, "seats": [{"id": "s-1a2b3c", "kind": "custom", "role": "写代码",
-            "description": "写代码", "provider": "codex", "model": "gpt-6.1-sol",
-            "access": "write", "difficulty": "hard"}]})
+        json!({
+            "version": 1,
+            "seats": [
+                {
+                    "id": "grok-research",
+                    "kind": "explorer",
+                    "role": "Grok占位",
+                    "description": "非独立环境工位",
+                    "provider": "grok",
+                    "model": "grok-3",
+                    "access": "read",
+                    "difficulty": "hard"
+                },
+                {
+                    "id": "impl-main",
+                    "kind": "worker",
+                    "role": "退场后备",
+                    "description": "主选退场后回落到codex",
+                    "provider": "devin",
+                    "model": "old-model",
+                    "fallbacks": [{ "provider": "codex", "model": "o3" }],
+                    "access": "write",
+                    "difficulty": "easy"
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // 2. Legacy orchestration.json: `preset: "parallel"`, missing `effective_apps`, defines
+    //    `worker.easy` (claude) and `explorer.hard` (grok, non-clean).
+    fs::write(
+        root.join("orchestration.json"),
+        json!({
+            "version": 1,
+            "preset": "parallel",
+            "explorer": {
+                "hard": { "provider": "grok", "model": "grok-3" }
+            },
+            "worker": {
+                "easy": { "provider": "claude", "model": "sonnet" }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // 3. Legacy review.json (no review-slots.json): derives `review-main` (codex).
+    fs::write(
+        root.join("review.json"),
+        json!({
+            "version": 1,
+            "seats": {
+                "correctness-reviewer": { "provider": "codex", "model": "o3" }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    assert!(crate::decision_seats::read(&root).unwrap().is_some());
+    let seats = store::collect_import_seats(&root);
+    let ids: Vec<&str> = seats.iter().filter_map(|s| s["id"].as_str()).collect();
+    assert_eq!(ids, vec!["impl-main", "worker-easy", "review-main"]);
+    assert_eq!(seats[0]["provider"], "codex");
+}
+
+#[cfg(unix)]
+#[test]
+fn phase2_import_seat_collection_validation_and_private_service_bots_version() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    seed_clean_accounts(&root, &home);
+
+    // Seed local seats across decision-seats.json (including an image seat and a non-clean seat)
+    // and review-slots.json.
+    fs::write(
+        root.join("decision-seats.json"),
+        json!({
+            "version": 1,
+            "seats": [
+                {
+                    "id": "impl-codex",
+                    "kind": "worker",
+                    "role": "主力实现",
+                    "description": "写代码",
+                    "provider": "codex",
+                    "model": "o3",
+                    "access": "write",
+                    "difficulty": "hard"
+                },
+                {
+                    "id": "img-gen",
+                    "kind": "image",
+                    "role": "生图",
+                    "description": "画图",
+                    "provider": "claude",
+                    "model": "sonnet",
+                    "access": "write"
+                },
+                {
+                    "id": "grok-only",
+                    "kind": "custom",
+                    "role": "纯Grok",
+                    "description": "调研",
+                    "provider": "grok",
+                    "model": "grok-3",
+                    "access": "read",
+                    "difficulty": "easy"
+                }
+            ]
+        })
         .to_string(),
     )
     .unwrap();
     fs::write(
         root.join("review-slots.json"),
-        json!({"version": 1, "local": {"review-main": {"provider": "claude", "model": "opus"}}, "t3": {}})
-            .to_string(),
-    )
-    .unwrap();
-    fs::write(
-        root.join("orchestration.json"),
-        json!({"version": 1, "preset": "off", "enabled_roles": ["explorer"],
-            "explorer": {"easy": {"provider": "claude", "model": "sonnet"}},
-            "worker": {"hard": {"provider": "codex", "model": "gpt-6.1-sol"}},
-            "image_generation": {"provider": "codex", "model": "gpt-image"}})
+        json!({
+            "version": 1,
+            "local": {
+                "review-main": { "provider": "claude", "model": "sonnet" }
+            },
+            "t3": {}
+        })
         .to_string(),
     )
     .unwrap();
-    // T3 seats are never a bot's to dispatch to, however the file reads.
+
+    let seats = store::collect_import_seats(&root);
+    let seat_ids: Vec<&str> = seats.iter().filter_map(|s| s["id"].as_str()).collect();
+    assert_eq!(seat_ids, vec!["impl-codex", "review-main"]);
+
+    // Seed bots.json v2 with one unbound specialist and one legacy-bound specialist.
     fs::write(
-        root.join("t3-seats.json"),
-        json!({"version": 1, "seats": [{"id": "t3-only"}]}).to_string(),
+        root.join("bots.json"),
+        json!({
+            "version": 2,
+            "bots": [
+                { "id": "solo", "description": "独立员工" },
+                { "id": "bound", "description": "旧绑定员工", "provider": "claude", "account": "a1", "model": "sonnet" },
+                {
+                    "id": "bound-with-skills",
+                    "description": "旧绑定加技能员工",
+                    "provider": "claude",
+                    "account": "a1",
+                    "model": "sonnet",
+                    "skills": [{ "root": "/Users/tim/skills", "path": "video/SKILL.md" }]
+                }
+            ]
+        })
+        .to_string(),
     )
     .unwrap();
-    let runtime = BotRuntime::default();
+
+    // Fake STDIO MCP launcher that logs bot_memory_action args and returns configurable bots_version.
+    let log_file = temp.path().join("mcp.log");
+    let mode_file = temp.path().join("bots_version.txt");
+    fs::write(&mode_file, "missing").unwrap();
+    let fake_mcp = temp.path().join("fake_mcp.py");
+    let log_json = serde_json::to_string(&log_file.display().to_string()).unwrap();
+    let mode_json = serde_json::to_string(&mode_file.display().to_string()).unwrap();
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, sys
+
+LOG_PATH = {log_json}
+MODE_PATH = {mode_json}
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"protocolVersion": "2024-11-05", "capabilities": {{}}}}}})
+    elif method == "tools/call":
+        name = msg["params"]["name"]
+        args = msg["params"].get("arguments") or {{}}
+        if name == "list_invocations":
+            mode = open(MODE_PATH).read().strip()
+            res = {{"restart_safe": True, "invocations": [], "blockers": []}}
+            if mode == "3":
+                res["bots_version"] = 3
+            elif mode == "2":
+                res["bots_version"] = 2
+            elif mode == "str2":
+                res["bots_version"] = "2"
+            elif mode == "1":
+                res["bots_version"] = 1
+            send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": res}}}})
+        elif name == "bot_memory_action":
+            with open(LOG_PATH, "a") as f:
+                f.write(json.dumps(args, sort_keys=True) + "\n")
+            send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": {{"invocation_id": "inv-seat-1"}}}}}})
+        elif name == "wait":
+            send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": {{"all_finished": True, "updates": [{{"invocation_id": "inv-seat-1", "status": "succeeded", "output": "ok"}}]}}}}}})
+"#
+    );
+    fs::write(&fake_mcp, script).unwrap();
+    fs::set_permissions(&fake_mcp, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let runtime = BotRuntime::with_launcher(fake_mcp);
     let ctx = test_ctx(&root, &home, &runtime);
 
-    let state = parse_body(&request_with(&ctx, "GET", "/app/bots", None, b""));
-    let seats: Vec<_> = state["available_seats"]
-        .as_array()
+    // 1. Unbound specialist without seat -> 400 (never 500!).
+    let no_seat = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/memory/import",
+        Some("1"),
+        json!({ "bot": "solo", "raw_text": "- [2026-12-01] fact" })
+            .to_string()
+            .as_bytes(),
+    );
+    assert_eq!(no_seat.status, 400);
+
+    // 2. seat='auto' -> 400.
+    let auto_seat = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/memory/import",
+        Some("1"),
+        json!({ "bot": "solo", "raw_text": "- [2026-12-01] fact", "seat": "auto" })
+            .to_string()
+            .as_bytes(),
+    );
+    assert_eq!(auto_seat.status, 400);
+
+    // 3. Unbound specialist WITH explicit seat -> 200 and forwards `seat` to bot_memory_action.
+    let with_seat = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/memory/import",
+        Some("1"),
+        json!({ "bot": "solo", "raw_text": "- [2026-12-01] fact", "seat": "impl-codex" })
+            .to_string()
+            .as_bytes(),
+    );
+    assert_eq!(
+        with_seat.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&with_seat.body)
+    );
+
+    // 4. Legacy-bound specialist without seat -> 200 and omits `seat`.
+    let bound_default = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/memory/import",
+        Some("1"),
+        json!({ "bot": "bound", "raw_text": "- [2026-12-01] fact" })
+            .to_string()
+            .as_bytes(),
+    );
+    assert_eq!(
+        bound_default.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&bound_default.body)
+    );
+
+    // 4b. A legacy-bound specialist with `skills` still allows seatless import
+    // (ADR-0153 D1: the legacy binding alone decides).
+    let bound_skills_cfg = super::store::find_bot(&root, "bound-with-skills").unwrap();
+    assert!(!bound_skills_cfg.skills.is_empty());
+    assert!(super::store::has_valid_legacy_binding(
+        &root,
+        &bound_skills_cfg
+    ));
+    let mut missing_acc_cfg = bound_skills_cfg.clone();
+    missing_acc_cfg.account = Some("no-such-clean-account".into());
+    assert!(!super::store::has_valid_legacy_binding(
+        &root,
+        &missing_acc_cfg
+    ));
+    let bound_skills_import = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/memory/import",
+        Some("1"),
+        json!({ "bot": "bound-with-skills", "raw_text": "- [2026-12-01] skill fact" })
+            .to_string()
+            .as_bytes(),
+    );
+    assert_eq!(
+        bound_skills_import.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&bound_skills_import.body)
+    );
+
+    let logged: Vec<Value> = fs::read_to_string(&log_file)
         .unwrap()
-        .iter()
-        .map(|seat| {
-            (
-                seat["id"].as_str().unwrap(),
-                seat["source"].as_str().unwrap(),
-            )
-        })
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(
-        seats,
-        [
-            ("s-1a2b3c", "decision"),
-            ("review-main", "review"),
-            ("explorer-easy", "orchestration"),
-            ("image-generator", "orchestration"),
-        ]
-    );
-    assert_eq!(state["available_seats"][0]["label"], "写代码 · hard");
-    assert_eq!(state["available_seats"][2]["access"], "read");
+    assert_eq!(logged.len(), 3);
+    assert_eq!(logged[0]["bot"], "solo");
+    assert_eq!(logged[0]["seat"], "impl-codex");
+    assert_eq!(logged[1]["bot"], "bound");
+    assert!(logged[1].get("seat").is_none());
+    assert_eq!(logged[2]["bot"], "bound-with-skills");
+    assert!(logged[2].get("seat").is_none());
 
-    for id in ["lead", "helper"] {
-        let resp = post(&ctx, "/app/bots/save", &team_bot(id, Value::Null));
-        assert_eq!(resp.status, 200, "{}", String::from_utf8_lossy(&resp.body));
+    // Wait briefly for background import wait jobs to settle before checking preflight blockers.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if runtime.update_preflight_blockers().is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
-    let team = json!([
-        {"kind": "bot", "id": "helper", "description": " 找资料 "},
-        {"kind": "seat", "id": "review-main", "description": ""},
-    ]);
-    let mut lead = team_bot("lead", team);
-    lead["original_id"] = json!("lead");
-    let resp = post(&ctx, "/app/bots/save", &lead);
-    assert_eq!(resp.status, 200, "{}", String::from_utf8_lossy(&resp.body));
-    assert_eq!(
-        parse_body(&resp)["bot"]["team"],
-        json!([{"kind": "bot", "id": "helper", "description": "找资料"},
-            {"kind": "seat", "id": "review-main"}])
-    );
+    assert!(runtime.update_preflight_blockers().is_empty());
 
-    for bad in [
-        json!([{"kind": "bot", "id": "lead"}]),
-        json!([{"kind": "bot", "id": "ghost"}]),
-        json!([{"kind": "seat", "id": "t3-only"}]),
-        json!([{"kind": "seat", "id": "worker-hard"}]),
-        json!([{"kind": "seat", "id": "auto"}]),
-        json!([{"kind": "robot", "id": "helper"}]),
-        json!([{"kind": "bot", "id": "helper"}, {"kind": "bot", "id": "helper"}]),
-        json!([{"kind": "bot", "id": "helper", "description": "长".repeat(201)}]),
-    ] {
-        let mut payload = team_bot("lead", bad.clone());
-        payload["original_id"] = json!("lead");
-        let resp = post(&ctx, "/app/bots/save", &payload);
-        assert_eq!(resp.status, 400, "{bad}");
+    // 5. Private service capability check for bots.json v2:
+    // missing / "2" / 1 / 2 block `bots_format_preflight_blockers` while normal `update_preflight_blockers` passes.
+    for mode in ["missing", "str2", "1", "2"] {
+        fs::write(&mode_file, mode).unwrap();
+        assert!(runtime.update_preflight_blockers().is_empty());
+        let blockers = runtime.bots_format_preflight_blockers(&root, None, None);
+        assert_eq!(blockers.len(), 1, "mode={mode}");
+        assert_eq!(blockers[0].kind, "tray_service_unsupported_bots_format");
     }
-    // Renaming to a new id still refuses the bot's own old id.
-    let mut payload = team_bot("chief", json!([{"kind": "bot", "id": "lead"}]));
-    payload["original_id"] = json!("lead");
-    assert_eq!(post(&ctx, "/app/bots/save", &payload).status, 400);
-    let saved = store::read_bots(&root).unwrap();
-    assert_eq!(
-        saved.bots[0].team.len(),
-        2,
-        "a refused save changes nothing"
+
+    // Strict integer `bots_version: 3` passes!
+    fs::write(&mode_file, "3").unwrap();
+    assert!(
+        runtime
+            .bots_format_preflight_blockers(&root, None, None)
+            .is_empty()
     );
 
-    let mut rename = team_bot("scout", Value::Null);
-    rename["original_id"] = json!("helper");
-    assert_eq!(post(&ctx, "/app/bots/save", &rename).status, 200);
-    let saved = store::read_bots(&root).unwrap();
-    let lead = saved.bots.iter().find(|bot| bot.id == "lead").unwrap();
-    assert_eq!(lead.team[0].id, "scout");
-    assert_eq!(lead.team[0].description.as_deref(), Some("找资料"));
-
-    let resp = post(&ctx, "/app/bots/delete", &json!({"id": "scout"}));
-    assert_eq!(resp.status, 200);
-    let saved = store::read_bots(&root).unwrap();
-    let ids: Vec<_> = saved.bots[0]
-        .team
-        .iter()
-        .map(|member| member.id.as_str())
-        .collect();
-    assert_eq!(ids, ["review-main"]);
-
-    // An emptied team is saved as none.
-    let mut cleared = team_bot("lead", json!([]));
-    cleared["original_id"] = json!("lead");
-    assert_eq!(post(&ctx, "/app/bots/save", &cleared).status, 200);
-    assert!(store::read_bots(&root).unwrap().bots[0].team.is_empty());
+    runtime.shutdown_now();
 }
 
+#[cfg(unix)]
 #[test]
-fn review_seats_come_from_legacy_review_json_without_t3_seats() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path();
-    fs::write(
-        root.join("review.json"),
-        json!({"version": 1, "seats": {"correctness-reviewer-easy": {"provider": "codex", "model": "o3"}}})
-            .to_string(),
-    )
-    .unwrap();
-    fs::write(
-        root.join("t3-seats.json"),
-        json!({"version": 1, "review": {"correctness-reviewer": [{"provider": "codex", "model": "o3"}]}})
-            .to_string(),
-    )
-    .unwrap();
-    let ids: Vec<_> = super::team::available_seats(root)
-        .into_iter()
-        .map(|seat| seat["id"].as_str().unwrap().to_owned())
-        .collect();
-    assert_eq!(ids, ["review-quick"]);
-}
+fn phase2_ephemeral_probe_isolates_cache_and_shared_client_survives_probe_timeout_and_errors() {
+    use std::os::unix::fs::PermissionsExt;
 
-#[test]
-fn steward_setup_toggle_rooms_delete_protection_and_offer_once() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("data");
     let home = temp.path().join("home");
     seed_clean_accounts(&root, &home);
+    fs::write(
+        root.join("bots.json"),
+        json!({
+            "version": 1,
+            "bots": [{
+                "id": "bound",
+                "description": "旧绑定员工",
+                "provider": "claude",
+                "account": "a1",
+                "model": "sonnet"
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let mode_file = temp.path().join("probe_mode.txt");
+    let log_file = temp.path().join("probe_events.log");
+    let release_wait_file = temp.path().join("release_wait.txt");
+    fs::write(&mode_file, "3").unwrap();
+    let fake_mcp = temp.path().join("fake_lifecycle_mcp.py");
+    let mode_json = serde_json::to_string(&mode_file.display().to_string()).unwrap();
+    let log_json = serde_json::to_string(&log_file.display().to_string()).unwrap();
+    let release_json = serde_json::to_string(&release_wait_file.display().to_string()).unwrap();
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, os, sys, threading, time
+
+MODE_PATH = {mode_json}
+LOG_PATH = {log_json}
+RELEASE_PATH = {release_json}
+LOCK = threading.Lock()
+
+def log(entry):
+    with LOCK:
+        with open(LOG_PATH, "a") as f:
+            f.write(entry + "\n")
+
+def send(obj):
+    with LOCK:
+        sys.stdout.write(json.dumps(obj) + "\n")
+        sys.stdout.flush()
+
+def handle(msg):
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        mode = open(MODE_PATH).read().strip()
+        if mode == "hang_init":
+            time.sleep(5.0)
+            return
+        log(f"init:{{os.getpid()}}")
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"protocolVersion": "2024-11-05", "capabilities": {{}}}}}})
+        return
+    if method != "tools/call":
+        return
+    name = msg["params"]["name"]
+    args = msg["params"].get("arguments") or {{}}
+    if name == "list_invocations":
+        mode = open(MODE_PATH).read().strip()
+        if mode == "hang":
+            time.sleep(5.0)
+            return
+        if mode == "error":
+            send({{"jsonrpc": "2.0", "id": mid, "result": {{"isError": True, "content": [{{"type": "text", "text": "probe failed"}}]}}}})
+            return
+        res = {{"restart_safe": True, "invocations": [], "blockers": []}}
+        if mode == "3":
+            res["bots_version"] = 3
+        elif mode == "1":
+            res["bots_version"] = 1
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": res}}}})
+        return
+    if name == "bot_memory_action":
+        action = args.get("action")
+        log(f"call:{{os.getpid()}}:{{action}}")
+        if action == "start_import":
+            send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": {{"invocation_id": "inv-keep-1"}}}}}})
+        else:
+            send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": {{"profile_sha": "sha-same-pid"}}}}}})
+        return
+    if name == "wait":
+        deadline = time.time() + 5.0
+        while not os.path.exists(RELEASE_PATH) and time.time() < deadline:
+            time.sleep(0.02)
+        log(f"wait_done:{{os.getpid()}}")
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"structuredContent": {{"all_finished": True, "updates": [{{"invocation_id": "inv-keep-1", "status": "succeeded", "output": "collected"}}]}}}}}})
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    threading.Thread(target=handle, args=(msg,), daemon=True).start()
+log(f"eof_clean_exit:{{os.getpid()}}")
+"#
+    );
+    fs::write(&fake_mcp, script).unwrap();
+    fs::set_permissions(&fake_mcp, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let runtime = BotRuntime::with_launcher(fake_mcp);
+
+    // Part A: Cold probe (live_client == None) runs in an ephemeral isolated process, NEVER
+    // enters the shared cache, and shuts down cleanly on success, unsupported version, and timeout.
+    // Normal flows keep the full default 5s probe budget so process startup under load never flakes.
+    assert!(!runtime.has_live_shared_client());
+    assert!(
+        runtime
+            .bots_format_preflight_blockers(&root, None, None)
+            .is_empty()
+    );
+    assert!(!runtime.has_live_shared_client());
+    assert_eq!(runtime.active_probe_count(), 0);
+
+    fs::write(&mode_file, "1").unwrap();
+    let old_blockers = runtime.bots_format_preflight_blockers(&root, None, None);
+    assert_eq!(old_blockers.len(), 1);
+    assert_eq!(old_blockers[0].kind, "tray_service_unsupported_bots_format");
+    assert!(!runtime.has_live_shared_client());
+    assert_eq!(runtime.active_probe_count(), 0);
+
+    // Only dedicated timeout checks use a short budget (against a 5s reliable hang in fake_mcp).
+    runtime.set_probe_timeout(Duration::from_millis(250));
+    fs::write(&mode_file, "hang").unwrap();
+    let timeout_blockers = runtime.bots_format_preflight_blockers(&root, None, None);
+    assert_eq!(timeout_blockers.len(), 1);
+    assert_eq!(timeout_blockers[0].kind, "tray_service_unverified");
+    assert!(!runtime.has_live_shared_client());
+    assert_eq!(runtime.active_probe_count(), 0);
+
+    // F3/D3: Hung `initialize` handshake is bounded by `probe_timeout` (not 30s) and reaps child.
+    fs::write(&mode_file, "hang_init").unwrap();
+    let init_started = Instant::now();
+    let init_timeout_blockers = runtime.bots_format_preflight_blockers(&root, None, None);
+    assert_eq!(init_timeout_blockers.len(), 1);
+    assert_eq!(init_timeout_blockers[0].kind, "tray_service_unverified");
+    assert!(
+        init_started.elapsed() < Duration::from_secs(5),
+        "cold probe initialize must respect probe_timeout, not 30s"
+    );
+    assert!(!runtime.has_live_shared_client());
+    assert_eq!(runtime.active_probe_count(), 0);
+    runtime.set_probe_timeout(Duration::from_secs(5));
+
+    // C1: During an active `draining` guard, new profile saves and memory imports are blocked (409)
+    // and never cold-spawn a shared client.
+    fs::write(&mode_file, "3").unwrap();
+    let ctx = test_ctx(&root, &home, &runtime);
+    let drain_guard = crate::update::guard::enter_format_upgrade(&root, "1.19.1").unwrap();
+    let blocked_profile = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/memory/save-profile",
+        Some("1"),
+        json!({ "bot": "bound", "profile": "blocked", "expected_profile_sha": "sha-0" })
+            .to_string()
+            .as_bytes(),
+    );
+    assert_eq!(blocked_profile.status, 409);
+    let blocked_import = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/memory/import",
+        Some("1"),
+        json!({ "bot": "bound", "raw_text": "- blocked" })
+            .to_string()
+            .as_bytes(),
+    );
+    assert_eq!(blocked_import.status, 409);
+    assert!(!runtime.has_live_shared_client());
+    assert!(crate::update::guard::clear_owned(
+        &root,
+        drain_guard.lease_id.as_deref()
+    ));
+
+    let cold_log = fs::read_to_string(&log_file).unwrap();
+    assert!(
+        cold_log
+            .lines()
+            .filter(|l| l.starts_with("eof_clean_exit:"))
+            .count()
+            >= 2,
+        "ephemeral probe processes must shut down cleanly: {cold_log}"
+    );
+
+    // Part B: Start a real shared channel with an in-flight import job.
+    let imp = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/memory/import",
+        Some("1"),
+        json!({ "bot": "bound", "raw_text": "- [2026-12-01] in-flight" })
+            .to_string()
+            .as_bytes(),
+    );
+    assert_eq!(imp.status, 200);
+    assert!(runtime.has_live_shared_client());
+    let shared_pid = fs::read_to_string(&log_file)
+        .unwrap()
+        .lines()
+        .find_map(|l| {
+            l.strip_prefix("call:")
+                .and_then(|rest| rest.strip_suffix(":start_import"))
+                .map(str::to_owned)
+        })
+        .expect("shared channel pid");
+
+    // D1/D2: While an import/RPC is in-flight, preflight detects it (`bot_import` / `tray_service_busy`)
+    // AND `recycle_idle_client()` refuses to kill the active shared client.
+    assert!(!runtime.update_preflight_blockers().is_empty());
+    assert!(!runtime.recycle_idle_client());
+    assert!(runtime.has_live_shared_client());
+
+    // Release the in-flight wait and confirm the original shared channel finishes collecting the
+    // import result on the exact same PID.
+    fs::write(&release_wait_file, "go").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if runtime
+            .import_job("bound")
+            .is_some_and(|j| j.status == "done")
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(runtime.import_job("bound").unwrap().status, "done");
+
+    // Now that the shared channel is idle, probe timeout, probe error, and unsupported bots_version
+    // MUST NOT evict or kill the shared client!
+    for (mode, expected_kind) in [
+        ("hang", "tray_service_unverified"),
+        ("error", "tray_service_unverified"),
+        ("1", "tray_service_unsupported_bots_format"),
+    ] {
+        runtime.set_probe_timeout(if mode == "hang" {
+            Duration::from_millis(250)
+        } else {
+            Duration::from_secs(5)
+        });
+        fs::write(&mode_file, mode).unwrap();
+        let blockers = runtime.bots_format_preflight_blockers(&root, None, None);
+        assert!(
+            blockers.iter().any(|b| b.kind == expected_kind),
+            "mode={mode}, blockers={blockers:?}"
+        );
+        assert!(
+            runtime.has_live_shared_client(),
+            "shared client must stay alive after mode={mode}"
+        );
+    }
+    runtime.set_probe_timeout(Duration::from_secs(5));
+
+    // Subsequent RPC still reuses the exact same shared PID (never restarted by failed probes).
+    let save_prof = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/memory/save-profile",
+        Some("1"),
+        json!({
+            "bot": "bound",
+            "profile": "kept",
+            "expected_profile_sha": "sha-0"
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    assert_eq!(save_prof.status, 200);
+    let final_log = fs::read_to_string(&log_file).unwrap();
+    assert!(
+        final_log.contains(&format!("wait_done:{shared_pid}")),
+        "in-flight import must complete on original shared pid {shared_pid}: {final_log}"
+    );
+    assert!(
+        final_log.contains(&format!("call:{shared_pid}:save_profile")),
+        "subsequent RPC must reuse original shared pid {shared_pid}: {final_log}"
+    );
+
+    // D1: After an in-place service upgrade finishes while idle, `recycle_idle_client()` cleanly
+    // reclaims the old shared client WITHOUT setting `stopping`, so switching to v2 recovers!
+    assert!(runtime.recycle_idle_client());
+    assert!(!runtime.has_live_shared_client());
+    fs::write(&mode_file, "3").unwrap();
+    assert!(
+        runtime
+            .bots_format_preflight_blockers(&root, None, None)
+            .is_empty()
+    );
+    let save_after_recycle = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/memory/save-profile",
+        Some("1"),
+        json!({
+            "bot": "bound",
+            "profile": "after-upgrade",
+            "expected_profile_sha": "sha-same-pid"
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    assert_eq!(save_after_recycle.status, 200);
+    assert!(runtime.has_live_shared_client());
+
+    // D1(2): Even without calling `recycle_idle_client()`, when the active launcher path switches
+    // externally while the shared client is idle, the next RPC transparently reconnects to the
+    // new launcher (different PID).
+    let fake_mcp_v2 = temp.path().join("fake_lifecycle_mcp_v2.py");
+    fs::copy(temp.path().join("fake_lifecycle_mcp.py"), &fake_mcp_v2).unwrap();
+    fs::set_permissions(&fake_mcp_v2, fs::Permissions::from_mode(0o755)).unwrap();
+    let inits_before = fs::read_to_string(&log_file)
+        .unwrap()
+        .lines()
+        .filter(|l| l.starts_with("init:"))
+        .count();
+    runtime.set_launcher(fake_mcp_v2);
+    let save_after_switch = request_with(
+        &ctx,
+        "POST",
+        "/app/bots/memory/save-profile",
+        Some("1"),
+        json!({
+            "bot": "bound",
+            "profile": "after-external-switch",
+            "expected_profile_sha": "sha-same-pid"
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    assert_eq!(save_after_switch.status, 200);
+    let inits_after = fs::read_to_string(&log_file)
+        .unwrap()
+        .lines()
+        .filter(|l| l.starts_with("init:"))
+        .count();
+    assert!(
+        inits_after > inits_before,
+        "idle shared client must switch to the new active launcher path"
+    );
+
+    runtime.shutdown_now();
+}
+
+struct FakeSkillPicker {
+    root_result: Result<Option<PathBuf>, String>,
+    files_result: Result<Vec<PathBuf>, String>,
+}
+
+impl super::request::SkillPicker for FakeSkillPicker {
+    fn pick_root(&self) -> Result<Option<PathBuf>, String> {
+        self.root_result.clone()
+    }
+
+    fn pick_files(
+        &self,
+        _initial_dir: Option<&Path>,
+        _multiple: bool,
+    ) -> Result<Vec<PathBuf>, String> {
+        self.files_result.clone()
+    }
+}
+
+#[test]
+fn phase3_skills_schema_validation_v1_rejection_and_structural_rules() {
+    // v1 must reject skills (both non-empty and empty).
+    let v1_nonempty = json!({
+        "version": 1,
+        "bots": [{
+            "id": "editor",
+            "description": "剪辑",
+            "provider": "claude",
+            "account": "c1",
+            "model": "sonnet",
+            "skills": [{ "root": "/lib/a", "path": "video/edit/SKILL.md" }]
+        }]
+    });
+    assert!(validate(&v1_nonempty.to_string()).is_err());
+
+    let v1_empty = json!({
+        "version": 1,
+        "bots": [{
+            "id": "editor",
+            "description": "剪辑",
+            "provider": "claude",
+            "account": "c1",
+            "model": "sonnet",
+            "skills": []
+        }]
+    });
+    assert!(validate(&v1_empty.to_string()).is_err());
+
+    // v2 accepts skills from multiple libraries, including cross-OS / nonexistent roots.
+    let v2_ok = json!({
+        "version": 2,
+        "bots": [{
+            "id": "editor",
+            "description": "剪辑",
+            "skills": [
+                { "root": "/Users/tim/lib-a", "path": "video/edit/SKILL.md" },
+                { "root": "C:\\Users\\tim\\lib-b", "path": "SKILL.md" }
+            ]
+        }]
+    });
+    assert!(validate(&v2_ok.to_string()).is_ok());
+
+    // Reject directory traversal, absolute/relative confusion, backslashes, non-SKILL.md, unknown fields, duplicates.
+    let bad_cases = [
+        json!([{ "root": "relative/lib", "path": "video/SKILL.md" }]),
+        json!([{ "root": "/lib/../escape", "path": "video/SKILL.md" }]),
+        json!([{ "root": "/lib/a", "path": "/abs/SKILL.md" }]),
+        json!([{ "root": "/lib/a", "path": "C:/win/SKILL.md" }]),
+        json!([{ "root": "/lib/a", "path": "C:drive/SKILL.md" }]),
+        json!([{ "root": "/lib/a", "path": "video\\edit\\SKILL.md" }]),
+        json!([{ "root": "/lib/a", "path": "../escape/SKILL.md" }]),
+        json!([{ "root": "/lib/a", "path": "video/../edit/SKILL.md" }]),
+        json!([{ "root": "/lib/a", "path": "./SKILL.md" }]),
+        json!([{ "root": "/lib/a", "path": "video//SKILL.md" }]),
+        json!([{ "root": "/lib/a", "path": "video/edit/README.md" }]),
+        json!([{ "root": "/lib/a", "path": "video/edit/skill.md" }]),
+        json!([{ "root": "/lib/a", "path": "video/edit/SKILL.md", "extra": true }]),
+        json!([
+            { "root": "/lib/a", "path": "video/SKILL.md" },
+            { "root": "/lib/a/", "path": "video/SKILL.md" }
+        ]),
+    ];
+    for skills in bad_cases {
+        let doc = json!({
+            "version": 2,
+            "bots": [{ "id": "editor", "description": "剪辑", "skills": skills }]
+        });
+        assert!(
+            validate(&doc.to_string()).is_err(),
+            "expected invalid skills to be rejected: {skills}"
+        );
+    }
+}
+
+#[test]
+fn phase3_skills_runtime_inspection_symlinks_and_cross_device_preservation() {
+    let temp = tempfile::tempdir().unwrap();
+    let lib_a = temp.path().join("lib-a");
+    let lib_b = temp.path().join("lib-b");
+    let outside = temp.path().join("outside");
+    fs::create_dir_all(lib_a.join("video/edit")).unwrap();
+    fs::create_dir_all(&lib_b).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+
+    let valid_skill = lib_a.join("video/edit/SKILL.md");
+    fs::write(&valid_skill, "# Edit skill\n").unwrap();
+    let dir_named_skill = lib_a.join("dir-skill/SKILL.md");
+    fs::create_dir_all(&dir_named_skill).unwrap();
+    let outside_skill = outside.join("SKILL.md");
+    fs::write(&outside_skill, "# Outside secret\n").unwrap();
+
+    // Valid regular readable file (resolved_path strips Windows verbatim `\\?\` prefix).
+    let ok = super::skills::inspect_skill(&super::BotSkillRef {
+        root: lib_a.display().to_string(),
+        path: "video/edit/SKILL.md".into(),
+    });
+    assert!(ok.ok);
+    assert_eq!(ok.status, "ok");
+    let expected_resolved = super::picker::strip_verbatim_prefix(
+        &fs::canonicalize(&valid_skill)
+            .unwrap()
+            .display()
+            .to_string(),
+    );
+    assert!(!expected_resolved.starts_with(r"\\?\"));
+    assert_eq!(ok.resolved_path, Some(expected_resolved));
+
+    // Missing file inside existing root.
+    let missing_file = super::skills::inspect_skill(&super::BotSkillRef {
+        root: lib_a.display().to_string(),
+        path: "missing/SKILL.md".into(),
+    });
+    assert!(!missing_file.ok);
+    assert_eq!(missing_file.status, "missing_file");
+
+    // Missing root (including cross-OS Windows path on Unix).
+    let missing_root = super::skills::inspect_skill(&super::BotSkillRef {
+        root: temp.path().join("no-such-lib").display().to_string(),
+        path: "video/SKILL.md".into(),
+    });
+    assert!(!missing_root.ok);
+    assert_eq!(missing_root.status, "missing_root");
+
+    #[cfg(unix)]
+    {
+        let foreign = super::skills::inspect_skill(&super::BotSkillRef {
+            root: "C:\\Users\\tim\\skills".into(),
+            path: "video/SKILL.md".into(),
+        });
+        assert!(!foreign.ok);
+        assert_eq!(foreign.status, "missing_root");
+
+        // Escaping symlink (file and directory) must be rejected.
+        let escape_dir = lib_a.join("escape-dir");
+        std::os::unix::fs::symlink(&outside, &escape_dir).unwrap();
+        let escaped_dir = super::skills::inspect_skill(&super::BotSkillRef {
+            root: lib_a.display().to_string(),
+            path: "escape-dir/SKILL.md".into(),
+        });
+        assert!(!escaped_dir.ok);
+        assert_eq!(escaped_dir.status, "escaped");
+
+        let escape_file_dir = lib_a.join("escape-file");
+        fs::create_dir_all(&escape_file_dir).unwrap();
+        std::os::unix::fs::symlink(&outside_skill, escape_file_dir.join("SKILL.md")).unwrap();
+        let escaped_file = super::skills::inspect_skill(&super::BotSkillRef {
+            root: lib_a.display().to_string(),
+            path: "escape-file/SKILL.md".into(),
+        });
+        assert!(!escaped_file.ok);
+        assert_eq!(escaped_file.status, "escaped");
+    }
+
+    // Directory named SKILL.md is not a regular file.
+    let not_file = super::skills::inspect_skill(&super::BotSkillRef {
+        root: lib_a.display().to_string(),
+        path: "dir-skill/SKILL.md".into(),
+    });
+    assert!(!not_file.ok);
+    assert_eq!(not_file.status, "invalid");
+}
+
+#[test]
+fn phase3_save_skills_omit_preserves_empty_clears_and_v1_upgrade_uses_quiescence() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    let lib_a = temp.path().join("skills-a");
+    let lib_b = temp.path().join("skills-b");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(lib_a.join("video")).unwrap();
+    fs::create_dir_all(lib_b.join("audio")).unwrap();
+    fs::write(lib_a.join("video/SKILL.md"), "# Video\n").unwrap();
+    fs::write(lib_b.join("audio/SKILL.md"), "# Audio\n").unwrap();
+    seed_clean_accounts(&root, &home);
+
     let runtime = BotRuntime::default();
     let ctx = test_ctx(&root, &home, &runtime);
 
-    // Ordinary creation cannot reserve id "steward".
-    let ordinary_steward = json!({
-        "id": "steward",
-        "name": "总管",
-        "description": "普通新建撞保留字",
-        "provider": "claude",
-        "account": "a1",
-        "model": "sonnet"
-    });
-    assert_eq!(post(&ctx, "/app/bots/save", &ordinary_steward).status, 400);
+    // Create a bound bot without skills on v3: `skills` is omitted on disk.
+    let created = post(
+        &ctx,
+        "/app/bots/save",
+        &json!({
+            "id": "editor",
+            "name": "剪辑师",
+            "description": "负责视频剪辑",
+            "provider": "claude",
+            "account": "a1",
+            "model": "sonnet",
+            "references": ["/notes/guide.md"]
+        }),
+    );
+    assert_eq!(created.status, 200);
+    let raw_v3: Value =
+        serde_json::from_str(&fs::read_to_string(root.join("bots.json")).unwrap()).unwrap();
+    assert_eq!(raw_v3["version"], 3);
+    assert!(raw_v3["bots"][0].get("skills").is_none());
 
-    // Steward setup succeeds, creates ~/.agentnave-bots/steward, and rejects manual team.
-    let mut setup = ordinary_steward.clone();
-    setup["setup_steward"] = json!(true);
-    setup["team"] = json!([{"kind": "seat", "id": "research-easy"}]);
-    assert_eq!(post(&ctx, "/app/bots/save", &setup).status, 400);
-
-    setup["team"] = json!([]);
-    assert_eq!(post(&ctx, "/app/bots/save", &setup).status, 200);
-    assert!(home.join(".agentnave-bots/steward").is_dir());
-
-    // No ordinary bot may list the steward in its team; nothing is written for it.
-    let mut teamed = ordinary_steward.clone();
-    teamed["id"] = json!("teamed");
-    teamed["team"] = json!([{"kind": "bot", "id": "steward"}]);
-    assert_eq!(post(&ctx, "/app/bots/save", &teamed).status, 400);
-    assert!(!home.join(".agentnave-bots/teamed").exists());
-
-    // Steward cannot be deleted.
+    // On a v1 file any save needs the quiescence window first: without a capable check it blocks
+    // and leaves the file as it was.
+    let mut v1 = raw_v3.clone();
+    v1["version"] = json!(1);
+    v1.as_object_mut().unwrap().remove("root");
+    fs::write(root.join("bots.json"), v1.to_string()).unwrap();
+    let blocked = super::store::save_bot_with(
+        &root,
+        &home,
+        &json!({
+            "original_id": "editor",
+            "id": "editor",
+            "name": "剪辑师",
+            "description": "负责视频剪辑",
+            "skills": [{ "root": lib_a.display().to_string(), "path": "video/SKILL.md" }]
+        }),
+        None,
+    );
+    assert!(blocked.is_err());
+    assert_eq!(blocked.unwrap_err().status, 409);
     assert_eq!(
-        post(&ctx, "/app/bots/delete", &json!({"id": "steward"})).status,
-        400
+        fs::read_to_string(root.join("bots.json")).unwrap(),
+        v1.to_string()
+    );
+    fs::write(root.join("bots.json"), raw_v3.to_string()).unwrap();
+
+    let with_skills = post(
+        &ctx,
+        "/app/bots/save",
+        &json!({
+            "original_id": "editor",
+            "id": "editor",
+            "name": "剪辑师",
+            "description": "负责视频剪辑",
+            "references": ["/notes/guide.md"],
+            "skills": [
+                { "root": lib_a.display().to_string(), "path": "video/SKILL.md" },
+                { "root": lib_b.display().to_string(), "path": "audio/SKILL.md" },
+                { "root": temp.path().join("missing-lib").display().to_string(), "path": "gone/SKILL.md" }
+            ]
+        }),
+    );
+    assert_eq!(with_skills.status, 200);
+    let saved_bot = &parse_body(&with_skills)["bot"];
+    assert_eq!(saved_bot["skills"].as_array().unwrap().len(), 3);
+    assert_eq!(saved_bot["skill_statuses"][0]["ok"], true);
+    assert_eq!(saved_bot["skill_statuses"][1]["ok"], true);
+    assert_eq!(saved_bot["skill_statuses"][2]["ok"], false);
+    assert_eq!(saved_bot["skill_statuses"][2]["status"], "missing_root");
+    assert_eq!(saved_bot["references"], json!(["/notes/guide.md"]));
+
+    // Omitting `skills` on edit preserves all 3 skills (including the missing one) and existing binding.
+    let omitted = post(
+        &ctx,
+        "/app/bots/save",
+        &json!({
+            "original_id": "editor",
+            "id": "editor",
+            "name": "资深剪辑师",
+            "description": "负责视频剪辑与节奏",
+            "references": ["/notes/guide.md"]
+        }),
+    );
+    assert_eq!(omitted.status, 200);
+    let omitted_bot = &parse_body(&omitted)["bot"];
+    assert_eq!(omitted_bot["skills"].as_array().unwrap().len(), 3);
+    assert_eq!(omitted_bot["provider"], "claude");
+    assert_eq!(omitted_bot["account"], "a1");
+    assert_eq!(omitted_bot["model"], "sonnet");
+
+    // Passing `skills: []` explicitly clears skills and omits `"skills"` when written to disk.
+    let cleared = post(
+        &ctx,
+        "/app/bots/save",
+        &json!({
+            "original_id": "editor",
+            "id": "editor",
+            "name": "资深剪辑师",
+            "description": "负责视频剪辑与节奏",
+            "references": ["/notes/guide.md"],
+            "skills": []
+        }),
+    );
+    assert_eq!(cleared.status, 200);
+    assert_eq!(parse_body(&cleared)["bot"]["skills"], json!([]));
+    let raw_after: Value =
+        serde_json::from_str(&fs::read_to_string(root.join("bots.json")).unwrap()).unwrap();
+    assert!(raw_after["bots"][0].get("skills").is_none());
+    assert_eq!(
+        raw_after["bots"][0]["references"],
+        json!(["/notes/guide.md"])
+    );
+}
+
+#[test]
+fn phase3_skill_picker_and_relink_routes_validate_roots_files_and_escapes() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    let lib = temp.path().join("my-skills");
+    let outside = temp.path().join("outside");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(lib.join("video/edit")).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    let edit_skill = lib.join("video/edit/SKILL.md");
+    let readme = lib.join("video/edit/README.md");
+    let outside_skill = outside.join("SKILL.md");
+    fs::write(&edit_skill, "# Edit\n").unwrap();
+    fs::write(&readme, "# Readme\n").unwrap();
+    fs::write(&outside_skill, "# Outside\n").unwrap();
+
+    let runtime = BotRuntime::default();
+
+    // 1. pick-root returns cleaned directory path, or null on cancel.
+    let root_picker = FakeSkillPicker {
+        root_result: Ok(Some(lib.clone())),
+        files_result: Ok(vec![]),
+    };
+    let mut ctx = test_ctx(&root, &home, &runtime);
+    ctx.picker = Some(&root_picker);
+    let picked_root = post(&ctx, "/app/bots/skills/pick-root", &json!({}));
+    assert_eq!(picked_root.status, 200);
+    assert_eq!(parse_body(&picked_root)["root"], lib.display().to_string());
+
+    let cancel_picker = FakeSkillPicker {
+        root_result: Ok(None),
+        files_result: Ok(vec![]),
+    };
+    ctx.picker = Some(&cancel_picker);
+    let cancelled = post(&ctx, "/app/bots/skills/pick-root", &json!({}));
+    assert_eq!(cancelled.status, 200);
+    assert!(parse_body(&cancelled)["root"].is_null());
+
+    // 2. pick-file accepts valid SKILL.md inside root and reports rejected non-SKILL.md / outside files.
+    let mixed_picker = FakeSkillPicker {
+        root_result: Ok(None),
+        files_result: Ok(vec![
+            edit_skill.clone(),
+            readme.clone(),
+            outside_skill.clone(),
+        ]),
+    };
+    ctx.picker = Some(&mixed_picker);
+    let picked = post(
+        &ctx,
+        "/app/bots/skills/pick-file",
+        &json!({ "root": lib.display().to_string(), "multiple": true }),
+    );
+    assert_eq!(picked.status, 200);
+    let picked_body = parse_body(&picked);
+    assert_eq!(picked_body["skills"].as_array().unwrap().len(), 1);
+    assert_eq!(picked_body["skills"][0]["root"], lib.display().to_string());
+    assert_eq!(picked_body["skills"][0]["path"], "video/edit/SKILL.md");
+    assert_eq!(picked_body["skills"][0]["ok"], true);
+    assert_eq!(picked_body["rejected"].as_array().unwrap().len(), 2);
+
+    // Picking only invalid files returns 400.
+    let bad_picker = FakeSkillPicker {
+        root_result: Ok(None),
+        files_result: Ok(vec![outside_skill.clone()]),
+    };
+    ctx.picker = Some(&bad_picker);
+    let rejected_all = post(
+        &ctx,
+        "/app/bots/skills/pick-file",
+        &json!({ "root": lib.display().to_string() }),
+    );
+    assert_eq!(rejected_all.status, 400);
+
+    // 3. relink mode=root verifies existing relative path under newly picked root.
+    ctx.picker = Some(&root_picker);
+    let relink_ok = post(
+        &ctx,
+        "/app/bots/skills/relink",
+        &json!({ "mode": "root", "path": "video/edit/SKILL.md" }),
+    );
+    assert_eq!(relink_ok.status, 200);
+    assert_eq!(parse_body(&relink_ok)["skill"]["ok"], true);
+    assert_eq!(
+        parse_body(&relink_ok)["skill"]["root"],
+        lib.display().to_string()
     );
 
-    // Direct room for steward is allowed; group room or lead_bot with steward is rejected.
+    let relink_missing = post(
+        &ctx,
+        "/app/bots/skills/relink",
+        &json!({ "mode": "root", "path": "nonexistent/SKILL.md" }),
+    );
+    assert_eq!(relink_missing.status, 200);
+    assert_eq!(parse_body(&relink_missing)["skill"]["ok"], false);
+    assert_eq!(
+        parse_body(&relink_missing)["skill"]["status"],
+        "missing_file"
+    );
+
+    // 4. relink mode=file picks a replacement SKILL.md inside the existing root.
+    let file_picker = FakeSkillPicker {
+        root_result: Ok(None),
+        files_result: Ok(vec![edit_skill]),
+    };
+    ctx.picker = Some(&file_picker);
+    let relink_file = post(
+        &ctx,
+        "/app/bots/skills/relink",
+        &json!({ "mode": "file", "root": lib.display().to_string() }),
+    );
+    assert_eq!(relink_file.status, 200);
+    assert_eq!(parse_body(&relink_file)["skill"]["ok"], true);
+    assert_eq!(
+        parse_body(&relink_file)["skill"]["path"],
+        "video/edit/SKILL.md"
+    );
+
+    // 5. Cancelling pick-root / pick-file / relink never writes bots.json.
+    ctx.picker = Some(&cancel_picker);
     assert_eq!(
         post(
             &ctx,
-            "/app/bots/rooms/save",
-            &json!({"id": "dm-steward", "kind": "direct", "title": "总管", "bots": ["steward"]})
+            "/app/bots/skills/pick-file",
+            &json!({ "root": lib.display().to_string() })
         )
         .status,
         200
     );
+    let relink_cancel = post(
+        &ctx,
+        "/app/bots/skills/relink",
+        &json!({ "mode": "root", "path": "video/edit/SKILL.md" }),
+    );
+    assert_eq!(relink_cancel.status, 200);
+    assert_eq!(parse_body(&relink_cancel)["cancelled"], true);
+    assert!(!root.join("bots.json").exists());
+
+    // 6. Windows verbatim prefix stripping & root normalization preserve clean paths.
     assert_eq!(
-        post(
-            &ctx,
-            "/app/bots/rooms/save",
-            &json!({"id": "grp-bad", "kind": "group", "title": "群", "bots": ["steward"]})
-        )
-        .status,
-        400
+        super::picker::strip_verbatim_prefix(r"\\?\C:\Users\tim\skills"),
+        r"C:\Users\tim\skills"
     );
     assert_eq!(
-        post(
-            &ctx,
-            "/app/bots/rooms/save",
-            &json!({"id": "dm-lead-bad", "kind": "direct", "title": "总管", "bots": ["steward"], "lead_bot": "steward"})
-        )
-        .status,
-        400
+        super::picker::strip_verbatim_prefix(r"\\?\UNC\nas\share\skills"),
+        r"\\nas\share\skills"
     );
-
-    // Toggle steward off -> reflected in GET /app/bots and blocks sending to dm-steward.
-    let toggle_off = post(&ctx, "/app/bots/steward/toggle", &json!({"enabled": false}));
-    assert_eq!(toggle_off.status, 200);
-    let state = parse_body(&request_with(&ctx, "GET", "/app/bots", None, b""));
-    assert_eq!(state["steward_enabled"], false);
     assert_eq!(
-        post(
-            &ctx,
-            "/app/bots/rooms/send",
-            &json!({"room_id": "dm-steward", "prompt": "hi"})
-        )
-        .status,
-        403
+        super::picker::strip_verbatim_prefix("/Users/tim/skills"),
+        "/Users/tim/skills"
+    );
+    assert_eq!(super::skills::clean_root_string(r"C:\"), r"C:\");
+    assert_eq!(
+        super::skills::clean_root_string(r"C:\Users\tim\skills\"),
+        r"C:\Users\tim\skills"
+    );
+}
+
+#[test]
+fn phase4_v3_validation_and_scoped_memory_overview_and_recall() {
+    use sha2::{Digest, Sha256};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    let bots_root = home.join(".agentnave-bots");
+
+    // C2: v3 rejects `"dir": null` just like the Python service.
+    let v3_null_dir = json!({
+        "version": 3,
+        "root": bots_root,
+        "bots": [{
+            "id": "alpha",
+            "description": "a",
+            "dir": null
+        }]
+    })
+    .to_string();
+    let err = super::validate(&v3_null_dir).unwrap_err();
+    assert!(err.contains("dir is not allowed in bots.json v3"), "{err}");
+
+    // C1: v3 overview returns bots_version/methods_sha/methods/projects (no project observations),
+    // and recall returns method + legacy only, never project logs.
+    seed_v3(&root, &home, json!([{"id": "alpha", "description": "a"}]));
+    let bot_dir = bots_root.join("alpha");
+    fs::create_dir_all(bot_dir.join("logs")).unwrap();
+    let methods_body =
+        "- [2026-12-20] [m-1234abcd] [from:p-a/f-1] [evidence:pr-9] Use rust fmt before push\n";
+    fs::write(bot_dir.join("methods.md"), methods_body).unwrap();
+    fs::write(
+        bot_dir.join("logs/2026-12.md"),
+        "- [2026-12-10] [f-00000001] Legacy rust note\n",
+    )
+    .unwrap();
+    let identity = "/repo/.git";
+    let key = format!(
+        "p-{}",
+        &format!("{:x}", Sha256::digest(identity.as_bytes()))[..24]
+    );
+    fs::create_dir_all(bot_dir.join("projects").join(&key).join("logs")).unwrap();
+    fs::write(
+        bot_dir.join("projects").join(&key).join("PROJECT.json"),
+        json!({"identity": identity, "root": "/repo"}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        bot_dir.join("projects").join(&key).join("logs/2026-12.md"),
+        "- [2026-12-25] [f-99999999] [src:task] Secret project rust observation\n",
+    )
+    .unwrap();
+    // Mismatched project key is ignored.
+    let bogus_key = "p-000000000000000000000000";
+    fs::create_dir_all(bot_dir.join("projects").join(bogus_key)).unwrap();
+    fs::write(
+        bot_dir
+            .join("projects")
+            .join(bogus_key)
+            .join("PROJECT.json"),
+        json!({"identity": "/other/.git", "root": "/other"}).to_string(),
+    )
+    .unwrap();
+
+    let overview = store::read_memory_overview(&root, &home, "alpha").unwrap();
+    assert_eq!(overview["bots_version"], 3);
+    assert_eq!(
+        overview["methods_sha"],
+        format!("{:x}", Sha256::digest(methods_body.as_bytes()))
+    );
+    let methods = overview["methods"].as_array().unwrap();
+    assert_eq!(methods.len(), 1);
+    assert_eq!(methods[0]["method_id"], "m-1234abcd");
+    assert_eq!(methods[0]["sources"], json!(["p-a/f-1"]));
+    assert_eq!(methods[0]["evidence"], "pr-9");
+    let projects = overview["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 1);
+    assert_eq!(
+        projects[0],
+        json!({"key": key, "identity": identity, "root": "/repo"})
+    );
+    assert!(
+        !overview
+            .to_string()
+            .contains("Secret project rust observation")
     );
 
-    // Creating a bot from an offer_id works once and rejects duplicate creation with 409.
-    let from_offer = json!({
-        "id": "reviewer",
-        "name": "评审员",
-        "description": "专注代码评审",
-        "provider": "claude",
-        "account": "a1",
-        "model": "sonnet",
-        "persona_text": "严格审查边界。",
-        "offer_id": "offer-123"
-    });
-    assert_eq!(post(&ctx, "/app/bots/save", &from_offer).status, 200);
-    let state_after = parse_body(&request_with(&ctx, "GET", "/app/bots", None, b""));
-    assert_eq!(state_after["created_offers"]["offer-123"], "reviewer");
+    let hits = store::recall_local(&root, &home, "alpha", "rust", 10).unwrap();
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0]["scope"], "method");
+    assert_eq!(hits[0]["date"], "2026-12-20");
+    assert!(hits[0].get("fact_id").is_none());
+    assert_eq!(hits[1]["scope"], "legacy");
+    assert_eq!(hits[1]["date"], "2026-12-10");
+    assert_eq!(hits[1]["fact_id"], "f-00000001");
 
-    let dup_offer = json!({
-        "id": "reviewer-2",
-        "name": "评审员2",
-        "description": "重复使用同一提议",
-        "provider": "claude",
-        "account": "a1",
-        "model": "sonnet",
-        "offer_id": "offer-123"
-    });
-    assert_eq!(post(&ctx, "/app/bots/save", &dup_offer).status, 409);
+    // v3 read paths refuse when the specialist root overlaps the general memory root.
+    fs::write(
+        root.join("settings.json"),
+        json!({"version": 1, "memory": {"root": bots_root, "apps": {}}}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        store::read_memory_overview(&root, &home, "alpha")
+            .unwrap_err()
+            .status,
+        409
+    );
+    assert_eq!(
+        store::recall_local(&root, &home, "alpha", "rust", 10)
+            .unwrap_err()
+            .status,
+        409
+    );
+
+    // v2 recall uses `"private"` scope and overview omits v3-only fields.
+    fs::remove_file(root.join("settings.json")).unwrap();
+    fs::write(
+        root.join("bots.json"),
+        json!({
+            "version": 2,
+            "bots": [{"id": "alpha", "description": "a", "dir": bot_dir}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let v2_overview = store::read_memory_overview(&root, &home, "alpha").unwrap();
+    assert_eq!(v2_overview["bots_version"], 2);
+    assert!(v2_overview.get("methods").is_none() && v2_overview.get("projects").is_none());
+    let v2_hits = store::recall_local(&root, &home, "alpha", "rust", 10).unwrap();
+    assert_eq!(v2_hits.len(), 1);
+    assert_eq!(v2_hits[0]["scope"], "private");
+    assert_eq!(v2_hits[0]["fact_id"], "f-00000001");
 }

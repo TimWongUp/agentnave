@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from agentnave.decision_gemini import GeminiDecisionClient
+from agentnave.decision_gemini import GeminiDecisionClient, GeminiFiles
 from agentnave.decision_model import (
     Answers,
     DecisionClient,
@@ -123,3 +123,10 @@ def resolve_key(provider: DecisionProvider, model: str) -> str | None:
 def client_for_config(config: DecisionModelConfig) -> DecisionClient:
     """Resolve the API key policy for config, then build its client."""
     return new_client(config, resolve_key(config.provider, config.model) or "")
+
+
+def files_for_config(config: DecisionModelConfig) -> GeminiFiles:
+    """The Files API uploader for audio, video and PDF items; only Gemini takes them."""
+    if config.provider != "gemini":
+        raise DecisionError("config_error", "Only the gemini source accepts audio, video and PDF.")
+    return GeminiFiles(resolve_key(config.provider, config.model) or "")

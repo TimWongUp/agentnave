@@ -30,11 +30,14 @@ from agentnave.locks import (
     remove_seats,
 )
 from agentnave.members import read_history_retention_days
+from agentnave.score_tasks import SCORES_DIR, is_pid_alive
+from agentnave.seat_picks import SEAT_PICKS_DIR
 from agentnave.store import BOT_ROOM_HOST
 
 _LOG = logging.getLogger(__name__)
 _CANDIDATE = Path(__file__).with_name("retention-candidate.sql").read_text(encoding="utf-8")
 _INTERVAL = 24 * 60 * 60
+SEAT_PICKS_KEEP_DAYS = 7
 GLOBAL_LOCK = "history-retention.lock"
 
 
@@ -350,74 +353,159 @@ def _cleanup_claimed_empty_workspaces(
     return removed
 
 
+def _score_is_active(status_path: Path) -> bool:
+    if not status_path.is_file() or status_path.is_symlink():
+        return False
+    try:
+        doc: object = json.loads(status_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return False
+    if not isinstance(doc, dict):
+        return False
+    obj = cast(dict[str, object], doc)
+    if obj.get("status") != "running":
+        return False
+    pid = obj.get("pid")
+    return isinstance(pid, int) and not isinstance(pid, bool) and is_pid_alive(pid)
+
+
+# A task's status, results and write-once check metadata expire together (ADR-0149 §4).
+_SCORE_FILE = re.compile(r"(score-[0-9a-f]{12})(?:\.json|\.jsonl|\.checks\.json)")
+
+
+def _sweep_scores(root: Path, now: float, days: int | None, stopped: Callable[[], bool]) -> int:
+    """Delete expired score status, result and check files under data_root/scores (ADR-0046,
+    ADR-0149)."""
+    if days is None:
+        return 0
+    scores_dir = root / SCORES_DIR
+    if not scores_dir.is_dir() or not contained_directory(scores_dir):
+        return 0
+    cutoff = now - days * _INTERVAL
+    groups: dict[str, list[Path]] = {}
+    for entry in sorted(scores_dir.iterdir()):
+        if (match := _SCORE_FILE.fullmatch(entry.name)) is None:
+            continue
+        groups.setdefault(match[1], []).append(entry)
+    removed = 0
+    for score_id, paths in groups.items():
+        if stopped():
+            break
+        try:
+            if _score_is_active(scores_dir / f"{score_id}.json"):
+                continue
+            mtimes: list[float] = []
+            for path in paths:
+                info = path.lstat()
+                if not stat.S_ISREG(info.st_mode):
+                    mtimes = []
+                    break
+                mtimes.append(info.st_mtime)
+            if not mtimes or max(mtimes) >= cutoff:
+                continue
+            for path in paths:
+                path.unlink(missing_ok=True)
+            removed += 1
+        except (FileNotFoundError, OSError):
+            _LOG.exception("History retention skipped score %s", score_id)
+    return removed
+
+
+_DAY_FILE = re.compile(r"\d{4}-\d{2}-\d{2}\.jsonl")
+
+
+def _sweep_seat_picks(root: Path, now: float) -> None:
+    """Delete whole day files of seat picks older than a week, whatever the history retention:
+    they are a pick log, not history (ADR-0150)."""
+    folder = root / SEAT_PICKS_DIR
+    if not folder.is_dir() or not contained_directory(folder):
+        return
+    cutoff = now - SEAT_PICKS_KEEP_DAYS * _INTERVAL
+    for entry in folder.iterdir():
+        if not _DAY_FILE.fullmatch(entry.name):
+            continue
+        try:
+            info = entry.lstat()
+            if stat.S_ISREG(info.st_mode) and info.st_mtime < cutoff:
+                entry.unlink(missing_ok=True)
+        except OSError:
+            _LOG.exception("History retention skipped seat picks %s", entry.name)
+
+
 def cleanup(
     root: Path, *, now: float | None = None, stopped: Callable[[], bool] = lambda: False
 ) -> int:
-    """Delete expired workspaces; lock contention skips this pass, not other services.
+    """Delete expired workspaces, score results and seat picks; lock contention skips this pass.
 
     Each workspace is atomic. Orphan resources expire even when history is kept forever.
     """
     days = read_history_retention_days(root)
-    if not (root / NAME).is_file():
+    has_db = (root / NAME).is_file()
+    has_scores = (root / SCORES_DIR).is_dir() and contained_directory(root / SCORES_DIR)
+    has_picks = (root / SEAT_PICKS_DIR).is_dir()
+    if not has_db and not has_scores and not has_picks:
         return 0
     try:
         guard = lock_file(root / GLOBAL_LOCK, "Another service is cleaning history")
     except ValueError:
         return 0
-    with (
-        guard,
-        closing(
+    current = time.time() if now is None else now
+    with guard:
+        removed = _sweep_scores(root, current, days, stopped)
+        _sweep_seat_picks(root, current)
+        if not has_db or stopped():
+            return removed
+        with closing(
             sqlite3.connect(
                 (root / NAME).resolve().as_uri() + "?mode=rw", uri=True, isolation_level=None
             )
-        ) as connection,
-    ):
-        connection.execute("PRAGMA foreign_keys = ON")
-        connection.execute("PRAGMA synchronous = FULL")
-        connection.execute("PRAGMA journal_size_limit = 8388608")
-        if connection.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
-            return 0
-        current = time.time() if now is None else now
-        _sweep_locks(connection, root, current, stopped)
-        _sweep_directories(connection, root, current, stopped, "seats", remove_seat)
-        _sweep_attachments(connection, root, current, stopped)
-        if stopped():
-            return 0
-        expired_handovers, pruned_empty = _expire_handovers(
-            connection, int((current - 90 * _INTERVAL) * 1000)
-        )
-        _cleanup_mail_workspaces(root, expired_handovers)
-        if days is None:
-            return 0
-        cutoff = int(current * 1000) - days * _INTERVAL * 1000
-        _cleanup_mail_workspaces(
-            root, pruned_empty, older_than=datetime.fromtimestamp(cutoff / 1000, tz=UTC)
-        )
-        seen: set[str] = set()
-        removed = 0
-        for (anchor,) in connection.execute("SELECT id FROM conversations ORDER BY id").fetchall():
+        ) as connection:
+            connection.execute("PRAGMA foreign_keys = ON")
+            connection.execute("PRAGMA synchronous = FULL")
+            connection.execute("PRAGMA journal_size_limit = 8388608")
+            if connection.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+                return removed
+            _sweep_locks(connection, root, current, stopped)
+            _sweep_directories(connection, root, current, stopped, "seats", remove_seat)
+            _sweep_attachments(connection, root, current, stopped)
             if stopped():
-                break
-            if anchor in seen:
-                continue
-            try:
-                ids = _workspace_ids(connection, anchor)
-                seen.update(ids)
-                if (
-                    ids
-                    and _eligible(connection, ids, cutoff)
-                    and _remove(connection, root, ids, cutoff)
-                ):
-                    removed += 1
-            except Exception:
-                # A single damaged workspace must not prevent healthy workspaces expiring.
-                # _remove rolls back its transaction and releases its locks before this log.
-                _LOG.exception("History retention skipped workspace anchored by %s", anchor)
-        if not stopped():
-            claimed_ws = _cleanup_claimed_empty_workspaces(connection, cutoff, stopped)
-            removed += len(claimed_ws)
-            _cleanup_mail_workspaces(root, claimed_ws)
-        return removed
+                return removed
+            expired_handovers, pruned_empty = _expire_handovers(
+                connection, int((current - 90 * _INTERVAL) * 1000)
+            )
+            _cleanup_mail_workspaces(root, expired_handovers)
+            if days is None:
+                return removed
+            cutoff = int(current * 1000) - days * _INTERVAL * 1000
+            _cleanup_mail_workspaces(
+                root, pruned_empty, older_than=datetime.fromtimestamp(cutoff / 1000, tz=UTC)
+            )
+            seen: set[str] = set()
+            for (anchor,) in connection.execute(
+                "SELECT id FROM conversations ORDER BY id"
+            ).fetchall():
+                if stopped():
+                    break
+                if anchor in seen:
+                    continue
+                try:
+                    ids = _workspace_ids(connection, anchor)
+                    seen.update(ids)
+                    if (
+                        ids
+                        and _eligible(connection, ids, cutoff)
+                        and _remove(connection, root, ids, cutoff)
+                    ):
+                        removed += 1
+                except Exception:
+                    # A single damaged workspace must not prevent healthy workspaces expiring.
+                    # _remove rolls back its transaction and releases its locks before this log.
+                    _LOG.exception("History retention skipped workspace anchored by %s", anchor)
+            if not stopped():
+                claimed_ws = _cleanup_claimed_empty_workspaces(connection, cutoff, stopped)
+                removed += len(claimed_ws)
+                _cleanup_mail_workspaces(root, claimed_ws)
+            return removed
 
 
 def _cleanup_mail_workspaces(

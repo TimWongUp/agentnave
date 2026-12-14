@@ -1,0 +1,248 @@
+"use strict";
+{
+  const { h, $, L, load, post } = AN;
+  const root = $("memory-settings");
+
+  let memoryData = null;
+  let busy = false;
+  let loadSeq = 0;
+
+  function say(text, bad = false) {
+    const notice = $("notice");
+    if (!notice) return;
+    notice.textContent = text;
+    notice.classList.toggle("error", bad);
+  }
+
+  function currentApps() {
+    const apps = memoryData?.apps;
+    return apps && typeof apps === "object" ? { ...apps } : {};
+  }
+
+  async function saveApps(nextApps) {
+    if (busy || !memoryData || memoryData.error) return false;
+    busy = true;
+    render();
+    try {
+      const saveRes = await post("/app/settings", {
+        version: 1,
+        memory: {
+          root: memoryData.configured_root ?? null,
+          apps: nextApps,
+        },
+      });
+      const fresh = await load("/app/memory").catch(() => null);
+      if (fresh) {
+        memoryData = fresh;
+      } else {
+        memoryData = { ...memoryData, apps: nextApps, memory_error: null };
+      }
+      if (Array.isArray(saveRes?.failures) && saveRes.failures.length > 0) {
+        const first = saveRes.failures[0];
+        say(
+          first?.error || L("已保存，但部分宿主规则或权限同步失败", "Saved, but some host updates failed"),
+          true,
+        );
+      } else {
+        say(L("已保存", "Saved"));
+      }
+      return true;
+    } catch (err) {
+      say(err.message || L("保存失败", "Failed to save"), true);
+      return false;
+    } finally {
+      busy = false;
+      render();
+    }
+  }
+
+  async function pickAndRelocate() {
+    if (busy || !memoryData || memoryData.error) return;
+    busy = true;
+    render();
+    try {
+      const picked = await post("/app/memory/pick", {});
+      const target = typeof picked?.path === "string" ? picked.path : "";
+      if (!target) return;
+      const res = await post("/app/memory/relocate", { target });
+      const fresh = await load("/app/memory").catch(() => null);
+      if (fresh) memoryData = fresh;
+      if (Array.isArray(res?.failures) && res.failures.length > 0) {
+        const first = res.failures[0];
+        say(
+          L("已迁移到新目录，部分宿主同步失败：", "Relocated, some host updates failed: ")
+            + (first?.error || ""),
+          true,
+        );
+      } else {
+        say(L("已迁移到新目录，原目录已保留", "Relocated to new folder; original kept"));
+      }
+    } catch (err) {
+      say(err.message || L("迁移目录失败", "Failed to relocate folder"), true);
+    } finally {
+      busy = false;
+      render();
+    }
+  }
+
+  // The specialist root moves through the tray's guarded switch: the new folder must be empty,
+  // the old one is kept, and old app versions stop writing once it is done.
+  async function pickAndSwitchSpecialists() {
+    if (busy || !memoryData || memoryData.error) return;
+    busy = true;
+    render();
+    try {
+      const picked = await post("/app/memory/pick", {});
+      const target = typeof picked?.path === "string" ? picked.path : "";
+      if (!target) return;
+      await post("/app/bots/root", { target });
+      const fresh = await load("/app/memory").catch(() => null);
+      if (fresh) memoryData = fresh;
+      say(L("专业员工已迁移到新目录，原目录已保留", "Specialists moved to the new folder; original kept"));
+    } catch (err) {
+      say(err.message || L("迁移目录失败", "Failed to relocate folder"), true);
+    } finally {
+      busy = false;
+      render();
+    }
+  }
+
+  function renderRootRow({ id, label, path, disabled, onPick }) {
+    const relocateBtn = h("button", {
+      id: `${id}-relocate`,
+      type: "button",
+      disabled,
+      "aria-label": `${label} · ${L("更换目录", "Relocate")}`,
+    }, L("更换目录", "Relocate"));
+    relocateBtn.addEventListener("click", () => void onPick());
+
+    return h("div.s-row", {},
+      h("span.s-label", { id: `${id}-root-label` }, label),
+      h("div.memory-root-control", {},
+        h("code.s-value.is-mono.memory-root-path", { id: `${id}-root-path`, title: path }, path || "—"),
+        relocateBtn,
+      ),
+    );
+  }
+
+  function renderRootRows(disabled) {
+    const memoryPath = typeof memoryData?.root === "string" ? memoryData.root : "";
+    const botsPath = typeof memoryData?.bots_root === "string" ? memoryData.bots_root : "";
+    const botsBlocked = Boolean(memoryData?.bots_migration || memoryData?.bots_error);
+    return [
+      renderRootRow({
+        id: "memory",
+        label: L("通用记忆", "General memory"),
+        path: memoryPath,
+        disabled,
+        onPick: pickAndRelocate,
+      }),
+      renderRootRow({
+        id: "specialist",
+        label: L("专业员工", "Specialists"),
+        path: botsPath,
+        disabled: disabled || botsBlocked,
+        onPick: pickAndSwitchSpecialists,
+      }),
+    ];
+  }
+
+  function renderSpecialistNotes() {
+    const notes = [];
+    const blocked = memoryData?.bots_migration || memoryData?.bots_error;
+    if (typeof blocked === "string" && blocked) notes.push(blocked);
+    else if (Number.isInteger(memoryData?.bots_version) && memoryData.bots_version < 3) {
+      notes.push(L(
+        "专业员工配置仍是旧格式，旧版应用可继续使用；保存员工或更换目录时由托盘完成升级，之后旧版不能再写入员工经验",
+        "Specialist settings still use the old format, which older app versions can keep using. Saving a specialist or changing the folder upgrades it here in the tray; older versions can no longer write specialist experience afterwards.",
+      ));
+    }
+    return notes.map((text) =>
+      h("div.s-alert.is-warn.specialist-root-note", {}, h("div.s-alert-body", {}, text)));
+  }
+
+  function renderBossRows(disabled) {
+    const bosses = Array.isArray(memoryData?.bosses) ? memoryData.bosses : [];
+    if (!bosses.length) {
+      return [
+        h("div.s-row", {},
+          h("span.s-muted", {}, L("暂无已接入的 boss", "No connected bosses")),
+        ),
+      ];
+    }
+    return bosses.map((boss) => {
+      const labels = Array.isArray(boss.labels) ? boss.labels : [];
+      const keys = Array.isArray(boss.keys) ? boss.keys : [];
+      const labelText = labels.join(L("、", ", "));
+      const tile = AN.hostTile ? AN.hostTile(boss.mark, labels[0] || "") : null;
+      const input = h("input.switch-input", {
+        type: "checkbox",
+        checked: Boolean(boss.enabled),
+        disabled,
+        "aria-label": labelText,
+      });
+      input.checked = Boolean(boss.enabled);
+      input.addEventListener("change", () => {
+        const nextApps = currentApps();
+        const checked = Boolean(input.checked);
+        for (const key of keys) {
+          nextApps[key] = checked;
+        }
+        void saveApps(nextApps);
+      });
+      return h("div.s-row.memory-boss-row", {},
+        h("span.s-label.memory-boss-label", {}, tile, h("span", {}, labelText)),
+        input,
+      );
+    });
+  }
+
+  function renderLegacyCleanWarnings() {
+    const warnings = Array.isArray(memoryData?.legacy_clean_permissions)
+      ? memoryData.legacy_clean_permissions
+      : [];
+    if (!warnings.length) return [];
+    return warnings.map((item) =>
+      h("div.s-alert.is-warn.memory-legacy-perm", { "data-account": item.account_id },
+        h("div.s-alert-body", {}, item.message || "")));
+  }
+
+  function render() {
+    if (!root || !memoryData) return;
+    const disabled = busy || Boolean(memoryData.error);
+    root.replaceChildren(
+      ...renderLegacyCleanWarnings(),
+      ...renderSpecialistNotes(),
+      h("div.s-group", {},
+        h("div.s-card", {}, ...renderRootRows(disabled)),
+      ),
+      h("div.s-group", {},
+        h("h2.s-title", {}, L("接入的 boss", "Connected bosses")),
+        h("div.s-card", {}, ...renderBossRows(disabled)),
+      ),
+    );
+  }
+
+  async function refresh() {
+    if (!root || busy) return;
+    const seq = ++loadSeq;
+    try {
+      const res = await load("/app/memory");
+      if (seq !== loadSeq) return;
+      memoryData = res;
+      const memErr = memoryData?.error || memoryData?.memory_error;
+      if (memErr) say(memErr, true);
+      render();
+    } catch (err) {
+      if (seq !== loadSeq) return;
+      say(err.message || L("无法读取记忆设置", "Failed to load memory settings"), true);
+    }
+  }
+
+  const visible = () => !$("pane-memory")?.hidden && !document.hidden;
+  document.addEventListener("visibilitychange", () => visible() && refresh());
+  addEventListener("focus", () => visible() && refresh());
+  addEventListener("hashchange", () => visible() && refresh());
+  window.AgentNaveMemorySettings = { load: refresh };
+  if (!$("pane-memory")?.hidden) void refresh();
+}

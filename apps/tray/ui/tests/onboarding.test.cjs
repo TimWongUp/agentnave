@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const vm = require("node:vm");
+const { createPage, settle } = require("./helpers/dom.cjs");
 
 const context = vm.createContext({ window: {}, document: {} });
 context.window.addEventListener = () => {};
@@ -108,4 +109,45 @@ test("the collaboration step picks splitting work when nothing is on, else what 
   assert.deepEqual(step({ preset: "split", apps: { codex: "custom" } }), { picked: "custom", keep: "custom", locked: false });
   const none = { service: { installed: true }, hosts: [host("codex", "available")] };
   assert.equal(evaluate(everything({ hosts: none }))[2].locked, true);
+});
+
+test("onboarding summary step offers direct specialist creation on fresh install and live count once created", async () => {
+  async function openSummary(bots) {
+    const page = createPage({
+      "/app/status": { service: { state: "done" } },
+      "/app/hosts": { service: { installed: true }, hosts: [host("claude", "connected")] },
+      "/settings/members": employees("claude"),
+      "/app/orchestration": { document: { version: 1, preset: "split" }, bosses: [boss("claude")] },
+      "/app/preferences": { preferences: { onboarding: { state: "active" } } },
+      "/app/bots": { bots, bots_error: null },
+    });
+    page.context.location.search = "";
+    page.context.location.pathname = "/chat/";
+    page.context.location.hash = "";
+    page.context.history = { state: null, replaceState() {} };
+    page.context.addEventListener = page.context.window.addEventListener;
+    page.context.setInterval = () => 1;
+    page.context.clearInterval = () => {};
+    page.document.body.constructor.prototype.contains ||= () => false;
+    page.context.AN.isHidden = () => false;
+    page.context.AN.installService = async () => {};
+    page.context.AN.providerHealth = { names: { claude: "Claude Code" }, rows: () => [] };
+    page.context.AN.hostTile = () => "";
+    page.load("settings-state.js");
+    page.load("onboarding-steps.js");
+    page.load("onboarding.js");
+    await settle();
+    await settle();
+    return page;
+  }
+
+  const freshPage = await openSummary([]);
+  const freshLink = freshPage.document.body.querySelector('dialog.ob a.ob-link[href*="#bots"]');
+  assert.ok(freshLink);
+  assert.equal(freshLink.textContent, "新建专业员工 ›");
+
+  const withOne = await openSummary([{ id: "steward", name: "总管" }, { id: "video", name: "视频师" }]);
+  const existingLink = withOne.document.body.querySelector('dialog.ob a.ob-link[href*="#bots"]');
+  assert.ok(existingLink);
+  assert.equal(existingLink.textContent, "已建 1 位 · 管理 ›");
 });

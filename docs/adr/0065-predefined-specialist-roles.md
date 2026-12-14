@@ -1,7 +1,8 @@
 # ADR-0065：预置专项角色、独立开关与同难度兜底
 
-- 状态：已接受
+- 状态：部分修订
 - 日期：2026-11-07
+- 已启用专项全部顺位不可用时的同难度通用工位回退改由服务按 `fallback_group` 自动执行，见 [ADR-0151](0151-offload-deterministic-orchestration-rules-to-backend.md)。
 - 扩展 ADR-0037、ADR-0038、ADR-0052；CLI 共用模型池与普通任务目录边界继续遵循 ADR-0063。
 - 「不跨难度」的适用范围由 [ADR-0068](0068-rules-hold-authorization-skill-holds-method.md) 修订：只约束兜底，失败后的重新定档不在此列。
 - 专项清单、界面工位沿用 Worker 同档、专项两档的呈现方式由 [ADR-0069](0069-interface-seat-as-specialist-and-single-model-specialists.md) 修订：界面实现不再沿用，专项默认一个模型两档共用。

@@ -8,6 +8,7 @@ mod dispatch;
 mod faults;
 mod hermes_yaml;
 mod meeting_skill;
+mod memory_permissions;
 mod reload_guidance;
 mod t3_antigravity;
 mod t3_seats;
@@ -69,7 +70,7 @@ fn launcher_in(tools: &Path) -> PathBuf {
     }
 }
 /// A fake CLI under the name this platform looks for; only POSIX tests ever run its script.
-fn executable_file(path: &Path, text: &str) {
+pub(crate) fn executable_file(path: &Path, text: &str) {
     let launcher = path.ends_with("agentnave/bin/agentnave-mcp");
     let path = &if !cfg!(windows) {
         path.to_owned()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from itertools import chain
 from typing import TYPE_CHECKING, Literal, cast
@@ -10,6 +11,7 @@ from agentnave.transport.artifacts import artifact_row
 from agentnave.transport.packer import DEFAULT_TOKENS, Body, Snapshots, describe, measure, pack
 from agentnave.transport.references import check_version, extract, parse_reference
 from agentnave.transport.search import search_sources
+from agentnave.transport.sections import estimate_tokens
 
 if TYPE_CHECKING:
     from agentnave.conversations import Conversations
@@ -48,43 +50,48 @@ def reading_scope(conversations: Conversations, session: str | None) -> set[str]
 
 def _allowed(
     conversations: Conversations, args: HistoryQuery
-) -> tuple[dict[str, str | None], set[str], list[str]]:
-    owners = conversations.db.conversation_workspaces()
+) -> tuple[dict[str, tuple[bool, str | None]], set[str], list[str]]:
     scope = reading_scope(conversations, args.manager_session_id)
     own = conversations.reading_workspace(args.manager_session_id)
     if args.scope == "workspace" and own is None:
         raise ValueError("Workspace history requires a known manager_session_id")
     if args.conversation_id is None:
-        return owners, scope, sorted(key for key, owner in owners.items() if owner in scope)
+        if args.refs is not None:
+            return {}, scope, []
+        return {}, scope, conversations.db.conversations_in_workspaces(scope)
     key = args.conversation_id
-    if key not in owners:
+    exists, owner = conversations.db.conversation_workspace(key)
+    if not exists:
         raise ValueError("Unknown or inaccessible conversation_id")
-    if owners[key] not in scope:
-        if args.scope == "conversation" and own is None and owners[key] is None:
-            return owners, scope, [key]
-        if own is None and owners[key] is not None:
+    if owner not in scope:
+        if args.scope == "conversation" and own is None and owner is None:
+            return {key: (True, None)}, scope, [key]
+        if own is None and owner is not None:
             raise ValueError("This conversation belongs to a workspace; pass manager_session_id")
         raise ValueError("Unknown or inaccessible conversation_id")
-    return owners, scope, [key]
+    return {key: (True, owner)}, scope, [key]
 
 
 def _references(
     conversations: Conversations,
     args: HistoryQuery,
-    owners: dict[str, str | None],
+    owners: dict[str, tuple[bool, str | None]],
     scope: set[str],
 ) -> list[dict[str, object]]:
     results: list[dict[str, object]] = []
+    seen = dict(owners)
     for value in args.refs or []:
         ref = parse_reference(value)
         key = ref.conversation_id
         if args.conversation_id is not None and key != args.conversation_id:
             raise ValueError("Reference is outside the requested conversation")
-        if key not in owners or (
-            owners[key] not in scope
-            and not (owners[key] is None and key == args.conversation_id and not scope)
+        if key not in seen:
+            seen[key] = conversations.db.conversation_workspace(key)
+        exists, owner = seen[key]
+        if not exists or (
+            owner not in scope and not (owner is None and key == args.conversation_id and not scope)
         ):
-            if not scope and key in owners and owners[key] is not None:
+            if not scope and exists and owner is not None:
                 raise ValueError(
                     "This conversation belongs to a workspace; pass manager_session_id"
                 )
@@ -111,6 +118,48 @@ def _references(
     return results
 
 
+# Text tokens per ref piece; with its metadata a piece always fits one cursor page.
+_PIECE_TOKENS = DEFAULT_TOKENS // 2
+
+
+def _text_tokens(text: str) -> int:
+    return estimate_tokens(json.dumps(text, ensure_ascii=False)[1:-1]) + 1
+
+
+def _ref_pieces(item: dict[str, object]) -> list[dict[str, object]]:
+    """One ref, or its text in consecutive line-aligned pieces that join back to it exactly.
+    A single line longer than a piece is cut by characters and keeps its line number."""
+    text = cast(str, item["text"])
+    if _text_tokens(text) <= _PIECE_TOKENS:
+        return [item]
+    spans: list[tuple[int, int, str]] = []
+    line = cast(int, item["line_start"]) or 1
+    buffer: list[str] = []
+    buffer_first, buffer_tokens = line, 0
+    for raw in text.splitlines(keepends=True):
+        cost = _text_tokens(raw)
+        if buffer and buffer_tokens + cost > _PIECE_TOKENS:
+            spans.append((buffer_first, line - 1, "".join(buffer)))
+            buffer, buffer_first, buffer_tokens = [], line, 0
+        if cost > _PIECE_TOKENS:
+            # At most 1.5 tokens per character (CJK or an escaped control character).
+            width = _PIECE_TOKENS * 2 // 3
+            spans.extend((line, line, raw[at : at + width]) for at in range(0, len(raw), width))
+            buffer_first = line + 1
+        else:
+            buffer.append(raw)
+            buffer_tokens += cost
+        line += 1
+    if buffer:
+        spans.append((buffer_first, line - 1, "".join(buffer)))
+    return [
+        item
+        | {"line_start": first, "line_end": last, "text": piece, "part": number}
+        | {"parts": len(spans)}
+        for number, (first, last, piece) in enumerate(spans, 1)
+    ]
+
+
 def query_history(
     conversations: Conversations,
     args: HistoryQuery,
@@ -119,7 +168,16 @@ def query_history(
 ) -> dict[str, object]:
     owners, scope, ids = _allowed(conversations, args)
     if args.refs is not None:
-        return {"items": _references(conversations, args, owners, scope)}
+        items = _references(conversations, args, owners, scope)
+        if measure(items)[1] <= DEFAULT_TOKENS:
+            return {"items": items}
+        # Never cut text: split oversized refs into consecutive pieces and page them.
+        pieces = [piece for item in items for piece in _ref_pieces(item)]
+        first, cursor = snapshots.page(owner, snapshots.put(owner, pieces))
+        return {
+            "items": first,
+            **({"cursor": cursor, "cursor_lifetime": "process"} if cursor else {}),
+        }
     sources = (
         source
         for source in chain.from_iterable(conversations.db.public_sources(key) for key in ids)

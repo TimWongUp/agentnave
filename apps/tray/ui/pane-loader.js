@@ -8,8 +8,8 @@
 {
   const { h, L, art } = AN;
   const CONTENT = {
-    general: "general-main", hosts: "host-cards", members: "cli-cards", bots: "bots-settings", orchestration: "rule-files",
-    avatars: "avatar-settings", voice: "voice-settings", storage: "storage-settings", advanced: "skill-list",
+    general: "general-main", hosts: "host-cards", members: "cli-cards", bots: "bots-settings", memory: "memory-settings", orchestration: "rule-files",
+    scorer: "scorer-settings", avatars: "avatar-settings", voice: "voice-settings", storage: "storage-settings", advanced: "skill-list",
   };
   const CHARACTER = "deepseek";
   // The walk frames come apart into layers; the tail sits behind the body, the rest in front.

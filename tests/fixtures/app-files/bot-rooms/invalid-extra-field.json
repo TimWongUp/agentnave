@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "rooms": [
+    {
+      "id": "daily",
+      "kind": "direct",
+      "title": "日常问答",
+      "bots": [
+        "editor"
+      ],
+      "readonly": true
+    }
+  ]
+}

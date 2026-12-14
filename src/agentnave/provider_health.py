@@ -13,6 +13,7 @@ from agentnave import accounts
 from agentnave.background_tasks import BACKGROUND_TASKS_PENDING
 from agentnave.locks import lock_file, release_and_remove
 from agentnave.models import InvocationResult, InvocationStatus
+from agentnave.read_snapshot import read_utf8, shared
 from agentnave.store import write_file
 
 type Code = Literal["auth", "billing", "quota"]
@@ -73,9 +74,10 @@ def _root(root: Path | None) -> Path:
     return root if root is not None else data_root()
 
 
-def _read(path: Path) -> dict[str, Any] | None:
+def _read(path: Path, *, snapshot: bool = False) -> dict[str, Any] | None:
+    """snapshot: share the read within a selection request; writers under the lock read fresh."""
     try:
-        document = json.loads(path.read_text(encoding="utf-8"))
+        document = json.loads(shared(path, read_utf8) if snapshot else read_utf8(path))
         return cast(dict[str, Any], document) if isinstance(document, dict) else None
     except (OSError, ValueError):
         return None
@@ -156,7 +158,7 @@ def _active(document: dict[str, Any] | None, now: datetime) -> dict[Key, Health]
 
 
 def active(root: Path | None = None) -> dict[Key, Health]:
-    return _active(_read(_root(root) / "provider-health.json"), datetime.now(UTC))
+    return _active(_read(_root(root) / "provider-health.json", snapshot=True), datetime.now(UTC))
 
 
 def matching(
@@ -209,11 +211,87 @@ QUOTA_RESUME_HINT = (
     "(see agentnave-manager references/models.md); otherwise hand the work over to another CLI."
 )
 
+_MAX_SAME_CLI_ALTERNATIVES = 6
 
-def blocker_hint(code: str) -> str:
+
+def same_cli_alternatives(
+    root: Path | None,
+    provider: str,
+    account: str | None,
+    blocked_model: str | None = None,
+    *,
+    health: Mapping[Key, Health] | None = None,
+) -> list[str]:
+    """Configured models of the same CLI/account not cooling down or quota-blocked (ADR-0151 §4)."""
+    from agentnave import quota_snapshot
+    from agentnave.member_policy import cli_confirmed, model_pool, saved_as
+    from agentnave.members import MemberFileError, read_members
+
+    try:
+        document = read_members()
+    except MemberFileError:
+        return []
+    if document is None:
+        return []
+    provider_name = cast(Any, provider)
+    cli = document.clis.get(provider_name)
+    if cli is None or not cli_confirmed(document, provider_name):
+        return []
+    selection = document.modes.get("task", {}).get(provider_name) or document.modes.get(
+        "discussion", {}
+    ).get(provider_name)
+    pool = model_pool(cli, selection)
+    candidates: list[tuple[str, str | None]] = []
+    for candidate, cfg in cli.models.items():
+        if pool is not None and saved_as(provider, candidate, pool) is None:
+            continue
+        effort = cfg.effort if "effort" in cfg.model_fields_set and cfg.effort else None
+        candidates.append((candidate, effort))
+    if pool:
+        seen = {name for name, _ in candidates}
+        for candidate in pool:
+            if candidate not in seen and saved_as(provider, candidate, seen) is None:
+                candidates.append((candidate, None))
+                seen.add(candidate)
+    if not candidates:
+        return []
+    base = _root(root)
+    active_health = health if health is not None else active(base)
+    if matching(active_health, provider, None, account) is not None:
+        return []
+    blocked_group = quota_group(provider, blocked_model) if blocked_model else None
+    found: list[str] = []
+    for candidate, effort in candidates:
+        if candidate == blocked_model:
+            continue
+        if blocked_group is not None and quota_group(provider, candidate) == blocked_group:
+            continue
+        if matching(active_health, provider, candidate, account) is not None:
+            continue
+        if quota_snapshot.blocking(base, provider, account, candidate) is not None:
+            continue
+        found.append(f"{candidate} (effort={effort})" if effort else candidate)
+        if len(found) >= _MAX_SAME_CLI_ALTERNATIVES:
+            break
+    return found
+
+
+def blocker_hint(
+    code: str,
+    *,
+    root: Path | None = None,
+    provider: str | None = None,
+    account: str | None = None,
+    model: str | None = None,
+) -> str:
     """The quota hint for a blocker known only by its code, with a leading space; else empty."""
     if classify(InvocationStatus.BLOCKED, code, None, [code]) == "quota":
-        return " " + QUOTA_RESUME_HINT
+        hint = " " + QUOTA_RESUME_HINT
+        if provider is not None:
+            alts = same_cli_alternatives(root, provider, account, model)
+            if alts:
+                hint += f" Same-CLI alternatives: {', '.join(alts)}."
+        return hint
     return ""
 
 
@@ -224,6 +302,9 @@ def reason(
     *,
     resume: bool = False,
     account: str | None = None,
+    root: Path | None = None,
+    health_map: Mapping[Key, Health] | None = None,
+    blocked_model: str | None = None,
 ) -> str:
     target = (
         f"{provider} CLI"
@@ -232,14 +313,23 @@ def reason(
     )
     duration = f"until {health['until']}" if health["until"] else "until cleared"
     # 续接的是原生会话：换 CLI 会丢上下文，所以不指向 list_members 的跨 CLI replacement。
-    next_step = (
-        "To keep this thread's context, resume the same session_id with provider_options.model "
-        "set to another model of this CLI that is not cooling down (models in the same quota "
-        "group cool down together; see agentnave-manager references/models.md); if none is "
-        "available, hand the work over to another CLI. "
-        if resume
-        else "See list_members for a replacement. "
-    )
+    if resume:
+        alts = (
+            same_cli_alternatives(
+                root, provider, account, blocked_model or model, health=health_map
+            )
+            if health["code"] == "quota" and (root is not None or health_map is not None)
+            else []
+        )
+        alt_note = f" Same-CLI alternatives: {', '.join(alts)}." if alts else ""
+        next_step = (
+            "To keep this thread's context, resume the same session_id with provider_options.model "
+            "set to another model of this CLI that is not cooling down (models in the same quota "
+            f"group cool down together; see agentnave-manager references/models.md).{alt_note} "
+            "If none is available, hand the work over to another CLI. "
+        )
+    else:
+        next_step = "See list_members for a replacement. "
     return (
         f"{target} recently reported {health['code']}; cooling down {duration}. "
         f"{next_step}The user can clear it in App, or ask you to call clear_provider_cooldown."
@@ -258,7 +348,18 @@ def check(
     health = active(root)
     for provider, account, model in targets:
         if match := matching(health, provider, model, account):
-            raise ValueError(reason(provider, match[1], match[0], resume=resume, account=account))
+            raise ValueError(
+                reason(
+                    provider,
+                    match[1],
+                    match[0],
+                    resume=resume,
+                    account=account,
+                    root=root,
+                    health_map=health,
+                    blocked_model=model,
+                )
+            )
 
 
 def record(
@@ -308,6 +409,86 @@ def clear(
             for target in dict.fromkeys((account, original))
         ]
     )
+
+
+# When clear_provider_cooldown last ran for an account: snapshot blocks the tray checked before it
+# are ignored (ADR-0150). Kept under the top-level "quota_cleared" as provider -> account ("" for
+# the default) -> model ("" for all of them) -> time.
+_CLEARED = "quota_cleared"
+_CLEARED_KEPT = timedelta(days=31)
+
+
+def quota_cleared(
+    root: Path | None, provider: str, account: str | None, model: str | None
+) -> datetime | None:
+    """The latest clear that covers this account's model, if one was recorded."""
+    document = _read(_root(root) / "provider-health.json", snapshot=True)
+    table = document.get(_CLEARED) if document is not None else None
+    levels = cast(dict[str, Any], table).get(provider) if isinstance(table, dict) else None
+    level = cast(dict[str, Any], levels).get(account or "") if isinstance(levels, dict) else None
+    if not isinstance(level, dict):
+        return None
+    level = cast(dict[str, Any], level)
+    found: list[datetime] = []
+    for key in ("", model) if model else ("",):
+        raw = level.get(key)
+        if not isinstance(raw, str):
+            continue
+        try:
+            moment = datetime.fromisoformat(raw)
+        except ValueError:
+            continue
+        if moment.tzinfo is not None:
+            found.append(moment)
+    return max(found) if found else None
+
+
+def mark_quota_cleared(
+    root: Path | None, provider: str, model: str | None = None, *, account: str | None = None
+) -> bool:
+    """Record a clear of this account's quota (its original's for a clean one); False when the
+    health file could not be written."""
+    owner = accounts.quota_account(provider, account)
+    base = _root(root)
+    path = base / "provider-health.json"
+    lock_path = base / "locks" / "provider-health.lock"
+    try:
+        lock_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        handle = lock_file(lock_path, "Provider health is busy")
+    except (OSError, ValueError):
+        return False
+    try:
+        document = _read(path)
+        if document is None:
+            if path.exists():
+                return False
+            document = cast(dict[str, Any], {"version": 1, "providers": {}})
+        if type(document.get("version")) is not int or document["version"] != 1:
+            return False
+        now = datetime.now(UTC)
+        raw = document.get(_CLEARED)
+        table = cast(dict[str, Any], raw) if isinstance(raw, dict) else {}
+        kept: dict[str, Any] = {}
+        for name, levels in table.items():
+            if not isinstance(levels, dict):
+                continue
+            for key, level in cast(dict[str, Any], levels).items():
+                if not isinstance(level, dict):
+                    continue
+                for target, at in cast(dict[str, Any], level).items():
+                    with suppress(TypeError, ValueError):
+                        if now - datetime.fromisoformat(at) < _CLEARED_KEPT:
+                            kept.setdefault(name, {}).setdefault(key, {})[target] = at
+        stamp = now.isoformat().replace("+00:00", "Z")
+        kept.setdefault(provider, {}).setdefault(owner or "", {})[model or ""] = stamp
+        document[_CLEARED] = kept
+        write_file(path, json.dumps(document).encode())
+        return True
+    except OSError:
+        return False
+    finally:
+        with suppress(OSError):
+            release_and_remove(handle, lock_path)
 
 
 def _update(

@@ -1,12 +1,14 @@
 //! Subscription quota as each CLI's own read-only query reports it, or for Grok the billing read
 //! its CLI makes with the sign-in it keeps (ADR-0145). The answers go to the page that asked and
-//! nowhere else: only each period's estimated quota is kept (see `period`), never the log.
+//! to the data root's `quota.json`, which the service reads to skip spent accounts (ADR-0150):
+//! only each period's estimated quota is kept (see `period`), never the log.
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -19,6 +21,7 @@ const SESSION_MINUTES: i64 = 5 * 60;
 const DAY_MINUTES: i64 = 24 * 60;
 const WEEK_MINUTES: i64 = 7 * DAY_MINUTES;
 const MONTH_MINUTES: i64 = 30 * DAY_MINUTES;
+const SNAPSHOT: &str = "quota.json";
 
 /// One account of one CLI: `account` is "default" or a named account's id. `dir` is a named
 /// Claude account's folder, or Grok's home. `spends` are the Claude folders whose sessions spend
@@ -141,20 +144,24 @@ pub(super) fn report(force: bool) -> Value {
                     let _settled = Settled(key(&target));
                     let answer = query(&target).map(|groups| with_period(&target, groups));
                     let mut cache = CACHE.lock().unwrap_or_else(|poison| poison.into_inner());
-                    if let Some(entry) = cache.get_mut(&key(&target)) {
-                        *entry = match answer {
-                            Ok(groups) => Entry {
-                                checked_at: now_ms(),
-                                groups,
-                                ..Entry::default()
-                            },
-                            Err(error) => Entry {
-                                checked_at: now_ms(),
-                                error: Some(error),
-                                ..Entry::default()
-                            },
-                        };
-                    }
+                    let Some(entry) = cache.get_mut(&key(&target)) else {
+                        return;
+                    };
+                    *entry = match answer {
+                        Ok(groups) => Entry {
+                            checked_at: now_ms(),
+                            groups,
+                            ..Entry::default()
+                        },
+                        Err(error) => Entry {
+                            checked_at: now_ms(),
+                            error: Some(error),
+                            ..Entry::default()
+                        },
+                    };
+                    let pending = snapshot_of(&cache);
+                    drop(cache);
+                    save_snapshot(pending);
                 });
                 if started.is_err() {
                     entry.running = false;
@@ -201,14 +208,112 @@ impl Drop for Settled {
             return;
         }
         let mut cache = CACHE.lock().unwrap_or_else(|poison| poison.into_inner());
-        if let Some(entry) = cache.get_mut(&self.0) {
-            *entry = Entry {
-                checked_at: now_ms(),
-                error: Some("查询出错".to_owned()),
-                ..Entry::default()
-            };
-        }
+        let Some(entry) = cache.get_mut(&self.0) else {
+            return;
+        };
+        *entry = Entry {
+            checked_at: now_ms(),
+            error: Some("查询出错".to_owned()),
+            ..Entry::default()
+        };
+        let pending = snapshot_of(&cache);
+        drop(cache);
+        save_snapshot(pending);
     }
+}
+
+/// Numbers each snapshot in the order the cache changed; taken under the cache lock.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+/// The newest generation written, held while writing so an older snapshot never lands last.
+static WRITTEN: Mutex<u64> = Mutex::new(0);
+
+/// Every account's latest answer, numbered; built under the cache lock, written after it.
+fn snapshot_of(cache: &BTreeMap<String, Entry>) -> (u64, Value) {
+    let answered = cache.iter().filter_map(|(name, entry)| {
+        let (provider, account) = name.split_once(':')?;
+        (entry.error.is_none() && entry.checked_at > 0 && !entry.groups.is_empty()).then_some((
+            provider,
+            account,
+            entry.checked_at,
+            entry.groups.as_slice(),
+        ))
+    });
+    (
+        GENERATION.fetch_add(1, Ordering::SeqCst) + 1,
+        snapshot(answered),
+    )
+}
+
+/// Replaces `quota.json` unless a newer snapshot was already written. Preview builds leave the
+/// data root alone.
+fn save_snapshot((generation, document): (u64, Value)) {
+    if crate::PREVIEW {
+        return;
+    }
+    let mut written = WRITTEN.lock().unwrap_or_else(|poison| poison.into_inner());
+    if generation <= *written {
+        return;
+    }
+    *written = generation;
+    if let Err(error) = write_snapshot(&crate::data_files::data_root(), &document) {
+        eprintln!("agentnave: quota snapshot: {error}");
+    }
+}
+
+pub(super) fn write_snapshot(root: &Path, document: &Value) -> Result<(), String> {
+    crate::data_files::write_atomic(root, SNAPSHOT, document)
+}
+
+/// The snapshot the service reads (ADR-0150): `(provider, account, checked_at, groups)` per
+/// answered account, the default account as `null`. A failed query is left out: failing is not
+/// being spent. Only names and windows are kept, nothing the page adds for itself.
+pub(super) fn snapshot<'a>(
+    answered: impl IntoIterator<Item = (&'a str, &'a str, i64, &'a [Value])>,
+) -> Value {
+    let accounts: Vec<Value> = answered
+        .into_iter()
+        .map(|(provider, account, checked_at, groups)| {
+            let groups: Vec<Value> = groups
+                .iter()
+                .enumerate()
+                .map(|(index, group)| {
+                    let name = group["name"].as_str();
+                    // A Codex limit after the account's main one meters only the models it names.
+                    let named = (provider == "codex" && index > 0).then_some(name);
+                    let windows: Vec<Value> = group["windows"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|window| {
+                            let model = match named {
+                                // Unnamed, it cannot be told which models it meters: left out.
+                                Some(name) => Some(window["model"].as_str().or(name)?),
+                                None => window["model"].as_str(),
+                            };
+                            Some(snapshot_window(window, model))
+                        })
+                        .collect();
+                    json!({ "name": name, "windows": windows })
+                })
+                .collect();
+            json!({
+                "provider": provider,
+                "account": (account != "default").then_some(account),
+                "checked_at": checked_at,
+                "groups": groups,
+            })
+        })
+        .collect();
+    json!({ "version": 1, "accounts": accounts })
+}
+
+fn snapshot_window(window: &Value, model: Option<&str>) -> Value {
+    json!({
+        "minutes": window["minutes"],
+        "model": model,
+        "used_percent": window["used_percent"],
+        "resets_at": window["resets_at"],
+    })
 }
 
 /// The groups with what the account spent in each weekly period; left as they are when the
@@ -375,6 +480,10 @@ pub(super) fn claude_groups(reply: &Value) -> Result<Vec<Value>, String> {
                 _ => return None,
             };
             let model = limit["scope"]["model"]["display_name"].as_str();
+            // A model's own window that names no model cannot stand for the whole account.
+            if limit["kind"] == "weekly_scoped" && model.is_none() {
+                return None;
+            }
             let used = limit["percent_precise"]
                 .as_f64()
                 .or_else(|| limit["percent"].as_f64())?;

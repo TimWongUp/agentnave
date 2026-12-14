@@ -5,7 +5,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from agentnave.locks import locked_conversations
 from agentnave.mcp_payloads import WaitPayload
@@ -155,6 +155,7 @@ class _Receipt:
             return
         payload = self.payload
         updates, rounds, pending = payload["updates"], payload["rounds"], payload["pending_ids"]
+        scores = payload.pop("scores", None)
         payload.update(updates=[], rounds=[], pending_ids=[])
         if (outer := self.outer) is not None and _size(outer) > WAIT_BYTES:
             keys = ("wait", "invocation_id", "conversation_id", "group_id", "status", "reason")
@@ -167,7 +168,14 @@ class _Receipt:
         # After the first row that no longer fits with its own fields, only rows that have none
         # are still shown, so the page does not fill up with bare rows.
         full = False
-        for key, items in (("updates", updates), ("rounds", rounds), ("pending_ids", pending)):
+        groups: list[tuple[str, list[Any]]] = [
+            ("updates", updates),
+            ("rounds", rounds),
+            ("pending_ids", pending),
+        ]
+        if scores:
+            groups.append(("scores", scores))
+        for key, items in groups:
             shown: list[object] = []
             for item in items:
                 ids = _dict_ids(item)
@@ -388,6 +396,51 @@ def _overflow_items(items: list[dict[str, object]]) -> list[dict[str, object]]:
     return result
 
 
+def _apply_score_top(item: Any, full_top: list[Any], count: int) -> None:
+    total = len(full_top)
+    if count > 0:
+        item["top"] = full_top[:count]
+        item["top_note"] = (
+            f"Showing {count} of {total} top items to fit reply budget; "
+            "read full results at results_path."
+        )
+    else:
+        item.pop("top", None)
+        item["top_note"] = (
+            f"Omitted {total} top items to fit reply budget; read full results at results_path."
+        )
+
+
+def _trim_score_tops(payload: WaitPayload, outer: dict[str, object] | None) -> None:
+    """Trim score top previews before spilling required wait lists so pending_ids/updates/rounds stay."""
+    scores = payload.get("scores")
+    if not scores:
+        return
+    envelope: object = payload if outer is None else outer
+    if _size(envelope) <= WAIT_BYTES:
+        return
+    for item in scores:
+        top = item.get("top")
+        if not top:
+            continue
+        full_top = list(top)
+        total = len(full_top)
+        _apply_score_top(item, full_top, 0)
+        if _size(envelope) > WAIT_BYTES:
+            continue
+        low, high = 0, total - 1
+        while low < high:
+            mid = (low + high + 1) // 2
+            _apply_score_top(item, full_top, mid)
+            if _size(envelope) <= WAIT_BYTES:
+                low = mid
+            else:
+                high = mid - 1
+        _apply_score_top(item, full_top, low)
+        if _size(envelope) <= WAIT_BYTES:
+            return
+
+
 def budget_wait(
     payload: WaitPayload,
     delivery: WaitDelivery,
@@ -403,6 +456,7 @@ def budget_wait(
         return
     receipt = _Receipt(payload, outer)
     fields = _take_fields(rows)
+    _trim_score_tops(payload, outer)
     # Reserve each kept row's attachment reference too, so shown rows are not left bare.
     references: list[_Field] = [
         (body.row, body.locator, key, value)

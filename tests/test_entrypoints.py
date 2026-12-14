@@ -50,6 +50,7 @@ EXPECTED_TOOLS = [
     "isolated_dirs",
     "send_to_agent",
     "workspace_board",
+    "score",
 ]
 
 
@@ -1364,7 +1365,7 @@ async def test_dispatch_wait_keeps_short_window_in_long_wait_session(
 
     async with Client(mcp) as client:
         with monkeypatch.context() as patch:
-            patch.setattr("agentnave.mcp_dispatch.until_gathered", elapsed)
+            patch.setattr("agentnave.mcp_gather.until_gathered", elapsed)
             patch.setattr(mcp_runtime, "HOST", Host("claude", "env"))
             patch.setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
             started = _payload(
@@ -2533,12 +2534,33 @@ async def test_resume_with_explicit_model_leaves_a_cooling_seat_model(
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path / "data"))
     root = tmp_path / "data"
     root.mkdir()
+    (root / "members.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "clis": {
+                    "claude": {
+                        "allowed_models": ["seat-main", "seat-other"],
+                        "models": {
+                            "seat-main": {},
+                            "seat-other": {"effort": "high"},
+                            "seat-blocked": {},
+                        },
+                    }
+                },
+                "modes": {},
+            }
+        )
+    )
     (root / "orchestration.json").write_text(
         json.dumps(
             {
                 "version": 1,
                 "preset": "split",
-                "worker": {"easy": {"provider": "claude", "model": "seat-main"}},
+                "worker": {
+                    "easy": {"provider": "claude", "model": "seat-main"},
+                    "hard": {"provider": "claude", "model": "seat-main"},
+                },
             }
         )
     )
@@ -2546,23 +2568,58 @@ async def test_resume_with_explicit_model_leaves_a_cooling_seat_model(
         first = await _start_and_wait(client, cwd=str(tmp_path), seat="worker-easy")
         assert first["model"] == "seat-main"
         provider_health.record(root, "claude", "quota", "seat-main")
-        # 续接被冷却拒绝时，提示指向同 CLI 换模型，而不是 list_members 的跨 CLI replacement。
+        # 续接被冷却拒绝时，提示指向同 CLI 换模型并列出同 CLI 可用替代模型，而非跨 CLI replacement。
         rejected = await client.call_tool(
             "start_agent", {"tasks": [{"prompt": "next", "session_id": "session-e2e"}]}
         )
         text = str(rejected.content)
         assert rejected.is_error and "resume the same session_id" in text
+        assert "Same-CLI alternatives: seat-other (effort=high)" in text
+        assert "seat-blocked" not in text
         assert "replacement" not in text
-        # 显式模型优先于工位当前模型；换模型后不传 model 的续接又回到被冷却的工位模型。
+        # CLI 停用或 allowed_models 清空时不推荐任何同 CLI 备选。
+        saved_members = (root / "members.json").read_text()
+        (root / "members.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "clis": {"claude": {"models": {"seat-main": {}, "seat-other": {}}}},
+                    "modes": {"task": {}, "discussion": {}},
+                }
+            )
+        )
+        assert provider_health.same_cli_alternatives(root, "claude", None, "seat-main") == []
+        (root / "members.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "clis": {
+                        "claude": {
+                            "allowed_models": [],
+                            "models": {"seat-main": {}, "seat-other": {}},
+                        }
+                    },
+                    "modes": {},
+                }
+            )
+        )
+        assert provider_health.same_cli_alternatives(root, "claude", None, "seat-main") == []
+        (root / "members.json").write_text(saved_members)
+        # 显式换模型后，同一工位后续不传 model 的续接记住该显式模型（ADR-0151 §4）。
         switched = await _start_and_wait(
             client, session_id="session-e2e", provider_options={"model": "seat-other"}
         )
         assert switched["model"] == "seat-other"
         assert "model" not in cast(list[str], switched["defaults_applied"])
-        back = await client.call_tool(
-            "start_agent", {"tasks": [{"prompt": "again", "session_id": "session-e2e"}]}
+        kept = await _start_and_wait(client, session_id="session-e2e")
+        assert kept["model"] == "seat-other"
+        assert "model (session_id history)" in cast(list[str], kept["defaults_applied"])
+        # 显式切换到另一个工位时，新工位模型生效（不再延续旧的显式覆盖）。
+        switched_seat = await client.call_tool(
+            "start_agent",
+            {"tasks": [{"prompt": "again", "session_id": "session-e2e", "seat": "worker-hard"}]},
         )
-        assert back.is_error and "seat-main" in str(back.content)
+        assert switched_seat.is_error and "seat-main" in str(switched_seat.content)
 
 
 @pytest.mark.asyncio
@@ -3667,6 +3724,7 @@ class _FakeDecisionClient:
         return dict(question.options)
 
     def evaluate(self, request: DecisionRequest, *, timeout: float | None = None) -> Answers:
+        assert isinstance(request.input, str)
         if list(request.questions) == ["seat"]:
             self.calls.append((request.input, self._options(request, "seat")))
             time.sleep(self.delay)
@@ -3721,17 +3779,18 @@ async def test_own_seats_stay_unpublished_and_recommend_refuses_while_off(
             if inactive is not None:
                 _write_own_seats([_own_seat("a", "claude", "write")], **inactive)
             tools = await client.list_tools(cache_mode="refresh")
-            expected = (
-                [name for name in EXPECTED_TOOLS if name != "send_to_agent"]
-                if inactive == {"preset": "meetings"}
-                else EXPECTED_TOOLS
-            )
-            assert [tool.name for tool in tools.tools] == expected
+            assert [tool.name for tool in tools.tools] == EXPECTED_TOOLS
             if inactive == {"preset": "meetings"}:
-                refused = await client.call_tool(
+                refused_q = await client.call_tool(
+                    "send_to_agent", {"invocation_id": "any", "mode": "queue", "message": "next"}
+                )
+                assert refused_q.is_error and "meetings-only" in str(refused_q.content)
+                refused_c = await client.call_tool(
                     "send_to_agent", {"invocation_id": "any", "mode": "cancel_queue"}
                 )
-                assert refused.is_error and "without configured Bots" in str(refused.content)
+                assert refused_c.is_error and "Unknown or non-task invocation_id" in str(
+                    refused_c.content
+                )
             dumped = json.dumps([tool.model_dump() for tool in tools.tools])
             assert "CustomSeat" not in dumped and "recommendation" not in dumped
             start = next(tool for tool in tools.tools if tool.name == "start_agent")
@@ -3969,11 +4028,161 @@ async def test_recommendation_candidates_are_only_what_can_be_dispatched(
         refused = await _recommend(client, access="read")
         assert refused.is_error and "no_candidates" in str(refused.content)
         assert "grok-r" in str(refused.content) and "billing" in str(refused.content)
+        unavailable = _seat_picks()[-1]
+        assert unavailable["outcome"] == "unavailable" and unavailable["error"] is None
+        assert unavailable["picked"] is None and unavailable["decider"] is None
+        [[blocked]] = [seat["candidates"] for seat in unavailable["seats"]]
+        assert blocked["status"] == "skipped" and blocked["by"] == "cooldown"
+        assert "billing" in blocked["reason"] and isinstance(blocked["resets_at"], int)
         # The host's own CLI is never cooled by the others: its native seat stays alone.
         direct = _payload((await _recommend(client)).structured_content)
         assert direct["seat"] == "codex-w" and direct["native"] is True
         assert direct["decision_model_called"] is False
         assert decision.calls == []
+
+
+def _write_quota(accounts: list[dict[str, object]]) -> None:
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    (root / "quota.json").write_text(json.dumps({"version": 1, "accounts": accounts}))
+
+
+def _quota_account(
+    provider: str,
+    windows: list[dict[str, object]],
+    *,
+    account: str | None = None,
+    checked_at: int | None = None,
+    group: str | None = None,
+) -> dict[str, object]:
+    return {
+        "provider": provider,
+        "account": account,
+        "checked_at": checked_at or int(time.time() * 1000),
+        "groups": [{"name": group, "windows": windows}],
+    }
+
+
+def _full_window(resets_in: float | None, model: str | None = None) -> dict[str, object]:
+    return {
+        "minutes": 10080,
+        "model": model,
+        "used_percent": 100,
+        "resets_at": None if resets_in is None else int((time.time() + resets_in) * 1000),
+    }
+
+
+def _seat_picks() -> list[dict[str, Any]]:
+    folder = Path(os.environ["AGENTNAVE_DATA_DIR"]) / "seat-picks"
+    return [
+        json.loads(line)
+        for path in sorted(folder.glob("*.jsonl"))
+        for line in path.read_text(encoding="utf-8").splitlines()
+    ]
+
+
+@pytest.mark.asyncio
+async def test_spent_quota_in_the_snapshot_skips_a_candidate_until_it_resets_or_is_cleared(
+    decision: _FakeDecisionClient,
+) -> None:
+    _write_own_seats(
+        [
+            _own_seat(
+                "claude-w",
+                "claude",
+                "write",
+                fallbacks=[{"provider": "grok", "model": "backup", "effort": "low"}],
+            ),
+            _own_seat("pi-w", "pi", "write", difficulty="easy"),
+        ]
+    )
+    _write_decision_key()
+    decision.result = ChoiceAnswer("claude-w", {"claude-w": 0.8, "pi-w": 0.2}, 0.8)
+    async with Client(mcp) as client:
+        # A full weekly window with a later reset stops the account's primary choice.
+        _write_quota([_quota_account("claude", [_full_window(3600)])])
+        listed = _payload((await client.call_tool("list_members", {})).structured_content)
+        seat = _payload(_payload(_payload(listed["orchestration"])["custom_seats"])["claude-w"])
+        assert seat["fallback_position"] == 1 and seat["provider"] == "grok"
+        primary = _payload(cast(list[object], seat["fallbacks"])[0])
+        assert primary["provider"] == "grok" and primary["available"] is True
+        assert "blocked_by" not in json.dumps(listed) and "choices" not in seat
+
+        picked = _payload((await _recommend(client)).structured_content)
+        assert picked["seat"] == "claude-w"
+        # Asking the decision model is announced first, under the id its result ends.
+        running, line = _seat_picks()
+        assert running["outcome"] == "running" and running["id"] == line["id"]
+        assert running["picked"] is None and running["decider"] == line["decider"]
+        assert [seat["probability"] for seat in running["seats"]] == [None, None]
+        assert [c["status"] for c in running["seats"][0]["candidates"]] == ["skipped", "backup"]
+        assert {k: line[k] for k in ("version", "mode", "access", "outcome", "picked")} == {
+            "version": 1,
+            "mode": "agn",
+            "access": "write",
+            "outcome": "picked",
+            "picked": "claude-w",
+        }
+        assert line["task"] == "给设置页加一个开关" and line["error"] is None
+        assert line["decider"] == {"source": "gemini", "model": decision_engine.GEMINI_MODEL}
+        seats = {seat["id"]: seat for seat in line["seats"]}
+        assert seats["claude-w"]["probability"] == 0.8 and seats["claude-w"]["kind"] == "custom"
+        skipped, first = seats["claude-w"]["candidates"]
+        assert skipped["status"] == "skipped" and skipped["by"] == "quota"
+        assert skipped["provider"] == "claude" and skipped["model"] == "model-claude-w"
+        assert skipped["reason"].startswith("quota exhausted (weekly) until ")
+        assert isinstance(skipped["resets_at"], int) and skipped["resets_at"] > time.time() * 1000
+        assert first == {
+            "provider": "grok",
+            "instance": None,
+            "model": "backup",
+            "effort": "low",
+            "account": None,
+            "status": "first",
+            "reason": None,
+            "resets_at": None,
+            "by": None,
+        }
+        assert [c["status"] for c in seats["pi-w"]["candidates"]] == ["backup"]
+
+        async def primary_usable() -> bool:
+            members = _payload((await client.call_tool("list_members", {})).structured_content)
+            own = _payload(_payload(members["orchestration"])["custom_seats"])
+            seat = _payload(own["claude-w"])
+            return seat.get("available") is None and seat["provider"] == "claude"
+
+        # Neither a past reset, a missing one, another model's window nor another account stops it.
+        for windows, account in (
+            ([_full_window(-60)], None),
+            ([_full_window(None)], None),
+            ([_full_window(3600, model="Opus")], None),
+            ([_full_window(3600)], "someone-else"),
+        ):
+            _write_quota([_quota_account("claude", windows, account=account)])
+            assert await primary_usable(), (windows, account)
+        # A model window stops the model it names.
+        _write_quota([_quota_account("claude", [_full_window(3600, model="Claude W")])])
+        _write_own_seats(
+            [
+                _own_seat("claude-w", "claude", "write", model="claude-w-latest"),
+                _own_seat("pi-w", "pi", "write"),
+            ]
+        )
+        assert not await primary_usable()
+
+        # Clearing the cooldown lifts what the tray checked before it; a later check stops again.
+        cleared = await client.call_tool("clear_provider_cooldown", {"provider": "claude"})
+        assert not cleared.is_error, cleared.content
+        assert await primary_usable()
+        _write_quota(
+            [
+                _quota_account(
+                    "claude",
+                    [_full_window(3600, model="Claude W")],
+                    checked_at=int(time.time() * 1000) + 1000,
+                )
+            ]
+        )
+        assert not await primary_usable()
 
 
 @pytest.mark.asyncio
@@ -4006,6 +4215,17 @@ async def test_recommendation_errors_are_distinguishable_and_never_retried(
         # A broken catalog is a configuration error, not "off".
         (root / "decision-seats.json").write_text("{broken")
         assert "config_error" in str((await _recommend(client)).content)
+        # Each failed pick is recorded with the decision call's own code and text.
+        lines = _seat_picks()
+        picks = [line for line in lines if line["outcome"] != "running"]
+        assert {pick["outcome"] for pick in picks} == {"failed"}
+        # Every failure that asked the model ends a running line; a broken catalog asks none.
+        running = [line["id"] for line in lines if line["outcome"] == "running"]
+        assert running == [pick["id"] for pick in picks[:-1]]
+        network = next(pick for pick in picks if pick["error"]["code"] == "network")
+        assert network["error"]["message"] == "network detail"
+        assert network["decider"]["source"] == "gemini" and len(network["seats"]) == 2
+        assert picks[-1]["error"]["code"] == "config_error" and picks[-1]["seats"] == []
 
 
 @pytest.mark.asyncio
@@ -4094,6 +4314,13 @@ async def test_start_agent_auto_asks_the_decision_model_and_starts_in_one_call(
         [(text, sent)] = decision.calls
         assert text == "Task:\n给设置页加一个开关\nRequired access: write"
         assert set(sent) == {"write-a", "write-b"}
+        _, pick = _seat_picks()
+        assert (pick["mode"], pick["outcome"], pick["picked"]) == ("agn", "picked", "write-b")
+        assert pick["task"] == "给设置页加一个开关"
+        assert {seat["id"]: seat["probability"] for seat in pick["seats"]} == {
+            "write-a": 0.2,
+            "write-b": 0.8,
+        }
         # The history holds the real seat, so a resume keeps it.
         resumed = await _start_and_wait(client, session_id="session-e2e")
         assert resumed["model"] == "model-write-b"
@@ -7564,7 +7791,7 @@ async def test_run_round_meeting_seat_fallbacks_and_t3_list_members(
         )
         assert no_members.is_error and "needs title and members" in str(no_members.content)
 
-        # Ids number repeated primary CLIs; unset seats are refused with the set ones as specs.
+        # Ids number repeated primary CLIs; unset seats auto-fill from usable discussion members (ADR-0151 §3).
         saved_roles = (root / "orchestration.json").read_text()
         roles_doc = json.loads(saved_roles)
         roles_doc["meeting"] = {
@@ -7584,40 +7811,68 @@ async def test_run_round_meeting_seat_fallbacks_and_t3_list_members(
         partial = await client.call_tool(
             "run_round", {"title": "Partial", "cwd": str(tmp_path), "prompt": "x"}
         )
-        assert partial.is_error
-        partial_text = str(cast(Any, partial.content[0]).text)
-        assert (
-            "members was omitted but 2 of the App's 4 meeting seats are unset. Pass members with "
-            "these complete seat specs plus 2 seats of your choice: "
-        ) in partial_text
-        specs = json.loads(partial_text[partial_text.index("[") :])
-        assert specs == [
-            {"id": "claude", "provider": "claude", "fallbacks": [{"provider": "codex"}]},
-            {
-                "id": "claude-2",
-                "provider": "claude",
-                "account": "ghost",
-                "fallbacks": [{"provider": "claude", "account": "work"}],
-            },
-        ]
-        passed = await client.call_tool(
-            "run_round",
-            {
-                "title": "Passed",
-                "cwd": str(tmp_path),
-                "members": [*specs, {"id": "codex", "provider": "codex"}],
-            },
+        assert not partial.is_error, partial.content
+        partial_payload = _payload(partial.structured_content)
+        partial_members = cast(list[dict[str, Any]], partial_payload["members"])
+        assert len(partial_members) == 4
+        assert [m["id"] for m in partial_members[:2]] == ["claude", "claude-2"]
+        assert all(
+            "seat (auto-filled from discussion members)" in cast(list[str], m["defaults_applied"])
+            for m in partial_members[2:]
         )
-        assert not passed.is_error, passed.content
-        for meeting in (None, {"count": 2, "seats": [None, None]}):
-            roles_doc["meeting"] = meeting
-            (root / "orchestration.json").write_text(json.dumps(roles_doc))
-            refused = await client.call_tool(
-                "run_round", {"title": "None", "cwd": str(tmp_path), "prompt": "x"}
-            )
-            assert refused.is_error and (
-                "members was omitted but the App has no meeting seats for this host; pass members."
-            ) in str(refused.content)
+        assert partial_members[2]["provider"] == "codex"
+        await client.call_tool(
+            "cancel", {"id": cast(dict[str, Any], partial_payload["round"])["round_id"]}
+        )
+
+        # When a configured seat falls back to a concurrency-limited provider (claude=1),
+        # autofill deducts the fallback's concurrency bucket instead of colliding on claude.
+        roles_doc["meeting"] = {
+            "count": 2,
+            "seats": [
+                {"provider": "grok", "fallbacks": [{"provider": "claude"}]},
+                None,
+            ],
+        }
+        (root / "orchestration.json").write_text(json.dumps(roles_doc))
+        fb_autofill = await client.call_tool(
+            "run_round", {"title": "FallbackAutofill", "cwd": str(tmp_path), "prompt": "x"}
+        )
+        assert not fb_autofill.is_error, fb_autofill.content
+        fb_payload = _payload(fb_autofill.structured_content)
+        fb_members = cast(list[dict[str, Any]], fb_payload["members"])
+        assert [(m["id"], m["provider"]) for m in fb_members] == [
+            ("grok", "claude"),
+            ("codex", "codex"),
+        ]
+        await client.call_tool(
+            "cancel", {"id": cast(dict[str, Any], fb_payload["round"])["round_id"]}
+        )
+
+        # All-unset meeting with count=2 auto-fills both seats from usable discussion members.
+        roles_doc["meeting"] = {"count": 2, "seats": [None, None]}
+        (root / "orchestration.json").write_text(json.dumps(roles_doc))
+        all_unset = await client.call_tool(
+            "run_round", {"title": "AllUnset", "cwd": str(tmp_path), "prompt": "x"}
+        )
+        assert not all_unset.is_error, all_unset.content
+        unset_payload = _payload(all_unset.structured_content)
+        unset_members = cast(list[dict[str, Any]], unset_payload["members"])
+        assert len(unset_members) == 2
+        assert {m["provider"] for m in unset_members} == {"claude", "codex"}
+        await client.call_tool(
+            "cancel", {"id": cast(dict[str, Any], unset_payload["round"])["round_id"]}
+        )
+
+        # No App meeting configured still refuses omitting members.
+        roles_doc["meeting"] = None
+        (root / "orchestration.json").write_text(json.dumps(roles_doc))
+        refused = await client.call_tool(
+            "run_round", {"title": "None", "cwd": str(tmp_path), "prompt": "x"}
+        )
+        assert refused.is_error and (
+            "members was omitted but the App has no meeting seats for this host; pass members."
+        ) in str(refused.content)
         (root / "orchestration.json").write_text(saved_roles)
 
         # Cooldown on claude@work shows up on list_members.meeting too:
@@ -8087,3 +8342,182 @@ async def test_dispatch_uses_prompt_title_and_collab_tools_use_native_chat_id(
         (conversation,) = cast(list[dict[str, object]], history["conversations"])
         assert conversation["title"] == title
         await client.call_tool("cancel", {"id": invocation})
+
+
+@pytest.mark.asyncio
+async def test_specialist_fallback_group_and_native_dispatch_offload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ADR-0151 §1-2: specialist seats auto-fall back to same-difficulty general seat,
+    disabled specialists never resurrect, unmappable native choices pre-filter to fallbacks,
+    and mappable native_seat receipts carry structured native_dispatch."""
+    _install_fake_claude(tmp_path, monkeypatch)
+    from agentnave import provider_health
+
+    root = tmp_path / "data"
+    root.mkdir()
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(root))
+    monkeypatch.setattr(mcp_runtime, "HOST", Host("codex", "env"))
+    provider_health.record(root, "grok", "quota", "missing-frontend")
+    provider_health.record(root, "grok", "quota", "missing-frontend-mid")
+    (root / "orchestration.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "preset": "split",
+                "enabled_roles": ["explorer", "worker", "worker_frontend"],
+                "worker": {
+                    "easy": {"provider": "claude", "model": "general-easy"},
+                },
+                "worker_frontend": {
+                    "easy": {"provider": "grok", "model": "missing-frontend"},
+                    "medium": {"provider": "grok", "model": "missing-frontend-mid"},
+                },
+                "worker_writing": {
+                    "easy": {"provider": "grok", "model": "disabled-writing"},
+                },
+            }
+        )
+    )
+    async with Client(mcp) as client:
+        # 1. Enabled specialist whose primary is uninstalled falls back to same-difficulty general seat.
+        started = await _start_and_wait(
+            client, cwd=str(tmp_path), seat="worker-frontend-easy", access="write"
+        )
+        assert started["provider"] == "claude" and started["model"] == "general-easy"
+        fb = cast(dict[str, Any], started["seat_fallback"])
+        assert fb["fallback_seat"] == "worker-easy"
+        assert fb["position"] == 1
+        assert fb["skipped"][0]["provider"] == "grok"
+
+        # 2. Never crosses difficulty tiers when worker-medium is absent.
+        no_cross = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [{"prompt": "mid", "seat": "worker-frontend-medium", "access": "write"}],
+                "cwd": str(tmp_path),
+            },
+        )
+        assert no_cross.is_error
+
+        # 3. Disabled specialist group never resurrects via fallback_group.
+        disabled = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [{"prompt": "doc", "seat": "worker-writing-easy", "access": "write"}],
+                "cwd": str(tmp_path),
+            },
+        )
+        assert disabled.is_error and "not enabled" in str(disabled.content)
+
+    # 4. Unmappable native candidate (Claude pinned [1m]) pre-filters to fallback; mappable native
+    #    seat emits structured native_dispatch.
+    monkeypatch.setattr(mcp_runtime, "HOST", Host("claude", "env"))
+    (root / "orchestration.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "preset": "split",
+                "host_cli": {"claude": "subagent"},
+                "worker": {
+                    "easy": {
+                        "provider": "claude",
+                        "model": "claude-sonnet-4-5[1m]",
+                        "effort": "medium",
+                        "fallbacks": [
+                            {"provider": "claude", "model": "claude-opus-5-5", "effort": "high"}
+                        ],
+                    }
+                },
+            }
+        )
+    )
+    async with Client(mcp) as client:
+        receipt = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {"tasks": [{"prompt": "hi", "seat": "worker-easy"}], "cwd": str(tmp_path)},
+                )
+            ).structured_content
+        )
+    assert receipt["status"] == "not_started" and receipt["reason"] == "native_seat"
+    assert receipt["model"] == "claude-opus-5-5" and receipt["effort"] == "high"
+    assert receipt["native_dispatch"] == {
+        "tool": "Agent",
+        "args": {"model": "opus", "effort": "high"},
+    }
+    assert cast(dict[str, Any], receipt["seat_fallback"])["position"] == 1
+
+    # 4b. When a review slot with fallbacks has an unmappable native primary and every fallback
+    #     is also unavailable, the error preserves the primary's specific unmappable reason.
+    provider_health.record(root, "grok", "quota", "missing-fb")
+    (root / "review-slots.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "local": {
+                    "review-main": {
+                        "provider": "claude",
+                        "model": "claude-sonnet-4-5[1m]",
+                        "effort": "medium",
+                        "fallbacks": [{"provider": "grok", "model": "missing-fb"}],
+                    }
+                },
+            }
+        )
+    )
+    async with Client(mcp) as client:
+        review_err = await client.call_tool(
+            "start_agent",
+            {"tasks": [{"prompt": "rev", "seat": "review-main"}], "cwd": str(tmp_path)},
+        )
+    review_err_text = str(review_err.content)
+    assert review_err.is_error
+    assert "only accepts family aliases and cannot pass 'claude-sonnet-4-5[1m]'" in review_err_text
+    assert "claude/claude-sonnet-4-5[1m]: unavailable" not in review_err_text
+
+    # 5. Published start_agent schema stays compact while server Pydantic still strictly validates.
+    async with Client(mcp) as client:
+        tools = {tool.name: tool for tool in (await client.list_tools(cache_mode="refresh")).tools}
+        start_tool = tools["start_agent"]
+        start_schema = start_tool.input_schema
+        Draft202012Validator.check_schema(start_schema)
+        task_props = _task_schema(start_schema)["properties"]
+        assert task_props["forward"] == {
+            "type": "array",
+            "items": {"anyOf": [{"type": "string"}, {"type": "object"}]},
+        }
+        assert task_props["isolation"] == {
+            "type": "object",
+            "properties": {"ref": {"type": "string"}},
+        }
+        assert "list_members(provider=...)" in str(
+            task_props["provider_options"].get("description")
+        )
+        published_bytes = len(
+            json.dumps(start_tool.model_dump(by_alias=True, exclude_none=True)).encode("utf-8")
+        )
+        assert published_bytes < 2600, published_bytes
+        bad_forward = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [
+                    {
+                        "prompt": "hi",
+                        "provider": "claude",
+                        "forward": [{"message_id": "c:t:1", "view": "bogus"}],
+                    }
+                ],
+                "cwd": str(tmp_path),
+            },
+        )
+        assert bad_forward.is_error
+        bad_iso = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [{"prompt": "hi", "provider": "claude", "isolation": {"bogus": "1"}}],
+                "cwd": str(tmp_path),
+            },
+        )
+        assert bad_iso.is_error

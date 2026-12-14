@@ -7,6 +7,7 @@ runtime grouping, visibility and access. Contract tests check the aliases agains
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import datetime
 from functools import cache
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast, get_args
@@ -513,9 +514,15 @@ class SeatReplacement(StrictModel):
     reason: str
 
 
+# What stopped a candidate, kept for the seat-pick record and never serialized (ADR-0150).
+type BlockedBy = Literal["quota", "cooldown", "limit"]
+
+
 class FallbackStatus(SeatChoice):
     available: bool
     reason: str | None = None
+    blocked_by: BlockedBy | None = Field(default=None, exclude=True)
+    blocked_until: datetime | None = Field(default=None, exclude=True)
 
 
 class MeetingFallbackStatus(MeetingSeatChoice):
@@ -554,6 +561,10 @@ class ReviewSeatStatus(StrictModel):
     alternatives: list[ProviderName] = Field(default_factory=list[ProviderName])
     # A ready start_agent choice for an unavailable seat; the boss decides whether to use it.
     replacement: SeatReplacement | None = None
+    blocked_by: BlockedBy | None = Field(default=None, exclude=True)
+    blocked_until: datetime | None = Field(default=None, exclude=True)
+    # Every configured choice as evaluated, the primary first; for the seat-pick record only.
+    choices: list[FallbackStatus] = Field(default_factory=list[FallbackStatus], exclude=True)
 
 
 class ReviewSlotStatus(StrictModel):
@@ -572,6 +583,9 @@ class ReviewSlotStatus(StrictModel):
     native: Literal[True] | None = None
     alternatives: list[ProviderName] = Field(default_factory=list[ProviderName])
     replacement: SeatReplacement | None = None
+    blocked_by: BlockedBy | None = Field(default=None, exclude=True)
+    blocked_until: datetime | None = Field(default=None, exclude=True)
+    choices: list[FallbackStatus] = Field(default_factory=list[FallbackStatus], exclude=True)
 
 
 # Options that control permissions, sandbox, execution mode, or service tiers must never be stored

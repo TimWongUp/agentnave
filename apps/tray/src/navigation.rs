@@ -8,7 +8,8 @@ pub(crate) fn in_place(window: &WebviewWindow, target: &Url) -> bool {
     if !showing
         || !(target.path().starts_with("/chat/")
             || target.path().starts_with("/settings/")
-            || target.path().starts_with("/usage/"))
+            || target.path().starts_with("/usage/")
+            || target.path().starts_with("/score/"))
     {
         return false;
     }
@@ -19,6 +20,7 @@ fn script(target: &Url) -> String {
     let path = serde_json::Value::from(crate::window::destination(target));
     let fallback = if target.path().starts_with("/settings/")
         || target.path().starts_with("/usage/")
+        || target.path().starts_with("/score/")
     {
         format!("location.assign({path});")
     } else if target.query_pairs().any(|(key, _)| key == "check-update") {
@@ -42,5 +44,14 @@ mod tests {
         assert!(script.contains("AN.navigate"));
         assert!(script.contains("location.assign"));
         assert!(script.contains("/usage/?range=7d"));
+    }
+
+    #[test]
+    fn score_navigation_uses_the_office_and_has_a_direct_fallback() {
+        let target = Url::parse("agentnave://localhost/score/").unwrap();
+        let script = script(&target);
+        assert!(script.contains("AN.navigate"));
+        assert!(script.contains("location.assign"));
+        assert!(script.contains("/score/"));
     }
 }

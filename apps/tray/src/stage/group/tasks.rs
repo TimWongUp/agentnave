@@ -134,6 +134,9 @@ impl Group {
                 opt_text(task, "effort"),
                 desk_role(task),
             );
+            if entry.labelled == Some(started_at) {
+                entry.bot = opt_text(task, "bot");
+            }
             entry.identify(started_at, &task["identity"]);
             entry.seen(started_at);
             entry.prompt(started);

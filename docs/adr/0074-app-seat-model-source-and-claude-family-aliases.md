@@ -1,6 +1,7 @@
 # ADR-0074：App 工位模型作为选择来源，Claude 原生子代理使用同系列别名
 
-- 状态：已接受
+- 状态：部分修订
+- 由 [ADR-0151](0151-offload-deterministic-orchestration-rules-to-backend.md) 修订：无法映射到宿主自带子代理参数（如 Claude `[1m]`、Antigravity 带 `effort`）的候选在选位时即判为不可用，可映射的 `native_seat` 回执附带结构化 `native_dispatch` 字段。
 - 执行边界由 [ADR-0090](0090-quota-group-cooldown-and-host-cli-choice.md) 补充：同类 CLI 可按 boss 选择交给原生子代理、由服务启动或跳过；Claude 同系列别名规则仍适用于使用原生子代理时。
 - 日期：2026-11-10
 - T3 主线程的工位模型取自 T3、规则块多一句 T3 规则，由 [ADR-0121](0121-t3-code-orchestration.md) 修订。

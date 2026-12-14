@@ -47,6 +47,58 @@ def compact_input_schema(schema: dict[str, Any]) -> dict[str, Any]:
     return inlined
 
 
+_REDUNDANT_FACETS = ("minLength", "maxLength", "maxItems", "pattern", "default")
+
+
+def compact_start_agent_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Slim the always-loaded start_agent published schema while keeping server validation intact.
+
+    Pydantic still enforces every strict constraint (forward slice objects, isolation.ref,
+    provider_options value types, lengths, patterns, extra='forbid') at call time; the published
+    schema keeps the essential shapes and guardrails without verbose JSON Schema noise.
+    """
+    props = schema.get("properties")
+    if isinstance(props, dict):
+        for name, field in cast(dict[str, Any], props).items():
+            if name != "tasks" and isinstance(field, dict):
+                for facet in _REDUNDANT_FACETS:
+                    cast(dict[str, Any], field).pop(facet, None)
+        tasks = cast(dict[str, Any], props).get("tasks")
+        if isinstance(tasks, dict):
+            items = cast(dict[str, Any], tasks).get("items")
+            if isinstance(items, dict):
+                items_dict = cast(dict[str, Any], items)
+                items_dict.pop("additionalProperties", None)
+                task_props = items_dict.get("properties")
+                if isinstance(task_props, dict):
+                    tp = cast(dict[str, Any], task_props)
+                    if "forward" in tp:
+                        tp["forward"] = {
+                            "type": "array",
+                            "items": {"anyOf": [{"type": "string"}, {"type": "object"}]},
+                        }
+                    if "isolation" in tp:
+                        tp["isolation"] = {
+                            "type": "object",
+                            "properties": {"ref": {"type": "string"}},
+                        }
+                    if "provider_options" in tp:
+                        tp["provider_options"] = {
+                            "type": "object",
+                            "description": (
+                                "User-named CLI options (model, effort, etc.); "
+                                "see list_members(provider=...)."
+                            ),
+                        }
+                    for key, field in tp.items():
+                        if key not in ("forward", "isolation", "provider_options") and isinstance(
+                            field, dict
+                        ):
+                            for facet in _REDUNDANT_FACETS:
+                                cast(dict[str, Any], field).pop(facet, None)
+    return schema
+
+
 def _inline(node: Any, definitions: dict[str, dict[str, Any]], seen: tuple[str, ...]) -> Any:
     """Replace each local reference with its definition, so hosts that drop $defs (Gemini
     function declarations) still see the fields; a recursive reference stays as it is."""

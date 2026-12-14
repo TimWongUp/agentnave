@@ -140,11 +140,15 @@ fn t3_seats_route_validates_reads_t3_cache_and_syncs_rules_on_save_disable_and_d
         "{}",
         String::from_utf8_lossy(&res_off.body)
     );
-    assert_eq!(
-        fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap(),
-        "# 我的规则\n"
+    // The memory block alone may be there (ADR-0152); no orchestration block.
+    let off_claude = fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap();
+    assert!(off_claude.starts_with("# 我的规则\n"));
+    assert!(!off_claude.contains("<!-- AGENTNAVE:START -->"));
+    assert!(
+        !fs::read_to_string(home.join(".codex/AGENTS.md"))
+            .unwrap_or_default()
+            .contains("<!-- AGENTNAVE:START -->")
     );
-    assert!(!home.join(".codex/AGENTS.md").exists());
 
     // Switching orchestration to split activates T3 suffix on Claude (default + named) and Codex only.
     let split_res = post(

@@ -11,6 +11,7 @@
 <link rel="stylesheet" href="./hosts.css">
 <link rel="stylesheet" href="./settings-layout.css">
 <link rel="stylesheet" href="./bots-settings.css">
+<link rel="stylesheet" href="./memory-dream.css">
 <script src="/avatars.js" defer></script>
 <script src="/chat/appearance.js" defer></script>
 <script src="./settings-frame.js" defer></script>
@@ -33,6 +34,9 @@
 <script src="./seat-rows.js" defer></script>
 <script src="./advanced.js" defer></script>
 <script src="./decision-seats.js" defer></script>
+<script src="./scorer-settings.js" defer></script>
+<script src="./memory-settings.js" defer></script>
+<script src="./memory-dream.js" defer></script>
 <script src="./t3-seats-image.js" defer></script>
 <script src="./t3-seats.js" defer></script>
 <script src="./update-settings.js" defer></script>
@@ -52,6 +56,7 @@
     <nav class="nav" aria-label="主导航" data-en-label="Main navigation">
       <a draggable="false" href="/chat/" data-en="Office">办公室</a>
       <a draggable="false" href="/usage/" data-en="Usage">用量</a>
+      <a draggable="false" href="/score/" data-en="Scoring">打分</a>
       <a draggable="false" href="/settings/" aria-current="page" data-en="Settings">设置</a>
     </nav>
   <div class="bar-end"></div>
@@ -59,15 +64,17 @@
 <div class="settings-shell">
 <nav class="nav subnav" aria-label="设置分区" data-en-label="Settings sections">
   <div class="subnav-set" role="group" aria-labelledby="nav-set-team">
-    <span id="nav-set-team" class="subnav-title" data-en="Team">团队</span>
-    <a draggable="false" id="nav-hosts" href="#hosts">boss<span id="hosts-badge" class="badge-dot" hidden></span></a>
-    <a draggable="false" id="nav-members" href="#members" data-en="Employees">员工</a>
-    <a draggable="false" id="nav-bots" href="#bots" data-en="Bots">Bot<span id="bots-pending-badge" class="badge-dot" hidden></span></a>
+    <span id="nav-set-team" class="subnav-title" data-en="Assistants">助手与执行</span>
+    <a draggable="false" id="nav-hosts" href="#hosts" data-en="Main assistant">主助手<span id="hosts-badge" class="badge-dot" hidden></span></a>
+    <a draggable="false" id="nav-bots" href="#bots" data-en="Specialists">专业员工</a>
+    <a draggable="false" id="nav-members" href="#members" data-en="Clients & environments">客户端与环境</a>
+    <a draggable="false" id="nav-memory" href="#memory" data-en="General memory">通用记忆</a>
   </div>
   <div class="subnav-set" role="group" aria-labelledby="nav-set-work">
-    <span id="nav-set-work" class="subnav-title" data-en="Collaboration">协作</span>
-    <a draggable="false" id="nav-orchestration" href="#orchestration" data-en="Orchestration">编排<span id="advanced-badge" class="badge-dot" title="有未保存的修改" data-en-title="Unsaved changes" hidden></span></a>
-    <a draggable="false" id="nav-advanced" href="#advanced" data-en="Review">评审设置<span id="skills-badge" class="badge-dot" title="有未保存的修改" data-en-title="Unsaved changes" hidden></span></a>
+    <span id="nav-set-work" class="subnav-title" data-en="Dispatch">派活规则</span>
+    <a draggable="false" id="nav-orchestration" href="#orchestration" data-en="Orchestration & seats">编排与工位<span id="advanced-badge" class="badge-dot" title="有未保存的修改" data-en-title="Unsaved changes" hidden></span></a>
+    <a draggable="false" id="nav-advanced" href="#advanced" data-en="Review rules">评审规则<span id="skills-badge" class="badge-dot" title="有未保存的修改" data-en-title="Unsaved changes" hidden></span></a>
+    <a draggable="false" id="nav-scorer" href="#scorer" data-en="Scorer">打分器</a>
   </div>
   <div class="subnav-set" role="group" aria-labelledby="nav-set-personal">
     <span id="nav-set-personal" class="subnav-title" data-en="Personalize">个性化</span>
@@ -87,15 +94,15 @@
 
   <div id="error-banner" class="s-alert is-bad" hidden>
     <div class="s-alert-body">
-      <strong id="error-title" data-en="Employee config (members.json) has errors and cannot be saved">员工配置（members.json）有错误，暂时不能保存</strong>
+      <strong id="error-title" data-en="Client config (members.json) has errors and cannot be saved">客户端配置（members.json）有错误，暂时不能保存</strong>
       <p id="error-desc"></p>
     </div>
   </div>
 
-  <!-- 分区：员工与模型 -->
+  <!-- 分区：客户端与独立运行环境（执行端） -->
   <section id="pane-members" class="tab-pane" hidden aria-labelledby="nav-members">
     <header class="s-head">
-      <h1 class="s-head-title" data-en="Employees">员工</h1>
+      <h1 class="s-head-title" data-en="Clients & environments">客户端与环境</h1>
       <span data-role="employee"></span>
       <div class="s-head-actions"><button id="refresh-detection" type="button" title="重新查找本机工具与模型列表；不会发起 AI 任务。回到设置页时也会自动检测" data-en="Refresh models" data-en-title="Re-scan local tools and models without starting AI tasks. Also runs automatically when returning to Settings">刷新模型列表</button></div>
       <p class="s-head-note" data-role-note="employee"></p>
@@ -103,7 +110,7 @@
     </header>
 
     <div class="s-group"><div class="s-card"><div class="s-row">
-      <label class="s-label" for="max-running" data-en="Max concurrent employees">同时工作的员工上限<span class="setting-tip" tabindex="0" role="note" aria-label="到上限后，boss 要等有员工做完才能再派任务" data-en-label="Once reached, boss waits for an employee to finish before dispatching more work">?</span></label>
+      <label class="s-label" for="max-running" data-en="Max concurrent tasks">同时执行的任务上限<span class="setting-tip" tabindex="0" role="note" aria-label="到上限后，主助手要等有任务做完才能再派" data-en-label="Once reached, the main assistant waits for a task to finish before dispatching more">?</span></label>
       <select id="max-running"></select>
     </div></div></div>
 
@@ -114,6 +121,12 @@
 
   <section id="pane-bots" class="tab-pane" hidden aria-labelledby="nav-bots">
     <div id="bots-settings"></div>
+  </section>
+
+  <section id="pane-memory" class="tab-pane" hidden aria-labelledby="nav-memory">
+    <header class="s-head"><h1 class="s-head-title" data-en="General memory">通用记忆</h1></header>
+    <div id="memory-settings"></div>
+    <div id="memory-dream" class="s-group"></div>
   </section>
 
   <section id="pane-avatars" class="tab-pane" hidden aria-labelledby="nav-avatars">
@@ -151,7 +164,8 @@
   </section>
 
   <section id="pane-orchestration" class="tab-pane" hidden aria-labelledby="nav-orchestration">
-    <header class="s-head"><h1 class="s-head-title" data-en="Orchestration">编排</h1></header>
+    <header class="s-head"><h1 class="s-head-title" data-en="Orchestration & seats">编排与工位</h1><span class="s-save-mode" data-en="Applies after saving">保存后生效</span></header>
+    <div class="s-group s-scope"><h2 class="s-title" data-en="Apply to">应用到</h2><div class="s-card"><div class="s-row is-stack"><div id="orchestration-bosses" class="skill-chips"></div></div></div></div>
     <div class="s-group"><div class="s-card">
       <div class="s-row">
         <span class="s-label" data-en="Preset">档位<span id="orchestration-effect" class="setting-tip" tabindex="0" role="note" aria-label="">?</span></span>
@@ -166,7 +180,6 @@
       <div id="orchestration-split" class="s-wrap" hidden></div>
       <div id="orchestration-meeting" class="s-wrap" hidden></div>
     </div></div>
-    <div class="s-group"><h2 class="s-title" data-en="Apply to">应用到</h2><div class="s-card"><div class="s-row is-stack"><div id="orchestration-bosses" class="skill-chips"></div></div></div></div>
     <div id="orchestration-scope" class="s-tools scope-bar" hidden></div>
     <div id="orchestration-general">
       <div id="orchestration-roles" class="s-wrap" hidden></div>
@@ -178,19 +191,24 @@
     </details>
     <div id="orchestration-custom" class="s-group" hidden><div class="s-card"><textarea id="custom-text" aria-label="自定义编排规则" data-en-label="Custom orchestration rules" spellcheck="false" autocorrect="off" autocapitalize="off" autocomplete="off"></textarea></div></div>
     <div class="s-group">
-      <h2 class="s-title" data-en="boss global rules files">boss 全局规则文件<span class="setting-tip" tabindex="0" role="note" aria-label="App 只改这些文件里 AgentNave 标记之间的一段，其他内容原样保留，改写前先备份。" data-en-label="The App only edits the section between the AgentNave markers in these files, leaves everything else as it is, and backs up before rewriting.">?</span></h2>
+      <h2 class="s-title" data-en="Main assistant rules files">主助手全局规则文件<span class="setting-tip" tabindex="0" role="note" aria-label="App 只改这些文件里 AgentNave 标记之间的一段，其他内容原样保留，改写前先备份。" data-en-label="The App only edits the section between the AgentNave markers in these files, leaves everything else as it is, and backs up before rewriting.">?</span></h2>
       <div id="rule-files" class="s-card"></div>
     </div>
   </section>
 
+  <section id="pane-scorer" class="tab-pane" hidden aria-labelledby="nav-scorer">
+    <header class="s-head"><h1 class="s-head-title" data-en="Scorer">打分器</h1></header>
+    <div id="scorer-settings"></div>
+  </section>
+
   <section id="pane-advanced" class="tab-pane" hidden aria-labelledby="nav-advanced">
-    <header class="s-head"><h1 class="s-head-title" data-en="Review">评审设置</h1></header>
+    <header class="s-head"><h1 class="s-head-title" data-en="Review rules">评审规则</h1><span class="s-save-mode" data-en="Applies after saving">保存后生效</span></header>
     <div id="skill-list" aria-live="polite"></div>
   </section>
 
   <section id="pane-hosts" class="tab-pane" hidden aria-labelledby="nav-hosts">
     <header class="s-head">
-      <h1 class="s-head-title">boss</h1>
+      <h1 class="s-head-title" data-en="Main assistant">主助手</h1>
       <span data-role="boss"></span>
       <div class="s-head-actions">
         <span id="refresh-result" class="s-head-status" role="status"></span>
@@ -205,7 +223,7 @@
     <div id="reload-notice" class="s-alert is-warn" role="note" hidden>
       <div class="s-alert-body">
         <strong data-en="Connection changes pending restart">有接入配置待重开</strong>
-        <p data-en=" to restart or reconnect the highlighted boss."><a href="#host-cards" data-en="Select a highlighted boss below and follow the steps">点下方带提示的 boss</a>，按详情重开或重连。</p>
+        <p data-en=" to restart or reconnect the highlighted app."><a href="#host-cards" data-en="Select a highlighted app below and follow the steps">点下方带提示的应用</a>，按详情重开或重连。</p>
       </div>
     </div>
 

@@ -26,7 +26,6 @@ const Actions = {};
     e.stopPropagation();
     if (typeof ChatSidebar !== "undefined") {
       ChatSidebar?.closePopover?.();
-      ChatSidebar?.closeNewChat?.();
     }
     menu.replaceChildren(
       ...items.map((item) => {
@@ -627,21 +626,7 @@ const Actions = {};
       if (Array.isArray(result.projects)) state.projects = result.projects;
       state.listKey = null;
       await refresh();
-      if (result.project?.key) {
-        revealProject(result.project.key);
-        // bringing the new project into view scrolls the list a frame later, and a scroll closes menus
-        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-        const rec = state.heads?.get(`project:${result.project.key}`);
-        const anchor = rec?.add || rec?.el || button;
-        const rect = anchor?.getBoundingClientRect?.();
-        const event = {
-          clientX: rect?.width ? rect.left : 160,
-          clientY: rect?.width ? rect.bottom + 4 : 96,
-          preventDefault() {},
-          stopPropagation() {},
-        };
-        if (typeof ChatTerminal !== "undefined") ChatTerminal?.newAgent?.(event, result.project.key);
-      }
+      if (result.project?.key) revealProject(result.project.key);
     } catch (error) {
       say(error.message || L("未能添加项目", "Failed to add project"), true);
     } finally {
@@ -773,10 +758,8 @@ const Actions = {};
   }
   function projectMenu(section, e) {
     if (!section || section.pinned || section.key === ":handover") return;
-    const pos = { clientX: e.clientX, clientY: e.clientY, preventDefault() {}, stopPropagation() {} };
     const pinned = isProjectPinned(section.key);
     openMenu(e, [
-      { label: L("在此项目新开 agent", "New agent in this project"), run: () => typeof ChatTerminal !== "undefined" && ChatTerminal?.newAgent?.(pos, section.other ? null : section.key) },
       !section.other && { label: pinned ? L("取消置顶", "Unpin") : L("置顶", "Pin"), run: () => pinProject(section.key, !pinned) },
       !section.other && { label: L("重命名显示名…", "Rename display name…"), run: () => renameProject(section) },
       !section.other && { label: L("复制路径", "Copy path"), run: () => copyPath(section.key || section.path) },

@@ -1189,12 +1189,9 @@ test("ChatTerminal matches only the latest confirmed workspace and keeps exited 
   ChatTerminal.column("ws-curr");
   assert.equal(modes.hidden, false);
   assert.equal(ChatTerminal.follow("term-1"), "ws-new");
-  const recProject = { el: node("button"), section: { key: "/repo/a", pinned: false } };
-  ChatTerminal.headAction(recProject);
-  assert.equal(recProject.add.hidden, false);
-  const recPinned = { el: node("button"), section: { key: ":handover", pinned: true } };
-  ChatTerminal.headAction(recPinned);
-  assert.equal(recPinned.add.hidden, true);
+  // A project's header no longer starts an agent here (ADR-0153).
+  assert.equal(ChatTerminal.headAction, undefined);
+  assert.equal(ChatTerminal.newAgent, undefined);
 });
 
 test("sidebar ignores legacy groupBy storage, renders empty manual projects, reveals hidden added projects, and restricts remove menu", () => {
@@ -1428,8 +1425,8 @@ test("#add-project and Actions.projectMenu handle pick, add, reveal, errors, and
   assert.equal(state.listKey, null);
   assert.equal(refreshes, 1);
   assert.deepEqual(plain(revealed), ["/tmp/repo"]);
-  // the CLI menu starts in the project's absolute folder, not its shortened display path
-  assert.deepEqual(plain(started), ["/tmp/repo"]);
+  // adding a project no longer offers to start a CLI in it (ADR-0153)
+  assert.deepEqual(plain(started), []);
   assert.equal(addBtn.disabled, false);
 
   nextAddError = "不在项目目录中";
@@ -1443,17 +1440,15 @@ test("#add-project and Actions.projectMenu handle pick, add, reveal, errors, and
   assert.equal(menu.hidden, true);
 
   let popClosed = 0;
-  let newChatClosed = 0;
-  context.ChatSidebar = { closePopover: () => { popClosed++; }, closeNewChat: () => { newChatClosed++; } };
+  context.ChatSidebar = { closePopover: () => { popClosed++; } };
   context.Actions.projectMenu({ key: "/tmp/repo", manual: true, items: [{ group: "g1" }] }, ev);
   assert.equal(popClosed, 1);
-  assert.equal(newChatClosed, 1);
   assert.equal(menu.hidden, false);
-  assert.deepEqual(menu.children.map(c => c.textContent), ["在此项目新开 agent", "置顶", "重命名显示名…", "复制路径"]);
+  assert.deepEqual(menu.children.map(c => c.textContent), ["置顶", "重命名显示名…", "复制路径"]);
 
   context.Actions.projectMenu({ key: "/tmp/repo", manual: false, items: [] }, ev);
   assert.equal(menu.hidden, false);
-  assert.deepEqual(menu.children.map(c => c.textContent), ["在此项目新开 agent", "置顶", "重命名显示名…", "复制路径"]);
+  assert.deepEqual(menu.children.map(c => c.textContent), ["置顶", "重命名显示名…", "复制路径"]);
 
   context.Actions.projectMenu({ key: "/tmp/repo", manual: true, items: [] }, ev);
   assert.equal(menu.hidden, false);
@@ -1639,7 +1634,7 @@ test("clicking boss desk returns to terminal with focus, and at most one selecti
   assert.equal(selCount(), 0);
 });
 
-test("terminal confirm rules cover 409 elsewhere, stop terminal conditions, and exited header updates", async () => {
+test("terminal stop rules and exited header updates; no resume, restart or hand-over to a CLI (ADR-0153)", async () => {
   const node = (tag = "div") => ({
     tag, hidden: false, textContent: "", title: "", dataset: {}, attributes: {}, children: [],
     classList: { set: new Set(), toggle(n, on) { if (on) this.set.add(n); else this.set.delete(n); }, contains(n) { return this.set.has(n); }, remove(n) { this.set.delete(n); } },
@@ -1710,16 +1705,18 @@ test("terminal confirm rules cover 409 elsewhere, stop terminal conditions, and 
   vm.runInContext(`${readFileSync(`${__dirname}/../chat-terminal.js`, "utf8")}\nglobalThis.ChatTerminal = ChatTerminal;`, context);
   await context.ChatTerminal.refresh();
 
-  // Idle resumable claude, grok, and antigravity end directly without confirmation.
+  // A dispatched, idle terminal ends with one question: it can no longer be resumed here.
+  nextAnswer = { value: "stop" };
   for (const id of [1, 5, 6]) {
+    asks.length = 0;
     await context.ChatTerminal.close(id);
-    assert.equal(asks.length, 0);
+    assert.equal(asks.length, 1);
     assert.equal(calls.at(-1), `/app/terminal/close?session=${id}`);
   }
 
   // Un-dispatched, non-resumable pi, and resumable with running members all require confirmation with Cancel focused.
   nextAnswer = null;
-  for (const [id, expectedReason] of [[3, "还没有派过活"], [2, "暂不支持"], [4, "仍有组员在运行"]]) {
+  for (const [id, expectedReason] of [[3, "还没有派过活"], [2, "宿主里继续"], [4, "仍有组员在运行"]]) {
     asks.length = 0;
     const before = calls.length;
     await context.ChatTerminal.close(id);
@@ -1739,45 +1736,25 @@ test("terminal confirm rules cover 409 elsewhere, stop terminal conditions, and 
   assert.equal(context.el.drSub.textContent, "Claude Code");
   msgListeners[0]({ data: { type: "agentnave:terminal", action: "exited", session: 1, code: 0 } });
   assert.equal(context.el.drSub.textContent, "Claude Code · 已结束");
-  assert.equal(stopButton.textContent, "续接");
-  assert.equal(stopButton.attributes.title, "续接 boss（Claude Code）的终端");
+  assert.equal(stopButton.textContent, "关闭终端");
+  assert.equal(stopButton.attributes.title, "关闭 boss（Claude Code）的终端");
   asks.length = 0;
   await context.ChatTerminal.close(1);
   assert.equal(asks.length, 0, "a terminal whose CLI has exited closes without asking");
 
-  // 409 elsewhere confirm on resume: Cancel aborts, Continue resends with confirm=1.
+  // With no terminal of its own, a workspace offers nothing to start, resume or hand over.
   sessions = [];
   await context.ChatTerminal.refresh();
-  for (const app of ["claude-desktop", "antigravity-desktop"]) {
-    context.ChatTerminal.column("ws-desktop", app === "claude-desktop" ? "claude" : "antigravity", app);
-    assert.equal(stopButton.textContent, "转交到终端");
-    assert.equal(stopButton.hidden, false);
+  for (const [host, app] of [["claude", "claude-desktop"], ["antigravity", "antigravity-desktop"], ["claude", "claude-cli"], ["grok", null]]) {
+    context.ChatTerminal.column("ws-x", host, app);
+    assert.equal(stopButton.hidden, true, `${host} ${app}`);
   }
-  context.ChatTerminal.column("ws-cli", "claude", "claude-cli");
-  assert.equal(stopButton.textContent, "续接");
-  for (const host of ["claude", "grok", "antigravity"]) {
-    context.ChatTerminal.column("ws-new-resume", host);
-    assert.equal(stopButton.hidden, false);
-    assert.equal(stopButton.textContent, "续接");
-  }
-  context.ChatTerminal.column("ws-new-resume", "claude");
-  asks.length = 0;
   calls.length = 0;
-  nextAnswer = null;
   stopButton.listeners.click[0]();
   await new Promise(r => setImmediate(r));
-  await new Promise(r => setImmediate(r));
-  assert.equal(asks.length, 1);
-  assert.ok(asks[0].body.some(p => p.textContent.includes("Ghostty") && p.textContent.includes("运行中")));
-  assert.deepEqual(JSON.parse(JSON.stringify(asks[0].buttons.map(b => b.label))), ["取消", "仍然续接"]);
-  assert.equal(calls.length, 1);
-
-  nextAnswer = { value: "confirm" };
-  stopButton.listeners.click[0]();
-  await new Promise(r => setImmediate(r));
-  await new Promise(r => setImmediate(r));
-  assert.equal(calls.length, 3);
-  assert.match(calls[2], /confirm=1/);
+  assert.equal(calls.length, 0);
+  assert.equal(context.ChatTerminal.start, undefined);
+  assert.equal(context.ChatTerminal.clis, undefined);
 });
 
 test("display_title unifies names across sidebar/office/right column, directory shows 全部消息 with room context menu, and exited workspace terminal can close", async () => {
@@ -3083,4 +3060,24 @@ test("GROUP.waiting localizes derived waiting status with review tone without ch
   assert.equal(zh.urgent("waiting"), false);
   assert.equal(zh.urgent("review"), true);
   assert.equal(zh.urgent("running"), true);
+});
+
+test("a desk tells finished, result unknown and failed apart", () => {
+  const source = readFileSync(`${__dirname}/../chat-office.js`, "utf8");
+  const start = source.indexOf("function deskMood");
+  const end = source.indexOf("function setSay", start);
+  const context = vm.createContext({
+    L: (zh) => zh,
+    activities: (d) => d.activities || [],
+    AN: { dozing: (d) => Boolean(d.dozing) },
+  });
+  vm.runInContext(`${source.slice(start, end)}\nthis.deskMood = deskMood;`, context);
+  const ctx = { fullRooms: new Set(), rooms: new Map() };
+  const word = (d) => context.deskMood(d, ctx).word;
+  assert.equal(word({ status: "idle" }), "已完成");
+  assert.equal(word({ status: "idle", dozing: true }), "已完成 · 休息中");
+  assert.equal(word({ status: "unknown" }), "结果未知");
+  assert.equal(context.deskMood({ status: "unknown" }, ctx).mood, "idle");
+  assert.equal(word({ status: "failed" }), "上次失败");
+  assert.equal(word({ status: "idle", activities: [{ kind: "private", status: "running" }] }), "私聊处理中");
 });

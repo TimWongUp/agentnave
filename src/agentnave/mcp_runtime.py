@@ -31,7 +31,13 @@ from agentnave.conversations import (
 )
 from agentnave.core import InvocationManager, InvocationUpdate, WorkerAskNotice
 from agentnave.group import Round
-from agentnave.host import detect_host, host_session_id
+from agentnave.host import detect_host, host_session_id, tray_private_client
+from agentnave.host_choice import (
+    native_seat_dispatch as native_seat_dispatch,
+)
+from agentnave.host_choice import (
+    native_seat_guidance as native_seat_guidance,
+)
 from agentnave.inbox_events import InboxTracker, collect_inbox_state
 from agentnave.inbox_snapshot import InboxSnapshot
 from agentnave.isolated import ChangeSummary
@@ -50,7 +56,7 @@ from agentnave.mcp_payloads import (
     UnreceivedPayload,
 )
 from agentnave.mcp_projection import compact_json, without_empty_fields
-from agentnave.mcp_tool_schema import compact_input_schema
+from agentnave.mcp_tool_schema import compact_input_schema, compact_start_agent_schema
 from agentnave.mcp_wait_tasks import WaitTasksExtension, WaitTaskStore, wait_tasks_active
 from agentnave.members import (
     AdapterOptionsError,
@@ -80,6 +86,7 @@ from agentnave.naming import MemberIdentity
 from agentnave.native_prompts import NativePrompt
 from agentnave.orchestration_roles import MeetingSeatChoice, seat_role
 from agentnave.retention import Retention
+from agentnave.score_tasks import ScoreManager
 from agentnave.store import Review
 from agentnave.t3 import (
     T3_CHILD_REFUSED_TOOLS,
@@ -238,109 +245,6 @@ NATIVE_SEAT_NEXT = (
     "Nothing was started, so there is nothing to wait for: run this seat with the host's "
     "built-in subagent."
 )
-_CLAUDE_FAMILY_ALIASES = ("opus", "sonnet", "haiku", "fable")
-
-
-def _claude_exact_family_alias(model: str) -> str | None:
-    normalized = model.strip().lower()
-    if normalized.endswith("[1m]"):
-        normalized = normalized[:-4]
-    return normalized if normalized in _CLAUDE_FAMILY_ALIASES else None
-
-
-def _claude_family_alias(model: str) -> str | None:
-    return next((alias for alias in _CLAUDE_FAMILY_ALIASES if alias in model.lower()), None)
-
-
-def _claude_native_seat_guidance(model: str | None, effort: str | None) -> str:
-    effort_note = f", effort={effort}" if effort else "; omit effort"
-    normalized = model.strip().lower() if model else ""
-    if not normalized:
-        return (
-            "Dispatch it with Claude Code's Agent tool (check live schema; family aliases: "
-            f"opus, sonnet, haiku, fable){effort_note}. If the alias is rejected, treat this "
-            "seat as unavailable."
-        )
-    exact_alias = _claude_exact_family_alias(normalized)
-    if exact_alias is not None:
-        return (
-            f"Dispatch it with Claude Code's Agent tool (check live schema) using model={exact_alias}"
-            f"{effort_note}. If the alias is rejected, treat this seat as unavailable."
-        )
-    if "[1m]" in normalized:
-        return (
-            "Claude Code's Agent tool only accepts family aliases (opus, sonnet, haiku, fable), "
-            f"which may point to another version than '{model}': treat this seat as unavailable "
-            "(do not drop [1m] or auto-substitute) and follow fallback rules."
-        )
-    alias = _claude_family_alias(normalized)
-    if alias is None:
-        return (
-            "Claude Code's Agent tool only accepts family aliases (opus, sonnet, haiku, fable); "
-            f"'{model}' cannot be mapped to a family alias, so unless the live schema accepts "
-            f"'{model}' directly{effort_note}, treat this seat as unavailable and follow fallback rules."
-        )
-    mapping = f"model={alias} (mapped from {model}; saving this seat authorizes the family alias)"
-    return (
-        f"Dispatch it with Claude Code's Agent tool (check live schema) using {mapping}"
-        f"{effort_note}. If the alias is rejected, treat this seat as unavailable."
-    )
-
-
-def _codex_native_seat_guidance(model: str | None, effort: str | None) -> str:
-    args = f"model={model}" if model else "the seat's model"
-    if effort:
-        args += f", reasoning_effort={effort}"
-        effort_rule = ""
-    else:
-        effort_rule = "; omit reasoning_effort (do not invent one)"
-    return (
-        f"Dispatch it with Codex's spawn_agent tool (check live schema) passing {args}"
-        f"{effort_rule}. If the model or reasoning_effort is unsupported, treat this seat as "
-        "unavailable and follow fallback rules instead of using the host default."
-    )
-
-
-def _antigravity_native_seat_guidance(model: str | None, effort: str | None) -> str:
-    if effort:
-        return (
-            "Antigravity's invoke_subagent only accepts model=inherit/flash_lite/flash/pro "
-            f"without reasoning effort, so seat effort={effort} cannot be passed (do not map to "
-            "flash/pro). Treat this seat as unavailable, follow fallback rules, and tell the "
-            "user they can switch this host's same-CLI setting to launch via AgentNave in the App."
-        )
-    model_label = model or "the seat's model"
-    return (
-        "Antigravity's invoke_subagent only accepts model=inherit/flash_lite/flash/pro without "
-        f'model IDs or effort: pass model="inherit" ONLY if {model_label} is your exact current '
-        f"model; otherwise treat this seat as unavailable (do not map {model_label} to "
-        "flash/pro), follow fallback rules, and tell the user they can switch this host's "
-        "same-CLI setting to launch via AgentNave in the App."
-    )
-
-
-def _default_native_seat_guidance(model: str | None, effort: str | None) -> str:
-    settings = ", ".join(
-        f"{name} {value}" for name, value in (("model", model), ("effort", effort)) if value
-    )
-    return "Dispatch it with the host's built-in subagent" + (
-        f" using {settings}." if settings else "."
-    )
-
-
-_NATIVE_SEAT_GUIDANCE: dict[str, Callable[[str | None, str | None], str]] = {
-    "claude": _claude_native_seat_guidance,
-    "codex": _codex_native_seat_guidance,
-    "antigravity": _antigravity_native_seat_guidance,
-}
-
-
-def native_seat_guidance(host: Host, model: str | None, effort: str | None) -> str:
-    """Return built-in subagent invocation and model-mapping guidance for the boss host."""
-    builder = _NATIVE_SEAT_GUIDANCE.get(host.name or "", _default_native_seat_guidance)
-    return builder(model, effort)
-
-
 EXCLUDED_PROVIDERS = _read_excluded_providers()
 
 
@@ -431,6 +335,10 @@ class Runtime:
         self.manager = InvocationManager()
         self.conversations = Conversations(self.manager, data_root(), host=HOST)
         self.retention = Retention(data_root())
+        from agentnave.dream import DreamTracker
+
+        self.scores = ScoreManager(data_root(), on_change=self.schedule_inbox)
+        self.dreams = DreamTracker()
         self.active_inbox_waits: set[str | None] = set()
         self.active_waits: Counter[str | None] = Counter()
         self.cancelling: set[str] = set()
@@ -522,11 +430,16 @@ async def _lifespan(_server: MCPServer[Runtime]) -> AsyncGenerator[Runtime]:
     except OSError:
         logging.getLogger(__name__).warning("Could not remove spawn-requests", exc_info=True)
     try:
+        await asyncio.to_thread(runtime.scores.recover_interrupted)
+    except OSError:
+        logging.getLogger(__name__).warning("Score interruption recovery failed", exc_info=True)
+    try:
         yield runtime
     finally:
         runtime.wait_tasks.close()
         runtime.close_inbox()
         try:
+            await runtime.scores.shutdown()
             await runtime.retention.close()
             await runtime.conversations.shutdown()
         finally:
@@ -536,17 +449,15 @@ async def _lifespan(_server: MCPServer[Runtime]) -> AsyncGenerator[Runtime]:
                 await runtime.conversations.close()
 
 
-# Internal tools callable by name (relay idle probe and tray-private Bot room/memory ops),
+# Internal tools callable by name (relay idle probe and tray-private Bot memory ops),
 # never listed to agent hosts.
-_TRAY_PRIVATE_TOOLS = frozenset({"run_bot_room", "bot_memory_action"})
-TRAY_PRIVATE_CLIENT_ENV = "AGENTNAVE_TRAY_PRIVATE_CLIENT"
+_TRAY_PRIVATE_TOOLS = frozenset({"bot_memory_action"})
 _HIDDEN_TOOLS = frozenset({"list_invocations", *_TRAY_PRIVATE_TOOLS})
 # Tools that save history or mutate workspace resources under the boss chat.
 _CHAT_TOOLS = frozenset(
     {
         "start_agent",
         "start_bot",
-        "run_bot_room",
         "run_round",
         "isolated_dirs",
         "send_to_agent",
@@ -643,14 +554,16 @@ def _project_dispatch_seat(schema: dict[str, Any], *, decision: bool, fixed_seat
 
 def _project_start_bot(schema: dict[str, Any], bots: list[BotConfig]) -> None:
     bot_prop = cast(dict[str, Any], schema["properties"]["bot"])
-    bot_prop["enum"] = [item.id for item in bots]
+    bot_prop.pop("enum", None)
     catalog = "; ".join(
         f"{item.id} ({item.name}): {item.description}"
         if item.name and item.name != item.id
         else f"{item.id}: {item.description}"
         for item in bots
     )
-    bot_prop["description"] = f"Bot id to invoke. Configured bots: {catalog}."
+    bot_prop["description"] = (
+        f"Specialist stable id or unique display name to invoke. Configured bots: {catalog}."
+    )
 
 
 def _restrict_wait_windows(schema: dict[str, Any]) -> None:
@@ -689,7 +602,7 @@ def _validation_error(exc: ValidationError) -> str:
     return " ".join(messages)
 
 
-def _configured_bots() -> list[BotConfig]:
+def configured_bots() -> list[BotConfig]:
     document, _error = read_bots_safe()
     return [
         item
@@ -699,18 +612,46 @@ def _configured_bots() -> list[BotConfig]:
 
 
 def bot_scoped_messaging() -> bool:
-    return t3_state_for_host(HOST)[0] is not None or orchestration_mode(HOST) == "meetings"
+    return t3_state_for_host(HOST)[0] is not None
+
+
+def meetings_only_refusal(tool: str, *, mode: str | None = None) -> str | None:
+    """Refuse new specialist work in meetings-only mode (ADR-0153); settling stays allowed.
+
+    New work is start_bot, a start_agent bot task, and send_to_agent queue/steer. Reply and
+    cancel_queue still settle running tasks. T3 orchestration keeps its own routing.
+    """
+    if t3_state_for_host(HOST)[0] is not None or orchestration_mode(HOST) != "meetings":
+        return None
+    if tool == "start_bot":
+        return (
+            "Refused: start_bot is disabled in meetings-only mode (ADR-0153). "
+            "Use run_round for meetings, list/read_conversation for history, or switch "
+            "orchestration mode in the AgentNave App to dispatch specialists."
+        )
+    if tool == "start_agent":
+        return (
+            "start_agent cannot dispatch specialists in meetings-only mode (ADR-0153); "
+            "switch orchestration mode in the AgentNave App to dispatch specialists"
+        )
+    if tool == "send_to_agent" and mode in ("queue", "steer"):
+        return (
+            f"Refused: send_to_agent mode={mode!r} is disabled in meetings-only mode (ADR-0153); "
+            "use reply or cancel_queue to settle already-running tasks."
+        )
+    return None
 
 
 class _Server(MCPServer[Runtime]):
     async def list_tools(self) -> list[Any]:
         t3_doc, t3_preset, t3_error = t3_state_for_host(HOST)
-        configured_bots = _configured_bots()
+        bots = configured_bots()
         image_enabled = role_seat("image-generator", HOST) is not None
         groups = visible_role_groups(HOST)
         medium = medium_role_groups(HOST)
         mode = orchestration_mode(HOST)
-        bot_only = t3_doc is not None or mode == "meetings"
+        meetings_only = t3_doc is None and mode == "meetings"
+        t3_bot_only = t3_doc is not None
         dispatch_entry = (
             "recommend_seat"
             if t3_preset is not None
@@ -723,9 +664,9 @@ class _Server(MCPServer[Runtime]):
             name = tool.name
             if name in _HIDDEN_TOOLS:
                 continue
-            if not configured_bots and (
-                name == "start_bot" or (name == "send_to_agent" and bot_only)
-            ):
+            if meetings_only and name == "start_bot":
+                continue
+            if not bots and (name == "start_bot" or (name == "send_to_agent" and t3_bot_only)):
                 continue
             if t3_doc is not None and t3_preset is not None:
                 if name in T3_HIDDEN_DISPATCH_TOOLS:
@@ -744,7 +685,7 @@ class _Server(MCPServer[Runtime]):
                     schema, decision=mode == "decision", fixed_seats=bool(groups or image_enabled)
                 )
             elif name == "start_bot":
-                _project_start_bot(schema, configured_bots)
+                _project_start_bot(schema, bots)
             if name == "wait":
                 if not long_wait_enabled():
                     _restrict_wait_windows(schema)
@@ -768,14 +709,22 @@ class _Server(MCPServer[Runtime]):
                 required = schema.get("required", [])
                 if "manager_session_id" not in required:
                     schema["required"] = [*required, "manager_session_id"]
+            compacted = compact_input_schema(schema)
+            if name == "start_agent":
+                compacted = compact_start_agent_schema(compacted)
             update: dict[str, Any] = {
-                "input_schema": compact_input_schema(schema),
+                "input_schema": compacted,
                 "output_schema": None,
             }
-            if name == "send_to_agent" and bot_only:
+            if name == "send_to_agent" and t3_bot_only:
                 update["description"] = (
                     "Send only to a running Bot in your workspace started via start_bot "
                     "or its queued continuation. " + (tool.description or "")
+                )
+            elif name == "send_to_agent" and meetings_only:
+                update["description"] = (
+                    "Meetings-only mode accepts only reply and cancel_queue to settle "
+                    "already-running tasks. " + (tool.description or "")
                 )
             if HOST.name == "claude" and name == dispatch_entry:
                 update["meta"] = {**(tool.meta or {}), "anthropic/alwaysLoad": True}
@@ -790,10 +739,7 @@ class _Server(MCPServer[Runtime]):
             or (name == "workspace_board" and arguments.get("action") not in ("list", "get"))
         ):
             raise ToolError(t3_child_refusal(name))
-        if (
-            name in _TRAY_PRIVATE_TOOLS
-            and os.environ.get(TRAY_PRIVATE_CLIENT_ENV, "").strip() != "1"
-        ):
+        if name in _TRAY_PRIVATE_TOOLS and not tray_private_client():
             raise ToolError(
                 f"Refused: {name} is reserved for the AgentNave App private STDIO client."
             )
@@ -805,16 +751,6 @@ class _Server(MCPServer[Runtime]):
                 raise ToolError(str(t3_error))
         if t3_doc is not None and name in T3_HIDDEN_DISPATCH_TOOLS:
             raise ToolError(t3_dispatch_refusal(name, arguments))
-        if (
-            name == "send_to_agent"
-            and (t3_doc is not None or orchestration_mode(HOST) == "meetings")
-            and not _configured_bots()
-        ):
-            if t3_doc is not None:
-                raise ToolError(t3_dispatch_refusal(name, arguments))
-            raise ToolError(
-                "Refused: send_to_agent is disabled in meetings mode without configured Bots."
-            )
         if t3_doc is not None and name in ("recommend_seat", "list_members"):
             t3_tool = T3_RECOMMEND_SEAT_TOOL if name == "recommend_seat" else T3_LIST_MEMBERS_TOOL
             ctx = (
@@ -842,6 +778,10 @@ class _Server(MCPServer[Runtime]):
             isinstance(result, CallToolResult)
             and not result.is_error
             and result.structured_content is not None
+            and not (
+                name == "bot_memory_action"
+                and arguments.get("action") in ("dream_plan", "dream_run")
+            )
         ):
             projected = without_empty_fields(result.structured_content)
             text = compact_json(projected)
@@ -909,6 +849,10 @@ def _manager(ctx: Context[Runtime]) -> InvocationManager:
 
 def _conversations(ctx: Context[Runtime]) -> Conversations:
     return ctx.request_context.lifespan_context.conversations
+
+
+def _scores(ctx: Context[Runtime]) -> ScoreManager:
+    return ctx.request_context.lifespan_context.scores
 
 
 def _active_inbox_waits(ctx: Context[Runtime]) -> set[str | None]:
@@ -1158,9 +1102,10 @@ def update_payload(
 
 def _unknown_handle(handle: str) -> ToolError:
     return ToolError(
-        f"Unknown or expired id {handle}. Use an invocation_id from start_agent or a round_id "
-        "from run_round of this MCP server session; invocation handles expire seven days after "
-        "completion, and saved rounds of earlier servers are read with read_conversation."
+        f"Unknown or expired id {handle}. Use an invocation_id from start_agent, a round_id "
+        "from run_round, or a score_id from score of this MCP server session; invocation handles "
+        "expire seven days after completion, and saved rounds of earlier servers are read with "
+        "read_conversation."
     )
 
 
@@ -1185,6 +1130,11 @@ def _unreceived(
         elif conversations.manager.has_unread_worker_asks(handle):
             found.append({"id": handle, "kind": "task", "status": "worker_ask_pending"})
         elif blockers := conversations.manager.unread_blockers(handle):
+            task = None
+            if (loc := conversations.task_invocations.get(handle)) is not None and (
+                rec := conversations.records.get(loc[0])
+            ) is not None:
+                task = next((item for item in rec.state.tasks if item.id == loc[1]), None)
             found.append(
                 {
                     "id": handle,
@@ -1193,7 +1143,13 @@ def _unreceived(
                     "error": {
                         "code": blockers[0],
                         "message": "CLI reported an execution blocker; wait returns it."
-                        + provider_health.blocker_hint(blockers[0]),
+                        + provider_health.blocker_hint(
+                            blockers[0],
+                            root=conversations.root,
+                            provider=task.provider if task is not None else None,
+                            account=task.account if task is not None else None,
+                            model=(task.model or None) if task is not None else None,
+                        ),
                     },
                 }
             )
@@ -1384,6 +1340,7 @@ __all__ = [
     "_Server",
     "_manager",
     "_conversations",
+    "_scores",
     "_active_inbox_waits",
     "_active_waits",
     "_rejected",
@@ -1416,6 +1373,7 @@ __all__ = [
     "AGY_WAIT_AGAIN",
     "BLOCKING_WAIT_AGAIN",
     "NATIVE_SEAT_NEXT",
+    "native_seat_dispatch",
     "native_seat_guidance",
     "build_mcp_instructions",
     "WAIT_SECONDS",

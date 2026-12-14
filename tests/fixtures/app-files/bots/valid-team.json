@@ -8,7 +8,6 @@
       "provider": "claude",
       "account": "clean-claude",
       "model": "sonnet",
-      "dir": "/tmp/bots/video-bot",
       "team": [
         {
           "kind": "bot",
@@ -27,8 +26,7 @@
       "description": "检索外部与仓库资料",
       "provider": "codex",
       "account": "clean-codex",
-      "model": "gpt-5.4",
-      "dir": "/tmp/bots/explore-bot"
+      "model": "gpt-5.4"
     }
   ]
 }

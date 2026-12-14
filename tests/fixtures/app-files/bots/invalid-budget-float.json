@@ -6,7 +6,6 @@
       "provider": "claude",
       "account": "claude-clean",
       "model": "sonnet",
-      "dir": "/home/user/bots/editor",
       "log_window_bytes": 512.0
     }
   ]

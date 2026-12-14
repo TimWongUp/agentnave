@@ -1,16 +1,17 @@
 # 决策模型档
 
-用户选了「决策模型」档时，工位是用户自建的目录，由服务把派发内容交给外部决策模型来选。boss 写简报、声明读写类型、验收结果；选哪个工位、用哪个模型交给服务，派发前不用先查 `list_members`。拆成几项、能否并行写入、何时开会仍按规则块；开会席位和评审工位不走决策模型，按主文件。
+用户选了「决策模型」档时，工位是用户自建的目录，由服务把派发内容交给外部决策模型，在一次判断中同时匹配合法的普通工位与已配置的专业员工（发现阶段仅提供员工 `id`、名称与职责，不传私有日志或项目材料）。boss 写简报、声明读写类型、验收结果；选哪个工位或专业员工、用哪个模型交给服务，派发前不用先查 `list_members`。命中专业员工时，`start_agent` 直接进入与 `start_bot` 共用的专业执行路径，不再返回让 boss 重派；即使该员工当前无可用本机工位也会参与匹配并在命中后报告阻塞。拆成几项、能否并行写入、何时开会仍按规则块；开会席位和评审工位不走决策模型，按主文件。
 
 ## 派发
 
 | 情况 | 调用 |
 | --- | --- |
-| 一项任务 | `start_agent` 的单个 `tasks` 项填 `seat="auto"`，`access` 按是否改文件填；`role` 写具体职责，不传 `provider` 和模型 |
-| 几项互不依赖的任务（如一项调查拆成几份） | `start_agent` 的 `tasks` 传多项，每项各写 `access` 和 `prompt`，省略 `seat`；服务用一次决策请求为这些项选工位并同时启动，点名工位或 CLI 的项照单项规则启动 |
+| 一项任务 | `start_agent` 的单个 `tasks` 项填 `seat="auto"`，`access` 按是否改文件填；`role` 写具体职责，不传 `provider` 和模型；命中专业员工时直接启动 |
+| 点名专业员工 | 直接调 `start_bot`，或在 `start_agent` 项内传 `bot`（省略 `seat` 或 `seat="auto"`，固定身份只选本机工位）；点名不增权，找不到或重名报告 |
+| 几项互不依赖的任务（如一项调查拆成几份） | `start_agent` 的 `tasks` 传多项，每项各写 `access` 和 `prompt`，省略 `seat`；服务用一次决策请求为这些项选工位或专业员工并同时启动，点名工位、员工或 CLI 的项照单项规则启动 |
 | 先调查、之后可能在同一线程转入实现 | `start_agent` 的单个 `tasks` 项填 `seat="auto"`、`access="read"`、带 `isolation`；简报只写调查这一步。服务在执行类（可写）工位里选，任务仍按只读记录，回执 `recommendation.note` 说明原因；后续按主文件「先计划／调查后实现」 |
 | 接着同一线程干活 | 传 `session_id`，不传 `seat`，沿用原工位 |
-| 想先看选谁再定 | `recommend_seat`，`task` 直接传打算派发的 prompt；再按返回的 `seat` 派发（开启同档候选随机选时，`native`、`model`、`effort` 只是按首个可用顺位的预测，以 `start_agent` 回执为准） |
+| 想先看选谁再定 | `recommend_seat`，`task` 直接传打算派发的 prompt（点名员工可附 `bot`），只返回选择、不启动；普通项按返回的 `seat` 派发，员工项将返回的 `bot`/`seat`/`provider`/`account`/`model`/`effort` 原样交给 `start_bot` 复核启动（开启同档候选随机选时，`native`、`model`、`effort` 只是按首个可用顺位的预测，以启动回执为准） |
 | 生成图片 | 先查 `list_members`，目录里有 `kind` 为 `image` 的工位才派：`seat="auto"`、`access="write"`，简报开头写明要生成图片和画风，写清产物路径；没有生图工位时告诉用户缺这个工位 |
 
 可写项的自动隔离见[派发参数](dispatch.md)；声明 `access="read"` 且带 `isolation` 的项在执行类工位里选，不带 `isolation` 的只读项在只读工位里选。只读任务成功且完全无改动时服务自动释放，见[多任务编排](workflows.md)；保留下来的目录由 boss 验收合入后用 `isolated_dirs` 释放。
@@ -29,11 +30,11 @@
 
 ## 没启动时
 
-报错即任务没有启动，同一请求不重发。多项派发的 `results` 按原顺序逐项返回，`status` 为 `not_started` 的项按它自己的 `error.code` 处理，其余项照常等待。
+多项派发的 `results` 按原顺序逐项返回，`status` 为 `not_started` 的项按 `error.code` 处理，其余项照常等待。
 
 | `code` | 处理 |
 | --- | --- |
-| `native_seat` | 选中的是宿主同类工位：按回执里给出的模型和推理档交给宿主自带子代理 |
+| `native_seat` | 选中的是宿主同类工位：按回执 `native_dispatch` 与 `message` 交给宿主自带子代理 |
 | `no_candidates` | 没有能派的工位（自定义工位有任一顺位可用即算可派，全部顺位都不可用才排除）：boss 自己完成，或说明缺少能力 |
-| `start_failed` | 这一项启动失败（如自动隔离建不成）：按报错原因修正后单独重派 |
-| 其余（`no_key`、`network`、`rate_limited`、`auth`、`rejected`、`bad_response`、`config_error`） | 查 `list_members`，从 `custom_seats` 里直接指定 `seat` 派发，并把错误转告用户一次 |
+| `start_failed` | 这一项启动失败（如技能引用缺失、缺独立运行环境或自动隔离建不成）：按报错原因修正或报告，不回落普通工位 |
+| 其余（`no_key`、`network`、`rate_limited`、`auth`、`rejected`、`bad_response`、`config_error`、员工阻塞） | 决策失败或命中员工但缺本机工位/环境/技能时，绝不冒充无匹配回落普通路径；决策接口报错时查 `list_members` 由 boss 显式指定 `seat` 或 `start_bot`，并把错误转告用户一次 |

@@ -30,6 +30,28 @@ fn state(reader: &Reader, path: &str) -> Value {
 }
 
 #[test]
+fn every_local_file_the_settings_and_scoring_pages_load_is_served() {
+    let dir = tempfile::tempdir().unwrap();
+    let reader = Reader::new(dir.path().to_path_buf());
+    for (page, html) in [
+        ("settings", include_str!("../../ui/settings.html")),
+        ("score", include_str!("../../ui/score.html")),
+    ] {
+        let mut checked = 0;
+        for attr in ["src=\"./", "href=\"./"] {
+            for (at, _) in html.match_indices(attr) {
+                let rest = &html[at + attr.len()..];
+                let name = &rest[..rest.find('"').unwrap()];
+                let path = format!("/{page}/{name}");
+                assert_eq!(reader.respond(&path).status, 200, "{path}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "{page}");
+    }
+}
+
+#[test]
 fn routes_serve_views_and_reject_everything_else() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -53,6 +75,16 @@ fn routes_serve_views_and_reject_everything_else() {
     for path in [
         "/manage/manage.css",
         "/manage/theme.css",
+        "/score/",
+        "/score/score.js",
+        "/score/score-logic.js",
+        "/score/score-chart.js",
+        "/score/score.css",
+        "/score/seat-picks.js",
+        "/score/seat-picks-logic.js",
+        "/panel/seat-picks-logic.js",
+        "/panel/panel-decision.js",
+        "/score/seat-picks.css",
         "/settings/",
         "/settings/settings.js",
         "/settings/settings-frame.js",

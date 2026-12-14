@@ -770,9 +770,12 @@ class Groups:
                 seat.cwd,
                 state.session_id,
                 seat.provider_options,
-                read_only=seat.access == "read",
+                # A Bot room has no read/write setting: its Bots run on their own permission
+                # tier (ADR-0152), whatever an older seat saved.
+                read_only=seat.room_id is None and seat.access == "read",
                 account=seat.account,
                 bot_context=seat.bot_context,
+                user_direct=seat.room_id is not None,
             )
             if slot is None:
                 slot = self._claim_accounts([seat])[0]

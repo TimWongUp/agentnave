@@ -146,18 +146,30 @@ fn save_orchestration(root: &Path, host_state: &Mutex<Option<Hosts>>, payload: &
         "files": rules["files"], "bosses": rules["bosses"]}))
 }
 /// Bring the orchestration block and the modes the server reads per row in line with the
-/// settings and the connected apps. A broken orchestration.json leaves the files alone; a
-/// preview build never writes them.
+/// settings and the connected apps. A broken orchestration.json leaves the orchestration block
+/// alone; a preview build never writes files.
 pub(crate) fn sync_orchestration(
     root: &Path,
     hosts: &crate::hosts::Hosts,
     also: &[std::path::PathBuf],
 ) -> Vec<Value> {
+    sync_orchestration_with_perms(root, hosts, also, &[])
+}
+
+fn sync_orchestration_with_perms(
+    root: &Path,
+    hosts: &crate::hosts::Hosts,
+    also: &[std::path::PathBuf],
+    also_perm: &[(super::permissions::PermKind, std::path::PathBuf, String)],
+) -> Vec<Value> {
     if crate::PREVIEW {
         return Vec::new();
     }
+    let saved_apps = crate::memory::sync_apps_settings(root, hosts);
     let Ok(mut document) = crate::members::read_orchestration(root) else {
-        return Vec::new();
+        let mut failures = hosts.sync_memory_rules_with(&saved_apps);
+        failures.extend(hosts.sync_memory_permissions(also_perm, &[], &saved_apps));
+        return failures;
     };
     let mut failures = Vec::new();
     let mut modes_saved = true;
@@ -180,6 +192,8 @@ pub(crate) fn sync_orchestration(
             .as_ref()
             .filter(|doc| active_t3(doc, review_t3.as_ref().is_ok_and(|has| *has)));
         failures.extend(hosts.sync_rules(&document, t3, also));
+    } else {
+        failures.extend(hosts.sync_memory_rules_with(&saved_apps));
     }
     if modes_saved {
         // If the enabled catalog cannot read its review slots, the T3 entry reports config_error.
@@ -190,6 +204,7 @@ pub(crate) fn sync_orchestration(
         failures.extend(hosts.sync_dispatch(&document, dispatch_t3.map_err(|_| ())));
     }
     failures.extend(hosts.sync_main_skills());
+    failures.extend(hosts.sync_memory_permissions(also_perm, &[], &saved_apps));
     failures
 }
 /// The global rules files with whether each carries the current orchestration block.
@@ -279,11 +294,12 @@ pub(crate) fn request(
                 return Response::error(400, "请求必须为 JSON");
             };
             let operation = path.rsplit('/').next().unwrap();
-            // A moved host's old rules files still carry the block; clean them after the move.
-            let before = if operation == "root" {
-                hosts.rule_paths()
+            // A moved host's old rules files and permission files still carry managed entries;
+            // clean them after the move.
+            let (before, before_perm) = if operation == "root" {
+                (hosts.rule_paths(), hosts.memory_permission_targets())
             } else {
-                Vec::new()
+                (Vec::new(), Vec::new())
             };
             // Judged before the connection counts itself as a boss that ran here.
             let used = operation == "connect"
@@ -291,7 +307,7 @@ pub(crate) fn request(
             let mut result = hosts.action(operation, &payload);
             // Connecting, removing or moving a host changes which rules files carry the block.
             if matches!(operation, "connect" | "remove" | "root") {
-                sync_orchestration(root, hosts, &before);
+                sync_orchestration_with_perms(root, hosts, &before, &before_perm);
                 if let Ok(result) = &mut result
                     && let Some(host) = hosts
                         .registry()

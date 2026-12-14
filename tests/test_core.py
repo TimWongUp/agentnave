@@ -26,6 +26,7 @@ from agentnave.core import (
     _MAX_STDOUT_BYTES,  # pyright: ignore[reportPrivateUsage]
     _RETRY_STALL_QUIET_SECONDS,  # pyright: ignore[reportPrivateUsage]
     _RETRY_STALL_SECONDS,  # pyright: ignore[reportPrivateUsage]
+    HANDED_OUT_INSTRUCTIONS,
     NO_QUESTIONS_INSTRUCTIONS,
     QUESTIONS_ALLOWED_INSTRUCTIONS,
     READ_ONLY_INSTRUCTIONS,
@@ -1442,6 +1443,9 @@ def test_read_only_tasks_get_the_read_only_instruction(
         def can_answer_questions(self, request: InvocationRequest) -> bool:
             return self._can_ask
 
+        def extra_task_instructions(self, request: InvocationRequest) -> str | None:
+            return None
+
         def prepare(self, request: InvocationRequest) -> InvocationRequest:
             prompts.append(request.prompt)
             return request
@@ -1473,6 +1477,28 @@ def test_adapter_can_answer_questions_declarations(tmp_path: Path) -> None:
 
     claude = get_adapter("claude")
     assert claude.can_answer_questions(InvocationRequest("claude", "task", tmp_path))
+    from pathlib import PureWindowsPath
+    from types import SimpleNamespace
+
+    agy = get_adapter("antigravity")
+    agy_req = InvocationRequest("antigravity", "task", tmp_path)
+    extra = agy.extra_task_instructions(agy_req)
+    assert extra is not None and f"`{tmp_path}`" in extra
+    # Windows backslash paths must stay literal (never double-escaped) and control chars are rejected.
+    win_extra = agy.extra_task_instructions(
+        cast(InvocationRequest, SimpleNamespace(cwd=PureWindowsPath(r"D:\Code\agentnave")))
+    )
+    assert win_extra is not None and r"`D:\Code\agentnave`" in win_extra
+    assert (
+        agy.extra_task_instructions(
+            cast(InvocationRequest, SimpleNamespace(cwd=PureWindowsPath("C:\\bad\npath")))
+        )
+        is None
+    )
+    prepared = InvocationManager().prepare(agy_req)
+    assert prepared.stdin is not None
+    assert extra in json.loads(prepared.stdin.decode("utf-8"))["prompt"]
+    assert claude.extra_task_instructions(InvocationRequest("claude", "task", tmp_path)) is None
     agy = get_adapter("antigravity")
     for options in ({"mode": "auto"}, {"dangerously_skip_permissions": True}):
         assert agy.can_answer_questions(
@@ -2083,6 +2109,38 @@ def test_prepare_appends_extra_instructions_after_read_only_rules(
     assert readonly.stdin is not None
     ro_prefix = readonly.stdin.decode("utf-8").split(TASK_SEPARATOR, 1)[0]
     assert ro_prefix.index(READ_ONLY_INSTRUCTIONS) < ro_prefix.index("Extra rule.")
+
+
+def test_handed_out_note_and_no_shared_memory_block(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    exe = bin_dir / ("claude.cmd" if os.name == "nt" else "claude")
+    exe.write_text("#!/bin/sh\n", encoding="utf-8")
+    exe.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    manager = InvocationManager()
+
+    def prefix(request: InvocationRequest) -> str:
+        stdin = manager.prepare(request).stdin
+        assert stdin is not None
+        return stdin.decode("utf-8").split(TASK_SEPARATOR, 1)[0]
+
+    handed = prefix(InvocationRequest("claude", "task", tmp_path))
+    assert HANDED_OUT_INSTRUCTIONS in handed and "<user_memory>" not in handed
+    direct = prefix(
+        InvocationRequest(
+            "claude",
+            "hi",
+            tmp_path,
+            user_direct=True,
+            bot_context="<bot_materials>x</bot_materials>",
+        )
+    )
+    # The user's shared memory sits in the account's global rules; a run never carries it.
+    assert HANDED_OUT_INSTRUCTIONS not in direct and "<user_memory>" not in direct
+    assert "<bot_materials>x</bot_materials>" in direct
 
 
 @pytest.mark.asyncio

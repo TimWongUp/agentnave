@@ -2,7 +2,7 @@
 
 from mcp_types import ToolAnnotations
 
-from agentnave.mcp_bots import bot_memory_action, run_bot_room, start_bot
+from agentnave.mcp_bots import bot_memory_action, start_bot
 from agentnave.mcp_collab import send_to_agent, workspace_board
 from agentnave.mcp_dispatch import start_agent
 from agentnave.mcp_history import (
@@ -60,6 +60,7 @@ from agentnave.mcp_runtime import (
     started_payload,
     update_payload,
 )
+from agentnave.mcp_score import score
 from agentnave.mcp_tasks import (
     _invocation_items,
     _known_invocation,
@@ -125,7 +126,7 @@ __all__ = [
     "answer_prompt",
     "bot_memory_action",
     "recommend_seat",
-    "run_bot_room",
+    "score",
     "send_to_agent",
     "cancel",
     "list_invocations",
@@ -255,16 +256,6 @@ mcp.tool(
 )(start_bot)
 
 mcp.tool(
-    title="Run a direct or group Bot room turn",
-    annotations=ToolAnnotations(
-        read_only_hint=False,
-        destructive_hint=True,
-        idempotent_hint=False,
-        open_world_hint=True,
-    ),
-)(run_bot_room)
-
-mcp.tool(
     title="Inspect, review, promote, import, or consolidate Bot memory",
     annotations=ToolAnnotations(
         read_only_hint=False,
@@ -280,6 +271,13 @@ mcp.tool(
         read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False
     ),
 )(workspace_board)
+
+mcp.tool(
+    title="Score text or local images with the decision engine",
+    annotations=ToolAnnotations(
+        read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=True
+    ),
+)(score)
 
 
 def main() -> None:

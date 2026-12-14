@@ -18,6 +18,12 @@ from agentnave.process_info import read_process_argv, read_process_parent
 # Hosts that start each chat's MCP server with that chat's native session ID in its environment.
 # Codex passes MCP servers only a fixed variable allowlist, so its thread ID never arrives here.
 NATIVE_SESSION_ENV = {"claude": "CLAUDE_CODE_SESSION_ID"}
+# Set by the AgentNave App on the server it starts for itself: no boss host behind it.
+TRAY_PRIVATE_CLIENT_ENV = "AGENTNAVE_TRAY_PRIVATE_CLIENT"
+
+
+def tray_private_client() -> bool:
+    return os.environ.get(TRAY_PRIVATE_CLIENT_ENV, "").strip() == "1"
 
 
 def host_session_id(host: Host) -> str | None:

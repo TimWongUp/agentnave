@@ -190,7 +190,7 @@ fn the_block_goes_once_into_each_connected_app_and_leaves_the_rest_untouched() {
                 .contains("开会默认")
         );
     }
-    let partial_seats = "\n- 开会默认 4 席，App 只配了部分席位：从 `list_members` 的 `meeting` 取已配席位（含备选）补齐后传 `members`；成员和人数以用户点名为准，超过 6 席须用户指定。";
+    let partial_seats = "\n- 开会默认 4 席，App 只配了部分席位；成员和人数以用户点名为准，超过 6 席须用户指定；两者都没点名时省略 `members` 和 `seats`，由服务按已配席位并从会议默认组员补齐，否则传完整的 `members`。";
     let doc_partial = json!({
         "preset": "meetings",
         "custom": "用户自写规则",
@@ -239,8 +239,7 @@ fn the_block_goes_once_into_each_connected_app_and_leaves_the_rest_untouched() {
         let generated = text_of(&doc_all, mode).unwrap();
         assert!(generated.contains(all_seats) && !generated.contains("App 只配了部分席位"));
     }
-    let no_seats =
-        "\n- 开会默认 5 席，成员由 boss 选；成员和人数以用户点名为准，超过 6 席须用户指定。";
+    let no_seats = "\n- 开会默认 5 席，成员和人数以用户点名为准，超过 6 席须用户指定；两者都没点名时省略 `members` 和 `seats`，由服务从会议默认组员补齐，否则传完整的 `members`。";
     for doc_none in [
         json!({"meeting": {"count": 5}}),
         json!({"meeting": {"count": 5, "seats": [null, null]}}),
@@ -895,7 +894,7 @@ fn split_and_decision_share_body_and_switches_with_distinct_dispatch_tails() {
     assert!(text_of(&meeting, "decision").unwrap().contains(&format!(
         "{}{}{}",
         section("meetings_when_asked"),
-        "\n- 开会默认 4 席，成员由 boss 选；成员和人数以用户点名为准，超过 6 席须用户指定。",
+        "\n- 开会默认 4 席，成员和人数以用户点名为准，超过 6 席须用户指定；两者都没点名时省略 `members` 和 `seats`，由服务从会议默认组员补齐，否则传完整的 `members`。",
         section("dispatch_decision"),
     )));
     // Payload drops parallel keys and gives split and decision matching part shapes.
@@ -1010,7 +1009,7 @@ fn t3_rule_follows_mode_for_claude_codex_antigravity_and_codebuddy_only_and_rest
     }
     let decision = text_of(&json!({"preset":"decision"}), "decision").unwrap();
     assert!(decision.contains("`access`（`read` 或 `write`）"));
-    assert!(decision.contains("seat='auto' needs access"));
+    assert!(!decision.contains("seat='auto' needs access"));
     assert!(catalog::t3_suffix("off").is_none());
     assert!(catalog::t3_suffix("meetings").is_none());
     let backup = |_: &Path, _: &[u8]| Ok(());
@@ -1086,21 +1085,21 @@ fn t3_rule_follows_mode_for_claude_codex_antigravity_and_codebuddy_only_and_rest
         assert!(!expected_t3.contains("\n\n\n"), "{mode} has triple newline");
         assert!(expected_t3.contains("\n\n### 不在 T3 Code 里时这样派\n\n- "));
         assert!(expected_t3.contains("\n\n### 在 T3 Code 里：不用上面的派法和工位\n\n- "));
-        for (_, text) in wanted(&apps, h, &doc, None) {
-            assert_eq!(text, plain, "{mode} with T3 off must match plain");
+        for (path, text) in wanted(&apps, h, &doc, None) {
+            let expected = apply_reader_clauses(plain.clone(), path.starts_with(h.join(".codex")));
+            assert_eq!(text, expected, "{mode} with T3 off must match plain");
         }
         let rows = wanted(&apps, h, &doc, Some(&t3));
         for (path, text) in &rows {
+            let is_codex = path.starts_with(h.join(".codex"));
             let is_t3_reader = path.starts_with(h.join(".claude"))
                 || path.starts_with(h.join(".agentnave-accounts/claude/a1"))
-                || path.starts_with(h.join(".codex"))
+                || is_codex
                 || path.starts_with(h.join(".gemini"))
                 || path.starts_with(h.join(".codebuddy"));
-            if is_t3_reader {
-                assert_eq!(text, &expected_t3, "{mode} {path:?}");
-            } else {
-                assert_eq!(text, &plain, "{mode} {path:?}");
-            }
+            let base = if is_t3_reader { &expected_t3 } else { &plain };
+            let expected = apply_reader_clauses(base.clone(), is_codex);
+            assert_eq!(text, &expected, "{mode} {path:?}");
         }
     }
 
@@ -1206,16 +1205,18 @@ fn t3_bosses_choose_who_gets_which_t3_section() {
     };
     let split = json!({"preset": "split"});
     let plain = text_of(&split, "split").unwrap();
+    let codex_plain = apply_reader_clauses(plain.clone(), true);
     let with_t3 = {
         let suffix = catalog::t3_additions("split", true).unwrap();
         catalog::preset_text_for_t3(&split, "split", &suffix).unwrap()
     };
+    let codex_with_t3 = apply_reader_clauses(with_t3.clone(), true);
     assert_eq!(catalog::t3_additions("split", false), None);
 
     // Nothing saved: every CLI T3 orchestration supports that is on follows; Grok and Pi, which
     // AgentNave cannot tell apart inside T3, get no T3 rules.
     let rows = wanted(&apps, h, &split, Some(&json!({})));
-    assert_eq!(file(&rows, ".codex/AGENTS.md"), Some(with_t3.clone()));
+    assert_eq!(file(&rows, ".codex/AGENTS.md"), Some(codex_with_t3.clone()));
     assert_eq!(file(&rows, ".grok/AGENTS.md"), Some(plain.clone()));
     assert_eq!(file(&rows, ".zcode/AGENTS.md"), Some(plain.clone()));
     assert!(
@@ -1231,17 +1232,21 @@ fn t3_bosses_choose_who_gets_which_t3_section() {
     // A saved choice replaces the default, however the general page is set; a saved grok from
     // before is ignored.
     let rows = wanted(&apps, h, &split, Some(&json!({"bosses": ["grok"]})));
-    assert!(rows.iter().all(|(_, text)| text == &plain));
+    assert_eq!(file(&rows, ".codex/AGENTS.md"), Some(codex_plain.clone()));
+    assert_eq!(file(&rows, ".grok/AGENTS.md"), Some(plain.clone()));
+    assert_eq!(file(&rows, ".zcode/AGENTS.md"), Some(plain.clone()));
     let rows = wanted(
         &apps,
         h,
         &split,
         Some(&json!({"bosses": ["codex", "grok"]})),
     );
-    assert_eq!(file(&rows, ".codex/AGENTS.md"), Some(with_t3.clone()));
+    assert_eq!(file(&rows, ".codex/AGENTS.md"), Some(codex_with_t3.clone()));
     assert_eq!(file(&rows, ".grok/AGENTS.md"), Some(plain.clone()));
     let rows = wanted(&apps, h, &split, Some(&json!({"bosses": []})));
-    assert!(rows.iter().all(|(_, text)| text == &plain));
+    assert_eq!(file(&rows, ".codex/AGENTS.md"), Some(codex_plain.clone()));
+    assert_eq!(file(&rows, ".grok/AGENTS.md"), Some(plain.clone()));
+    assert_eq!(file(&rows, ".zcode/AGENTS.md"), Some(plain.clone()));
     let meetings = json!({"preset": "meetings"});
     let meetings_text = text_of(&meetings, "meetings").unwrap();
     let rows = wanted(&apps, h, &meetings, Some(&json!({"bosses": ["codex"]})));
@@ -1252,7 +1257,10 @@ fn t3_bosses_choose_who_gets_which_t3_section() {
     let rows = wanted(&apps, h, &off, Some(&json!({"bosses": ["codex", "grok"]})));
     assert_eq!(rows.len(), 1);
     let codex = file(&rows, ".codex/AGENTS.md").unwrap();
-    assert_eq!(codex, catalog::t3_only_text(&off, &["codex"]));
+    assert_eq!(
+        codex,
+        apply_reader_clauses(catalog::t3_only_text(&off, &["codex"]), true)
+    );
     assert!(codex.contains("以上只对 T3 Code 里的 Codex CLI 适用"));
     assert!(codex.contains("\n\n### 在 T3 Code 里这样派\n\n- "));
     assert!(
@@ -1520,6 +1528,7 @@ fn legacy_generated_sentences_migrate_verbatim_to_current_wording() {
         "- boss 只负责编排（已开启）：「谁来做」一条里 boss 自己做的那块也派出，boss 只拆分、写简报、验收和合入；读到能写出简报为止，调查、实现和写作全部派出。",
         "- 并行写入：只读任务可自行决定并行。同时有两个及以上可写任务（含 boss 自己改文件）算并行写入，由 boss 在计划确认后决定；前提是互不依赖、不改同一组文件、各用独立隔离目录，做不到或项目不许建 worktree 就串行。",
         "- 用 AgentNave 派发，`seat` 用 `auto` 并传 `access`，由决策模型选工位；允许同时执行的独立任务用 `start_agents` 一次交出。用户点名 CLI 时也通过 AgentNave，不在终端直接运行。明显选错或选不出时从 `list_members` 目录改选并说明，再不行就自己完成或报告；不静默换模型，没有生图工位不拿别的顶替。",
+        "- 派本机任务用 `recommend_seat` 代替 `orchestrator_capabilities`，回执里的 target 直接填进 `delegate_task`；只有派到其他机器才调 `orchestrator_capabilities`。",
         "- 任何派出的任务（含只读调查和评审）先调 AgentNave `recommend_seat` 由决策模型选工位，再按回执用 `delegate_task`；工位是用户指定的设置，同 CLI 也这样派，不用 `start_agent`、`start_agents`。先查后改的调查在 `access=\"read\"` 时标 `may_implement=true`（或指定非生图可写工位），确认后对同一子线程用 `t3_thread_send(mode=\"queue\")` 续接。评审把角色名填进 `seat`，只把允许同时执行的独立任务一次交出。",
         "- 任何派出的任务（含只读调查和评审）先调 AgentNave `recommend_seat`：不带任务先取 T3 工位，按任务类型和难度选一个填进 `seat`，再按回执用 `delegate_task`；工位是用户指定的设置，同 CLI 也这样派，不用 `start_agent`、`start_agents`。",
         "- 用户点名 CLI、T3 账号或模型时按 T3 的模型列表直接派，说明用了哪个；用不了就告诉用户，不换别的。",
@@ -1547,6 +1556,59 @@ fn legacy_generated_sentences_migrate_verbatim_to_current_wording() {
         ]
         .join("\n")
     );
+    assert_eq!(roles::migrate_legacy(&migrated_extras), migrated_extras);
+    assert!(!migrated_extras.contains("orchestrator_capabilities"));
+
+    // Whole-line migration for the old t3_entry: preserves CRLF/prefix/suffix and deduplicates.
+    let old_entry = "- 派本机任务用 `recommend_seat` 代替 `orchestrator_capabilities`，回执里的 target 直接填进 `delegate_task`；只有派到其他机器才调 `orchestrator_capabilities`。";
+    let current_entry = catalog::section("t3_entry").trim_start();
+    let custom_with_affixes =
+        format!("{old_entry}\r\n{old_entry}\r\n前缀 {old_entry}\r\n{old_entry} 后缀");
+    let migrated_affixes = roles::migrate_legacy(&custom_with_affixes);
+    assert_eq!(
+        migrated_affixes,
+        format!("{current_entry}\r\n前缀 {old_entry}\r\n{old_entry} 后缀")
+    );
+    assert_eq!(roles::migrate_legacy(&migrated_affixes), migrated_affixes);
+
+    // Pre-ADR-0153 Phase 3 lines migrate cleanly to the current mixed target/start_bot/blocked wording.
+    let pre_phase3 = [
+        "- 决策模型选位，单项 `seat` 用 `auto` 时传 `access`（`read` 或 `write`）。用户点名 CLI 也经 AgentNave 派发。明显选错或选不出时改选并说明，再不行自己做或报告；不静默换模型，没有生图工位不拿别的顶替。",
+        "- 按任务类型和难度选下列工位，经 AgentNave 派发，用户点名 CLI 也一样。同难度专项优先（不可用时由服务按同难度通用工位兜底），全部不可用时自己做或报告；不跨难度、不静默换模型。",
+        "- 本机未点名派发以 `recommend_seat` 回执 `target` 为准，原样填进 `delegate_task`；用户点名或派往远端时按目标机模型列表选择。",
+        "- 本机由决策模型选工位，同 CLI 也按该工位派发。评审用对应槽位。",
+        "- 本机不带任务先取 T3 工位，按类型和难度填 `seat`，评审用对应槽位。同 CLI 也按该工位派发。",
+        "- 用户点名 CLI、T3 账号或模型时按 T3 列表直派，本机遇额度上限经 `recommend_seat` 换备选，无备选或禁止替换就停。其他原因不可用时不换。远程依次选点名、收藏、合用的模型，填 `providerInstanceId` 和 `model`。报告实际候选或阻塞。",
+        "- 开会仍用 AgentNave。不主动调 `t3_worktree_handoff`。",
+    ]
+    .join("\n");
+    let migrated_phase3 = roles::migrate_legacy(&pre_phase3);
+    assert_eq!(
+        migrated_phase3,
+        [
+            catalog::section("dispatch_decision")
+                .lines()
+                .find(|line| line.contains("`seat` 用 `auto`"))
+                .unwrap(),
+            catalog::section("dispatch_split")
+                .lines()
+                .find(|line| line.contains("同难度专项优先"))
+                .unwrap(),
+            catalog::section("t3_entry").trim_start(),
+            catalog::section("t3_pick_decision").trim_start(),
+            catalog::section("t3_pick_boss").trim_start(),
+            catalog::section("t3_tail")
+                .lines()
+                .find(|line| line.starts_with("- 用户点名 CLI"))
+                .unwrap(),
+            catalog::section("t3_tail")
+                .lines()
+                .find(|line| line.starts_with("- 开会仍用 AgentNave"))
+                .unwrap(),
+        ]
+        .join("\n")
+    );
+    assert_eq!(roles::migrate_legacy(&migrated_phase3), migrated_phase3);
 }
 
 #[test]
@@ -1650,5 +1712,208 @@ fn codex_tool_search_shared_entry_migrates_and_deduplicates() {
     assert_eq!(
         roles::migrate_legacy(&format!("{old}\n{current}\n用户正文")),
         format!("{current}\n用户正文")
+    );
+}
+
+#[test]
+fn memory_switches_default_to_the_keepygaga_hosts_and_follow_shared_files() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let app = |key, id, root: &str| App {
+        key,
+        id,
+        label: key,
+        root: h.join(root),
+    };
+    let apps = [
+        app("claude", "claude", ".claude"),
+        app("grok", "grok", ".grok"),
+        app("codex", "codex", ".codex"),
+        app("antigravity", "antigravity", ".gemini/config"),
+        app("hermes", "hermes", ".hermes"),
+        app("zcode", "zcode", ".zcode"),
+        app("codebuddy", "codebuddy", ".codebuddy"),
+    ];
+    assert_eq!(
+        memory_switches(&apps, h, &json!({})),
+        json!({
+            "claude": true, "grok": true, "codex": true, "antigravity": true,
+            "hermes": true, "zcode": false, "codebuddy": false,
+        })
+    );
+    // Grok reads Claude's file, so a saved switch on either row covers both.
+    let saved = json!({"grok": false, "zcode": true});
+    let switches = memory_switches(&apps, h, &saved);
+    assert_eq!(switches["claude"], false);
+    assert_eq!(switches["grok"], false);
+    assert_eq!(switches["zcode"], true);
+    assert_eq!(switches["codex"], true);
+}
+
+#[test]
+fn memory_block_syncs_independently_from_orchestration_and_guards_markers() {
+    let home = tempfile::tempdir().unwrap();
+    let h = &home.path().canonicalize().unwrap();
+    let app = |id, label, root: &str| App {
+        key: id,
+        id,
+        label,
+        root: h.join(root),
+    };
+    let installed = [
+        app("claude", "Claude", ".claude"),
+        app("grok", "Grok", ".grok"),
+        app("codex", "Codex", ".codex"),
+        app("zcode", "ZCode", ".zcode"),
+    ];
+    let connected = &installed;
+    let backups = std::cell::RefCell::new(Vec::<PathBuf>::new());
+    let backup = |path: &Path, _: &[u8]| {
+        backups.borrow_mut().push(path.to_path_buf());
+        Ok(())
+    };
+    std::fs::create_dir_all(h.join(".claude")).unwrap();
+    let own = "# 我的规则\n\n- 保留\n";
+    std::fs::write(h.join(".claude/CLAUDE.md"), own).unwrap();
+
+    // Sync both orchestration and L0 memory together.
+    let doc = json!({"version": 1, "preset": "split"});
+    let l0 = "记忆根：/tmp/mem\n- [stated] 测试";
+    let saved = json!({"claude": true, "grok": true, "codex": true, "zcode": false});
+    let failures = sync_with_memory(
+        &installed,
+        connected,
+        h,
+        &doc,
+        None,
+        &[],
+        &backup,
+        false,
+        &saved,
+        Some(l0),
+    );
+    assert!(failures.is_empty(), "{failures:?}");
+
+    let claude_md = std::fs::read_to_string(h.join(".claude/CLAUDE.md")).unwrap();
+    assert!(claude_md.contains(START));
+    assert!(claude_md.contains(&memory_block(l0)));
+    // Grok shares Claude's file so it gets no duplicate memory block.
+    assert!(!h.join(".grok/AGENTS.md").exists());
+    // Codex has memory enabled -> gets both blocks.
+    assert!(
+        std::fs::read_to_string(h.join(".codex/AGENTS.md"))
+            .unwrap()
+            .contains(&memory_block(l0))
+    );
+    // ZCode has memory disabled -> gets orchestration only, no memory block.
+    let zcode_md = std::fs::read_to_string(h.join(".zcode/AGENTS.md")).unwrap();
+    assert!(zcode_md.contains(START) && !zcode_md.contains(MEMORY_START));
+
+    // Unchanged sync writes nothing (no extra backups).
+    backups.borrow_mut().clear();
+    assert!(sync_memory(&installed, connected, h, &saved, Some(l0), &[], &backup).is_empty());
+    assert!(backups.borrow().is_empty());
+
+    // Turning orchestration off keeps the memory block and user content intact.
+    assert!(
+        sync_with_memory(
+            &installed,
+            connected,
+            h,
+            &json!({"preset": "off"}),
+            None,
+            &[],
+            &backup,
+            false,
+            &saved,
+            Some(l0),
+        )
+        .is_empty()
+    );
+    assert_eq!(
+        std::fs::read_to_string(h.join(".claude/CLAUDE.md")).unwrap(),
+        format!("{own}\n{}\n", memory_block(l0))
+    );
+    assert!(!h.join(".zcode/AGENTS.md").exists());
+
+    // Turning L0 off (empty/None) removes all remaining memory blocks cleanly.
+    assert!(sync_memory(&installed, connected, h, &saved, None, &[], &backup).is_empty());
+    assert_eq!(
+        std::fs::read_to_string(h.join(".claude/CLAUDE.md")).unwrap(),
+        own
+    );
+    assert!(!h.join(".codex/AGENTS.md").exists());
+
+    // Round-trip splice_memory when file already holds an orchestration block.
+    let with_orch = splice(own, Some("orch")).unwrap();
+    let with_both = splice_memory(&with_orch, Some(l0)).unwrap();
+    assert_eq!(splice_memory(&with_both, None).unwrap(), with_orch);
+    let orch_removed_first = splice(&with_both, None).unwrap();
+    assert_eq!(orch_removed_first, format!("{own}\n{}\n", memory_block(l0)));
+
+    // Lone/broken memory marker is refused without touching file.
+    let broken = format!("mine\n{MEMORY_START}\npartial\n");
+    std::fs::write(h.join(".codex/AGENTS.md"), &broken).unwrap();
+    let failures = sync_memory(&installed, connected, h, &saved, Some(l0), &[], &backup);
+    assert_eq!(failures.len(), 1);
+    assert_eq!(
+        std::fs::read_to_string(h.join(".codex/AGENTS.md")).unwrap(),
+        broken
+    );
+    assert!(check_custom(MEMORY_START).is_err());
+    assert!(check_custom(MEMORY_END).is_err());
+}
+
+#[test]
+fn codex_lookup_clause_only_appears_in_codex_rule_files() {
+    let home = tempfile::tempdir().unwrap();
+    let apps = [
+        App {
+            key: "codex",
+            id: "codex",
+            label: "Codex",
+            root: home.path().join(".codex"),
+        },
+        App {
+            key: "claude",
+            id: "claude",
+            label: "Claude Code",
+            root: home.path().join(".claude"),
+        },
+        App {
+            key: "antigravity",
+            id: "antigravity",
+            label: "Antigravity CLI",
+            root: home.path().join(".gemini/config"),
+        },
+    ];
+    let document = json!({"preset": "split"});
+    let files = wanted(&apps, home.path(), &document, None);
+    let codex_text = &files
+        .iter()
+        .find(|(path, _)| path.starts_with(home.path().join(".codex")))
+        .unwrap()
+        .1;
+    let claude_text = &files
+        .iter()
+        .find(|(path, _)| path.starts_with(home.path().join(".claude")))
+        .unwrap()
+        .1;
+    let agy_text = &files
+        .iter()
+        .find(|(path, _)| path.starts_with(home.path().join(".gemini")))
+        .unwrap()
+        .1;
+    assert!(
+        codex_text.contains("Codex 按确切工具名查派发入口"),
+        "{codex_text}"
+    );
+    assert!(
+        !claude_text.contains("Codex 按确切工具名查派发入口"),
+        "{claude_text}"
+    );
+    assert!(
+        !agy_text.contains("Codex 按确切工具名查派发入口"),
+        "{agy_text}"
     );
 }

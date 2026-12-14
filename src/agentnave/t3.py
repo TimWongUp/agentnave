@@ -19,9 +19,9 @@ _MAX_ANCESTOR_DEPTH = 32
 T3_CHILD_REFUSED_TOOLS = frozenset(
     {
         "recommend_seat",
+        "score",
         "start_agent",
         "start_bot",
-        "run_bot_room",
         "bot_memory_action",
         "send_to_agent",
         "run_round",

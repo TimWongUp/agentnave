@@ -6,15 +6,18 @@ import json
 import logging
 import os
 from collections.abc import Callable, Collection, Mapping
+from dataclasses import dataclass, field
+from datetime import datetime
 from functools import cache
 from pathlib import Path
 from typing import Any, Literal, cast, get_args
 
 from pydantic import BaseModel, Field, model_validator
 
-from agentnave import accounts, provider_health
+from agentnave import accounts, provider_health, quota_snapshot
 from agentnave.accounts import AccountListing
 from agentnave.adapters import get_adapter
+from agentnave.decision_sources import DecisionProvider
 from agentnave.host import Host, HostName, HostSource
 from agentnave.host_choice import host_cli_mode
 from agentnave.member_policy import (
@@ -27,9 +30,7 @@ from agentnave.member_policy import (
 )
 from agentnave.models import InvocationRequest, ProviderOption
 from agentnave.orchestration_roles import (
-    Difficulty as Difficulty,
-)
-from agentnave.orchestration_roles import (
+    BlockedBy,
     MeetingFileConfig,
     MeetingSeatConfig,
     OrchestrationGroup,
@@ -37,6 +38,9 @@ from agentnave.orchestration_roles import (
     StrictModel,
     role_catalog,
     seat_role,
+)
+from agentnave.orchestration_roles import (
+    Difficulty as Difficulty,
 )
 from agentnave.orchestration_roles import (
     MeetingStatus as MeetingStatus,
@@ -71,6 +75,7 @@ from agentnave.orchestration_roles import (
 from agentnave.orchestration_roles import (
     SeatReplacement as SeatReplacement,
 )
+from agentnave.read_snapshot import read_utf8, scoped, shared
 from agentnave.retired_providers import without_retired
 from agentnave.seat_fallbacks import (
     meeting_statuses as _meeting_statuses,
@@ -107,6 +112,28 @@ class CapacityError(ValueError):
 
 
 DEFAULT_MAX_RUNNING = 8
+MAX_SCORER_ALLOWED_DIRS = 20
+_ACTIVE_DECISION_SOURCES: frozenset[str] = frozenset(get_args(DecisionProvider.__value__))
+
+
+@dataclass(frozen=True)
+class ScorerSettings:
+    """Scorer preferences from settings.json (ADR-0149)."""
+
+    default_source: DecisionProvider | None = None
+    allowed_dirs: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class MemorySettings:
+    """The `memory` section of settings.json (ADR-0152). `root` None means the default
+    `~/.agentnave-memory`; `apps` holds the App's effective switch per boss host row, and a row it
+    does not name is off. The defaults live in the App alone."""
+
+    root: str | None = None
+    apps: Mapping[str, bool] = field(default_factory=lambda: dict[str, bool]())
+
+
 # Runs at once per account for subscription-throttled CLIs when settings.json omits them (ADR-0127).
 DEFAULT_ACCOUNT_CONCURRENCY = 5
 DEFAULT_ACCOUNT_CONCURRENCY_PROVIDERS = frozenset({"codex", "antigravity", "claude"})
@@ -371,7 +398,7 @@ def _read_app_file[T: BaseModel](name: str, model: type[T], error: type[ValueErr
     """One App settings file of the data root; None when missing. A broken file raises `error`
     with the App repair hint, never a fallback that would run with other settings."""
     try:
-        content = (data_root() / name).read_text(encoding="utf-8")
+        content = shared(data_root() / name, read_utf8)
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as exc:
@@ -435,6 +462,69 @@ def _is_account_concurrency(value: object) -> bool:
     )
 
 
+def _is_valid_scorer_dir_syntax(value: str) -> bool:
+    if not value or not value.strip():
+        return False
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+        return False
+    if value.startswith("/") or value.startswith("\\\\"):
+        return True
+    return (
+        len(value) >= 3
+        and value[0].isascii()
+        and value[0].isalpha()
+        and value[1] == ":"
+        and value[2] in ("/", "\\")
+    )
+
+
+def _parse_scorer(value: object) -> ScorerSettings:
+    if not isinstance(value, dict):
+        raise ValueError("scorer must be an object")
+    scorer = cast(dict[str, object], value)
+    raw_source = scorer.get("default_source")
+    if raw_source is None:
+        default_source: DecisionProvider | None = None
+    elif isinstance(raw_source, str) and raw_source in _ACTIVE_DECISION_SOURCES:
+        default_source = cast(DecisionProvider, raw_source)
+    else:
+        raise ValueError("scorer.default_source must be an active decision source or null")
+
+    if "allowed_dirs" not in scorer:
+        allowed_dirs: tuple[str, ...] = ()
+    else:
+        raw_dirs = scorer["allowed_dirs"]
+        if not isinstance(raw_dirs, list):
+            raise ValueError("scorer.allowed_dirs must be a list of absolute paths")
+        entries = cast(list[object], raw_dirs)
+        if len(entries) > MAX_SCORER_ALLOWED_DIRS:
+            raise ValueError(
+                f"scorer.allowed_dirs must have at most {MAX_SCORER_ALLOWED_DIRS} entries"
+            )
+        parsed_dirs: list[str] = []
+        for entry in entries:
+            if not isinstance(entry, str) or not _is_valid_scorer_dir_syntax(entry):
+                raise ValueError("scorer.allowed_dirs entries must be absolute paths")
+            parsed_dirs.append(entry)
+        allowed_dirs = tuple(parsed_dirs)
+    return ScorerSettings(default_source=default_source, allowed_dirs=allowed_dirs)
+
+
+def _parse_memory(value: object) -> MemorySettings:
+    if not isinstance(value, dict):
+        raise ValueError("memory must be an object")
+    memory = cast(dict[str, object], value)
+    root = memory.get("root")
+    if root is not None and not (isinstance(root, str) and _is_valid_scorer_dir_syntax(root)):
+        raise ValueError("memory.root must be an absolute path or null")
+    apps = memory.get("apps", {})
+    if not isinstance(apps, dict) or not all(
+        type(on) is bool for on in cast(dict[str, object], apps).values()
+    ):
+        raise ValueError("memory.apps must map each host row to true or false")
+    return MemorySettings(root=root, apps=dict(cast(dict[str, bool], apps)))
+
+
 def _checked_settings(document: object) -> dict[str, object]:
     """The content of settings.json as every reader accepts it; raises ValueError otherwise."""
     settings = cast(dict[str, object], document) if isinstance(document, dict) else {}
@@ -452,9 +542,9 @@ def _checked_settings(document: object) -> dict[str, object]:
     return settings
 
 
-def _read_settings() -> dict[str, object]:
+def _read_settings(root: Path | None = None) -> dict[str, object]:
     try:
-        document = json.loads((data_root() / "settings.json").read_text(encoding="utf-8"))
+        document = json.loads(shared((root or data_root()) / "settings.json", read_utf8))
     except FileNotFoundError:
         return {}
     except (OSError, ValueError) as exc:
@@ -486,6 +576,34 @@ def read_account_concurrencies() -> dict[str, int | None]:
 
 def read_account_concurrency(provider: str) -> int | None:
     return read_account_concurrencies().get(provider, default_account_concurrency(provider))
+
+
+def read_scorer_settings() -> ScorerSettings:
+    """Scorer preferences (`default_source` and `allowed_dirs`) from settings.json."""
+    settings = _read_settings()
+    if "scorer" not in settings:
+        return ScorerSettings()
+    try:
+        return _parse_scorer(settings["scorer"])
+    except ValueError as exc:
+        raise SettingsFileError(
+            f"Invalid settings.json: {exc}. {_repair('settings.json')}"
+        ) from exc
+
+
+def read_memory_settings(root: Path | None = None) -> MemorySettings:
+    """The memory root and per-host switches from settings.json under `root` (the process data
+    root by default); a broken `memory` section raises here alone and never invalidates the other
+    settings."""
+    settings = _read_settings(root)
+    if "memory" not in settings:
+        return MemorySettings()
+    try:
+        return _parse_memory(settings["memory"])
+    except ValueError as exc:
+        raise SettingsFileError(
+            f"Invalid settings.json: {exc}. {_repair('settings.json')}"
+        ) from exc
 
 
 def read_history_retention_days(root: Path | None = None) -> int | None:
@@ -520,7 +638,7 @@ def _field(value: object, key: str) -> object:
 def _cli_defaults(provider: str) -> object:
     """One CLI's entry in the defaults the App last detected; None when missing or broken."""
     try:
-        document = json.loads((data_root() / "cli-defaults.json").read_text(encoding="utf-8"))
+        document = json.loads(shared(data_root() / "cli-defaults.json", read_utf8))
     except (OSError, ValueError):
         return None
     return _field(_field(document, "clis"), provider)
@@ -1016,6 +1134,7 @@ def _account_listings(
     return result
 
 
+@scoped  # one request: each App file is read once
 def list_members(excluded: frozenset[str], host: Host) -> MemberList:
     @cache
     def installed(provider: str) -> bool:
@@ -1284,7 +1403,17 @@ def _is_usable_replacement(
         return False
     if (provider, account) in full:
         return False
-    return provider_health.matching(unhealthy, provider, model, account) is None
+    if provider_health.matching(unhealthy, provider, model, account) is not None:
+        return False
+    return quota_snapshot.blocking(data_root(), provider, account, model) is None
+
+
+def _health_end(health: provider_health.Health) -> datetime | None:
+    raw = health.get("reset") or health["until"]
+    try:
+        return datetime.fromisoformat(raw) if raw else None
+    except ValueError:
+        return None
 
 
 def single_review_status[Role: str](
@@ -1324,6 +1453,8 @@ def single_review_status[Role: str](
             accounts.resolve(seat.provider, seat.account)
         except ValueError as exc:
             account_error = str(exc)
+        blocked_by: BlockedBy | None = None
+        blocked_until: datetime | None = None
         if pool_error is not None:
             reason = pool_error
         elif account_error is not None:
@@ -1334,6 +1465,12 @@ def single_review_status[Role: str](
             active_health, seat.provider, seat.model, seat.account
         ):
             reason = provider_health.reason(seat.provider, match[1], match[0], account=seat.account)
+            blocked_by = "cooldown"
+            blocked_until = _health_end(match[1])
+        elif block := quota_snapshot.blocking(data_root(), seat.provider, seat.account, seat.model):
+            reason = block.reason
+            blocked_by = "quota"
+            blocked_until = block.resets_at
         elif native:
             reason = None
         elif seat.provider in accounts.without_host_cli(
@@ -1348,6 +1485,7 @@ def single_review_status[Role: str](
             reason = member.error
         elif (limit := full.get((seat.provider, seat.account))) is not None:
             reason = full_reason(seat.provider, seat.account, limit)
+            blocked_by = "limit"
         else:
             reason = None
         same_model: list[tuple[ProviderName, str | None, str]] = [
@@ -1377,6 +1515,8 @@ def single_review_status[Role: str](
             account=seat.account,
             available=False if reason is not None else None,
             reason=reason,
+            blocked_by=blocked_by,
+            blocked_until=blocked_until,
             native=True if native else None,
             alternatives=alternatives,
             replacement=(

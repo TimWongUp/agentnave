@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from agentnave.db import Database, WorkspaceLink
-from agentnave.store import Record, TaskRecord
+from agentnave.store import TaskRecord
 
 if TYPE_CHECKING:
     from agentnave.conversations import Conversations
@@ -26,13 +25,10 @@ def _iso_us(value: str | None) -> int | None:
         return None
 
 
-def linked_source_prefix(records: Iterable[Record], db: Database, source_workspace: str) -> str:
+def linked_source_prefix(db: Database, source_workspace: str) -> str:
     """Prefix added to a forwarded message's source when it comes from a linked workspace."""
-    members = [r.state for r in records if r.state.manager_session == source_workspace]
-    title: str | None = None
-    if members:
-        title = min(members, key=lambda s: (s.created, s.id)).title
-    elif (row := db.workspace(source_workspace)) is not None:
+    title = db.first_title(source_workspace)
+    if title is None and (row := db.workspace(source_workspace)) is not None:
         title = row.title
     cleaned = (title or "").strip()
     return (
@@ -61,13 +57,10 @@ def handover_dispatch_warning(
     if found is None:
         return []
     claim, claimed_us = found
-    conversations.scan()
     current_us: int | None = _iso_us(current_task.time) if current_task is not None else None
     previous_us: list[int] = []
-    for record in conversations.records.values():
+    for record in conversations.workspace_records(workspace_id):
         state = record.state
-        if state.manager_session != workspace_id:
-            continue
         if state.kind == "task":
             for task in state.tasks:
                 if task.error == "start_failed":

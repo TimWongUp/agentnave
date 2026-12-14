@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import ipaddress
 import urllib.parse
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import Literal, get_args
 
 from typing_extensions import TypeIs
@@ -22,6 +23,8 @@ type DecisionProvider = Literal[
 # but every decision call refuses it until the user chooses another source.
 type RetiredDecisionProvider = Literal["ollama"]
 type Modality = Literal["text", "image", "audio", "video", "pdf"]
+# Local files sent through the source's file upload API rather than inline (ADR-0149 §5).
+type MediaModality = Literal["audio", "video", "pdf"]
 
 DEFAULT_DECISION_PROVIDER: DecisionProvider = "gemini"
 GEMINI_MODEL = "gemini-decision-1"
@@ -30,9 +33,9 @@ OPENAI_MODEL = "gpt-6-luna"
 DECISION_DEFAULT_MODELS: dict[DecisionProvider, str] = {
     "gemini": GEMINI_MODEL,
     "openai": OPENAI_MODEL,
-    "typesafe": "jev-latest",
+    # Versioned names keep thresholds stable; an alias such as jev-latest can move to a newer model.
+    "typesafe": "jev-1.14.0",
     "openrouter": "liquid/d1.2-ultra",
-    # A versioned name keeps thresholds stable; an alias can move to a newer model.
     "perplexity": "pplx-decider-v1.3",
 }
 # Fixed-model providers accept exactly one model name.
@@ -47,32 +50,105 @@ OPTIONAL_KEY_PROVIDERS: frozenset[DecisionProvider] = frozenset({"custom"})
 
 
 @dataclass(frozen=True)
+class MediaLimit:
+    """One uploaded media modality: its size ceiling and the MIME types the source lists."""
+
+    max_bytes: int
+    mime_types: frozenset[str]
+
+
+@dataclass(frozen=True)
 class SourceCapabilities:
     """What one request to a source may carry, from its official documentation.
 
     max_questions: questions in one request; a larger request is split. None: no published limit.
+    max_concurrency: per-task ceiling on concurrent item requests to this source.
+    max_image_bytes: raw local image size ceiling before base64 encoding; None when images are unsupported.
+    image_mime_types: accepted image MIME types when "image" is in modalities.
+    media: audio, video and PDF limits for sources that take them through file upload.
     """
 
     modalities: frozenset[Modality]
     max_questions: int | None = None
+    max_concurrency: int = 8
+    max_image_bytes: int | None = None
+    image_mime_types: frozenset[str] = frozenset()
+    media: Mapping[MediaModality, MediaLimit] = field(
+        default_factory=lambda: dict[MediaModality, MediaLimit]()
+    )
 
 
 _TEXT_IMAGE: frozenset[Modality] = frozenset({"text", "image"})
+_MB = 1024 * 1024
+_COMMON_IMAGE_MIMES: frozenset[str] = frozenset(
+    {"image/png", "image/jpeg", "image/webp", "image/gif"}
+)
+_PNG_JPEG_MIMES: frozenset[str] = frozenset({"image/png", "image/jpeg"})
+_PERPLEXITY_IMAGE_MIMES: frozenset[str] = frozenset({"image/png", "image/jpeg", "image/webp"})
+_GB = 1024 * _MB
+# Gemini media through the Files API: 2 GB per file; PDFs 50 MB (its 1,000-page limit is left to
+# Gemini). MIME types are the subset of the Decisions API lists the service recognizes by header.
+_GEMINI_MEDIA: dict[MediaModality, MediaLimit] = {
+    "audio": MediaLimit(
+        2 * _GB,
+        frozenset({"audio/wav", "audio/mp3", "audio/flac", "audio/ogg", "audio/m4a", "audio/aac"}),
+    ),
+    "video": MediaLimit(2 * _GB, frozenset({"video/mp4", "video/mov", "video/webm"})),
+    "pdf": MediaLimit(50 * _MB, frozenset({"application/pdf"})),
+}
 
 # Gemini: 1 to 1,000 questions; text, image, audio, video and PDF (aistudio decisions-api).
 # OpenAI: 1 to 400 questions; text and images (Decisions API reference).
+# TypeSafe: PNG/JPEG images up to 16 MiB via assets + TypeSafe-Danger-Zone-Images header.
 # Perplexity groups an oversized request itself, so it is never split here (decisions docs).
 # OpenRouter's modalities depend on the model; a custom endpoint promises only text.
+# Local image scoring accepts only PNG, JPEG, GIF, and WebP (full magic-byte signatures).
 CAPABILITIES: dict[DecisionProvider, SourceCapabilities] = {
     "gemini": SourceCapabilities(
-        frozenset({"text", "image", "audio", "video", "pdf"}), max_questions=1000
+        frozenset({"text", "image", "audio", "video", "pdf"}),
+        max_questions=1000,
+        max_concurrency=8,
+        max_image_bytes=20 * _MB,
+        image_mime_types=_COMMON_IMAGE_MIMES,
+        media=_GEMINI_MEDIA,
     ),
-    "openai": SourceCapabilities(_TEXT_IMAGE, max_questions=400),
-    "typesafe": SourceCapabilities(_TEXT_IMAGE),
-    "openrouter": SourceCapabilities(_TEXT_IMAGE),
-    "custom": SourceCapabilities(frozenset({"text"})),
-    "perplexity": SourceCapabilities(_TEXT_IMAGE),
+    "openai": SourceCapabilities(
+        _TEXT_IMAGE,
+        max_questions=400,
+        max_concurrency=8,
+        max_image_bytes=20 * _MB,
+        image_mime_types=_COMMON_IMAGE_MIMES,
+    ),
+    "typesafe": SourceCapabilities(
+        _TEXT_IMAGE,
+        max_concurrency=8,
+        max_image_bytes=16 * _MB,
+        image_mime_types=_PNG_JPEG_MIMES,
+    ),
+    "openrouter": SourceCapabilities(
+        _TEXT_IMAGE,
+        max_concurrency=8,
+        max_image_bytes=16 * _MB,
+        image_mime_types=_COMMON_IMAGE_MIMES,
+    ),
+    "custom": SourceCapabilities(frozenset({"text"}), max_concurrency=4),
+    "perplexity": SourceCapabilities(
+        _TEXT_IMAGE,
+        max_concurrency=4,
+        max_image_bytes=16 * _MB,
+        image_mime_types=_PERPLEXITY_IMAGE_MIMES,
+    ),
 }
+
+
+def sources_supporting(modality: Modality) -> list[DecisionProvider]:
+    """Decision sources whose capability table declares support for modality."""
+    return [
+        provider
+        for provider, capabilities in CAPABILITIES.items()
+        if modality in capabilities.modalities
+    ]
+
 
 _DECISION_BASE_URL_MAX_LENGTH = 512
 

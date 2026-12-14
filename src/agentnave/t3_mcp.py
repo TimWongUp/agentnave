@@ -28,6 +28,7 @@ from agentnave.members import (
 )
 from agentnave.members import list_members as read_member_list
 from agentnave.orchestration_roles import MeetingStatus
+from agentnave.read_snapshot import shared_reads
 from agentnave.t3 import current_t3_mode
 from agentnave.t3_recommend import (
     MAX_T3_TASKS,
@@ -49,9 +50,9 @@ from agentnave.t3_seats import (
 T3_HIDDEN_DISPATCH_TOOLS = frozenset({"start_agent"})
 
 _RECOMMEND_DESC = (
-    "Omit tasks to list this machine's T3 seats and review slots. Pass 1–8 tasks to resolve "
-    "delegate_task targets without starting them. {selection} Set may_implement on a read "
-    "task to reserve a writable seat for a read-only first turn."
+    "Omit tasks to list T3 seats, review slots, and specialists. Pass 1–8 tasks to get "
+    "delegate_task targets or start_bot args without starting. {selection} Use bot for a "
+    "specialist, remote=true for remote tasks, may_implement on read for staged writes."
 )
 
 _LIST_MEMBERS_DESC = (
@@ -62,9 +63,9 @@ _LIST_MEMBERS_DESC = (
 
 def _recommend_description(mode: T3OrchestrationMode) -> str:
     selection = (
-        "Omit seat for decision-model selection, or pass a seat or review slot."
+        "Omit seat/bot for decision-model selection, or pass seat, review slot, or bot."
         if mode == "decision"
-        else "Give a seat or review slot from the catalog for each task."
+        else "Give a seat or review slot (or bot) from the catalog."
     )
     return _RECOMMEND_DESC.format(selection=selection)
 
@@ -93,24 +94,34 @@ class T3MemberListPayload(BaseModel):
 async def t3_recommend_seat(
     tasks: Annotated[list[T3RecommendTask] | None, Field(max_length=MAX_T3_TASKS)] = None,
 ) -> T3RecommendSeatPayload:
-    """List the T3 Code seat catalog or choose T3 seats and ordered delegate_task targets; never starts anything."""
+    """List T3 Code seats and local specialists, or resolve per-item delegate_task targets or
+    start_bot arguments without starting anything."""
     from agentnave import mcp_runtime as runtime
 
-    try:
-        doc = effective_t3_seats(runtime.HOST)
-    except (T3SeatsFileError, MemberFileError) as exc:
-        raise ToolError(f"config_error: {exc}") from None
-    mode = t3_host_mode(runtime.HOST)
-    if doc is None or mode is None:
-        raise ToolError("not_enabled: T3 orchestration is not active for this connection.")
-    if not tasks:
-        return catalog_t3_seats(doc, mode=mode)
-    payload = await recommend_t3_seats(tasks, doc, mode=mode)
-    if runtime.HOST.name == "antigravity" and any(
-        item["status"] == "selected" for item in payload.get("results", ())
-    ):
-        payload["next"] += antigravity_delegate_next()
-    return payload
+    with shared_reads():  # one request: each App or T3 file is read once
+        try:
+            doc = effective_t3_seats(runtime.HOST)
+        except (T3SeatsFileError, MemberFileError) as exc:
+            raise ToolError(f"config_error: {exc}") from None
+        mode = t3_host_mode(runtime.HOST)
+        if doc is None or mode is None:
+            raise ToolError("not_enabled: T3 orchestration is not active for this connection.")
+        if not tasks:
+            return catalog_t3_seats(doc, mode=mode)
+        payload = await recommend_t3_seats(
+            tasks,
+            doc,
+            mode=mode,
+            host=runtime.HOST.name,
+            host_obj=runtime.HOST,
+            excluded=runtime.task_excluded_providers(),
+        )
+        if runtime.HOST.name == "antigravity" and any(
+            item["status"] == "selected" and "candidates" in item
+            for item in payload.get("results", ())
+        ):
+            payload["next"] += antigravity_delegate_next()
+        return payload
 
 
 def _discussion_only_members(members: Sequence[ListedMember]) -> list[ListedMember]:

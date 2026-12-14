@@ -8,11 +8,14 @@ import contextlib
 import time
 from typing import TYPE_CHECKING, cast
 
+import anyio
+
 from agentnave import mcp_runtime as runtime
 from agentnave.inbox_events import task_events
 from agentnave.mcp_isolated import refresh_unreleased_count
 from agentnave.mcp_runtime import _conversations, _unreceived
 from agentnave.mcp_tasks import _receive, blocking_wait_keys, finish_wait, hold_blocking_wait
+from agentnave.mcp_wait_tasks import WaitArguments, start_wait_task, wait_task_request
 from agentnave.transport.wait_delivery import DEFAULT_WAIT_DELIVERY, budget_wait
 
 # Readiness is re-read on every inbox change, and at least this often.
@@ -142,4 +145,40 @@ async def deliver_gathered(
         manager_session_id,
         ctx,
         outer=cast(dict[str, object], receipt),
+    )
+
+
+async def wait_for_handles(
+    ctx: Context[Runtime],
+    payload: TaskStartPayload | BatchStartPayload,
+    handles: list[str],
+    manager_session_id: str | None,
+    *,
+    tool_name: str,
+) -> None:
+    """Gather now, or hand the gathering to a background task where the host accepts one
+    (ADR-0131); the receipt then arrives with the results."""
+    request = wait_task_request(tool_name)
+    if request is not None:
+        arguments = WaitArguments(handles, True, None, manager_session_id, None, gather=True)
+        request.task = start_wait_task(ctx, arguments, receipt=dict(payload))
+        return
+    await until_gathered(handles, manager_session_id, ctx, runtime.WAIT_SECONDS)
+    with anyio.CancelScope(shield=True):  # receiving consumes: finish it once begun
+        waited = await gather_wait(handles, manager_session_id, ctx)
+        await deliver_gathered(payload, waited, handles, manager_session_id, ctx)
+
+
+def point_at_wait(
+    ctx: Context[Runtime],
+    payload: TaskStartPayload | BatchStartPayload,
+    manager_session_id: str | None,
+) -> None:
+    """Attach inbox reminders and next-step wait guidance to a non-waiting dispatch receipt."""
+    conversations = _conversations(ctx)
+    ctx.request_context.lifespan_context.refresh_inbox()
+    if unreceived := _unreceived(conversations, manager_session_id):
+        payload["unreceived"] = unreceived
+    payload["next"] = runtime.wait_guidance(
+        ctx=ctx, boss_key=conversations.boss_key_of(manager_session_id)
     )

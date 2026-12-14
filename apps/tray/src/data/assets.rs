@@ -107,6 +107,9 @@ impl Reader {
         if let ["usage", resource] = parts.as_slice() {
             return usage_asset(resource);
         }
+        if let ["score", resource] = parts.as_slice() {
+            return score_asset(resource);
+        }
         if let ["manage", resource] = parts.as_slice() {
             return match *resource {
                 "manage.css" => Response::ok("text/css; charset=utf-8", MANAGE_CSS.to_vec()),
@@ -144,6 +147,27 @@ fn usage_asset(resource: &str) -> Response {
         "usage-chart.js" => script(include_bytes!("../../ui/usage-chart.js")),
         "usage-quota.js" => script(include_bytes!("../../ui/usage-quota.js")),
         "quota-format.js" => script(include_bytes!("../../ui/quota-format.js")),
+        _ => Response::not_found(),
+    }
+}
+
+fn score_asset(resource: &str) -> Response {
+    let script = |bytes: &[u8]| Response::ok("text/javascript; charset=utf-8", bytes.to_vec());
+    match resource {
+        "" => page(include_bytes!("../../ui/score.html")),
+        "score.css" => Response::ok(
+            "text/css; charset=utf-8",
+            include_bytes!("../../ui/score.css").to_vec(),
+        ),
+        "score.js" => script(include_bytes!("../../ui/score.js")),
+        "score-logic.js" => script(include_bytes!("../../ui/score-logic.js")),
+        "score-chart.js" => script(include_bytes!("../../ui/score-chart.js")),
+        "seat-picks.js" => script(include_bytes!("../../ui/seat-picks.js")),
+        "seat-picks-logic.js" => script(include_bytes!("../../ui/seat-picks-logic.js")),
+        "seat-picks.css" => Response::ok(
+            "text/css; charset=utf-8",
+            include_bytes!("../../ui/seat-picks.css").to_vec(),
+        ),
         _ => Response::not_found(),
     }
 }
@@ -192,6 +216,18 @@ fn settings_asset(resource: &str) -> Response {
         "voice-settings.js" => Response::ok(
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/voice-settings.js").to_vec(),
+        ),
+        "scorer-settings.js" => Response::ok(
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../ui/scorer-settings.js").to_vec(),
+        ),
+        "memory-settings.js" => Response::ok(
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../ui/memory-settings.js").to_vec(),
+        ),
+        "memory-dream.js" => Response::ok(
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../ui/memory-dream.js").to_vec(),
         ),
         "alerts-settings.js" => Response::ok(
             "text/javascript; charset=utf-8",
@@ -297,6 +333,10 @@ fn settings_asset(resource: &str) -> Response {
         "bots-settings.css" => Response::ok(
             "text/css; charset=utf-8",
             include_bytes!("../../ui/bots-settings.css").to_vec(),
+        ),
+        "memory-dream.css" => Response::ok(
+            "text/css; charset=utf-8",
+            include_bytes!("../../ui/memory-dream.css").to_vec(),
         ),
         _ => Response::not_found(),
     }
@@ -423,6 +463,14 @@ fn panel_asset(resource: &str) -> Response {
         "panel-quota.js" => Response::ok(
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/panel-quota.js").to_vec(),
+        ),
+        "panel-decision.js" => Response::ok(
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../ui/panel-decision.js").to_vec(),
+        ),
+        "seat-picks-logic.js" => Response::ok(
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../ui/seat-picks-logic.js").to_vec(),
         ),
         "voice-menu.js" => Response::ok(
             "text/javascript; charset=utf-8",

@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "rooms": [
+    {
+      "id": "daily",
+      "kind": "direct",
+      "title": "旧版只读房间",
+      "bots": [
+        "editor"
+      ],
+      "access": "read"
+    },
+    {
+      "id": "planning",
+      "kind": "group",
+      "title": "旧版读写房间",
+      "bots": [
+        "editor",
+        "reviewer-2"
+      ],
+      "access": "write"
+    }
+  ]
+}

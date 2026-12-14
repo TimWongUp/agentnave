@@ -19,6 +19,11 @@ impl Hosts {
         for failure in self.sync_rules(&json!({"preset": "off"}), None, &[]) {
             failures.push(json!({"host": failure["path"], "error": failure["error"]}));
         }
+        let memory = self.sync_memory_permissions(&[], &[], &json!({}));
+        let clean = crate::memory::clean::clear_all(&self.context.data, &self.context.home);
+        for failure in memory.into_iter().chain(clean) {
+            failures.push(json!({"host": failure["path"], "error": failure["error"]}));
+        }
         failures
     }
 }

@@ -29,9 +29,9 @@ class BotSummary(BaseModel):
     id: str
     name: str | None = None
     description: str
-    provider: ProviderName
-    account: str
-    model: str
+    provider: ProviderName | None = None
+    account: str | None = None
+    model: str | None = None
     effort: str | None = None
 
     @classmethod
@@ -59,8 +59,11 @@ class MemberListPayload(MemberList):
 class SeatCandidatePayload(TypedDict):
     seat: str
     role: str
+    bot: NotRequired[str]
+    bot_name: NotRequired[str]
     provider: NotRequired[ProviderName]
     account: NotRequired[str]
+    account_kind: NotRequired[Literal["clean"]]
     difficulty: NotRequired[CustomSeatDifficulty]
     probability: NotRequired[float]
     native: NotRequired[bool]
@@ -69,13 +72,16 @@ class SeatCandidatePayload(TypedDict):
 class SeatRecommendationPayload(TypedDict):
     seat: str
     role: str
+    bot: NotRequired[str]
+    bot_name: NotRequired[str]
     provider: NotRequired[ProviderName]
     account: NotRequired[str]
+    account_kind: NotRequired[Literal["clean"]]
     difficulty: NotRequired[CustomSeatDifficulty]
     confidence: NotRequired[float]
     native: NotRequired[bool]  # the host's own CLI: dispatch with its built-in subagent
-    model: NotRequired[str]  # a native seat's saved model, for that subagent
-    effort: NotRequired[str]  # a native seat's saved effort, when set
+    model: NotRequired[str]  # a native seat's or specialist's saved model
+    effort: NotRequired[str]  # a native seat's or specialist's saved effort, when set
     decision_model_called: bool
     candidates: list[SeatCandidatePayload]  # the choice first, at most three
     note: NotRequired[str]
@@ -213,6 +219,7 @@ class TaskStartPayload(InvocationFields):
     ]
     seat: NotRequired[str]  # the seat or review role that is native to this host
     message: NotRequired[str]  # what to do instead of waiting, for a native seat
+    native_dispatch: NotRequired[dict[str, object]]  # structured native subagent tool/args
     conversation_id: NotRequired[str]  # absent when nothing started
     access: NotRequired[str | None]  # the declared tier; recorded only, never enforced
     seat_fallback: NotRequired[SeatFallback]
@@ -252,9 +259,18 @@ class InvocationListItem(TypedDict):
     error: NotRequired[InvocationErrorPayload]
 
 
+class UpdateBlockerPayload(TypedDict):
+    kind: str
+    count: int
+    summary: str
+    action: str
+
+
 class InvocationListPayload(TypedDict):
     invocations: list[InvocationListItem]
     restart_safe: bool
+    bots_version: int
+    blockers: NotRequired[list[UpdateBlockerPayload]]
 
 
 class GroupSeatPayload(TypedDict):
@@ -334,12 +350,46 @@ class FollowUpPayload(TypedDict):
     branch: NotRequired[str]
 
 
+class ScoreCountsPayload(TypedDict):
+    keep: int
+    drop: int
+    review: int
+
+
+class ScoreTopItemPayload(TypedDict):
+    id: str
+    score: float
+    object: dict[str, str]
+    verdict: Literal["keep", "drop", "review"]
+
+
+class ScoreTaskPayload(TypedDict):
+    score_id: str
+    status: Literal["running", "finished", "cancelled", "interrupted", "error"]
+    reason: Literal["started", "wait_elapsed", "finished"]
+    source: dict[str, str]
+    total: int
+    completed: int
+    counts: ScoreCountsPayload
+    errors: int
+    results_path: str
+    status_path: str
+    elapsed_ms: NotRequired[int]
+    error: NotRequired[str]
+    top: NotRequired[list[ScoreTopItemPayload]]
+    top_note: NotRequired[str]
+    next: NotRequired[str]
+
+
 class WaitPayload(TypedDict):
     reason: Literal["ready", "wait_elapsed", "nothing_pending", "already_waiting"]
     pending_ids: list[str]
     all_finished: bool
     updates: list[InvocationPayload]
     rounds: list[RoundPayload]
+    scores: NotRequired[list[ScoreTaskPayload]]
+    # include_output=false received finished results: they are not returned again; how to read them.
+    omitted_note: NotRequired[str]
     # Only when all_finished closes an inbox wait: ends delivered by earlier waits that still need
     # the boss, and isolated directories still unreleased. Each item is listed once.
     follow_up: NotRequired[list[FollowUpPayload]]
@@ -355,6 +405,7 @@ class WaitPayload(TypedDict):
 class CancelPayload(TypedDict):
     invocation: NotRequired[InvocationPayload]
     round: NotRequired[RoundPayload]
+    score: NotRequired[ScoreTaskPayload]
 
 
 class ShowRunPayload(TypedDict):

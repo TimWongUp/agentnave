@@ -6,7 +6,6 @@
       "provider": "claude",
       "account": "claude-clean",
       "model": "sonnet",
-      "dir": "/home/user/bots/editor",
       "references": [
         "\u001c　"
       ]

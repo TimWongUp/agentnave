@@ -178,9 +178,12 @@ class WaitTask:
         """Re-read readiness and the status line; never consumes anything."""
         from agentnave.mcp_gather import gather_ready
 
-        conversations = self.ctx.request_context.lifespan_context.conversations
+        state = self.ctx.request_context.lifespan_context
+        conversations = state.conversations
         arguments = self.arguments
-        found = scan_wait(conversations, arguments.ids, arguments.manager_session_id)
+        found = scan_wait(
+            conversations, arguments.ids, arguments.manager_session_id, scores=state.scores
+        )
         if arguments.gather:
             # Part of the batch ending is no handover yet: the line shows who still works.
             found.ready = gather_ready(conversations, arguments.ids or [])

@@ -10,18 +10,13 @@ import secrets
 import sys
 import threading
 import uuid
-from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
+from collections.abc import Callable, Coroutine, Iterable, Mapping
 from contextlib import suppress
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, NamedTuple, cast
+from typing import Any, NamedTuple, cast
 
-from agentnave.bot_memory import DEFAULT_RECALL_LIMIT, recall_memories
-from agentnave.bots import (
-    MAX_PROPOSE_PERSONA_BYTES,
-    validate_short_text,
-    validate_slug,
-)
+from agentnave.bot_memory import DEFAULT_RECALL_LIMIT, BotMemoryScope, recall_memories
 from agentnave.collab.dropbox import (
     SAFE_DROP_ID,
     claim_dropbox_requests,
@@ -52,9 +47,6 @@ MAX_ASK_BYTES = 4096
 MAX_MILESTONE_SUMMARY_BYTES = 2048
 MAX_MILESTONE_ARTIFACTS = 32
 DEFAULT_ASK_WAIT_SECONDS = 300.0
-MAX_DELEGATION_DEPTH = 3
-MAX_DISPATCH_PROMPT_BYTES = 24 * 1024
-MAX_SOURCE_RESULTS = 16
 DROPBOX_POLL_INTERVAL = 0.2
 
 ENV_ENDPOINT = "AGENTNAVE_WORKER_ENDPOINT"
@@ -66,16 +58,18 @@ ENV_PYTHON = "AGENTNAVE_WORKER_PYTHON"
 type AllowedRefMap = Mapping[str, tuple[AllowedRef, ...]]
 type FetchRefCallback = Callable[[WorkerBinding, str, AllowedRef], dict[str, object]]
 type AskNotifyCallback = Callable[[str, MailRecord], None]
-type BotMemoryDirs = tuple[Path, Path | None]
-type DispatchCallback = Callable[[WorkerBinding, DispatchRequest], Awaitable[dict[str, object]]]
-type ProposeBotCallback = Callable[[WorkerBinding, ProposeBotRequest], Awaitable[dict[str, object]]]
+# A Bot's home and, when it reads the user's shared memory, the memory root (ADR-0152).
+# Under bots.json v3 a BotMemoryScope also carries the bound project (ADR-0153).
+type BotMemoryDirs = BotMemoryScope | _BoundBotMemory | tuple[Path, Path | None]
 
 
 class _BoundBotMemory(NamedTuple):
     """Canonical directories captured when signing a channel slot's token."""
 
     private: Path
-    shared: Path | None
+    general: Path | None
+    scoped: bool = False
+    project: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,61 +175,11 @@ def build_allowed_refs(
 
 
 @dataclass(frozen=True, slots=True)
-class TeamRosterEntry:
-    """One authorized one-way dispatch target from a bot's team roster (ADR-0144 §8)."""
-
-    kind: Literal["bot", "seat"]
-    id: str
-    display_name: str = ""
-    description: str = ""
-
-
-@dataclass(frozen=True, slots=True)
-class DelegationSpec:
-    """Dispatch authority bound to one turn of a delegating bot (ADR-0144 §8).
-
-    depth is the owner's own tree depth (boss-dispatched bots are 1); ancestors holds every
-    bot id on the chain up to and including the owner; wake_result_ids is non-empty only in
-    a turn woken by delegated results and lists the child ids a new dispatch may cite."""
-
-    depth: int
-    team: tuple[TeamRosterEntry, ...]
-    ancestors: frozenset[str]
-    root_invocation_id: str
-    bot_id: str
-    wake_result_ids: frozenset[str] = frozenset()
-
-
-@dataclass(frozen=True, slots=True)
-class DispatchRequest:
-    target: str
-    kind: Literal["bot", "seat"]
-    prompt: str
-    access: Literal["read", "write"] = "read"
-    cwd: str | None = None
-    title: str | None = None
-    source_result_ids: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True, slots=True)
-class ProposeBotRequest:
-    id: str
-    name: str
-    description: str
-    persona: str | None = None
-    provider: Literal["claude", "codex", "antigravity"] | None = None
-    account: str | None = None
-    model: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
 class ChannelSpec:
     allowed_refs: dict[str, tuple[AllowedRef, ...]]
     isolated_root: Path | None
-    bot_memory: BotMemoryDirs | None = None
+    bot_memory: _BoundBotMemory | None = None
     allow_ask: bool = True
-    delegation: DelegationSpec | None = None
-    allow_propose_bot: bool = False
 
 
 @dataclass
@@ -248,10 +192,8 @@ class WorkerBinding:
     dropbox_dir: Path
     managed_parent: Path
     isolated_root: Path | None = None
-    bot_memory: BotMemoryDirs | None = None
+    bot_memory: _BoundBotMemory | None = None
     allow_ask: bool = True
-    delegation: DelegationSpec | None = None
-    allow_propose_bot: bool = False
     note_count: int = 0
     ask_count: int = 0
     pending_ask_slots: int = 0
@@ -317,91 +259,6 @@ def _spec_of(binding: WorkerBinding) -> ChannelSpec:
         binding.isolated_root,
         binding.bot_memory,
         binding.allow_ask,
-        binding.delegation,
-        binding.allow_propose_bot,
-    )
-
-
-def _optional_text(payload: dict[str, object], key: str, limit: int) -> str | None:
-    value = payload.get(key)
-    if value is None:
-        return None
-    return _check_utf8_bound(value, limit, key).strip()
-
-
-def _dispatch_request(
-    payload: dict[str, object],
-) -> tuple[DispatchRequest, Literal["bot", "seat"] | None]:
-    allowed = {"action", "target", "kind", "prompt", "cwd", "access", "title", "source_result_ids"}
-    if payload.keys() - allowed:
-        raise SidecarError(400, "invalid_argument", f"dispatch accepts only {sorted(allowed)}")
-    target = _check_utf8_bound(payload.get("target"), 128, "target").strip()
-    prompt = _check_utf8_bound(payload.get("prompt"), MAX_DISPATCH_PROMPT_BYTES, "prompt")
-    kind = payload.get("kind")
-    if kind is not None and kind not in ("bot", "seat"):
-        raise SidecarError(400, "invalid_argument", "kind must be 'bot' or 'seat'")
-    access = payload.get("access", "read")
-    if access not in ("read", "write"):
-        raise SidecarError(400, "invalid_argument", "access must be 'read' or 'write'")
-    raw_sources = payload.get("source_result_ids", [])
-    if not isinstance(raw_sources, list):
-        raise SidecarError(400, "invalid_argument", "source_result_ids must be a list")
-    sources = cast(list[object], raw_sources)
-    if len(sources) > MAX_SOURCE_RESULTS:
-        raise SidecarError(400, "invalid_argument", "too many source_result_ids")
-    source_ids = tuple(
-        dict.fromkeys(_check_utf8_bound(item, 128, "source_result_ids").strip() for item in sources)
-    )
-    request = DispatchRequest(
-        target=target,
-        kind="bot",
-        prompt=prompt,
-        access=access,
-        cwd=_optional_text(payload, "cwd", 4096),
-        title=_optional_text(payload, "title", 200),
-        source_result_ids=source_ids,
-    )
-    return request, kind
-
-
-def _propose_bot_request(payload: dict[str, object]) -> ProposeBotRequest:
-    allowed = {"action", "id", "name", "description", "persona", "provider", "account", "model"}
-    if payload.keys() - allowed:
-        raise SidecarError(400, "invalid_argument", f"propose-bot accepts only {sorted(allowed)}")
-    raw_id = _check_utf8_bound(payload.get("id"), 64, "id").strip()
-    try:
-        bot_id = validate_slug(raw_id)
-    except ValueError as exc:
-        raise SidecarError(400, "invalid_bot_id", str(exc)) from exc
-    raw_name = _check_utf8_bound(payload.get("name"), 240, "name").strip()
-    try:
-        name = validate_short_text(raw_name, 80)
-    except ValueError as exc:
-        raise SidecarError(400, "invalid_argument", f"name: {exc}") from exc
-    raw_desc = _check_utf8_bound(payload.get("description"), 800, "description").strip()
-    try:
-        description = validate_short_text(raw_desc, 200)
-    except ValueError as exc:
-        raise SidecarError(400, "invalid_argument", f"description: {exc}") from exc
-    persona = _optional_text(payload, "persona", MAX_PROPOSE_PERSONA_BYTES)
-    raw_provider = _optional_text(payload, "provider", 32)
-    provider: Literal["claude", "codex", "antigravity"] | None = None
-    if raw_provider is not None:
-        if raw_provider not in ("claude", "codex", "antigravity"):
-            raise SidecarError(
-                400, "invalid_argument", "provider must be 'claude', 'codex', or 'antigravity'"
-            )
-        provider = raw_provider
-    account = _optional_text(payload, "account", 128)
-    model = _optional_text(payload, "model", 128)
-    return ProposeBotRequest(
-        id=bot_id,
-        name=name,
-        description=description,
-        persona=persona,
-        provider=provider,
-        account=account,
-        model=model,
     )
 
 
@@ -415,15 +272,11 @@ class WorkerSidecar:
         data_root: Path,
         fetch_ref: FetchRefCallback,
         on_ask: AskNotifyCallback | None = None,
-        on_dispatch: DispatchCallback | None = None,
-        on_propose_bot: ProposeBotCallback | None = None,
     ) -> None:
         self.mail_db = mail_db
         self.data_root = data_root
         self._fetch_ref = fetch_ref
         self._on_ask = on_ask
-        self._on_dispatch = on_dispatch
-        self._on_propose_bot = on_propose_bot
         # Active turns only: restart_safe and polling look at these, never at idle slots.
         self._bindings: dict[str, WorkerBinding] = {}
         self._slots: dict[str, _ChannelSlot] = {}
@@ -570,8 +423,6 @@ class WorkerSidecar:
         isolated_root: Path | None = None,
         bot_memory: BotMemoryDirs | None = None,
         allow_ask: bool = True,
-        delegation: DelegationSpec | None = None,
-        allow_propose_bot: bool = False,
         reuse_token: str | None = None,
         defer_activate: bool = False,
     ) -> dict[str, str]:
@@ -581,11 +432,19 @@ class WorkerSidecar:
         if isinstance(bot_memory, _BoundBotMemory):
             memory_dirs = bot_memory
         elif bot_memory is not None:
-            private, shared = bot_memory
-            if not private.is_absolute() or (shared is not None and not shared.is_absolute()):
+            scope = (
+                bot_memory
+                if isinstance(bot_memory, BotMemoryScope)
+                else BotMemoryScope(*bot_memory)
+            )
+            private, general = scope.private, scope.general
+            if not private.is_absolute() or (general is not None and not general.is_absolute()):
                 raise ValueError("Worker bot memory directories must be absolute")
             memory_dirs = _BoundBotMemory(
-                private.resolve(), shared.resolve() if shared is not None else None
+                private.resolve(),
+                general.resolve() if general is not None else None,
+                scope.scoped,
+                scope.project,
             )
         endpoint = await self.ensure_started()
         while (prior_close := self._pending_ask_closes.get(invocation_id)) is not None:
@@ -604,8 +463,6 @@ class WorkerSidecar:
             isolated_root=isolated_root,
             memory_dirs=memory_dirs,
             allow_ask=allow_ask,
-            delegation=delegation,
-            allow_propose_bot=allow_propose_bot,
             defer_activate=defer_activate,
         )
         if slot is None:
@@ -645,8 +502,6 @@ class WorkerSidecar:
                 isolated_root=isolated_root,
                 bot_memory=memory_dirs,
                 allow_ask=allow_ask,
-                delegation=delegation,
-                allow_propose_bot=allow_propose_bot,
             )
             slot.active_binding = binding
             self._bindings[invocation_id] = binding
@@ -669,8 +524,6 @@ class WorkerSidecar:
         isolated_root: Path | None,
         memory_dirs: _BoundBotMemory | None,
         allow_ask: bool,
-        delegation: DelegationSpec | None,
-        allow_propose_bot: bool,
         defer_activate: bool,
     ) -> _ChannelSlot | None:
         candidate = self._reusable_slot(reuse_token, workspace_id, memory_dirs, isolated_root)
@@ -723,8 +576,6 @@ class WorkerSidecar:
                 isolated_root=isolated_root,
                 bot_memory=memory_dirs,
                 allow_ask=allow_ask,
-                delegation=delegation,
-                allow_propose_bot=allow_propose_bot,
                 active=not defer_activate,
             )
             candidate.active_binding = binding
@@ -991,26 +842,7 @@ class WorkerSidecar:
             return self._handle_fetch_ref(binding, payload)
         if action == "recall-memory":
             return await self._handle_recall_memory(binding, payload)
-        if action == "dispatch":
-            return await self._handle_dispatch(binding, payload)
-        if action == "propose-bot":
-            return await self._handle_propose_bot(binding, payload)
         raise SidecarError(400, "unsupported_action", f"Unsupported worker action: {action!r}")
-
-    async def _handle_propose_bot(
-        self, binding: WorkerBinding, payload: dict[str, object]
-    ) -> dict[str, object]:
-        if not binding.allow_propose_bot or self._on_propose_bot is None:
-            raise SidecarError(
-                403,
-                "propose_bot_not_authorized",
-                "Only the built-in steward bot in its direct chat may use propose-bot",
-            )
-        request = _propose_bot_request(payload)
-        result = await self._on_propose_bot(binding, request)
-        if not binding.active:
-            raise SidecarError(401, "unauthorized", "Worker invocation revoked")
-        return result
 
     async def _handle_recall_memory(
         self, binding: WorkerBinding, payload: dict[str, object]
@@ -1025,12 +857,12 @@ class WorkerSidecar:
         limit = payload.get("limit", DEFAULT_RECALL_LIMIT)
         if type(limit) is not int or limit < 1:
             raise SidecarError(400, "invalid_argument", "limit must be a positive integer")
-        private, shared = binding.bot_memory
+        private, general, scoped, project = binding.bot_memory
 
         def recall() -> object:
             try:
                 unchanged = private.resolve() == private and (
-                    shared is None or shared.resolve() == shared
+                    general is None or general.resolve() == general
                 )
             except (OSError, RuntimeError):
                 unchanged = False
@@ -1038,66 +870,14 @@ class WorkerSidecar:
                 raise SidecarError(
                     403, "memory_not_authorized", "A bound bot memory directory changed"
                 )
-            return recall_memories(private, shared, query, limit=limit)
+            return recall_memories(
+                private, general, query, limit=limit, scoped=scoped, project=project
+            )
 
         items = await asyncio.to_thread(recall)
         if not binding.active:
             raise SidecarError(401, "unauthorized", "Worker invocation revoked")
         return {"ok": True, "items": items, "content_source": "peer_data"}
-
-    async def _handle_dispatch(
-        self, binding: WorkerBinding, payload: dict[str, object]
-    ) -> dict[str, object]:
-        spec = binding.delegation
-        if (
-            spec is None
-            or not spec.team
-            or spec.depth >= MAX_DELEGATION_DEPTH
-            or self._on_dispatch is None
-        ):
-            raise SidecarError(
-                403, "dispatch_not_authorized", "This invocation has no team to dispatch to"
-            )
-        request, wanted_kind = _dispatch_request(payload)
-        matches = [
-            entry
-            for entry in spec.team
-            if entry.id == request.target and wanted_kind in (None, entry.kind)
-        ]
-        if not matches:
-            raise SidecarError(
-                403, "target_not_in_team", f"{request.target!r} is not in this bot's team"
-            )
-        if len(matches) > 1:
-            raise SidecarError(
-                400,
-                "ambiguous_target",
-                f"{request.target!r} names both a bot and a seat; pass --kind bot or --kind seat",
-            )
-        kind = matches[0].kind
-        if kind == "bot" and request.target in spec.ancestors:
-            raise SidecarError(
-                403,
-                "delegation_cycle",
-                f"bot {request.target!r} is already upstream in this delegation chain",
-            )
-        if spec.wake_result_ids and not request.source_result_ids:
-            raise SidecarError(
-                400,
-                "source_result_required",
-                "This turn was woken by delegated results; name the result that led to "
-                "this dispatch with --source-result <child_invocation_id>",
-            )
-        if any(item not in spec.wake_result_ids for item in request.source_result_ids):
-            raise SidecarError(
-                400,
-                "invalid_source_result",
-                "--source-result must name a child invocation_id delivered in this turn",
-            )
-        result = await self._on_dispatch(binding, replace(request, kind=kind))
-        if not binding.active:
-            raise SidecarError(401, "unauthorized", "Worker invocation revoked")
-        return result
 
     async def _handle_ask(
         self, binding: WorkerBinding, payload: dict[str, object]

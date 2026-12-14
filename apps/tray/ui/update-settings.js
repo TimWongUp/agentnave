@@ -153,11 +153,19 @@
       progressBox.hidden = true;
     }
 
-    const hasError = updateInfo?.state === "failed" || serviceInfo?.state === "failed" || Boolean(updateInfo?.error);
+    const guardInfo = appStatus.guard;
+    const guardPending = guardInfo?.state === "service_upgraded";
+    const hasError = guardPending || updateInfo?.state === "failed" || serviceInfo?.state === "failed" || Boolean(updateInfo?.error);
     $("btn-retry-update").hidden = isUpdating;
     if (hasError && !isUpdating) {
       errorBox.hidden = false;
-      errorText.textContent = updateInfo?.error || serviceInfo?.error || L("操作失败，请重试。", "Operation failed. Please try again.");
+      const blockers = updateInfo?.blockers?.length ? updateInfo.blockers : serviceInfo?.blockers;
+      const baseText = guardPending
+        ? (guardInfo.message || L(`本机服务已升级至 v${guardInfo.target_version}，但 App 尚未完成更新，已暂停新工作，请重试更新。`, `Local service is upgraded to v${guardInfo.target_version}, but the App update is incomplete. New work is paused; please retry.`))
+        : (updateInfo?.error || serviceInfo?.error || L("操作失败，请重试。", "Operation failed. Please try again."));
+      errorText.textContent = Array.isArray(blockers) && blockers.length
+        ? `${baseText}（${blockers.map((b) => b.summary).filter(Boolean).join("；")}）`
+        : baseText;
     } else {
       errorBox.hidden = true;
     }

@@ -17,6 +17,7 @@ from pydantic import Field
 from agentnave import accounts, provider_health
 from agentnave import mcp_runtime as runtime
 from agentnave.account_limits import AccountCapacityError
+from agentnave.adapters import get_adapter
 from agentnave.conversations import (
     Conversations,
     TaskStart,
@@ -41,8 +42,10 @@ from agentnave.mcp_payloads import (
     InvocationListPayload,
     InvocationPayload,
     RoundPayload,
+    ScoreTaskPayload,
     ShowRunPayload,
     TaskStartPayload,
+    UpdateBlockerPayload,
     WaitPayload,
 )
 from agentnave.mcp_recommend import (
@@ -57,6 +60,7 @@ from agentnave.mcp_runtime import (
     _conversations,
     _manager,
     _review_map,
+    _scores,
     _unknown_handle,
     _unreceived,
     invocation_request_error,
@@ -79,11 +83,13 @@ from agentnave.models import (
 )
 from agentnave.orchestration_roles import ReviewSeat, ReviewSlot
 from agentnave.review_slots import is_review_slot, resolve_local_slots
+from agentnave.score_tasks import ScoreManager
 from agentnave.seat_fallbacks import SeatFallback
 from agentnave.seat_recommendation import Recommendation
 from agentnave.store import TaskRecord
 from agentnave.task_isolation import check_resumed_cwd_not_redirected, shares_work_tree
 from agentnave.task_start import (
+    PROVIDER_TASK_INSTRUCTIONS_APPLIED,
     NativeSeat,
     StartArguments,
     add_write_warning,
@@ -189,13 +195,16 @@ def native_seat_payload(
     warnings: list[str] | None = None,
 ) -> TaskStartPayload:
     """Nothing started: the seat is this host's own CLI, so the boss runs it in its subagent."""
+    dispatch, guidance, _unmappable = runtime.native_seat_dispatch(runtime.HOST, model, effort)
     payload: TaskStartPayload = {
         "status": "not_started",
         "reason": "native_seat",
         "seat": seat,
-        "message": runtime.native_seat_guidance(runtime.HOST, model, effort),
+        "message": guidance,
         "next": runtime.NATIVE_SEAT_NEXT,
     }
+    if dispatch is not None:
+        payload["native_dispatch"] = dispatch
     if provider is not None:
         payload["provider"] = provider
     if account is not None:
@@ -238,7 +247,11 @@ def _select_fallback(
     if not configured:
         return None, None
     from agentnave.decision_seats import custom_seat
-    from agentnave.seat_fallbacks import select, unavailable_review_message
+    from agentnave.seat_fallbacks import (
+        select_with_group_fallback,
+        specialist_fallback_seat,
+        unavailable_review_message,
+    )
 
     if is_review_slot(seat_name) and cwd is not None:
         slot = cast(ReviewSlot, seat_name)
@@ -251,7 +264,7 @@ def _select_fallback(
             inherited_from=slot_cfg.inherited_from,
         ):
             raise ValueError(problem)
-    if not configured.fallbacks:
+    if not configured.fallbacks and specialist_fallback_seat(seat_name, runtime.HOST) is None:
         return None, None
     custom = custom_seat(seat_name or "", runtime.HOST)
     randomize = uses_random_candidates(seat_name, runtime.HOST)
@@ -260,7 +273,8 @@ def _select_fallback(
         if randomize and conversations is not None and seat_name
         else ()
     )
-    return select(
+    return select_with_group_fallback(
+        seat_name,
         configured,
         runtime.HOST,
         runtime.task_excluded_providers(),
@@ -309,6 +323,8 @@ async def _acquire_and_start_task(
     launch: TaskLaunch,
     arguments: StartArguments,
     options: dict[str, Any],
+    *,
+    explicit_model: bool = False,
 ) -> tuple[InvocationRequest, TaskStart]:
     provider, cwd = arguments.provider, arguments.cwd
     assert provider is not None and cwd is not None
@@ -397,6 +413,7 @@ async def _acquire_and_start_task(
             board_keys=launch.board_keys,
             reserved_id=reserved_id,
             worker_channel_env=worker_env,
+            explicit_model=explicit_model,
         )
         if reserved_id is not None:
             actual_ws = conversations.records[started.conversation_id].state.manager_session
@@ -442,11 +459,6 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
     seat_applied: list[str] = []
     fallback = None
     conversations = _conversations(ctx)
-    if session_id is not None:
-        try:
-            conversations.resume_task(session_id, provider, manager_session_id)
-        except ValueError as exc:
-            raise ToolError(str(exc)) from exc
     claim: tuple[str, str, str | None, str] | None = None
     try:
         try:
@@ -503,7 +515,14 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
         try:
             seat = effective_seat(arguments, seat_name, runtime.HOST)
             accounts.resolve(provider, arguments.account)
-            options, seat_applied = apply_seat(seat, provider, provider_options or {})
+            caller_options = dict(provider_options or {})
+            if (
+                session_id is not None
+                and arguments.explicit_model
+                and "model" not in caller_options
+            ):
+                caller_options = arguments.apply_history(caller_options)
+            options, seat_applied = apply_seat(seat, provider, caller_options)
             options = arguments.apply_history(options)
             options, defaults_applied = apply_task_defaults(
                 provider,
@@ -520,10 +539,11 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
                 [(provider, arguments.account, provider_health.model_option(options))],
                 resume=session_id is not None,
             )
+            explicit_model = ("model" in (provider_options or {})) or arguments.explicit_model
             async with _writer_start(ctx, launch.manager_session_id, access):
                 launch = await _auto_isolated(conversations, launch, arguments)
                 request, started = await _acquire_and_start_task(
-                    conversations, launch, arguments, options
+                    conversations, launch, arguments, options, explicit_model=explicit_model
                 )
             if access == "write":
                 isolated = started.isolation
@@ -577,8 +597,15 @@ async def _task_start_payload(
     extra_warnings: list[str] | None = None,
 ) -> TaskStartPayload:
     conversations = _conversations(ctx)
+    exec_request = (
+        replace(request, cwd=Path(started.isolation.cwd))
+        if started.isolation is not None
+        else request
+    )
     if started.isolation is not None and started.isolation.instructions_applied:
         defaults = [*defaults, ISOLATED_APPLIED]
+    if get_adapter(exec_request.provider).extra_task_instructions(exec_request):
+        defaults = [*defaults, PROVIDER_TASK_INSTRUCTIONS_APPLIED]
     payload: TaskStartPayload = {
         **started_payload(started.invocation_id, request, defaults),
         "conversation_id": started.conversation_id,
@@ -613,11 +640,6 @@ async def _task_start_payload(
             warnings.append(
                 "Isolated directory instructions were not added: a path contains control characters."
             )
-    exec_request = (
-        replace(request, cwd=Path(started.isolation.cwd))
-        if started.isolation is not None
-        else request
-    )
     add_write_warning(
         warnings,
         manager,
@@ -714,7 +736,8 @@ async def _ready_handles(
         task for task in (invocations, *rounds.values()) if task is not None
     ]
     try:
-        await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
+        if waiters:
+            await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
     finally:
         for task in waiters:
             task.cancel()
@@ -735,12 +758,68 @@ async def _ready_handles(
     return ready_invocations, ready_rounds
 
 
+async def _ready_all_handles(
+    manager: InvocationManager,
+    conversations: Conversations,
+    scores: ScoreManager,
+    invocation_ids: list[str],
+    round_ids: list[str],
+    score_ids: list[str],
+    timeout_seconds: float,
+) -> tuple[
+    dict[str, InvocationUpdate],
+    dict[str, tuple[Round, str | None]],
+    set[str],
+]:
+    if not score_ids:
+        ready_invocations, ready_rounds = await _ready_handles(
+            manager, conversations, invocation_ids, round_ids, timeout_seconds
+        )
+        return ready_invocations, ready_rounds, set()
+    base_task: (
+        asyncio.Task[tuple[dict[str, InvocationUpdate], dict[str, tuple[Round, str | None]]]] | None
+    ) = (
+        asyncio.create_task(
+            _ready_handles(manager, conversations, invocation_ids, round_ids, timeout_seconds)
+        )
+        if invocation_ids or round_ids
+        else None
+    )
+    score_waiters = {
+        item: asyncio.create_task(scores.wait(item, timeout_seconds)) for item in score_ids
+    }
+    waiters: list[asyncio.Task[Any]] = [
+        task for task in (base_task, *score_waiters.values()) if task is not None
+    ]
+    try:
+        if waiters:
+            await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in waiters:
+            task.cancel()
+        await asyncio.gather(*waiters, return_exceptions=True)
+    ready_invocations: dict[str, InvocationUpdate] = {}
+    ready_rounds: dict[str, tuple[Round, str | None]] = {}
+    if base_task is not None:
+        ready_invocations, ready_rounds = (
+            await _ready_handles(manager, conversations, invocation_ids, round_ids, 0)
+            if base_task.cancelled()
+            else base_task.result()
+        )
+    ready_scores: set[str] = set()
+    for item, task in score_waiters.items():
+        done = await scores.wait(item, 0) if task.cancelled() else task.result()
+        if done:
+            ready_scores.add(item)
+    return ready_invocations, ready_rounds, ready_scores
+
+
 async def wait(
     ids: Annotated[
         list[str] | None,
         Field(
             description=(
-                "Distinct invocation_ids/round_ids; omit for this boss chat's inbox (requires explicit or host-injected chat identity)."
+                "Distinct invocation_ids/round_ids/score_ids; omit for this boss chat's inbox (requires explicit or host-injected chat identity)."
             ),
         ),
     ] = None,
@@ -914,25 +993,32 @@ def _nothing_pending_payload() -> WaitPayload:
 
 
 def _explicit_handles(
-    manager: InvocationManager, conversations: Conversations, ids: list[str]
-) -> tuple[list[str], list[str]]:
-    """Split explicit wait ids into task invocations and rounds, rejecting bad lists."""
+    manager: InvocationManager,
+    conversations: Conversations,
+    ids: list[str],
+    scores: ScoreManager | None = None,
+) -> tuple[list[str], list[str], list[str]]:
+    """Split explicit wait ids into task invocations, rounds, and score jobs."""
     if not ids:
         raise ToolError("ids must list at least one handle, or be omitted for the inbox.")
     if len(set(ids)) != len(ids):
         raise ToolError("ids must not repeat. Correct the list and retry.")
     invocation_ids: list[str] = []
     round_ids: list[str] = []
+    score_ids: list[str] = []
     for handle in ids:
         if _known_invocation(manager, handle):
             invocation_ids.append(handle)
+            continue
+        if scores is not None and scores.known(handle):
+            score_ids.append(handle)
             continue
         try:
             conversations.round(handle)
         except KeyError as exc:
             raise _unknown_handle(handle) from exc
         round_ids.append(handle)
-    return invocation_ids, round_ids
+    return invocation_ids, round_ids, score_ids
 
 
 def _explicit_wait_workspaces(
@@ -979,7 +1065,9 @@ def blocking_wait_keys(
     conversations = _conversations(ctx)
     if ids is None:
         return BlockingWaitKeys(True, conversations.inbox_key(manager_session_id), frozenset())
-    invocation_ids, round_ids = _explicit_handles(_manager(ctx), conversations, ids)
+    invocation_ids, round_ids, _score_ids = _explicit_handles(
+        _manager(ctx), conversations, ids, _scores(ctx)
+    )
     workspaces = _explicit_wait_workspaces(
         conversations, invocation_ids, round_ids, manager_session_id
     )
@@ -1069,8 +1157,10 @@ async def _receive(
 ) -> WaitPayload:
     manager = _manager(ctx)
     conversations = _conversations(ctx)
+    scores = _scores(ctx)
     invocation_ids: list[str] = []
     round_ids: list[str] = []
+    score_ids: list[str] = []
     inbox_key: str | None = None
     active_inbox_waits = _active_inbox_waits(ctx)
     blocking_inbox = ids is None and wait_seconds != 0
@@ -1079,14 +1169,17 @@ async def _receive(
         try:
             inbox_key = conversations.inbox_key(manager_session_id)
             invocation_ids, round_ids = conversations.inbox(manager_session_id)
+            score_ids = scores.inbox(inbox_key)
         except ValueError as exc:
             raise ToolError(f"{exc}. Correct and retry.") from exc
         if blocking_inbox and inbox_key in active_inbox_waits:
-            return _already_waiting_payload([*invocation_ids, *round_ids])
-        if not invocation_ids and not round_ids:
+            return _already_waiting_payload([*invocation_ids, *round_ids, *score_ids])
+        if not invocation_ids and not round_ids and not score_ids:
             return _nothing_pending_payload()
     else:
-        invocation_ids, round_ids = _explicit_handles(manager, conversations, ids)
+        invocation_ids, round_ids, score_ids = _explicit_handles(
+            manager, conversations, ids, scores
+        )
         if wait_seconds != 0:
             explicit_wait_keys = _explicit_wait_workspaces(
                 conversations, invocation_ids, round_ids, manager_session_id
@@ -1104,11 +1197,13 @@ async def _receive(
             if blocking_inbox:
                 # Re-check the inbox periodically so tasks dispatched mid-wait are received here.
                 timeout = min(timeout, float(runtime.INBOX_WAIT_SLICE_SECONDS))
-            ready_invocations, ready_rounds = await _ready_handles(
+            ready_invocations, ready_rounds, ready_scores = await _ready_all_handles(
                 manager,
                 conversations,
+                scores,
                 invocation_ids,
                 round_ids,
+                score_ids,
                 timeout,
             )
             if ids is not None:
@@ -1121,6 +1216,7 @@ async def _receive(
                     not had_ready
                     or ready_invocations
                     or ready_rounds
+                    or ready_scores
                     or time.monotonic() >= deadline
                 ):
                     break
@@ -1143,12 +1239,16 @@ async def _receive(
                 for handle, found in ready_rounds.items()
                 if handle not in conversations.delivered_rounds
             }
-            if ready_invocations or ready_rounds or time.monotonic() >= deadline:
+            ready_scores = {handle for handle in ready_scores if not scores.delivered(handle)}
+            if ready_invocations or ready_rounds or ready_scores or time.monotonic() >= deadline:
                 break
             invocation_ids, round_ids = conversations.inbox(manager_session_id)
-            if not invocation_ids and not round_ids:
+            score_ids = scores.inbox(inbox_key)
+            if not invocation_ids and not round_ids and not score_ids:
                 return _nothing_pending_payload()
-        wait_results = _WaitResults(invocation_ids, round_ids, ready_invocations, ready_rounds)
+        wait_results = _WaitResults(
+            invocation_ids, round_ids, score_ids, ready_invocations, ready_rounds, ready_scores
+        )
         payload, delivered_reviews = _wait_payload(
             manager,
             conversations,
@@ -1218,8 +1318,76 @@ def _delivered_bosses(
 class _WaitResults:
     invocation_ids: list[str]
     round_ids: list[str]
+    score_ids: list[str]
     invocations: dict[str, InvocationUpdate]
     rounds: dict[str, tuple[Round, str | None]]
+    scores: set[str]
+
+
+def _pending_wait_ids(
+    conversations: Conversations,
+    scores: ScoreManager,
+    ids: list[str] | None,
+    manager_session_id: str | None,
+) -> list[str]:
+    if ids is None:
+        pending_tasks, pending_rounds = conversations.inbox(manager_session_id)
+        try:
+            key = conversations.inbox_key(manager_session_id)
+        except ValueError:
+            key = None
+        return [*pending_tasks, *pending_rounds, *scores.inbox(key)]
+    delivered = conversations.delivered_tasks | conversations.delivered_rounds
+    return [handle for handle in ids if handle not in delivered and not scores.delivered(handle)]
+
+
+def _score_wait_items(
+    scores: ScoreManager, score_ids: list[str], ready_scores: set[str], *, elapsed: bool
+) -> list[ScoreTaskPayload]:
+    items: list[ScoreTaskPayload] = []
+    for handle in score_ids:
+        if not elapsed and handle not in ready_scores:
+            continue
+        finished = scores.is_finished(handle)
+        if finished:
+            scores.mark_delivered(handle)
+        items.append(scores.payload(handle, reason="finished" if finished else "wait_elapsed"))
+    return items
+
+
+def _omitted_note(
+    conversations: Conversations,
+    updates: list[InvocationPayload],
+    rounds: list[RoundPayload],
+    score_items: list[ScoreTaskPayload],
+) -> str | None:
+    """How to read back finished results this include_output=false wait received for good."""
+    tasks = [u for u in updates if u["invocation_id"] in conversations.delivered_tasks]
+    finished_rounds = [r for r in rounds if r["round_id"] in conversations.delivered_rounds]
+    scores = [s for s in score_items if s["reason"] == "finished"]
+    if not tasks and not finished_rounds:
+        return None
+    ways: list[str] = []
+    if tasks:
+        ways.append(
+            "read a task's body with read_conversation(scope='workspace', refs=[message_id])"
+        )
+    if finished_rounds:
+        ways.append(
+            "read a meeting round's body with read_conversation(conversation_id=group_id, "
+            "since_round=round)"
+        )
+    if scores:
+        ways.append(
+            "finished score(s) already include their summary here (re-fetch with "
+            "wait(ids=[score_id]) or read results_path)"
+        )
+    return (
+        f"This wait received {len(tasks) + len(finished_rounds)} finished result(s); later inbox "
+        "waits will not return them again. include_output=false left out their bodies: "
+        + "; ".join(ways)
+        + "."
+    )
 
 
 def _wait_payload(
@@ -1232,9 +1400,18 @@ def _wait_payload(
     manager_session_id: str | None,
     ctx: Context[Runtime],
 ) -> tuple[WaitPayload, set[str]]:
-    invocation_ids, round_ids = results.invocation_ids, results.round_ids
-    ready_invocations, ready_rounds = results.invocations, results.rounds
-    elapsed = not ready_invocations and not ready_rounds
+    scores = _scores(ctx)
+    invocation_ids, round_ids, score_ids = (
+        results.invocation_ids,
+        results.round_ids,
+        results.score_ids,
+    )
+    ready_invocations, ready_rounds, ready_scores = (
+        results.invocations,
+        results.rounds,
+        results.scores,
+    )
+    elapsed = not ready_invocations and not ready_rounds and not ready_scores
     include_running_output = include_output and wait_seconds == 0
     delivered_reviews: set[str] = set()
     updates: list[InvocationPayload] = []
@@ -1292,12 +1469,10 @@ def _wait_payload(
             update.pop("output_age_ms", None)
             update.pop("progress_heads", None)
             update.pop("progress_age_ms", None)
-    if ids is None:
-        pending_tasks, pending_rounds = conversations.inbox(manager_session_id)
-        pending_ids = [*pending_tasks, *pending_rounds]
-    else:
-        delivered = conversations.delivered_tasks | conversations.delivered_rounds
-        pending_ids = [handle for handle in ids if handle not in delivered]
+    score_items = _score_wait_items(scores, score_ids, ready_scores, elapsed=elapsed)
+    if any(item["reason"] == "finished" for item in score_items):
+        elapsed = False
+    pending_ids = _pending_wait_ids(conversations, scores, ids, manager_session_id)
     payload: WaitPayload = {
         "reason": "wait_elapsed" if elapsed else "ready",
         "pending_ids": pending_ids,
@@ -1305,6 +1480,10 @@ def _wait_payload(
         "updates": updates,
         "rounds": rounds,
     }
+    if score_items:
+        payload["scores"] = score_items
+    if not include_output and (note := _omitted_note(conversations, updates, rounds, score_items)):
+        payload["omitted_note"] = note
     if pending_ids:
         payload["next"] = runtime.wait_guidance(
             again=True,
@@ -1318,23 +1497,31 @@ def _wait_payload(
 async def cancel(
     id: Annotated[  # noqa: A002 - the tool's public argument name
         str,
-        Field(min_length=1, description="An invocation_id from start_agent or a round_id."),
+        Field(
+            min_length=1,
+            description="An invocation_id from start_agent, a round_id, or a score_id from score.",
+        ),
     ],
     *,
     ctx: Context[Runtime],
 ) -> CancelPayload:
-    """Stop a task or round; return its cancelled or already-finished result.
+    """Stop a task, round, or scoring job; return its cancelled or already-finished result.
     Running seats become absent, unstarted seats skip, published answers stay and undecided
-    answers stay private. CLI side effects are not undone.
+    answers stay private; scoring jobs keep already-written JSONL lines. CLI side effects are not undone.
     """
     manager = _manager(ctx)
     conversations = _conversations(ctx)
+    scores = _scores(ctx)
     state = ctx.request_context.lifespan_context
     boss = _handle_boss_key(conversations, id)
     delivered = False
     state.cancelling.add(id)
     state.refresh_inbox()
     try:
+        if scores.known(id):
+            payload = await scores.cancel(id)
+            delivered = True
+            return {"score": payload}
         if _known_invocation(manager, id):
             conversations.collab.revoke_worker_channel(id)
             conversations.collab.queue.cancel_all(id, "cancelled")
@@ -1397,16 +1584,43 @@ def _invocation_items(manager: InvocationManager) -> list[InvocationListItem]:
 
 async def list_invocations(*, ctx: Context[Runtime]) -> InvocationListPayload:
     """Unlisted: the relay asks this before swapping servers; agents use list."""
+    from agentnave.bots import BOTS_SCHEMA_VERSION
+    from agentnave.update_guard import collect_service_blockers
+
     conversations = _conversations(ctx)
     manager = _manager(ctx)
+    items = _invocation_items(manager)
+    safe = (
+        manager.restart_safe()
+        and conversations.restart_safe()
+        and conversations.isolated.restart_safe()
+        and ctx.request_context.lifespan_context.retention.restart_safe()
+        and ctx.request_context.lifespan_context.wait_tasks.restart_safe()
+        and ctx.request_context.lifespan_context.scores.restart_safe()
+        and ctx.request_context.lifespan_context.dreams.restart_safe()
+    )
     return {
-        "invocations": _invocation_items(manager),
+        "invocations": items,
         "restart_safe": (
             manager.restart_safe()
             and conversations.restart_safe()
             and conversations.isolated.restart_safe()
             and ctx.request_context.lifespan_context.retention.restart_safe()
             and ctx.request_context.lifespan_context.wait_tasks.restart_safe()
+            and ctx.request_context.lifespan_context.scores.restart_safe()
+            and ctx.request_context.lifespan_context.dreams.restart_safe()
+        ),
+        "bots_version": BOTS_SCHEMA_VERSION,
+        "blockers": cast(
+            list[UpdateBlockerPayload],
+            collect_service_blockers(
+                items=cast(list[dict[str, Any]], items),
+                manager=manager,
+                conversations=conversations,
+                scores=ctx.request_context.lifespan_context.scores,
+                dreams=ctx.request_context.lifespan_context.dreams,
+                restart_safe=safe,
+            ),
         ),
     }
 

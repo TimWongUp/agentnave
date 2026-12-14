@@ -6,8 +6,7 @@
       "description": "  汇总旧笔记  ",
       "provider": "claude",
       "account": "claude-clean",
-      "model": "sonnet",
-      "dir": "/home/user/bots/editor"
+      "model": "sonnet"
     },
     {
       "id": "reviewer-2",
@@ -15,7 +14,6 @@
       "provider": "codex",
       "account": "codex-clean",
       "model": "o3",
-      "dir": "C:\\Users\\me\\bots\\reviewer-2",
       "name": "Reviewer",
       "effort": "high",
       "profile_limit_bytes": 512,
@@ -31,7 +29,6 @@
       "provider": "antigravity",
       "account": "claude-clean",
       "model": "sonnet",
-      "dir": "D:/atlas",
       "references": []
     }
   ]

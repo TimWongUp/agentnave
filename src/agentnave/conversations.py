@@ -20,7 +20,6 @@ from agentnave.account_limits import (
 )
 from agentnave.adapters import get_adapter
 from agentnave.adapters.base import PreparedCommand
-from agentnave.bots import same_local_path
 from agentnave.collab.dropbox import cleanup_invocation_dropbox
 from agentnave.collab.service import worker_channel_instruction
 from agentnave.collab.sidecar import ENV_PYTHON
@@ -87,7 +86,7 @@ from agentnave.models import (
 )
 from agentnave.orchestration_roles import SeatChoice
 from agentnave.store import (
-    BOT_ROOM_HOST,
+    BotProjectRecord,
     Conversation,
     EntryRecord,
     Record,
@@ -95,6 +94,7 @@ from agentnave.store import (
     RoundRecord,
     SeatRecord,
     SessionRecord,
+    StoredBotMemoryMode,
     TaskLineage,
     TaskRecord,
     now,
@@ -142,6 +142,8 @@ class _TaskStartup:
     on_turn_complete: TurnCompleteCallback | None = None
     on_cancel: Callable[[str], None] | None = None
     keep_warm: bool = True
+    # The record was bound under native_lock, ownership checked; start_task reuses the binding.
+    bound: bool = False
 
 
 def _saved_seat_options(seat: SeatRecord) -> dict[str, ProviderOption]:
@@ -307,82 +309,9 @@ class Conversations(ConversationStore):
         if session is not None and session != existing.state.manager_session:
             raise ValueError(self._not_yours("Group", existing.state.manager_session))
 
-    def migrate_bot_room_seat_cwds(
-        self,
-        group_id: str,
-        updates: Mapping[str, Path],
-        *,
-        manager_session_id: str | None = None,
-    ) -> None:
-        """Move idle bot-room seats from a legacy shared cwd to their own cwds under lock.
-
-        Validates workspace ownership before taking the write lock (so crash recovery cannot
-        persist for a foreign caller) and re-checks each seat against the freshly loaded DB
-        state so a stale process cannot wipe a seat already migrated by another server.
-        """
-        self.check_group_owner(group_id, manager_session_id)
-        with self._writing(group_id) as record:
-            state = record.state
-            session = self._manager_session(manager_session_id)
-            if session is not None and session != state.manager_session:
-                raise ValueError(self._not_yours("Group", state.manager_session))
-            if self.has_running_round(group_id):
-                raise ValueError("this group already has a running round; wait for or cancel it")
-            changed = False
-            for seat in state.seats:
-                target_cwd = updates.get(seat.id)
-                if target_cwd is None or same_local_path(seat.cwd, target_cwd):
-                    continue
-                if state.cwd is None or not same_local_path(seat.cwd, state.cwd):
-                    raise ValueError(
-                        f"Bot room configuration changed since conversation {group_id!r} "
-                        "was opened; start a new conversation."
-                    )
-                seat.cwd = str(target_cwd)
-                state.sessions[seat.id] = SessionRecord()
-                changed = True
-            self._invalidate_group(group_id)
-            if changed:
-                self._persist(record)
-
     def has_running_round(self, group_id: str) -> bool:
         group = self._groups.get(group_id)
         return group is not None and group.active is not None
-
-    def append_bot_offer(
-        self, conversation_id: str, seat_id: str, offer: dict[str, object]
-    ) -> None:
-        """Persist a steward propose-bot structured message into the direct chat room."""
-        summary = f"提议新建 Bot：{offer['name']} ({offer['id']}) — {offer['description']}"
-        group = self._groups.get(conversation_id)
-        if group is not None:
-            group.entries.append(
-                Entry(
-                    round=group.rounds,
-                    kind="bot_offer",
-                    seat_id=seat_id,
-                    text=summary,
-                    bot_offer=dict(offer),
-                )
-            )
-            self._save(group)
-            return
-        with self._writing(conversation_id) as record:
-            state = record.state
-            if state.kind != "show" or state.host != BOT_ROOM_HOST:
-                raise ValueError(f"Conversation {conversation_id!r} is not a bot room")
-            round_number = max((r.number for r in state.rounds), default=0)
-            state.entries.append(
-                EntryRecord(
-                    round=round_number,
-                    kind="bot_offer",
-                    seat=seat_id,
-                    text=summary,
-                    time=now(),
-                    bot_offer=dict(offer),
-                )
-            )
-            self._persist(record)
 
     def run(
         self,
@@ -524,7 +453,6 @@ class Conversations(ConversationStore):
 
     def _release_seat_channel(self, invocation_id: str) -> None:
         self.collab.revoke_worker_channel(invocation_id)
-        self.collab.delegation.untrack(invocation_id)
 
     def post(
         self,
@@ -563,12 +491,9 @@ class Conversations(ConversationStore):
     def decide(self, round_id: str, decisions: dict[str, Decision]) -> RoundRecord:
         """Validate the whole batch, save it, then let the round (or saved history) apply it."""
         record = next((item for item in self.records.values() if _find(item.state, round_id)), None)
-        if record is None:
-            self.scan()
-            record = next(
-                (item for item in self.records.values() if _find(item.state, round_id)), None
-            )
-        if record is None:
+        if record is None and (saved_in := self.db.round_conversation(round_id)) is not None:
+            record = self.load(saved_in)
+        if record is None or _find(record.state, round_id) is None:
             raise KeyError(f"unknown round_id: {round_id}")
         with self._writing(record.state.id) as record:
             saved = _find(record.state, round_id)
@@ -736,7 +661,9 @@ class Conversations(ConversationStore):
             task = next((item for item in record.state.tasks if item.id == location[1]), None)
             if task is not None and task.access == "write":
                 found.append(listing.cwd)
-        # Write seats of running rounds, such as a bot room seat sleeping on its children.
+        # Write seats of running rounds, such as a bot room seat sleeping on its children. A
+        # Bot room seat has no read/write setting and runs on the Bot's own permission tier, so
+        # it always counts as a writer (ADR-0152).
         for round_ in list(self._rounds.values()):
             if round_.finished:
                 continue
@@ -747,7 +674,11 @@ class Conversations(ConversationStore):
                 continue
             for run in round_.runs:
                 seat = round_.group.seats.get(run.seat_id)
-                if run.status == "running" and seat is not None and seat.access == "write":
+                if (
+                    run.status == "running"
+                    and seat is not None
+                    and (seat.access == "write" or seat.room_id is not None)
+                ):
                     found.append(seat.cwd)
         return found
 
@@ -771,14 +702,11 @@ class Conversations(ConversationStore):
 
         known = {listing.invocation_id for listing in self.manager.list_invocations()}
         self.delivered_tasks &= known
-        # Delegated children report to their parent bot, never to a boss (ADR-0144 §8).
-        delegated = self.collab.delegation.delegated_invocations
         tasks = [
             invocation_id
             for invocation_id, (conversation_id, _) in self.task_invocations.items()
             if invocation_id in known
             and invocation_id not in self.delivered_tasks
-            and invocation_id not in delegated
             and mine(conversation_id)
         ]
         rounds = {**self._completed_rounds, **self._rounds}
@@ -812,7 +740,6 @@ class Conversations(ConversationStore):
                 "forwarding needs a known manager session; pass manager_session_id or "
                 "configure AGENTNAVE_HOST_SESSION_ID"
             )
-        self.scan()  # Include records another server saved.
         boss = self._bosses.get(manager_session)
         linked = self.db.linked_sources(manager_session, boss[0] if boss else None)
         try:
@@ -841,7 +768,8 @@ class Conversations(ConversationStore):
         if len(parts) != 3 or parts[1] not in ("t", "e"):
             raise ForwardError(f"forward id {message_id} is not a workspace message id")
         conversation_id, kind, local = parts
-        record = self.records.get(conversation_id)
+        # Only the referenced conversation, read again if another server saved it since.
+        record = self.load(conversation_id)
         if record is None or (kind == "e" and record.state.kind != "show"):
             raise _missing_forward(message_id)
         source_workspace = record.state.manager_session
@@ -849,7 +777,7 @@ class Conversations(ConversationStore):
         if source_workspace != manager_session:
             if source_workspace is None or source_workspace not in linked:
                 raise ForwardError(f"forward id {message_id} is not in this manager workspace")
-            prefix = linked_source_prefix(self.records.values(), self.db, source_workspace)
+            prefix = linked_source_prefix(self.db, source_workspace)
         if kind == "t":
             task = next((item for item in record.state.tasks if item.id == local), None)
             if task is None:
@@ -963,9 +891,8 @@ class Conversations(ConversationStore):
         manager_session = (
             workspace if workspace is not None else self._manager_session(manager_session_id)
         )
-        self.scan()
         return latest_session_task(
-            self.records.values(),
+            self.session_records(session_id),
             session_id,
             provider,
             manager_session,
@@ -1004,13 +931,15 @@ class Conversations(ConversationStore):
         worker_channel_env: dict[str, str] | None = None,
         bot: str | None = None,
         bot_dir: str | None = None,
-        bot_memory_mode: (
-            Literal["auto", "shared_pending_only", "private_pending_only", "disabled"] | None
-        ) = None,
+        bot_memory_mode: StoredBotMemoryMode | None = None,
+        bot_general_memory: bool | None = None,
+        bot_memory_layout: Literal[3] | None = None,
+        bot_project: BotProjectRecord | None = None,
         lineage: TaskLineage | None = None,
         on_turn_complete: TurnCompleteCallback | None = None,
         on_cancel: Callable[[str], None] | None = None,
         keep_warm: bool = True,
+        explicit_model: bool = False,
     ) -> TaskStart:
         """Start one private task.
 
@@ -1098,8 +1027,12 @@ class Conversations(ConversationStore):
             # Held by the run until it ends: no other server can resume this session meanwhile.
             if startup.native_lock is None:
                 startup.native_lock = self.manager.reserve(request)
-            record = self._bind_task_record(
-                startup, request, conversation_id, manager_session, title
+            record = (
+                startup.record
+                if startup.bound and startup.record is not None
+                else self._bind_task_record(
+                    startup, request, conversation_id, manager_session, title
+                )
             )
             info = startup.hold.info
             task = self._new_task_record(
@@ -1115,6 +1048,10 @@ class Conversations(ConversationStore):
                 bot=bot,
                 bot_dir=bot_dir,
                 bot_memory_mode=bot_memory_mode,
+                bot_general_memory=bot_general_memory,
+                bot_memory_layout=bot_memory_layout,
+                bot_project=bot_project,
+                explicit_model=explicit_model,
             )
             if lineage is not None:
                 for name, value in lineage.fields().items():
@@ -1190,6 +1127,7 @@ class Conversations(ConversationStore):
             # Bind under the native lock before opening the receiving conversation's data root.
             startup.native_lock = self.manager.reserve(request)
             record = self._bind_task_record(startup, request, conversation_id, session, title)
+            startup.bound = True
             try:
                 package = write_package(self.root, ("attachments", record.state.id), material)
             except (OSError, ValueError):
@@ -1216,9 +1154,11 @@ class Conversations(ConversationStore):
         *,
         bot: str | None = None,
         bot_dir: str | None = None,
-        bot_memory_mode: (
-            Literal["auto", "shared_pending_only", "private_pending_only", "disabled"] | None
-        ) = None,
+        bot_memory_mode: StoredBotMemoryMode | None = None,
+        bot_general_memory: bool | None = None,
+        bot_memory_layout: Literal[3] | None = None,
+        bot_project: BotProjectRecord | None = None,
+        explicit_model: bool = False,
     ) -> TaskRecord:
         return TaskRecord(
             id=uuid4().hex,
@@ -1227,6 +1167,7 @@ class Conversations(ConversationStore):
             effort=str(request.provider_options["effort"])
             if "effort" in request.provider_options
             else None,
+            explicit_model=explicit_model,
             account=request.account,
             account_label=accounts.label_of(request.account),
             cwd=str(request.cwd),
@@ -1241,6 +1182,9 @@ class Conversations(ConversationStore):
             bot=bot,
             bot_dir=bot_dir,
             bot_memory_mode=bot_memory_mode,
+            bot_general_memory=bot_general_memory,
+            bot_memory_layout=bot_memory_layout,
+            bot_project=bot_project,
             access=declared,
             isolation_id=info.id if info is not None else None,
             isolation_path=info.path if info is not None else None,
@@ -1526,9 +1470,9 @@ class Conversations(ConversationStore):
             )
         if request.session_id:
             # Under the native-session lock, include other chats' active bindings.
-            self.scan()
+            bound = self.session_records(request.session_id)
             check_foreign_session(
-                self.records.values(),
+                bound,
                 request.session_id,
                 cast(ProviderName, request.provider),
                 manager_session,
@@ -1542,7 +1486,7 @@ class Conversations(ConversationStore):
                 startup.record = max(
                     (
                         item
-                        for item in self.records.values()
+                        for item in bound
                         if item.state.kind == "task"
                         and item.state.manager_session == manager_session
                         and any(map(resumes, item.state.tasks))
@@ -1598,8 +1542,9 @@ class Conversations(ConversationStore):
                 task.bot,
                 result.output,
                 self.root,
-                bot_dir=task.bot_dir,
-                mode=task.bot_memory_mode,
+                by=_memory_author(task, invocation_id),
+                layout=task.bot_memory_layout,
+                project=task.bot_project,
             )
         return []
 
@@ -1707,8 +1652,9 @@ class Conversations(ConversationStore):
                     settled_task.bot,
                     result.output,
                     self.root,
-                    bot_dir=settled_task.bot_dir,
-                    mode=settled_task.bot_memory_mode,
+                    by=_memory_author(settled_task, invocation_id),
+                    layout=settled_task.bot_memory_layout,
+                    project=settled_task.bot_project,
                 )
                 if notes:
                     existing = self.settlement_warnings.get(invocation_id)
@@ -1719,6 +1665,10 @@ class Conversations(ConversationStore):
         finally:
             if event is not None:
                 event.set()
+
+
+def _memory_author(task: TaskRecord, invocation_id: str) -> str:
+    return f"{'import' if task.bot_memory_mode == 'import' else 'task'}:{invocation_id}"
 
 
 __all__ = [

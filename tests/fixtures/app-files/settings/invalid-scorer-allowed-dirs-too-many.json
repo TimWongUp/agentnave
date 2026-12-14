@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "scorer": {
+    "allowed_dirs": [
+      "/tmp/d0", "/tmp/d1", "/tmp/d2", "/tmp/d3", "/tmp/d4",
+      "/tmp/d5", "/tmp/d6", "/tmp/d7", "/tmp/d8", "/tmp/d9",
+      "/tmp/d10", "/tmp/d11", "/tmp/d12", "/tmp/d13", "/tmp/d14",
+      "/tmp/d15", "/tmp/d16", "/tmp/d17", "/tmp/d18", "/tmp/d19",
+      "/tmp/d20"
+    ]
+  }
+}

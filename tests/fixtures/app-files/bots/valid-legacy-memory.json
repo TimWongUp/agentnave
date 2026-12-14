@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "bots": [
+    {
+      "id": "editor",
+      "description": "旧版开着记忆的 Bot",
+      "provider": "claude",
+      "account": "claude-clean",
+      "model": "sonnet",
+      "memory": true
+    },
+    {
+      "id": "atlas",
+      "description": "旧版关掉记忆的 Bot",
+      "provider": "codex",
+      "account": "codex-clean",
+      "model": "o3",
+      "memory": false
+    }
+  ]
+}

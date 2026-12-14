@@ -2,6 +2,7 @@
 
 - 状态：部分取代
 - 日期：2026-10-23
+- 由 [ADR-0149](0149-generic-decision-scorer.md) 修订：新增 `score` 工具，`wait` 与 `cancel` 同步接受打分任务 `score_id`。
 - 由 [ADR-0144](0144-bots-on-clean-accounts.md) 补充：新增 `start_bot`（含可选 `access`），专门点名派 bot，用户建了 bot 才公布并动态列出可用 bot；`list_members` 同步返回 `bots` 清单。
 - 由 [ADR-0143](0143-layer2-controlled-collab-and-queue.md) 修订：新增 `send_to_agent` 与 `workspace_board` 两个工具。
 - 由 [ADR-0142](0142-structured-context-transport-base.md) 修订：扩展历史读取、主持检查点和切片转发；原有私有时间线保留。

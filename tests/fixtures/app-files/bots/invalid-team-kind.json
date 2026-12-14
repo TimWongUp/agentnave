@@ -7,9 +7,11 @@
       "provider": "claude",
       "account": "clean-claude",
       "model": "sonnet",
-      "dir": "/tmp/bots/video-bot",
       "team": [
-        { "kind": "t3", "id": "worker-easy" }
+        {
+          "kind": "t3",
+          "id": "worker-easy"
+        }
       ]
     }
   ]
