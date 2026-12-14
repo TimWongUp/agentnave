@@ -1133,3 +1133,26 @@ def test_tidy_after_install_swallows_unexpected_value_error(
     monkeypatch.setattr(local, "collect_slots", broken)
     local.tidy_after_install(layout)
     assert "unexpected" in capsys.readouterr().err
+
+
+def test_from_env_cleanup_refuses_symlinked_app_data_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = tmp_path / "home"
+    support = home / "Library/Application Support"
+    support.mkdir(parents=True)
+    outside = tmp_path / "outside-app-data"
+    victim = outside / "local-install/backup-old"
+    victim.mkdir(parents=True)
+    expired = time.time() - local.BACKUP_GRACE - 60
+    os.utime(victim, (expired, expired))
+    (support / local.APP_ID).symlink_to(outside)
+
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("AGENTNAVE_LOCAL_APP_PATH", raising=False)
+    monkeypatch.delenv("AGENTNAVE_LOCAL_APP_ID", raising=False)
+    monkeypatch.delenv("AGENTNAVE_DATA_DIR", raising=False)
+
+    assert local.main(["cleanup", "--dry-run"]) == 1
+    assert "符号链接" in capsys.readouterr().err
+    assert victim.is_dir()

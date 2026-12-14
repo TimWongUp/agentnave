@@ -200,3 +200,27 @@ def test_recheck_before_delete_skips_retagged_or_latest_release(
     assert deletes == []
     err = capsys.readouterr().err
     assert "v1.1.0" in err and "v1.0.0" in err
+
+
+def test_recheck_before_delete_skips_release_retagged_to_higher_version(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    items = [release(f"v1.{minor}.0", minor + 1) for minor in range(6)]
+    deletes: list[str] = []
+
+    def gh(*args: str) -> str:
+        if args[:2] == ("api", "--paginate"):
+            return json.dumps(items)
+        if args == ("api", "repos/o/r/releases/latest"):
+            return json.dumps({"tag_name": "v1.5.0"})
+        if args == ("api", "repos/o/r/releases/1"):
+            return json.dumps(release("v1.5.1", 1))
+        if args[:3] == ("api", "--method", "DELETE"):
+            deletes.append(args[3])
+            return ""
+        raise AssertionError(f"unexpected call: {args}")
+
+    monkeypatch.setattr(prune, "gh", gh)
+    assert prune.main(["--repo", "o/r", "--keep", "5", "--protect-latest"]) == 0
+    assert deletes == []
+    assert "tag changed" in capsys.readouterr().err

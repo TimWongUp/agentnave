@@ -91,6 +91,7 @@ class Layout:
     app_data: Path
     data: Path
     default_data: Path
+    app_data_symlink: bool = False
 
     @classmethod
     def from_env(cls) -> Layout:
@@ -103,7 +104,11 @@ class Layout:
         default_data = home / ".agentnave"
         data = Path(os.environ.get("AGENTNAVE_DATA_DIR") or default_data).resolve()
         support = home / "Library/Application Support"
-        app_data = (support / app_id).resolve()
+        app_data_raw = support / app_id
+        app_data_symlink = any(
+            candidate.is_symlink() for candidate in (home / "Library", support, app_data_raw)
+        )
+        app_data = app_data_raw.resolve()
         if not re.fullmatch(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", app_id):
             raise InstallError("应用标识无效")
         if app.suffix != ".app":
@@ -140,7 +145,15 @@ class Layout:
             for part in ("service", "service/bin", "local-install")
         ):
             raise InstallError("副本演练的启动器和回滚目录须留在独立的应用支持目录内")
-        return cls(ROOT, app, app_id, app_data, data, default_data.resolve())
+        return cls(
+            ROOT,
+            app,
+            app_id,
+            app_data,
+            data,
+            default_data.resolve(),
+            app_data_symlink=app_data_symlink,
+        )
 
     @property
     def service(self) -> Path:
@@ -969,16 +982,16 @@ def check_current_data(record: Recovery, saved: Path, root: Path) -> None:
             )
 
 
-def _require_managed_dir(app_data: Path, directory: Path) -> None:
+def _require_managed_dir(layout: Layout, directory: Path) -> None:
     """Refuse to prune inside symlinked or external app-support directories."""
-    if app_data.is_symlink() or directory.is_symlink():
+    if layout.app_data_symlink or layout.app_data.is_symlink() or directory.is_symlink():
         raise InstallError(f"清理目录不能为符号链接：{directory}")
-    if directory.exists() and not directory.resolve().is_relative_to(app_data.resolve()):
+    if directory.exists() and not directory.resolve().is_relative_to(layout.app_data.resolve()):
         raise InstallError(f"清理目录超出应用支持目录范围：{directory}")
 
 
 def collect_slots(layout: Layout, dry_run: bool) -> list[str]:
-    _require_managed_dir(layout.app_data, layout.service)
+    _require_managed_dir(layout, layout.service)
     record = recovery(layout)
     if record and record["phase"] != "installed":
         raise InstallError("上次切换未完成，请先运行 rollback")
@@ -1018,7 +1031,7 @@ def collect_slots(layout: Layout, dry_run: bool) -> list[str]:
 def collect_backups(
     layout: Layout, dry_run: bool, *, extra_protected: Sequence[str] = ()
 ) -> list[str]:
-    _require_managed_dir(layout.app_data, layout.control)
+    _require_managed_dir(layout, layout.control)
     record = recovery(layout)
     protected = record["directory"] if record else None
     protected_names = ({protected} if protected else set()) | set(extra_protected)

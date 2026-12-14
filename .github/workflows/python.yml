@@ -441,7 +441,7 @@ jobs:
       contents: write
     concurrency:
       group: publish-release
-      cancel-in-progress: false
+      queue: max
     steps:
       - name: Publish, Latest only when newest
         env:

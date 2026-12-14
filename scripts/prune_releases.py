@@ -119,13 +119,21 @@ def _still_prunable(
     *,
     protect_latest: bool,
 ) -> tuple[bool, str | None]:
-    """Re-verify a release right before DELETE so concurrent edits/Latest changes cannot be deleted."""
+    """Re-verify a release right before DELETE.
+
+    Workflow runs are serialized by the `publish-release` concurrency group (`queue: max`), and
+    re-checking guards against state/tag changes made before DELETE. GitHub's DELETE release API
+    has no conditional precondition, so manual edits made outside this workflow in the moment
+    between this check and DELETE remain an inherent API limit.
+    """
     if protect_latest and latest_release_tag(repo) == expected_tag:
         return False, "now marked Latest"
     fresh = get_release(repo, identifier)
     if stable_version(fresh) is None:
         return False, "no longer a published stable release"
     fresh_tag = fresh.get("tag_name")
+    if fresh_tag != expected_tag:
+        return False, f"tag changed from {expected_tag!r} to {fresh_tag!r}"
     if fresh_tag in protected or (protect_latest and latest_release_tag(repo) == fresh_tag):
         return False, f"tag {fresh_tag!r} is protected"
     return True, None
