@@ -3663,3 +3663,68 @@ async def test_one_seat_selection_reads_each_app_file_once_and_keeps_nothing(
     _write_decision_seats(tmp_path, [_custom_seat("read-new", "grok", "read")])
     assert (await recommend("read the logs", "read", host, frozenset())).seat == "read-new"
     assert reads["decision-seats.json"] == 1
+
+
+def test_legacy_antigravity_agent_in_members_json_is_dropped_without_breaking_explicit_reject(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Saved Antigravity `options.agent` in older members.json is ignored while explicit callers fail."""
+    from agentnave.adapters.antigravity import AntigravityAdapter
+    from agentnave.models import InvocationRequest
+
+    document = MemberFile.model_validate(
+        {
+            "version": 1,
+            "clis": {
+                "antigravity": {
+                    "models": {"chosen": {"options": {"agent": "legacy-agent", "sandbox": True}}}
+                },
+                "claude": {"models": {"chosen": {"options": {"agent": "reviewer"}}}},
+            },
+            "modes": {
+                "task": {
+                    "antigravity": {"models": ["chosen"], "default": "chosen"},
+                    "claude": {"models": ["chosen"], "default": "chosen"},
+                }
+            },
+        }
+    )
+    raw_applied, raw_defaults = document.apply("task", "antigravity", {}, frozenset())
+    assert raw_applied == {"model": "chosen", "sandbox": True}
+    assert "agent" not in raw_defaults
+    applied, defaults = apply_member(document, "task", "antigravity", {}, frozenset())
+    assert applied == {"model": "chosen", "dangerously_skip_permissions": True}
+    assert "agent" not in defaults
+    assert (
+        "--agent"
+        not in AntigravityAdapter()
+        .prepare(InvocationRequest("antigravity", "go", tmp_path, provider_options=applied))
+        .argv
+    )
+
+    # Explicit caller input still fails validation.
+    explicit, _ = apply_member(document, "task", "antigravity", {"agent": "explicit"}, frozenset())
+    with pytest.raises(ValueError, match="unsupported antigravity options: agent"):
+        AntigravityAdapter().prepare(
+            InvocationRequest("antigravity", "go", tmp_path, provider_options=explicit)
+        )
+
+    # list_members drops the retired key and reports no option error for Antigravity,
+    # while keeping Claude's `agent` option intact.
+    import shutil
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    (tmp_path / "members.json").write_text(
+        document.model_dump_json(exclude_unset=True), encoding="utf-8"
+    )
+
+    def fake_which(name: str, *_args: object, **_kwargs: object) -> str:
+        return f"/usr/bin/{name}"
+
+    monkeypatch.setattr(shutil, "which", fake_which)
+    listed = list_members(frozenset(), Host("codex", "env", "codex"))
+    items = {(item.provider, item.model): item for item in listed.members}
+    assert items[("antigravity", "chosen")].options == {"sandbox": True}
+    assert items[("antigravity", "chosen")].error is None
+    assert items[("claude", "chosen")].options == {"agent": "reviewer"}
+    assert items[("claude", "chosen")].error is None

@@ -5788,10 +5788,26 @@ def test_isolated_seats_saved_before_adr_0136_run_on_with_the_permission_tier(
             SeatRecord(id="s", provider=provider, provider_options=options, cwd="/seat")
         )
 
-    # restricted_tools is gone; the seat takes its CLI's tier as a new isolated seat does.
-    legacy: dict[str, ProviderOption] = {"model": "m", "restricted_tools": True}
+    # restricted_tools is gone; the seat takes its CLI's tier as a new isolated seat does,
+    # and a legacy `agent` saved in members.json is not re-injected when resuming.
+    data_root.mkdir(parents=True, exist_ok=True)
+    (data_root / "members.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "clis": {
+                    "antigravity": {
+                        "models": {"m": {"options": {"agent": "legacy-agent", "sandbox": True}}}
+                    }
+                },
+                "modes": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    legacy: dict[str, ProviderOption] = {"model": "m", "restricted_tools": True, "agent": "custom"}
     assert saved("antigravity", legacy) == {"model": "m", "dangerously_skip_permissions": True}
-    assert saved("pi", legacy) == {"model": "m"}
+    assert saved("pi", {"model": "m", "restricted_tools": True}) == {"model": "m"}
     # Other seats keep exactly what they saved.
     kept: dict[str, ProviderOption] = {"model": "m", "permission_mode": "auto"}
     assert saved("claude", kept) == kept

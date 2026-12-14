@@ -281,10 +281,16 @@ class MemberFile(StrictModel):
         selection = self.modes.get(mode, {}).get(provider) if scenario else None
         override_key = saved_as(provider, model, selection.overrides) if selection else None
         override = selection.overrides[override_key] if selection and override_key else None
-        return MemberConfig.model_validate(
+        config = MemberConfig.model_validate(
             shared.model_dump(exclude_unset=True)
             | (override.model_dump(exclude_unset=True) if override else {})
         )
+        # Drop retired Antigravity `agent` saved in older members.json without hiding other invalid options.
+        if provider == "antigravity" and "agent" in config.options:
+            return config.model_copy(
+                update={"options": {k: v for k, v in config.options.items() if k != "agent"}}
+            )
+        return config
 
     @model_validator(mode="after")
     def references(self) -> MemberFile:

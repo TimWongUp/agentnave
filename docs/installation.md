@@ -701,11 +701,13 @@ transaction or automatic host configuration update.
 ### Upgrading to v1.20.2
 
 v1.20.2 retires the `agent` option on Antigravity (`agy acp`), rejecting `--agent` on new
-dispatches and dropping it automatically when resuming saved meeting seats. From v1.20.1, update
-in the App or replace it and reconnect each host's MCP; a manual installation reinstalls the
-runtime from `@v1.20.2` and reconnects MCP. Skills and database schemas (`agentnave.db` v6,
-`mail.db` v1) are unchanged. From v1.19.1 or older, follow the v1.20.1 transition steps below
-first. See the [v1.20.2 release notes](releases/v1.20.2.md).
+dispatches and ignoring/dropping it automatically from older `members.json` defaults and saved
+meeting seats. From v1.20.1, update in the App or replace it and reconnect each host's MCP; a
+manual installation reinstalls the runtime from `@v1.20.2` and reconnects MCP. Skills and database
+schemas (`agentnave.db` v6, `mail.db` v1) are unchanged. From v1.19.1 or older, complete the
+v1.19.1 wrap-up and `bots.json` v3 transition steps in the v1.20.1 section below, then update or
+install directly to `@v1.20.2` (no separate v1.20.1 install is needed). See the
+[v1.20.2 release notes](releases/v1.20.2.md).
 
 ### Upgrading to v1.20.1
 
