@@ -8,14 +8,23 @@
   const S = AN.settings ||= {};
   const root = $("memory-dream");
   const POLL_MS = 3000;
+  const IDLE_POLL_MS = 5000;
 
   let data = null;
+  let lastDataJson = "";
   let busy = false;
+  let inFlight = 0;
+  let stateVersion = 0;
   let pollTimer = 0;
   let draft = null; // Pending { provider, account } while waiting for the user to pick a concrete model.
   let timeDraft = null;
   let pendingRender = false;
   let statusBox = null;
+
+  const SPECIALIST_COMPLETED_RE = /^completed: promoted=(\d+) replaced=(\d+) retracted=(\d+) duplicates=(\d+) kept_in_log=(\d+) rejected=(\d+) \(scope=p-[0-9a-f]{24}\)$/;
+  const SPECIALIST_SKIPPED_RE = /^skipped: no_verified_changes duplicates=(\d+) kept_in_log=(\d+) rejected=(\d+) \(scope=p-[0-9a-f]{24}\)$/;
+  const SPECIALIST_NO_PENDING_RE = /^skipped: no_pending_sources \(scope=p-[0-9a-f]{24}\)$/;
+  const SPECIALIST_RECOVERED_RE = /^completed: recovered_partial_commit \(scope=p-[0-9a-f]{24}\)$/;
 
   const STATUS = {
     completed: ["badge-accent", () => L("已完成", "Done")],
@@ -182,9 +191,12 @@
   async function save(change) {
     if (busy || !data) return;
     busy = true;
+    stateVersion += 1;
+    clearTimeout(pollTimer);
     render();
     try {
       data = await post("/app/memory/dream/settings", buildPayload(change));
+      lastDataJson = JSON.stringify(data);
       if (Object.hasOwn(change, "time")) timeDraft = null;
       if (Object.hasOwn(change, "provider") || Object.hasOwn(change, "model")) draft = null;
       say(L("已保存", "Saved"));
@@ -194,15 +206,19 @@
       busy = false;
       pendingRender = false;
       render();
+      watch();
     }
   }
 
   async function runNow() {
     if (busy || !data) return;
     busy = true;
+    stateVersion += 1;
+    clearTimeout(pollTimer);
     render();
     try {
       data = await post("/app/memory/dream/run", {});
+      lastDataJson = JSON.stringify(data);
     } catch (err) {
       say(err.message || L("无法开始做梦", "Could not start dreaming"), true);
     } finally {
@@ -424,13 +440,48 @@
       btn);
   }
 
+  function formatItemSummary(item) {
+    const raw = typeof item.summary === "string" ? item.summary : "";
+    if (!raw || item.bot == null || (item.status !== "completed" && item.status !== "skipped")) return raw;
+    let m = item.status === "completed" ? raw.match(SPECIALIST_COMPLETED_RE) : null;
+    if (m) {
+      const [, promoted, replaced, retracted, duplicates, kept, rejected] = m.map(Number);
+      const parts = [];
+      if (promoted) parts.push(L(`新增方法 ${promoted} 条`, `${promoted} promoted`));
+      if (replaced) parts.push(L(`替换方法 ${replaced} 条`, `${replaced} replaced`));
+      if (retracted) parts.push(L(`撤销方法 ${retracted} 条`, `${retracted} retracted`));
+      if (kept) parts.push(L(`保留日志 ${kept} 条`, `${kept} kept in log`));
+      if (duplicates) parts.push(L(`重复 ${duplicates} 条`, `${duplicates} duplicate`));
+      if (rejected) parts.push(L(`未通过校验 ${rejected} 条`, `${rejected} rejected`));
+      return parts.length ? parts.join(L("，", ", ")) : L("已更新方法", "Methods updated");
+    }
+    m = item.status === "skipped" ? raw.match(SPECIALIST_SKIPPED_RE) : null;
+    if (m) {
+      const [, duplicates, kept, rejected] = m.map(Number);
+      const parts = [];
+      if (kept) parts.push(L(`保留日志 ${kept} 条`, `${kept} kept in log`));
+      if (duplicates) parts.push(L(`重复 ${duplicates} 条`, `${duplicates} duplicate`));
+      if (rejected) parts.push(L(`未通过校验 ${rejected} 条`, `${rejected} rejected`));
+      const head = L("未写入新方法", "No new methods");
+      return parts.length ? `${head} · ${parts.join(L("，", ", "))}` : head;
+    }
+    if (item.status === "skipped" && SPECIALIST_NO_PENDING_RE.test(raw)) {
+      return L("没有待整理的新观察", "No new observations");
+    }
+    if (item.status === "completed" && SPECIALIST_RECOVERED_RE.test(raw)) {
+      return L("已恢复上次未完成写入", "Recovered partial commit");
+    }
+    return raw;
+  }
+
   function itemRows() {
     const items = Array.isArray(data.last?.items) ? data.last.items : [];
     return items.map((item) => {
       const [cls, text] = STATUS[item.status] || STATUS.unknown;
       const name = item.bot == null ? L("通用记忆", "General memory") : (data.names?.[item.bot] || item.bot);
+      const summary = formatItemSummary(item);
       return h("div.s-row.dream-item", { title: item.summary || "" },
-        h("span.dream-item-name", {}, name, item.summary ? h("span.s-muted.dream-item-summary", {}, item.summary) : null),
+        h("span.dream-item-name", {}, name, summary ? h("span.s-muted.dream-item-summary", {}, summary) : null),
         h(`span.badge.${cls}`, {}, text()));
     });
   }
@@ -464,34 +515,61 @@
   }
 
   const visible = () => !$("pane-memory")?.hidden && !document.hidden;
+  const shouldPoll = () => visible() && Boolean(data?.running || data?.schedule?.enabled);
+  const controlsKey = (d) => JSON.stringify({ schedule: d?.schedule || null, seats: d?.seats || null, error: d?.error || null });
 
-  // Only while a run is going: one GET every few seconds until it ends.
+  // Poll while visible and either a run is active or a daily schedule is enabled.
   function watch() {
     clearTimeout(pollTimer);
-    if (data?.running && visible()) pollTimer = setTimeout(() => void refresh(true), POLL_MS);
+    pollTimer = 0;
+    if (shouldPoll()) {
+      const delay = data?.running ? POLL_MS : IDLE_POLL_MS;
+      pollTimer = setTimeout(() => void refresh(true), delay);
+    }
   }
 
   async function refresh(fromPoll = false) {
     if (!root || busy) return;
+    if (fromPoll && (!visible() || inFlight > 0)) {
+      if (!visible()) watch();
+      return;
+    }
+    const seq = ++stateVersion;
+    inFlight += 1;
     try {
-      data = await load("/app/memory/dream");
-      if (fromPoll && isEditingControl() && statusBox) {
+      const next = await load("/app/memory/dream");
+      if (busy || seq !== stateVersion) return;
+      const nextJson = JSON.stringify(next);
+      if (fromPoll && data && nextJson === lastDataJson) return;
+      const prevControls = data ? controlsKey(data) : null;
+      data = next;
+      lastDataJson = nextJson;
+      if (fromPoll && statusBox && (isEditingControl() || prevControls === controlsKey(next))) {
         const disabled = busy || Boolean(data.error);
         renderRunSection(disabled, inspectTarget(schedule()));
-        pendingRender = true;
+        if (isEditingControl() && prevControls !== controlsKey(next)) pendingRender = true;
       } else {
         pendingRender = false;
         render();
       }
     } catch (err) {
-      say(err.message || L("无法读取做梦设置", "Failed to load dreaming settings"), true);
+      if (!busy && seq === stateVersion) {
+        say(err.message || L("无法读取做梦设置", "Failed to load dreaming settings"), true);
+      }
+    } finally {
+      inFlight -= 1;
+      if (inFlight === 0) watch();
     }
-    watch();
   }
 
-  document.addEventListener("visibilitychange", () => visible() && refresh());
-  addEventListener("focus", () => visible() && refresh());
-  addEventListener("hashchange", () => visible() && refresh());
+  function onVisibilityOrRoute() {
+    if (visible()) void refresh();
+    else watch();
+  }
+
+  document.addEventListener("visibilitychange", onVisibilityOrRoute);
+  addEventListener("focus", () => visible() && void refresh());
+  addEventListener("hashchange", onVisibilityOrRoute);
   addEventListener("agentnave:accounts-changed", () => render());
   addEventListener("agentnave:model-names", () => render());
   window.AgentNaveMemoryDream = { load: refresh, render };
