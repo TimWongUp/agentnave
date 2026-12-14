@@ -57,6 +57,7 @@ from agentnave.general_dream import (
     DreamPlan,
     Scorer,
     stated_conflicts,
+    unprocessed_sources,
 )
 from agentnave.general_dream import (
     finish as finish_general_dream,
@@ -105,6 +106,8 @@ _DB_SUFFIXES = frozenset({".db", ".sqlite", ".sqlite3"})
 _CORE_SOURCE_KEYS = frozenset({"id", "path", "provider", "provenance", "time"})
 _VALID_PROVIDERS = frozenset(get_args(ProviderName.__value__))
 DREAM_ITEM_TIMEOUT_SECONDS = 2 * 60 * 60.0
+MAX_LOOKBACK_DAYS = 1
+MAX_IDLE_MINUTES = 24 * 60
 
 
 @dataclass(frozen=True, slots=True)
@@ -681,6 +684,8 @@ async def _run_general_dream(
     day_date: date,
     target: _DreamTarget,
     prefilter: bool,
+    idle_minutes: int,
+    lookback_days: int,
     manager_session_id: str | None,
 ) -> dict[str, str]:
     from agentnave.mcp_runtime import _conversations
@@ -690,7 +695,13 @@ async def _run_general_dream(
     mem_dir = memory_root(data_dir)
     skill_text = load_dream_skill()
 
-    raw_sources = await asyncio.to_thread(dream_sources, data_dir, day_date)
+    raw_sources = await asyncio.to_thread(
+        dream_sources,
+        data_dir,
+        day_date,
+        lookback_days=lookback_days,
+        min_idle_seconds=idle_minutes * 60,
+    )
     sources = adapt_general_sources(raw_sources)
     excerpts = (
         await asyncio.to_thread(_extract_excerpts, sources) if (prefilter and sources) else {}
@@ -873,8 +884,29 @@ async def _run_specialist_dream(
             shutil.rmtree(work_dir, ignore_errors=True)
 
 
-async def _handle_dream_plan(data_root: Path, day_str: str) -> dict[str, Any]:
-    items: list[dict[str, object]] = [{"bot": None, "scope": GENERAL_SCOPE}]
+async def _handle_dream_plan(
+    data_root: Path,
+    day_str: str,
+    day_date: date,
+    *,
+    idle_minutes: int = 0,
+    lookback_days: int = 0,
+) -> dict[str, Any]:
+    items: list[dict[str, object]] = []
+    raw_sources = await asyncio.to_thread(
+        dream_sources,
+        data_root,
+        day_date,
+        lookback_days=lookback_days,
+        min_idle_seconds=idle_minutes * 60,
+    )
+    adapted = adapt_general_sources(raw_sources)
+    try:
+        pending_general = await asyncio.to_thread(unprocessed_sources, data_root, day_str, adapted)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    if pending_general:
+        items.append({"bot": None, "scope": GENERAL_SCOPE})
     try:
         specialist_items = await asyncio.to_thread(
             plan_specialist_dreams, day=day_str, data_root=data_root
@@ -899,6 +931,8 @@ async def handle_dream_action(
     model: str | None = None,
     effort: str | None = None,
     prefilter: bool,
+    idle_minutes: int = 0,
+    lookback_days: int = 0,
     manager_session_id: str | None,
 ) -> dict[str, Any]:
     """Dispatch tray-private `dream_plan` and `dream_run` actions."""
@@ -907,10 +941,20 @@ async def handle_dream_action(
     _require_tray_private()
     _refuse_preview()
     day_str, day_date = _parse_day(day)
+    if idle_minutes < 0 or idle_minutes > MAX_IDLE_MINUTES:
+        raise ToolError(f"idle_minutes 必须在 0 到 {MAX_IDLE_MINUTES} 之间。")
+    if lookback_days < 0 or lookback_days > MAX_LOOKBACK_DAYS:
+        raise ToolError(f"lookback_days 只能为 0 或 {MAX_LOOKBACK_DAYS}。")
     conversations = _conversations(ctx)
 
     if action == "dream_plan":
-        return await _handle_dream_plan(conversations.root, day_str)
+        return await _handle_dream_plan(
+            conversations.root,
+            day_str,
+            day_date,
+            idle_minutes=idle_minutes,
+            lookback_days=lookback_days,
+        )
 
     try:
         ensure_new_work_allowed(conversations.root, action="执行记忆整理")
@@ -971,6 +1015,8 @@ async def handle_dream_action(
                 day_date=day_date,
                 target=target,
                 prefilter=prefilter,
+                idle_minutes=idle_minutes,
+                lookback_days=lookback_days,
                 manager_session_id=manager_session_id,
             )
         else:

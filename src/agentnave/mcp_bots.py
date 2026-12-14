@@ -915,6 +915,8 @@ async def bot_memory_action(
     day: Annotated[str | None, Field(min_length=1, max_length=32)] = None,
     scope: Annotated[str | None, Field(min_length=1, max_length=256)] = None,
     prefilter: bool = False,
+    idle_minutes: Annotated[int, Field(ge=0, le=1440)] = 0,
+    lookback_days: Annotated[int, Field(ge=0, le=1)] = 0,
     manager_session_id: ManagerSessionId = None,
     *,
     ctx: Context[Runtime],
@@ -935,6 +937,8 @@ async def bot_memory_action(
             model=model,
             effort=effort,
             prefilter=prefilter,
+            idle_minutes=idle_minutes,
+            lookback_days=lookback_days,
             manager_session_id=manager_session_id,
         )
     conversations = _conversations(ctx)

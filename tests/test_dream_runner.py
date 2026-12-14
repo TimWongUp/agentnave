@@ -50,7 +50,7 @@ def _never_installed(_self: object) -> bool:
 
 
 def _patch_sources(monkeypatch: pytest.MonkeyPatch, sources: list[dict[str, object]]) -> None:
-    def _fake_sources(_root: Path, _day: object) -> list[dict[str, object]]:
+    def _fake_sources(_root: Path, _day: object, **_kwargs: object) -> list[dict[str, object]]:
         return list(sources)
 
     monkeypatch.setattr(dream_mod, "dream_sources", _fake_sources)
@@ -233,16 +233,60 @@ def test_adapt_general_sources_distinguishes_same_day_new_turns(tmp_path: Path) 
 @pytest.mark.asyncio
 async def test_dream_plan_and_guards(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _setup_dream_env(tmp_path, monkeypatch)
+    seen_calls: list[dict[str, object]] = []
+
+    def _capture_sources(
+        _root: Path,
+        _day: object,
+        *,
+        lookback_days: int = 0,
+        min_idle_seconds: int = 0,
+    ) -> list[dict[str, object]]:
+        seen_calls.append({"lookback_days": lookback_days, "min_idle_seconds": min_idle_seconds})
+        return []
+
+    monkeypatch.setattr(dream_mod, "dream_sources", _capture_sources)
 
     async with Client(mcp) as client:
+        # Empty sources -> empty plan (no general item scheduled, zero model calls).
         res = await client.call_tool("bot_memory_action", {"action": "dream_plan", "day": DAY})
         assert not res.is_error
-        assert _payload(res.structured_content) == {"items": [{"bot": None, "scope": "general"}]}
+        assert _payload(res.structured_content) == {"items": []}
+        assert seen_calls[-1] == {"lookback_days": 0, "min_idle_seconds": 0}
+
+        # With idle_minutes and lookback_days forwarded and one unprocessed source -> general item planned.
+        src_file = tmp_path / "plan-src.jsonl"
+        src_file.write_text("hello\n", encoding="utf-8")
+        _patch_sources(
+            monkeypatch,
+            [
+                {
+                    "id": "claude:plan-1",
+                    "path": str(src_file),
+                    "provider": "claude",
+                    "provenance": "user",
+                    "time": f"{DAY}T09:00:00+08:00",
+                }
+            ],
+        )
+        res_with_src = await client.call_tool(
+            "bot_memory_action",
+            {"action": "dream_plan", "day": DAY, "idle_minutes": 30, "lookback_days": 1},
+        )
+        assert not res_with_src.is_error
+        assert _payload(res_with_src.structured_content) == {
+            "items": [{"bot": None, "scope": "general"}]
+        }
 
         bad_day = await client.call_tool(
             "bot_memory_action", {"action": "dream_plan", "day": "2026-02-30"}
         )
         assert bad_day.is_error
+
+        bad_lookback = await client.call_tool(
+            "bot_memory_action", {"action": "dream_plan", "day": DAY, "lookback_days": 2}
+        )
+        assert bad_lookback.is_error
 
         monkeypatch.setenv("AGENTNAVE_PREVIEW", "1")
         preview_res = await client.call_tool(
@@ -793,6 +837,7 @@ async def test_specialist_dream_plan_run_retract_and_non_leaking_diary(
 ) -> None:
     data_dir, _mem_dir, trace_file, mode_file = _setup_dream_env(tmp_path, monkeypatch)
     bot, scope_key, fact_ids = _setup_v3_specialist(tmp_path, data_dir)
+    _patch_sources(monkeypatch, [])
 
     async with Client(mcp) as client:
         plan = _payload(
@@ -802,7 +847,6 @@ async def test_specialist_dream_plan_run_retract_and_non_leaking_diary(
         )
         assert plan == {
             "items": [
-                {"bot": None, "scope": "general"},
                 {"bot": "analyst", "scope": scope_key},
             ]
         }

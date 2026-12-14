@@ -63,7 +63,7 @@ import re
 import stat
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import IO, Literal, TypedDict, cast
 
@@ -82,6 +82,9 @@ MAX_SOURCES = 500
 MAX_SKILL_CHARS = 64_000
 MAX_PAGE_BYTES = 1024 * 1024
 MAX_RUNS_PER_DAY = 50
+MAX_STATE_ENTRIES = 5000
+STATE_RETENTION_DAYS = 30
+_REVISION_SUFFIX = re.compile(r"^(.+)@[0-9a-f]{8}$")
 
 type Provenance = Literal["user", "unknown"]
 type PlanState = Literal["ready", "no_new_sources", "in_flight"]
@@ -176,6 +179,19 @@ class _Marker(TypedDict):
     day: str
     scope: str
     runs: list[_Run]
+
+
+class _ProcessedEntry(TypedDict):
+    source_id: str
+    fingerprint: str
+    time: str
+    at: str
+    day: str
+
+
+class _GeneralState(TypedDict):
+    version: int
+    processed: dict[str, _ProcessedEntry]
 
 
 @dataclass(frozen=True, slots=True)
@@ -275,6 +291,16 @@ def _source_digest(sources: Sequence[Source]) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+def _base_source_id(source_id: str) -> str:
+    match = _REVISION_SUFFIX.match(source_id)
+    return match[1] if match is not None else source_id
+
+
+def _source_fingerprint(source: Source) -> str:
+    raw = json.dumps(source.as_record(), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
 def _dreams_path(data_root: Path) -> Path:
     return resolve_within_dir(data_root, DREAMS_DIR)
 
@@ -292,6 +318,100 @@ def journal_path(data_root: Path, day: str) -> Path:
 
 def _marker_path(data_root: Path, day: str) -> Path:
     return _dreams_path(data_root) / f"{GENERAL_SCOPE}-{day}.json"
+
+
+def _state_path(data_root: Path) -> Path:
+    return _dreams_path(data_root) / f"{GENERAL_SCOPE}-state.json"
+
+
+def _read_state(path: Path) -> _GeneralState:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"version": 1, "processed": {}}
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"梦境增量状态无法读取：{path.name}") from exc
+    if not isinstance(raw, dict):
+        raise ValueError(f"梦境增量状态格式不对：{path.name}")
+    record = cast(dict[str, object], raw)
+    processed_raw = record.get("processed")
+    if record.get("version") != 1 or not isinstance(processed_raw, dict):
+        raise ValueError(f"梦境增量状态格式不对：{path.name}")
+    processed: dict[str, _ProcessedEntry] = {}
+    for key, val in cast(dict[object, object], processed_raw).items():
+        if not isinstance(key, str) or not isinstance(val, dict):
+            raise ValueError(f"梦境增量状态格式不对：{path.name}")
+        entry = cast(dict[str, object], val)
+        sid = entry.get("source_id")
+        fp = entry.get("fingerprint")
+        moment = entry.get("time")
+        at = entry.get("at")
+        day_val = entry.get("day")
+        if not all(isinstance(v, str) for v in (sid, fp, moment, at, day_val)):
+            raise ValueError(f"梦境增量状态格式不对：{path.name}")
+        processed[key] = {
+            "source_id": cast(str, sid),
+            "fingerprint": cast(str, fp),
+            "time": cast(str, moment),
+            "at": cast(str, at),
+            "day": cast(str, day_val),
+        }
+    return {"version": 1, "processed": processed}
+
+
+def _write_state(path: Path, state: _GeneralState, when: datetime) -> None:
+    cutoff = when.astimezone(UTC) - timedelta(days=STATE_RETENTION_DAYS)
+    kept: list[tuple[str, _ProcessedEntry]] = []
+    for key, entry in state["processed"].items():
+        try:
+            recorded = datetime.fromisoformat(entry["at"].replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if recorded.astimezone(UTC) >= cutoff:
+            kept.append((key, entry))
+    if len(kept) > MAX_STATE_ENTRIES:
+        kept.sort(key=lambda item: item[1]["at"])
+        kept = kept[-MAX_STATE_ENTRIES:]
+    trimmed: _GeneralState = {"version": 1, "processed": dict(kept)}
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    data = json.dumps(trimmed, ensure_ascii=False, separators=(",", ":")) + "\n"
+    write_file(path, data.encode("utf-8"))
+
+
+def _is_source_processed(state: _GeneralState, source: Source) -> bool:
+    entry = state["processed"].get(_base_source_id(source.id))
+    if entry is None:
+        return False
+    return entry["source_id"] == source.id and entry["fingerprint"] == _source_fingerprint(source)
+
+
+def _filter_unprocessed(
+    data_root: Path, day: str, parsed: Sequence[Source]
+) -> tuple[tuple[Source, ...], bool]:
+    """Return `(unprocessed_sources, legacy_batch_done)` using legacy day marker + per-session state."""
+    if not parsed:
+        return (), False
+    full_digest = _source_digest(parsed)
+    marker = _read_marker(_marker_path(data_root, day), day)
+    if any(
+        run.get("digest") == full_digest and run.get("status") == "completed"
+        for run in marker["runs"]
+    ):
+        return (), True
+    state = _read_state(_state_path(data_root))
+    remaining = tuple(source for source in parsed if not _is_source_processed(state, source))
+    return remaining, False
+
+
+def unprocessed_sources(
+    data_root: Path, day: str, raw_sources: Sequence[Mapping[str, object]]
+) -> tuple[Source, ...]:
+    """Read-only check of which sources have not yet been successfully processed."""
+    _refuse_preview()
+    _validate_day(day)
+    parsed = parse_sources(raw_sources)
+    remaining, _ = _filter_unprocessed(data_root, day, parsed)
+    return remaining
 
 
 def _read_marker(path: Path, day: str) -> _Marker:
@@ -585,8 +705,8 @@ def _prefilter(
     return tuple(kept), tuple(dropped)
 
 
-def _acquire(data_root: Path, day: str) -> IO[bytes] | None:
-    path = _dreams_dir(data_root) / f".{GENERAL_SCOPE}-{day}.lock"
+def _acquire(data_root: Path) -> IO[bytes] | None:
+    path = _dreams_dir(data_root) / f".{GENERAL_SCOPE}.lock"
     try:
         return lock_file(path, "梦境正在运行")
     except ValueError:
@@ -718,50 +838,51 @@ def prepare(
             memory_root=root,
             journal=journal,
         )
-    digest = _source_digest(parsed)
-    marker = _read_marker(_marker_path(data_root, day), day)
-    if any(
-        run.get("digest") == digest and run.get("status") == "completed" for run in marker["runs"]
-    ):
-        return _idle_plan(
-            day=day,
-            digest=digest,
-            state="no_new_sources",
-            summary=f"通用记忆 {day}：这批来源已经整理过，不重复运行也不重复记日记。",
-            data_root=data_root,
-            memory_root=root,
-            journal=journal,
-            sources=parsed,
-        )
-    kept, excluded = (
-        _prefilter(parsed, excerpts or {}, cast(Scorer, scorer)) if prefilter else (parsed, ())
-    )
-    if not kept:
-        return _idle_plan(
-            day=day,
-            digest=digest,
-            state="no_new_sources",
-            summary=f"通用记忆 {day}：预过滤去掉了全部来源，不运行也不记日记。",
-            data_root=data_root,
-            memory_root=root,
-            journal=journal,
-            sources=parsed,
-            excluded=excluded,
-        )
-    handle = _acquire(data_root, day)
+    handle = _acquire(data_root)
     if handle is None:
         return _idle_plan(
             day=day,
-            digest=digest,
+            digest=_source_digest(parsed),
             state="in_flight",
             summary=f"通用记忆 {day} 已经有梦境在运行，这次按冲突处理，不再启动。",
             data_root=data_root,
             memory_root=root,
             journal=journal,
-            sources=kept,
-            excluded=excluded,
+            sources=parsed,
         )
     try:
+        remaining, _legacy_done = _filter_unprocessed(data_root, day, parsed)
+        if not remaining:
+            _release(handle)
+            return _idle_plan(
+                day=day,
+                digest=_source_digest(parsed),
+                state="no_new_sources",
+                summary=f"通用记忆 {day}：这批来源已经整理过，不重复运行也不重复记日记。",
+                data_root=data_root,
+                memory_root=root,
+                journal=journal,
+                sources=parsed,
+            )
+        digest = _source_digest(remaining)
+        kept, excluded = (
+            _prefilter(remaining, excerpts or {}, cast(Scorer, scorer))
+            if prefilter
+            else (remaining, ())
+        )
+        if not kept:
+            _release(handle)
+            return _idle_plan(
+                day=day,
+                digest=digest,
+                state="no_new_sources",
+                summary=f"通用记忆 {day}：预过滤去掉了全部来源，不运行也不记日记。",
+                data_root=data_root,
+                memory_root=root,
+                journal=journal,
+                sources=remaining,
+                excluded=excluded,
+            )
         return _ready_plan(
             day=day,
             digest=digest,
@@ -876,6 +997,21 @@ def _append_journal(path: Path, block: str, digest: str) -> bool:
     return True
 
 
+def _mark_processed(plan: DreamPlan, when: datetime) -> None:
+    path = _state_path(plan.data_root)
+    state = _read_state(path)
+    recorded_at = _iso(when)
+    for source in plan.sources:
+        state["processed"][_base_source_id(source.id)] = {
+            "source_id": source.id,
+            "fingerprint": _source_fingerprint(source),
+            "time": source.time,
+            "at": recorded_at,
+            "day": plan.day,
+        }
+    _write_state(path, state, when)
+
+
 def _record(plan: DreamPlan, status: RunStatus, journaled: bool, when: datetime) -> None:
     marker = _read_marker(_marker_path(plan.data_root, plan.day), plan.day)
     marker["runs"].append(
@@ -887,6 +1023,8 @@ def _record(plan: DreamPlan, status: RunStatus, journaled: bool, when: datetime)
         }
     )
     _write_marker(_marker_path(plan.data_root, plan.day), marker)
+    if status == "completed":
+        _mark_processed(plan, when)
 
 
 def finish(

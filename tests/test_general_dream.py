@@ -270,10 +270,57 @@ def test_completed_digest_is_skipped_and_journaled_once(data: Path, memory: Path
 def test_lost_marker_does_not_duplicate_the_journal(data: Path, memory: Path) -> None:
     finish(_plan(data, memory, [_source()]), now=WHEN)
     (data / "dreams" / f"general-{DAY}.json").unlink()
+    (data / "dreams" / "general-state.json").unlink()
     plan = _plan(data, memory, [_source()])
     assert plan.state == "ready"
     assert finish(plan, now=WHEN).status == "completed"
     assert journal_path(data, DAY).read_text(encoding="utf-8").count("<!-- dream-digest:") == 1
+
+
+def test_per_session_incremental_skips_unchanged_and_reruns_modified(
+    data: Path, memory: Path
+) -> None:
+    from agentnave.general_dream import unprocessed_sources
+
+    s_a1 = _source("claude:a@11111111")
+    s_b1 = _source("claude:b@22222222")
+    p1 = _plan(data, memory, [s_a1])
+    assert [s.id for s in p1.sources] == ["claude:a@11111111"]
+    assert finish(p1, now=WHEN).status == "completed"
+
+    # Unchanged session A is skipped; only new session B is passed to the model.
+    assert [s.id for s in unprocessed_sources(data, DAY, [s_a1, s_b1])] == ["claude:b@22222222"]
+    p2 = _plan(data, memory, [s_a1, s_b1])
+    assert p2.state == "ready"
+    assert [s.id for s in p2.sources] == ["claude:b@22222222"]
+    assert "claude:a@11111111" not in p2.prompt
+    assert "claude:b@22222222" in p2.prompt
+    # Failed run does NOT mark session B as processed.
+    assert finish(p2, outcome="failed", now=WHEN).status == "failed"
+
+    p3 = _plan(data, memory, [s_a1, s_b1])
+    assert p3.state == "ready"
+    assert [s.id for s in p3.sources] == ["claude:b@22222222"]
+    assert finish(p3, now=WHEN).status == "completed"
+
+    # Both unchanged -> no_new_sources (zero model calls).
+    assert unprocessed_sources(data, DAY, [s_a1, s_b1]) == ()
+    assert _plan(data, memory, [s_a1, s_b1]).state == "no_new_sources"
+
+    # New revision of session A is processed incrementally without resending B.
+    s_a2 = _source("claude:a@33333333")
+    p4 = _plan(data, memory, [s_a2, s_b1])
+    assert p4.state == "ready"
+    assert [s.id for s in p4.sources] == ["claude:a@33333333"]
+    assert finish(p4, now=WHEN).status == "completed"
+
+
+def test_legacy_batch_marker_compatibility_without_state_file(data: Path, memory: Path) -> None:
+    s1 = _source("claude:legacy@aaaaaaaa")
+    finish(_plan(data, memory, [s1]), now=WHEN)
+    # Simulate upgrading from an older version that only had general-<day>.json.
+    (data / "dreams" / "general-state.json").unlink()
+    assert _plan(data, memory, [s1]).state == "no_new_sources"
 
 
 def test_failed_run_records_failure_and_reruns(data: Path, memory: Path) -> None:
