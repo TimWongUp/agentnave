@@ -44,7 +44,7 @@ button { font: inherit; color: inherit; cursor: default; }
 .state { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 550; font-variant-numeric: tabular-nums; padding: 2px 9px 2px 8px; border-radius: 99px; color: var(--tone, var(--muted)); background: color-mix(in srgb, var(--tone, var(--idle)) 15%, transparent); }
 .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--tone, var(--idle)); display: inline-block; }
 .state.tone-run > .dot { position: relative; }
-.state.tone-run > .dot::after, .blk.run .bs.run::after { content: ""; position: absolute; width: 6px; height: 6px; border-radius: 50%; background: color-mix(in srgb, var(--run) 70%, transparent); animation: an-pulse 1.6s ease-out infinite; }
+.state.tone-run > .dot::after, .blk.run .bs.run::after { content: ""; position: absolute; width: 6px; height: 6px; border-radius: 50%; background: color-mix(in srgb, var(--run) 70%, transparent); animation: an-pulse 1.6s var(--ease-out) infinite; }
 .state.tone-run > .dot::after { inset: 0; }
 
 /* ---- notices (update / service / offline), one compact line each ---- */
@@ -69,7 +69,7 @@ button { font: inherit; color: inherit; cursor: default; }
 .voice-listen[data-waiting="true"] { color: var(--run); }
 .voice-listen[data-on="true"] { background: color-mix(in srgb, var(--run) 16%, transparent); color: var(--run); }
 #scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 12px 12px; scrollbar-width: thin; overscroll-behavior: contain; }
-.top-end { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
+.top-end { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; min-height: 26px; }
 .top .brand, .state { white-space: nowrap; }
 .bar-update { position: relative; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 8px; background: var(--card); color: var(--muted); font-size: 13px; line-height: 1; cursor: pointer; transition: background-color var(--dur-hover) var(--ease-out), color var(--dur-hover) var(--ease-out); }
 .bar-update:hover { color: var(--ink); background: var(--card-hover); }
@@ -78,10 +78,10 @@ button { font: inherit; color: inherit; cursor: default; }
 .bar-update[data-state="available"]::after { content: ""; position: absolute; top: 4px; right: 4px; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
 .bar-update[data-state="busy"] { color: var(--accent); }
 .bar-update[data-state="failed"] { color: var(--bad); font-weight: 700; }
-.bar-update[data-state="busy"] span { display: block; animation: an-spin 1s linear infinite; }
+.bar-update[data-state="busy"] span { display: block; animation: an-spin .8s linear infinite; }
 .bar-update[data-state="updated"] { color: var(--run, var(--accent)); }
 .theme { position: relative; isolation: isolate; display: inline-flex; gap: 1px; padding: 2px; border-radius: 8px; background: var(--card); }
-.theme::before { content: ""; position: absolute; top: 2px; left: 2px; width: 24px; height: 22px; border-radius: 6px; background: var(--card-hover); pointer-events: none; z-index: 0; opacity: 0; transition: transform var(--dur-in) var(--ease-out), opacity var(--dur-hover) var(--ease-out); }
+.theme::before { content: ""; position: absolute; top: 2px; left: 2px; width: 24px; height: 22px; border-radius: 6px; background: var(--card-hover); pointer-events: none; z-index: 0; opacity: 0; transition: transform var(--dur-in) var(--ease-inout), opacity var(--dur-hover) var(--ease-out); }
 .theme:has(> button:nth-child(1)[aria-pressed="true"])::before { opacity: 1; transform: translate3d(0, 0, 0); }
 .theme:has(> button:nth-child(2)[aria-pressed="true"])::before { opacity: 1; transform: translate3d(25px, 0, 0); }
 .theme:has(> button:nth-child(3)[aria-pressed="true"])::before { opacity: 1; transform: translate3d(50px, 0, 0); }
@@ -119,7 +119,7 @@ button { font: inherit; color: inherit; cursor: default; }
 /* desk cell: a squircle face like a macOS icon, the model with its CLI as a text tag, what it is doing */
 .cell { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 4px; border-radius: 9px; transition: background-color var(--dur-hover) var(--ease-out), transform var(--dur-press) var(--ease-out); }
 .cell:hover, .room:hover, .boss:hover, .more-row:hover { background-color: var(--card-hover); }
-.cell:active, .room:active { transform: scale(var(--scale-card-press)); transition-duration: 0s; }
+.cell:active, .room:active { transform: scale(var(--scale-card-press)); }
 .boss:active, .more-row:active { transition-duration: 0s; opacity: .82; }
 .face { flex: none; }
 .face, .face .head { display: block; width: 34px; height: 34px; border-radius: 27%; }
@@ -134,7 +134,7 @@ button { font: inherit; color: inherit; cursor: default; }
 .nm em { font-style: normal; color: var(--faint); }
 .cell.working { --ring: var(--run); } .cell.working .w { color: var(--run); }
 .cell.working .face { position: relative; }
-.cell.working .face::after { content: ""; position: absolute; inset: -5px; border: 1.5px solid var(--run); border-radius: 14px; opacity: 0; pointer-events: none; animation: ring-soft 1.8s ease-in-out infinite; }
+.cell.working .face::after { content: ""; position: absolute; inset: -5px; border: 1.5px solid var(--run); border-radius: 14px; opacity: 0; pointer-events: none; animation: ring-soft 1.8s var(--ease-loop) infinite; }
 @keyframes ring-soft { 50% { opacity: 0.4; } }
 .cell.failed { --ring: var(--bad); } .cell.failed .w { color: var(--bad); }
 .cell.meeting .w { color: color-mix(in srgb, var(--mc) 75%, var(--ink)); }

@@ -443,8 +443,8 @@
     if (!open) return;
     const { dialog } = open;
     open = null;
-    if (dialog.open) dialog.close();
-    dialog.remove();
+    if (dialog.open && globalThis.ANMotion?.dialogClose) globalThis.ANMotion.dialogClose(dialog, () => dialog.remove());
+    else { if (dialog.open) dialog.close(); dialog.remove(); }
   }
 
   function openDialog({ title, body, confirm, danger = false, submit }) {

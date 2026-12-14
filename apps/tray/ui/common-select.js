@@ -44,8 +44,7 @@
     menu.setAttribute("aria-hidden", "true");
     menu.inert = true;
     menu.style.pointerEvents = "none";
-    const dur = motion.ms("--dur-out", 140);
-    const anim = menu.animate([{ opacity: 1 }, { opacity: 0 }], { duration: dur || 90, easing: motion.EASE_OUT, fill: "forwards" });
+    const anim = menu.animate([{ opacity: 1 }, { opacity: 0 }], { duration: motion.ms("--dur-pop-out", 150), easing: motion.EASE_OUT, fill: "forwards" });
     const entry = { menu, anim };
     leaving.set(select, entry);
     const finish = () => {
@@ -163,7 +162,7 @@
     highlight(select.selectedIndex);
     // Native macOS menu cadence: crisp opacity appearance, no heavy bounce or lag.
     if (typeof menu.animate === "function" && globalThis.ANMotion?.visibleAndFocused?.()) {
-      menu.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 80, easing: globalThis.ANMotion.EASE_OUT });
+      menu.animate([{ opacity: 0 }, { opacity: 1 }], { duration: globalThis.ANMotion.ms("--dur-pop-out", 150), easing: globalThis.ANMotion.EASE_OUT });
     }
   }
 

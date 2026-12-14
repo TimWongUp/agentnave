@@ -66,7 +66,7 @@
       }
     }
     page.frame.hidden = false;
-    if (page.loaded) globalThis.ANMotion?.reveal?.(page.frame, { dy: 0, duration: 150 });
+    if (page.loaded) globalThis.ANMotion?.reveal?.(page.frame, { dy: 0, duration: "--dur-out" });
     document.getElementById("app").inert = true;
     highlight();
     syncVisible();
@@ -124,7 +124,7 @@
       if (typeof data.choice === "string") document.documentElement.dataset.lang = data.choice;
       send(page, { action: "preferences", general: window.ANAppearance?.preferences() });
       syncVisible();
-      if (firstReady && shown(page)) globalThis.ANMotion?.reveal?.(page.frame, { dy: 0, duration: 150 });
+      if (firstReady && shown(page)) globalThis.ANMotion?.reveal?.(page.frame, { dy: 0, duration: "--dur-out" });
       refreshVoice();
     } else if (data.action === "preferences") {
       receiving = true;

@@ -386,7 +386,8 @@ function renderList() {
     ? flatNodes(groups, { prefs, query })
     : groupedNodes(groups, { prefs, query });
   for (const id of state.moreNodes.keys()) if (!state.liveMore.has(id)) state.moreNodes.delete(id);
-  if (!nodes.length) {
+  // No "no agents yet" before the first load lands, or it flashes and then the list replaces it.
+  if (!nodes.length && state.groupsLoaded) {
     const filtered = Boolean(query.trim()) || prefs.filter === "active" || (prefs.hideEmpty && (groups.length || state.projects.length));
     nodes.push(h("div.gl-empty", {}, filtered ? L("无匹配项", "No matches") : L("还没有 agent", "No agents yet")));
   }

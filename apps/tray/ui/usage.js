@@ -475,7 +475,7 @@
     const subs = open ? rankSubRows(s, total) : [];
     if (open && justOpenedRankId === s.id) {
       justOpenedRankId = null;
-      subs.forEach((sub, idx) => globalThis.ANMotion?.reveal?.(sub, { dy: -4, duration: 160, delay: Math.min(idx, 3) * 18 }));
+      subs.forEach((sub, idx) => globalThis.ANMotion?.reveal?.(sub, { dy: -4, delay: Math.min(idx, 3) * 30 }));
     }
     return { row, subs };
   }
@@ -737,7 +737,7 @@
         const next = btn.getAttribute("aria-expanded") !== "true";
         btn.setAttribute("aria-expanded", String(next));
         detail.hidden = !next;
-        if (next) globalThis.ANMotion?.reveal?.(detail, { dy: -4, duration: 180 });
+        if (next) globalThis.ANMotion?.reveal?.(detail, { dy: -4 });
         state.openProjects[next ? "add" : "delete"](key);
       });
       return h("section.u-card.u-project", {}, btn, detail);
@@ -796,7 +796,7 @@
     const viewChanged = Boolean(lastViewSig && lastViewSig !== viewSig);
     lastViewSig = viewSig;
     body.replaceChildren(...(state.view === "projects" ? projects(data) : overall(data)));
-    if (viewChanged) globalThis.ANMotion?.reveal?.(body, { dy: 0, duration: 120 });
+    if (viewChanged) globalThis.ANMotion?.reveal?.(body, { dy: 0, duration: "--dur-hover" });
   }
   function render() {
     renderControls(); renderSync();
