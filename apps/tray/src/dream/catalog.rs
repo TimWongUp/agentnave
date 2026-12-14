@@ -55,12 +55,52 @@ fn same_model(probe: &Value, a: &str, b: &str) -> bool {
     a == b || key(a) == key(b)
 }
 
-/// The pick's CLI, model and level against the loaded catalog, by the settings page's rules
-/// (`getAllModelIds`, `outOfPool`, `effortLevels`), names matched through the probe's aliases:
-/// the probe's models, or without a listing the ones `members.json` names for that CLI;
-/// narrowed by the CLI's `allowed_models`; a model's own levels, else its CLI's, plus the
-/// configured ones. The catalogs hold the CLIs' text models only; an image seat is a seat kind,
-/// never one of them.
+/// Whether `members.json` enables `provider` for `scenario = false` calls, matching
+/// `member_policy.py::cli_confirmed`. Without `members.json`, every installed CLI is enabled.
+fn cli_confirmed(members: Option<&Value>, provider: &str) -> bool {
+    let Some(modes) = members.and_then(|doc| doc["modes"].as_object()) else {
+        return true;
+    };
+    if modes.contains_key("task") && modes.contains_key("discussion") {
+        return modes.values().any(|selection| {
+            selection
+                .as_object()
+                .is_some_and(|selection| selection.contains_key(provider))
+        });
+    }
+    modes
+        .get("task")
+        .and_then(Value::as_object)
+        .is_none_or(|selection| selection.contains_key(provider))
+}
+
+/// The model allow-list `member_policy.py::select_model` applies when `scenario = false` and
+/// `mode = "task"`: explicit `clis[provider].allowed_models` (where `null` means unrestricted),
+/// otherwise the legacy `modes.task[provider].models` (falling back to `modes.discussion`) list.
+fn allowed_pool<'a>(members: Option<&'a Value>, provider: &str) -> Option<&'a Vec<Value>> {
+    let doc = members?;
+    if let Some(cli) = doc["clis"][provider].as_object()
+        && let Some(value) = cli.get("allowed_models")
+    {
+        return value.as_array();
+    }
+    let modes = doc["modes"].as_object()?;
+    let selection = modes
+        .get("task")
+        .and_then(|mode| mode.get(provider))
+        .or_else(|| modes.get("discussion").and_then(|mode| mode.get(provider)))?;
+    selection["models"]
+        .as_array()
+        .filter(|models| !models.is_empty())
+}
+
+/// The pick's CLI, model and level against the loaded catalog and `members.json`, matching the
+/// service's `apply_member(..., mode="task", scenario=False, seat_selected=False)` policy:
+/// the CLI must be installed and enabled in `members.json`; the model must be in the probe's
+/// models (or saved models when unprobed) and within the CLI's `allowed_models` or legacy scene
+/// list; when `clis[provider].models[model].efforts` is non-empty it restricts the allowed levels,
+/// otherwise the model's own probe levels (else its CLI's) plus any configured default effort
+/// apply. The catalogs hold the CLIs' text models only; an image seat is a seat kind, never one.
 pub(crate) fn model_problem(
     provider: &str,
     model: &str,
@@ -72,6 +112,11 @@ pub(crate) fn model_problem(
     if probe["installed"] != true {
         return Some(format!(
             "客户端 {provider} 未安装或未检测到，请先在设置里配置"
+        ));
+    }
+    if !cli_confirmed(members, provider) {
+        return Some(format!(
+            "客户端 {provider} 未在应用里启用，请先在设置里启用或改选其他客户端"
         ));
     }
     let same = |a: &str, b: &str| same_model(probe, a, b);
@@ -87,14 +132,13 @@ pub(crate) fn model_problem(
             .flat_map(|models| models.keys().map(String::as_str))
             .chain(
                 modes
-                    .clone()
                     .filter_map(|mode| mode[provider]["models"].as_array())
                     .flatten()
                     .filter_map(Value::as_str),
             )
             .any(|id| id == model)
     };
-    let pool = members.and_then(|doc| doc["clis"][provider]["allowed_models"].as_array());
+    let pool = allowed_pool(members, provider);
     let in_pool = |pool: &Vec<Value>| {
         pool.iter()
             .filter_map(Value::as_str)
@@ -104,21 +148,23 @@ pub(crate) fn model_problem(
         return Some(format!("模型 {model} 不在 {provider} 可用的文本模型里"));
     }
     let effort = effort?;
-    let own = listed_entry(probe, model)
-        .and_then(|item| item["efforts"].as_array())
-        .or_else(|| probe["efforts"].as_array());
     // Configured levels sit under the name the settings already give the model (`savedName`).
     let saved = configured(members, provider)
         .and_then(|models| models.keys().find(|id| same(id, model)))
         .map_or(model, String::as_str);
     let shared = configured(members, provider).and_then(|models| models.get(saved));
-    let overrides = modes.filter_map(|mode| mode[provider]["overrides"].get(saved));
-    let offered = own.into_iter().flatten().any(|level| level == effort)
-        || shared.into_iter().chain(overrides).any(|config| {
-            config["effort"] == effort
-                || config["efforts"]
-                    .as_array()
-                    .is_some_and(|levels| levels.iter().any(|level| level == effort))
-        });
+    let shared_efforts = shared
+        .and_then(|config| config["efforts"].as_array())
+        .filter(|levels| !levels.is_empty());
+    let offered = if let Some(allowed) = shared_efforts {
+        // Matches `MemberFile.apply(..., scenario=False)`: non-empty `config.efforts` is the allow-list.
+        allowed.iter().any(|level| level == effort)
+    } else {
+        let own = listed_entry(probe, model)
+            .and_then(|item| item["efforts"].as_array())
+            .or_else(|| probe["efforts"].as_array());
+        own.into_iter().flatten().any(|level| level == effort)
+            || shared.is_some_and(|config| config["effort"] == effort)
+    };
     (!offered).then(|| format!("模型 {model} 不支持推理档 {effort}"))
 }

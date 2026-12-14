@@ -700,7 +700,10 @@ def refresh_point(layout: Layout, record: Recovery, backup: Path) -> Recovery:
     if (saved / "control").is_dir():
         shutil.copytree(saved / "control", backup / "control", symlinks=True)
     snapshot_data(layout.data, backup / "data")
-    return {**record, "directory": backup.name, "db_versions": db_versions(backup / "data")}
+    # Preserve the pre-trial build's schema compatibility boundary instead of replacing it with
+    # the newer data snapshot's user_version, which a trial build may already have raised.
+    baseline = record["db_versions"] if "db_versions" in record else db_versions(saved / "data")
+    return {**record, "directory": backup.name, "db_versions": baseline}
 
 
 def restore_control(layout: Layout, backup: Path) -> None:
@@ -927,7 +930,7 @@ def check_current_data(record: Recovery, saved: Path, root: Path) -> None:
         current = Path(directory) / "current"
         snapshot_data(root, current)
         # The old App and service cannot open a database a newer build has migrated.
-        before = record.get("db_versions") or db_versions(saved)
+        before = record["db_versions"] if "db_versions" in record else db_versions(saved)
         after = db_versions(current)
         if raised := [f"{n} ({v} -> {after[n]})" for n, v in before.items() if after.get(n, v) > v]:
             raise InstallError(

@@ -797,6 +797,34 @@ def test_trial_goes_straight_to_a_merged_build_and_rolls_back_to_the_old_formal(
     assert tree(backup) == saved
 
 
+@pytest.mark.parametrize("legacy_record", [False, True])
+def test_trial_to_formal_refresh_preserves_original_db_version_boundary_for_rollback(
+    example: tuple[local.Layout, str, str],
+    desktop: list[Path],
+    legacy_record: bool,
+) -> None:
+    layout, one, _ = example
+    layout.data.mkdir(exist_ok=True)
+    with closing(sqlite3.connect(layout.data / "agentnave.db")) as db, db:
+        db.execute("PRAGMA user_version = 1")
+    formal_then_trial(layout, one)
+    if legacy_record:
+        record = json.loads(layout.journal.read_text())
+        del record["db_versions"]
+        local.write_json(layout.journal, record)
+    # Simulate a trial (e.g. on an isolated rehearsal data root) raising SQLite user_version.
+    with closing(sqlite3.connect(layout.data / "agentnave.db")) as db, db:
+        db.execute("PRAGMA user_version = 2")
+    merged = commit(layout.repo, local.SCHEMA_FILES[0], "merged build with schema change")
+    git(layout.repo, "update-ref", "refs/remotes/origin/main", merged)
+
+    local.install(layout, merged, False, False)
+    record = local.recovery(layout)
+    assert record and record.get("db_versions") == {"agentnave.db": 1}
+    with pytest.raises(local.InstallError, match=r"数据库版本已升高.*agentnave\.db \(1 -> 2\)"):
+        local.rollback(layout, False)
+
+
 @pytest.mark.parametrize("damage", ["missing", "target", "formal-target"])
 def test_trial_marker_without_a_valid_recovery_record_stops_install(
     example: tuple[local.Layout, str, str], desktop: list[Path], damage: str

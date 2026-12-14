@@ -75,14 +75,58 @@
     return providerName(p) + (label ? L(`（${label}）`, ` (${label})`) : "");
   };
 
-  // Matches dream/catalog.rs::model_problem by reusing member-models.js shared catalog helpers.
+  // Matches dream/catalog.rs::model_problem and member_policy.py (scenario=False, mode="task").
+  const EFFORT_ORDER = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+  const sortEfforts = (list) => {
+    const rank = (e) => {
+      const idx = EFFORT_ORDER.indexOf(e);
+      return idx < 0 ? EFFORT_ORDER.length : idx;
+    };
+    return [...new Set(list.filter((e) => typeof e === "string" && e))].sort((a, b) => rank(a) - rank(b));
+  };
+  const cliConfirmed = (p) => {
+    const modes = S.currentDoc?.modes;
+    if (!modes || typeof modes !== "object") return true;
+    const hasTask = Object.hasOwn(modes, "task");
+    const hasDiscussion = Object.hasOwn(modes, "discussion");
+    if (hasTask && hasDiscussion) {
+      return Object.values(modes).some((sel) => sel && typeof sel === "object" && Object.hasOwn(sel, p));
+    }
+    return !hasTask || (modes.task && typeof modes.task === "object" && Object.hasOwn(modes.task, p));
+  };
+  const allowedPoolOf = (p) => {
+    const cli = S.currentDoc?.clis?.[p];
+    if (cli && Object.hasOwn(cli, "allowed_models")) {
+      return Array.isArray(cli.allowed_models) ? cli.allowed_models : null;
+    }
+    const modes = S.currentDoc?.modes;
+    const selection = modes?.task?.[p] ?? modes?.discussion?.[p];
+    return Array.isArray(selection?.models) && selection.models.length ? selection.models : null;
+  };
+  const savedModelName = (p, id) => {
+    const models = S.currentDoc?.clis?.[p]?.models;
+    return (id && models && S.findModel?.(p, Object.keys(models), id)) || id;
+  };
   const knownModelsOf = (p) => (S.getAllModelIds ? S.getAllModelIds(p) : []);
   const availableModelsOf = (p) => {
     const all = knownModelsOf(p);
-    const pool = S.listedPool?.(p);
+    const pool = allowedPoolOf(p);
     return Array.isArray(pool) ? pool.filter((id) => S.hasModel(p, all, id)) : all;
   };
-  const effortLevelsOf = (p, model) => (p && model && S.effortLevels ? S.effortLevels(p, model) : []);
+  const effortLevelsOf = (p, model) => {
+    if (!p || !model) return [];
+    const saved = savedModelName(p, model);
+    const shared = S.currentDoc?.clis?.[p]?.models?.[saved] || {};
+    if (Array.isArray(shared.efforts) && shared.efforts.length) {
+      return sortEfforts(shared.efforts);
+    }
+    const listed = (S.detected?.[p]?.models || []).find(
+      (m) => m.id === model || m.aliases?.includes(model),
+    );
+    const own = listed?.efforts;
+    const detectedEfforts = Array.isArray(own) ? own : S.detected?.[p]?.efforts || [];
+    return sortEfforts([...detectedEfforts, shared.effort]);
+  };
   const nativeEffortOf = (p, model) => (p && model && S.cliEffort ? S.cliEffort(p, model) : null);
 
   function legacySeatEntry(seatId) {
@@ -125,11 +169,16 @@
         issue: L("模型配置不完整，请重新选择客户端与具体模型", "Model selection is incomplete; choose a client and concrete model"),
       };
     }
-    if (!catalogReady()) return { kind: "direct", runnable: true };
+    if (!catalogReady()) return { kind: "direct", runnable: false };
 
     const issues = [];
-    if (!isInstalled(s.provider)) {
+    const installed = isInstalled(s.provider);
+    const confirmed = cliConfirmed(s.provider);
+    const cliUsable = installed && confirmed;
+    if (!installed) {
       issues.push(L(`客户端「${providerName(s.provider)}」未安装或不可用，未自动替换`, `Client “${providerName(s.provider)}” is not installed or unavailable; kept as saved`));
+    } else if (!confirmed) {
+      issues.push(L(`客户端「${providerName(s.provider)}」未在应用里启用，未自动替换`, `Client “${providerName(s.provider)}” is disabled in the App; kept as saved`));
     }
     if (s.account && S.accountsError) {
       issues.push(L(`无法确认所选账号：${S.accountsError}`, `Could not verify selected account: ${S.accountsError}`));
@@ -138,8 +187,8 @@
     }
     const known = knownModelsOf(s.provider);
     const models = availableModelsOf(s.provider);
-    const modelOk = isInstalled(s.provider) && Boolean(S.hasModel?.(s.provider, models, s.model));
-    if (isInstalled(s.provider) && !modelOk) {
+    const modelOk = cliUsable && Boolean(S.hasModel?.(s.provider, models, s.model));
+    if (cliUsable && !modelOk) {
       const detectErr = S.detected?.[s.provider]?.error;
       if (!known.length && detectErr) {
         issues.push(L(`无法获取「${providerName(s.provider)}」的模型列表：${detectErr}`, `Could not load models for “${providerName(s.provider)}”: ${detectErr}`));
@@ -150,7 +199,7 @@
       }
     }
     const levels = effortLevelsOf(s.provider, s.model);
-    if (s.effort && isInstalled(s.provider) && modelOk && !levels.includes(s.effort)) {
+    if (s.effort && cliUsable && modelOk && !levels.includes(s.effort)) {
       issues.push(L(`推理档「${s.effort}」不被当前模型支持，未自动替换`, `Effort “${s.effort}” is not supported by this model; kept as saved`));
     }
     return {
@@ -271,15 +320,17 @@
     const seenCli = new Set();
     for (const p of providers()) {
       const installed = isInstalled(p);
+      const confirmed = cliConfirmed(p);
       const models = availableModelsOf(p);
-      if (!installed && p !== currentProvider) continue;
+      if ((!installed || !confirmed) && p !== currentProvider) continue;
       for (const account of accountsOf(p)) {
         const val = cliValue(p, account);
         const isCurrent = val === shownCli;
         if (!ready && !isCurrent) continue;
         const suffix = !ready ? ""
           : !installed ? L("（未安装）", " (not installed)")
-            : !models.length ? L("（没有可选模型）", " (no models available)") : "";
+            : !confirmed ? L("（未启用）", " (disabled)")
+              : !models.length ? L("（没有可选模型）", " (no models available)") : "";
         cliOptions.push([val, cliDisplay(p, account) + suffix, Boolean(suffix) && !isCurrent]);
         seenCli.add(val);
       }
@@ -289,7 +340,9 @@
         ? (ready
           ? L(`${providerName(currentProvider)}（已移除的账号：${currentAccount}）`, `${providerName(currentProvider)} (removed account: ${currentAccount})`)
           : L(`${providerName(currentProvider)}（${currentAccount}）`, `${providerName(currentProvider)} (${currentAccount})`))
-        : providerName(currentProvider) + (ready && !isInstalled(currentProvider) ? L("（未安装）", " (not installed)") : "");
+        : providerName(currentProvider) + (ready && !isInstalled(currentProvider)
+          ? L("（未安装）", " (not installed)")
+          : ready && !cliConfirmed(currentProvider) ? L("（未启用）", " (disabled)") : "");
       cliOptions.push([shownCli, label, ready]);
     }
     const placeholder = s.seat && !draft ? L("改用直选模型", "Choose a model")
@@ -338,6 +391,7 @@
         return render();
       }
       const { provider: nextProvider, account: nextAccount } = parseCli(value);
+      if (!isInstalled(nextProvider) || !cliConfirmed(nextProvider)) return;
       const nextModels = availableModelsOf(nextProvider);
       if (!nextModels.length) return;
       if (!s.seat && nextProvider === savedProvider && nextAccount === savedAccount) {
@@ -366,7 +420,7 @@
     };
 
     const cliDisabled = disabled || (!cliOptions.length && !shownCli);
-    const modelDisabled = disabled || !currentProvider || (!models.length && !currentModel);
+    const modelDisabled = disabled || !currentProvider || (ready && (!isInstalled(currentProvider) || !cliConfirmed(currentProvider))) || (!models.length && !currentModel);
     const effortDisabled = disabled || Boolean(draft) || !currentProvider || !currentModel || (ready && !target.modelOk) || (!levels.length && !currentEffort);
 
     const rows = [

@@ -40,8 +40,15 @@ const SAFE_POLL: Duration = Duration::from_secs(30);
 const SAFE_WAIT_MAX: Duration = Duration::from_secs(60 * 60);
 const SAFE_CALL_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Bumped when dream settings change so a failure cooldown clears right away.
+/// Bumped when dream settings change or a manual run succeeds so a failure cooldown clears right away.
 static SETTINGS_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// Clear automatic failure cooldown after a manual run settles without errors or failed items.
+fn reset_failure_cooldown_if_ok(settled: &Value) {
+    if !store::has_problem(settled) {
+        SETTINGS_GEN.fetch_add(1, Ordering::Relaxed);
+    }
+}
 
 /// How a long private call ended without a result.
 #[derive(Debug, PartialEq, Eq)]
@@ -171,23 +178,35 @@ fn target_missing(root: &Path, target: &Target) -> Option<String> {
     }
 }
 
-/// A pick the page saves: a legacy seat only as the schedule already had it, a new direct pick
-/// only when this machine has it. An unchanged direct pick is kept as it is.
+/// A pick the page saves: a legacy seat only as the schedule already had it, and a direct pick
+/// only when this machine has it (an unchanged direct pick may still be saved while turning off
+/// or keeping auto-organize off, so broken picks stay turn-off-able without probing any CLI).
 fn save_problem(root: &Path, previous: Option<&Target>, next: &Schedule) -> Option<String> {
+    save_problem_with(root, previous, next, || {
+        crate::detect::detected(false, crate::members::codex_source)
+    })
+}
+
+fn save_problem_with(
+    root: &Path,
+    previous: Option<&Target>,
+    next: &Schedule,
+    detect: impl FnOnce() -> Value,
+) -> Option<String> {
     let target = next.target.as_ref()?;
     match target {
         Target::Seat(seat) if previous.and_then(Target::seat) != Some(seat.as_str()) => {
             Some("不能再选工位，请直选客户端和模型".into())
         }
         Target::Seat(seat) => (next.enabled && !seat_listed(root, seat)).then(|| SEAT_GONE.into()),
-        Target::Direct { .. } if previous == Some(target) => None,
+        Target::Direct { .. } if previous == Some(target) && !next.enabled => None,
         Target::Direct {
             provider,
             model,
             effort,
             ..
         } => target_missing(root, target).or_else(|| {
-            let detected = crate::detect::detected(false, crate::members::codex_source);
+            let detected = detect();
             let members = crate::members::read(root).ok().flatten();
             catalog::model_problem(
                 provider,
@@ -228,16 +247,20 @@ impl AutoPoller {
         }
     }
 
-    pub(crate) fn poll(&mut self, app: &AppHandle, reader: &Reader, overview: &Overview) {
-        if crate::PREVIEW || reader.uninstalling() {
-            return;
-        }
-        let now = Instant::now();
+    fn sync_gen(&mut self, now: Instant) {
         let current_gen = SETTINGS_GEN.load(Ordering::Relaxed);
         if current_gen != self.seen_gen {
             self.seen_gen = current_gen;
             *self.next_allowed.lock().unwrap_or_else(|p| p.into_inner()) = now;
         }
+    }
+
+    pub(crate) fn poll(&mut self, app: &AppHandle, reader: &Reader, overview: &Overview) {
+        if crate::PREVIEW || reader.uninstalling() {
+            return;
+        }
+        let now = Instant::now();
+        self.sync_gen(now);
         {
             let allowed = *self.next_allowed.lock().unwrap_or_else(|p| p.into_inner());
             if now < allowed {
@@ -379,7 +402,8 @@ fn run_now(app: &AppHandle, reader: &Reader) -> Response {
             idle_minutes: 0,
             lookback_days: 0,
         };
-        run::run(&job, &service);
+        let settled = run::run(&job, &service);
+        reset_failure_cooldown_if_ok(&settled);
     });
     Response::json(&state(app, &root))
 }

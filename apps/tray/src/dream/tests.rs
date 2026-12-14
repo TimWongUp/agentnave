@@ -545,10 +545,41 @@ fn the_page_cannot_pick_a_new_seat_and_a_kept_one_must_still_be_there_to_turn_on
             .unwrap()
             .contains("工位已不可用")
     );
-    // An unchanged direct pick is kept without asking any CLI.
+    // An unchanged direct pick stays turn-off-able without asking any CLI...
     let pick = direct(Some("work"), None);
     assert_eq!(
-        super::save_problem(root, Some(&pick), &schedule(true, pick.clone())),
+        super::save_problem_with(root, Some(&pick), &schedule(false, pick.clone()), || {
+            panic!("turning off an unchanged direct pick must not probe CLIs")
+        }),
+        None
+    );
+    // ...but turning it ON (false -> true) re-checks account and model catalog, rejecting invalid picks.
+    assert!(
+        super::save_problem_with(root, Some(&pick), &schedule(true, pick.clone()), || {
+            panic!("missing account should reject before probing CLIs")
+        })
+        .unwrap()
+        .contains("账号 work")
+    );
+    let default_pick = direct(None, None);
+    assert!(
+        super::save_problem_with(
+            root,
+            Some(&default_pick),
+            &schedule(true, default_pick.clone()),
+            || json!({"claude": {"installed": false, "models": []}}),
+        )
+        .unwrap()
+        .contains("未安装")
+    );
+    // Repairing an invalid saved pick by choosing a valid direct target succeeds.
+    assert_eq!(
+        super::save_problem_with(
+            root,
+            Some(&pick),
+            &schedule(true, default_pick.clone()),
+            || json!({"claude": {"installed": true, "models": [{"id": "opus"}]}}),
+        ),
         None
     );
     // A new pick naming an account this machine does not have is refused before any probe.
@@ -565,40 +596,103 @@ fn the_page_cannot_pick_a_new_seat_and_a_kept_one_must_still_be_there_to_turn_on
 fn a_direct_pick_must_be_in_the_loaded_catalog() {
     use super::catalog::model_problem;
     let detected = json!({
-        "claude": {"installed": true, "efforts": ["low", "high"], "models": [
+        "claude": {"installed": true, "efforts": ["low", "medium", "high"], "models": [
             {"id": "opus", "label": "Opus"},
             {"id": "haiku", "label": "Haiku", "efforts": []},
         ]},
         "codex": {"installed": true, "error": "探测失败", "models": [], "efforts": []},
         "grok": {"installed": false, "models": [{"id": "g"}]},
     });
-    let members = json!({"version": 1, "modes": {"task": {"claude": {"models": [], "overrides": {"haiku": {"effort": "max"}}}}},
-        "clis": {"codex": {"models": {"gpt": {"efforts": ["xhigh"]}}, "allowed_models": ["gpt"]},
-                 "claude": {"models": {"opus": {"efforts": ["ultra"]}}}}});
+    let members = json!({
+        "version": 1,
+        "modes": {
+            "task": {
+                "claude": {"models": [], "overrides": {"haiku": {"effort": "max"}}},
+                "codex": {"models": []},
+            },
+            "discussion": {},
+        },
+        "clis": {
+            "codex": {"models": {"gpt": {"efforts": ["xhigh"]}}, "allowed_models": ["gpt"]},
+            "claude": {"models": {"opus": {"efforts": ["low", "medium"]}}},
+        }
+    });
     let check =
         |provider, model, effort| model_problem(provider, model, effort, &detected, Some(&members));
     assert_eq!(check("claude", "opus", None), None);
-    assert_eq!(check("claude", "opus", Some("high")), None);
-    assert_eq!(check("claude", "opus", Some("ultra")), None);
+    assert_eq!(check("claude", "opus", Some("low")), None);
+    assert_eq!(check("claude", "opus", Some("medium")), None);
+    // Non-empty `clis.<p>.models.<m>.efforts` restricts allowed levels (matching `members.py`).
+    assert!(
+        check("claude", "opus", Some("high"))
+            .unwrap()
+            .contains("推理档")
+    );
     assert!(
         check("claude", "opus", Some("max"))
             .unwrap()
             .contains("推理档")
     );
-    // A model's own empty list replaces its CLI's; a scene override still counts.
+    // A model's own empty list replaces its CLI's; scene overrides are ignored (`scenario=False`).
     assert!(check("claude", "haiku", Some("high")).is_some());
-    assert_eq!(check("claude", "haiku", Some("max")), None);
+    assert!(check("claude", "haiku", Some("max")).is_some());
     assert!(check("claude", "sonnet", None).unwrap().contains("模型"));
     // Without a listing the configured models stand in, within the CLI's allowed pool.
     assert_eq!(check("codex", "gpt", Some("xhigh")), None);
     assert!(check("codex", "other", None).is_some());
     assert!(check("grok", "g", None).unwrap().contains("未安装"));
     assert!(check("pi", "m", None).is_some());
+
+    // Disabled CLI in `members.json` (absent from both `task` and `discussion`) is rejected.
+    let disabled_codex = json!({
+        "version": 1,
+        "modes": {"task": {"claude": {"models": []}}, "discussion": {}},
+        "clis": {"codex": {"models": {"gpt": {}}}},
+    });
+    assert!(
+        model_problem("codex", "gpt", None, &detected, Some(&disabled_codex))
+            .unwrap()
+            .contains("未在应用里启用")
+    );
+    // When `members.json` is absent or has no `modes`, any installed CLI is allowed (no seats needed).
+    assert_eq!(
+        model_problem("claude", "opus", Some("high"), &detected, None),
+        None
+    );
+
+    // Explicit `allowed_models` restricts the pool; explicit `null` lifts legacy scene lists.
     let mut pool = members.clone();
     pool["clis"]["claude"]["allowed_models"] = json!(["opus"]);
     assert!(model_problem("claude", "haiku", None, &detected, Some(&pool)).is_some());
-    // Without a listing, a model only an older scene list names is offered too.
+
+    // Legacy `modes.task.<p>.models` restricts models when `clis.<p>.allowed_models` is omitted.
+    let legacy_pool = json!({
+        "version": 1,
+        "modes": {"task": {"claude": {"models": ["opus"]}}, "discussion": {}},
+        "clis": {"claude": {"models": {"opus": {}}}},
+    });
+    assert_eq!(
+        model_problem("claude", "opus", None, &detected, Some(&legacy_pool)),
+        None
+    );
+    assert!(
+        model_problem("claude", "haiku", None, &detected, Some(&legacy_pool))
+            .unwrap()
+            .contains("模型")
+    );
+    let mut lifted = legacy_pool.clone();
+    lifted["clis"]["claude"]["allowed_models"] = Value::Null;
+    assert_eq!(
+        model_problem("claude", "haiku", None, &detected, Some(&lifted)),
+        None
+    );
+
+    // Without a listing, a model only an older scene list names is offered too (when CLI is enabled).
     let mut scenes = members.clone();
+    scenes["modes"]["task"]
+        .as_object_mut()
+        .unwrap()
+        .remove("codex");
     scenes["modes"]["discussion"] = json!({"codex": {"models": ["old"]}});
     scenes["clis"]["codex"]
         .as_object_mut()
@@ -608,23 +702,61 @@ fn a_direct_pick_must_be_in_the_loaded_catalog() {
         model_problem("codex", "old", None, &detected, Some(&scenes)),
         None
     );
-    // A Codex model saved under its other name matches the listing, the pool and its levels.
+    assert!(
+        model_problem("codex", "gpt", None, &detected, Some(&scenes))
+            .unwrap()
+            .contains("模型")
+    );
+
+    // A Codex model saved under its other name matches the listing, the pool and its restricted levels.
     let gateway = json!({"codex": {"installed": true, "efforts": ["low"], "models": [
         {"id": "codex/gpt-9", "aliases": ["gpt-9"], "efforts": ["high"]},
     ]}});
     let aliased = json!({"version": 1, "modes": {}, "clis": {"codex": {
         "models": {"gpt-9": {"efforts": ["xhigh"]}}, "allowed_models": ["gpt-9"]}}});
     for name in ["gpt-9", "codex/gpt-9"] {
-        for level in [None, Some("high"), Some("xhigh")] {
+        for level in [None, Some("xhigh")] {
             assert_eq!(
                 model_problem("codex", name, level, &gateway, Some(&aliased)),
                 None,
                 "{name} {level:?}"
             );
         }
+        assert!(model_problem("codex", name, Some("high"), &gateway, Some(&aliased)).is_some());
         assert!(model_problem("codex", name, Some("low"), &gateway, Some(&aliased)).is_some());
     }
     assert!(model_problem("codex", "codex/gpt-8", None, &gateway, Some(&aliased)).is_some());
+}
+
+#[test]
+fn manual_dream_success_resets_auto_failure_cooldown_while_failure_keeps_it() {
+    use std::time::Instant;
+    let mut poller = super::AutoPoller::new();
+    let now = Instant::now();
+    *poller.next_allowed.lock().unwrap() = now + super::FAILURE_COOLDOWN;
+
+    // A failed, conflicted or unknown manual run must NOT clear the cooldown.
+    for failed in [
+        json!({"state": "finished", "error": "服务不可用", "items": []}),
+        json!({"state": "finished", "error": null, "items": [{"status": "failed"}]}),
+        json!({"state": "finished", "error": null, "items": [{"status": "conflict"}]}),
+        json!({"state": "finished", "error": null, "items": [{"status": "unknown"}]}),
+        json!({"state": "interrupted", "error": null, "items": []}),
+    ] {
+        super::reset_failure_cooldown_if_ok(&failed);
+        poller.sync_gen(now);
+        assert!(*poller.next_allowed.lock().unwrap() > now, "{failed}");
+    }
+
+    // A successful manual run clears the failure cooldown immediately.
+    let ok = json!({
+        "state": "finished",
+        "error": null,
+        "items": [{"bot": null, "scope": "general", "status": "completed", "summary": "ok"}],
+    });
+    super::reset_failure_cooldown_if_ok(&ok);
+    poller.sync_gen(now);
+    assert_eq!(*poller.next_allowed.lock().unwrap(), now);
 }
 
 #[test]

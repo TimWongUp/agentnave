@@ -1097,3 +1097,109 @@ test("memory-dream formats general memory summary concisely without repeating ti
   await h3.context.window.AgentNaveMemoryDream.load();
   assert.equal(h3.byClass("dream-last")[0].textContent, "2026-12-14 · 通用记忆：自定义摘要说明");
 });
+
+test("memory-dream aligns with backend member_policy: filters disabled CLIs, legacy scene pools and narrowed efforts, while keeping broken picks turn-off-able and repairable", async () => {
+  const detected = {
+    claude: {
+      installed: true,
+      models: [
+        { id: "claude-sonnet-4-6", efforts: ["low", "medium", "high"] },
+        { id: "claude-haiku-4-5", efforts: ["low", "high"] },
+      ],
+    },
+    codex: {
+      installed: true,
+      models: [{ id: "gpt-5.4", efforts: ["medium", "high"] }],
+    },
+  };
+  const currentDoc = {
+    version: 1,
+    modes: {
+      task: { claude: { models: ["claude-sonnet-4-6"], overrides: {} } },
+      discussion: {},
+    },
+    clis: {
+      claude: {
+        models: {
+          "claude-sonnet-4-6": { efforts: ["low", "medium"] },
+        },
+      },
+      codex: { models: {} },
+    },
+  };
+
+  // 1. Saved pick on a disabled CLI (codex) with auto-organize ON: flagged, can still turn OFF and repair.
+  const disabledHarness = createDreamHarness({
+    state: {
+      schedule: { version: 1, enabled: true, seat: null, provider: "codex", account: null, model: "gpt-5.4", effort: null },
+      seats: [],
+      running: false,
+      error: null,
+      names: {},
+      last: null,
+    },
+    settings: { detected, currentDoc },
+  });
+  await disabledHarness.context.window.AgentNaveMemoryDream.load();
+  assert.match(disabledHarness.note().textContent, /未在应用里启用/);
+  assert.equal(disabledHarness.dreamNowBtn().disabled, true);
+  assert.equal(disabledHarness.selects().model.disabled, true);
+  // Already-enabled toggle stays enabled so user can turn it off.
+  assert.equal(disabledHarness.toggles()[0].disabled, false);
+  disabledHarness.toggles()[0].checked = false;
+  await disabledHarness.toggles()[0].listeners.change[0]();
+  await disabledHarness.flush();
+  assert.equal(disabledHarness.posts.at(-1).body.enabled, false);
+  // Once off, turning back on is blocked until repaired.
+  assert.equal(disabledHarness.toggles()[0].disabled, true);
+
+  // Repair by switching to enabled CLI (claude): legacy scene list limits models to claude-sonnet-4-6,
+  // and narrowed `clis.claude.models["claude-sonnet-4-6"].efforts` limits efforts to ["low", "medium"].
+  disabledHarness.selects().cli.value = "claude";
+  await disabledHarness.selects().cli.listeners.change[0]();
+  const modelValues = disabledHarness.selects().model.children.map((o) => o.attrs.value);
+  assert.deepEqual(modelValues, ["", "claude-sonnet-4-6"]);
+  disabledHarness.selects().model.value = "claude-sonnet-4-6";
+  await disabledHarness.selects().model.listeners.change[0]();
+  await disabledHarness.flush();
+  assert.equal(disabledHarness.note(), null);
+  assert.equal(disabledHarness.toggles()[0].disabled, false);
+  const effortValues = disabledHarness.selects().effort.children.map((o) => o.attrs.value);
+  assert.deepEqual(effortValues, ["", "low", "medium"]);
+
+  // 2. Saved pick with model outside legacy scene pool or effort outside narrowed subset is flagged.
+  const outOfPoolHarness = createDreamHarness({
+    state: {
+      schedule: { version: 1, enabled: false, seat: null, provider: "claude", account: null, model: "claude-haiku-4-5", effort: null },
+      seats: [],
+      running: false,
+      error: null,
+      names: {},
+      last: null,
+    },
+    settings: { detected, currentDoc },
+  });
+  await outOfPoolHarness.context.window.AgentNaveMemoryDream.load();
+  assert.match(outOfPoolHarness.note().textContent, /不在该客户端的可用模型中/);
+  assert.equal(outOfPoolHarness.toggles()[0].disabled, true);
+  assert.equal(outOfPoolHarness.dreamNowBtn().disabled, true);
+
+  const narrowedEffortHarness = createDreamHarness({
+    state: {
+      schedule: { version: 1, enabled: false, seat: null, provider: "claude", account: null, model: "claude-sonnet-4-6", effort: "high" },
+      seats: [],
+      running: false,
+      error: null,
+      names: {},
+      last: null,
+    },
+    settings: { detected, currentDoc },
+  });
+  await narrowedEffortHarness.context.window.AgentNaveMemoryDream.load();
+  assert.match(narrowedEffortHarness.note().textContent, /推理档「high」不被当前模型支持/);
+  assert.equal(narrowedEffortHarness.toggles()[0].disabled, true);
+  assert.equal(narrowedEffortHarness.dreamNowBtn().disabled, true);
+  // Disabled CLI (codex) is hidden from CLI options when not currently selected.
+  const offeredClis = narrowedEffortHarness.selects().cli.children.map((o) => o.attrs.value);
+  assert.deepEqual(offeredClis, ["", "claude"]);
+});
