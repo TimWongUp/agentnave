@@ -1194,11 +1194,18 @@ def test_antigravity_auto_and_explicit_false_use_one_shot(tmp_path: Path) -> Non
             "--one-shot" in prepared.argv and "--dangerously-skip-permissions" not in prepared.argv
         )
         assert adapter.can_answer_questions(invocation)
-    for option in ("interactive", "print_timeout", "disable_slash_commands", "project"):
+    for option, value in (
+        ("interactive", True),
+        ("print_timeout", True),
+        ("disable_slash_commands", True),
+        ("project", True),
+        ("agent", "custom"),
+    ):
         with pytest.raises(ValueError, match="unsupported antigravity options"):
             adapter.prepare(
-                request(tmp_path, "antigravity", provider_options={option: True, **AGY_YOLO})
+                request(tmp_path, "antigravity", provider_options={option: value, **AGY_YOLO})
             )
+    assert "agent" not in adapter.options_description
 
 
 def test_antigravity_adapter_parses_documented_json_contract() -> None:
