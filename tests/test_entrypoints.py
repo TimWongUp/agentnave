@@ -6688,7 +6688,7 @@ async def test_t3_child_thread_refuses_orchestration_tools_and_keeps_readonly_an
         ("decision", "{broken"),
     )
     async with Client(mcp) as client:
-        for host_name in ("claude", "codex", "antigravity", "codebuddy"):
+        for host_name in ("claude", "codex", "antigravity", "codebuddy", "pi"):
             monkeypatch.setattr(mcp_runtime, "HOST", Host(host_name, "env", host_name))
             for preset, seats_cfg in states:
                 (tmp_path / "orchestration.json").write_text(
@@ -6865,6 +6865,7 @@ def test_legacy_t3_boss_choices_can_still_be_read() -> None:
 
     legacy = T3SeatsFile.model_validate({"version": 1, "bosses": ["codex", "grok", "pi"]})
     assert legacy.selects("codex", frozenset())
+    assert legacy.selects("pi", frozenset())
     assert not legacy.selects("grok", frozenset({"grok"}))
 
 

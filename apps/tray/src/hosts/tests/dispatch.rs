@@ -118,9 +118,9 @@ fn saves_move_or_remove_dispatch_markers_for_the_effective_mode() {
         assert_eq!(saved["saved"], true, "{saved}");
         assert_eq!(saved["failures"], json!([]), "{saved}");
     };
-    let save_t3 = |enabled| {
+    let save_t3 = |enabled, bosses: Value| {
         let payload = json!({
-            "version": 1, "enabled": enabled, "bosses": ["codebuddy"],
+            "version": 1, "enabled": enabled, "bosses": bosses,
             "seats": [{"id": "work", "kind": "worker", "access": "write", "role": "执行",
                 "description": "改代码", "difficulty": "easy", "candidates": [
                     {"instance": "codebuddy", "model": "m", "options": []}
@@ -147,24 +147,37 @@ fn saves_move_or_remove_dispatch_markers_for_the_effective_mode() {
         tools(&pi, "toolExposure"),
         Some(json!({"start_agent": "direct"}))
     );
-    save_t3(true);
+    save_t3(true, json!(["codebuddy"]));
     assert_eq!(tools(&codebuddy, "tools"), Some(recommend.clone()));
     assert_eq!(
         tools(&pi, "toolExposure"),
         Some(json!({"start_agent": "direct"}))
     );
     let before = fs::read(&codebuddy.config).unwrap();
-    save_t3(true);
+    save_t3(true, json!(["codebuddy"]));
     assert_eq!(fs::read(&codebuddy.config).unwrap(), before);
+    save_t3(true, json!(["codebuddy", "pi"]));
+    assert_eq!(
+        tools(&pi, "toolExposure"),
+        Some(json!({"recommend_seat": "direct"}))
+    );
     save_mode("meetings");
     assert_eq!(tools(&codebuddy, "tools"), None);
     assert_eq!(tools(&pi, "toolExposure"), None);
     save_mode("off");
-    // An explicitly selected T3 boss still dispatches in T3 when its ordinary mode is off.
+    // Explicitly selected T3 bosses still dispatch in T3 when their ordinary mode is off.
     assert_eq!(tools(&codebuddy, "tools"), Some(recommend));
+    assert_eq!(
+        tools(&pi, "toolExposure"),
+        Some(json!({"recommend_seat": "direct"}))
+    );
     save_mode("decision");
-    save_t3(false);
+    save_t3(false, json!(["codebuddy", "pi"]));
     assert_eq!(tools(&codebuddy, "tools"), Some(start));
+    assert_eq!(
+        tools(&pi, "toolExposure"),
+        Some(json!({"start_agent": "direct"}))
+    );
     save_mode("off");
     assert_eq!(tools(&codebuddy, "tools"), None);
     assert_eq!(tools(&pi, "toolExposure"), None);

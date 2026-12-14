@@ -21,7 +21,7 @@ function editor(fetch = async () => { throw new Error("unexpected request"); }, 
     },
     window: {
       addEventListener: (name, fn) => { listeners[name] = fn; },
-      dispatchEvent: (event) => { listeners[event.type]?.(event); return true; },
+      dispatchEvent: (event) => { listeners[event?.type]?.(event); return true; },
     },
   });
   const run = (code) => vm.runInContext(code, context);

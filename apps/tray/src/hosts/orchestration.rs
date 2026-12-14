@@ -16,7 +16,8 @@ fn ordinary_mode<'a>(host: &Host, document: &'a Value) -> &'a str {
 }
 
 /// Mirrors OrchestrationFile.mode / t3_state_for_host for the row whose native config we write.
-/// CodeBuddy shares its MCP config with T3 Code, so its selected T3 entry takes precedence there.
+/// CodeBuddy and Pi share their MCP configs with T3 Code, so their selected T3 entry takes
+/// precedence there.
 fn dispatch_entry(
     host: &Host,
     document: &Value,
@@ -28,7 +29,7 @@ fn dispatch_entry(
         "off" => None,
         _ => Some("start_agent"),
     };
-    if host.boss != "codebuddy" && !split::is_t3_antigravity_row(host.id) {
+    if !matches!(host.boss, "codebuddy" | "pi") && !split::is_t3_antigravity_row(host.id) {
         return ordinary_entry;
     }
 

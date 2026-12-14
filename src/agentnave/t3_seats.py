@@ -48,11 +48,11 @@ from agentnave.t3 import current_t3_mode
 T3_SEATS_FILE = "t3-seats.json"
 type T3OrchestrationMode = Literal["split", "decision", "custom"]
 # The CLIs T3 orchestration can be on for: supported by both T3 Code and AgentNave and recognised
-# inside T3 (claudeAgent, codex, antigravity, acpRegistry's CodeBuddy); mirrored by `T3_BOSSES` in
-# apps/tray/src/rules.rs. Grok and Pi were listed before; a saved choice may still name them and
-# they are ignored (ADR-0121).
-type T3Boss = Literal["claude", "codex", "antigravity", "codebuddy"]
-type LegacyT3Boss = Literal["grok", "pi"]
+# inside T3 (claudeAgent, codex, antigravity, acpRegistry's CodeBuddy, pi); mirrored by `T3_BOSSES`
+# in apps/tray/src/rules.rs. Grok was listed before; a saved choice may still name it and it is
+# ignored (ADR-0121).
+type T3Boss = Literal["claude", "codex", "antigravity", "codebuddy", "pi"]
+type LegacyT3Boss = Literal["grok"]
 T3_BOSS_IDS: frozenset[str] = frozenset(get_args(T3Boss.__value__))
 
 REVIEW_ROLES: frozenset[str] = frozenset(get_args(ReviewRole.__value__))
