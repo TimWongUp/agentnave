@@ -370,46 +370,55 @@ test("memory-settings keeps general memory and specialist roots apart and switch
   assert.equal(upgrade().length, 0);
 });
 
-test("memory-dream lists the last run by specialist display name, falling back to the id", async () => {
+test("memory-dream shows only auto toggle, model controls, last change summary + records entry, and manual run inside Advanced", async () => {
   const settingsHtml = readFileSync(`${__dirname}/../settings.html`, "utf8");
   assert.match(settingsHtml, /<script src="\.\/memory-dream\.js" defer><\/script>/);
 
-  const root = h("div"), notice = h("div"), pane = h("section");
-  const state = {
-    schedule: { version: 1, enabled: false, time: "23:30", seat: "seat-a", prefilter: false },
-    seats: [{ id: "seat-a", label: "工位 A" }],
-    running: false,
-    error: null,
-    names: { video: "视频制作师" },
-    last: { day: "2026-12-13", trigger: "auto", state: "finished", error: null, items: [
-      { bot: null, scope: "general", status: "completed", summary: "改了 2 行" },
-      { bot: "video", scope: "p-1", status: "failed", summary: "范围已不存在" },
-      { bot: "nameless", scope: "p-2", status: "unknown", summary: "" },
-    ] },
+  const scope = "p-0123456789abcdef01234567";
+  const effective = {
+    day: "2026-12-13", trigger: "auto", state: "finished", error: null,
+    items: [
+      { bot: null, scope: "general", status: "completed", summary: "work.md +2/-0" },
+      { bot: "video", scope, status: "completed", summary: `completed: promoted=1 replaced=0 retracted=0 duplicates=0 kept_in_log=1 rejected=0 (scope=${scope})` },
+      { bot: "nameless", scope: "p-2", status: "skipped", summary: "没有待整理的新观察" },
+    ],
   };
-  const context = vm.createContext({
-    AN: {
-      h,
-      $: (id) => (id === "memory-dream" ? root : id === "notice" ? notice : id === "pane-memory" ? pane : null),
-      L: (zh) => zh,
-      load: async (path) => (path === "/app/memory/dream" ? structuredClone(state) : {}),
-      post: async () => ({}),
+  const harness = createDreamHarness({
+    state: {
+      schedule: { version: 1, enabled: false, seat: "seat-a" },
+      seats: [{ id: "seat-a", label: "工位 A" }],
+      running: false,
+      error: null,
+      names: { video: "视频制作师" },
+      last: {
+        day: "2026-12-14", trigger: "auto", state: "finished", error: "服务不可用",
+        items: [],
+      },
+      last_effective: effective,
     },
-    document: { hidden: false, addEventListener() {} },
-    addEventListener() {},
-    setTimeout,
-    clearTimeout,
-    window: {},
   });
-  vm.runInContext(readFileSync(`${__dirname}/../memory-dream.js`, "utf8"), context);
-  await context.window.AgentNaveMemoryDream.load();
+  await harness.context.window.AgentNaveMemoryDream.load();
 
-  const rows = root.findAll((n) => typeof n.className === "string" && n.className.split(" ").includes("dream-item"));
-  const names = rows.map((row) => row.findAll((n) => n.className === "dream-item-name")[0].textContent);
-  assert.deepEqual(names, ["通用记忆", "视频制作师", "nameless"]);
-  const badges = rows.map((row) => row.findAll((n) => n.className.startsWith("badge "))[0].textContent);
-  // A failure or an unknown outcome never reads as done.
-  assert.deepEqual(badges, ["已完成", "失败", "结果未知"]);
+  // No time input, no prefilter toggle, no per-item task-progress noise rows.
+  assert.equal(harness.byClass("dream-time").length, 0);
+  assert.equal(harness.byClass("dream-item").length, 0);
+  assert.equal(harness.toggles().length, 1);
+
+  // Last actual change summary stays intact (only changed items, using specialist display name) while error stays visible.
+  assert.match(harness.byClass("dream-last")[0].textContent, /2026-12-13 · 通用记忆：work\.md \+2\/-0；视频制作师：新增方法 1 条/);
+  assert.ok(harness.byClass("dream-note").some((n) => n.textContent.includes("服务不可用")));
+
+  // Records button opens the dreams folder via /app/memory/dream/open-records.
+  const recordsBtn = harness.byClass("dream-records-btn")[0];
+  assert.equal(recordsBtn.disabled, false);
+  await recordsBtn.listeners.click[0]();
+  assert.equal(harness.posts.at(-1).path, "/app/memory/dream/open-records");
+
+  // Manual "Organize now" button lives inside the Advanced fold.
+  const fold = harness.byClass("dream-advanced")[0];
+  assert.ok(fold);
+  assert.equal(fold.tagName, "DETAILS");
+  assert.equal(fold.findAll((n) => n.className === "dream-run-btn").length, 1);
 });
 
 function createDreamHarness({ state, settings = {}, lang = "zh", onLoad = null }) {
@@ -486,8 +495,8 @@ function createDreamHarness({ state, settings = {}, lang = "zh", onLoad = null }
     model: byClass("dream-model")[0],
     effort: byClass("dream-effort")[0],
   });
-  const timeInput = () => byClass("dream-time")[0];
-  const dreamNowBtn = () => root.findAll((n) => n.tagName === "BUTTON")[0];
+  const dreamNowBtn = () => byClass("dream-run-btn")[0];
+  const recordsBtn = () => byClass("dream-records-btn")[0];
   const toggles = () => root.findAll((n) => n.tagName === "INPUT" && n.attrs.type === "checkbox");
   const note = () => byClass("dream-note")[0] || null;
   const flush = () => new Promise(setImmediate);
@@ -499,8 +508,8 @@ function createDreamHarness({ state, settings = {}, lang = "zh", onLoad = null }
     }
   };
   return {
-    context, root, notice, pane, doc, posts, winListeners, docListeners, timers, byClass, selects, timeInput,
-    dreamNowBtn, toggles, note, flush, fireNextTimer, setState: (s) => { current = structuredClone(s); },
+    context, root, notice, pane, doc, posts, winListeners, docListeners, timers, byClass, selects,
+    dreamNowBtn, recordsBtn, toggles, note, flush, fireNextTimer, setState: (s) => { current = structuredClone(s); },
   };
 }
 
@@ -565,9 +574,8 @@ test("memory-dream configures direct CLI/account/model/effort without any seats 
   assert.deepEqual(harness.posts.at(-1), {
     path: "/app/memory/dream/settings",
     body: {
-      version: 1, enabled: false, time: "23:30",
+      version: 1, enabled: false,
       seat: null, provider: "claude", account: "work", model: "claude-sonnet-4-6", effort: null,
-      prefilter: false,
     },
   });
   assert.equal(harness.note(), null);
@@ -584,9 +592,8 @@ test("memory-dream configures direct CLI/account/model/effort without any seats 
   await harness.selects().cli.listeners.change[0]();
   await harness.flush();
   assert.deepEqual(harness.posts.at(-1).body, {
-    version: 1, enabled: false, time: "23:30",
+    version: 1, enabled: false,
     seat: null, provider: "claude", account: null, model: "claude-sonnet-4-6", effort: "high",
-    prefilter: false,
   });
 
   // Switch to codex -> enters pending draft without overwriting saved claude choice until a model is picked.
@@ -602,9 +609,8 @@ test("memory-dream configures direct CLI/account/model/effort without any seats 
   await harness.selects().model.listeners.change[0]();
   await harness.flush();
   assert.deepEqual(harness.posts.at(-1).body, {
-    version: 1, enabled: false, time: "23:30",
+    version: 1, enabled: false,
     seat: null, provider: "codex", account: null, model: "gpt-5.4", effort: null,
-    prefilter: false,
   });
   assert.match(harness.selects().effort.children[0].textContent, /原生默认（medium）/);
 
@@ -630,9 +636,8 @@ test("memory-dream configures direct CLI/account/model/effort without any seats 
   await harness.selects().cli.listeners.change[0]();
   await harness.flush();
   assert.deepEqual(harness.posts.at(-1).body, {
-    version: 1, enabled: false, time: "23:30",
+    version: 1, enabled: false,
     seat: null, provider: null, account: null, model: null, effort: null,
-    prefilter: false,
   });
   assert.equal(harness.dreamNowBtn().disabled, true);
 });
@@ -640,7 +645,7 @@ test("memory-dream configures direct CLI/account/model/effort without any seats 
 test("memory-dream keeps legacy seat readable without a seat picker and atomically removes seat on direct re-selection", async () => {
   const harness = createDreamHarness({
     state: {
-      schedule: { version: 1, enabled: true, time: "23:30", seat: "seat-a", prefilter: false },
+      schedule: { version: 1, enabled: true, seat: "seat-a" },
       seats: [{ id: "seat-a", label: "工位 A", model: "gpt-5.4" }],
       running: false,
       error: null,
@@ -659,15 +664,14 @@ test("memory-dream keeps legacy seat readable without a seat picker and atomical
   assert.match(harness.note().textContent, /当前沿用旧工位：工位 A · gpt-5\.4/);
   assert.equal(harness.dreamNowBtn().disabled, false);
 
-  // Saving prefilter preserves legacy seat without mixing direct fields.
-  const prefilterToggle = harness.toggles()[1];
-  prefilterToggle.checked = true;
-  await prefilterToggle.listeners.change[0]();
+  // Toggling auto-organize off preserves legacy seat without mixing direct fields.
+  const autoToggle = harness.toggles()[0];
+  autoToggle.checked = false;
+  await autoToggle.listeners.change[0]();
   await harness.flush();
   assert.deepEqual(harness.posts.at(-1).body, {
-    version: 1, enabled: true, time: "23:30",
+    version: 1, enabled: false,
     seat: "seat-a", provider: null, account: null, model: null, effort: null,
-    prefilter: true,
   });
 
   // Picking codex alone does NOT overwrite legacy seat or start runs until concrete model is chosen.
@@ -683,9 +687,8 @@ test("memory-dream keeps legacy seat readable without a seat picker and atomical
   await harness.selects().model.listeners.change[0]();
   await harness.flush();
   assert.deepEqual(harness.posts.at(-1).body, {
-    version: 1, enabled: true, time: "23:30",
+    version: 1, enabled: false,
     seat: null, provider: "codex", account: null, model: "gpt-5.4", effort: null,
-    prefilter: true,
   });
   assert.equal(harness.note(), null);
 });
@@ -810,17 +813,16 @@ test("memory-dream aligns with catalog.rs alias matching, allows re-picking an e
   await expiredHarness.selects().model.listeners.change[0]();
   await expiredHarness.flush();
   assert.deepEqual(expiredHarness.posts.at(-1).body, {
-    version: 1, enabled: false, time: "23:30",
+    version: 1, enabled: false,
     seat: null, provider: "codex", account: null, model: "gpt-5.4", effort: "high",
-    prefilter: false,
   });
   assert.equal(expiredHarness.note(), null);
   assert.equal(expiredHarness.dreamNowBtn().disabled, false);
 
-  // 3. Polling while running preserves unavailable item/legacy note, keeps focused select intact, and keeps unfinished time draft.
+  // 3. Polling while running preserves legacy note and keeps focused select intact.
   const pollHarness = createDreamHarness({
     state: {
-      schedule: { version: 1, enabled: true, time: "23:30", seat: "seat-a", prefilter: false },
+      schedule: { version: 1, enabled: true, seat: "seat-a" },
       seats: [{ id: "seat-a", label: "工位 A", model: "gpt-5.4" }],
       running: true,
       error: null,
@@ -834,42 +836,41 @@ test("memory-dream aligns with catalog.rs alias matching, allows re-picking an e
     },
   });
   await pollHarness.context.window.AgentNaveMemoryDream.load();
-  const timeEl = pollHarness.timeInput();
   const cliEl = pollHarness.selects().cli;
-  timeEl.value = "22:15";
-  timeEl.listeners.input[0]();
   pollHarness.doc.activeElement = cliEl;
 
-  // Poll arrives with completed item while user has cli select focused: controls stay mounted, run section updates.
+  // Poll arrives with completed item while user has cli select focused: controls stay mounted, summary updates.
   pollHarness.setState({
-    schedule: { version: 1, enabled: true, time: "23:30", seat: "seat-a", prefilter: false },
+    schedule: { version: 1, enabled: true, seat: "seat-a" },
     seats: [{ id: "seat-a", label: "工位 A", model: "gpt-5.4" }],
     running: false,
     error: null,
     names: {},
     last: { day: "2026-12-14", trigger: "manual", state: "finished", error: null, items: [
-      { bot: null, scope: "general", status: "completed", summary: "改了 1 行" },
+      { bot: null, scope: "general", status: "completed", summary: "work.md +1/-0" },
     ] },
   });
   await pollHarness.fireNextTimer();
   assert.equal(pollHarness.selects().cli, cliEl);
-  assert.equal(pollHarness.timeInput().value, "22:15");
   assert.match(pollHarness.note().textContent, /当前沿用旧工位：工位 A · gpt-5\.4/);
-  assert.equal(pollHarness.byClass("dream-item")[0].findAll((n) => n.className.startsWith("badge "))[0].textContent, "已完成");
+  assert.match(pollHarness.byClass("dream-last")[0].textContent, /2026-12-14 · 通用记忆：work\.md \+1\/-0/);
 
-  // Blur triggers deferred full render, still preserving unfinished timeDraft and legacy note.
+  // Blur triggers deferred full render, still preserving legacy note.
   pollHarness.doc.activeElement = null;
   cliEl.listeners.blur[0]();
-  assert.equal(pollHarness.timeInput().value, "22:15");
   assert.match(pollHarness.note().textContent, /当前沿用旧工位：工位 A · gpt-5\.4/);
 });
 
-test("memory-dream polls when visible with schedule enabled, avoids unchanged redraws and stale overwrites, and stops when hidden or disabled", async () => {
+test("memory-dream polls when visible with auto-organize enabled, avoids unchanged redraws and stale overwrites, and stops when hidden or disabled", async () => {
   let holdNextLoad = null;
   let loadCount = 0;
   const baseSchedule = {
-    version: 1, enabled: false, time: "10:28",
-    seat: null, provider: "codex", account: null, model: "gpt-5.4", effort: null, prefilter: false,
+    version: 1, enabled: false,
+    seat: null, provider: "codex", account: null, model: "gpt-5.4", effort: null,
+  };
+  const usefulLast = {
+    day: "2026-12-14", trigger: "manual", state: "finished", error: null,
+    items: [{ bot: null, scope: "general", status: "completed", summary: "work.md +1/-0" }],
   };
   const harness = createDreamHarness({
     state: {
@@ -878,10 +879,8 @@ test("memory-dream polls when visible with schedule enabled, avoids unchanged re
       running: false,
       error: null,
       names: { designer: "设计师" },
-      last: {
-        day: "2026-12-14", trigger: "manual", state: "finished", error: null,
-        items: [{ bot: null, scope: "general", status: "completed", summary: "改了 1 行" }],
-      },
+      last: usefulLast,
+      last_effective: usefulLast,
     },
     settings: {
       detected: { codex: { installed: true, models: [{ id: "gpt-5.4", efforts: ["medium"] }] } },
@@ -899,16 +898,16 @@ test("memory-dream polls when visible with schedule enabled, avoids unchanged re
   });
 
   await harness.context.window.AgentNaveMemoryDream.load();
-  // Idle with schedule disabled: no polling timer armed.
+  // Idle with auto-organize disabled: no polling timer armed.
   assert.equal(harness.timers.length, 0);
 
-  // Enabling daily schedule arms polling immediately while visible.
+  // Enabling auto-organize arms polling immediately while visible.
   harness.toggles()[0].checked = true;
   await harness.toggles()[0].listeners.change[0]();
   await harness.flush();
   assert.equal(harness.timers.length, 1);
 
-  // Unchanged poll does NOT redraw controls or run status DOM nodes.
+  // Unchanged poll does NOT redraw controls or status DOM nodes.
   const cliBefore = harness.selects().cli;
   const lastBefore = harness.byClass("dream-last")[0];
   await harness.fireNextTimer();
@@ -916,7 +915,7 @@ test("memory-dream polls when visible with schedule enabled, avoids unchanged re
   assert.equal(harness.byClass("dream-last")[0], lastBefore);
   assert.equal(harness.timers.length, 1);
 
-  // Scheduled run starts on server: next poll updates status & disables Dream now while keeping controls mounted.
+  // Background run starts on server: next poll updates status & disables manual button while keeping controls mounted.
   harness.setState({
     schedule: { ...baseSchedule, enabled: true },
     seats: [],
@@ -927,28 +926,27 @@ test("memory-dream polls when visible with schedule enabled, avoids unchanged re
       day: "2026-12-14", trigger: "auto", state: "running", error: null,
       items: [{ bot: "designer", scope: "p-0123456789abcdef01234567", status: "running", summary: "" }],
     },
+    last_effective: usefulLast,
   });
   await harness.fireNextTimer();
   assert.equal(harness.selects().cli, cliBefore);
-  assert.match(harness.byClass("dream-last")[0].textContent, /正在整理 2026-12-14/);
+  assert.match(harness.byClass("dream-last")[0].textContent, /正在整理/);
   assert.equal(harness.dreamNowBtn().disabled, true);
   assert.equal(harness.timers.length, 1);
 
-  // Scheduled run finishes: next poll updates status & re-enables Dream now.
+  // Background run finishes with no changes: summary preserves last_effective and re-enables manual button.
   harness.setState({
     schedule: { ...baseSchedule, enabled: true },
     seats: [],
     running: false,
     error: null,
     names: { designer: "设计师" },
-    last: {
-      day: "2026-12-14", trigger: "auto", state: "finished", error: null,
-      items: [{ bot: "designer", scope: "p-0123456789abcdef01234567", status: "skipped", summary: "skipped: no_pending_sources (scope=p-0123456789abcdef01234567)" }],
-    },
+    last: usefulLast,
+    last_effective: usefulLast,
   });
   await harness.fireNextTimer();
   assert.equal(harness.dreamNowBtn().disabled, false);
-  assert.equal(harness.byClass("dream-last")[0].textContent, "2026-12-14");
+  assert.match(harness.byClass("dream-last")[0].textContent, /2026-12-14 · 通用记忆：work\.md \+1\/-0/);
 
   // Stale in-flight poll response must NOT overwrite a newer save() result.
   let resolveStale = null;
@@ -958,7 +956,7 @@ test("memory-dream polls when visible with schedule enabled, avoids unchanged re
   await harness.flush();
   assert.equal(typeof resolveStale, "function");
 
-  // User turns off schedule while stale poll is still in flight.
+  // User turns off auto-organize while stale poll is still in flight.
   harness.toggles()[0].checked = false;
   await harness.toggles()[0].listeners.change[0]();
   await harness.flush();
@@ -971,7 +969,7 @@ test("memory-dream polls when visible with schedule enabled, avoids unchanged re
   assert.equal(harness.toggles()[0].checked, false);
   assert.equal(harness.timers.length, 0);
 
-  // Re-enable schedule, then hide pane -> timer is cleared and no loads fire while hidden.
+  // Re-enable auto-organize, then hide pane -> timer is cleared and no loads fire while hidden.
   harness.toggles()[0].checked = true;
   await harness.toggles()[0].listeners.change[0]();
   await harness.flush();
@@ -983,26 +981,14 @@ test("memory-dream polls when visible with schedule enabled, avoids unchanged re
   assert.equal(loadCount, loadsBeforeHide);
 });
 
-test("memory-dream formats normal specialist outcomes in zh/en while preserving counts and raw failures", async () => {
+test("memory-dream formats changed specialist summary in zh/en while showing raw failures in error note", async () => {
   const scope = "p-0123456789abcdef01234567";
   const items = [
-    {
-      bot: "designer",
-      scope,
-      status: "skipped",
-      summary: `skipped: no_verified_changes duplicates=0 kept_in_log=2 rejected=1 (scope=${scope})`,
-    },
     {
       bot: "video",
       scope,
       status: "completed",
       summary: `completed: promoted=1 replaced=0 retracted=0 duplicates=0 kept_in_log=1 rejected=0 (scope=${scope})`,
-    },
-    {
-      bot: "writer",
-      scope,
-      status: "skipped",
-      summary: `skipped: no_pending_sources (scope=${scope})`,
     },
     {
       bot: "ops",
@@ -1018,35 +1004,22 @@ test("memory-dream formats normal specialist outcomes in zh/en while preserving 
     },
   ];
   const makeState = () => ({
-    schedule: { version: 1, enabled: false, time: "23:30", seat: null, provider: "codex", account: null, model: "gpt-5.4", effort: null, prefilter: false },
+    schedule: { version: 1, enabled: false, seat: null, provider: "codex", account: null, model: "gpt-5.4", effort: null },
     seats: [],
     running: false,
     error: null,
-    names: { designer: "设计师", video: "视频", writer: "文案", ops: "运维", qa: "测试" },
+    names: { video: "视频", ops: "运维", qa: "测试" },
     last: { day: "2026-12-14", trigger: "auto", state: "finished", error: null, items },
+    last_effective: { day: "2026-12-14", trigger: "auto", state: "finished", error: null, items: items.slice(0, 2) },
   });
 
   const zh = createDreamHarness({ state: makeState(), lang: "zh" });
   await zh.context.window.AgentNaveMemoryDream.load();
-  const zhSummaries = zh.byClass("dream-item-summary").map((n) => n.textContent);
-  assert.deepEqual(zhSummaries, [
-    "未写入新方法 · 保留日志 2 条，未通过校验 1 条",
-    "新增方法 1 条，保留日志 1 条",
-    "没有待整理的新观察",
-    "已恢复上次未完成写入",
-    `failed: invalid_model_json (scope=${scope})`,
-  ]);
-  // Raw summary stays in tooltip for inspection.
-  assert.equal(zh.byClass("dream-item")[0].attrs.title, items[0].summary);
+  assert.equal(zh.byClass("dream-last")[0].textContent, "2026-12-14 · 视频：新增方法 1 条；运维：已恢复写入");
+  assert.ok(zh.byClass("dream-note").some((n) => n.textContent.includes(`failed: invalid_model_json (scope=${scope})`)));
 
   const en = createDreamHarness({ state: makeState(), lang: "en" });
   await en.context.window.AgentNaveMemoryDream.load();
-  const enSummaries = en.byClass("dream-item-summary").map((n) => n.textContent);
-  assert.deepEqual(enSummaries, [
-    "No new methods · 2 kept in log, 1 rejected",
-    "1 promoted, 1 kept in log",
-    "No new observations",
-    "Recovered partial commit",
-    `failed: invalid_model_json (scope=${scope})`,
-  ]);
+  assert.equal(en.byClass("dream-last")[0].textContent, "2026-12-14 · 视频: 1 promoted; 运维: recovered commit");
+  assert.ok(en.byClass("dream-note").some((n) => n.textContent.includes(`failed: invalid_model_json (scope=${scope})`)));
 });

@@ -1612,25 +1612,33 @@ All checks passed!
       return { provider, models: (mockDecisionModels[provider] || []).map((id) => ({ id, name: id })) };
     }
     if (path === "/app/memory") return memoryView();
-    if (path === "/app/memory/dream") return {
-      schedule: {
-        version: 1,
-        enabled: false,
-        time: "23:30",
-        provider: "claude",
-        account: null,
-        model: "claude-3-7-sonnet",
-        effort: "medium",
-        prefilter: false,
-      },
-      seats: [],
-      running: false,
-      error: null,
-      last: { day: "2026-12-13", trigger: "auto", state: "finished", error: null, items: [
-        { bot: null, scope: "general", status: "completed", summary: "改了 3 行，见梦境日记" },
-        { bot: "video", scope: "p-1", status: "skipped", summary: "没有新的可核实材料" },
-      ] },
-    };
+    if (path === "/app/memory/dream") {
+      const last = {
+        day: "2026-12-13",
+        trigger: "auto",
+        state: "finished",
+        error: null,
+        items: [
+          { bot: null, scope: "general", status: "completed", summary: "work.md +3/-0" },
+          { bot: "video", scope: "p-1", status: "skipped", summary: "没有新的可核实材料" },
+        ],
+      };
+      return {
+        schedule: {
+          version: 1,
+          enabled: false,
+          provider: "claude",
+          account: null,
+          model: "claude-3-7-sonnet",
+          effort: "medium",
+        },
+        seats: [],
+        running: false,
+        error: null,
+        last,
+        last_effective: last,
+      };
+    }
     if (path === "/app/memory/l0") return { root: mockMemory.root || "/Users/preview/.agentnave-memory", text: "# 身份\n- [stated] Tim，无机检测工程师\n\n# 偏好\n- [stated] 默认使用中文回复\n- [stated] 回复先给结论" };
     if (path === "/app/settings") return { settings: { version: 1, max_running: 8, history_retention_days: mockRetentionDays, account_concurrency: {}, scorer: { default_source: null, allowed_dirs: [] }, memory: structuredClone(mockMemory) } };
     if (path === "/app/preferences") return preferencesView();
@@ -1789,7 +1797,7 @@ All checks passed!
       return { saved: true, ...preferencesView() };
     }
     if (path === "/app/alerts/test") return { sent: true };
-    if (path === "/app/storage/open") return { opened: true };
+    if (path === "/app/storage/open" || path === "/app/memory/dream/open-records") return { opened: true };
     if (path === "/app/workspaces/handover") {
       mockHandovers.set(body.group, "pending");
       return { id: body.group, status: "waiting", message: "已标为待接手。在任意宿主开一个新聊天，请它接手这个 agent" };

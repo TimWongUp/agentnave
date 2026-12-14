@@ -1,6 +1,4 @@
-/* Dreaming block on the general-memory page (memory-dream.js). */
-.dream-inline { display: flex; align-items: center; gap: 12px; }
-.dream-time { font: inherit; }
+/* Auto-organize memory block on the general-memory page (memory-dream.js). */
 .dream-model-picks { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.6fr) minmax(96px, 0.75fr); align-items: center; gap: 8px; width: 100%; min-width: 0; }
 .dream-model-picks > select { width: 100%; min-width: 0; max-width: none; }
 .dream-model-picks > select:has(> option:checked[value=""]) { color: var(--muted); }
@@ -8,10 +6,7 @@
 .dream-note { font-size: 12px; line-height: 1.5; }
 .dream-note.is-bad { color: var(--bad); }
 .dream-last { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dream-last.is-bad { color: var(--bad); }
-.dream-item { gap: 12px; }
-.dream-item-name { display: flex; flex-direction: column; min-width: 0; }
-.dream-item-summary { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@media (max-width: 640px) {
+.dream-advanced-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 8px; }
+@media (max-width: 720px) {
   .dream-model-picks { grid-template-columns: minmax(0, 1fr); }
 }
